@@ -212,12 +212,12 @@ describe('campaign list', () => {
     setup();
     renderScreen(<CampaignListPage me={owner} />);
     await screen.findByText('Campaign 1');
-    for (const name of [/Theo sự kiện/, /Drip/, /Tái kích hoạt/]) {
+    for (const name of [/Theo sự kiện/, /Chuỗi tin/, /Tái kích hoạt/]) {
       const tab = screen.getByRole('tab', { name });
       expect(tab.getAttribute('aria-disabled')).not.toBe('true');
       expect(tab.textContent).not.toContain('Sắp có');
     }
-    await userEvent.click(screen.getByRole('tab', { name: 'Drip' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Chuỗi tin' }));
     expect(replace).toHaveBeenCalledWith('/campaign?loai=drip', { scroll: false });
   });
 
@@ -232,7 +232,7 @@ describe('campaign list', () => {
     const summary = await screen.findByText('Đã trả lời 8 · Lịch phát sinh 3');
     expect(summary.tagName).toBe('P');
     const card = within(summary.closest<HTMLElement>('[data-slot="card"]')!);
-    expect(card.getByText(/Drip/)).toBeTruthy();
+    expect(card.getByText(/Chuỗi tin/)).toBeTruthy();
     expect(card.getByText('Khách mới · sau 1 giờ')).toBeTruthy();
     expect(card.getByText('Kết thúc 25/02 · còn 86 ngày')).toBeTruthy();
     const diagram = card.getByRole('list', { name: 'Sơ đồ các bước' });

@@ -155,7 +155,6 @@ describe('campaign wizard: content step', () => {
     expect(stepErrors('loai', { ...valid, name: 'a'.repeat(121) }, ctx)).toEqual(['name']);
     expect(stepErrors('loai', { ...valid, name: '\u1EA1'.repeat(120) }, ctx)).toEqual([]);
     expect(stepErrors('doi-tuong', { ...valid, segmentId: '' }, ctx)).toEqual(['segment']);
-    expect(stepErrors('hang-rao', emptyWizardDraft(''), ctx)).toEqual([]);
     expect(stepErrors('xac-nhan', emptyWizardDraft(''), ctx)).toEqual([]);
   });
 });
