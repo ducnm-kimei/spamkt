@@ -271,7 +271,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(500); // Previous 492 shots + 8 portal settings shots (S10-05b).
+    expect(shots).toHaveLength(544); // Previous 500 shots + 44 public customer app shots (S10-25a).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -685,7 +685,8 @@ describe('ui-shots planner', () => {
           'ho-so-campaign',
           'quan-tri-kenh-zalo',
           'quan-tri-kenh-zalo-tenant',
-        ].includes(route.id)
+        ].includes(route.id) &&
+        !route.fixture?.startsWith('portal')
       ) {
         expect(route.fixture).toBeUndefined();
       }
@@ -693,6 +694,12 @@ describe('ui-shots planner', () => {
         expect(['product', 'demo', 'both']).toContain(step.side);
       }
     }
+  });
+
+  it('uses the trailing-slash portal root so the shot runner sees no redirect', () => {
+    const roots = routes.filter((route) => /^\/khach\/?$/.test(route.productPath));
+    expect(roots.length).toBeGreaterThan(0);
+    for (const route of roots) expect(route.productPath).toBe('/khach/');
   });
 
   it('plans appointment fixture routes with the expected targets and demo interactions', () => {

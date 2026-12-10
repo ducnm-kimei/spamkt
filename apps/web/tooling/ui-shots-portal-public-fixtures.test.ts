@@ -1,0 +1,107 @@
+// @vitest-environment node
+import {
+  portalPublicBranchDetailSchema,
+  portalPublicBranchListSchema,
+  portalPublicHomeSchema,
+  portalPublicManifestSchema,
+  portalPublicServiceDetailSchema,
+  portalPublicServiceListSchema,
+  portalPublicSlotsSchema,
+} from '@spamkt/shared';
+import { describe, expect, it } from 'vitest';
+import {
+  PORTAL_FIXTURE_BRANCH_ID,
+  PORTAL_FIXTURE_SERVICE_ID,
+  PORTAL_PUBLIC_FIXTURE_PATTERNS,
+  portalPublicFixture,
+} from './ui-shots-portal-public-fixtures.mjs';
+
+type Variant = 'brandA' | 'brandB' | 'empty' | 'error' | 'off';
+const base = '/api/portal/public';
+const get = (variant: Variant, path: string) => portalPublicFixture(variant, path, 'GET');
+const variants: Variant[] = ['brandA', 'brandB', 'empty', 'error', 'off'];
+const home = (variant: Variant) =>
+  get(variant, `${base}/home`).body as {
+    spa: {
+      displayName: string;
+      primaryColor: string;
+      coverUrl: string | null;
+      showPrices: boolean;
+    };
+    branches: unknown[];
+  };
+
+describe('ui-shots portal public fixture', () => {
+  it('matches the shared schemas on every GET path for brand variants', () => {
+    for (const variant of ['brandA', 'brandB'] as const) {
+      const checks: [string, { parse: (value: unknown) => unknown }][] = [
+        ['home', portalPublicHomeSchema],
+        ['manifest', portalPublicManifestSchema],
+        ['branches', portalPublicBranchListSchema],
+        ['services', portalPublicServiceListSchema],
+        [`branches/${PORTAL_FIXTURE_BRANCH_ID}`, portalPublicBranchDetailSchema],
+        [`services/${PORTAL_FIXTURE_SERVICE_ID}`, portalPublicServiceDetailSchema],
+        ['slots?branch=a&service=b&date=2026-12-10', portalPublicSlotsSchema],
+      ];
+      for (const [path, schema] of checks) {
+        const result = get(variant, `${base}/${path}`);
+        expect(result.status).toBe(200);
+        expect(() => schema.parse(result.body)).not.toThrow();
+      }
+    }
+  });
+
+  it('differs between the two brands', () => {
+    expect(home('brandA').spa.displayName).not.toBe(home('brandB').spa.displayName);
+    expect(home('brandA').spa.primaryColor).not.toBe(home('brandB').spa.primaryColor);
+    expect(home('brandA').branches).toHaveLength(2);
+    expect(home('brandB').branches).toHaveLength(1);
+    expect(home('brandB').spa.coverUrl).toBeNull();
+    expect(home('brandB').spa.showPrices).toBe(false);
+  });
+
+  it('serves an open app with nothing in it', () => {
+    const result = get('empty', `${base}/home`);
+    expect(result.status).toBe(200);
+    expect(portalPublicHomeSchema.parse(result.body).branches).toEqual([]);
+    expect(get('empty', `${base}/branches`).body).toEqual({ branches: [] });
+    expect(get('empty', `${base}/services`).body).toEqual({ services: [] });
+  });
+
+  it('fails every GET for error and off', () => {
+    for (const path of [
+      'home',
+      'branches',
+      'services',
+      'manifest',
+      `branches/${PORTAL_FIXTURE_BRANCH_ID}`,
+    ]) {
+      expect(get('error', `${base}/${path}`).status).toBe(500);
+      const off = get('off', `${base}/${path}`);
+      expect(off.status).toBe(404);
+      expect(off.body).toEqual({ code: 'PORTAL_UNAVAILABLE' });
+    }
+  });
+
+  it('hides unknown ids and paths, and rejects writes', () => {
+    const unknown = '0199f000-0000-7000-8000-00000000ffff';
+    expect(get('brandA', `${base}/branches/${unknown}`).status).toBe(404);
+    expect(get('brandA', `${base}/services/${unknown}`).status).toBe(404);
+    expect(get('brandA', `${base}/nothing`).status).toBe(404);
+    for (const variant of variants) {
+      expect(portalPublicFixture(variant, `${base}/home`, 'POST').status).toBe(409);
+    }
+  });
+
+  it('keeps private data out of every response', () => {
+    const paths = ['home', 'branches', `branches/${PORTAL_FIXTURE_BRANCH_ID}`, 'manifest'];
+    for (const variant of variants) {
+      for (const path of paths) {
+        const json = JSON.stringify(get(variant, `${base}/${path}`).body);
+        expect(json).not.toMatch(/(\b0)\d{9}\b/);
+        expect(json).not.toMatch(/tenantId|token/);
+      }
+    }
+    expect(PORTAL_PUBLIC_FIXTURE_PATTERNS).toEqual(['**/api/portal/public/**']);
+  });
+});
