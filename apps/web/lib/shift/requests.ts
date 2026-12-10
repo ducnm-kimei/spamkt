@@ -68,7 +68,19 @@ export const emptyTimeOffDraft = (today: string): TimeOffDraft => ({
   reason: '',
 });
 
-export function buildTimeOffBody(draft: TimeOffDraft): TimeOffBody {
+const HCM_OFFSET_MS = 7 * 3_600_000;
+const GRACE_MS = 120_000;
+const localIso = (ms: number): string =>
+  `${new Date(ms + HCM_OFFSET_MS).toISOString().slice(0, 19)}+07:00`;
+
+/** The API refuses a partial-day request that starts in the past, so a session already under way starts at the next minute. */
+const clampStart = (startIso: string, nowMs: number): string => {
+  const floor = Math.ceil((nowMs + GRACE_MS) / 60_000) * 60_000;
+  if (startIso.slice(0, 10) !== localIso(nowMs).slice(0, 10)) return startIso;
+  return Date.parse(startIso) < floor ? localIso(floor) : startIso;
+};
+
+export function buildTimeOffBody(draft: TimeOffDraft, nowMs: number = Date.now()): TimeOffBody {
   const reason = draft.reason.trim();
   const extra = reason ? { reason } : {};
   if (draft.period === 'all-day')
@@ -86,14 +98,21 @@ export function buildTimeOffBody(draft: TimeOffDraft): TimeOffBody {
   }
   return {
     allDay: false,
-    startsAt: `${draft.date}T${startTime}:00+07:00`,
+    startsAt:
+      draft.period === 'custom'
+        ? `${draft.date}T${startTime}:00+07:00`
+        : clampStart(`${draft.date}T${startTime}:00+07:00`, nowMs),
     endsAt: `${endDate}T${endTime}:00+07:00`,
     ...extra,
   };
 }
 
 export type DraftErrorKey = 'range' | 'date' | 'time' | 'past' | 'reason';
-export function draftError(draft: TimeOffDraft, today: string): DraftErrorKey | null {
+export function draftError(
+  draft: TimeOffDraft,
+  today: string,
+  nowMs: number = Date.now(),
+): DraftErrorKey | null {
   if ([...draft.reason.trim()].length > REASON_MAX) return 'reason';
   if (draft.period === 'all-day') {
     if (!draft.fromDate || !draft.toDate || draft.toDate < draft.fromDate) return 'range';
@@ -105,7 +124,13 @@ export function draftError(draft: TimeOffDraft, today: string): DraftErrorKey | 
     (!draft.startTime || !draft.endTime || draft.endTime <= draft.startTime)
   )
     return 'time';
-  return draft.date < today ? 'past' : null;
+  if (draft.date < today) return 'past';
+  if (draft.period === 'morning' || draft.period === 'afternoon') {
+    const body = buildTimeOffBody(draft, nowMs);
+    if (!body.allDay && Date.parse(body.startsAt ?? '') >= Date.parse(body.endsAt ?? ''))
+      return 'past';
+  }
+  return null;
 }
 
 export interface SwapDraft {

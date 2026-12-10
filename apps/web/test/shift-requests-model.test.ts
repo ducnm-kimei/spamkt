@@ -107,12 +107,31 @@ describe('draftError', () => {
   it.each<TimeOffDraft['period']>(['all-day', 'morning', 'afternoon', 'custom'])(
     'accepts %s on today or a future day',
     (period) => {
-      expect(draftError(draft({ period }), today)).toBeNull();
+      const now = Date.parse('2026-11-30T01:00:00+07:00');
+      expect(draftError(draft({ period }), today, now)).toBeNull();
       expect(
-        draftError(draft({ period, date: today, fromDate: today, toDate: today }), today),
+        draftError(draft({ period, date: today, fromDate: today, toDate: today }), today, now),
       ).toBeNull();
     },
   );
+  it('starts a morning request today at the next minute, never in the past', () => {
+    const now = Date.parse('2026-11-30T08:30:20+07:00');
+    const body = buildTimeOffBody(draft({ period: 'morning', date: today }), now);
+    expect(body).toMatchObject({
+      allDay: false,
+      startsAt: '2026-11-30T08:33:00+07:00',
+      endsAt: '2026-11-30T12:00:00+07:00',
+    });
+  });
+  it('keeps the full period for a future day and refuses a period already over', () => {
+    const now = Date.parse('2026-11-30T08:30:00+07:00');
+    expect(buildTimeOffBody(draft({ period: 'morning', date: '2026-12-02' }), now)).toMatchObject({
+      startsAt: '2026-12-02T00:00:00+07:00',
+    });
+    const late = Date.parse('2026-11-30T13:00:00+07:00');
+    expect(draftError(draft({ period: 'morning', date: today }), today, late)).toBe('past');
+    expect(draftError(draft({ period: 'afternoon', date: today }), today, late)).toBeNull();
+  });
   it.each(['morning', 'afternoon'] as const)(
     'ignores hidden date range and times for %s',
     (period) => {
