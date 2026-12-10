@@ -31,10 +31,12 @@ Luật sắt 5 trong `docs/plan/workflow/engineering-rules.md`. Skill này lo **
 
 ## Kiểm chứng (trước khi báo xong)
 
-1. Test SQL/catalog khẳng định trạng thái mong muốn viết **trước** (skill `test-driven-development`), thấy đỏ.
-2. `make migrate` trên stack của worktree đã có migration cũ: mã thoát 0, catalog gate qua.
-3. Toàn bộ `make test` (gồm `test-sql` và `test-migrate-gate` trên DB nháp).
-4. `make gen-check` nếu schema đổi kéo theo API.
+Ba cấp của luồng tự động (chủ dự án chốt 10/12/2026, `workflow-stable` §6.4); làm tay thì chạy đủ cả ba bước 2–4 trước khi báo xong.
+
+1. Test SQL/catalog khẳng định trạng thái mong muốn viết **trước** (skill `test-driven-development`).
+2. Phase: `make migrate` trên stack của worktree đã có migration cũ, mã thoát 0, catalog gate qua (`phase.sh` tự chạy ở chế độ nhẹ khi diff chạm `apps/api/db/` hoặc `apps/api/src/db/`), cùng `make gen` khi schema đổi kéo theo API.
+3. Cổng task: gen-check, lint, migrate + catalog gate, Vitest của task.
+4. Cổng sprint: toàn bộ `make test` (gồm `test-sql` và `test-migrate-gate` trên DB nháp).
 5. Ghi lệnh + kết quả vào "Đã kiểm chứng" của PR (skill `verification-before-completion`).
 
 ## Tài liệu (cùng PR)

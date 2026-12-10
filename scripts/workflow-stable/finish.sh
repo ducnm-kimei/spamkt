@@ -13,8 +13,9 @@
 # Steps, each one must pass before the next:
 #   1. write <W>/review-<code>.md and post it as a PR comment
 #   2. with an issue title: open one `follow-up` issue (the "nhỏ, để sau" findings)
-#   3. web tests (vt.sh): refuse unless a "Test Files" line exists and neither files nor tests failed
-#      (a FILE can fail while the "Tests" line stays green)
+#   3. only with COOK2_PR_WEBTEST=1: web tests (vt.sh): refuse unless a "Test Files" line exists and neither files nor
+#      tests failed (a FILE can fail while the "Tests" line stays green). Off by default since 10/12/2026 (owner
+#      decision: a PR is reviewed and merged with no Docker check; the task gate runs web-check and the task's tests)
 #   4. resolve.sh <PR>
 #   5. (only with COOK_CI_PER_PR=1: local CI on the PR head; by default none, the task gate runs it), then
 #      cook-merge-check.sh <PR> $COOK2_GATE --reviewed $COOK2_REVIEWED; anything but "OK #<PR> …" → refuse.
@@ -71,14 +72,18 @@ if [ -n "$ISSUE_TITLE" ] && [ ! -f "$W/followup-$CODE.url" ]; then
   echo "follow-up: $url"
 fi
 
-# 3. web tests
-summary=$("$COOK2_HELPERS/vt.sh" 60)
-vt_rc=$?
-printf '%s\n' "$summary" | grep -E 'Test Files|Tests ' | head -4
-printf '%s\n' "$summary" | grep -q 'Test Files' || cook2_die "web tests: no 'Test Files' line (did not run?), refusing to merge"
-if [ "$vt_rc" -ne 0 ] || printf '%s\n' "$summary" | grep -E 'Test Files|Tests ' | grep -qE '[0-9]+ failed' \
-  || printf '%s\n' "$summary" | grep -qE '^\s*FAIL\b'; then
-  cook2_die "web tests failed (file or test level), refusing to merge"
+# 3. web tests: opt-in only (COOK2_PR_WEBTEST=1); by default the task gate runs them.
+if [ "${COOK2_PR_WEBTEST:-0}" = 1 ]; then
+  summary=$("$COOK2_HELPERS/vt.sh" 60)
+  vt_rc=$?
+  printf '%s\n' "$summary" | grep -E 'Test Files|Tests ' | head -4
+  printf '%s\n' "$summary" | grep -q 'Test Files' || cook2_die "web tests: no 'Test Files' line (did not run?), refusing to merge"
+  if [ "$vt_rc" -ne 0 ] || printf '%s\n' "$summary" | grep -E 'Test Files|Tests ' | grep -qE '[0-9]+ failed' \
+    || printf '%s\n' "$summary" | grep -qE '^\s*FAIL\b'; then
+    cook2_die "web tests failed (file or test level), refusing to merge"
+  fi
+else
+  echo "web tests: skipped (PR = review + merge; the task gate runs them)"
 fi
 
 # 4. review threads
@@ -92,8 +97,8 @@ for f in cook-local-ci.sh cook-merge-check.sh; do
   git show "origin/$COOK2_BASE:scripts/$f" > "$GATE_DIR/$f" || cook2_die "cannot read scripts/$f from origin/$COOK2_BASE"
 done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
-# No local CI per PR (owner decision 10/11/2026): the phase was verified in the worktree (verify.sh) and the full
-# suite runs once per task at task-gate.sh. COOK_CI_PER_PR=1 restores it (the gate then checks the result too).
+# No local CI per PR (owner decision 10/11/2026; since 10/12/2026 no Docker check at all per PR): the light task gate
+# (task-gate.sh) runs once per task, the full suite, images and E2E once per sprint (sprint-gate.sh). COOK_CI_PER_PR=1 restores it (the gate then checks the result too).
 if [ -n "${COOK_CI_PER_PR:-}" ]; then
   ci_full=""
   [ "$GATE" = "--auto R3" ] && ci_full=1

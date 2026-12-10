@@ -3,7 +3,7 @@
 # and grants per role, the structural tenant guard), the Vitest of the modules the task's OWN commits changed plus the root
 # boundary scans, and web-check, on the current head of origin/$COOK2_BASE, once per task after its last PR merged. No
 # test-sql and no isolation/RBAC suites here: the heavy suite (make test: Vitest in full, test-sql, test-migrate-gate),
-# build-images and the E2E smoke run once per sprint (sprint-gate.sh). The PR gate runs no local CI (agent-workflow.md
+# build-images and the E2E smoke run once per sprint (sprint-gate.sh). The PR gate runs no local CI and, since 10/12/2026, no Docker check at all: a phase is reviewed and merged (agent-workflow.md
 # "Lớp 3").
 #   scripts/workflow-stable/task-gate.sh <task>             # run the gate, e.g. S3-07
 #   scripts/workflow-stable/task-gate.sh --status [<task>…] # list red tasks (all, or only the given ones); exit 1 if any

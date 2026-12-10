@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Sprint gate: the HEAVY level (owner decision 12/11/2026). Once per sprint, after its last task's task gate was green,
 # on the current head of origin/$COOK2_BASE: gen-check, lint, migrate, the whole `make test` (Vitest, test-sql,
-# test-migrate-gate), web-check, build-images (production images: the only `next build`, owner decision 09/12/2026) and
+# test-migrate-gate), web-check, build-images (production images: the only `next build`, owner decision 09/12/2026),
 # the end-to-end smoke (`make smoke-zalo`: the stack on those built images, no `next dev`, over real HTTP with the fake
-# zca SDK).
-# Levels: PR = fast tests only; task = task-gate.sh (fast tests + SQL tenant-isolation/security checks);
-# sprint = this script. Exit codes and infra rules are the same as task-gate.sh.
+# zca SDK) and the browser E2E (`make e2e-zalo`, `make e2e-khach`, on the dev stack).
+# Levels (owner decision 10/12/2026): PR = review + merge, no Docker check; task = task-gate.sh (light: gen-check, lint,
+# migrate + catalog gate, the task's Vitest, web-check), then the task is closed; sprint = this script, the only level
+# that builds images and runs the full suite and the E2E. Exit codes and infra rules are the same as task-gate.sh.
 #   scripts/workflow-stable/sprint-gate.sh <sprint>   # e.g. S3
 # Green: removes the red mark, records .cook2/<sprint>/sprint-gate.json, exit 0.
 # Red:   (CI exit 1 = a real failure) writes <main checkout>/.cook/sprint-red, first line = the failing sha, exit 1.
@@ -48,7 +49,7 @@ if [ ! -f "$red" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$s
     echo "OK sprint gate $T ${sha:0:7} (docs/process only since the last green gate ${last:0:7}: no CI)"; exit 0
   fi
 fi
-echo "sprint gate $T: heavy CI (make test, build-images, E2E smoke) on $COOK2_BASE ${sha:0:7}…"
+echo "sprint gate $T: heavy CI (make test, build-images, E2E smoke, browser E2E) on $COOK2_BASE ${sha:0:7}…"
 COOK_HEAVY_LABEL="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
@@ -87,14 +88,14 @@ if grep -qE '^make test: [1-9][0-9]*$' "$W/sprint-gate.log"; then
     tail -15 "$W/sprint-gate.log"; echo "sprint gate $T: make test stopped before Vitest finished (infra): no red mark, run it again"; exit 2
   fi
 fi
-# build-images (docker pulls/builds) and smoke-zalo (stack start-up) fail on Docker, port or network trouble as
+# build-images (docker pulls/builds), smoke-zalo and the browser E2E (stack start-up) fail on Docker, port or network trouble as
 # often as on code: a first red there is not a result; run the gate again, and treat a repeat as a real failure.
-if grep -qE '^make (build-images|smoke-zalo): [1-9][0-9]*$' "$W/sprint-gate.log"; then
+if grep -qE '^make (build-images|smoke-zalo|e2e-zalo|e2e-khach): [1-9][0-9]*$' "$W/sprint-gate.log"; then
   # First red on this head: possibly infra, no red mark. A second red on the same head is a real failure.
   mkdir -p "$main/.cook"; seen="$main/.cook/sprint-gate-red-${sha:0:12}"
   if [ ! -f "$seen" ]; then
     : > "$seen"; tail -15 "$W/sprint-gate.log"
-    echo "sprint gate $T: build-images/smoke-zalo red (possible infra): no red mark, run it again; a second red on this head marks the sprint red"; exit 2
+    echo "sprint gate $T: build-images/smoke-zalo/e2e red (possible infra): no red mark, run it again; a second red on this head marks the sprint red"; exit 2
   fi
 fi
 mkdir -p "$main/.cook"

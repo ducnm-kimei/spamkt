@@ -15,8 +15,9 @@
 # grants per role, the structural tenant guard) and the Vitest of the modules the task's OWN commits changed
 # (COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
 # test-sql, no isolation/RBAC suites at the task level: they run in make test at the sprint gate (COOK_CI_TIER=sprint,
-# sprint-gate.sh) = the heavy suite (make test), build-images and the E2E smoke (make smoke-zalo). Modes: task ->
-# gen-check lint migrate test-task web-check; sprint -> full + build-images smoke-zalo.
+# sprint-gate.sh) = the heavy suite (make test), build-images, the E2E smoke (make smoke-zalo) and the browser E2E
+# (make e2e-zalo, make e2e-khach). Modes: task -> gen-check lint migrate test-task web-check; sprint -> full +
+# build-images smoke-zalo e2e-zalo e2e-khach.
 # History (10/11/2026, same model as workshopman-crm #878): the full suite on every PR took 10-36 min and up to
 # 18 h of machine time a day, so the PR gate runs a fast tier; the full suite now runs once per sprint
 # (scripts/workflow-stable/sprint-gate.sh), the task gate runs the light task tier. Modes, from the files changed against origin/dev:
@@ -214,7 +215,10 @@ case "$MODE" in
   fast) STEPS="gen-check lint migrate test-fast web-check" ;;
   task) STEPS="gen-check lint migrate test-task web-check" ;;
   full) STEPS="gen-check lint migrate test web-check"
-    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo" ;;
+    # Sprint tier only (owner decision 10/12/2026: images and E2E run at the sprint gate and nowhere else): the production
+    # images, the HTTP smoke on them, then the two browser E2E suites on the dev stack (on runtime images PR #1580 saw
+    # the Playwright run flaky).
+    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo e2e-zalo e2e-khach" ;;
 esac
 if [ -n "${COOK_CI_PLAN:-}" ]; then
   echo "mode=$MODE sha=$SHORT steps=${STEPS:-none}${FAST_TESTS:+ tests=$FAST_TESTS}"; exit 0
@@ -470,6 +474,9 @@ step_once() {
     test-sql|build-images) heavy make "$1" ;;
     # The sprint smoke runs on the runtime images build-images just tagged (no `next dev`, owner decision 09/12/2026).
     smoke-zalo) SMOKE_STACK=runtime heavy make smoke-zalo ;;
+    # Browser E2E (sprint tier): Zalo inbox flow and the public customer app, each on the dev stack it starts itself.
+    e2e-zalo) SMOKE_STACK=dev heavy make e2e-zalo ;;
+    e2e-khach) heavy make e2e-khach ;;
     web-build) heavy make -f Makefile -f "$WEBTEST_MK" web-build ;;
     *) medium make -f Makefile -f "$WEBTEST_MK" "$1" ;;
   esac
@@ -491,7 +498,7 @@ for s in $STEPS; do
   # A network blip while npm/docker downloads is not a code failure: retry that step (twice, after a pause).
   # Test steps are never retried: a red test is a result, not a blip.
   for wait in 30 120; do
-    case "$s" in test|test-fast|test-task|test-sql|smoke-zalo|web-test) break ;; esac
+    case "$s" in test|test-fast|test-task|test-sql|smoke-zalo|e2e-zalo|e2e-khach|web-test) break ;; esac
     [ $rc -ne 0 ] && tail -60 "$LOG" | grep -qE "$NET_ERR" || break
     echo "== retry make $s in ${wait}s after network error" >> "$LOG"; sleep "$wait"
     step "$s" >> "$LOG" 2>&1; rc=$?
