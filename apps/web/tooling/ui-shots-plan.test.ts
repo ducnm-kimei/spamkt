@@ -271,7 +271,7 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(544); // Previous 500 shots + 44 public customer app shots (S10-25a).
+    expect(shots).toHaveLength(556); // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b).
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -1057,5 +1057,24 @@ describe('ui-shots planner', () => {
     ['--wat'],
   ])('rejects invalid arguments: %j', (...args) => {
     expect(() => parseArgs(args, {})).toThrow();
+  });
+
+  describe('portal settings routes', () => {
+    const ids = [
+      'cai-dat-app-khach',
+      'cai-dat-app-khach-mot-co-so',
+      'cai-dat-app-khach-trong',
+      'cai-dat-app-khach-loi',
+    ].join(',');
+    it('plans 16 product shots with credentials', () => {
+      const shots = planShots(parseArgs(['--routes', ids, '--only', 'product'], credentials));
+      expect(shots).toHaveLength(16);
+      expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+    });
+    it('requires credentials with --require-auth', () => {
+      expect(() => planShots(parseArgs(['--routes', ids, '--require-auth'], {}))).toThrow(
+        'missing credentials',
+      );
+    });
   });
 });

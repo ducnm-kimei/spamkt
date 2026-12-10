@@ -20,7 +20,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -413,7 +413,8 @@ export const routes = Object.freeze(
       productPath: '/cai-dat/app-khach-hang',
       demoHash: '#/settings',
       auth: 'tenant',
-      note: 'tab mới; demo Settings không có tab App khách hàng: so khung và token',
+      fixture: 'portalSettingsA',
+      note: 'tab mới; dữ liệu giả; demo Settings không có tab App khách hàng: so khung và token',
     },
     {
       id: 'kho-san-pham',
@@ -569,6 +570,33 @@ export const routes = Object.freeze(
       demoHash: null,
       auth: 'tenant',
       fixture: 'settings',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'cai-dat-app-khach-mot-co-so',
+      productPath: '/cai-dat/app-khach-hang',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'portalSettingsB',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'cai-dat-app-khach-trong',
+      productPath: '/cai-dat/app-khach-hang',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'portalSettingsEmpty',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'cai-dat-app-khach-loi',
+      productPath: '/cai-dat/app-khach-hang',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'portalSettingsError',
       steps: [],
       note: 'không có trong demo; dữ liệu giả',
     },

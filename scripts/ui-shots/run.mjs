@@ -36,6 +36,10 @@ import {
   campaignFixture,
 } from '../../apps/web/tooling/ui-shots-campaign-fixtures.mjs';
 import {
+  PORTAL_SETTINGS_FIXTURE_PATTERNS,
+  portalSettingsFixture,
+} from '../../apps/web/tooling/ui-shots-portal-settings-fixtures.mjs';
+import {
   PLATFORM_FIXTURE_PATTERNS,
   platformFixture,
 } from '../../apps/web/tooling/ui-shots-platform-fixtures.mjs';
@@ -63,7 +67,15 @@ const demoOrigin = 'http://127.0.0.1:4173';
 const seedTenant = '0199f000-0000-7000-8000-00000000d001';
 const instruction =
   'Run make up, make migrate, then SEED_ALLOW=dev make seed (see README first-time activation).';
+const portalSettingsEntry = (variant) => ({
+  patterns: PORTAL_SETTINGS_FIXTURE_PATTERNS,
+  handler: (url, method) => portalSettingsFixture(variant, url.pathname + url.search, method),
+});
 const fixtures = {
+  portalSettingsA: portalSettingsEntry('brandA'),
+  portalSettingsB: portalSettingsEntry('brandB'),
+  portalSettingsEmpty: portalSettingsEntry('empty'),
+  portalSettingsError: portalSettingsEntry('error'),
   inbox: {
     patterns: [
       '**/api/conversations**',
