@@ -22,7 +22,7 @@ import { withTenant, type Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { BrandingStorage } from '../../../platform/storage/branding-storage.js';
 import { loadAvailabilityInput } from '../availability.repository.js';
-import { listBranchServices } from '../services.repository.js';
+import { listBookableBranchServices } from '../services.repository.js';
 import { listPerformers } from '../staff-skills.repository.js';
 import * as repo from './public-booking.repository.js';
 
@@ -89,7 +89,9 @@ export class PublicBookingService {
           proposedStartsAt: iso(link.proposedStartsAt),
           confirmBefore: iso(link.expiresAt),
         });
-      const services = (await listBranchServices(tx, link.branchId)).filter((s) => s.enabled);
+      const services = (await listBookableBranchServices(tx, link.branchId)).filter(
+        (s) => s.enabled,
+      );
       const enabled = new Set(services.map((s) => s.id));
       return publicBookingViewSchema.parse({
         kind: 'booking',
@@ -127,7 +129,7 @@ export class PublicBookingService {
       const { service, date, performer } = parsed.data;
       const bounds = this.dateBounds(await repo.branchInfo(tx, link.branchId));
       if (date < bounds.minDate || date > bounds.maxDate) return { slots: [] };
-      const offered = (await listBranchServices(tx, link.branchId)).some(
+      const offered = (await listBookableBranchServices(tx, link.branchId)).some(
         (s) => s.enabled && s.id === service.toLowerCase(),
       );
       if (!offered) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
