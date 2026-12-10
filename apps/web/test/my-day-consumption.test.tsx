@@ -52,8 +52,9 @@ function script({ status = 'in_progress', denied = 0, enabled = true } = {}) {
         isOwner: false,
         memberships: [],
         branches: [{ id: BRANCH, name: 'Q1' }],
-        permissions,
+        permissions: { 'appointment.view': assigned, 'shift.view': assigned, ...permissions },
       });
+    if (path === '/me/schedule') return json({ days: [], timeOff: [] });
     if (path === '/me/today') return json(today(status));
     if (path === '/inventory/appointments/availability')
       return enabled ? json({ enabled: true }) : problem(403, 'INVENTORY_DISABLED');

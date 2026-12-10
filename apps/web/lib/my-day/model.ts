@@ -45,13 +45,13 @@ export function focusTarget(
   return appointments.some((item) => item.id === param) ? param : 'missing';
 }
 
-export function useMyToday() {
+export function useMyToday(enabled = true) {
   const session = useAuthSession();
   const me = useMe();
   const userId = me.data?.user.id;
   const query = useQuery({
     queryKey: myDayKey(userId),
-    enabled: userId !== undefined,
+    enabled: userId !== undefined && enabled,
     queryFn: () => unwrap(session.api().GET('/me/today')),
   });
   const { refetch } = query;

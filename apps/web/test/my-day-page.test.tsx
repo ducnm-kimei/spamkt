@@ -62,9 +62,16 @@ const today = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function script(body: () => Response, ack?: () => Response) {
+const ALL = { all: true, branchIds: [] as string[], assigned: false, own: false };
+const staffMe = {
+  ...ownerMe,
+  permissions: { ...ownerMe.permissions, 'appointment.view': ALL, 'shift.view': ALL },
+};
+
+function script(body: () => Response, ack?: () => Response, who: unknown = staffMe) {
   return mockApi(({ path, method }) => {
-    if (path === '/me') return json(ownerMe);
+    if (path === '/me') return json(who);
+    if (path === '/me/schedule') return json({ days: [], timeOff: [] });
     if (path === '/me/today') return body();
     if (method === 'POST' && path === `/appointments/${A}/ack`) return ack?.();
     return undefined;
@@ -83,6 +90,24 @@ afterEach(() => {
 });
 
 describe('my day page', () => {
+  it('with only shift.view shows the schedule and never calls /me/today', async () => {
+    const who = { ...ownerMe, permissions: { 'shift.view': ALL } };
+    const calls = script(() => json(today()), undefined, who);
+    renderScreen(<MyDayPage />);
+    expect(await screen.findByText('Ca làm của tôi')).toBeTruthy();
+    expect(screen.queryByText('403')).toBeNull();
+    expect(calls.some((c) => c.path === '/me/today')).toBe(false);
+  });
+
+  it('without shift.view shows the forbidden page', async () => {
+    const who = { ...ownerMe, permissions: { 'appointment.view': ALL } };
+    script(() => json(today()), undefined, who);
+    renderScreen(<MyDayPage />);
+    await waitFor(() => expect(screen.queryByText('Ca làm của tôi')).toBeNull());
+    expect(screen.queryByText('Chị Ngọc')).toBeNull();
+    expect(await screen.findByText('403')).toBeTruthy();
+  });
+
   it('acks once, then shows the time and no button', async () => {
     const calls = script(
       () => json(today()),
@@ -111,7 +136,11 @@ describe('my day page', () => {
     const calls = script(() => json(today()));
     renderScreen(<MyDayPage />);
     expect(await screen.findByText('Không còn xem được lịch này')).toBeTruthy();
-    expect(calls.map((c) => c.path).filter((p) => p !== '/me' && p !== '/me/today')).toEqual([]);
+    expect(
+      calls
+        .map((c) => c.path)
+        .filter((p) => p !== '/me' && p !== '/me/today' && p !== '/me/schedule'),
+    ).toEqual([]);
     expect(mocks.replace).toHaveBeenCalledWith('/lich-cua-toi');
   });
 

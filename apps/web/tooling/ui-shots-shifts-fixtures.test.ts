@@ -14,10 +14,30 @@ describe('ui-shots shifts fixture', () => {
   it('lists the four patterns', () => {
     expect(SHIFTS_FIXTURE_PATTERNS).toEqual([
       '**/api/me/today',
+      '**/api/me/schedule',
       '**/api/tenant/booking',
       '**/api/branches/*/booking-settings',
       '**/api/branches/*/shift-templates**',
     ]);
+  });
+
+  describe('me/schedule', () => {
+    const result = shiftsFixture('/api/me/schedule', 'GET')!;
+    const body = result.body as unknown as {
+      days: { date: string; source: string; segments: { startsAt: string; endsAt: string }[] }[];
+      timeOff: { status: string }[];
+    };
+
+    it('has at most 14 days with ordered segments and valid statuses', () => {
+      expect(result.status).toBe(200);
+      expect(body.days.length).toBeGreaterThan(0);
+      expect(body.days.length).toBeLessThanOrEqual(14);
+      for (const day of body.days)
+        for (const s of day.segments) expect(s.startsAt < s.endsAt).toBe(true);
+      expect(body.timeOff.length).toBeGreaterThan(0);
+      for (const item of body.timeOff)
+        expect(['pending', 'approved', 'rejected']).toContain(item.status);
+    });
   });
 
   describe('me/today', () => {
@@ -117,6 +137,7 @@ describe('ui-shots shifts fixture', () => {
 
   it.each([
     '/api/me/today',
+    '/api/me/schedule',
     '/api/tenant/booking',
     `/api/branches/${branchA}/booking-settings`,
     `/api/branches/${branchA}/shift-templates`,

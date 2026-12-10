@@ -5,6 +5,7 @@ import { settingsFixture } from './ui-shots-settings-fixtures.mjs';
 export const SHIFTS_FIXTURE_DATE = SCHEDULE_FIXTURE_DATE;
 export const SHIFTS_FIXTURE_PATTERNS = [
   '**/api/me/today',
+  '**/api/me/schedule',
   '**/api/tenant/booking',
   '**/api/branches/*/booking-settings',
   '**/api/branches/*/shift-templates**',
@@ -127,11 +128,56 @@ function shiftTemplates(branchId) {
   };
 }
 
+/** @param {string} date @param {number} days */
+const addDays = (date, days) =>
+  new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10);
+
+/** Own schedule: Mon-Fri 08:00-17:00 for 10 days, one exception day, three leave requests. */
+const schedule = (() => {
+  const days = [];
+  for (let i = 0; i < 10; i += 1) {
+    const date = addDays(SHIFTS_FIXTURE_DATE, i);
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    if (weekday === 0 || weekday === 6) continue;
+    const exception = i === 3;
+    days.push({
+      date,
+      branchId: BRANCH_ID,
+      source: exception ? 'exception' : 'weekly',
+      segments: [
+        {
+          startsAt: at(date, '08:00'),
+          endsAt: at(date, exception ? '12:00' : '17:00'),
+        },
+      ],
+    });
+  }
+  /** @param {string} n @param {number} offset @param {string} status */
+  const leave = (n, offset, status) => ({
+    id: id(n),
+    branchId: BRANCH_ID,
+    startsAt: at(addDays(SHIFTS_FIXTURE_DATE, offset), '00:00'),
+    endsAt: at(addDays(SHIFTS_FIXTURE_DATE, offset + 1), '00:00'),
+    allDay: true,
+    status,
+    version: 1,
+  });
+  return {
+    days,
+    timeOff: [
+      leave('e401', 5, 'approved'),
+      leave('e402', 7, 'pending'),
+      leave('e403', 8, 'rejected'),
+    ],
+  };
+})();
+
 /** @param {string} path @param {string} method */
 export function shiftsFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   if (url.pathname === '/api/me/today') return { status: 200, body: today };
+  if (url.pathname === '/api/me/schedule') return { status: 200, body: schedule };
   if (url.pathname === '/api/tenant/booking') return { status: 200, body: tenantBooking };
   const match = /^\/api\/branches\/([^/]+)\/(booking-settings|shift-templates)$/.exec(url.pathname);
   if (match?.[2] === 'booking-settings') {
