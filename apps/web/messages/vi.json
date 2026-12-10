@@ -4630,6 +4630,23 @@
     "ackChanged": "Lịch đã đổi, đã tải lại",
     "ackError": "Không nhận được lịch. Vui lòng thử lại.",
     "loadError": "Không tải được lịch của bạn.",
-    "retry": "Thử lại"
+    "retry": "Thử lại",
+    "scheduleTitle": "Ca làm của tôi",
+    "scheduleHint": "Lịch làm việc 14 ngày tới. Ngày có ca riêng thay cho lịch tuần mặc định.",
+    "noShiftDay": "Không có ca",
+    "leaveApproved": "Nghỉ đã duyệt",
+    "leavePending": "Nghỉ chờ duyệt",
+    "requestsTitle": "Yêu cầu nghỉ của tôi",
+    "noRequests": "Bạn chưa có yêu cầu nghỉ nào.",
+    "requestLeave": "Xin nghỉ",
+    "allRequests": "Xem tất cả yêu cầu",
+    "allDay": "Cả ngày",
+    "scheduleError": "Không tải được ca làm của bạn.",
+    "loadingSchedule": "Đang tải ca làm",
+    "status": {
+      "pending": "Chờ duyệt",
+      "approved": "Đã duyệt",
+      "rejected": "Bị từ chối"
+    }
   }
 }

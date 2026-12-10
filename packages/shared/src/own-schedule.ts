@@ -21,7 +21,7 @@ export function buildOwnScheduleDays(input: {
 }): OwnScheduleDay[] {
   const zone = input.timeZone ?? 'Asia/Ho_Chi_Minh';
   const dates = new Set(input.dates);
-  const shiftsByDate = new Map<string, typeof input.shifts>();
+  const shiftsByDate = new Map<string, { branchId: string; startMs: number; endMs: number }[]>();
   for (const shift of input.shifts) {
     const date = utcMsToLocal(shift.startMs, zone).date;
     if (!dates.has(date)) continue;

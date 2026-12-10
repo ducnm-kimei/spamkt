@@ -14,10 +14,47 @@ describe('ui-shots shifts fixture', () => {
   it('lists the four patterns', () => {
     expect(SHIFTS_FIXTURE_PATTERNS).toEqual([
       '**/api/me/today',
+      '**/api/me/schedule**',
       '**/api/tenant/booking',
       '**/api/branches/*/booking-settings',
       '**/api/branches/*/shift-templates**',
     ]);
+  });
+
+  describe('me/schedule', () => {
+    const result = shiftsFixture('/api/me/schedule', 'GET')!;
+    const body = result.body as unknown as {
+      days: { date: string; source: string; segments: { startsAt: string; endsAt: string }[] }[];
+      timeOff: { status: string }[];
+    };
+
+    it('has at most 14 days with ordered segments and valid statuses', () => {
+      expect(result.status).toBe(200);
+      expect(body.days.length).toBeGreaterThan(0);
+      expect(body.days.length).toBeLessThanOrEqual(14);
+      for (const day of body.days)
+        for (const s of day.segments) expect(s.startsAt < s.endsAt).toBe(true);
+      expect(body.timeOff.length).toBeGreaterThan(0);
+      for (const item of body.timeOff)
+        expect(['pending', 'approved', 'rejected']).toContain(item.status);
+    });
+
+    it('builds days and leave from the from param', () => {
+      for (const from of ['2026-11-02', '2027-03-01']) {
+        const r = shiftsFixture(`/api/me/schedule?from=${from}&to=x`, 'GET')!;
+        const b = r.body as unknown as {
+          days: { date: string }[];
+          timeOff: { startsAt: string }[];
+        };
+        expect(b.days.length).toBeGreaterThan(0);
+        for (const d of b.days) expect(d.date >= from).toBe(true);
+        // Both `from` values are Mondays, so the first working day is `from` itself.
+        expect(b.days[0]!.date).toBe(from);
+        expect(b.timeOff).toHaveLength(3);
+        const first = Date.parse(`${from}T00:00:00+07:00`);
+        expect(Date.parse(b.timeOff[0]!.startsAt)).toBe(first + 5 * 86_400_000);
+      }
+    });
   });
 
   describe('me/today', () => {
@@ -117,6 +154,7 @@ describe('ui-shots shifts fixture', () => {
 
   it.each([
     '/api/me/today',
+    '/api/me/schedule',
     '/api/tenant/booking',
     `/api/branches/${branchA}/booking-settings`,
     `/api/branches/${branchA}/shift-templates`,

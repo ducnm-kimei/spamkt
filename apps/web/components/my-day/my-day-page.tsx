@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/lib/api/client';
-import { useMe } from '@/lib/auth/use-me';
+import { can, useMe } from '@/lib/auth/use-me';
 import {
   emptyState,
   focusTarget,
@@ -18,6 +18,7 @@ import {
   useMyToday,
 } from '@/lib/my-day/model';
 import { AppointmentCard, formatClock } from './appointment-card';
+import { MyScheduleSection } from './my-schedule-section';
 
 const dateLabel = new Intl.DateTimeFormat('vi-VN', {
   timeZone: 'Asia/Ho_Chi_Minh',
@@ -31,8 +32,10 @@ export function MyDayPage() {
   const t = useTranslations('myDay');
   const router = useRouter();
   const params = useSearchParams();
-  const query = useMyToday();
-  const scheduleUserId = useMe().data?.user.id;
+  const me = useMe();
+  const canAppointments = me.data !== undefined && can(me.data, 'appointment.view');
+  const query = useMyToday(canAppointments);
+  const scheduleUserId = me.data?.user.id;
   const ack = useAckAppointment();
   const [open, setOpen] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -65,7 +68,10 @@ export function MyDayPage() {
     router.replace(rest ? `/lich-cua-toi?${rest}` : '/lich-cua-toi');
   }, [data, fresh, param, params, router]);
 
-  if (query.error instanceof ApiError && query.error.status === 403) return <ForbiddenPage />;
+  if (me.isPending) return null;
+  if (!me.data || !can(me.data, 'shift.view')) return <ForbiddenPage />;
+  if (canAppointments && query.error instanceof ApiError && query.error.status === 403)
+    return <ForbiddenPage />;
 
   const onAck = (id: string) => {
     setMessage(null);
@@ -146,7 +152,7 @@ export function MyDayPage() {
   return (
     <main className="mx-auto flex w-full max-w-xl flex-col gap-4 p-4">
       <h1 className="text-xl font-semibold">{t('title')}</h1>
-      {data ? (
+      {canAppointments && data ? (
         <p className="text-sm text-muted-foreground">
           {dateLabel.format(new Date(`${data.date}T00:00:00+07:00`))}
         </p>
@@ -156,8 +162,11 @@ export function MyDayPage() {
           {message}
         </Notice>
       ) : null}
-      {body}
-      {open ? <AppointmentSheet id={open} onClose={() => setOpen(null)} /> : null}
+      {canAppointments ? body : null}
+      {canAppointments && open ? (
+        <AppointmentSheet id={open} onClose={() => setOpen(null)} />
+      ) : null}
+      <MyScheduleSection me={me.data} />
     </main>
   );
 }

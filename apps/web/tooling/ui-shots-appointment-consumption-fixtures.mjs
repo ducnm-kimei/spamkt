@@ -18,6 +18,7 @@ export const MY_DAY_CONSUMPTION_FIXTURE_PATTERNS = [
   ...CONSUMPTION_FIXTURE_PATTERNS,
   '**/api/me',
   '**/api/me/today',
+  '**/api/me/schedule**',
 ];
 
 /** Dedicated consume-only actor and own-schedule provenance; never used by the detail fixture.
@@ -49,6 +50,7 @@ export function myDayConsumptionFixture(path, method) {
       },
     };
   }
+  if (url.pathname === '/api/me/schedule') return { status: 200, body: { days: [], timeOff: [] } };
   if (url.pathname === '/api/me/today')
     return {
       status: 200,
