@@ -4,6 +4,8 @@ Brief: §10, §7 (segment) · Story: US-CMP-01…16 · Vai trò: Chủ sở hữ
 
 **Chuẩn hình ảnh:** `docs/design/demo/src/pages/Campaigns.tsx` (đầu trang có eyebrow "CHĂM SÓC ĐÚNG LÚC, GẮN KẾT DÀI LÂU", dải thông báo "Chỉ gửi cho khách có trong CRM…", tab loại, lưới thẻ hai cột, hộp thoại tạo theo bước, mục "Hàng rào an toàn" chỉ đọc); khung chung `app-shell.md`. Khác demo (theo story, không theo demo): thẻ không có "Đã xem"/"Phản hồi"/"Đặt lịch" (S7, Q-33); tab Theo sự kiện/Drip/Tái kích hoạt hiện "Sắp có"; bước "Loại chiến dịch" chỉ chọn được Broadcast; hàng rào là danh sách chỉ đọc (không ô tích); thêm bước chọn cơ sở + tài khoản Zalo và trạng thái Chờ duyệt.
 
+**Cập nhật S17 (10/12/2026):** "Tạo campaign" mở màn **chọn mẫu** trước (5 mẫu cố định: Ưu đãi gửi một lần, Cảm ơn sau dịch vụ, Chúc mừng sinh nhật, Chào khách mới, Mời quay lại; hoặc "Tự tạo từ đầu"). Wizard còn **5 bước**: bước "Hàng rào" gộp vào Xác nhận (mục thu gọn). Bước Đối tượng của campaign gửi một lần có nút nhóm dựng sẵn (Tất cả, VIP, Thân thiết). Nhãn hiển thị: Broadcast → "Gửi một lần", Drip → "Chuỗi tin", Segment → "Nhóm khách" (ở bước chọn). Chi tiết: `docs/plan/tasks/S17.md`.
+
 **Route:** danh sách `/campaign?loai=tat-ca|broadcast|su-kien|drip|tai-kich-hoat&trang-thai=…`; chi tiết `/campaign/<id>`; người nhận `/campaign/<id>?tab=nguoi-nhan`; tạo `/campaign/moi` (hộp thoại trên PC, trang riêng trên mobile); segment `/campaign/segment`; cài đặt `/cai-dat/campaign`. Bộ chọn cơ sở ở topbar chỉ lọc trong phạm vi được cấp.
 
 ## Danh sách (PC)

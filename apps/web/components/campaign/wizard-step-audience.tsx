@@ -2,7 +2,7 @@
 // S6-13e: wizard step 2. A segment of the chosen branch (or tenant-wide) and its preview from the
 // chosen Zalo account; the server computes every count.
 import Link from 'next/link';
-import { useId, type Dispatch, type ReactNode } from 'react';
+import { useId, useState, type Dispatch, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SegmentPreviewDto } from '@spamkt/shared';
 import { Button } from '@/components/ui/button';
@@ -10,7 +10,8 @@ import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { Me } from '@/lib/auth/use-me';
 import { useCampaignErrorText } from '@/lib/campaign/errors';
-import { useSegmentList } from '@/lib/campaign/segment-queries';
+import { AUDIENCE_PRESETS, findAudienceSegment } from '@/lib/campaign/presets';
+import { useCreateSegment, useSegmentList } from '@/lib/campaign/segment-queries';
 import type { WizardAction, WizardDraft, WizardError } from '@/lib/campaign/wizard';
 import { SEGMENT_SELECT } from './segment-filter-fields';
 import { SegmentPreview } from './segment-preview';
@@ -42,6 +43,27 @@ export function WizardStepAudience({
     .flatMap((page) => page.items)
     .filter((s) => s.branchId === draft.branchId || s.branchId === null);
   const chosen = usable.find((s) => s.id === draft.segmentId);
+  const createSegment = useCreateSegment();
+  const [pickError, setPickError] = useState<unknown>(null);
+  // S17-02: ready-made audiences exist for a one-off send only; the others take their audience
+  // from the trigger. Find the branch's saved segment, else create it once.
+  const showPresets = draft.continuous === undefined && list.isSuccess && !list.isError;
+  const pickPreset = async (preset: (typeof AUDIENCE_PRESETS)[number]) => {
+    if (createSegment.isPending) return;
+    setPickError(null);
+    const existing = findAudienceSegment(usable, preset.name, draft.branchId);
+    if (existing) return dispatch({ type: 'set', patch: { segmentId: existing.id } });
+    try {
+      const made = await createSegment.mutateAsync({
+        name: preset.name,
+        branchId: draft.branchId,
+        filter: preset.filter,
+      });
+      dispatch({ type: 'set', patch: { segmentId: made.id } });
+    } catch (error: unknown) {
+      setPickError(error);
+    }
+  };
 
   let field: ReactNode;
   if (list.isPending) field = <Skeleton className="h-11" />;
@@ -81,6 +103,32 @@ export function WizardStepAudience({
 
   return (
     <div className="flex flex-col gap-4">
+      {showPresets ? (
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-1 text-sm font-medium text-ink">
+            {t('wizard.audienceQuestion')}
+          </legend>
+          <div className="flex flex-wrap gap-2">
+            {AUDIENCE_PRESETS.map((preset) => (
+              <Button
+                key={preset.key}
+                variant={chosen?.name === preset.name ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={chosen?.name === preset.name}
+                aria-disabled={createSegment.isPending || undefined}
+                onClick={() => void pickPreset(preset)}
+              >
+                {preset.name}
+              </Button>
+            ))}
+          </div>
+          {pickError !== null ? (
+            <Notice tone="danger" live>
+              {errorText(pickError)}
+            </Notice>
+          ) : null}
+        </fieldset>
+      ) : null}
       {field}
       <FieldError id={`${id}-error`} show={invalid} text={t('wizard.errors.segment')} />
       <div className="flex flex-wrap items-center gap-2">

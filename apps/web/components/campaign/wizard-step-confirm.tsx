@@ -9,7 +9,9 @@ import { branchNameOf, formatCampaignTime } from '@/lib/campaign/model';
 import { accountOptions } from '@/lib/campaign/preview';
 import { useSegmentList } from '@/lib/campaign/segment-queries';
 import { previewMessage, type WizardDraft } from '@/lib/campaign/wizard';
+import type { CampaignDraft } from '@/lib/campaign/settings';
 import { useChannelHealth } from '@/lib/channel/queries';
+import { WizardStepGuardrails } from './wizard-step-guardrails';
 
 export function WizardStepConfirm({
   me,
@@ -20,6 +22,8 @@ export function WizardStepConfirm({
   audienceCount,
   branchName,
   nowMs = Date.now(),
+  rules,
+  rulesAreDefault = false,
 }: Readonly<{
   me: Me;
   draft: WizardDraft;
@@ -29,6 +33,8 @@ export function WizardStepConfirm({
   audienceCount?: number | null;
   branchName?: string;
   nowMs?: number;
+  rules?: CampaignDraft;
+  rulesAreDefault?: boolean;
 }>) {
   const t = useTranslations('campaign');
   const id = useId();
@@ -135,6 +141,20 @@ export function WizardStepConfirm({
         </section>
       )}
       <p className="text-sm text-ink-muted">{t('wizard.priorityNote')}</p>
+      {rules ? (
+        <details className="rounded-lg border border-line px-4 py-3">
+          <summary className="cursor-pointer text-sm font-medium text-ink">
+            {t('wizard.steps.guardrails')}
+          </summary>
+          <div className="mt-3">
+            <WizardStepGuardrails
+              rules={rules}
+              isDefault={rulesAreDefault}
+              continuous={draft.continuous !== undefined}
+            />
+          </div>
+        </details>
+      ) : null}
     </div>
   );
 }

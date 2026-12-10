@@ -544,12 +544,43 @@
     "title": "Campaign chăm sóc",
     "subtitle": "Những lời quan tâm được gửi đi một cách có trách nhiệm.",
     "notice": "Chỉ gửi cho khách có trong CRM. Mọi tin đều qua hàng đợi theo tài khoản Zalo.",
+    "presets": {
+      "back": "Campaign",
+      "title": "Bạn muốn chăm sóc khách thế nào?",
+      "subtitle": "Chọn một mẫu có sẵn, chỉ cần xem lại lời nhắn rồi bật. Mọi thứ đều sửa được.",
+      "use": "Dùng mẫu này",
+      "useAria": "Dùng mẫu {name}",
+      "custom": "Tự tạo từ đầu",
+      "customHint": "Cần kịch bản riêng? Tự chọn loại, nhóm khách và lịch gửi.",
+      "items": {
+        "promo": {
+          "title": "Ưu đãi gửi một lần",
+          "hint": "Gửi lời mời hoặc ưu đãi cho một nhóm khách vào giờ bạn chọn."
+        },
+        "thankYou": {
+          "title": "Cảm ơn sau dịch vụ",
+          "hint": "Tự nhắn hỏi thăm khách 1 ngày sau khi làm xong dịch vụ."
+        },
+        "birthday": {
+          "title": "Chúc mừng sinh nhật",
+          "hint": "Tự gửi lời chúc vào đúng ngày sinh nhật của khách."
+        },
+        "welcome": {
+          "title": "Chào khách mới",
+          "hint": "Hai tin chào khách mới: ngay sau khi kết nối và sau 3 ngày."
+        },
+        "winBack": {
+          "title": "Mời quay lại",
+          "hint": "Tự nhắn những khách đã 60 ngày chưa quay lại."
+        }
+      }
+    },
     "kinds": {
       "label": "Loại campaign",
       "all": "Tất cả",
-      "broadcast": "Broadcast",
+      "broadcast": "Gửi một lần",
       "event": "Theo sự kiện",
-      "drip": "Drip",
+      "drip": "Chuỗi tin",
       "reactivation": "Tái kích hoạt",
       "soon": "Sắp có"
     },
@@ -797,6 +828,7 @@
       "next": "Tiếp tục",
       "cancel": "Hủy",
       "name": "Tên campaign",
+      "audienceQuestion": "Gửi cho ai?",
       "kindHint": {
         "broadcast": "Gửi một lần cho một nhóm khách",
         "event": "Gửi sau một sự kiện, ví dụ hoàn thành dịch vụ",
@@ -829,8 +861,8 @@
       "noAccount": "Cơ sở này chưa có tài khoản Zalo kết nối.",
       "connect": "Kết nối Zalo",
       "noChannelView": "Cần quyền xem Kênh Zalo để chọn tài khoản gửi.",
-      "segment": "Segment",
-      "segmentPlaceholder": "Chọn segment",
+      "segment": "Nhóm khách",
+      "segmentPlaceholder": "Chọn nhóm khách",
       "segmentNone": "Không thu hẹp",
       "newSegment": "Tạo segment mới (mở tab mới)",
       "moreSegments": "Tải thêm segment",

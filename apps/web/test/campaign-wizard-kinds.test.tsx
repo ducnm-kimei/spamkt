@@ -146,10 +146,10 @@ describe('campaign wizard kinds and triggers', () => {
   it('enables only available kinds and marks the remaining kinds as coming soon', () => {
     setup();
     renderScreen(<CampaignWizard me={owner} />);
-    expect(radio('Broadcast').checked).toBe(true);
-    expect(radio('Broadcast').disabled).toBe(false);
+    expect(radio('Gửi một lần').checked).toBe(true);
+    expect(radio('Gửi một lần').disabled).toBe(false);
     expect(radio('Theo sự kiện').disabled).toBe(false);
-    expect(radio('Drip').disabled).toBe(false);
+    expect(radio('Chuỗi tin').disabled).toBe(false);
     expect(radio('Tái kích hoạt · Sắp có').disabled).toBe(true);
   });
 
@@ -158,7 +158,7 @@ describe('campaign wizard kinds and triggers', () => {
     else flags.triggers.clear();
     setup();
     renderScreen(<CampaignWizard me={owner} />);
-    for (const name of ['Theo sự kiện', 'Drip', 'Tái kích hoạt']) {
+    for (const name of ['Theo sự kiện', 'Chuỗi tin', 'Tái kích hoạt']) {
       expect(radio(`${name} · Sắp có`).disabled).toBe(true);
     }
     expect(screen.queryByRole('group', { name: 'Kích hoạt' })).toBeNull();
@@ -180,7 +180,7 @@ describe('campaign wizard kinds and triggers', () => {
     ).toBe(true);
     expect(within(select).queryByRole('option', { name: /Vào segment/ })).toBeNull();
     expect(allServices().checked).toBe(true);
-    await userEvent.click(radio('Drip'));
+    await userEvent.click(radio('Chuỗi tin'));
     expect(
       screen.getByRole<HTMLOptionElement>('option', { name: 'Vào segment · Sắp có' }).disabled,
     ).toBe(true);
@@ -270,10 +270,10 @@ describe('campaign wizard kinds and triggers', () => {
   it('changes the controlled radio with ArrowDown', async () => {
     setup();
     renderScreen(<CampaignWizard me={owner} />);
-    radio('Broadcast').focus();
+    radio('Gửi một lần').focus();
     await userEvent.keyboard('{ArrowDown}');
     expect(radio('Theo sự kiện').checked).toBe(true);
-    expect(radio('Broadcast').checked).toBe(false);
+    expect(radio('Gửi một lần').checked).toBe(false);
     expect(document.activeElement).toBe(radio('Theo sự kiện'));
     expect(screen.getByRole('group', { name: 'Kích hoạt' })).toBeTruthy();
   });

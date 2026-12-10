@@ -63,7 +63,6 @@ import { WizardStepContent } from './wizard-step-content';
 import { WizardStepConfirm } from './wizard-step-confirm';
 import { WizardStepEndDate } from './wizard-step-end-date';
 import { WizardStepEligibility } from './wizard-step-eligibility';
-import { WizardStepGuardrails } from './wizard-step-guardrails';
 import { WizardStepSchedule } from './wizard-step-schedule';
 import { WizardStepSequence } from './wizard-step-sequence';
 
@@ -76,10 +75,14 @@ const startedTyping = (s: WizardStep, d: WizardDraft) =>
   (s === 'lich' &&
     (d.continuous ? d.continuous.endDate !== '' : d.startDate !== '' || d.startTime !== ''));
 
-export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Campaign }>) {
+export function CampaignWizard({
+  me,
+  initial,
+  start,
+}: Readonly<{ me: Me; initial?: Campaign; start?: WizardDraft }>) {
   const t = useTranslations('campaign.wizard');
   const [draft, dispatchDraft] = useReducer(wizardReducer, initial, (c) =>
-    c ? draftFromCampaign(c) : emptyWizardDraft(campaignBranches(me)[0]?.id ?? ''),
+    c ? draftFromCampaign(c) : (start ?? emptyWizardDraft(campaignBranches(me)[0]?.id ?? '')),
   );
   const [step, setStep] = useState<WizardStep>('loai');
   const [shown, setShown] = useState<ReadonlySet<WizardStep>>(new Set());
@@ -404,13 +407,6 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               />
             )
           ) : null}
-          {step === 'hang-rao' ? (
-            <WizardStepGuardrails
-              rules={settings.data ?? CAMPAIGN_SETTINGS_DEFAULTS}
-              isDefault={!settings.data || !canReadSettings || settings.isError}
-              continuous={draft.continuous !== undefined}
-            />
-          ) : null}
           {step === 'xac-nhan' ? (
             <WizardStepConfirm
               me={me}
@@ -419,6 +415,8 @@ export function CampaignWizard({ me, initial }: Readonly<{ me: Me; initial?: Cam
               audienceCount={audienceCount}
               branchName={branchName}
               nowMs={ctx.nowMs}
+              rules={settings.data ?? CAMPAIGN_SETTINGS_DEFAULTS}
+              rulesAreDefault={!settings.data || !canReadSettings || settings.isError}
               startsAt={startsAtIso(draft.startDate, draft.startTime)}
               message={previewMessage(draft.template, {
                 customerName: preview?.sample?.[0]?.name ?? null,

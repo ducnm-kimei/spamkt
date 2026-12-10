@@ -9,11 +9,14 @@ import { ForbiddenPage, NotFoundPage } from '@/components/app/status-page';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
+import { CampaignPresetPicker } from '@/components/campaign/campaign-preset-picker';
 import { CampaignWizard } from '@/components/campaign/campaign-wizard';
 import { ApiError } from '@/lib/api/client';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { canEdit, type Campaign } from '@/lib/campaign/model';
+import { draftFromPreset, type CampaignPresetKey } from '@/lib/campaign/presets';
 import { useCampaign } from '@/lib/campaign/queries';
+import { campaignBranches, emptyWizardDraft, type WizardDraft } from '@/lib/campaign/wizard';
 
 export default function Page() {
   return (
@@ -39,8 +42,26 @@ function CampaignPage() {
   const allowed = !!me.data && can(me.data, 'campaign.create');
   if (me.isPending) return null;
   if (!allowed || !me.data) return <ForbiddenPage />;
-  if (!id) return <CampaignWizard me={me.data} />;
+  if (!id) return <NewCampaign me={me.data} />;
   return <EditCampaign key={id} id={id} me={me.data} />;
+}
+
+function NewCampaign({ me }: Readonly<{ me: Me }>) {
+  const [start, setStart] = useState<WizardDraft | null>(null);
+  if (start === null)
+    return (
+      <CampaignPresetPicker
+        onPick={(key: CampaignPresetKey | 'custom') => {
+          const branchId = campaignBranches(me)[0]?.id ?? '';
+          setStart(
+            key === 'custom'
+              ? emptyWizardDraft(branchId)
+              : draftFromPreset(key, branchId, Date.now()),
+          );
+        }}
+      />
+    );
+  return <CampaignWizard me={me} start={start} />;
 }
 
 function EditCampaign({ id, me }: Readonly<{ id: string; me: Me }>) {

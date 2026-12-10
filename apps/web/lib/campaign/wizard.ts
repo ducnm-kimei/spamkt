@@ -29,24 +29,16 @@ import {
 } from './continuous';
 import type { Campaign } from './model';
 
-export const WIZARD_STEPS = [
-  'loai',
-  'doi-tuong',
-  'noi-dung',
-  'lich',
-  'hang-rao',
-  'xac-nhan',
-] as const;
+export const WIZARD_STEPS = ['loai', 'doi-tuong', 'noi-dung', 'lich', 'xac-nhan'] as const;
 export type WizardStep = (typeof WIZARD_STEPS)[number];
 export const STEP_LABEL: Record<
   WizardStep,
-  'type' | 'audience' | 'content' | 'schedule' | 'guardrails' | 'confirm'
+  'type' | 'audience' | 'content' | 'schedule' | 'confirm'
 > = {
   loai: 'type',
   'doi-tuong': 'audience',
   'noi-dung': 'content',
   lich: 'schedule',
-  'hang-rao': 'guardrails',
   'xac-nhan': 'confirm',
 };
 
@@ -253,7 +245,6 @@ export function stepErrors(step: WizardStep, d: WizardDraft, ctx: WizardContext)
       if (!isInSendWindow(ms, ctx.window.start, ctx.window.end)) return ['startOutsideWindow'];
       return [];
     }
-    case 'hang-rao':
     case 'xac-nhan':
       return [];
   }

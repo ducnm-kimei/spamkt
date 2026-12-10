@@ -154,7 +154,7 @@ async function next() {
 }
 async function toContent(kind: 'event' | 'drip') {
   await userEvent.click(
-    screen.getByRole('radio', { name: kind === 'drip' ? 'Drip' : 'Theo sự kiện' }),
+    screen.getByRole('radio', { name: kind === 'drip' ? 'Chuỗi tin' : 'Theo sự kiện' }),
   );
   await userEvent.selectOptions(await screen.findByLabelText('Tài khoản Zalo gửi'), ACCOUNT);
   await userEvent.type(screen.getByLabelText('Tên campaign'), `${NAME}{Enter}`);
@@ -303,7 +303,7 @@ describe('continuous campaign content, end date and saving', () => {
     await toEnd('drip');
     fill(screen.getByLabelText('Ngày kết thúc'), END);
     await next();
-    await heading('Hàng rào an toàn');
+    await heading('Xác nhận');
     const list = screen.getByRole('list', { name: 'Hàng rào an toàn' });
     const items = within(list).getAllByRole('listitem');
     expect(items).toHaveLength(10);

@@ -151,8 +151,6 @@ async function confirmFromAudience() {
   await heading('Lịch gửi');
   fireEvent.change(screen.getByLabelText('Ngày kết thúc'), { target: { value: '2027-02-25' } });
   await next();
-  await heading('Hàng rào an toàn');
-  await next();
   await heading('Xác nhận');
 }
 const summaryValue = (name: string) =>
@@ -180,11 +178,11 @@ describe('continuous campaign audience', () => {
     expect(
       screen
         .getAllByRole('listitem')
-        .slice(6)
+        .slice(5)
         .map((li) => li.textContent),
     ).toEqual(['Không nhận campaign 20', 'Đủ số tin trong 7 ngày 5']);
     expect(screen.queryByText(/Ví dụ khách:/)).toBeNull();
-    await userEvent.selectOptions(screen.getByLabelText('Segment'), uid(50));
+    await userEvent.selectOptions(screen.getByLabelText('Nhóm khách'), uid(50));
     await screen.findByText('Đủ điều kiện 125 · Còn lại sau loại trừ an toàn 100');
     await vi.waitFor(() => expect(previewCalls(calls).at(-1)?.body.segmentId).toBe(uid(50)));
   });
@@ -247,14 +245,14 @@ describe('continuous campaign audience', () => {
   it('requires a segment for segment-entry and posts the drip body once selected', async () => {
     const calls = setup();
     renderScreen(<CampaignWizard me={owner} />);
-    await audience('Drip', 'segment_entry');
+    await audience('Chuỗi tin', 'segment_entry');
     expect(
       screen.getByText('Nhập đủ thông tin kích hoạt (và chọn segment nếu cần) để xem số khách.'),
     ).toBeTruthy();
     await next();
     expect(screen.getByRole('alert').textContent).toBe('Chọn segment.');
     expect(previewCalls(calls)).toEqual([]);
-    await userEvent.selectOptions(await screen.findByLabelText('Segment'), uid(50));
+    await userEvent.selectOptions(await screen.findByLabelText('Nhóm khách'), uid(50));
     await screen.findByText('Đủ điều kiện 125 · Còn lại sau loại trừ an toàn 100');
     expect(previewCalls(calls)[0]?.body).toEqual({
       kind: 'drip',
@@ -330,13 +328,13 @@ describe('continuous confirmation and server errors', () => {
   ] as const)('creates then %s confirms with fake-customer bubbles', async (me, label, action) => {
     const calls = setup();
     renderScreen(<CampaignWizard me={me} />);
-    await audience('Drip', 'segment_entry');
-    await userEvent.selectOptions(await screen.findByLabelText('Segment'), uid(50));
+    await audience('Chuỗi tin', 'segment_entry');
+    await userEvent.selectOptions(await screen.findByLabelText('Nhóm khách'), uid(50));
     await screen.findByText('Đủ điều kiện 125 · Còn lại sau loại trừ an toàn 100');
     await confirmFromAudience();
     for (const [key, value] of [
       ['Tên', 'Chăm sóc liên tục'],
-      ['Loại', 'Drip'],
+      ['Loại', 'Chuỗi tin'],
       ['Cơ sở', 'Cơ sở Q1'],
       ['Zalo gửi', 'Zalo Q1'],
       ['Kích hoạt', 'Vào segment'],
@@ -455,7 +453,7 @@ describe('continuous confirmation and server errors', () => {
     await userEvent.click(screen.getByRole('radio', { name: 'Theo sự kiện' }));
     fireEvent.change(screen.getByLabelText('Tên campaign'), { target: { value: 'Bàn phím' } });
     await userEvent.selectOptions(await screen.findByLabelText('Tài khoản Zalo gửi'), ACCOUNT);
-    for (const name of ['Đối tượng', 'Nội dung', 'Lịch gửi', 'Hàng rào an toàn', 'Xác nhận']) {
+    for (const name of ['Đối tượng', 'Nội dung', 'Lịch gửi', 'Xác nhận']) {
       if (screen.queryByLabelText('Nội dung tin nhắn'))
         fireEvent.change(screen.getByLabelText('Nội dung tin nhắn'), {
           target: { value: 'Chào {ten_khach}' },

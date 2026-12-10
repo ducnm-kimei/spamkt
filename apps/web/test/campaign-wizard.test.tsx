@@ -146,7 +146,7 @@ const next = async () => {
 async function toContent() {
   await toAudience();
   await screen.findByRole('option', { name: 'Khách Q1' });
-  await userEvent.selectOptions(await select('Segment'), uid(50));
+  await userEvent.selectOptions(await select('Nhóm khách'), uid(50));
   await screen.findByText('312 khách phù hợp sau loại trừ an toàn');
   await next();
   await heading('Nội dung');
@@ -179,24 +179,25 @@ describe('campaign wizard', () => {
       '2. Đối tượng',
       '3. Nội dung',
       '4. Lịch gửi',
-      '5. Hàng rào an toàn',
-      '6. Xác nhận',
+      '5. Xác nhận',
     ]);
     expect(items[0]?.getAttribute('aria-current')).toBe('step');
     expect(items[1]?.getAttribute('aria-current')).toBeNull();
-    expect(screen.getByText('Bước 1/6 · Loại & nơi gửi')).toBeTruthy();
+    expect(screen.getByText('Bước 1/5 · Loại & nơi gửi')).toBeTruthy();
   });
 
   it('defaults to broadcast and enables continuous kinds with an available producer', async () => {
     setup();
     const view = renderScreen(<CampaignWizard me={owner} />);
-    expect((screen.getByRole('radio', { name: 'Broadcast' }) as HTMLInputElement).checked).toBe(
+    expect((screen.getByRole('radio', { name: 'Gửi một lần' }) as HTMLInputElement).checked).toBe(
       true,
     );
-    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Broadcast' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Gửi một lần' }).disabled).toBe(
+      false,
+    );
     for (const [kind, label] of [
       ['event', 'Theo sự kiện'],
-      ['drip', 'Drip'],
+      ['drip', 'Chuỗi tin'],
       ['reactivation', 'Tái kích hoạt'],
     ] as const) {
       const available = TRIGGERS_BY_KIND[kind].some((trigger) =>
@@ -227,7 +228,54 @@ describe('campaign wizard', () => {
     await userEvent.type(screen.getByLabelText('Tên campaign'), 'Tri ân{Enter}');
     const h2 = await heading('Đối tượng');
     expect(document.activeElement).toBe(h2);
-    expect(screen.getByText('Bước 2/6 · Đối tượng')).toBeTruthy();
+    expect(screen.getByText('Bước 2/5 · Đối tượng')).toBeTruthy();
+  });
+
+  async function toAudienceStep() {
+    await userEvent.selectOptions(await select('Tài khoản Zalo gửi'), Q1_ACCOUNT);
+    await userEvent.type(screen.getByLabelText('Tên campaign'), 'Tri ân{Enter}');
+    await heading('Đối tượng');
+  }
+
+  it('creates the ready-made audience segment once when the branch has none', async () => {
+    const calls = mockApi((c) => {
+      if (c.path === '/channel-accounts/health') return json(health);
+      if (c.path === '/segments' && c.method === 'GET') return json(segments);
+      if (c.path === '/segments' && c.method === 'POST')
+        return json(segment(60, 'Khách VIP', uid(2)), 201);
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={owner} />);
+    await toAudienceStep();
+    await userEvent.click(await screen.findByRole('button', { name: 'Khách VIP' }));
+    await vi.waitFor(() =>
+      expect(
+        calls.filter((c) => c.path === '/segments' && c.method === 'POST').map((c) => c.body),
+      ).toEqual([
+        {
+          name: 'Khách VIP',
+          branchId: uid(2),
+          filterVersion: 1,
+          filter: { tiers: ['vip'] },
+        },
+      ]),
+    );
+  });
+
+  it('reuses the branch segment of a ready-made audience instead of creating one', async () => {
+    const calls = mockApi((c) => {
+      if (c.path === '/channel-accounts/health') return json(health);
+      if (c.path === '/segments' && c.method === 'GET')
+        return json({ items: [segment(61, 'Tất cả khách', uid(2))], nextCursor: null });
+      return undefined;
+    });
+    renderScreen(<CampaignWizard me={owner} />);
+    await toAudienceStep();
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả khách' }));
+    expect(
+      (await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Nhóm khách' })).value,
+    ).toBe(uid(61));
+    expect(calls.filter((c) => c.path === '/segments' && c.method === 'POST')).toHaveLength(0);
   });
 
   it('limits a branch manager to their branch', async () => {
@@ -261,7 +309,7 @@ describe('campaign wizard', () => {
     await toAudience();
     await screen.findByRole('option', { name: 'Khách Q1' });
     expect(
-      [...(await select('Segment')).options]
+      [...(await select('Nhóm khách')).options]
         .filter((o) => o.value !== '')
         .map((o) => o.textContent),
     ).toEqual(['Khách Q1', 'Khách VIP · Toàn spa']);
@@ -275,7 +323,7 @@ describe('campaign wizard', () => {
     renderScreen(<CampaignWizard me={owner} />);
     await toAudience();
     await screen.findByRole('option', { name: 'Khách Q1' });
-    await userEvent.selectOptions(await select('Segment'), uid(50));
+    await userEvent.selectOptions(await select('Nhóm khách'), uid(50));
     expect(await screen.findByText('312 khách phù hợp sau loại trừ an toàn')).toBeTruthy();
     expect(posts(calls)).toHaveLength(1);
     expect(posts(calls)[0]?.body).toEqual({ channelAccountId: Q1_ACCOUNT, segmentId: uid(50) });
@@ -286,7 +334,7 @@ describe('campaign wizard', () => {
     renderScreen(<CampaignWizard me={owner} />);
     await toAudience();
     await screen.findByRole('option', { name: 'Khách Q1' });
-    await userEvent.selectOptions(await select('Segment'), uid(50));
+    await userEvent.selectOptions(await select('Nhóm khách'), uid(50));
     await userEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
     await userEvent.selectOptions(await select('Cơ sở'), uid(3));
     await userEvent.selectOptions(await select('Cơ sở'), uid(2));
@@ -295,7 +343,7 @@ describe('campaign wizard', () => {
     await next();
     await heading('Đối tượng');
     await screen.findByRole('option', { name: 'Khách Q1' });
-    expect((await select('Segment')).value).toBe('');
+    expect((await select('Nhóm khách')).value).toBe('');
   });
 
   it('goes back to step 1 with the name kept and the heading focused', async () => {
@@ -770,12 +818,10 @@ async function toGuardrails() {
   await toSchedule();
   await fillSchedule();
   await next();
-  await heading('Hàng rào an toàn');
+  await heading('Xác nhận');
 }
 async function toConfirm() {
   await toGuardrails();
-  await next();
-  await heading('Xác nhận');
 }
 
 describe('campaign wizard: guardrails and confirmation', () => {
@@ -844,7 +890,6 @@ describe('campaign wizard: guardrails and confirmation', () => {
     await next();
     await fillSchedule();
     await next();
-    await next();
     await heading('Xác nhận');
     const definitions = screen.getAllByRole('definition');
     const entries = screen
@@ -852,7 +897,7 @@ describe('campaign wizard: guardrails and confirmation', () => {
       .map((term, i) => [term.textContent, definitions[i]?.textContent]);
     expect(entries).toEqual([
       ['Tên', 'Tri ân tháng 11'],
-      ['Loại', 'Broadcast'],
+      ['Loại', 'Gửi một lần'],
       ['Cơ sở', 'Cơ sở Q1'],
       ['Zalo gửi', 'Zalo Q1'],
       ['Segment', 'Khách Q1'],
@@ -882,7 +927,7 @@ describe('campaign wizard: guardrails and confirmation', () => {
     renderScreen(<CampaignWizard me={manager} />);
     await toSchedule();
     await userEvent.click(screen.getByRole('button', { name: '2. Đối tượng' }));
-    await userEvent.selectOptions(await select('Segment'), uid(52));
+    await userEvent.selectOptions(await select('Nhóm khách'), uid(52));
     await screen.findByText('Segment đã lưu trữ, chọn segment khác.');
     await next();
     await heading('Nội dung');
@@ -890,7 +935,6 @@ describe('campaign wizard: guardrails and confirmation', () => {
     expect(screen.queryByText(/Ngọc Anh/)).toBeNull();
     await next();
     await fillSchedule();
-    await next();
     await next();
     await heading('Xác nhận');
     const definitions = screen.getAllByRole('definition');
@@ -948,7 +992,7 @@ describe('campaign wizard: guardrails and confirmation', () => {
     );
     expect(screen.getAllByRole('definition').map((item) => item.textContent)).toEqual([
       '',
-      'Broadcast',
+      'Gửi một lần',
       '—',
       '—',
       'Cached segment',
@@ -981,7 +1025,6 @@ describe('campaign wizard: guardrails and confirmation', () => {
       if (edited) {
         await userEvent.click(screen.getByRole('button', { name: '3. Nội dung' }));
         fill('Chào {ten_khach}!');
-        await next();
         await next();
         await next();
       }
@@ -1061,7 +1104,6 @@ describe('campaign wizard: guardrails and confirmation', () => {
     await next();
     await fillSchedule();
     await next();
-    await next();
     await userEvent.click(confirmButton());
     await screen.findByText('New server content');
     expect(screen.getByText(CONFLICT)).toBeTruthy();
@@ -1082,7 +1124,6 @@ describe('campaign wizard: guardrails and confirmation', () => {
       name: '',
     }));
     await fillSchedule();
-    await next();
     await next();
     await userEvent.click(confirmButton());
     await heading('Loại & nơi gửi');
@@ -1154,45 +1195,12 @@ describe('campaign wizard: guardrails and confirmation', () => {
     expect(saves(calls).map((c) => c.method)).toEqual(['POST', 'POST']);
   });
 
-  it.each([manager, owner])('does not confirm after a double click on step 5', async (me) => {
-    const calls = setupConfirm();
-    renderScreen(<CampaignWizard me={me} />);
-    await toGuardrails();
-    const before = calls.length;
-    await userEvent.dblClick(screen.getByRole('button', { name: 'Tiếp tục' }));
-    await heading('Xác nhận');
-    expect(
-      calls.slice(before).filter((c) => c.method === 'POST' || c.method === 'PATCH'),
-    ).toHaveLength(0);
-    expect(saves(calls)).toHaveLength(0);
-    expect(push).not.toHaveBeenCalled();
-  });
-
-  it('does not skip step 5 on rapid forward taps with detail 1', async () => {
-    const calls = setupConfirm();
-    renderScreen(<CampaignWizard me={manager} />);
-    await toSchedule();
-    await fillSchedule();
-    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
-    await heading('Hàng rào an toàn');
-    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
-    expect(screen.getByRole('heading', { level: 2, name: 'Hàng rào an toàn' })).toBeTruthy();
-    vi.advanceTimersByTime(499);
-    fireEvent.submit(screen.getByRole('button', { name: 'Tiếp tục' }).closest('form')!);
-    expect(screen.getByRole('heading', { level: 2, name: 'Hàng rào an toàn' })).toBeTruthy();
-    vi.advanceTimersByTime(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
-    await heading('Xác nhận');
-    expect(saves(calls)).toHaveLength(0);
-  });
-
   it.each(['click', 'keyboard'])(
     'ignores confirm for 500 ms after entering the step, then accepts %s',
     async (input) => {
       const calls = setupConfirm();
       renderScreen(<CampaignWizard me={manager} />);
       await toGuardrails();
-      fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
       await heading('Xác nhận');
       fireEvent.click(confirmButton(), { detail: 1 });
       vi.advanceTimersByTime(499);
@@ -1214,7 +1222,6 @@ describe('campaign wizard: guardrails and confirmation', () => {
     const calls = setupConfirm();
     renderScreen(<CampaignWizard me={manager} />);
     await toGuardrails();
-    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }), { detail: 1 });
     await heading('Xác nhận');
     await userEvent.click(saveButton());
     await screen.findByText('Đã lưu nháp.');
@@ -1293,7 +1300,7 @@ describe('campaign wizard: guardrails and confirmation', () => {
     const back = screen.getByRole('button', { name: 'Quay lại' });
     await vi.waitFor(() => expect(back.getAttribute('aria-disabled')).not.toBe('true'));
     await userEvent.click(back);
-    await heading('Hàng rào an toàn');
+    await heading('Lịch gửi');
     await userEvent.click(screen.getByRole('button', { name: '3. Nội dung' }));
     await heading('Nội dung');
     expect(push).not.toHaveBeenCalled();
@@ -1337,7 +1344,6 @@ describe('campaign wizard: guardrails and confirmation', () => {
     });
     expect(saves(calls).map((c) => c.method)).toEqual(['POST']);
     expect(textarea().value).toBe('New visible content');
-    await next();
     await next();
     await next();
     await userEvent.click(confirmButton());
@@ -1418,8 +1424,6 @@ async function editedConfirm(template?: string) {
   expect(screen.getByLabelText<HTMLInputElement>('Ngày bắt đầu').value).toBe('2026-12-02');
   expect((await select('Giờ bắt đầu (giờ Việt Nam)')).value).toBe('09:00');
   await next();
-  await heading('Hàng rào an toàn');
-  await next();
   await heading('Xác nhận');
 }
 
@@ -1440,7 +1444,7 @@ describe('campaign wizard: edit', () => {
     );
     await next();
     await screen.findByRole('option', { name: 'Khách Q1' });
-    expect((await select('Segment')).value).toBe(uid(50));
+    expect((await select('Nhóm khách')).value).toBe(uid(50));
     await next();
     expect(textarea().value).toBe('Chào {ten_khach}');
     expect(campaignWrites(calls)).toHaveLength(0);
@@ -1534,12 +1538,12 @@ describe('campaign wizard: edit', () => {
     await screen.findByRole('heading', { level: 1, name: 'Sửa campaign' });
     await next();
     await screen.findByRole('option', { name: 'Khách Q1' });
-    expect((await select('Segment')).value).toBe('');
+    expect((await select('Nhóm khách')).value).toBe('');
     await next();
     expect(screen.getByRole('heading', { level: 2, name: 'Đối tượng' })).toBeTruthy();
     expect(screen.getByText('Chọn segment.').closest('[role="alert"]')).toBeTruthy();
     expect(campaignWrites(calls)).toHaveLength(0);
-    await userEvent.selectOptions(await select('Segment'), uid(50));
+    await userEvent.selectOptions(await select('Nhóm khách'), uid(50));
     await next();
     await heading('Nội dung');
   });
@@ -1602,6 +1606,7 @@ describe('campaign wizard: edit', () => {
     const calls = setupEdit();
     search = '';
     renderScreen(<Page />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Tự tạo từ đầu' }));
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Tạo campaign chăm sóc' }),
     ).toBeTruthy();
@@ -1792,13 +1797,13 @@ describe('campaign wizard: saved segment lookup regressions', () => {
       secondPage.release(json({ items: [segment(50, 'Khách Q1', uid(2))], nextCursor: null })),
     );
     await screen.findByRole('option', { name: 'Khách Q1' });
-    expect((await select('Segment')).value).toBe(uid(50));
+    expect((await select('Nhóm khách')).value).toBe(uid(50));
     expect(
       calls
         .filter((c) => c.path === '/segments')
         .map((c) => new URLSearchParams(c.search).get('cursor')),
     ).toEqual([null, 'page-2']);
-    for (const label of ['Nội dung', 'Lịch gửi', 'Hàng rào an toàn', 'Xác nhận']) {
+    for (const label of ['Nội dung', 'Lịch gửi', 'Xác nhận']) {
       await next();
       await heading(label);
     }
@@ -1847,7 +1852,7 @@ describe('campaign wizard: saved segment lookup regressions', () => {
       expect(saveButton().getAttribute('aria-disabled')).not.toBe('true');
       await userEvent.click(saveButton());
       await screen.findByText('Đã lưu nháp.');
-      for (const label of ['Đối tượng', 'Nội dung', 'Lịch gửi', 'Hàng rào an toàn', 'Xác nhận']) {
+      for (const label of ['Đối tượng', 'Nội dung', 'Lịch gửi', 'Xác nhận']) {
         await next();
         await heading(label);
         expect(screen.queryByText('Chọn segment.')).toBeNull();
@@ -1888,7 +1893,7 @@ describe('campaign wizard: saved segment lookup regressions', () => {
     recovered = true;
     await userEvent.click(screen.getByRole('button', { name: 'Làm mới' }));
     await screen.findByRole('option', { name: 'Khách Q1' });
-    expect((await select('Segment')).value).toBe(uid(50));
+    expect((await select('Nhóm khách')).value).toBe(uid(50));
     expect(
       calls
         .filter((c) => c.path === '/segments')
