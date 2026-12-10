@@ -46,6 +46,32 @@ red() { # $1 stage, $2 log, $3 exit code
 
 GEN="$W/gen-$CODE.log"
 : > "$GEN"
+# LIGHT mode (COOK2_VERIFY_LIGHT=1, phase.sh's default since 10/12/2026: a phase is reviewed and merged, no Docker check):
+# only the steps that WRITE files the PR must carry, plus one guard. No make up, no app image build, no lint, no tests.
+#   make migrate  only when the diff touches a migration or the Drizzle schema: postgres alone, then the catalog gate.
+#                 A migration that does not apply would break every lane's and gate's migrate once on dev, and a merged
+#                 migration may not be edited (guard hook), so it is checked before review.
+#   make gen      OpenAPI spec + TS clients (committed; the task gate's gen-check fails without them)
+#   make fmt      Prettier (the task gate's lint checks the format)
+if [ "${COOK2_VERIFY_LIGHT:-0}" = 1 ]; then
+  base=$(git merge-base "origin/$COOK2_BASE" HEAD 2>/dev/null) || base=""
+  changed=$( { [ -n "$base" ] && git diff --name-only "$base"; git ls-files --others --exclude-standard; } )
+  if [ -z "$base" ] || printf '%s\n' "$changed" | grep -E '^apps/api/(db/|src/db/)' > /dev/null; then
+    if ! make migrate >> "$GEN" 2>&1; then
+      grep -q 'catalog-gate:' "$GEN" || red migrate "$GEN" 1
+      echo "catalog gate red: rebuilding database of $COMPOSE_PROJECT_NAME once"
+      docker compose down -v --remove-orphans >> "$GEN" 2>&1
+      make migrate >> "$GEN" 2>&1 || red migrate "$GEN" 1
+    fi
+    echo "migrate: ok"
+  fi
+  make gen >> "$GEN" 2>&1 || red gen "$GEN" 1
+  # Prettier needs no service: the tools container without Postgres/Redis/MinIO (TOOLS_NODEPS), so nothing else starts.
+  make fmt TOOLS='$(TOOLS_NODEPS)' > "$W/fmt-$CODE.log" 2>&1 || red fmt "$W/fmt-$CODE.log" 1
+  rm -f "$OUT"
+  echo "VERIFY: pass (light: gen, fmt$( [ -n "$base" ] && printf '%s\n' "$changed" | grep -qE '^apps/api/(db/|src/db/)' && echo ', migrate'))"
+  exit 0
+fi
 make up >> "$GEN" 2>&1 || red up "$GEN" 2
 if ! make migrate >> "$GEN" 2>&1; then
   # A migration edited before its PR merged leaves this stack's database out of step with the catalog

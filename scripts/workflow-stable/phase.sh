@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run one workflow-stable phase: Claude writes the code in a separate `claude -p` process (.claude/skills/workflow-stable/SKILL.md §6.3).
 # Three test levels (owner decision 10/12/2026): a PHASE (one PR) is written, reviewed and merged, with NO Docker check here
-# (no make up, no image build, no lint/test run); the TASK gate (task-gate.sh, light: gen-check, lint incl. format and
+# (no make up, no app image build, no lint/test run; only verify.sh's LIGHT mode, which writes the generated files and the
+# format the PR must carry: make gen, make fmt, and make migrate when a migration or the schema changed); the TASK gate (task-gate.sh, light: gen-check, lint incl. format and
 # typecheck, migrate + catalog gate, the task's Vitest, web-check) runs once after the task's last PR and closes the task;
 # the SPRINT gate (sprint-gate.sh) alone builds images and runs the full suite and the E2E.
 #
@@ -14,14 +15,14 @@
 #    origin/<base> or the given base ref). Never resets or rebases an existing branch.
 # 2. One fresh `claude -p` run (the implementer) with <W>/prompt-<code>.md; with COOK2_RESUME set, a follow-up run told that the
 #    working tree already holds the earlier attempt. Output: <W>/claude-<code>.log (appended), <W>/claude-<code>-<n>.json.
-# 3. Only with COOK2_PHASE_VERIFY=1 (off by default since 10/12/2026; for a phase the owner wants checked before review):
-#    verify.sh (make up, migrate, gen, fmt, lint, phase-scoped tests). Red results go back to a new implementer run
-#    automatically, up to COOK2_AUTO_FIX (3) rounds, stopping early when nothing changes. COOK2_TEST_CMD picks the tests
-#    ("none" skips them). COOK2_SKIP_CODEX=1 starts at this step.
+# 3. verify.sh in LIGHT mode (COOK2_VERIFY_LIGHT=1, the default since 10/12/2026: gen, fmt, and migrate when a migration
+#    or the schema changed), or the full per-phase check with COOK2_PHASE_VERIFY=1 (make up, migrate, gen, fmt, lint,
+#    phase-scoped tests; COOK2_TEST_CMD picks the tests, "none" skips them). Red results go back to a new implementer run
+#    automatically, up to COOK2_AUTO_FIX (3) rounds, stopping early when nothing changes. COOK2_SKIP_CODEX=1 starts at this step.
 # COOK2_RESUME rounds are limited to COOK2_MAX_FIX_ROUNDS (2), exit 3 after that, except with
 # COOK2_RESUME_KIND=continue (after an interruption) or owner (the owner's `sửa #N`).
-# Exit code: the implementer's on failure (124 on timeout), 3 no rounds left, 4 checks still red (COOK2_PHASE_VERIFY=1 only),
-# 0 implementer ok (and checks ok when they ran).
+# Exit code: the implementer's on failure (124 on timeout), 3 no rounds left, 4 checks still red (or the stack did not
+# start), 0 implementer and checks ok.
 #
 # Implementer: Claude only. Each Claude run (first attempt, COOK2_RESUME, automatic round) is a NEW
 # `claude -p` process with its own context (no session to resume: a follow-up run is told the working tree already
@@ -83,10 +84,15 @@ fi
 
 # The implementer's instructions (Claude or OpenCode): $1 follow-up text, empty for the first attempt.
 impl_text() {
-  local text
+  local text IMPL_CHECKS
+  if [ "${COOK2_PHASE_VERIFY:-0}" = 1 ]; then
+    IMPL_CHECKS="Right after you finish, the helper runs migrate, gen, fmt, lint and the phase's tests and sends any failure back to a new run."
+  else
+    IMPL_CHECKS="No lint or test runs before review: right after you finish, the helper only runs gen and fmt (and migrate when a migration changed); the PR then goes to an independent review and merge, and lint (typecheck) and the task's tests run only at the task gate after the task's last PR. So keep the code type-correct (no implicit any, no possibly-undefined access) and write the tests the prompt asks for even though nothing runs them now."
+  fi
   text="You are the IMPLEMENTER of one phase (one PR) of a larger task, run by a non-interactive cook3 helper in the worktree $COOK2_ROOT. Read CLAUDE.md, then load the project skills the phase prompt names and follow them (test-driven-development for code; tenant-data, zalo-channel, db-migration when the prompt says so).
 Spend tokens like a budget: read only the files the prompt and the plan point to, do not re-read a file you already have, do not scan the whole repo, do not start sub-agents, stop when the acceptance criteria are met.
-Edit the working tree of THIS worktree only. Do NOT commit, push, use gh, merge, run Docker or any make target. No lint or test runs before review: the PR goes from you to an independent review and merge, and lint (format, typecheck), migrate and the task's tests run only at the task gate after the task's last PR. So keep the code type-correct and formatted (Prettier style of the file around it), and write the tests the prompt asks for even though nothing runs them now. Do not edit process files (.claude/, docs/plan/workflow/, scripts/cook*), add secrets or call real services (Zalo only through FakeChannel); never use .skip or .only. Finish with a short report: files changed, what you ran with its real result, anything you could not do.
+Edit the working tree of THIS worktree only. Do NOT commit, push, use gh, merge, run Docker or any make target. $IMPL_CHECKS Do not edit process files (.claude/, docs/plan/workflow/, scripts/cook*), add secrets or call real services (Zalo only through FakeChannel); never use .skip or .only. Finish with a short report: files changed, what you checked and how, anything you could not do.
 "
   if [ -z "$1" ]; then
     text="$text
@@ -201,13 +207,14 @@ else
 fi
 codex_rc=$rc
 
-# Since 10/12/2026 a phase is reviewed and merged without a Docker check (no make up, no image build): the task gate runs
-# lint and the task's tests, the sprint gate the full suite, the images and the E2E. COOK2_PHASE_VERIFY=1 brings the old
-# per-phase check back: the implementer cannot run Docker, so the checks run here and red results go straight back to it.
+# Since 10/12/2026 a phase is reviewed and merged without a Docker check (no make up, no app image build): verify.sh runs in
+# LIGHT mode (gen, fmt, migrate when a migration changed), the task gate runs lint and the task's tests, the sprint gate the
+# full suite, the images and the E2E. COOK2_PHASE_VERIFY=1 brings the old per-phase check back. The implementer cannot run
+# Docker, so these run here and red results go straight back to it.
+LIGHT=1; [ "${COOK2_PHASE_VERIFY:-0}" = 1 ] && LIGHT=0
 attempt=0
-vrc=0
-while [ "$codex_rc" -eq 0 ] && [ "${COOK2_PHASE_VERIFY:-0}" = 1 ]; do
-  "$COOK2_HELPERS/verify.sh" "$TASK" "$CODE"
+while [ "$codex_rc" -eq 0 ]; do
+  COOK2_VERIFY_LIGHT=$LIGHT "$COOK2_HELPERS/verify.sh" "$TASK" "$CODE"
   vrc=$?
   [ "$vrc" -eq 0 ] && break
   [ "$vrc" -eq 1 ] || { echo "cook2: stack problem, not sent to $IMPL"; break; }
@@ -224,9 +231,5 @@ echo "== git status"
 git status --short | head -40
 [ "$codex_rc" -eq 0 ] || exit "$codex_rc"
 
-if [ "${COOK2_PHASE_VERIFY:-0}" = 1 ]; then
-  [ "$vrc" -eq 0 ] || { echo "VERIFY: fail after $attempt automatic rounds; excerpt in $W/verify-$CODE.txt"; exit 4; }
-  echo "VERIFY: pass after $attempt automatic rounds"
-else
-  echo "VERIFY: skipped (phase = review + merge; lint and tests at the task gate, build and E2E at the sprint gate)"
-fi
+[ "${vrc:-1}" -eq 0 ] || { echo "VERIFY: fail after $attempt automatic rounds; excerpt in $W/verify-$CODE.txt"; exit 4; }
+echo "VERIFY: pass after $attempt automatic rounds$( [ "$LIGHT" = 1 ] && echo " (light: gen, fmt, migrate when needed; lint and tests at the task gate, build and E2E at the sprint gate)")"

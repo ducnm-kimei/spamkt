@@ -19,6 +19,7 @@ cat > scripts/workflow-stable/verify.sh <<'V'
 #!/usr/bin/env bash
 . "$(dirname "$0")/common.sh"
 W=$(cook2_dir "$1"); n=$(( $(cat "$W/verify-count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$W/verify-count"
+echo "light=${COOK2_VERIFY_LIGHT:-unset}" >> "$W/verify-modes"
 [ "$n" -ge 2 ] && exit 0
 echo "FAKE-RED: test x failed" > "$W/verify-$2.txt"; exit 1
 V
@@ -28,6 +29,7 @@ mkdir -p "$T/bin" .cook2/S9/S9-01
 cat > "$T/bin/claude" <<'C'
 #!/usr/bin/env bash
 n=$(ls "$FAKE_DIR" | wc -l); printf '%s\n' "$*" > "$FAKE_DIR/call-$((n + 1))"; echo claude >> "$FAKE_LOG"
+[ -n "${FAKE_CLAUDE_FAIL:-}" ] && exit "$FAKE_CLAUDE_FAIL"
 echo "change $RANDOM" >> impl.txt
 echo '{"result":"done: impl.txt","usage":{"input_tokens":11,"cache_read_input_tokens":22,"output_tokens":33},"total_cost_usd":0.5,"num_turns":3}'
 C
@@ -109,11 +111,17 @@ nl=$(COOK2_OC_AUTH="$T/auth-none.json" bash scripts/workflow-stable/phase.sh S9-
 check "no opencode-go login: refused (78), OpenCode is not called" '[ "$nlrc" = 78 ] && grep -q "no opencode-go login" <<<"$nl$(cat "$W/opencode-S9-01f.log" 2>/dev/null)" && ! grep -q "^oc " "$FAKE_LOG"'
 check "a bad implementer is refused" '! COOK2_IMPLEMENTER=codex bash scripts/workflow-stable/phase.sh S9-01 S9-01c cook2/S9-01c-z >/dev/null 2>&1'
 
-# Default since 10/12/2026: a phase is reviewed and merged with no Docker check; verify.sh never runs, nothing goes back.
+# Default since 10/12/2026: verify.sh runs in LIGHT mode (gen, fmt, migrate when needed), red still goes back automatically.
 git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
-rm -f "$W/verify-count" "$W/fix-rounds-S9-01g" "$T"/calls/*; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01g.md
+rm -f "$W/verify-count" "$W/verify-modes" "$W/fix-rounds-S9-01g" "$T"/calls/*; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01g.md
 nv=$(COOK2_PHASE_VERIFY= COOK2_IMPLEMENTER=claude bash scripts/workflow-stable/phase.sh S9-01 S9-01g cook2/S9-01g-x 2>&1); nvrc=$?
-check "default: no verify.sh, one implementer run, exit 0" '[ "$nvrc" = 0 ] && [ ! -f "$W/verify-count" ] && [ "$(ls "$T/calls" | wc -l)" = 1 ] && grep -q "VERIFY: skipped" <<<"$nv"'
-check "default: the implementer is told no check runs before review" 'grep -q "No lint or test runs before review" "$T/calls/call-1"'
+check "default: verify.sh in light mode only, one automatic round, exit 0" '[ "$nvrc" = 0 ] && ! grep -qv "^light=1$" "$W/verify-modes" && grep -q "VERIFY: pass after 1 automatic rounds (light" <<<"$nv"'
+check "default: the implementer is told no lint or test runs before review" 'grep -q "No lint or test runs before review" "$T/calls/call-1" && ! grep -q "runs migrate, gen, fmt, lint" "$T/calls/call-1"'
+check "COOK2_PHASE_VERIFY=1: full verify and the old prompt" 'grep -q "^light=0$" <(rm -f "$W/verify-count" "$W/verify-modes"; COOK2_IMPLEMENTER=claude bash scripts/workflow-stable/phase.sh S9-01 S9-01g cook2/S9-01g-x >/dev/null 2>&1; cat "$W/verify-modes")'
+# Default mode, implementer fails: its exit code, verify.sh never runs.
+git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
+rm -f "$W/verify-count" "$W/verify-modes" "$W/fix-rounds-S9-01h"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01h.md
+COOK2_PHASE_VERIFY= COOK2_IMPLEMENTER=claude FAKE_CLAUDE_FAIL=7 bash scripts/workflow-stable/phase.sh S9-01 S9-01h cook2/S9-01h-x >/dev/null 2>&1; frc=$?
+check "default: a failed implementer exits with its own code, no verify" '[ "$frc" = 7 ] && [ ! -f "$W/verify-count" ]'
 
 [ "$fails" = 0 ] && echo "phase.test.sh: all ok" || { echo "phase.test.sh: $fails failed"; exit 1; }

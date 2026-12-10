@@ -19,7 +19,7 @@ Trạng thái: chờ chủ dự án duyệt · Cập nhật: 2026-11-06 · Áp d
 | "Chắc chạy rồi", "có vẻ ổn", "hẳn là pass" | Chạy lệnh kiểm chứng, đọc output |
 | "Lint sạch rồi" | Lint không phải typecheck, typecheck không phải test, test không phải build image |
 | "Codex/agent báo thành công" | Xem `git diff` và chạy lại phần quan trọng |
-| "Chạy test của gói này là đủ" | Chạm DB, quyền, cách ly dữ liệu thì test đúng phạm vi + `make migrate` ở phase; catalog gate ở cổng task (nhẹ), `test-sql` + `isolation`/`rbac` trong `make test` đầy đủ ở cổng sprint |
+| "Chạy test của gói này là đủ" | Chạm DB, quyền, cách ly dữ liệu thì viết test đúng phạm vi + `make migrate` ở phase (chế độ nhẹ của `verify.sh`); Vitest của task ở cổng task, catalog gate ở cổng task (nhẹ), `test-sql` + `isolation`/`rbac` trong `make test` đầy đủ ở cổng sprint |
 | "Sửa tạm, điều tra sau" | Sửa ở nguyên nhân gốc |
 | "Thử đổi X xem sao" | Nêu giả thuyết trước, đổi một thứ một lần |
 | "Thêm một lần sửa nữa" (sau 2 lần trượt) | Dừng, xem lại thiết kế, báo `blocked` nếu cần |
