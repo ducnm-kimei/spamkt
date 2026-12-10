@@ -478,6 +478,13 @@ exec 8>&-   # parallel-limit lock: this runner now counts as live
 # Skips itself, its parent (caffeinate from make cook2) and its own subshells.
 other=$(ps -axo pid=,ppid=,command= | awk -v me=$$ -v pp=$PPID -v t="$TARGET" '
   $1 != me && $1 != pp && $2 != me && $0 !~ /awk/ && $0 ~ ("cook2-runner\\.sh " t "( |$)") && $0 !~ /caffeinate|systemd-inhibit/ {print $1}' | head -1)
+# A runner of another repo on this machine (workshopman-crm also has an S15) must not block this one: ignore it when its
+# git common dir differs from ours (needs /proc, i.e. Linux; elsewhere the old behaviour stays).
+if [ -n "$other" ] && [ -d "/proc/$other/cwd" ]; then
+  _mine=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+  _theirs=$(cd "/proc/$other/cwd" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)
+  [ -n "$_theirs" ] && [ "$_theirs" != "$_mine" ] && other=""
+fi
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
 # Hand the ntfy URL to the /workflow-stable session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
