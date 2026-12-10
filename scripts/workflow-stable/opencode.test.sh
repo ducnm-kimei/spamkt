@@ -4,6 +4,7 @@
 # cannot forge objects or repoint the git dir that scripts outside the sandbox trust. Needs bubblewrap (skipped without).
 #   bash scripts/workflow-stable/opencode.test.sh   (exit 0 = pass)
 set -uo pipefail
+unset COOK2_OC_MODEL COOK2_OC_PROVIDER COOK2_OC_PROVIDERS   # a runner's or lane's own environment must not change what these tests prove
 HERE=$(cd "$(dirname "$0")" && pwd)
 command -v bwrap >/dev/null 2>&1 || { echo "skip opencode.test.sh: bubblewrap not installed"; exit 0; }
 T=$(mktemp -d /var/tmp/oc-git-test.XXXXXX); trap 'rm -rf "$T"' EXIT   # not /tmp: the sandbox has a private /tmp

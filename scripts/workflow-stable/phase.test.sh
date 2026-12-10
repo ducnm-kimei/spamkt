@@ -40,7 +40,7 @@ C
 chmod +x "$T/bin/claude" "$T/bin/codex"
 mkdir -p "$T/calls"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/calls.log" FAKE_DIR="$T/calls" COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=cook3-phase-test
-unset COOK2_IMPLEMENTER COOK2_OC_MODEL COOK2_OC_ENV COOK2_OC_SCRIPT COOK2_AUTO_FIX COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KIND   # a runner's or lane's own environment must not change what these tests prove
+unset COOK2_IMPLEMENTER COOK2_OC_MODEL COOK2_OC_PROVIDER COOK2_OC_PROVIDERS COOK2_OC_ENV COOK2_OC_SCRIPT COOK2_AUTO_FIX COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KIND   # a runner's or lane's own environment must not change what these tests prove
 # The tests below prove the opt-in per-phase check (COOK2_PHASE_VERIFY=1); the default (no check) is tested at the end.
 export COOK2_PHASE_VERIFY=1
 echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01a.md
