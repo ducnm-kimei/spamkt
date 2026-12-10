@@ -319,7 +319,8 @@ start_session() { # no args
 is_leader() { [ -z "${COOK2_LANE_OF:-}" ] && cook2_is_sprint "$TARGET"; }
 # Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md): a restart that pulled new rules from origin/dev must open a fresh
 # session, because the short resume prompt tells the leader not to read them again.
-rules_hash() { cat "$WT/.claude/skills/workflow-stable/SKILL.md" "$WT/CLAUDE.md" 2>/dev/null | sha1sum | cut -d' ' -f1; }
+# python3 hashlib, not sha1sum (absent on macOS); prints nothing if it cannot hash, and callers treat that as "rules unknown".
+rules_hash() { cat "$WT/.claude/skills/workflow-stable/SKILL.md" "$WT/CLAUDE.md" 2>/dev/null | python3 -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null; }
 remember_leader_session() { # $1 = session id this one was resumed from (optional)
   is_leader && [ -n "${SESSION:-}" ] || return 0
   case "${SHORT:-}" in ""|oc-*) return 0 ;; esac
@@ -702,7 +703,7 @@ start_leader() {
     orch_refresh
     if [ "$ORCH" != claude ]; then log "runner khởi động lại: orchestrator $ORCH, mở phiên mới"
     elif [ -n "$(leader_live_sessions)" ]; then log "runner khởi động lại: còn phiên sống ở worktree, mở phiên mới"
-    elif [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ]; then
+    elif [ -z "$(rules_hash)" ] || [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ]; then
       log "runner khởi động lại: SKILL.md/CLAUDE.md đã đổi (hoặc chưa ghi dấu) từ lúc phiên leader $prev nạp luật: mở phiên mới"
     else
       SESSION=$prev SHORT=saved

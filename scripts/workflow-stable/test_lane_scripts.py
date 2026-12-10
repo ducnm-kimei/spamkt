@@ -213,7 +213,7 @@ leader_live_sessions
 class StartLeader(unittest.TestCase):
     """start_leader / remember_leader_session / rules_hash from the real runner, with the Claude-facing functions stubbed."""
 
-    def harness(self, *, prev, rules_changed=False, live="", check_ok=True, resume_ok=True, lane="", resume_env=None, orch="claude"):
+    def harness(self, *, prev, rules_changed=False, live="", check_ok=True, resume_ok=True, lane="", resume_env=None, orch="claude", hash_broken=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         wt = os.path.join(tmp.name, "wt")
@@ -239,6 +239,7 @@ leader_resume_check() {{ {"echo cache-warm; return 0" if check_ok else "echo col
 launch_claude() {{ echo "launch resume='${{2:-}}'" >> {calls}; {"" if resume_ok else '[ -z "${2:-}" ] || { SESSION=""; return 1; };'} SESSION=${{2:+resumed-}}new; SHORT=s1; remember_leader_session "${{2:-}}"; }}
 start_session() {{ echo "start_session" >> {calls}; SESSION=fresh; SHORT=s2; remember_leader_session; }}
 {funcs}
+{"rules_hash() { :; }" if hash_broken else ""}
 {"" if prev is None else f"SESSION={prev}; SHORT=s0; remember_leader_session; SESSION=''; SHORT=''"}
 {"echo 'rules v2' >> $WT/CLAUDE.md" if rules_changed else ""}
 start_leader
@@ -272,7 +273,14 @@ echo "resume_sig=$RESUME_SIG" >> {calls}
         with open(os.path.join(d, "leader-rules")) as f:
             h = f.read().strip()
         # sha1 of "rules v1\nrules v1\n" (SKILL.md then CLAUDE.md), taken when the first session was remembered
-        self.assertEqual(h, subprocess.run("printf 'rules v1\\nrules v1\\n' | sha1sum | cut -d' ' -f1", shell=True, capture_output=True, text=True).stdout.strip())
+        import hashlib
+
+        self.assertEqual(h, hashlib.sha1(b"rules v1\nrules v1\n").hexdigest())
+
+    def test_empty_rules_hash_opens_a_fresh_session(self):
+        # no python3 hashing available (rules_hash prints nothing): never resume on "unknown equals unknown"
+        out, _ = self.harness(prev="prev111", hash_broken=True)
+        self.assertFresh(out)
 
     def test_no_saved_session_opens_a_fresh_one(self):
         out, _ = self.harness(prev=None)
