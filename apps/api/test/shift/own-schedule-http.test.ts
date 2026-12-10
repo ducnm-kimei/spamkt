@@ -278,11 +278,12 @@ describe('GET /me/schedule', () => {
   });
 
   it('lets an exception shift in another branch replace the weekly day everywhere', async () => {
-    const { body } = await read('crossed');
+    const { body, text } = await read('crossed');
     // The A shift hides the B weekly Tuesday; the A day itself is dropped (no role at A).
     expect(body.days).toEqual([]);
-    // Own leave is returned in every branch, even one without a role.
-    expect(body.timeOff.map((row) => [row.id, row.branchId])).toEqual([[crossedTimeOff, A]]);
+    // Leave at a branch the caller no longer covers is hidden (scoped like /me/today).
+    expect(body.timeOff).toEqual([]);
+    expect(text).not.toContain(crossedTimeOff);
   });
 
   it('returns nothing of tenant A to a foreign-tenant user', async () => {

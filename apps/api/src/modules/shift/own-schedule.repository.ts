@@ -18,6 +18,7 @@ export type OwnTimeOffRow = {
   version: number;
 };
 
+// Like /me/today, exception shifts are not filtered by performer/use_shifts here.
 export async function ownShifts(tx: Tx, userId: string, from: string, to: string) {
   return (
     await tx.execute<OwnShiftRow>(sql`

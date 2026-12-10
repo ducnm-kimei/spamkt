@@ -29,6 +29,7 @@ export class OwnScheduleService {
       const branchIds = new Set([
         ...shifts.map((row) => row.branchId),
         ...weekly.map((row) => row.branchId),
+        ...timeOff.map((row) => row.branchId),
       ]);
       const keptBranches = new Set<string>();
       for (const branchId of branchIds) {
@@ -59,16 +60,18 @@ export class OwnScheduleService {
             endsAt: new Date(segment.endMs).toISOString(),
           })),
         })),
-        // The caller's own leave applies in every branch, so it is never branch-filtered.
-        timeOff: timeOff.map((row) => ({
-          id: row.id,
-          branchId: row.branchId,
-          startsAt: new Date(row.startsAt).toISOString(),
-          endsAt: new Date(row.endsAt).toISOString(),
-          allDay: row.allDay,
-          status: row.status,
-          version: row.version,
-        })),
+        // Leave is scoped like /me/today: only branches the caller still covers.
+        timeOff: timeOff
+          .filter((row) => keptBranches.has(row.branchId))
+          .map((row) => ({
+            id: row.id,
+            branchId: row.branchId,
+            startsAt: new Date(row.startsAt).toISOString(),
+            endsAt: new Date(row.endsAt).toISOString(),
+            allDay: row.allDay,
+            status: row.status,
+            version: row.version,
+          })),
       };
     });
   }
