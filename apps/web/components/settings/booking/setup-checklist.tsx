@@ -72,7 +72,7 @@ function ChecklistCard({
         <CardTitle as="h2">{t('title')}</CardTitle>
         <CardDescription>{t('description')}</CardDescription>
       </CardHeader>
-      <CardContent className="min-w-0">
+      <CardContent className="flex min-w-0 flex-col gap-4">
         <SetupChecklistItems branchId={branchId} me={me} items={query.data.items} />
       </CardContent>
     </Card>
