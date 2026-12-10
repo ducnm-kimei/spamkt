@@ -1,6 +1,6 @@
 # workflow-stable: luồng chính (leader sprint)
 
-Chỉ **luồng chính** (target là sprint, ví dụ `S6`) đọc file này, cùng với `SKILL.md`. Luồng phụ (task) và phiên một task không cần đọc.
+Chỉ **luồng chính** (target là sprint, ví dụ `S6`) đọc file này, cùng với `SKILL.md`. Luồng phụ (task) và phiên một task không cần đọc: quy tắc phía luồng phụ của chế độ chuẩn bị và `OPEN` có ở `SKILL.md` §12 mục "Luồng phụ".
 Tách khỏi `SKILL.md` ngày 10/12/2026 để phiên task không nạp phần của leader (nội dung giữ nguyên).
 
 ## Luồng chính (từ SKILL.md §12 "Song song")

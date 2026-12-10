@@ -108,6 +108,8 @@ Không gửi lại thông báo đã gửi cho cùng PR (`cook2-progress.sh pr` t
 | §6.5 review, §6.6 merge, cổng task, cổng sprint, chế độ sprint | `ref/6.5-6.6-review-merge.md` |
 | §7 bảng lệnh của chủ dự án và mẫu trả lời | `ref/7-owner-commands.md` |
 | §9 số đo `metrics.md` và báo cáo cuối | `ref/9-metrics.md` |
+| Luồng chính (leader sprint): sự kiện, mở luồng phụ, gối đầu sprint | `ref/leader.md` (chỉ leader) |
+| Luồng OpenCode / full OpenCode | `ref/opencode.md` (chỉ khi implementer hoặc orchestrator là `opencode`) |
 
 ## 7. Lệnh của chủ dự án qua chat (Remote Control `cook2-<target>`)
 
@@ -152,11 +154,13 @@ Khi dừng hoặc xong: tóm tắt cho chủ dự án, gửi **một** thông b�
 
 Máy chạy tối đa **3 luồng task** (runner của task `S6-03`, ...) của repo cùng lúc (`COOK2_MAX_PARALLEL`, `=1` thì tuần tự), **cộng 1 luồng chính** (runner của sprint `S6`) không giữ chỗ. Runner của task tự chờ khi đủ 3; luồng chỉ còn chờ cổng task (xếp sau khóa nặng) không giữ chỗ. Claim nằm trong checkout chính (`.cook2/claims/<task>/`), mọi worktree đều thấy. Một tài khoản Claude cho cả repo (`<main>/.cook2/account`): luồng phụ luôn dùng nó; đổi bằng `make cook2-switch A=acc2` (dừng hết, ghim, chạy lại) hay chạy luồng chính với `CLAUDE_CONFIG_DIR=…`.
 
-**Luồng chính** (target sprint): **không tự làm task nào**, chỉ điều phối. Quy trình đầy đủ (lần đầu, sự kiện của `leader-tick.sh`, mở luồng phụ, gối đầu sprint, chế độ chuẩn bị): đọc `ref/leader.md` **trước khi** làm gì khác. Luồng phụ và phiên một task không cần đọc file đó.
+**Luồng chính** (target sprint): **không tự làm task nào**, chỉ điều phối. Quy trình đầy đủ (lần đầu, sự kiện của `leader-tick.sh`, mở luồng phụ, gối đầu sprint, chế độ chuẩn bị): đọc `ref/leader.md` **trước khi** làm gì khác. Luồng phụ và phiên một task không cần đọc file đó (quy tắc của luồng phụ ở chế độ chuẩn bị và sau `OPEN` nằm ngay dưới, mục "Luồng phụ").
 
 **Luồng phụ** (đối số `lane <sprint>`; claim đã đứng tên task; worktree `../spamkt-cook2-<task>`, stack và Remote Control `cook2-<task>` riêng, không có phiên `-watch`):
 - Làm đúng một task theo §3–§6 như chế độ một task (mỗi phase một phiên), với chế độ merge của sprint; không cần chủ dự án đồng ý trước.
 - Không sửa bảng task, `sprint-plan.md`, roadmap (§3); không mở luồng phụ khác.
+- **Chế độ chuẩn bị** (prompt có "CHẾ ĐỘ CHUẨN BỊ", sprint trước đang chạy cổng): chỉ làm Bước 0–2 (đọc task, brainstorm + G1, kế hoạch + G2, `prompt-<phase>.md`); mọi câu hỏi dùng đề xuất mặc định, ghi "mặc định, chưa xác nhận bởi chủ dự án" trong `brainstorm.md`, **trừ** câu hỏi thuộc `open-questions.md` chưa có đáp án thật: khi đó task `blocked`. **Không** viết code, tạo nhánh, mở PR, chạy Docker, merge hay đánh dấu `done`. Xong: `state.json` `step=planned`, `scripts/cook2-lanes.sh planned <task> "<tóm tắt>"`, `COOK_RESULT: stopped`.
+- **Mở lại sau `OPEN`** (task đã `planned`): khôi phục kế hoạch có sẵn (không lập lại), kiểm các phụ thuộc đã `done` (`scripts/workflow-stable/finished.sh task <dep>`; chưa đủ thì `cook2-lanes.sh result <task> stopped "chờ phụ thuộc"`), đối chiếu nhanh kế hoạch với code sprint trước đã đổi, lệch thì sửa đúng phần lệch và qua lại G2 một lần.
 - Hết task (cổng task xanh), hay dừng: `scripts/cook2-lanes.sh result <task> done|needs_owner|blocked|stopped "<PR, lý do>"` **trước** dòng `COOK_RESULT`; không tự `release`. Trước đó push hết và ghi mọi câu hỏi/PR chờ vào `result` và mô tả PR: runner **đóng luồng ngay** (dừng phiên, lưu state vào `<main>/.cook2/lanes/<task>-state/`, gỡ stack và worktree nếu không còn thay đổi chưa push). Làm tiếp task đó sau: `make workflow-stable-bg T=<task>` (khôi phục state đã lưu).
 
 **Cả hai:** lệnh nặng chạy qua khóa nặng chung của máy (`scripts/cook2-lanes.sh heavy <lệnh>`, hay `scripts/cook-heavy.sh`); stack không dùng thì `docker compose stop` (runner cũng tự dừng stack của worktree cook2 không tiến trình nào dùng trong 20 phút). Không bao giờ đụng stack `spamkt` của chủ dự án hay worktree/stack của luồng khác.

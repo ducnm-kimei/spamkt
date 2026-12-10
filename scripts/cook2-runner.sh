@@ -142,7 +142,7 @@ prep_hint() {
   local sp="${COOK2_LANE_OF:-$TARGET}"; sp=${sp%%-*}
   [ -e "$MAIN/.cook2/prep/$sp" ] || return 0
   if [ -n "${COOK2_LANE_OF:-}" ]; then
-    printf '%s' " CHẾ ĐỘ CHUẨN BỊ (sprint trước đang chạy cổng): chỉ làm Bước 0–2 (đọc task, brainstorm + cổng G1, kế hoạch + cổng G2, prompt từng phase). Mọi câu hỏi dùng đề xuất mặc định, ghi vào brainstorm.md mục Open points là 'mặc định, chưa xác nhận bởi chủ dự án'. KHÔNG viết code, KHÔNG tạo nhánh hay PR, KHÔNG chạy Docker. Xong: ghi state.json step=planned, chạy scripts/cook2-lanes.sh planned <task> '<tóm tắt>', rồi in COOK_RESULT: stopped."
+    printf '%s' " CHẾ ĐỘ CHUẨN BỊ (sprint trước đang chạy cổng): chỉ làm Bước 0–2 (đọc task, brainstorm + cổng G1, kế hoạch + cổng G2, prompt từng phase). Mọi câu hỏi dùng đề xuất mặc định, ghi vào brainstorm.md mục Open points là 'mặc định, chưa xác nhận bởi chủ dự án'. Riêng câu hỏi thuộc docs/plan/open-questions.md chưa có đáp án thật: không tự chọn, task blocked. KHÔNG viết code, KHÔNG tạo nhánh hay PR, KHÔNG chạy Docker. Xong: ghi state.json step=planned, chạy scripts/cook2-lanes.sh planned <task> '<tóm tắt>', rồi in COOK_RESULT: stopped."
   elif cook2_is_sprint "$TARGET"; then
     printf '%s' " CHẾ ĐỘ CHUẨN BỊ: sprint trước đang chạy cổng. Sự kiện của bạn là PLAN (không phải SLOT): mở luồng phụ chuẩn bị bằng cook2-lanes.sh spawn (chỉ brainstorm + kế hoạch, spawn tự nhận chế độ này), không cần phụ thuộc đã done, không mở luồng viết code, không merge, không đánh dấu done. Khi leader-tick báo OPEN thì sprint mở: làm như leader bình thường (task đã planned được mở lại để viết code từ kế hoạch có sẵn)."
   fi

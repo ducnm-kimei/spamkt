@@ -9,7 +9,7 @@ Trạng thái: chủ dự án chốt 26/11/2026 · lấy từ `workflow-stable` 
 3. **Claude làm mọi vai**, ba ngữ cảnh tách nhau: điều phối, người viết code (`claude -p` riêng, `phase.sh`), reviewer (agent mới, không thấy hội thoại người viết). Model theo `scripts/workflow-stable/models.json`.
 4. **Ba tầng test** (chủ dự án chốt 10/12/2026): phase/PR chỉ review rồi merge (trước đó `verify.sh` chế độ nhẹ: gen + fmt + lint, migrate khi chạm migration; không `make up`, không build image app, không test); task: `task-gate.sh` nhẹ (gen-check, lint, migrate + catalog gate, Vitest của task, web-check) rồi đóng task; sprint: `sprint-gate.sh` là nơi duy nhất build image và chạy `make test` đầy đủ + `make smoke-zalo` + `make e2e-zalo` + `make e2e-khach`.
 5. **Mọi merge qua cổng script** (`finish.sh`, `merge-pr.sh`, đều chạy `cook-merge-check.sh` lấy từ `origin/dev`). Mọi PR vào `dev`; chỉ chủ dự án merge `dev` → `main`.
-6. **Merge mặc định `auto` cho toàn dự án** (kể cả `needs-owner` và vùng `owner_only`, qua `--auto R3` + security review; xem `CLAUDE.md` "Luật merge vào dev").
+6. **Merge mặc định `auto` cho toàn dự án** (kể cả `needs-owner` và vùng `owner_only`, qua `--auto R3` + security review; xem `docs/plan/workflow/commands.md` "Luật merge vào `dev`").
 
 ## 2. Gối đầu sprint
 
