@@ -54,7 +54,7 @@ export function TimeOffDialog({ userId, branchId, today, onClose }: Props) {
       ? t(`errors.${errorKeyOf(createTimeOff.error)}`)
       : null;
   const edit = (patch: Partial<TimeOffDraft>) => {
-    setDraft({ ...draft, ...patch });
+    setDraft((current) => ({ ...current, ...patch }));
     setInvalid(null);
     createTimeOff.reset();
   };
@@ -84,16 +84,25 @@ export function TimeOffDialog({ userId, branchId, today, onClose }: Props) {
       }
     >
       <div className="flex min-w-0 flex-col gap-4">
-        <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
-          <input
-            type="checkbox"
-            checked={draft.allDay}
-            onChange={(event) => edit({ allDay: event.target.checked })}
-            className="size-5 accent-brand"
-          />
-          {t('allDay')}
-        </label>
-        {draft.allDay ? (
+        <fieldset className="min-w-0">
+          <legend className="mb-2 text-sm font-medium">{t('period')}</legend>
+          <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+            {(['all-day', 'morning', 'afternoon', 'custom'] as const).map((period) => (
+              <label key={period} className="flex min-h-11 items-center gap-3 text-sm font-medium">
+                <input
+                  type="radio"
+                  name={`${id}-period`}
+                  value={period}
+                  checked={draft.period === period}
+                  onChange={() => edit({ period })}
+                  className="size-5 shrink-0 accent-brand focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand"
+                />
+                {t(`periods.${period}`)}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        {draft.period === 'all-day' ? (
           <div className="grid min-w-0 gap-4 sm:grid-cols-2">
             <Field id={`${id}-from`} label={t('fromDate')}>
               <Input
@@ -118,7 +127,9 @@ export function TimeOffDialog({ userId, branchId, today, onClose }: Props) {
             </Field>
           </div>
         ) : (
-          <div className="grid min-w-0 gap-4 sm:grid-cols-3">
+          <div
+            className={draft.period === 'custom' ? 'grid min-w-0 gap-4 sm:grid-cols-3' : 'min-w-0'}
+          >
             <Field id={`${id}-date`} label={t('day')}>
               <Input
                 id={`${id}-date`}
@@ -130,26 +141,30 @@ export function TimeOffDialog({ userId, branchId, today, onClose }: Props) {
                 onChange={(event) => edit({ date: event.target.value })}
               />
             </Field>
-            <Field id={`${id}-start`} label={t('fromTime')}>
-              <Input
-                id={`${id}-start`}
-                type="time"
-                step={300}
-                value={draft.startTime}
-                aria-invalid={flagged}
-                onChange={(event) => edit({ startTime: event.target.value })}
-              />
-            </Field>
-            <Field id={`${id}-end`} label={t('toTime')}>
-              <Input
-                id={`${id}-end`}
-                type="time"
-                step={300}
-                value={draft.endTime}
-                aria-invalid={flagged}
-                onChange={(event) => edit({ endTime: event.target.value })}
-              />
-            </Field>
+            {draft.period === 'custom' ? (
+              <>
+                <Field id={`${id}-start`} label={t('fromTime')}>
+                  <Input
+                    id={`${id}-start`}
+                    type="time"
+                    step={300}
+                    value={draft.startTime}
+                    aria-invalid={flagged}
+                    onChange={(event) => edit({ startTime: event.target.value })}
+                  />
+                </Field>
+                <Field id={`${id}-end`} label={t('toTime')}>
+                  <Input
+                    id={`${id}-end`}
+                    type="time"
+                    step={300}
+                    value={draft.endTime}
+                    aria-invalid={flagged}
+                    onChange={(event) => edit({ endTime: event.target.value })}
+                  />
+                </Field>
+              </>
+            ) : null}
           </div>
         )}
         <Field id={`${id}-reason`} label={t('reason')}>
