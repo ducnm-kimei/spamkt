@@ -162,6 +162,12 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     note: 'literal id malformed; four cases: test/portal/portal-settings-http.test.ts',
   },
   'GET /me/today': { kind: 'none', allOf: ['appointment.view', 'shift.view'] },
+  'GET /me/schedule': {
+    kind: 'none',
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    note: 'the matrix driver omits the required query; a permitted caller reaches validation after the gate. Cases: test/shift/own-schedule-http.test.ts.',
+  },
   'GET /dashboard': { kind: 'none' }, // S5-11b: any signed-in user; cards need their own permission
   'GET /tenant/booking': { kind: 'none' },
   'PATCH /tenant/booking': {

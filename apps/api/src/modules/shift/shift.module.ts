@@ -10,16 +10,25 @@ import { TimeOffDecisionService } from './time-off-decision.service.js';
 import { TimeOffService } from './time-off.service.js';
 import { ShiftSwapController } from './shift-swap.controller.js';
 import { ShiftSwapService } from './shift-swap.service.js';
+import { OwnScheduleController } from './own-schedule.controller.js';
+import { OwnScheduleService } from './own-schedule.service.js';
 
 @Module({
   imports: [AuditModule, RbacModule],
-  controllers: [ShiftTemplateController, ShiftController, TimeOffController, ShiftSwapController],
+  controllers: [
+    ShiftTemplateController,
+    ShiftController,
+    TimeOffController,
+    ShiftSwapController,
+    OwnScheduleController,
+  ],
   providers: [
     ShiftTemplateService,
     ShiftService,
     TimeOffService,
     TimeOffDecisionService,
     ShiftSwapService,
+    OwnScheduleService,
   ],
 })
 export class ShiftModule {}

@@ -394,6 +394,7 @@ describe('OpenAPI generation', () => {
       '/inventory/warehouses/{id}/restore',
       '/me', // S1-08i
       '/me/password', // S1-09h
+      '/me/schedule',
       '/me/sessions', // S1-09e
       '/me/sessions/{id}',
       '/me/today', // S5-09b
@@ -974,6 +975,11 @@ describe('pagination schemas', () => {
         'MeTodayDto',
         'MeTodayShiftDto',
         'MeTodayTimeOffDto',
+        // S16-08a: own schedule.
+        'MyScheduleDayDto',
+        'MyScheduleDto',
+        'MyScheduleSegmentDto',
+        'MyScheduleTimeOffDto',
         'ReminderTogglesDto',
         'DashboardCardsDto', // S5-11b
         'DashboardDto',

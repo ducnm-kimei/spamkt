@@ -2474,6 +2474,39 @@ export interface components {
       /** @description Opaque cursor of older messages. */
       nextCursor: string | null;
     };
+    MyScheduleDayDto: {
+      /** Format: uuid */
+      branchId: string;
+      /** Format: date */
+      date: string;
+      segments: components['schemas']['MyScheduleSegmentDto'][];
+      /** @enum {string} */
+      source: 'exception' | 'weekly';
+    };
+    MyScheduleDto: {
+      days: components['schemas']['MyScheduleDayDto'][];
+      timeOff: components['schemas']['MyScheduleTimeOffDto'][];
+    };
+    MyScheduleSegmentDto: {
+      /** Format: date-time */
+      endsAt: string;
+      /** Format: date-time */
+      startsAt: string;
+    };
+    MyScheduleTimeOffDto: {
+      allDay: boolean;
+      /** Format: uuid */
+      branchId: string;
+      /** Format: date-time */
+      endsAt: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      startsAt: string;
+      /** @enum {string} */
+      status: 'pending' | 'approved' | 'rejected';
+      version: number;
+    };
     NormLineDto: {
       baseUnit: string;
       productCode: string;

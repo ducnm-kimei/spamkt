@@ -18,7 +18,7 @@ describe('SHIFT_ROUTE_TABLE', () => {
     for (const key of keys) expect(key).toMatch(/^(GET|POST|PUT) \/\S+$/);
   });
 
-  it('lists every route of the task: templates, shifts, time-off, swaps, today, dashboard, report', () => {
+  it('lists every route of the task: templates, shifts, time-off, swaps, today, schedule, dashboard, report', () => {
     for (const key of [
       `GET ${BRANCH}/shift-templates`,
       `POST ${BRANCH}/shift-templates/suggested`,
@@ -27,6 +27,7 @@ describe('SHIFT_ROUTE_TABLE', () => {
       `POST ${BRANCH}/time-off/:id/approve`,
       `POST ${BRANCH}/shift-swaps/:id/reject`,
       'GET /me/today',
+      'GET /me/schedule',
       'GET /dashboard',
       'GET /reports/appointments',
     ])

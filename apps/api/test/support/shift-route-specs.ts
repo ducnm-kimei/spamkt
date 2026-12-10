@@ -59,12 +59,13 @@ export const SHIFT_ROUTE_TABLE: Record<string, ShiftRouteRow> = {
     needs: 'all',
     kind: 'me-today',
   },
+  'GET /me/schedule': { permission: ['shift.view'], needs: 'any', kind: 'me-today' },
   'GET /dashboard': { permission: [], needs: 'any', kind: 'dashboard' },
   'GET /reports/appointments': { permission: ['report.view'], needs: 'any', kind: 'report' },
 };
 
 export const isShiftRoute = ({ route }: { readonly route: string }): boolean =>
-  /^\S+ \/(?:branches\/[^/]+\/(?:shift-templates|shifts|time-off|shift-swaps)(?:\/|$)|me\/today$|dashboard$|reports\/appointments$)/.test(
+  /^\S+ \/(?:branches\/[^/]+\/(?:shift-templates|shifts|time-off|shift-swaps)(?:\/|$)|me\/(?:today|schedule)$|dashboard$|reports\/appointments$)/.test(
     route,
   );
 

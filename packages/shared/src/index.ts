@@ -64,6 +64,7 @@ export * from './booking-time.ts';
 export * from './booking-auto-approve.ts';
 export * from './booking-availability.ts';
 export * from './shift-availability.ts';
+export * from './own-schedule.ts';
 export * from './shift-plan.ts';
 export * from './booking-config.ts';
 export * from './booking-setup.ts';
