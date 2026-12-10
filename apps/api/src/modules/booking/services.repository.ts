@@ -153,6 +153,26 @@ export const listBranchServices = (tx: Tx, branchId: string) =>
     WHERE s.status = 'active' ORDER BY s.sort_order, lower(s.name), s.id`,
   );
 
+/** Public booking link (S16-11a): active services enabled at the branch, without a sample
+ *  service the spa has not changed yet (no PATCH change: version 1; branch row never changed). */
+export const listBookableBranchServices = (tx: Tx, branchId: string) =>
+  rowsOf<
+    ServiceRow & {
+      enabled: boolean;
+      overrideDuration: number | null;
+      overrideCleanup: number | null;
+    }
+  >(
+    tx,
+    sql`SELECT ${COLUMNS}, true AS "enabled", bs.duration_minutes AS "overrideDuration",
+      bs.cleanup_minutes AS "overrideCleanup"
+    FROM services s JOIN branch_services bs ON bs.tenant_id = s.tenant_id
+      AND bs.branch_id = ${branchId}::uuid AND bs.service_id = s.id
+    WHERE s.status = 'active' AND bs.enabled
+      AND (s.sample_key IS NULL OR s.version > 1 OR bs.updated_at > bs.created_at)
+    ORDER BY s.sort_order, lower(s.name), s.id`,
+  );
+
 export async function findBranchService(tx: Tx, branchId: string, serviceId: string) {
   return (
     await rowsOf<BranchServiceRow>(

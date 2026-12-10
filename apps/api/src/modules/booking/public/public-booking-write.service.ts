@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { HoldService } from '../hold.service.js';
-import { listBranchServices } from '../services.repository.js';
+import { listBookableBranchServices } from '../services.repository.js';
 import { PublicBookingService } from './public-booking.service.js';
 
 const fail = (status: number, code: string): never => {
@@ -80,7 +80,7 @@ export class PublicBookingWriteService {
       async (tx, resolved) => {
         if (resolved.link.kind !== 'booking') fail(404, 'BOOKING_LINK_INVALID');
         const data = parse(publicHoldBodySchema, body);
-        const services = await listBranchServices(tx, resolved.link.branchId);
+        const services = await listBookableBranchServices(tx, resolved.link.branchId);
         const service = services.find((s) => s.enabled && s.id === data.serviceId.toLowerCase());
         if (!service) return fail(400, 'BAD_REQUEST');
         const open =
@@ -119,6 +119,12 @@ export class PublicBookingWriteService {
     const data = parse(publicBookingRequestBodySchema, body);
     const prior = await this.result(tenantId, link.id, key);
     if (prior) return prior;
+    const offered = await withTenant(tenantId, async (tx) =>
+      (await listBookableBranchServices(tx, link.branchId)).some(
+        (s) => s.id === data.serviceId.toLowerCase(),
+      ),
+    );
+    if (!offered) fail(400, 'BAD_REQUEST');
     await this.checkOpen(tenantId, link.id);
     if (data.consentTextVersion !== settings.consentTextVersion) fail(409, 'CONSENT_TEXT_CHANGED');
     const phone = data.contactPhone === undefined ? undefined : normalizePhone(data.contactPhone);
