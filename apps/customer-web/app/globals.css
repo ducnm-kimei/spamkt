@@ -66,6 +66,9 @@ body {
   position: sticky;
   top: 0;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: calc(18px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 18px
     max(16px, env(safe-area-inset-left));
   background: var(--color-brand-soft);
@@ -75,6 +78,14 @@ body {
   margin: 0;
   font-size: 19px;
   font-weight: 700;
+}
+
+.khach-topbar-logo {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  object-fit: cover;
 }
 
 .khach-main {
@@ -138,6 +149,367 @@ body {
   font-weight: 600;
 }
 
+.khach-hero {
+  display: grid;
+  gap: 12px;
+}
+
+.khach-hero p {
+  margin: 0;
+}
+
+.khach-hero-cover,
+.khach-hero-fallback {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-hero);
+}
+
+.khach-hero-cover {
+  height: auto;
+  object-fit: cover;
+}
+
+.khach-hero-fallback {
+  background: linear-gradient(135deg, var(--color-brand), var(--color-brand-deep));
+}
+
+.khach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.khach-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 22px;
+  border: none;
+  border-radius: 999px;
+  background: var(--color-brand);
+  color: var(--color-on-brand);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.khach-section-title {
+  margin: 24px 0 12px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.khach-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.khach-chip {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.khach-chip[aria-pressed='true'] {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+  color: var(--color-brand-deep);
+  font-weight: 600;
+}
+
+.khach-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.khach-row {
+  position: relative;
+  min-height: 44px;
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  box-shadow: 0 10px 30px var(--color-shadow);
+}
+
+.khach-row p {
+  margin: 0;
+}
+
+.khach-row p + p {
+  margin-top: 6px;
+  color: var(--color-ink-muted);
+}
+
+.khach-row .khach-row-price {
+  color: var(--color-brand-deep);
+  font-weight: 600;
+}
+
+.khach-skeleton {
+  display: grid;
+  gap: 12px;
+}
+
+.khach-skeleton-block {
+  height: 120px;
+  border-radius: var(--radius);
+  background: var(--color-brand-softer);
+  animation: khach-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.khach-skeleton-block:last-child {
+  height: 44px;
+}
+
+@keyframes khach-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.khach-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.khach-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.khach-card-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.khach-main a.khach-card-link {
+  color: var(--color-ink);
+}
+
+.khach-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin-bottom: 8px;
+  font-size: 28px;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.khach-address {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.khach-address svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--color-brand);
+}
+
+.khach-hours {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.khach-hours > div {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 12px;
+  color: var(--color-ink-muted);
+}
+
+.khach-hours dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+
+.khach-hours > .khach-today {
+  color: var(--color-ink);
+}
+
+.khach-badge {
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--color-brand-soft);
+  color: var(--color-brand-deep);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.khach-badge-open {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.khach-closures {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--color-ink-muted);
+}
+
+.khach-sheet {
+  width: calc(100% - 32px);
+  max-width: var(--column-max);
+  padding: 20px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+.khach-sheet::backdrop {
+  background: var(--color-shadow);
+}
+
+.khach-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.khach-sheet-head h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.khach-sheet-close {
+  min-width: 44px;
+  min-height: 44px;
+  border: none;
+  background: none;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: 24px;
+  cursor: pointer;
+}
+
+.khach-sheet-status:empty {
+  display: none;
+}
+
+.khach-sheet-status,
+.khach-sheet-hint {
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.khach-sheet-hint {
+  color: var(--color-ink-muted);
+  font-size: 13px;
+}
+
+.khach-radio {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 0;
+  border: none;
+}
+
+.khach-radio legend {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.khach-radio label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+}
+
+.khach-radio input {
+  accent-color: var(--color-brand);
+}
+
+/* Offline / new-version banners above every page; sticky so they stay visible while scrolling. */
+.khach-status {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.khach-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
+  background: var(--color-warning-soft);
+  color: var(--color-ink);
+  font-size: 14px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.khach-status > .khach-banner:first-child {
+  padding-top: calc(10px + env(safe-area-inset-top));
+}
+
+.khach-banner svg {
+  flex: none;
+  color: var(--color-warning);
+}
+
+.khach-banner span {
+  flex: 1;
+}
+
+.khach-banner-action {
+  flex: none;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 999px;
+  background: var(--color-brand);
+  color: var(--color-on-brand);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.khach-banner-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 :focus-visible {
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;
@@ -150,4 +522,117 @@ body {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* A service row: the name is the link, stretched over the whole row so the row is the target. */
+.khach-main a.khach-row-link {
+  color: var(--color-ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.khach-row-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+}
+
+.khach-row-link:focus-visible {
+  outline: none;
+}
+
+.khach-row-link:focus-visible::after {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.khach-price {
+  color: var(--color-brand-deep);
+  font-weight: 600;
+}
+
+.khach-description {
+  white-space: pre-line;
+}
+
+.khach-guest {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.khach-guest p {
+  margin: 0;
+}
+
+.khach-guest-icon {
+  color: var(--color-brand);
+}
+
+.khach-guest .khach-guest-soon {
+  color: var(--color-ink-muted);
+}
+
+/* Tenant brand (S10-05h): components/brand-scope.tsx sets the --tenant-* values from brandPalette
+   once the home loads; until then, or for an invalid colour, the defaults above stay. */
+.khach-brand[data-tenant-brand] {
+  --color-brand: var(--tenant-brand);
+  --color-brand-deep: var(--tenant-brand-deep);
+  --color-brand-soft: var(--tenant-brand-soft);
+  --color-brand-softer: var(--tenant-brand-softer);
+  --color-on-brand: var(--tenant-on-brand);
+}
+
+@media (prefers-color-scheme: dark) {
+  .khach-brand[data-tenant-brand] {
+    --color-brand: var(--tenant-brand-dark);
+    --color-brand-deep: var(--tenant-brand-deep-dark);
+    --color-brand-soft: var(--tenant-brand-soft-dark);
+    --color-brand-softer: var(--tenant-brand-softer-dark);
+    --color-on-brand: var(--tenant-on-brand-dark);
+  }
+}
+
+.khach-install {
+  display: grid;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.khach-install-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.khach-install-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.khach-install-hint svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--color-brand);
+}
+
+.khach-install-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.khach-install-later {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
 }

@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { fixture, json, withTenant } from './appointments-write.fixture.js';
-import { lockPerformers } from '../../src/modules/shift/shift.repository.js';
+import { lockStaff } from '../../src/modules/shift/shift.repository.js';
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const date = (offset = 0) => {
@@ -13,7 +13,7 @@ const date = (offset = 0) => {
 };
 const at = (hour: number, minute = 0, offset = 0) =>
   localDateTimeToUtcMs(date(offset), hour * 60 + minute, 'Asia/Ho_Chi_Minh');
-const shift = (tx: Parameters<typeof lockPerformers>[0], from: number, until: number, offset = 0) =>
+const shift = (tx: Parameters<typeof lockStaff>[0], from: number, until: number, offset = 0) =>
   tx.execute(sql`INSERT INTO shifts(id,tenant_id,branch_id,user_id,work_date,starts_at,ends_at,created_by,version)
     VALUES (${uuid()},${f.tenant},${f.branch},${f.actors.staff.userId},${date(offset)}::date,
       ${new Date(at(from, 0, offset))},${new Date(at(until, 0, offset))},${f.actors.owner.userId},1)`);
@@ -46,7 +46,7 @@ it('rechecks approved leave after waiting for the performer lock before confirma
   const released = new Promise<void>((resolve) => (release = resolve));
   const held = new Promise<number>((resolve) => (ready = resolve));
   const writer = withTenant(f.tenant, async (tx) => {
-    await lockPerformers(tx, [f.actors.staff.userId]);
+    await lockStaff(tx, [f.actors.staff.userId]);
     await tx.execute(sql`INSERT INTO time_off_requests
       (id,tenant_id,branch_id,user_id,starts_at,ends_at,status,requested_by,decided_by,decided_at,reason)
       VALUES (${uuid()},${f.tenant},${f.branch},${f.actors.staff.userId},${new Date(at(9, 30))},
@@ -107,7 +107,7 @@ it('serializes ten appointment POSTs and ten shift writes without uncovered allo
   const shifts = Array.from({ length: 10 }, (_, index) => {
     const hour = 8 + index;
     return withTenant(f.tenant, async (tx) => {
-      await lockPerformers(tx, [f.actors.staff.userId]);
+      await lockStaff(tx, [f.actors.staff.userId]);
       await shift(tx, hour, hour + 1, 1);
     });
   });

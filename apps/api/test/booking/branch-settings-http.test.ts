@@ -137,6 +137,57 @@ const seedShift = (branchId: string, userId: string, date: string, hour = 1) =>
       ((${date}::date + make_time(${hour}::int, 30, 0)) AT TIME ZONE 'Asia/Ho_Chi_Minh'),
       ${actors.owner.userId})`),
   );
+const configureCoverage = async (
+  branchId: string,
+  lastOpenWeekday = 7,
+  closures: string[] = [],
+) => {
+  const reply = await put(
+    'owner',
+    branchId,
+    payload({
+      useShifts: true,
+      openingHours: Array.from({ length: lastOpenWeekday }, (_, index) => ({
+        weekday: index + 1,
+        opensAt: '08:00',
+        closesAt: '20:00',
+      })),
+      closures: closures.map((date) => ({ date, reason: null })),
+    }),
+  );
+  expect(reply.status, reply.text).toBe(200);
+};
+const seedWeeklyTemplate = (branchId: string) =>
+  withTenant(ta, async (tx) => {
+    const id = uuidv7();
+    await tx.execute(sql`INSERT INTO shift_templates (id, tenant_id, branch_id, name)
+      VALUES (${id}, ${ta}, ${branchId}, 'Weekly full day')`);
+    await tx.execute(sql`INSERT INTO shift_template_segments
+      (id, tenant_id, template_id, branch_id, position, starts_local, ends_local)
+      VALUES (${uuidv7()}, ${ta}, ${id}, ${branchId}, 1, '08:00', '20:00')`);
+    return id;
+  });
+const seedWeekly = (
+  branchId: string,
+  userId: string,
+  templateId: string | null,
+  lastWorkingWeekday = 6,
+) =>
+  withTenant(ta, (tx) =>
+    tx.execute(sql`INSERT INTO staff_weekly_schedules
+      (id, tenant_id, branch_id, user_id, weekday, template_id)
+      SELECT gen_random_uuid(), ${ta}, ${branchId}, ${userId}, n,
+        CASE WHEN n <= ${lastWorkingWeekday} THEN ${templateId}::uuid END
+      FROM generate_series(1, 7) AS days(n)`),
+  );
+const weeklyCoverageFixture = async () => {
+  const branchId = await newBranch();
+  await configureCoverage(branchId, 6);
+  const templateId = await seedWeeklyTemplate(branchId);
+  for (let i = 0; i < 2; i += 1)
+    await seedWeekly(branchId, await newPerformer(branchId), templateId);
+  return { branchId, days: (await coverageDates()).slice(1, -1) };
+};
 
 beforeAll(async () => {
   [ta, tb] = [await createTestTenant(), await createTestTenant()];
@@ -446,6 +497,7 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
 
   it('counts each active performer once per local date and ignores shifts outside the 14-day window', async () => {
     const bid = await newBranch();
+    await configureCoverage(bid);
     const scheduled = await newPerformer(bid);
     const unscheduled = await newPerformer(bid);
     const dates = await coverageDates();
@@ -464,6 +516,113 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
       activePerformers: 2,
       performersWithoutShift: 1,
       uncoveredDays: days.map((date, i) => ({ date, missing: i === 0 || i === 3 ? 1 : 2 })),
+    });
+  });
+
+  it('counts weekly schedules as coverage and skips closed days', async () => {
+    const { branchId, days } = await weeklyCoverageFixture();
+    const reply = await call('owner', 'GET', coveragePath(branchId));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: days[0],
+      activePerformers: 2,
+      performersWithoutShift: 0,
+      uncoveredDays: [],
+    });
+  });
+
+  it('counts weekly schedules toward performer coverage without opening hours', async () => {
+    const bid = await newBranch();
+    await configureCoverage(bid, 0);
+    const templateId = await seedWeeklyTemplate(bid);
+    for (let i = 0; i < 2; i += 1) await seedWeekly(bid, await newPerformer(bid), templateId);
+    const [, today] = await coverageDates();
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: today,
+      activePerformers: 2,
+      performersWithoutShift: 0,
+      uncoveredDays: [],
+    });
+  });
+
+  it('still reports a performer whose weekly schedule is empty', async () => {
+    const { branchId, days } = await weeklyCoverageFixture();
+    await seedWeekly(branchId, await newPerformer(branchId), null);
+    const reply = await call('owner', 'GET', coveragePath(branchId));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: days[0],
+      activePerformers: 3,
+      performersWithoutShift: 1,
+      uncoveredDays: days
+        .filter((date) => new Date(date).getUTCDay() !== 0)
+        .map((date) => ({ date, missing: 1 })),
+    });
+  });
+
+  it('treats an exception at another branch as replacing the weekly day', async () => {
+    const bid = await newBranch();
+    const other = await newBranch();
+    await configureCoverage(bid);
+    const userId = await newPerformer(bid);
+    await seedWeekly(bid, userId, await seedWeeklyTemplate(bid), 7);
+    await withTenant(ta, (tx) =>
+      tx.insert(branchPerformers).values({ tenantId: ta, branchId: other, userId }),
+    );
+    const days = (await coverageDates()).slice(1, -1);
+    await seedShift(other, userId, days[0]!);
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: days[0],
+      activePerformers: 1,
+      performersWithoutShift: 0,
+      uncoveredDays: [{ date: days[0], missing: 1 }],
+    });
+  });
+
+  it('ignores closures in uncoveredDays', async () => {
+    const bid = await newBranch();
+    const days = (await coverageDates()).slice(1, -1);
+    const closed = days[3]!;
+    await configureCoverage(bid, 7, [closed]);
+    await newPerformer(bid);
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: days[0],
+      activePerformers: 1,
+      performersWithoutShift: 1,
+      uncoveredDays: days.filter((date) => date !== closed).map((date) => ({ date, missing: 1 })),
+    });
+  });
+
+  it('counts shifts on closed days toward performer coverage without uncovering those days', async () => {
+    const bid = await newBranch();
+    const days = (await coverageDates()).slice(1, -1);
+    const closed = days.find((date) => new Date(date).getUTCDay() !== 0)!;
+    const sunday = days.find((date) => new Date(date).getUTCDay() === 0)!;
+    await configureCoverage(bid, 6, [closed]);
+    const userId = await newPerformer(bid);
+    await seedShift(bid, userId, closed);
+    await seedShift(bid, userId, sunday);
+    const reply = await call('owner', 'GET', coveragePath(bid));
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text)).toEqual({
+      windowDays: 14,
+      from: days[0],
+      activePerformers: 1,
+      performersWithoutShift: 0,
+      uncoveredDays: days
+        .filter((date) => date !== closed && new Date(date).getUTCDay() !== 0)
+        .map((date) => ({ date, missing: 1 })),
     });
   });
 
@@ -505,6 +664,7 @@ describe('GET /branches/:branchId/booking-settings/shift-coverage', () => {
 
   it('does not count a shift at another branch of the tenant toward coverage', async () => {
     const bid = await newBranch();
+    await configureCoverage(bid);
     const other = await newBranch();
     const userId = await newPerformer(bid);
     await withTenant(ta, (tx) =>

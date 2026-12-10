@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Appointment } from '../lib/appointments/model';
 import {
+  ROSTER_ROLES,
   cellState,
+  filterRoster,
   gridRows,
   mobileEntries,
+  parseRosterRole,
   placeAppointment,
   vnMinutes,
   weekMatrix,
@@ -41,9 +44,42 @@ const appt = (over: Partial<Appointment> = {}): Appointment =>
     ...over,
   }) as Appointment;
 const roster: Performer[] = [
-  { userId: 'u1', displayName: 'An', isDoctor: false },
-  { userId: 'u2', displayName: 'Bình', isDoctor: true },
+  { userId: 'u1', displayName: 'An', isDoctor: false, isPerformer: true },
+  { userId: 'u2', displayName: 'Bình', isDoctor: true, isPerformer: true },
 ];
+
+describe('filterRoster', () => {
+  const input = [
+    { userId: 'p1', isPerformer: true },
+    { userId: 's1', isPerformer: false },
+    { userId: 'p2', isPerformer: true },
+  ] as const;
+
+  it.each([
+    ['tat-ca', ['p1', 's1', 'p2']],
+    ['nguoi-lam', ['p1', 'p2']],
+    ['nhan-vien-khac', ['s1']],
+  ] as const)('keeps %s members in input order in a new array', (role, expected) => {
+    const result = filterRoster(input, role);
+    expect(result.map((p) => p.userId)).toEqual(expected);
+    expect(result).not.toBe(input);
+    expect(input.map((p) => p.userId)).toEqual(['p1', 's1', 'p2']);
+  });
+
+  it.each(ROSTER_ROLES)('handles an empty roster for %s', (role) => {
+    expect(filterRoster([], role)).toEqual([]);
+  });
+});
+
+describe('parseRosterRole', () => {
+  it.each([null, 'abc', 'NGUOI-LAM'])('defaults %s to all staff', (raw) => {
+    expect(parseRosterRole(raw)).toBe('tat-ca');
+  });
+
+  it.each(ROSTER_ROLES)('accepts %s', (role) => {
+    expect(parseRosterRole(role)).toBe(role);
+  });
+});
 
 describe('cellState', () => {
   const shifts = [seg('u1', '08:00', '12:00'), seg('u1', '13:00', '17:00')];

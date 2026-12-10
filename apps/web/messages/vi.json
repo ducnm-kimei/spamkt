@@ -1350,6 +1350,51 @@
       "title": "App khách hàng",
       "description": "Bật app và thiết lập thương hiệu dành cho khách của spa.",
       "toggle": { "on": "Đang bật", "off": "Đang tắt" },
+      "publication": {
+        "branches": {
+          "title": "Cơ sở công khai",
+          "empty": "Chưa có cơ sở để công khai.",
+          "published": "Công khai",
+          "phone": "SĐT công khai",
+          "usePhone": "Dùng SĐT cơ sở",
+          "zalo": "Link Zalo",
+          "zaloInvalid": "Nhập link HTTPS zalo.me hợp lệ, tối đa 200 ký tự.",
+          "order": "Thứ tự",
+          "save": "Lưu",
+          "saved": "Đã lưu cơ sở",
+          "gone": "Cơ sở không còn"
+        },
+        "services": {
+          "title": "Dịch vụ công khai",
+          "empty": "Chưa có dịch vụ để công khai.",
+          "search": "Tìm dịch vụ",
+          "category": "Nhóm",
+          "published": "Công khai",
+          "hidden": "Ẩn",
+          "description": "Mô tả công khai",
+          "edit": "Sửa",
+          "order": "Thứ tự",
+          "save": "Lưu",
+          "saved": "Đã lưu dịch vụ",
+          "gone": "Dịch vụ không còn",
+          "readOnly": "Bạn chỉ có quyền xem dịch vụ. Cần quyền toàn spa để thay đổi."
+        },
+        "dialog": {
+          "title": "Mô tả công khai",
+          "hint": "Xem lại mô tả dành cho khách trước khi lưu và công khai.",
+          "saveAndPublish": "Lưu và công khai",
+          "save": "Lưu",
+          "cancel": "Hủy",
+          "count": "{count}/1000 ký tự"
+        },
+        "emptyTitle": "Trang của khách sẽ trống",
+        "emptyBody": "Chưa có cơ sở hay dịch vụ nào được công khai. Vẫn bật app?",
+        "enableAnyway": "Vẫn bật",
+        "errors": {
+          "phone": "SĐT công khai không hợp lệ.",
+          "order": "Nhập số nguyên từ 0 đến 9999."
+        }
+      },
       "link": "Link cho khách",
       "copy": "Sao chép",
       "copied": "Đã sao chép liên kết",
@@ -1410,6 +1455,7 @@
       },
       "errors": {
         "disabled": "Gói của spa chưa có App khách hàng.",
+        "phone": "SĐT công khai không hợp lệ.",
         "conflict": "Cài đặt vừa được người khác đổi, tải lại",
         "assetInvalid": "Ảnh không hợp lệ. Vui lòng chọn ảnh khác.",
         "notUploaded": "Không tải được ảnh. Vui lòng thử lại.",
@@ -1596,6 +1642,29 @@
       "retry": "Thử lại",
       "saved": "Đã lưu",
       "reload": "Tải lại",
+      "steps": {
+        "hours": {
+          "title": "Giờ mở cửa",
+          "description": "Đặt giờ mở cửa và khung giờ khách được đặt theo giờ Việt Nam."
+        },
+        "services": {
+          "title": "Dịch vụ",
+          "description": "Thiết lập dịch vụ của spa và chọn dịch vụ nhận lịch tại cơ sở."
+        },
+        "resources": {
+          "title": "Chỗ làm việc",
+          "description": "Nhập số phòng, giường và máy đang dùng tại cơ sở."
+        },
+        "skills": {
+          "title": "Ai làm được dịch vụ nào",
+          "description": "Gán dịch vụ phù hợp cho từng người tại cơ sở."
+        },
+        "enable": {
+          "title": "Bật nhận lịch",
+          "description": "Kiểm tra các mục còn thiếu trước khi cho khách đặt lịch trực tuyến."
+        },
+        "advanced": "Nâng cao: tin nhắn tự động"
+      },
       "checklist": {
         "title": "Còn thiếu để nhận lịch",
         "description": "Hoàn tất các mục sau để cơ sở có giờ trống.",
@@ -1653,6 +1722,10 @@
       "public": {
         "title": "Cho khách đặt lịch trực tuyến",
         "switch": "Cho khách đặt lịch trực tuyến",
+        "blocked": "Chưa thể bật nhận lịch, còn thiếu:",
+        "checking": "Đang kiểm tra điều kiện…",
+        "checkFailed": "Không kiểm tra được điều kiện nhận lịch.",
+        "branchHint": "Điều kiện nhận lịch được tính cho cơ sở đang chọn.",
         "on": "Đang bật",
         "off": "Đang tắt",
         "warning": "Chưa trừ ca làm và ngày nghỉ của nhân viên (có ở bản sau); Quản lý có thể phải đề xuất giờ khác khi người làm vắng.",
@@ -1707,6 +1780,19 @@
       },
       "resources": {
         "title": "Phòng/giường/máy",
+        "counts": {
+          "title": "Chỗ làm việc",
+          "room": "Phòng",
+          "bed": "Giường",
+          "machine": "Máy",
+          "total": "Tổng {n}/{max}",
+          "save": "Lưu số lượng",
+          "saved": "Đã lưu số lượng.",
+          "shrinkTitle": "Giảm số chỗ làm việc?",
+          "shrinkBody": "Các chỗ dư sẽ được lưu trữ, chỗ đang có lịch được giữ lại",
+          "invalid": "Nhập số nguyên từ 0 đến {max}, tổng không quá {max}."
+        },
+        "advanced": "Chi tiết từng chỗ (nâng cao)",
         "add": "Thêm tài nguyên",
         "edit": "Sửa",
         "archive": "Lưu trữ",
@@ -1757,7 +1843,8 @@
         }
       },
       "skills": {
-        "title": "Kỹ năng",
+        "title": "Ai làm được dịch vụ nào",
+        "hint": "Mỗi người chỉ nhận lịch cho dịch vụ có trong danh sách kỹ năng của họ. Chỉ bác sỹ mới làm được dịch vụ cần bác sỹ.",
         "doctor": "Bác sỹ",
         "accepting": "Nhận lịch",
         "services": "Dịch vụ làm được",
@@ -4337,7 +4424,13 @@
     "submit": "Gửi yêu cầu",
     "timeOffDialog": "Xin nghỉ",
     "swapDialog": "Xin đổi ca",
-    "allDay": "Nghỉ cả ngày",
+    "period": "Thời gian nghỉ",
+    "periods": {
+      "all-day": "Cả ngày",
+      "morning": "Buổi sáng",
+      "afternoon": "Buổi chiều",
+      "custom": "Khoảng giờ khác"
+    },
     "fromDate": "Từ ngày",
     "toDate": "Đến ngày",
     "day": "Ngày nghỉ",
@@ -4352,6 +4445,7 @@
     "optionsError": "Không tải được ca và mẫu ca. Hãy đóng hộp thoại và thử lại.",
     "fieldErrors": {
       "range": "Ngày kết thúc phải từ ngày bắt đầu trở đi.",
+      "date": "Hãy chọn ngày nghỉ.",
       "time": "Giờ kết thúc phải sau giờ bắt đầu.",
       "past": "Không xin cho ngày đã qua.",
       "reason": "Lý do tối đa 500 ký tự.",
@@ -4430,6 +4524,13 @@
     },
     "branch": "Cơ sở",
     "person": "Nhân viên",
+    "roleFilter": {
+      "label": "Vai",
+      "all": "Tất cả",
+      "performer": "Người làm dịch vụ",
+      "staff": "Nhân viên khác",
+      "empty": "Không có nhân viên nào thuộc vai này ở cơ sở."
+    },
     "time": "Giờ",
     "unassigned": "Chưa gán",
     "offShift": "Ngoài ca",
@@ -4487,6 +4588,8 @@
       "person": "Nhân viên",
       "date": "Ngày",
       "choose": "Chọn ca",
+      "selectionHint": "Chọn tối đa {count} ca hoặc chọn Nghỉ để xóa ca trong ngày.",
+      "allDay": "Chọn đủ ngày",
       "dayOff": "Nghỉ (xóa ca)",
       "templatesLoading": "Đang tải mẫu ca…",
       "noTemplates": "Cơ sở chưa có mẫu ca đang dùng.",
@@ -4495,6 +4598,7 @@
       "cellLabel": "Xếp ca cho {name} ngày {date}",
       "conflict": "Ca vừa được người khác sửa, đã tải lại.",
       "overlap": "Trùng ca ở cơ sở khác vào các ngày: {dates}",
+      "selectedOverlap": "Các ca đã chọn bị trùng giờ. Vui lòng bỏ chọn ca trùng.",
       "notEligible": "Nhân viên này không đủ điều kiện nhận ca ở cơ sở này.",
       "archived": "Mẫu ca đã được lưu trữ, vui lòng chọn mẫu khác.",
       "generic": "Không lưu được ca. Vui lòng thử lại.",

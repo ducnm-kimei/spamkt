@@ -53,7 +53,7 @@ const archived: Resource = {
   status: 'archived',
 };
 
-function setup({
+async function setup({
   me = owner,
   items = [room],
   writeError,
@@ -88,6 +88,8 @@ function setup({
           reminder_2h: { text: 'Tin mặc định', isDefault: true },
         },
       } satisfies components['schemas']['BookingSettingsDto']);
+    if (call.path.endsWith('/booking-settings/checklist'))
+      return json({ branchId: call.path.split('/')[2], items: [] });
     if (call.path === '/services' && call.method === 'GET') return json({ items: [] });
     if (call.path.endsWith('/services') && call.method === 'GET') return json({ items: [] });
     if (call.method === 'GET' && /^\/branches\/[^/]+\/staff-skills$/.test(call.path))
@@ -127,6 +129,9 @@ function setup({
     return undefined;
   });
   renderScreen(<BookingSettingsPage />);
+  if (me !== noBookingAccess) {
+    fireEvent.click(await screen.findByText('Chi tiết từng chỗ (nâng cao)'));
+  }
   return calls;
 }
 
@@ -146,7 +151,7 @@ const openAdd = async () => {
 
 describe('booking resources', () => {
   it('loads all resource statuses for the selected branch and follows branch changes', async () => {
-    const calls = setup({ items: [room, archived] });
+    const calls = await setup({ items: [room, archived] });
     await screen.findByText(room.name);
     expect(resourceGets(calls)).toHaveLength(1);
     expect(resourceGets(calls)[0]).toMatchObject({
@@ -162,7 +167,7 @@ describe('booking resources', () => {
   });
 
   it('creates a room with only its name and kind', async () => {
-    const calls = setup({ items: [] });
+    const calls = await setup({ items: [] });
     const dialog = await openAdd();
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tên tài nguyên' }), {
       target: { value: 'Phòng VIP 1' },
@@ -182,7 +187,7 @@ describe('booking resources', () => {
   });
 
   it('shows the name-taken message when the server rejects a duplicate name', async () => {
-    const calls = setup({ items: [], writeError: problem(409, 'RESOURCE_NAME_TAKEN') });
+    const calls = await setup({ items: [], writeError: problem(409, 'RESOURCE_NAME_TAKEN') });
     const dialog = await openAdd();
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tên tài nguyên' }), {
       target: { value: 'Phòng VIP 1' },
@@ -200,7 +205,7 @@ describe('booking resources', () => {
     ['name over 100 characters', 'x'.repeat(101), 'room'],
     ['missing kind', 'Phòng VIP 2', ''],
   ])('does not submit an invalid resource: %s', async (_case, name, kind) => {
-    const calls = setup({ items: [] });
+    const calls = await setup({ items: [] });
     const dialog = await openAdd();
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tên tài nguyên' }), {
       target: { value: name },
@@ -214,7 +219,7 @@ describe('booking resources', () => {
   });
 
   it('accepts a name at the 100-character limit', async () => {
-    const calls = setup({ items: [] });
+    const calls = await setup({ items: [] });
     const name = 'x'.repeat(100);
     const dialog = await openAdd();
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tên tài nguyên' }), {
@@ -229,7 +234,7 @@ describe('booking resources', () => {
   });
 
   it('patches only changed fields and includes the loaded version', async () => {
-    const calls = setup();
+    const calls = await setup();
     await screen.findByText(room.name);
     fireEvent.click(within(row(room.name)).getByRole('button', { name: 'Sửa' }));
     const dialog = await screen.findByRole('dialog', { name: 'Sửa' });
@@ -247,7 +252,7 @@ describe('booking resources', () => {
   });
 
   it('keeps an active row and shows a named notice when archiving an in-use resource fails', async () => {
-    const calls = setup({ writeError: problem(409, 'RESOURCE_IN_USE') });
+    const calls = await setup({ writeError: problem(409, 'RESOURCE_IN_USE') });
     await screen.findByText(room.name);
     fireEvent.click(within(row(room.name)).getByRole('button', { name: 'Lưu trữ' }));
     const dialog = await screen.findByRole('dialog', { name: 'Lưu trữ tài nguyên?' });
@@ -261,7 +266,7 @@ describe('booking resources', () => {
   });
 
   it('shows the same in-use notice when a resource kind change fails', async () => {
-    const calls = setup({ writeError: problem(409, 'RESOURCE_IN_USE') });
+    const calls = await setup({ writeError: problem(409, 'RESOURCE_IN_USE') });
     await screen.findByText(room.name);
     fireEvent.click(within(row(room.name)).getByRole('button', { name: 'Sửa' }));
     const dialog = await screen.findByRole('dialog', { name: 'Sửa' });
@@ -278,7 +283,10 @@ describe('booking resources', () => {
   });
 
   it('shows the active resource limit when restoring is rejected', async () => {
-    const calls = setup({ items: [archived], writeError: problem(409, 'RESOURCE_LIMIT_REACHED') });
+    const calls = await setup({
+      items: [archived],
+      writeError: problem(409, 'RESOURCE_LIMIT_REACHED'),
+    });
     await screen.findByText(archived.name);
     fireEvent.click(within(row(archived.name)).getByRole('button', { name: 'Khôi phục' }));
     expect(await screen.findByText('Đã đạt số lượng tối đa.')).toBeTruthy();
@@ -286,7 +294,7 @@ describe('booking resources', () => {
   });
 
   it('shows version conflicts and reloads the latest resource list', async () => {
-    const calls = setup({ writeError: problem(409, 'VERSION_CONFLICT') });
+    const calls = await setup({ writeError: problem(409, 'VERSION_CONFLICT') });
     await screen.findByText(room.name);
     fireEvent.click(within(row(room.name)).getByRole('button', { name: 'Sửa' }));
     const dialog = await screen.findByRole('dialog', { name: 'Sửa' });
@@ -305,14 +313,14 @@ describe('booking resources', () => {
       id: uid(index + 100),
       name: `Phòng ${index}`,
     }));
-    setup({ items });
+    await setup({ items });
     const button = await screen.findByRole('button', { name: 'Thêm tài nguyên' });
     expect(button.hasAttribute('disabled')).toBe(true);
     expect(await screen.findByText('Đã đủ 100 tài nguyên')).toBeTruthy();
   });
 
   it('limits a branch manager resource request to their assigned branch', async () => {
-    const calls = setup({ me: manager });
+    const calls = await setup({ me: manager });
     await screen.findByText(room.name);
     expect(resourceGets(calls)).toHaveLength(1);
     expect(resourceGets(calls)[0]!.path).toBe(`/branches/${uid(2)}/resources`);
@@ -324,13 +332,13 @@ describe('booking resources', () => {
   });
 
   it('does not request resources when the user has no booking permission', async () => {
-    const calls = setup({ me: noBookingAccess });
+    const calls = await setup({ me: noBookingAccess });
     expect(await screen.findByRole('heading', { name: 'Bạn chưa có quyền truy cập' })).toBeTruthy();
     expect(resourceGets(calls)).toHaveLength(0);
   });
 
   it('shows the empty state when a branch has no resources', async () => {
-    setup({ items: [] });
+    await setup({ items: [] });
     expect(
       await screen.findByText(
         'Cơ sở chưa có phòng/giường/máy. Dịch vụ cần tài nguyên sẽ không có khung giờ.',

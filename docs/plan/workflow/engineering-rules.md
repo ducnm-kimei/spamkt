@@ -39,7 +39,7 @@ Khi bắt gặp một dòng trên: **dừng** hành động đang làm, quay l�
 | Chạm DB/quyền/RLS/định danh | `make migrate` (gồm catalog gate) ở phase và ở cổng task nhẹ (`task-gate.sh`); `test-sql` và toàn bộ `make test` ở cổng sprint (`sprint-gate.sh`); `make test-sql` chạy tay khi phase thêm/sửa file `*.test.sql` hay khi gỡ lỗi |
 | Kiểu đúng, code sạch | `make lint` (gồm typecheck) mã thoát 0 |
 | OpenAPI/client khớp | `make gen-check` không diff |
-| Web build được | `make web-build`; giao diện: `make web-check` |
+| Web build được | `make lint` (typecheck, ESLint), `make web-check` (token, màu); `next build` chỉ chạy khi build image ở cổng sprint (`make build-images`), `make web-build` để chạy tay khi cần |
 | Image production build được | `make build-images` khi đổi `deploy/docker/`, `package.json`/lockfile, `tsconfig*`, thêm thư mục mà runtime import |
 | Lỗi đã sửa | Test tái hiện đỏ trước sửa, xanh sau sửa |
 | Đủ tiêu chí xong | Đối chiếu từng tiêu chí trong `docs/plan/tasks/<sprint>.md` / `plan.md`: đạt / không |

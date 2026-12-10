@@ -82,8 +82,8 @@ function setup({
       return json({
         items: [seg(20, AN), seg(21, BINH)],
         performers: [
-          { userId: AN, displayName: 'An Nguyễn', isDoctor: false },
-          { userId: BINH, displayName: 'Bình Trần', isDoctor: false },
+          { userId: AN, displayName: 'An Nguyễn', isDoctor: false, isPerformer: true },
+          { userId: BINH, displayName: 'Bình Trần', isDoctor: false, isPerformer: true },
         ],
         performersTruncated: false,
       });

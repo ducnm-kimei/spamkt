@@ -1492,7 +1492,7 @@ export interface components {
       sourceWeekStart: string;
       /**
        * Format: uuid
-       * @description Omit to copy all eligible branch performers (at most 200).
+       * @description Omit to copy all eligible branch staff (at most 200).
        */
       userId?: string;
     };
@@ -3127,8 +3127,7 @@ export interface components {
       lines: components['schemas']['NormPutLineBodyDto'][];
     };
     PutShiftDayBodyDto: {
-      /** Format: uuid */
-      templateId: string | null;
+      templateIds: string[];
       version: number;
     };
     PutShiftTemplateBodyDto: {
@@ -3501,6 +3500,14 @@ export interface components {
       /** Format: date-time */
       lastSeenAt: string;
     };
+    SetBookingResourceCountsBodyDto: {
+      /** @description Target active count per kind; at least one kind. */
+      counts: {
+        bed?: number;
+        machine?: number;
+        room?: number;
+      };
+    };
     ShiftCopyResultDto: {
       affectedAppointmentIds: string[];
       created: number;
@@ -3547,6 +3554,8 @@ export interface components {
     ShiftPerformerDto: {
       displayName: string;
       isDoctor: boolean;
+      /** @description Active service performer at this branch; false for other staff. */
+      isPerformer: boolean;
       /** Format: uuid */
       userId: string;
     };
@@ -4359,16 +4368,28 @@ export interface operations {
             background_color: string;
             /** @enum {string} */
             display: 'standalone';
-            icons: {
-              /** @enum {string} */
-              purpose: 'any';
-              /** @enum {string} */
-              sizes: '512x512';
-              /** Format: uri */
-              src: string;
-              /** @enum {string} */
-              type: 'image/png' | 'image/jpeg' | 'image/webp';
-            }[];
+            icons: (
+              | {
+                  /** @enum {string} */
+                  purpose: 'any';
+                  /** @enum {string} */
+                  sizes: '512x512';
+                  /** Format: uri */
+                  src: string;
+                  /** @enum {string} */
+                  type: 'image/png' | 'image/jpeg' | 'image/webp';
+                }
+              | {
+                  /** @enum {string} */
+                  purpose: 'any' | 'maskable';
+                  /** @enum {string} */
+                  sizes: '192x192' | '512x512';
+                  /** @enum {string} */
+                  src: '/khach/icons/icon-192.png' | '/khach/icons/icon-512.png';
+                  /** @enum {string} */
+                  type: 'image/png';
+                }
+            )[];
             /** @enum {string} */
             id: '/khach/';
             name: string;

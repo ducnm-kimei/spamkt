@@ -27,6 +27,12 @@ import * as repo from './portal-public.repository.js';
 
 const text = (value: string | null) => (value === null ? null : maskPhonesInText(value));
 const notFound = () => new AppException(404, 'NOT_FOUND');
+// Same-origin icons served by customer-web, so a spa without a logo stays installable (US-KH-04).
+const DEFAULT_ICONS = [
+  { src: '/khach/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+  { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+  { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+] as const;
 const branchDto = (b: Awaited<ReturnType<typeof repo.publishedBranches>>[number]) => ({
   id: b.id,
   name: maskPhonesInText(b.name),
@@ -124,7 +130,8 @@ export class PortalPublicService {
         display: 'standalone',
         background_color: '#ffffff',
         theme_color: settings.primary_color,
-        icons: logo === null ? [] : [{ src: logo, sizes: '512x512', type, purpose: 'any' }],
+        icons:
+          logo === null ? DEFAULT_ICONS : [{ src: logo, sizes: '512x512', type, purpose: 'any' }],
       });
     });
   }

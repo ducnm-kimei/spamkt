@@ -115,8 +115,13 @@ it('only exposes non-null prices when enabled and returns a tenant-free manifest
     background_color: '#ffffff',
     theme_color: value.spa.primaryColor,
     short_name: '😀'.repeat(12),
-    icons: [],
   });
+  // No logo: same-origin default icons keep the app installable (US-KH-04).
+  expect(manifest.icons).toEqual([
+    { src: '/khach/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ]);
   expect(reply.text).not.toContain(f.ta);
 });
 

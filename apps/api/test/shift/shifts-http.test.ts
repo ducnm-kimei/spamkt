@@ -59,10 +59,15 @@ const call = (key: Key, method: string, url: string, body?: unknown) =>
 const put = (
   workDate: string,
   version = 0,
-  templateId: string | null = full,
+  templateId: string | null | readonly string[] = full,
   branch = A,
   user = actors.own.userId,
-) => call('owner', 'PUT', day(user, workDate, branch), { version, templateId });
+) =>
+  call('owner', 'PUT', day(user, workDate, branch), {
+    version,
+    templateIds:
+      templateId === null ? [] : typeof templateId === 'string' ? [templateId] : templateId,
+  });
 const list = async (key: Key = 'owner', branch = A, from = '2026-11-01', to = '2026-12-31') => {
   const r = await call(key, 'GET', `${path(branch)}?from=${from}&to=${to}`);
   expect(r.status, r.text).toBe(200);
@@ -160,7 +165,7 @@ describe('shift roster HTTP', () => {
         : `${path(branch)}/copy-week`;
   const body = (method: (typeof routes)[number]) =>
     method === 'PUT'
-      ? { version: 0, templateId: null }
+      ? { version: 0, templateIds: [] }
       : { sourceWeekStart: '2026-11-02', repeatWeeks: 1, userId: actors.own.userId };
   it.each(routes)('%s checks permission, branch and tenant before body parsing', async (method) => {
     expect(codeOf(await call('none', method, url(method), body(method)))).toBe(
@@ -208,6 +213,53 @@ describe('shift roster HTTP', () => {
     expect((await list()).filter((r) => r.workDate === date).every((r) => r.version === 2)).toBe(
       true,
     );
+  });
+  it('saves several templates with their own rows and one day version', async () => {
+    const morning = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Morning ${uuid()}`,
+      segments: [{ startsLocal: '08:00', endsLocal: '12:00' }],
+    });
+    const afternoon = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Afternoon ${uuid()}`,
+      segments: [{ startsLocal: '13:00', endsLocal: '17:00' }],
+    });
+    expect(morning.status, morning.text).toBe(201);
+    expect(afternoon.status, afternoon.text).toBe(201);
+    const morningId = json(morning.text).id as string;
+    const afternoonId = json(afternoon.text).id as string;
+    const workDate = '2027-04-12';
+    const response = await put(workDate, 0, [morningId, afternoonId]);
+    expect(response.status, response.text).toBe(200);
+    expect(json(response.text)).toEqual({ version: 1, affectedAppointmentIds: [] });
+    const rows = (await list('owner', A, workDate, workDate)).filter(
+      (r) => r.workDate === workDate,
+    );
+    expect(rows.map((r) => [r.templateId, r.version])).toEqual([
+      [morningId, 1],
+      [afternoonId, 1],
+    ]);
+  });
+  it('rejects overlapping templates before replacing the day', async () => {
+    const morning = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Overlap morning ${uuid()}`,
+      segments: [{ startsLocal: '08:00', endsLocal: '12:00' }],
+    });
+    const overlap = await call('owner', 'POST', `/branches/${A}/shift-templates`, {
+      name: `Overlap later ${uuid()}`,
+      segments: [{ startsLocal: '11:00', endsLocal: '15:00' }],
+    });
+    expect(morning.status, morning.text).toBe(201);
+    expect(overlap.status, overlap.text).toBe(201);
+    const workDate = '2027-04-13';
+    const response = await put(workDate, 0, [
+      String(json(morning.text).id),
+      String(json(overlap.text).id),
+    ]);
+    expect(codeOf(response)).toBe('409 SHIFT_OVERLAP');
+    expect(json(response.text).details).toEqual({ dates: [workDate] });
+    expect(
+      (await list('owner', A, workDate, workDate)).filter((r) => r.workDate === workDate),
+    ).toEqual([]);
   });
   it('filters own view and forbids own writes', async () => {
     expect((await put('2026-11-25', 0, full, A, actors.manager.userId)).status).toBe(200);
@@ -273,7 +325,17 @@ describe('shift roster HTTP', () => {
     expect(r.status, r.text).toBe(200);
     expect(codeOf(await put('2026-11-27', 0, archived))).toBe('422 TEMPLATE_ARCHIVED');
   });
-  it('requires active staff and a branch role, including clears', async () => {
+  it('rejects duplicate template ids in a request', async () => {
+    expect(
+      codeOf(
+        await call('owner', 'PUT', day(actors.own.userId, '2027-04-14'), {
+          version: 0,
+          templateIds: [full, full.toUpperCase()],
+        }),
+      ),
+    ).toBe('400 BAD_REQUEST');
+  });
+  it('requires active staff and a branch role; performer status no longer gates shifts', async () => {
     const noRole = await signedIn(tenant, 'No branch role');
     await withTenant(tenant, (tx) =>
       tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
@@ -282,25 +344,31 @@ describe('shift roster HTTP', () => {
     expect(codeOf(await put('2026-11-27', 0, null, A, noRole.userId))).toBe(
       '422 PERFORMER_NOT_ELIGIBLE',
     );
-    for (const inactive of ['performer', 'user'] as const) {
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE branch_performers SET status = 'inactive'
+        WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`),
+    );
+    try {
+      const cleared = await put('2026-11-27', 0, null);
+      expect(cleared.status, cleared.text).toBe(200);
+      expect(json(cleared.text)).toEqual({ version: 0, affectedAppointmentIds: [] });
+    } finally {
       await withTenant(tenant, (tx) =>
-        tx.execute(
-          inactive === 'performer'
-            ? sql`UPDATE branch_performers SET status = 'inactive' WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`
-            : sql`UPDATE users SET status = 'disabled', disabled_at = now() WHERE id = ${actors.own.userId}::uuid`,
-        ),
+        tx.execute(sql`UPDATE branch_performers SET status = 'active'
+          WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`),
       );
-      try {
-        expect(codeOf(await put('2026-11-27', 0, null))).toBe('422 PERFORMER_NOT_ELIGIBLE');
-      } finally {
-        await withTenant(tenant, (tx) =>
-          tx.execute(
-            inactive === 'performer'
-              ? sql`UPDATE branch_performers SET status = 'active' WHERE branch_id = ${A}::uuid AND user_id = ${actors.own.userId}::uuid`
-              : sql`UPDATE users SET status = 'active', disabled_at = NULL WHERE id = ${actors.own.userId}::uuid`,
-          ),
-        );
-      }
+    }
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE users SET status = 'disabled', disabled_at = now()
+        WHERE id = ${actors.own.userId}::uuid`),
+    );
+    try {
+      expect(codeOf(await put('2026-11-27', 0, null))).toBe('422 PERFORMER_NOT_ELIGIBLE');
+    } finally {
+      await withTenant(tenant, (tx) =>
+        tx.execute(sql`UPDATE users SET status = 'active', disabled_at = NULL
+          WHERE id = ${actors.own.userId}::uuid`),
+      );
     }
   });
   it('reports tenant-wide overlap dates and rolls back a replacement', async () => {
@@ -437,16 +505,16 @@ describe('shift roster HTTP', () => {
       `${actors.own.userId}/bad`,
     ])
       expect(
-        codeOf(await call('owner', 'PUT', `${path()}/${suffix}`, { version: 0, templateId: null })),
+        codeOf(await call('owner', 'PUT', `${path()}/${suffix}`, { version: 0, templateIds: [] })),
       ).toBe('404 NOT_FOUND');
     for (const extra of [
       { version: -1 },
       { version: 2147483648 },
-      { templateId: 'bad' },
+      { templateIds: ['bad'] },
       { tenantId: tenant },
     ])
       expect(
-        codeOf(await call('owner', 'PUT', day(), { version: 0, templateId: null, ...extra })),
+        codeOf(await call('owner', 'PUT', day(), { version: 0, templateIds: [], ...extra })),
       ).toBe('400 BAD_REQUEST');
     for (const extra of [
       { repeatWeeks: 0 },
@@ -532,5 +600,47 @@ describe('shift roster HTTP', () => {
     expect(ids).toHaveLength(200);
     expect(ids.every((id) => [appointment, ...additional].includes(id))).toBe(true);
     expect((await audits()).at(-1)!.after.affectedCount).toBe(206);
+  });
+  it('falls back to the weekly schedule when a day exception is cleared', async () => {
+    const appointment = uuid(),
+      service = uuid(),
+      customer = uuid(),
+      weeklyTemplate = uuid(),
+      morningTemplate = uuid();
+    const workDate = '2027-03-01';
+    await withTenant(tenant, async (tx) => {
+      await tx.execute(
+        sql`UPDATE branch_booking_settings SET use_shifts=true WHERE branch_id=${A}`,
+      );
+      await tx.execute(sql`INSERT INTO shift_templates(id,tenant_id,branch_id,name) VALUES
+        (${weeklyTemplate},${tenant},${A},'Weekly full day'),
+        (${morningTemplate},${tenant},${A},'Day exception morning')`);
+      await tx.execute(sql`INSERT INTO shift_template_segments
+        (id,tenant_id,template_id,branch_id,position,starts_local,ends_local) VALUES
+        (${uuid()},${tenant},${weeklyTemplate},${A},1,'08:00','20:00'),
+        (${uuid()},${tenant},${morningTemplate},${A},1,'08:00','12:00')`);
+      await tx.execute(sql`INSERT INTO staff_weekly_schedules
+        (id,tenant_id,branch_id,user_id,weekday,template_id)
+        SELECT gen_random_uuid(),${tenant},${A},${actors.own.userId},n,${weeklyTemplate}
+        FROM generate_series(1,7) n`);
+      await tx.execute(sql`INSERT INTO services(id,tenant_id,name,duration_minutes)
+        VALUES (${service},${tenant},'Weekly fallback treatment',30)`);
+      await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id)
+        VALUES (${tenant},${A},${service})`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
+        VALUES (${customer},${tenant},${A},'manual')`);
+      await tx.execute(sql`INSERT INTO appointments
+        (id,tenant_id,branch_id,customer_id,service_id,performer_user_id,
+          starts_at,ends_at,blocked_until,status,source,created_by)
+        VALUES (${appointment},${tenant},${A},${customer},${service},${actors.own.userId},
+          '2027-03-01T08:00:00Z','2027-03-01T08:30:00Z','2027-03-01T08:35:00Z',
+          'confirmed','staff',${actors.owner.userId})`);
+    });
+    const restricted = await put(workDate, 0, morningTemplate);
+    expect(restricted.status, restricted.text).toBe(200);
+    expect(json(restricted.text).affectedAppointmentIds).toEqual([appointment]);
+    const cleared = await put(workDate, 1, null);
+    expect(cleared.status, cleared.text).toBe(200);
+    expect(json(cleared.text).affectedAppointmentIds).toEqual([]);
   });
 });

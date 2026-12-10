@@ -59,7 +59,7 @@ export class ShiftService {
       if (!q.success) throw bad();
       const onlyUserId = shiftOnlyUserId(p, branchId, actor.userId);
       const items = await repo.listShifts(tx, branchId, q.data.from, q.data.to, onlyUserId);
-      const roster = await repo.rosterPerformers(tx, branchId, q.data.from, q.data.to, onlyUserId);
+      const roster = await repo.rosterStaff(tx, branchId, q.data.from, q.data.to, onlyUserId);
       const truncated = roster.length > 200;
       if (truncated) {
         // Keep everyone who has a shift in range; drop the last unscheduled name.
@@ -69,10 +69,11 @@ export class ShiftService {
       }
       return {
         items,
-        performers: roster.map(({ userId, displayName, isDoctor }) => ({
+        performers: roster.map(({ userId, displayName, isDoctor, isPerformer }) => ({
           userId,
           displayName,
           isDoctor,
+          isPerformer,
         })),
         performersTruncated: truncated,
       };
@@ -80,7 +81,7 @@ export class ShiftService {
   }
 
   private async eligible(tx: Tx, branchId: string, requested?: readonly string[]) {
-    const ids = await repo.eligiblePerformers(tx, branchId, requested);
+    const ids = await repo.eligibleStaff(tx, branchId, requested);
     if (requested !== undefined && ids.length !== requested.length)
       throw new AppException(422, C.PERFORMER_NOT_ELIGIBLE);
     if (ids.length > 200) throw bad();
@@ -123,27 +124,40 @@ export class ShiftService {
       if (!parsed.success) throw bad();
       const b = parsed.data;
       await this.eligible(tx, branchId, [userId]);
-      await repo.lockPerformers(tx, [userId]);
-      // Eligibility can change while waiting for the performer lock.
+      await repo.lockStaff(tx, [userId]);
+      // Eligibility can change while waiting for the staff lock.
       await this.eligible(tx, branchId, [userId]);
       const version = await repo.dayVersion(tx, branchId, userId, workDate);
       if (b.version !== version) throw new AppException(409, C.VERSION_CONFLICT);
-      if (b.templateId === null && version === 0) return { version: 0, affectedAppointmentIds: [] };
-      let rows: repo.NewShift[] = [];
-      if (b.templateId !== null) {
-        const template = await repo.segmentsOfTemplate(tx, branchId, b.templateId);
+      if (b.templateIds.length === 0 && version === 0)
+        return { version: 0, affectedAppointmentIds: [] };
+      const rows: repo.NewShift[] = [];
+      const templateIds = [...b.templateIds].map((templateId) => templateId.toLowerCase()).sort();
+      for (const templateId of templateIds) {
+        const template = await repo.segmentsOfTemplate(tx, branchId, templateId);
         if (template === undefined) throw scopedNotFound();
         if (template.status !== 'active') throw new AppException(422, C.TEMPLATE_ARCHIVED);
-        rows = shared
-          .planShifts({
-            userId,
-            segments: template.segments,
-            dates: [workDate],
-            existingWorkDates: [],
-          })
-          .planned.map((r) => ({ ...r, templateId: b.templateId, version: version + 1 }));
-        rejectOverlap(await repo.overlapDates(tx, rows, { branchId, userId, workDate }));
+        rows.push(
+          ...shared
+            .planShifts({
+              userId,
+              segments: template.segments,
+              dates: [workDate],
+              existingWorkDates: [],
+            })
+            .planned.map((r) => ({ ...r, templateId, version: version + 1 })),
+        );
       }
+      rows.sort((a, b) => a.startsAt - b.startsAt);
+      for (let i = 0; i < rows.length; i += 1)
+        for (let j = i + 1; j < rows.length; j += 1)
+          if (
+            rows[i]!.templateId !== rows[j]!.templateId &&
+            rows[i]!.startsAt < rows[j]!.endsAt &&
+            rows[j]!.startsAt < rows[i]!.endsAt
+          )
+            rejectOverlap([workDate]);
+      rejectOverlap(await repo.overlapDates(tx, rows, { branchId, userId, workDate }));
       const removedCount = await repo.deleteDay(tx, branchId, userId, workDate);
       await repo.insertShifts(tx, branchId, actor.userId, rows);
       const [from, to] = shared.localDayUtcRange(workDate);
@@ -154,7 +168,7 @@ export class ShiftService {
         tx,
         actor,
         branchId,
-        b.templateId === null ? 'clear' : 'set',
+        b.templateIds.length === 0 ? 'clear' : 'set',
         {
           createdCount: rows.length,
           removedCount,
@@ -193,7 +207,7 @@ export class ShiftService {
         throw bad();
       const requested = b.userId === undefined ? undefined : [b.userId.toLowerCase()];
       const ids = await this.eligible(tx, branchId, requested);
-      await repo.lockPerformers(tx, ids);
+      await repo.lockStaff(tx, ids);
       // A whole-branch copy never adds newly eligible users that have not been locked.
       const eligible = await this.eligible(tx, branchId, ids);
       const source = await repo.listShifts(

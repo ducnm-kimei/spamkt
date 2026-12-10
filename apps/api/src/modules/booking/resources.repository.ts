@@ -45,6 +45,11 @@ export const lockBranchResources = (tx: Tx, branchId: string) =>
   tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
     'resources:' || current_setting('app.tenant_id') || ':' || ${branchId}::uuid::text, 0))`);
 
+/** Match lockFrame's ascending row order; re-read active resources after any wait. */
+export const lockActiveBranchResources = (tx: Tx, branchId: string) =>
+  tx.execute(sql`SELECT id FROM resources
+    WHERE branch_id = ${branchId}::uuid AND status = 'active' ORDER BY id FOR UPDATE`);
+
 export const countActive = async (tx: Tx, branchId: string) =>
   (
     await rowsOf<{ n: number }>(

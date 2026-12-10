@@ -7,7 +7,6 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -40,7 +39,7 @@ export function ServicesPanel() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle as="h2">{title}</CardTitle>
+        <CardTitle as="h3">{title}</CardTitle>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             disabled={!list.data || active >= BOOKING_SERVICE_MAX}
@@ -96,7 +95,7 @@ export function ServicesPanel() {
           </Notice>
         ) : null}
         {list.data && visible.length === 0 ? (
-          <EmptyState as="h3" title={title} description={t('empty')} />
+          <p className="py-6 text-sm text-ink-muted">{t('empty')}</p>
         ) : null}
         <ul className="flex min-w-0 flex-col gap-3">
           {visible.map((item) => (
@@ -151,7 +150,7 @@ function ServiceItem({
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 basis-48 flex-col gap-2">
-          <h3 className="font-medium break-words">{item.name}</h3>
+          <h4 className="font-medium break-words">{item.name}</h4>
           <p className="text-sm text-ink-muted">
             {t('minutes', { duration: item.durationMinutes, cleanup: item.cleanupMinutes })}
           </p>

@@ -54,9 +54,10 @@ it.each(['development', 'production'] as const)(
     expect(build).toBe(
       createHash('sha256').update(JSON.stringify(shell)).digest('hex').slice(0, 12),
     );
-    expect(code).not.toMatch(
-      /(?<!define:)self\.__KHACH_(?:SHELL|BUILD)__|workbox|importScripts|skipWaiting/,
-    );
+    // skipWaiting is allowed only behind the SKIP_WAITING message (S10-05g); service-worker.test.ts
+    // checks install never calls it.
+    expect(code).not.toMatch(/(?<!define:)self\.__KHACH_(?:SHELL|BUILD)__|workbox|importScripts/);
+    expect(code.match(/skipWaiting\(/g)).toHaveLength(1);
     expect(code).toContain('/khach/offline.html');
     expect(readFileSync(dirs.outFile, 'utf8')).toBe(code);
     const again = await buildServiceWorker({ ...dirs, mode });

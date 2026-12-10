@@ -21,15 +21,18 @@
 # 18 h of machine time a day, so the PR gate runs a fast tier; the full suite now runs once per sprint
 # (scripts/workflow-stable/sprint-gate.sh), the task gate runs the light task tier. Modes, from the files changed against origin/dev:
 #   docs      only docs/ or *.md (except docs tests parse, in FULL_PATHS) -> no step
-#   web-only  only apps/web/, docs/, *.md           -> gen-check, lint, web-test, web-check, web-build
+#   web-only  only apps/web/, docs/, *.md           -> gen-check, lint, web-test, web-check
 #   fast      anything else (the PR gate)           -> gen-check, lint (typecheck), migrate (catalog gate),
 #             Vitest on the test directories of the changed modules only (fast_tests below), plus the
 #             tenant isolation and RBAC suites when apps/api, apps/zalo-gateway or packages/shared source
-#             changed, web-check, and web-build when apps/web or packages/ changed
+#             changed, and web-check
 #   full      COOK_CI_TIER=full|sprint (sprint gate) or COOK_CI_FULL=1, a change to FULL_PATHS below (DB, RLS,
 #             permissions, crypto, realtime/push, test bootstrap, dependencies, build/harness files), code the fast
 #             selection maps to no test, or a head whose full run already went red: the whole list,
-#             `make test` included (Vitest, test-sql, test-migrate-gate), and web-build
+#             `make test` included (Vitest, test-sql, test-migrate-gate)
+# No gate runs a standalone `next build` (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md): Next builds only
+# inside the image build (build-images, sprint tier), and the sprint smoke runs those built images. `make web-build`
+# stays for manual use.
 # A full result also satisfies a fast request; a fast result never satisfies a full one (cover table in ok_file).
 # COOK_CI_PLAN=1 prints the decision (mode, steps) and exits without running anything.
 # COOK_CI_PARALLEL=1 (sprint tier only; set by scripts/workflow-stable/sprint-gate-run.sh parallel, owner request
@@ -38,7 +41,7 @@
 #   lane 1 = project <PROJECT>-l1, CPUs 0,1,6,7: the API Vitest projects (@spamkt/api, @spamkt/api:serial: the
 #            isolation and RBAC suites included) and the log scan of their teed logs;
 #   lane 2 = project <PROJECT>, CPUs 2,3,4,8,9: every other Vitest project, test-sql, test-migrate-gate, then web-check,
-#            web-build, build-images and smoke-zalo while lane 1 is still testing (each keeps its "make <step>: <rc>").
+#            build-images and smoke-zalo while lane 1 is still testing (each keeps its "make <step>: <rc>").
 # Both lanes bind-mount the same clone: lane 1 reuses lane 2's node_modules volume and tools image (compose.l1.yaml),
 # so it never runs its own `npm ci`, which would empty the clone's nested node_modules under lane 2's tests.
 #
@@ -207,12 +210,10 @@ fi
 
 case "$MODE" in
   docs) STEPS="" ;;
-  web-only) STEPS="gen-check lint web-test web-check web-build" ;;
-  fast)
-    STEPS="gen-check lint migrate test-fast web-check"
-    grep -qE '^(apps/web/|packages/)' <<< "$CHANGED" && STEPS="$STEPS web-build" ;;
+  web-only) STEPS="gen-check lint web-test web-check" ;;
+  fast) STEPS="gen-check lint migrate test-fast web-check" ;;
   task) STEPS="gen-check lint migrate test-task web-check" ;;
-  full) STEPS="gen-check lint migrate test web-check web-build"
+  full) STEPS="gen-check lint migrate test web-check"
     [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo" ;;
 esac
 if [ -n "${COOK_CI_PLAN:-}" ]; then
@@ -306,8 +307,10 @@ remove_clone() {
   done
   echo "FAIL: cannot remove $WT"; return 1
 }
-# build-images tags runtime images per project (sprint tier): drop them, the tools image stays.
-drop_runtime_images() { local i; for i in api web zalo-gateway; do docker rmi -f "$PROJECT-$i:runtime" >/dev/null 2>&1; done; return 0; }
+# build-images and smoke-zalo (compose.e2e-runtime.yaml) tag runtime images per project, smoke-zalo --e2e also the
+# dev-image worker-src (sprint tier): drop them, the tools image stays.
+drop_runtime_images() { local i; for i in api web customer-web zalo-gateway; do docker rmi -f "$PROJECT-$i:runtime" >/dev/null 2>&1; done
+  docker rmi -f "$PROJECT-worker-src" >/dev/null 2>&1; return 0; }
 # CPU split of the sprint gate (scripts/cpuset-guard.sh, owner decision 02/12/2026): started below once this run holds
 # the CI lock, stopped here on any exit, then every container it pinned (the cook2 lanes) gets every CPU back.
 CPUSET_PID=""; CPUSET_SH="$OUT/cpuset-guard.sh"
@@ -346,6 +349,11 @@ sed -i.bak -e "s/^POSTGRES_HOST_PORT=.*/POSTGRES_HOST_PORT=$P1/" -e "s/^REDIS_HO
 printf '\nCOMPOSE_PROJECT_NAME=%s\nCOMPOSE_FILE=compose.yaml:%s\n' "$PROJECT" "$OVERRIDE" >> .env
 export COMPOSE_PROJECT_NAME=$PROJECT
 export COMPOSE_FILE="compose.yaml:$OVERRIDE"
+# CPU caps of compose.yaml (resource-diet.md) also for the direct `docker compose run tools` below and a run started by
+# hand: min(6|3, engine CPUs), unless the caller set them (the Makefile exports the same values).
+engine_cpus=$(docker info --format '{{.NCPU}}' 2>/dev/null | head -n1); [[ "$engine_cpus" =~ ^[0-9]+$ ]] || engine_cpus=0
+cap_cpus() { if [ "$engine_cpus" -gt 0 ]; then [ "$engine_cpus" -lt "$1" ] && echo "$engine_cpus" || echo "$1"; else echo 0; fi; }
+export TOOLS_CPUS=${TOOLS_CPUS:-$(cap_cpus 6)} WEB_CPUS=${WEB_CPUS:-$(cap_cpus 3)}
 
 # Machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh, owner decision 11/11/2026): one
 # heavy test suite at a time on this server, across both repositories. The helper comes from origin/dev like the
@@ -377,6 +385,18 @@ if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else
 # The task, sprint and full tiers take the machine-wide lock; only the PR tier runs unlocked. The task gate went back under
 # the lock on 19/11/2026: run beside workshopman-crm's suites it hit 5 s Vitest timeouts on S4-12, went red and froze dev.
 heavy() { case "${COOK_CI_TIER:-}" in task|sprint|full) cook_heavy "$HEAVY_LABEL" "$@" ;; *) "$@" ;; esac; }
+# Machine-wide "medium" queue shared with workshopman-crm (scripts/cook-medium.sh, owner decision 09/12/2026,
+# docs/plan/workflow/resource-diet.md): the lighter steps (gen-check, lint, migrate, web-check, web-test) of every tier
+# share two slots and wait while load1 is high. From origin/dev like cook-heavy.sh, else the commit under test, else direct.
+MEDIUM_SH="$OUT/cook-medium.sh"
+if git -C "$ROOT" show "origin/$BASE_BRANCH:scripts/cook-medium.sh" > "$MEDIUM_SH" 2>/dev/null || cp scripts/cook-medium.sh "$MEDIUM_SH" 2>/dev/null; then
+  # shellcheck source=cook-medium.sh
+  . "$MEDIUM_SH"
+  # Inside the heavy lock (lane 2 of the two-lane sprint test step) a step never queues: it would hold the lock while it waits.
+  medium() { if [ -n "${COOK_HEAVY_HELD:-}" ]; then "$@"; else COOK_HEAVY_WHO=${COOK_HEAVY_WHO:-$HEAVY_LABEL} cook_medium "$@"; fi; }
+else
+  medium() { "$@"; }
+fi
 # Fast tier tests: the selection of fast_tests above, on the same migrated test database as make test.
 test_fast() {
   # An empty filter list would make Vitest run EVERY test: a light task tier with nothing selected runs none.
@@ -394,7 +414,7 @@ printf 'web-test:\n\t$(TOOLS_NODEPS) npm test -w apps/web\n' > "$WEBTEST_MK"
 # PRE/<step>.log; the step loop below reports their result instead of running them again. Per run ($$): a
 # COOK_CI_NOLOCK run beside this one never removes it.
 PRE="$OUT/par-$$"; rm -rf "$PRE"
-PAR_STEPS="web-check web-build build-images smoke-zalo"
+PAR_STEPS="web-check build-images smoke-zalo"
 L1_OVERRIDE="$OUT/compose.l1.yaml"
 lane1() { # own project, database, Redis, object storage and ports; lane 2's tools image and node_modules volume
   printf '# Written by scripts/cook-local-ci.sh: lane 1 of the parallel sprint test step reuses the main CI project'"'"'s\n# tools image and installed node_modules (one npm ci for the shared clone).\nservices:\n  tools:\n    image: %s-tools\n  migrate:\n    image: %s-tools\nvolumes:\n  node_modules:\n    name: %s_node_modules\n    external: true\n' \
@@ -447,9 +467,11 @@ step_once() {
   case "$1" in
     test) heavy make -f Makefile -f "$WEBTEST_MK" test ;;
     test-fast|test-task) heavy test_fast ;;
-    test-sql|build-images|smoke-zalo) heavy make "$1" ;;
+    test-sql|build-images) heavy make "$1" ;;
+    # The sprint smoke runs on the runtime images build-images just tagged (no `next dev`, owner decision 09/12/2026).
+    smoke-zalo) SMOKE_STACK=runtime heavy make smoke-zalo ;;
     web-build) heavy make -f Makefile -f "$WEBTEST_MK" web-build ;;
-    *) make -f Makefile -f "$WEBTEST_MK" "$1" ;;
+    *) medium make -f Makefile -f "$WEBTEST_MK" "$1" ;;
   esac
 }
 NET_ERR='ECONNRESET|ETIMEDOUT|EIDLETIMEOUT|EAI_AGAIN|network aborted|TLS handshake timeout|i/o timeout|failed to do request|dependency install failed'

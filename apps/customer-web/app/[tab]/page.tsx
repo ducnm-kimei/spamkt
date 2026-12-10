@@ -1,5 +1,6 @@
 import { notFound } from 'next/navigation';
-import { CustomerShell, UnavailableNotice } from '../../components/customer-shell';
+import { CustomerShell } from '../../components/customer-shell';
+import { GuestTab } from '../../components/guest-tab';
 import { t } from '../../lib/i18n';
 import { TAB_SEGMENTS, TABS } from '../../lib/tabs';
 
@@ -12,11 +13,11 @@ export function generateStaticParams() {
 export default async function TabPage({ params }: { params: Promise<{ tab: string }> }) {
   const { tab } = await params;
   const selected = TABS.find((item) => item.segment === tab);
-  if (!selected) notFound();
+  if (!selected || selected.segment === null) notFound();
 
   return (
     <CustomerShell title={t(selected.labelKey)}>
-      <UnavailableNotice />
+      <GuestTab tab={selected.segment} />
     </CustomerShell>
   );
 }

@@ -67,6 +67,21 @@ export class UpdateBookingResourceBodyDto {
   status?: Res['status'];
 }
 
+export class SetBookingResourceCountsBodyDto implements shared.ResourceBulkBody {
+  @ApiProperty({
+    type: 'object',
+    minProperties: 1,
+    additionalProperties: false,
+    properties: {
+      room: { type: 'integer', minimum: 0, maximum: 100 },
+      bed: { type: 'integer', minimum: 0, maximum: 100 },
+      machine: { type: 'integer', minimum: 0, maximum: 100 },
+    },
+    description: 'Target active count per kind; at least one kind.',
+  })
+  counts!: { room?: number; bed?: number; machine?: number };
+}
+
 const uuidParam = (name: string) => ({ name, schema: { type: 'string', format: 'uuid' } }) as const;
 const C = shared.BOOKING_CONFIG_ERROR_CODES;
 const BAD = `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`;
@@ -120,6 +135,32 @@ export class ResourcesController {
     scopeAccessOf(req, 'booking.settings');
     return guarded(
       this.svc.create(actorOf(req), branchId, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post('bulk')
+  @HttpCode(201)
+  @RequirePermission('booking.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'setBranchResourceCounts',
+    summary: 'Set the active count per kind: creates missing, archives surplus (idempotent).',
+  })
+  @ApiParam(uuidParam('branchId'))
+  @ApiBody({ type: SetBookingResourceCountsBodyDto })
+  @ApiCreatedResponse({ type: BookingResourceListDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_SETTINGS)
+  @ApiProblemResponse(404, MISSING)
+  @ApiProblemResponse(
+    409,
+    `${LIMIT} after the change, or ${TAKEN}, or too few unused resources to archive (${C.RESOURCE_IN_USE}).`,
+  )
+  async setCounts(@Req() req: Request, @Param('branchId') branchId: string) {
+    scopeAccessOf(req, 'booking.settings');
+    return guarded(
+      this.svc.setCounts(actorOf(req), branchId, req.body as unknown, auditContextOf(req)),
     );
   }
 

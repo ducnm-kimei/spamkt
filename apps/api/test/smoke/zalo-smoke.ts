@@ -785,7 +785,7 @@ async function setupS5(
         host,
         'PUT',
         `/branches/${branchId}/shifts/${p.userId}/${date}`,
-        { version: 0, templateId },
+        { version: 0, templateIds: [templateId] },
         token,
       ),
       200,

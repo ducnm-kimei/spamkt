@@ -669,6 +669,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'shifts.starts_at',
           'shifts.updated_at',
           'shifts.version',
+          // S16-04a, migration 0089: weekly template only, never the identifying/day fields.
+          'staff_weekly_schedules.template_id',
+          'staff_weekly_schedules.updated_at',
+          'staff_weekly_schedules.version',
           // S5-03a, migration 0063: request decisions only, never identifying/request fields.
           'time_off_requests.decided_at',
           'time_off_requests.decided_by',
@@ -3156,6 +3160,17 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S8-05: the new nullable ledger link is NULL on all pre-migration movements; MATCH SIMPLE skips
   // those rows while validating the FK to the newly created table, with owner SELECT revoked/restored.
   '0084_s8_purchase_orders.sql': ['stock_movements_purchase_order_line_fk'],
+  // S16-06a: FKs of the existing person column of shifts/time_off_requests/shift_swap_requests to
+  // users (every row already satisfied the old FK to branch_performers, which references users);
+  // owner SELECT revoked/restored around validation, as in 0056.
+  '0090_s16_staff_schedule_keys.sql': [
+    'shifts_user_fk',
+    'time_off_requests_user_fk',
+    'shift_swap_requests_user_fk',
+    'validate constraint public.shifts.shifts_user_fk',
+    'validate constraint public.time_off_requests.time_off_requests_user_fk',
+    'validate constraint public.shift_swap_requests.shift_swap_requests_user_fk',
+  ],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.

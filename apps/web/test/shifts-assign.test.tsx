@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SchedulePage } from '../components/shifts/schedule-page';
 import type { Me } from '../lib/auth/use-me';
+import type { ShiftTemplate } from '../lib/shift/templates';
 import { json, polyfillDialog, renderScreen, uid, type Call } from './helpers/api-harness';
 import { mockApi } from './helpers/api-harness';
 
@@ -32,14 +33,20 @@ const me = (manage: boolean): Me => ({
   permissions: { 'shift.view': scope, ...(manage ? { 'shift.manage': scope } : {}) },
 });
 const MON = '2026-11-23';
-const seg = (n: number, startH: number, endH: number, version = 3) => ({
+const seg = (
+  n: number,
+  startH: number,
+  endH: number,
+  version = 3,
+  templateId: string | null = null,
+) => ({
   id: uid(n),
   branchId: BRANCH,
   userId: AN,
   workDate: MON,
   startsAt: `${MON}T${String(startH - 7).padStart(2, '0')}:00:00.000Z`,
   endsAt: `${MON}T${String(endH - 7).padStart(2, '0')}:00:00.000Z`,
-  templateId: null,
+  templateId,
   version,
 });
 const morning = {
@@ -51,14 +58,37 @@ const morning = {
   status: 'active' as const,
 };
 const archived = { ...morning, id: uid(41), name: 'Ca cũ', status: 'archived' as const };
+const afternoon = {
+  ...morning,
+  id: uid(42),
+  name: 'Ca chiều',
+  segments: [{ startsLocal: '13:00', endsLocal: '17:00' }],
+};
+const overlapping = {
+  ...morning,
+  id: uid(43),
+  name: 'Ca giữa ngày',
+  segments: [{ startsLocal: '10:00', endsLocal: '14:00' }],
+};
+const split = {
+  ...morning,
+  id: uid(44),
+  name: 'Ca chia buổi',
+  segments: [
+    { startsLocal: '08:00', endsLocal: '10:00' },
+    { startsLocal: '11:00', endsLocal: '12:00' },
+  ],
+};
 
 function setup({
   manage = true,
   items = [] as ReturnType<typeof seg>[],
+  templates = [morning, afternoon, archived],
   onRequest,
 }: {
   manage?: boolean;
   items?: ReturnType<typeof seg>[];
+  templates?: ShiftTemplate[];
   onRequest?: (call: Call) => Response | undefined;
 } = {}) {
   const calls = mockApi((call) => {
@@ -68,11 +98,11 @@ function setup({
     if (call.method === 'GET' && call.path === `/branches/${BRANCH}/shifts`)
       return json({
         items,
-        performers: [{ userId: AN, displayName: 'An Nguyễn', isDoctor: false }],
+        performers: [{ userId: AN, displayName: 'An Nguyễn', isDoctor: false, isPerformer: true }],
         performersTruncated: false,
       });
     if (call.method === 'GET' && call.path === `/branches/${BRANCH}/shift-templates`)
-      return json({ items: [morning, archived], suggestable: false });
+      return json({ items: templates, suggestable: false });
     if (call.method === 'GET') return json({ items: [], truncated: false });
     return undefined;
   });
@@ -106,7 +136,72 @@ describe('assign shift', () => {
     expect(writes(calls)[0]).toMatchObject({
       method: 'PUT',
       path: `/branches/${BRANCH}/shifts/${AN}/${MON}`,
-      body: { version: 0, templateId: morning.id },
+      body: { version: 0, templateIds: [morning.id] },
+    });
+  });
+
+  it('sends both morning and afternoon template ids', async () => {
+    const calls = setup({
+      onRequest: (c) =>
+        c.method === 'PUT' ? json({ version: 1, affectedAppointmentIds: [] }) : undefined,
+    });
+    await openDialog();
+    const group = screen.getByRole('group', { name: 'Chọn ca' });
+    fireEvent.click(within(group).getByRole('checkbox', { name: /Ca sáng/ }));
+    fireEvent.click(within(group).getByRole('checkbox', { name: /Ca chiều/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]?.body).toEqual({
+      version: 0,
+      templateIds: [morning.id, afternoon.id],
+    });
+  });
+
+  it('disables save until a template or day off is checked', async () => {
+    const calls = setup();
+    await openDialog();
+    const save = screen.getByRole('button', { name: 'Lưu ca' }) as HTMLButtonElement;
+    const morningChoice = screen.getByRole('checkbox', { name: /Ca sáng/ });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(morningChoice);
+    expect(save.disabled).toBe(false);
+    fireEvent.click(morningChoice);
+    expect(save.disabled).toBe(true);
+    const dayOff = screen.getByRole('checkbox', { name: 'Nghỉ (xóa ca)' });
+    fireEvent.click(dayOff);
+    expect(save.disabled).toBe(false);
+    fireEvent.click(dayOff);
+    expect(save.disabled).toBe(true);
+    expect(writes(calls)).toHaveLength(0);
+  });
+
+  it('selects a non-overlapping full day and still lets the user uncheck a template', async () => {
+    const calls = setup({
+      templates: [afternoon, overlapping, morning, archived],
+      onRequest: (c) =>
+        c.method === 'PUT' ? json({ version: 1, affectedAppointmentIds: [] }) : undefined,
+    });
+    await openDialog();
+    const dayOff = screen.getByRole('checkbox', { name: 'Nghỉ (xóa ca)' }) as HTMLInputElement;
+    fireEvent.click(dayOff);
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn đủ ngày' }));
+    const morningChoice = screen.getByRole('checkbox', { name: /Ca sáng/ }) as HTMLInputElement;
+    const afternoonChoice = screen.getByRole('checkbox', { name: /Ca chiều/ }) as HTMLInputElement;
+    expect(morningChoice.checked).toBe(true);
+    expect(afternoonChoice.checked).toBe(true);
+    expect(
+      (screen.getByRole('checkbox', { name: /Ca giữa ngày/ }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(dayOff.checked).toBe(false);
+    fireEvent.click(afternoonChoice);
+    expect(afternoonChoice.checked).toBe(false);
+    expect(morningChoice.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn đủ ngày' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]?.body).toEqual({
+      version: 0,
+      templateIds: [morning.id, afternoon.id],
     });
   });
 
@@ -116,17 +211,114 @@ describe('assign shift', () => {
     expect(screen.queryByText('Ca cũ')).toBeNull();
   });
 
-  it('"Nghỉ" on a two-segment day sends null with the max version', async () => {
+  it('limits selection to six templates and lets the user change that selection', async () => {
+    const extraTemplates = Array.from({ length: 6 }, (_, index) => ({
+      ...morning,
+      id: uid(60 + index),
+      name: `Ca thêm ${index + 1}`,
+      segments: [{ startsLocal: `${12 + index}:00`, endsLocal: `${13 + index}:00` }],
+    }));
+    setup({ templates: [morning, ...extraTemplates] });
+    await openDialog();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ca sáng/ }));
+    for (const item of extraTemplates.slice(0, 5))
+      fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(item.name) }));
+    const last = screen.getByRole('checkbox', { name: /Ca thêm 6/ }) as HTMLInputElement;
+    expect(last.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ca sáng/ }));
+    expect(last.disabled).toBe(false);
+    fireEvent.click(last);
+    expect(last.checked).toBe(true);
+  });
+
+  it('day off clears all chosen templates and sends [] with the max version', async () => {
     const calls = setup({
       items: [seg(50, 8, 12, 2), seg(51, 13, 17, 3)],
       onRequest: (c) =>
         c.method === 'PUT' ? json({ version: 4, affectedAppointmentIds: [] }) : undefined,
     });
     await openDialog();
-    fireEvent.click(screen.getByLabelText('Nghỉ (xóa ca)'));
+    const morningChoice = screen.getByRole('checkbox', { name: /Ca sáng/ }) as HTMLInputElement;
+    const afternoonChoice = screen.getByRole('checkbox', { name: /Ca chiều/ }) as HTMLInputElement;
+    fireEvent.click(morningChoice);
+    fireEvent.click(afternoonChoice);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Nghỉ (xóa ca)' }));
+    expect(morningChoice.checked).toBe(false);
+    expect(afternoonChoice.checked).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
     await waitFor(() => expect(writes(calls)).toHaveLength(1));
-    expect(writes(calls)[0]?.body).toEqual({ version: 3, templateId: null });
+    expect(writes(calls)[0]?.body).toEqual({ version: 3, templateIds: [] });
+  });
+
+  it('checking a template unchecks day off', async () => {
+    const calls = setup({
+      onRequest: (c) =>
+        c.method === 'PUT' ? json({ version: 1, affectedAppointmentIds: [] }) : undefined,
+    });
+    await openDialog();
+    const dayOff = screen.getByRole('checkbox', { name: 'Nghỉ (xóa ca)' }) as HTMLInputElement;
+    fireEvent.click(dayOff);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ca chiều/ }));
+    expect(dayOff.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]?.body).toEqual({ version: 0, templateIds: [afternoon.id] });
+  });
+
+  it('prefills this person and day, deduplicates template segments, and resets cancelled edits', async () => {
+    const calls = setup({
+      templates: [morning, afternoon, split, archived],
+      items: [
+        seg(50, 8, 10, 2, split.id),
+        seg(51, 11, 12, 3, split.id),
+        seg(52, 13, 17, 4, afternoon.id),
+        { ...seg(53, 8, 12, 1, morning.id), userId: uid(11) },
+        {
+          ...seg(54, 8, 12, 1, morning.id),
+          workDate: '2026-11-24',
+          startsAt: '2026-11-24T01:00:00.000Z',
+          endsAt: '2026-11-24T05:00:00.000Z',
+        },
+      ],
+      onRequest: (c) =>
+        c.method === 'PUT' ? json({ version: 5, affectedAppointmentIds: [] }) : undefined,
+    });
+    await openDialog();
+    expect((screen.getByRole('checkbox', { name: /Ca sáng/ }) as HTMLInputElement).checked).toBe(
+      false,
+    );
+    expect((screen.getByRole('checkbox', { name: /Ca chiều/ }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    const splitChoice = screen.getByRole('checkbox', { name: /Ca chia buổi/ }) as HTMLInputElement;
+    expect(splitChoice.checked).toBe(true);
+    fireEvent.click(splitChoice);
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+    await openDialog();
+    expect(
+      (screen.getByRole('checkbox', { name: /Ca chia buổi/ }) as HTMLInputElement).checked,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
+    await waitFor(() => expect(writes(calls)).toHaveLength(1));
+    expect(writes(calls)[0]?.body).toEqual({ version: 4, templateIds: [split.id, afternoon.id] });
+  });
+
+  it('warns about overlapping choices and blocks save until one is unchecked', async () => {
+    const calls = setup({ templates: [morning, overlapping, afternoon] });
+    await openDialog();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ca sáng/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ca giữa ngày/ }));
+    const warning = screen.getByText('Các ca đã chọn bị trùng giờ. Vui lòng bỏ chọn ca trùng.');
+    expect(warning.closest('[role="status"]')).not.toBeNull();
+    const save = screen.getByRole('button', { name: 'Lưu ca' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(writes(calls)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Ca giữa ngày/ }));
+    expect(
+      screen.queryByText('Các ca đã chọn bị trùng giờ. Vui lòng bỏ chọn ca trùng.'),
+    ).toBeNull();
+    expect(save.disabled).toBe(false);
   });
 
   it('SHIFT_OVERLAP keeps the dialog open and lists the dates', async () => {
@@ -154,7 +346,8 @@ describe('assign shift', () => {
     const before = shiftGets(calls).length;
     fireEvent.click(screen.getByLabelText(/Ca sáng/));
     fireEvent.click(screen.getByRole('button', { name: 'Lưu ca' }));
-    await screen.findByText('Ca vừa được người khác sửa, đã tải lại.');
+    const notice = await screen.findByText('Ca vừa được người khác sửa, đã tải lại.');
+    expect(notice.closest('[role="status"]')).not.toBeNull();
     await waitFor(() => expect(shiftGets(calls).length).toBe(before + 1));
   });
 

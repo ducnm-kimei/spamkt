@@ -54,6 +54,10 @@ import {
   CUSTOMER_FIXTURE_PATTERNS,
   customersFixture,
 } from '../../apps/web/tooling/ui-shots-customers-fixtures.mjs';
+import {
+  PORTAL_PUBLIC_FIXTURE_PATTERNS,
+  portalPublicFixture,
+} from '../../apps/web/tooling/ui-shots-portal-public-fixtures.mjs';
 
 const env = process.env;
 const SETTLE_MS = 300;
@@ -124,6 +128,26 @@ const fixtures = {
   platform: {
     patterns: PLATFORM_FIXTURE_PATTERNS,
     handler: (url, method) => platformFixture(url.pathname + url.search, method),
+  },
+  portalBrandA: {
+    patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
+    handler: (url, method) => portalPublicFixture('brandA', url.pathname + url.search, method),
+  },
+  portalBrandB: {
+    patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
+    handler: (url, method) => portalPublicFixture('brandB', url.pathname + url.search, method),
+  },
+  portalEmpty: {
+    patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
+    handler: (url, method) => portalPublicFixture('empty', url.pathname + url.search, method),
+  },
+  portalError: {
+    patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
+    handler: (url, method) => portalPublicFixture('error', url.pathname + url.search, method),
+  },
+  portalOff: {
+    patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
+    handler: (url, method) => portalPublicFixture('off', url.pathname + url.search, method),
   },
 };
 

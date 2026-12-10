@@ -233,3 +233,24 @@ it('keeps public proposal confirmation on SLOT_TAKEN when the performer shift is
   expect(errorCode(reply)).toBe('SLOT_TAKEN');
   expect(reply.text).not.toMatch(/shift|off.shift/i);
 });
+
+it('accepts a pinned performer inside the weekly schedule and rejects one outside it', async () => {
+  await setUseShifts(true);
+  await withTenant(f.tenant, async (tx) => {
+    const template = uuid();
+    await tx.execute(sql`INSERT INTO shift_templates(id,tenant_id,branch_id,name)
+      VALUES (${template},${f.tenant},${f.branch},'Weekly morning')`);
+    await tx.execute(sql`INSERT INTO shift_template_segments
+      (id,tenant_id,template_id,branch_id,position,starts_local,ends_local)
+      VALUES (${uuid()},${f.tenant},${template},${f.branch},1,'09:00','12:00')`);
+    await tx.execute(sql`INSERT INTO staff_weekly_schedules
+      (id,tenant_id,branch_id,user_id,weekday,template_id)
+      SELECT gen_random_uuid(),${f.tenant},${f.branch},${f.actors.staff.userId},n,${template}
+      FROM generate_series(1,7) n`);
+  });
+  const inside = await create(13, 10, f.actors.staff.userId);
+  expect(inside.status, inside.text).toBe(200);
+  const outside = await create(13, 15, f.actors.staff.userId);
+  expect(outside.status, outside.text).toBe(409);
+  expect(errorCode(outside)).toBe('PERFORMER_OFF_SHIFT');
+});

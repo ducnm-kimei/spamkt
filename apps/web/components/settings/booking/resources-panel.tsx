@@ -14,7 +14,6 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
-import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -33,7 +32,7 @@ export function ResourcesPanel({ branchId }: Readonly<{ branchId: string }>) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle as="h2">{t('title')}</CardTitle>
+        <CardTitle as="h3">{t('title')}</CardTitle>
         <div className="flex flex-wrap items-center gap-2">
           <Button disabled={!list.data || atLimit} onClick={() => setAdding(true)}>
             {t('add')}
@@ -60,7 +59,7 @@ export function ResourcesPanel({ branchId }: Readonly<{ branchId: string }>) {
           </Notice>
         ) : null}
         {list.data?.length === 0 ? (
-          <EmptyState as="h3" title={t('title')} description={t('empty')} />
+          <p className="py-6 text-sm text-ink-muted">{t('empty')}</p>
         ) : null}
         <ul className="flex min-w-0 flex-col gap-3">
           {resources.map((resource) => (
@@ -121,7 +120,7 @@ function ResourceItem({
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 basis-48 flex-col gap-2">
-          <h3 className="break-words font-medium">{resource.name}</h3>
+          <h4 className="break-words font-medium">{resource.name}</h4>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-ink-muted">{t(`kind.${resource.kind}`)}</span>
             <Badge tone={resource.status === 'active' ? 'success' : 'neutral'}>

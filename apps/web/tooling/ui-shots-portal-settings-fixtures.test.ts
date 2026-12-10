@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { portalSettingsViewSchema } from '@spamkt/shared';
+import { channelAccountListSchema, portalSettingsViewSchema } from '@spamkt/shared';
 import {
   PORTAL_SETTINGS_FIXTURE_PATTERNS,
   portalSettingsFixture,
@@ -40,6 +40,9 @@ describe('portal settings screenshot fixtures', () => {
 
   it('lists one connected sender account', () => {
     const body = get('brandA', '/api/channel-accounts').body as { items: { kind: string }[] };
+    expect(() =>
+      channelAccountListSchema.parse(get('brandA', '/api/channel-accounts').body),
+    ).not.toThrow();
     expect(body.items).toHaveLength(1);
     expect(body.items[0]?.kind).toBe('zalo_personal');
   });

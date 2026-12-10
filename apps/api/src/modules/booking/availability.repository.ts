@@ -47,8 +47,9 @@ export function loadEligiblePerformers(
   );
 }
 
-/** Six queries, eight when the branch uses shifts; independent of candidate count. DB clock sampled once per load, never Node time. */
-// After lockFrame, shifts/leave share branch_performers locks with shift.repository.ts:lockPerformers; no new lock needed.
+/** Six queries, nine when the branch uses shifts; independent of candidate count. DB clock sampled once per load, never Node time. */
+// After lockFrame, shifts/leave share branch_performers locks with shift.repository.ts:lockStaff; no new lock needed.
+// Weekly rows are read after the same performer locks.
 export async function loadAvailabilityInput(
   tx: Tx,
   params: AvailabilityParams,
@@ -170,15 +171,18 @@ export async function loadAvailabilityInput(
     FROM appointment_holds WHERE ${candidate} AND released_at IS NULL
       AND expires_at > clock_timestamp()`,
   );
-  let presence: Pick<AvailabilityInput, 'useShifts' | 'branchId' | 'shifts' | 'timeOff'> = {};
+  let presence: Pick<
+    AvailabilityInput,
+    'useShifts' | 'branchId' | 'shifts' | 'timeOff' | 'weeklySchedule'
+  > = {};
   if (useShifts) {
     const shifts = await rowsOf<NonNullable<AvailabilityInput['shifts']>[number]>(
       tx,
       sql`SELECT user_id::text AS "userId", branch_id::text AS "branchId",
       (extract(epoch FROM starts_at)*1000)::float8 AS "startMs",
       (extract(epoch FROM ends_at)*1000)::float8 AS "endMs"
-      FROM shifts WHERE branch_id = ${branchId}::uuid
-        AND user_id = ANY(${performerIds}::uuid[]) AND starts_at < ${end} AND ends_at > ${start}
+      FROM shifts WHERE user_id = ANY(${performerIds}::uuid[])
+        AND starts_at < ${end} AND ends_at > ${start}
       ORDER BY user_id, starts_at`,
     );
     const timeOff = await rowsOf<NonNullable<AvailabilityInput['timeOff']>[number]>(
@@ -190,7 +194,24 @@ export async function loadAvailabilityInput(
         AND starts_at < ${end} AND ends_at > ${start}
       ORDER BY user_id, starts_at`,
     );
-    presence = { useShifts: true, branchId: branchId.toLowerCase(), shifts, timeOff };
+    const weeklySchedule = await rowsOf<NonNullable<AvailabilityInput['weeklySchedule']>[number]>(
+      tx,
+      sql`SELECT w.user_id::text AS "userId", w.branch_id::text AS "branchId", w.weekday::int AS "weekday",
+        to_char(g.starts_local, 'HH24:MI') AS "startsLocal", to_char(g.ends_local, 'HH24:MI') AS "endsLocal"
+      FROM staff_weekly_schedules w
+      JOIN shift_template_segments g ON g.tenant_id = w.tenant_id AND g.template_id = w.template_id
+        AND g.branch_id = w.branch_id
+      WHERE w.branch_id = ${branchId}::uuid AND w.user_id = ANY(${performerIds}::uuid[])
+        AND w.weekday = extract(isodow FROM ${date}::date)::int
+      ORDER BY w.user_id, g.starts_local`,
+    );
+    presence = {
+      useShifts: true,
+      branchId: branchId.toLowerCase(),
+      shifts,
+      timeOff,
+      weeklySchedule,
+    };
   }
   return {
     ...normalized,

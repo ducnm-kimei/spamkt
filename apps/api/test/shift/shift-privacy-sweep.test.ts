@@ -260,7 +260,7 @@ async function drive(w: World): Promise<string> {
   const date = dayOf(40);
   const put = await call(w, 'owner', 'PUT', `${base}/shifts/${w.actors.register.userId}/${date}`, {
     version: 0,
-    templateId: w.templateId,
+    templateIds: [w.templateId],
   });
   ok(put, 200, 'PUT shift');
   const monday = mondayAfter(70);
@@ -269,7 +269,7 @@ async function drive(w: World): Promise<string> {
     'owner',
     'PUT',
     `${base}/shifts/${w.actors.register.userId}/${monday}`,
-    { version: 0, templateId: w.templateId },
+    { version: 0, templateIds: [w.templateId] },
   );
   ok(monShift, 200, 'PUT monday shift');
   const copy = await call(w, 'owner', 'POST', `${base}/shifts/copy-week`, {

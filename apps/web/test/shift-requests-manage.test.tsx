@@ -89,7 +89,7 @@ function setup(
     if (call.method === 'GET' && call.path === `${base}/shifts`)
       return json({
         items: [],
-        performers: [{ userId: OTHER, displayName: 'Lan', isDoctor: false }],
+        performers: [{ userId: OTHER, displayName: 'Lan', isDoctor: false, isPerformer: true }],
         performersTruncated: false,
       });
     if (call.method === 'GET' && call.path === `${base}/shift-templates`)

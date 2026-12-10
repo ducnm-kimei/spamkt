@@ -1,6 +1,19 @@
+import { brandShadeByColour } from '../generated/brand-colors';
+
 export type ThemeMode = 'system' | 'light' | 'dark';
 export const THEME_STORAGE_KEY = 'spamkt-theme';
 type ThemeHex = { light: string; dark: string };
+const shadeByBrand: Partial<Record<string, ThemeHex>> = brandShadeByColour;
+
+/**
+ * Browser chrome colour for a manual scheme. While <html> carries data-brand, it is the tenant's
+ * shade, so a manual Light/Dark choice keeps the tenant colour; otherwise the default `fallback`.
+ */
+export function brandThemeColour(mode: 'light' | 'dark', fallback: string): string {
+  const brand = document.documentElement.dataset.brand;
+  const shade = brand ? shadeByBrand[brand] : undefined;
+  return shade ? shade[mode] : fallback;
+}
 
 export function parseThemeMode(value: unknown): ThemeMode {
   return value === 'light' || value === 'dark' ? value : 'system';
@@ -34,7 +47,7 @@ export function applyTheme(mode: ThemeMode, hex: ThemeHex): void {
   const meta = existing ?? document.createElement('meta');
   meta.id = 'theme-color-manual';
   meta.setAttribute('name', 'theme-color');
-  meta.setAttribute('content', hex[mode]);
+  meta.setAttribute('content', brandThemeColour(mode, hex[mode]));
   meta.removeAttribute('media');
   document.head.prepend(meta);
 }

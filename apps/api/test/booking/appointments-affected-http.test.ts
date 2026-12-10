@@ -241,3 +241,59 @@ it('caps items at 200 and counts all 201 affected appointments', async () => {
     );
   }
 });
+
+it('does not report an appointment covered by the weekly schedule and reports one outside it', async () => {
+  const template = uuid();
+  const covered = uuid();
+  const outside = uuid();
+  const atLater = (minutes: number) => new Date(localDateTimeToUtcMs(later, minutes));
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO shift_templates(id,tenant_id,branch_id,name)
+      VALUES (${template},${f.tenant},${f.branch},'Weekly morning')`);
+    await tx.execute(sql`INSERT INTO shift_template_segments
+      (id,tenant_id,template_id,branch_id,position,starts_local,ends_local)
+      VALUES (${uuid()},${f.tenant},${template},${f.branch},1,'09:00','12:00')`);
+    await tx.execute(sql`INSERT INTO staff_weekly_schedules
+      (id,tenant_id,branch_id,user_id,weekday,template_id)
+      SELECT gen_random_uuid(),${f.tenant},${f.branch},${f.actors.staff.userId},n,${template}
+      FROM generate_series(1,7) n`);
+    for (const [id, minutes] of [
+      [covered, 600],
+      [outside, 900],
+    ] as const)
+      await tx.execute(sql`INSERT INTO appointments
+        (id,tenant_id,branch_id,customer_id,service_id,performer_user_id,
+          starts_at,ends_at,blocked_until,status,source,created_by)
+        VALUES (${id},${f.tenant},${f.branch},${f.customer},${f.service},${f.actors.staff.userId},
+          ${atLater(minutes)},${atLater(minutes + 30)},${atLater(minutes + 35)},
+          'confirmed','staff',${f.actors.owner.userId})`);
+  });
+  const reply = await call('owner', `?branchId=${f.branch}&from=${later}&to=${later}`);
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text)).toEqual({
+    items: [
+      {
+        appointmentId: outside,
+        branchId: f.branch,
+        performerUserId: f.actors.staff.userId,
+        status: 'confirmed',
+        startsAt: atLater(900).toISOString(),
+        blockedUntil: atLater(935).toISOString(),
+        reason: 'off_shift',
+      },
+    ],
+    count: 1,
+    truncated: false,
+  });
+
+  // A non-overlapping exception at B still replaces A's weekly hours for the entire day.
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO shifts
+      (id,tenant_id,branch_id,user_id,work_date,starts_at,ends_at,created_by)
+      VALUES (${uuid()},${f.tenant},${f.other},${f.actors.staff.userId},${later}::date,
+        ${atLater(480)},${atLater(540)},${f.actors.owner.userId})`),
+  );
+  const exception = await call('owner', `?branchId=${f.branch}&from=${later}&to=${later}`);
+  expect(exception.status, exception.text).toBe(200);
+  expect(itemsOf(exception.text).map((item) => item.appointmentId)).toEqual([covered, outside]);
+});

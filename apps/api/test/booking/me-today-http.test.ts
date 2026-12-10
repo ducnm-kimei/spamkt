@@ -68,6 +68,24 @@ const addLeave = (
       ${userId},${status === 'pending' ? null : f.actors.owner.userId},
       ${status === 'pending' ? null : new Date()},'private leave reason')`),
   );
+const addWeeklySchedule = (workingToday: boolean) =>
+  withTenant(f.tenant, async (tx) => {
+    const templateId = uuid();
+    await tx.execute(
+      sql`UPDATE branch_booking_settings SET use_shifts=true WHERE branch_id=${f.branch}`,
+    );
+    await tx.execute(sql`INSERT INTO shift_templates (id, tenant_id, branch_id, name)
+      VALUES (${templateId}, ${f.tenant}, ${f.branch}, 'Weekly full day')`);
+    await tx.execute(sql`INSERT INTO shift_template_segments
+      (id, tenant_id, template_id, branch_id, position, starts_local, ends_local)
+      VALUES (${uuid()}, ${f.tenant}, ${templateId}, ${f.branch}, 1, '08:00', '20:00')`);
+    await tx.execute(sql`INSERT INTO staff_weekly_schedules
+      (id, tenant_id, branch_id, user_id, weekday, template_id)
+      SELECT gen_random_uuid(), ${f.tenant}, ${f.branch}, ${f.actors.staff.userId}, n,
+        CASE WHEN (n = extract(isodow FROM ${today}::date)) = ${workingToday}
+          THEN ${templateId}::uuid END
+      FROM generate_series(1, 7) AS days(n)`);
+  });
 
 beforeEach(async () => {
   // app.close() closes the shared pool; fixture() seeds before its next app is created.
@@ -332,6 +350,28 @@ it('reports no_shift only when active membership requires shifts and today has n
   expect(reply.status, reply.text).toBe(200);
   expect(json(reply.text).offToday).toBeNull();
   expect(json(reply.text).appointments).toEqual([]);
+});
+
+it('reports no offToday when the weekly schedule covers today', async () => {
+  await addWeeklySchedule(true);
+  const reply = await get('staff');
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text)).toMatchObject({ offToday: null, shifts: [] });
+});
+
+it('reports time_off over a weekly schedule when approved leave covers today', async () => {
+  await addWeeklySchedule(true);
+  await addLeave('approved', 0, 1440);
+  const reply = await get('staff');
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text).offToday).toBe('time_off');
+});
+
+it('reports no_shift when the weekly schedule is empty today', async () => {
+  await addWeeklySchedule(false);
+  const reply = await get('staff');
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text)).toMatchObject({ offToday: 'no_shift', shifts: [] });
 });
 
 it('audits a full phone once per customer in the request', async () => {

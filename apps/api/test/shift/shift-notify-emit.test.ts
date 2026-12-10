@@ -131,7 +131,7 @@ const appointmentAt = async (date: string, performer: string) => {
 const put = (user: Key, date: string, version: number, tpl: string | null) =>
   call('owner', 'PUT', `/branches/${A}/shifts/${actors[user].userId}/${date}`, {
     version,
-    templateId: tpl,
+    templateIds: tpl === null ? [] : [tpl],
   });
 
 beforeAll(async () => {

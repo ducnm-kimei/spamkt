@@ -1,9 +1,11 @@
-// S5-05b; RLS via the caller's withTenant. ERD decisions 40/41; no users/advisory locks.
-import type {
-  AffectedAppointmentInput,
-  PlannedShift,
-  ShiftSegment,
-  TimeOffWindow,
+// S16-06: person key is users; lock users, then branch_performers (decision 40).
+import {
+  localDatesCovering,
+  type AffectedAppointmentInput,
+  type PlannedShift,
+  type ShiftSegment,
+  type TimeOffWindow,
+  type WeeklyScheduleSegment,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -25,35 +27,42 @@ export type ShiftRow = {
 export type NewShift = PlannedShift & { templateId: string | null; version: number; id?: string };
 
 /** Callers sort userIds; lock every branch row, not just the destination branch. */
-export const lockPerformers = (tx: Tx, userIds: readonly string[]) =>
-  tx.execute(sql`
+export async function lockStaff(tx: Tx, userIds: readonly string[]) {
+  await tx.execute(sql`
+    SELECT id FROM users WHERE id = ANY(${sql.param(userIds)}::uuid[])
+    ORDER BY id FOR NO KEY UPDATE`);
+  await tx.execute(sql`
   SELECT branch_id FROM branch_performers WHERE user_id = ANY(${sql.param(userIds)}::uuid[])
   ORDER BY user_id, branch_id FOR NO KEY UPDATE`);
+}
 
-export async function eligiblePerformers(tx: Tx, branchId: string, userIds?: readonly string[]) {
+export async function eligibleStaff(tx: Tx, branchId: string, userIds?: readonly string[]) {
   const rows = await rowsOf<{ userId: string }>(
     tx,
     sql`
-    SELECT p.user_id::text AS "userId" FROM branch_performers p
-    JOIN users u ON u.tenant_id = p.tenant_id AND u.id = p.user_id
-    WHERE p.branch_id = ${branchId}::uuid AND p.status = 'active' AND u.status = 'active'
-      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = p.tenant_id
-        AND r.user_id = p.user_id AND (r.branch_id = p.branch_id OR r.branch_id IS NULL))
-      ${userIds === undefined ? sql`` : sql`AND p.user_id = ANY(${sql.param(userIds)}::uuid[])`}
-    ORDER BY p.user_id LIMIT 201`,
+    SELECT u.id::text AS "userId" FROM users u WHERE u.status = 'active'
+      AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = u.tenant_id
+        AND r.user_id = u.id AND (r.branch_id = ${branchId}::uuid OR r.branch_id IS NULL))
+      ${userIds === undefined ? sql`` : sql`AND u.id = ANY(${sql.param(userIds)}::uuid[])`}
+    ORDER BY u.id LIMIT 201`,
   );
   return rows.map((r) => r.userId);
 }
 
-export type RosterPerformer = { userId: string; displayName: string; isDoctor: boolean };
+export type RosterPerformer = {
+  userId: string;
+  displayName: string;
+  isDoctor: boolean;
+  isPerformer: boolean;
+};
 /** `scheduled` is internal (has a shift in range); the service strips it before responding. */
 export type RosterRow = RosterPerformer & { scheduled: boolean };
 
 /**
- * Names for the schedule grid: eligible performers plus anyone with a shift in the listed range
- * (e.g. a performer set inactive after being scheduled). Never phone/email/role.
+ * Names for the schedule grid: eligible staff plus anyone with a shift in the listed range
+ * (e.g. a user disabled after being scheduled). Never phone/email/role.
  */
-export const rosterPerformers = (
+export const rosterStaff = (
   tx: Tx,
   branchId: string,
   from: string,
@@ -64,15 +73,16 @@ export const rosterPerformers = (
     tx,
     sql`SELECT * FROM (SELECT u.id::text AS "userId", u.full_name AS "displayName",
       COALESCE(p.is_doctor, false) AS "isDoctor",
+      COALESCE(p.status = 'active' AND u.status = 'active', false) AS "isPerformer",
       EXISTS (SELECT 1 FROM shifts s WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
         AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date) AS scheduled
     FROM users u
     LEFT JOIN branch_performers p ON p.tenant_id = u.tenant_id AND p.user_id = u.id
       AND p.branch_id = ${branchId}::uuid
     WHERE (
-      (p.user_id IS NOT NULL AND p.status = 'active' AND u.status = 'active'
-        AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = p.tenant_id
-          AND r.user_id = p.user_id AND (r.branch_id = p.branch_id OR r.branch_id IS NULL)))
+      (u.status = 'active'
+        AND EXISTS (SELECT 1 FROM user_branch_roles r WHERE r.tenant_id = u.tenant_id
+          AND r.user_id = u.id AND (r.branch_id = ${branchId}::uuid OR r.branch_id IS NULL)))
       OR EXISTS (SELECT 1 FROM shifts s WHERE s.tenant_id = u.tenant_id AND s.user_id = u.id
         AND s.branch_id = ${branchId}::uuid AND s.work_date BETWEEN ${from}::date AND ${to}::date)
     )
@@ -225,7 +235,7 @@ export async function loadAffectedInputs(
     sql`SELECT user_id::text AS "userId",
     branch_id::text AS "branchId", extract(epoch FROM starts_at)::double precision * 1000 AS "startMs",
     extract(epoch FROM ends_at)::double precision * 1000 AS "endMs" FROM shifts
-    WHERE branch_id = ${branchId}::uuid AND user_id = ${userId}::uuid AND starts_at < ${end}::timestamptz AND ends_at > ${start}::timestamptz`,
+    WHERE user_id = ${userId}::uuid AND starts_at < ${end}::timestamptz AND ends_at > ${start}::timestamptz`,
   );
   const timeOff = await rowsOf<TimeOffWindow & Record<string, unknown>>(
     tx,
@@ -234,5 +244,24 @@ export async function loadAffectedInputs(
     extract(epoch FROM ends_at)::double precision * 1000 AS "endMs" FROM time_off_requests
     WHERE user_id = ${userId}::uuid AND starts_at < ${end}::timestamptz AND ends_at > ${start}::timestamptz AND status = 'approved'`,
   );
-  return { useShifts, branchId, shifts, timeOff, appointments };
+  const weekly = await rowsOf<WeeklyScheduleSegment & Record<string, unknown>>(
+    tx,
+    sql`SELECT w.user_id::text AS "userId", w.branch_id::text AS "branchId", w.weekday::int AS "weekday",
+      to_char(g.starts_local, 'HH24:MI') AS "startsLocal", to_char(g.ends_local, 'HH24:MI') AS "endsLocal"
+    FROM staff_weekly_schedules w
+    JOIN shift_template_segments g ON g.tenant_id = w.tenant_id AND g.template_id = w.template_id
+      AND g.branch_id = w.branch_id
+    WHERE w.branch_id = ${branchId}::uuid AND w.user_id = ${userId}::uuid
+    ORDER BY w.weekday, g.starts_local`,
+  );
+  return {
+    useShifts,
+    branchId,
+    shifts,
+    timeOff,
+    weekly,
+    dates: localDatesCovering(left, right),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    appointments,
+  };
 }

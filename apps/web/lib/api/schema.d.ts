@@ -430,6 +430,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/branches/{branchId}/resources/bulk': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Set the active count per kind: creates missing, archives surplus (idempotent). */
+    post: operations['setBranchResourceCounts'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/branches/{branchId}/resources/{resourceId}': {
     parameters: {
       query?: never;
@@ -5333,7 +5350,7 @@ export interface components {
       sourceWeekStart: string;
       /**
        * Format: uuid
-       * @description Omit to copy all eligible branch performers (at most 200).
+       * @description Omit to copy all eligible branch staff (at most 200).
        */
       userId?: string;
     };
@@ -6968,8 +6985,7 @@ export interface components {
       lines: components['schemas']['NormPutLineBodyDto'][];
     };
     PutShiftDayBodyDto: {
-      /** Format: uuid */
-      templateId: string | null;
+      templateIds: string[];
       version: number;
     };
     PutShiftTemplateBodyDto: {
@@ -7342,6 +7358,14 @@ export interface components {
       /** Format: date-time */
       lastSeenAt: string;
     };
+    SetBookingResourceCountsBodyDto: {
+      /** @description Target active count per kind; at least one kind. */
+      counts: {
+        bed?: number;
+        machine?: number;
+        room?: number;
+      };
+    };
     ShiftCopyResultDto: {
       affectedAppointmentIds: string[];
       created: number;
@@ -7388,6 +7412,8 @@ export interface components {
     ShiftPerformerDto: {
       displayName: string;
       isDoctor: boolean;
+      /** @description Active service performer at this branch; false for other staff. */
+      isPerformer: boolean;
       /** Format: uuid */
       userId: string;
     };
@@ -10478,6 +10504,98 @@ export interface operations {
       };
     };
   };
+  setBranchResourceCounts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        branchId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SetBookingResourceCountsBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingResourceListDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing booking.settings (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission booking.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived or not covered, another tenant's or malformed, or no such resource (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description 100 active resources already (RESOURCE_LIMIT_REACHED) after the change, or an active resource of the branch with that name in any case exists (RESOURCE_NAME_TAKEN), or too few unused resources to archive (RESOURCE_IN_USE). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   updateBranchResource: {
     parameters: {
       query?: never;
@@ -11781,7 +11899,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PERFORMER_NOT_ELIGIBLE or TEMPLATE_ARCHIVED. */
+      /** @description PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11882,7 +12000,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PERFORMER_NOT_ELIGIBLE or TEMPLATE_ARCHIVED. */
+      /** @description PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -11985,7 +12103,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PERFORMER_NOT_ELIGIBLE or TEMPLATE_ARCHIVED. */
+      /** @description PERFORMER_NOT_ELIGIBLE (not an active user with a role at the branch) or TEMPLATE_ARCHIVED. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -28058,16 +28176,28 @@ export interface operations {
             background_color: string;
             /** @enum {string} */
             display: 'standalone';
-            icons: {
-              /** @enum {string} */
-              purpose: 'any';
-              /** @enum {string} */
-              sizes: '512x512';
-              /** Format: uri */
-              src: string;
-              /** @enum {string} */
-              type: 'image/png' | 'image/jpeg' | 'image/webp';
-            }[];
+            icons: (
+              | {
+                  /** @enum {string} */
+                  purpose: 'any';
+                  /** @enum {string} */
+                  sizes: '512x512';
+                  /** Format: uri */
+                  src: string;
+                  /** @enum {string} */
+                  type: 'image/png' | 'image/jpeg' | 'image/webp';
+                }
+              | {
+                  /** @enum {string} */
+                  purpose: 'any' | 'maskable';
+                  /** @enum {string} */
+                  sizes: '192x192' | '512x512';
+                  /** @enum {string} */
+                  src: '/khach/icons/icon-192.png' | '/khach/icons/icon-512.png';
+                  /** @enum {string} */
+                  type: 'image/png';
+                }
+            )[];
             /** @enum {string} */
             id: '/khach/';
             name: string;

@@ -7,6 +7,86 @@
     "title": "App của spa chưa mở.",
     "body": "Vui lòng liên hệ trực tiếp spa."
   },
+  "home": {
+    "loading": "Đang tải nội dung spa",
+    "call": "Gọi spa",
+    "zalo": "Zalo spa",
+    "newTab": "(mở tab mới)",
+    "branches": "Cơ sở",
+    "services": "Dịch vụ",
+    "filterServices": "Lọc theo nhóm dịch vụ",
+    "all": "Tất cả",
+    "minutes": "{n} phút",
+    "priceFrom": "từ {price}",
+    "empty": "Spa chưa công bố cơ sở và dịch vụ.",
+    "seeAll": "Xem"
+  },
+  "branch": {
+    "title": "Cơ sở",
+    "loading": "Đang tải thông tin cơ sở",
+    "empty": "Spa chưa công bố cơ sở nào.",
+    "back": "Quay lại danh sách cơ sở",
+    "address": "Địa chỉ",
+    "hours": "Giờ mở cửa",
+    "closures": "Ngày nghỉ sắp tới",
+    "servicesHere": "Dịch vụ tại cơ sở",
+    "notFound": "Không tìm thấy cơ sở này",
+    "call": "Gọi",
+    "zalo": "Nhắn Zalo"
+  },
+  "service": {
+    "loading": "Đang tải thông tin dịch vụ",
+    "back": "Quay lại",
+    "priceRef": "Giá tham khảo từ {price}",
+    "availableAt": "Có tại",
+    "notFound": "Không tìm thấy dịch vụ này"
+  },
+  "guest": {
+    "loading": "Đang tải",
+    "body": "Đăng nhập để xem liệu trình, lịch hẹn và tài khoản của bạn.",
+    "soon": "Spa sẽ hướng dẫn bạn đăng nhập khi tính năng mở.",
+    "lieu-trinh": {
+      "title": "Liệu trình của tôi"
+    },
+    "lich-hen": {
+      "title": "Lịch hẹn của tôi"
+    },
+    "tai-khoan": {
+      "title": "Tài khoản"
+    }
+  },
+  "hours": {
+    "weekday": {
+      "1": "T2",
+      "2": "T3",
+      "3": "T4",
+      "4": "T5",
+      "5": "T6",
+      "6": "T7",
+      "7": "CN"
+    },
+    "closed": "Nghỉ",
+    "openNow": "Đang mở",
+    "closedNow": "Đã đóng"
+  },
+  "contact": {
+    "title": "Liên hệ spa",
+    "close": "Đóng",
+    "choose": "Bạn muốn liên hệ cơ sở nào?",
+    "call": "Gọi",
+    "zalo": "Mở Zalo",
+    "copy": "Sao chép liên hệ",
+    "copied": "Đã sao chép",
+    "copyFailed": "Không sao chép được. Hãy ghi lại: {text}",
+    "hint": "Nếu không mở được ứng dụng, hãy sao chép liên hệ.",
+    "none": "Spa chưa công bố liên hệ"
+  },
+  "errors": {
+    "network": "Không kết nối được mạng. Kiểm tra kết nối rồi thử lại.",
+    "rateLimited": "Bạn đang mở quá nhanh. Vui lòng thử lại sau ít phút.",
+    "generic": "Không tải được nội dung của spa.",
+    "retry": "Thử lại"
+  },
   "tabs": {
     "home": "Trang chủ",
     "treatments": "Liệu trình",
@@ -20,5 +100,21 @@
     "title": "Không tìm thấy trang",
     "body": "Trang bạn mở không có hoặc đã đổi.",
     "back": "Về Trang chủ"
+  },
+  "status": {
+    "offline": "Bạn đang ngoại tuyến. Lịch hẹn, liệu trình và đặt lịch cần có mạng.",
+    "update": "Đã có phiên bản mới của app.",
+    "updateAction": "Cập nhật",
+    "updating": "Đang cập nhật…"
+  },
+  "install": {
+    "title": "Thêm app vào màn hình chính",
+    "install": "Cài app",
+    "later": "Để sau",
+    "ios": "Bấm Chia sẻ rồi chọn ''Thêm vào MH chính''.",
+    "inApp": "Mở bằng trình duyệt (Safari hoặc Chrome) để thêm app.",
+    "copy": "Sao chép link",
+    "copied": "Đã sao chép",
+    "copyFailed": "Không sao chép được. Hãy ghi lại: {link}"
   }
 }

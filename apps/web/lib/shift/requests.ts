@@ -50,7 +50,7 @@ export const windowOf = (today: string) => ({ from: today, to: addDays(today, 61
 export const swapSourceWindow = (today: string) => ({ from: today, to: addDays(today, 13) });
 
 export interface TimeOffDraft {
-  allDay: boolean;
+  period: 'all-day' | 'morning' | 'afternoon' | 'custom';
   fromDate: string;
   toDate: string;
   date: string;
@@ -59,7 +59,7 @@ export interface TimeOffDraft {
   reason: string;
 }
 export const emptyTimeOffDraft = (today: string): TimeOffDraft => ({
-  allDay: true,
+  period: 'all-day',
   fromDate: today,
   toDate: today,
   date: today,
@@ -68,29 +68,69 @@ export const emptyTimeOffDraft = (today: string): TimeOffDraft => ({
   reason: '',
 });
 
-export function buildTimeOffBody(draft: TimeOffDraft): TimeOffBody {
+const HCM_OFFSET_MS = 7 * 3_600_000;
+const GRACE_MS = 120_000;
+const localIso = (ms: number): string =>
+  `${new Date(ms + HCM_OFFSET_MS).toISOString().slice(0, 19)}+07:00`;
+
+/** The API refuses a partial-day request that starts in the past, so a session already under way starts at the next minute. */
+const clampStart = (startIso: string, nowMs: number): string => {
+  const floor = Math.ceil((nowMs + GRACE_MS) / 60_000) * 60_000;
+  if (startIso.slice(0, 10) !== localIso(nowMs).slice(0, 10)) return startIso;
+  return Date.parse(startIso) < floor ? localIso(floor) : startIso;
+};
+
+export function buildTimeOffBody(draft: TimeOffDraft, nowMs: number = Date.now()): TimeOffBody {
   const reason = draft.reason.trim();
   const extra = reason ? { reason } : {};
-  if (draft.allDay)
+  if (draft.period === 'all-day')
     return { allDay: true, fromDate: draft.fromDate, toDate: draft.toDate, ...extra };
+  let startTime = draft.startTime;
+  let endTime = draft.endTime;
+  let endDate = draft.date;
+  if (draft.period === 'morning') {
+    startTime = '00:00';
+    endTime = '12:00';
+  } else if (draft.period === 'afternoon') {
+    startTime = '12:00';
+    endTime = '00:00';
+    endDate = addDays(draft.date, 1);
+  }
   return {
     allDay: false,
-    startsAt: `${draft.date}T${draft.startTime}:00+07:00`,
-    endsAt: `${draft.date}T${draft.endTime}:00+07:00`,
+    startsAt:
+      draft.period === 'custom'
+        ? `${draft.date}T${startTime}:00+07:00`
+        : clampStart(`${draft.date}T${startTime}:00+07:00`, nowMs),
+    endsAt: `${endDate}T${endTime}:00+07:00`,
     ...extra,
   };
 }
 
-export type DraftErrorKey = 'range' | 'time' | 'past' | 'reason';
-export function draftError(draft: TimeOffDraft, today: string): DraftErrorKey | null {
+export type DraftErrorKey = 'range' | 'date' | 'time' | 'past' | 'reason';
+export function draftError(
+  draft: TimeOffDraft,
+  today: string,
+  nowMs: number = Date.now(),
+): DraftErrorKey | null {
   if ([...draft.reason.trim()].length > REASON_MAX) return 'reason';
-  if (draft.allDay) {
+  if (draft.period === 'all-day') {
     if (!draft.fromDate || !draft.toDate || draft.toDate < draft.fromDate) return 'range';
     return draft.fromDate < today ? 'past' : null;
   }
-  if (!draft.date || !draft.startTime || !draft.endTime || draft.endTime <= draft.startTime)
+  if (!draft.date) return 'date';
+  if (
+    draft.period === 'custom' &&
+    (!draft.startTime || !draft.endTime || draft.endTime <= draft.startTime)
+  )
     return 'time';
-  return draft.date < today ? 'past' : null;
+  if (draft.date < today) return 'past';
+  if (draft.period === 'morning' || draft.period === 'afternoon') {
+    const body = buildTimeOffBody(draft, nowMs);
+    if (!body.allDay && Date.parse(body.startsAt ?? '') >= Date.parse(body.endsAt ?? ''))
+      return 'past';
+  }
+  return null;
 }
 
 export interface SwapDraft {

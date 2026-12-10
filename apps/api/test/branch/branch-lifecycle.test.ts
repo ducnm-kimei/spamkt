@@ -136,6 +136,15 @@ const bookingTotals = (tid: string) =>
     return r.rows[0]!;
   });
 const NO_BOOKING = { settings: 0, hours: 0, resources: 0, branch_services: 0, services: 0 };
+const shiftTotals = (tid: string) =>
+  withTenant(tid, async (tx) => {
+    const r = await tx.execute<Record<string, number>>(
+      sql`SELECT (SELECT count(*)::int FROM shift_templates) AS templates,
+                 (SELECT count(*)::int FROM shift_template_segments) AS segments,
+                 (SELECT count(*)::int FROM staff_weekly_schedules) AS weekly`,
+    );
+    return r.rows[0]!;
+  });
 
 beforeAll(async () => {
   server = await startServer();
@@ -360,6 +369,7 @@ describe('atomicity', () => {
     await expect(svc.archive(actor, access, fx.ids[1]!)).rejects.toThrow('audit down');
     expect(await counts(fx.tid)).toEqual({ used: 2, live: 2 });
     expect(await bookingTotals(fx.tid)).toEqual(NO_BOOKING); // the booking frame rolled back too
+    expect(await shiftTotals(fx.tid)).toEqual({ templates: 0, segments: 0, weekly: 0 });
   });
 });
 
@@ -368,6 +378,70 @@ describe('booking defaults (S16-02)', () => {
     expect(reply.status).toBe(201);
     return branchSchema.parse(json(reply.text)).id;
   };
+
+  it('a new branch gets the three preset templates; the chain-wide owner gets the weekly schedule, the branch-0 manager none (S16-04)', async () => {
+    const fx = await tenantWith(1, 5);
+    const b = await tenantWith(1, 5);
+    const id = madeId(await create(fx, 'Ca mac dinh'));
+    const state = await withTenant(fx.tid, async (tx) => ({
+      templates: (
+        await tx.execute(sql`
+          SELECT t.preset_key, t.name, t.status, s.position, s.starts_local::text AS s,
+                 s.ends_local::text AS e
+            FROM shift_templates t JOIN shift_template_segments s ON s.template_id = t.id
+           WHERE t.branch_id = ${id}::uuid ORDER BY t.preset_key`)
+      ).rows,
+      weekly: (
+        await tx.execute(sql`
+          SELECT w.user_id, w.weekday, t.preset_key
+            FROM staff_weekly_schedules w
+            LEFT JOIN shift_templates t ON t.id = w.template_id
+           WHERE w.branch_id = ${id}::uuid ORDER BY w.weekday`)
+      ).rows,
+      legacyTemplates: (
+        await tx.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM shift_templates WHERE branch_id = ${fx.ids[0]!}::uuid`,
+        )
+      ).rows[0]!.n,
+    }));
+    expect(state.templates).toEqual([
+      {
+        preset_key: 'afternoon',
+        name: 'Ca chiều',
+        status: 'active',
+        position: 1,
+        s: '14:00:00',
+        e: '20:00:00',
+      },
+      {
+        preset_key: 'full_day',
+        name: 'Cả ngày',
+        status: 'active',
+        position: 1,
+        s: '08:00:00',
+        e: '20:00:00',
+      },
+      {
+        preset_key: 'morning',
+        name: 'Ca sáng',
+        status: 'active',
+        position: 1,
+        s: '08:00:00',
+        e: '14:00:00',
+      },
+    ]);
+    expect(state.weekly).toEqual(
+      [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+        user_id: fx.owner.userId,
+        weekday,
+        preset_key: 'full_day',
+      })),
+    );
+    expect(state.weekly.filter((r) => r.user_id === fx.manager.userId)).toEqual([]);
+    expect(state.legacyTemplates).toBe(0);
+    expect(await shiftTotals(fx.tid)).toEqual({ templates: 3, segments: 3, weekly: 7 });
+    expect(await shiftTotals(b.tid)).toEqual({ templates: 0, segments: 0, weekly: 0 });
+  });
 
   it('a new branch gets the B2 frame; no sample service is created; old branches and other tenants untouched', async () => {
     const fx = await tenantWith(1, 5);

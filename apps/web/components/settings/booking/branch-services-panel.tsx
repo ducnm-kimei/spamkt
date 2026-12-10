@@ -6,7 +6,6 @@ import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -25,7 +24,7 @@ export function BranchServicesPanel({ branchId }: Readonly<{ branchId: string }>
   return (
     <Card>
       <CardHeader>
-        <CardTitle as="h2">{t('title')}</CardTitle>
+        <CardTitle as="h3">{t('title')}</CardTitle>
       </CardHeader>
       <CardContent>
         {list.isPending ? (
@@ -48,7 +47,7 @@ export function BranchServicesPanel({ branchId }: Readonly<{ branchId: string }>
             </div>
           </Notice>
         ) : list.data.length === 0 ? (
-          <EmptyState as="h3" title={t('title')} description={t('empty')} />
+          <p className="py-6 text-sm text-ink-muted">{t('empty')}</p>
         ) : (
           <ul className="flex min-w-0 flex-col gap-3">
             {list.data.map((item) => (
@@ -130,9 +129,9 @@ function BranchServiceRow({ branchId, item }: Readonly<{ branchId: string; item:
     >
       <fieldset disabled={mutation.isPending} className="flex min-w-0 flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 id={`${id}-name`} className="min-w-0 font-medium break-words">
+          <h4 id={`${id}-name`} className="min-w-0 font-medium break-words">
             {item.service.name}
-          </h3>
+          </h4>
           <Button
             role="switch"
             aria-checked={enabled}

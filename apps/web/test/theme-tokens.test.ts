@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { BRAND_COLORS } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 
 const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
@@ -94,5 +95,20 @@ describe('semantic theme tokens', () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     expect(css).toMatch(/animation:\s*none\s*!important/);
     expect(css).toMatch(/transition:\s*none\s*!important/);
+  });
+});
+
+describe('tenant brand colour overrides', () => {
+  it('has a light and both dark overrides for every non-default brand colour', () => {
+    // Pink is the default in @theme and the dark blocks, so it needs no selector of its own.
+    for (const color of BRAND_COLORS.filter((c) => c !== 'pink')) {
+      expect(css, `light ${color}`).toContain(`:root[data-brand='${color}'] {`);
+      expect(css, `auto dark ${color}`).toContain(
+        `:root:not([data-theme='light'])[data-brand='${color}'] {`,
+      );
+      expect(css, `manual dark ${color}`).toContain(
+        `:root[data-theme='dark'][data-brand='${color}'] {`,
+      );
+    }
   });
 });

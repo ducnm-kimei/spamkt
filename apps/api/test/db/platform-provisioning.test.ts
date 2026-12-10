@@ -136,6 +136,10 @@ const TENANT_TABLES = [
   'resources',
   'branch_booking_settings',
   'branch_opening_hours',
+  // Default shifts and owner schedule (S16-04, migration 0089).
+  'shift_templates',
+  'shift_template_segments',
+  'staff_weekly_schedules',
 ] as const;
 
 /** Row count of every table the function touches (and the sessions it must not), for one tenant. */
@@ -259,6 +263,17 @@ describe('provision_tenant: a new tenant', () => {
           `SELECT branch_id, weekday, opens_at::text AS opens_at, closes_at::text AS closes_at
              FROM branch_opening_hours ORDER BY weekday`,
         ),
+        templates: await q(
+          `SELECT t.preset_key, t.name, t.status, s.position, s.starts_local::text AS s,
+                  s.ends_local::text AS e
+             FROM shift_templates t JOIN shift_template_segments s ON s.template_id = t.id
+            ORDER BY t.preset_key`,
+        ),
+        weekly: await q(
+          `SELECT user_id, branch_id, weekday,
+                  template_id = (SELECT id FROM shift_templates WHERE preset_key = 'full_day') AS full
+             FROM staff_weekly_schedules ORDER BY weekday`,
+        ),
         beds: await q(
           `SELECT branch_id, name, kind, capacity, status FROM resources ORDER BY name`,
         ),
@@ -297,6 +312,40 @@ describe('provision_tenant: a new tenant', () => {
         weekday,
         opens_at: '08:00:00',
         closes_at: '20:00:00',
+      })),
+    );
+    expect(state.templates).toEqual([
+      {
+        preset_key: 'afternoon',
+        name: 'Ca chiều',
+        status: 'active',
+        position: 1,
+        s: '14:00:00',
+        e: '20:00:00',
+      },
+      {
+        preset_key: 'full_day',
+        name: 'Cả ngày',
+        status: 'active',
+        position: 1,
+        s: '08:00:00',
+        e: '20:00:00',
+      },
+      {
+        preset_key: 'morning',
+        name: 'Ca sáng',
+        status: 'active',
+        position: 1,
+        s: '08:00:00',
+        e: '14:00:00',
+      },
+    ]);
+    expect(state.weekly).toEqual(
+      [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+        user_id: a.owner,
+        branch_id: a.branch,
+        weekday,
+        full: true,
       })),
     );
     expect(state.beds).toEqual(

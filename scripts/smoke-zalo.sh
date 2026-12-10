@@ -1,7 +1,7 @@
 #!/bin/sh
 # make smoke-zalo (S2-21d): full-stack Zalo smoke on THIS Compose project, with the gateway's
 # file-driven fake SDK (apps/zalo-gateway/src/testing/smoke-zca.ts). Never real Zalo (invariant 10).
-#   1. the dev stack (make up) and its migrations (make migrate);
+#   1. the stack (dev images by default, built runtime images with SMOKE_STACK=runtime: below) and its migrations;
 #   2. zalo-gateway recreated in DB mode with ZALO_SCRIPTED_SDK_DIR (dev/test only; the gateway
 #      refuses it in production and the runtime image has no fake SDK);
 #   3. the driver (apps/api/test/smoke/zalo-smoke.ts) in the `tools` service (DEV database, Redis DB 0,
@@ -51,7 +51,6 @@
 # sessions stay in the database; `make zalo-spike` brings it back).
 set -u
 COMPOSE=${COMPOSE:-docker compose}
-BASE_COMPOSE=$COMPOSE
 MAKE=${MAKE:-make}
 TOOLS_BUILD=${TOOLS_BUILD---build}
 SCRIPTED_DIR=/data/scripted-zca
@@ -70,6 +69,28 @@ esac
 
 log() { printf 'smoke-zalo: %s\n' "$*"; }
 fail() { code=$1; shift; printf 'smoke-zalo: FAILED (exit %s): %s\n' "$code" "$*" >&2; exit "$code"; }
+
+# Which stack (owner decision 08/12/2026): `runtime` runs api, worker, web and customer-web
+# from their built production images (compose.e2e-runtime.yaml: compiled code, `next start`, no
+# watchers, NODE_ENV=development for the dev keys); `dev` runs the dev images with --watch / `next dev`
+# as before. The gateway keeps its dev image (fake SDK) either way; the e2e recording worker runs on the
+# dev-image `worker-src`. The files are chained through COMPOSE_FILE (never `-f`, which would drop the
+# caller's COMPOSE_FILE: local CI's fast-postgres override, a worktree's compose.push.yaml), read from
+# the environment or this checkout's .env, compose.yaml when neither sets it. After a runtime run the
+# project keeps running the runtime images: the next `make up` brings the dev images back.
+STACK_FILES=${COMPOSE_FILE:-$(sed -n 's/^COMPOSE_FILE=//p' .env 2>/dev/null | tail -n 1)}
+STACK_FILES=${STACK_FILES:-compose.yaml}
+# Default dev (owner decision 09/12/2026, docs/plan/workflow/resource-diet.md: `next build` only when the sprint gate
+# builds the images): verify.sh's per-phase smoke and e2e keep the dev stack, no image build per phase. The sprint gate
+# (cook-local-ci.sh) sets SMOKE_STACK=runtime right after build-images. --e2e on runtime: PR #1580 saw 3 of 10 red.
+SMOKE_STACK=${SMOKE_STACK:-dev}
+case "$SMOKE_STACK" in
+  runtime) STACK_FILES="$STACK_FILES:compose.e2e-runtime.yaml"; WORKER_SRC=worker-src ;;
+  dev) WORKER_SRC=worker ;;
+  *) fail 2 "SMOKE_STACK must be runtime or dev, got '$SMOKE_STACK'" ;;
+esac
+COMPOSE_FILE=$STACK_FILES
+export COMPOSE COMPOSE_FILE
 
 project=$($COMPOSE config 2>/dev/null | sed -n 's/^name: //p')
 [ -n "$project" ] || fail 2 "cannot determine the Compose project (docker compose config failed)"
@@ -120,7 +141,7 @@ cleanup() {
     # The test-only worker goes, handoffs and push records go, the dev worker
     # comes back: whatever happened above.
     docker rm -f "$E2E_WORKER" >/dev/null 2>&1 || true
-    $COMPOSE run --rm --no-deps -v "${project}_zalodata:/zalodata" --entrypoint rm worker \
+    $COMPOSE run --rm --no-deps -v "${project}_zalodata:/zalodata" --entrypoint rm "$WORKER_SRC" \
       -f "$HANDOFF" "$HANDOFF.tmp" "$S3_HANDOFF" "$S3_HANDOFF.tmp" \
       "$S4_HANDOFF" "$S4_HANDOFF.tmp" "$S5_HANDOFF" "$S5_HANDOFF.tmp" "$S5B_HANDOFF" "$S5B_HANDOFF.tmp" \
       "$S6_HANDOFF" "$S6_HANDOFF.tmp" "$S7_HANDOFF" "$S7_HANDOFF.tmp" \
@@ -137,7 +158,8 @@ cleanup() {
   if [ -n "$E2E_COMPOSE_OVERRIDE" ]; then
     rm -f "$E2E_COMPOSE_OVERRIDE"
     E2E_COMPOSE_OVERRIDE=
-    $BASE_COMPOSE up -d --no-deps --wait --force-recreate api >/dev/null 2>&1 ||
+    COMPOSE_FILE=$STACK_FILES
+    $COMPOSE up -d --no-deps --wait --force-recreate api >/dev/null 2>&1 ||
       printf 'smoke-zalo: could not restore API with base Compose configuration\n' >&2
   fi
   exit "$status"
@@ -150,11 +172,11 @@ if [ -n "$E2E" ]; then
   # Signed download URLs must use the endpoint reachable from the browser container.
   printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000' >"$E2E_COMPOSE_OVERRIDE" ||
     fail 1 "cannot write the temporary Compose override"
-  COMPOSE="$COMPOSE -f compose.yaml -f $E2E_COMPOSE_OVERRIDE"
-  export COMPOSE
+  COMPOSE_FILE="$STACK_FILES:$E2E_COMPOSE_OVERRIDE"
+  export COMPOSE_FILE
 fi
 
-log "project $project: starting the dev stack"
+log "project $project: starting the $SMOKE_STACK stack (builds the images)"
 $COMPOSE up -d --build --wait --renew-anon-volumes || fail 3 "make up failed"
 if [ -n "$E2E" ]; then
   $COMPOSE up -d --no-deps --wait --force-recreate api || fail 3 "e2e API recreation failed"
@@ -197,8 +219,8 @@ log "e2e worker: the dev worker stopped, a test-only worker with a recording pus
 WORKER_SWAPPED=1
 $COMPOSE stop worker >/dev/null 2>&1 || fail 4 "e2e worker did not start (cannot stop the dev worker)"
 docker rm -f "$E2E_WORKER" >/dev/null 2>&1 || true # a leftover of an interrupted run
-$COMPOSE run -d --rm --no-deps --name "$E2E_WORKER" -v "${project}_zalodata:/zalodata" \
-  -e E2E_PUSH_RECORD="$RECORD" worker \
+$COMPOSE run -d --rm --build --no-deps --name "$E2E_WORKER" -v "${project}_zalodata:/zalodata" \
+  -e E2E_PUSH_RECORD="$RECORD" "$WORKER_SRC" \
   node --conditions=@spamkt/source --import @swc-node/register/esm-register \
   test/smoke/e2e-push-worker.ts >/dev/null || fail 4 "e2e worker did not start"
 waited=0

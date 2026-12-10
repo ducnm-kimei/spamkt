@@ -13,10 +13,14 @@ import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixt
 import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
 import { CAMPAIGN_FIXTURE_ID, SEGMENT_FIXTURE_ID } from './ui-shots-campaign-fixtures.mjs';
 import { CUSTOMER_FIXTURE_ID } from './ui-shots-customers-fixtures.mjs';
+import {
+  PORTAL_FIXTURE_BRANCH_ID,
+  PORTAL_FIXTURE_SERVICE_ID,
+} from './ui-shots-portal-public-fixtures.mjs';
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -656,6 +660,105 @@ export const routes = Object.freeze(
       fixture: 'platform',
       steps: [],
       note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'khach-cong-trang-chu',
+      productPath: `/khach/`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §1; dữ liệu giả',
+    },
+    {
+      id: 'khach-trang-chu-mot-co-so',
+      productPath: `/khach/`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandB',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §1; dữ liệu giả',
+    },
+    {
+      id: 'khach-co-so',
+      productPath: `/khach/co-so`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §2; dữ liệu giả',
+    },
+    {
+      id: 'khach-co-so-chi-tiet',
+      productPath: `/khach/co-so/${PORTAL_FIXTURE_BRANCH_ID}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §2; dữ liệu giả',
+    },
+    {
+      id: 'khach-dich-vu',
+      productPath: `/khach/dich-vu/${PORTAL_FIXTURE_SERVICE_ID}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §3; dữ liệu giả',
+    },
+    {
+      id: 'khach-dich-vu-khong-co',
+      productPath: `/khach/dich-vu/0199f000-0000-7000-8000-00000000ffff`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §3; dữ liệu giả',
+    },
+    {
+      id: 'khach-chua-dang-nhap',
+      productPath: `/khach/lieu-trinh`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §4; dữ liệu giả',
+    },
+    {
+      id: 'khach-trong',
+      productPath: `/khach/`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalEmpty',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §11; dữ liệu giả',
+    },
+    {
+      id: 'khach-loi',
+      productPath: `/khach/`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalError',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §11; dữ liệu giả',
+    },
+    {
+      id: 'khach-chua-mo',
+      productPath: `/khach/`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalOff',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §11; dữ liệu giả',
+    },
+    {
+      id: 'khach-chua-mo-trang-con',
+      productPath: `/khach/co-so`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalOff',
+      steps: [],
+      note: 'không có trong demo/mẫu; wireframe §11; dữ liệu giả',
     },
   ]).map((route) => {
     for (const step of route.steps ?? []) validateShotStep(step);

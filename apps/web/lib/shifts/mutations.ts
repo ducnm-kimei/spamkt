@@ -12,7 +12,7 @@ export type SetShiftDayVars = {
   userId: string;
   workDate: string;
   version: number;
-  templateId: string | null;
+  templateIds: string[];
 };
 
 export type ShiftWriteErrorKey =
@@ -47,11 +47,11 @@ export function useSetShiftDay(branchId: string) {
   const session = useAuthSession();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ userId, workDate, version, templateId }: SetShiftDayVars) =>
+    mutationFn: ({ userId, workDate, version, templateIds }: SetShiftDayVars) =>
       unwrap(
         session.api().PUT('/branches/{branchId}/shifts/{userId}/{workDate}', {
           params: { path: { branchId, userId, workDate } },
-          body: { version, templateId },
+          body: { version, templateIds },
         }),
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: SHIFTS_KEY }),
