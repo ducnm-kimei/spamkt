@@ -109,16 +109,16 @@ const storedHash = (tenantId: string, id: string) =>
       .where(eq(userCredentials.userId, id));
     return r!;
   });
-// Without provision_tenant's own audit row and outbox event (platform.tenant.created).
+// Without provision_tenant's own audit rows and outbox events (platform.tenant.*).
 const dump = (tenantId: string) =>
   withTenant(tenantId, async (tx) => {
     const a = await tx.execute<{ action: string; j: string }>(
       sql`SELECT action, row_to_json(audit_logs)::text AS j FROM audit_logs
-           WHERE action <> 'platform.tenant.created' ORDER BY action`,
+           WHERE action NOT LIKE 'platform.tenant.%' ORDER BY action`,
     );
     const o = await tx.execute<{ event_type: string; j: string }>(
       sql`SELECT event_type, row_to_json(outbox_events)::text AS j FROM outbox_events
-           WHERE event_type <> 'audit.platform.tenant.created'`,
+           WHERE event_type NOT LIKE 'audit.platform.tenant.%'`,
     );
     return { audits: a.rows, events: o.rows };
   });

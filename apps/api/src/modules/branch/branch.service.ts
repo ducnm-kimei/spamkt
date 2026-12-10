@@ -4,7 +4,8 @@
 // id inside that transaction, not through the caller's membership coverage. update() takes only the
 // revision lock (when the name may change, migration 0022) and must never read subscriptions.
 // create() also copies the default booking frame into the new branch in the same transaction
-// (S16-02; lock order: subscription -> RBAC revision -> branch -> booking tables).
+// (S16-02; lock order: subscription -> RBAC revision -> branch -> booking tables), audited as
+// branch.booking_defaults_applied (S16-11b).
 import { Inject, Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 import {
@@ -62,7 +63,8 @@ export class BranchService {
    * checked against the LIVE active count (under that lock), never the stored counter; the counter
    * is then synced to the live count. The result is read back by id in the same transaction.
    * The new branch gets the default booking frame (B2) and the active sample services (B3) right
-   * after its insert, in the same transaction, so a refused create leaves no booking rows.
+   * after its insert, in the same transaction, so a refused create leaves no booking rows; the copy
+   * is audited as branch.booking_defaults_applied in that transaction (S16-11b).
    */
   async create(
     actor: { tenantId: string; userId: string },
@@ -95,6 +97,12 @@ export class BranchService {
             ...(input.phone == null ? {} : { phoneE164: input.phone }),
           });
           await applyBookingDefaults(tx, id);
+          await this.audit.record(tx, {
+            action: 'branch.booking_defaults_applied',
+            actor: { kind: 'user', id: actor.userId },
+            objectId: id,
+            ...(context === undefined ? {} : { context }),
+          });
           await syncUsedBranches(tx);
           return {
             result: branchSchema.parse(await findBranchById(tx, id)),

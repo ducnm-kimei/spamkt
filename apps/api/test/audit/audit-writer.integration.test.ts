@@ -5,7 +5,7 @@
 // spa_app can delete neither table's rows, so every test uses fresh UUID v7 tenants (RLS hides
 // them from each other) and looks rows up by id; no test assumes an empty table.
 import { inspect } from 'node:util';
-import { eq, ne, sql } from 'drizzle-orm';
+import { eq, notLike, sql } from 'drizzle-orm';
 import { v7 as realV7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
@@ -71,18 +71,19 @@ async function stored(tenantId: string, eventId: string, branchId?: string) {
 }
 
 /** Every outbox/audit row of the tenant, as JSON text (looks for leaked plaintext). */
-// A provisioned tenant starts with the platform's own audit row and outbox event for
-// platform.tenant.created (provision_tenant); the tests below look at what the writer adds on top.
-const PROVISION_ACTION = 'platform.tenant.created';
-const PROVISION_EVENT = `audit.${PROVISION_ACTION}`;
+// A provisioned tenant starts with the platform's own audit rows and outbox events
+// (provision_tenant: platform.tenant.booking_defaults_applied and platform.tenant.created, S16-11b);
+// the tests below look at what the writer adds on top, so every platform.tenant.* row is left out.
+const PROVISION_ACTIONS = 'platform.tenant.%';
+const PROVISION_EVENTS = 'audit.platform.tenant.%';
 
 async function dump(tenantId: string): Promise<string> {
   return withTenant(tenantId, async (tx) => {
     const { rows } = await tx.execute(sql`
       SELECT (SELECT coalesce(json_agg(o), '[]') FROM outbox_events o
-               WHERE o.event_type <> ${PROVISION_EVENT})::text AS events,
+               WHERE o.event_type NOT LIKE ${PROVISION_EVENTS})::text AS events,
              (SELECT coalesce(json_agg(a), '[]') FROM audit_logs a
-               WHERE a.action <> ${PROVISION_ACTION})::text AS audits`);
+               WHERE a.action NOT LIKE ${PROVISION_ACTIONS})::text AS audits`);
     return JSON.stringify(rows);
   });
 }
@@ -298,13 +299,13 @@ describe('AuditWriter.record (S0-07b)', () => {
           await tx
             .select()
             .from(schema.outboxEvents)
-            .where(ne(schema.outboxEvents.eventType, PROVISION_EVENT))
+            .where(notLike(schema.outboxEvents.eventType, PROVISION_EVENTS))
         ).length,
         audits: (
           await tx
             .select()
             .from(schema.auditLogs)
-            .where(ne(schema.auditLogs.action, PROVISION_ACTION))
+            .where(notLike(schema.auditLogs.action, PROVISION_ACTIONS))
         ).length,
         branches: (await tx.select().from(schema.branches).where(eq(schema.branches.id, branchId)))
           .length,
@@ -398,7 +399,7 @@ describe('AuditWriter.record (S0-07b)', () => {
           await tx
             .select()
             .from(schema.auditLogs)
-            .where(ne(schema.auditLogs.action, PROVISION_ACTION))
+            .where(notLike(schema.auditLogs.action, PROVISION_ACTIONS))
         ).length,
       }));
       expect(counts).toEqual({ branches: 0, audits: 0 });
@@ -564,7 +565,7 @@ describe('AuditWriter.record (S0-07b)', () => {
         const { rows: r } = await tx.execute<{ id: string; event_type: string; action: string }>(
           sql`SELECT a.id, o.event_type, a.action FROM audit_logs a
                 JOIN outbox_events o ON (o.tenant_id, o.id) = (a.tenant_id, a.outbox_event_id)
-               WHERE a.action <> ${PROVISION_ACTION}`,
+               WHERE a.action NOT LIKE ${PROVISION_ACTIONS}`,
         );
         return r;
       });

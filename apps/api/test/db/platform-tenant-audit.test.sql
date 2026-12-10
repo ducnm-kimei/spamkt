@@ -131,6 +131,9 @@ BEGIN
 		('unknown action', ta, adm, 'platform.tenant.deleted', NULL::uuid, NULL::jsonb, NULL::jsonb, '22023'),
 		('tenant action with object id', ta, adm, 'platform.tenant.created', obj, NULL, shape::jsonb, '22023'),
 		('domain action without object id', ta, adm, 'platform.tenant.domain_added', NULL, NULL, NULL, '22023'),
+		('frame action without object id', ta, adm, 'platform.tenant.booking_defaults_applied', NULL, NULL, NULL, '22023'),
+		('frame action with after', ta, adm, 'platform.tenant.booking_defaults_applied', obj, NULL, '{"status":"active"}', '22023'),
+		('frame action with before', ta, adm, 'platform.tenant.booking_defaults_applied', obj, '{"status":"active"}', NULL, '22023'),
 		('extra field', ta, adm, 'platform.tenant.created', NULL, NULL, ('{"planId":"' || plan || '","branchQuota":1,"userQuota":1,"note":"x"}')::jsonb, '22023'),
 		('missing field', ta, adm, 'platform.tenant.created', NULL, NULL, ('{"planId":"' || plan || '","branchQuota":1}')::jsonb, '22023'),
 		('free text instead of id', ta, adm, 'platform.tenant.created', NULL, NULL, '{"planId":"Bearer abc.def.ghi","branchQuota":1,"userQuota":1}'::jsonb, '22023'),
@@ -160,6 +163,12 @@ BEGIN
 		END;
 		IF (SELECT count(*) FROM platform_audit_logs) <> n THEN RAISE EXCEPTION '"%" wrote a platform audit row', bad.label; END IF;
 	END LOOP;
+	-- S16-11b: the frame copy action is in the catalogue: object branch (the given id), no before/after.
+	evt := public.platform_record_tenant_audit(ta, adm, 'platform.tenant.booking_defaults_applied', obj, NULL, NULL, NULL, NULL);
+	IF NOT EXISTS (SELECT 1 FROM audit_logs WHERE id = evt AND action = 'platform.tenant.booking_defaults_applied'
+	   AND object_type = 'branch' AND object_id = obj AND before IS NULL AND after IS NULL) THEN
+		RAISE EXCEPTION 'frame action: audit row wrong';
+	END IF;
 
 	-- An unknown tenant fails P0002 even under its own (matching) context.
 	evt := gen_random_uuid();

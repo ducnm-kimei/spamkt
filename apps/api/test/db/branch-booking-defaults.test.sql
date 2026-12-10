@@ -66,6 +66,12 @@ BEGIN
   OR position('INSERT INTO public.branches' IN src) > position('branch_booking_defaults_apply(p_branch_id, true)' IN src)
   OR position('branch_booking_defaults_apply(p_branch_id, true)' IN src) > position('platform_record_tenant_audit(' IN src)
  THEN RAISE EXCEPTION 'provision_tenant does not apply the frame between the branch and the audit'; END IF;
+ -- S16-11b: the frame copy is audited right after it, before platform.tenant.created.
+ IF position('''platform.tenant.booking_defaults_applied''' IN src) = 0
+  OR position('''platform.tenant.created''' IN src) = 0
+  OR position('branch_booking_defaults_apply(p_branch_id, true)' IN src) > position('''platform.tenant.booking_defaults_applied''' IN src)
+  OR position('''platform.tenant.booking_defaults_applied''' IN src) > position('''platform.tenant.created''' IN src)
+ THEN RAISE EXCEPTION 'provision_tenant does not audit the frame between the copy and platform.tenant.created'; END IF;
 
  -- ===== Data. Tenant A with active branches A1, A2, A3 and an archived A4; no service yet.
  PERFORM set_config('app.tenant_id', a::text, true);

@@ -215,7 +215,7 @@ afterAll(async () => {
 });
 
 describe('provision_tenant: a new tenant', () => {
-  it('creates exactly the expected rows, restores the context and writes the audit once', async () => {
+  it('creates exactly the expected rows, restores the context and writes its two audits', async () => {
     const raw = randomBytes(32);
     const a = fresh({ tokenHash: sha256(raw) });
     const during = await withPlatformTenant(a.tenant, async (tx) => {
@@ -252,9 +252,9 @@ describe('provision_tenant: a new tenant', () => {
         ),
         revision: await q(`SELECT revision FROM rbac_revisions`),
         audit: await q(
-          `SELECT id, outbox_event_id, actor_kind, actor_id, action, object_type, object_id, before, after FROM audit_logs`,
+          `SELECT id, outbox_event_id, actor_kind, actor_id, action, object_type, object_id, before, after FROM audit_logs ORDER BY action`,
         ),
-        outbox: await q(`SELECT id, event_type, payload FROM outbox_events`),
+        outbox: await q(`SELECT id, event_type, payload FROM outbox_events ORDER BY event_type`),
         settings: await q(
           `SELECT branch_id, min_lead_minutes, max_advance_days, slot_step_minutes, use_shifts,
                   auto_approve, version FROM branch_booking_settings`,
@@ -437,8 +437,21 @@ describe('provision_tenant: a new tenant', () => {
     });
     expect(state.tokens[0]!.ttl).toBe('3 days');
     expect(state.revision).toHaveLength(1);
-    // One audit row and one outbox event, no tenant user as actor.
+    // Two audit rows and two outbox events, no tenant user as actor: the frame copy of the first
+    // branch (S16-11b), then platform.tenant.created (the id provision_tenant returns).
+    const frameAudit = state.audit[0] as { id?: unknown } | undefined;
     expect(state.audit).toEqual([
+      {
+        id: expect.any(String),
+        outbox_event_id: frameAudit?.id,
+        actor_kind: 'platform',
+        actor_id: adminId,
+        action: 'platform.tenant.booking_defaults_applied',
+        object_type: 'branch',
+        object_id: a.branch,
+        before: null,
+        after: null,
+      },
       {
         id: during.audit,
         outbox_event_id: during.audit,
@@ -451,8 +464,12 @@ describe('provision_tenant: a new tenant', () => {
         after: { planId, branchQuota: 3, userQuota: 10 },
       },
     ]);
-    expect(state.outbox).toHaveLength(1);
+    expect(state.outbox).toHaveLength(2);
     expect(state.outbox[0]).toMatchObject({
+      id: frameAudit?.id,
+      event_type: 'audit.platform.tenant.booking_defaults_applied',
+    });
+    expect(state.outbox[1]).toMatchObject({
       id: during.audit,
       event_type: 'audit.platform.tenant.created',
     });
@@ -465,12 +482,18 @@ describe('provision_tenant: a new tenant', () => {
       ).rows,
       audit: (
         await tx.execute(
-          sql`SELECT id, admin_id, action FROM platform_audit_logs WHERE target_tenant_id = ${a.tenant}`,
+          sql`SELECT id, admin_id, action FROM platform_audit_logs WHERE target_tenant_id = ${a.tenant}
+               ORDER BY action`,
         )
       ).rows,
     }));
     expect(platform.domains).toEqual([{ hostname: a.domain, is_default: true }]);
     expect(platform.audit).toEqual([
+      {
+        id: frameAudit?.id,
+        admin_id: adminId,
+        action: 'platform.tenant.booking_defaults_applied',
+      },
       { id: during.audit, admin_id: adminId, action: 'platform.tenant.created' },
     ]);
     // The host resolves to the new tenant through the routing function spa_app may call.
@@ -589,9 +612,9 @@ describe('provision_tenant: a new tenant', () => {
       users: 1,
       user_branch_roles: 1,
       user_credential_tokens: 1,
-      audit_logs: 1,
-      outbox_events: 1,
-      platformAudit: 1,
+      audit_logs: 2,
+      outbox_events: 2,
+      platformAudit: 2,
       domains: 1,
     });
   });
@@ -743,8 +766,8 @@ describe('provision_tenant: never modifies an existing tenant', () => {
       tenants: 1,
       roles: 5,
       users: 1,
-      audit_logs: 1,
-      platformAudit: 1,
+      audit_logs: 2,
+      platformAudit: 2,
       domains: 1,
     });
   });

@@ -113,12 +113,12 @@ async function setup(opts: { ttl?: string } = {}) {
 const state = (tenantId: string, challengeId: string) =>
   withTenant(tenantId, (tx) => readOtpChallenge(tx, tenantId, challengeId, false));
 const sessions = (tenantId: string) => withTenant(tenantId, (tx) => tx.select().from(userSessions));
-// Without provision_tenant's own audit row (platform.tenant.created) of the provisioned tenant.
+// Without provision_tenant's own audit rows (platform.tenant.*) of the provisioned tenant.
 const audits = (tenantId: string) =>
   withTenant(tenantId, async (tx) => {
     const { rows } = await tx.execute<{ action: string; object_id: string | null; after: unknown }>(
       sql`SELECT action, object_id, after FROM audit_logs
-         WHERE action <> 'platform.tenant.created' ORDER BY created_at, id`,
+         WHERE action NOT LIKE 'platform.tenant.%' ORDER BY created_at, id`,
     );
     return rows;
   });

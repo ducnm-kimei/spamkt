@@ -370,6 +370,7 @@ describe('atomicity', () => {
     expect(await counts(fx.tid)).toEqual({ used: 2, live: 2 });
     expect(await bookingTotals(fx.tid)).toEqual(NO_BOOKING); // the booking frame rolled back too
     expect(await shiftTotals(fx.tid)).toEqual({ templates: 0, segments: 0, weekly: 0 });
+    expect(await audits(fx.tid, 'branch.booking_defaults_applied')).toEqual([]);
   });
 });
 
@@ -510,6 +511,52 @@ describe('booking defaults (S16-02)', () => {
     const after = await bookingTotals(fx.tid);
     expect(codeOf(await create(fx, 'trung TEN'))).toBe('409 BRANCH_NAME_TAKEN');
     expect(await bookingTotals(fx.tid)).toEqual(after);
+  });
+
+  it('audits the frame copy once per new branch, as the creator, in the same transaction (S16-11b)', async () => {
+    const fx = await tenantWith(1, 5);
+    const b = await tenantWith(1, 5);
+    const id = madeId(await create(fx, 'Co audit'));
+    const state = await withTenant(fx.tid, async (tx) => ({
+      audit: (
+        await tx.execute(sql`
+          SELECT actor_kind, actor_id::text AS actor_id, object_type, object_id::text AS object_id,
+                 before, after, outbox_event_id::text AS outbox_event_id, id::text AS id
+            FROM audit_logs WHERE action = 'branch.booking_defaults_applied'`)
+      ).rows,
+      outbox: (
+        await tx.execute(sql`
+          SELECT id::text AS id FROM outbox_events
+           WHERE event_type = 'audit.branch.booking_defaults_applied'`)
+      ).rows,
+    }));
+    expect(state.audit).toEqual([
+      {
+        actor_kind: 'user',
+        actor_id: fx.owner.userId,
+        object_type: 'branch',
+        object_id: id,
+        before: null,
+        after: null,
+        outbox_event_id: expect.any(String),
+        id: expect.any(String),
+      },
+    ]);
+    expect(state.outbox).toEqual([{ id: state.audit[0]!.outbox_event_id }]);
+    expect(await audits(b.tid, 'branch.booking_defaults_applied')).toEqual([]);
+  });
+
+  it('403, 409 quota and 409 name taken write no frame audit (S16-11b)', async () => {
+    const full = await tenantWith(2, 2);
+    expect(codeOf(await create(full, 'Extra'))).toBe('409 BRANCH_QUOTA_EXCEEDED');
+    expect(await audits(full.tid, 'branch.booking_defaults_applied')).toEqual([]);
+
+    const fx = await tenantWith(1, 5);
+    expect(codeOf(await create(fx, 'X', fx.manager.token))).toBe('403 PERMISSION_DENIED');
+    expect(await audits(fx.tid, 'branch.booking_defaults_applied')).toEqual([]);
+    const id = madeId(await create(fx, 'Trung ten'));
+    expect(codeOf(await create(fx, 'trung TEN'))).toBe('409 BRANCH_NAME_TAKEN');
+    expect(await audits(fx.tid, 'branch.booking_defaults_applied')).toEqual([{ oid: id, j: '' }]);
   });
 
   it('two branches created in turn each get exactly one frame', async () => {

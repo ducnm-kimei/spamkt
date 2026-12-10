@@ -139,7 +139,7 @@ BEGIN
 		'0199f000-0000-7000-8000-0000000000b1', 'Cơ sở chính', '0199f000-0000-7000-8000-0000000000c1',
 		'Chủ spa', 'chu@example.vn', '+84901234567', tok, adm, '203.0.113.7', gen_random_uuid());
 	IF current_setting('app.tenant_id') <> t1::text THEN RAISE EXCEPTION 'caller tenant context changed'; END IF;
-	IF provtest.snap(t1) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,1,1,1,1' THEN
+	IF provtest.snap(t1) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'success: unexpected row counts %', provtest.snap(t1);
 	END IF;
 	SELECT count(*) INTO n FROM tenants WHERE id = t1 AND name = 'Spa Một' AND slug = 'spa-one' AND status = 'active';
@@ -197,6 +197,20 @@ BEGIN
 	IF n <> 1 THEN RAISE EXCEPTION 'success: audit row wrong'; END IF;
 	SELECT count(*) INTO n FROM platform_audit_logs WHERE id = evt AND admin_id = adm AND target_tenant_id = t1;
 	IF n <> 1 THEN RAISE EXCEPTION 'success: platform audit row wrong'; END IF;
+	-- S16-11b: the frame copy of the first branch has its own platform audit, in all three places.
+	SELECT count(*) INTO n FROM audit_logs WHERE action = 'platform.tenant.booking_defaults_applied'
+	   AND actor_kind = 'platform' AND actor_id = adm AND object_type = 'branch'
+	   AND object_id = '0199f000-0000-7000-8000-0000000000b1' AND before IS NULL AND after IS NULL
+	   AND ip = '203.0.113.7' AND outbox_event_id = id AND tenant_id = t1;
+	IF n <> 1 THEN RAISE EXCEPTION 'success: frame audit row wrong (%)', n; END IF;
+	SELECT count(*) INTO n FROM outbox_events o JOIN audit_logs a ON a.id = o.id
+	 WHERE a.action = 'platform.tenant.booking_defaults_applied' AND a.tenant_id = t1
+	   AND o.event_type = 'audit.platform.tenant.booking_defaults_applied';
+	IF n <> 1 THEN RAISE EXCEPTION 'success: frame outbox row wrong (%)', n; END IF;
+	SELECT count(*) INTO n FROM platform_audit_logs p JOIN audit_logs a ON a.id = p.id
+	 WHERE a.action = 'platform.tenant.booking_defaults_applied' AND a.tenant_id = t1
+	   AND p.action = 'platform.tenant.booking_defaults_applied' AND p.admin_id = adm AND p.target_tenant_id = t1;
+	IF n <> 1 THEN RAISE EXCEPTION 'success: frame platform audit row wrong (%)', n; END IF;
 	-- Neither the token nor its digest appears in any audit, outbox or platform audit text.
 	SELECT count(*) INTO n FROM (
 		SELECT before::text AS t FROM audit_logs UNION ALL SELECT after::text FROM audit_logs
@@ -239,7 +253,7 @@ BEGIN
 		RAISE EXCEPTION 'shadow tables received rows';
 	END IF;
 	DROP SCHEMA shadow CASCADE;
-	IF provtest.snap(t2) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,1,1,1,1' THEN
+	IF provtest.snap(t2) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'shadow success: unexpected row counts %', provtest.snap(t2);
 	END IF;
 

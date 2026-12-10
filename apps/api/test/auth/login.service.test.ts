@@ -91,7 +91,7 @@ async function spa() {
   });
   return { tenantId, ids, ctx: { tenantId, ip: freshIp(), deviceLabel: 'iPhone · Safari' } };
 }
-// Without provision_tenant's own audit row (platform.tenant.created) of the provisioned tenant.
+// Without provision_tenant's own audit rows (platform.tenant.*) of the provisioned tenant.
 const audits = (tenantId: string) =>
   withTenant(tenantId, async (tx) => {
     const { rows } = await tx.execute<{
@@ -99,7 +99,7 @@ const audits = (tenantId: string) =>
       object_id: string | null;
       after: Record<string, unknown>;
     }>(sql`SELECT action, object_id, after FROM audit_logs
-         WHERE action <> 'platform.tenant.created' ORDER BY created_at, id`);
+         WHERE action NOT LIKE 'platform.tenant.%' ORDER BY created_at, id`);
     return rows;
   });
 const credentialOf = (tenantId: string, userId: string) =>
