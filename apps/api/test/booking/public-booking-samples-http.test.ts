@@ -122,11 +122,11 @@ it('hides untouched sample services on the public view but keeps the staff list'
   expect(v.performers.map((p) => p.id)).toContain(f.actors.staff.userId);
   const staff = await f.call('owner', 'GET', `/branches/${f.branch}/services`, undefined);
   expect(staff.status, staff.text).toBe(200);
-  const rows = json(staff.text) as
-    { id: string; enabled: boolean }[] | { items: { id: string; enabled: boolean }[] };
-  const list = Array.isArray(rows) ? rows : rows.items;
+  const { items: list } = json(staff.text) as {
+    items: { service: { id: string }; enabled: boolean }[];
+  };
   for (const id of [sampleA, sampleB, sampleC])
-    expect(list.find((s) => s.id === id)).toMatchObject({ enabled: true });
+    expect(list.find((s) => s.service.id === id)).toMatchObject({ enabled: true });
 });
 
 it('blocks slots, hold and requests for an untouched sample service', async () => {
