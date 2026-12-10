@@ -1,0 +1,243 @@
+"""cook2-lanes.sh reap must not close a lane whose spawn is in progress; cook2-lane-close.sh must stop every live session of the lane's
+worktree on every account; a restarted leader runner resumes its saved session only when that is safe (S15, 10/12/2026).
+A fake `claude` and a fake `docker` on PATH, a sandbox HOME; no Docker, no network, no real Claude."""
+import json
+import os
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+LANES = os.path.join(ROOT, "scripts", "cook2-lanes.sh")
+CLOSE = os.path.join(ROOT, "scripts", "cook2-lane-close.sh")
+RUNNER = os.path.join(ROOT, "scripts", "cook2-runner.sh")
+
+
+def write_exec(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o755)
+
+
+class Sandbox:
+    """<tmp>/main (git repo) and its lane worktree <tmp>/main-cook2-s9-01 (the name cook2_wt derives)."""
+
+    def __init__(self, sessions=(), accounts=()):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.main = os.path.join(t, "main")
+        self.wt = os.path.join(t, "main-cook2-s9-01")
+        os.makedirs(self.main)
+        subprocess.run(["git", "init", "-q", self.main], check=True)
+        os.makedirs(os.path.join(self.wt, ".cook2", "S9-01"))
+        with open(os.path.join(self.wt, ".cook2", "S9-01", "lane-of"), "w") as f:
+            f.write("S9\n")
+        with open(os.path.join(self.wt, ".git"), "w") as f:
+            f.write("gitdir: x\n")
+        old = time.time() - 3600
+        os.utime(os.path.join(self.wt, ".git"), (old, old))  # reap leaves a worktree touched in the last 15 minutes
+        self.bin = os.path.join(t, "bin")
+        os.makedirs(self.bin)
+        self.home = os.path.join(t, "home")  # sandbox HOME: the real ~/.claude-acc* are never scanned
+        os.makedirs(os.path.join(self.home, ".claude"))
+        for acc in accounts:
+            os.makedirs(os.path.join(self.home, ".claude-" + acc))
+        self.stopped = os.path.join(t, "stopped")
+        # sessions: list of (account dir basename or None for any, session dict); `agents` prints those of the CLAUDE_CONFIG_DIR in use
+        table = [{"acc": a, **dict(s, cwd=self.wt)} for a, s in sessions]
+        write_exec(
+            os.path.join(self.bin, "claude"),
+            "#!/usr/bin/env bash\n"
+            'acc=$(basename "${CLAUDE_CONFIG_DIR:-none}")\n'
+            f"if [ \"$1\" = agents ]; then python3 -c 'import json,sys; print(json.dumps([s for s in json.loads(sys.argv[1]) if s[\"acc\"] in (None, sys.argv[2])]))' '{json.dumps(table)}' \"$acc\"; exit 0; fi\n"
+            f'if [ "$1" = stop ]; then echo "$2 $acc" >> {self.stopped}; exit 0; fi\n',
+        )
+        write_exec(os.path.join(self.bin, "docker"), "#!/usr/bin/env bash\nexit 1\n")  # `docker info` fails: no Docker steps
+
+    def run(self, script, *args, **env):
+        e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        e.update(PATH=self.bin + ":" + os.environ["PATH"], HOME=self.home, **env)
+        return subprocess.run(["bash", script, *args], cwd=self.main, env=e, capture_output=True, text=True, timeout=60)
+
+    def stops(self):
+        if not os.path.exists(self.stopped):
+            return []
+        with open(self.stopped) as f:
+            return [tuple(l.split()) for l in f.read().splitlines()]
+
+
+class ReapSpawnMark(unittest.TestCase):
+    def reap(self, sb):
+        r = sb.run(LANES, "reap", COOK2_REAP_DRY="1")
+        return r.stdout + r.stderr
+
+    def mark(self, sb, age_s):
+        m = os.path.join(sb.main, ".cook2", "lanes", "S9-01.spawning")
+        os.makedirs(os.path.dirname(m), exist_ok=True)
+        with open(m, "w") as f:
+            f.write("1")
+        os.utime(m, (time.time() - age_s, time.time() - age_s))
+
+    def test_reaps_a_dead_lane_without_mark(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        self.assertIn("reap: lane S9-01", self.reap(sb))
+
+    def test_fresh_spawn_mark_blocks_reap(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        self.mark(sb, 30)
+        self.assertNotIn("reap: lane S9-01", self.reap(sb))
+
+    def test_old_spawn_mark_does_not_block_reap(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        self.mark(sb, 3600)
+        self.assertIn("reap: lane S9-01", self.reap(sb))
+
+
+class LaneCloseSessions(unittest.TestCase):
+    def test_without_id_stops_live_sessions_of_the_worktree_only(self):
+        sb = Sandbox([(None, {"id": "aaa111", "state": "idle"}), (None, {"id": "bbb222", "state": "stopped"}), (None, {"id": "ccc333", "state": "working"})])
+        self.addCleanup(sb.tmp.cleanup)
+        sb.run(CLOSE, "S9-01", "stopped")
+        self.assertEqual(sorted({i for i, _ in sb.stops()}), ["aaa111", "ccc333"])
+
+    def test_scans_every_account_dir_and_stops_with_its_own_config_dir(self):
+        sb = Sandbox([(".claude-acc2", {"id": "old222", "state": "idle"}), (".claude", {"id": "old000", "state": "idle"})], accounts=("acc1", "acc2"))
+        self.addCleanup(sb.tmp.cleanup)
+        sb.run(CLOSE, "S9-01", "stopped")
+        self.assertEqual(sorted(sb.stops()), [("old000", ".claude"), ("old222", ".claude-acc2")])
+
+    def test_explicit_id_is_stopped_and_other_sessions_are_swept(self):
+        sb = Sandbox([(None, {"id": "aaa111", "state": "idle"})])
+        self.addCleanup(sb.tmp.cleanup)
+        sb.run(CLOSE, "S9-01", "done", "zzz999")
+        ids = {i for i, _ in sb.stops()}
+        self.assertEqual(ids, {"aaa111", "zzz999"})
+
+    def test_sibling_lane_with_the_same_prefix_is_not_matched(self):
+        sb = Sandbox()
+        self.addCleanup(sb.tmp.cleanup)
+        write_exec(
+            os.path.join(sb.bin, "claude"),
+            "#!/usr/bin/env bash\n"
+            f"if [ \"$1\" = agents ]; then echo '[{{\"id\":\"sib001\",\"state\":\"idle\",\"cwd\":\"{sb.wt}-extra\"}}]'; exit 0; fi\n"
+            f'if [ "$1" = stop ]; then echo "$2 x" >> {sb.stopped}; exit 0; fi\n',
+        )
+        sb.run(CLOSE, "S9-01", "stopped")
+        self.assertEqual(sb.stops(), [])
+
+
+def _extract(name):
+    """The text of one top-level shell function of cook2-runner.sh (from `name() {` to the closing `}` at column 0)."""
+    with open(RUNNER) as f:
+        lines = f.read().split("\n")
+    start = next(i for i, l in enumerate(lines) if l.startswith(name + "() {"))
+    if lines[start].count("{") == lines[start].count("}"):
+        return lines[start]
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[start : end + 1])
+
+
+class StartLeader(unittest.TestCase):
+    """start_leader / remember_leader_session / rules_hash from the real runner, with the Claude-facing functions stubbed."""
+
+    def harness(self, *, prev, rules_changed=False, live="", check_ok=True, resume_ok=True, lane="", resume_env=None, orch="claude"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        wt = os.path.join(tmp.name, "wt")
+        d = os.path.join(wt, ".cook2", "S9", "runner")
+        os.makedirs(os.path.join(wt, ".claude", "skills", "workflow-stable"))
+        os.makedirs(d)
+        for rel in (".claude/skills/workflow-stable/SKILL.md", "CLAUDE.md"):
+            with open(os.path.join(wt, rel), "w") as f:
+                f.write("rules v1\n")
+        calls = os.path.join(tmp.name, "calls")
+        funcs = "\n".join(_extract(n) for n in ("is_leader", "rules_hash", "remember_leader_session", "start_leader"))
+        script = f"""set -u
+WT={wt}; DIR={d}; TARGET=S9; MERGE_MODE=auto; COOK2_LANE_OF={lane!r}; SESSION=""; SHORT=""; ORCH={orch}
+log() {{ echo "log: $*" >> {calls}; }}
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+orch_refresh() {{ :; }}
+prep_hint() {{ :; }}
+stop_orphan_sessions() {{ echo "orphans" >> {calls}; }}
+leader_live_sessions() {{ printf '%s' {live!r}; }}
+leader_resume_check() {{ {"echo cache-warm; return 0" if check_ok else "echo cold; return 1"}; }}
+launch_claude() {{ echo "launch resume='${{2:-}}'" >> {calls}; {"" if resume_ok else '[ -z "${2:-}" ] || { SESSION=""; return 1; };'} SESSION=${{2:+resumed-}}new; SHORT=s1; remember_leader_session "${{2:-}}"; }}
+start_session() {{ echo "start_session" >> {calls}; SESSION=fresh; SHORT=s2; remember_leader_session; }}
+{funcs}
+{"" if prev is None else f"SESSION={prev}; SHORT=s0; remember_leader_session; SESSION=''; SHORT=''"}
+{"echo 'rules v2' >> $WT/CLAUDE.md" if rules_changed else ""}
+start_leader
+echo "final SESSION=$SESSION" >> {calls}
+"""
+        env = {k: v for k, v in os.environ.items() if k != "COOK2_LEADER_RESUME"}
+        if resume_env:
+            env["COOK2_LEADER_RESUME"] = resume_env
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(calls) as f:
+            return f.read(), d
+
+    def assertResumed(self, out):
+        self.assertIn("launch resume='prev111'", out)
+        self.assertNotIn("start_session", out)
+
+    def assertFresh(self, out):
+        self.assertIn("start_session", out)
+        self.assertNotIn("launch resume='prev111'", out)
+
+    def test_resumes_the_saved_leader_when_everything_allows(self):
+        out, d = self.harness(prev="prev111")
+        self.assertResumed(out)
+        with open(os.path.join(d, "leader-session")) as f:
+            self.assertEqual(f.read().strip(), "resumed-new")
+
+    def test_resume_keeps_the_rules_hash_of_the_conversation(self):
+        _, d = self.harness(prev="prev111")
+        with open(os.path.join(d, "leader-rules")) as f:
+            h = f.read().strip()
+        # sha1 of "rules v1\nrules v1\n" (SKILL.md then CLAUDE.md), taken when the first session was remembered
+        self.assertEqual(h, subprocess.run("printf 'rules v1\\nrules v1\\n' | sha1sum | cut -d' ' -f1", shell=True, capture_output=True, text=True).stdout.strip())
+
+    def test_no_saved_session_opens_a_fresh_one(self):
+        out, _ = self.harness(prev=None)
+        self.assertFresh(out)
+
+    def test_changed_rules_open_a_fresh_session(self):
+        out, _ = self.harness(prev="prev111", rules_changed=True)
+        self.assertFresh(out)
+
+    def test_resume_check_refusing_opens_a_fresh_session(self):
+        out, _ = self.harness(prev="prev111", check_ok=False)
+        self.assertFresh(out)
+
+    def test_a_live_session_blocks_the_resume(self):
+        out, _ = self.harness(prev="prev111", live="abc")
+        self.assertFresh(out)
+
+    def test_failed_resume_opens_exactly_one_fresh_session(self):
+        out, _ = self.harness(prev="prev111", resume_ok=False)
+        self.assertEqual(out.count("launch resume='prev111'"), 1)
+        self.assertEqual(out.count("start_session"), 1)
+        self.assertIn("orphans", out)
+
+    def test_resume_off_opens_a_fresh_session(self):
+        out, _ = self.harness(prev="prev111", resume_env="off")
+        self.assertFresh(out)
+
+    def test_other_orchestrator_opens_a_fresh_session(self):
+        out, _ = self.harness(prev="prev111", orch="opencode")
+        self.assertFresh(out)
+
+    def test_a_lane_never_writes_leader_session(self):
+        out, d = self.harness(prev="prev111", lane="S9")
+        self.assertFalse(os.path.exists(os.path.join(d, "leader-session")))
+        self.assertFalse(os.path.exists(os.path.join(d, "leader-rules")))
+        self.assertIn("start_session", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
