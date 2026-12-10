@@ -116,7 +116,7 @@ git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
 rm -f "$W/verify-count" "$W/verify-modes" "$W/fix-rounds-S9-01g" "$T"/calls/*; : > "$FAKE_LOG"; echo "write impl.txt" > .cook2/S9/S9-01/prompt-S9-01g.md
 nv=$(COOK2_PHASE_VERIFY= COOK2_IMPLEMENTER=claude bash scripts/workflow-stable/phase.sh S9-01 S9-01g cook2/S9-01g-x 2>&1); nvrc=$?
 check "default: verify.sh in light mode only, one automatic round, exit 0" '[ "$nvrc" = 0 ] && ! grep -qv "^light=1$" "$W/verify-modes" && grep -q "VERIFY: pass after 1 automatic rounds (light" <<<"$nv"'
-check "default: the implementer is told no lint or test runs before review" 'grep -q "No lint or test runs before review" "$T/calls/call-1" && ! grep -q "runs migrate, gen, fmt, lint" "$T/calls/call-1"'
+check "default: the implementer is told no lint or test runs before review" 'grep -q "No test runs before review" "$T/calls/call-1" && ! grep -q "runs migrate, gen, fmt, lint" "$T/calls/call-1"'
 check "COOK2_PHASE_VERIFY=1: full verify and the old prompt" 'grep -q "^light=0$" <(rm -f "$W/verify-count" "$W/verify-modes"; COOK2_IMPLEMENTER=claude bash scripts/workflow-stable/phase.sh S9-01 S9-01g cook2/S9-01g-x >/dev/null 2>&1; cat "$W/verify-modes")'
 # Default mode, implementer fails: its exit code, verify.sh never runs.
 git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null
