@@ -130,8 +130,14 @@ BEGIN
 	PERFORM set_config('app.tenant_id', demo::text, true);
 	INSERT INTO tenants (id, tenant_id, name, slug) VALUES (demo, demo, 'Spa Demo', 'demo') ON CONFLICT DO NOTHING;
 	DELETE FROM subscriptions;
-	-- S16-02: branches carry the default booking frame; its branch_services rows must go before the branches.
+	-- S16-02/S16-04: every branch carries the default booking frame (settings, opening hours, resources,
+	-- branch_services, shift templates); none of those FKs cascades, so clear them before the branches.
 	DELETE FROM branch_services;
+	DELETE FROM resources;
+	DELETE FROM branch_opening_hours;
+	DELETE FROM branch_booking_settings;
+	DELETE FROM shift_template_segments;
+	DELETE FROM shift_templates;
 	DELETE FROM branches;
 	INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), demo, 'D1'), (gen_random_uuid(), demo, 'D2');
 	INSERT INTO branches (id, tenant_id, name, status, archived_at) VALUES (gen_random_uuid(), demo, 'D3', 'archived', now());
