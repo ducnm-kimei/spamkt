@@ -136,6 +136,7 @@ BEGIN
 	DELETE FROM resources;
 	DELETE FROM branch_opening_hours;
 	DELETE FROM branch_booking_settings;
+	DELETE FROM staff_weekly_schedules;
 	DELETE FROM shift_template_segments;
 	DELETE FROM shift_templates;
 	DELETE FROM branches;
