@@ -43,6 +43,8 @@ const gaps: BookingSetupChecklist['items'] = [
   { code: 'no_performer', resourceKind: null, services: [] },
   { code: 'no_shift', resourceKind: null, services: [] },
 ];
+const scopeNote =
+  'Danh sách này chỉ cho biết cơ sở đã thiết lập đủ hay chưa, chưa tính ngày nghỉ phép và thời gian đặt trước tối thiểu. Giờ khách đặt được thực tế có thể ít hơn.';
 const gapMessages = [
   'Chưa có giờ mở cửa.',
   'Cơ sở chưa bật dịch vụ nào.',
@@ -178,6 +180,8 @@ describe('ordered booking setup steps', () => {
     expect(toggle.disabled).toBe(true);
     const list = step.getByRole('list');
     expect(within(list).getAllByRole('listitem')).toHaveLength(gaps.length);
+    expect(step.getByText(scopeNote)).toBeTruthy();
+    expect(within(list).queryByText(scopeNote)).toBeNull();
     gapMessages.forEach((message) => expect(within(list).getByText(message)).toBeTruthy());
     expect(
       within(list)
@@ -197,6 +201,7 @@ describe('ordered booking setup steps', () => {
       .map((id) => document.getElementById(id)?.textContent)
       .join(' ');
     expect(description).toContain(blockedMessage);
+    expect(description).toContain(scopeNote);
     gapMessages.forEach((message) => expect(description).toContain(message));
     expect(description).toContain('Điều kiện nhận lịch được tính cho cơ sở đang chọn.');
     fireEvent.click(toggle);
@@ -212,6 +217,7 @@ describe('ordered booking setup steps', () => {
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(toggle.disabled).toBe(false);
     expect(within(enableStep()).queryByText(blockedMessage)).toBeNull();
+    expect(within(enableStep()).queryByText(scopeNote)).toBeNull();
     fireEvent.click(toggle);
     const dialog = await screen.findByRole('dialog', { name: 'Bật đặt lịch trực tuyến?' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Bật' }));

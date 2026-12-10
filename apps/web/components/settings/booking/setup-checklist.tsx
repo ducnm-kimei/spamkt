@@ -72,7 +72,7 @@ function ChecklistCard({
         <CardTitle as="h2">{t('title')}</CardTitle>
         <CardDescription>{t('description')}</CardDescription>
       </CardHeader>
-      <CardContent className="min-w-0">
+      <CardContent className="flex min-w-0 flex-col gap-4">
         <SetupChecklistItems branchId={branchId} me={me} items={query.data.items} />
       </CardContent>
     </Card>
@@ -88,36 +88,39 @@ export function SetupChecklistItems({
   const shift = me.permissions['shift.view'];
   const canViewShifts = shift && (shift.all || shift.branchIds.includes(branchId));
   return (
-    <ul className="flex min-w-0 flex-col gap-4 text-sm">
-      {items.map((item) => (
-        <li key={`${item.code}-${item.resourceKind ?? ''}`} className="min-w-0">
-          <p>
-            {t(`item.${item.code}`, {
-              kind: item.resourceKind
-                ? t(`kind.${item.resourceKind}`)
-                : `${t('kind.room')}/${t('kind.bed')}/${t('kind.machine')}`,
-            })}
-          </p>
-          {item.services.length ? (
-            <p className="break-words text-ink-muted">
-              {t('affected', { names: item.services.map(({ name }) => name).join(', ') })}
+    <>
+      <ul className="flex min-w-0 flex-col gap-4 text-sm">
+        {items.map((item) => (
+          <li key={`${item.code}-${item.resourceKind ?? ''}`} className="min-w-0">
+            <p>
+              {t(`item.${item.code}`, {
+                kind: item.resourceKind
+                  ? t(`kind.${item.resourceKind}`)
+                  : `${t('kind.room')}/${t('kind.bed')}/${t('kind.machine')}`,
+              })}
             </p>
-          ) : null}
-          {item.code === 'no_shift' ? (
-            canViewShifts ? (
-              <Link href={`/lich-lam-viec?branch=${branchId}`} className={linkClassName}>
-                {t('link.no_shift')}
-              </Link>
+            {item.services.length ? (
+              <p className="break-words text-ink-muted">
+                {t('affected', { names: item.services.map(({ name }) => name).join(', ') })}
+              </p>
+            ) : null}
+            {item.code === 'no_shift' ? (
+              canViewShifts ? (
+                <Link href={`/lich-lam-viec?branch=${branchId}`} className={linkClassName}>
+                  {t('link.no_shift')}
+                </Link>
+              ) : (
+                <p className="text-ink-muted">{t('noShiftAccess')}</p>
+              )
             ) : (
-              <p className="text-ink-muted">{t('noShiftAccess')}</p>
-            )
-          ) : (
-            <a href={anchors[item.code]} className={linkClassName}>
-              {t(`link.${item.code}`)}
-            </a>
-          )}
-        </li>
-      ))}
-    </ul>
+              <a href={anchors[item.code]} className={linkClassName}>
+                {t(`link.${item.code}`)}
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="text-sm text-ink-muted">{t('scopeNote')}</p>
+    </>
   );
 }

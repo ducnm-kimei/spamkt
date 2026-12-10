@@ -37,6 +37,8 @@ const items: BookingSetupChecklist['items'] = [
   { code: 'no_performer', resourceKind: null, services: affected },
   { code: 'no_shift', resourceKind: null, services: affected },
 ];
+const scopeNote =
+  'Danh sách này chỉ cho biết cơ sở đã thiết lập đủ hay chưa, chưa tính ngày nghỉ phép và thời gian đặt trước tối thiểu. Giờ khách đặt được thực tế có thể ít hơn.';
 const messages = [
   'Chưa có giờ mở cửa.',
   'Cơ sở chưa bật dịch vụ nào.',
@@ -70,6 +72,15 @@ describe('booking setup checklist', () => {
     finish(json({ branchId: uid(2), items: [] }));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(screen.queryByRole('heading', { name: title })).toBeNull();
+    expect(screen.queryByText(scopeNote)).toBeNull();
+  });
+
+  it('shows the scope note once per checklist without changing the gaps', async () => {
+    mockApi(() => json({ branchId: uid(2), items: [items[0]] }));
+    renderScreen(<SetupChecklist branchId={uid(2)} me={owner} />);
+    expect(await screen.findByText(messages[0]!)).toBeTruthy();
+    expect(screen.getAllByText(scopeNote)).toHaveLength(1);
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
   });
 
   it.each([
@@ -82,6 +93,9 @@ describe('booking setup checklist', () => {
     expect(await screen.findByRole('heading', { level: 2, name: title })).toBeTruthy();
     const list = screen.getByRole('list');
     expect(within(list).getAllByRole('listitem')).toHaveLength(6);
+    expect(screen.getByText(scopeNote)).toBeTruthy();
+    expect(within(list).queryByText(scopeNote)).toBeNull();
+    expect(screen.getAllByRole('listitem')).toHaveLength(6);
     messages.forEach((message) => expect(within(list).getByText(message)).toBeTruthy());
     links.forEach(([name, href]) =>
       expect(within(list).getByRole('link', { name }).getAttribute('href')).toBe(href),
