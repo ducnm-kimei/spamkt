@@ -17,7 +17,6 @@ import {
   useAddClinicalNote,
 } from '@/lib/customers/clinical';
 import { editBranchOptions } from '@/lib/customers/model';
-import { useCustomerSummary } from '@/lib/inbox/customer';
 
 type Kind = ClinicalNoteCreate['kind'];
 
@@ -28,8 +27,6 @@ export function ClinicalNoteForm({
   const t = useTranslations('customers.clinical');
   const { toast } = useToast();
   const me = useMe();
-  // The page has the profile cached; `enabled` false only reads it, it never asks.
-  const primaryId = useCustomerSummary(customerId, false).data?.primaryBranch?.id;
   const branches = me.data ? editBranchOptions(me.data, 'customer.clinical.note') : [];
   const add = useAddClinicalNote(customerId);
   const ids = useId();
@@ -37,8 +34,7 @@ export function ClinicalNoteForm({
   const [body, setBody] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
   const [problem, setProblem] = useState<ClinicalWriteProblem | 'empty' | null>(null);
-  const branchId =
-    picked ?? (branches.some((b) => b.id === primaryId) ? primaryId : branches[0]?.id) ?? '';
+  const branchId = picked ?? branches[0]?.id ?? '';
 
   const submit = (event: FormEvent) => {
     event.preventDefault();

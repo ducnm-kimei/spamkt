@@ -12,13 +12,9 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { ApiError } from '@/lib/api/client';
-import type { Me } from '@/lib/auth/use-me';
-import { editBranchOptions } from '@/lib/customers/model';
 import { useCreateCustomer } from '@/lib/customers/queries';
 
 const NAME_MAX = 200;
-const SELECT_CLASS =
-  'h-11 w-full rounded-control border border-line bg-surface-raised px-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm aria-invalid:border-2 aria-invalid:border-danger';
 
 type ErrorKey = 'phoneExists' | 'phoneInvalid' | 'invalid' | 'forbidden' | 'generic';
 
@@ -31,28 +27,25 @@ function errorKeyOf(error: unknown, hasPhone: boolean): ErrorKey {
 }
 
 export function AddCustomerDialog({
-  me,
   open,
   onOpenChange,
-}: Readonly<{ me: Me; open: boolean; onOpenChange: (open: boolean) => void }>) {
+}: Readonly<{ open: boolean; onOpenChange: (open: boolean) => void }>) {
   const t = useTranslations('customers.add');
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title={t('title')}>
-      {open ? <AddCustomerForm me={me} onCancel={() => onOpenChange(false)} /> : null}
+      {open ? <AddCustomerForm onCancel={() => onOpenChange(false)} /> : null}
     </Dialog>
   );
 }
 
-function AddCustomerForm({ me, onCancel }: Readonly<{ me: Me; onCancel: () => void }>) {
+function AddCustomerForm({ onCancel }: Readonly<{ onCancel: () => void }>) {
   const t = useTranslations('customers.add');
   const router = useRouter();
   const create = useCreateCustomer();
-  const ids = { name: useId(), phone: useId(), branch: useId(), nameError: useId() };
-  const branches = editBranchOptions(me, 'customer.edit');
+  const ids = { name: useId(), phone: useId(), nameError: useId() };
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
-  const [branchId, setBranchId] = useState(branches.length === 1 ? (branches[0]?.id ?? '') : '');
-  const [problem, setProblem] = useState<'name' | 'branch' | ErrorKey | null>(null);
+  const [problem, setProblem] = useState<'name' | ErrorKey | null>(null);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -60,10 +53,9 @@ function AddCustomerForm({ me, onCancel }: Readonly<{ me: Me; onCancel: () => vo
     const name = fullName.trim();
     const typedPhone = phone.trim();
     if (name === '') return setProblem('name');
-    if (branchId === '') return setProblem('branch');
     setProblem(null);
     create.mutate(
-      { fullName: name, primaryBranchId: branchId, ...(typedPhone ? { phone: typedPhone } : {}) },
+      { fullName: name, ...(typedPhone ? { phone: typedPhone } : {}) },
       {
         onSuccess: (customer) => {
           onCancel();
@@ -109,32 +101,7 @@ function AddCustomerForm({ me, onCancel }: Readonly<{ me: Me; onCancel: () => vo
           onChange={(event) => setPhone(event.target.value)}
         />
       </div>
-      <div className="flex flex-col gap-1">
-        <label htmlFor={ids.branch} className="text-sm font-medium">
-          {t('branch')}
-        </label>
-        <select
-          id={ids.branch}
-          value={branchId}
-          aria-required="true"
-          aria-invalid={problem === 'branch'}
-          className={SELECT_CLASS}
-          onChange={(event) => setBranchId(event.target.value)}
-        >
-          {branches.length === 1 ? null : <option value="">{t('branchPlaceholder')}</option>}
-          {branches.map((branch) => (
-            <option key={branch.id} value={branch.id}>
-              {branch.name}
-            </option>
-          ))}
-        </select>
-        {problem === 'branch' ? (
-          <p role="alert" className="text-sm text-danger">
-            {t('branchRequired')}
-          </p>
-        ) : null}
-      </div>
-      {problem !== null && problem !== 'name' && problem !== 'branch' ? (
+      {problem !== null && problem !== 'name' ? (
         <Notice tone="danger" live>
           {t(`error.${problem}`)}
         </Notice>

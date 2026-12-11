@@ -91,16 +91,15 @@ describe('add customer dialog', () => {
     expect(calls.some((call) => call.path === '/customers/duplicates')).toBe(false);
   });
 
-  it('creates the customer with the name and the chosen branch, no empty phone, then opens it', async () => {
+  it('creates the customer with only the name (no branch field), no empty phone, then opens it', async () => {
     const calls = setup(editor);
     renderScreen(<Page />);
     const dialog = await openDialog();
     await userEvent.type(within(dialog).getByLabelText(/Họ tên/), '  Lan Anh ');
-    await userEvent.selectOptions(within(dialog).getByLabelText('Cơ sở chính'), BRANCH_Q1);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu khách hàng' }));
     await waitFor(() => expect(push).toHaveBeenCalledWith(`/khach-hang/${NEW_ID}`));
     expect(posts(calls)).toHaveLength(1);
-    expect(posts(calls)[0]?.body).toEqual({ fullName: 'Lan Anh', primaryBranchId: BRANCH_Q1 });
+    expect(posts(calls)[0]?.body).toEqual({ fullName: 'Lan Anh' });
     expect('phone' in (posts(calls)[0]?.body ?? {})).toBe(false);
   });
 
@@ -110,25 +109,23 @@ describe('add customer dialog', () => {
     const dialog = await openDialog();
     await userEvent.type(within(dialog).getByLabelText(/Họ tên/), 'Lan');
     await userEvent.type(within(dialog).getByLabelText(/Số điện thoại/), '0912 345 678');
-    await userEvent.selectOptions(within(dialog).getByLabelText('Cơ sở chính'), BRANCH_Q1);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu khách hàng' }));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]?.body).toEqual({
       fullName: 'Lan',
-      primaryBranchId: BRANCH_Q1,
       phone: '0912 345 678',
     });
   });
 
-  it('preselects the only branch of a single-branch user', async () => {
-    const one = meWith({ 'customer.view': ALL, 'customer.edit': ALL });
-    const calls = setup({ ...one, branches: [{ id: BRANCH_Q1, name: 'Cơ sở Q1' }] });
+  it('has no branch field and never sends primaryBranchId', async () => {
+    const calls = setup(editor);
     renderScreen(<Page />);
     const dialog = await openDialog();
+    expect(within(dialog).queryByLabelText(/Cơ sở/)).toBeNull();
     await userEvent.type(within(dialog).getByLabelText(/Họ tên/), 'Lan');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu khách hàng' }));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
-    expect(posts(calls)[0]?.body.primaryBranchId).toBe(BRANCH_Q1);
+    expect('primaryBranchId' in (posts(calls)[0]?.body ?? {})).toBe(false);
   });
 
   it('does not call the API for a blank name', async () => {
@@ -136,7 +133,6 @@ describe('add customer dialog', () => {
     renderScreen(<Page />);
     const dialog = await openDialog();
     await userEvent.type(within(dialog).getByLabelText(/Họ tên/), '   ');
-    await userEvent.selectOptions(within(dialog).getByLabelText('Cơ sở chính'), BRANCH_Q1);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu khách hàng' }));
     expect(await within(dialog).findByText('Hãy nhập họ tên khách hàng.')).toBeTruthy();
     expect(posts(calls)).toEqual([]);
@@ -153,7 +149,6 @@ describe('add customer dialog', () => {
     const dialog = await openDialog();
     await userEvent.type(within(dialog).getByLabelText(/Họ tên/), 'Lan');
     await userEvent.type(within(dialog).getByLabelText(/Số điện thoại/), '0912345678');
-    await userEvent.selectOptions(within(dialog).getByLabelText('Cơ sở chính'), BRANCH_Q1);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu khách hàng' }));
     expect(await within(dialog).findByText('Số điện thoại này đã có trong hệ thống.')).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
@@ -174,7 +169,6 @@ describe('add customer dialog', () => {
     const dialog = await openDialog();
     await userEvent.type(within(dialog).getByLabelText(/Họ tên/), 'Lan');
     if (phone) await userEvent.type(within(dialog).getByLabelText(/Số điện thoại/), phone);
-    await userEvent.selectOptions(within(dialog).getByLabelText('Cơ sở chính'), BRANCH_Q1);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu khách hàng' }));
     expect(await within(dialog).findByText(sentence)).toBeTruthy();
     expect(push).not.toHaveBeenCalled();
@@ -205,7 +199,7 @@ describe('duplicate hint', () => {
     const dialog = await screen.findByRole('dialog', { name: /trùng/i });
     expect(within(dialog).getByText('Khách chưa có tên')).toBeTruthy();
     expect(within(dialog).getAllByText('09xx xxx 123').length).toBe(4);
-    expect(within(dialog).getByText('Cơ sở Q3')).toBeTruthy();
+    expect(within(dialog).queryByText('Cơ sở Q3')).toBeNull();
     const links = within(dialog).getAllByRole('link', { name: 'Mở hồ sơ' });
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       `/khach-hang/${uid(61)}`,

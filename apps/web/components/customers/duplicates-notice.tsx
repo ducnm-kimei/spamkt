@@ -50,9 +50,6 @@ export function DuplicatesNotice({ me }: Readonly<{ me: Me }>) {
                         {side.name?.trim() || t('unnamed')}
                       </span>
                       <span className="text-ink-muted">{side.phone ?? t('list.noPhone')}</span>
-                      {side.primaryBranch?.name ? (
-                        <small className="text-ink-muted">{side.primaryBranch?.name}</small>
-                      ) : null}
                     </li>
                   ))}
                 </ul>
