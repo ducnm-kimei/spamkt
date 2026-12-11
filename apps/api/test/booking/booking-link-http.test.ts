@@ -399,3 +399,24 @@ it('treats an uppercase branch id as lowercase', async () => {
     branchId: f.other,
   });
 });
+// S15-06b, ADR 0003 M6/M7: a customer without any history at B (no primary branch, no
+// appointment) whose 1-1 conversation is on an account listed for B: the manager of B (customer.view
+// `all`, appointment.create `branch` B) sends a link for B.
+it('M7: the manager of B sends a link on a conversation of an account listed for B', async () => {
+  const customer = uuid();
+  const target = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
+      VALUES (${customer},${f.tenant},NULL,'zalo','Private newcomer')`);
+    await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
+      VALUES (${target},${f.tenant},${shared},${f.other},'user',${target},${customer},'new',now(),now())`);
+  });
+  const r = await post('manager', f.other, uuid(), target);
+  expect(r.status, r.text).toBe(201);
+  const body = bookingLinkResponseSchema.parse(json(r.text));
+  expect((await state()).links.find((l) => l.id === body.link.id)).toMatchObject({
+    branch_id: f.other,
+    customer_id: customer,
+    conversation_id: target,
+  });
+});

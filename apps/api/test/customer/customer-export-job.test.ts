@@ -37,7 +37,11 @@ import {
   mergeMaintenanceHandlers,
   WORKER_REGISTRATIONS,
 } from '../../src/platform/queue/worker.module.js';
-import { createCustomerExportFixture } from './customer-export.fixture.js';
+import {
+  createCustomerExportFixture,
+  exportMembersAt,
+  exportMembersAtPrimary,
+} from './customer-export.fixture.js';
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
 
 const apiConfig = loadApiConfig({ ...process.env, NODE_ENV: 'test' }, { scrubSecrets: false });
@@ -360,6 +364,8 @@ it('fails rows_changed for a matching customer in the immutable pre-cutoff snaps
     beforeExport: async (tx, context) => {
       await tx.execute(sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source)
         VALUES (${uuidv7()},${context.tenantId},${context.branchIds[0]},'manual')`);
+      // S15-06b (ADR 0003 M6): the `branch` export scope reaches members only.
+      await exportMembersAtPrimary(tx, context);
     },
   });
 
@@ -373,10 +379,13 @@ it('fails rows_changed for a matching customer in the immutable pre-cutoff snaps
 
 it('excludes a matching customer created after the export cutoff', async () => {
   const fixture = await createCustomerExportFixture({ rowCount: 0, filter: { source: 'manual' } });
-  await withTenant(fixture.tenantId, (tx) =>
-    tx.execute(sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source,created_at)
-      VALUES (${uuidv7()},${fixture.tenantId},${fixture.branchIds[0]},'manual',clock_timestamp())`),
-  );
+  const late = uuidv7();
+  await withTenant(fixture.tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source,created_at)
+      VALUES (${late},${fixture.tenantId},${fixture.branchIds[0]},'manual',clock_timestamp())`);
+    // S15-06b (ADR 0003 M6): a member of the export branch, so only the cutoff excludes it.
+    await exportMembersAt(tx, fixture, [[late, fixture.branchIds[0]!]]);
+  });
 
   await runEvent(await exportEvent(fixture), handlers());
 

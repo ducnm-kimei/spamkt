@@ -180,3 +180,30 @@ it('rejects confirmed appointments when no skilled performer exists and does not
   const noKey = await f.call('owner', 'POST', '/appointments', f.body, '');
   expect(noKey.status).toBe(422);
 });
+
+// S15-06b, ADR 0003 M7: appointment.create covering the APPOINTMENT's branch reaches every
+// customer the caller sees through customer.view, even one without any history at that branch;
+// `assigned` only reaches the caller's assigned customers.
+it('M7: create scope is relative to the appointment branch, not the customer membership', async () => {
+  const fresh = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    // No appointment, no conversation, no primary branch: a member of no branch at all.
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
+      VALUES (${fresh},${f.tenant},NULL,'manual','Fresh customer')`);
+    // The manager (Quản lý, customer.view `all`) also manages the appointment's branch.
+    await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+      SELECT ${uuid()},${f.tenant},${f.actors.manager.userId},r.id,${f.branch}
+        FROM roles r WHERE r.tenant_id=${f.tenant} AND r.system_key='manager'`);
+  });
+  for (const [actor, body, status] of [
+    ['owner', { ...f.body, customerId: fresh, startsAt: at(12) }, 200],
+    ['manager', { ...f.body, customerId: fresh, startsAt: at(13) }, 200],
+    ['sale', { ...f.body, customerId: fresh, startsAt: at(14) }, 404],
+    ['sale', { ...f.body, startsAt: at(15) }, 200],
+    ['staff', { ...f.body, customerId: fresh, startsAt: at(16) }, 403],
+    ['foreign', { ...f.body, customerId: fresh, startsAt: at(17) }, 404],
+  ] as const) {
+    const reply = await create(actor, body);
+    expect(reply.status, `${actor} ${reply.text}`).toBe(status);
+  }
+});

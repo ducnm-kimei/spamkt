@@ -1022,13 +1022,26 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
     expect(noteIds(items)).toContain(notes.kB);
   });
 
-  it('customer.view all with customer.clinical.view of branch C sees no clinical item of kB (branch B)', async () => {
+  it('customer.view all with customer.clinical.view of branch C sees no clinical item of kSale (primary C, no C membership)', async () => {
+    // S15-06b (ADR 0003 M6): kSale has no appointment and no 1-1 thread, so it belongs to no
+    // branch whatever its primary branch.
     const { items, text } = await everything((query) =>
-      asCustom(`/customers/${w.k.kB}/timeline${query}`),
+      asCustom(`/customers/${w.k.kSale}/timeline${query}`),
     );
     expect(clinicalOf(items)).toEqual([]);
-    expect(noteIds(items)).toContain(notes.kB);
+    expect(noteIds(items)).toContain(notes.kSale);
     for (const id of Object.values(ids)) expect(text).not.toContain(id);
+  });
+
+  it('customer.clinical.view of branch C reaches kB (primary B) through its 1-1 thread on C’s account (M6)', async () => {
+    const { items } = await everything((query) =>
+      asCustom(`/customers/${w.k.kB}/timeline${query}`),
+    );
+    expect(
+      clinicalOf(items)
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual([ids.noteB, ids.photoB, ids.profileB, ids.noteMerged].sort());
   });
 
   it('no consent needed: consent recorded then withdrawn, owner sees the title', async () => {

@@ -154,10 +154,13 @@ function createExpected(actor: Actor, a: BuiltAppointment): Expected {
   if (!hasCustomer(actor)) return denied;
   if (!customerReached(actor, a)) return notFound;
   const scope = grants(actor)['appointment.create'];
+  // S15-06b, ADR 0003 M7: `branch` covering the appointment's branch reaches every customer the
+  // actor sees through customer.view (whatever the customer's own branches); `assigned` only the
+  // actor's assigned customers.
   const inCreate =
     scope === 'all' ||
     (scope === 'branch'
-      ? actor.branches.includes(customer(a).primary)
+      ? actor.branches.includes(a.branchId)
       : actor.assignedCustomerKeys.includes(a.customerKey));
   return inCreate ? ok() : notFound;
 }

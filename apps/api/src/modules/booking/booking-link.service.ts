@@ -8,6 +8,7 @@ import {
   effectiveBookingSettings,
   publicBookingUrl,
   scopeOf,
+  type Scope,
 } from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { conversations, customers } from '../../db/schema/index.js';
@@ -22,12 +23,34 @@ import {
   sendScopeWhere,
 } from '../chat/conversation-scope.js';
 import { queueOutboundMessage } from '../chat/send/outbound.repository.js';
-import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
+import {
+  appointmentCreateCustomerScope,
+  customerAccessOf,
+  customerScopeWhere,
+  notMerged,
+} from '../customer/customer-scope.js';
 import { scopedNotFound, verifiedScope } from '../rbac/scope-sql.js';
 import { effectiveOf, isUuid, requireAny } from './booking-access.js';
 import * as repo from './booking-link.repository.js';
 
 type Actor = { tenantId: string; userId: string };
+const ASSIGNED_ONLY = verifiedScope({ all: false, branchIds: [], assigned: true, own: false });
+
+/** ADR 0003 M7: the choosable branches at which `appointment.create` reaches the customer: `all`
+ * or `branch` covering the link's branch reaches every customer of customer.view (checked by
+ * target), `assigned` only a customer assigned to the caller. */
+async function bookableBranches(
+  tx: Tx,
+  userId: string,
+  createScope: Scope,
+  target: { accountId: string; customerAssigned: boolean },
+) {
+  const choices = await repo.choosableBranches(tx, userId, createScope, target.accountId);
+  return choices.filter((choice) => {
+    const reach = appointmentCreateCustomerScope(createScope, choice.id);
+    return reach !== undefined && (reach.all || (reach.assigned && target.customerAssigned));
+  });
+}
 
 @Injectable()
 export class BookingLinkService {
@@ -38,12 +61,7 @@ export class BookingLinkService {
     const conversationId = id.toLowerCase();
     return withTenant(actor.tenantId, async (tx) => {
       const { target, createScope } = await this.target(tx, actor.userId, conversationId);
-      const branches = await repo.choosableBranches(
-        tx,
-        actor.userId,
-        createScope,
-        target.accountId,
-      );
+      const branches = await bookableBranches(tx, actor.userId, createScope, target);
       if (!branches.length) throw scopedNotFound();
       return bookingLinkBranchesResponseSchema.parse({ branches });
     });
@@ -65,7 +83,7 @@ export class BookingLinkService {
           },
         );
         const externalMessageId = target.body.externalMessageId.toLowerCase();
-        const choices = await repo.choosableBranches(tx, userId, createScope, target.accountId);
+        const choices = await bookableBranches(tx, userId, createScope, target);
         if (!choices.length) throw scopedNotFound();
         // A retry returns its first link whichever branch it names now (or none).
         const prior = await repo.replay(
@@ -165,21 +183,23 @@ export class BookingLinkService {
       throw new AppException(422, BOOKING_LINK_ERROR_CODES.BOOKING_LINK_NOT_ALLOWED);
     const createScope = scopeOf(p, 'appointment.create')!;
     const customerAccess = customerAccessOf(p, userId);
-    const customer = await tx
-      .select({ id: customers.id })
+    // The appointment.create reach depends on the link's branch (M7): bookableBranches.
+    const [customer] = await tx
+      .select({
+        id: customers.id,
+        assigned: sql<boolean>`${customerScopeWhere({ ...customerAccess, view: ASSIGNED_ONLY })}`,
+      })
       .from(customers)
-      .where(
-        and(
-          eq(customers.id, row.customerId),
-          notMerged,
-          customerScopeWhere(customerAccess),
-          customerScopeWhere({ ...customerAccess, view: createScope }),
-        ),
-      )
+      .where(and(eq(customers.id, row.customerId), notMerged, customerScopeWhere(customerAccess)))
       .limit(1);
-    if (!customer.length) throw scopedNotFound();
+    if (!customer) throw scopedNotFound();
     return {
-      target: { customerId: row.customerId, accountId: row.accountId, body },
+      target: {
+        customerId: row.customerId,
+        accountId: row.accountId,
+        customerAssigned: customer.assigned === true,
+        body,
+      },
       p,
       access,
       createScope,

@@ -488,12 +488,15 @@ describe('continuous eligibility: current permissions and independent scopes', (
       await rejects('owner', raw, 422, 'CAMPAIGN_SEGMENT_UNAVAILABLE');
     await rejects('foreign', body(w.segment), 404, 'NOT_FOUND');
   });
-  it('uses the account relationship for counts and customer primary branch only for sample scope', async () => {
+  it('uses the account relationship for counts and M6 branch membership for sample scope', async () => {
     const w = await world();
+    // S15-06b, ADR 0003 M6: primary branch B and an appointment at B, but the 1-1 thread on
+    // accountA (listed for A) makes the customer a member of A: the A-scoped viewer samples it.
     const id = await customer(w, { branch: B });
     await appointment(w, id, { branch: B });
     const p = await preview('branch', body(w.segment));
-    expect(p).toMatchObject({ total: 1, afterExclusions: 1, sample: [] });
+    expect(p).toMatchObject({ total: 1, afterExclusions: 1 });
+    expect(sampleIds(p)).toEqual([id]);
     expect(sampleIds(await preview('owner', body(w.segment)))).toEqual([id]);
     expect((await preview('noView', body(w.segment))).sample).toBeNull();
   });
