@@ -189,6 +189,9 @@ export class CampaignTransitionService {
         const toApproval = row.status === 'paused' || row.status === 'auto_paused';
         if (toApproval) next.segmentId = await this.ready(tx, p, actor.userId, row, next);
         else {
+          // A draft/rejected editor must cover every account of the stored set too (as in ready()).
+          if (!(await selectableAccounts(tx, p, row.channelAccountIds)))
+            throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
           if (after.template && !shared.validateCampaignTemplate(next.template).ok)
             throw fail(422, C.TEMPLATE_INVALID);
           // Only a draft may lose its start (CHECK campaigns_starts_at); a new one must be valid.
@@ -253,7 +256,11 @@ export class CampaignTransitionService {
       this.check(p, actor.userId, row, m.to);
       // Pause and cancel only reduce activity; a continuous submit meets the rollout gate.
       if (row.kind !== 'broadcast') {
-        if (submit) requireContinuousAvailable(row.kind, row.trigger);
+        if (submit) {
+          requireContinuousAvailable(row.kind, row.trigger);
+          if (!(await selectableAccounts(tx, p, row.channelAccountIds)))
+            throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+        }
       } else await m.before?.(tx, p, row);
       const set = setOf(m.to, actor.userId);
       // campaigns_starts_at requires a start in pending_approval. First activation replaces
