@@ -10,6 +10,7 @@
 #   DONE <task>: <sha>                                    a lane is done and its table row is not `done` yet
 #   LANE <task> <TREO|chỉ-phiên>                          a lane is hung/at risk for 40+ minutes (the board already tried to heal)
 #   RED <task>                                            the task gate of a lane is red (.cook/ci-red/<task>): a fix PR is needed
+#                                                         (only when that lane's runner is not alive: a live lane repairs its own red gate)
 #   SLOT free=<n> candidates=<ids>                        free slot(s) and todo tasks whose dependencies are done and have no claim
 #                                                         (the leader still checks code overlap with running lanes and open questions)
 #   GATE                                                  every task row is `done`: run the sprint gate and write the final report
@@ -102,7 +103,13 @@ for t, (st, res) in claims.items():
         lines.append(f"DONE {t}: {sha or 'chưa có dấu cổng task'}")
 red = f"{MAIN}/.cook/ci-red"
 for t in sorted(os.listdir(red)) if os.path.isdir(red) else []:
-    if t.startswith(S + "-"): lines.append(f"RED {t}")
+    if not t.startswith(S + "-"): continue
+    # A lane whose runner is alive repairs its own red task gate (it opens the fix PR itself); one that hangs shows up as LANE TREO.
+    # Waking the leader for it only re-reads the whole context to answer "the lane handles it" (S15, 11/12/2026, 09:28).
+    # A red task with no live runner (ended, killed, never reopened) still needs the leader.
+    try: os.kill(int(open(f"{PREFIX}{t.lower()}/.cook2/{t}/runner/lock/pid").read().strip()), 0); continue
+    except (OSError, ValueError): pass
+    lines.append(f"RED {t}")
 try: board = open(f"{MAIN}/.cook2/boards/{S}.md", encoding="utf-8").read()
 except Exception: board = ""
 for m in re.finditer(r"^\| (S\d+-\d+[a-z]?) \| (TREO|chỉ-phiên) \| .*? \| (\d+) \|", board, re.M):
