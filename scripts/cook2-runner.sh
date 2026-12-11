@@ -380,6 +380,9 @@ reap_sessions() { # $@ short ids to keep
     [ -n "$id" ] || continue
     [ "$pid" = - ] && pid=""
     for k in "$@"; do [ "$id" = "$k" ] && continue 2; done
+    # the session holding the target's session lock is closed only by whoever closes it on purpose (close_session,
+    # leader_continue, leader_compact, the owner), never swept here: while it lives no other session opens (lock_wait)
+    if [ "$id" = "$(lock_holder_short)" ]; then continue; fi
     if [ "$st" = working ] && [ "$stt" = busy ]; then
       busy=1; [ "$REAP_BUSY_SEEN" = "$id" ] || log "phiên $id đang chạy trong worktree mà không phải của runner: để yên, dọn khi nó rảnh"
       REAP_BUSY_SEEN=$id; continue
@@ -418,6 +421,24 @@ for s in data:
         except (OSError, ValueError): pass
 sys.exit(1)' "$short"
 }
+lock_holder_short() { # short id of the lock holder while it is alive, else nothing
+  [ -s "$LOCKF" ] && lock_holder_alive && cut -d' ' -f1 "$LOCKF"
+  return 0
+}
+# A runner that starts while the session lock is held by a live session of this same target (the previous runner died or was
+# restarted without closing it, or a second `make wf T=<T>` ran) does not open another one: it ADOPTS that session (same account)
+# and watches it like its own. Another account: lock_wait (report, wait until it is closed).
+lock_adopt() {
+  local short cfg _r
+  [ -s "$LOCKF" ] && lock_holder_alive || return 1
+  read -r short cfg _r < "$LOCKF"
+  [ "$cfg" = "${CLAUDE_CONFIG_DIR:--}" ] || return 1
+  SHORT=$short SESSION=$(session_field "$short" sessionId) STARTED=$(date +%s)
+  [ -n "$SESSION" ] || { SHORT=""; return 1; }
+  is_leader && echo "$SESSION" > "$DIR/leader-session"
+  log "phiên $short còn sống và đang giữ khóa phiên $TARGET: dùng lại, không mở phiên mới"
+  return 0
+}
 lock_take() { # after a successful launch: the new session holds the lock
   local pid; pid=$(session_field "$SHORT" pid)
   printf '%s %s %s %s\n' "$SHORT" "${CLAUDE_CONFIG_DIR:--}" "${pid:--}" "$(date '+%FT%T')" > "$LOCKF"
@@ -436,10 +457,6 @@ lock_release() { # after the holder was stopped: free the lock once it is really
 lock_wait() { # before a launch: wait until the lock is free (no timeout), reporting once
   local short cfg pid since msg reported=""
   while [ -s "$LOCKF" ] && lock_holder_alive; do
-    # a holder that became idle (a /compact that outlived its wait, a stop that failed while it was busy) is closed here
-    reap_sessions || true
-    sleep 2
-    lock_holder_alive || break
     if [ -z "$reported" ]; then
       read -r short cfg pid since < "$LOCKF"
       msg="phiên $short (tài khoản $(basename "${cfg/#-/default}"), từ $since) còn sống, chưa nhả khóa phiên: chưa mở phiên mới cho $TARGET"
@@ -530,6 +547,8 @@ leader_continue() { # $1 prompt
   fi
   if launch_claude "$1" "$uuid"; then
     RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
+    # the rules hint of an adopted leader was delivered with this prompt: mark the rules as loaded (only then)
+    [ -n "${RULES_HINT:-}" ] && { rules_mark; RULES_HINT=""; }
     log "leader: tiếp tục phiên $uuid → $SHORT ($SESSION) ($why)"
     return 0
   fi
@@ -537,7 +556,8 @@ leader_continue() { # $1 prompt
   SESSION="" SHORT=""
   return 1
 }
-leader_prompt() { echo "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) $1"; }
+RULES_HINT=""
+leader_prompt() { echo "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).${RULES_HINT:-}$(prep_hint) $1"; }
 # Wake the parked leader with $1: continue its session; a fresh one only when it cannot be continued.
 wake_leader() { # $1 hint
   if leader_continue "$(leader_prompt "$1")"; then return 0; fi
@@ -890,8 +910,16 @@ start_leader() {
   fi
   start_session
 }
-start_leader || exit 1
-notify "Bắt đầu $FLOW $TARGET (phiên $SHORT)"
+if lock_adopt; then
+  # the next wake of an adopted leader carries the rules hint start_leader would have given
+  if is_leader && [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ]; then
+    RULES_HINT=" Luật có thể đã đổi: đọc lại .claude/skills/workflow-stable/SKILL.md và ref/leader.md (chỉ phần thay đổi nếu biết commit đã nạp)."
+  fi
+  notify "Tiếp tục $FLOW $TARGET trên phiên đang mở $SHORT (không mở phiên mới)"
+else
+  start_leader || exit 1
+  notify "Bắt đầu $FLOW $TARGET (phiên $SHORT)"
+fi
 
 # A red task gate whose lane runner is dead asks one thing of the leader: reopen the lane (cook2-lanes.sh spawn), which resumes from
 # its sprint report and runs the gate again. When EVERY unacknowledged event is such a RED, do it here, with no leader wake (every

@@ -634,6 +634,53 @@ claude() {{ echo '{json.dumps(listed or [])}'; }}
         self.assertIn("gone", stdout)
 
 
+class LockAdopt(unittest.TestCase):
+    """A runner that starts while its target's lock holder lives adopts that session instead of opening one, for a leader as for a
+    lane; reap_sessions never sweeps the holder (owner rule 11/12/2026: a second leader/task session only after the open one is closed)."""
+
+    def run_case(self, body, holder_cfg="-", lane=""):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = os.path.join(tmp.name, "runner"); os.makedirs(d)
+        funcs = "\n".join(_extract(n) for n in ("is_leader", "lock_holder_alive", "lock_holder_short", "lock_adopt", "reap_sessions"))
+        script = f"""set -u
+DIR={d}; TARGET=S9; COOK2_LANE_OF='{lane}'; LOCKF="$DIR/session.lock"; REAP_BUSY_SEEN=""; unset CLAUDE_CONFIG_DIR
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+log() {{ echo "log: $*"; }}
+session_field() {{ echo "uuid-of-$1"; }}
+wt_sessions() {{ printf '.claude\tholder\tworking\tidle\t-\n.claude\tstale\tdone\tidle\t-\n'; }}
+claude() {{ echo "claude $*" >> $DIR/calls; }}
+(exec -a claude sleep 5) & h=$!
+echo "holder {holder_cfg} $h t" > "$LOCKF"
+{funcs}
+{body}
+kill $h 2>/dev/null
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout, d
+
+    def test_the_leader_adopts_the_open_session(self):
+        out, d = self.run_case('lock_adopt && echo "adopted SHORT=$SHORT SESSION=$SESSION"')
+        self.assertIn("adopted SHORT=holder SESSION=uuid-of-holder", out)
+        self.assertEqual(open(os.path.join(d, "leader-session")).read().strip(), "uuid-of-holder")
+
+    def test_a_lane_adopts_too(self):
+        out, d = self.run_case('lock_adopt && echo "adopted $SHORT"', lane="S9")
+        self.assertIn("adopted holder", out)
+        self.assertFalse(os.path.exists(os.path.join(d, "leader-session")))
+
+    def test_another_account_is_not_adopted(self):
+        out, _ = self.run_case('lock_adopt && echo adopted || echo waits', holder_cfg="/x/.claude-acc2")
+        self.assertIn("waits", out)
+
+    def test_reap_never_sweeps_the_holder(self):
+        _, d = self.run_case("reap_sessions")
+        calls = open(os.path.join(d, "calls")).read()
+        self.assertNotIn("holder", calls)
+        self.assertIn("claude rm stale", calls)
+
+
 class SessionLockPidReuse(SessionLock):
     """Only the cases below; the parent's tests are not run twice."""
     def test_take_writes_the_holder(self): pass
