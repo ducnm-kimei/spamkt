@@ -380,7 +380,6 @@ describe('customer.import v1', () => {
     await withTenant(w.ta, async (tx) => {
       const customerId = await insertManualCustomer(tx, {
         fullName: `Manual late ${activeMark}`,
-        primaryBranchId: w.B,
         gender: undefined,
         birthDate: undefined,
         address: undefined,

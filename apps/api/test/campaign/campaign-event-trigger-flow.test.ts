@@ -132,10 +132,13 @@ const effects = () =>
 async function customer(key: Key, branchId: string) {
   const reply = await w.call(key, 'POST', '/customers', {
     fullName: `Event customer ${uuidv7()}`,
-    primaryBranchId: branchId,
   });
   expect(reply.status, reply.text).toBe(201);
-  return (json(reply.text) as { id: string }).id;
+  const id = (json(reply.text) as { id: string }).id;
+  // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
+  // until S15-08, so the fixture places the customer at the campaign's branch.
+  await w.exec('UPDATE customers SET primary_branch_id = $1 WHERE id = $2', [branchId, id]);
+  return id;
 }
 
 async function complete(branch: 'A' | 'B') {

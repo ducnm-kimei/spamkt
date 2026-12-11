@@ -179,10 +179,18 @@ async function snapshot(f: Fixture, tenantId = f.tenantId) {
       }>(sql`
       SELECT id, origin, send_status, merged_into_id, zalo_msg_id, text, sender_uid, sender_name, sent_at, provider_ts, recalled_at FROM messages WHERE channel_account_id = ${f.channelAccountId}`)
     ).rows,
-    customers: (
-      await tx.execute<{ id: string; display_name: string | null }>(sql`
-      SELECT id, display_name FROM customers WHERE primary_branch_id IN (SELECT branch_id FROM channel_accounts WHERE id = ${f.channelAccountId})`)
-    ).rows,
+    customers:
+      // S15-06 (ADR 0003 M19): ingested customers have no primary branch; found by identity.
+      (
+        await tx.execute<{
+          id: string;
+          display_name: string | null;
+          primary_branch_id: string | null;
+        }>(sql`
+      SELECT DISTINCT c.id, c.display_name, c.primary_branch_id FROM customers c
+      JOIN customer_identities i ON i.customer_id = c.id
+      WHERE i.channel_account_id = ${f.channelAccountId} AND i.kind = 'zalo_uid'`)
+      ).rows,
     identities: (
       await tx.execute<{ customer_id: string }>(
         sql`SELECT customer_id FROM customer_identities WHERE channel_account_id = ${f.channelAccountId}`,

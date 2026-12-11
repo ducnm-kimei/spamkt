@@ -197,7 +197,6 @@ describe('customer import leak scan', () => {
     await withTenant(w.ta, async (tx) => {
       const customerId = await insertManualCustomer(tx, {
         fullName: NAMES[2]!,
-        primaryBranchId: w.B,
         gender: undefined,
         birthDate: undefined,
         address: undefined,

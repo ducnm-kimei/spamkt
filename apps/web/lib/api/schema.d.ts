@@ -5556,9 +5556,9 @@ export interface components {
       phone?: string;
       /**
        * Format: uuid
-       * @description An active branch the customer.edit scope covers.
+       * @description Ignored (S15-06); the customer has no primary branch.
        */
-      primaryBranchId: string;
+      primaryBranchId?: string;
     };
     CreateCustomerFieldBodyDto: {
       /** @description Never changes. */

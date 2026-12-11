@@ -124,10 +124,14 @@ it(
       WHERE id = ${campaign.id}::uuid`);
     const created = await w.call(w.owner, 'POST', '/customers', {
       fullName: canary('end-date-customer'),
-      primaryBranchId: w.branchQ1,
     });
     expect(created.status, created.text).toBe(201);
     const customerId = JSON.parse(created.text).id as string;
+    // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
+    // until S15-08, so the fixture places the customer at the campaign's branch.
+    await w.rows(
+      sql`UPDATE customers SET primary_branch_id = ${w.branchQ1}::uuid WHERE id = ${customerId}::uuid`,
+    );
     await w.rows(sql`INSERT INTO conversations
       (id, tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id,
        status, status_at, last_message_at)
@@ -175,10 +179,14 @@ it(
     for (let i = 0; i < 30; i += 1) {
       const customer = await w.call(w.owner, 'POST', '/customers', {
         fullName: canary('error-customer'),
-        primaryBranchId: w.branchQ1,
       });
       expect(customer.status, customer.text).toBe(201);
       const id = JSON.parse(customer.text).id as string;
+      // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
+      // until S15-08, so the fixture places the customer at the campaign's branch.
+      await w.rows(
+        sql`UPDATE customers SET primary_branch_id = ${w.branchQ1}::uuid WHERE id = ${id}::uuid`,
+      );
       await w.rows(sql`INSERT INTO conversations
         (id, tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id,
          status, status_at, last_message_at)

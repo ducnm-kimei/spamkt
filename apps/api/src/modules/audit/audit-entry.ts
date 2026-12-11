@@ -546,7 +546,8 @@ export const AUDIT_ACTIONS = Object.freeze({
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
   'customer.created': define('customer', BY_USER, REQUIRED, {
     source: z.enum(['manual']),
-    primaryBranchId: uuid,
+    // S15-06 (ADR 0003 M19): new rows carry no branch; optional so older rows stay readable.
+    primaryBranchId: uuid.optional(),
     withPhone: flag,
   }),
   'customer.updated': define('customer', BY_USER, REQUIRED, {

@@ -216,10 +216,12 @@ it('enrolls a POST /customers outbox payload with step one due at creation plus 
   const c = await campaign();
   const reply = await w.call('owner', 'POST', '/customers', {
     fullName: `Manual ${uuidv7()}`,
-    primaryBranchId: w.A,
   });
   expect(reply.status, reply.text).toBe(201);
   const id = customerDetailSchema.parse(json(reply.text)).id;
+  // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
+  // until S15-08, so the fixture places the customer at the campaign's branch.
+  await w.rows(sql`UPDATE customers SET primary_branch_id = ${w.A}::uuid WHERE id = ${id}::uuid`);
   const [event] = await eventsFor(w.tenant, id);
   expect(event?.version).toBe(CUSTOMER_EVENT_VERSION);
   await customerCreatedSubscription.handle({

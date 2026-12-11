@@ -1536,9 +1536,9 @@ describe('customer tag and field definition audit actions (S3-10c)', () => {
 // S3-10d: profile edit and manual creation store field names and fixed codes only.
 describe('customer created and updated audit actions (S3-10d)', () => {
   const fields = ['full_name', 'birth_date', 'gender', 'address', 'tier', 'stage', 'custom_fields'];
-  it('customer.created keeps source, primaryBranchId and withPhone on the customer', () => {
+  it('customer.created keeps source and withPhone on the customer (S15-06: no branch)', () => {
     const customerId = uuidv7();
-    const after = { source: 'manual' as const, primaryBranchId: uuidv7(), withPhone: true };
+    const after = { source: 'manual' as const, withPhone: true };
     expect(AUDIT_ACTIONS['customer.created'].objectType).toBe('customer');
     expect(
       sanitizeAuditEntry({
@@ -1548,6 +1548,16 @@ describe('customer created and updated audit actions (S3-10d)', () => {
         after,
       }),
     ).toMatchObject({ objectType: 'customer', objectId: customerId, after });
+    // A row written before S15-06 still carries primaryBranchId and stays valid.
+    const older = { ...after, primaryBranchId: uuidv7() };
+    expect(
+      sanitizeAuditEntry({
+        action: 'customer.created',
+        actor: user(),
+        objectId: customerId,
+        after: older,
+      }),
+    ).toMatchObject({ objectType: 'customer', objectId: customerId, after: older });
     for (const extra of [
       { fullName: 'Nguyen Thi A' },
       { address: 'Ha Noi' },
@@ -1633,7 +1643,7 @@ describe('customer created and updated audit actions (S3-10d)', () => {
     ).toEqual(withConversation);
   });
   it.each([
-    ['customer.created', { source: 'manual', primaryBranchId: uuidv7(), withPhone: false }],
+    ['customer.created', { source: 'manual', withPhone: false }],
     ['customer.updated', { fields: ['tier'], customFieldKeys: [] }],
   ])('%s rejects a system actor and a missing object id', (action, after) => {
     rejection({ action, actor: { kind: 'system' }, objectId: uuidv7(), after });

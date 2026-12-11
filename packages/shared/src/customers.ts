@@ -263,7 +263,8 @@ export const updateCustomerBodySchema = z
 export type UpdateCustomerBody = z.infer<typeof updateCustomerBodySchema>;
 export const createCustomerBodySchema = z.strictObject({
   fullName,
-  primaryBranchId: uuid,
+  /** Ignored since S15-06 (ADR 0003 M19), removed by S15-07. A malformed value is still a 400. */
+  primaryBranchId: uuid.optional(),
   /** As typed; the API normalizes it to E.164 (an invalid number: 400). */
   phone: z.string().min(1).max(32).optional(),
   gender: gender.optional(),
