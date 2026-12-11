@@ -27,7 +27,9 @@ s = json.load(open(p, encoding="utf-8"))
 s.update(step="merged", pr=None, note="Xong: cổng task xanh trên dev %s, dòng bảng đã ghi done. Không còn việc chờ chủ dự án." % sha[:7],
          updated_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 s.pop("step_before_owner", None)
-json.dump(s, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+import os
+json.dump(s, open(p + ".tmp", "w", encoding="utf-8"), ensure_ascii=False)
+os.replace(p + ".tmp", p)
 PY
 done
 SPR=${T%%-*}; FILE="docs/plan/tasks/$SPR.md"; BR="docs/$T-done"
