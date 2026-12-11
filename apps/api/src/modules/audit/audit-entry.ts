@@ -71,6 +71,8 @@ type ActorSchema =
   typeof userActor | typeof systemActor | typeof anonymousActor | typeof customerActor;
 export type AuditActor = z.input<ActorSchema>;
 const BY_USER = [userActor] as const;
+// S15-14b: a staff merge, or the system merging a clean provisional profile by Zalo globalId.
+const BY_USER_OR_SYSTEM = [userActor, systemActor] as const;
 const REQUIRED = uuid; // object id when the action targets an object
 const OPTIONAL = uuid.optional(); // only where none may be known (failed login)
 
@@ -537,8 +539,9 @@ export const AUDIT_ACTIONS = Object.freeze({
     identityId: uuid,
     previousIdentityId: uuid.optional(),
   }),
-  // S3-11e: ids only. objectId: the kept customer; mergeId: its customer_merges row.
-  'customer.merged': define('customer', BY_USER, REQUIRED, {
+  // S3-11e: ids only. objectId: the kept customer; mergeId: its customer_merges row. S15-14b: the
+  // system actor is the automatic merge of a clean provisional profile (ADR 0003 M18).
+  'customer.merged': define('customer', BY_USER_OR_SYSTEM, REQUIRED, {
     mergedCustomerId: uuid,
     mergeId: uuid,
   }),

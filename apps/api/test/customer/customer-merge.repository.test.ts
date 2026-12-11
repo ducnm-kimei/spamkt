@@ -202,7 +202,7 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 const merge = (a: Fixture) =>
   withTenant(a.tenantId, async (tx) => {
     expect(await lockMergePair(tx, access(a.u1), all, a.k, a.m)).toHaveLength(2);
-    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actorUserId: a.u1 });
+    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actor: { kind: 'user', userId: a.u1 } });
   });
 
 it('moves links, unions assignments and tags, preserves lineage and account identities', async () => {
@@ -383,7 +383,7 @@ it('serializes reverse pair locks and returns the committed merge state', async 
     await lockMergePair(tx, access(a.u1), all, a.k, a.m);
     locked();
     await hold;
-    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actorUserId: a.u1 });
+    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actor: { kind: 'user', userId: a.u1 } });
   });
   await ready;
   let finished = false;

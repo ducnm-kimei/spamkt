@@ -68,11 +68,13 @@ export const mergeSource: TimelineSource = {
   // customer.view, checked by the core.
   visible: () => true,
   async fetch(ctx) {
-    // Who merged, when: never the merged profile or what moved.
+    // Who merged, when: never the merged profile or what moved. S15-14b: a system merge (a clean
+    // provisional profile joined by Zalo globalId, no staff actor) is left out on purpose: the
+    // merge item names a staff actor, and the provisional profile held no staff-made data.
     const { rows } = await ctx.tx.execute<MergeRow>(sql`SELECT m.id::text AS "id",
         ${AT('m.created_at')} AS "at", u.id::text AS "actorId", u.full_name AS "actorName"
       FROM customer_merges m JOIN users u ON u.tenant_id = m.tenant_id AND u.id = m.actor_user_id
-      WHERE m.kept_customer_id = ANY(${ctx.lineage})
+      WHERE m.actor_kind = 'user' AND m.kept_customer_id = ANY(${ctx.lineage})
         AND ${ctx.olderThan(sql`m.created_at`, sql`m.id::text`)}
       ORDER BY m.created_at DESC, m.id::text COLLATE "C" DESC LIMIT ${ctx.limit}`);
     return rows.map((r) => ({
