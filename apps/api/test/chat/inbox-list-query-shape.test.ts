@@ -41,4 +41,17 @@ describe('inbox list query shape', () => {
       expect(sql).toMatch(/left join "conversation_reads"/i);
     },
   );
+
+  // S15-20: a bare EXISTS in WHERE is pulled up into a semi-join over messages whose join order
+  // follows row estimates; over unanalyzed rows it rescanned messages per conversation (p95 > 300ms
+  // with unread + tag). `(EXISTS (...)) IS TRUE` stays a correlated index probe.
+  it('keeps the unread filter a correlated sub-plan, never a pulled-up semi-join', () => {
+    const { sql } = buildConversationListQuery(qb, access, undefined, {
+      filters: { unread: true },
+      limit: 30,
+      slaMinutes: 15,
+    }).toSQL();
+    const where = sql.slice(sql.search(/\swhere\s/i));
+    expect(where).toMatch(/\(EXISTS \(SELECT 1 FROM messages m[\s\S]*?\)\) IS TRUE/);
+  });
 });
