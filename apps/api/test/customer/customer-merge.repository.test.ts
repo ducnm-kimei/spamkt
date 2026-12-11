@@ -184,6 +184,10 @@ async function fixture() {
       await tx.execute(
         sql`INSERT INTO customer_clinical_photos (id,tenant_id,customer_id,kind,storage_key,mime_type,size_bytes,uploaded_by) VALUES (${uuidv7()},${tenantId},${id},'before',${`tenants/${tenantId}/clinical/${id}/${uuidv7()}.jpg`},'image/jpeg',1024,${u1})`,
       );
+      // S15-09a: conflict rows stay on their lineage customer; `third` is outside the merge.
+      await tx.execute(
+        sql`INSERT INTO customer_identity_conflicts (id,tenant_id,kind,customer_id,other_customer_id) VALUES (${uuidv7()},${tenantId},'phone',${id},${third})`,
+      );
     }
     await tx.execute(
       sql`UPDATE customers SET merged_into_id=${m},merged_at=now() WHERE id=${child}`,
