@@ -442,8 +442,8 @@ it(
       // Positive control: the same scan enrolls a manual customer reachable on this campaign account.
       const manualId = uuidv7();
       await withTenant(imported.ta, (tx) =>
-        tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
-          VALUES (${manualId}, ${imported.ta}, 'manual', ${canary('manual-customer')})`),
+        tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, provisional)
+          VALUES (${manualId}, ${imported.ta}, 'manual', ${canary('manual-customer')}, false)`),
       );
       await linkCustomerToCampaignAccount(imported.ta, manualId, importedAccount);
       await runImportedTicks();
@@ -595,8 +595,8 @@ it(
     });
     const customers = Array.from({ length: 1000 }, () => uuidv7());
     await w.rows(sql`WITH people AS (
-      INSERT INTO customers (id, tenant_id, source, full_name)
-      SELECT id, ${w.tenant}, 'manual', ${canary('reactivation-customer')}
+      INSERT INTO customers (id, tenant_id, source, full_name, provisional)
+      SELECT id, ${w.tenant}, 'manual', ${canary('reactivation-customer')}, false
       FROM unnest(${sql.param(customers)}::uuid[]) AS ids(id) RETURNING id
     ) INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
       thread_type, thread_id, status, status_at, last_message_at)

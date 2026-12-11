@@ -207,7 +207,7 @@ describe('planBirthday', () => {
 });
 
 describe('isNewCustomerEligible', () => {
-  const base = { merged: false, hasCampaignConversation: true };
+  const base = { merged: false, provisional: false, hasCampaignConversation: true };
 
   it.each([
     ['zalo', true],
@@ -229,8 +229,15 @@ describe('isNewCustomerEligible', () => {
       hasCampaignConversation: false,
     },
   ])('rejects $name', ({ source, merged, hasCampaignConversation }) => {
-    expect(isNewCustomerEligible({ source, merged, hasCampaignConversation })).toBe(false);
+    expect(isNewCustomerEligible({ ...base, source, merged, hasCampaignConversation })).toBe(false);
   });
+
+  it.each(NEW_CUSTOMER_SOURCES)(
+    'rejects a provisional %s customer with a conversation',
+    (source) => {
+      expect(isNewCustomerEligible({ ...base, source, provisional: true })).toBe(false);
+    },
+  );
 });
 
 type ReplyRecipient = Parameters<typeof attributeReply>[0]['recipients'][number];

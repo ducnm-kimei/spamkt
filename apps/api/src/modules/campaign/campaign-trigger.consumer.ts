@@ -62,9 +62,10 @@ export function createCustomerCreatedSubscription(
         }>(sql`SELECT c.id::text AS id FROM campaigns c
           WHERE c.status = 'running' AND c.kind IN ('event', 'drip')
             AND c.trigger->>'type' = 'new_customer'
-            AND EXISTS (SELECT 1 FROM campaign_channel_accounts s JOIN conversations cv
-              ON cv.tenant_id = s.tenant_id AND cv.channel_account_id = s.channel_account_id
-              WHERE s.tenant_id = c.tenant_id AND s.campaign_id = c.id
+            AND EXISTS (SELECT 1 FROM conversations cv JOIN customers customer
+              ON customer.tenant_id = cv.tenant_id AND customer.id = cv.customer_id
+                AND NOT customer.provisional
+              WHERE cv.tenant_id = c.tenant_id AND cv.channel_account_id = c.channel_account_id
                 AND cv.customer_id = ${data.customerId}::uuid AND cv.thread_type = 'user')`);
         return rows.map(({ id }) => id);
       });

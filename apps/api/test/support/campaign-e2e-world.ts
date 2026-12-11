@@ -233,8 +233,8 @@ export async function buildCampaignE2eWorld() {
               : `thr-${uuidv7()}`;
         const channel = kind === 'otherAccount' ? accountQ3 : account;
         const branch = kind === 'otherAccount' ? branchQ3 : branchQ1;
-        await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
-          VALUES (${id}, ${tenant}, 'manual', ${`Khách ${kind} ${i}`})`);
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, provisional)
+          VALUES (${id}, ${tenant}, 'manual', ${`Khách ${kind} ${i}`}, false)`);
         if (conversation !== null) {
           await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
               customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at)
