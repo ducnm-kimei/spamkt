@@ -199,7 +199,8 @@ const quotaBounds = (limits: SendLimits) => {
  * A restored list longer than this is not a snapshot this code wrote: snapshot() and
  * withReservation() never write more than a list's cap (by default 1 for `sends` and `bulk`, 30
  * for `lookups`; at most ZALO_SEND_LIMITS.maxCeiling with a re-imposed ceiling, which must not
- * exceed this). An older snapshot (up to 150 sends) still loads and is cut to the cap.
+ * exceed this; withReservation() trims the stored list to its newest MAX_RESTORED_STARTS - 1 starts
+ * before adding its reservation). An older snapshot (up to 150 sends) still loads and is cut to the cap.
  * It is not scanned, and its window counts as full from the restart.
  */
 export const MAX_RESTORED_STARTS = 1_000;
@@ -262,7 +263,14 @@ export function withReservation(
   const { bounds } = quotaBounds(limits);
   return perList((list) => {
     const times: unknown = stored == null ? [] : stored[list];
-    const added = Array.isArray(times) && lists.includes(list) ? [...times, at] : times;
+    // Only the newest `cap` (<= MAX_RESTORED_STARTS) can decide a wait: keep the newest
+    // MAX_RESTORED_STARTS - 1 stored starts (sorted, malformed ones as `wallNow`) before appending,
+    // so a full list plus this reservation is still scanned, never filled from `at`. An unusable
+    // stored list stays undefined and is filled below.
+    const kept = lists.includes(list)
+      ? boundList(times, { ...bounds[list], cap: MAX_RESTORED_STARTS - 1 }, wallNow)
+      : times;
+    const added = Array.isArray(kept) && lists.includes(list) ? [...kept, at] : kept;
     return (
       boundList(added, bounds[list], wallNow) ??
       Array.from({ length: bounds[list].cap }, () => Math.max(at, wallNow))

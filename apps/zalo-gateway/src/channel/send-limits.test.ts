@@ -614,6 +614,23 @@ describe('createSendWindows', () => {
       expect(stored!.bulk).toHaveLength(1);
     });
 
+    it('keeps the real starts of a full list at a ceiling of MAX_RESTORED_STARTS', () => {
+      const limits = resolveSendLimits({ sendsPerDay: MAX_RESTORED_STARTS });
+      // A full stored list: its expiry (wall + send timeout) outlives the child's by up to 30 s.
+      const sends = Array.from({ length: MAX_RESTORED_STARTS }, (_, i) => START - DAY / 2 + 10 * i);
+      const stored = { sends, bulk: [], lookups: [] };
+      const next = withReservation(limits, stored, quotaLists('send'), START + 30_000, START);
+      expect(next.sends).toEqual([...sends.slice(1), START + 30_000]);
+      // A restart keeps the true oldest starts, not MAX_RESTORED_STARTS copies of now.
+      const restored = windows(
+        { sendsPerDay: MAX_RESTORED_STARTS },
+        next,
+        fakeClock(0, START + 30_000),
+      );
+      expect(restored.w.snapshot().sends).toEqual(next.sends);
+      expect(restored.w.snapshot().sends[0]).toBe(START - DAY / 2 + 10);
+    });
+
     it('prunes reservations older than their span and keeps the other lists', () => {
       const limits = resolveSendLimits();
       const stored = { sends: [START - DAY, START - HOUR + 1], bulk: [], lookups: [START - HOUR] };
