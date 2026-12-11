@@ -58,7 +58,9 @@ BEGIN
  IF NEW.customer_id IS NOT DISTINCT FROM OLD.customer_id THEN RETURN NEW; END IF;
  IF NEW.customer_id IS NULL THEN RAISE EXCEPTION 'channel_contacts.customer_id may not be cleared' USING ERRCODE = '23514'; END IF;
  IF OLD.customer_id IS NULL THEN
-  PERFORM 1 FROM "public"."customers" c WHERE c.tenant_id = OLD.tenant_id AND c.id = NEW.customer_id AND c.merged_into_id IS NULL;
+  -- FOR SHARE blocks a concurrent applyMerge (which locks customers FOR UPDATE before child rows) from merging
+  -- this customer between the check and commit; lock order customers -> child rows matches erd.md §7.
+  PERFORM 1 FROM "public"."customers" c WHERE c.tenant_id = OLD.tenant_id AND c.id = NEW.customer_id AND c.merged_into_id IS NULL FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'channel_contacts.customer_id may only link a live customer' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
  END IF;
