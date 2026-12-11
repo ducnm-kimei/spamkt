@@ -1,6 +1,6 @@
+import { ZALO_SEND_LIMITS } from '@spamkt/shared';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  bulkCeiling,
   createSendWindows,
   DEFAULT_SEND_LIMITS,
   MAX_RESTORED_STARTS,
@@ -64,13 +64,14 @@ const calls = (
 };
 
 describe('resolveSendLimits: limits can only be valid, never off', () => {
-  it('ships defaults no looser than ADR 0001 (Q-01 still open)', () => {
-    expect(DEFAULT_SEND_LIMITS).toMatchObject({
-      sendsPerHour: 20,
-      lookupsPerHour: 10,
-      minGapMs: 5_000,
+  it('ships the A16 defaults: spacing and lookups, no send ceiling', () => {
+    expect(DEFAULT_SEND_LIMITS).toEqual({
+      lookupsPerHour: 30,
+      minGapMs: 2_000,
+      jitterMs: 1_000,
+      maxWaitMs: 60_000,
+      sendTimeoutMs: 30_000,
     });
-    expect(DEFAULT_SEND_LIMITS.sendsPerDay).toBeLessThanOrEqual(20 * 24);
     expect(Object.isFrozen(DEFAULT_SEND_LIMITS)).toBe(true);
     expect(resolveSendLimits()).toEqual(DEFAULT_SEND_LIMITS);
   });
@@ -92,15 +93,13 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
   });
 
   it.each([
-    { sendsPerHour: 21 },
-    { sendsPerDay: 151 },
-    { lookupsPerHour: 11 },
-    { minGapMs: 4_999 },
-    { jitterMs: 4_999 },
+    { lookupsPerHour: 31 },
+    { minGapMs: 1_999 },
+    { jitterMs: 999 },
     { sendTimeoutMs: 1 },
     { sendTimeoutMs: 29_999 },
-    { sendsPerHour: 1_000_000, sendsPerDay: 1_000_000, minGapMs: 1 },
-  ])('refuses %o: an override may only tighten ADR 0001 until Q-01', (limits) => {
+    { lookupsPerHour: 1_000_000, minGapMs: 1 },
+  ])('refuses %o: an override may only tighten A16', (limits) => {
     expect(() => resolveSendLimits(limits)).toThrow(/only be tightened/);
   });
 
@@ -125,13 +124,6 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
     ).toMatchObject(tight);
   });
 
-  it.each([{ sendsPerHour: 1 }, { sendsPerDay: 1 }, { sendsPerHour: 1, sendsPerDay: 1 }])(
-    'refuses %o: the campaign share would round down to 0 and retry forever',
-    (limits) => {
-      expect(() => resolveSendLimits(limits)).toThrow(/at least 1 slot/);
-    },
-  );
-
   it.each([{ sendTimeoutMs: 2 ** 31 }, { maxWaitMs: 3_000_000_000 }, { sendTimeoutMs: 1e300 }])(
     'refuses a duration Node would clamp to 1 ms (%o)',
     (limits) => {
@@ -146,25 +138,17 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
 
   it.each([
     { maxWaitMs: 3_000 },
-    { maxWaitMs: 39_999 },
+    { maxWaitMs: 32_999 },
     { sendTimeoutMs: 90_000 },
     { minGapMs: 50_000, jitterMs: 10_001 },
   ])('refuses a maxWaitMs shorter than the first gap after a restart (%o)', (limits) => {
     expect(() => resolveSendLimits(limits)).toThrow(/maxWaitMs/);
   });
 
-  it('keeps the default for an undefined override', () => {
-    expect(resolveSendLimits({ sendsPerHour: undefined, maxWaitMs: 40_000 })).toEqual({
-      ...DEFAULT_SEND_LIMITS,
-      maxWaitMs: 40_000,
-    });
-  });
-
-  it('gives campaign and reminder traffic 70% of each send window, rounded down', () => {
-    expect(bulkCeiling(DEFAULT_SEND_LIMITS.sendsPerHour)).toBe(14);
-    expect(bulkCeiling(DEFAULT_SEND_LIMITS.sendsPerDay)).toBe(105);
-    expect(bulkCeiling(2)).toBe(1);
-    expect(bulkCeiling(3)).toBe(2);
+  it('keeps the default for an undefined override (no ceiling for an undefined one)', () => {
+    const limits = resolveSendLimits({ sendsPerHour: undefined, maxWaitMs: 40_000 });
+    expect(limits).toEqual({ ...DEFAULT_SEND_LIMITS, maxWaitMs: 40_000 });
+    expect('sendsPerHour' in limits).toBe(false);
   });
 
   it('names every snapshot list a call counts in (a bulk call is also a send)', () => {
@@ -181,11 +165,11 @@ describe('createSendWindows', () => {
     w.start('send');
     c.tick(1_000);
     w.ended(0.5);
-    for (const kind of ['send', 'lookup', 'bulk'] as const) expect(w.wait(kind)).toBe(7_500);
+    for (const kind of ['send', 'lookup', 'bulk'] as const) expect(w.wait(kind)).toBe(GAP + 500);
   });
 
-  it('holds the 21st send of the hour until the oldest start leaves the window', () => {
-    const ctx = windows();
+  it('holds the 21st send of the hour under a re-imposed hour ceiling', () => {
+    const ctx = windows({ sendsPerHour: 20 });
     calls(ctx, 'send', 20, GAP);
     ctx.c.tick(10_500);
     expect(ctx.w.wait('send')).toBe(HOUR - 19 * GAP - 10_500);
@@ -200,11 +184,11 @@ describe('createSendWindows', () => {
     expect(ctx.w.wait('send')).toBe(DAY - 11 * HOUR);
   });
 
-  it('allows 10 lookups an hour', () => {
+  it('allows 30 lookups an hour', () => {
     const ctx = windows();
-    calls(ctx, 'lookup', 10, GAP);
+    calls(ctx, 'lookup', 30, GAP);
     ctx.c.tick(GAP);
-    expect(ctx.w.wait('lookup')).toBe(HOUR - 10 * GAP);
+    expect(ctx.w.wait('lookup')).toBe(HOUR - 30 * GAP);
     expect(ctx.w.wait('send')).toBe(0);
   });
 
@@ -235,52 +219,26 @@ describe('createSendWindows', () => {
     });
   });
 
-  describe('headroom for staff replies (owner, #63 3a)', () => {
-    it('stops bulk at 14 an hour while manual sends may still use the rest', () => {
-      const ctx = windows();
-      calls(ctx, 'bulk', 14);
-      ctx.c.tick(70_000);
-      expect(ctx.w.wait('bulk')).toBe(HOUR - 200_000);
-      expect(ctx.w.wait('send')).toBe(0);
-      calls(ctx, 'send', 6);
-      ctx.c.tick(10_000);
-      // The 20th send closed the shared window for both.
-      expect(ctx.w.wait('send')).toBe(HOUR - 260_000);
-      expect(ctx.w.snapshot().sends).toHaveLength(20);
-      expect(ctx.w.snapshot().bulk).toHaveLength(14);
+  describe('no campaign share (A16)', () => {
+    it('refuses a staff send once bulk sends filled a re-imposed ceiling', () => {
+      const ctx = windows({ sendsPerHour: 5 });
+      calls(ctx, 'bulk', 5, GAP);
+      ctx.c.tick(GAP);
+      expect(() => ctx.w.start('send')).toThrow(QuotaRefusedError);
+      expect(ctx.w.wait('send')).toBe(HOUR - 5 * GAP);
+      expect(ctx.w.wait('bulk')).toBe(HOUR - 5 * GAP);
     });
 
-    it('stops bulk at 105 a day', () => {
-      const ctx = windows();
-      calls(ctx, 'bulk', 105, 10 * 60_000);
-      ctx.c.tick(10 * 60_000);
-      expect(ctx.w.wait('bulk')).toBe(DAY - 105 * 10 * 60_000);
-      expect(ctx.w.wait('send')).toBe(0);
-    });
-
-    it('counts manual sends against bulk only through the shared window', () => {
-      const ctx = windows();
-      calls(ctx, 'send', 19, GAP);
-      ctx.c.tick(GAP);
-      expect(ctx.w.wait('bulk')).toBe(0);
-      calls(ctx, 'bulk', 1);
-      ctx.c.tick(GAP);
-      expect(ctx.w.wait('bulk')).toBe(HOUR - 20 * GAP);
-    });
-
-    it('lets bulk start with the smallest allowed share (sendsPerHour: 2 → 1)', () => {
-      const ctx = windows({ sendsPerHour: 2 });
-      expect(ctx.w.wait('bulk')).toBe(0);
-      calls(ctx, 'bulk', 1);
-      ctx.c.tick(GAP);
-      expect(ctx.w.wait('bulk')).toBe(HOUR - GAP);
-      expect(ctx.w.wait('send')).toBe(0);
+    it('lets bulk use the whole re-imposed ceiling', () => {
+      const ctx = windows({ sendsPerHour: 5 });
+      expect(() => calls(ctx, 'bulk', 5, GAP)).not.toThrow();
+      expect(ctx.w.snapshot().sends).toHaveLength(5);
     });
   });
 
   describe('monotonic clock: wall-clock steps change nothing', () => {
     it('keeps counting real starts when the wall clock jumps 2 days ahead and back', () => {
-      const ctx = windows();
+      const ctx = windows({ sendsPerHour: 20 });
       calls(ctx, 'send', 20, GAP);
       ctx.c.wall += 2 * DAY;
       ctx.c.tick(GAP);
@@ -300,7 +258,7 @@ describe('createSendWindows', () => {
     });
 
     it('never lets a backward monotonic reading move the windows back', () => {
-      const { w, c } = windows();
+      const { w, c } = windows({ sendsPerHour: 20 });
       calls({ w, c }, 'send', 20, GAP);
       c.mono -= HOUR;
       expect(w.wait('send')).toBe(HOUR - 19 * GAP);
@@ -328,7 +286,10 @@ describe('createSendWindows', () => {
       const old = START - 25 * HOUR;
       const sends = [START - 10, START - 30, old];
       const bulk = [START - 10, old];
-      const { w, c } = windows({}, { sends, bulk, lookups: [START - 2 * HOUR, START - 20] });
+      const { w, c } = windows(
+        { sendsPerDay: 150 },
+        { sends, bulk, lookups: [START - 2 * HOUR, START - 20] },
+      );
       expect(w.snapshot()).toEqual({
         sends: [START - 30, START - 10],
         bulk: [START - 10],
@@ -343,18 +304,18 @@ describe('createSendWindows', () => {
     });
 
     it('round-trips through a restart: the 21st send still waits for the oldest slot', () => {
-      const first = windows();
+      const first = windows({ sendsPerHour: 20 });
       calls(first, 'send', 20, GAP);
       const saved = JSON.parse(JSON.stringify(first.w.snapshot())) as QuotaSnapshot;
       // New process: monotonic restarts near 0, wall clock went on 10 minutes.
       const c = fakeClock(7, START + 19 * GAP + 10 * 60_000);
-      const { w } = windows({}, saved, c);
+      const { w } = windows({ sendsPerHour: 20 }, saved, c);
       expect(w.wait('send')).toBe(HOUR - 10 * 60_000 - 19 * GAP);
     });
 
     it('counts a restored time from the future as now (wall clock stepped back)', () => {
       const sends = Array.from({ length: 20 }, () => START + HOUR);
-      const { w, c } = windows({}, { sends, bulk: [], lookups: [] });
+      const { w, c } = windows({ sendsPerHour: 20 }, { sends, bulk: [], lookups: [] });
       expect(w.snapshot().sends).toEqual(Array.from({ length: 20 }, () => START));
       c.tick(40_000);
       expect(w.wait('send')).toBe(HOUR - 40_000);
@@ -367,7 +328,7 @@ describe('createSendWindows', () => {
         // eslint-disable-next-line no-sparse-arrays
         lookups: [Infinity, -Infinity, , {}],
       } as unknown as QuotaSnapshot;
-      const { w } = windows({}, bad);
+      const { w } = windows({ sendsPerHour: 20 }, bad);
       expect(w.snapshot()).toEqual({
         sends: [START - 20, START - 10, START, START, START, START],
         bulk: [START - 10],
@@ -376,25 +337,28 @@ describe('createSendWindows', () => {
     });
 
     it.each([undefined, null, 'oops', {}])(
-      'takes a missing or malformed bulk list (%o) as every restored send, never as none',
+      'takes a missing or malformed bulk list (%o) as the restored sends, never as none',
       (bulk) => {
         const sends = Array.from({ length: 14 }, (_, i) => START - HOUR + 60_000 + i * GAP);
-        const { w } = windows({}, { sends, bulk, lookups: [] } as unknown as QuotaSnapshot);
-        expect(w.snapshot().bulk).toEqual(sends);
-        // 14 restored bulk starts: the hourly campaign share is used up, staff sends are not.
+        const restored = { sends, bulk, lookups: [] } as unknown as QuotaSnapshot;
+        const { w } = windows({ sendsPerHour: 14 }, restored);
+        // `bulk` has no window (A16): it keeps the newest start only.
+        expect(w.snapshot().bulk).toEqual(sends.slice(-1));
+        // No share: 14 restored sends fill the re-imposed ceiling for both kinds.
         expect(w.wait('bulk')).toBe(60_000);
-        expect(w.wait('send')).toBe(0);
+        expect(w.wait('send')).toBe(60_000);
       },
     );
 
     it.each([undefined, null, 'oops', { length: 3 }])(
       'fills the window from the restart for a missing or malformed sends/lookups list (%o)',
       (list) => {
-        const { w } = windows({}, { sends: list, bulk: [], lookups: list } as never);
+        const restored = { sends: list, bulk: [], lookups: list } as never;
+        const { w } = windows({ sendsPerDay: 150 }, restored);
         expect(w.snapshot()).toEqual({
           sends: Array.from({ length: 150 }, () => START),
           bulk: [],
-          lookups: Array.from({ length: 10 }, () => START),
+          lookups: Array.from({ length: 30 }, () => START),
         });
         expect(w.wait('send')).toBe(DAY);
         expect(w.wait('lookup')).toBe(HOUR);
@@ -462,14 +426,14 @@ describe('createSendWindows', () => {
       expect(windows({}, { sends: [], bulk: [], lookups: [START - 40_000] }).w.wait('send')).toBe(
         0,
       );
-      expect(windows({}, { sends: [], bulk: [], lookups: [START - 32_000] }).w.wait('send')).toBe(
-        -2_000 + GAP,
+      expect(windows({}, { sends: [], bulk: [], lookups: [START - 31_000] }).w.wait('send')).toBe(
+        -1_000 + GAP,
       );
     });
 
     it.each([
-      { random: 0.5, jitter: 2_500 },
-      { random: 0.9999, jitter: 4_999 },
+      { random: 0.5, jitter: 500 },
+      { random: 0.9999, jitter: 999 },
     ])('adds jitter (random=$random → +$jitter ms)', ({ random, jitter }) => {
       const { w } = windows(
         {},
@@ -497,10 +461,11 @@ describe('createSendWindows', () => {
     it('keeps only the newest starts that can decide a wait', () => {
       // 1 000 starts within the day, over its first 1 000 ms.
       const sends = Array.from({ length: MAX_RESTORED_STARTS }, (_, i) => START - DAY + 1 + i);
-      const { w } = windows({}, { sends, bulk: sends, lookups: sends });
+      const { w } = windows({ sendsPerDay: 150 }, { sends, bulk: sends, lookups: sends });
       const saved = w.snapshot();
       expect(saved.sends).toEqual(sends.slice(-150));
-      expect(saved.bulk).toEqual(sends.slice(-105));
+      // `bulk` has no window: only its newest start within the hour, and none is that recent.
+      expect(saved.bulk).toEqual([]);
       // Every lookup is older than an hour.
       expect(saved.lookups).toEqual([]);
       // The 150th newest start (START - DAY + 851) frees the next slot a day later.
@@ -516,7 +481,7 @@ describe('createSendWindows', () => {
 
     it('does not scan an oversized list and fills its window from the restart', () => {
       const sends = Array.from({ length: MAX_RESTORED_STARTS + 1 }, () => START - 2 * DAY);
-      const { w } = windows({}, { sends, bulk: [], lookups: [] });
+      const { w } = windows({ sendsPerDay: 150 }, { sends, bulk: [], lookups: [] });
       expect(w.snapshot().sends).toEqual(Array.from({ length: 150 }, () => START));
       expect(w.wait('send')).toBe(DAY);
       expect(w.wait('lookup')).toBe(GAP);
@@ -541,11 +506,11 @@ describe('createSendWindows', () => {
     };
 
     it.each([
-      { name: 'send hour', overrides: {}, kind: 'send', n: 20, every: GAP },
+      { name: 'send hour', overrides: { sendsPerHour: 20 }, kind: 'send', n: 20, every: GAP },
       { name: 'send day', overrides: { sendsPerDay: 3 }, kind: 'send', n: 3, every: 2 * HOUR },
-      { name: 'bulk hour', overrides: {}, kind: 'bulk', n: 14, every: GAP },
-      { name: 'bulk day', overrides: { sendsPerDay: 3 }, kind: 'bulk', n: 2, every: 2 * HOUR },
-      { name: 'lookup hour', overrides: {}, kind: 'lookup', n: 10, every: GAP },
+      { name: 'bulk hour', overrides: { sendsPerHour: 20 }, kind: 'bulk', n: 20, every: GAP },
+      { name: 'bulk day', overrides: { sendsPerDay: 3 }, kind: 'bulk', n: 3, every: 2 * HOUR },
+      { name: 'lookup hour', overrides: {}, kind: 'lookup', n: 30, every: GAP },
     ] as const)('refuses a start above the $name ceiling', ({ overrides, kind, n, every }) => {
       const ctx = windows(overrides);
       calls(ctx, kind, n, every);
@@ -618,22 +583,59 @@ describe('createSendWindows', () => {
       for (let i = 0; i < 5_000; i++, wall += 1_000) {
         stored = withReservation(limits, stored, quotaLists('bulk'), wall + 30_000, wall);
       }
-      expect(stored!.sends).toHaveLength(150);
-      expect(stored!.bulk).toHaveLength(105);
+      // A16: no send window, so only the newest start (the restart-gap anchor) is kept.
+      expect(stored!.sends).toHaveLength(1);
+      expect(stored!.bulk).toHaveLength(1);
       expect(stored!.sends.at(-1)).toBe(wall - 1_000 + 30_000);
-      // A restart reads it as a bounded, full window, not as a malformed one.
+      // A restart reads it as a bounded list, not as a malformed one: only the first gap waits.
       const restart = wall + 30_000;
       const { w } = windows({}, stored!, fakeClock(0, restart));
       expect(w.snapshot().sends).toEqual(stored!.sends);
-      expect(w.wait('send')).toBe(stored!.sends[0]! + DAY - restart);
-      expect(w.wait('send')).toBeLessThan(DAY);
+      expect(w.wait('send')).toBe(GAP);
+    });
+
+    it('caps lookup reservations at 30, however many are never released', () => {
+      const limits = resolveSendLimits();
+      let stored: QuotaSnapshot | null = null;
+      for (let i = 0, wall = START; i < 5_000; i++, wall += 100) {
+        stored = withReservation(limits, stored, quotaLists('lookup'), wall + 30_000, wall);
+      }
+      expect(stored!.lookups).toHaveLength(30);
+      expect(stored!.sends).toEqual([]);
+    });
+
+    it('caps a re-imposed ceiling list at that ceiling', () => {
+      const limits = resolveSendLimits({ sendsPerDay: 150 });
+      let stored: QuotaSnapshot | null = null;
+      for (let i = 0, wall = START; i < 5_000; i++, wall += 1_000) {
+        stored = withReservation(limits, stored, quotaLists('bulk'), wall + 30_000, wall);
+      }
+      expect(stored!.sends).toHaveLength(150);
+      expect(stored!.bulk).toHaveLength(1);
+    });
+
+    it('keeps the real starts of a full list at a ceiling of MAX_RESTORED_STARTS', () => {
+      const limits = resolveSendLimits({ sendsPerDay: MAX_RESTORED_STARTS });
+      // A full stored list: its expiry (wall + send timeout) outlives the child's by up to 30 s.
+      const sends = Array.from({ length: MAX_RESTORED_STARTS }, (_, i) => START - DAY / 2 + 10 * i);
+      const stored = { sends, bulk: [], lookups: [] };
+      const next = withReservation(limits, stored, quotaLists('send'), START + 30_000, START);
+      expect(next.sends).toEqual([...sends.slice(1), START + 30_000]);
+      // A restart keeps the true oldest starts, not MAX_RESTORED_STARTS copies of now.
+      const restored = windows(
+        { sendsPerDay: MAX_RESTORED_STARTS },
+        next,
+        fakeClock(0, START + 30_000),
+      );
+      expect(restored.w.snapshot().sends).toEqual(next.sends);
+      expect(restored.w.snapshot().sends[0]).toBe(START - DAY / 2 + 10);
     });
 
     it('prunes reservations older than their span and keeps the other lists', () => {
       const limits = resolveSendLimits();
-      const stored = { sends: [START - DAY, START - HOUR], bulk: [], lookups: [START - HOUR] };
+      const stored = { sends: [START - DAY, START - HOUR + 1], bulk: [], lookups: [START - HOUR] };
       expect(withReservation(limits, stored, quotaLists('lookup'), START + 30_000, START)).toEqual({
-        sends: [START - HOUR],
+        sends: [START - HOUR + 1],
         bulk: [],
         lookups: [START + 30_000],
       });
@@ -643,7 +645,7 @@ describe('createSendWindows', () => {
       const limits = resolveSendLimits();
       const stored = { sends: 'oops', bulk: [], lookups: [] } as unknown as QuotaSnapshot;
       const next = withReservation(limits, stored, quotaLists('send'), START + 30_000, START);
-      expect(next.sends).toEqual(Array.from({ length: 150 }, () => START + 30_000));
+      expect(next.sends).toEqual([START + 30_000]);
       expect(next.lookups).toEqual([]);
     });
   });
@@ -692,5 +694,109 @@ describe('createSendWindows', () => {
       broken = true;
       expect(() => quiet.ended(0)).not.toThrow();
     });
+  });
+});
+
+describe('A16 limits', () => {
+  it('resolves to spacing and lookups only, with no ceiling key', () => {
+    const limits = resolveSendLimits();
+    expect(limits).toEqual({
+      lookupsPerHour: 30,
+      minGapMs: 2_000,
+      jitterMs: 1_000,
+      maxWaitMs: 60_000,
+      sendTimeoutMs: 30_000,
+    });
+    expect('sendsPerHour' in limits).toBe(false);
+    expect('sendsPerDay' in limits).toBe(false);
+  });
+
+  it.each([{ sendsPerHour: 1 }, { sendsPerHour: 1_000, sendsPerDay: 1_000 }, { sendsPerDay: 7 }])(
+    'accepts a re-imposed ceiling %o',
+    (limits) => {
+      expect(resolveSendLimits(limits)).toMatchObject(limits);
+    },
+  );
+
+  it('leaves an undefined ceiling absent', () => {
+    const limits = resolveSendLimits({ sendsPerHour: undefined });
+    expect('sendsPerHour' in limits).toBe(false);
+  });
+
+  it.each([
+    { sendsPerHour: 0 },
+    { sendsPerDay: 1_001 },
+    { sendsPerHour: null },
+    { sendsPerDay: 1.5 },
+    { sendsPerHour: Infinity },
+    { sendsPerHour: 1_000_000 },
+  ])('refuses ceiling %o outside [1, 1000]', (limits) => {
+    expect(() => resolveSendLimits(limits as never)).toThrow(RangeError);
+    expect(() => resolveSendLimits(limits as never)).toThrow(/must be an integer in \[1, 1000\]/);
+  });
+
+  it.each([
+    { lookupsPerHour: 31 },
+    { minGapMs: 1_999 },
+    { jitterMs: 999 },
+    { sendTimeoutMs: 29_999 },
+  ])('refuses %o: loosening A16', (limits) => {
+    expect(() => resolveSendLimits(limits)).toThrow(/only be tightened/);
+  });
+
+  it('refuses an unknown key', () => {
+    expect(() => resolveSendLimits({ perHour: 5 } as never)).toThrow(/unknown send limit/);
+  });
+
+  it('has no hour or day ceiling: 200 sends in an hour, then 300 more within the day', () => {
+    const ctx = windows();
+    expect(() => calls(ctx, 'send', 200, GAP)).not.toThrow();
+    ctx.c.tick(GAP);
+    expect(() => calls(ctx, 'send', 300, 4 * 60_000)).not.toThrow();
+  });
+
+  it.each([
+    { random: 0, wait: 2_000 },
+    { random: 0.5, wait: 2_500 },
+    { random: 0.9999, wait: 2_999 },
+  ])('spaces sends 2 s + jitter (random $random → $wait ms)', ({ random, wait }) => {
+    const { w } = windows();
+    w.start('send');
+    w.ended(random);
+    expect(w.wait('send')).toBe(wait);
+  });
+
+  it('keeps the 2 s gap across a restart', () => {
+    const { w, c } = windows({}, { sends: [START - 500], bulk: [], lookups: [] });
+    c.tick(1_999);
+    expect(() => w.start('send')).toThrow(QuotaRefusedError);
+    c.tick(1);
+    expect(() => w.start('send')).not.toThrow();
+  });
+
+  it('keeps sends and bulk bounded to one start each', () => {
+    const ctx = windows();
+    calls(ctx, 'send', 2_000, GAP);
+    ctx.c.tick(GAP);
+    calls(ctx, 'bulk', 2_000, GAP);
+    const saved = ctx.w.snapshot();
+    expect(saved.sends.length).toBeLessThanOrEqual(1);
+    expect(saved.bulk.length).toBeLessThanOrEqual(1);
+  });
+
+  it('refuses the 31st lookup of the hour, also after a restart', () => {
+    const ctx = windows();
+    calls(ctx, 'lookup', 30, GAP);
+    ctx.c.tick(GAP);
+    expect(() => ctx.w.start('lookup')).toThrow(QuotaRefusedError);
+    const saved = JSON.parse(JSON.stringify(ctx.w.snapshot())) as QuotaSnapshot;
+    expect(saved.lookups).toHaveLength(30);
+    const restarted = windows({}, saved, fakeClock(0, ctx.c.wall));
+    expect(restarted.w.wait('lookup')).toBe(HOUR - 30 * GAP);
+    expect(() => restarted.w.start('lookup')).toThrow(QuotaRefusedError);
+  });
+
+  it('never lets a re-imposed ceiling exceed what a restore scans', () => {
+    expect(ZALO_SEND_LIMITS.maxCeiling).toBeLessThanOrEqual(MAX_RESTORED_STARTS);
   });
 });

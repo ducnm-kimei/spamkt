@@ -1,0 +1,11 @@
+// A16 (owner, 07/12/2026; S15-13): per Zalo account send pacing, shared by the gateway (child
+// process send windows) and the core (BullMQ send queue). Every send is spaced at least `minGapMs`
+// plus a random [0, jitterMs) apart; `findUser` lookups are capped per hour. There is no general
+// hour/day send ceiling and no campaign share: a config override may only tighten these numbers and
+// may re-impose a ceiling in [1, maxCeiling]. Unfriended campaign quota stays UNFRIENDED_LIMIT.
+export const ZALO_SEND_LIMITS = Object.freeze({
+  minGapMs: 2_000,
+  jitterMs: 1_000,
+  lookupsPerHour: 30,
+  maxCeiling: 1_000,
+} as const);

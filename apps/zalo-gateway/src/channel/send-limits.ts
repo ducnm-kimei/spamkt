@@ -1,11 +1,13 @@
-// Per-account send limits (CLAUDE.md invariant 6, ADR 0001 "Rate limit", zalo-channel skill):
-// rolling hour and day ceilings for sends, a smaller share of them for campaign and reminder
-// traffic, an hourly ceiling for lookups (zca `findUser`), and a minimum gap plus random jitter
-// between provider calls. Pure bookkeeping: no I/O, no timers, no SDK; the caller injects the clock
-// and the RNG value. The send queue is the only user.
+// Per-account send limits (CLAUDE.md invariant 6, ADR 0001 "Rate limit", A16, zalo-channel skill):
+// a minimum gap plus random jitter between provider calls and an hourly ceiling for lookups (zca
+// `findUser`). A16 has no general hour/day send ceiling and no campaign share; an override may
+// re-impose a ceiling, which then counts every send alike (staff, campaign, reminder). Pure
+// bookkeeping: no I/O, no timers, no SDK; the caller injects the clock and the RNG value. The send
+// queue is the only user.
 //
-// TODO(Q-01): a separate, lower quota for customers who are not Zalo friends. The gateway does not
-// know friendship; the core (campaign, S0-10g and later) applies it once Q-01 has numbers.
+// The lower quota for customers who are not Zalo friends (UNFRIENDED_LIMIT, Q-49 (b)) is the
+// core's: the gateway does not know friendship.
+import { ZALO_SEND_LIMITS } from '@spamkt/shared';
 import { z } from 'zod';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -14,13 +16,15 @@ const DAY_MS = 24 * HOUR_MS;
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
- * Conservative defaults: Q-01 is open and the safe rate was never measured (spike item 11). Until
- * the owner answers Q-01 after the PoC, an override may only tighten them (see TIGHTEN_ONLY).
+ * A16 defaults (ZALO_SEND_LIMITS); an override may only tighten them (see TIGHTEN_ONLY).
  */
 export interface SendLimits {
-  /** Every send. Campaign and reminder sends together get 70% of it (bulkCeiling). */
-  sendsPerHour: number;
-  sendsPerDay: number;
+  /**
+   * Absent: no ceiling (A16). An override re-imposes one, counting every send alike, in
+   * [1, ZALO_SEND_LIMITS.maxCeiling].
+   */
+  sendsPerHour?: number;
+  sendsPerDay?: number;
   lookupsPerHour: number;
   /** Minimum gap between the end of one provider call and the start of the next. */
   minGapMs: number;
@@ -28,35 +32,37 @@ export interface SendLimits {
   jitterMs: number;
   /**
    * Longest time a campaign, reminder or lookup may spend queued; one that would exceed it fails
-   * `rate_limited` (retryable) without a call. Staff sends ignore it (only a ceiling refuses them).
-   * The lane runs one call at a time, so a command queued behind a call in flight waits for that
-   * call (up to `sendTimeoutMs`, after which the lane stalls and refuses everything) and then one
-   * gap (`minGapMs + jitterMs`). `maxWaitMs` covers that sum so the next command behind one call is
-   * never refused for that alone. The first gap after a restart is shorter: at most one gap,
-   * because it counts from `min(now, lastStart + sendTimeoutMs)`.
+   * `rate_limited` (retryable) without a call. Staff sends ignore it (only a re-imposed ceiling
+   * refuses them). The lane runs one call at a time, so a command queued behind a call in flight
+   * waits for that call (up to `sendTimeoutMs`, after which the lane stalls and refuses everything)
+   * and then one gap (`minGapMs + jitterMs`). `maxWaitMs` covers that sum so the next command
+   * behind one call is never refused for that alone. The first gap after a restart is shorter: at
+   * most one gap, because it counts from `min(now, lastStart + sendTimeoutMs)`.
    */
   maxWaitMs: number;
   /** After this a call is reported ambiguous and the lane stalls; the call is never abandoned. */
   sendTimeoutMs: number;
 }
 
+/** No ceiling keys at all: A16 has no general hour/day send ceiling. */
 export const DEFAULT_SEND_LIMITS: Readonly<SendLimits> = Object.freeze({
-  sendsPerHour: 20,
-  sendsPerDay: 150,
-  lookupsPerHour: 10,
-  minGapMs: 5_000,
-  jitterMs: 5_000,
+  lookupsPerHour: ZALO_SEND_LIMITS.lookupsPerHour,
+  minGapMs: ZALO_SEND_LIMITS.minGapMs,
+  jitterMs: ZALO_SEND_LIMITS.jitterMs,
   maxWaitMs: 60_000,
   sendTimeoutMs: 30_000,
 });
 
+/** The send ceilings an override may re-impose (A16: none by default). */
+const CEILING_KEYS = ['sendsPerHour', 'sendsPerDay'] as const;
+type CeilingKey = (typeof CEILING_KEYS)[number];
+type DefaultKey = Exclude<keyof SendLimits, CeilingKey>;
+
 /**
- * Q-01 open (owner, #65): ceilings may only go down, spacing only up. A shorter `sendTimeoutMs`
- * shortens the first gap after a restart, so it is spacing too.
+ * A16: lookups may only go down, spacing only up. A shorter `sendTimeoutMs` shortens the first gap
+ * after a restart, so it is spacing too.
  */
-const TIGHTEN_ONLY: Partial<Record<keyof SendLimits, 'max' | 'min'>> = {
-  sendsPerHour: 'max',
-  sendsPerDay: 'max',
+const TIGHTEN_ONLY: Partial<Record<DefaultKey, 'max' | 'min'>> = {
   lookupsPerHour: 'max',
   minGapMs: 'min',
   jitterMs: 'min',
@@ -64,23 +70,35 @@ const TIGHTEN_ONLY: Partial<Record<keyof SendLimits, 'max' | 'min'>> = {
 };
 
 /**
- * Staff (manual) replies keep reserved headroom (owner, #63 3a): campaign and reminder sends
- * together may use at most 70% of each send window, rounded down (14/hour, 105/day by default).
- */
-export const bulkCeiling = (ceiling: number) => Math.floor((ceiling * 7) / 10);
-
-/**
- * Merges overrides (an absent or undefined key keeps the default) and refuses an unknown key, a
- * null, any value that is not a safe integer in [1, MAX_TIMER_MS], that loosens a default, or that
- * would switch a limit off.
+ * Merges overrides (an absent or undefined key keeps the default, or no ceiling) and refuses an
+ * unknown key, a null, any value that is not a safe integer in [1, MAX_TIMER_MS] (a ceiling: in
+ * [1, ZALO_SEND_LIMITS.maxCeiling]), that loosens a default, or that would switch a limit off.
  */
 export function resolveSendLimits(overrides: Partial<SendLimits> = {}): SendLimits {
   const limits: SendLimits = { ...DEFAULT_SEND_LIMITS };
   // Config comes from env/JSON: a misspelt key must not silently keep the looser default.
   for (const key of Object.keys(overrides)) {
-    if (!Object.hasOwn(limits, key)) throw new RangeError(`unknown send limit ${key}`);
+    const known =
+      Object.hasOwn(DEFAULT_SEND_LIMITS, key) || (CEILING_KEYS as readonly string[]).includes(key);
+    if (!known) throw new RangeError(`unknown send limit ${key}`);
   }
-  for (const key of Object.keys(limits) as (keyof SendLimits)[]) {
+  for (const key of CEILING_KEYS) {
+    // Absent or undefined: no ceiling, and no key in the result. JSON null is a broken value.
+    const value: unknown = overrides[key];
+    if (value === undefined) continue;
+    if (
+      typeof value !== 'number' ||
+      !Number.isSafeInteger(value) ||
+      value < 1 ||
+      value > ZALO_SEND_LIMITS.maxCeiling
+    ) {
+      throw new RangeError(
+        `send limit ${key} must be an integer in [1, ${ZALO_SEND_LIMITS.maxCeiling}]`,
+      );
+    }
+    limits[key] = value;
+  }
+  for (const key of Object.keys(DEFAULT_SEND_LIMITS) as DefaultKey[]) {
     // JSON has no undefined: a null is a broken config value, never "use the default".
     const value: unknown = overrides[key] === undefined ? DEFAULT_SEND_LIMITS[key] : overrides[key];
     if (
@@ -94,16 +112,12 @@ export function resolveSendLimits(overrides: Partial<SendLimits> = {}): SendLimi
     const bound = TIGHTEN_ONLY[key];
     const fallback = DEFAULT_SEND_LIMITS[key];
     if ((bound === 'max' && value > fallback) || (bound === 'min' && value < fallback)) {
-      throw new RangeError(`send limit ${key} may only be tightened until Q-01 is answered`);
+      throw new RangeError(`send limit ${key} may only be tightened (A16)`);
     }
     limits[key] = value;
   }
   if (limits.maxWaitMs < limits.sendTimeoutMs + limits.minGapMs + limits.jitterMs) {
     throw new RangeError('send limit maxWaitMs must be >= sendTimeoutMs + minGapMs + jitterMs');
-  }
-  // A share of 0 would refuse every campaign and reminder forever as retryable.
-  if (bulkCeiling(limits.sendsPerHour) < 1 || bulkCeiling(limits.sendsPerDay) < 1) {
-    throw new RangeError('send limits must leave campaign and reminder sends at least 1 slot');
   }
   return limits;
 }
@@ -144,13 +158,17 @@ interface QuotaWindow {
 
 /**
  * The one table of windows. A call of `kind` is refused by every window on its lists; each list is
- * pruned to its longest span and never holds more than its largest ceiling.
+ * pruned to its longest span and never holds more than its largest ceiling. A16: the `sends`
+ * windows exist only when an override set a ceiling (counting staff and bulk sends alike); `bulk`
+ * has none (no campaign share).
  */
 const quotaWindows = (limits: SendLimits): readonly QuotaWindow[] => [
-  { list: 'sends', span: HOUR_MS, max: limits.sendsPerHour },
-  { list: 'sends', span: DAY_MS, max: limits.sendsPerDay },
-  { list: 'bulk', span: HOUR_MS, max: bulkCeiling(limits.sendsPerHour) },
-  { list: 'bulk', span: DAY_MS, max: bulkCeiling(limits.sendsPerDay) },
+  ...(limits.sendsPerHour === undefined
+    ? []
+    : [{ list: 'sends' as const, span: HOUR_MS, max: limits.sendsPerHour }]),
+  ...(limits.sendsPerDay === undefined
+    ? []
+    : [{ list: 'sends' as const, span: DAY_MS, max: limits.sendsPerDay }]),
   { list: 'lookups', span: HOUR_MS, max: limits.lookupsPerHour },
 ];
 
@@ -160,11 +178,18 @@ interface ListBound {
   cap: number;
 }
 
+/**
+ * A list with no window keeps only its newest start for an hour: the anchor of the first gap after
+ * a restart (createSendWindows). Never cap 0: `slice(-0)` keeps everything.
+ */
+const ANCHOR_ONLY: ListBound = { span: HOUR_MS, cap: 1 };
+
 /** Everything derived from the table: the windows and each list's bound. */
 const quotaBounds = (limits: SendLimits) => {
   const windows = quotaWindows(limits);
   const bounds = perList((list): ListBound => {
     const own = windows.filter((w) => w.list === list);
+    if (own.length === 0) return ANCHOR_ONLY;
     return { span: Math.max(...own.map((w) => w.span)), cap: Math.max(...own.map((w) => w.max)) };
   });
   return { windows, bounds };
@@ -172,7 +197,10 @@ const quotaBounds = (limits: SendLimits) => {
 
 /**
  * A restored list longer than this is not a snapshot this code wrote: snapshot() and
- * withReservation() never write more than a list's ceiling (150 at most: ceilings only go down).
+ * withReservation() never write more than a list's cap (by default 1 for `sends` and `bulk`, 30
+ * for `lookups`; at most ZALO_SEND_LIMITS.maxCeiling with a re-imposed ceiling, which must not
+ * exceed this; withReservation() trims the stored list to its newest MAX_RESTORED_STARTS - 1 starts
+ * before adding its reservation). An older snapshot (up to 150 sends) still loads and is cut to the cap.
  * It is not scanned, and its window counts as full from the restart.
  */
 export const MAX_RESTORED_STARTS = 1_000;
@@ -235,7 +263,14 @@ export function withReservation(
   const { bounds } = quotaBounds(limits);
   return perList((list) => {
     const times: unknown = stored == null ? [] : stored[list];
-    const added = Array.isArray(times) && lists.includes(list) ? [...times, at] : times;
+    // Only the newest `cap` (<= MAX_RESTORED_STARTS) can decide a wait: keep the newest
+    // MAX_RESTORED_STARTS - 1 stored starts (sorted, malformed ones as `wallNow`) before appending,
+    // so a full list plus this reservation is still scanned, never filled from `at`. An unusable
+    // stored list stays undefined and is filled below.
+    const kept = lists.includes(list)
+      ? boundList(times, { ...bounds[list], cap: MAX_RESTORED_STARTS - 1 }, wallNow)
+      : times;
+    const added = Array.isArray(kept) && lists.includes(list) ? [...kept, at] : kept;
     return (
       boundList(added, bounds[list], wallNow) ??
       Array.from({ length: bounds[list].cap }, () => Math.max(at, wallNow))
@@ -386,6 +421,9 @@ export function createSendWindows(
     for (const list of LIST_NAMES) {
       const fresh = lists[list].findIndex((t) => t > at - bounds[list].span);
       lists[list].splice(0, fresh < 0 ? lists[list].length : fresh);
+      // Memory stays bounded: only the newest `cap` starts can ever decide a wait.
+      const extra = lists[list].length - bounds[list].cap;
+      if (extra > 0) lists[list].splice(0, extra);
     }
   };
   let latest = -Infinity;

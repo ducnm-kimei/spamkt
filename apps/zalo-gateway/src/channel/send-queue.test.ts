@@ -171,6 +171,8 @@ async function setup(
 }
 
 const starts = (fake: FakeChannel) => fake.sendStarts.map((s) => s.at - START);
+/** A16 gap with zero jitter. */
+const GAP = DEFAULT_SEND_LIMITS.minGapMs;
 
 describe('createQueuedChannel: one serial lane per account', () => {
   it('builds the raw channel itself, once, and never returns it or its methods', async () => {
@@ -205,9 +207,9 @@ describe('createQueuedChannel: one serial lane per account', () => {
   });
 
   it.each([
-    { random: 0, gap: 5_000 },
-    { random: 0.5, gap: 7_500 },
-    { random: 0.9999, gap: 9_999 },
+    { random: 0, gap: 2_000 },
+    { random: 0.5, gap: 2_500 },
+    { random: 0.9999, gap: 2_999 },
   ])('spaces calls by minGap + jitter (random=$random → $gap ms)', async ({ random, gap }) => {
     const { channel, fake, advance } = await setup({ random });
     const results = [channel.send(command()), channel.send(command()), channel.send(command())];
@@ -240,7 +242,7 @@ describe('createQueuedChannel: one serial lane per account', () => {
   it('lets a manual send that arrives during the gap overtake waiting campaigns', async () => {
     const { channel, fake, advance } = await setup();
     const sent = [channel.send(command('campaign', 'c1')), channel.send(command('campaign', 'c2'))];
-    await advance(2_000);
+    await advance(GAP / 2);
     sent.push(channel.send(command('manual', 'm1')));
     await advance(HOUR);
     await Promise.all(sent);
@@ -263,14 +265,15 @@ const sentFor = (c: SendCommand): SendResult => ({
 });
 
 describe('rolling limits', () => {
-  it('holds the 21st send of the hour until the first slot expires', async () => {
-    const { channel, fake, advance } = await setup({ limits: { maxWaitMs: 2 * HOUR } });
+  it('holds the 21st send of a re-imposed hour ceiling until the first slot expires', async () => {
+    const limits = { sendsPerHour: 20, maxWaitMs: 2 * HOUR };
+    const { channel, fake, advance } = await setup({ limits });
     const sent = Array.from({ length: 21 }, () => channel.send(command()));
     await advance(2 * HOUR);
     await Promise.all(sent);
     const at = starts(fake);
     expect(at).toHaveLength(21);
-    expect(at[19]).toBe(19 * 5_000);
+    expect(at[19]).toBe(19 * 2_000);
     expect(at[20]).toBe(HOUR);
     for (let i = 20; i < at.length; i++) {
       expect(at.filter((t) => t > at[i]! - HOUR && t <= at[i]!).length).toBeLessThanOrEqual(20);
@@ -278,7 +281,9 @@ describe('rolling limits', () => {
   });
 
   it('fails rate_limited (retryable, no provider call) when the wait passes maxWaitMs', async () => {
-    const { channel, fake, advance } = await setup({ limits: { maxWaitMs: HOUR / 2 } });
+    const { channel, fake, advance } = await setup({
+      limits: { sendsPerHour: 20, maxWaitMs: HOUR / 2 },
+    });
     const sent = Array.from({ length: 21 }, () => channel.send(command()));
     await advance(HOUR / 2);
     const results = await Promise.all(sent);
@@ -295,15 +300,15 @@ describe('rolling limits', () => {
     expect(results[3]).toMatchObject({ error: 'rate_limited', retryable: true });
   });
 
-  it('allows 10 lookups an hour, rejects the 11th, and the lookup cannot send', async () => {
+  it('allows 30 lookups an hour, rejects the 31st, and the lookup cannot send', async () => {
     const { channel, fake, advance } = await setup();
-    const found = Array.from({ length: 11 }, (_, i) => channel.lookup(`09${i}`));
+    const found = Array.from({ length: 31 }, (_, i) => channel.lookup(`09${i}`));
     const all = Promise.allSettled(found);
     await advance(HOUR / 2);
     const settled = await all;
-    expect(fake.lookups).toBe(10);
+    expect(fake.lookups).toBe(30);
     expect(settled[0]).toEqual({ status: 'fulfilled', value: 'uid-090' });
-    const last = settled[10];
+    const last = settled[30];
     expect(last?.status === 'rejected' && last.reason).toBeInstanceOf(LookupRejectedError);
     expect(last?.status === 'rejected' && (last.reason as LookupRejectedError).code).toBe(
       'rate_limited',
@@ -328,11 +333,11 @@ describe('rolling limits', () => {
     const { channel, fake, advance } = await setup();
     const look = channel.lookup('0901');
     const sent = channel.send(command());
-    await advance(4_999);
+    await advance(GAP - 1);
     expect(fake.sendStarts).toHaveLength(0);
     await advance(1);
     await Promise.all([look, sent]);
-    expect(starts(fake)).toEqual([5_000]);
+    expect(starts(fake)).toEqual([GAP]);
   });
 });
 
@@ -341,6 +346,7 @@ describe('quota hooks for a restarted child', () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i);
     const { channel, fake, advance } = await setup({
       quota: { initial: { sends, bulk: [], lookups: [] } },
+      limits: { sendsPerHour: 20 },
     });
     const result = channel.send(command());
     await advance(1);
@@ -352,7 +358,8 @@ describe('quota hooks for a restarted child', () => {
   it('sends once the oldest restored send leaves the hour', async () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i);
     const quota = { initial: { sends, bulk: [], lookups: [] } };
-    const { channel, fake, advance } = await setup({ quota, limits: { maxWaitMs: HOUR } });
+    const limits = { sendsPerHour: 20, maxWaitMs: HOUR };
+    const { channel, fake, advance } = await setup({ quota, limits });
     const result = channel.send(command());
     await advance(HOUR);
     await expect(result).resolves.toMatchObject({ status: 'sent' });
@@ -364,11 +371,11 @@ describe('quota hooks for a restarted child', () => {
       quota: { initial: { sends: [START - 1_000], bulk: [], lookups: [] } },
     });
     const sent = channel.send(command());
-    await advance(4_999);
+    await advance(GAP - 1);
     expect(fake.sendStarts).toHaveLength(0);
     await advance(1);
     await sent;
-    expect(starts(fake)).toEqual([5_000]);
+    expect(starts(fake)).toEqual([GAP]);
   });
 
   it('reserves before each provider call and reports a pruned snapshot', async () => {
@@ -629,7 +636,7 @@ describe('limits and snapshots are checked at construction', () => {
   it.each([
     { sendsPerHour: 0 },
     { maxWaitMs: 3_000 },
-    { sendsPerHour: 21 },
+    { sendsPerHour: 1_001 },
     { minGapMs: 1_000 },
     { sendTimeoutMs: 3_000_000_000 },
   ])('refuses %o before the channel exists', (limits) => {
@@ -644,7 +651,8 @@ describe('limits and snapshots are checked at construction', () => {
     const create = vi.fn(() => new FakeChannel(time.deps.now));
     const sends = [START, Number.NaN, null as never];
     const quota = { initial: { sends, bulk: [], lookups: [] } };
-    const channel = createQueuedChannel(create, time.deps, { quota });
+    const limits = { sendsPerHour: 20 };
+    const channel = createQueuedChannel(create, time.deps, { quota, limits });
     expect(channel.quota()).toEqual({ sends: [START, START, START], bulk: [], lookups: [] });
   });
 });
@@ -653,7 +661,8 @@ describe('restored snapshots and mixed kinds', () => {
   it('sorts an unsorted snapshot, so the 21st send still waits for the oldest slot', async () => {
     const sends = Array.from({ length: 20 }, (_, i) => START - HOUR / 2 + 1_000 * i).reverse();
     const quota = { initial: { sends, bulk: [], lookups: [] } };
-    const { channel, fake, advance } = await setup({ quota, limits: { maxWaitMs: HOUR } });
+    const limits = { sendsPerHour: 20, maxWaitMs: HOUR };
+    const { channel, fake, advance } = await setup({ quota, limits });
     expect(channel.quota().sends).toEqual([...sends].sort((a, b) => a - b));
     const result = channel.send(command());
     await advance(HOUR);
@@ -665,6 +674,7 @@ describe('restored snapshots and mixed kinds', () => {
     const sends = Array.from({ length: 20 }, () => START + HOUR);
     const { channel, fake, advance } = await setup({
       quota: { initial: { sends, bulk: [], lookups: [] } },
+      limits: { sendsPerHour: 20 },
     });
     const result = channel.send(command());
     await advance(1);
@@ -674,8 +684,8 @@ describe('restored snapshots and mixed kinds', () => {
   });
 
   it('lets a send pass a lookup that waits for its own window', async () => {
-    // Ten lookups in the hour; the oldest expires 30 s from now.
-    const lookups = Array.from({ length: 10 }, (_, i) => START - HOUR + 30_000 + 1_000 * i);
+    // Thirty lookups in the hour; the oldest expires 30 s from now.
+    const lookups = Array.from({ length: 30 }, (_, i) => START - HOUR + 30_000 + 1_000 * i);
     const { channel, fake, advance } = await setup({
       quota: { initial: { sends: [], bulk: [], lookups } },
     });
@@ -787,9 +797,11 @@ describe('review round 2: exception safety, scope and result checks', () => {
 
   it('bounds the total time in queue: a campaign starved by manual sends fails rate_limited', async () => {
     const { channel, fake, advance } = await setup();
+    // Enough staff sends, one gap apart, to keep the campaign queued past maxWaitMs.
+    const n = DEFAULT_SEND_LIMITS.maxWaitMs / GAP;
     const sent = [channel.send(command('manual', 'm0'))];
     const campaign = channel.send(command('campaign', 'c'));
-    for (let i = 1; i <= 12; i++) sent.push(channel.send(command('manual', `m${i}`)));
+    for (let i = 1; i <= n; i++) sent.push(channel.send(command('manual', `m${i}`)));
     await advance(HOUR);
     await expect(campaign).resolves.toMatchObject({
       status: 'failed',
@@ -797,7 +809,7 @@ describe('review round 2: exception safety, scope and result checks', () => {
       retryable: true,
     });
     await Promise.all(sent);
-    expect(text(fake)).toEqual(Array.from({ length: 13 }, (_, i) => `m${i}`));
+    expect(text(fake)).toEqual(Array.from({ length: n + 1 }, (_, i) => `m${i}`));
     expect(starts(fake).at(-1)).toBe(60_000);
   });
 
@@ -852,58 +864,39 @@ describe("owner's fix round (20/10)", () => {
   const text = (fake: FakeChannel) =>
     fake.sendStarts.map((s) => (s.command.content as { text: string }).text);
 
-  describe('staff replies keep 30% of each send window (3a)', () => {
-    it('stops campaign + reminder at 14 an hour while staff can still send the other 6', async () => {
+  describe('staff replies first, no share and no general ceiling (A16)', () => {
+    it('sends 25 staff replies within 25 gaps, none rate_limited', async () => {
+      const { channel, fake, advance } = await setup({ random: 0.9999 });
+      const sent = Array.from({ length: 25 }, (_, i) => channel.send(command('manual', `m${i}`)));
+      await advance(25 * 3_000);
+      expect(fake.sendStarts).toHaveLength(25);
+      const results = await Promise.all(sent);
+      expect(results.filter((r) => r.status !== 'sent')).toEqual([]);
+    });
+
+    it('runs a staff reply right after the call in flight, ahead of 100 queued campaign sends', async () => {
       const { channel, fake, advance } = await setup();
-      for (let i = 0; i < 14; i++) {
-        const sent = channel.send(command(i % 2 ? 'reminder' : 'campaign', `b${i}`));
-        await advance(10_000);
-        await expect(sent).resolves.toMatchObject({ status: 'sent' });
-      }
-      // Both bulk lanes together used their 70%.
-      for (const p of ['campaign', 'reminder'] as const) {
-        const refused = channel.send(command(p));
-        await advance(10_000);
-        await expect(refused).resolves.toMatchObject({ error: 'rate_limited', retryable: true });
-      }
-      for (let i = 0; i < 6; i++) {
-        const sent = channel.send(command('manual', `m${i}`));
-        await advance(10_000);
-        await expect(sent).resolves.toMatchObject({ status: 'sent' });
-      }
-      // The full window is shared: the 21st send of the hour waits, whatever its lane.
-      const over = channel.send(command('manual'));
-      await advance(10_000);
-      await expect(over).resolves.toMatchObject({ error: 'rate_limited', retryable: true });
-      expect(fake.sendStarts).toHaveLength(20);
-      expect(channel.quota().bulk).toHaveLength(14);
-      expect(text(fake).slice(14)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5']);
-    });
-
-    it('lets a staff reply pass a campaign waiting on its share, then sends the campaign later', async () => {
-      const { channel, fake, advance } = await setup({ limits: { maxWaitMs: 2 * HOUR } });
-      const bulk = Array.from({ length: 15 }, (_, i) => channel.send(command('campaign', `c${i}`)));
-      await advance(120_000);
-      expect(fake.sendStarts).toHaveLength(14);
-      const reply = channel.send(command('manual', 'm'));
+      let release!: () => void;
+      fake.behaviour = (c) =>
+        fake.sendStarts.length === 1
+          ? new Promise((resolve) => (release = () => resolve(sentFor(c))))
+          : Promise.resolve(sentFor(c));
+      const bulk = Array.from({ length: 100 }, (_, i) =>
+        channel.send(command('campaign', `c${i}`)),
+      );
       await advance(1);
+      expect(text(fake)).toEqual(['c0']);
+      const reply = channel.send(command('manual', 'm'));
+      release();
+      await advance(GAP);
       await expect(reply).resolves.toMatchObject({ status: 'sent' });
-      expect(text(fake).at(-1)).toBe('m');
+      expect(text(fake)).toEqual(['c0', 'm']);
       await advance(HOUR);
-      await Promise.all(bulk);
-      expect(text(fake).at(-1)).toBe('c14');
-      expect(starts(fake).at(-1)).toBe(HOUR);
-    });
-
-    it('refuses limits that would leave bulk traffic 0 slots (no endless retry)', async () => {
-      await expect(setup({ limits: { sendsPerHour: 1 } })).rejects.toThrow(/at least 1 slot/);
-      const { channel, fake, advance } = await setup({ limits: { sendsPerHour: 2 } });
-      const campaign = channel.send(command('campaign'));
-      const reply = channel.send(command('manual'));
-      await advance(HOUR);
-      await expect(campaign).resolves.toMatchObject({ status: 'sent' });
-      await expect(reply).resolves.toMatchObject({ status: 'sent' });
-      expect(fake.sendStarts).toHaveLength(2);
+      const results = await Promise.all(bulk);
+      // Campaign sends wait their turn; one that waits past maxWaitMs is only retryable.
+      for (const r of results.filter((x) => x.status !== 'sent')) {
+        expect(r).toMatchObject({ error: 'rate_limited', retryable: true });
+      }
     });
   });
 
@@ -912,10 +905,10 @@ describe("owner's fix round (20/10)", () => {
       const { channel, fake, advance } = await setup();
       const found = Array.from({ length: 8 }, (_, i) => channel.lookup(`090${i}`));
       const reply = channel.send(command('manual', 'reply'));
-      await advance(5_000);
+      await advance(GAP);
       // Only the lookup already running went first; the reply took the next gap.
       await expect(reply).resolves.toMatchObject({ status: 'sent' });
-      expect(starts(fake)).toEqual([5_000]);
+      expect(starts(fake)).toEqual([GAP]);
       expect(fake.lookups).toBe(1);
       await advance(HOUR);
       await Promise.all(found);
@@ -927,6 +920,7 @@ describe("owner's fix round (20/10)", () => {
       const sends = Array.from({ length: 20 }, (_, i) => START - HOUR + 3_000 + 1_000 * i);
       const { channel, fake, advance } = await setup({
         quota: { initial: { sends, bulk: [], lookups: [] } },
+        limits: { sendsPerHour: 20 },
       });
       const reply = channel.send(command('manual', 'reply'));
       const found = channel.lookup('0901');
@@ -946,12 +940,12 @@ describe("owner's fix round (20/10)", () => {
         channel.send(command('campaign', 'c1')),
       ];
       const found = channel.lookup('0901');
-      await advance(5_000);
+      await advance(GAP);
       await expect(found).resolves.toBe('uid-0901');
       expect(text(fake)).toEqual(['c0']);
       await advance(HOUR);
       await Promise.all(sent);
-      expect(starts(fake)).toEqual([0, 10_000]);
+      expect(starts(fake)).toEqual([0, 2 * GAP]);
     });
   });
 
@@ -1115,14 +1109,14 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
   const LONGEST_GAP = DEFAULT_SEND_LIMITS.minGapMs + DEFAULT_SEND_LIMITS.jitterMs - 1;
 
   describe('staff sends are never refused for queueing, only by a ceiling', () => {
-    it('sends a burst of 12 staff lines in order, although it outlasts maxWaitMs', async () => {
+    it('sends a burst of 25 staff lines in order, although it outlasts maxWaitMs', async () => {
       const { channel, fake, advance } = await setup({ random: 0.9999 });
-      const sent = Array.from({ length: 12 }, (_, i) => channel.send(command('manual', `m${i}`)));
+      const sent = Array.from({ length: 25 }, (_, i) => channel.send(command('manual', `m${i}`)));
       await advance(HOUR);
       const results = await Promise.all(sent);
       expect(results.every((r) => r.status === 'sent')).toBe(true);
-      expect(text(fake)).toEqual(Array.from({ length: 12 }, (_, i) => `m${i}`));
-      expect(starts(fake).at(-1)).toBe(11 * LONGEST_GAP);
+      expect(text(fake)).toEqual(Array.from({ length: 25 }, (_, i) => `m${i}`));
+      expect(starts(fake).at(-1)).toBe(24 * LONGEST_GAP);
       expect(starts(fake).at(-1)).toBeGreaterThan(DEFAULT_SEND_LIMITS.maxWaitMs);
     });
 
@@ -1131,6 +1125,7 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
       const sends = Array.from({ length: 14 }, (_, i) => START - 10 * 60_000 + i);
       const { channel, fake, advance } = await setup({
         quota: { initial: { sends, bulk: [], lookups: [] } },
+        limits: { sendsPerHour: 20 },
       });
       const sent = Array.from({ length: 10 }, (_, i) => channel.send(command('manual', `m${i}`)));
       await advance(10 * 60_000);
@@ -1145,7 +1140,8 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
 
     it('still bounds campaign and lookup waits by maxWaitMs', async () => {
       const { channel, fake, advance } = await setup();
-      const bulk = Array.from({ length: 14 }, (_, i) => channel.send(command('campaign', `c${i}`)));
+      // More campaign sends than fit, one gap apart, into maxWaitMs.
+      const bulk = Array.from({ length: 40 }, (_, i) => channel.send(command('campaign', `c${i}`)));
       const found = channel.lookup('0901').catch((e: unknown) => e);
       await advance(HOUR);
       const results = await Promise.all(bulk);
@@ -1290,7 +1286,11 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
 
   it('reports a start() refused by the windows as rate_limited, uncounted and released', async () => {
     const release = vi.fn();
-    const { channel, fake, advance } = await setup({ quota: { reserve: vi.fn(), release } });
+    // A re-imposed ceiling keeps every counted start in the snapshot (A16 keeps only the newest).
+    const { channel, fake, advance } = await setup({
+      quota: { reserve: vi.fn(), release },
+      limits: { sendsPerHour: 20 },
+    });
     refuseStarts.next = 1;
     const first = command();
     const refused = channel.send(first);
@@ -1332,7 +1332,8 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
     expect(ok).toMatchObject({ status: 'sent', externalEventId: 'fake-msg-1' });
     expect(found).toBe('uid-0901');
     expect(shared.sent).toHaveLength(2);
-    expect(channel.quota().sends).toEqual([START, START + DEFAULT_SEND_LIMITS.minGapMs]);
+    // A16: no send window, so the snapshot keeps the newest send only.
+    expect(channel.quota().sends).toEqual([START + DEFAULT_SEND_LIMITS.minGapMs]);
   });
 });
 
@@ -1470,27 +1471,27 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
   });
 
   it('wakes for a staff send even when the injected sleep ignores its abort signal', async () => {
-    const { channel, fake, deps, advance } = await setup({ limits: { sendsPerHour: 10 } });
+    // The lookup hour is full (30 restored); its oldest frees 50 s from now.
+    const lookups = Array.from({ length: 30 }, (_, i) => START - HOUR + 50_000 + i);
+    const { channel, fake, deps, advance } = await setup({
+      quota: { initial: { sends: [], bulk: [], lookups } },
+    });
     // Window sleeps only end on time: the wake must not depend on the sleep honouring the signal.
     const sleep = deps.sleep;
     deps.sleep = (ms, signal) =>
       ms === DEFAULT_SEND_LIMITS.sendTimeoutMs ? sleep(ms, signal) : sleep(ms);
-    // Use up the campaign share (7 of 10); 50 s before the first slot frees, one more campaign
-    // makes the pump sleep those 50 s on a sleep that a wake cannot cut short.
-    const bulk = Array.from({ length: 7 }, (_, i) => channel.send(command('campaign', `c${i}`)));
-    await advance(60_000);
-    await Promise.all(bulk);
-    await advance(HOUR - 60_000 - 50_000);
-    const late = channel.send(command('campaign', 'late'));
+    // One queued lookup makes the pump sleep those 50 s on a sleep a wake cannot cut short.
+    const late = channel.lookup('0901');
     await advance(1);
-    expect(fake.sendStarts).toHaveLength(7);
+    expect(fake.lookups).toBe(0);
     const staff = channel.send(command('manual', 'staff'));
     await advance(1);
     await expect(staff).resolves.toMatchObject({ status: 'sent' });
-    expect(texts(fake)).toHaveLength(8);
-    expect(texts(fake).at(-1)).toBe('staff');
+    expect(texts(fake)).toEqual(['staff']);
+    expect(fake.lookups).toBe(0);
     await advance(60_000);
-    await expect(late).resolves.toMatchObject({ status: 'sent' });
+    await expect(late).resolves.toBe('uid-0901');
+    expect(fake.lookups).toBe(1);
   });
 
   it('keeps the lane going after a refused start, with no gap owed', async () => {

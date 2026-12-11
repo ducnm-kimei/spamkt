@@ -134,7 +134,7 @@ export class DevQuotaStore {
   /** Per account with an operation pending: the tail of its operations (never rejects). */
   readonly #tails = new Map<string, Promise<void>>();
 
-  /** `limits`: the resolved limits the children run with (never changed here, Q-01). */
+  /** `limits`: the resolved limits the children run with (never changed here). */
   constructor(dataDir: string, limits: SendLimits, options: Options = {}) {
     this.#dir = join(dataDir, 'quota');
     this.#limits = limits;
