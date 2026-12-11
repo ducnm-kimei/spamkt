@@ -446,6 +446,9 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'attachments.thumbnail_key', privileges: 'UPDATE' },
         { col: 'attachments.updated_at', privileges: 'UPDATE' },
         { col: 'attachments.width', privileges: 'UPDATE' },
+        // S15-02a, migration 0092: the default flag of an account-branch link.
+        { col: 'channel_account_branches.is_default', privileges: 'UPDATE' },
+        { col: 'channel_account_branches.updated_at', privileges: 'UPDATE' },
         // S2-03, migration 0032: projected account reads; server-stamped status events.
         { col: 'channel_account_status_events.at', privileges: 'INSERT' },
         { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },

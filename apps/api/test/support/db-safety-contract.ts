@@ -123,6 +123,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S15-02a, 0092 (ADR 0003 M1)
+    'public.channel_account_branches': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['is_default', 'updated_at'] },
+    },
 
     // S2-05a, migration 0034: append-only; created_at is server-stamped.
     // Rows are removed only by dropping expired partitions in S2-10.
@@ -1310,7 +1315,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // subscriptions change only through the approved SECURITY DEFINER functions (DEFINER_FUNCTIONS).
   // Nothing on branches, keys, audit or outbox, nor on users, user_credentials, roles,
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
-  // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
+  // otp_challenges, channel_accounts, channel_account_status_events, channel_account_branches,
+  // channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
   // message_keys, attachments, customer_assignee_events, conversation_response_events,
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,

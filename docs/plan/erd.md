@@ -318,7 +318,7 @@ Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER`
 
 | Bảng | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
 | --- | --- | --- | --- | --- | --- |
-| `channel_account_branches` (S15-02) | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `is_default`, `updated_at` | không | không | M1: danh sách Zalo n–n của cơ sở, Zalo mặc định; `gateway_list_channel_accounts()` và `platform_channel_health` không đổi (M2) |
+| `channel_account_branches` (S15-02, migration 0092) | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `is_default`, `updated_at` | không | không | M1: danh sách Zalo n–n của cơ sở, Zalo mặc định; `gateway_list_channel_accounts()` và `platform_channel_health` không đổi (M2). Ba trigger `SECURITY INVOKER` (`search_path` cố định, không cấp `EXECUTE`): `branch_link` (AFTER INSERT trên `channel_accounts`), `unset_default` (AFTER UPDATE OF `lifecycle` `active` → `removed` trên `channel_accounts`), `default_guard` (BEFORE INSERT/UPDATE OF `is_default` khi bật cờ; tài khoản không `active` → 23514 `CHANNEL_DEFAULT_NOT_ACTIVE`) |
 | `campaign_channel_accounts` (S15-08) | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | M11: Zalo đã chọn của campaign; thay bộ = DELETE + INSERT |
 | `customer_global_ids` (S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `customer_id`, `updated_at` (chỉ dùng khi gộp); không DELETE | không | không | M13: không log, không DTO; audit/outbox chỉ id/enum |
 | `zalo_profile_lookups` (S15-09, S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `attempts`, `next_attempt_at`, `last_error`, `updated_at`; không DELETE | không | không | M14: hàng tra hồ sơ bền; worker lõi gọi gateway `getUserInfo`, gateway không ghi bảng |
@@ -678,7 +678,7 @@ Brief §3, §4, §6; ADR 0001; US-CH-01…07, US-ADM-07. Mọi bảng tenant: EN
 | `created_by` | uuid | FK `(tenant_id, created_by)` → `users` (Chủ sở hữu kết nối) |
 | `created_at`, `updated_at` | timestamptz | |
 
-Index: `(tenant_id, branch_id) WHERE lifecycle = 'active'` (đếm giới hạn mỗi cơ sở: cấu hình `CHANNEL_ACCOUNTS_PER_BRANCH`, mặc định 1, kiểm ở service dưới khóa theo cơ sở, không cứng hóa trong schema), `(tenant_id, created_by)`. Không xóa dòng: gỡ = `removed` (hội thoại, tin cũ còn tham chiếu). S15: giới hạn vẫn đếm theo cơ sở tạo (M2).
+Index: `(tenant_id, branch_id) WHERE lifecycle = 'active'` (đếm giới hạn mỗi cơ sở: cấu hình `CHANNEL_ACCOUNTS_PER_BRANCH`, mặc định 1, kiểm ở service dưới khóa theo cơ sở, không cứng hóa trong schema), `(tenant_id, created_by)`. Không xóa dòng: gỡ = `removed` (hội thoại, tin cũ còn tham chiếu). S15: giới hạn vẫn đếm theo cơ sở tạo (M2). Trigger S15-02a (migration 0092, mục 19): `branch_link` (AFTER INSERT) nối cơ sở tạo vào `channel_account_branches`; `unset_default` (AFTER UPDATE OF `lifecycle`, `active` → `removed`) xóa cờ mặc định của tài khoản, giữ dòng nối. Dòng nối không tính vào `branch_quota`/`used_branches`.
 
 ### `channel_account_status_events` (S2-03, append-only)
 
@@ -2410,7 +2410,7 @@ Ca nghiệm thu DB/API tương lai: đủ quyền/scope → OK; thiếu quyền 
 
 ## 19. Nhiều cơ sở (thiết kế S15-01, ADR 0003)
 
-Thiết kế, chưa có migration; nguồn: ADR 0003 mục Quyết định (M1–M23), quyết định 81–88, quyền ở mục 2.5 và `permissions.md` §7.13. Quy ước như mục 18: `tenant_id uuid not null`, `created_at`/`updated_at timestamptz not null default now()`, FK tổng hợp bắt đầu bằng `tenant_id` trỏ `(tenant_id, id)` của bảng cha; mỗi bảng ENABLE + FORCE ROW LEVEL SECURITY + policy `tenant_isolation` (USING + WITH CHECK theo `current_setting('app.tenant_id')`) + GRANT theo cột trong cùng migration; không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`; `spa_gateway`, `spa_platform`, `spa_relay` không quyền nào (test catalog âm từng bảng). `uid`, `globalId`, SĐT không vào log, DTO, audit hay outbox: chỉ id và enum.
+Thiết kế, chưa có migration trừ `channel_account_branches` (0092); nguồn: ADR 0003 mục Quyết định (M1–M23), quyết định 81–88, quyền ở mục 2.5 và `permissions.md` §7.13. Quy ước như mục 18: `tenant_id uuid not null`, `created_at`/`updated_at timestamptz not null default now()`, FK tổng hợp bắt đầu bằng `tenant_id` trỏ `(tenant_id, id)` của bảng cha; mỗi bảng ENABLE + FORCE ROW LEVEL SECURITY + policy `tenant_isolation` (USING + WITH CHECK theo `current_setting('app.tenant_id')`) + GRANT theo cột trong cùng migration; không cấp `TRUNCATE`, `REFERENCES`, `TRIGGER`; `spa_gateway`, `spa_platform`, `spa_relay` không quyền nào (test catalog âm từng bảng). `uid`, `globalId`, SĐT không vào log, DTO, audit hay outbox: chỉ id và enum.
 
 ### `channel_account_branches` (S15-02)
 
@@ -2423,7 +2423,7 @@ Thiết kế, chưa có migration; nguồn: ADR 0003 mục Quyết định (M1�
 | `created_by` | uuid null | FK `(tenant_id, created_by)` → `users (tenant_id, id)`; null ở dòng backfill |
 | `created_at`, `updated_at` | timestamptz not null | |
 
-RLS ENABLE + FORCE + `tenant_isolation`. Backfill trong migration: mỗi `channel_accounts` (kể cả `removed`, để lịch sử vẫn hiện cho đúng cơ sở) một dòng `(id, branch_id)`; `is_default = true` cho tài khoản `active` tạo sớm nhất của mỗi cơ sở. Service kiểm: tài khoản `active` luôn có ≥ 1 cơ sở (409 `CHANNEL_ACCOUNT_NEEDS_BRANCH`); mặc định phải là tài khoản `active` có trong danh sách của cơ sở đó (422); sửa danh sách ghi audit `channel_account.branches_changed` (chỉ id, cờ mặc định) cùng transaction (M9).
+RLS ENABLE + FORCE + `tenant_isolation` (migration 0092, S15-02a). Backfill trong migration: mỗi `channel_accounts` (kể cả `removed`, để lịch sử vẫn hiện cho đúng cơ sở) một dòng `(id, branch_id)`; `is_default = true` cho tài khoản `active` tạo sớm nhất (`created_at`, rồi `id`) của mỗi cơ sở chưa có mặc định. Tập tenant của backfill (FORCE RLS áp cả `spa_migrator`): `tenant_domains.tenant_id` ∪ `platform_channel_health.account_tenant_id` ∪ id demo cố định; đặt `app.tenant_id` từng tenant rồi trả lại giá trị cũ; chạy lại không đổi gì (`ON CONFLICT DO NOTHING`, chỉ đặt mặc định khi cơ sở chưa có). Kết nối Zalo tự nối cơ sở tạo (trigger `branch_link` trên `channel_accounts`, `created_by` chép từ tài khoản), là mặc định khi cơ sở chưa có mặc định và tài khoản `active`; gỡ tài khoản xóa cờ mặc định, giữ dòng (trigger `unset_default`, không tự chọn mặc định mới); bật cờ cho tài khoản không `active` → 23514 `CHANNEL_DEFAULT_NOT_ACTIVE` (trigger `default_guard`). Thứ tự khóa của bên ghi danh sách (S15-03): `branches` `FOR NO KEY UPDATE`, rồi `channel_accounts`, rồi dòng nối. Service kiểm: tài khoản `active` luôn có ≥ 1 cơ sở (409 `CHANNEL_ACCOUNT_NEEDS_BRANCH`); mặc định phải là tài khoản `active` có trong danh sách của cơ sở đó (422); sửa danh sách ghi audit `channel_account.branches_changed` (chỉ id, cờ mặc định) cùng transaction (M9).
 
 ### `campaign_channel_accounts` (S15-08)
 
@@ -2510,4 +2510,4 @@ UID u trên tài khoản A, `globalId` g, SĐT p nếu Zalo trả; chủ(x) = h�
 
 "Sạch" kiểm lại trong transaction gộp, dưới khóa: `provisional`, đúng 1 định danh, không `appointments`, `customer_notes`, `consents`, `customer_clinical_*`, `customer_packages` (khi bảng đã có, S13), `customer_accounts` (app khách), người phụ trách gán tay (M15).
 
-Số migration kiểm trên `origin/dev` khi viết (mới nhất hiện tại: 0091).
+Số migration kiểm trên `origin/dev` khi viết (mới nhất hiện tại: 0092).

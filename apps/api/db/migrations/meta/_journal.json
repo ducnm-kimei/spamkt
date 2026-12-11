@@ -645,6 +645,13 @@
       "when": 1794240000012,
       "tag": "0091_s16_booking_defaults_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1794240000013,
+      "tag": "0092_s15_channel_account_branches",
+      "breakpoints": true
     }
   ]
 }
