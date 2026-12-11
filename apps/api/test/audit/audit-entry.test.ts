@@ -84,6 +84,7 @@ describe('audit action catalogue', () => {
       'channel.connected',
       'channel.removed',
       'channel.rescanned',
+      'channel_account.branches_changed', // S15-03b
       'conversation.deleted',
       'conversation.phone_viewed',
       'customer.assignee_added',

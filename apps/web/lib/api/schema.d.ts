@@ -1077,11 +1077,45 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List active channel accounts (owner only). */
+    /** List the active channel accounts in the caller's channel.connect scope. */
     get: operations['listChannelAccounts'];
     put?: never;
-    /** Connect Zalo for a branch (owner only). */
+    /** Connect Zalo for a branch in the caller's channel.connect scope. */
     post: operations['connectChannelAccount'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/channel-accounts/branch-links': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List the branch lists (ids, default flag) of the active accounts in the caller's channel.connect scope. */
+    get: operations['listChannelBranchLinks'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/channel-accounts/branch-links/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Replace the active Zalo accounts of a branch and its default (channel.connect chain-wide). */
+    put: operations['updateChannelBranchLinks'];
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -1132,7 +1166,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /** Remove an account, keeping history (owner only). */
+    /** Remove an account, keeping history (in scope; an account shared by several branches needs all). */
     delete: operations['removeChannelAccount'];
     options?: never;
     head?: never;
@@ -1146,7 +1180,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Read the expiring QR (owner only). */
+    /** Read the expiring QR of an account linked to a branch in the caller's scope. */
     get: operations['getChannelAccountQr'];
     put?: never;
     post?: never;
@@ -1165,7 +1199,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Request another QR (owner only). */
+    /** Request another QR of an account linked to a branch in the caller's scope. */
     post: operations['rescanChannelAccount'];
     delete?: never;
     options?: never;
@@ -4878,6 +4912,11 @@ export interface components {
     CancelTimeOffDto: {
       version: number;
     };
+    ChannelAccountBranchLinksDto: {
+      branches: components['schemas']['ChannelBranchLinkDto'][];
+      /** Format: uuid */
+      channelAccountId: string;
+    };
     ChannelAccountCreateDto: {
       /** Format: uuid */
       branchId: string;
@@ -4924,6 +4963,28 @@ export interface components {
     };
     ChannelAccountRescanDto: {
       confirm?: boolean;
+    };
+    ChannelBranchLinkDto: {
+      /** Format: uuid */
+      branchId: string;
+      isDefault: boolean;
+    };
+    ChannelBranchLinksDto: {
+      items: components['schemas']['ChannelAccountBranchLinksDto'][];
+      /** Format: uuid */
+      nextCursor: string | null;
+    };
+    ChannelBranchLinksUpdateDto: {
+      /** Format: uuid */
+      branchId: string;
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
+    };
+    ChannelBranchLinksUpdateRequestDto: {
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
     };
     ChannelHealthItemDto: {
       /** Format: uuid */
@@ -14792,6 +14853,178 @@ export interface operations {
       };
     };
   };
+  listChannelBranchLinks: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ChannelBranchLinksDto'];
+        };
+      };
+      /** @description Invalid query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing channel.connect (PERMISSION_DENIED). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateChannelBranchLinks: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ChannelBranchLinksUpdateRequestDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ChannelBranchLinksUpdateDto'];
+        };
+      };
+      /** @description Invalid id or body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing channel.connect, or not chain-wide (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch or a listed account not visible (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived (BRANCH_ARCHIVED) or an account would lose its last branch (CHANNEL_ACCOUNT_NEEDS_BRANCH). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Default not among the listed accounts (CHANNEL_DEFAULT_INVALID). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getChannelAccountHealth: {
     parameters: {
       query?: {
@@ -14973,7 +15206,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing channel.connect (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing channel.connect, or a shared account without the chain-wide scope (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;

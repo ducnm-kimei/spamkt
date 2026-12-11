@@ -5,9 +5,24 @@
 // from the route's own metadata (@RequirePermission / @Authenticated / @Public) and permissions.md.
 import { createECDH, randomBytes, randomInt } from 'node:crypto';
 import { NOTIFICATION_SETTINGS_DEFAULTS } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import { withTenant } from '../../src/platform/db/index.js';
 import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
 import { addBranch, branchOf, PASSWORD } from './permission-world.js';
+
+/** S15-03b: the active accounts linked to `branchId` (ascending ids), read as spa_app. */
+async function activeAccountsOfBranch(tenantId: string, branchId: string): Promise<string[]> {
+  const result = await withTenant(tenantId, (tx) =>
+    tx.execute<{ id: string }>(sql`
+      SELECT l.channel_account_id AS id FROM channel_account_branches l
+      JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
+      WHERE l.branch_id = ${branchId} AND a.lifecycle = 'active'
+      ORDER BY l.channel_account_id
+    `),
+  );
+  return result.rows.map((row) => row.id);
+}
 
 /** What `:id` of the route names. `none`: no id; `user`/`userSession`: a staff member (and one of
  * their sessions); `branch`, `role`: those records; `mySession`: a session of the caller. */
@@ -189,6 +204,20 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ confirm: true }),
   },
   'DELETE /channel-accounts/:id': { kind: 'channelAccount' },
+  // S15-03b (ADR 0003 M9): the list is scoped (none: an empty page); the edit needs `all`. The
+  // permitted PUT re-sends the branch's current active accounts (a no-op, no account loses its
+  // last branch); the four cases with real changes: test/channel/channel-branch-links-http.test.ts.
+  'GET /channel-accounts/branch-links': { kind: 'none' },
+  'PUT /channel-accounts/branch-links/:id': {
+    kind: 'branch',
+    scopeAll: true,
+    body: async ({ tenant, target }) => ({
+      // No target: a call refused before any lookup (401/403), the body is never read.
+      channelAccountIds:
+        target === undefined ? [] : await activeAccountsOfBranch(tenant.tenantId, target.id),
+      defaultChannelAccountId: null,
+    }),
+  },
   // S4-09a: the decorator checks appointment.create; the service also requires chat.send.
   // Real conversation/customer/branch scopes and successful sends: booking-link-http.test.ts.
   'POST /conversations/:id/booking-link': {

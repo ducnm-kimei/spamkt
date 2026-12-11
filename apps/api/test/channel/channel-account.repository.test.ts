@@ -37,6 +37,11 @@ async function fixture() {
   return { tenantId, branchId, createdBy, kind: 'zalo_personal' as const };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+/** S15-03b: the owner's channel.connect access (`all`); scoped cases: the branches repository test. */
+const ownerAccess = (a: Fixture) => ({
+  userId: a.createdBy,
+  scope: { all: true, branchIds: [], assigned: false, own: false },
+});
 const create = (a: Fixture, limit = 1) =>
   withTenant(a.tenantId, (tx) => createChannelAccount(tx, a, limit));
 const remove = (a: Fixture, id: string) =>
@@ -227,11 +232,13 @@ describe('channel account lifecycle helpers', () => {
     const foreign = await create(b);
     if (!first.ok || !removed.ok || !second.ok || !foreign.ok) throw new Error('fixture refused');
     await remove(a, removed.id);
-    const page = await withTenant(a.tenantId, (tx) => listChannelAccounts(tx, { limit: 1 }));
+    const page = await withTenant(a.tenantId, (tx) =>
+      listChannelAccounts(tx, ownerAccess(a), { limit: 1 }),
+    );
     expect(page.items.map((item) => item.id)).toEqual([first.id]);
     expect(page.nextCursor).toBe(first.id);
     const next = await withTenant(a.tenantId, (tx) =>
-      listChannelAccounts(tx, {
+      listChannelAccounts(tx, ownerAccess(a), {
         limit: 1,
         cursor: page.nextCursor!,
       }),
@@ -243,7 +250,7 @@ describe('channel account lifecycle helpers', () => {
       expect(item).not.toHaveProperty('selfUid');
     }
     const filtered = await withTenant(a.tenantId, (tx) =>
-      listChannelAccounts(tx, {
+      listChannelAccounts(tx, ownerAccess(a), {
         limit: 50,
         branchId: secondBranch,
       }),

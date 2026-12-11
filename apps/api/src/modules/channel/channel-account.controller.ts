@@ -1,4 +1,6 @@
-// S2-11: owner-only; guard returns 403 before any read; other tenant/missing/removed → 404.
+// S2-11, S15-03b (ADR 0003 M9): channel.connect; guard returns 403 before any read; a branch or
+// account outside the caller's scope (its branch list), other tenant, missing, removed → 404.
+// Branch-list edits need `all` (403 otherwise).
 // no-store everywhere (including errors via HTTP middleware); QR images are never logged.
 import {
   Body,
@@ -10,6 +12,7 @@ import {
   Inject,
   Param,
   Post,
+  Put,
   Query,
   Req,
 } from '@nestjs/common';
@@ -31,6 +34,8 @@ import {
   CHANNEL_ACCOUNT_DESIRED_STATES,
   CHANNEL_ACCOUNT_LIST_DEFAULT_LIMIT,
   CHANNEL_ACCOUNT_LIST_MAX_LIMIT,
+  CHANNEL_ACCOUNT_BRANCHES_MAX,
+  CHANNEL_BRANCH_LINKS_MAX_ACCOUNTS,
   CHANNEL_KINDS,
   SESSION_STATES,
   MAX_ZALO_QR_IMAGE_CHARS,
@@ -40,12 +45,19 @@ import {
   type ChannelAccountCreateRequest,
   type ChannelAccountRescanRequest,
   type ChannelAccountQr,
+  type ChannelBranchLinks,
+  type ChannelBranchLinksUpdate,
+  type ChannelBranchLinksUpdateRequest,
   channelAccountSchema,
   channelAccountListSchema,
   channelAccountListQuerySchema,
   channelAccountCreateRequestSchema,
   channelAccountRescanRequestSchema,
   channelAccountQrSchema,
+  channelBranchLinksQuerySchema,
+  channelBranchLinksSchema,
+  channelBranchLinksUpdateRequestSchema,
+  channelBranchLinksUpdateSchema,
 } from '@spamkt/shared';
 import type { Request } from 'express';
 import { AppException } from '../../platform/errors/problem.filter.js';
@@ -54,6 +66,7 @@ import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { RequirePermission } from '../../platform/security/route-access.js';
 import { principalOf } from '../auth/auth.guard.js';
 import { auditContextOf } from '../auth/me-sessions.controller.js';
+import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { ChannelAccountService } from './channel-account.service.js';
 
 class ChannelAccountDto implements ChannelAccount {
@@ -108,6 +121,46 @@ class ChannelAccountQrDto implements ChannelAccountQr {
   @ApiProperty({ type: ChannelAccountQrImageDto, nullable: true })
   qr!: ChannelAccountQrImageDto | null;
 }
+class ChannelBranchLinkDto {
+  @ApiProperty({ format: 'uuid' })
+  branchId!: string;
+  @ApiProperty({ type: Boolean })
+  isDefault!: boolean;
+}
+class ChannelAccountBranchLinksDto {
+  @ApiProperty({ format: 'uuid' })
+  channelAccountId!: string;
+  @ApiProperty({ type: [ChannelBranchLinkDto], maxItems: CHANNEL_ACCOUNT_BRANCHES_MAX })
+  branches!: ChannelBranchLinkDto[];
+}
+class ChannelBranchLinksDto implements ChannelBranchLinks {
+  @ApiProperty({
+    type: [ChannelAccountBranchLinksDto],
+    maxItems: CHANNEL_BRANCH_LINKS_MAX_ACCOUNTS,
+  })
+  items!: ChannelAccountBranchLinksDto[];
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
+  nextCursor!: string | null;
+}
+class ChannelBranchLinksUpdateRequestDto implements ChannelBranchLinksUpdateRequest {
+  @ApiProperty({
+    type: [String],
+    format: 'uuid',
+    maxItems: CHANNEL_BRANCH_LINKS_MAX_ACCOUNTS,
+    uniqueItems: true,
+  })
+  channelAccountIds!: string[];
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
+  defaultChannelAccountId!: string | null;
+}
+class ChannelBranchLinksUpdateDto implements ChannelBranchLinksUpdate {
+  @ApiProperty({ format: 'uuid' })
+  branchId!: string;
+  @ApiProperty({ type: [String], format: 'uuid', maxItems: CHANNEL_BRANCH_LINKS_MAX_ACCOUNTS })
+  channelAccountIds!: string[];
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
+  defaultChannelAccountId!: string | null;
+}
 export const CHANNEL_ACCOUNT_MODELS = {
   ChannelAccountDto,
   ChannelAccountListDto,
@@ -115,6 +168,11 @@ export const CHANNEL_ACCOUNT_MODELS = {
   ChannelAccountRescanDto,
   ChannelAccountQrImageDto,
   ChannelAccountQrDto,
+  ChannelBranchLinkDto,
+  ChannelAccountBranchLinksDto,
+  ChannelBranchLinksDto,
+  ChannelBranchLinksUpdateRequestDto,
+  ChannelBranchLinksUpdateDto,
 };
 function actorOf(req: Request) {
   const principal = principalOf(req);
@@ -144,7 +202,7 @@ export class ChannelAccountController {
   })
   @ApiOperation({
     operationId: 'listChannelAccounts',
-    summary: 'List active channel accounts (owner only).',
+    summary: "List the active channel accounts in the caller's channel.connect scope.",
   })
   @ApiOkResponse({ type: ChannelAccountListDto })
   @ApiProblemResponse(400, `Invalid query (${API_ERROR_CODES.BAD_REQUEST}).`)
@@ -154,7 +212,90 @@ export class ChannelAccountController {
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     return channelAccountListSchema.parse(
       await guarded(
-        this.accounts.list(actorOf(req), { ...parsed.data, limit: String(parsed.data.limit) }),
+        this.accounts.list(actorOf(req), scopeAccessOf(req, 'channel.connect'), {
+          ...parsed.data,
+          limit: String(parsed.data.limit),
+        }),
+      ),
+    );
+  }
+
+  // Before the `:id` routes, so `branch-links` is never read as an account id.
+  @Get('branch-links')
+  @RequirePermission('channel.connect')
+  @Header('Cache-Control', 'no-store')
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', format: 'uuid' } })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    schema: {
+      type: 'integer',
+      minimum: 1,
+      maximum: CHANNEL_ACCOUNT_LIST_MAX_LIMIT,
+      default: CHANNEL_ACCOUNT_LIST_DEFAULT_LIMIT,
+    },
+  })
+  @ApiOperation({
+    operationId: 'listChannelBranchLinks',
+    summary:
+      "List the branch lists (ids, default flag) of the active accounts in the caller's channel.connect scope.",
+  })
+  @ApiOkResponse({ type: ChannelBranchLinksDto })
+  @ApiProblemResponse(400, `Invalid query (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(403, 'Missing channel.connect (PERMISSION_DENIED).')
+  async branchLinks(@Req() req: Request, @Query() query: unknown): Promise<ChannelBranchLinks> {
+    const parsed = channelBranchLinksQuerySchema.safeParse(query);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    return channelBranchLinksSchema.parse(
+      await guarded(
+        this.accounts.branchLinks(actorOf(req), scopeAccessOf(req, 'channel.connect'), {
+          ...parsed.data,
+          limit: String(parsed.data.limit),
+        }),
+      ),
+    );
+  }
+
+  @Put('branch-links/:id')
+  @HttpCode(200)
+  @RequirePermission('channel.connect')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'updateChannelBranchLinks',
+    summary:
+      'Replace the active Zalo accounts of a branch and its default (channel.connect chain-wide).',
+  })
+  @ApiBody({ type: ChannelBranchLinksUpdateRequestDto })
+  @ApiOkResponse({ type: ChannelBranchLinksUpdateDto })
+  @ApiProblemResponse(400, `Invalid id or body (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(403, 'Missing channel.connect, or not chain-wide (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, `Branch or a listed account not visible (${API_ERROR_CODES.NOT_FOUND}).`)
+  @ApiProblemResponse(
+    409,
+    `Branch archived (${BRANCH_ERROR_CODES.BRANCH_ARCHIVED}) or an account would lose its last branch (${CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_ACCOUNT_NEEDS_BRANCH}).`,
+  )
+  @ApiProblemResponse(
+    422,
+    `Default not among the listed accounts (${CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_DEFAULT_INVALID}).`,
+  )
+  async updateBranchLinks(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<ChannelBranchLinksUpdate> {
+    const access = scopeAccessOf(req, 'channel.connect');
+    const branchId = uuidParam(id);
+    const parsed = channelBranchLinksUpdateRequestSchema.safeParse(body);
+    if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    return channelBranchLinksUpdateSchema.parse(
+      await guarded(
+        this.accounts.updateBranchLinks(
+          actorOf(req),
+          access,
+          branchId,
+          parsed.data,
+          auditContextOf(req),
+        ),
       ),
     );
   }
@@ -164,7 +305,7 @@ export class ChannelAccountController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     operationId: 'connectChannelAccount',
-    summary: 'Connect Zalo for a branch (owner only).',
+    summary: "Connect Zalo for a branch in the caller's channel.connect scope.",
   })
   @ApiBody({ type: ChannelAccountCreateDto })
   @ApiCreatedResponse({ type: ChannelAccountDto })
@@ -179,7 +320,14 @@ export class ChannelAccountController {
     const parsed = channelAccountCreateRequestSchema.safeParse(body);
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     return channelAccountSchema.parse(
-      await guarded(this.accounts.connect(actorOf(req), parsed.data, auditContextOf(req))),
+      await guarded(
+        this.accounts.connect(
+          actorOf(req),
+          scopeAccessOf(req, 'channel.connect'),
+          parsed.data,
+          auditContextOf(req),
+        ),
+      ),
     );
   }
 
@@ -188,7 +336,7 @@ export class ChannelAccountController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     operationId: 'getChannelAccountQr',
-    summary: 'Read the expiring QR (owner only).',
+    summary: "Read the expiring QR of an account linked to a branch in the caller's scope.",
   })
   @ApiOkResponse({ type: ChannelAccountQrDto })
   @ApiProblemResponse(400, `Invalid id (${API_ERROR_CODES.BAD_REQUEST}).`)
@@ -197,7 +345,9 @@ export class ChannelAccountController {
   @ApiProblemResponse(503, `QR store unavailable (${API_ERROR_CODES.SERVICE_UNAVAILABLE}).`)
   async qr(@Req() req: Request, @Param('id') id: string): Promise<ChannelAccountQr> {
     return channelAccountQrSchema.parse(
-      await guarded(this.accounts.qr(actorOf(req), uuidParam(id))),
+      await guarded(
+        this.accounts.qr(actorOf(req), scopeAccessOf(req, 'channel.connect'), uuidParam(id)),
+      ),
     );
   }
 
@@ -207,7 +357,7 @@ export class ChannelAccountController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     operationId: 'rescanChannelAccount',
-    summary: 'Request another QR (owner only).',
+    summary: "Request another QR of an account linked to a branch in the caller's scope.",
   })
   @ApiBody({ type: ChannelAccountRescanDto, required: false })
   @ApiOkResponse({ type: ChannelAccountDto })
@@ -228,7 +378,13 @@ export class ChannelAccountController {
     if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     return channelAccountSchema.parse(
       await guarded(
-        this.accounts.rescan(actorOf(req), accountId, parsed.data, auditContextOf(req)),
+        this.accounts.rescan(
+          actorOf(req),
+          scopeAccessOf(req, 'channel.connect'),
+          accountId,
+          parsed.data,
+          auditContextOf(req),
+        ),
       ),
     );
   }
@@ -239,13 +395,24 @@ export class ChannelAccountController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     operationId: 'removeChannelAccount',
-    summary: 'Remove an account, keeping history (owner only).',
+    summary:
+      'Remove an account, keeping history (in scope; an account shared by several branches needs all).',
   })
   @ApiNoContentResponse()
   @ApiProblemResponse(400, `Invalid id (${API_ERROR_CODES.BAD_REQUEST}).`)
-  @ApiProblemResponse(403, 'Missing channel.connect (PERMISSION_DENIED).')
+  @ApiProblemResponse(
+    403,
+    'Missing channel.connect, or a shared account without the chain-wide scope (PERMISSION_DENIED).',
+  )
   @ApiProblemResponse(404, `Account not visible (${API_ERROR_CODES.NOT_FOUND}).`)
   async remove(@Req() req: Request, @Param('id') id: string): Promise<void> {
-    await guarded(this.accounts.remove(actorOf(req), uuidParam(id), auditContextOf(req)));
+    await guarded(
+      this.accounts.remove(
+        actorOf(req),
+        scopeAccessOf(req, 'channel.connect'),
+        uuidParam(id),
+        auditContextOf(req),
+      ),
+    );
   }
 }

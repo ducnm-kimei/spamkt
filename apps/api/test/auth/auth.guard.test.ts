@@ -771,6 +771,8 @@ describe('route access metadata', () => {
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',
           'DELETE /channel-accounts/:id': 'permission:channel.connect',
+          'GET /channel-accounts/branch-links': 'permission:channel.connect', // S15-03b
+          'PUT /channel-accounts/branch-links/:id': 'permission:channel.connect',
           'PATCH /tenant': 'permission:tenant.settings',
           'PATCH /tenant/login-otp': 'permission:tenant.settings',
           'POST /tenant/logo': 'permission:tenant.settings',
