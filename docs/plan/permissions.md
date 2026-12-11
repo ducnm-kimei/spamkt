@@ -22,7 +22,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `chat.queue` (hàng chờ chưa phân công của cơ sở) | all | branch | — | branch | — |
 | `chat.recalled.view` (xem nội dung gốc tin bị thu hồi, Q-10) | all | branch | — | — | — |
 | `user.manage`, `role.manage` | all | branch (không vượt quyền mình) | — | — | — |
-| `channel.connect` (kết nối/QR/gỡ Zalo) | all (**không cấp được cho role khác**) | — | — | — | — |
+| `channel.connect` (kết nối/QR/gỡ Zalo; chỉ role hệ thống) | all | branch (kết nối, quét lại trong cơ sở được gán; không gỡ Zalo dùng chung, không sửa danh sách Zalo) | — | — | — |
 | `channel.view` (xem sức khỏe kết nối Zalo) | all | branch | — | — | — |
 | `customer.view` | all | branch | all | assigned | assigned |
 | `customer.edit` | all | branch | — | assigned | — |
@@ -57,15 +57,15 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 1. Tenant nhân bản role mặc định rồi tích chọn quyền + phạm vi.
 2. **Chống leo thang:** người tạo/sửa role không cấp được quyền hoặc phạm vi lớn hơn của chính mình (so theo từng quyền, thứ tự `own < assigned < branch < all`).
 3. Role "Chủ sở hữu" không sửa/xóa được; luôn còn ít nhất 1 user mang role này trong tenant.
-4. `channel.connect` chỉ thuộc Chủ sở hữu.
+4. `channel.connect` chỉ thuộc role hệ thống Chủ sở hữu (`all`) và Quản lý (`branch`), không cấp được cho custom role (cờ `systemOnly`); sửa danh sách Zalo của cơ sở, Zalo mặc định và gỡ Zalo dùng chung cần `all` (ADR 0003 M9).
 5. Quyền nhạy cảm (`customer.import`, `customer.export`, `customer.phone.full`, `conversation.delete`, `chat.recalled.view`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
 6. Mọi thay đổi quyền ghi audit log; cache quyền trong Redis bị xóa ngay.
 7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó; danh sách nằm cùng danh mục ở `packages/shared/src/permissions.ts` (`scopes`), và schema cấp quyền từ chối cặp quyền/phạm vi không hợp lệ:
 
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
-   | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
+   | `all` | `tenant.settings`, `subscription.manage` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -103,7 +103,7 @@ Thân lỗi 404 giống hệt nhau cho "không tồn tại", "ngoài phạm vi",
 
 ## 6. Chống leo thang (chi tiết quy tắc 3.2)
 
-- **Tạo/sửa role:** với mỗi `(p, s)` trong role mới, người thao tác phải có `p` với phạm vi hiệu lực ≥ `s` (thứ tự `own < assigned < branch < all`; với `branch`, phạm vi của người thao tác phải phủ mọi cơ sở mà role này đang được gán). Quyền `ownerOnly` không bao giờ cấp được.
+- **Tạo/sửa role:** với mỗi `(p, s)` trong role mới, người thao tác phải có `p` với phạm vi hiệu lực ≥ `s` (thứ tự `own < assigned < branch < all`; với `branch`, phạm vi của người thao tác phải phủ mọi cơ sở mà role này đang được gán). Quyền `systemOnly` (`channel.connect`) không bao giờ cấp được cho custom role.
 - **Gán role cho nhân viên ở cơ sở B:** người thao tác cần `user.manage` phủ B, và mọi `(p, s)` của role phải ≤ quyền hiệu lực của người thao tác **tại B**.
 - **Sửa role đang được gán:** người thao tác phải được phép gán role mới đó ở mọi cơ sở nơi nó đang gán.
 - **"Không yếu hơn đối tượng":** người thao tác có mọi quyền của đối tượng với phạm vi ≥ (trên các cơ sở liên quan). Chỉ Chủ sở hữu thao tác được với Chủ sở hữu.
@@ -654,7 +654,7 @@ Bảng dưới là **đích**; tới khi task ở cột Đổi ở merge, §2 v�
 | `chat.assign` | all | branch | — | — | — | S15-04 | như trên |
 | `chat.queue` | all | branch | — | branch | — | S15-04 | Sale mọi cơ sở dùng chung Zalo thấy hàng chờ (M4, M5) |
 | `chat.recalled.view` | all | branch | — | — | — | S15-04 | như `chat.view` |
-| `channel.connect` | all | **branch** | — | — | — | S15-03 | chỉ role hệ thống, phạm vi hợp lệ `branch`, `all`; danh sách/mặc định chỉ `all` (M9) |
+| `channel.connect` | all | **branch** | — | — | — | S15-03 (đã áp dụng) | chỉ role hệ thống, phạm vi hợp lệ `branch`, `all`; danh sách/mặc định chỉ `all` (M9) |
 | `channel.view` | all | branch | — | — | — | S15-03 | tài khoản trong danh sách cơ sở (M4) |
 | `customer.view` | all | **all** | all | assigned | assigned | S15-06 | `branch` (custom role) theo M6 |
 | `customer.edit` | all | **all** | — | assigned | — | S15-06 | như trên |

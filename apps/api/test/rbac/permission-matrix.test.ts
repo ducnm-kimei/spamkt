@@ -87,6 +87,7 @@ function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: 
     const c = coverageOf(matrix, tenant, actor, row.permission!);
     if (!c.holds || (spec.scopeAll === true && !c.all))
       return { status: 403, code: 'PERMISSION_DENIED' };
+    if (spec.outsideUnlessAll === true && !c.all) return { status: 404, code: 'NOT_FOUND' };
     if (spec.kind === 'none') return { status: ok, code: okCode };
     const inScope = spec.kind === 'role' || staffInScope(c, tenant, loc);
     return inScope ? { status: ok, code: okCode } : { status: 404, code: 'NOT_FOUND' };

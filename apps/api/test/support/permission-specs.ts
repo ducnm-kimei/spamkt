@@ -81,6 +81,9 @@ export interface RouteSpec {
   /** S4-05c: a tenant-wide write that needs its permission chain-wide (`all`): a holder with a
    * smaller scope is refused (403 PERMISSION_DENIED) before any lookup. */
   readonly scopeAll?: boolean;
+  /** S15-03c: the permitted call targets a fresh record (a branch made for it) that only a
+   * chain-wide (`all`) holder reaches; any other holder gets the scoped 404 NOT_FOUND. */
+  readonly outsideUnlessAll?: boolean;
 }
 
 /** A public route: anonymous call and its status. */
@@ -193,8 +196,11 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /channel-accounts/health': { kind: 'none' },
   'GET /channel-accounts/status': { kind: 'none' },
   'GET /channel-accounts': { kind: 'none' },
+  // S15-03c (ADR 0003 M9): connect is scoped by branch; the fresh branch is reached by `all` only
+  // (Quản lý at Q.1 gets 404). Branch-scoped successes: test/channel/channel-connect-manager-http.test.ts.
   'POST /channel-accounts': {
     kind: 'none',
+    outsideUnlessAll: true,
     body: async ({ tenant }) => ({ branchId: await addBranch(tenant) }),
     foreignBody: ({ foreign }) => ({ branchId: foreign.q1 }),
   },

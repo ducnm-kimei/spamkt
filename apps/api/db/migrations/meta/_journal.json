@@ -652,6 +652,13 @@
       "when": 1794240000013,
       "tag": "0092_s15_channel_account_branches",
       "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1794240000014,
+      "tag": "0093_s15_channel_connect_manager",
+      "breakpoints": true
     }
   ]
 }

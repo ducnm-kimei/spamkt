@@ -60,7 +60,7 @@ const DOCUMENTED = [
 
 // permissions.md §3.7, written out independently of the catalogue.
 const VALID_SCOPES: Record<string, string[]> = {
-  'channel.connect': ['all'],
+  'channel.connect': ['branch', 'all'],
   'tenant.settings': ['all'],
   'subscription.manage': ['all'],
   'chat.assign': ['branch', 'all'],

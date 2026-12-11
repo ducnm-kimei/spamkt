@@ -53,9 +53,9 @@ async function call(path: string, actor: SignedIn, host = hostA) {
     lines: [['authorization', `Bearer ${actor.token}`]],
   });
 }
-async function post(path: string, actor: SignedIn) {
+async function post(path: string, actor: SignedIn, branchId = ids.q1) {
   return send(server.port, 'POST', `${hostA}:${server.port}`, path, {
-    body: JSON.stringify({ branchId: ids.q1 }),
+    body: JSON.stringify({ branchId }),
     lines: [['authorization', `Bearer ${actor.token}`]],
   });
 }
@@ -224,8 +224,11 @@ describe('GET /channel-accounts/health', () => {
     expect(replies.map((reply) => reply.status)).toEqual([200, 403]);
     for (const reply of replies) expect(reply.headers['cache-control']).toBe('no-store');
   });
-  it('keeps connect owner-only even for a channel.view manager', async () => {
-    expect(codeOf(await post('/channel-accounts', actors.manager!))).toBe('403 PERMISSION_DENIED');
+  // S15-03c: the Quản lý system role connects at branch only (ADR 0003 M9); channel.view never
+  // grants connect.
+  it('keeps connect to system roles in their scope: manager outside q1 404, sale 403', async () => {
+    expect(codeOf(await post('/channel-accounts', actors.manager!, ids.q2))).toBe('404 NOT_FOUND');
+    expect(codeOf(await post('/channel-accounts', actors.sale!))).toBe('403 PERMISSION_DENIED');
   });
 });
 

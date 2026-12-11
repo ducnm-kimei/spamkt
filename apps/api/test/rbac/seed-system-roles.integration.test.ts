@@ -76,12 +76,15 @@ describe('seedSystemRoles: first run', () => {
       expect(ids[role.systemKey!]).toBe(role.id);
     }
     expect(await storedLines(tenantId)).toEqual(expectedLines());
-    // Every stored key is a catalogue permission; channel.connect only on owner.
+    // Every stored key is a catalogue permission; channel.connect only on owner and manager (0093).
     const { grants } = await stored(tenantId);
     expect(grants.every((g) => g.permissionKey in PERMISSION_CATALOGUE)).toBe(true);
     expect(
-      grants.filter((g) => g.permissionKey === 'channel.connect').map((g) => g.roleId),
-    ).toEqual([ids.owner]);
+      grants
+        .filter((g) => g.permissionKey === 'channel.connect')
+        .map((g) => g.roleId)
+        .sort(),
+    ).toEqual([ids.owner, ids.manager].sort());
   });
 
   it('two tenants each get their own five roles, invisible to each other', async () => {

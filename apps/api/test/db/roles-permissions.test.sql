@@ -13,7 +13,8 @@
 --      scope and key format, tenant-leading FKs refusing another tenant's role / user.
 --   3. Owner protection: owner role UPDATE (also no-op) / DELETE refused; system_key promotion and
 --      demotion refused; owner grants UPDATE (also no-op) / DELETE refused, rows moved into or out
---      of owner refused; channel.connect only on owner (INSERT and UPDATE); owner grants insertable
+--      of owner refused; channel.connect only on the owner and manager system roles (INSERT and
+--      UPDATE; 0015, 0093: a manager INSERT succeeds, a custom or unknown role is refused); owner grants insertable
 --      only by the transaction that inserted the owner role (a subtransaction does not count; a later
 --      transaction is covered by test/isolation/roles-permissions.test.ts); TRUNCATE refused.
 --   4. Deleting a custom role cascades its grants and clears based_on_role_id of its clones.
@@ -186,8 +187,7 @@ BEGIN
 		'42501', format('DELETE FROM role_permissions WHERE role_id = %L AND permission_key = ''channel.connect''', owner_a),
 		'42501', format('UPDATE role_permissions SET role_id = %L WHERE role_id = %L AND permission_key = ''chat.view''', custom_a, owner_a),
 		'42501', format('UPDATE role_permissions SET role_id = %L, permission_key = ''chat.send'' WHERE role_id = %L', owner_a, custom_a),
-		-- channel.connect on any other role: INSERT, UPDATE of the key, or a move with the key.
-		'42501', format('INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (%L, %L, ''channel.connect'', ''all'')', a, manager_a),
+		-- channel.connect on any role but owner and manager: INSERT, UPDATE of the key, or a move with the key.
 		'42501', format('INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (%L, %L, ''channel.connect'', ''own'')', a, custom_a),
 		'42501', format('INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (%L, gen_random_uuid(), ''channel.connect'', ''all'')', a),
 		'42501', format('UPDATE role_permissions SET permission_key = ''channel.connect'' WHERE role_id = %L', custom_a),
@@ -213,6 +213,10 @@ BEGIN
 	UPDATE roles SET name = 'Quản lý cơ sở', version = version + 1 WHERE id = manager_a;
 	UPDATE role_permissions SET scope = 'branch' WHERE role_id = custom_a;
 	INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (a, owner_a, 'chat.send', 'all');
+	-- The manager system role may hold channel.connect (migration 0093, ADR 0003 M9).
+	INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope) VALUES (a, manager_a, 'channel.connect', 'branch');
+	SELECT count(*) INTO n FROM role_permissions WHERE role_id = manager_a AND permission_key = 'channel.connect' AND scope = 'branch';
+	IF n <> 1 THEN RAISE EXCEPTION 'roles: the manager channel.connect grant was not stored'; END IF;
 	-- B's owner role is inserted inside a subtransaction (its own xid): grants added afterwards at
 	-- the top level are refused, as from a later transaction.
 	PERFORM set_config('app.tenant_id', b::text, true);
@@ -241,7 +245,7 @@ BEGIN
 	IF n <> 1 THEN RAISE EXCEPTION 'roles: the clone lost its grants'; END IF;
 	PERFORM set_config('app.tenant_id', '', true);
 
-	RAISE NOTICE 'roles-permissions: FORCE RLS + tenant policy, keys and FK actions, exact ACL, invoker triggers; constraints, tenant-leading FKs; owner role and grants immutable, no promotion, channel.connect owner-only, owner grants only with the owner role, TRUNCATE refused; cascade and clone source cleared';
+	RAISE NOTICE 'roles-permissions: FORCE RLS + tenant policy, keys and FK actions, exact ACL, invoker triggers; constraints, tenant-leading FKs; owner role and grants immutable, no promotion, channel.connect on owner and manager only, owner grants only with the owner role, TRUNCATE refused; cascade and clone source cleared';
 END
 $suite$;
 

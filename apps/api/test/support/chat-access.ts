@@ -95,6 +95,13 @@ export const reachesBranch = (
     (g) => g.scope === 'all' || (g.scope === 'branch' && (g.loc === 'chain' || g.loc === loc)),
   );
 
+/** S15-03c: a branch made for the call (no assignment there) is reached by an `all` grant, or a
+ * `branch` grant of a chain-wide assignment (it covers every active branch, §4.2). */
+export const reachesFreshBranch = (matrix: DocMatrix, actor: ChatActor, permission: string) =>
+  grantsOf(matrix, actor, permission).some(
+    (g) => g.scope === 'all' || (g.scope === 'branch' && g.loc === 'chain'),
+  );
+
 /** chat.view / chat.send reach a conversation (§1, §4.2, erd.md decision 11). */
 function conversationReach(
   matrix: DocMatrix,

@@ -41,12 +41,12 @@ const user = (...assignments: [string | null, RoleGrants][]): EffectivePermissio
 
 const owner = user([null, system('owner')]);
 const managerA = user([A, system('manager')]);
-/** A custom clone predating the system-role chat.queue backfill. */
+/** A custom clone predating the system-role chat.queue backfill (system-only grants never copy). */
 const managerWithoutQueue = user([
   A,
   custom(
     Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants)
-      .filter(([permission]) => permission !== 'chat.queue')
+      .filter(([permission]) => permission !== 'chat.queue' && permission !== 'channel.connect')
       .map(([permission, scope]) => [permission, scope as string] as const),
   ),
 ]);
@@ -1043,15 +1043,16 @@ describe('customer.import: sensitive and delegated only within held scope (Q-66 
 
 describe('system-only permissions (ADR 0003 M9): system roles may hold them, custom roles never', () => {
   const connect: Grant = ['channel.connect', 'all'];
-  /** The manager system role carrying channel.connect (as S15-03c's template will). */
-  const managerWithConnect: RoleGrants = {
-    systemKey: 'manager',
-    grants: [...system('manager').grants, { permission: connect[0], scope: connect[1] }],
-  };
-  /** A manager at A whose system role also holds channel.connect. */
-  const connectingManagerA = user([A, managerWithConnect]);
+  /** The Quản lý system role: its template holds channel.connect at branch (S15-03c). */
+  const managerWithConnect = system('manager');
+  /** A manager at A (the default template, so channel.connect at A). */
+  const connectingManagerA = managerA;
   /** user.manage everywhere, no channel.connect. */
   const userManagerAll = user([null, custom([['user.manage', 'all']])]);
+
+  it('the Quản lý template holds channel.connect at branch', () => {
+    expect(SYSTEM_ROLE_TEMPLATES.manager.grants['channel.connect']).toBe('branch');
+  });
 
   it.each<[string, EffectivePermissions, RoleGrants, string, EscalationVerdict]>([
     ['the owner assigns a manager role holding it', owner, managerWithConnect, A, ok],
@@ -1083,13 +1084,24 @@ describe('system-only permissions (ADR 0003 M9): system roles may hold them, cus
       A,
       refused('OWNER_ONLY'),
     ],
+    [
+      'the owner cannot assign a custom role holding it at branch',
+      owner,
+      custom([['channel.connect', 'branch']]),
+      A,
+      refused('OWNER_ONLY'),
+    ],
   ])('canAssign: %s', (_, actor, role, location, expected) => {
     expect(canAssign(actor, { role, location, target: { isOwner: false } })).toEqual(expected);
   });
 
-  it('the owner cannot create a custom role holding it', () => {
+  it.each<[string, EffectivePermissions, Grant]>([
+    ['the owner, at all', owner, connect],
+    ['the owner, at branch', owner, ['channel.connect', 'branch']],
+    ['a manager holding it at branch', connectingManagerA, ['channel.connect', 'branch']],
+  ])('a custom role holding it cannot be created by %s', (_, actor, grant) => {
     expect(
-      canGrantRole(owner, { current: null, next: custom([connect]).grants, locations: [] }),
+      canGrantRole(actor, { current: null, next: custom([grant]).grants, locations: [] }),
     ).toEqual(refused('OWNER_ONLY'));
   });
 });

@@ -189,24 +189,30 @@ describe('GET /channel-accounts/branch-links', () => {
     );
   });
 
-  it.each(['manager', 'sale'] as const)('%s: 403 PERMISSION_DENIED on GET and PUT', async (who) => {
-    const actor = who === 'manager' ? manager : sale;
-    const x = await account();
-    expect(codeOf(await call('GET', '/channel-accounts/branch-links', actor.token))).toBe(
-      '403 PERMISSION_DENIED',
-    );
-    const before = await linksOf(x.id);
-    expect(
-      codeOf(
-        await put(
-          x.branchId,
-          { channelAccountIds: [], defaultChannelAccountId: null },
-          actor.token,
+  // S15-03c: the system Manager holds channel.connect at branch (here at every branch, assigned
+  // chain-wide): it reads the lists in its scope but never edits them (`all` only). Branch-scoped
+  // cases: channel-connect-manager-http.test.ts.
+  it.each(['manager', 'sale'] as const)(
+    '%s: GET by scope, 403 PERMISSION_DENIED on PUT',
+    async (who) => {
+      const actor = who === 'manager' ? manager : sale;
+      const x = await account();
+      expect(codeOf(await call('GET', '/channel-accounts/branch-links', actor.token))).toBe(
+        who === 'manager' ? '200' : '403 PERMISSION_DENIED',
+      );
+      const before = await linksOf(x.id);
+      expect(
+        codeOf(
+          await put(
+            x.branchId,
+            { channelAccountIds: [], defaultChannelAccountId: null },
+            actor.token,
+          ),
         ),
-      ),
-    ).toBe('403 PERMISSION_DENIED');
-    expect(await linksOf(x.id)).toEqual(before);
-  });
+      ).toBe('403 PERMISSION_DENIED');
+      expect(await linksOf(x.id)).toEqual(before);
+    },
+  );
 });
 
 describe('PUT /channel-accounts/branch-links/:id', () => {
