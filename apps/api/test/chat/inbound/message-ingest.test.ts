@@ -171,10 +171,18 @@ async function snapshot(f: Fixture, tenantId = f.tenantId) {
       }>(sql`
       SELECT id, zalo_msg_id, text, sender_uid, sender_name, sent_at, provider_ts, recalled_at FROM messages WHERE channel_account_id = ${f.channelAccountId}`)
     ).rows,
-    customers: (
-      await tx.execute<{ id: string; display_name: string | null }>(sql`
-      SELECT id, display_name FROM customers WHERE primary_branch_id IN (SELECT branch_id FROM channel_accounts WHERE id = ${f.channelAccountId})`)
-    ).rows,
+    customers:
+      // S15-06 (ADR 0003 M19): ingested customers have no primary branch; found by identity.
+      (
+        await tx.execute<{
+          id: string;
+          display_name: string | null;
+          primary_branch_id: string | null;
+        }>(sql`
+      SELECT DISTINCT c.id, c.display_name, c.primary_branch_id FROM customers c
+      JOIN customer_identities i ON i.customer_id = c.id
+      WHERE i.channel_account_id = ${f.channelAccountId} AND i.kind = 'zalo_uid'`)
+      ).rows,
     identities: (
       await tx.execute<{ customer_id: string }>(
         sql`SELECT customer_id FROM customer_identities WHERE channel_account_id = ${f.channelAccountId}`,
@@ -264,6 +272,11 @@ describe('message ingest', () => {
     expect(da.customers).toHaveLength(1);
     expect(db.customers).toHaveLength(1);
     expect(da.customers[0]?.id).not.toBe(db.customers[0]?.id);
+    // S15-06 (ADR 0003 M19): an ingested customer has no primary branch.
+    expect([da.customers[0]?.primary_branch_id, db.customers[0]?.primary_branch_id]).toEqual([
+      null,
+      null,
+    ]);
     expect(da.conversations).toHaveLength(1);
     expect(db.conversations).toHaveLength(1);
     expect(da.conversations[0]?.id).not.toBe(db.conversations[0]?.id);

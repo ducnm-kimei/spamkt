@@ -503,17 +503,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'CONSENT_REQUIRED',
     note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
   },
-  // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
-  // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
-  // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and
-  // archived branches: test/customer/customer-create-http.test.ts.
+  // S3-10d, S15-06 (ADR 0003 M6/M19): a manual customer has no primary branch; customer.edit and
+  // customer.view `all` or `assigned` (owner, manager, sale: 201; doctor, technician: 403). The
+  // branch is no longer sent (ignored), so there is no foreign-branch probe: tenant isolation is
+  // the RLS insert. `branch`-only view (403), ignored ids: test/customer/customer-create-http.test.ts.
   'POST /customers': {
     kind: 'none',
-    body: ({ tenant, actor }) => ({
-      fullName: 'Khach Thu',
-      primaryBranchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
-    }),
-    foreignBody: ({ foreign }) => ({ fullName: 'Khach Thu', primaryBranchId: foreign.q1 }),
+    body: () => ({ fullName: 'Khach Thu' }),
   },
   // S7-14c: customer.import (tenant level, no customer target). The template answers every holder;
   // the matrix sends JSON, so a holder of the preview gets 422 content_type before the file is read

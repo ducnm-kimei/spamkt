@@ -107,17 +107,16 @@ export async function insertManualCustomer(
   tx: Tx,
   row: {
     fullName: string;
-    primaryBranchId: string;
     gender: Gender | undefined;
     birthDate: string | null | undefined;
     address: string | null | undefined;
   },
 ): Promise<string> {
   const id = uuidv7();
-  await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
-      gender, birth_date, address)
-    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${row.primaryBranchId}::uuid,
-      'manual', ${row.fullName}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,
+  // S15-06 (ADR 0003 M19): primary_branch_id stays NULL.
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, gender, birth_date,
+      address)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, 'manual', ${row.fullName}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,
       ${row.address ?? null})`);
   await writeCustomerCreatedEvent(tx, { customerId: id, source: 'manual' });
   return id;

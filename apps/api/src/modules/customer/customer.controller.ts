@@ -216,8 +216,12 @@ export class UpdateCustomerBodyDto implements shared.UpdateCustomerBody {
 }
 export class CreateCustomerBodyDto implements shared.CreateCustomerBody {
   @ApiProperty(NAME) fullName!: string;
-  @ApiProperty({ ...UUID, description: 'An active branch the customer.edit scope covers.' })
-  primaryBranchId!: string;
+  @ApiProperty({
+    ...UUID,
+    required: false,
+    description: 'Ignored (S15-06); the customer has no primary branch.',
+  })
+  primaryBranchId?: string;
   @ApiProperty({
     required: false,
     minLength: 1,

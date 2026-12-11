@@ -41,9 +41,11 @@ export async function findOrCreateCustomer(
   let id = found.rows[0]?.customerId;
   if (!id) {
     id = uuidv7();
+    // ADR 0003 M19: no primary branch; branch membership comes from the conversation on this
+    // account (M6).
     await tx.execute(sql`
-      INSERT INTO customers (id, tenant_id, display_name, primary_branch_id, source)
-      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, ${account.branchId}, 'zalo')
+      INSERT INTO customers (id, tenant_id, display_name, source)
+      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, 'zalo')
     `);
     await writeCustomerCreatedEvent(tx, { customerId: id, source: 'zalo' });
     // The processor's account lock serializes identity creation for this account.

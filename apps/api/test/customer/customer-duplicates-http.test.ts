@@ -32,9 +32,15 @@ const P = (a: string, b: string) => [a, b].sort().join('|');
 
 async function customer(key: Key = 'owner', branch = w.B, fullName = `Trung ${letters()}`) {
   secrets.push(fullName);
-  const reply = await request(w, key, 'POST', '/customers', { fullName, primaryBranchId: branch });
+  const reply = await request(w, key, 'POST', '/customers', { fullName });
   expect(reply.status, reply.text).toBe(201);
-  return customerDetailSchema.parse(json(reply.text)).id;
+  const id = customerDetailSchema.parse(json(reply.text)).id;
+  // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); the fixture places the
+  // customer at `branch` so branch-scoped viewers (editB) reach it as before.
+  await withTenant(w.ta, (tx) =>
+    tx.execute(sql`UPDATE customers SET primary_branch_id = ${branch}::uuid WHERE id = ${id}`),
+  );
+  return id;
 }
 /** A new phone on `holder` (201): its national form and its identity id. */
 async function phoneOn(holder: string, key: Key = 'owner') {

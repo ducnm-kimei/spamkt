@@ -93,21 +93,11 @@ describe('customer.created outbox', () => {
     ).toBe('403 PERMISSION_DENIED');
     expect(
       codeOf(
-        // S15-06a: mgrB holds customer.edit at all; editB is the branch-scoped editor.
-        await request(w, 'editB', 'POST', '/customers', {
-          fullName: 'Uncovered',
-          primaryBranchId: w.C,
-        }),
+        // S15-06e (ADR 0003 M6/M19): editB views at `branch` only and could not read back a
+        // customer without history, so the create is refused before any write.
+        await request(w, 'editB', 'POST', '/customers', { fullName: 'Uncovered' }),
       ),
-    ).toBe('404 NOT_FOUND');
-    expect(
-      codeOf(
-        await request(w, 'ownerT2', 'POST', '/customers', {
-          fullName: 'Foreign',
-          primaryBranchId: w.C,
-        }),
-      ),
-    ).toBe('404 NOT_FOUND');
+    ).toBe('403 PERMISSION_DENIED');
     expect((await eventsFor(w.ta)).length).toBe(before);
   });
 

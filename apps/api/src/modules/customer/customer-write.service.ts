@@ -2,9 +2,9 @@
 // invariants 1, 2, 3, 6, 7, 8. One withTenant per call; permissions re-read in it (customer.edit
 // and customer.view: 403). Edit: the scoped, locked, unmerged customer (404), optimistic version
 // (409), only the columns that really change, one customer.updated audit row (column names and
-// codes). Create: one customer at a branch the edit scope covers (404), the phone by blind index
-// (409 PHONE_EXISTS rolls everything back, no id), the creator as `sale` when only `assigned`
-// covers it, one customer.created audit row. Answers the masked profile read in the same
+// codes). Create (S15-06): no primary branch, customer.view `all` or `assigned` (else 403), the
+// phone by blind index (409 PHONE_EXISTS rolls everything back, no id), the creator as `sale`
+// without `all`, one customer.created audit row. Answers the masked profile read in the same
 // transaction. Nothing logged: no name, address, birth date, phone or custom value leaves here.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
@@ -135,13 +135,14 @@ export class CustomerWriteService {
     if (body.phone !== undefined && e164 === undefined) throw badRequest();
     const row = await withTenant(actor.tenantId, async (tx) => {
       const effective = await permissionsOf(tx, actor.userId);
-      const edit = editScopeOf(effective);
-      const branchId = body.primaryBranchId;
-      if (!(await repo.branchCoveredForCreate(tx, actor.userId, edit, branchId)))
-        throw scopedNotFound();
+      editScopeOf(effective);
+      // ADR 0003 M6/M19: the new customer has no primary branch and no history, so only `all`
+      // or `assigned` (the creator becomes the sale) can read it back; `branch` alone: 403.
+      const view = scopeIn(effective, 'customer.view');
+      if (view === undefined || (!view.all && !view.assigned))
+        throw new AppException(403, PERMISSION_DENIED);
       const customerId = await repo.insertManualCustomer(tx, {
         fullName: body.fullName,
-        primaryBranchId: branchId,
         gender: body.gender,
         birthDate: body.birthDate,
         address: body.address,
@@ -153,10 +154,9 @@ export class CustomerWriteService {
         });
       }
       const actorRef = { kind: 'user', id: actor.userId } as const;
-      // When the view scope does not cover the branch (a Sale with `assigned`, or edit wider than
-      // view): the creator becomes the sale, or could not read back the customer just created.
-      const view = scopeIn(effective, 'customer.view');
-      if (!view?.all && !view?.branchIds.includes(branchId)) {
+      // M6: a branch scope cannot reach a customer without history, so without `all` the creator
+      // becomes the sale, or could not read back the customer just created.
+      if (!view.all) {
         await insertSelfSaleAssignee(tx, customerId, actor.userId);
         await this.audit.record(tx, {
           action: 'customer.assignee_added',
@@ -170,7 +170,7 @@ export class CustomerWriteService {
         action: 'customer.created',
         actor: actorRef,
         objectId: customerId,
-        after: { source: 'manual', primaryBranchId: branchId, withPhone: e164 !== undefined },
+        after: { source: 'manual', withPhone: e164 !== undefined },
         ...withContext(context),
       });
       return detailIn(tx, effective, actor.userId, customerId);
