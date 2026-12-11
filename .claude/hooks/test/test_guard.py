@@ -118,6 +118,10 @@ class LeaderRule(unittest.TestCase):
         "bash scripts/cook2-account.sh switch acc2",
         "kill -0 $(cat .cook2/S15/runner/lock/pid) && kill -TERM $(cat .cook2/S15/runner/lock/pid)",
         "p=$(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid); kill -0 $p && kill -TERM $p",
+        "pkill -u $USER -x node 2>/dev/null; true",
+        "killall node",
+        "pkill vitest",
+        "pkill -x 'claude'",
     )
     ALLOWED = (
         "make cook2-stop T=S15-03",
@@ -128,6 +132,7 @@ class LeaderRule(unittest.TestCase):
         "echo make cook2-stop T=S15",
         "kill -0 $(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid)",
         "scripts/cook2-account.sh status",
+        "pkill -f '/Volumes/World War/Workspace/spamkt-cook2-s15-03/apps/web'",
     )
 
     def setUp(self):

@@ -20,6 +20,7 @@ Rules (each blocked call names the right way to do it):
   leader    inside a cook2 session, the sprint leader is not shut down (owner rule 11/12/2026): no `make cook2-stop T=<sprint>`
             (FORCE or not), no `make cook2-pause|cook2-switch`, no `cook2-account.sh pause|switch`, no kill aimed at a sprint
             runner (its lock/pid, `cook2-runner.sh S<n>`, or every runner at once); `kill -0` probes stay allowed.
+            Also no pkill/killall by a bare process name (node, claude, opencode, docker, vitest…): it kills other lanes and repos.
             restart-runner.sh stays allowed: it waits for the leader to be idle and continues the same session.
   model     inside a cook session (cook2 or cook3), every Agent call uses the model of its role
             (scripts/workflow-stable/models.json via model.py, owner decision 14/11/2026): the description
@@ -356,6 +357,9 @@ LEADER_HELP = (
 SPRINT_RUNNER = re.compile(r"\.cook2/S\d+/runner/lock/pid|cook2-runner\\?\.sh[ \\]+S\d+(?![-\d])")
 
 
+MACHINE_WIDE_NAMES = {"node", "npm", "npx", "pnpm", "vitest", "next-server", "claude", "opencode", "docker", "dockerd", "containerd", "bash", "python3", "playwright", "chrome", "chromium"}
+
+
 def only_probes(cmd):
     """every kill in the line is `kill -0` (a liveness probe)"""
     kills = re.findall(r"(?:^|[\s;&|(])(?:kill|pkill|killall)\s+(\S+)", cmd)
@@ -377,6 +381,12 @@ def check_leader_stop(argv, cwd):
         # a sprint runner by its lock or its target, or every runner at once (no task target after cook2-runner)
         if SPRINT_RUNNER.search(rest) or re.search(r"cook2-runner(\\?\.sh)?(?![\\.\w]*[ \\]+S\d+-\d)", rest):
             block("leader", LEADER_HELP)
+    # pkill/killall by a bare process name hits every repo and lane on the machine (S15-03, 11/12/2026: pkill -u $USER -x node)
+    if name in ("pkill", "killall"):
+        names = [a for a in argv[1:] if not a.startswith("-") and not re.fullmatch(r"\d+|\$\w+|\$\{\w+\}", a)]
+        if any(n.strip("'\"") in MACHINE_WIDE_NAMES for n in names):
+            block("leader", "pkill/killall theo tên tiến trình (node, claude, opencode, docker, vitest…) giết cả luồng khác và repo khác trên máy: "
+                  "chỉ dừng tiến trình của chính worktree này (pkill -f '<đường dẫn worktree>' hoặc kill <pid>)")
     if os.path.basename(argv[0]) == "cook2-account.sh" or (name in ("bash", "sh") and len(argv) > 1 and argv[1].endswith("cook2-account.sh")):
         sub = argv[1:] if os.path.basename(argv[0]) == "cook2-account.sh" else argv[2:]
         if sub and sub[0] in ("pause", "switch"):

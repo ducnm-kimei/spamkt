@@ -939,24 +939,35 @@ fi
 # tried again up to the cap and then reaches the leader; COOK2_RED_AUTO_RESPAWN=off restores waking for every RED.
 auto_respawn_red() { # -> 0: every pending event was a RED and its lane was reopened
   local ev="$MAIN/.cook2/boards/$TARGET.events.md" ack="$MAIN/.cook2/boards/$TARGET.events.acked" line t f n free _
-  local -a reds=()
+  local -a reds=() reruns=()
   [ "${COOK2_RED_AUTO_RESPAWN:-on}" = off ] && return 1
   [ -s "$ev" ] || return 1
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     grep -qxF -- "$line" "$ack" 2>/dev/null && continue
-    case "$line" in RED\ S*) t=${line#RED }; cook2_is_task "$t" || return 1; reds+=("$t") ;; *) return 1 ;; esac
+    case "$line" in
+      RED\ S*) t=${line#RED }; cook2_is_task "$t" || return 1; reds+=("$t") ;;
+      RERUN\ S*) t=${line#RERUN }; t=${t%%:*}; cook2_is_task "$t" || return 1; reruns+=("$t") ;;   # its fix task is done
+      *) return 1 ;;
+    esac
   done < "$ev"
-  [ "${#reds[@]}" -gt 0 ] || return 1
+  [ $(( ${#reds[@]} + ${#reruns[@]} )) -gt 0 ] || return 1
   mkdir -p "$DIR/red-respawn" || return 1
   read -r _ _ free <<<"$("$SRC/scripts/cook2-lanes.sh" slots 2>/dev/null)"
-  [ "${free:-0}" -ge "${#reds[@]}" ] || return 1
-  for t in "${reds[@]}"; do
+  [ "${free:-0}" -ge $(( ${#reds[@]} + ${#reruns[@]} )) ] || return 1
+  for t in ${reruns[@]+"${reruns[@]}"}; do
+    if bash "$SRC/scripts/workflow-stable/fix-task.sh" rerun "$t" "$MERGE_MODE" >>"$DIR/red-respawn/spawn.log" 2>&1; then
+      log "RERUN $t: task sửa lỗi đã xong, runner mở lại luồng để chạy lại cổng, không đánh thức leader"
+    else
+      log "RERUN $t: mở lại luồng không được (xem $DIR/red-respawn/spawn.log); đánh thức leader"; return 1
+    fi
+  done
+  for t in ${reds[@]+"${reds[@]}"}; do
     f="$DIR/red-respawn/$t"
     find "$f" -maxdepth 0 -mmin +360 -exec rm -f {} + 2>/dev/null   # an old count no longer holds back a new failure
     n=$(cat "$f" 2>/dev/null); [ "${n:-0}" -lt "${COOK2_RED_RESPAWN_MAX:-2}" ] || return 1
   done
-  for t in "${reds[@]}"; do
+  for t in ${reds[@]+"${reds[@]}"}; do
     f="$DIR/red-respawn/$t"; n=$(cat "$f" 2>/dev/null); echo $(( ${n:-0} + 1 )) > "$f"
     if "$SRC/scripts/cook2-lanes.sh" spawn "$t" "$TARGET" "$MERGE_MODE" >>"$DIR/red-respawn/spawn.log" 2>&1; then
       log "RED $t: luồng phụ đã chết, runner mở lại luồng (lần $(( ${n:-0} + 1 ))), không đánh thức leader"

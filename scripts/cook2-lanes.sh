@@ -105,7 +105,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     echo "$o" > "$CL/$t/owner"; date -u +%FT%TZ > "$CL/$t/since" ;;
   result)
     t=${1:?task}; s=${2:?status}; shift 2
-    case "$s" in done|needs_owner|blocked|stopped|planned) ;; *) echo "status must be done|needs_owner|blocked|stopped|planned" >&2; exit 2 ;; esac
+    case "$s" in done|needs_owner|needs_fix|blocked|stopped|planned) ;; *) echo "status must be done|needs_owner|needs_fix|blocked|stopped|planned" >&2; exit 2 ;; esac
     [ -d "$CL/$t" ] || { echo "no claim for $t" >&2; exit 1; }
     echo "$s" > "$CL/$t/status"; printf '%s\n' "$*" > "$CL/$t/result" ;;
   planned)

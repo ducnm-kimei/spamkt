@@ -48,6 +48,14 @@ ev=$(tick "$T/pt/S9.md"); check "RED with a live lane runner: no event" '! grep 
 echo 99999999 > "${PFX}s9-01/.cook2/S9-01/runner/lock/pid"
 ev=$(tick "$T/pt/S9.md"); check "RED with a dead runner pid: leader is told" 'grep -q "^RED S9-01$" <<<"$ev"'
 rm -rf "${PFX}s9-01" .cook/ci-red
+# FIX / waits / RERUN (owner rule 11/12/2026)
+mkdir -p .cook2/claims/S9-02; echo needs_fix > .cook2/claims/S9-02/status; echo "4 test đỏ của S9-01" > .cook2/claims/S9-02/result
+ev=$(tick "$T/pt/S9.md"); check "needs_fix: FIX event for the leader" 'grep -q "^FIX S9-02: 4 test đỏ của S9-01" <<<"$ev"'
+mkdir -p .cook2/waits .cook/ci-red; echo S9-16 > .cook2/waits/S9-02; echo x > .cook/ci-red/S9-02
+ev=$(tick "$T/pt/S9.md"); check "waiting for its fix task: no FIX, no RED" '! grep -qE "^(FIX|RED) S9-02" <<<"$ev"'
+mkdir -p .cook2/done; echo "abc t" > .cook2/done/S9-16
+ev=$(tick "$T/pt/S9.md"); check "fix task done: RERUN" 'grep -q "^RERUN S9-02: fix S9-16 done$" <<<"$ev"'
+rm -rf .cook2/claims/S9-02 .cook2/waits .cook/ci-red .cook2/done/S9-16
 # LOCK: a lane runner waits for the session holding its task's session lock and reports it to the leader
 mkdir -p .cook2/locks; echo "phiên abc còn sống, chưa nhả khóa phiên" > .cook2/locks/S9-01; echo "x" > .cook2/locks/S10-01
 ev=$(tick "$T/pt/S9.md"); check "LOCK of a task of this sprint wakes the leader (not another sprint's)" 'grep -q "^LOCK S9-01: phiên abc" <<<"$ev" && ! grep -q "S10-01" <<<"$ev"'

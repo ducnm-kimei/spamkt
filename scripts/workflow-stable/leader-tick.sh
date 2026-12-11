@@ -11,6 +11,10 @@
 #   LANE <task> <TREO|chỉ-phiên>                          a lane is hung/at risk for 40+ minutes (the board already tried to heal)
 #   RED <task>                                            the task gate of a lane is red (.cook/ci-red/<task>): a fix PR is needed
 #                                                         (only when that lane's runner is not alive: a live lane repairs its own red gate)
+#   FIX <task>: <text>                                    the task gate of <task> is red because of code that is not its own (claim status
+#                                                         needs_fix): open ONE fix task in the same sprint (fix-task.sh new, or join one
+#                                                         already fixing the same failure); the blocked task then waits, silently
+#   RERUN <task>: fix <F> done                            the fix task <task> waited for is done: the runner reopens the lane (gate again)
 #   LOCK <task>: <text>                                   the lane's runner cannot open its next session: the session holding the
 #                                                         task's session lock is still alive (<main>/.cook2/locks/<task>, cook2-runner.sh lock_wait)
 #   SLOT free=<n> candidates=<ids>                        free slot(s) and todo tasks whose dependencies are done and have no claim
@@ -96,16 +100,28 @@ for t in sorted(os.listdir(cdir)) if os.path.isdir(cdir) else []:
     if not t.startswith(S + "-"): continue
     rd = lambda n: (open(f"{cdir}/{t}/{n}").read().strip() if os.path.exists(f"{cdir}/{t}/{n}") else "")
     claims[t] = (rd("status"), rd("result"))
+# Waits (fix-task.sh): a blocked task waits silently for its fix task, then RERUN (owner rule 11/12/2026)
+wdir = f"{MAIN}/.cook2/waits"
+waiting = {}
+for t in sorted(os.listdir(wdir)) if os.path.isdir(wdir) else []:
+    if not t.startswith(S + "-"): continue
+    f = open(f"{wdir}/{t}").read().split()
+    if not f: continue
+    if done(f[0]): lines.append(f"RERUN {t}: fix {f[0]} done")
+    else: waiting[t] = f[0]
 for t, (st, res) in claims.items():
     if isdone(rows.get(t, {}).get("status", "")): continue
-    if st in ("needs_owner", "blocked", "stopped"):
+    if t in waiting: continue   # waits for its fix task: nothing for the leader until RERUN
+    if st == "needs_fix":
+        lines.append(f"FIX {t}: {res[:300]}")
+    elif st in ("needs_owner", "blocked", "stopped"):
         lines.append(f"RESULT {t} {st}: {res[:300]}")
     elif st == "done":
         sha = open(f"{MAIN}/.cook2/done/{t}").read().split()[0][:7] if mark(t) else ""
         lines.append(f"DONE {t}: {sha or 'chưa có dấu cổng task'}")
 red = f"{MAIN}/.cook/ci-red"
 for t in sorted(os.listdir(red)) if os.path.isdir(red) else []:
-    if not t.startswith(S + "-"): continue
+    if not t.startswith(S + "-") or t in waiting: continue   # waiting for a fix task: RERUN comes when it is done
     # A lane whose runner is alive repairs its own red task gate (it opens the fix PR itself); one that hangs shows up as LANE TREO.
     # Waking the leader for it only re-reads the whole context to answer "the lane handles it" (S15, 11/12/2026, 09:28).
     # A red task with no live runner (ended, killed, never reopened) still needs the leader.
