@@ -680,6 +680,13 @@
       "when": 1794240000017,
       "tag": "0096_s15_zalo_profile_lookups",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1794240000018,
+      "tag": "0097_s15_campaign_channel_accounts",
+      "breakpoints": true
     }
   ]
 }

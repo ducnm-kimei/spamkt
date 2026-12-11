@@ -106,7 +106,8 @@ BEGIN
  FOR r IN SELECT * FROM (VALUES
   ('campaign_recipients_pkey', 'PRIMARY KEY (id)'),
   ('campaign_recipients_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
-  ('campaign_recipients_campaign_fk', 'FOREIGN KEY (tenant_id, campaign_id, channel_account_id) REFERENCES campaigns(tenant_id, id, channel_account_id)'),
+  ('campaign_recipients_campaign_fk', 'FOREIGN KEY (tenant_id, campaign_id) REFERENCES campaigns(tenant_id, id)'),
+  ('campaign_recipients_campaign_account_fk', 'FOREIGN KEY (tenant_id, campaign_id, channel_account_id) REFERENCES campaign_channel_accounts(tenant_id, campaign_id, channel_account_id)'),
   ('campaign_recipients_customer_fk', 'FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)'),
   ('campaign_recipients_conversation_fk', 'FOREIGN KEY (tenant_id, conversation_id, channel_account_id) REFERENCES conversations(tenant_id, id, channel_account_id)'),
   ('campaign_recipients_enrollment_fk', 'FOREIGN KEY (tenant_id, enrollment_id, campaign_id) REFERENCES campaign_enrollments(tenant_id, id, campaign_id)'),
@@ -120,7 +121,7 @@ BEGIN
  IF got IS DISTINCT FROM 'campaign_recipients_broadcast_step,campaign_recipients_conversation_required,campaign_recipients_decided_at,campaign_recipients_due_pair,campaign_recipients_message_pair,campaign_recipients_queued_at,campaign_recipients_reason_code_format,campaign_recipients_reason_required,campaign_recipients_replied_at,campaign_recipients_status,campaign_recipients_step_no' THEN
   RAISE EXCEPTION 'campaign_recipients: checks are %', got;
  END IF;
- IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 17 THEN
+ IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 18 THEN
   RAISE EXCEPTION 'campaign_recipients: unexpected constraint count';
  END IF;
  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl AND
@@ -231,7 +232,7 @@ BEGIN
  -- Foreign keys: conversation of another account, account not the campaign's, other tenant.
  FOR r IN SELECT * FROM (VALUES
   (a1, k2, v2, 'campaign_recipients_conversation_fk'),
-  (a2, k2, v2, 'campaign_recipients_campaign_fk'),
+  (a2, k2, v2, 'campaign_recipients_campaign_account_fk'),
   (a1, uk, v1, 'campaign_recipients_customer_fk'),
   (a1, k2, uv, 'campaign_recipients_conversation_fk')
  ) AS v(acc, cust, conv, name) LOOP

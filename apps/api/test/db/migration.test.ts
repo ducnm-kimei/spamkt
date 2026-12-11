@@ -3189,6 +3189,15 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S15-05a: booking_links_conversation_fk re-created on (tenant_id, conversation_id); owner SELECT
   // revoked/restored around validation, as in 0070.
   '0094_s15_booking_link_conversation_fk.sql': ['booking_links_conversation_fk'],
+  // S15-08a: campaigns_channel_account_fk re-created on (tenant_id, channel_account_id), and
+  // campaign_recipients_campaign_fk on (tenant_id, campaign_id) plus the new
+  // campaign_recipients_campaign_account_fk to campaign_channel_accounts (backfilled in the same
+  // migration); owner SELECT revoked/restored around validation, as in 0094.
+  '0097_s15_campaign_channel_accounts.sql': [
+    'campaigns_channel_account_fk',
+    'campaign_recipients_campaign_fk',
+    'campaign_recipients_campaign_account_fk',
+  ],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -3587,6 +3596,55 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(statements[fk + 1]?.trim()).toMatch(
       /GRANT SELECT ON TABLE "booking_links" TO spa_migrator$/,
     );
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
+    );
+  });
+
+  it('0097 re-creates the campaign and recipient FKs without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0097_s15_campaign_channel_accounts.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    const at = (needle: string) => statements.findIndex((s) => s.includes(needle));
+    const campaignFk = at('ADD CONSTRAINT "campaigns_channel_account_fk"');
+    expect(campaignFk).toBeGreaterThan(0);
+    expect(statements[campaignFk - 1]).toMatch(
+      /REVOKE SELECT ON TABLE "campaigns" FROM spa_migrator$/,
+    );
+    expect(statements[campaignFk + 1]).toMatch(
+      /GRANT SELECT ON TABLE "campaigns" TO spa_migrator$/,
+    );
+    const recipientFk = at('ADD CONSTRAINT "campaign_recipients_campaign_fk"');
+    const setFk = at('ADD CONSTRAINT "campaign_recipients_campaign_account_fk"');
+    expect(recipientFk).toBeGreaterThan(0);
+    expect(setFk).toBe(recipientFk + 1);
+    expect(statements[recipientFk - 1]).toMatch(
+      /REVOKE SELECT ON TABLE "campaign_recipients" FROM spa_migrator$/,
+    );
+    expect(statements[setFk + 1]).toMatch(
+      /GRANT SELECT ON TABLE "campaign_recipients" TO spa_migrator$/,
+    );
+    // The set is backfilled before the recipient FK to it is validated.
+    expect(at('INSERT INTO public.campaign_channel_accounts')).toBeLessThan(recipientFk);
+    // Tenants are enumerated from campaigns itself (complete, unlike tenant_domains or
+    // platform_channel_health) under a temporary owner-only SELECT policy dropped in the same block.
+    const backfillStart = text.indexOf('DO $backfill$');
+    expect(backfillStart).toBeGreaterThan(0);
+    const backfill = text.slice(backfillStart, text.indexOf('$backfill$;', backfillStart));
+    const createPolicy = backfill.indexOf(
+      'CREATE POLICY "s15_08a_backfill_enumerate" ON public.campaigns AS PERMISSIVE FOR SELECT TO spa_migrator USING (true);',
+    );
+    const dropPolicy = backfill.indexOf(
+      'DROP POLICY "s15_08a_backfill_enumerate" ON public.campaigns;',
+    );
+    expect(createPolicy).toBeGreaterThan(0);
+    expect(dropPolicy).toBeGreaterThan(createPolicy);
+    expect(backfill.indexOf('FOREACH t IN ARRAY tenant_ids')).toBeGreaterThan(dropPolicy);
+    expect(backfill).not.toMatch(/tenant_domains|platform_channel_health/);
+    // Only the backfill block names the policy (the header comment aside): created and dropped once.
+    expect(statements.filter((s) => s.includes('s15_08a_backfill_enumerate'))).toHaveLength(2);
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
     );

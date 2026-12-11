@@ -155,6 +155,9 @@ erDiagram
   campaign_enrollments |o--o{ campaign_recipients : "người nhận theo bước"
   customers ||--o{ campaign_recipients : "khách nhận"
   conversations |o--o{ campaign_recipients : "hội thoại gửi"
+  campaigns ||--|{ campaign_channel_accounts : "bộ Zalo (S15-08)"
+  channel_accounts ||--o{ campaign_channel_accounts : "Zalo của campaign"
+  campaign_channel_accounts ||--o{ campaign_recipients : "tài khoản người nhận"
   campaigns |o--o{ booking_links : "link đặt lịch của campaign"
 ```
 
@@ -321,7 +324,7 @@ Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER`
 | Bảng | Loại | `spa_app` | `spa_gateway` | `spa_platform` | Ghi chú |
 | --- | --- | --- | --- | --- | --- |
 | `channel_account_branches` (S15-02, migration 0092) | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `is_default`, `updated_at` | không | không | M1: danh sách Zalo n–n của cơ sở, Zalo mặc định; `gateway_list_channel_accounts()` và `platform_channel_health` không đổi (M2). Ba trigger `SECURITY INVOKER` (`search_path` cố định, không cấp `EXECUTE`): `branch_link` (AFTER INSERT trên `channel_accounts`), `unset_default` (AFTER UPDATE OF `lifecycle` `active` → `removed` trên `channel_accounts`), `default_guard` (BEFORE INSERT/UPDATE OF `is_default` khi bật cờ; tài khoản không `active` → 23514 `CHANNEL_DEFAULT_NOT_ACTIVE`) |
-| `campaign_channel_accounts` (S15-08) | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | M11: Zalo đã chọn của campaign; thay bộ = DELETE + INSERT |
+| `campaign_channel_accounts` (S15-08, migration 0097) | tenant | SELECT, INSERT; không UPDATE, không DELETE | không | không | M11: Zalo đã chọn của campaign; bộ Zalo bất biến sau khi tạo (như `campaigns.channel_account_id`); trigger `link_primary_account` (AFTER INSERT trên `campaigns`, `SECURITY INVOKER`, `search_path` cố định, không cấp `EXECUTE`) chèn Zalo chính |
 | `customer_global_ids` (S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `customer_id`, `updated_at` (chỉ dùng khi gộp); không DELETE | không | không | M13: không log, không DTO; audit/outbox chỉ id/enum |
 | `zalo_profile_lookups` (S15-09a, migration 0096) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `attempts`, `next_attempt_at`, `last_error`, `updated_at`; không DELETE/TRUNCATE | — | — | M14: hàng tra hồ sơ bền; worker lõi gọi gateway `getUserInfo`, gateway không ghi bảng; lỗi không lưu giá trị định danh |
 | `customer_identity_conflicts` (S15-09a, migration 0096) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `resolved_at`, `resolved_by`, `updated_at`; không DELETE/TRUNCATE | — | — | M16: không lưu giá trị định danh |
@@ -1702,8 +1705,8 @@ Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: S
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
-| `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)`, **`UNIQUE (tenant_id, id, branch_id)`** (đích FK của `booking_links`), **`UNIQUE (tenant_id, id, channel_account_id)`** (đích FK của `campaign_recipients`) |
-| `branch_id`, `channel_account_id` | uuid not null | | FK `(tenant_id, channel_account_id, branch_id)` → `channel_accounts (tenant_id, id, branch_id)`: tài khoản gửi thuộc đúng cơ sở; FK `(tenant_id, branch_id)` → `branches`; service chỉ nhận tài khoản `active` |
+| `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)`, **`UNIQUE (tenant_id, id, branch_id)`** (đích FK của `booking_links`), **`UNIQUE (tenant_id, id, channel_account_id)`** (đích FK của `campaign_recipients` tới migration 0097; nay không còn FK trỏ tới) |
+| `branch_id`, `channel_account_id` | uuid not null | | FK `(tenant_id, channel_account_id)` → `channel_accounts (tenant_id, id)` (S15-08, migration 0097; trước đó gồm `branch_id`, mục 19 "FK đổi"): `channel_account_id` = Zalo chính, luôn thuộc `campaign_channel_accounts` (trigger `link_primary_account`); FK `(tenant_id, branch_id)` → `branches`; service chỉ nhận tài khoản `active` |
 | `kind` | text not null default 'broadcast' | | CHECK `IN ('broadcast','event','drip','reactivation')` (S7-03a) |
 | `name` | text not null | = | CHECK `char_length(name) BETWEEN 1 AND 120` |
 | `status` | text not null default 'draft' | = | CHECK `IN ('draft','pending_approval','scheduled','running','paused','auto_paused','completed','cancelled','rejected')`; chuyển theo "Máy trạng thái" dưới đây |
@@ -1762,7 +1765,7 @@ Index `(tenant_id, campaign_id, created_at, id)`, `(tenant_id, actor_user_id) WH
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
 | `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)`; `id` là `recipientId` của job `campaign.send` |
-| `campaign_id`, `channel_account_id` | uuid not null | | FK `(tenant_id, campaign_id, channel_account_id)` → `campaigns (tenant_id, id, channel_account_id)` |
+| `campaign_id`, `channel_account_id` | uuid not null | | FK `(tenant_id, campaign_id)` → `campaigns (tenant_id, id)` và FK `(tenant_id, campaign_id, channel_account_id)` → `campaign_channel_accounts` (S15-08, migration 0097; trước đó → `campaigns (tenant_id, id, channel_account_id)`) |
 | `customer_id` | uuid not null | | FK `(tenant_id, customer_id)` → `customers (tenant_id, id)`; hồ sơ giữ lại lúc điều phối |
 | `enrollment_id` | uuid null | | null = broadcast; FK `campaign_recipients_enrollment_fk (tenant_id, enrollment_id, campaign_id)` → `campaign_enrollments (tenant_id, id, campaign_id)` |
 | `step_no` | smallint not null default 1 | | CHECK `step_no BETWEEN 1 AND 5`, `enrollment_id IS NOT NULL OR step_no = 1` |
@@ -2435,7 +2438,7 @@ Thiết kế, chưa có migration trừ `channel_account_branches` (0092); ngu�
 
 RLS ENABLE + FORCE + `tenant_isolation` (migration 0092, S15-02a). Backfill trong migration: mỗi `channel_accounts` (kể cả `removed`, để lịch sử vẫn hiện cho đúng cơ sở) một dòng `(id, branch_id)`; `is_default = true` cho tài khoản `active` tạo sớm nhất (`created_at`, rồi `id`) của mỗi cơ sở chưa có mặc định. Tập tenant của backfill (FORCE RLS áp cả `spa_migrator`): `tenant_domains.tenant_id` ∪ `platform_channel_health.account_tenant_id` ∪ id demo cố định; đặt `app.tenant_id` từng tenant rồi trả lại giá trị cũ; chạy lại không đổi gì (`ON CONFLICT DO NOTHING`, chỉ đặt mặc định khi cơ sở chưa có). Kết nối Zalo tự nối cơ sở tạo (trigger `branch_link` trên `channel_accounts`, `created_by` chép từ tài khoản), là mặc định khi cơ sở chưa có mặc định và tài khoản `active`; gỡ tài khoản xóa cờ mặc định, giữ dòng (trigger `unset_default`, không tự chọn mặc định mới); bật cờ cho tài khoản không `active` → 23514 `CHANNEL_DEFAULT_NOT_ACTIVE` (trigger `default_guard`). Thứ tự khóa của bên ghi danh sách (S15-03): `branches` `FOR NO KEY UPDATE`, rồi `channel_accounts`, rồi dòng nối. Service kiểm: tài khoản `active` luôn có ≥ 1 cơ sở (409 `CHANNEL_ACCOUNT_NEEDS_BRANCH`); mặc định phải là tài khoản `active` có trong danh sách của cơ sở đó (422); sửa danh sách ghi audit `channel_account.branches_changed` (chỉ id, cờ mặc định) cùng transaction (M9).
 
-### `campaign_channel_accounts` (S15-08)
+### `campaign_channel_accounts` (S15-08, migration 0097)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
@@ -2444,7 +2447,7 @@ RLS ENABLE + FORCE + `tenant_isolation` (migration 0092, S15-02a). Backfill tron
 | `channel_account_id` | uuid not null | FK `(tenant_id, channel_account_id)` → `channel_accounts (tenant_id, id)`; index `(tenant_id, channel_account_id)` (tra ngược, như index cơ sở của M1) |
 | `created_at`, `updated_at` | timestamptz not null | |
 
-RLS ENABLE + FORCE + `tenant_isolation`; GRANT như M1 không có UPDATE (mục 2.5). Service kiểm: tài khoản chọn thuộc danh sách của một cơ sở trong phạm vi `campaign.create` của người tạo (Chủ sở hữu: mọi tài khoản; `permissions.md` P-04). Mỗi khách ≤ 1 lượt mỗi campaign: hội thoại 1-1 trên các tài khoản đã chọn theo `last_inbound_at desc nulls last, last_message_at desc, id`; không có → `skipped` `no_thread` (M11).
+RLS ENABLE + FORCE + `tenant_isolation`; GRANT `spa_app` chỉ SELECT, INSERT (mục 2.5): bộ Zalo bất biến sau khi tạo; trigger `link_primary_account` (AFTER INSERT trên `campaigns`) chèn Zalo chính `campaigns.channel_account_id` nên Zalo chính luôn thuộc bộ; migration 0097 chép Zalo chính của mọi campaign có sẵn vào bộ. `campaign_recipients.channel_account_id` phải thuộc bộ (FK `campaign_recipients_campaign_account_fk`, mục FK đổi). Service kiểm: tài khoản chọn thuộc danh sách của một cơ sở trong phạm vi `campaign.create` của người tạo (Chủ sở hữu: mọi tài khoản; `permissions.md` P-04). Mỗi khách ≤ 1 lượt mỗi campaign: hội thoại 1-1 trên các tài khoản đã chọn theo `last_inbound_at desc nulls last, last_message_at desc, id`; không có → `skipped` `no_thread` (M11).
 
 ### `customer_global_ids` (S15-14)
 
@@ -2494,7 +2497,8 @@ RLS ENABLE + FORCE + `tenant_isolation`. CHECK `customer_id <> other_customer_id
 - `conversations`: giữ FK `(tenant_id, channel_account_id, branch_id)` → `channel_accounts (tenant_id, id, branch_id)` (quyết định 10) và unique `conversations_branch_key`; `branch_id` = cơ sở tạo của tài khoản, chép lúc tạo (M3, quyết định 82).
 - `internal_notes.branch_id`, `conversation_response_events.branch_id`: giữ FK tới `conversations (tenant_id, id, branch_id)`, làm thuộc tính lịch sử.
 - `booking_links` (S15-05): FK `(tenant_id, conversation_id, branch_id)` → `conversations` (quyết định 37) đổi thành `(tenant_id, conversation_id)` → `conversations (tenant_id, id)`; service kiểm `branch_id` thuộc danh sách của tài khoản hội thoại (M3, M10) (migration 0094).
-- `campaigns` (S15-08): FK `(tenant_id, channel_account_id, branch_id)` → `channel_accounts` đổi thành `(tenant_id, channel_account_id)` → `channel_accounts (tenant_id, id)`; `branch_id` = cơ sở sở hữu (M3, M11).
+- `campaigns` (S15-08): FK `campaigns_channel_account_fk` `(tenant_id, channel_account_id, branch_id)` → `channel_accounts` đổi thành `(tenant_id, channel_account_id)` → `channel_accounts (tenant_id, id)` (`ON DELETE restrict`); `branch_id` = cơ sở sở hữu; `channel_account_id` = Zalo chính, luôn thuộc `campaign_channel_accounts`; unique `(tenant_id, id, channel_account_id)` giữ lại, không còn FK nào trỏ tới (M3, M11) (migration 0097).
+- `campaign_recipients` (S15-08): FK `campaign_recipients_campaign_fk` `(tenant_id, campaign_id, channel_account_id)` → `campaigns` đổi thành `(tenant_id, campaign_id)` → `campaigns (tenant_id, id)`; thêm `campaign_recipients_campaign_account_fk` `(tenant_id, campaign_id, channel_account_id)` → `campaign_channel_accounts (tenant_id, campaign_id, channel_account_id)`: tài khoản của người nhận thuộc bộ Zalo của campaign (M11) (migration 0097).
 
 ### Thứ tự khóa
 

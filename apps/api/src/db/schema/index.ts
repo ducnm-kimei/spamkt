@@ -4722,10 +4722,12 @@ export const campaigns = pgTable(
       t.id,
       t.channelAccountId,
     ),
+    // S15-08a, migration 0097: the primary account may serve the campaign's branch through
+    // channel_account_branches, so the FK no longer pins the account's creating branch.
     foreignKey({
       name: 'campaigns_channel_account_fk',
-      columns: [t.tenantId, t.channelAccountId, t.branchId],
-      foreignColumns: [channelAccounts.tenantId, channelAccounts.id, channelAccounts.branchId],
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
     }).onDelete('restrict'),
     foreignKey({
       name: 'campaigns_branch_fk',
@@ -4849,6 +4851,38 @@ export const campaigns = pgTable(
     index('campaigns_segment_idx').on(t.tenantId, t.segmentId),
     index('campaigns_created_by_idx').on(t.tenantId, t.createdBy),
     index('campaigns_channel_account_status_idx').on(t.tenantId, t.channelAccountId, t.status),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S15-08a, migration 0097 (ADR 0003 M3/M11, erd.md §16): the set of Zalo accounts a campaign
+// sends through. campaigns.channel_account_id is the primary account and always in the set (the
+// AFTER INSERT trigger link_primary_account on campaigns, SQL migration only). Immutable after
+// creation: spa_app has SELECT and INSERT only.
+export const campaignChannelAccounts = pgTable(
+  'campaign_channel_accounts',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'campaign_channel_accounts_pkey',
+      columns: [t.tenantId, t.campaignId, t.channelAccountId],
+    }),
+    foreignKey({
+      name: 'campaign_channel_accounts_campaign_fk',
+      columns: [t.tenantId, t.campaignId],
+      foreignColumns: [campaigns.tenantId, campaigns.id],
+    }),
+    foreignKey({
+      name: 'campaign_channel_accounts_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    index('campaign_channel_accounts_account_idx').on(t.tenantId, t.channelAccountId),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -5058,8 +5092,18 @@ export const campaignRecipients = pgTable(
       .where(sql`${t.enrollmentId} IS NOT NULL`),
     foreignKey({
       name: 'campaign_recipients_campaign_fk',
+      columns: [t.tenantId, t.campaignId],
+      foreignColumns: [campaigns.tenantId, campaigns.id],
+    }),
+    // S15-08a, migration 0097: the recipient's account is one of its campaign's set.
+    foreignKey({
+      name: 'campaign_recipients_campaign_account_fk',
       columns: [t.tenantId, t.campaignId, t.channelAccountId],
-      foreignColumns: [campaigns.tenantId, campaigns.id, campaigns.channelAccountId],
+      foreignColumns: [
+        campaignChannelAccounts.tenantId,
+        campaignChannelAccounts.campaignId,
+        campaignChannelAccounts.channelAccountId,
+      ],
     }),
     foreignKey({
       name: 'campaign_recipients_customer_fk',
