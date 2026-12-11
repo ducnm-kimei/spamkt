@@ -299,6 +299,8 @@ describe('OpenAPI generation', () => {
       '/campaigns/{id}/schedule',
       '/campaigns/{id}/submit',
       '/channel-accounts',
+      '/channel-accounts/branch-links', // S15-03b
+      '/channel-accounts/branch-links/{id}',
       '/channel-accounts/health',
       '/channel-accounts/status',
       '/channel-accounts/{id}',
