@@ -519,7 +519,9 @@ describe('createSendWindows', () => {
     });
 
     it('refuses a second start while a call is in flight, however long it runs', () => {
-      const { w, c } = windows();
+      // A re-imposed day ceiling keeps the start in the snapshot past the hour (A16 keeps only the
+      // newest start, for one hour), so the check below still sees it.
+      const { w, c } = windows({ sendsPerDay: 20 });
       w.start('send');
       c.tick(HOUR);
       for (const kind of ['send', 'bulk', 'lookup'] as const) refused(w, kind);
@@ -538,7 +540,26 @@ describe('createSendWindows', () => {
       refused(w, 'send');
       c.tick(1);
       w.start('send');
-      expect(w.snapshot().sends).toEqual([START, START + GAP]);
+      // A16 default: no ceiling, so only the newest start (the restart anchor) is kept.
+      expect(w.snapshot().sends).toEqual([START + GAP]);
+    });
+
+    it('keeps only the newest send start by default, and every lookup', () => {
+      const { w, c } = windows();
+      for (let i = 0; i < 3; i++) {
+        if (i > 0) c.tick(GAP);
+        w.start('send');
+        w.ended(0);
+      }
+      for (let i = 0; i < 3; i++) {
+        c.tick(GAP);
+        w.start('lookup');
+        w.ended(0);
+      }
+      const snap = w.snapshot();
+      expect(snap.sends).toHaveLength(1);
+      expect(snap.sends).toEqual([START + 2 * GAP]);
+      expect(snap.lookups).toEqual([START + 3 * GAP, START + 4 * GAP, START + 5 * GAP]);
     });
 
     it('refuses a start inside the first gap after a restart', () => {
