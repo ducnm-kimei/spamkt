@@ -39,4 +39,13 @@ mkdir -p docs/plan/tasks; printf '| ID | Task | Phụ thuộc | Vùng nhạy c�
 git add -A && git commit -qm s10 && git push -q origin HEAD:dev
 ev=$(tick "$T/pt/S9done.md")
 check "GATE with the next sprint's table on origin: PREP S10" 'grep -q "^GATE$" <<<"$ev" && grep -q "^PREP S10$" <<<"$ev"'
+# RED: only for a task whose lane runner is not alive (a live lane repairs its own red gate)
+mkdir -p .cook/ci-red; echo deadbeef > .cook/ci-red/S9-01
+ev=$(tick "$T/pt/S9.md"); check "RED without a lane runner: leader is told" 'grep -q "^RED S9-01$" <<<"$ev"'
+PFX=$(bash -c '. scripts/cook2-lib.sh; cook2_wt_prefix')
+mkdir -p "${PFX}s9-01/.cook2/S9-01/runner/lock"; echo $$ > "${PFX}s9-01/.cook2/S9-01/runner/lock/pid"
+ev=$(tick "$T/pt/S9.md"); check "RED with a live lane runner: no event" '! grep -q "^RED" <<<"$ev"'
+echo 99999999 > "${PFX}s9-01/.cook2/S9-01/runner/lock/pid"
+ev=$(tick "$T/pt/S9.md"); check "RED with a dead runner pid: leader is told" 'grep -q "^RED S9-01$" <<<"$ev"'
+rm -rf "${PFX}s9-01" .cook/ci-red
 [ "$fails" = 0 ] && echo "leader-tick.test.sh: all ok" || { echo "leader-tick.test.sh: $fails failed"; exit 1; }
