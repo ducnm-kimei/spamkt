@@ -34,6 +34,8 @@ export const CUSTOMER_LINKS = {
   // S7-03a, ERD 42/43/52: merge preserves original profiles without moving/stopping enrollments.
   // The later S7 feeder checks the whole merge chain and stops duplicate enrollments with merged.
   campaign_enrollments: 'lineage',
+  // S15-09a / ADR 0003 M16: conflict rows keep their original customer ids.
+  customer_identity_conflicts: 'lineage',
   customer_merges: 'history',
   customers: 'self',
 } as const satisfies Record<string, 'move' | 'union' | 'lineage' | 'history' | 'self'>;
