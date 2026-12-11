@@ -1,9 +1,9 @@
 // Per-account send limits (CLAUDE.md invariant 6, ADR 0001 "Rate limit", A16, zalo-channel skill):
-// a minimum gap plus random jitter between provider calls and an hourly ceiling for lookups (zca
-// `findUser`). A16 has no general hour/day send ceiling and no campaign share; an override may
-// re-impose a ceiling, which then counts every send alike (staff, campaign, reminder). Pure
-// bookkeeping: no I/O, no timers, no SDK; the caller injects the clock and the RNG value. The send
-// queue is the only user.
+// a minimum gap plus random jitter between provider calls and hourly ceilings for lookups (zca
+// `findUser`) and profile lookups (zca `getUserInfo`, S15-09). A16 has no general hour/day send
+// ceiling and no campaign share; an override may re-impose a ceiling, which then counts every send
+// alike (staff, campaign, reminder). Pure bookkeeping: no I/O, no timers, no SDK; the caller injects
+// the clock and the RNG value. The send queue is the only user.
 //
 // The lower quota for customers who are not Zalo friends (UNFRIENDED_LIMIT, Q-49 (b)) is the
 // core's: the gateway does not know friendship.
@@ -26,6 +26,8 @@ export interface SendLimits {
   sendsPerHour?: number;
   sendsPerDay?: number;
   lookupsPerHour: number;
+  /** zca `getUserInfo` calls (S15-09, ADR 0003 M14): their own window, separate from lookups. */
+  profilesPerHour: number;
   /** Minimum gap between the end of one provider call and the start of the next. */
   minGapMs: number;
   /** Extra random gap, uniform in [0, jitterMs), added to every `minGapMs`. */
@@ -47,6 +49,7 @@ export interface SendLimits {
 /** No ceiling keys at all: A16 has no general hour/day send ceiling. */
 export const DEFAULT_SEND_LIMITS: Readonly<SendLimits> = Object.freeze({
   lookupsPerHour: ZALO_SEND_LIMITS.lookupsPerHour,
+  profilesPerHour: ZALO_SEND_LIMITS.profilesPerHour,
   minGapMs: ZALO_SEND_LIMITS.minGapMs,
   jitterMs: ZALO_SEND_LIMITS.jitterMs,
   maxWaitMs: 60_000,
@@ -64,6 +67,7 @@ type DefaultKey = Exclude<keyof SendLimits, CeilingKey>;
  */
 const TIGHTEN_ONLY: Partial<Record<DefaultKey, 'max' | 'min'>> = {
   lookupsPerHour: 'max',
+  profilesPerHour: 'max',
   minGapMs: 'min',
   jitterMs: 'min',
   sendTimeoutMs: 'min',
@@ -122,23 +126,44 @@ export function resolveSendLimits(overrides: Partial<SendLimits> = {}): SendLimi
   return limits;
 }
 
-/** `send` is a staff (manual) send; `bulk` a campaign or reminder send, which is also a send. */
-export const quotaKindSchema = z.enum(['send', 'bulk', 'lookup']);
+/**
+ * `send` is a staff (manual) send; `bulk` a campaign or reminder send, which is also a send;
+ * `lookup` a `findUser`; `profile` a `getUserInfo` (S15-09).
+ */
+export const quotaKindSchema = z.enum(['send', 'bulk', 'lookup', 'profile']);
 export type QuotaKind = z.infer<typeof quotaKindSchema>;
 
-/** Wall-clock (epoch ms) start times: every send, the bulk subset of them, lookups. */
+/**
+ * Wall-clock (epoch ms) start times: every send, the bulk subset of them, lookups, profile lookups.
+ * `profiles` came with S15-09: a snapshot written before it has none, which means no profile call
+ * (never "unknown": see listOf). Every snapshot this code writes has it.
+ */
 export interface QuotaSnapshot {
   sends: number[];
   bulk: number[];
   lookups: number[];
+  profiles?: number[];
 }
 
 type QuotaList = keyof QuotaSnapshot;
+
+/**
+ * The stored value of `list` (undefined: no snapshot). A snapshot without `profiles` predates it
+ * (S15-09), so its profile list is empty; any other missing or malformed list stays as it is (the
+ * caller never under-counts it).
+ */
+const listOf = (stored: Partial<Record<QuotaList, unknown>> | null | undefined, list: QuotaList) =>
+  stored == null
+    ? undefined
+    : list === 'profiles' && stored.profiles === undefined
+      ? []
+      : stored[list];
 
 const QUOTA_LISTS: Readonly<Record<QuotaKind, readonly QuotaList[]>> = {
   send: ['sends'],
   bulk: ['sends', 'bulk'],
   lookup: ['lookups'],
+  profile: ['profiles'],
 };
 
 /** The snapshot lists a call of `kind` counts in: what the supervisor persists per reservation. */
@@ -170,6 +195,7 @@ const quotaWindows = (limits: SendLimits): readonly QuotaWindow[] => [
     ? []
     : [{ list: 'sends' as const, span: DAY_MS, max: limits.sendsPerDay }]),
   { list: 'lookups', span: HOUR_MS, max: limits.lookupsPerHour },
+  { list: 'profiles', span: HOUR_MS, max: limits.profilesPerHour },
 ];
 
 /** How long a list keeps a start (its longest span) and how many (its largest ceiling). */
@@ -198,8 +224,8 @@ const quotaBounds = (limits: SendLimits) => {
 /**
  * A restored list longer than this is not a snapshot this code wrote: snapshot() and
  * withReservation() never write more than a list's cap (by default 1 for `sends` and `bulk`, 30
- * for `lookups`; at most ZALO_SEND_LIMITS.maxCeiling with a re-imposed ceiling, which must not
- * exceed this; withReservation() trims the stored list to its newest MAX_RESTORED_STARTS - 1 starts
+ * for `lookups`, 20 for `profiles`; at most ZALO_SEND_LIMITS.maxCeiling with a re-imposed
+ * ceiling, which must not exceed this; withReservation() trims the stored list to its newest MAX_RESTORED_STARTS - 1 starts
  * before adding its reservation). An older snapshot (up to 150 sends) still loads and is cut to the cap.
  * It is not scanned, and its window counts as full from the restart.
  */
@@ -211,9 +237,11 @@ export const MAX_RESTORED_STARTS = 1_000;
  * restore (createSendWindows, which never under-counts what it cannot read): what the supervisor
  * sends was written by withReservation(), so anything else is a bug and is refused.
  */
-export const quotaSnapshotSchema = z.strictObject(
-  perList(() => z.array(z.int().nonnegative()).max(MAX_RESTORED_STARTS)),
-);
+export const quotaSnapshotSchema = z.strictObject({
+  ...perList(() => z.array(z.int().nonnegative()).max(MAX_RESTORED_STARTS)),
+  // Absent in a snapshot stored before S15-09 (no profile call yet); never null.
+  profiles: z.array(z.int().nonnegative()).max(MAX_RESTORED_STARTS).optional(),
+});
 
 /**
  * Supervisor side, before spawning a child: the stored snapshot (null/undefined: none yet) or
@@ -262,7 +290,7 @@ export function withReservation(
 ): QuotaSnapshot {
   const { bounds } = quotaBounds(limits);
   return perList((list) => {
-    const times: unknown = stored == null ? [] : stored[list];
+    const times: unknown = stored == null ? [] : listOf(stored, list);
     // Only the newest `cap` (<= MAX_RESTORED_STARTS) can decide a wait: keep the newest
     // MAX_RESTORED_STARTS - 1 stored starts (sorted, malformed ones as `wallNow`) before appending,
     // so a full list plus this reservation is still scanned, never filled from `at`. An unusable
@@ -289,7 +317,7 @@ export function quotaWindowFull(
   const { windows, bounds } = quotaBounds(limits);
   return windows.some(({ list, span, max }) => {
     if (!QUOTA_LISTS[kind].includes(list)) return false;
-    const times = boundList(stored[list], bounds[list], at, at);
+    const times = boundList(listOf(stored, list), bounds[list], at, at);
     return times === undefined || times.filter((t) => t > at - span).length >= max;
   });
 }
@@ -351,8 +379,9 @@ export interface SendWindows {
  * Rolling windows over call start times. `initial` is a restarted child's snapshot (wall clock);
  * null or undefined means there is none (a fresh account), so nothing is restored. It never throws
  * (one bad snapshot must not crash-loop the child) and never under-counts: a malformed entry counts
- * as a start at the restart, a missing or malformed `sends`/`lookups` list or one longer than
- * MAX_RESTORED_STARTS fills its window from the restart, and a missing or malformed `bulk` list is
+ * as a start at the restart, a missing or malformed `sends`/`lookups` list (or a malformed
+ * `profiles` one) or one longer than MAX_RESTORED_STARTS fills its window from the restart, a missing `profiles`
+ * list (a snapshot from before S15-09) is empty, and a missing or malformed `bulk` list is
  * taken as every restored send (bulk is a subset of sends). The snapshot keeps start times only, so
  * the end of the previous child's last call is unknown: it ended within `sendTimeoutMs` of its
  * start or, if it outlived that, before this child started (a stall makes the supervisor replace
@@ -408,7 +437,7 @@ export function createSendWindows(
   const wall0 = wallNow();
   /** Wall time → monotonic, sorted, pruned and capped; undefined for an unusable list. */
   const restore = (list: QuotaList) =>
-    boundList(initial?.[list], bounds[list], wall0, wall0)?.map((t) => mono0 - (wall0 - t));
+    boundList(listOf(initial, list), bounds[list], wall0, wall0)?.map((t) => mono0 - (wall0 - t));
   const full = (list: QuotaList) => Array.from({ length: bounds[list].cap }, () => mono0);
   const sends = initial == null ? [] : (restore('sends') ?? full('sends'));
   const lists = perList((list) => {

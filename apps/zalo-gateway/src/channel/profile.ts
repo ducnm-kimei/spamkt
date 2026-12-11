@@ -1,0 +1,51 @@
+// A Zalo profile from zca `getUserInfo` (S15-09, ADR 0003 M14): the customer's phone (only a friend
+// or a contact has one; a stranger has none) and Zalo's globalId (not the per-account uid). Pure: no
+// I/O, never throws, never logs. The phone is a full number (invariant 7): it only leaves through
+// the caller's own result, never through an error, a log or a report.
+import { normalizePhone } from '@spamkt/shared';
+
+export interface ZaloProfile {
+  /** E.164 (`+84…`), or null: none given (a stranger) or not a phone number. */
+  phone: string | null;
+  globalId: string | null;
+}
+
+const GLOBAL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** Zalo's `phoneNumber` (`84…`, sometimes `0…` or spaced) as E.164, or null. */
+export function zaloPhoneToE164(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const digits = raw.replace(/\D/g, '');
+  let e164: string;
+  if (/^84\d{9,10}$/.test(digits)) e164 = `+${digits}`;
+  else if (/^0\d{9,10}$/.test(digits)) e164 = `+84${digits.slice(1)}`;
+  else return null;
+  return normalizePhone(e164) ?? null;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+/**
+ * The profile of `uid` in a `getUserInfo` answer (`changed_profiles`, keyed loosely, matched on
+ * `userId`), or null when the answer has none for it.
+ */
+export function parseZaloProfile(raw: unknown, uid: string): ZaloProfile | null {
+  try {
+    if (!isObject(raw)) return null;
+    const profiles = raw['changed_profiles'];
+    if (!isObject(profiles)) return null;
+    const entry = Object.values(profiles).find(
+      (p): p is Record<string, unknown> =>
+        isObject(p) && typeof p['userId'] === 'string' && p['userId'] === uid,
+    );
+    if (!entry) return null;
+    const globalId = entry['globalId'];
+    return {
+      phone: zaloPhoneToE164(entry['phoneNumber']),
+      globalId: typeof globalId === 'string' && GLOBAL_ID.test(globalId) ? globalId : null,
+    };
+  } catch {
+    // A hostile answer (a throwing getter): no profile, and its error (maybe the phone) is dropped.
+    return null;
+  }
+}

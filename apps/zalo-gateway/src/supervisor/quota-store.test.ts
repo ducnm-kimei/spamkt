@@ -100,7 +100,12 @@ describe('DevQuotaStore', () => {
     expect(state).toEqual({
       ok: true,
       // A16: no send window, so `sends` keeps its newest start only (the restart-gap anchor).
-      snapshot: { sends: [NOW + 1_000], bulk: [NOW + 1_000], lookups: [NOW + 1_000] },
+      snapshot: {
+        sends: [NOW + 1_000],
+        bulk: [NOW + 1_000],
+        lookups: [NOW + 1_000],
+        profiles: [],
+      },
       terminal: null,
     });
     // What load() returns is exactly what the start message accepts.
@@ -183,7 +188,27 @@ describe('DevQuotaStore', () => {
       // An unusable list counts as full, as a restore would.
       const broken = { sends: 'x', bulk: [], lookups: [] } as unknown as typeof full;
       expect(quotaWindowFull(tight, broken, 'send', NOW)).toBe(true);
+      // S15-09: a snapshot from before `profiles` has no profile call, never a full window.
+      expect(quotaWindowFull(tight, full, 'profile', NOW)).toBe(false);
+      const profiles = Array.from({ length: tight.profilesPerHour }, () => NOW);
+      expect(quotaWindowFull(tight, { ...full, profiles }, 'profile', NOW + 1)).toBe(true);
+      expect(quotaWindowFull(tight, { ...full, profiles }, 'lookup', NOW + 1)).toBe(false);
     });
+  });
+
+  it('keeps profile reservations (S15-09) across a restart, in their own list', async () => {
+    const s = store();
+    await s.reserve(ACC, 'send', NOW);
+    for (let i = 0; i < 3; i++) await s.reserve(ACC, 'profile', NOW + i);
+    const state = await store().load(ACC);
+    expect(state).toMatchObject({
+      ok: true,
+      snapshot: { lookups: [], profiles: [NOW, NOW + 1, NOW + 2] },
+    });
+    // One more on the restarted store adds to them, never replaces them.
+    await store().reserve(ACC, 'profile', NOW + 3);
+    const after = await store().load(ACC);
+    expect(after.ok && after.snapshot?.profiles).toHaveLength(4);
   });
 
   it('serializes concurrent reservations of one account: none is lost', async () => {
@@ -449,7 +474,7 @@ describe('DevQuotaStore', () => {
       const restarted = store();
       await expect(restarted.load(ACC)).resolves.toEqual({
         ok: true,
-        snapshot: { sends: [NOW], bulk: [], lookups: [] },
+        snapshot: { sends: [NOW], bulk: [], lookups: [], profiles: [] },
         terminal: { reason, at: NOW },
       });
       await expect(restarted.reserve(ACC, 'send', NOW)).resolves.toEqual(

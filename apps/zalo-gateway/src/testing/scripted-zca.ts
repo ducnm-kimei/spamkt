@@ -152,6 +152,7 @@ export function scriptedSdk(stateFile: string): ZcaSdkFactory {
         listener: new ScriptedListener(stateFile, state),
         getOwnId: () => state.selfUid,
         sendMessage: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
+        getUserInfo: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
       };
       return api;
     },

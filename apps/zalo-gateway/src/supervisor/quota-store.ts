@@ -360,7 +360,10 @@ export class DevQuotaStore {
 /** A start over MAX_QUOTA_SKEW_MS ahead (the clock stepped back) counts as `wall` and prunes. */
 const clampFuture = (quota: QuotaSnapshot, wall: number): QuotaSnapshot => {
   const clamp = (list: number[]) => list.map((t) => (t > wall + MAX_QUOTA_SKEW_MS ? wall : t));
-  return { sends: clamp(quota.sends), bulk: clamp(quota.bulk), lookups: clamp(quota.lookups) };
+  const { sends, bulk, lookups, profiles } = quota;
+  // `profiles` (S15-09) is kept when stored: dropping it would forget profile calls at a restart.
+  const kept = profiles === undefined ? {} : { profiles: clamp(profiles) };
+  return { sends: clamp(sends), bulk: clamp(bulk), lookups: clamp(lookups), ...kept };
 };
 
 function parseState(text: string, scope: Scope, wall: number): QuotaState {

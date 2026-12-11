@@ -195,6 +195,7 @@ function setup(o: Options = {}) {
     listener,
     getOwnId: vi.fn<ZcaApi['getOwnId']>(() => LOGIN_UID),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
+    getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
   };
   let qr: ((e: QrEvent) => unknown) | undefined;
   const client: ZcaClient = {

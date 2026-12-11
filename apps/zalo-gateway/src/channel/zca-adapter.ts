@@ -10,6 +10,8 @@
 //   off, `drain()`, a final status, `onEnd` once. Only stable codes leave (invariant 7).
 // • Media: media.ts, only for this account's references and only while the session runs (the
 //   account is unbound at stop() and every end); outside the send lane and its quota.
+// • Profile (S15-09): `getProfile(uid)` = zca `getUserInfo` through the port, parsed by profile.ts,
+//   only on a live session and only from the queue's profile lane (its own hourly window).
 import {
   sendCommandSchema,
   sessionStatusSchema,
@@ -34,12 +36,14 @@ import {
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
+import { parseZaloProfile, type ZaloProfile } from './profile.js';
 import { MAX_TIMER_MS, resolveSendLimits } from './send-limits.js';
 import {
   createQueuedChannel,
   failed,
   type QueuedChannel,
   type SendQueueDeps,
+  type ProfileSource,
   type SendQueueOptions,
   type UserLookup,
 } from './send-queue.js';
@@ -112,7 +116,7 @@ export function createZcaChannel(
   return { ...queued, send };
 }
 
-class ZcaAdapter implements MessagingChannel, UserLookup<never> {
+class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   readonly kind = 'zalo_personal' as const;
   readonly #o: ZcaChannelOptions;
   readonly #deps: SendQueueDeps;
@@ -207,6 +211,11 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     return this.#final ?? this.#lifecycle?.current() ?? null;
   }
   findUser = () => Promise.reject(new ZcaPortError('unsupported'));
+  /** zca `getUserInfo` (S15-09), only on a live session; runs inside the queue's profile lane. */
+  async getProfile(uid: string): Promise<ZaloProfile | null> {
+    if (!this.#live()) throw new ZcaPortError('not_connected');
+    return parseZaloProfile(await this.#port.getUserInfo(uid), uid);
+  }
   downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload> {
     const { fetchMedia = globalThis.fetch, mediaTimeoutMs: timeoutMs } = this.#o;
     const deps = { account: this.#account, fetch: fetchMedia, scheduler: this.#scheduler };
