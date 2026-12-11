@@ -17,6 +17,7 @@ const friends = (count: number, start = 0) =>
   Array.from({ length: count }, (_, i) => ({
     userId: `u-${start + i}`,
     displayName: `User ${start + i}`,
+    isFr: 1,
   }));
 const groupIds = (count: number) => Array.from({ length: count }, (_, i) => `g-${i}`);
 const groupList = (ids: string[]) => ({
@@ -33,7 +34,7 @@ function setup(pages: unknown[] = []) {
   const source = {
     friendsPage: vi.fn<Source['friendsPage']>(async (page, count) => {
       calls.push(`friends:${page}:${count}`);
-      return pages[page] ?? [];
+      return pages[page - 1] ?? [];
     }),
     groupIds: vi.fn<Source['groupIds']>(async () => {
       calls.push('groups');
@@ -53,7 +54,13 @@ function setup(pages: unknown[] = []) {
 describe('parseFriends', () => {
   it('copies only approved fields and drops the phone from serialized output', () => {
     const parsed = parseFriends([
-      { userId: 'u-1', displayName: ' User ', globalId: 'G_1', phoneNumber: '84912345678' },
+      {
+        userId: 'u-1',
+        displayName: ' User ',
+        globalId: 'G_1',
+        isFr: 1,
+        phoneNumber: '84912345678',
+      },
     ]);
     expect(parsed).toEqual({
       users: [
@@ -78,6 +85,18 @@ describe('parseFriends', () => {
     expect(phone).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: 'friend', entry: { userId: 'u-1', isFr: 1 }, expected: true },
+    { label: 'not a friend', entry: { userId: 'u-1', isFr: 0 }, expected: false },
+    { label: 'missing', entry: { userId: 'u-1' }, expected: false },
+    { label: 'other number', entry: { userId: 'u-1', isFr: 2 }, expected: false },
+    { label: 'string', entry: { userId: 'u-1', isFr: '1' }, expected: false },
+  ])('derives friendship from isFr: $label', ({ entry, expected }) => {
+    expect(parseFriends([entry]).users).toEqual([
+      { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: expected },
+    ]);
+  });
+
   it.each([undefined, null, 1, '', 'bad id', 'u'.repeat(65)])('drops invalid uid %j', (userId) => {
     expect(parseFriends([{ userId }])).toEqual({ users: [], dropped: 1, count: 1 });
   });
@@ -92,7 +111,7 @@ describe('parseFriends', () => {
       ]),
     ).toEqual({
       users: [
-        { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: true },
+        { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: false },
       ],
       dropped: 2,
       count: 4,
@@ -188,19 +207,27 @@ describe('group parsing', () => {
 });
 
 describe('collectContacts', () => {
+  it('asks for page 1 on the first call', async () => {
+    const s = setup([friends(1)]);
+    const result = await s.collect();
+    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, FRIEND_PAGE_SIZE);
+    expect(result.users).toHaveLength(1);
+    expect(result.usersComplete).toBe(true);
+  });
+
   it('collects 200 then 3 friends and sleeps between every SDK call', async () => {
     const s = setup([friends(200), friends(3, 200)]);
     const result = await s.collect();
     expect(s.source.friendsPage.mock.calls).toEqual([
-      [0, 200],
       [1, 200],
+      [2, 200],
     ]);
     expect(result.users).toHaveLength(203);
     expect(result.usersComplete).toBe(true);
     expect(s.calls).toEqual([
-      'friends:0:200',
-      `sleep:${CONTACT_CALL_GAP_MS}`,
       'friends:1:200',
+      `sleep:${CONTACT_CALL_GAP_MS}`,
+      'friends:2:200',
       `sleep:${CONTACT_CALL_GAP_MS}`,
       'groups',
     ]);
@@ -212,18 +239,20 @@ describe('collectContacts', () => {
     expect(result.users).toHaveLength(200);
     expect(result.usersComplete).toBe(true);
     expect(s.source.friendsPage.mock.calls).toEqual([
-      [0, 200],
       [1, 200],
+      [2, 200],
     ]);
   });
 
   it('stops after 50 full pages and marks users incomplete', async () => {
     const s = setup();
-    s.source.friendsPage.mockImplementation(async (page) => friends(200, page * 200));
+    s.source.friendsPage.mockImplementation(async (page) => friends(200, (page - 1) * 200));
     const result = await s.collect();
     expect(FRIEND_MAX_PAGES).toBe(50);
     expect(FRIEND_PAGE_SIZE).toBe(200);
     expect(s.source.friendsPage).toHaveBeenCalledTimes(50);
+    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, 200);
+    expect(s.source.friendsPage).toHaveBeenLastCalledWith(50, 200);
     expect(result.users).toHaveLength(10_000);
     expect(result.usersComplete).toBe(false);
   });
@@ -236,7 +265,7 @@ describe('collectContacts', () => {
     expect(result.usersComplete).toBe(true);
   });
 
-  it('keeps page zero when page one fails and still collects groups', async () => {
+  it('keeps page one when page two fails and still collects groups', async () => {
     const s = setup();
     s.source.friendsPage
       .mockResolvedValueOnce(friends(200))
@@ -303,7 +332,7 @@ describe('collectContacts', () => {
       memberCount: 2,
     });
     expect(s.calls).toEqual([
-      'friends:0:200',
+      'friends:1:200',
       `sleep:${CONTACT_CALL_GAP_MS}`,
       'groups',
       `sleep:${CONTACT_CALL_GAP_MS}`,
@@ -327,6 +356,27 @@ describe('collectContacts', () => {
     expect(result.groupsComplete).toBe(false);
     expect(s.source.groupInfo).toHaveBeenCalledTimes(2);
   });
+
+  it.each([0, 49])(
+    'marks groups incomplete when the first batch returns only %i of 50 requested ids',
+    async (returned) => {
+      const s = setup();
+      const ids = groupIds(51);
+      s.source.groupIds.mockResolvedValue(groupList(ids));
+      s.source.groupInfo.mockImplementationOnce(async (batch) => ({
+        ...groupInfo(batch.slice(0, returned)),
+        removedsGroup: [],
+        unchangedsGroup: batch.slice(returned),
+      }));
+      const result = await s.collect();
+      expect(result.groups.map((group) => group.externalId)).toEqual([
+        ...ids.slice(0, returned),
+        ids[50],
+      ]);
+      expect(result.groupsComplete).toBe(false);
+      expect(s.source.groupInfo).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('caps group collection without claiming a truncated list is complete', async () => {
     const s = setup();

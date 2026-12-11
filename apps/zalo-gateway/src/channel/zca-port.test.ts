@@ -629,9 +629,9 @@ describe.each([
   {
     method: 'friendsPage',
     sdkMethod: 'getAllFriends',
-    args: [200, 3],
+    args: [200, 1],
     code: 'contacts_failed',
-    run: (port: ZcaPort) => port.friendsPage(3, 200),
+    run: (port: ZcaPort) => port.friendsPage(1, 200),
   },
   {
     method: 'groupIds',

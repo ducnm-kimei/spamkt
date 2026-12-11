@@ -166,8 +166,8 @@ export function scriptedSdk(stateFile: string, script: ScriptedContacts = {}): Z
         getOwnId: () => state.selfUid,
         sendMessage: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
         getUserInfo: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
-        getAllFriends: async (_count, page = 0) =>
-          answer('getAllFriends', script.friends?.[page] ?? []),
+        getAllFriends: async (_count, page = 1) =>
+          answer('getAllFriends', script.friends?.[page - 1] ?? []),
         getAllGroups: async () =>
           answer('getAllGroups', script.groups === undefined ? { gridVerMap: {} } : script.groups),
         getGroupInfo: async () =>

@@ -224,8 +224,8 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         return { message: { msgId } };
       },
       getUserInfo: async (uid) => smokeUserInfo(dir, uid),
-      getAllFriends: async (count = 200, page = 0) =>
-        SMOKE_FRIENDS.slice(page * count, (page + 1) * count),
+      getAllFriends: async (count = 200, page = 1) =>
+        SMOKE_FRIENDS.slice((page - 1) * count, page * count),
       getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),
       getGroupInfo: async (ids) => ({
         gridInfoMap: (Array.isArray(ids) ? ids : [ids]).includes(SMOKE_GROUP_ID)

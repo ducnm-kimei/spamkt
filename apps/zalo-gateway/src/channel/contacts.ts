@@ -13,7 +13,7 @@ export type ContactUser = {
   externalId: string;
   displayName: string | null;
   globalId: string | null;
-  isFriend: true;
+  isFriend: boolean;
 };
 export type ContactGroup = {
   kind: 'group';
@@ -66,7 +66,7 @@ export function parseFriends(raw: unknown): {
         externalId: id,
         displayName: name(item['displayName']) ?? name(item['zaloName']),
         globalId: typeof globalId === 'string' && GLOBAL_ID.test(globalId) ? globalId : null,
-        isFriend: true,
+        isFriend: item['isFr'] === 1,
       });
     } catch {
       dropped++; // A throwing getter's text may contain a phone; never retain it.
@@ -145,7 +145,7 @@ export async function collectContacts(
     return run();
   };
   try {
-    for (let page = 0; page < FRIEND_MAX_PAGES; page++) {
+    for (let page = 1; page <= FRIEND_MAX_PAGES; page++) {
       const raw = await call(() => source.friendsPage(page, FRIEND_PAGE_SIZE));
       if (!Array.isArray(raw)) break;
       const parsed = parseFriends(raw);
@@ -177,6 +177,7 @@ export async function collectContacts(
             groups.set(group.externalId, group);
           }
         }
+        if (ids.some((id) => !groups.has(id))) groupsComplete = false;
       }
     }
   } catch (error) {
