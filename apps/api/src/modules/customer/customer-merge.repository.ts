@@ -16,6 +16,7 @@ import { CUSTOMER_RESOURCE, type CustomerAccess, customerScopeWhere } from './cu
 // and are read through customerLineage.
 export const CUSTOMER_LINKS = {
   customer_identities: 'move',
+  customer_global_ids: 'move', // S15-14a / ADR 0003 M13: the globalId follows the kept profile
   conversations: 'move',
   customer_assignees: 'union',
   customer_tags: 'union',
@@ -53,6 +54,7 @@ export function uncoveredTables(catalog: readonly string[], links: Links = CUSTO
 
 export const HANDLED = [
   'customer_identities',
+  'customer_global_ids',
   'conversations',
   'customer_assignees',
   'customer_tags',
@@ -136,6 +138,9 @@ export async function applyMerge(
   // customer_identities (move).
   const identities = await tx.execute(sql`UPDATE customer_identities SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
+  // customer_global_ids (move): (tenant_id, global_id) stays unique, only the owner changes.
+  const globalIds = await tx.execute(sql`UPDATE customer_global_ids SET customer_id = ${keptId},
+    updated_at = now() WHERE customer_id = ${mergedId}`);
   // conversations (move): customer locks precede conversation locks.
   const conversations = await tx.execute(sql`UPDATE conversations SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
@@ -154,6 +159,7 @@ export async function applyMerge(
       WHERE customer_id = ${mergedId} ON CONFLICT DO NOTHING`);
   const moved = {
     identities: identities.rowCount ?? 0,
+    global_ids: globalIds.rowCount ?? 0,
     conversations: conversations.rowCount ?? 0,
     assignees: assignees.added.length,
     tags: tags.rowCount ?? 0,

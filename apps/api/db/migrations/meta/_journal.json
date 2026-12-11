@@ -687,6 +687,13 @@
       "when": 1794240000018,
       "tag": "0097_s15_campaign_channel_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1794240000019,
+      "tag": "0098_s15_customer_global_ids",
+      "breakpoints": true
     }
   ]
 }

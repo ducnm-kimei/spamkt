@@ -208,7 +208,14 @@ const merge = (a: Fixture) =>
 it('moves links, unions assignments and tags, preserves lineage and account identities', async () => {
   const a = await fixture();
   const result = await merge(a);
-  const moved = { identities: 2, conversations: 1, assignees: 1, tags: 1, merged_children: 1 };
+  const moved = {
+    identities: 2,
+    global_ids: 0,
+    conversations: 1,
+    assignees: 1,
+    tags: 1,
+    merged_children: 1,
+  };
   expect(result.moved).toEqual(moved);
   await withTenant(a.tenantId, async (tx) => {
     expect((await tx.execute(sql`SELECT current_user AS role`)).rows).toEqual([
@@ -247,6 +254,7 @@ it('moves links, unions assignments and tags, preserves lineage and account iden
     ).toEqual([a.tag1, a.tag2].sort().map((tag_id) => ({ tag_id })));
     for (const table of [
       'customer_identities',
+      'customer_global_ids',
       'conversations',
       'customer_assignees',
       'customer_tags',
@@ -289,6 +297,42 @@ it('moves links, unions assignments and tags, preserves lineage and account iden
     expect(
       (await tx.execute(sql`SELECT customer_id FROM conversations ORDER BY customer_id`)).rows,
     ).toEqual([a.k, a.k, a.child].sort().map((customer_id) => ({ customer_id })));
+  });
+});
+
+it('applyMerge moves global ids to the kept customer', async () => {
+  // S15-14a (ADR 0003 M13): synthetic globalIds; the kept profile ends up owning both.
+  const a = await fixture();
+  await withTenant(a.tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO customer_global_ids
+      (tenant_id,global_id,customer_id,source_channel_account_id) VALUES
+      (${a.tenantId},'synthetic-gid-merged',${a.m},${a.account1}),
+      (${a.tenantId},'synthetic-gid-kept',${a.k},${a.account2})`);
+  });
+  const result = await merge(a);
+  expect(result.moved.global_ids).toBe(1);
+  await withTenant(a.tenantId, async (tx) => {
+    expect(
+      (
+        await tx.execute(
+          sql`SELECT global_id,customer_id,source_channel_account_id FROM customer_global_ids ORDER BY global_id`,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        global_id: 'synthetic-gid-kept',
+        customer_id: a.k,
+        source_channel_account_id: a.account2,
+      },
+      {
+        global_id: 'synthetic-gid-merged',
+        customer_id: a.k,
+        source_channel_account_id: a.account1,
+      },
+    ]);
+    expect(
+      (await tx.execute(sql`SELECT moved FROM customer_merges WHERE id=${result.mergeId}`)).rows,
+    ).toEqual([{ moved: expect.objectContaining({ global_ids: 1 }) }]);
   });
 });
 

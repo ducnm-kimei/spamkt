@@ -210,6 +210,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'merged_at',
           'merged_into_id',
           'primary_branch_id',
+          'provisional', // S15-14a, migration 0098 (ADR 0003 M15)
           'stage',
           'tier',
           'updated_at',
@@ -227,6 +228,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT'],
       columns: {
         INSERT: [
+          'actor_kind', // S15-14a, migration 0098: system merges by Zalo globalId
           'actor_user_id',
           'id',
           'kept_customer_id',
@@ -440,6 +442,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.customer_identity_conflicts': {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: ['resolved_at', 'resolved_by', 'status', 'updated_at'] },
+    },
+    // S15-14a, migration 0098 (ADR 0003 M13): no DELETE; customer_id only follows a merge.
+    'public.customer_global_ids': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['customer_id', 'updated_at'] },
     },
     // S4-02a, migration 0052: no DELETE (archive a service or resource, disable a branch service).
     'public.services': {
