@@ -310,6 +310,60 @@ describe('collectContacts', () => {
     },
   );
 
+  describe.each(['stopped', 'not_logged_in'] as const)('session error %s', (code) => {
+    it('rejects during friend paging without further calls or sleeps', async () => {
+      const s = setup();
+      const error = new ZcaPortError(code);
+      s.source.friendsPage.mockResolvedValueOnce(friends(200)).mockRejectedValueOnce(error);
+      await expect(s.collect()).rejects.toBe(error);
+      expect(s.source.friendsPage.mock.calls).toEqual([
+        [1, 200],
+        [2, 200],
+      ]);
+      expect(s.source.groupIds).not.toHaveBeenCalled();
+      expect(s.source.groupInfo).not.toHaveBeenCalled();
+      expect(s.sleep).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects while listing groups without further calls or sleeps', async () => {
+      const s = setup();
+      const error = new ZcaPortError(code);
+      s.source.groupIds.mockRejectedValueOnce(error);
+      await expect(s.collect()).rejects.toBe(error);
+      expect(s.source.friendsPage).toHaveBeenCalledExactlyOnceWith(1, 200);
+      expect(s.source.groupIds).toHaveBeenCalledOnce();
+      expect(s.source.groupInfo).not.toHaveBeenCalled();
+      expect(s.sleep).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects during group batching without further calls or sleeps', async () => {
+      const s = setup();
+      const error = new ZcaPortError(code);
+      const ids = groupIds(120);
+      s.source.groupIds.mockResolvedValueOnce(groupList(ids));
+      s.source.groupInfo
+        .mockImplementationOnce(async (batch) => groupInfo(batch))
+        .mockRejectedValueOnce(error);
+      await expect(s.collect()).rejects.toBe(error);
+      expect(s.source.friendsPage).toHaveBeenCalledExactlyOnceWith(1, 200);
+      expect(s.source.groupIds).toHaveBeenCalledOnce();
+      expect(s.source.groupInfo.mock.calls).toEqual([[ids.slice(0, 50)], [ids.slice(50, 100)]]);
+      expect(s.sleep).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it.each(['friendsPage', 'groupIds', 'groupInfo'] as const)(
+    'discards text from a non-port error in %s',
+    async (method) => {
+      const s = setup();
+      s.source.groupIds.mockResolvedValue(groupList(['g1']));
+      s.source[method].mockRejectedValueOnce(new Error('private-sdk-detail'));
+      const result = await s.collect();
+      expect(method === 'friendsPage' ? result.usersComplete : result.groupsComplete).toBe(false);
+      expect(JSON.stringify(result)).not.toContain('private-sdk-detail');
+    },
+  );
+
   it('collects 120 groups in batches of 50, 50 and 20 with gaps', async () => {
     const s = setup();
     const ids = groupIds(120);

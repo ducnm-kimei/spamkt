@@ -116,14 +116,14 @@ export function parseGroupInfo(raw: unknown): ContactGroup[] | null {
   }
 }
 
-// Keep the port dependency type-only so this pure module never loads the SDK. The stable error
-// name and code identify a closed socket; rethrow that same error so the caller stops discovery.
-const rethrowDisconnected = (error: unknown): void => {
+// Keep the port dependency type-only so this pure module never loads the SDK. Only contacts_failed
+// permits partial discovery; every other port error stops collection and is rethrown unchanged.
+const rethrowPortError = (error: unknown): void => {
   if (
     error instanceof Error &&
     error.name === 'ZcaPortError' &&
     'code' in error &&
-    error.code === 'not_connected'
+    error.code !== 'contacts_failed'
   ) {
     throw error;
   }
@@ -159,7 +159,7 @@ export async function collectContacts(
       }
     }
   } catch (error) {
-    rethrowDisconnected(error);
+    rethrowPortError(error);
   }
   try {
     const list = groupIdList(await call(() => source.groupIds()));
@@ -181,7 +181,7 @@ export async function collectContacts(
       }
     }
   } catch (error) {
-    rethrowDisconnected(error);
+    rethrowPortError(error);
     groupsComplete = false;
   }
   return {
