@@ -320,16 +320,16 @@ start_session() { # no args
 # instead of always opening a fresh one: "one leader session per sprint" used to hold only on the wake-up path (S15, 10/12/2026).
 # Only the sprint leader writes it: a lane (COOK2_LANE_OF set) keeps one session per phase and never does.
 is_leader() { [ -z "${COOK2_LANE_OF:-}" ] && cook2_is_sprint "$TARGET"; }
-# A Claude LEADER turn that ended without a readable COOK_RESULT (state done/stopped: `claude --bg` marks a session "done" when its
+# A Claude LEADER turn that ended without a readable COOK_RESULT (state done: `claude --bg` marks a session "done" when its
 # turn ends, yet it still takes chat) is a park, not an abnormal end: the leader answered the owner's chat, or wrote the marker in a
 # form cook_result does not read. Rotating opened a fresh leader session (≈40k tokens of rules) and counted towards MAX_FAILS
 # (S15, 11/12/2026: twice in one hour, runner at 2/3); parked, leader-tick resumes this same session on the next event.
-# "failed" stays abnormal; lanes and OpenCode sessions keep the old path.
+# Only "done": "stopped" (killed, OOM, stopped from outside) and "failed" stay abnormal ends, so a leader that really died is still
+# reported and counted; lanes and OpenCode sessions keep the old path.
 leader_turn_parks() { # $1 state -> 0: park
   is_leader || return 1
   case "${SHORT:-}" in ""|oc-*) return 1 ;; esac
-  case "$1" in done|stopped) return 0 ;; esac
-  return 1
+  [ "$1" = done ]
 }
 # Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md): a restart that pulled new rules from origin/dev must open a fresh
 # session, because the short resume prompt tells the leader not to read them again.
@@ -355,7 +355,9 @@ launch_claude() { # $1 prompt, $2 session uuid to resume (optional) -> sets SHOR
   if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; SESSION=""; return 1; fi
   SESSION=$(session_field "$SHORT" sessionId)
   STARTED=$(date +%s)
-  remember_leader_session "${2:-}"
+  # kept for the main loop: when the id is read later, the resumed conversation must keep the rules hash it was loaded with
+  RESUMED_FROM=${2:-}
+  remember_leader_session "$RESUMED_FROM"
 }
 
 # One LEADER session for the whole sprint (owner decision 10/12/2026). A woken leader continues its own conversation
@@ -837,7 +839,7 @@ while :; do
     continue
   fi
   empty=0
-  if [ -z "$SESSION" ]; then SESSION=$(session_field "$SHORT" sessionId); remember_leader_session; fi
+  if [ -z "$SESSION" ]; then SESSION=$(session_field "$SHORT" sessionId); remember_leader_session "${RESUMED_FROM:-}"; fi
   if [ "$status" = busy ]; then
     if [ -n "$parked" ]; then log "phiên $SHORT chạy lại sau khi dừng"; unpark; STARTED=$(date +%s); fi
     # A long productive stretch resets the "consecutive" failure counters.

@@ -192,11 +192,11 @@ leader_turn_parks '{state}' && echo park || echo no
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip() == "park"
 
-    def test_leader_done_or_stopped_parks(self):
+    def test_leader_done_parks(self):
         self.assertTrue(self.parks("done"))
-        self.assertTrue(self.parks("stopped"))
 
-    def test_failed_is_still_abnormal(self):
+    def test_stopped_or_failed_is_still_abnormal(self):
+        self.assertFalse(self.parks("stopped"))
         self.assertFalse(self.parks("failed"))
 
     def test_working_or_empty_does_not_park(self):

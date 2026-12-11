@@ -160,7 +160,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
       echo "spawned lane $t (log: $log, Remote Control: cook2-$t)"
     else
       echo "lane $t did not start; see $log and .cook2/make-cook2-$t.out" >&2; tail -5 "$MAIN/.cook2/make-cook2-$t.out" >&2 2>/dev/null
-      "$0" release "$t"; exit 1
+      rm -f "$mark"; "$0" release "$t"; exit 1
     fi ;;
   wait)
     max_s=${1:-540}; [[ "$max_s" =~ ^[0-9]+$ ]] || max_s=540
