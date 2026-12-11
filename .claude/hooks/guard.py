@@ -356,6 +356,12 @@ LEADER_HELP = (
 SPRINT_RUNNER = re.compile(r"\.cook2/S\d+/runner/lock/pid|cook2-runner\\?\.sh[ \\]+S\d+(?![-\d])")
 
 
+def only_probes(cmd):
+    """every kill in the line is `kill -0` (a liveness probe)"""
+    kills = re.findall(r"(?:^|[\s;&|(])(?:kill|pkill|killall)\s+(\S+)", cmd)
+    return bool(kills) and all(k == "-0" for k in kills)
+
+
 def check_leader_stop(argv, cwd):
     if not (in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0]))):
         return
@@ -388,7 +394,7 @@ def check_bash(cmd, cwd, exported=None):
     exported = {} if exported is None else exported
     shell_vars = dict(exported)
     # `kill $(cat .cook2/S15/runner/lock/pid)`: the parser splits the substitution off the kill, so look at the whole line too
-    if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd) and not re.search(r"\bkill\s+-0\b", cmd):
+    if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd) and not only_probes(cmd):
         check_leader_stop(["kill", cmd], cwd)
     try:
         segs = segments(cmd)

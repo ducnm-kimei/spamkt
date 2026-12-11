@@ -116,6 +116,8 @@ class LeaderRule(unittest.TestCase):
         "make cook2-switch A=acc2",
         "scripts/cook2-account.sh pause",
         "bash scripts/cook2-account.sh switch acc2",
+        "kill -0 $(cat .cook2/S15/runner/lock/pid) && kill -TERM $(cat .cook2/S15/runner/lock/pid)",
+        "p=$(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid); kill -0 $p && kill -TERM $p",
     )
     ALLOWED = (
         "make cook2-stop T=S15-03",
