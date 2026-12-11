@@ -1,8 +1,7 @@
 -- S15-14a, migration 0098 (ADR 0003 M13/M15): customer_global_ids, customers.provisional and system
 -- merges in customer_merges. Owner-side catalog and constraint contract. spa_migrator cannot SET ROLE,
 -- so runtime-role denials (42501) are asserted through has_*_privilege; FORCE RLS applies to the owner,
--- so the tenant policy is exercised directly. The backfill of pre-existing 'done' lookups cannot be seen
--- after migrate; migration.test.ts pins that statement.
+-- so the tenant policy is exercised directly.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -189,9 +188,5 @@ BEGIN
  UPDATE customers SET provisional = true WHERE id = xa;
  SELECT provisional INTO flag FROM customers WHERE id = xa;
  IF NOT flag THEN RAISE EXCEPTION 'customers.provisional did not update'; END IF;
-
- -- The backfill marker satisfies the 0096 last_error check.
- INSERT INTO zalo_profile_lookups (tenant_id, channel_account_id, uid, status, last_error)
-  VALUES (a, aa, 'uid-backfill', 'failed', 'global_id_backfill');
 END $suite$;
 ROLLBACK;

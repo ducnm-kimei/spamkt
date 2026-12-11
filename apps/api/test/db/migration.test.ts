@@ -3608,31 +3608,17 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     );
   });
 
-  it('0098 adds no FK to an existing table and ends with the lookup backfill', () => {
-    // S15-14a: test SQL runs after migrate, so the backfill of pre-existing 'done' lookups is
-    // pinned here; the new table's FKs are created with the (empty) table itself.
+  it('0098 adds no FK to an existing table and changes no data', () => {
+    // S15-14a: the new table's FKs are created with the (empty) table itself. No lookup backfill:
+    // re-running S15-09 lookups would re-add deleted phone rows and reopen resolved conflicts.
     const text = readFileSync(
       new URL('../../db/migrations/0098_s15_customer_global_ids.sql', import.meta.url),
       'utf8',
     );
     const statements = sqlStatements(text).map((s) => s.trim());
     expect(statements.filter((s) => /^ALTER TABLE .* FOREIGN KEY/is.test(s))).toEqual([]);
-    // spa_migrator is NOBYPASSRLS and zalo_profile_lookups has FORCE RLS: the backfill runs per
-    // tenant with app.tenant_id set (a bare UPDATE fails on any existing row).
-    const backfill = statements.at(-1) ?? '';
-    expect(backfill).toMatch(/^DO \$\$/);
-    expect(backfill).toMatch(
-      /FOR t IN SELECT d\.tenant_id FROM public\.tenant_domains d\s+UNION SELECT h\.account_tenant_id FROM public\.platform_channel_health h ORDER BY 1 LOOP/,
-    );
-    expect(backfill).toMatch(/set_config\('app\.tenant_id', t::text, true\)/);
-    expect(backfill).toMatch(
-      /UPDATE public\.zalo_profile_lookups l\s+SET status = 'failed', last_error = 'global_id_backfill', updated_at = pg_catalog\.now\(\)\s+WHERE l\.tenant_id = t AND l\.status = 'done';/,
-    );
-    expect(backfill).toMatch(/set_config\('app\.tenant_id', '', true\);\s*END \$\$;?$/);
-    // The marker passes zalo_profile_lookups_last_error (0096).
-    expect('global_id_backfill').toMatch(/^[a-z_]{1,40}$/);
-    // The only data change in 0098 is that backfill block.
-    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toHaveLength(1);
+    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
+    expect(text).not.toMatch(/zalo_profile_lookups/);
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
     );

@@ -5,14 +5,11 @@
 -- actor_kind so the system can record a merge (actor_user_id is NULL exactly when actor_kind = 'system').
 -- Hand-written, no snapshot (as 0096). Safe with all pending migrations in one transaction: a new table,
 -- new columns with constant defaults, new CHECKs that every existing row passes (actor_kind defaults to
--- 'user' and actor_user_id was NOT NULL), no enum changes. The only data change is a small UPDATE on
--- zalo_profile_lookups (S15-09 stored no globalId): 'done' lookups become 'failed' so the next inbound
--- message resets them to 'pending' and fetches the globalId again (message-ingest.ts).
+-- 'user' and actor_user_id was NOT NULL), no enum changes, no data changes.
 -- Rollback (spa_migrator, one transaction; customer_merges rows with actor_kind = 'system' must be gone first):
 -- DROP TABLE customer_global_ids; ALTER TABLE customers DROP COLUMN provisional;
 -- ALTER TABLE customer_merges DROP CONSTRAINT customer_merges_actor_kind_pair,
 --   DROP CONSTRAINT customer_merges_actor_kind, DROP COLUMN actor_kind, ALTER COLUMN actor_user_id SET NOT NULL;
--- (the lookup backfill needs no rollback: 'failed' lookups are retried.)
 CREATE TABLE "customer_global_ids" (
 	"tenant_id" uuid NOT NULL,
 	"global_id" text NOT NULL,
@@ -57,21 +54,3 @@ ALTER TABLE "customer_merges" ADD CONSTRAINT "customer_merges_actor_kind" CHECK 
 ALTER TABLE "customer_merges" ADD CONSTRAINT "customer_merges_actor_kind_pair" CHECK (("actor_kind" = 'system') = ("actor_user_id" IS NULL));
 --> statement-breakpoint
 GRANT INSERT ("actor_kind") ON TABLE "customer_merges" TO spa_app;
---> statement-breakpoint
--- spa_migrator is NOBYPASSRLS and the table has FORCE RLS, so the backfill sets app.tenant_id per tenant
--- (tenant list as 0041: tenant_domains and platform_channel_health have no tenant RLS).
-DO $$
-DECLARE t uuid;
-BEGIN
- IF COALESCE(pg_catalog.current_setting('app.tenant_id', true), '') <> '' THEN
-  RAISE EXCEPTION '0098 backfill must run without a tenant context' USING ERRCODE = '42501';
- END IF;
- FOR t IN SELECT d.tenant_id FROM public.tenant_domains d
-          UNION SELECT h.account_tenant_id FROM public.platform_channel_health h ORDER BY 1 LOOP
-  PERFORM pg_catalog.set_config('app.tenant_id', t::text, true);
-  UPDATE public.zalo_profile_lookups l
-     SET status = 'failed', last_error = 'global_id_backfill', updated_at = pg_catalog.now()
-   WHERE l.tenant_id = t AND l.status = 'done';
- END LOOP;
- PERFORM pg_catalog.set_config('app.tenant_id', '', true);
-END $$;
