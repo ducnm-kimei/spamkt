@@ -25,7 +25,11 @@ const service = (limit = 1, audit = new AuditWriter(), qr = reader) =>
   new ChannelAccountService(
     audit,
     {
-      channel: { accountsPerBranch: limit, ingest: { maxAttempts: 5, concurrency: 4 } },
+      channel: {
+        accountsPerBranch: limit,
+        ingest: { maxAttempts: 5, concurrency: 4 },
+        profileInlineWaitMs: 1500,
+      },
     },
     qr,
   );
@@ -251,18 +255,24 @@ describe('ChannelAccountService', () => {
       const account = await findActiveChannelAccount(tx, row.id, 'no_key_update');
       if (!account) throw new Error('FIXTURE_ACCOUNT_MISSING');
       const locked = { ...account, statusOrderAt: account.lastStatusAt ?? account.statusChangedAt };
-      await messageHandler(tx, locked, event, {
-        streamKey: `zalo:events:${row.id}`,
-        id: '1-0',
-        streamAt: new Date(),
-        channelAccountId: row.id,
-        tenantId: a.tenantId,
-        appendId: uuidv7(),
-        kind: 'event',
-        eventType: 'message',
-        rawAppendId: null,
-        payload: event,
-      });
+      await messageHandler(
+        tx,
+        locked,
+        event,
+        {
+          streamKey: `zalo:events:${row.id}`,
+          id: '1-0',
+          streamAt: new Date(),
+          channelAccountId: row.id,
+          tenantId: a.tenantId,
+          appendId: uuidv7(),
+          kind: 'event',
+          eventType: 'message',
+          rawAppendId: null,
+          payload: event,
+        },
+        null,
+      );
     });
     await service().remove(a, all(a), row.id);
     await onGatewayConnection(async (query) => {

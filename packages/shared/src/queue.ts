@@ -138,6 +138,7 @@ export const JOB_CATALOGUE = {
   },
   // Expired session / token cleanup of the envelope's tenant (S1-06): no data, the tenant is all.
   'auth.token_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
+  'channel.profile_sweep': { queue: 'maintenance', data: { 1: jobData({}) } },
   // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).
   'booking.hold_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   // S7-15a: customer export jobs contain only the export row id; filters and files stay private.

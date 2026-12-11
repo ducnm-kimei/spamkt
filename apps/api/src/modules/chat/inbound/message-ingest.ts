@@ -1,4 +1,7 @@
 import { v7 as uuidv7 } from 'uuid';
+import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
+import { E164_PHONE_PATTERN } from '@spamkt/shared';
+import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
 import {
@@ -22,11 +25,24 @@ import { clearPreviewIfLast } from './thread.repository.js';
 import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
+import { markProfileLookup } from '../../customer/zalo-profile-link.js';
+
+export const createProfileLogger = (level: LogLevel, destination?: DestinationStream) =>
+  createLogger<'zalo_profile.link', { outcome: string }>(level, destination, {
+    service: 'zalo-profile',
+    messages: ['zalo_profile.link'],
+    fields: { outcome: { oneOf: ['done', 'missing', 'pending'] } },
+  });
 
 export function createMessageHandler(
   logger = createIngestLogger('info'),
+  deps: {
+    phoneIndex?: (tx: Tx, tenantId: string, e164: string) => Promise<Buffer>;
+    profileLogger?: ReturnType<typeof createProfileLogger>;
+  } = {},
 ): NonNullable<IngestHandlers['message']> {
-  return async (tx, account, input) => {
+  const profileLogger = deps.profileLogger ?? createProfileLogger('info');
+  return async (tx, account, input, _record, hint) => {
     let event = input;
     if (event.origin === 'staff' || event.origin === 'campaign') {
       if (await handleOwnEcho(tx, account, event, logger)) return;
@@ -80,15 +96,70 @@ export function createMessageHandler(
     const id = uuidv7();
     const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
     if (!claim.claimed) return;
-    const customerId =
-      event.threadType === 'user'
-        ? await findOrCreateCustomer(
-            tx,
-            account,
-            event.threadId,
-            event.origin === 'customer' ? event.senderName : null,
-          )
-        : null;
+    const known =
+      event.threadType === 'user' &&
+      (
+        await tx.execute(sql`
+      SELECT 1 FROM customer_identities WHERE kind = 'zalo_uid'
+        AND channel_account_id = ${account.id} AND value = ${event.threadId}`)
+      ).rows.length > 0;
+    // Take the lookup lock before customer locks, matching the sweep's apply transaction.
+    const retryLookup =
+      known &&
+      (
+        await tx.execute<{ retry: boolean }>(sql`
+      SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')) AS retry
+      FROM zalo_profile_lookups WHERE channel_account_id = ${account.id} AND uid = ${event.threadId}
+      FOR UPDATE`)
+      ).rows[0]?.retry === true;
+    let reply = hint?.reply;
+    let hintFailed =
+      reply?.status === 'found' && reply.phone !== null && !E164_PHONE_PATTERN.test(reply.phone);
+    let customerId: string | null = null;
+    if (event.threadType === 'user') {
+      const name = event.origin === 'customer' ? event.senderName : null;
+      if (
+        !hintFailed &&
+        event.origin === 'customer' &&
+        reply?.status === 'found' &&
+        reply.phone &&
+        deps.phoneIndex
+      ) {
+        await tx.execute(sql`SAVEPOINT profile_hint`);
+        try {
+          const bidx = await deps.phoneIndex(tx, event.tenantId, reply.phone);
+          customerId = await findOrCreateCustomer(tx, account, event.threadId, name, {
+            phone: reply.phone,
+            bidx,
+          });
+          await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+        } catch {
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_hint`);
+          await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+          customerId = null;
+          hintFailed = true;
+        }
+      }
+      customerId ??= await findOrCreateCustomer(tx, account, event.threadId, name);
+    }
+    if (event.threadType === 'user' && (!known || hintFailed || retryLookup)) {
+      if (hintFailed || retryLookup) reply = undefined;
+      const status =
+        reply?.status === 'found'
+          ? reply.phone || reply.globalId
+            ? 'done'
+            : 'missing'
+          : reply?.status === 'missing'
+            ? 'missing'
+            : 'pending';
+      await markProfileLookup(tx, {
+        accountId: account.id,
+        uid: event.threadId,
+        status,
+        ...(retryLookup ? { attempts: 0 } : {}),
+      });
+      profileLogger.info('zalo_profile.link', { outcome: status });
+    }
     const contentKind = contentKindOf(event.msgType);
     const linkUrl = contentKind === 'link' ? linkUrlOf(event.attachment?.href) : null;
     // A link shows its page title, or the address when the preview has none.
