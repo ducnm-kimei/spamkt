@@ -20,7 +20,8 @@
 # Exit 75: a task gate of the same task is already running (this machine, any worktree): nothing was run; wait for that pid
 #        and read its output (.cook2/<target>/task-gate.out or the caller's own redirect), never start a second one.
 # cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock); its test step
-# holds the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh), labelled <task>.
+# takes no machine-wide heavy lock (owner decision 11/12/2026: only the sprint gate does); it waits in the machine-wide
+# medium queue (scripts/cook-medium.sh: two slots shared with workshopman-crm, waits while load1 is high).
 set -uo pipefail
 # The gate never runs Compose itself (local CI uses its own project spa-localci), so the owner may run it from
 # the main checkout too.

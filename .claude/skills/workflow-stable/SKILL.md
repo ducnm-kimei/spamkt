@@ -152,7 +152,7 @@ Khi dừng hoặc xong: tóm tắt cho chủ dự án, gửi **một** thông b�
 
 ## 12. Song song (tối đa 3 luồng task + 1 luồng chính; lấy từ workshopman-crm 24/11/2026)
 
-Máy chạy tối đa **3 luồng task** (runner của task `S6-03`, ...) của repo cùng lúc (`COOK2_MAX_PARALLEL`, `=1` thì tuần tự), **cộng 1 luồng chính** (runner của sprint `S6`) không giữ chỗ. Runner của task tự chờ khi đủ 3; luồng chỉ còn chờ cổng task (xếp sau khóa nặng) không giữ chỗ. Claim nằm trong checkout chính (`.cook2/claims/<task>/`), mọi worktree đều thấy. Một tài khoản Claude cho cả repo (`<main>/.cook2/account`): luồng phụ luôn dùng nó; đổi bằng `make cook2-switch A=acc2` (dừng hết, ghim, chạy lại) hay chạy luồng chính với `CLAUDE_CONFIG_DIR=…`.
+Máy chạy tối đa **3 luồng task** (runner của task `S6-03`, ...) của repo cùng lúc (`COOK2_MAX_PARALLEL`, `=1` thì tuần tự), **cộng 1 luồng chính** (runner của sprint `S6`) không giữ chỗ. Runner của task tự chờ khi đủ 3; luồng chỉ còn chờ cổng task (xếp hàng CI của repo và hàng đợi "vừa") không giữ chỗ. Claim nằm trong checkout chính (`.cook2/claims/<task>/`), mọi worktree đều thấy. Một tài khoản Claude cho cả repo (`<main>/.cook2/account`): luồng phụ luôn dùng nó; đổi bằng `make cook2-switch A=acc2` (dừng hết, ghim, chạy lại) hay chạy luồng chính với `CLAUDE_CONFIG_DIR=…`.
 
 **Luồng chính** (target sprint): **không tự làm task nào**, chỉ điều phối. Quy trình đầy đủ (lần đầu, sự kiện của `leader-tick.sh`, mở luồng phụ, gối đầu sprint, chế độ chuẩn bị): đọc `ref/leader.md` **trước khi** làm gì khác. Luồng phụ và phiên một task không cần đọc file đó (quy tắc của luồng phụ ở chế độ chuẩn bị và sau `OPEN` nằm ngay dưới, mục "Luồng phụ").
 

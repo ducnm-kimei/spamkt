@@ -47,7 +47,8 @@
 # so it never runs its own `npm ci`, which would empty the clone's nested node_modules under lane 2's tests.
 #
 # Load (owner decisions 02/11/2026 and 11/11/2026): one CI run at a time per repository (.cook/ci.lock.d), and the
-# steps of the task, sprint and full tiers also hold the machine-wide heavy lock shared with workshopman-crm
+# steps of the sprint and full tiers also hold the machine-wide heavy lock shared with workshopman-crm (the task tier only
+# the medium queue, owner decision 11/12/2026)
 # (scripts/cook-heavy.sh: one flock on ${COOK_HEAVY_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cook-heavy}/heavy.lock),
 # so the two repositories never run two heavy test suites at once. The Compose project spa-localci-<checkout hash> is reused between runs: its tools
 # image stays, every volume (node_modules, database, Redis, object storage, Caddy, Zalo) is removed before and
@@ -386,9 +387,12 @@ if [ "${COOK_CI_TIER:-}" = sprint ]; then
   fi
 fi
 if [[ "$REF" =~ ^[0-9]+$ ]]; then HEAVY_LABEL=${COOK_HEAVY_LABEL:-PR#$REF}; else HEAVY_LABEL=${COOK_HEAVY_LABEL:-ci-$SHORT}; fi
-# The task, sprint and full tiers take the machine-wide lock; only the PR tier runs unlocked. The task gate went back under
-# the lock on 19/11/2026: run beside workshopman-crm's suites it hit 5 s Vitest timeouts on S4-12, went red and froze dev.
-heavy() { case "${COOK_CI_TIER:-}" in task|sprint|full) cook_heavy "$HEAVY_LABEL" "$@" ;; *) "$@" ;; esac; }
+# Only the sprint and full tiers take the machine-wide lock (owner decision 11/12/2026: the task gate runs no heavy suite,
+# only the Vitest of the task's own modules, so it never waits behind a sprint gate or workshopman-crm's suites). The task
+# tier's test step goes through the medium queue instead (two machine-wide slots, waits while load1 is high), and a red
+# whose every failure is a timeout stays an infra failure (task-gate.sh exit 2, run again). History: 19/11/2026 the task
+# gate went under the lock after 5 s Vitest timeouts on S4-12; 11/12/2026 it waited 10+ min behind wcrm and was killed.
+heavy() { case "${COOK_CI_TIER:-}" in sprint|full) cook_heavy "$HEAVY_LABEL" "$@" ;; task) medium "$@" ;; *) "$@" ;; esac; }
 # Machine-wide "medium" queue shared with workshopman-crm (scripts/cook-medium.sh, owner decision 09/12/2026,
 # docs/plan/workflow/resource-diet.md): the lighter steps (gen-check, lint, migrate, web-check, web-test) of every tier
 # share two slots and wait while load1 is high. From origin/dev like cook-heavy.sh, else the commit under test, else direct.

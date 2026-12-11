@@ -35,7 +35,7 @@ MAX=${COOK2_MAX_PARALLEL:-3}
 mkdir -p "$CL" "$MAIN/.cook2/lanes"
 
 runner_alive() { [ -n "$(cook2_runner_pid "$1")" ]; }
-# A runner whose only job left is its task gate (all PRs merged) is queued behind the ONE machine-wide heavy lock and
+# A runner whose only job left is its task gate (all PRs merged) is queued behind the repo's CI lock / the medium queue and
 # does no work: it holds no slot, or three queued gates would stop every new task from starting.
 gate_waiting() { pgrep -f "workflow-stable/task-gate\.sh $1( |\$)" >/dev/null 2>&1; }
 live_runners() {
