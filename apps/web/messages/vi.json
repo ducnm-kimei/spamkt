@@ -912,7 +912,7 @@
       "draftSaved": "Đã lưu nháp.",
       "viewDraft": "Xem campaign",
       "locked": "Không đổi được cơ sở và tài khoản Zalo sau khi đã lưu.",
-      "accountLimits": "Hạn mức gửi mỗi tài khoản Zalo do nền tảng đặt (tin/giờ, tin/ngày, thấp hơn cho khách chưa kết bạn); con số chốt sau PoC.",
+      "accountLimits": "Mỗi tài khoản Zalo gửi lần lượt, các tin cách nhau ít nhất 2 giây; tin campaign tới khách chưa kết bạn có hạn mức riêng do nền tảng đặt.",
       "rulesDefault": "Đây là mức tối đa của nền tảng; spa có thể đặt chặt hơn trong Cài đặt → Campaign.",
       "summary": {
         "name": "Tên",
@@ -1584,7 +1584,7 @@
       "limits": {
         "title": "Hạn mức mỗi tài khoản Zalo",
         "unfriended": "Khách chưa kết bạn: tối đa {perHour} tin/giờ, {perDay} tin/ngày.",
-        "note": "Do nền tảng đặt, chỉ để xem. Các con số sẽ chốt sau khi đo thử (PoC)."
+        "note": "Do nền tảng đặt, chỉ để xem. Mọi tin của một tài khoản Zalo cách nhau ít nhất 2 giây; không có trần chung theo giờ hay ngày."
       },
       "errors": {
         "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.",

@@ -5,7 +5,7 @@ Brief: §10 (loại campaign, các bước tạo, quy tắc bảo vệ, báo cá
 Quy ước chung:
 - Quyền theo `permissions.md` §2: `campaign.create` (tạo/sửa nháp, gửi duyệt, tạm dừng, segment) và `campaign.approve` (duyệt/từ chối, tiếp tục sau khi tự tạm dừng); Chủ sở hữu `all`, Quản lý `branch`, role khác tắt. Không thêm quyền xem riêng: xem campaign cần một trong hai quyền phủ cơ sở của campaign. Điều kiện SQL phạm vi: `permissions.md` §7.6 (viết ở S6-01). Thiếu quyền → 403; campaign/segment ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
 - Một campaign thuộc **một cơ sở và một tài khoản Zalo** của cơ sở đó (brief §10 "chọn cơ sở và tài khoản Zalo gửi"). Người nhận chỉ là khách **có trong CRM** của tenant và có hội thoại 1–1 trên đúng tài khoản gửi (Q-50); không có tính năng nhập danh sách số lạ, không gộp khách theo Zalo ID giữa hai tài khoản (bất biến 5, Q-07).
-- **Mọi tin campaign đi qua hàng đợi `send-<channel_account_id>`** với ưu tiên `campaign` (thấp nhất: dưới chat tay và tin tự động giao dịch/nhắc lịch), chung rate limiter của tài khoản (phần "bulk" ≤ 70 % trần, `send-rate.ts`) và độ trễ ngẫu nhiên (bất biến 6). Không có đường gửi nào bỏ qua hàng đợi.
+- **Mọi tin campaign đi qua hàng đợi `send-<channel_account_id>`** với ưu tiên `campaign` (thấp nhất: dưới chat tay và tin tự động giao dịch/nhắc lịch), chung hàng đợi và giãn cách của tài khoản (≥ 2 giây + ngẫu nhiên < 1 giây, không trần tin/giờ, tin/ngày chung theo A16, S15-13; hạn mức khách chưa kết bạn ở US-CMP-09) (bất biến 6). Không có đường gửi nào bỏ qua hàng đợi.
 - Quy tắc bảo vệ kiểm **ở server**, hai lần: khi đưa người nhận vào hàng đợi và ngay trước khi gọi kênh. Người nhận bị loại được ghi lý do mã vào `campaign_recipients`. Các quy tắc bắt buộc, không tắt được; tenant chỉ được **siết** (Q-55).
 - Giờ lưu UTC, nhập và hiển thị `Asia/Ho_Chi_Minh` (bất biến 10). Sửa campaign/segment dùng khóa lạc quan `version` (409 `VERSION_CONFLICT`).
 - Audit cùng transaction (`campaign.created`, `campaign.approved`, `campaign.stopped`, `campaign.config_changed` đã có trong `audit-entry.ts`; S6-01 thêm mã còn thiếu). Log, audit, outbox, payload job/realtime/push chỉ chứa id + mã: không tên khách, SĐT, nội dung tin, bộ lọc chứa giá trị tự do.
@@ -123,7 +123,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Người nhận là khách của tenant (không gộp) có hội thoại 1–1 trên đúng tài khoản gửi; khách chỉ có SĐT, không có hội thoại trên tài khoản đó → `skipped` lý do `no_thread` (Q-50). Không gọi `findUser`, không gửi lời mời kết bạn ở S6.
-- [ ] Hạn mức riêng cho khách chưa kết bạn hoặc chưa rõ (Q-49: S6 coi mọi khách là "chưa rõ"): mặc định thận trọng 3 tin/giờ, 25 tin/ngày mỗi tài khoản, nằm **trong** phần bulk của rate limiter; con số thật chờ Q-01 (đo ở PoC), chỉ siết được.
+- [ ] Hạn mức riêng cho khách chưa kết bạn hoặc chưa rõ (Q-49: S6 coi mọi khách là "chưa rõ"): mặc định thận trọng 3 tin/giờ, 25 tin/ngày mỗi tài khoản, là trần riêng của tin campaign (`spamkt:send-rate:<id>:all:campaign`), không đổi theo A16; tốc độ an toàn chưa đo (Q-01), chỉ siết được.
 - [ ] Không có API hay giao diện nào nhận danh sách SĐT/Zalo ID để gửi (test hợp đồng: mọi route campaign chỉ nhận id segment/khách của tenant).
 - [ ] Khách nhận báo "không muốn nhận tin nhắn từ người lạ" (Q-09) → `failed` lý do `blocked`, không thử lại, tính vào tỉ lệ lỗi.
 
@@ -355,7 +355,7 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 **Tiêu chí nghiệm thu**
 - [ ] **Chỉ làm khi chủ dự án xét lại Q-49/Q-50 sau PoC** (cần số đo Q-01 và kiểm `getAllFriends`/`findUser` trên tài khoản thử nghiệm); trước đó giữ hành vi S6: mọi khách "chưa rõ", khách không có hội thoại `skipped` `no_thread`.
 - [ ] Khi mở theo Q-49 (a): cờ kết bạn lưu theo identity `zalo_uid` **kèm `channel_account_id`**, không suy ra cho tài khoản khác, không gộp uid giữa hai tài khoản (Q-07); `listFriends` tối đa 1 lần/ngày/tài khoản.
-- [ ] Nếu Q-50 chọn (b)/(c): `findUser` chỉ từng khách có trong CRM, trong hạn mức 10 lần/giờ của ADR 0001, không bao giờ tra hàng loạt từ file import; uid tìm được lưu cho đúng tài khoản tra.
+- [ ] Nếu Q-50 chọn (b)/(c): `findUser` chỉ từng khách có trong CRM, trong hạn mức 30 lần/giờ của ADR 0001 (A16), không bao giờ tra hàng loạt từ file import; uid tìm được lưu cho đúng tài khoản tra.
 
 **Ưu tiên:** Could · **Ước lượng:** L
 
