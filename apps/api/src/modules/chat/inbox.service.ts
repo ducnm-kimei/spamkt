@@ -212,8 +212,6 @@ export class InboxService {
           canViewRecalled,
           channelAccountDisplayName,
           channelAccountRemoved,
-          customerPrimaryBranchId,
-          customerPrimaryBranchName,
           customerOptedOut,
           ...listRow
         } = row;
@@ -234,8 +232,6 @@ export class InboxService {
           customer = {
             id: row.customerId,
             displayName: nameOf(row.name, row.phoneFull),
-            primaryBranchId: customerPrimaryBranchId ?? null,
-            primaryBranchName: customerPrimaryBranchName ?? null,
             phone,
             optedOut: customerOptedOut,
           };

@@ -150,8 +150,6 @@ const at = (minute: number) => new Date(Date.UTC(2026, 10, 2, 2, minute)).toISOS
 const CUSTOMER = {
   id: uid(70),
   displayName: 'Thu Hà',
-  primaryBranchId: uid(2),
-  primaryBranchName: 'Cơ sở Q1',
   optedOut: false,
   phone: '09xx xxx 123',
 };

@@ -57,8 +57,6 @@ const conversation: components['schemas']['ConversationDetailDto'] = {
   customer: {
     id: uid(70),
     displayName: 'Thu Hà',
-    primaryBranchId: uid(2),
-    primaryBranchName: 'Cơ sở Q1',
     optedOut: false,
     phone: null,
   },

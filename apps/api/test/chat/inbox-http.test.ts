@@ -8,11 +8,17 @@ import {
   conversationDetailSchema,
   conversationListSchema,
 } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import {
+  branches,
+  customers,
+  rolePermissions,
+  roles,
+  userBranchRoles,
+} from '../../src/db/schema/index.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
@@ -319,10 +325,15 @@ describe('GET /conversations/:id', () => {
     expect(detail).toMatchObject({
       id: c.c1.id,
       name: 'Lan',
-      customer: { id: c.c1.customerId, displayName: 'Lan', phone: null, optedOut: false },
       canSend: true,
       canViewRecalled: true,
       channelAccount: { removed: false },
+    });
+    expect(detail.customer).toEqual({
+      id: c.c1.customerId,
+      displayName: 'Lan',
+      phone: null,
+      optedOut: false,
     });
     expect(codeOf(await call(`/conversations/${c.c1.id}`, actors.custom!))).toBe(
       '403 PERMISSION_DENIED',
@@ -339,8 +350,8 @@ describe('GET /conversations/:id', () => {
     for (const miss of misses) expect(problemOf(miss.text)).toEqual(first);
   });
 
-  it('a customer without a primary branch: 200 with both panel fields null (S15-06d, ADR 0003 M19)', async () => {
-    // Nothing writes NULL before S15-06e: the fixture sets it as spa_app under RLS, then restores it.
+  it('returns the customer panel without branch fields when the customer has no branch', async () => {
+    // Set the legacy column to NULL under RLS, then restore the shared fixture.
     const customerId = c.c1.customerId;
     const [before] = await withTenant(
       ta,
@@ -360,10 +371,11 @@ describe('GET /conversations/:id', () => {
         const reply = await call(`/conversations/${c.c1.id}`, actor);
         expect(reply.status, reply.text).toBe(200);
         const detail = conversationDetailSchema.parse(json(reply.text));
-        expect(detail.customer).toMatchObject({
+        expect(detail.customer).toEqual({
           id: customerId,
-          primaryBranchId: null,
-          primaryBranchName: null,
+          displayName: 'Lan',
+          phone: null,
+          optedOut: false,
         });
       }
     } finally {
@@ -372,6 +384,39 @@ describe('GET /conversations/:id', () => {
           sql`UPDATE customers SET primary_branch_id = ${before!.branchId} WHERE id = ${customerId}`,
         ),
       );
+    }
+  });
+
+  it('keeps the conversation customerId when its customer has been merged', async () => {
+    const [id, customerId, targetId, threadId] = [uuidv7(), uuidv7(), uuidv7(), `thr-${uuidv7()}`];
+    threadIds.push(threadId);
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, display_name)
+        VALUES (${customerId}, ${ta}, 'zalo', 'Lan'),
+          (${targetId}, ${ta}, 'manual', 'Merge target')`);
+      // Reuse only the in-scope branch/account; the customer and conversation are test-local.
+      await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_preview)
+        SELECT ${id}, ${ta}, branch_id, channel_account_id, ${customerId}, 'user', ${threadId},
+          'new', now(), now(), 'Lan'
+        FROM conversations WHERE tenant_id = ${ta} AND id = ${c.c1.id}`);
+      await tx
+        .update(customers)
+        .set({ mergedIntoId: targetId, mergedAt: new Date() })
+        .where(eq(customers.id, customerId));
+    });
+    for (const actor of [actors.owner!, actors.manager!]) {
+      const reply = await call(`/conversations/${id}`, actor);
+      expect(reply.status, reply.text).toBe(200);
+      const detail = conversationDetailSchema.parse(json(reply.text));
+      expect(detail.id).toBe(id);
+      expect(detail.customerId).toBe(customerId);
+      expect(detail.customer).toEqual({
+        id: customerId,
+        displayName: 'Lan',
+        phone: null,
+        optedOut: false,
+      });
     }
   });
 
