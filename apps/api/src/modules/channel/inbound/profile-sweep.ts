@@ -4,7 +4,7 @@ import { E164_PHONE_PATTERN, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { withTenant } from '../../../platform/db/index.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
-import { applyGlobalId } from '../../customer/customer-global-id.js';
+import { applyGlobalId, lockGlobalId } from '../../customer/customer-global-id.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
 import {
   linkZaloPhone,
@@ -81,8 +81,9 @@ export async function processDueProfileLookups(
       let lastError: string = reply?.status === 'error' ? reply.code : 'timeout';
       if (reply && reply.status !== 'error') {
         let usable = true;
-        // M17 lock order everywhere: cphone -> cgid -> customers. applyGlobalId keeps its customer
-        // locks, so the phone lock linkZaloPhone needs is taken first (ingest takes cphone first too).
+        // M17 lock order everywhere (ingest included): cgid -> cphone -> customers. The g lock is
+        // taken first (re-entrant for applyGlobalId), then the phone lock linkZaloPhone needs.
+        if (reply.status === 'found' && reply.globalId) await lockGlobalId(tx, reply.globalId);
         let phoneBidx: Buffer | null = null;
         if (reply.status === 'found' && reply.phone && E164_PHONE_PATTERN.test(reply.phone)) {
           await tx.execute(sql`SAVEPOINT profile_bidx`);
