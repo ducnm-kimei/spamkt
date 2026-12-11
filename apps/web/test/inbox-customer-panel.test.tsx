@@ -271,7 +271,7 @@ describe('CustomerPanel with customer.view', () => {
     render();
     expect(await screen.findByText('Thu Hà')).toBeTruthy();
     expect(screen.getByText('09xx xxx 123')).toBeTruthy();
-    expect(screen.getByText('Cơ sở Q1')).toBeTruthy();
+    expect(screen.queryByText('Cơ sở Q1')).toBeNull();
     await waitFor(() => expect(screen.queryByText('Nhãn khách hàng')).toBeNull());
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Hạng')).toBeNull();

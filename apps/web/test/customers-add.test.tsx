@@ -199,7 +199,7 @@ describe('duplicate hint', () => {
     const dialog = await screen.findByRole('dialog', { name: /trùng/i });
     expect(within(dialog).getByText('Khách chưa có tên')).toBeTruthy();
     expect(within(dialog).getAllByText('09xx xxx 123').length).toBe(4);
-    expect(within(dialog).getByText('Cơ sở Q3')).toBeTruthy();
+    expect(within(dialog).queryByText('Cơ sở Q3')).toBeNull();
     const links = within(dialog).getAllByRole('link', { name: 'Mở hồ sơ' });
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
       `/khach-hang/${uid(61)}`,

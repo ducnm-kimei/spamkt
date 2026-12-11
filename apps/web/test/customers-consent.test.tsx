@@ -39,6 +39,8 @@ afterEach(() => {
 const SCOPE = { all: true, branchIds: [], assigned: false, own: false };
 const ID = uid(70);
 const BRANCH = uid(3);
+const FIRST = uid(2); // branches[0] of ownerMe: the dialog's default
+
 const meWith = (...permissions: string[]) => ({
   ...ownerMe,
   permissions: Object.fromEntries(permissions.map((p) => [p, SCOPE])),
@@ -103,16 +105,32 @@ describe('consent tab', () => {
   it.each([
     ['withdrawn', 'Ghi nhận đồng ý', 'granted'],
     ['granted', 'Ghi nhận rút đồng ý', 'withdrawn'],
-  ] as const)('from %s, "%s" posts status %s at the primary branch', async (from, button, sent) => {
-    const calls = setup(meWith('customer.view', 'customer.clinical.note'), consents(entry(from)));
-    await userEvent.click(await screen.findByRole('button', { name: button }));
+  ] as const)(
+    'from %s, "%s" posts status %s at the first branch of the user',
+    async (from, button, sent) => {
+      const calls = setup(meWith('customer.view', 'customer.clinical.note'), consents(entry(from)));
+      await userEvent.click(await screen.findByRole('button', { name: button }));
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog.textContent).toContain(sent === 'granted' ? 'phiên bản v2' : 'phiên bản v1');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Xác nhận' }));
+      await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+      const post = calls.find((c) => c.method === 'POST');
+      expect(post?.path).toBe(`/customers/${ID}/consents`);
+      expect(post?.body).toEqual({ status: sent, branchId: FIRST });
+    },
+  );
+
+  it('posts the branch picked in the dialog', async () => {
+    const calls = setup(meWith('customer.view', 'customer.clinical.note'), consents(null));
+    await userEvent.click(await screen.findByRole('button', { name: 'Ghi nhận đồng ý' }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain(sent === 'granted' ? 'phiên bản v2' : 'phiên bản v1');
+    await userEvent.selectOptions(within(dialog).getByRole('combobox'), BRANCH);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Xác nhận' }));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
-    const post = calls.find((c) => c.method === 'POST');
-    expect(post?.path).toBe(`/customers/${ID}/consents`);
-    expect(post?.body).toEqual({ status: sent, branchId: BRANCH });
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      status: 'granted',
+      branchId: BRANCH,
+    });
   });
 
   it.each([
@@ -194,7 +212,7 @@ describe('consent tab', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
       status: 'withdrawn',
-      branchId: BRANCH,
+      branchId: FIRST,
     });
   });
 
@@ -217,7 +235,7 @@ describe('consent tab', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
     expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
       status: 'granted',
-      branchId: BRANCH,
+      branchId: FIRST,
     });
   });
 });

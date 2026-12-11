@@ -376,7 +376,12 @@ describe('adding a note without a primary branch', () => {
 describe('adding a note', () => {
   it("posts kind, body and the user's own branch, clears the field, caches no text", async () => {
     const client = newClient();
-    const calls = setup();
+    const calls = setup({
+      route: (c) =>
+        c.path === `/customers/${ID}`
+          ? json({ ...profile, primaryBranch: { id: uid(9), name: 'Cơ sở khác' } })
+          : undefined,
+    });
     renderScreen(<CustomerProfile id={ID} />, client);
     await openClinical();
     await userEvent.click(screen.getByRole('button', { name: 'Thêm ghi chú' }));
