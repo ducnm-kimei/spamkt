@@ -53,6 +53,40 @@ export const SMOKE_SELF_UID = '7100000000000000001';
 export const SMOKE_POLL_MS = 200;
 export const SMOKE_IMEI = 'smoke-imei';
 export const SMOKE_ECHO_LEAD_MS = 100;
+export const SMOKE_GROUP_ID = '7100000000000000021';
+const SMOKE_FRIENDS = [
+  {
+    userId: '7100000000000000011',
+    displayName: 'Smoke Friend 1',
+    globalId: 'smoke-global-1',
+    phoneNumber: '84912345678',
+    isFr: 1,
+  },
+  {
+    userId: '7100000000000000012',
+    displayName: 'Smoke Friend 2',
+    phoneNumber: '84987654321',
+    isFr: 1,
+  },
+];
+const smokeGroupHistory = (count: number) => ({
+  groupMsgs: SMOKE_FRIENDS.map((friend, i) => ({
+    type: 1,
+    threadId: SMOKE_GROUP_ID,
+    isSelf: false,
+    data: {
+      msgId: `710000000000000003${i}`,
+      cliMsgId: `smoke-group-${i}`,
+      uidFrom: friend.userId,
+      uidTo: SMOKE_GROUP_ID,
+      dName: friend.displayName,
+      msgType: 'webchat',
+      ts: String(1_760_000_000_000 + i),
+      content: `Smoke group message ${i + 1}`,
+    },
+  })).slice(0, count),
+  more: 0,
+});
 export type SmokeReport = (code: string) => void;
 const USER_THREAD = 0;
 
@@ -190,6 +224,16 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         return { message: { msgId } };
       },
       getUserInfo: async (uid) => smokeUserInfo(dir, uid),
+      getAllFriends: async (count = 200, page = 0) =>
+        SMOKE_FRIENDS.slice(page * count, (page + 1) * count),
+      getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),
+      getGroupInfo: async (ids) => ({
+        gridInfoMap: (Array.isArray(ids) ? ids : [ids]).includes(SMOKE_GROUP_ID)
+          ? { [SMOKE_GROUP_ID]: { groupId: SMOKE_GROUP_ID, name: 'Smoke Group', totalMember: 3 } }
+          : {},
+      }),
+      getGroupChatHistory: async (id, count = 2) =>
+        id === SMOKE_GROUP_ID ? smokeGroupHistory(count) : { groupMsgs: [], more: 0 },
     };
   };
   const client: ZcaClient = {

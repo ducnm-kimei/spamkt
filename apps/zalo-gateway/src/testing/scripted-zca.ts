@@ -143,8 +143,21 @@ class ScriptedListener extends EventEmitter implements ZcaListener {
   }
 }
 
+type ContactCall = 'getAllFriends' | 'getAllGroups' | 'getGroupInfo' | 'getGroupChatHistory';
+export interface ScriptedContacts {
+  friends?: unknown[][];
+  groups?: unknown;
+  groupInfo?: unknown;
+  groupHistory?: unknown;
+  failOn?: ContactCall;
+}
+
 /** The SDK factory for runChild's `sdk` override: every login resumes from the file's cursor. */
-export function scriptedSdk(stateFile: string): ZcaSdkFactory {
+export function scriptedSdk(stateFile: string, script: ScriptedContacts = {}): ZcaSdkFactory {
+  const answer = (call: ContactCall, raw: unknown): unknown => {
+    if (script.failOn === call) throw new Error('SCRIPTED_CONTACTS_FAILED');
+    return raw;
+  };
   const client: ZcaClient = {
     login: async () => {
       const state = readScriptedState(stateFile);
@@ -153,6 +166,20 @@ export function scriptedSdk(stateFile: string): ZcaSdkFactory {
         getOwnId: () => state.selfUid,
         sendMessage: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
         getUserInfo: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
+        getAllFriends: async (_count, page = 0) =>
+          answer('getAllFriends', script.friends?.[page] ?? []),
+        getAllGroups: async () =>
+          answer('getAllGroups', script.groups === undefined ? { gridVerMap: {} } : script.groups),
+        getGroupInfo: async () =>
+          answer(
+            'getGroupInfo',
+            script.groupInfo === undefined ? { gridInfoMap: {} } : script.groupInfo,
+          ),
+        getGroupChatHistory: async () =>
+          answer(
+            'getGroupChatHistory',
+            script.groupHistory === undefined ? { groupMsgs: [], more: 0 } : script.groupHistory,
+          ),
       };
       return api;
     },
