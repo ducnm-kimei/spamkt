@@ -402,6 +402,10 @@ wake_leader() { # $1 hint
     if launch_claude "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) $1" "$old_session"; then
       RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
       log "đánh thức leader: tiếp tục phiên $old_session → $SHORT ($SESSION)"
+      # `claude --bg --resume` always creates a NEW session id and `stop` leaves the old entry "done" in the list, so every wake added
+      # one more "leader" line (S15, 11/12/2026: ten entries in two hours). `claude rm` drops the entry and keeps the conversation
+      # (tested: it does not touch a worktree that the session did not create, such as ours); best effort, never fails the wake.
+      [ -n "$old_short" ] && claude rm "$old_short" >/dev/null 2>&1 || true
       return 0
     fi
     log "không tiếp tục được phiên $old_session; mở phiên mới"

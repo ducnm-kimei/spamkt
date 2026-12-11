@@ -296,6 +296,41 @@ auto_respawn_red && echo handled || echo wake
         self.assertEqual(self.run_case(""), ("wake", []))
 
 
+class WakeLeaderRemovesOldEntry(unittest.TestCase):
+    """wake_leader drops the old leader entry (claude rm) only after the resumed session started."""
+
+    def calls(self, launch_ok):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        bindir = os.path.join(tmp.name, "bin")
+        os.makedirs(bindir)
+        log = os.path.join(tmp.name, "calls")
+        write_exec(os.path.join(bindir, "claude"), f'#!/usr/bin/env bash\necho "$@" >> {log}\n')
+        script = f"""set -u
+DIR={tmp.name}; TARGET=S9; MERGE_MODE=auto; SESSION=sess-old; SHORT=old1; PATH={bindir}:$PATH
+leader_resume_check() {{ echo ok; return 0; }}
+dump_output() {{ echo reply; }}
+prep_hint() {{ :; }}
+log() {{ :; }}
+stop_orphan_sessions() {{ :; }}
+close_session() {{ :; }}
+start_session() {{ :; }}
+launch_claude() {{ {"SHORT=new1; SESSION=sess-new; return 0" if launch_ok else "return 1"}; }}
+{_extract("wake_leader")}
+wake_leader "hint"
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(log) as f:
+            return f.read().split("\n")[:-1]
+
+    def test_old_entry_removed_after_a_successful_resume(self):
+        self.assertEqual(self.calls(True), ["stop old1", "rm old1"])
+
+    def test_old_entry_kept_when_the_resume_failed(self):
+        self.assertEqual(self.calls(False), ["stop old1"])
+
+
 class LeaderLiveSessions(unittest.TestCase):
     """The real leader_live_sessions with a fake `claude`: only running background sessions of this worktree count."""
 
