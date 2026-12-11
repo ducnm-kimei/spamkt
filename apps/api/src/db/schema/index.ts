@@ -1576,6 +1576,8 @@ export const customers = pgTable(
     mergedIntoId: uuid('merged_into_id'),
     mergedAt: timestamp('merged_at', { withTimezone: true }),
     version: integer('version').notNull().default(1),
+    // S15-14a, migration 0098 (ADR 0003 M15): created before its Zalo globalId resolved.
+    provisional: boolean('provisional').notNull().default(false),
     nameFold: text('name_fold').generatedAlwaysAs(
       sql`public.customer_name_fold(COALESCE(full_name, display_name))`,
     ),
@@ -1887,6 +1889,36 @@ export const customerIdentities = pgTable(
     index('customer_identities_phone_tail_idx')
       .on(t.tenantId, t.phoneTail)
       .where(sql`${t.phoneTail} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S15-14a, migration 0098; ADR 0003 M13. (tenant_id, global_id) is the lock against two customers
+// for one Zalo globalId. spa_app: SELECT/INSERT, UPDATE only customer_id (follows a merge) and updated_at.
+export const customerGlobalIds = pgTable(
+  'customer_global_ids',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    globalId: text('global_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    sourceChannelAccountId: uuid('source_channel_account_id').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'customer_global_ids_pkey', columns: [t.tenantId, t.globalId] }),
+    foreignKey({
+      name: 'customer_global_ids_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_global_ids_account_fk',
+      columns: [t.tenantId, t.sourceChannelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    check('customer_global_ids_value', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
+    index('customer_global_ids_customer_idx').on(t.tenantId, t.customerId),
+    index('customer_global_ids_account_idx').on(t.tenantId, t.sourceChannelAccountId),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -2206,7 +2238,11 @@ export const customerMerges = pgTable(
     tenantId: uuid('tenant_id').notNull(),
     keptCustomerId: uuid('kept_customer_id').notNull(),
     mergedCustomerId: uuid('merged_customer_id').notNull(),
-    actorUserId: uuid('actor_user_id').notNull(),
+    // S15-14a, migration 0098: NULL exactly when actor_kind = 'system' (merge by Zalo globalId).
+    actorUserId: uuid('actor_user_id'),
+    actorKind: text('actor_kind', { enum: ['user', 'system'] })
+      .notNull()
+      .default('user'),
     moved: jsonb('moved').$type<Record<string, number>>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2215,6 +2251,11 @@ export const customerMerges = pgTable(
     unique('customer_merges_merged_once').on(t.tenantId, t.mergedCustomerId),
     check('customer_merges_distinct', sql`${t.keptCustomerId} <> ${t.mergedCustomerId}`),
     check('customer_merges_moved_object', sql`jsonb_typeof(${t.moved}) = 'object'`),
+    check('customer_merges_actor_kind', sql`${t.actorKind} IN ('user', 'system')`),
+    check(
+      'customer_merges_actor_kind_pair',
+      sql`(${t.actorKind} = 'system') = (${t.actorUserId} IS NULL)`,
+    ),
     foreignKey({
       name: 'customer_merges_kept_fk',
       columns: [t.tenantId, t.keptCustomerId],

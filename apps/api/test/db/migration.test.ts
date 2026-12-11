@@ -461,6 +461,13 @@ describe('migrations 0000-0003: tenant tables', () => {
           'customer_identity_conflicts.status',
           'customer_identity_conflicts.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
+        // S15-14a, migration 0098: a globalId only follows a merge; provisional profile flag.
+        ...[
+          'customer_global_ids.customer_id',
+          'customer_global_ids.updated_at',
+          'customers.provisional',
+        ].map((col) => ({ col, privileges: 'UPDATE' })),
+        { col: 'customer_merges.actor_kind', privileges: 'INSERT' },
         // S2-03, migration 0032: projected account reads; server-stamped status events.
         { col: 'channel_account_status_events.at', privileges: 'INSERT' },
         { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },
@@ -3596,6 +3603,22 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(statements[fk + 1]?.trim()).toMatch(
       /GRANT SELECT ON TABLE "booking_links" TO spa_migrator$/,
     );
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
+    );
+  });
+
+  it('0098 adds no FK to an existing table and changes no data', () => {
+    // S15-14a: the new table's FKs are created with the (empty) table itself. No lookup backfill:
+    // re-running S15-09 lookups would re-add deleted phone rows and reopen resolved conflicts.
+    const text = readFileSync(
+      new URL('../../db/migrations/0098_s15_customer_global_ids.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    expect(statements.filter((s) => /^ALTER TABLE .* FOREIGN KEY/is.test(s))).toEqual([]);
+    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
+    expect(text).not.toMatch(/zalo_profile_lookups/);
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
     );

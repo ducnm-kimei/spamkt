@@ -30,16 +30,16 @@ BEGIN
 
  SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
  WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
- IF got IS DISTINCT FROM 'id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved,created_at'
+ IF got IS DISTINCT FROM 'id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved,created_at,actor_kind'
  THEN RAISE EXCEPTION 'merge columns differ'; END IF;
  SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid = tbl;
- IF got IS DISTINCT FROM 'customer_merges_actor_fk,customer_merges_distinct,customer_merges_kept_fk,customer_merges_merged_fk,customer_merges_merged_once,customer_merges_moved_object,customer_merges_pkey,customer_merges_tenant_id_id_key'
+ IF got IS DISTINCT FROM 'customer_merges_actor_fk,customer_merges_actor_kind,customer_merges_actor_kind_pair,customer_merges_distinct,customer_merges_kept_fk,customer_merges_merged_fk,customer_merges_merged_once,customer_merges_moved_object,customer_merges_pkey,customer_merges_tenant_id_id_key'
  THEN RAISE EXCEPTION 'merge constraints differ'; END IF;
  SELECT string_agg(e, ',' ORDER BY e COLLATE "C") INTO got FROM
  (SELECT col.attname || ':' || CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee) END
  || ':' || acl.privilege_type || CASE WHEN acl.is_grantable THEN '+' ELSE '' END e
  FROM pg_attribute col, aclexplode(col.attacl) acl WHERE col.attrelid = tbl) grants;
- IF got IS DISTINCT FROM 'actor_user_id:spa_app:INSERT,id:spa_app:INSERT,kept_customer_id:spa_app:INSERT,merged_customer_id:spa_app:INSERT,moved:spa_app:INSERT,tenant_id:spa_app:INSERT'
+ IF got IS DISTINCT FROM 'actor_kind:spa_app:INSERT,actor_user_id:spa_app:INSERT,id:spa_app:INSERT,kept_customer_id:spa_app:INSERT,merged_customer_id:spa_app:INSERT,moved:spa_app:INSERT,tenant_id:spa_app:INSERT'
  THEN RAISE EXCEPTION 'merge column grants differ'; END IF;
  FOREACH tbl IN ARRAY ARRAY['public.customers'::regclass, 'public.customer_identities'::regclass,
  'public.conversations'::regclass, 'public.customer_merges'::regclass] LOOP
@@ -320,8 +320,11 @@ BEGIN
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
   INSERT INTO customer_merges (id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved) VALUES (gen_random_uuid(),a,k,x,NULL,'{}');
-  RAISE EXCEPTION 'expected 23502';
- EXCEPTION WHEN sqlstate '23502' THEN NULL; END;
+  RAISE EXCEPTION 'expected 23514 (customer_merges_actor_kind_pair)';
+ EXCEPTION WHEN check_violation THEN
+  GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+  IF got IS DISTINCT FROM 'customer_merges_actor_kind_pair' THEN RAISE EXCEPTION 'NULL actor hit %', got; END IF;
+ END;
  BEGIN
   INSERT INTO customer_merges (id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved) VALUES (gen_random_uuid(),a,kb,x,ua,'{}');
   RAISE EXCEPTION 'expected 23503';

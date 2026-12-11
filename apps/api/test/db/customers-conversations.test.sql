@@ -56,7 +56,7 @@ BEGIN
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,primary_branch_id,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold'
+   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,primary_branch_id,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold,provisional'
    WHEN 'public.customer_identities'::regclass THEN 'id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx,display_name,created_at,updated_at,phone_tail'
    WHEN 'public.customer_assignees'::regclass THEN 'tenant_id,customer_id,user_id,kind,assigned_by,created_at,updated_at'
    WHEN 'public.conversations'::regclass THEN 'id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,title,status,status_at,last_message_at,last_message_id,last_message_preview,last_message_direction,last_inbound_at,created_at,updated_at,awaiting_reply_since,sla_notified_since'
@@ -118,6 +118,7 @@ BEGIN
   'customers.merged_at:spa_app:UPDATE,'
   'customers.merged_into_id:spa_app:UPDATE,'
   'customers.primary_branch_id:spa_app:UPDATE,'
+  'customers.provisional:spa_app:UPDATE,'
   'customers.stage:spa_app:UPDATE,'
   'customers.tier:spa_app:UPDATE,'
   'customers.updated_at:spa_app:UPDATE,'
@@ -260,7 +261,7 @@ BEGIN
  EXCEPTION WHEN unique_violation THEN NULL; END;
  -- 3. Include referencing tables so PostgreSQL reaches the guard before FK refusal.
  BEGIN
-    TRUNCATE customers, opt_outs, opt_out_events, consents, customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos, customer_tags, customer_notes, customer_merges, customer_phone_claims, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, appointments, appointment_reminders, appointment_status_history, booking_links, appointment_holds, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+    TRUNCATE customers, opt_outs, opt_out_events, consents, customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos, customer_tags, customer_notes, customer_merges, customer_phone_claims, customer_global_ids, customer_identity_conflicts, customer_identities, customer_assignees, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, appointments, appointment_reminders, appointment_status_history, booking_links, appointment_holds, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN
