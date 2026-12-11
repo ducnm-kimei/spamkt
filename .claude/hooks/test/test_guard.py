@@ -128,6 +128,9 @@ class LeaderRule(unittest.TestCase):
         "pkill -f node_modules/.bin/vitest",
         "pgrep node | xargs kill",
         "kill $(pgrep -x node)",
+        "sudo pkill -x node",
+        "pgrep -f vitest | xargs -r kill -9",
+        "pkill -f /usr/bin/node",
     )
     ALLOWED = (
         "make cook2-stop T=S15-03",
@@ -142,6 +145,11 @@ class LeaderRule(unittest.TestCase):
         "pkill -0 node",
         "pkill -f 'spamkt-cook2-s15-03/node_modules/.bin/vitest'",
         "pgrep -fl node",
+        'git commit -m "guard: block pkill node machine-wide"',
+        'echo "never pkill node"',
+        "cat <<'EOF'\nuse pkill -f vitest\nEOF",
+        'pkill -f "$WT/node_modules/.bin/vitest"',
+        'pkill -f "$(pwd)/apps/web"',
     )
 
     def setUp(self):

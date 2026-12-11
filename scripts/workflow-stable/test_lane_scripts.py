@@ -291,6 +291,11 @@ auto_respawn_red && echo handled || echo wake
         self.assertEqual(out, "wake")
         self.assertEqual(calls, [])
 
+    def test_rerun_runs_even_when_the_leader_is_woken_for_something_else(self):
+        out, calls = self.run_case("DONE S9-16: abc\nRERUN S9-04: fix S9-16 done\n")
+        self.assertEqual(out, "wake")
+        self.assertEqual(calls, ["fix-task rerun S9-04 auto"])
+
     def test_red_only_reopens_the_lane_without_waking(self):
         out, spawned = self.run_case("RED S9-02\n")
         self.assertEqual(out, "handled")

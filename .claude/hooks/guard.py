@@ -382,7 +382,10 @@ def machine_wide_kill(args):
         return False
     pat = vals[0]
     if full:
-        return not re.search(r"(^|\s)/\S|spamkt-cook2-|cook2-runner", pat)   # a lane runner by target: the sprint rule above
+        # scoped: this worktree's path (absolute, or $WT/$PWD/$(pwd)), a cook2 worktree, a lane runner (sprint ones: rule above)
+        if re.search(r"^/(usr|bin|sbin|opt|lib|snap)/", pat):
+            return True
+        return not re.search(r"(^|\s)/(Volumes|home|Users|tmp)/\S|^\$(WT|PWD|\{WT\}|\{PWD\}|\(pwd\))|spamkt-cook2-|cook2-runner", pat)
     return re.sub(r"[\^$]", "", pat) in MACHINE_WIDE_NAMES or bool(re.fullmatch(r"\^?(node|claude|opencode|vitest|docker)\$?", pat))
 
 
@@ -392,9 +395,24 @@ def only_probes(cmd):
     return bool(kills) and all(k == "-0" for k in kills)
 
 
+def unwrap_runners(argv):
+    """argv without the runners in front (`timeout 5 sudo pkill node` -> ['pkill', 'node'])"""
+    i = 0
+    while i < len(argv) and os.path.basename(argv[i]) in RUNNERS and os.path.basename(argv[i]) not in ("bash", "sh", "zsh", "dash", "source", "."):
+        valued, positional = RUNNERS[os.path.basename(argv[i])]
+        i += 1
+        while i < len(argv) and argv[i].startswith("-") and not ASSIGN.match(argv[i]):
+            i += 2 if argv[i] in valued else 1
+        while i < len(argv) and ASSIGN.match(argv[i]):
+            i += 1
+        i += positional
+    return argv[i:]
+
+
 def check_leader_stop(argv, cwd):
     if not (in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0]))):
         return
+    argv = unwrap_runners(argv) or argv
     name = os.path.basename(argv[0])
     if name in ("make", "gmake"):
         targets = [a for a in argv[1:] if not a.startswith("-") and "=" not in a]
@@ -429,14 +447,15 @@ def check_bash(cmd, cwd, exported=None):
     # `kill $(cat .cook2/S15/runner/lock/pid)`: the parser splits the substitution off the kill, so look at the whole line too
     if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd) and not only_probes(cmd):
         check_leader_stop(["kill", cmd], cwd)
-    # pkill/killall behind timeout/sudo/nohup, and kill fed by pgrep: by name, machine-wide
+    # kill fed by pgrep of a machine-wide name (`pgrep node | xargs kill`, `kill $(pgrep -x node)`): judged per command,
+    # never on text inside quotes or a heredoc (a commit message may well say "pkill node")
     if in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0])):
-        for m in re.finditer(r"(?:^|[\s;&|(])(?:pkill|killall)((?:\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&|)]+))*)", cmd):
-            try: args = shlex.split(m.group(1))
-            except ValueError: args = m.group(1).split()
-            if machine_wide_kill(args):
-                block("leader", MACHINE_WIDE_HELP)
-        if re.search(r"pgrep\s+(?:-\S+\s+)*['\"]?\^?(node|claude|opencode|vitest|docker)\b[^|;&]*(\|\s*xargs\s+kill|\))", cmd) and re.search(r"\bkill\b", cmd):
+        try:
+            psegs = [unwrap_runners(strip_prefix(seg)[1]) for seg in segments(cmd)]
+        except ValueError:
+            psegs = []
+        pg = any(a and os.path.basename(a[0]) == "pgrep" and machine_wide_kill(a[1:]) for a in psegs)
+        if pg and any(a and os.path.basename(a[0]) in ("kill", "pkill", "killall") for a in psegs):
             block("leader", MACHINE_WIDE_HELP)
     try:
         segs = segments(cmd)

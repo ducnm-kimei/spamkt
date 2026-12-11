@@ -939,18 +939,27 @@ fi
 # tried again up to the cap and then reaches the leader; COOK2_RED_AUTO_RESPAWN=off restores waking for every RED.
 auto_respawn_red() { # -> 0: every pending event was a RED and its lane was reopened
   local ev="$MAIN/.cook2/boards/$TARGET.events.md" ack="$MAIN/.cook2/boards/$TARGET.events.acked" line t f n free _
-  local -a reds=() reruns=()
+  local -a reds=() reruns=(); local other=""
   [ "${COOK2_RED_AUTO_RESPAWN:-on}" = off ] && return 1
   [ -s "$ev" ] || return 1
+  mkdir -p "$DIR/red-respawn" || return 1
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     grep -qxF -- "$line" "$ack" 2>/dev/null && continue
     case "$line" in
       RED\ S*) t=${line#RED }; cook2_is_task "$t" || return 1; reds+=("$t") ;;
       RERUN\ S*) t=${line#RERUN }; t=${t%%:*}; cook2_is_task "$t" || return 1; reruns+=("$t") ;;   # its fix task is done
-      *) return 1 ;;
+      *) other=1 ;;
     esac
   done < "$ev"
+  # other events need the leader; RERUN lines are still run here first (the leader may --ack them and forget the rerun)
+  if [ -n "$other" ]; then
+    for t in ${reruns[@]+"${reruns[@]}"}; do
+      bash "$SRC/scripts/workflow-stable/fix-task.sh" rerun "$t" "$MERGE_MODE" >>"$DIR/red-respawn/spawn.log" 2>&1 \
+        && log "RERUN $t: task sửa lỗi đã xong, runner mở lại luồng để chạy lại cổng"
+    done
+    return 1
+  fi
   [ $(( ${#reds[@]} + ${#reruns[@]} )) -gt 0 ] || return 1
   mkdir -p "$DIR/red-respawn" || return 1
   local -a only=()   # a task in RERUN is reopened by that line: never a second spawn for its RED
