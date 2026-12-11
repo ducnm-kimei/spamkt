@@ -104,7 +104,7 @@ export function CustomerList({ me }: Readonly<{ me: Me }>) {
       />
       <DuplicatesNotice me={me} />
       {can(me, 'customer.edit') ? (
-        <AddCustomerDialog me={me} open={adding} onOpenChange={setAdding} />
+        <AddCustomerDialog open={adding} onOpenChange={setAdding} />
       ) : null}
       {can(me, 'customer.import') ? (
         <ImportDialog open={importing} onOpenChange={setImporting} />
@@ -299,8 +299,7 @@ function CustomerRow({ customer }: Readonly<{ customer: CustomerListItem }>) {
       </TableCell>
       <TableCell label={t('list.columns.branchSource')}>
         <span className="flex flex-col">
-          {customer.primaryBranch?.name ? <span>{customer.primaryBranch?.name}</span> : null}
-          <small className="text-ink-muted">{t(`source.${customer.source}`)}</small>
+          <span>{t(`source.${customer.source}`)}</span>
         </span>
       </TableCell>
       <TableCell label={t('list.columns.assignee')}>

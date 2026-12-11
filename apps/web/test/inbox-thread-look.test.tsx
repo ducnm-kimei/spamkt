@@ -347,7 +347,7 @@ describe('Conversation presentation', () => {
     expect(panel.getAllByText('09xx xxx 123')).toHaveLength(1);
     expect(panel.getByText('09xx xxx 123').tagName).toBe('P');
     expect(panel.queryByText('SĐT')).toBeNull();
-    expect(panel.getByText('Cơ sở chính')).toBeTruthy();
+    expect(panel.queryByText('Cơ sở chính')).toBeNull();
     expect(panel.getByText('Zalo nhận')).toBeTruthy();
   });
 

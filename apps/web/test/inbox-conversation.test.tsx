@@ -462,7 +462,7 @@ describe('Conversation: header and customer panel', () => {
 
     const panel = within(screen.getByRole('complementary', { name: 'Thông tin khách hàng' }));
     expect(panel.getByText('Thu Hà')).toBeTruthy();
-    expect(panel.getByText('Cơ sở chính')).toBeTruthy();
+    expect(panel.queryByText('Cơ sở chính')).toBeNull();
     expect(panel.getByText('Hoa Mai Q1')).toBeTruthy();
     expect(panel.getByText('09xx xxx 123')).toBeTruthy();
 

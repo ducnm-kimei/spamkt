@@ -69,7 +69,7 @@ function setup(me: unknown, body: unknown, post?: (c: Call) => Response, client?
     }
     return undefined;
   });
-  renderScreen(<ConsentTab customerId={ID} primaryBranchId={BRANCH} />, client);
+  renderScreen(<ConsentTab customerId={ID} />, client);
   return calls;
 }
 
@@ -208,7 +208,7 @@ describe('consent tab', () => {
       }
       return undefined;
     });
-    renderScreen(<ConsentTab customerId={ID} primaryBranchId={BRANCH} />, client);
+    renderScreen(<ConsentTab customerId={ID} />, client);
     await userEvent.click(await screen.findByRole('button', { name: 'Ghi nhận đồng ý' }));
     const dialog = await screen.findByRole('dialog');
     current = consents(entry('granted'));

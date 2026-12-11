@@ -110,9 +110,6 @@ export function MergeDialog({
                   {side.name?.trim() || t('unnamed')}
                 </span>
                 <span className="text-ink-muted">{side.phone ?? t('list.noPhone')}</span>
-                {side.primaryBranch?.name ? (
-                  <small className="text-ink-muted">{side.primaryBranch?.name}</small>
-                ) : null}
                 <span className="mt-1 flex items-center gap-2">
                   <input
                     type="radio"

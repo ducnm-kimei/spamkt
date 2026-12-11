@@ -302,3 +302,13 @@ describe('CustomerPanel profile link', () => {
     expect(screen.queryByRole('link', { name: 'Xem hồ sơ khách hàng' })).toBeNull();
   });
 });
+
+describe('CustomerPanel without a primary branch', () => {
+  it('shows no "Cơ sở chính" row, only the receiving Zalo account', async () => {
+    api();
+    render();
+    await screen.findByText('Hoa Mai Q1');
+    expect(screen.queryByText('Cơ sở chính')).toBeNull();
+    expect(screen.queryByText('Cơ sở Q1')).toBeNull();
+  });
+});

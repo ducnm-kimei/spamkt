@@ -2803,7 +2803,6 @@
     },
     "customer": {
       "zaloName": "Tên Zalo",
-      "primaryBranch": "Cơ sở chính",
       "account": "Zalo nhận",
       "phone": "SĐT",
       "tags": "Nhãn khách hàng",
@@ -4033,7 +4032,7 @@
         "customer": "Khách hàng",
         "contact": "Liên hệ",
         "tags": "Nhãn",
-        "branchSource": "Cơ sở / Nguồn",
+        "branchSource": "Nguồn",
         "assignee": "Phụ trách"
       },
       "noPhone": "—",
@@ -4053,9 +4052,6 @@
       "name": "Họ tên",
       "nameRequired": "Hãy nhập họ tên khách hàng.",
       "phone": "Số điện thoại (không bắt buộc)",
-      "branch": "Cơ sở chính",
-      "branchPlaceholder": "Chọn cơ sở",
-      "branchRequired": "Hãy chọn cơ sở chính.",
       "save": "Lưu khách hàng",
       "cancel": "Hủy",
       "error": {
@@ -4153,7 +4149,6 @@
       "loading": "Đang tải hồ sơ khách hàng…",
       "tabs": "Các thẻ hồ sơ khách hàng",
       "soon": "Đang hoàn thiện.",
-      "primaryBranch": "Cơ sở chính: {name}",
       "source": "Nguồn: {name}"
     },
     "timeline": {

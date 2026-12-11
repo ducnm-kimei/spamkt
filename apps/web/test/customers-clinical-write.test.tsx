@@ -374,7 +374,7 @@ describe('adding a note without a primary branch', () => {
 });
 
 describe('adding a note', () => {
-  it('posts kind, body and primary branch, clears the field, caches no text', async () => {
+  it("posts kind, body and the user's own branch, clears the field, caches no text", async () => {
     const client = newClient();
     const calls = setup();
     renderScreen(<CustomerProfile id={ID} />, client);

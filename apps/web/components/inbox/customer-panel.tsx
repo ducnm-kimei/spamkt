@@ -43,7 +43,6 @@ export function CustomerPanel({
     t('unknownName');
   const avatar = conversationAvatarOf({ ...conversation, name });
   const fields: [string, string | null][] = [
-    [t('customer.primaryBranch'), customer.primaryBranchName],
     [t('customer.account'), conversation.channelAccount.displayName],
   ];
   return (
