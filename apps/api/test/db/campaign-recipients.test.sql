@@ -121,7 +121,7 @@ BEGIN
  IF got IS DISTINCT FROM 'campaign_recipients_broadcast_step,campaign_recipients_conversation_required,campaign_recipients_decided_at,campaign_recipients_due_pair,campaign_recipients_message_pair,campaign_recipients_queued_at,campaign_recipients_reason_code_format,campaign_recipients_reason_required,campaign_recipients_replied_at,campaign_recipients_status,campaign_recipients_step_no' THEN
   RAISE EXCEPTION 'campaign_recipients: checks are %', got;
  END IF;
- IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 17 THEN
+ IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 18 THEN
   RAISE EXCEPTION 'campaign_recipients: unexpected constraint count';
  END IF;
  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl AND
