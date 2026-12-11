@@ -1,6 +1,6 @@
 # ADR 0001: Zalo gateway dùng zca-js, mỗi tài khoản một tiến trình con
 
-Trạng thái: Chấp nhận (2026-10-19) · Ngày: 2026-10-17 · Kế thừa: ADR 0007 của workshopman-crm và spike 08/10/2026 (`docs/research/zca-spike/REPORT.md`)
+Trạng thái: Chấp nhận (2026-10-19) · Ngày: 2026-10-17 · Kế thừa: ADR 0007 của workshopman-crm và spike 08/10/2026 (`docs/research/zca-spike/REPORT.md`) · Bổ sung: [ADR 0003](0003-multi-branch-zalo.md) (12/2026)
 
 ## Bối cảnh
 
@@ -50,4 +50,5 @@ Chọn **3**.
 - Thời gian phản hồi của tin trả lời từ điện thoại chỉ đo được theo tài khoản; báo cáo theo nhân viên tính tin gửi trong hệ thống.
 - Lịch sử chat chỉ có từ lúc kết nối; người lạ không có SĐT cho tới khi khách cung cấp.
 - `uid` luôn lưu kèm `channel_account_id`, không dùng để khớp xuyên tài khoản. **Kết quả Q-07 ngày 07/12/2026:** ba người trên hai tài khoản cho `uid` khác nhưng `globalId` giống theo từng người (spike mục 7); chủ dự án chốt [A17](../decisions/2026-12-07-customer-app-owner-answers.md). S15-14 mới triển khai định danh `globalId` trong cùng tenant và đổi bất biến 5/skill cùng code; trước đó giữ hành vi hiện tại. Thiếu ID không đoán; tra lỗi không chặn tin; các định danh trỏ khác hồ sơ thì không tự gộp/ghi đè.
+- Nhiều cơ sở (S15, [ADR 0003](0003-multi-branch-zalo.md)): một Zalo vẫn một dòng `channel_accounts`, một phiên, một tiến trình con, một hàng đợi; cơ sở dùng Zalo qua bảng nối `channel_account_branches`, `branch_id` thành cơ sở tạo. Gộp khách theo `globalId` trong tenant theo M13–M18 (S15-14); trước đó giữ hành vi hiện tại.
 - Zalo OA/ZNS (Phase 2) là một adapter `MessagingChannel` khác, không cần tiến trình con.
