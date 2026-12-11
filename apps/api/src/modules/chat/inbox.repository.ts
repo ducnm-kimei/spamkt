@@ -83,6 +83,8 @@ const unreadMessageWhere = sql`m.tenant_id = ${conversations.tenantId}
   AND m.conversation_id = ${conversations.id}
   AND m.merged_into_id IS NULL AND m.direction = 'inbound' AND m.recalled_at IS NULL
   AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)`;
+// S15-20: the unread filter is `(EXISTS (...)) IS TRUE` for the same reason as inSet: a bare EXISTS is
+// pulled up into a semi-join over messages whose order follows row estimates (rescans, p95 > 300 ms).
 // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: a group (customer_id null) never matches.
 const assigneeWhere = (userId: string) => sql`EXISTS (SELECT 1 FROM customer_assignees a
   WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}
@@ -205,7 +207,7 @@ export function buildConversationListQuery(
           : eq(conversations.channelAccountId, channelAccountId),
         status === undefined ? undefined : eq(conversations.status, status),
         filters.unread === true
-          ? sql`EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})`
+          ? sql`(EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})) IS TRUE`
           : undefined,
         assigneeUserId === undefined ? undefined : assigneeWhere(assigneeUserId),
         tag === undefined ? undefined : tagWhere(tag),
