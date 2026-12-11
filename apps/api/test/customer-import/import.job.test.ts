@@ -155,6 +155,48 @@ afterEach(async () => {
 });
 
 describe('customer.import v1', () => {
+  it('keeps profile fields without a primary branch and rejects rows outside the branch snapshot', async () => {
+    const fullName = `Imported profile ${activeMark}`;
+    const outsideName = `Outside branch ${activeMark}`;
+    const id = await createRunning([
+      [` ${fullName} `, '', '1990-03-15', 'Nữ', '', 'Branch B'],
+      [outsideName, '', '1990-03-15', 'Nữ', '', 'Branch C'],
+    ]);
+
+    await run(id);
+
+    expect(await importRow(id)).toMatchObject({
+      status: 'completed',
+      failureCode: null,
+      processed: 2,
+      created: 1,
+      duplicate: 0,
+      invalid: 1,
+      errors: [{ row: 3, code: 'branch_invalid' }],
+    });
+    const result = await withTenant(w.ta, (tx) =>
+      tx.execute<{
+        fullName: string;
+        gender: string;
+        birthDate: string;
+        primaryBranchId: string | null;
+        source: string;
+      }>(sql`SELECT full_name AS "fullName", gender,
+          to_char(birth_date, 'YYYY-MM-DD') AS "birthDate",
+          primary_branch_id AS "primaryBranchId", source
+        FROM customers WHERE full_name IN (${fullName}, ${outsideName})`),
+    );
+    expect(result.rows).toEqual([
+      {
+        fullName,
+        gender: 'female',
+        birthDate: '1990-03-15',
+        primaryBranchId: null,
+        source: 'import',
+      },
+    ]);
+  });
+
   it('imports 250 rows in three batches and redelivery does not duplicate customers or audit', async () => {
     const id = await createRunning(rows(ROWS));
     let transactions = 0;

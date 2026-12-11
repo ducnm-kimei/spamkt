@@ -3,6 +3,7 @@ import { CUSTOMER_SETTINGS_ERROR_CODES, customFieldValuesSchema } from './custom
 import {
   CUSTOMER_DUPLICATES_MAX,
   CUSTOMER_ERROR_CODES,
+  CUSTOMER_EXPORT_FIELDS,
   CUSTOMER_PHONE_MAX,
   customerDuplicateListSchema,
   customerDuplicateSchema,
@@ -11,6 +12,7 @@ import {
   customerPhoneBodySchema,
   createCustomerBodySchema,
   customerDetailSchema,
+  customerExportRequestSchema,
   customerListItemSchema,
   customerListQuerySchema,
   customerListSchema,
@@ -394,5 +396,18 @@ describe('customer responses omit primaryBranch (S15-07a, ADR 0003 M19)', () => 
   it.each(cases)('%s rejects the removed primaryBranch key', (_, schema, base) => {
     for (const primaryBranch of [null, { id, name: 'B' }, { id: null, name: null }])
       expect(schema.safeParse({ ...base, primaryBranch }).success).toBe(false);
+  });
+});
+
+describe('customer exports omit primary_branch (S15-07b)', () => {
+  it('does not publish the removed export field', () => {
+    expect(CUSTOMER_EXPORT_FIELDS).not.toContain('primary_branch');
+  });
+
+  it('rejects a legacy client-selected field list', () => {
+    expect(
+      customerExportRequestSchema.safeParse({ fields: ['name', 'phone', 'primary_branch'] })
+        .success,
+    ).toBe(false);
   });
 });

@@ -75,7 +75,6 @@ export type CustomerList = z.infer<typeof customerListSchema>;
 export const CUSTOMER_EXPORT_FIELDS = [
   'name',
   'phone',
-  'primary_branch',
   'tags',
   'tier',
   'stage',

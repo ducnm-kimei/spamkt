@@ -167,7 +167,6 @@ async function runImport(
         const customerId = await inRowSavepoint(tx, async (sp) => {
           const customerId = await repo.insertImportedCustomer(sp, {
             fullName: result.value.fullName,
-            primaryBranchId: result.value.branchId,
             gender: result.value.gender,
             birthDate: result.value.birthDate,
           });

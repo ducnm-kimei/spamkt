@@ -205,7 +205,7 @@ it('merges export and purge handlers into one maintenance worker without replaci
   expect(maintenance[0]!.handlers).toMatchObject(configured);
 });
 
-it('writes a pending export as a masked, nine-column text workbook and keeps both purge jobs durable', async () => {
+it('writes a pending export as a masked, eight-column text workbook and keeps both purge jobs durable', async () => {
   const customerId = uuidv7();
   const fixture = await createCustomerExportFixture({
     rowCount: 1,
@@ -326,18 +326,26 @@ it('writes a pending export as a masked, nine-column text workbook and keeps bot
   const workbook = await readXlsx(await file.Body!.transformToByteArray(), {
     headers: CUSTOMER_EXPORT_HEADERS,
   });
-  expect(CUSTOMER_EXPORT_HEADERS).toHaveLength(9);
+  expect(CUSTOMER_EXPORT_HEADERS).toEqual([
+    'Họ tên',
+    'Số điện thoại',
+    'Nhãn',
+    'Hạng',
+    'Giai đoạn',
+    'Nguồn',
+    'Ngày tạo',
+    'Người phụ trách',
+  ]);
   expect(workbook.rows).toHaveLength(1);
-  expect(workbook.rows[0]!.cells).toHaveLength(9);
+  expect(workbook.rows[0]!.cells).toHaveLength(8);
   expect(workbook.rows[0]!.cells[0]).toEqual({
     text: '=HYPERLINK("https://example.test","Lan")',
     kind: 'text',
   });
   expect(workbook.rows[0]!.cells[1]).toEqual({ text: '09xx xxx 678', kind: 'text' });
-  expect(workbook.rows[0]!.cells.map((cell) => cell.text)).toMatchObject([
+  expect(workbook.rows[0]!.cells.map((cell) => cell.text)).toEqual([
     '=HYPERLINK("https://example.test","Lan")',
     '09xx xxx 678',
-    'Export branch 1',
     '',
     'new',
     'consulting',
