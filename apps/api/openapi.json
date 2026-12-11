@@ -3669,10 +3669,12 @@
           },
           "primaryBranchId": {
             "format": "uuid",
+            "nullable": true,
             "type": "string"
           },
           "primaryBranchName": {
             "minLength": 1,
+            "nullable": true,
             "type": "string"
           }
         },
@@ -4900,7 +4902,13 @@
             "type": "string"
           },
           "primaryBranch": {
-            "$ref": "#/components/schemas/CustomerBranchDto"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CustomerBranchDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
           },
           "source": {
             "enum": ["zalo", "manual", "booking", "import"],
@@ -5031,7 +5039,13 @@
             "type": "string"
           },
           "primaryBranch": {
-            "$ref": "#/components/schemas/CustomerBranchDto"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CustomerBranchDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
           },
           "version": {
             "minimum": 1,
@@ -5444,7 +5458,13 @@
             "type": "string"
           },
           "primaryBranch": {
-            "$ref": "#/components/schemas/CustomerBranchDto"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CustomerBranchDto"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
           },
           "saleAssignees": {
             "items": {

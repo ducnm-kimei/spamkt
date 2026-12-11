@@ -1390,8 +1390,8 @@ export interface components {
       /** @description E.164 with customer.phone.full (audited), otherwise masked. */
       phone: string | null;
       /** Format: uuid */
-      primaryBranchId: string;
-      primaryBranchName: string;
+      primaryBranchId: string | null;
+      primaryBranchName: string | null;
     };
     ConversationDayTimelineItemDto: {
       /**
@@ -1857,7 +1857,7 @@ export interface components {
       optedOutAt: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
+      primaryBranch: components['schemas']['CustomerBranchDto'] | null;
       /** @enum {string} */
       source: 'zalo' | 'manual' | 'booking' | 'import';
       /** @enum {string} */
@@ -1893,7 +1893,7 @@ export interface components {
       name: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
+      primaryBranch: components['schemas']['CustomerBranchDto'] | null;
       version: number;
     };
     CustomerExportDownloadDto: {
@@ -2032,7 +2032,7 @@ export interface components {
       name: string | null;
       /** @description Always masked, including for customer.phone.full holders. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
+      primaryBranch: components['schemas']['CustomerBranchDto'] | null;
       saleAssignees: components['schemas']['CustomerSaleAssigneeDto'][];
       /** @enum {string} */
       source: 'zalo' | 'manual' | 'booking' | 'import';

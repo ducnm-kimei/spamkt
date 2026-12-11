@@ -77,7 +77,7 @@ export class CustomerListItemDto implements shared.CustomerListItem {
   })
   phone!: string | null;
   @ApiProperty({ type: [CustomerTagRefDto], maxItems: 100 }) tags!: shared.CustomerListItem['tags'];
-  @ApiProperty({ type: CustomerBranchDto })
+  @ApiProperty({ type: CustomerBranchDto, nullable: true })
   primaryBranch!: shared.CustomerListItem['primaryBranch'];
   @ApiProperty({ enum: [...shared.CUSTOMER_SOURCES] }) source!: shared.CustomerListItem['source'];
   @ApiProperty({ enum: [...shared.CUSTOMER_TIERS] }) tier!: shared.CustomerListItem['tier'];
@@ -151,7 +151,7 @@ export class CustomerDetailDto implements Detail {
   @ApiProperty({ type: String, format: 'date-time', nullable: true }) optedOutAt!: string | null;
   @ApiProperty({ enum: ['customer_keyword', 'staff'], nullable: true })
   optOutSource!: Detail['optOutSource'];
-  @ApiProperty({ type: CustomerBranchDto }) primaryBranch!: Detail['primaryBranch'];
+  @ApiProperty({ type: CustomerBranchDto, nullable: true }) primaryBranch!: Detail['primaryBranch'];
   @ApiProperty({ type: [CustomerAssigneeDto], maxItems: 50 }) assignees!: Detail['assignees'];
   @ApiProperty({ type: [CustomerDetailTagDto], maxItems: 100 }) tags!: Detail['tags'];
   @ApiProperty({
@@ -260,7 +260,8 @@ class CustomerDuplicateSideDto implements shared.CustomerDuplicateSide {
     description: 'Always masked.',
   })
   phone!: string | null;
-  @ApiProperty({ type: CustomerBranchDto }) primaryBranch!: CustomerBranchDto;
+  @ApiProperty({ type: CustomerBranchDto, nullable: true })
+  primaryBranch!: CustomerBranchDto | null;
   @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
 }
 export class CustomerDuplicateDto {

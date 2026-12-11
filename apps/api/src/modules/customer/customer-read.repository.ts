@@ -73,8 +73,9 @@ export function buildCustomerListQuery(
       ? undefined
       : sql`(customers.created_at, customers.id) < (${after.at}::timestamptz, ${after.id}::uuid)`,
   );
-  // primary_branch_id is NOT NULL + FK (0033), so the join never filtered. Without it the planner
-  // cannot drive the page from branches + Sort on a small per-tenant estimate (S6 gate).
+  // A scalar subquery, not a join: primary_branch_id is nullable since S15-06 (ADR 0003 M19), so a
+  // join would drop the customer, and the planner cannot drive the page from branches + Sort on a
+  // small per-tenant estimate (S6 gate). No primary branch → NULL.
   return sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
       (SELECT json_build_object('id', b.id, 'name', b.name) FROM branches b
         WHERE b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id) AS "primaryBranch",
@@ -189,12 +190,13 @@ export async function findCustomerDetail(
       to_char(customers.birth_date, 'YYYY-MM-DD') AS "birthDate", customers.gender,
       customers.address, customers.source, customers.tier, customers.stage,
       customers.custom_fields AS "customFields", customers.created_at AS "createdAt",
-      customers.updated_at AS "updatedAt", json_build_object('id', b.id, 'name', b.name) AS "primaryBranch",
+      customers.updated_at AS "updatedAt", CASE WHEN b.id IS NULL THEN NULL
+        ELSE json_build_object('id', b.id, 'name', b.name) END AS "primaryBranch",
       ${scope.phoneFullOf(access)} AS "phoneFull", ${canEdit} AS "canEdit",
       ${scope.phoneFullOf(access)} AS "canRevealPhone",
       (oo.changed_at IS NOT NULL) AS "optedOut", oo.changed_at AS "optedOutAt",
       oo.source AS "optOutSource"
-    FROM customers JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
+    FROM customers LEFT JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
     LEFT JOIN LATERAL (SELECT o.changed_at, o.source FROM opt_outs o
       WHERE o.tenant_id = customers.tenant_id AND o.status = 'opted_out'
         AND o.customer_id IN (SELECT k.id FROM customers k WHERE k.tenant_id = customers.tenant_id

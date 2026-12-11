@@ -6,6 +6,7 @@ import {
   CUSTOMER_PHONE_MAX,
   customerDuplicateListSchema,
   customerDuplicateSchema,
+  customerDuplicateSideSchema,
   customerDuplicatesQuerySchema,
   customerPhoneBodySchema,
   createCustomerBodySchema,
@@ -379,5 +380,31 @@ describe('customer duplicates (S3-11f)', () => {
       { ...pair, extra: 1 },
     ])
       expect(customerDuplicateSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+  });
+});
+
+describe('nullable primary branch (S15-06d, ADR 0003 M19)', () => {
+  const side = {
+    id,
+    name: 'Lan',
+    phone: '09xx xxx 678',
+    primaryBranch: { id, name: 'B' },
+    version: 1,
+  };
+  const cases = [
+    ['list item', customerListItemSchema, item],
+    ['detail', customerDetailSchema, detail],
+    ['duplicate side', customerDuplicateSideSchema, side],
+  ] as const;
+  it.each(cases)('%s accepts primaryBranch null', (_, schema, base) => {
+    expect(schema.safeParse({ ...base, primaryBranch: null }).success).toBe(true);
+  });
+  it.each(cases)('%s still accepts a { id, name } branch', (_, schema, base) => {
+    expect(schema.safeParse({ ...base, primaryBranch: { id, name: 'B' } }).success).toBe(true);
+  });
+  it.each(cases)('%s rejects a branch object of nulls (a missed LEFT JOIN)', (_, schema, base) => {
+    expect(schema.safeParse({ ...base, primaryBranch: { id: null, name: null } }).success).toBe(
+      false,
+    );
   });
 });

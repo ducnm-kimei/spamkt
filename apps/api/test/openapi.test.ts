@@ -1744,6 +1744,29 @@ it('documents the duplicate list (S3-11f)', async () => {
   expect(JSON.stringify(doc.paths['/customers/duplicates'])).not.toMatch(/bidx/i);
 });
 
+it('documents primaryBranch as nullable in customer and inbox responses (S15-06d, ADR 0003 M19)', async () => {
+  const doc = await createOpenApiDocument();
+  for (const name of ['CustomerListItemDto', 'CustomerDetailDto', 'CustomerDuplicateSideDto']) {
+    const branch = schemaOf(doc, name)?.properties?.primaryBranch as
+      (Schema & { allOf?: Schema[] }) | undefined;
+    expect(branch, name).toMatchObject({
+      nullable: true,
+      allOf: [{ $ref: '#/components/schemas/CustomerBranchDto' }],
+    });
+    expect(schemaOf(doc, name)?.required ?? [], name).toContain('primaryBranch');
+  }
+  const panel = schemaOf(doc, 'ConversationCustomerDto');
+  expect(panel?.properties?.primaryBranchId).toMatchObject({
+    type: 'string',
+    format: 'uuid',
+    nullable: true,
+  });
+  expect(panel?.properties?.primaryBranchName).toMatchObject({ type: 'string', nullable: true });
+  expect(panel?.required ?? []).toEqual(
+    expect.arrayContaining(['primaryBranchId', 'primaryBranchName']),
+  );
+});
+
 it('documents the customer timeline (S3-13a)', async () => {
   const doc = await createOpenApiDocument();
   expect(Object.keys(doc.paths['/customers/{id}/timeline'] ?? {})).toEqual(['get']);

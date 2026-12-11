@@ -234,8 +234,8 @@ export class InboxService {
           customer = {
             id: row.customerId,
             displayName: nameOf(row.name, row.phoneFull),
-            primaryBranchId: customerPrimaryBranchId!,
-            primaryBranchName: customerPrimaryBranchName!,
+            primaryBranchId: customerPrimaryBranchId ?? null,
+            primaryBranchName: customerPrimaryBranchName ?? null,
             phone,
             optedOut: customerOptedOut,
           };

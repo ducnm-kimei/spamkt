@@ -339,6 +339,42 @@ describe('GET /conversations/:id', () => {
     for (const miss of misses) expect(problemOf(miss.text)).toEqual(first);
   });
 
+  it('a customer without a primary branch: 200 with both panel fields null (S15-06d, ADR 0003 M19)', async () => {
+    // Nothing writes NULL before S15-06e: the fixture sets it as spa_app under RLS, then restores it.
+    const customerId = c.c1.customerId;
+    const [before] = await withTenant(
+      ta,
+      async (tx) =>
+        (
+          await tx.execute<{ branchId: string }>(
+            sql`SELECT primary_branch_id AS "branchId" FROM customers WHERE id = ${customerId}`,
+          )
+        ).rows,
+    );
+    expect(before?.branchId).toEqual(expect.any(String));
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${customerId}`),
+    );
+    try {
+      for (const actor of [actors.owner!, actors.manager!]) {
+        const reply = await call(`/conversations/${c.c1.id}`, actor);
+        expect(reply.status, reply.text).toBe(200);
+        const detail = conversationDetailSchema.parse(json(reply.text));
+        expect(detail.customer).toMatchObject({
+          id: customerId,
+          primaryBranchId: null,
+          primaryBranchName: null,
+        });
+      }
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE customers SET primary_branch_id = ${before!.branchId} WHERE id = ${customerId}`,
+        ),
+      );
+    }
+  });
+
   it('limits recalled visibility and reloads permissions between requests', async () => {
     const flag = async (key: keyof typeof c, actor: SignedIn) => {
       const reply = await call(`/conversations/${c[key].id}`, actor);
