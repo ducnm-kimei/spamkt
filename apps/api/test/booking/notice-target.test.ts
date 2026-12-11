@@ -90,11 +90,11 @@ async function appointment(
   const atB1 = branch === B1;
   await inTenant((tx) =>
     tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,performer_user_id,resource_id,
-        starts_at,ends_at,blocked_until,status,source,booking_link_id,created_by)
+        starts_at,ends_at,blocked_until,status,source,booking_link_id,consented_at,consent_text_version,created_by)
       VALUES (${id},${f.tenant},${cust},${branch},${f.service},
         ${atB1 ? f.actors.staff.userId : f.actors.owner.userId},${atB1 ? f.resource : null},
         ${start},${end},${new Date(end.getTime() + 300000)},${opts.status ?? 'confirmed'},
-        ${opts.link ? 'booking_link' : 'staff'},${opts.link ?? null},${f.actors.owner.userId})`),
+        ${opts.link ? 'booking_link' : 'staff'},${opts.link ?? null},${opts.link ? new Date() : null},${opts.link ? 'v1' : null},${f.actors.owner.userId})`),
   );
   return { id, start };
 }
