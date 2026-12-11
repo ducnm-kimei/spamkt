@@ -198,8 +198,8 @@ BEGIN
  IF n <> 0 THEN RAISE EXCEPTION 'B set not deleted'; END IF;
  SELECT branch_id INTO bb FROM campaigns WHERE id = cb;
  INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (kb, b, bb, 'zalo');
- INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id)
-  VALUES (gen_random_uuid(), b, cb, xb, kb);
+ INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id, status, reason_code, decided_at)
+  VALUES (gen_random_uuid(), b, cb, xb, kb, 'skipped', 'no_thread', now());
  PERFORM set_config('app.tenant_id', current_setting('cca.a'), true);
 END $setup_b$;
 
@@ -257,13 +257,13 @@ BEGIN
  INSERT INTO campaign_channel_accounts (tenant_id, campaign_id, channel_account_id) VALUES (a, c1, x2);
  EXECUTE current_setting('cca.q') INTO got;
  IF got IS DISTINCT FROM 'c1:x1,c1:x2,c2:x2' THEN RAISE EXCEPTION 'set with a secondary account is %', got; END IF;
- INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id)
-  VALUES (gen_random_uuid(), a, c1, x2, k1);
+ INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id, status, reason_code, decided_at)
+  VALUES (gen_random_uuid(), a, c1, x2, k1, 'skipped', 'no_thread', now());
  SELECT count(*) INTO n FROM campaign_recipients WHERE campaign_id = c1 AND channel_account_id = x2;
  IF n <> 1 THEN RAISE EXCEPTION 'recipient on the secondary account missing'; END IF;
  BEGIN
-  INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id)
-   VALUES (gen_random_uuid(), a, c1, x3, k2);
+  INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id, status, reason_code, decided_at)
+   VALUES (gen_random_uuid(), a, c1, x3, k2, 'skipped', 'no_thread', now());
   RAISE EXCEPTION 'expected foreign_key_violation for an account outside the set';
  EXCEPTION WHEN foreign_key_violation THEN
   GET STACKED DIAGNOSTICS cname = CONSTRAINT_NAME;
@@ -297,7 +297,8 @@ BEGIN
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
  BEGIN
-  TRUNCATE campaign_channel_accounts;
+  -- Include the referencing table so the FK check reaches the TRUNCATE guard (42501).
+  TRUNCATE campaign_channel_accounts, campaign_recipients;
   RAISE EXCEPTION 'expected insufficient_privilege on TRUNCATE';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
