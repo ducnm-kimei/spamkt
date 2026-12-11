@@ -584,6 +584,7 @@ class SessionLock(unittest.TestCase):
         os.makedirs(d); os.makedirs(main)
         funcs = "\n".join(_extract(n) for n in ("lock_holder_alive", "lock_take", "lock_release", "lock_wait"))
         script = f"""set -u
+unset CLAUDE_CONFIG_DIR
 DIR={d}; MAIN={main}; TARGET=S9-01; COOK2_LANE_OF='{lane}'; SHORT=new1; COOK2_LOCK_POLL=1; COOK2_LOCK_RELEASE_WAIT=1
 LOCKF="$DIR/session.lock"
 log() {{ echo "log: $*" >> {calls}; }}
