@@ -451,12 +451,19 @@ lock_release() { # after the holder was stopped: free the lock once it is really
     lock_holder_alive || { rm -f "$LOCKF"; return 0; }
     sleep 1
   done
-  log "phiên giữ khóa ($(cut -d' ' -f1 "$LOCKF")) vẫn còn sống sau khi dừng: chưa nhả khóa"
+  CLOSED_BY_ME=$(cut -d' ' -f1 "$LOCKF")
+  log "phiên giữ khóa ($CLOSED_BY_ME) vẫn còn sống sau khi dừng: chưa nhả khóa"
   return 1
 }
+CLOSED_BY_ME=""
 lock_wait() { # before a launch: wait until the lock is free (no timeout), reporting once
   local short cfg pid since msg reported=""
   while [ -s "$LOCKF" ] && lock_holder_alive; do
+    # a session this runner closed itself whose stop did not take: close it again (never someone else's session)
+    if [ -n "$CLOSED_BY_ME" ] && [ "$(cut -d' ' -f1 "$LOCKF")" = "$CLOSED_BY_ME" ]; then
+      claude stop "$CLOSED_BY_ME" >/dev/null 2>&1; claude rm "$CLOSED_BY_ME" >/dev/null 2>&1
+      sleep 5; lock_holder_alive || break
+    fi
     if [ -z "$reported" ]; then
       read -r short cfg pid since < "$LOCKF"
       msg="phiên $short (tài khoản $(basename "${cfg/#-/default}"), từ $since) còn sống, chưa nhả khóa phiên: chưa mở phiên mới cho $TARGET"
@@ -881,8 +888,11 @@ watch_start
 # Single coordinator: every background session left in this worktree (any account) is stopped and removed; refuse if one is
 # still working (never cut a lane whose session works, nor the owner's chat).
 reap_sessions || { echo "cook2-runner: một phiên đang chạy trong worktree này (claude agents); đợi nó xong hoặc claude stop rồi chạy lại" >&2; NO_LANE_CLOSE=1; exit 1; }
-cleanup_leftovers
-rm -f "$HANDOFF"
+# an adopted session keeps its helpers (phase.sh, claude -p) and its handoff: only a runner that opens a new session cleans them
+if [ -z "$(lock_holder_short)" ]; then
+  cleanup_leftovers
+  rm -f "$HANDOFF"
+fi
 # A restarted leader runner continues the saved leader conversation (leader_continue), whatever changed meanwhile: sessions left
 # in the worktree were removed above; new rules from origin/dev are handed over as a diff since the commit the session loaded them
 # from, so the leader reads only what changed. A fresh session only when there is nothing to continue or the resume failed.
