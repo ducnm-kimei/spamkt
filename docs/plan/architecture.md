@@ -75,7 +75,7 @@ sequenceDiagram
 
 ### 2.2 Tin nhắn ra (§6, §10)
 
-API kiểm quyền → ghi `messages` trạng thái `queued` → job vào hàng đợi BullMQ **theo tài khoản Zalo** (`send:<channel_account_id>`, concurrency 1, rate limiter tin/giờ và tin/ngày, độ trễ ngẫu nhiên) với hai mức ưu tiên: chat tay cao, campaign thấp → gateway gửi → cập nhật `sent`/`failed` → realtime về giao diện (optimistic UI đã hiện "đang gửi").
+API kiểm quyền → ghi `messages` trạng thái `queued` → job vào hàng đợi BullMQ **theo tài khoản Zalo** (`send:<channel_account_id>`, concurrency 1, giãn cách ≥ 2 giây + ngẫu nhiên < 1 giây, không trần tin/giờ/ngày chung (A16, S15-13); campaign thêm hạn mức khách chưa kết bạn) với hai mức ưu tiên: chat tay cao, campaign thấp → gateway gửi → cập nhật `sent`/`failed` → realtime về giao diện (optimistic UI đã hiện "đang gửi").
 
 ### 2.3 Đặt lịch qua link (§8)
 

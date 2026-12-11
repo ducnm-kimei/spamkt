@@ -845,8 +845,8 @@ describe('send processor: a pre-push error never ends the job silently (review r
       const f = await fixture();
       const gw = gateway(f, viaFake(f));
       const m = await send(f);
-      // The limiter script fails (WRONGTYPE on its hourly set): an error before any push.
-      await redis.set(`spamkt:send-rate:${f.accountId}:all`, 'x');
+      // The limiter script fails (WRONGTYPE: its gap key is a set): an error before any push.
+      await redis.zadd(`spamkt:send-rate:${f.accountId}:next`, 1, 'x');
       const envelope = await addAged(f, m.id, ageMs);
       await startSendWorker();
       const job = await jobOf(f, m.id);
@@ -868,7 +868,7 @@ describe('send processor: a pre-push error never ends the job silently (review r
 
 describe('send processor: limits and priority (invariant 6)', () => {
   it(
-    'the hourly cap makes the job wait: nothing reaches the gateway, the row stays queued',
+    'A16: 20 old sends in the hour no longer block: the default has no hourly cap',
     async () => {
       const f = await fixture();
       const now = await redisNow();
@@ -879,6 +879,28 @@ describe('send processor: limits and priority (invariant 6)', () => {
       await redis.zadd(`spamkt:send-rate:${f.accountId}:all`, ...seeded.flat());
       const gw = gateway(f, viaFake(f));
       await startSendWorker();
+      const m = await send(f);
+      await eventually(async () => expect((await row(f, m.id)).status).toBe('sent'));
+      expect(gw.commands.map((cmd) => cmd.command.externalMessageId)).toEqual([
+        m.externalMessageId,
+      ]);
+      expect(await redis.zcard(`spamkt:send-rate:${f.accountId}:all`)).toBe(20); // not written
+    },
+    LONG,
+  );
+
+  it(
+    'an hourly cap re-imposed by an override makes the job wait: nothing reaches the gateway',
+    async () => {
+      const f = await fixture();
+      const now = await redisNow();
+      const seeded = Array.from({ length: 20 }, (_, i) => [
+        now - 30 * 60_000 + i * 1000,
+        `seed-${i}`,
+      ]);
+      await redis.zadd(`spamkt:send-rate:${f.accountId}:all`, ...seeded.flat());
+      const gw = gateway(f, viaFake(f));
+      await startSendWorker({ sendsPerHour: 20 });
       const m = await send(f);
       const job = await jobOf(f, m.id);
       await pause(2_000);
@@ -891,7 +913,7 @@ describe('send processor: limits and priority (invariant 6)', () => {
   );
 
   it(
-    'a campaign send over the bulk share waits alone: a manual send goes out meanwhile',
+    'A16: no bulk share: with 14 old bulk sends a campaign and a manual send both go out',
     async () => {
       const f = await fixture();
       const now = await redisNow();
@@ -905,14 +927,13 @@ describe('send processor: limits and priority (invariant 6)', () => {
       const gw = gateway(f, viaFake(f));
       await startSendWorker();
       const c = await campaign(f);
-      const job = await jobOf(f, c.id);
-      await eventually(async () => expect(await job.getState()).toBe('delayed')); // not the queue
+      await eventually(async () => expect((await row(f, c.id)).status).toBe('sent'));
       const m = await send(f);
       await eventually(async () => expect((await row(f, m.id)).status).toBe('sent'));
       expect(gw.commands.map((cmd) => cmd.command.externalMessageId)).toEqual([
+        c.externalMessageId,
         m.externalMessageId,
       ]);
-      expect(await row(f, c.id)).toMatchObject({ status: 'queued', error: null, attempts: 0 });
     },
     LONG,
   );
