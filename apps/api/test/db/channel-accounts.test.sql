@@ -127,10 +127,12 @@ BEGIN
  WHERE t.tgrelid = ANY(tables) AND NOT t.tgisinternal;
  IF got IS DISTINCT FROM
  'channel_account_status_events.append_only:channel_account_status_events_append_only():false:search_path=pg_catalog:spa_migrator;'
+ 'channel_accounts.branch_link:channel_account_branches_link():false:search_path=pg_catalog, pg_temp:spa_migrator;'
  'channel_accounts.guard:channel_accounts_guard():false:search_path=pg_catalog:spa_migrator;'
  'channel_account_status_events.no_truncate:refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
  'channel_accounts.no_truncate:refuse_truncate():false:search_path=pg_catalog:spa_migrator;'
- 'channel_accounts.removed_at_final:keep_once_set():false:search_path=pg_catalog:spa_migrator' THEN
+ 'channel_accounts.removed_at_final:keep_once_set():false:search_path=pg_catalog:spa_migrator;'
+ 'channel_accounts.unset_default:channel_account_branches_unset_default():false:search_path=pg_catalog, pg_temp:spa_migrator' THEN
   RAISE EXCEPTION 'channel triggers differ: %', got;
  END IF;
 
@@ -253,7 +255,7 @@ BEGIN
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-    TRUNCATE channel_accounts, portal_settings, channel_events_raw, channel_account_status_events, customer_identities, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaigns, campaign_status_history, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+    TRUNCATE channel_accounts, channel_account_branches, portal_settings, channel_events_raw, channel_account_status_events, customer_identities, conversations, conversation_reads, messages, message_keys, attachments, customer_assignee_events, conversation_response_events, internal_notes, internal_note_mentions, notifications, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaigns, campaign_status_history, campaign_recipients, campaign_enrollments, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
   RAISE EXCEPTION 'expected insufficient_privilege';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;

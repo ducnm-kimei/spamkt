@@ -1441,6 +1441,48 @@ export const channelAccounts = pgTable(
   ],
 ).enableRLS();
 
+// S15-02a, migration 0092 (ADR 0003 M1, erd.md §19): the n-n link of a Zalo account to the
+// branches it serves; at most one default account per branch. spa_app: SELECT, INSERT, DELETE and
+// UPDATE (is_default, updated_at). The triggers (branch_link and unset_default on
+// channel_accounts, default_guard here) live in the SQL migration only.
+export const channelAccountBranches = pgTable(
+  'channel_account_branches',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdBy: uuid('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'channel_account_branches_pkey',
+      columns: [t.tenantId, t.channelAccountId, t.branchId],
+    }),
+    foreignKey({
+      name: 'channel_account_branches_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'channel_account_branches_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    foreignKey({
+      name: 'channel_account_branches_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    uniqueIndex('channel_account_branches_default_key')
+      .on(t.tenantId, t.branchId)
+      .where(sql`${t.isDefault}`),
+    index('channel_account_branches_branch_idx').on(t.tenantId, t.branchId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // Append-only session-state history. created_at is server-stamped; no updated_at.
 export const channelAccountStatusEvents = pgTable(
   'channel_account_status_events',
