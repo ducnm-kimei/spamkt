@@ -3,7 +3,9 @@
 // scopes every list (invariant 2), and a realtime event only says "reload" (S2-15 D7, D9). The
 // health board reloads on `channel.health_changed`, on every socket connect / `realtime.resync`
 // and every 5 minutes (a "disconnected for 5 minutes" crossing has no event: OWNER-REPORT S2-15c).
-// A manager calls /channel-accounts/health only; /branches and /channel-accounts are the owner's.
+// Without channel.connect only /channel-accounts/health is called; a holder of channel.connect (the
+// owner, or since S15-03c a Quản lý at `branch` scope) also reads /branches, /channel-accounts and
+// /channel-accounts/branch-links, so an account shows under every branch of its branch list.
 // The QR image lives only in its query: never cached after the dialog closes (gcTime 0 plus
 // removeQueries in the dialogs), never logged, never copied into component state.
 import {
@@ -23,12 +25,14 @@ import { useRealtimeEvent, useRealtimeSync } from '@/lib/realtime/realtime-provi
 
 export type ChannelAccount = components['schemas']['ChannelAccountDto'];
 export type ChannelHealthRow = components['schemas']['ChannelHealthItemDto'];
+export type ChannelBranchLinks = components['schemas']['ChannelAccountBranchLinksDto'];
 
 export const CHANNEL_KEYS = {
   all: ['channel'],
   health: ['channel', 'health'],
   accounts: ['channel', 'accounts'],
   branches: ['channel', 'branches'],
+  branchLinks: ['channel', 'branch-links'],
 } as const;
 export const channelQrKey = (id: string) => ['channel', 'qr', id] as const;
 
@@ -130,9 +134,36 @@ export function useChannelAccounts(enabled: boolean) {
   });
 }
 
-/** The owner's branch list and active accounts; nothing is requested unless `enabled`. */
+/** S15-03c: the branch list of every active account in the caller's channel.connect scope. */
+export function useChannelBranchLinks(enabled: boolean) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: CHANNEL_KEYS.branchLinks,
+    queryFn: async () =>
+      (
+        await readPages((cursor) =>
+          unwrap(
+            session.api().GET('/channel-accounts/branch-links', {
+              params: { query: { limit: CHANNEL_ACCOUNT_LIST_MAX_LIMIT, ...withCursor(cursor) } },
+            }),
+          ),
+        )
+      ).items,
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
+/**
+ * The branches, active accounts and their branch lists of a channel.connect holder; nothing is
+ * requested unless `enabled`.
+ */
 export function useOwnerChannelData(enabled: boolean) {
-  return { branches: useChannelBranches(enabled), accounts: useChannelAccounts(enabled) };
+  return {
+    branches: useChannelBranches(enabled),
+    accounts: useChannelAccounts(enabled),
+    links: useChannelBranchLinks(enabled),
+  };
 }
 
 // The page, the alert bar and an open QR panel all listen: one event (or connect) is one reload,

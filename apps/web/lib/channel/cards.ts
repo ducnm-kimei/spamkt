@@ -34,7 +34,8 @@ export function channelCardsOf(
       ? (input.health.find((item) => item.id === row.account?.id) ?? null)
       : null;
     return {
-      key: row.branch.id,
+      // A branch may hold two rows (an extra linked account, branchRowsOf): key by both ids.
+      key: row.account ? `${row.branch.id}/${row.account.id}` : row.branch.id,
       branchName: row.branch.name,
       account: row.account ? { id: row.account.id, displayName: row.account.displayName } : null,
       sessionState: health?.sessionState ?? row.account?.sessionState ?? null,

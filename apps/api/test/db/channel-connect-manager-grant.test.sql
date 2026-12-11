@@ -8,7 +8,8 @@
 --      invalidated, US-TEN-17); app.tenant_id is restored;
 --   2. a second run changes nothing;
 --   3. the protect_owner trigger refuses channel.connect on doctor, sale, technician, a custom role
---      and an unknown role (42501), and accepts it on the manager system role;
+--      and an unknown role (42501), and accepts it on the manager system role at scope branch only
+--      (an INSERT or a scope UPDATE to all / assigned / own on the manager role is refused, 42501);
 --   4. provision_tenant grants channel.connect to the owner (all) and Quản lý (branch) only.
 -- spa_app's view of the trigger: test/isolation/roles-permissions.test.ts; owner-side trigger matrix:
 -- test/db/roles-permissions.test.sql.
@@ -167,6 +168,47 @@ BEGIN
 	END LOOP;
 	PERFORM set_config('app.tenant_id', current_setting('test.a'), true);
 END $check1$;
+
+-- 3b. The manager role holds channel.connect at branch only: widening (all) or narrowing the scope
+-- of its backfilled grant, or inserting it at another scope, is refused (42501); nothing is stored.
+DO $manager_scope$
+DECLARE
+	wanted text;
+	state text;
+BEGIN
+	FOREACH wanted IN ARRAY ARRAY['all', 'assigned', 'own'] LOOP
+		state := NULL;
+		BEGIN
+			UPDATE role_permissions AS p SET scope = wanted
+				FROM roles AS r
+				WHERE r.tenant_id = p.tenant_id AND r.id = p.role_id AND r.is_system AND r.system_key = 'manager'
+				AND p.permission_key = 'channel.connect';
+			IF NOT FOUND THEN RAISE EXCEPTION 'fixture manager grant is missing'; END IF;
+		EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+		END;
+		IF state IS DISTINCT FROM '42501' THEN
+			RAISE EXCEPTION 'manager channel.connect scope % expected 42501, got %', wanted, coalesce(state, 'success');
+		END IF;
+	END LOOP;
+	-- Tenant c (no domain row, so not backfilled): a fresh manager grant at all is refused too.
+	PERFORM set_config('app.tenant_id', current_setting('test.c'), true);
+	state := NULL;
+	BEGIN
+		INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+			SELECT tenant_id, id, 'channel.connect', 'all' FROM roles WHERE system_key = 'manager';
+		IF NOT FOUND THEN RAISE EXCEPTION 'fixture manager role is missing'; END IF;
+	EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+	END;
+	IF state IS DISTINCT FROM '42501' THEN
+		RAISE EXCEPTION 'manager channel.connect inserted at all: expected 42501, got %', coalesce(state, 'success');
+	END IF;
+	PERFORM set_config('app.tenant_id', current_setting('test.a'), true);
+	IF (SELECT string_agg(p.scope, ',') FROM role_permissions AS p JOIN roles AS r
+			ON r.tenant_id = p.tenant_id AND r.id = p.role_id
+			WHERE r.system_key = 'manager' AND p.permission_key = 'channel.connect') IS DISTINCT FROM 'branch' THEN
+		RAISE EXCEPTION 'manager channel.connect grant changed';
+	END IF;
+END $manager_scope$;
 
 DO $counts$
 DECLARE

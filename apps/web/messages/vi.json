@@ -2423,7 +2423,7 @@
   },
   "channel": {
     "title": "Kênh Zalo",
-    "ownerOnly": "Chỉ Chủ sở hữu được kết nối và quét lại QR Zalo. Mỗi cơ sở có một tài khoản.",
+    "ownerOnly": "Chỉ Chủ sở hữu và Quản lý (với cơ sở mình phụ trách) được kết nối và quét lại QR Zalo. Mỗi cơ sở có một tài khoản.",
     "cards": {
       "title": "Kết nối Zalo theo cơ sở",
       "account": "Zalo: {name}",
@@ -2560,7 +2560,7 @@
       "before": {
         "title": "Trước khi kết nối",
         "ownAccount": "Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.",
-        "ownerOnly": "Chỉ Chủ sở hữu kết nối, quét QR lại và gỡ tài khoản Zalo. Quản lý chỉ xem bảng sức khỏe kết nối.",
+        "ownerOnly": "Chủ sở hữu và Quản lý (với cơ sở mình phụ trách) kết nối, quét QR lại và gỡ tài khoản Zalo; tài khoản dùng chung nhiều cơ sở chỉ Chủ sở hữu gỡ được. Nhân viên khác chỉ xem bảng sức khỏe kết nối.",
         "oneAccount": "Mỗi cơ sở kết nối một tài khoản Zalo.",
         "history": "Lịch sử chat chỉ có từ lúc kết nối: tin nhắn trước đó không lấy về được."
       },

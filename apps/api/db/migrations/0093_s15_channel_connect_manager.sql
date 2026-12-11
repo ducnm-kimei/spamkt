@@ -5,7 +5,8 @@
 -- S15-03a; the API scopes connect / re-scan / remove by the account's branch links, S15-03b).
 -- (a) role_permissions_protect_owner is copied verbatim from 0015 (lines 120-151) except the
 --     channel.connect check: the permission may be inserted or moved onto the owner and manager
---     system roles only (an unknown role still fails here, before its FK). 'channel.connect' stays
+--     system roles only (an unknown role still fails here, before its FK), and on the manager role
+--     only at scope branch (the owner's scope is not restricted here). 'channel.connect' stays
 --     the body's only dotted literal (test/isolation/roles-permissions.test.ts keeps it in step with
 --     SYSTEM_ONLY_PERMISSION). Invoker function, fixed search_path; trigger unchanged.
 -- (b) Backfill: every manager system role of every tenant with a domain row gets channel.connect at
@@ -53,6 +54,9 @@ BEGIN
 	END IF;
 	IF NEW.permission_key = 'channel.connect' AND (new_key IS NULL OR new_key NOT IN ('owner', 'manager')) THEN
 		RAISE EXCEPTION 'channel.connect can be granted to the owner and manager system roles only' USING ERRCODE = '42501';
+	END IF;
+	IF NEW.permission_key = 'channel.connect' AND new_key = 'manager' AND NEW.scope IS DISTINCT FROM 'branch' THEN
+		RAISE EXCEPTION 'channel.connect can be granted to the manager role at scope branch only' USING ERRCODE = '42501';
 	END IF;
 	RETURN NEW;
 END $$;

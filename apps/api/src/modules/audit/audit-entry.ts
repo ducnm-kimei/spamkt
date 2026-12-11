@@ -7,7 +7,8 @@
 // as AUDIT_CHANGED; its input must be that marker or a Sensitive (never revealed), a plain value is
 // rejected. Anything else outside the contract fails closed (AUDIT_ENTRY_INVALID, no input kept).
 // Request context (IP, device, request id) is metadata: a malformed value is dropped, never fatal.
-// `channel.connect` is ONE owner-only permission; connect, QR rescan and removal are three actions
+// `channel.connect` is ONE system-only permission (owner at all; since S15-03 also the Quản lý at
+// branch, on accounts linked to their branches); connect, QR rescan and removal are three actions
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
 import {
