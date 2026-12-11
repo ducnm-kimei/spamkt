@@ -19,6 +19,7 @@ import {
   requireCampaignEnabled,
   requireCampaignView,
   segmentScopeWhere,
+  selectableAccounts,
   withVisibleRejection,
 } from './campaign-scope.js';
 import {
@@ -151,7 +152,10 @@ export class CampaignTransitionService {
     next: repo.CampaignContent,
   ): Promise<string> {
     await this.startAllowed(tx, next.startsAt);
-    if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
+    if (!(await repo.campaignAccountsUsable(tx, row.id)))
+      throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+    // The editor's campaign.create scope must cover every account of the stored set (as for continuous).
+    if (!(await selectableAccounts(tx, p, row.channelAccountIds)))
       throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
     if (!shared.validateCampaignTemplate(next.template).ok) throw fail(422, C.TEMPLATE_INVALID);
     return this.audience(tx, p, userId, row, next.segmentId);
@@ -306,7 +310,7 @@ export class CampaignTransitionService {
    * limit, then the branch lock (after the row lock) and at most 5 scheduled|running per branch.
    */
   private async enter(tx: Tx, row: BroadcastRow, startRules: shared.CampaignSettings | null) {
-    if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
+    if (!(await repo.campaignAccountsUsable(tx, row.id)))
       throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
     const start = row.startsAt === null ? Number.NaN : Date.parse(row.startsAt);
     if (startRules !== null && !shared.startsAtAllowed(start, Date.now(), startRules))

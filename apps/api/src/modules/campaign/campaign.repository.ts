@@ -187,15 +187,23 @@ export async function insertCampaign(
   return reread(tx, id);
 }
 
-export async function channelAccountUsable(
-  tx: Tx,
-  accountId: string,
-  branchId: string,
-): Promise<boolean> {
-  const { rows } = await tx.execute(sql`SELECT 1 FROM channel_accounts
-    WHERE id = ${accountId}::uuid AND branch_id = ${branchId}::uuid
-      AND lifecycle = 'active'`);
-  return rows.length > 0;
+/**
+ * S15-08b: every account of the campaign's set is `active` and linked (channel_account_branches)
+ * to at least one `active` branch. Replaces the single-account branch_id equality check, which
+ * rejected campaigns created on an account that another branch owns and shares (ADR 0003 M11).
+ */
+export async function campaignAccountsUsable(tx: Tx, campaignId: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ ok: boolean }>(sql`SELECT
+      count(*) > 0 AND bool_and(a.lifecycle = 'active' AND EXISTS (
+        SELECT 1 FROM channel_account_branches cab
+        JOIN branches br ON br.tenant_id = cab.tenant_id AND br.id = cab.branch_id
+          AND br.status = 'active'
+        WHERE cab.tenant_id = a.tenant_id AND cab.channel_account_id = a.id)) AS ok
+    FROM campaigns c
+    JOIN campaign_channel_accounts s ON s.tenant_id = c.tenant_id AND s.campaign_id = c.id
+    JOIN channel_accounts a ON a.tenant_id = s.tenant_id AND a.id = s.channel_account_id
+    WHERE c.id = ${campaignId}::uuid`);
+  return rows[0]?.ok === true;
 }
 
 export async function segmentForCampaign(
