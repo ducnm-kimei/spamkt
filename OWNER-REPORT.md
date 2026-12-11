@@ -88,3 +88,5 @@
 - S15-05d (#1743): gửi lại cùng externalMessageId sau lỗi mạng thì server trả link cơ sở đầu tiên dù khách đổi cơ sở; đã chọn giữ hành vi M10 hiện tại (hiếm, ghi follow-up: đổi externalMessageId khi đổi cơ sở ở client). owner-spot-check.
 
 - S15-11a (#1765): nút "Chọn Zalo" hiện cả cho Quản lý phạm vi branch, API trả 403 vì PUT branch-links cần phạm vi all. Đã giữ nguyên (an toàn hơn); cân nhắc ẩn nút theo phạm vi. Gắn owner-spot-check.
+- S15-08b (#1790): chọn phương án an toàn, gắn owner-spot-check: campaignAccountsUsable chưa kiểm lại phạm vi người tạo lúc duyệt; test hồi quy để sau.
+- S15-08c (#1793): số đếm/duyệt theo bộ Zalo + đối tượng người tạo đã vào dev, nhưng đường gửi (snapshotRecipients) và ghi danh hằng ngày vẫn theo Zalo chính, chưa lọc đối tượng, nên trần 5000 khi gửi có thể lệch số đếm; S15-21 (08d) sửa. Chọn merge vì lọc đối tượng khi gửi chưa từng có. owner-spot-check.
