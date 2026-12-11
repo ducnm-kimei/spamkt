@@ -20,10 +20,17 @@ import { and, eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import {
+  branches,
+  plans,
+  rolePermissions,
+  roles,
+  userBranchRoles,
+} from '../../src/db/schema/index.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { seedSystemRoles, type SystemRoleIds } from '../../src/modules/rbac/seed-system-roles.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, withPlatform, withTenant } from '../../src/platform/db/index.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
 import { send, type Reply } from '../support/http.js';
 import { nextPhone } from '../support/permission-world.js';
 import {
@@ -116,6 +123,11 @@ async function accounts() {
 beforeAll(async () => {
   tenantA = await createTestTenant(`Connect manager A ${uuidv7()}`);
   tenantB = await createTestTenant(`Connect manager B ${uuidv7()}`);
+  // POST /users needs a subscription with a user quota (409 SUBSCRIPTION_MISSING without one).
+  const [trial] = await withPlatform((tx) =>
+    tx.select({ id: plans.id }).from(plans).where(eq(plans.code, 'trial')),
+  );
+  await insertSubscription(tenantA, { planId: trial!.id, branchQuota: 3, userQuota: 20 });
   [b1, b2] = [await branch(), await branch()];
   owner = await signedIn(tenantA, `Owner ${uuidv7()}`);
   manager = await signedIn(tenantA, `Manager ${uuidv7()}`);
