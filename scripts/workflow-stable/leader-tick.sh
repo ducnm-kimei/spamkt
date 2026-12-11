@@ -11,6 +11,8 @@
 #   LANE <task> <TREO|chỉ-phiên>                          a lane is hung/at risk for 40+ minutes (the board already tried to heal)
 #   RED <task>                                            the task gate of a lane is red (.cook/ci-red/<task>): a fix PR is needed
 #                                                         (only when that lane's runner is not alive: a live lane repairs its own red gate)
+#   LOCK <task>: <text>                                   the lane's runner cannot open its next session: the session holding the
+#                                                         task's session lock is still alive (<main>/.cook2/locks/<task>, cook2-runner.sh lock_wait)
 #   SLOT free=<n> candidates=<ids>                        free slot(s) and todo tasks whose dependencies are done and have no claim
 #                                                         (the leader still checks code overlap with running lanes and open questions)
 #   GATE                                                  every task row is `done`: run the sprint gate and write the final report
@@ -110,6 +112,10 @@ for t in sorted(os.listdir(red)) if os.path.isdir(red) else []:
     try: os.kill(int(open(f"{PREFIX}{t.lower()}/.cook2/{t}/runner/lock/pid").read().strip()), 0); continue
     except (OSError, ValueError): pass
     lines.append(f"RED {t}")
+ldir = f"{MAIN}/.cook2/locks"
+for t in sorted(os.listdir(ldir)) if os.path.isdir(ldir) else []:
+    if t.startswith(S + "-"):
+        lines.append(f"LOCK {t}: {open(f'{ldir}/{t}', encoding='utf-8').read().strip()[:200]}")
 try: board = open(f"{MAIN}/.cook2/boards/{S}.md", encoding="utf-8").read()
 except Exception: board = ""
 for m in re.finditer(r"^\| (S\d+-\d+[a-z]?) \| (TREO|chỉ-phiên) \| .*? \| (\d+) \|", board, re.M):

@@ -17,6 +17,9 @@ Rules (each blocked call names the right way to do it):
   owner     inside a cook2 session, no merge with --owner (finish.sh with COOK2_GATE=--owner unless
             COOK2_NO_MERGE is set, merge-pr.sh/cook-stack-merge.sh --owner): an --owner merge is the owner's
             own act, run by the owner outside cook2 (agent-workflow.md §6, option A of 09/11/2026).
+  leader    inside a cook2 session, the sprint leader is not shut down (owner rule 11/12/2026): no `make cook2-stop T=<sprint>`
+            (FORCE or not), no `make cook2-pause`, no kill aimed at a sprint runner (its lock/pid or `cook2-runner.sh S<n>`).
+            restart-runner.sh stays allowed: it waits for the leader to be idle and continues the same session.
   model     inside a cook session (cook2 or cook3), every Agent call uses the model of its role
             (scripts/workflow-stable/models.json via model.py, owner decision 14/11/2026): the description
             starts with a role tag ([plan medium], [review R2], [risk], [spec], [implement high R3], [chore]),
@@ -345,6 +348,27 @@ def check_owner(argv, env, cwd):
         block("owner", OWNER_HELP)
 
 
+LEADER_HELP = (
+    "leader của sprint không bị dừng khi sprint chưa xong (luật chủ dự án 11/12/2026): cần nạp code mới thì "
+    "scripts/workflow-stable/restart-runner.sh <sprint> (chờ leader rảnh, tiếp tục đúng phiên); dừng hẳn là việc của chủ dự án, ngoài phiên cook2"
+)
+SPRINT_RUNNER = re.compile(r"\.cook2/S\d+/runner/lock/pid|cook2-runner\\?\.sh[ \\]+S\d+(?![-\d])")
+
+
+def check_leader_stop(argv, cwd):
+    if not (in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0]))):
+        return
+    name = os.path.basename(argv[0])
+    if name in ("make", "gmake"):
+        targets = [a for a in argv[1:] if not a.startswith("-") and "=" not in a]
+        if "cook2-pause" in targets:
+            block("leader", LEADER_HELP)
+        if "cook2-stop" in targets and any(re.match(r"^T=S\d+$", a) for a in argv[1:]):
+            block("leader", LEADER_HELP)
+    if name in ("kill", "pkill", "killall") and SPRINT_RUNNER.search(" ".join(argv[1:])):
+        block("leader", LEADER_HELP)
+
+
 def expand(value, shell_vars):
     """$VAR and ${VAR} from what this command line set earlier (anything else stays as written)."""
     return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: shell_vars.get(m.group(1), m.group(0)), value)
@@ -355,6 +379,9 @@ def check_bash(cmd, cwd, exported=None):
     it) until `export VAR`; `VAR=x cmd` passes it to that one command."""
     exported = {} if exported is None else exported
     shell_vars = dict(exported)
+    # `kill $(cat .cook2/S15/runner/lock/pid)`: the parser splits the substitution off the kill, so look at the whole line too
+    if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd):
+        check_leader_stop(["kill", cmd], cwd)
     try:
         segs = segments(cmd)
     except ValueError:
@@ -388,6 +415,7 @@ def check_bash(cmd, cwd, exported=None):
             check_bash(" ".join(argv[1:]), cwd, exported)
             continue
         check_owner(argv, env, cwd)
+        check_leader_stop(argv, cwd)
         check_merge(argv)
         check_push(argv, cwd)
         check_volumes(argv, env, cwd)

@@ -14,7 +14,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/../cook2-lib.sh"
 MAIN=$(cook_main); W=$(cook2_wt "$T")
 [ -d "$W" ] || { echo "no worktree $W" >&2; exit 1; }
-sessions() { # "<cfg>\t<id>\t<state>" for every non-stopped session of the worktree
+sessions() { # "<cfg>\t<id>\t<state>\t<status>" for every non-stopped session of the worktree
   local cfg
   for cfg in $(cook_account_dirs); do
     CLAUDE_CONFIG_DIR=$cfg claude agents --json --all 2>/dev/null | python3 -I -c '
@@ -22,12 +22,18 @@ import json,sys
 try: d=json.load(sys.stdin)
 except Exception: d=[]
 for s in d:
-    if s.get("cwd")==sys.argv[2] and s.get("state")!="stopped" and s.get("id"): print("%s\t%s\t%s" % (sys.argv[1], s["id"], s.get("state")))' "$cfg" "$W"
+    if s.get("cwd")==sys.argv[2] and s.get("state")!="stopped" and s.get("id"): print("%s\t%s\t%s\t%s" % (sys.argv[1], s["id"], s.get("state"), s.get("status") or ""))' "$cfg" "$W"
   done
 }
+# A sprint leader is always restarted when idle (owner rule 11/12/2026: never cut the leader in the middle of a turn).
+cook2_is_sprint "$T" && WHEN=--when-idle
+# helpers of the target still running (phase.sh, task-gate.sh: their pid files in .cook2/<T>/running/)
+helpers_alive() { local p; for p in "$W/.cook2/$T/running"/*; do [ -e "$p" ] && kill -0 "$(basename "$p")" 2>/dev/null && return 0; done; return 1; }
 if [ "$WHEN" = "--when-idle" ]; then
+  # busy = a session in the middle of a turn (status busy). NOT state "working": a parked Remote Control session stays
+  # "working" with status idle for hours, and waiting on it held this script for its whole 3 hours (S15-04, 11/12/2026).
   end=$(( $(date +%s) + 3*3600 ))
-  while [ "$(sessions | awk -F'\t' '$3=="working"' | wc -l)" -gt 0 ] || [ -n "$(cook2_oc_live "$W" "$T")" ]; do
+  while [ "$(sessions | awk -F'\t' '$4=="busy"' | wc -l)" -gt 0 ] || helpers_alive || [ -n "$(cook2_oc_live "$W" "$T")" ]; do
     [ "$(date +%s)" -ge "$end" ] && { echo "restart-runner: $T still busy after 3 h; not restarted" >&2; exit 1; }
     sleep 30
   done
@@ -45,7 +51,7 @@ if [ -n "$pid" ]; then
   for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   kill -KILL "$pid" 2>/dev/null
 fi
-while IFS=$'\t' read -r cfg id st; do
+while IFS=$'\t' read -r cfg id st _; do
   [ -n "$id" ] && CLAUDE_CONFIG_DIR=$cfg claude stop "$id" >/dev/null 2>&1 && echo "  stopped session $id ($st)"
 done < <(sessions)
 cook2_oc_stop "$W" "$T"

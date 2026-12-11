@@ -73,9 +73,16 @@ capture() {
   done < <(cook2_runners)
 }
 
-pause_one() { # $1 pid  $2 target
+pause_one() { # $1 pid  $2 target  $3 lane_of ("-": a leader)
   local pid=$1 t=$2 w pgid d id
   w=$(cook2_wt "$t")
+  # A leader is never stopped while its sprint is not finished (owner rule 11/12/2026): it is HELD instead (runner/hold: no
+  # leader-tick, no wake, no new lane; cook2-lanes.sh spawn refuses), its session and runner stay. resume_one lifts the hold.
+  if [ "${3:--}" = - ]; then
+    mkdir -p "$w/.cook2/$t/runner" && : > "$w/.cook2/$t/runner/hold"
+    echo "sprint-gate-run: holding leader $t (pid $pid), not stopping it"
+    return 0
+  fi
   mkdir -p "$w/.cook2/$t/runner" && touch "$w/.cook2/$t/runner/no-close"
   pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
   echo "sprint-gate-run: pausing $t (pid $pid)"
@@ -93,6 +100,7 @@ pause_one() { # $1 pid  $2 target
 resume_one() { # $1 target  $2 merge  $3 lane_of ("-": a leader)
   local t=$1 m=$2 lane=$3 w k=task
   w=$(cook2_wt "$t")
+  [ "$lane" = - ] && [ -e "$w/.cook2/$t/runner/hold" ] && { rm -f "$w/.cook2/$t/runner/hold"; echo "sprint-gate-run: released leader $t"; }
   # Never relaunch what no longer needs it: a runner already brought back by hand, or a task/sprint that finished meanwhile.
   if [ -n "$(cook2_runner_pid "$t")" ]; then echo "sprint-gate-run: $t already running; not relaunching"; return 0; fi
   cook2_is_sprint "$t" && k=sprint
@@ -137,7 +145,7 @@ trap 'stop_gate 143' TERM
 trap 'stop_gate 130' INT
 n=$(grep -c . "$RESUME" 2>/dev/null || true); n=${n:-0}
 echo "sprint-gate-run: parallel mode, pausing $n other cook2 runner(s) of this repo, then sprint gate $SPRINT (test lanes: ${PAR:+2}${PAR:-1})"
-while IFS=$'\t' read -r pid t _ _; do pause_one "$pid" "$t"; done < "$RESUME"
+while IFS=$'\t' read -r pid t _ lane; do pause_one "$pid" "$t" "$lane"; done < "$RESUME"
 
 # In the background and waited for: a trapped signal interrupts `wait` at once (not a foreground command).
 if command -v setsid >/dev/null 2>&1; then COOK_CI_PARALLEL=$PAR setsid bash "$HERE/sprint-gate.sh" "$SPRINT" &

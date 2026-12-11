@@ -117,6 +117,18 @@ class LaneCloseSessions(unittest.TestCase):
         ids = {i for i, _ in sb.stops()}
         self.assertEqual(ids, {"aaa111", "zzz999"})
 
+    def test_every_entry_of_the_lane_is_removed_from_the_list(self):
+        # a stopped entry comes back to life when the owner messages it (one session per worktree, 11/12/2026)
+        sb = Sandbox([(None, {"id": "aaa111", "state": "idle"}), (None, {"id": "bbb222", "state": "stopped"})])
+        self.addCleanup(sb.tmp.cleanup)
+        removed = os.path.join(sb.tmp.name, "removed")
+        with open(os.path.join(sb.bin, "claude"), "a") as f:
+            f.write(f'if [ "$1" = rm ]; then echo "$2" >> {removed}; exit 0; fi\n')
+        sb.run(CLOSE, "S9-01", "stopped")
+        with open(removed) as f:
+            self.assertEqual(sorted(set(f.read().split())), ["aaa111", "bbb222"])
+        self.assertNotIn("bbb222", {i for i, _ in sb.stops()})  # already stopped: only removed
+
     def test_sibling_lane_with_the_same_prefix_is_not_matched(self):
         sb = Sandbox()
         self.addCleanup(sb.tmp.cleanup)
@@ -154,7 +166,7 @@ class RememberRulesHash(unittest.TestCase):
         for rel in (".claude/skills/workflow-stable/SKILL.md", "CLAUDE.md"):
             with open(os.path.join(wt, rel), "w") as f:
                 f.write("v1\n")
-        funcs = "\n".join(_extract(n) for n in ("is_leader", "rules_hash", "remember_leader_session"))
+        funcs = "\n".join(_extract(n) for n in ("is_leader", "rules_hash", "rules_mark", "remember_leader_session"))
         script = f"""set -u
 WT={wt}; DIR={d}; TARGET=S9; COOK2_LANE_OF=''; SHORT=s1
 cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
@@ -296,110 +308,100 @@ auto_respawn_red && echo handled || echo wake
         self.assertEqual(self.run_case(""), ("wake", []))
 
 
-class WakeLeaderRemovesOldEntry(unittest.TestCase):
-    """wake_leader drops the old leader entry (claude rm) only after the resumed session started."""
+class ReapSessions(unittest.TestCase):
+    """reap_sessions: one session per worktree. Every other background session of the worktree, on every account, is stopped and
+    removed from the list (owner rule 11/12/2026); kept ids and a foreign session that is working right now are left alone."""
 
-    def calls(self, launch_ok):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        bindir = os.path.join(tmp.name, "bin")
-        os.makedirs(bindir)
-        log = os.path.join(tmp.name, "calls")
-        write_exec(os.path.join(bindir, "claude"), f'#!/usr/bin/env bash\necho "$@" >> {log}\n')
-        script = f"""set -u
-DIR={tmp.name}; TARGET=S9; MERGE_MODE=auto; SESSION=sess-old; SHORT=old1; PATH={bindir}:$PATH
-leader_resume_check() {{ echo ok; return 0; }}
-dump_output() {{ echo reply; }}
-prep_hint() {{ :; }}
-log() {{ :; }}
-stop_orphan_sessions() {{ :; }}
-close_session() {{ :; }}
-start_session() {{ :; }}
-launch_claude() {{ {"SHORT=new1; SESSION=sess-new; return 0" if launch_ok else "return 1"}; }}
-{_extract("wake_leader")}
-wake_leader "hint"
-"""
-        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        with open(log) as f:
-            return f.read().split("\n")[:-1]
-
-    def test_old_entry_removed_after_a_successful_resume(self):
-        self.assertEqual(self.calls(True), ["stop old1", "rm old1"])
-
-    def test_old_entry_kept_when_the_resume_failed(self):
-        self.assertEqual(self.calls(False), ["stop old1"])
-
-
-class LeaderLiveSessions(unittest.TestCase):
-    """The real leader_live_sessions with a fake `claude`: only running background sessions of this worktree count."""
-
-    def live(self, state, kind="background"):
-        sb = Sandbox()
+    def run_reap(self, sessions, keep=(), accounts=("acc1",)):
+        sb = Sandbox(accounts=accounts)
         self.addCleanup(sb.tmp.cleanup)
+        table = [{"acc": a, "kind": "background", **dict(s, cwd=s.get("cwd", sb.wt))} for a, s in sessions]
+        calls = os.path.join(sb.tmp.name, "calls")
         write_exec(
             os.path.join(sb.bin, "claude"),
             "#!/usr/bin/env bash\n"
-            f"[ \"$1\" = agents ] && echo '[{{\"id\":\"old1\",\"state\":\"{state}\",\"kind\":\"{kind}\",\"cwd\":\"{sb.main}\"}}]'\n",
+            'acc=$(basename "${CLAUDE_CONFIG_DIR:-none}")\n'
+            f"if [ \"$1\" = agents ]; then python3 -c 'import json,sys; print(json.dumps([s for s in json.loads(sys.argv[1]) if s[\"acc\"] in (None, sys.argv[2])]))' '{json.dumps(table)}' \"$acc\"; exit 0; fi\n"
+            f'echo "$1 $2 $acc" >> {calls}\n',
         )
         script = f"""set -u
-cook_account_dirs() {{ printf '%s\\n' "$HOME/.claude"; }}
-{_extract("leader_live_sessions")}
-leader_live_sessions
+HOME={sb.home}; PATH={sb.bin}:$PATH
+cook_account_dirs() {{ for d in "$HOME"/.claude "$HOME"/.claude-acc*; do [ -d "$d" ] && echo "$d"; done; }}
+log() {{ echo "log: $*" >&2; }}
+{_extract("wt_sessions")}
+REAP_BUSY_SEEN=""
+{_extract("reap_sessions")}
+reap_sessions {" ".join(keep)} && echo rc=0 || echo rc=1
 """
-        e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
-        e.update(PATH=sb.bin + ":" + os.environ["PATH"], HOME=sb.home)
-        r = subprocess.run(["bash", "-c", script], cwd=sb.main, env=e, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(["bash", "-c", script], cwd=sb.wt, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return r.stdout.strip()
+        done = open(calls).read().split("\n")[:-1] if os.path.exists(calls) else []
+        return r.stdout.strip(), done
 
-    def test_running_sessions_count(self):
-        self.assertEqual(self.live("idle"), "old1")
-        self.assertEqual(self.live("working"), "old1")
+    def test_every_other_session_is_stopped_and_removed(self):
+        rc, calls = self.run_reap([(".claude", {"id": "a1", "state": "working", "status": "idle"}), (".claude", {"id": "b2", "state": "done", "status": "idle"})])
+        self.assertEqual(rc, "rc=0")
+        self.assertEqual(sorted(calls), ["rm a1 .claude", "rm b2 .claude", "stop a1 .claude", "stop b2 .claude"])
 
-    def test_finished_sessions_do_not_count(self):
-        for st in ("stopped", "done", "failed"):
-            self.assertEqual(self.live(st), "", st)
+    def test_a_stopped_entry_is_only_removed(self):
+        # a stopped entry left in the list comes back to life when the owner messages it (S15, 11/12/2026)
+        _, calls = self.run_reap([(".claude", {"id": "c3", "state": "stopped", "status": ""})])
+        self.assertEqual(calls, ["rm c3 .claude"])
 
-    def test_other_kinds_do_not_count(self):
-        self.assertEqual(self.live("idle", kind="interactive"), "")
+    def test_kept_ids_are_untouched(self):
+        _, calls = self.run_reap([(".claude", {"id": "me", "state": "working", "status": "idle"}), (".claude", {"id": "old", "state": "done", "status": "idle"})], keep=("me",))
+        self.assertEqual(sorted(calls), ["rm old .claude", "stop old .claude"])
+
+    def test_a_working_foreign_session_is_left_for_later(self):
+        rc, calls = self.run_reap([(".claude", {"id": "chat", "state": "working", "status": "busy"})])
+        self.assertEqual(rc, "rc=1")
+        self.assertEqual(calls, [])
+
+    def test_every_account_with_its_own_config_dir(self):
+        _, calls = self.run_reap([(".claude-acc1", {"id": "x1", "state": "stopped"}), (".claude", {"id": "x0", "state": "stopped"})])
+        self.assertEqual(sorted(calls), ["rm x0 .claude", "rm x1 .claude-acc1"])
+
+    def test_other_worktrees_and_interactive_sessions_are_ignored(self):
+        _, calls = self.run_reap([(".claude", {"id": "sib", "state": "done", "cwd": "/elsewhere"}), (".claude", {"id": "term", "state": "working", "kind": "interactive"})])
+        self.assertEqual(calls, [])
 
 
-class StartLeader(unittest.TestCase):
-    """start_leader / remember_leader_session / rules_hash from the real runner, with the Claude-facing functions stubbed."""
+class LeaderContinue(unittest.TestCase):
+    """wake_leader / leader_continue / leader_plan with the real resume-check.py: the leader goes on in the SAME conversation, compacted
+    in place when large; a fresh session only when nothing can be continued (owner rule 11/12/2026)."""
 
-    def harness(self, *, prev, rules_changed=False, live="", check_ok=True, resume_ok=True, lane="", resume_env=None, orch="claude", hash_broken=False):
+    def run_case(self, *, ctx=84000, transcript=True, launch_ok=True, orch="claude", resume_env=None, session="sess-old", saved=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        wt = os.path.join(tmp.name, "wt")
-        d = os.path.join(wt, ".cook2", "S9", "runner")
-        os.makedirs(os.path.join(wt, ".claude", "skills", "workflow-stable"))
+        proj = os.path.join(tmp.name, "proj")
+        d = os.path.join(tmp.name, "runner")
+        os.makedirs(proj)
         os.makedirs(d)
-        for rel in (".claude/skills/workflow-stable/SKILL.md", "CLAUDE.md"):
-            with open(os.path.join(wt, rel), "w") as f:
-                f.write("rules v1\n")
+        uuid = session or saved
+        if transcript and uuid:
+            with open(os.path.join(proj, uuid + ".jsonl"), "w") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "parked"}], "usage": {"input_tokens": ctx}}}) + "\n")
+        if saved:
+            with open(os.path.join(d, "leader-session"), "w") as f:
+                f.write(saved + "\n")
         calls = os.path.join(tmp.name, "calls")
-        funcs = "\n".join(_extract(n) for n in ("is_leader", "rules_hash", "remember_leader_session", "start_leader"))
+        funcs = "\n".join(_extract(n) for n in ("is_leader", "leader_plan", "leader_continue", "leader_prompt", "wake_leader"))
         script = f"""set -u
-WT={wt}; DIR={d}; TARGET=S9; MERGE_MODE=auto; COOK2_LANE_OF={lane!r}; SESSION=""; SHORT=""; ORCH={orch}
-log() {{ echo "log: $*" >> {calls}; }}
+SRC='{ROOT}'; PROJDIR={proj}; DIR={d}; TARGET=S9; MERGE_MODE=auto; COOK2_LANE_OF=''; ORCH={orch}
+SESSION='{session or ""}'; SHORT='{"old1" if session else ""}'; RESUME_SIG=""; LEADER_IDLE_POLLS=0; WAKE_HINT=""
 cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
-orch_refresh() {{ :; }}
+log() {{ echo "log: $*" >> {calls}; }}
 prep_hint() {{ :; }}
-stop_orphan_sessions() {{ echo "orphans" >> {calls}; }}
-dump_output() {{ echo "parked reply"; }}
-RESUME_SIG=""
-leader_live_sessions() {{ printf '%s' {live!r}; }}
-leader_resume_check() {{ {"echo cache-warm; return 0" if check_ok else "echo cold; return 1"}; }}
-launch_claude() {{ echo "launch resume='${{2:-}}'" >> {calls}; {"" if resume_ok else '[ -z "${2:-}" ] || { SESSION=""; return 1; };'} SESSION=${{2:+resumed-}}new; SHORT=s1; remember_leader_session "${{2:-}}"; }}
-start_session() {{ echo "start_session" >> {calls}; SESSION=fresh; SHORT=s2; remember_leader_session; }}
+dump_output() {{ echo "parked"; }}
+claude() {{ echo "claude $*" >> {calls}; }}
+leader_compact() {{ echo "compact $1" >> {calls}; SESSION=compacted-$1; }}
+launch_claude() {{ echo "launch resume='${{2:-}}' prompt='$1'" >> {calls}; {"SHORT=new1; SESSION=${2:-fresh}; return 0" if launch_ok else '[ -z "${2:-}" ] || return 1; SHORT=new1; SESSION=fresh'}; }}
+close_session() {{ echo "close $1" >> {calls}; }}
+lock_release() {{ echo "lock_release" >> {calls}; }}
+start_session() {{ echo "start_session hint=$WAKE_HINT" >> {calls}; SESSION=fresh; SHORT=s2; }}
 {funcs}
-{"rules_hash() { :; }" if hash_broken else ""}
-{"" if prev is None else f"SESSION={prev}; SHORT=s0; remember_leader_session; SESSION=''; SHORT=''"}
-{"echo 'rules v2' >> $WT/CLAUDE.md" if rules_changed else ""}
-start_leader
-echo "final SESSION=$SESSION" >> {calls}
-echo "resume_sig=$RESUME_SIG" >> {calls}
+wake_leader "do-the-tick"
+echo "final SESSION=$SESSION sig=${{RESUME_SIG:+set}}" >> {calls}
 """
         env = {k: v for k, v in os.environ.items() if not k.startswith("COOK2_")}
         if resume_env:
@@ -407,77 +409,293 @@ echo "resume_sig=$RESUME_SIG" >> {calls}
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with open(calls) as f:
-            return f.read(), d
+            return f.read()
 
-    def assertResumed(self, out):
-        self.assertIn("launch resume='prev111'", out)
+    def test_wake_continues_the_same_conversation(self):
+        out = self.run_case()
+        self.assertIn("launch resume='sess-old'", out)
+        self.assertIn("Tiếp tục phiên leader S9 auto", out)
+        self.assertIn("do-the-tick", out)
+        self.assertIn("claude stop old1", out)
+        self.assertNotIn("start_session", out)
+        self.assertIn("sig=set", out)  # the main loop waits for a NEW reply
+
+    def test_a_cold_or_old_session_is_still_continued(self):
+        # no quiet-time limit any more: one leader session for the whole sprint
+        self.assertNotIn("start_session", self.run_case(ctx=1000))
+
+    def test_large_context_is_compacted_then_continued(self):
+        out = self.run_case(ctx=130000)
+        self.assertIn("compact sess-old", out)
+        self.assertIn("launch resume='compacted-sess-old'", out)
         self.assertNotIn("start_session", out)
 
-    def assertFresh(self, out):
-        self.assertIn("start_session", out)
-        self.assertNotIn("launch resume='prev111'", out)
+    def test_saved_id_is_used_when_the_runner_has_none(self):
+        out = self.run_case(session=None, saved="sess-saved")
+        self.assertIn("launch resume='sess-saved'", out)
 
-    def test_resumes_the_saved_leader_when_everything_allows(self):
-        out, d = self.harness(prev="prev111")
-        self.assertResumed(out)
-        with open(os.path.join(d, "leader-session")) as f:
-            self.assertEqual(f.read().strip(), "resumed-new")
+    def test_failed_resume_opens_exactly_one_fresh_session(self):
+        out = self.run_case(launch_ok=False)
+        self.assertEqual(out.count("launch resume='sess-old'"), 1)
+        self.assertEqual(out.count("start_session"), 1)
+        self.assertIn("start_session hint=do-the-tick", out)
 
-    def test_resume_keeps_the_rules_hash_of_the_conversation(self):
-        _, d = self.harness(prev="prev111")
-        with open(os.path.join(d, "leader-rules")) as f:
-            h = f.read().strip()
-        # sha1 of "rules v1\nrules v1\n" (SKILL.md then CLAUDE.md), taken when the first session was remembered
+    def test_nothing_to_continue_opens_a_fresh_session(self):
+        self.assertIn("start_session", self.run_case(transcript=False))
+        self.assertIn("start_session", self.run_case(orch="opencode"))
+        self.assertIn("start_session", self.run_case(resume_env="off"))
+
+
+class StartLeader(unittest.TestCase):
+    """start_leader on a runner restart: the saved leader conversation goes on (new rules handed over as a diff); fresh only when there
+    is nothing to continue."""
+
+    def harness(self, *, prev, rules_changed=False, with_rev=True, resume_ok=True, lane=""):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        wt = os.path.join(tmp.name, "wt")
+        d = os.path.join(wt, ".cook2", "S9", "runner")
+        os.makedirs(os.path.join(wt, ".claude", "skills", "workflow-stable"))
+        os.makedirs(d)
+        subprocess.run(["git", "init", "-q", wt], check=True)
+        for rel in (".claude/skills/workflow-stable/SKILL.md", "CLAUDE.md"):
+            with open(os.path.join(wt, rel), "w") as f:
+                f.write("rules v1\n")
+        g = ["git", "-C", wt, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(g + ["add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-qm", "v1"], check=True)
+        calls = os.path.join(tmp.name, "calls")
+        funcs = "\n".join(_extract(n) for n in ("is_leader", "rules_hash", "rules_mark", "remember_leader_session", "leader_prompt", "start_leader"))
+        script = f"""set -u
+WT={wt}; DIR={d}; TARGET=S9; MERGE_MODE=auto; COOK2_LANE_OF={lane!r}; SESSION=""; SHORT=""; ORCH=claude; TICK_WOKE=0
+log() {{ echo "log: $*" >> {calls}; }}
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+orch_refresh() {{ :; }}
+prep_hint() {{ :; }}
+leader_continue() {{ echo "continue SESSION=$SESSION prompt=$1" >> {calls}; {"SESSION=$SESSION; SHORT=s1; return 0" if resume_ok else "return 1"}; }}
+start_session() {{ echo "start_session" >> {calls}; SESSION=fresh; SHORT=s2; remember_leader_session; }}
+{funcs}
+{"" if prev is None else f"SESSION={prev}; SHORT=s0; remember_leader_session; SESSION=''; SHORT=''"}
+{"" if with_rev else "rm -f $DIR/leader-rules-rev"}
+{"echo 'rules v2' >> $WT/CLAUDE.md; " + " ".join(g[:1]) + " -C $WT -c user.name=t -c user.email=t@t commit -qam v2" if rules_changed else ""}
+start_leader
+echo "final SESSION=$SESSION woke=$TICK_WOKE" >> {calls}
+"""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("COOK2_")}
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(calls) as f:
+            return f.read(), d
+
+    def test_restart_continues_the_saved_leader(self):
+        out, _ = self.harness(prev="prev111")
+        self.assertIn("continue SESSION=prev111", out)
+        self.assertIn("Runner vừa khởi động lại", out)
+        self.assertNotIn("Luật", out)
+        self.assertNotIn("start_session", out)
+        self.assertNotIn("woke=0", out)  # the park that follows does not ping the owner
+
+    def test_changed_rules_are_handed_over_as_a_diff(self):
+        out, d = self.harness(prev="prev111", rules_changed=True)
+        self.assertIn("continue SESSION=prev111", out)
+        self.assertIn("git diff", out)
+        self.assertNotIn("start_session", out)
         import hashlib
 
-        self.assertEqual(h, hashlib.sha1(b"rules v1\nrules v1\n").hexdigest())
+        with open(os.path.join(d, "leader-rules")) as f:  # the session now knows the new rules
+            self.assertEqual(f.read().strip(), hashlib.sha1(b"rules v1\nrules v1\nrules v2\n").hexdigest())
 
-    def test_empty_rules_hash_opens_a_fresh_session(self):
-        # no python3 hashing available (rules_hash prints nothing): never resume on "unknown equals unknown"
-        out, _ = self.harness(prev="prev111", hash_broken=True)
-        self.assertFresh(out)
+    def test_changed_rules_without_a_commit_mark_reread_two_files(self):
+        out, _ = self.harness(prev="prev111", rules_changed=True, with_rev=False)
+        self.assertIn("continue SESSION=prev111", out)
+        self.assertIn("ref/leader.md", out)
 
     def test_no_saved_session_opens_a_fresh_one(self):
         out, _ = self.harness(prev=None)
-        self.assertFresh(out)
+        self.assertIn("start_session", out)
+        self.assertNotIn("continue", out)
 
-    def test_changed_rules_open_a_fresh_session(self):
-        out, _ = self.harness(prev="prev111", rules_changed=True)
-        self.assertFresh(out)
-
-    def test_resume_check_refusing_opens_a_fresh_session(self):
-        out, _ = self.harness(prev="prev111", check_ok=False)
-        self.assertFresh(out)
-
-    def test_a_live_session_blocks_the_resume(self):
-        out, _ = self.harness(prev="prev111", live="abc")
-        self.assertFresh(out)
-
-    def test_failed_resume_opens_exactly_one_fresh_session(self):
+    def test_failed_continue_opens_exactly_one_fresh_session(self):
         out, _ = self.harness(prev="prev111", resume_ok=False)
-        self.assertEqual(out.count("launch resume='prev111'"), 1)
+        self.assertEqual(out.count("continue SESSION"), 1)
         self.assertEqual(out.count("start_session"), 1)
-        self.assertIn("orphans", out)
-
-    def test_resume_off_opens_a_fresh_session(self):
-        out, _ = self.harness(prev="prev111", resume_env="off")
-        self.assertFresh(out)
-
-    def test_other_orchestrator_opens_a_fresh_session(self):
-        out, _ = self.harness(prev="prev111", orch="opencode")
-        self.assertFresh(out)
-
-    def test_resume_waits_for_a_new_reply(self):
-        # the resumed transcript still ends with the parked reply: RESUME_SIG must be its signature, not empty
-        out, _ = self.harness(prev="prev111")
-        want = subprocess.run("echo 'parked reply' | cksum", shell=True, capture_output=True, text=True).stdout.strip()
-        self.assertIn("resume_sig=" + want, out)
 
     def test_a_lane_never_writes_leader_session(self):
         out, d = self.harness(prev="prev111", lane="S9")
         self.assertFalse(os.path.exists(os.path.join(d, "leader-session")))
         self.assertFalse(os.path.exists(os.path.join(d, "leader-rules")))
         self.assertIn("start_session", out)
+
+
+class RotateKeepsTheLeader(unittest.TestCase):
+    """rotate (a session that died, a limit, a network error, a stall): the leader continues its conversation; a lane opens its next
+    session from the short sprint report."""
+
+    def run_case(self, *, target="S9", lane="", cont_ok=True):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        calls = os.path.join(tmp.name, "calls")
+        script = f"""set -u
+cd {tmp.name}; TARGET={target}; COOK2_LANE_OF={lane!r}; MERGE_MODE=auto; STARTED=0; BUDGET_ROTATION=""; budget_count=0; same_sig=""; same_count=0
+HANDOFF={tmp.name}/handoff; SHORT=s1; SESSION=u1; NOTES_HINT=""
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+state_field() {{ echo x; }}
+log() {{ echo "log: $*" >> {calls}; }}
+prep_hint() {{ :; }}
+close_session() {{ echo "close $1" >> {calls}; }}
+cleanup_leftovers() {{ :; }}
+unpark() {{ :; }}
+notify() {{ echo "notify $1" >> {calls}; }}
+leader_continue() {{ echo "continue" >> {calls}; {"return 0" if cont_ok else "return 1"}; }}
+start_session() {{ echo "start_session" >> {calls}; }}
+{_extract("is_leader")}
+{_extract("leader_prompt")}
+{_extract("rotate")}
+rotate "phiên kết thúc bất thường"
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(calls) as f:
+            return f.read()
+
+    def test_leader_continues(self):
+        out = self.run_case()
+        self.assertIn("continue", out)
+        self.assertNotIn("start_session", out)
+
+    def test_leader_falls_back_to_one_fresh_session(self):
+        out = self.run_case(cont_ok=False)
+        self.assertEqual(out.count("start_session"), 1)
+
+    def test_lane_opens_its_next_session(self):
+        out = self.run_case(target="S9-01", lane="S9")
+        self.assertNotIn("continue", out)
+        self.assertIn("start_session", out)
+
+
+class SessionLock(unittest.TestCase):
+    """One session lock per target (owner rule 11/12/2026): no new session while the holder is alive; a lane reports it to its
+    leader (<main>/.cook2/locks/<task>), and the lock is freed only once the holder is really gone."""
+
+    def run_lock(self, body, *, alive_pid=None, listed=None, lane="S9"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d, main, calls = os.path.join(tmp.name, "runner"), os.path.join(tmp.name, "main"), os.path.join(tmp.name, "calls")
+        os.makedirs(d); os.makedirs(main)
+        funcs = "\n".join(_extract(n) for n in ("lock_holder_alive", "lock_take", "lock_release", "lock_wait"))
+        script = f"""set -u
+DIR={d}; MAIN={main}; TARGET=S9-01; COOK2_LANE_OF='{lane}'; SHORT=new1; COOK2_LOCK_POLL=1; COOK2_LOCK_RELEASE_WAIT=1
+LOCKF="$DIR/session.lock"
+log() {{ echo "log: $*" >> {calls}; }}
+notify() {{ echo "notify: $*" >> {calls}; }}
+session_field() {{ echo 4242; }}
+claude() {{ echo '{json.dumps(listed or [])}'; }}
+{funcs}
+{body}
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = open(calls).read() if os.path.exists(calls) else ""
+        return r.stdout, out, d, main
+
+    def test_take_writes_the_holder(self):
+        stdout, _, d, _ = self.run_lock('lock_take; cat "$LOCKF"')
+        self.assertTrue(stdout.startswith("new1 - 4242 "))
+
+    def test_a_dead_holder_frees_the_lock_at_once(self):
+        stdout, calls, _, _ = self.run_lock('echo "old - 99999999 t" > "$LOCKF"; lock_wait; [ -e "$LOCKF" ] && echo held || echo free')
+        self.assertIn("free", stdout)
+        self.assertNotIn("locks", calls)
+
+    def test_a_live_holder_blocks_and_is_reported_to_the_leader(self):
+        # the holder's process lives until the background sleep ends: lock_wait reports once, then opens when it is gone
+        body = 'sleep 3 & h=$!; echo "old - $h t" > "$LOCKF"; (sleep 1; cat "$MAIN/.cook2/locks/S9-01" > "$DIR/seen") & lock_wait; echo waited; cat "$DIR/seen"; ls "$MAIN/.cook2/locks"'
+        stdout, calls, _, _ = self.run_lock(body)
+        self.assertIn("waited", stdout)
+        self.assertIn("phiên old", stdout)          # the leader's event file existed while waiting
+        self.assertNotIn("S9-01\n", stdout.split("waited")[1].split("phiên")[0])
+        self.assertEqual(calls.count("chưa mở phiên mới"), 1)
+        self.assertNotIn("notify", calls)
+
+    def test_a_leader_holder_is_reported_to_the_owner(self):
+        body = 'sleep 2 & h=$!; echo "old - $h t" > "$LOCKF"; lock_wait'
+        _, calls, _, main = self.run_lock(body, lane="")
+        self.assertIn("notify: ", calls)
+        self.assertFalse(os.path.exists(os.path.join(main, ".cook2", "locks", "S9-01")))
+
+    def test_release_keeps_the_lock_while_the_holder_lives(self):
+        body = 'sleep 5 & h=$!; echo "old - $h t" > "$LOCKF"; lock_release && echo released || echo kept; kill $h'
+        stdout, _, _, _ = self.run_lock(body)
+        self.assertIn("kept", stdout)
+
+    def test_a_listed_stopped_entry_without_process_is_not_alive(self):
+        stdout, _, _, _ = self.run_lock('echo "old - - t" > "$LOCKF"; lock_holder_alive && echo alive || echo gone', listed=[{"id": "old", "state": "done", "pid": None}])
+        self.assertIn("gone", stdout)
+
+
+class PhaseSingleRun(unittest.TestCase):
+    """common.sh cook2_single: one phase.sh per task; a second caller exits 75 at once, a dead holder's lock is taken over."""
+
+    def run_single(self, pre=""):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        lines = open(os.path.join(ROOT, "scripts/workflow-stable/common.sh")).read()
+        start = lines.index("# Files and lock dirs removed"); end = lines.index("\n}\n", lines.index("cook2_single()")) + 3
+        script = f"""set -u
+COOK2_ROOT={tmp.name}; COOK2_SPRINT=S9
+cook2_now() {{ echo now; }}
+{lines[start:end]}
+{pre}
+cook2_single phase-S9-01 "phase p1"
+echo got-it
+"""
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30), tmp.name
+
+    def test_first_caller_holds_and_frees_on_exit(self):
+        r, root = self.run_single()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("got-it", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(root, ".cook2/S9/lock-phase-S9-01")))
+
+    def test_second_caller_exits_75_without_running(self):
+        pre = 'mkdir -p "$COOK2_ROOT/.cook2/S9/lock-phase-S9-01"; sleep 30 & echo $! > "$COOK2_ROOT/.cook2/S9/lock-phase-S9-01/pid"; trap "kill $! 2>/dev/null" EXIT'
+        r, _ = self.run_single(pre)
+        self.assertEqual(r.returncode, 75)
+        self.assertNotIn("got-it", r.stdout)
+        self.assertIn("KHÔNG chạy lần hai", r.stderr)
+
+    def test_a_dead_holder_is_taken_over(self):
+        pre = 'mkdir -p "$COOK2_ROOT/.cook2/S9/lock-phase-S9-01"; echo 99999999 > "$COOK2_ROOT/.cook2/S9/lock-phase-S9-01/pid"'
+        r, _ = self.run_single(pre)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("got-it", r.stdout)
+
+
+class WtOrphaned(unittest.TestCase):
+    """A runner whose worktree was removed and made again (lane-close, then a new spawn) sees itself orphaned."""
+
+    def check(self, recreate):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        wt = os.path.join(tmp.name, "wt")
+        os.makedirs(wt)
+        # the runner stays in its directory while something else removes and makes it again (lane-close, then a new spawn)
+        script = f"""set -u
+WT={wt}; cd "$WT"
+{_extract("wt_orphaned")}
+{"( cd / && rmdir " + wt + " && mkdir " + wt + " )" if recreate else ""}
+wt_orphaned && echo orphan || echo ok
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_live_worktree(self):
+        self.assertEqual(self.check(False), "ok")
+
+    def test_removed_and_recreated_worktree(self):
+        self.assertEqual(self.check(True), "orphan")
+
 
 
 if __name__ == "__main__":
