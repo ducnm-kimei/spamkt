@@ -1657,8 +1657,19 @@
             "type": "string"
           },
           "channelAccountId": {
+            "description": "The primary account (first of channelAccountIds).",
             "format": "uuid",
             "type": "string"
+          },
+          "channelAccountIds": {
+            "description": "The campaign account set, primary first; immutable after creation.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
           },
           "completedAt": {
             "format": "date-time",
@@ -1790,6 +1801,7 @@
           "id",
           "branchId",
           "channelAccountId",
+          "channelAccountIds",
           "kind",
           "name",
           "status",
@@ -4206,8 +4218,20 @@
             "type": "string"
           },
           "channelAccountId": {
+            "description": "Single sending account (legacy form); exactly one of this or channelAccountIds.",
             "format": "uuid",
             "type": "string"
+          },
+          "channelAccountIds": {
+            "description": "Sending accounts, the first is the primary. Each must be active and linked to an active branch in the caller campaign.create scope, else 422 CAMPAIGN_CHANNEL_UNAVAILABLE.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
           },
           "endsAt": {
             "description": "Required for continuous kinds: after activation, at most 90 days from it.",
@@ -4254,7 +4278,7 @@
             "$ref": "#/components/schemas/CampaignTriggerInputDto"
           }
         },
-        "required": ["name", "branchId", "channelAccountId"],
+        "required": ["name", "branchId"],
         "type": "object"
       },
       "CreateCustomerBodyDto": {

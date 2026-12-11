@@ -1,6 +1,7 @@
 // S7-06a: shape/semantic contracts only. Producers, authorization and HTTP wiring come later.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
+import { campaignAccountIdsSchema, oneAccountForm } from './campaign-api.ts';
 import { ENROLLMENT_STOP_REASONS } from './campaign-enrollment.ts';
 import { checkCampaignEndDate } from './campaign-schedule.ts';
 import { validateCampaignTemplate } from './campaign-template.ts';
@@ -145,9 +146,17 @@ function refineConfig(config: ConfigInput, ctx: z.RefinementCtx): void {
 }
 export const campaignContinuousConfigSchema = z.strictObject(configShape).superRefine(refineConfig);
 export type CampaignContinuousConfig = z.infer<typeof campaignContinuousConfigSchema>;
+// S15-08b: one account (old body) or an ordered set of 1-20; the patch body never changes the set.
 export const campaignContinuousCreateSchema = z
-  .strictObject({ name, branchId: z.uuid(), channelAccountId: z.uuid(), ...configShape })
-  .superRefine(refineConfig);
+  .strictObject({
+    name,
+    branchId: z.uuid(),
+    channelAccountId: z.uuid().optional(),
+    channelAccountIds: campaignAccountIdsSchema.optional(),
+    ...configShape,
+  })
+  .superRefine(refineConfig)
+  .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export type CampaignContinuousCreateBody = z.infer<typeof campaignContinuousCreateSchema>;
 export const campaignContinuousPatchSchema = z.strictObject({
   version: z.number().int().min(1).max(2147483647),

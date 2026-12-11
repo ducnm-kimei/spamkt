@@ -17,6 +17,7 @@ import {
   requireCampaignEnabled,
   requireCampaignView,
   segmentScopeWhere,
+  selectableAccounts,
   withVisibleRejection,
 } from './campaign-scope.js';
 import * as repo from './campaign.repository.js';
@@ -97,7 +98,9 @@ export class CampaignService {
         b.branchId,
       );
       if (segment === undefined) throw scopedNotFound();
-      if (!(await repo.channelAccountUsable(tx, b.channelAccountId, b.branchId)))
+      // S15-08b: every account of the set is selectable in the caller's campaign.create scope.
+      const accountIds = shared.campaignAccountIdsOf(b);
+      if (!(await selectableAccounts(tx, p, accountIds)))
         throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
       if (!shared.validateCampaignTemplate(b.template).ok) throw fail(422, C.TEMPLATE_INVALID);
       if (b.startsAt !== null) {
@@ -107,13 +110,13 @@ export class CampaignService {
       }
       const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
       if (!filter.ok) throw badRequest();
-      const candidates = await repo.countRecipientCandidates(tx, filter.filter, b.channelAccountId);
+      const candidates = await repo.countRecipientCandidates(tx, filter.filter, accountIds[0]!);
       if (candidates > shared.CAMPAIGN_LIMITS.recipientsPerCampaign)
         throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
       const row = await repo.insertCampaign(tx, actor.userId, {
         name: b.name,
         branchId: b.branchId,
-        channelAccountId: b.channelAccountId,
+        channelAccountIds: accountIds,
         segmentId: segment.id,
         template: b.template,
         startsAt: b.startsAt,

@@ -1153,6 +1153,7 @@ describe('pagination schemas', () => {
         'name',
         'branchId',
         'channelAccountId',
+        'channelAccountIds',
         'segmentId',
         'template',
         'startsAt',

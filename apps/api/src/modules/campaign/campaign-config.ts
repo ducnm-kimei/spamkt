@@ -11,7 +11,7 @@ import type { AuditContext } from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as config from './campaign-config.repository.js';
-import { keyCovers, segmentScopeWhere } from './campaign-scope.js';
+import { keyCovers, segmentScopeWhere, selectableAccounts } from './campaign-scope.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
 import * as repo from './campaign.repository.js';
 import { branchActive } from './segment.repository.js';
@@ -31,7 +31,8 @@ export function requireContinuousAvailable(kind: string, trigger: unknown): void
 interface ContinuousInput {
   kind: shared.CampaignContinuousKind;
   branchId: string;
-  channelAccountId: string;
+  /** S15-08b: the account set (create: the body's; edit: the stored, immutable set). */
+  channelAccountIds: readonly string[];
   segmentId: string | null | undefined;
   trigger: unknown;
   steps: unknown;
@@ -58,7 +59,8 @@ async function validateContinuous(
     );
     if (segment === undefined) throw scopedNotFound();
   }
-  if (!(await repo.channelAccountUsable(tx, input.channelAccountId, input.branchId)))
+  // Create and edit alike: the caller's campaign.create scope must cover every account of the set.
+  if (!(await selectableAccounts(tx, p, input.channelAccountIds)))
     throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
   // A valid trigger paired with another kind is unavailable; malformed triggers keep their
   // semantic validation code below, independently of whether their producer has merged.
@@ -111,10 +113,11 @@ export async function createContinuousDraft(
   if (!(await branchActive(tx, b.branchId))) throw scopedNotFound();
   const kind = b.kind;
   if (!isContinuousKind(kind)) throw fail(422, C.CAMPAIGN_KIND_UNAVAILABLE);
+  const channelAccountIds = shared.campaignAccountIdsOf(b);
   const valid = await validateContinuous(tx, p, userId, {
     kind,
     branchId: b.branchId,
-    channelAccountId: b.channelAccountId,
+    channelAccountIds,
     segmentId: b.segmentId,
     trigger: b.trigger,
     steps: b.steps,
@@ -126,7 +129,7 @@ export async function createContinuousDraft(
     name: b.name,
     kind,
     branchId: b.branchId,
-    channelAccountId: b.channelAccountId,
+    channelAccountIds,
     actorUserId: userId,
     context,
   });
@@ -156,7 +159,7 @@ export async function editContinuousDraft(
   const valid = await validateContinuous(tx, p, userId, {
     kind: row.kind,
     branchId: row.branchId,
-    channelAccountId: row.channelAccountId,
+    channelAccountIds: row.channelAccountIds,
     segmentId: b.segmentId === undefined ? row.segmentId : b.segmentId,
     trigger: b.trigger === undefined ? row.trigger : b.trigger,
     steps: b.steps === undefined ? row.steps : b.steps,
