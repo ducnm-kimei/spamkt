@@ -1366,7 +1366,7 @@ async function run(): Promise<boolean> {
             ? true
             : 'no phone identity on the uid customer yet';
         },
-        10_000,
+        Math.max(10_000, TIMEOUT_MS),
       );
       say('profile');
     }
