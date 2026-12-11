@@ -14,7 +14,7 @@
 #   cook2_die <msg>    print and exit 1
 #   cook2_now          UTC timestamp (date -Is does not exist on macOS)
 #   cook2_mark_running this script counts as work in progress for the runner until it exits
-#   cook2_single <name> [what]  only one live process holds <name> (per target); a second one exits 75 at once
+#   cook2_single <name> [what] [dir]  only one live process holds <name> (per target, or per <dir>); a second one exits 75 at once
 # shellcheck shell=bash
 
 COOK2_HELPERS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -67,8 +67,8 @@ cook2_mark_running() {
 # ONE TASK-LEVEL RUN AT A TIME (owner rule 11/12/2026): a second phase.sh for the same task (a retried tool call, a new session
 # after a rotation while the old run still works, two sessions) would start a second implementer on the same worktree and pay
 # twice. The second caller gets exit 75 at once and must wait for the running one (its pid and phase are printed).
-cook2_single() { # $1 lock name, $2 what (shown to a second caller)
-  local d="$COOK2_ROOT/.cook2/$COOK2_SPRINT/lock-$1" pid
+cook2_single() { # $1 lock name, $2 what (shown to a second caller), $3 lock directory (default: this target's, per worktree)
+  local d="${3:-$COOK2_ROOT/.cook2/$COOK2_SPRINT}/lock-$1" pid
   mkdir -p "$(dirname "$d")" || exit 75
   if ! mkdir "$d" 2>/dev/null; then
     pid=$(cat "$d/pid" 2>/dev/null)

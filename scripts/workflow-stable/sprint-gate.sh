@@ -18,6 +18,7 @@
 #        timeout, a killed run): the gate did not run; no red mark, exit 2, run it again.
 # Exit 3: green, but the red mark stays because this head does not contain the failing sha. The sprint must not be
 #        closed and no task of the next sprint may start.
+# Exit 75: the sprint gate of the same sprint is already running (this machine): nothing was run; wait for that pid.
 # cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock); its test
 # steps hold the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh; sprint gate only, 16/11/2026), labelled <task>.
 set -uo pipefail
@@ -33,9 +34,13 @@ main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
 red="$main/.cook/sprint-red"
 # The old dev freeze file (before 07/12/2026) becomes the red mark; it no longer blocks merges.
 [ -f "$main/.cook/ci-freeze" ] && [ ! -f "$red" ] && mv "$main/.cook/ci-freeze" "$red"
+# ONE RUN PER SPRINT GATE AT A TIME, machine-wide (owner rule 11/12/2026; S15-03 ran two task gates on the same sha at once,
+# 12:53 and 13:19, both writing one output file): a second call exits 75 at once, before any work; the caller waits for the
+# running one (pid printed) and reads its result.
+cook2_single "sprint-gate-$T" "sprint gate $T" "$main/.cook2/gate-locks"
 git fetch -q origin "$COOK2_BASE" || { echo "sprint-gate: git fetch failed"; exit 2; }
 sha=$(git rev-parse "origin/$COOK2_BASE")
-GATES=$(mktemp -d); trap 'rm -rf "$GATES"' EXIT
+GATES=$(mktemp -d); COOK2_EXIT_FILES+=("$GATES"); trap cook2_on_exit EXIT
 git show "origin/$COOK2_BASE:scripts/cook-local-ci.sh" > "$GATES/cook-local-ci.sh" || { echo "sprint-gate: cannot read cook-local-ci.sh"; exit 2; }
 # Docs and process only (owner decision 10/11/2026): when dev changed nothing but docs, *.md and the harness
 # (.claude/, .github/, the cook/merge scripts) since the last green sprint gate, and the sprint is not red, there is no

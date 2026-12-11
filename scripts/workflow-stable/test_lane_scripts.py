@@ -809,6 +809,57 @@ echo got-it
         self.assertIn("got-it", r.stdout)
 
 
+class GateSingleRun(unittest.TestCase):
+    """task-gate.sh / sprint-gate.sh / sprint-gate-run.sh: one run per task or sprint, machine-wide; a second call exits 75
+    before any work (owner rule 11/12/2026)."""
+
+    def held(self, name):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        holder = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(holder.kill)
+        return tmp, holder.pid
+
+    def test_task_and_sprint_gates_take_the_machine_wide_lock_before_any_work(self):
+        for f, name in (("task-gate.sh", "task-gate-$T"), ("sprint-gate.sh", "sprint-gate-$T")):
+            src = open(os.path.join(ROOT, "scripts/workflow-stable", f)).read()
+            i = src.index('cook2_single "%s"' % name)
+            self.assertIn('"$main/.cook2/gate-locks"', src[i:i + 120])
+            self.assertLess(i, src.index("git fetch -q origin"), f)
+            self.assertNotIn("trap 'rm -rf \"$GATES\"' EXIT", src, f)   # would drop the lock's cleanup trap
+
+    def run_block(self, main, tail):
+        src = open(os.path.join(ROOT, "scripts/workflow-stable/sprint-gate-run.sh")).read()
+        i = src.index("# ONE SPRINT GATE RUN AT A TIME")
+        end = src.index('echo $$ > "$RUNLOCK/pid"', i) + len('echo $$ > "$RUNLOCK/pid"')
+        script = f"cook_main() {{ echo {main}; }}\nSPRINT=S9\n{src[i:end]}\n{tail}\n"
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+
+    def test_sprint_gate_run_refuses_while_the_gate_runs(self):
+        tmp, pid = self.held("sprint-gate-S9")
+        main = os.path.join(tmp.name, "main")
+        lock = os.path.join(main, ".cook2/gate-locks/lock-sprint-gate-S9")
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write(str(pid))
+        r = self.run_block(main, "echo ran")
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertNotIn("ran", r.stdout)
+
+    def test_sprint_gate_run_takes_over_a_dead_lock(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        main = os.path.join(tmp.name, "main")
+        lock = os.path.join(main, ".cook2/gate-locks/lock-sprint-gate-run-S9")
+        os.makedirs(lock)
+        with open(os.path.join(lock, "pid"), "w") as f:
+            f.write("99999999")
+        r = self.run_block(main, 'echo "$(cat "$RUNLOCK/pid") me=$$"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got, me = r.stdout.split(" me=")
+        self.assertEqual(got.strip(), me.strip())
+
+
 class WtOrphaned(unittest.TestCase):
     """A runner whose worktree was removed and made again (lane-close, then a new spawn) sees itself orphaned."""
 
