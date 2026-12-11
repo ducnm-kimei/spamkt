@@ -91,6 +91,16 @@ describe('customer list page', () => {
     expect(calls.some((call) => call.path.includes('/phone/reveal'))).toBe(false);
   });
 
+  it('renders a customer without a primary branch (ADR 0003 M19)', async () => {
+    setup(viewer, () => ({
+      items: [item(3, { primaryBranch: null })],
+      nextCursor: null,
+    }));
+    renderScreen(<Page />);
+    expect(await screen.findAllByText('Khách 3')).not.toHaveLength(0);
+    expect(screen.queryByText('Cơ sở Q1')).toBeNull();
+  });
+
   it('shows a dash for no phone, a fallback name, and "Chưa có" for no sale', async () => {
     setup(viewer, () => ({
       items: [item(2, { name: null, phone: null, saleAssignees: [], tags: [] })],

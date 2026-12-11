@@ -79,7 +79,7 @@ const side = (id: string, name: string | null, version: number) => ({
 });
 const pair = {
   reason: 'phone',
-  customers: [side(A, 'Nguyễn Thu Hà', 3), side(B, 'Trần Khách', 8)],
+  customers: [side(A, 'Nguyễn Thu Hà', 3), { ...side(B, 'Trần Khách', 8), primaryBranch: null }],
 };
 
 function setup(merge?: (c: Call) => Response) {
@@ -107,6 +107,12 @@ const confirm = async (dialog: HTMLElement) => {
 const mergeCalls = (calls: Call[]) => calls.filter((c) => c.path.endsWith('/merge'));
 
 describe('merge dialog', () => {
+  it('renders a side without a primary branch', async () => {
+    setup();
+    const dialog = await openMerge();
+    expect(within(dialog).getByText('Trần Khách')).toBeTruthy();
+  });
+
   it('shows both sides, keeps the open profile by default and warns it is final', async () => {
     setup();
     const dialog = await openMerge();

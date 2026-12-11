@@ -360,6 +360,19 @@ describe('a write refused with CONSENT_REQUIRED', () => {
   );
 });
 
+describe('adding a note without a primary branch', () => {
+  it('renders the form', async () => {
+    setup({
+      route: (c) =>
+        c.path === `/customers/${ID}` ? json({ ...profile, primaryBranch: null }) : undefined,
+    });
+    renderScreen(<CustomerProfile id={ID} />, newClient());
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Thêm ghi chú' }));
+    expect(await screen.findByRole('form', { name: 'Thêm ghi chú' })).toBeTruthy();
+  });
+});
+
 describe('adding a note', () => {
   it('posts kind, body and primary branch, clears the field, caches no text', async () => {
     const client = newClient();

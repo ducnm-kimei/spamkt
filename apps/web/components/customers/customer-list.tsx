@@ -299,7 +299,7 @@ function CustomerRow({ customer }: Readonly<{ customer: CustomerListItem }>) {
       </TableCell>
       <TableCell label={t('list.columns.branchSource')}>
         <span className="flex flex-col">
-          <span>{customer.primaryBranch.name}</span>
+          {customer.primaryBranch?.name ? <span>{customer.primaryBranch?.name}</span> : null}
           <small className="text-ink-muted">{t(`source.${customer.source}`)}</small>
         </span>
       </TableCell>
