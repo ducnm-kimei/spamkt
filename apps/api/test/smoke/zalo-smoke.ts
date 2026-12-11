@@ -14,6 +14,9 @@
 //   6 inbound   one customer message from the fake SDK shows in /conversations (raw stream -> core)
 //   7 reply     POST /conversations/:id/messages is accepted (202)
 //   8 sent      that message reaches sendStatus `sent` (worker send queue -> gateway -> fake SDK)
+//   9 profile   (S15-09e) the fake SDK's `profiles.json` gives the inbound uid a synthetic phone,
+//               so within 10 s the uid's customer holds a `phone` identity (read through withTenant;
+//               the phone is never printed). Runs only when the driver wrote that file (smoke mode).
 // then (best effort) DELETE /channel-accounts/:id. Exit code: 0 passed, else SMOKE_EXIT[step]; the
 // failing step and a stable reason go to stderr. Printed: step names, ids, HTTP statuses and error
 // codes only; never the password, tokens, cookies or message text.
@@ -95,6 +98,7 @@ export const SMOKE_EXIT = Object.freeze({
   inbound: 15,
   reply: 16,
   sent: 17,
+  profile: 18,
 });
 type Step =
   | keyof typeof SMOKE_EXIT
@@ -222,8 +226,12 @@ async function expectStatus(step: Step, reply: Promise<Reply>, status: number) {
 }
 
 /** Polls `probe` until it returns a value; the last observation is the failure reason. */
-async function until<T>(step: Step, probe: () => Promise<T | string>): Promise<T> {
-  const deadline = Date.now() + TIMEOUT_MS;
+async function until<T>(
+  step: Step,
+  probe: () => Promise<T | string>,
+  timeoutMs = TIMEOUT_MS,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
     let last: string;
     try {
@@ -234,7 +242,7 @@ async function until<T>(step: Step, probe: () => Promise<T | string>): Promise<T
       last = err instanceof StepError ? err.reason : err instanceof Error ? err.message : 'error';
     }
     if (Date.now() > deadline)
-      throw new StepError(step, `timeout after ${TIMEOUT_MS / 1000} s: ${last}`);
+      throw new StepError(step, `timeout after ${timeoutMs / 1000} s: ${last}`);
     await new Promise((r) => setTimeout(r, 500));
   }
 }
@@ -1282,6 +1290,11 @@ async function run(): Promise<boolean> {
     const uid = `9${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
     const msgId = `8${Date.now()}${randomBytes(2).readUInt16BE()}`.slice(0, 19);
     const text = `smoke inbound ${uuidv7()}`;
+    // S15-09e: the fake getUserInfo answers this uid with a synthetic phone (written before the
+    // message, renamed into place like it). Only the default smoke writes it: step 9 needs it.
+    const profilesNext = join(dir, 'profiles.json.tmp');
+    writeFileSync(profilesNext, JSON.stringify({ [uid]: { phoneNumber: '84900000123' } }));
+    renameSync(profilesNext, join(dir, 'profiles.json'));
     const next = join(dir, `inbound-${msgId}.json.tmp`);
     writeFileSync(next, JSON.stringify({ msgId, uid, text }));
     // Renamed into place: the fake SDK never reads a half-written file.
@@ -1334,6 +1347,29 @@ async function run(): Promise<boolean> {
       return status === 'sent' ? true : `sendStatus ${String(status)}`;
     });
     say('sent');
+
+    // 9 profile: the uid's (effective) customer holds a phone identity. Counts only, no phone.
+    if (existsSync(join(dir, 'profiles.json'))) {
+      await until(
+        'profile',
+        async () => {
+          const found = await withTenant(tenant.tenantId, (tx) =>
+            tx.execute<{ phones: number }>(sql`
+              SELECT count(p.id)::int AS phones FROM customer_identities u
+              JOIN customers cu ON cu.tenant_id = u.tenant_id AND cu.id = u.customer_id
+              JOIN customers cp ON COALESCE(cp.merged_into_id, cp.id) = COALESCE(cu.merged_into_id, cu.id)
+              JOIN customer_identities p ON p.tenant_id = cp.tenant_id AND p.customer_id = cp.id
+                AND p.kind = 'phone'
+              WHERE u.kind = 'zalo_uid' AND u.channel_account_id = ${accountId} AND u.value = ${uid}`),
+          );
+          return (found.rows[0]?.phones ?? 0) > 0
+            ? true
+            : 'no phone identity on the uid customer yet';
+        },
+        Math.max(10_000, TIMEOUT_MS),
+      );
+      say('profile');
+    }
   } finally {
     // Best effort: a removed account is no longer run by the gateway on the next smoke.
     if (!keep)

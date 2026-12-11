@@ -31,6 +31,13 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 6. Tin spa gửi từ điện thoại (ngoài hệ thống) → lưu với `origin = 'other_device'`.
 7. Đo: thời điểm Zalo → lưu → hiện trên dashboard (mục tiêu < 2 s p95); bảng sức khỏe: trạng thái, lần nhận tin cuối, số lần rớt 24h.
 
+## Tra hồ sơ (S15-09, ADR 0003 M14, M17, M18)
+
+- UID mới vào → ingest chèn `zalo_profile_lookups` `pending` cùng transaction tạo định danh `zalo_uid` (không gọi mạng trong ingest; tra inline chỉ khi `ZALO_PROFILE_INLINE_WAIT_MS` > 0).
+- Worker `channel.profile_sweep` (`profile-sweep.ts`) hỏi gateway `getUserInfo` qua Redis + IPC (`profile-server.ts`), lane `profile` ≤ 20 lượt/giờ/tài khoản (cấu hình chỉ siết), chờ ≤ 10 s; lỗi thì backoff, 10 lần → `failed`.
+- SĐT trả về chuẩn hóa E.164 trong gateway (`zaloPhoneToE164`), sai dạng → `invalid_phone`; liên kết qua `linkZaloPhone` theo thứ tự khóa M17: gắn UID vào khách đang giữ SĐT, thêm SĐT cho khách của UID, hoặc ghi `customer_identity_conflicts` (không tự gộp).
+- Không log/in SĐT; sự kiện chỉ mang outcome. Smoke: `make smoke-zalo` bước `profile` (mã 18) ghi `profiles.json` SĐT giả cho UID của tin vào. S15-14 thêm nhánh `globalId` (g).
+
 ## Bài học bắt buộc từ spike (zca-js 2.2.0)
 
 | Hiện tượng đã thấy | Cách xử lý bắt buộc |
