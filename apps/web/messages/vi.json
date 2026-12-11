@@ -2461,6 +2461,20 @@
     "accounts": {
       "blockedHint": "Đã dừng: liên hệ hỗ trợ để mở lại."
     },
+    "strangerNotice": "Zalo của cơ sở phải cho phép nhận tin nhắn từ người lạ (Zalo → Cài đặt → Tin nhắn). Nếu không, khách mới nhắn đến sẽ không hiện trong hộp chat.",
+    "branchPicker": {
+      "button": "Chọn Zalo",
+      "buttonLabel": "Chọn Zalo phục vụ {branch}",
+      "title": "Zalo phục vụ cơ sở {branch}",
+      "intro": "Tick các tài khoản Zalo đang hoạt động phục vụ cơ sở này, rồi chọn tài khoản mặc định.",
+      "accounts": "Tài khoản Zalo",
+      "defaultLegend": "Tài khoản mặc định",
+      "defaultLabel": "Mặc định cho {account}",
+      "unnamed": "Zalo chưa đặt tên",
+      "empty": "Chưa có tài khoản Zalo nào đang hoạt động.",
+      "cancel": "Hủy",
+      "save": "Lưu"
+    },
     "board": {
       "title": "Sức khỏe kết nối",
       "updated": "Cập nhật tự động · {time}",

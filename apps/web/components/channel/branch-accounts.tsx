@@ -11,6 +11,7 @@ import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import type { ChannelAccount, ChannelBranchLinks } from '@/lib/channel/queries';
+import { BranchZaloPicker } from './branch-zalo-picker';
 import { ConnectDialog } from './connect-dialog';
 import { RemoveDialog } from './remove-dialog';
 import { RescanDialog } from './rescan-dialog';
@@ -59,6 +60,7 @@ export const branchRowsOf = (
 
 type OwnerDialog =
   | { kind: 'connect'; branch: BranchRow['branch'] }
+  | { kind: 'pick'; branch: BranchRow['branch'] }
   | { kind: 'rescan'; account: ChannelAccount; branchName: string }
   | { kind: 'remove'; accountId: string; branchName: string };
 
@@ -66,7 +68,10 @@ type OwnerDialog =
  * The owner's buttons for a row, and the one dialog they open. The same `renderActions` serves the
  * desktop rows and the mobile cards, so there is a single dialog whichever was pressed.
  */
-export function useOwnerActions(): {
+export function useOwnerActions(
+  accounts: readonly ChannelAccount[] = [],
+  links: readonly ChannelBranchLinks[] = [],
+): {
   renderActions: (row: BranchRow) => ReactNode;
   dialog: ReactNode;
 } {
@@ -74,45 +79,67 @@ export function useOwnerActions(): {
   const [open, setOpen] = useState<OwnerDialog | null>(null);
   const close = () => setOpen(null);
 
-  const renderActions = ({ branch, account }: BranchRow): ReactNode =>
-    account === null ? (
-      <Button
-        size="sm"
-        aria-label={t('connect.buttonLabel', { branch: branch.name })}
-        onClick={() => setOpen({ kind: 'connect', branch })}
-      >
-        {t('connect.button')}
-      </Button>
-    ) : (
-      <div className="flex flex-wrap items-center gap-2">
-        {/* The gateway ignores a rescan of a blocked account: support has to step in. */}
-        {account.sessionState === 'blocked' ? (
-          <span className="text-ink-muted">{t('accounts.blockedHint')}</span>
-        ) : (
+  const renderActions = ({ branch, account }: BranchRow): ReactNode => (
+    <div className="flex flex-wrap items-center gap-2">
+      {account === null ? (
+        <Button
+          size="sm"
+          aria-label={t('connect.buttonLabel', { branch: branch.name })}
+          onClick={() => setOpen({ kind: 'connect', branch })}
+        >
+          {t('connect.button')}
+        </Button>
+      ) : (
+        <>
+          {/* The gateway ignores a rescan of a blocked account: support has to step in. */}
+          {account.sessionState === 'blocked' ? (
+            <span className="text-ink-muted">{t('accounts.blockedHint')}</span>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={t('rescan.buttonLabel', { branch: branch.name })}
+              onClick={() => setOpen({ kind: 'rescan', account, branchName: branch.name })}
+            >
+              {t('rescan.button')}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
-            aria-label={t('rescan.buttonLabel', { branch: branch.name })}
-            onClick={() => setOpen({ kind: 'rescan', account, branchName: branch.name })}
+            aria-label={t('remove.buttonLabel', { branch: branch.name })}
+            onClick={() =>
+              setOpen({ kind: 'remove', accountId: account.id, branchName: branch.name })
+            }
           >
-            {t('rescan.button')}
+            {t('remove.button')}
           </Button>
-        )}
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label={t('remove.buttonLabel', { branch: branch.name })}
-          onClick={() =>
-            setOpen({ kind: 'remove', accountId: account.id, branchName: branch.name })
-          }
-        >
-          {t('remove.button')}
-        </Button>
-      </div>
-    );
+        </>
+      )}
+      <Button
+        variant="outline"
+        size="sm"
+        aria-label={t('branchPicker.buttonLabel', { branch: branch.name })}
+        onClick={() => setOpen({ kind: 'pick', branch })}
+      >
+        {t('branchPicker.button')}
+      </Button>
+    </div>
+  );
 
   let dialog: ReactNode = null;
-  if (open?.kind === 'connect') {
+  if (open?.kind === 'pick') {
+    dialog = (
+      <BranchZaloPicker
+        key={open.branch.id}
+        branch={open.branch}
+        accounts={accounts}
+        links={links}
+        open
+        onClose={close}
+      />
+    );
+  } else if (open?.kind === 'connect') {
     dialog = <ConnectDialog branch={open.branch} open onClose={close} />;
   } else if (open?.kind === 'rescan') {
     const { account, branchName } = open;
