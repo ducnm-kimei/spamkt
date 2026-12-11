@@ -1,7 +1,7 @@
 import { SESSION_STATES } from '@spamkt/shared';
 import { CircleCheck, CircleDashed, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { describe, expect, it } from 'vitest';
-import type { BranchRow } from '../components/channel/branch-accounts';
+import { branchRowsOf, type BranchRow } from '../components/channel/branch-accounts';
 import { channelCardsOf } from '../lib/channel/cards';
 import { sessionIcon, sessionTone } from '../lib/channel/labels';
 import type { ChannelAccount, ChannelHealthRow } from '../lib/channel/queries';
@@ -81,6 +81,62 @@ describe('channelCardsOf', () => {
       sessionState: health.sessionState,
       unconfirmed: true,
     });
+  });
+});
+
+describe('branchRowsOf (S15-03c: match by the branch list, not the home branch)', () => {
+  const q1 = { id: 'branch-1', name: 'Cơ sở Q1' };
+  const q2 = { id: 'branch-2', name: 'Cơ sở Q2' };
+  const shared = { ...account, id: 'account-2', branchId: q2.id, displayName: 'Spa Q2' };
+
+  it('puts an account under a branch it is linked to, not only its home branch', () => {
+    const rows = branchRowsOf(
+      [q1],
+      [shared],
+      [
+        {
+          channelAccountId: shared.id,
+          branches: [
+            { branchId: q2.id, isDefault: true },
+            { branchId: q1.id, isDefault: true },
+          ],
+        },
+      ],
+    );
+    expect(rows).toEqual([{ branch: q1, account: shared }]);
+  });
+
+  it('leaves a branch with no linked account empty', () => {
+    const rows = branchRowsOf(
+      [q1],
+      [shared],
+      [{ channelAccountId: shared.id, branches: [{ branchId: q2.id, isDefault: true }] }],
+    );
+    expect(rows).toEqual([{ branch: q1, account: null }]);
+  });
+
+  it('falls back to the home branch for an account without a branch-links entry', () => {
+    expect(branchRowsOf([q1, q2], [shared])).toEqual([
+      { branch: q1, account: null },
+      { branch: q2, account: shared },
+    ]);
+  });
+
+  it('prefers the home account and keeps a second linked account on its own row', () => {
+    const rows = branchRowsOf(
+      [q1],
+      [shared, account],
+      [
+        { channelAccountId: shared.id, branches: [{ branchId: q1.id, isDefault: true }] },
+        { channelAccountId: account.id, branches: [{ branchId: q1.id, isDefault: false }] },
+      ],
+    );
+    expect(rows).toEqual([
+      { branch: q1, account },
+      { branch: q1, account: shared },
+    ]);
+    const cards = channelCardsOf({ owner: true, rows, health: [] });
+    expect(new Set(cards.map((card) => card.key)).size).toBe(2);
   });
 });
 

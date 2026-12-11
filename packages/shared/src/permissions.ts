@@ -70,8 +70,11 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'chat.recalled.view': p('chat', BRANCH, SENSITIVE),
   'user.manage': p('user', BRANCH),
   'role.manage': p('role', BRANCH),
-  /** Connect, re-scan the QR code of, or remove a Zalo account. */
-  'channel.connect': p('channel', ALL, { systemOnly: true }),
+  /**
+   * Connect, re-scan, remove a Zalo account. System roles only: Owner `all`, Manager `branch`
+   * (ADR 0003 M9); list/default edit and shared-account removal need `all`.
+   */
+  'channel.connect': p('channel', BRANCH, { systemOnly: true }),
   /** See the Zalo connection health of a branch (status, last event, drops), Q-24 (a); never connect, rescan or remove (channel.connect). */
   'channel.view': p('channel', BRANCH),
   'customer.view': p('customer', ASSIGNED),

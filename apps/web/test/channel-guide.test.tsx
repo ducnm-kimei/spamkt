@@ -44,7 +44,11 @@ const routes = (me: unknown) => (c: Call) => {
   if (c.path === '/me') return json(me);
   if (c.path === '/channel-accounts/health')
     return json({ items: [], nextCursor: null, asOf: '2026-11-06T02:42:00.000Z' });
-  if (c.path === '/branches' || c.path === '/channel-accounts')
+  if (
+    c.path === '/branches' ||
+    c.path === '/channel-accounts' ||
+    c.path === '/channel-accounts/branch-links'
+  )
     return json({ items: [], nextCursor: null });
   return undefined;
 };

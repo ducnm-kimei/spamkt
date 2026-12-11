@@ -220,17 +220,12 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
     customOnly.mockRestore();
   });
 
+  // S15-03c: the Quản lý template holds channel.connect at branch (ADR 0003 M9).
   it.each<[string, SystemRoleKey | null, Scope | undefined]>([
-    ['a system role keeps a system-only grant', 'manager', ALL],
+    ['a system role keeps a system-only grant', 'manager', scope({ branchIds: [A] })],
     ['a custom role drops it', null, undefined],
   ])('system-only channel.connect: %s', (_, systemKey, expected) => {
-    const r = role(
-      [
-        ...(Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants) as Grant[]),
-        ['channel.connect', 'all'],
-      ],
-      systemKey,
-    );
+    const r = role(Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants) as Grant[], systemKey);
     expect(scopeOf(of([at(A, r)]), 'channel.connect')).toEqual(expected);
   });
 
@@ -252,6 +247,7 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
   it('turns the system templates into the expected unions', () => {
     const manager = of([at(B, system('manager'))]);
     expect(scopeOf(manager, 'customer.view')).toEqual(scope({ branchIds: [B] }));
+    expect(scopeOf(manager, 'channel.connect')).toEqual(scope({ branchIds: [B] })); // S15-03c
     expect(scopeOf(manager, 'customer.import')).toBeUndefined(); // off by default
     expect(scopeOf(manager, 'customer.export')).toBeUndefined(); // off by default
     const staff = of([at(A, system('sale')), at(C, system('technician'))]);

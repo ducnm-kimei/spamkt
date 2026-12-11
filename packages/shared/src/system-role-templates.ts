@@ -1,7 +1,8 @@
 // The five system roles every tenant starts with (brief §5, docs/plan/permissions.md §2, CLAUDE.md
 // invariant 3). PURE DATA, cell by cell from the §2 matrix after owner decisions #87 (KTV clinical
 // `assigned`, Bác sỹ inventory.view, shift.view) and P-02 (audit.view: owner `all`, Quản lý off).
-// S2 adds chat.queue (P-03 (a)) and channel.view (Q-24 (a)).
+// S2 adds chat.queue (P-03 (a)) and channel.view (Q-24 (a)); S15-03 gives Quản lý channel.connect
+// `branch` (Q-27 (3), ADR 0003 M9).
 // System roles are read-only templates (P-01 (a)): a tenant clones one into a custom role to change
 // it, so seeding (S1-05e, S1-16) copies these grants verbatim. An absent permission is not granted.
 // Every scope is checked against the catalogue at compile time (PermissionScopeOf).
@@ -70,6 +71,7 @@ export const SYSTEM_ROLE_TEMPLATES = Object.freeze({
     'chat.recalled.view': 'branch',
     'user.manage': 'branch',
     'role.manage': 'branch',
+    'channel.connect': 'branch',
     'channel.view': 'branch',
     'customer.view': 'branch',
     'customer.edit': 'branch',

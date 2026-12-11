@@ -128,6 +128,7 @@ function routes(me: unknown) {
         ],
         nextCursor: null,
       });
+    if (c.path === '/channel-accounts/branch-links') return json({ items: [], nextCursor: null });
     if (c.path === '/channel-accounts' && c.method === 'POST') return postRoute();
     if (c.path === `/channel-accounts/${NEW}/qr`) return qrRoute();
     if (c.path === `/channel-accounts/${NEW}/rescan` && rescanOverride) return rescanOverride();

@@ -22,7 +22,7 @@ chat.queue              all branch -      branch   -
 chat.recalled.view      all branch -      -        -
 user.manage             all branch -      -        -
 role.manage             all branch -      -        -
-channel.connect         all -      -      -        -
+channel.connect         all branch -      -        -
 channel.view            all branch -      -        -
 customer.view           all branch all    assigned assigned
 customer.edit           all branch -      assigned -
@@ -129,11 +129,11 @@ describe('system role templates', () => {
     }
   });
 
-  it('give system-only permissions to the owner role only today (channel.connect)', () => {
+  it('give system-only permissions to the owner and manager roles only (channel.connect, S15-03c)', () => {
     for (const permission of PERMISSIONS.filter((name) => PERMISSION_CATALOGUE[name].systemOnly)) {
       for (const template of Object.values(SYSTEM_ROLE_TEMPLATES)) {
         expect(permission in template.grants, `${template.key} ${permission}`).toBe(
-          template.key === 'owner',
+          template.key === 'owner' || template.key === 'manager',
         );
       }
     }

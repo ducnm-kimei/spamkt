@@ -24,7 +24,7 @@ Test bắt buộc cho repository/endpoint mới: dữ liệu tenant A không đ�
 - Repository nhận `Scope` và tự thêm điều kiện (`branch_id = ANY(...)`, người phụ trách, `created_by`). Không lọc phạm vi ở frontend.
 - Thiếu quyền chức năng → 403; ngoài phạm vi / tenant khác → 404 (không tiết lộ bản ghi tồn tại).
 - Realtime (Socket.IO room) và Web Push: tính danh sách người nhận bằng cùng hàm kiểm quyền với API, không broadcast theo tenant.
-- **Custom role:** từ chối khi role mới có quyền hoặc phạm vi lớn hơn của người tạo; role "Chủ sở hữu" bất biến; tenant luôn còn ≥ 1 chủ sở hữu (kiểm trong transaction, sau `lockRbacRevision(tx)`); mọi transaction đổi role/grant/gán role/trạng thái user hoặc cơ sở gọi `lockRbacRevision(tx)` **trước mọi câu lệnh RBAC** (sau khóa `subscriptions … FOR UPDATE` nếu cần), không `FOR UPDATE`/`FOR SHARE` trên `tenants` (quy tắc thứ tự khóa của migration 0021 / `erd.md` §4); `channel.connect` không gán được cho role khác.
+- **Custom role:** từ chối khi role mới có quyền hoặc phạm vi lớn hơn của người tạo; role "Chủ sở hữu" bất biến; tenant luôn còn ≥ 1 chủ sở hữu (kiểm trong transaction, sau `lockRbacRevision(tx)`); mọi transaction đổi role/grant/gán role/trạng thái user hoặc cơ sở gọi `lockRbacRevision(tx)` **trước mọi câu lệnh RBAC** (sau khóa `subscriptions … FOR UPDATE` nếu cần), không `FOR UPDATE`/`FOR SHARE` trên `tenants` (quy tắc thứ tự khóa của migration 0021 / `erd.md` §4); `channel.connect` chỉ role hệ thống giữ: Chủ sở hữu (`all`) và Quản lý (`branch`, chỉ trên tài khoản liên kết tới cơ sở của mình; trigger DB chặn phạm vi khác); role tùy chỉnh và role hệ thống khác không gán được; gỡ tài khoản dùng chung và sửa danh sách cơ sở của tài khoản cần `all`.
 
 ## Dữ liệu nhạy cảm
 

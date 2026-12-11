@@ -669,9 +669,10 @@ export const auditLogs = pgTable(
 // customize, S1-14); the database additionally protects the owner role (migration 0015).
 export const SYSTEM_ROLE_KEYS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
 export const OWNER_ROLE_KEY = 'owner';
-/** The one permission no role but owner may hold (CLAUDE.md invariant 3): exactly the catalogue's
- * ownerOnly set and the key the 0015 trigger protects (a test checks both). */
-export const OWNER_ONLY_PERMISSION = 'channel.connect';
+/** The one permission held only by the owner and manager system roles (migration 0093 trigger;
+ * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the key the trigger protects
+ * (a test checks both). */
+export const SYSTEM_ONLY_PERMISSION = 'channel.connect';
 // Same values and order as PERMISSION_SCOPES in @spamkt/shared (a test checks it); kept here so
 // drizzle-kit loads the schema without the workspace package.
 export const ROLE_PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
@@ -741,8 +742,8 @@ export const roles = pgTable(
 // come from the catalogue in @spamkt/shared, validated by zod on write (no permissions table); the
 // CHECK bounds the shape only. Owned by the role: deleting a role deletes its grants (CASCADE).
 // Owner protection (migration 0015): grants of the owner role cannot be updated or deleted, no row
-// can be moved into or out of it, and channel.connect exists on the owner role only (INSERT and
-// UPDATE). Owner grants can be inserted only in the transaction that created the owner role
+// can be moved into or out of it, and channel.connect only on the owner and manager roles (0015,
+// 0093; INSERT and UPDATE). Owner grants can be inserted only in the transaction that created the owner role
 // (tenant seed / provisioning), and never removed; TRUNCATE is refused on both tables.
 // Writes by column (migration 0015): spa_app SELECTs, INSERTs and DELETEs, UPDATEs scope and
 // updated_at only.

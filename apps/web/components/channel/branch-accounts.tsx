@@ -1,13 +1,16 @@
 'use client';
-// The owner's list of branches and their Zalo accounts (wireframe channel-accounts.md, desktop;
-// notes 2, 3). One row per active branch; a branch without an active account (never connected, or
-// removed) reads "○ Chưa kết nối". The actions (connect, rescan, remove) are drawn by the caller
+// The channel.connect holder's list of branches and their Zalo accounts (wireframe
+// channel-accounts.md, desktop; notes 2, 3): the owner, or a Quản lý for the branches they hold
+// (S15-03c). One row per active branch, with an account of its branch list (ADR 0003 M1), not only
+// the account created there: a branch served by a shared account must not read "○ Chưa kết nối"
+// and offer to connect a second Zalo. A branch without any linked active account (never connected,
+// or removed) reads "○ Chưa kết nối". The actions (connect, rescan, remove) are drawn by the caller
 // through `renderActions`, so the desktop rows and the mobile cards share one set of dialogs.
-// Display only: the API checks channel.connect on every action (invariant 3).
+// Display only: the API checks channel.connect and its scope on every action (invariant 3).
 import { useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
-import type { ChannelAccount } from '@/lib/channel/queries';
+import type { ChannelAccount, ChannelBranchLinks } from '@/lib/channel/queries';
 import { ConnectDialog } from './connect-dialog';
 import { RemoveDialog } from './remove-dialog';
 import { RescanDialog } from './rescan-dialog';
@@ -17,15 +20,42 @@ export interface BranchRow {
   account: ChannelAccount | null;
 }
 
-/** One row per branch, in the branch list's order, with its active account if any. */
+/**
+ * One row per branch, in the branch list's order, with an active account linked to it if any: the
+ * account created at the branch first, then the branch's default, then the API order. An account
+ * without a branch-links entry counts as linked to its home branch only. An account that no row
+ * picked (a branch with two accounts) gets its own row under the first branch it is linked to, so
+ * no visible account drops off the board.
+ */
 export const branchRowsOf = (
   branches: readonly { id: string; name: string }[],
   accounts: readonly ChannelAccount[],
-): BranchRow[] =>
-  branches.map((branch) => ({
-    branch,
-    account: accounts.find((account) => account.branchId === branch.id) ?? null,
-  }));
+  links: readonly ChannelBranchLinks[] = [],
+): BranchRow[] => {
+  const linksOf = new Map(links.map((item) => [item.channelAccountId, item.branches]));
+  const linkOf = (account: ChannelAccount, branchId: string) => {
+    const list = linksOf.get(account.id);
+    if (list === undefined) return account.branchId === branchId ? { isDefault: false } : null;
+    return list.find((link) => link.branchId === branchId) ?? null;
+  };
+  const rank = (account: ChannelAccount, branchId: string) =>
+    account.branchId === branchId ? 0 : linkOf(account, branchId)?.isDefault ? 1 : 2;
+  const placed = new Set<string>();
+  const rows: BranchRow[] = branches.map((branch) => {
+    const linked = accounts
+      .filter((account) => linkOf(account, branch.id) !== null)
+      .sort((a, b) => rank(a, branch.id) - rank(b, branch.id));
+    const account = linked[0] ?? null;
+    if (account) placed.add(account.id);
+    return { branch, account };
+  });
+  for (const account of accounts) {
+    if (placed.has(account.id)) continue;
+    const branch = branches.find((item) => linkOf(account, item.id) !== null);
+    if (branch) rows.push({ branch, account });
+  }
+  return rows;
+};
 
 type OwnerDialog =
   | { kind: 'connect'; branch: BranchRow['branch'] }

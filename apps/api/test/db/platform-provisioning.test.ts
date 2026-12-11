@@ -546,10 +546,13 @@ describe('provision_tenant: a new tenant', () => {
     expect(grants.filter((g) => g.system_key === 'owner')).toHaveLength(
       Object.keys(SYSTEM_ROLE_TEMPLATES.owner.grants).length,
     );
-    // channel.connect exists on the owner role only (invariant 3).
+    // channel.connect exists on the owner and manager system roles only (invariant 3, 0093).
     expect(
-      grants.filter((g) => g.permission_key === 'channel.connect').map((g) => g.system_key),
-    ).toEqual(['owner']);
+      grants
+        .filter((g) => g.permission_key === 'channel.connect')
+        .map((g) => g.system_key)
+        .sort(),
+    ).toEqual(['manager', 'owner']);
   });
 
   it('keeps the owner role permanent after provisioning (grants cannot be added later)', async () => {
