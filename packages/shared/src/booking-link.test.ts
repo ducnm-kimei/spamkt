@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import {
+  bookingLinkBranchesResponseSchema,
   bookingLinkMessageText,
   createBookingLinkBodySchema,
   publicBookingUrl,
@@ -21,13 +22,28 @@ it('renders the fixed message without customer information', () => {
   expect(text).not.toMatch(/\d{10}/);
   expect(text.length).toBeLessThanOrEqual(4000);
 });
-it('accepts only the external message UUID', () => {
+it('accepts the external message UUID and an optional branch UUID only', () => {
   const body = { externalMessageId: '019a0000-0000-7000-8000-000000000001' };
-  expect(createBookingLinkBodySchema.safeParse(body).success).toBe(true);
+  const branchId = '019a0000-0000-7000-8000-000000000002';
+  for (const valid of [body, { ...body, branchId }, { ...body, branchId: branchId.toUpperCase() }])
+    expect(createBookingLinkBodySchema.safeParse(valid).success).toBe(true);
   for (const invalid of [
     {},
     { externalMessageId: 'bad' },
-    { ...body, branchId: body.externalMessageId },
+    { ...body, branchId: 'bad' },
+    { ...body, branchId: null },
+    { ...body, customerId: branchId },
   ])
     expect(createBookingLinkBodySchema.safeParse(invalid).success).toBe(false);
+});
+it('parses the choosable branch list', () => {
+  const branches = [{ id: '019a0000-0000-7000-8000-000000000002', name: 'Cơ sở A' }];
+  expect(bookingLinkBranchesResponseSchema.parse({ branches })).toEqual({ branches });
+  expect(bookingLinkBranchesResponseSchema.parse({ branches: [] })).toEqual({ branches: [] });
+  for (const invalid of [
+    {},
+    { branches: [{ id: 'bad', name: 'A' }] },
+    { branches: [{ ...branches[0], status: 'active' }] },
+  ])
+    expect(bookingLinkBranchesResponseSchema.safeParse(invalid).success).toBe(false);
 });

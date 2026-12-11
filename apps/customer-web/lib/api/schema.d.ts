@@ -478,6 +478,14 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BookingLinkBranchDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    BookingLinkBranchesDto: {
+      branches: components['schemas']['BookingLinkBranchDto'][];
+    };
     BookingLinkDto: {
       /** Format: date-time */
       expiresAt: string;
@@ -1546,6 +1554,11 @@ export interface components {
       status: 'pending' | 'confirmed';
     };
     CreateBookingLinkDto: {
+      /**
+       * Format: uuid
+       * @description Branch of the link; required when the account serves several choosable branches.
+       */
+      branchId?: string;
       /**
        * Format: uuid
        * @description Idempotency key.

@@ -1,4 +1,15 @@
-import { Body, Controller, Header, HttpCode, Inject, Param, Post, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Req,
+  Res,
+} from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
@@ -18,6 +29,19 @@ import { BookingLinkService } from './booking-link.service.js';
 
 class CreateBookingLinkDto {
   @ApiProperty({ format: 'uuid', description: 'Idempotency key.' }) externalMessageId!: string;
+  @ApiProperty({
+    format: 'uuid',
+    required: false,
+    description: 'Branch of the link; required when the account serves several choosable branches.',
+  })
+  branchId?: string;
+}
+class BookingLinkBranchDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() name!: string;
+}
+class BookingLinkBranchesDto {
+  @ApiProperty({ type: [BookingLinkBranchDto] }) branches!: BookingLinkBranchDto[];
 }
 class BookingLinkDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
@@ -32,6 +56,27 @@ class BookingLinkResponseDto {
 @Controller('conversations')
 export class BookingLinkController {
   constructor(@Inject(BookingLinkService) private readonly service: BookingLinkService) {}
+  @Get(':id/booking-link/branches')
+  @RequirePermission('appointment.create')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'bookingLinkBranches',
+    summary: 'Branches a booking link from this conversation may carry (ADR 0003 M10).',
+  })
+  @ApiParam({ name: 'id', format: 'uuid' })
+  @ApiOkResponse({ type: BookingLinkBranchesDto })
+  @ApiProblemResponse(
+    403,
+    'PERMISSION_DENIED: missing appointment.create, customer.view or chat.send.',
+  )
+  @ApiProblemResponse(404, 'Conversation or customer outside scope, or no choosable branch.')
+  @ApiProblemResponse(
+    422,
+    'BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer.',
+  )
+  async branches(@Req() req: Request, @Param('id') id: string) {
+    return guarded(this.service.branches(actorOf(req), id));
+  }
   @Post(':id/booking-link')
   @HttpCode(201)
   @RequirePermission('appointment.create')
@@ -53,7 +98,8 @@ export class BookingLinkController {
   @ApiProblemResponse(409, 'BOOKING_DISABLED or CHANNEL_ACCOUNT_REMOVED.')
   @ApiProblemResponse(
     422,
-    'BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer.',
+    'BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer. ' +
+      'BOOKING_LINK_BRANCH_REQUIRED: several choosable branches and no branchId.',
   )
   async create(
     @Req() req: Request,
