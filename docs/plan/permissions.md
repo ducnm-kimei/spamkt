@@ -1,6 +1,6 @@
 # Ma trận phân quyền
 
-Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-12-01 (S8-01b: §7.10 Kho, §7.11 Mã S8), 2026-11-08
+Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-12-11 (S15-01: §7.13 nhiều cơ sở), 2026-12-01 (S8-01b: §7.10 Kho, §7.11 Mã S8), 2026-11-08
 
 Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` trong `phạm vi`. Danh mục quyền do hệ thống định nghĩa (`packages/shared/src/permissions.ts`), tenant chỉ tích chọn và chọn phạm vi.
 
@@ -644,6 +644,79 @@ Proof lưu HMAC keyed (code) / digest secret ngẫu nhiên mạnh (ticket); mã/
 
 **6. Ca nghiệm thu tài liệu (yêu cầu tương lai, không phải test đã chạy).** Đúng quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; khác tenant bị ẩn; session/proof thu hồi hoặc đã dùng bị từ chối; SĐT đã có hồ sơ thì tự liên kết; SĐT không hợp lệ bị từ chối; thiếu đồng ý thì không clinical. Chưa có executable portal tests; S11–S13 phải kiểm các ca này cùng audience push, dual consent/audit và secret lifecycle.
 
+### 7.13 Nhiều cơ sở (thiết kế S15-01, ADR 0003; §2 và §3.7 đổi cùng code ở S15-03, S15-06)
+
+Bảng dưới là **đích**; tới khi task ở cột Đổi ở merge, §2 vẫn hiệu lực. Ô in đậm khác §2.
+
+| Quyền | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV | Đổi ở | Nghĩa sau S15 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `chat.view`, `chat.send` | all | branch | all | assigned | assigned | S15-04 | `branch` = hội thoại của Zalo trong danh sách cơ sở (M4) |
+| `chat.assign` | all | branch | — | — | — | S15-04 | như trên |
+| `chat.queue` | all | branch | — | branch | — | S15-04 | Sale mọi cơ sở dùng chung Zalo thấy hàng chờ (M4, M5) |
+| `chat.recalled.view` | all | branch | — | — | — | S15-04 | như `chat.view` |
+| `channel.connect` | all | **branch** | — | — | — | S15-03 | chỉ role hệ thống, phạm vi hợp lệ `branch`, `all`; danh sách/mặc định chỉ `all` (M9) |
+| `channel.view` | all | branch | — | — | — | S15-03 | tài khoản trong danh sách cơ sở (M4) |
+| `customer.view` | all | **all** | all | assigned | assigned | S15-06 | `branch` (custom role) theo M6 |
+| `customer.edit` | all | **all** | — | assigned | — | S15-06 | như trên |
+| `customer.clinical.view` | all | **all** | all | — | assigned | S15-06 | vẫn cần đồng ý + audit mỗi lần xem |
+| `customer.clinical.note` | all | **all** | all | — | assigned | S15-06 | như trên |
+| `customer.phone.full` | all | **all** | — | — | — | S15-06 | SĐT đầy đủ, vẫn audit theo quy tắc hiện có |
+| `customer.portal_invite`, `customer.package` | all | **all** | — | assigned | — | S15-06 | diễn giải A12 |
+| `customer.import` | all | — | — | — | — | S15-06 | `branch` không hiệu lực (Q3) |
+| `customer.export` | all | — | — | — | — | S15-06 | `branch` lọc dòng theo M6 |
+| `portal.settings` | all | branch | — | — | — | không đổi | A12 giữ `branch` |
+| `appointment.view`, `appointment.create`, `appointment.approve` | như §2 | như §2 | như §2 | như §2 | như §2 | không đổi | `branch` = nơi diễn ra lịch (M7) |
+| `campaign.create`, `campaign.approve` | all | branch | — | — | — | S15-08 | cơ sở sở hữu campaign; Zalo chọn trong danh sách (M11) |
+| `report.view` | all | branch | own | own | own | S15-04, S15-06 | nơi diễn ra lịch; phản hồi chat theo Zalo (M8) |
+
+Quyền khác không đổi so với §2.
+
+**Tài nguyên thuộc cơ sở B (phạm vi `branch`).** `assigned`, `own` và `all` không đổi; mỗi định nghĩa có một nguồn, mọi endpoint, danh sách, bộ đếm, realtime, push dùng chung.
+
+| Tài nguyên | Thuộc cơ sở B khi | Nguồn | Task |
+| --- | --- | --- | --- |
+| Hội thoại | tài khoản Zalo của hội thoại có dòng `channel_account_branches(channel_account_id, B)`; không đọc `conversations.branch_id` (M4) | `apps/api/src/modules/chat/conversation-scope.ts` (`CONVERSATION_VIEW`, `CONVERSATION_QUEUE`, `queueCovers` nhận tập cơ sở của tài khoản) | S15-04 |
+| Tài khoản Zalo | có dòng `channel_account_branches(id, B)` (M4) | `CHANNEL_ACCOUNT_RESOURCE` (`apps/api/src/modules/channel/channel-health.repository.ts`) | S15-04 |
+| Khách | có lịch hẹn bất kỳ trạng thái tại B, hoặc hội thoại 1-1 trên tài khoản thuộc danh sách của B; xét theo `merged_into_id`; không đọc `primary_branch_id` (M6) | `apps/api/src/modules/customer/customer-scope.ts` | S15-06 |
+| Lịch hẹn | `appointments.branch_id` = B (nơi diễn ra, không đổi); tạo lịch cần `customer.view` phủ khách và `appointment.create` phủ cơ sở của lịch (M7) | `apps/api/src/modules/booking/appointment.repository.ts` (nhánh cơ sở chính thay bằng định nghĩa khách ở trên) | S15-06 |
+| Campaign | `campaigns.branch_id` = B (cơ sở sở hữu); Zalo chọn thuộc danh sách của một cơ sở trong phạm vi `campaign.create`; đối tượng = khách trong phạm vi `customer.view` của người tạo (M11) | `campaign_channel_accounts` (`erd.md` mục 19) | S15-08 |
+| Báo cáo | số liệu lịch theo `appointments.branch_id`; khách của B trong kỳ = khách có lịch không ở trạng thái Từ chối/Đã hủy tại B; phản hồi chat nhóm theo tài khoản Zalo, lọc B = tài khoản trong danh sách của B, dòng tổng đếm mỗi hội thoại một lần (M8) | báo cáo theo `report.view` | S15-04, S15-06 |
+
+**Người nhận realtime, push, thông báo, SLA** (M5):
+
+- Cùng hàm phạm vi của bảng trên, tính lúc gửi (kiểm lại lúc gửi và lúc mở thông báo, §8); danh sách Zalo không cache.
+- Realtime và push tin mới: người có `chat.view` phủ hội thoại (`branch` theo danh sách Zalo của tài khoản, `assigned` theo người phụ trách, `all`).
+- Push `queue`: người có `chat.queue` (hoặc `chat.view` `branch`/`all`) phủ ít nhất một cơ sở trong danh sách của tài khoản.
+- SLA: người có `chat.assign` phủ ít nhất một cơ sở trong danh sách (hoặc `all`).
+- Hội thoại trên Zalo dùng chung không thuộc riêng cơ sở nào (Q-27 (1), A8); gỡ cơ sở khỏi danh sách thì người chỉ phủ cơ sở đó thôi nhận từ lần gửi kế tiếp.
+
+**Kết nối và danh sách Zalo** (M9). `channel.connect` phạm vi hợp lệ `branch`, `all`; cờ "chỉ role hệ thống" thay `ownerOnly`. Thứ tự lỗi theo §5: thiếu quyền chức năng → 403, cơ sở hoặc tài khoản ngoài phạm vi → 404, rồi mới đến quy tắc dưới.
+
+| Thao tác | Chủ sở hữu | Quản lý | Lỗi |
+| --- | --- | --- | --- |
+| Kết nối tài khoản mới | được | được khi phạm vi phủ cơ sở tạo | cơ sở ngoài phạm vi → 404 |
+| Quét lại QR | được | được khi phạm vi phủ ít nhất một cơ sở trong danh sách | không phủ cơ sở nào → 404 |
+| Gỡ tài khoản chỉ thuộc một cơ sở | được | được khi cơ sở đó trong phạm vi | ngoài phạm vi → 404 |
+| Gỡ tài khoản dùng chung (≥ 2 cơ sở) | được | không | Quản lý → 403 `PERMISSION_DENIED` |
+| Sửa danh sách Zalo của cơ sở, đổi Zalo mặc định | được (`channel.connect` `all`) | không | Quản lý → 403 |
+| Bỏ cơ sở cuối cùng của tài khoản `active` | từ chối | từ chối | 409 `CHANNEL_ACCOUNT_NEEDS_BRANCH` |
+| Đặt mặc định là tài khoản không `active` hoặc không có trong danh sách của cơ sở đó | từ chối | từ chối | 422 |
+
+Sửa danh sách ghi audit `channel_account.branches_changed` (chỉ id, cờ mặc định) cùng transaction; kết nối, quét lại, gỡ vẫn audit như hiện có.
+
+- **Tin mẫu** (M12): hội thoại hiện tin mẫu toàn spa + tin mẫu của các cơ sở trong danh sách tài khoản mà `chat.send` của người dùng phủ (`all`: mọi cơ sở trong danh sách); quản lý tin mẫu cơ sở giữ §7.1 mục 2f.
+- **Xung đột định danh** (M16): xem cần `customer.edit` phủ cả hai hồ sơ (thiếu quyền → 403, không phủ → 404); không DTO nào trả `globalId`; giải quyết qua màn gộp hiện có khi có SĐT trùng.
+- **Chống leo thang**: `channel.connect` không cấp được cho custom role (cờ "chỉ role hệ thống", §6); grant A12 chỉ áp cho role hệ thống (migration grant cho tenant cũ, `provision_tenant` cho tenant mới), custom role không tự nhận; xóa cache quyền sau migration grant; danh sách Zalo của cơ sở không nằm trong cache quyền, đọc mỗi request.
+
+**Lệch brief §5** (ADR 0003 mục "Lệch brief"):
+
+| Hàng brief §5 | Câu cũ | Thay bằng |
+| --- | --- | --- |
+| Xem / nhắn tin khách | Quản lý: "Cơ sở được gán" | khách `all` (A7, A12); chat theo danh sách Zalo của cơ sở (A8, A14, A15) |
+| Kết nối / gỡ tài khoản Zalo | Quản lý: "Không (chỉ Chủ sở hữu)" | Quản lý kết nối/quét lại trong phạm vi; gỡ tài khoản dùng chung, sửa danh sách và mặc định chỉ Chủ sở hữu (Q-27 (3)) |
+
+Brief không sửa.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
@@ -663,5 +736,9 @@ Thêm câu hỏi dạng `P-NN` khi phát sinh; cook không tự trả lời thay
 | P-01 | Tenant có được **sửa** 4 role hệ thống Quản lý, Bác sỹ, Sale, KTV không (Chủ sở hữu chắc chắn không)? Brief §5 gọi là "template", tenant "nhân bản và chỉnh". | (a) chỉ đọc; muốn khác thì nhân bản thành custom role; (b) sửa được, có nút "khôi phục mặc định"; (c) sửa được chỉ phạm vi, không thêm/bớt quyền | (a): khớp chữ "template", nâng cấp template về sau không đụng chỉnh sửa của tenant, ma trận §2 luôn đúng với role hệ thống | S1-13 | Đã chốt (24/10): (a) |
 | P-02 | Ai được **xem nhật ký thao tác** (audit log) trong tenant? Brief chỉ nói "ghi", danh mục quyền chưa có quyền xem. | (a) thêm quyền `audit.view` (Chủ sở hữu `all`; Quản lý mặc định tắt, bật được với `branch`); (b) chỉ Chủ sở hữu, gắn vào `tenant.settings`, không thêm quyền; (c) chưa làm màn xem ở Phase 1 | (a): tách quyền rõ, đúng mô hình `module.action` | S1-21 | Đã chốt (24/10): (a) quyền `audit.view` |
 | P-03 | Sale (`chat.view` ở `assigned`) **không** thấy hội thoại chưa gán, nên không nhận được khách lạ (Q-20). Cách cho sale đang trực thấy **hàng chờ chung của cơ sở**, chỉ phần chưa có người phụ trách, mà không thấy khách đã gán người khác. | (a) thêm quyền riêng `chat.queue` (xem và nhận hàng chờ chưa phân công của cơ sở; phạm vi `branch`), bật mặc định cho Sale, tắt cho KTV; (b) nới `chat.view` của Sale lên `branch` (thấy mọi khách của cơ sở: lộ nhiều hơn cần thiết); (c) chỉ Quản lý thấy hàng chờ | (a): đúng nguyên tắc ít quyền nhất, không lộ khách đã gán | S2 (trước khi viết hộp chat) | Chốt kèm Q-20 (02/11): (a), cấp quyền vào danh mục khi làm S2; "đang trực" lấy từ ca làm/chấm công hiện có (`shift.*`), chi tiết ở S2; vào danh mục ở S2-02 (migration 0031) |
+| P-04 | Quản lý được chọn Zalo nào cho campaign (A13 "mọi Zalo" chưa chốt riêng cho Quản lý)? | (rộng) mọi Zalo `active` của tenant; (hẹp) chỉ Zalo thuộc danh sách các cơ sở trong phạm vi `campaign.create` của mình | (hẹp) (ADR 0003 Q1; §7.13) | S15-08 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
+| P-05 | Zalo mặc định của cơ sở dùng cho tin tự động khi nào? | (rộng) cả khi khách chưa có `zalo_uid` trên tài khoản đó (tự tra SĐT để mở hội thoại mới); (hẹp) chỉ khi khách đã có `zalo_uid` trên tài khoản đó | (hẹp) (ADR 0003 Q2; M10) | S15-05 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
+| P-06 | `customer.import` ở phạm vi `branch` nghĩa là gì khi khách không còn cơ sở chính? | (rộng) `branch` vẫn nhập được; (hẹp) `branch` coi như không cấp (403), chỉ `all` được nhập | (hẹp) (ADR 0003 Q3; §7.13) | S15-06 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
+| P-07 | Báo cáo thời gian phản hồi nhóm và lọc theo gì khi một Zalo dùng chung nhiều cơ sở? | (rộng) nhóm theo cơ sở, hội thoại tính cho mọi cơ sở trong danh sách; (hẹp) nhóm theo tài khoản Zalo, lọc cơ sở = tài khoản trong danh sách của cơ sở, dòng tổng đếm mỗi hội thoại một lần | (hẹp) (ADR 0003 Q4; M8) | S15-04 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
 
 Câu hỏi phân quyền phát sinh khi lập kế hoạch S2 ghi ở `open-questions.md`: **Q-24** (ai xem bảng sức khỏe kết nối; đề xuất thêm `channel.view`), **Q-26** ("đang trực" trước khi có ca làm, cần trước S3). Quyền `chat.queue` (P-03 (a)) và `channel.view` (Q-24 (a)) đã vào danh mục ở S2-02.
