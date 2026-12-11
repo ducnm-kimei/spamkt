@@ -30,6 +30,10 @@ import { type CUSTOMER_ASSIGNEE_KINDS, conversations } from '../../../db/schema/
 import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import type { AuditWriter } from '../../audit/audit-writer.js';
+import {
+  accountInBranches,
+  staffAtAccountBranches,
+} from '../../channel/channel-health.repository.js';
 import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
 import {
   foundInScope,
@@ -42,7 +46,11 @@ import {
   NOTIFICATIONS_CHANGED_EVENT,
   writeChatEvent,
 } from '../chat-events.js';
-import { conversationAccessOf, findConversationInScope } from '../conversation-scope.js';
+import {
+  CONVERSATION_BRANCH,
+  conversationAccessOf,
+  findConversationInScope,
+} from '../conversation-scope.js';
 import { enqueueNotificationPush } from '../notifications/notifications.repository.js';
 
 type AssigneeKind = (typeof CUSTOMER_ASSIGNEE_KINDS)[number];
@@ -211,14 +219,14 @@ export async function listAssignees(tx: Tx, customerId: string): Promise<Assigne
 /** A 1-1 conversation whose customer's assignees a manager may change (customer locked). */
 export interface AssignTarget {
   readonly id: string;
-  readonly branchId: string;
   readonly customerId: string;
 }
 
 /**
  * The conversation `id` within `assign` (chat.assign: only `all`/`branch` can match, the resource
  * has no assigned/own part), 1-1, with no other 1-1 thread of the customer outside that scope (Q-36
- * default); otherwise the scoped 404. No lock (S3-17b: also the scope of canAssign and of the
+ * default (a)); otherwise the scoped 404. S15-04b (ADR 0003 M5): each thread's branches are its
+ * own Zalo account's branch list (channel_account_branches), not conversations.branch_id. No lock (S3-17b: also the scope of canAssign and of the
  * candidates, brainstorm §3.2).
  */
 export async function findAssignTarget(
@@ -227,11 +235,13 @@ export async function findAssignTarget(
   id: string,
 ): Promise<AssignTarget> {
   if (!uuid.safeParse(id).success) throw scopedNotFound();
-  const otherInScope = scopePredicate({ branchId: sql`o.branch_id` }, assign);
+  const otherInScope = scopePredicate(
+    { branchIn: (ids) => accountInBranches(sql`o.channel_account_id`, ids) },
+    assign,
+  );
   const rows = await tx
     .select({
       id: conversations.id,
-      branchId: conversations.branchId,
       customerId: conversations.customerId,
     })
     .from(conversations)
@@ -239,7 +249,7 @@ export async function findAssignTarget(
       and(
         eq(conversations.id, id),
         eq(conversations.threadType, 'user'),
-        scopePredicate({ branchId: conversations.branchId }, assign),
+        scopePredicate(CONVERSATION_BRANCH, assign),
         sql`NOT EXISTS (SELECT 1 FROM conversations o WHERE o.tenant_id = ${conversations.tenantId}
           AND o.customer_id = ${conversations.customerId} AND o.thread_type = 'user'
           AND NOT ${otherInScope})`,
@@ -261,12 +271,19 @@ export async function assignTarget(tx: Tx, assign: ScopeAccess, id: string): Pro
 }
 
 // S3-17b; US-INB-10; brainstorm §3.2; CLAUDE.md invariants 1, 2, 3, 7. A suggestion list for the
-// manager's picker: active staff with a role at the branch or chain-wide (as insertEligible), not
-// yet an assignee of the customer, matching `q` literally, whose OWN effective permissions hold
-// chat.view; by name, at most ASSIGNEE_CANDIDATES_MAX of the first 50. Whether a candidate would
+// manager's picker: active staff with a role at a branch of the account's list or chain-wide (as
+// insertEligible, S15-04b), not yet an assignee of the customer, matching `q` literally, whose OWN
+// effective permissions hold chat.view; by name, at most ASSIGNEE_CANDIDATES_MAX of the first 50. Whether a candidate would
 // see the conversation once assigned is checked only by the POST (insertEligible, 422): no lock,
 // no trial insert here. Ids and full names only.
 const CANDIDATE_WINDOW = 50;
+
+/** S15-04b (ADR 0003 M5): `u` has a role chain-wide or at a branch of the target account's list. */
+const staffAtTarget = (target: AssignTarget) =>
+  staffAtAccountBranches(
+    sql`u.id`,
+    sql`(SELECT c.channel_account_id FROM conversations c WHERE c.id = ${target.id}::uuid)`,
+  );
 const likeEscaped = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 export async function listAssigneeCandidates(
@@ -278,9 +295,7 @@ export async function listAssigneeCandidates(
   const name = q ? sql`u.full_name ILIKE '%' || ${likeEscaped(q)} || '%'` : sql`true`;
   const { rows } = await tx.execute<Staff>(sql`SELECT u.id::text AS "userId",
       u.full_name AS "name" FROM users u
-    WHERE u.status = 'active' AND ${name} AND EXISTS (SELECT 1 FROM user_branch_roles r
-      WHERE r.tenant_id = u.tenant_id AND r.user_id = u.id
-        AND (r.branch_id = ${target.branchId} OR r.branch_id IS NULL))
+    WHERE u.status = 'active' AND ${name} AND ${staffAtTarget(target)}
       AND NOT EXISTS (SELECT 1 FROM customer_assignees a
         WHERE a.customer_id = ${target.customerId} AND a.user_id = u.id)
     ORDER BY u.full_name, u.id LIMIT ${CANDIDATE_WINDOW}`);
@@ -305,14 +320,12 @@ async function inQueue(tx: Tx, customerId: string): Promise<boolean> {
   return rows.length === 0;
 }
 
-/** Inserts an eligible assignee: active with a role at the branch or chain-wide (RLS hides another
- * tenant's user), then, once inserted, its OWN effective permissions reach the conversation. */
+/** Inserts an eligible assignee: active with a role at a branch of the account's list or chain-wide
+ * (RLS hides another tenant's user), then, once inserted, its OWN effective permissions reach the conversation. */
 async function insertEligible(tx: Tx, target: AssignTarget, row: AssigneeRow): Promise<void> {
   const { userId, kind, actorUserId } = row;
   const { rows } = await tx.execute(sql`SELECT 1 FROM users u WHERE u.id = ${userId}
-    AND u.status = 'active' AND EXISTS (SELECT 1 FROM user_branch_roles r
-      WHERE r.tenant_id = u.tenant_id AND r.user_id = u.id
-        AND (r.branch_id = ${target.branchId} OR r.branch_id IS NULL))`);
+    AND u.status = 'active' AND ${staffAtTarget(target)}`);
   if (rows.length === 0) throw notEligible();
   await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind,
       assigned_by)

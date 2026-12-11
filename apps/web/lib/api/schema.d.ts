@@ -3560,7 +3560,7 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * First response times by branch and responder, by Vietnam day.
+     * First response times by Zalo account and responder, by Vietnam day.
      * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Out-of-scope data is not counted.
      */
     get: operations['getResponseTimeReport'];
@@ -7137,14 +7137,15 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
-    ResponseTimeBranchDto: {
+    ResponseTimeChannelAccountDto: {
       /** @description First responses recorded. */
       answered: number;
       /** @description Answered within the current threshold (0 when off). */
       answeredWithinSla: number;
       /** Format: uuid */
-      branchId: string;
-      branchName: string;
+      channelAccountId: string;
+      /** @description Zalo display name; null if unknown. */
+      channelAccountName: string | null;
       /** @description Conversations with a customer wait in the range. */
       conversations: number;
       /** @description Median first response time, rounded. */
@@ -7157,7 +7158,7 @@ export interface components {
       withinSlaRate: number | null;
     };
     ResponseTimeReportDto: {
-      byBranch: components['schemas']['ResponseTimeBranchDto'][];
+      byChannelAccount: components['schemas']['ResponseTimeChannelAccountDto'][];
       byResponder: components['schemas']['ResponseTimeResponderDto'][];
       /** Format: date */
       from: string;
@@ -30103,7 +30104,7 @@ export interface operations {
   getResponseTimeReport: {
     parameters: {
       query?: {
-        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        /** @description Comma-separated branch ids (or repeated); narrows to the accounts listed for these branches, only within the scope. */
         branchIds?: string;
         to?: string;
         from?: string;

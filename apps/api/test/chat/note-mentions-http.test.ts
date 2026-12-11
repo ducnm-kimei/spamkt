@@ -536,7 +536,7 @@ it('enqueues one push.notify for an HTTP mention; replay and self mention enqueu
     expect(
       await saveMentions(
         tx,
-        { id: convB.id, branchId: B },
+        { id: convB.id },
         { noteId: replayId, authorUserId: u.saleB1.userId, userIds: [u.mgrB.userId] },
       ),
     ).toEqual([]);
