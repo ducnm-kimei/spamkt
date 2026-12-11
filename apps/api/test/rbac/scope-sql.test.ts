@@ -396,3 +396,106 @@ describe('scope checked once, branch filter checked at the boundary (S1-08h)', (
     }
   });
 });
+
+describe('branchIn: branch membership when the branch is not a column (S15-04a, ADR 0003 M4)', () => {
+  const user = uuidv7();
+  const dialect = new PgDialect();
+  const [b1, b2] = [uuidv7(), uuidv7()];
+  const branchScope = (branchIds: string[], assigned = false): Scope => ({
+    all: false,
+    branchIds,
+    assigned,
+    own: false,
+  });
+  // Records every list it is called with and renders a recognisable membership term.
+  const membership = () => {
+    const calls: (readonly string[])[] = [];
+    const branchIn = (branchIds: readonly string[]) => {
+      calls.push(branchIds);
+      return sql`member_of(${sql.join(
+        branchIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})`;
+    };
+    return { calls, branchIn };
+  };
+  const query = (resource: ScopedResource, access: ScopeAccess) =>
+    dialect.sqlToQuery(scopePredicate(resource, access));
+
+  it('receives the scope branch ids and the branch filter', () => {
+    const { calls, branchIn } = membership();
+    const got = query(
+      { branchIn },
+      { userId: user, scope: branchScope([b1, b2]), branchFilter: [b2] },
+    );
+    expect(calls).toEqual([[b1, b2], [b2]]);
+    expect(got.sql.match(/member_of\(/g)).toHaveLength(2);
+  });
+
+  it('wins over the branch column when a resource has both', () => {
+    const { calls, branchIn } = membership();
+    const got = query(
+      { branchId: ubr.branchId, branchIn },
+      { userId: user, scope: branchScope([b1]), branchFilter: [b1] },
+    );
+    expect(calls).toHaveLength(2);
+    expect(got.sql).not.toContain('"branch_id"');
+  });
+
+  it('is not called for an empty scope branch list', () => {
+    const { calls, branchIn } = membership();
+    const got = query(
+      { branchIn, ownedBy: ubr.userId },
+      {
+        userId: user,
+        scope: { all: false, branchIds: [], assigned: false, own: true },
+      },
+    );
+    expect(calls).toEqual([]);
+    expect(got.sql).not.toContain('member_of');
+  });
+
+  it('an empty or malformed branch filter is false, never a call', () => {
+    for (const filter of [[], ['not-a-uuid'], [b1, 'x']]) {
+      const { calls, branchIn } = membership();
+      const got = query(
+        { branchIn },
+        { userId: user, scope: branchScope([b1]), branchFilter: filter },
+      );
+      expect(calls).toEqual([[b1]]);
+      expect(got.sql.endsWith(' AND false)')).toBe(true);
+    }
+  });
+
+  it('the branch filter is deduplicated before it reaches branchIn', () => {
+    const { calls, branchIn } = membership();
+    query({ branchIn }, { userId: user, scope: branchScope([b1]), branchFilter: [b2, b2] });
+    expect(calls[1]).toEqual([b2]);
+  });
+
+  it('no column and no branchIn: a branch scope and a branch filter match nothing', () => {
+    const resource: ScopedResource = { ownedBy: ubr.userId };
+    expect(query(resource, { userId: user, scope: branchScope([b1]) }).sql).toBe(
+      '(false AND true)',
+    );
+    expect(
+      query(resource, {
+        userId: user,
+        scope: { all: true, branchIds: [], assigned: false, own: false },
+        branchFilter: [b1],
+      }).sql,
+    ).toBe('(true AND false)');
+  });
+
+  it('binds every branch id as a parameter', () => {
+    const { branchIn } = membership();
+    const got = query(
+      { branchIn },
+      { userId: user, scope: branchScope([b1, b2]), branchFilter: [b1] },
+    );
+    for (const id of [b1, b2]) {
+      expect(got.sql).not.toContain(id);
+      expect(got.params).toContain(id);
+    }
+  });
+});

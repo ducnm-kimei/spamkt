@@ -27,6 +27,7 @@ import {
   scopePredicate,
 } from '../rbac/scope-sql.js';
 import {
+  CONVERSATION_BRANCH,
   type ConversationAccess,
   conversationScopeWhere,
   sendScopeWhere,
@@ -252,10 +253,7 @@ export async function findConversationDetail(
   const canViewRecalled: SQL =
     recalled === undefined
       ? sql<boolean>`false`
-      : scopePredicate(
-          { branchId: conversations.branchId },
-          { userId: access.userId, scope: recalled },
-        );
+      : scopePredicate(CONVERSATION_BRANCH, { userId: access.userId, scope: recalled });
   const rows = await tx
     .select({
       ...rowFields(access, phone, slaMinutes),

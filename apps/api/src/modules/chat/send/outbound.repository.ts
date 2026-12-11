@@ -20,6 +20,7 @@ import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { enqueue, verifyAccount } from '../../../platform/queue/index.js';
 import { accountBelongsToTenant } from '../../channel/channel-account.repository.js';
+import { accountBranchIdsSql } from '../../channel/channel-health.repository.js';
 import type { AuditWriter } from '../../audit/audit-writer.js';
 import { type ScopeAccess, scopedNotFound, scopedWhere } from '../../rbac/scope-sql.js';
 import { autoAssignFirstReply, lockCustomer } from '../assignees/assignee-writes.js';
@@ -145,12 +146,13 @@ export async function queueOutboundMessage(
     accountId: string;
     lifecycle: string;
     customerId: string | null;
-    branchId: string;
+    branchIds: string[];
     threadType: string;
     inQueue: boolean;
   }>(sql`SELECT conversations.channel_account_id::text AS "accountId", ca.lifecycle,
       conversations.customer_id::text AS "customerId",
-      conversations.branch_id::text AS "branchId", conversations.thread_type AS "threadType",
+      ${accountBranchIdsSql(conversations.channelAccountId)} AS "branchIds",
+      conversations.thread_type AS "threadType",
       ${unassignedUserThread} AS "inQueue"
     FROM conversations JOIN channel_accounts ca
       ON ca.tenant_id = conversations.tenant_id AND ca.id = conversations.channel_account_id
@@ -165,13 +167,13 @@ export async function queueOutboundMessage(
   }
   const { accountId, customerId } = conversation;
   // A candidate for the first-reply self-assignment: the thread was in the queue at the check and
-  // the sender's queue reach covers its branch (an assigned sender of a queue thread, e.g. its
-  // technician, is a candidate too: the insert then does nothing).
+  // the sender's queue reach covers one of its account's branches (S15-04a; an assigned sender
+  // of a queue thread, e.g. its technician, is a candidate too: the insert then does nothing).
   const candidate =
     conversation.inQueue === true &&
     conversation.threadType === 'user' &&
     customerId !== null &&
-    queueCovers(access.queueReach, conversation.branchId);
+    queueCovers(access.queueReach, conversation.branchIds);
   // Lock order as ingest: the customer, then the conversation (erd.md decision 21). The
   // conversation lock (by id, the scope is not checked again after waiting) serializes two
   // requests of one idempotency key before findByKey.
