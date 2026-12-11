@@ -116,3 +116,28 @@ cook_account_dirs() { # every Claude config dir of this user: the default one an
   local d
   for d in "$HOME"/.claude "$HOME"/.claude-acc*; do [ -d "$d" ] && printf '%s\n' "$d"; done
 }
+
+# ONE-HOLDER LOCKS (owner rule 11/12/2026: one phase.sh per task, one task gate per task, one sprint gate per sprint).
+# The lock is a symlink whose target is the holder's pid: `ln -s` creates it with its content in one atomic step, so a
+# lock is never seen empty. A dead holder's lock is moved aside (atomic rename) and checked again before it is dropped:
+# a lock taken over by someone else between our read and our move is put back, never removed (review of #1728: the
+# check-then-take version let two runs through 8 times in 200). Old directory locks (<d>/pid) are read too.
+cook_lock_pid() { if [ -L "$1" ]; then readlink "$1"; else cat "$1/pid" 2>/dev/null; fi; }
+cook_lock() { # $1 lock path -> 0 taken by this shell ($$); 1 held by a live process (its pid on stdout); 2 cannot create
+  local d=$1 pid moved="$1.dead.$$"
+  mkdir -p "$(dirname "$d")" 2>/dev/null || return 2
+  # an old directory lock: `ln -s` would create the link INSIDE it and report success, so go straight to the check
+  if [ -L "$d" ] || [ ! -d "$d" ]; then ln -s "$$" "$d" 2>/dev/null && return 0; fi
+  pid=$(cook_lock_pid "$d")
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "$pid"; return 1; fi
+  mv "$d" "$moved" 2>/dev/null || { cook_lock_pid "$d"; return 1; }   # another caller moved it first
+  pid=$(cook_lock_pid "$moved")
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    ln -s "$pid" "$d" 2>/dev/null; rm -rf "$moved"; echo "$pid"; return 1   # a live lock: put it back
+  fi
+  rm -rf "$moved"
+  [ -d "$d" ] && [ ! -L "$d" ] && { cook_lock_pid "$d"; return 1; }   # a directory lock created meanwhile: held
+  ln -s "$$" "$d" 2>/dev/null && return 0
+  cook_lock_pid "$d"; return 1
+}
+cook_unlock() { [ "$(cook_lock_pid "$1")" = "$$" ] && rm -rf "$1" "$1.what"; return 0; }

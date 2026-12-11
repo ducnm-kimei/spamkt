@@ -35,17 +35,18 @@ SELF=$(cook_upper "${3:-${COOK2_SELF:-}}")
 case "$MODE" in normal|parallel) ;; *) echo "sprint-gate-run: mode must be parallel|normal" >&2; exit 2 ;; esac
 # ONE SPRINT GATE RUN AT A TIME (owner rule 11/12/2026): checked before anything is paused. A second call exits 75 at once
 # (the gate of this sprint already runs, through this script or sprint-gate.sh by hand); wait for the pid it prints.
-GLOCKS="$(cook_main)/.cook2/gate-locks"; mkdir -p "$GLOCKS"
-for n in sprint-gate-run-$SPRINT sprint-gate-$SPRINT; do
-  p=$(cat "$GLOCKS/lock-$n/pid" 2>/dev/null)
-  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
-    echo "sprint-gate-run: cổng sprint $SPRINT đang chạy (pid $p, $n). KHÔNG chạy lần hai: chờ tiến trình đó xong rồi đọc kết quả." >&2; exit 75
-  fi
-done
+GMAIN=$(cook_main); [ -n "$GMAIN" ] || { echo "sprint-gate-run: main checkout not found" >&2; exit 2; }
+GLOCKS="$GMAIN/.cook2/gate-locks"
 RUNLOCK="$GLOCKS/lock-sprint-gate-run-$SPRINT"
-[ -d "$RUNLOCK" ] && mv "$RUNLOCK" "$RUNLOCK.dead.$$" 2>/dev/null && rm -rf "$RUNLOCK.dead.$$"
-mkdir "$RUNLOCK" 2>/dev/null || { echo "sprint-gate-run: cổng sprint $SPRINT vừa được tiến trình khác giữ; không chạy lần hai" >&2; exit 75; }
-echo $$ > "$RUNLOCK/pid"
+holder=$(cook_lock "$RUNLOCK"); lrc=$?
+[ "$lrc" = 2 ] && { echo "sprint-gate-run: cannot create $RUNLOCK" >&2; exit 2; }
+[ "$lrc" = 1 ] && { echo "sprint-gate-run: cổng sprint $SPRINT đang chạy (pid ${holder:-?}). KHÔNG chạy lần hai: chờ tiến trình đó xong rồi đọc kết quả." >&2; exit 75; }
+# taken: now the gate itself (sprint-gate.sh by hand) must not be running either
+p=$(cook_lock_pid "$GLOCKS/lock-sprint-gate-$SPRINT")
+if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+  cook_unlock "$RUNLOCK"
+  echo "sprint-gate-run: cổng sprint $SPRINT đang chạy (pid $p, sprint-gate.sh). KHÔNG chạy lần hai: chờ tiến trình đó xong rồi đọc kết quả." >&2; exit 75
+fi
 clean_if_green() { [ "$1" = 0 ] && bash "$HERE/sprint-clean.sh" "$SPRINT"; return 0; }
 if [ "$MODE" = normal ]; then
   # Waited for in the background, so a TERM/INT here reaches the gate instead of leaving it running orphaned.
@@ -53,7 +54,7 @@ if [ "$MODE" = normal ]; then
   trap 'kill -TERM "$gpid" 2>/dev/null; wait "$gpid"; exit 143' TERM
   trap 'kill -INT "$gpid" 2>/dev/null; wait "$gpid"; exit 130' INT
   wait "$gpid"; rc=$?; trap - TERM INT
-  rm -rf "$RUNLOCK"
+  cook_unlock "$RUNLOCK"
   clean_if_green "$rc"; exit "$rc"
 fi
 case "${COOK_CI_TEST_LANES:-1}" in 2) PAR=1 ;; *) PAR= ;; esac
@@ -153,7 +154,7 @@ resume_all() { # lanes first (their leader adopts the claims), then leaders; ide
 
 capture > "$RESUME"
 GATE_PID=""
-trap 'resume_all; rm -f "$RESUME"; rm -rf "$RUNLOCK"' EXIT
+trap 'resume_all; rm -f "$RESUME"; cook_unlock "$RUNLOCK"' EXIT
 # A stop (TERM/INT) ends the gate too (its own process group: sprint-gate.sh, cook-local-ci.sh, whose EXIT cleanup frees
 # the CPUs and removes the stacks), then the EXIT trap resumes the paused runners. Without this, a TERM would wait for
 # the whole gate before the trap ran.
@@ -173,7 +174,7 @@ GATE_PID=""
 
 resume_all
 trap - EXIT INT TERM
-rm -f "$RESUME"; rm -rf "$RUNLOCK"
+rm -f "$RESUME"; cook_unlock "$RUNLOCK"
 # After resume_all, so a resumed lane of this sprint is running again and sprint-clean.sh keeps its stack.
 clean_if_green "$rc"
 echo "sprint-gate-run: sprint gate $SPRINT exit $rc; $n paused runner(s) resumed."

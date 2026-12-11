@@ -37,7 +37,7 @@ red="$main/.cook/sprint-red"
 # ONE RUN PER SPRINT GATE AT A TIME, machine-wide (owner rule 11/12/2026; S15-03 ran two task gates on the same sha at once,
 # 12:53 and 13:19, both writing one output file): a second call exits 75 at once, before any work; the caller waits for the
 # running one (pid printed) and reads its result.
-cook2_single "sprint-gate-$T" "sprint gate $T" "$main/.cook2/gate-locks"
+cook2_single "sprint-gate-$T" "sprint gate $T, log $(pwd)/$W/sprint-gate.log" "$main/.cook2/gate-locks"
 git fetch -q origin "$COOK2_BASE" || { echo "sprint-gate: git fetch failed"; exit 2; }
 sha=$(git rev-parse "origin/$COOK2_BASE")
 GATES=$(mktemp -d); COOK2_EXIT_FILES+=("$GATES"); trap cook2_on_exit EXIT

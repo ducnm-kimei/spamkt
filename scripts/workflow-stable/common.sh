@@ -56,6 +56,8 @@ cook2_die() {
 
 cook2_now() { date -u +%FT%TZ; }
 
+# shellcheck source=scripts/cook2-lib.sh
+. "$COOK2_HELPERS/../cook2-lib.sh"   # cook_lock / cook_unlock
 # Files and lock dirs removed when the helper exits (cook2_mark_running, cook2_single share one EXIT trap).
 COOK2_EXIT_FILES=()
 cook2_on_exit() { [ "${#COOK2_EXIT_FILES[@]}" -gt 0 ] && rm -rf "${COOK2_EXIT_FILES[@]}"; return 0; }
@@ -68,21 +70,16 @@ cook2_mark_running() {
 # after a rotation while the old run still works, two sessions) would start a second implementer on the same worktree and pay
 # twice. The second caller gets exit 75 at once and must wait for the running one (its pid and phase are printed).
 cook2_single() { # $1 lock name, $2 what (shown to a second caller), $3 lock directory (default: this target's, per worktree)
-  local d="${3:-$COOK2_ROOT/.cook2/$COOK2_SPRINT}/lock-$1" pid
-  mkdir -p "$(dirname "$d")" || exit 75
-  if ! mkdir "$d" 2>/dev/null; then
-    pid=$(cat "$d/pid" 2>/dev/null)
-    if [ -z "$pid" ]; then sleep 2; pid=$(cat "$d/pid" 2>/dev/null); fi
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      echo "cook2: $1 đang chạy (pid $pid: $(cat "$d/what" 2>/dev/null)). KHÔNG chạy lần hai: chờ tiến trình đó xong (kill -0 $pid) rồi đọc kết quả của nó." >&2
-      exit 75
-    fi
-    # move the dead lock aside under a unique name: two callers that both saw it dead cannot remove each other's new lock
-    mv "$d" "$d.dead.$$" 2>/dev/null && rm -rf "$d.dead.$$"
-    mkdir "$d" 2>/dev/null || { echo "cook2: $1 vừa được tiến trình khác giữ; không chạy lần hai" >&2; exit 75; }
-  fi
-  echo $$ > "$d/pid"; printf '%s %s\n' "${2:-}" "$(cook2_now)" > "$d/what"
-  COOK2_EXIT_FILES+=("$d"); trap cook2_on_exit EXIT
+  local d="${3:-$COOK2_ROOT/.cook2/$COOK2_SPRINT}/lock-$1" pid rc
+  pid=$(cook_lock "$d"); rc=$?
+  case $rc in
+    0) ;;
+    1) echo "cook2: $1 đang chạy (pid ${pid:-?}: $(cat "$d.what" 2>/dev/null)). KHÔNG chạy lần hai: chờ tiến trình đó xong (kill -0 ${pid:-?}) rồi đọc kết quả của nó." >&2
+       exit 75 ;;
+    *) echo "cook2: không tạo được khóa $d" >&2; exit 2 ;;
+  esac
+  printf '%s %s\n' "${2:-}" "$(cook2_now)" > "$d.what"
+  COOK2_EXIT_FILES+=("$d" "$d.what"); trap cook2_on_exit EXIT
 }
 
 cook2_dir() {

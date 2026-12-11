@@ -781,6 +781,7 @@ class PhaseSingleRun(unittest.TestCase):
         start = lines.index("# Files and lock dirs removed"); end = lines.index("\n}\n", lines.index("cook2_single()")) + 3
         script = f"""set -u
 COOK2_ROOT={tmp.name}; COOK2_SPRINT=S9
+. '{ROOT}/scripts/cook2-lib.sh'
 cook2_now() {{ echo now; }}
 {lines[start:end]}
 {pre}
@@ -793,7 +794,7 @@ echo got-it
         r, root = self.run_single()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("got-it", r.stdout)
-        self.assertFalse(os.path.exists(os.path.join(root, ".cook2/S9/lock-phase-S9-01")))
+        self.assertFalse(os.path.lexists(os.path.join(root, ".cook2/S9/lock-phase-S9-01")))
 
     def test_second_caller_exits_75_without_running(self):
         pre = 'mkdir -p "$COOK2_ROOT/.cook2/S9/lock-phase-S9-01"; sleep 30 & echo $! > "$COOK2_ROOT/.cook2/S9/lock-phase-S9-01/pid"; trap "kill $! 2>/dev/null" EXIT'
@@ -831,8 +832,8 @@ class GateSingleRun(unittest.TestCase):
     def run_block(self, main, tail):
         src = open(os.path.join(ROOT, "scripts/workflow-stable/sprint-gate-run.sh")).read()
         i = src.index("# ONE SPRINT GATE RUN AT A TIME")
-        end = src.index('echo $$ > "$RUNLOCK/pid"', i) + len('echo $$ > "$RUNLOCK/pid"')
-        script = f"cook_main() {{ echo {main}; }}\nSPRINT=S9\n{src[i:end]}\n{tail}\n"
+        end = src.index("\nfi\n", src.index("sprint-gate.sh). KHÔNG", i)) + 4
+        script = f". '{ROOT}/scripts/cook2-lib.sh'\ncook_main() {{ echo {main}; }}\nSPRINT=S9\n{src[i:end]}\n{tail}\n"
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
 
     def test_sprint_gate_run_refuses_while_the_gate_runs(self):
@@ -846,6 +847,27 @@ class GateSingleRun(unittest.TestCase):
         self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
         self.assertNotIn("ran", r.stdout)
 
+    def test_two_callers_never_both_hold_the_lock(self):
+        # 150 rounds of two callers racing for a lock left by a dead process: never both inside (review of #1728)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = os.path.join(tmp.name, "out")
+        script = f""". '{ROOT}/scripts/cook2-lib.sh'
+L={tmp.name}/lock
+one() {{ bash -c ". '{ROOT}/scripts/cook2-lib.sh'; if cook_lock $L >/dev/null; then echo in >> $1; sleep 0.05; cook_unlock $L; fi"; }}
+for r in $(seq 1 150); do
+  ln -sfn 99999999 $L; : > {out}.$r
+  one {out}.$r & one {out}.$r & wait
+  echo "$(grep -c in {out}.$r)" >> {out}
+done
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=240)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        counts = open(out).read().split()
+        self.assertEqual(len(counts), 150)
+        self.assertNotIn("2", counts)
+        self.assertIn("1", counts)
+
     def test_sprint_gate_run_takes_over_a_dead_lock(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -854,7 +876,7 @@ class GateSingleRun(unittest.TestCase):
         os.makedirs(lock)
         with open(os.path.join(lock, "pid"), "w") as f:
             f.write("99999999")
-        r = self.run_block(main, 'echo "$(cat "$RUNLOCK/pid") me=$$"')
+        r = self.run_block(main, 'echo "$(cook_lock_pid "$RUNLOCK") me=$$"')
         self.assertEqual(r.returncode, 0, r.stderr)
         got, me = r.stdout.split(" me=")
         self.assertEqual(got.strip(), me.strip())
