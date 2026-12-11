@@ -176,9 +176,10 @@ BEGIN
 			OR position('"customer.portal_invite":"all"' IN line) = 0 OR position('"customer.package":"all"' IN line) = 0) THEN
 			RAISE EXCEPTION 'owner template lacks customer-app all grants';
 		END IF;
+		-- S15-06a (migration 0095, ADR 0003 M6 / A12): the manager's customer actions moved to all.
 		IF line ~ '^\s*"manager":' AND (position('"portal.settings":"branch"' IN line) = 0
-			OR position('"customer.portal_invite":"branch"' IN line) = 0 OR position('"customer.package":"branch"' IN line) = 0) THEN
-			RAISE EXCEPTION 'manager template lacks customer-app branch grants';
+			OR position('"customer.portal_invite":"all"' IN line) = 0 OR position('"customer.package":"all"' IN line) = 0) THEN
+			RAISE EXCEPTION 'manager template lacks customer-app grants (portal.settings branch, customer actions all)';
 		END IF;
 		IF line ~ '^\s*"sale":' AND (position('"customer.portal_invite":"assigned"' IN line) = 0
 			OR position('"customer.package":"assigned"' IN line) = 0 OR position('portal.settings' IN line) > 0) THEN

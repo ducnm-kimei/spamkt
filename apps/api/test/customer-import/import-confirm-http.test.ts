@@ -108,13 +108,18 @@ async function preview(who: Who = 'owner') {
   expect(reply.status, reply.text).toBe(201);
   return JSON.parse(reply.text) as { id: string };
 }
-async function grant(userId: string, permission: Permission, branchId: string | null) {
+async function grant(
+  userId: string,
+  permission: Permission,
+  branchId: string | null,
+  scope: 'all' | 'branch' = 'branch',
+) {
   const roleId = uuidv7();
   await withTenant(w.ta, async (tx) => {
     await tx.insert(roles).values({ id: roleId, tenantId: w.ta, name: `Import ${roleId}` });
     await tx
       .insert(rolePermissions)
-      .values({ tenantId: w.ta, roleId, permissionKey: permission, scope: 'branch' });
+      .values({ tenantId: w.ta, roleId, permissionKey: permission, scope });
     await tx.insert(userBranchRoles).values({ tenantId: w.ta, userId, roleId, branchId });
   });
   return roleId;
@@ -138,7 +143,8 @@ async function insertConfirmed(status: 'running' | 'failed', confirmedAt = 'now(
 beforeAll(async () => {
   w = await buildProfileWorld(`customer-import-confirm-${label}`);
   importerB = await signedIn(w.ta, `Importer ${label}`);
-  importerRole = await grant(importerB.userId, 'customer.import', w.B);
+  // S15-06a (ADR 0003 M6): customer.import is usable only at all.
+  importerRole = await grant(importerB.userId, 'customer.import', null, 'all');
   await w.server.app.get(PermissionCache).invalidate(w.ta, [importerB.userId]);
 }, 60_000);
 afterAll(async () => {
@@ -216,16 +222,28 @@ describe('customer import status and confirmation', () => {
     expect((await call('ownerT2', 'POST', `/customers/imports/${id}/confirm`)).status).toBe(404);
   });
 
-  it('returns 404 when the creator no longer covers an imported branch or the id is malformed', async () => {
+  it('403 when the creator’s grant moved from all to branch after the preview; 404 when malformed', async () => {
+    // S15-06a (ADR 0003 M6): customer.import at branch counts as not granted.
     const { id } = await preview(importerB);
-    await asOwnerTenant(w.ta, (client) =>
-      client.query('UPDATE user_branch_roles SET branch_id = $1 WHERE role_id = $2', [
-        w.C,
+    await asOwnerTenant(w.ta, async (client) => {
+      await client.query(
+        "UPDATE role_permissions SET scope = 'branch' WHERE role_id = $1 AND permission_key = 'customer.import'",
+        [importerRole],
+      );
+      await client.query('UPDATE user_branch_roles SET branch_id = $1 WHERE role_id = $2', [
+        w.B,
         importerRole,
-      ]),
-    );
+      ]);
+    });
     await w.server.app.get(PermissionCache).invalidate(w.ta, [importerB.userId]);
-    expect((await call(importerB, 'POST', `/customers/imports/${id}/confirm`)).status).toBe(404);
+    const denied = await call(importerB, 'POST', `/customers/imports/${id}/confirm`);
+    expect(denied.status).toBe(403);
+    expect(problem(denied).code).toBe('PERMISSION_DENIED');
+    const [row] = await rowsIn<{ status: string }>(
+      w.ta,
+      sql`SELECT status FROM customer_imports WHERE id = ${id}`,
+    );
+    expect(row?.status).toBe('previewed');
     expect((await call('owner', 'GET', '/customers/imports/not-a-uuid')).status).toBe(404);
     expect((await call('owner', 'POST', '/customers/imports/not-a-uuid/confirm')).status).toBe(404);
   });

@@ -155,7 +155,7 @@ const statusOf = (conversationId: string) =>
 beforeAll(async () => {
   ta = await createTestTenant(`Msgs A ${uuidv7()}`);
   tb = await createTestTenant(`Msgs B ${uuidv7()}`);
-  const names = ['owner', 'manager', 'sale', 'custom', 'ownerB'];
+  const names = ['owner', 'manager', 'sale', 'custom', 'phoneB', 'ownerB'];
   actors = Object.fromEntries(
     await Promise.all(
       names.map(async (name) => [
@@ -177,6 +177,7 @@ beforeAll(async () => {
         ['manager', q1],
         ['sale', q1],
         ['custom', q1],
+        ['phoneB', q1],
       ],
     ],
     [tb, [['ownerB', null]]],
@@ -184,6 +185,9 @@ beforeAll(async () => {
     await withTenant(tenantId, async (tx) => {
       const roleIds = await seedSystemRoles(tx, tenantId);
       const customId = uuidv7();
+      // S15-06a: Quản lý holds customer.* at all (ADR 0003 M6), so the branch-scoped phone case
+      // (customer.phone.full at q1 only) is a custom role of its own.
+      const phoneBId = uuidv7();
       if (tenantId === ta) {
         customRoleId = customId;
         await tx.insert(roles).values({ id: customId, tenantId, name: `Msgs custom ${customId}` });
@@ -193,13 +197,27 @@ beforeAll(async () => {
           permissionKey: 'customer.view',
           scope: 'assigned',
         });
+        await tx.insert(roles).values({ id: phoneBId, tenantId, name: `Msgs phone ${phoneBId}` });
+        await tx.insert(rolePermissions).values(
+          (['chat.view', 'customer.view', 'customer.phone.full'] as const).map((permissionKey) => ({
+            tenantId,
+            roleId: phoneBId,
+            permissionKey,
+            scope: 'branch' as const,
+          })),
+        );
       }
       for (const [key, branchId] of roleRows) {
         const role = key === 'ownerB' ? 'owner' : key;
         await tx.insert(userBranchRoles).values({
           tenantId,
           userId: actors[key]!.userId,
-          roleId: role === 'custom' ? customId : roleIds[role as keyof typeof roleIds],
+          roleId:
+            role === 'custom'
+              ? customId
+              : role === 'phoneB'
+                ? phoneBId
+                : roleIds[role as keyof typeof roleIds],
           branchId,
         });
       }
@@ -289,12 +307,16 @@ describe('GET /conversations/:id/messages', () => {
     expect(sale.text).toEqual([MASKED_TEXT]);
     expect(sale.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
     expect(sale.reply.text).not.toContain(RAW_NAME);
-    // Manager: customer.phone.full on q1. The customer of c1 has primary branch q1: full; the
+    // phoneB: customer.phone.full on q1. The customer of c1 has primary branch q1: full; the
     // customer of c5 (a q1 thread) has primary branch q2: masked.
-    const inBranch = await view(c.c1, actors.manager!);
+    const inBranch = await view(c.c1, actors.phoneB!);
     expect(inBranch.text).toEqual([PHONE_TEXT]);
     expect(inBranch.items.every((item) => item.senderName === RAW_NAME)).toBe(true);
-    const outside = await view(c.c5, actors.manager!);
+    // S15-06a: the manager holds customer.phone.full at all, so c5 is full for it.
+    const managerOutside = await view(c.c5, actors.manager!);
+    expect(managerOutside.text).toEqual([PHONE_TEXT]);
+    expect(managerOutside.items.every((item) => item.senderName === RAW_NAME)).toBe(true);
+    const outside = await view(c.c5, actors.phoneB!);
     expect(outside.text).toEqual([MASKED_TEXT]);
     expect(outside.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
     expect(outside.reply.text).not.toContain(RAW_NAME);
@@ -327,9 +349,9 @@ describe('GET /conversations/:id/messages', () => {
       ['link', undefined, []],
     ]);
     expect(owner[2]).toMatchObject({ recalled: true, text: null });
-    // Manager on c5: masked (customer of another branch), so the address with a phone is gone.
-    const manager = await linksOf(actors.manager!);
-    expect(manager.map((m) => m.linkUrl)).toEqual([urls[0], undefined, undefined]);
+    // phoneB on c5: masked (customer of another branch), so the address with a phone is gone.
+    const phoneB = await linksOf(actors.phoneB!);
+    expect(phoneB.map((m) => m.linkUrl)).toEqual([urls[0], undefined, undefined]);
     expect(texts.at(-1)).not.toContain('0912345678');
   });
 
@@ -382,11 +404,9 @@ describe('GET /conversations/:id/messages', () => {
 
   it('an unmasked page writes one conversation.phone_viewed row; a masked page none', async () => {
     const before = { c1: (await phoneAudits(c.c1)).length, c5: (await phoneAudits(c.c5)).length };
-    // Masked: Sale on c1 (no customer.phone.full), manager on c5 (customer of another branch).
+    // Masked: Sale on c1 (no customer.phone.full), phoneB on c5 (customer of another branch).
     expect((await call('GET', `/conversations/${c.c1}/messages`, actors.sale!)).status).toBe(200);
-    expect((await call('GET', `/conversations/${c.c5}/messages`, actors.manager!)).status).toBe(
-      200,
-    );
+    expect((await call('GET', `/conversations/${c.c5}/messages`, actors.phoneB!)).status).toBe(200);
     expect(await phoneAudits(c.c1)).toHaveLength(before.c1);
     expect(await phoneAudits(c.c5)).toHaveLength(before.c5);
     // A refused page writes nothing either.

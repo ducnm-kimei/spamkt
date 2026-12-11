@@ -38,6 +38,9 @@ export type Key =
   | 'viewAll'
   | 'phoneOnly'
   | 'viewPhoneB'
+  /** S15-06a: a branch-scoped editor at B (customer.view + customer.edit branch), since Quản lý
+   * (mgrB) holds the customer permissions at all (ADR 0003 M6 / A12). */
+  | 'editB'
   | 'ownerT2';
 export const PHONE_B = '+84912345678';
 export const PHONE_SALE = '+84987654321';
@@ -100,6 +103,7 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
     'viewAll',
     'phoneOnly',
     'viewPhoneB',
+    'editB',
     'ownerT2',
   ];
   const entries: [Key, SignedIn][] = [];
@@ -129,6 +133,10 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
     phoneOnly: await customRole(ta, 'Phone only', [['customer.phone.full', 'all']]),
     viewPhoneB: await customRole(ta, 'View all', [['customer.view', 'all']]),
     viewPhoneB2: await customRole(ta, 'Phone B', [['customer.phone.full', 'branch']]),
+    editB: await customRole(ta, 'Edit B', [
+      ['customer.view', 'branch'],
+      ['customer.edit', 'branch'],
+    ]),
   };
   const account = async (branchId: string) => {
     const made = await withTenant(ta, (tx) =>
@@ -161,6 +169,7 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
       ['phoneOnly', custom.phoneOnly, null],
       ['viewPhoneB', custom.viewPhoneB, null],
       ['viewPhoneB', custom.viewPhoneB2, B],
+      ['editB', custom.editB, B],
     ];
     for (const [key, roleId, branchId] of assignments)
       await tx

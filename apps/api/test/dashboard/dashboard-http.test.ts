@@ -332,14 +332,14 @@ describe('dashboard HTTP', () => {
     expect(cards.unansweredChats).toMatchObject({ awaiting: 4, overdueSla: 2 });
   });
 
-  it('manager of branch A: only branch A is counted', async () => {
+  it('manager of branch A: only branch A is counted (customers: the whole tenant)', async () => {
     const f = await fixture();
     const { cards } = await f.parsed(f.manager.token);
     expect(cards).toMatchObject({
       appointmentsToday: 1,
       appointmentsPending: 1,
       timeOffPending: 1,
-      newCustomers7d: 1,
+      newCustomers7d: 2, // S15-06a (ADR 0003 M6): Quản lý holds customer.view at all
       zaloAlerts: 1,
       unacknowledged: 0,
     });

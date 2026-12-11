@@ -144,7 +144,7 @@ export const CUSTOMER_SETTINGS_ROUTES: ReadonlySet<string> = new Set([
 
 /** S7-14c/d: the import routes (customer.import, permissions.md §2) read or write no customer the
  * matrix model reaches: a whole-file upload whose rows name their branch. Their four cases (no
- * customer.import 403, all 201, branch scope as branch_invalid, the other tenant untouched) are in
+ * customer.import 403, all 201, branch scope 403 (S15-06a), the other tenant untouched) are in
  * test/customer-import/import-preview-http.test.ts and the generic permission matrix; the customer
  * matrix checks they still declare customer.import. */
 export const CUSTOMER_IMPORT_ROUTES: ReadonlySet<string> = new Set([

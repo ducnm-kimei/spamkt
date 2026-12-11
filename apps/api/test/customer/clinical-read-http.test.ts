@@ -208,7 +208,8 @@ describe('GET /customers/:id/clinical access', () => {
     const before = await allViewAudits();
     const misses = [
       await clinical('ktvB', w.k.kC),
-      await clinical('mgrB', w.k.kC),
+      // S15-06a: mgrB reads kC now (customer.view all); ktvB on another unassigned customer is out.
+      await clinical('ktvB', w.k.kSale),
       await clinical('owner', w.k.kForeign),
       await clinical('ownerT2', w.k.kB),
       await clinical('owner', 'not-a-uuid'),
@@ -232,6 +233,27 @@ describe('consent', () => {
     for (const reply of [await clinical('owner', w.k.kC), await notesPage('doctor', w.k.kC)])
       expect(codeOf(reply)).toBe('409 CONSENT_REQUIRED');
     expect(await viewAudits(w.k.kC)).toHaveLength(0);
+  });
+
+  // S15-06a (ADR 0003 M6 / A12): Quản lý of B holds customer.clinical.view at all, so a customer of
+  // branch C is in scope: the consent gate and the per-read audit still apply.
+  it('mgrB on a customer of branch C: 409 without a consent, no audit row', async () => {
+    const before = await allViewAudits();
+    expect(codeOf(await clinical('mgrB', w.k.kC))).toBe('409 CONSENT_REQUIRED');
+    expect(codeOf(await notesPage('mgrB', w.k.kC))).toBe('409 CONSENT_REQUIRED');
+    expect(await viewAudits(w.k.kC)).toHaveLength(0);
+    expect(await allViewAudits()).toBe(before);
+  });
+
+  it('mgrB on a customer of branch C with a consent: 200 and exactly one audit row', async () => {
+    const id = await freshCustomer(w.C);
+    await consent(id, 'granted');
+    await seedProfile(id, 'MGR');
+    const got = await view(await clinical('mgrB', id));
+    expect(got.profile?.skinCondition).toBe(`${MARK}SKIN-MGR`);
+    const rows = await viewAudits(id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.actorId).toBe(w.actors.mgrB.userId);
   });
 
   it('a withdrawal after a grant: 409, no new audit row, the data kept', async () => {

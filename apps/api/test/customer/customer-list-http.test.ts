@@ -208,14 +208,16 @@ afterAll(async () => {
 describe('GET /customers', () => {
   it('four permission cases: all, primary branch, any assignment, doctor and tenant isolation', async () => {
     expect(await ids('owner')).toEqual([...liveIds].sort());
-    expect(await ids('mgrB')).toEqual([kB, kDisplay, kNumber].sort());
+    // S15-06a (ADR 0003 M6): Quản lý holds customer.view at all, so every customer of the tenant.
+    expect(await ids('mgrB')).toEqual([...liveIds].sort());
     expect(await ids('saleB')).toEqual([kB, kSale].sort());
     expect(await ids('doctor')).toEqual([...liveIds].sort());
     expect(await ids('ktvB')).toEqual([kB]);
     const denied = await call('custom');
     expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
     expect(denied.text).not.toContain('Hồng');
-    expect(await ids('mgrB', `branchIds=${C}`)).toEqual([]);
+    expect(await ids('mgrB', `branchIds=${C}`)).toEqual([kC, kSale].sort());
+    expect(await ids('mgrB')).not.toContain(kForeign);
     expect(await ids('saleB', `branchIds=${B}`)).toEqual([kB]);
     expect(await ids('ownerT2')).toEqual([kForeign]);
     expect(await ids('owner')).not.toContain(kForeign);

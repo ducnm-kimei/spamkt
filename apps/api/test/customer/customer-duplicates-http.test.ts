@@ -89,13 +89,17 @@ describe('GET /customers/duplicates access', () => {
     const owner = await pairs('owner');
     for (const p of [P(w.k.kB, w.k.kC), P(w.k.kB, kB2), P(s1, s2), P(o1, s3)])
       expect(owner).toContain(p);
+    // S15-06a: mgrB (Quản lý) holds customer.view at all; editB is the branch-scoped viewer.
     const mgrB = await pairs('mgrB');
-    for (const p of [P(w.k.kB, kB2), P(s1, s2), P(o1, s3)]) expect(mgrB).toContain(p);
-    expect(mgrB).not.toContain(P(w.k.kB, w.k.kC)); // kC is branch C: one side only
+    for (const p of [P(w.k.kB, w.k.kC), P(w.k.kB, kB2), P(s1, s2), P(o1, s3)])
+      expect(mgrB).toContain(p);
+    const editB = await pairs('editB');
+    for (const p of [P(w.k.kB, kB2), P(s1, s2), P(o1, s3)]) expect(editB).toContain(p);
+    expect(editB).not.toContain(P(w.k.kB, w.k.kC)); // kC is branch C: one side only
     const saleB = await pairs('saleB');
     expect(saleB).toContain(P(s1, s2));
     for (const p of [P(o1, s3), P(w.k.kB, kB2), P(w.k.kB, w.k.kC)]) expect(saleB).not.toContain(p);
-    expect(await pairs('mgrB', `?customerId=${w.k.kC}`)).toEqual([]);
+    expect(await pairs('editB', `?customerId=${w.k.kC}`)).toEqual([]);
   });
 
   it('403 PERMISSION_DENIED without customer.view', async () => {

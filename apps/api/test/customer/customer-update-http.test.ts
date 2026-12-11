@@ -100,7 +100,7 @@ describe('PATCH /customers/:id', () => {
     }
     expect(await stored(w.k.kB)).toEqual(kB);
     const misses = [
-      await patch('mgrB', w.k.kC, { version: 1, tier: 'vip' }),
+      await patch('editB', w.k.kC, { version: 1, tier: 'vip' }),
       await patch('saleB', w.k.kB, { version: kB.version, tier: 'loyal' }),
       await patch('saleB', w.k.kC, { version: 1, tier: 'vip' }),
       await patch('owner', w.k.kForeign, { version: 1, tier: 'vip' }),

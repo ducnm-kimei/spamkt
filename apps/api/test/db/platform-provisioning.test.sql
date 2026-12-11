@@ -166,8 +166,9 @@ BEGIN
 		SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
 		  FROM roles r JOIN role_permissions p ON p.tenant_id = r.tenant_id AND p.role_id = r.id
 		  WHERE p.permission_key = who;
+		-- S15-06a (ADR 0003 M6 / A12): Quản lý holds the customer actions at all.
 		IF got IS DISTINCT FROM (CASE who WHEN 'portal.settings' THEN 'manager=branch,owner=all'
-			ELSE 'manager=branch,owner=all,sale=assigned' END) THEN
+			ELSE 'manager=all,owner=all,sale=assigned' END) THEN
 			RAISE EXCEPTION 'success: % grants %', who, got;
 		END IF;
 	END LOOP;

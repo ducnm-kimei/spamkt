@@ -146,8 +146,8 @@ describe('POST /customers/:id/merge access', () => {
     const before = await snapshot();
     const misses = [];
     for (const [key, keptId, mergedId] of [
-      ['mgrB', crossBranch.k, crossBranch.m],
-      ['mgrB', crossBranch.m, crossBranch.k],
+      ['editB', crossBranch.k, crossBranch.m],
+      ['editB', crossBranch.m, crossBranch.k],
       ['saleB', saleOwn, other],
       ['saleB', other, saleOwn],
       ['owner', local.k, w.k.kForeign],
@@ -276,9 +276,15 @@ describe('POST /customers/:id/merge evidence and branches', () => {
     const { k, m } = await pair();
     await conversation(m, 'C');
     const before = await snapshot();
-    expect(codeOf(await merge('mgrB', k, m))).toBe('422 MERGE_CROSS_BRANCH');
+    expect(codeOf(await merge('editB', k, m))).toBe('422 MERGE_CROSS_BRANCH');
     expect(await snapshot()).toEqual(before);
     const reply = await merge('owner', k, m);
+    expect(reply.status, reply.text).toBe(200);
+    expect(await mergedInto(m)).toBe(k);
+  });
+  it('S15-06a: mgrB (customer.edit at all) merges a pair spanning branches B and C', async () => {
+    const { k, m } = await pair('owner', [w.B, w.C]);
+    const reply = await merge('mgrB', k, m);
     expect(reply.status, reply.text).toBe(200);
     expect(await mergedInto(m)).toBe(k);
   });
@@ -356,7 +362,7 @@ it('one customer.merged audit row and one outbox event per merge, ids only; none
   expect(codeOf(await merge('owner', refused.k, refused.m, { keptVersion: 9 }))).toBe(
     '409 VERSION_CONFLICT',
   );
-  expect(codeOf(await merge('mgrB', crossBranch.k, crossBranch.m))).toBe('404 NOT_FOUND');
+  expect(codeOf(await merge('editB', crossBranch.k, crossBranch.m))).toBe('404 NOT_FOUND');
   expect(codeOf(await merge('doctor', refused.k, refused.m))).toBe('403 PERMISSION_DENIED');
   expect(await countOf([refused.k, refused.m, lone1, lone2, crossBranch.k, crossBranch.m])).toBe(0);
 

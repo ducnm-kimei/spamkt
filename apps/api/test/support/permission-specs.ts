@@ -509,8 +509,9 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   // S7-14c: customer.import (tenant level, no customer target). The template answers every holder;
   // the matrix sends JSON, so a holder of the preview gets 422 content_type before the file is read
-  // (and before the daily limit). Real .xlsx files, branch scope (branch_invalid), revocation and
-  // the other tenant: test/customer-import/import-preview-http.test.ts.
+  // (and before the daily limit). Real .xlsx files, branch scope (403: usable only at all, S15-06a,
+  // ADR 0003 M6), revocation and the other tenant: test/customer-import/import-preview-http.test.ts.
+  // The matrix sends no file and system roles are unchanged (only the owner holds it, at all).
   'GET /customers/imports/template': { kind: 'none' },
   'POST /customers/imports': {
     kind: 'none',

@@ -666,6 +666,13 @@
       "when": 1794240000015,
       "tag": "0094_s15_booking_link_conversation_fk",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1794240000016,
+      "tag": "0095_s15_customer_scope_manager",
+      "breakpoints": true
     }
   ]
 }

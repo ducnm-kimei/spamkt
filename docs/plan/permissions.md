@@ -24,15 +24,15 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `user.manage`, `role.manage` | all | branch (không vượt quyền mình) | — | — | — |
 | `channel.connect` (kết nối/QR/gỡ Zalo; chỉ role hệ thống) | all | branch (kết nối, quét lại trong cơ sở được gán; không gỡ Zalo dùng chung, không sửa danh sách Zalo) | — | — | — |
 | `channel.view` (xem sức khỏe kết nối Zalo) | all | branch | — | — | — |
-| `customer.view` | all | branch | all | assigned | assigned |
-| `customer.edit` | all | branch | — | assigned | — |
-| `customer.clinical.view` (da/sức khỏe) | all | branch | all | — | assigned |
-| `customer.clinical.note` | all | branch | all | — | assigned (ghi chú buổi làm) |
-| `customer.phone.full` | all | branch | — | — (mặc định tắt) | — (mặc định tắt) |
+| `customer.view` | all | all | all | assigned | assigned |
+| `customer.edit` | all | all | — | assigned | — |
+| `customer.clinical.view` (da/sức khỏe) | all | all | all | — | assigned |
+| `customer.clinical.note` | all | all | all | — | assigned (ghi chú buổi làm) |
+| `customer.phone.full` | all | all | — | — (mặc định tắt) | — (mặc định tắt) |
 | `customer.import` (nhập khách từ Excel; Q-66) | all | — (mặc định tắt) | — | — | — |
 | `customer.export` | all | — (mặc định tắt) | — | — | — |
-| `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | branch | — | assigned | — |
-| `customer.package` (gói liệu trình, A4) | all | branch | — | assigned | — |
+| `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | all | — | assigned | — |
+| `customer.package` (gói liệu trình, A4) | all | all | — | assigned | — |
 | `conversation.delete` | all | — | — | — | — |
 | `appointment.approve` | all | branch | — | — | — |
 | `appointment.create` | all | branch | — | assigned (nháp) | — |
@@ -79,7 +79,9 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 
 Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 1/11/2026 (S1-14h): Quản lý được cấp `shift.register` ở `own` (phương án (a) của chủ dự án); nếu không, Quản lý gán KTV bị 403 ROLE_ESCALATION vì không được cấp quyền mình không có, và `own` là mức tối thiểu không leo thang. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7. Ngày 02/11/2026 (S2-02): thêm `chat.queue` (P-03 (a)): Chủ sở hữu `all`, Quản lý `branch` (để gán được Sale, như `shift.register`), Sale `branch`, Bác sỹ/KTV tắt; thêm `channel.view` (Q-24 (a)): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt, cấp được cho custom role (khác `channel.connect`). Tenant đã có nhận grant qua migration 0031. Ngày 09/11/2026 (S3-09a, Q-10): thêm `chat.recalled.view` (quyền nhạy cảm, phạm vi `branch`/`all`): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; cấp được cho custom role theo chống leo thang thường (`chat.view` không bao hàm quyền này, §6); custom role nhân bản trước đó không tự nhận. Tenant đã có nhận grant qua migration 0049. Ngày 15/11/2026 (S4-05a, Q-40 (1a)): thêm `booking.settings` (phạm vi `branch`/`all`): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; cấp được cho custom role theo chống leo thang thường; custom role nhân bản trước đó không tự nhận. Tenant đã có nhận grant qua migration 0058.
 
-Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`, Quản lý `branch`), `customer.portal_invite` và `customer.package` (Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`); tenant đã có nhận grant qua migration 0085; custom role không tự nhận; S15-06 đổi Quản lý sang `all` (A12).
+Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`, Quản lý `branch`), `customer.portal_invite` và `customer.package` (Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`); tenant đã có nhận grant qua migration 0085; custom role không tự nhận; S15-06 đã đổi Quản lý sang `all` (A12, migration 0095).
+
+Ngày 11/12/2026 (S15-06a, ADR 0003 M6 / A12 / M19): Quản lý giữ 7 quyền `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package` ở `all` (xem và phục vụ mọi khách của tenant; dữ liệu da/sức khỏe vẫn cần đồng ý và audit mỗi lần xem; SĐT đầy đủ vẫn audit). `customer.import`, `customer.export` vẫn tắt; `portal.settings`, `channel.connect` giữ `branch`. Tenant đã có nhận qua migration 0095 (dòng `branch` nâng lên `all`, dòng thiếu được thêm); custom role, kể cả bản nhân bản Quản lý, không đổi.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
@@ -420,7 +422,7 @@ Không phải lý do bỏ qua: hết khung giờ gửi, campaign tạm dừng, c
 
 Lịch phát sinh theo Q-63 (a): qua `booking_links.campaign_id`, được tạo trong **7 ngày từ `message_sent_at`**; báo cáo kèm số lịch `completed`. Không xuất người nhận (Q-65 (2a)). Không có route nhận SĐT, Zalo ID hay mã lần nhập làm đối tượng gửi hoặc segment.
 
-**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý tắt nhưng có thể được cấp `branch`; Sale/KTV/Bác sỹ tắt. Custom role được cấp `branch`/`all` chỉ trong quyền và phạm vi của người cấp, theo chống leo thang §6. **Quyền ở §2 cùng role template đã thêm ở S7-02c (migration 0074)**. Chỉ người tạo được xác nhận; API xác nhận kiểm người tạo còn `active` và quyền `customer.import` hiện tại phủ mọi cơ sở trong `branch_ids` (mất quyền chức năng → 403; ngoài phạm vi → 404). Mỗi lô nhập kiểm lại trong transaction của lô, đọc trực tiếp DB, không dùng cache: `confirmed_by` còn `active` và phạm vi `customer.import` hiện tại phủ mọi cơ sở trong `customer_imports.branch_ids`. Không đạt → `failed`, `failure_code = 'permission_revoked'`; giữ nguyên lô đã commit và không nhập thêm; audit `customer.imported` ghi cùng transaction đó. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập và trong `branch_ids` chụp lúc xem trước; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**. Tạm thời không giới hạn tổng số khách theo gói (chủ dự án chốt 28/11/2026; trần theo gói thêm sau, chỉ siết). Hạn mức ngày đếm lần xác nhận theo ngày `Asia/Ho_Chi_Minh`; thêm trần kỹ thuật 20 lần xem trước/ngày/tenant.
+**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý, Sale/KTV/Bác sỹ tắt. **Từ S15-06 (ADR 0003 M6, Q3), `customer.import` chỉ dùng được ở `all`; `branch` coi như không cấp:** xem trước và xác nhận trả 403 `PERMISSION_DENIED`, job lô dừng với `permission_revoked`. Custom role được cấp `branch`/`all` chỉ trong quyền và phạm vi của người cấp, theo chống leo thang §6. **Quyền ở §2 cùng role template đã thêm ở S7-02c (migration 0074)**. Chỉ người tạo được xác nhận; API xác nhận kiểm người tạo còn `active` và quyền `customer.import` hiện tại ở `all` (mất quyền hoặc chỉ còn `branch` → 403). Mỗi lô nhập kiểm lại trong transaction của lô, đọc trực tiếp DB, không dùng cache: `confirmed_by` còn `active` và `customer.import` hiện tại ở `all`. Không đạt → `failed`, `failure_code = 'permission_revoked'`; giữ nguyên lô đã commit và không nhập thêm; audit `customer.imported` ghi cùng transaction đó. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập và trong `branch_ids` chụp lúc xem trước; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**. Tạm thời không giới hạn tổng số khách theo gói (chủ dự án chốt 28/11/2026; trần theo gói thêm sau, chỉ siết). Hạn mức ngày đếm lần xác nhận theo ngày `Asia/Ho_Chi_Minh`; thêm trần kỹ thuật 20 lần xem trước/ngày/tenant.
 
 **3. Xuất và quyền trên file.** Phạm vi xuất là giao **`customer.view` ∩ `customer.export`**: áp đồng thời cả hai điều kiện SQL theo cơ sở chính của khách; khách đã gộp không xuất. Phạm vi được chụp lúc yêu cầu; tối đa **20.000 dòng**, **5 lần/ngày/người**. File `.xlsx` chỉ có SĐT che, mọi ô kiểu text; không có lựa chọn xuất SĐT đầy đủ.
 
@@ -599,8 +601,8 @@ Nguồn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 cậ
 | Quyền | Phạm vi | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV | Ghi chú |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `portal.settings` | `branch`, `all` | `all` | `branch` | — | — | — | toàn tenant cần `all`; công bố/liên hệ cơ sở cần phủ cơ sở; sender thêm kiểm Owner |
-| `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | cấp mã/QR tại quầy, thu hồi phiên; phủ khách như `customer.view`; không link đăng nhập |
-| `customer.package` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
+| `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | cấp mã/QR tại quầy, thu hồi phiên; phủ khách như `customer.view`; không link đăng nhập |
+| `customer.package` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
 
 Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (có sẵn). Khi triển khai grant được chốt: tenant cũ qua migration (mẫu `0078_s8_inventory_manage_grant.sql`), tenant mới qua `provision_tenant`; custom role không tự đổi; chống leo thang/xóa cache như §6. Không nới quyền platform/gateway.
 
@@ -656,13 +658,13 @@ Bảng dưới là **đích**; tới khi task ở cột Đổi ở merge, §2 v�
 | `chat.recalled.view` | all | branch | — | — | — | S15-04 | như `chat.view` |
 | `channel.connect` | all | **branch** | — | — | — | S15-03 (đã áp dụng) | chỉ role hệ thống, phạm vi hợp lệ `branch`, `all`; danh sách/mặc định chỉ `all` (M9) |
 | `channel.view` | all | branch | — | — | — | S15-03 | tài khoản trong danh sách cơ sở (M4) |
-| `customer.view` | all | **all** | all | assigned | assigned | S15-06 | `branch` (custom role) theo M6 |
-| `customer.edit` | all | **all** | — | assigned | — | S15-06 | như trên |
-| `customer.clinical.view` | all | **all** | all | — | assigned | S15-06 | vẫn cần đồng ý + audit mỗi lần xem |
-| `customer.clinical.note` | all | **all** | all | — | assigned | S15-06 | như trên |
-| `customer.phone.full` | all | **all** | — | — | — | S15-06 | SĐT đầy đủ, vẫn audit theo quy tắc hiện có |
-| `customer.portal_invite`, `customer.package` | all | **all** | — | assigned | — | S15-06 | diễn giải A12 |
-| `customer.import` | all | — | — | — | — | S15-06 | `branch` không hiệu lực (Q3) |
+| `customer.view` | all | **all** | all | assigned | assigned | S15-06 (đã áp dụng, 0095) | `branch` (custom role) theo M6 |
+| `customer.edit` | all | **all** | — | assigned | — | S15-06 (đã áp dụng, 0095) | như trên |
+| `customer.clinical.view` | all | **all** | all | — | assigned | S15-06 (đã áp dụng, 0095) | vẫn cần đồng ý + audit mỗi lần xem |
+| `customer.clinical.note` | all | **all** | all | — | assigned | S15-06 (đã áp dụng, 0095) | như trên |
+| `customer.phone.full` | all | **all** | — | — | — | S15-06 (đã áp dụng, 0095) | SĐT đầy đủ, vẫn audit theo quy tắc hiện có |
+| `customer.portal_invite`, `customer.package` | all | **all** | — | assigned | — | S15-06 (đã áp dụng, 0095) | diễn giải A12 |
+| `customer.import` | all | — | — | — | — | S15-06 (đã áp dụng, 0095) | `branch` không hiệu lực (Q3) |
 | `customer.export` | all | — | — | — | — | S15-06 | `branch` lọc dòng theo M6 |
 | `portal.settings` | all | branch | — | — | — | không đổi | A12 giữ `branch` |
 | `appointment.view`, `appointment.create`, `appointment.approve` | như §2 | như §2 | như §2 | như §2 | như §2 | không đổi | `branch` = nơi diễn ra lịch (M7) |
