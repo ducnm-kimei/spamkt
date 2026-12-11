@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
   BOOKING_LINK_ERROR_CODES,
+  bookingLinkBranchesResponseSchema,
   bookingLinkMessageText,
   bookingLinkResponseSchema,
   createBookingLinkBodySchema,
@@ -10,7 +11,7 @@ import {
 } from '@spamkt/shared';
 import { and, eq, sql } from 'drizzle-orm';
 import { conversations, customers } from '../../db/schema/index.js';
-import { sqlStateOf, withTenant } from '../../platform/db/index.js';
+import { sqlStateOf, type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
@@ -23,79 +24,50 @@ import {
 import { queueOutboundMessage } from '../chat/send/outbound.repository.js';
 import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
 import { scopedNotFound, verifiedScope } from '../rbac/scope-sql.js';
-import { branchCovered, effectiveOf, isUuid, requireAny } from './booking-access.js';
+import { effectiveOf, isUuid, requireAny } from './booking-access.js';
 import * as repo from './booking-link.repository.js';
+
+type Actor = { tenantId: string; userId: string };
 
 @Injectable()
 export class BookingLinkService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
-  async create(
-    actor: { tenantId: string; userId: string },
-    id: string,
-    raw: unknown,
-    origin: string,
-    context?: AuditContext,
-  ) {
+  /** ADR 0003 M10: the branches the caller may put on a booking link from this conversation. */
+  async branches(actor: Actor, id: string) {
+    if (!isUuid(id)) throw scopedNotFound();
+    const conversationId = id.toLowerCase();
+    return withTenant(actor.tenantId, async (tx) => {
+      const { target, createScope } = await this.target(tx, actor.userId, conversationId);
+      const branches = await repo.choosableBranches(
+        tx,
+        actor.userId,
+        createScope,
+        target.accountId,
+      );
+      if (!branches.length) throw scopedNotFound();
+      return bookingLinkBranchesResponseSchema.parse({ branches });
+    });
+  }
+  async create(actor: Actor, id: string, raw: unknown, origin: string, context?: AuditContext) {
     if (!isUuid(id)) throw scopedNotFound();
     const conversationId = id.toLowerCase();
     const attempt = () =>
       withTenant(actor.tenantId, async (tx) => {
         const { tenantId, userId } = actor;
-        const p = await effectiveOf(tx, userId);
-        requireAny(p, ['appointment.create']);
-        requireAny(p, ['chat.send']);
-        requireAny(p, ['customer.view']);
-        const body = createBookingLinkBodySchema.safeParse(raw);
-        if (!body.success) throw new AppException(400, 'BAD_REQUEST');
-        const externalMessageId = body.data.externalMessageId.toLowerCase();
-        const access = {
-          userId,
-          send: verifiedScope(scopeOf(p, 'chat.send')!),
-          queueReach: queueReachOf(p),
-        };
-        const [target] = await tx
-          .select({
-            id: conversations.id,
-            customerId: conversations.customerId,
-            branchId: conversations.branchId,
-            threadType: conversations.threadType,
-            accountId: conversations.channelAccountId,
-          })
-          .from(conversations)
-          .where(
-            and(
-              eq(conversations.id, conversationId),
-              conversationScopeWhere(conversationAccessOf(p, userId)),
-              sendScopeWhere(access),
-            ),
-          )
-          .limit(1);
-        if (!target) throw scopedNotFound();
-        if (target.threadType !== 'user' || target.customerId === null)
-          throw new AppException(422, BOOKING_LINK_ERROR_CODES.BOOKING_LINK_NOT_ALLOWED);
-        const createScope = scopeOf(p, 'appointment.create')!;
-        const covered = await branchCovered(
+        const { target, access, createScope } = await this.target(
           tx,
           userId,
-          { isOwner: false, permissions: { 'appointment.create': createScope } },
-          target.branchId,
-          true,
+          conversationId,
+          () => {
+            const body = createBookingLinkBodySchema.safeParse(raw);
+            if (!body.success) throw new AppException(400, 'BAD_REQUEST');
+            return body.data;
+          },
         );
-        if (!covered) throw scopedNotFound();
-        const customerAccess = customerAccessOf(p, userId);
-        const customer = await tx
-          .select({ id: customers.id })
-          .from(customers)
-          .where(
-            and(
-              eq(customers.id, target.customerId),
-              notMerged,
-              customerScopeWhere(customerAccess),
-              customerScopeWhere({ ...customerAccess, view: createScope }),
-            ),
-          )
-          .limit(1);
-        if (!customer.length) throw scopedNotFound();
+        const externalMessageId = target.body.externalMessageId.toLowerCase();
+        const choices = await repo.choosableBranches(tx, userId, createScope, target.accountId);
+        if (!choices.length) throw scopedNotFound();
+        // A retry returns its first link whichever branch it names now (or none).
         const prior = await repo.replay(
           tx,
           tenantId,
@@ -105,6 +77,11 @@ export class BookingLinkService {
           target.accountId,
         );
         if (prior) return bookingLinkResponseSchema.parse(prior);
+        const wanted = target.body.branchId?.toLowerCase();
+        if (wanted === undefined && choices.length > 1)
+          throw new AppException(422, BOOKING_LINK_ERROR_CODES.BOOKING_LINK_BRANCH_REQUIRED);
+        const branch = wanted === undefined ? choices[0] : choices.find((c) => c.id === wanted);
+        if (!branch) throw scopedNotFound();
         const settings = (
           await tx.execute<{ settings: unknown }>(
             sql`SELECT settings FROM tenants WHERE id=${tenantId}`,
@@ -113,14 +90,10 @@ export class BookingLinkService {
         if (!effectiveBookingSettings(settings).publicEnabled)
           throw new AppException(409, 'BOOKING_DISABLED');
         const made = await repo.createLink(tx, tenantId, userId, {
-          ...target,
+          id: conversationId,
           customerId: target.customerId,
+          branchId: branch.id,
         });
-        const branch = (
-          await tx.execute<{ name: string }>(
-            sql`SELECT name FROM branches WHERE id=${target.branchId}`,
-          )
-        ).rows[0]!;
         const text = bookingLinkMessageText(branch.name, publicBookingUrl(origin, made.token));
         const sent = await queueOutboundMessage(
           tx,
@@ -132,7 +105,7 @@ export class BookingLinkService {
           action: 'booking_link.created',
           actor: { kind: 'user', id: userId },
           objectId: made.link.id,
-          after: { conversationId, branchId: target.branchId, revokedLinkIds: made.revokedLinkIds },
+          after: { conversationId, branchId: branch.id, revokedLinkIds: made.revokedLinkIds },
           ...(context ? { context } : {}),
         });
         return bookingLinkResponseSchema.parse({
@@ -153,5 +126,63 @@ export class BookingLinkService {
       if (sqlStateOf(error) !== '23505') throw error;
       return attempt().catch(mapConflict);
     });
+  }
+  /** Permission gates, then the one-to-one conversation and its customer within scope. `parse`
+   * runs between the gates and the lookup (400 only after 403, before any 404). */
+  private async target<B = undefined>(
+    tx: Tx,
+    userId: string,
+    conversationId: string,
+    parse?: () => B,
+  ) {
+    const p = await effectiveOf(tx, userId);
+    requireAny(p, ['appointment.create']);
+    requireAny(p, ['chat.send']);
+    requireAny(p, ['customer.view']);
+    const body = parse?.() as B;
+    const access = {
+      userId,
+      send: verifiedScope(scopeOf(p, 'chat.send')!),
+      queueReach: queueReachOf(p),
+    };
+    const [row] = await tx
+      .select({
+        customerId: conversations.customerId,
+        threadType: conversations.threadType,
+        accountId: conversations.channelAccountId,
+      })
+      .from(conversations)
+      .where(
+        and(
+          eq(conversations.id, conversationId),
+          conversationScopeWhere(conversationAccessOf(p, userId)),
+          sendScopeWhere(access),
+        ),
+      )
+      .limit(1);
+    if (!row) throw scopedNotFound();
+    if (row.threadType !== 'user' || row.customerId === null)
+      throw new AppException(422, BOOKING_LINK_ERROR_CODES.BOOKING_LINK_NOT_ALLOWED);
+    const createScope = scopeOf(p, 'appointment.create')!;
+    const customerAccess = customerAccessOf(p, userId);
+    const customer = await tx
+      .select({ id: customers.id })
+      .from(customers)
+      .where(
+        and(
+          eq(customers.id, row.customerId),
+          notMerged,
+          customerScopeWhere(customerAccess),
+          customerScopeWhere({ ...customerAccess, view: createScope }),
+        ),
+      )
+      .limit(1);
+    if (!customer.length) throw scopedNotFound();
+    return {
+      target: { customerId: row.customerId, accountId: row.accountId, body },
+      p,
+      access,
+      createScope,
+    };
   }
 }

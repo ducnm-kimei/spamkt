@@ -1350,6 +1350,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/conversations/{id}/booking-link/branches': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Branches a booking link from this conversation may carry (ADR 0003 M10). */
+    get: operations['bookingLinkBranches'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations/{id}/done': {
     parameters: {
       query?: never;
@@ -4386,6 +4403,14 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BookingLinkBranchDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    BookingLinkBranchesDto: {
+      branches: components['schemas']['BookingLinkBranchDto'][];
+    };
     BookingLinkDto: {
       /** Format: date-time */
       expiresAt: string;
@@ -5454,6 +5479,11 @@ export interface components {
       status: 'pending' | 'confirmed';
     };
     CreateBookingLinkDto: {
+      /**
+       * Format: uuid
+       * @description Branch of the link; required when the account serves several choosable branches.
+       */
+      branchId?: string;
       /**
        * Format: uuid
        * @description Idempotency key.
@@ -16127,6 +16157,76 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer. BOOKING_LINK_BRANCH_REQUIRED: several choosable branches and no branchId. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  bookingLinkBranches: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingLinkBranchesDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED: missing appointment.create, customer.view or chat.send. The user lacks the functional permission appointment.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Conversation or customer outside scope, or no choosable branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

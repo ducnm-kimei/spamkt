@@ -234,6 +234,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ externalMessageId: uuidv7() }),
     note: 'A random conversation UUID returns 404 only after both functional permission gates.',
   },
+  // S15-05c (ADR 0003 M10): the branch choices of a booking link, the same gates as the POST.
+  'GET /conversations/:id/booking-link/branches': {
+    kind: 'none',
+    anyOf: ['chat.send'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'A random conversation UUID returns 404 only after both functional permission gates.',
+  },
   'GET /conversations': { kind: 'none' },
   'GET /conversations/counts': { kind: 'none' },
   'GET /conversations/:id': { kind: 'conversation' },

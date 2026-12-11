@@ -115,6 +115,11 @@ export const APPOINTMENT_ROUTE_TABLE: Record<string, AppointmentRouteRow> = {
     kind: 'conversation',
     body: () => ({ externalMessageId: uuid() }),
   },
+  // S15-05c (ADR 0003 M10): real scopes and choices are in booking-link-http.test.ts.
+  'GET /conversations/:id/booking-link/branches': {
+    permission: ['appointment.create', 'chat.send', 'customer.view'],
+    kind: 'conversation',
+  },
   'GET /tenant/booking': { permission: ['booking.settings'], kind: 'settings' },
   'PATCH /tenant/booking': {
     permission: ['booking.settings'],

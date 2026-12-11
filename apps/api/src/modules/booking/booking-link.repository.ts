@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { BOOKING_LINK_MAX_LIVE } from '@spamkt/shared';
+import { BOOKING_LINK_MAX_LIVE, type Scope } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { findByKey } from '../chat/inbound/message.repository.js';
 import { loadMessage } from '../chat/send/outbound.repository.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
+import { branchCovered } from './booking-access.js';
 
 type Target = { customerId: string; branchId: string; id: string };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest();
@@ -41,6 +42,26 @@ export async function replay(
   ).rows[0];
   if (!link) throw scopedNotFound();
   return { link: linkView(link), message: row.message, replayed: true };
+}
+/** ADR 0003 M10: the branches a booking link from this account may carry: the account's branch
+ * list ∩ active branches ∩ the caller's appointment.create scope (same test as a staff booking). */
+export async function choosableBranches(
+  tx: Tx,
+  userId: string,
+  createScope: Scope,
+  accountId: string,
+): Promise<{ id: string; name: string }[]> {
+  const { rows } = await tx.execute<{ id: string; name: string }>(sql`
+    SELECT b.id::text AS id, b.name FROM channel_account_branches cab
+    JOIN branches b ON b.tenant_id = cab.tenant_id AND b.id = cab.branch_id
+    WHERE cab.channel_account_id = ${accountId} AND b.status = 'active'
+    ORDER BY b.name, b.id`);
+  const p = { isOwner: false, permissions: { 'appointment.create': createScope } };
+  const choices: { id: string; name: string }[] = [];
+  for (const row of rows)
+    if (await branchCovered(tx, userId, p, row.id, true))
+      choices.push({ id: row.id.toLowerCase(), name: row.name });
+  return choices;
 }
 export async function createLink(tx: Tx, tenantId: string, userId: string, target: Target) {
   const { customerId, branchId, id: conversationId } = target;
