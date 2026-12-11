@@ -3,7 +3,13 @@ import { v7 as uuidv7 } from 'uuid';
 import type { ThreadType } from '@spamkt/shared';
 import { CONVERSATION_UPDATED_EVENT, writeChatEvent } from '../chat-events.js';
 import { writeCustomerCreatedEvent } from '../../customer/customer-events.js';
-import type { Tx } from '../../../platform/db/index.js';
+import { sqlStateOf, type Tx } from '../../../platform/db/index.js';
+import {
+  insertProfilePhone,
+  linkZaloPhone,
+  recordIdentityConflict,
+  type PhoneHint,
+} from '../../customer/zalo-profile-link.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import type { ConversationState } from './conversation-state.js';
 
@@ -28,6 +34,28 @@ export async function findOrCreateCustomer(
   account: LockedAccount,
   uid: string,
   name: string | null,
+  hint?: PhoneHint | null,
+): Promise<string> {
+  if (!hint) return findCustomer(tx, account, uid, name);
+  // A unique race with a manual phone write must roll back the new customer and its outbox too.
+  await tx.execute(sql`SAVEPOINT profile_customer`);
+  try {
+    const id = await findCustomer(tx, account, uid, name, hint);
+    await tx.execute(sql`RELEASE SAVEPOINT profile_customer`);
+    return id;
+  } catch (error) {
+    if (sqlStateOf(error) !== '23505') throw error;
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_customer`);
+    await tx.execute(sql`RELEASE SAVEPOINT profile_customer`);
+    return findOrCreateCustomer(tx, account, uid, name, hint);
+  }
+}
+async function findCustomer(
+  tx: Tx,
+  account: LockedAccount,
+  uid: string,
+  name: string | null,
+  hint?: PhoneHint,
 ): Promise<string> {
   const found = await tx.execute<{
     customerId: string;
@@ -39,6 +67,10 @@ export async function findOrCreateCustomer(
     WHERE channel_account_id = ${account.id} AND kind = 'zalo_uid' AND value = ${uid}
   `);
   let id = found.rows[0]?.customerId;
+  const link = hint
+    ? await linkZaloPhone(tx, { ...hint, accountId: account.id, uidOwner: id ?? null })
+    : null;
+  if (!id && link?.outcome === 'use_owner') id = link.customerId!;
   if (!id) {
     id = uuidv7();
     // ADR 0003 M19: no primary branch; branch membership comes from the conversation on this
@@ -48,20 +80,34 @@ export async function findOrCreateCustomer(
       VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, 'zalo')
     `);
     await writeCustomerCreatedEvent(tx, { customerId: id, source: 'zalo' });
+    if (hint && link?.outcome === 'create_with_phone') await insertProfilePhone(tx, id, hint);
+  }
+  if (!found.rows[0]) {
     // The processor's account lock serializes identity creation for this account.
     await tx.execute(sql`
       INSERT INTO customer_identities (id, tenant_id, customer_id, kind, channel_account_id, value, display_name)
       VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${id}, 'zalo_uid', ${account.id}, ${uid}, ${name})
       ON CONFLICT (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid' DO NOTHING
     `);
+    if (link?.outcome === 'conflict_uid')
+      await recordIdentityConflict(tx, {
+        kind: 'uid',
+        customerId: id,
+        otherCustomerId: link.customerId!,
+        channelAccountId: account.id,
+      });
   } else {
     // S3-11c, US-CUS-05, brainstorm §4.3-4.4, invariants 4, 5: wait for a merge,
     // then follow its committed target. Lock order remains customer before conversation;
     // identities remain account-scoped, never matched across accounts by uid.
-    const effective = await tx.execute<{ id: string }>(sql`
-      SELECT COALESCE(merged_into_id, id) AS id FROM customers WHERE id = ${id} FOR NO KEY UPDATE
-    `);
-    id = effective.rows[0]!.id;
+    if (link?.customerId)
+      id = link.customerId; // link already locked the effective owner.
+    else {
+      const effective = await tx.execute<{ id: string }>(sql`
+        SELECT COALESCE(merged_into_id, id) AS id FROM customers WHERE id = ${id} FOR NO KEY UPDATE
+      `);
+      id = effective.rows[0]!.id;
+    }
     const { identityId, identityName } = found.rows[0]!;
     if (name !== null && name !== identityName) {
       await tx.execute(sql`UPDATE customer_identities SET display_name = ${name}, updated_at = now()

@@ -1,4 +1,5 @@
 import { Writable } from 'node:stream';
+import { randomBytes } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -8,6 +9,10 @@ import {
   type InboundMessage,
   ZALO_CORE_GROUP,
   zaloEventsStreamKey,
+  zaloProfileCommandKey,
+  zaloProfileReplyKey,
+  zaloProfileRequestSchema,
+  type ZaloProfileReply,
 } from '@spamkt/shared';
 import { FakeChannel } from '@spamkt/shared/testing';
 import { branches, users } from '../../../src/db/schema/index.js';
@@ -16,12 +21,31 @@ import { createChannelAccount } from '../../../src/modules/channel/channel-accou
 import {
   createIngestProcessor,
   type IngestHandlers,
+  type ProfileHint,
 } from '../../../src/modules/channel/inbound/ingest.js';
 import {
   CoreStreamConsumer,
   createIngestLogger,
 } from '../../../src/modules/channel/inbound/core-consumer.js';
-import { messageHandler } from '../../../src/modules/chat/inbound/message-ingest.js';
+import {
+  createMessageHandler,
+  createProfileLogger,
+  messageHandler,
+} from '../../../src/modules/chat/inbound/message-ingest.js';
+import {
+  createProfileHint,
+  requestZaloProfile,
+} from '../../../src/modules/channel/inbound/profile-client.js';
+import { processDueProfileLookups } from '../../../src/modules/channel/inbound/profile-sweep.js';
+import {
+  parseStreamRecord,
+  type StreamRecord,
+} from '../../../src/modules/channel/inbound/stream-record.js';
+import { linkZaloPhone } from '../../../src/modules/customer/zalo-profile-link.js';
+import { phoneBlindIndex } from '../../../src/modules/customer/customer-write.service.js';
+import { CryptoService } from '../../../src/platform/crypto/crypto.service.js';
+import { keyCheckValue } from '../../../src/platform/crypto/key-provider.js';
+import { TenantKeyRepository } from '../../../src/platform/crypto/tenant-key.repository.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
 import { createTestStreams } from '../../support/zalo-stream.js';
 
@@ -39,15 +63,13 @@ const streamsList: ReturnType<typeof createTestStreams>[] = [];
 const consumers: CoreStreamConsumer[] = [];
 const logs: string[] = [];
 const secrets: string[] = [];
-const logger = createIngestLogger(
-  'debug',
-  new Writable({
-    write(chunk: Buffer, _encoding, done) {
-      logs.push(chunk.toString());
-      done();
-    },
-  }),
-);
+const destination = new Writable({
+  write(chunk: Buffer, _encoding, done) {
+    logs.push(chunk.toString());
+    done();
+  },
+});
+const logger = createIngestLogger('debug', destination);
 async function fixture(tenantId = '') {
   tenantId ||= await createTestTenant(`Messages ${uuidv7()}`);
   const branchId = uuidv7();
@@ -209,6 +231,7 @@ async function snapshot(f: Fixture, tenantId = f.tenantId) {
 afterEach(async () => {
   for (const c of consumers.splice(0)) await c.stop();
   for (const secret of secrets) expect(logs.join('')).not.toContain(secret);
+  expect(logs.join('')).not.toContain('+84');
 });
 afterAll(async () => {
   try {
@@ -707,5 +730,431 @@ describe('opt-out keyword producer (S6-06b)', () => {
     await drained(f, outcomes, 4);
     expect((await snapshot(f)).messages).toHaveLength(1);
     expect(await optOutJobs(f)).toHaveLength(1);
+  });
+});
+
+// S15-09d: real tenant transactions and Redis; only the provider reply is supplied by the test.
+const master = randomBytes(32);
+const crypto = new CryptoService(
+  {
+    currentVersion: () => 1,
+    masterKey: async () => Buffer.from(master),
+    fingerprint: async () => keyCheckValue(master),
+  },
+  new TenantKeyRepository(),
+);
+const profileLogger = createProfileLogger('debug', destination);
+const profiledMessage = createMessageHandler(logger, {
+  phoneIndex: (tx, tenant, phone) => phoneBlindIndex(crypto, tx, tenant, phone),
+  profileLogger,
+});
+const phoneHint = (phone = '+84912345678'): ProfileHint => ({
+  reply: { status: 'found', phone, globalId: null },
+});
+async function messageRecord(f: Fixture, m = event(f)): Promise<StreamRecord> {
+  secrets.push(m.threadId);
+  await f.fake.inject(m);
+  const [row] = await redis.xrevrange(
+    zaloEventsStreamKey(f.channelAccountId),
+    '+',
+    '-',
+    'COUNT',
+    1,
+  );
+  const parsed = parseStreamRecord(zaloEventsStreamKey(f.channelAccountId), row![0], row![1]);
+  if (!parsed.ok) throw new Error('FIXTURE_RECORD_INVALID');
+  return parsed.record;
+}
+async function ingestProfile(f: Fixture, hint: ProfileHint | null, m = event(f)) {
+  const record = await messageRecord(f, m);
+  const process = createIngestProcessor(
+    { message: profiledMessage },
+    { profileHint: async () => hint },
+  );
+  expect(await process(record)).toEqual({ kind: 'ack' });
+  return { record, process };
+}
+const profileState = (f: Fixture) =>
+  withTenant(f.tenantId, async (tx) => ({
+    customers: (
+      await tx.execute<{ id: string; merged: string | null }>(sql`
+    SELECT id, merged_into_id AS merged FROM customers`)
+    ).rows,
+    identities: (
+      await tx.execute<{
+        customer_id: string;
+        kind: string;
+        value: string;
+        channel_account_id: string | null;
+      }>(sql`
+    SELECT customer_id, kind, value, channel_account_id FROM customer_identities`)
+    ).rows,
+    lookups: (
+      await tx.execute<{
+        uid: string;
+        status: string;
+        attempts: number;
+        last_error: string | null;
+        delay: number;
+      }>(sql`
+    SELECT uid, status, attempts, last_error,
+      extract(epoch FROM (next_attempt_at - updated_at))::int AS delay FROM zalo_profile_lookups`)
+    ).rows,
+    conflicts: (
+      await tx.execute<{
+        kind: string;
+        customer_id: string;
+        other_customer_id: string;
+        status: string;
+      }>(sql`
+    SELECT kind, customer_id, other_customer_id, status FROM customer_identity_conflicts`)
+    ).rows,
+    created: (
+      await tx.execute(sql`SELECT id FROM outbox_events WHERE event_type = 'customer.created'`)
+    ).rows,
+    jobs: (
+      await tx.execute<{ payload: { type: string; data: unknown } }>(sql`
+    SELECT payload FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'channel.profile_sweep'`)
+    ).rows,
+  }));
+async function answering<T>(f: Fixture, reply: unknown, run: () => Promise<T>) {
+  const reader = redis.duplicate({ maxRetriesPerRequest: 1 });
+  reader.on('error', () => undefined);
+  let replyKey: string | undefined;
+  const started = Date.now();
+  try {
+    const answer = (async () => {
+      const item = await reader.brpop(zaloProfileCommandKey(f.channelAccountId), 3);
+      if (!item) throw new Error('PROFILE_COMMAND_NOT_RECEIVED');
+      const request = zaloProfileRequestSchema.parse(JSON.parse(item[1]));
+      expect(request.tenantId).toBe(f.tenantId);
+      expect(request.channelAccountId).toBe(f.channelAccountId);
+      expect(request.notAfter).toBeGreaterThan(started);
+      replyKey = zaloProfileReplyKey(f.channelAccountId, request.requestId);
+      await redis.set(
+        replyKey,
+        typeof reply === 'string' ? reply : JSON.stringify(reply),
+        'EX',
+        120,
+      );
+      return request;
+    })();
+    const [result, request] = await Promise.all([run(), answer]);
+    expect(await redis.get(replyKey!)).toBeNull(); // GETDEL consumes sensitive reply data.
+    return { result, request };
+  } finally {
+    reader.disconnect();
+    await redis.del(zaloProfileCommandKey(f.channelAccountId), ...(replyKey ? [replyKey] : []));
+  }
+}
+const sweep = (f: Fixture, reply: ZaloProfileReply) =>
+  answering(f, reply, () => processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 1000 }));
+const due = (f: Fixture) =>
+  withTenant(f.tenantId, (tx) =>
+    tx.execute(sql`
+  UPDATE zalo_profile_lookups SET next_attempt_at = now() - interval '1 second' WHERE status = 'pending'`),
+  );
+
+describe('Zalo profile phone linking (S15-09d)', () => {
+  it('creates one phone owner, links account B to it, and emits customer.created only once', async () => {
+    const a = await fixture();
+    const b = await fixture(a.tenantId);
+    const first = await ingestProfile(a, phoneHint());
+    expect(await first.process(first.record)).toEqual({ kind: 'ack' });
+    let state = await profileState(a);
+    expect(state.customers).toHaveLength(1);
+    expect(state.identities.map((i) => i.kind).sort()).toEqual(['phone', 'zalo_uid']);
+    expect(state.lookups).toMatchObject([{ status: 'done', attempts: 0 }]);
+    await ingestProfile(b, phoneHint());
+    state = await profileState(a);
+    expect(state.customers).toHaveLength(1);
+    expect(state.identities).toHaveLength(3);
+    expect(new Set(state.identities.map((i) => i.customer_id)).size).toBe(1);
+    expect(state.created).toHaveLength(1);
+    expect(state.conflicts).toEqual([]);
+    expect((await snapshot(a)).conversations[0]?.customer_id).toBe(state.customers[0]!.id);
+    expect((await snapshot(b)).conversations[0]?.customer_id).toBe(state.customers[0]!.id);
+  });
+  it('serializes two accounts receiving the same phone concurrently', async () => {
+    const a = await fixture();
+    const b = await fixture(a.tenantId);
+    // Initialize the real tenant key before racing, so cphone is the serialization under test.
+    await withTenant(a.tenantId, (tx) => phoneBlindIndex(crypto, tx, a.tenantId, '+84912345678'));
+    await Promise.all([ingestProfile(a, phoneHint()), ingestProfile(b, phoneHint())]);
+    const state = await profileState(a);
+    expect(state.customers).toHaveLength(1);
+    expect(state.identities.filter((i) => i.kind === 'zalo_uid')).toHaveLength(2);
+    expect(state.identities.filter((i) => i.kind === 'phone')).toHaveLength(1);
+    expect(state.created).toHaveLength(1);
+  });
+  it('commits messages with a durable pending lookup and an ids-only maintenance job on timeout', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+    const state = await profileState(f);
+    expect(state.lookups).toMatchObject([{ status: 'pending', attempts: 0 }]);
+    expect(state.jobs).toHaveLength(1);
+    expect(state.jobs[0]?.payload.data).toEqual({});
+  });
+  it.each([
+    [{ status: 'found', phone: null, globalId: 'private-global' }, 'done'],
+    [{ status: 'found', phone: null, globalId: null }, 'missing'],
+    [{ status: 'missing' }, 'missing'],
+    [{ status: 'error', code: 'unavailable' }, 'pending'],
+  ] as const)('marks a new uid from reply %j as %s', async (reply, status) => {
+    const f = await fixture();
+    await ingestProfile(f, { reply });
+    expect((await profileState(f)).lookups).toMatchObject([{ status }]);
+  });
+  it('records a phone conflict on sweep without merging or moving the original message', async () => {
+    const a = await fixture();
+    const b = await fixture(a.tenantId);
+    await ingestProfile(a, phoneHint());
+    await ingestProfile(b, null);
+    const original = (await snapshot(b)).conversations[0]!.customer_id;
+    await sweep(b, phoneHint().reply);
+    let state = await profileState(a);
+    expect(state.customers).toHaveLength(2);
+    expect(state.customers.every((c) => c.merged === null)).toBe(true);
+    expect(state.conflicts).toMatchObject([
+      { kind: 'phone', customer_id: original, status: 'open' },
+    ]);
+    expect(state.conflicts[0]!.other_customer_id).not.toBe(original);
+    expect((await snapshot(b)).conversations[0]!.customer_id).toBe(original);
+    // Repeated conflict detection remains idempotent.
+    await withTenant(b.tenantId, (tx) =>
+      tx.execute(sql`
+      UPDATE zalo_profile_lookups SET status = 'pending', next_attempt_at = now() WHERE channel_account_id = ${b.channelAccountId}`),
+    );
+    await sweep(b, phoneHint().reply);
+    state = await profileState(a);
+    expect(state.conflicts).toHaveLength(1);
+  });
+  it('adds an unclaimed phone to the existing uid owner on sweep', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    const owner = (await profileState(f)).customers[0]!.id;
+    await sweep(f, phoneHint().reply);
+    const state = await profileState(f);
+    expect(state.customers).toHaveLength(1);
+    expect(state.identities.filter((i) => i.kind === 'phone')).toMatchObject([
+      { customer_id: owner, value: '+84912345678' },
+    ]);
+    expect(state.lookups).toMatchObject([{ status: 'done', attempts: 0 }]);
+  });
+  it('uses the specified backoff and fails after ten provider errors; new messages preserve failed', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await ingestProfile(f, null, m);
+    const delays = [60, 300, 1800, 7200, 21600, 21600, 21600, 21600, 21600, 21600];
+    for (let i = 0; i < delays.length; i++) {
+      await due(f);
+      await sweep(f, { status: 'error', code: 'rate_limited' });
+      expect((await profileState(f)).lookups).toMatchObject([
+        {
+          status: i === 9 ? 'failed' : 'pending',
+          attempts: i + 1,
+          delay: delays[i],
+          last_error: 'rate_limited',
+        },
+      ]);
+    }
+    await ingestProfile(f, null, { ...m, externalEventId: uuidv7() });
+    expect((await profileState(f)).lookups).toMatchObject([{ status: 'failed', attempts: 10 }]);
+  });
+  it('backs off a missing Redis reply with a timeout code', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    try {
+      await processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 30 });
+      expect((await profileState(f)).lookups).toMatchObject([
+        { status: 'pending', attempts: 1, delay: 60, last_error: 'timeout' },
+      ]);
+    } finally {
+      await redis.del(zaloProfileCommandKey(f.channelAccountId));
+    }
+  });
+  it('creates a separate customer and a uid conflict when this account already addresses the phone owner', async () => {
+    const f = await fixture();
+    await ingestProfile(f, phoneHint());
+    await ingestProfile(f, phoneHint());
+    const state = await profileState(f);
+    expect(state.customers).toHaveLength(2);
+    expect(state.identities.filter((i) => i.kind === 'phone')).toHaveLength(1);
+    expect(state.conflicts).toMatchObject([{ kind: 'uid', status: 'open' }]);
+    expect(state.created).toHaveLength(2);
+  });
+  it('keeps a uid owner that already has another phone', async () => {
+    const f = await fixture();
+    await ingestProfile(f, phoneHint());
+    const owner = (await profileState(f)).customers[0]!.id;
+    const outcome = await withTenant(f.tenantId, async (tx) =>
+      linkZaloPhone(tx, {
+        accountId: f.channelAccountId,
+        phone: '+84987654321',
+        uidOwner: owner,
+        bidx: await phoneBlindIndex(crypto, tx, f.tenantId, '+84987654321'),
+      }),
+    );
+    expect(outcome.outcome).toBe('kept');
+    expect(
+      (await profileState(f)).identities.filter((i) => i.kind === 'phone').map((i) => i.value),
+    ).toEqual(['+84912345678']);
+  });
+  it('keeps an existing uid and phone unchanged on a successful repeated hint', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await ingestProfile(f, phoneHint(), m);
+    const before = await profileState(f);
+    await ingestProfile(f, phoneHint(), { ...m, externalEventId: uuidv7() });
+    const after = await profileState(f);
+    expect(after.identities).toHaveLength(before.identities.length);
+    expect(after.identities).toEqual(expect.arrayContaining(before.identities));
+    expect(after.created).toEqual(before.created);
+    expect(after.lookups).toEqual(before.lookups);
+    expect(after.conflicts).toEqual([]);
+    expect((await snapshot(f)).messages).toHaveLength(2);
+  });
+  it('does not match the phone owner in another tenant', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    await ingestProfile(a, phoneHint());
+    const bidx = await withTenant(a.tenantId, (tx) =>
+      phoneBlindIndex(crypto, tx, a.tenantId, '+84912345678'),
+    );
+    // Even the other tenant's exact blind index must find no owner under spa_app RLS.
+    expect(
+      await withTenant(b.tenantId, (tx) =>
+        linkZaloPhone(tx, {
+          accountId: b.channelAccountId,
+          uidOwner: null,
+          phone: '+84912345678',
+          bidx,
+        }),
+      ),
+    ).toMatchObject({ outcome: 'create_with_phone', customerId: null });
+    await ingestProfile(b, phoneHint());
+    const sa = await profileState(a),
+      sb = await profileState(b);
+    expect(sa.customers).toHaveLength(1);
+    expect(sb.customers).toHaveLength(1);
+    expect(sa.customers[0]!.id).not.toBe(sb.customers[0]!.id);
+    expect(sb.conflicts).toEqual([]);
+  });
+  it('ignores removed accounts when sweeping', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`
+      UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped', removed_at = now() WHERE id = ${f.channelAccountId}`),
+    );
+    await processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 30 });
+    expect((await profileState(f)).lookups).toMatchObject([{ status: 'pending', attempts: 0 }]);
+    expect(await redis.llen(zaloProfileCommandKey(f.channelAccountId))).toBe(0);
+  });
+  it('bounds a sweep to its requested batch size', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    await ingestProfile(f, null);
+    await answering(f, { status: 'missing' }, () =>
+      processDueProfileLookups(f.tenantId, {
+        redis,
+        crypto,
+        waitMs: 1000,
+        limit: 1,
+      }),
+    );
+    expect((await profileState(f)).lookups.map((l) => l.status).sort()).toEqual([
+      'missing',
+      'pending',
+    ]);
+  });
+  it('uses the Redis profile protocol before ingest and avoids looking up a known uid again', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const record = await messageRecord(f, m);
+    const process = createIngestProcessor(
+      { message: profiledMessage },
+      { profileHint: createProfileHint(redis, 1000) },
+    );
+    const { result, request } = await answering(f, phoneHint().reply, () => process(record));
+    expect(result).toEqual({ kind: 'ack' });
+    expect(request.uid).toBe(m.threadId);
+    const next = await messageRecord(f, { ...m, externalEventId: uuidv7() });
+    expect(await process(next)).toEqual({ kind: 'ack' });
+    expect(await redis.llen(zaloProfileCommandKey(f.channelAccountId))).toBe(0);
+    expect((await snapshot(f)).messages).toHaveLength(2);
+  });
+  it.each(['invalid json', '{"status":"found","phone":"invalid","globalId":null}'])(
+    'treats malformed reply %s as no hint',
+    async (reply) => {
+      const f = await fixture();
+      const { result } = await answering(f, reply, () =>
+        requestZaloProfile(
+          redis,
+          {
+            tenantId: f.tenantId,
+            channelAccountId: f.channelAccountId,
+            uid: 'private-uid',
+          },
+          1000,
+        ),
+      );
+      expect(result).toBeNull();
+    },
+  );
+  it('acknowledges despite Redis failure or a throwing hint hook', async () => {
+    const f = await fixture();
+    const broken = redis.duplicate({
+      lazyConnect: true,
+      host: '127.0.0.1',
+      port: 1,
+      retryStrategy: () => null,
+    });
+    broken.disconnect();
+    for (const hint of [
+      createProfileHint(broken, 100),
+      async () => {
+        throw new Error('+84912345678 private-uid');
+      },
+    ]) {
+      const process = createIngestProcessor({ message: profiledMessage }, { profileHint: hint });
+      expect(await process(await messageRecord(f))).toEqual({ kind: 'ack' });
+    }
+    expect((await snapshot(f)).messages).toHaveLength(2);
+    expect((await profileState(f)).lookups.every((l) => l.status === 'pending')).toBe(true);
+  });
+  it.each(['disabled', 'group', 'other_device'] as const)(
+    'avoids Redis for %s hints',
+    async (kind) => {
+      const f = await fixture();
+      const m = event(
+        f,
+        kind === 'group'
+          ? { threadType: 'group' }
+          : kind === 'other_device'
+            ? { origin: 'other_device', direction: 'outbound' }
+            : {},
+      );
+      const record = await messageRecord(f, m);
+      expect(await createProfileHint(redis, kind === 'disabled' ? 0 : 100)(record, m)).toBeNull();
+      expect(await redis.llen(zaloProfileCommandKey(f.channelAccountId))).toBe(0);
+    },
+  );
+  it('logs only declared profile outcomes', async () => {
+    const f = await fixture();
+    await ingestProfile(f, phoneHint());
+    const lines = logs
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.msg === 'zalo_profile.link');
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      expect(typeof line.outcome).toBe('string');
+      expect(
+        Object.keys(line).filter(
+          (k) => !['level', 'time', 'pid', 'hostname', 'service', 'msg', 'outcome'].includes(k),
+        ),
+      ).toEqual([]);
+    }
   });
 });
