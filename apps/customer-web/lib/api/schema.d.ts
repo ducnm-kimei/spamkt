@@ -1004,6 +1004,11 @@ export interface components {
     CancelTimeOffDto: {
       version: number;
     };
+    ChannelAccountBranchLinksDto: {
+      branches: components['schemas']['ChannelBranchLinkDto'][];
+      /** Format: uuid */
+      channelAccountId: string;
+    };
     ChannelAccountCreateDto: {
       /** Format: uuid */
       branchId: string;
@@ -1050,6 +1055,28 @@ export interface components {
     };
     ChannelAccountRescanDto: {
       confirm?: boolean;
+    };
+    ChannelBranchLinkDto: {
+      /** Format: uuid */
+      branchId: string;
+      isDefault: boolean;
+    };
+    ChannelBranchLinksDto: {
+      items: components['schemas']['ChannelAccountBranchLinksDto'][];
+      /** Format: uuid */
+      nextCursor: string | null;
+    };
+    ChannelBranchLinksUpdateDto: {
+      /** Format: uuid */
+      branchId: string;
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
+    };
+    ChannelBranchLinksUpdateRequestDto: {
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
     };
     ChannelHealthItemDto: {
       /** Format: uuid */

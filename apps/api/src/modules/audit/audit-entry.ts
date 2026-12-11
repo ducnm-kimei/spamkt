@@ -308,6 +308,12 @@ export const AUDIT_ACTIONS = Object.freeze({
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
+  // S15-03b (ADR 0003 M9): an account's branch list or default changed (objectId: the account);
+  // the sorted branch ids and the branches it is the default of, ids only.
+  'channel_account.branches_changed': define('channel_account', BY_USER, REQUIRED, {
+    branchIds: uuids,
+    defaultBranchIds: uuids,
+  }),
   /** One event per view of skin/health data; `sections` names what was shown, never its content.
    * S3-12c: `itemIds` the note/photo ids the read returned (ids only).
    * S10-02c: a customer may view only their own record. */

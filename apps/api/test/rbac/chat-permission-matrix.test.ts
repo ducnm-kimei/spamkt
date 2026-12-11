@@ -79,6 +79,9 @@ type Target =
   | 'accountList'
   | 'accountStatus'
   | 'account'
+  /** S15-03b: PUT a branch's Zalo list (owner only, `all`); not iterated by the channel.connect
+   * describe below: its cases are in test/channel/channel-branch-links-http.test.ts. */
+  | 'branchLinks'
   | 'quickReplies';
 type Check = 'read' | 'send' | 'reply' | 'assign' | 'recalled' | 'connect' | 'health' | 'status';
 
@@ -249,6 +252,9 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
     body: () => ({ confirm: true }),
   },
   'DELETE /channel-accounts/:id': { target: 'account', check: 'connect', fresh: true },
+  // S15-03b (ADR 0003 M9): the branch lists of the accounts in the caller's channel.connect scope.
+  'GET /channel-accounts/branch-links': { target: 'accountList', check: 'connect' },
+  'PUT /channel-accounts/branch-links/:id': { target: 'branchLinks', check: 'connect' },
 };
 
 // One server for discovery and for the requests; closed in afterAll (the shared pool with it).
