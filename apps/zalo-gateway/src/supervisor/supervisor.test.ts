@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger, GATEWAY_LOG } from '../logger.js';
 import { GatewayDbError } from '../db/gateway-db.js';
 import { DbCredentialError } from '../session/db-credentials.js';
+import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { CredentialStoreError } from '../session/credentials.js';
 import { MAX_PENDING_REQUESTS, MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
@@ -22,6 +23,7 @@ import {
   MAX_SEND_ATTEMPT,
   RESTART_MAX_MS,
   SEND_RESULT_MS,
+  PROFILE_RESULT_MS,
   type SessionChild,
   STOP_FLUSH_MS,
   STOP_KILL_MS,
@@ -182,7 +184,7 @@ describe('Supervisor profile()', () => {
     for (const secret of ['PRIVATE-UID', '+84', 'PRIVATE-GLOBAL'])
       expect(s.lines.join('')).not.toContain(secret);
   });
-  it('returns not_connected without a running child, timeout at 10 s, and unavailable on exit', async () => {
+  it('waits for the queue, quota and provider budgets, then times out; exit remains unavailable', async () => {
     const s = setup();
     await expect(s.supervisor.profile(A.channelAccountId, 'u1')).resolves.toEqual({
       status: 'error',
@@ -193,7 +195,10 @@ describe('Supervisor profile()', () => {
     const pending = s.supervisor
       .profile(A.channelAccountId, 'u1')
       .then((reply) => ((answered = true), reply));
-    await s.advance(ZALO_PROFILE_WAIT_MS - 1);
+    expect(PROFILE_RESULT_MS).toBeGreaterThan(
+      DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS,
+    );
+    await s.advance(PROFILE_RESULT_MS - 1);
     expect(answered).toBe(false);
     await s.advance(1);
     await expect(pending).resolves.toEqual({ status: 'error', code: 'timeout' });

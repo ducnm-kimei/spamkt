@@ -21,6 +21,7 @@ import {
 } from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
 import { failed } from '../channel/send-queue.js';
+import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { GatewayDbError, type ListedAccount } from '../db/gateway-db.js';
 import type { GatewayAccount } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
@@ -43,6 +44,10 @@ export const STOP_FLUSH_MS = 30_000; // stop()'s bound past the kill, then on pe
 // A send's result wait; past it `unknown`, though the child may still send it: a `manual` send has
 // no queue-wait bound (send-queue.ts). The core's send path (j1, #118) decides the real bound.
 export const SEND_RESULT_MS = 120_000;
+// The child may queue for maxWaitMs, reserve quota for sendTimeoutMs, then call Zalo for 10 s.
+// Keep its IPC request open for all three budgets plus delivery time, so a valid result is taken.
+export const PROFILE_RESULT_MS =
+  DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS + 5_000;
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -364,7 +369,7 @@ export class Supervisor {
       return { status: 'error', code: 'not_connected' };
     let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
     try {
-      wait = slot.pending.wait({ type: 'profile_result' }, ZALO_PROFILE_WAIT_MS);
+      wait = slot.pending.wait({ type: 'profile_result' }, PROFILE_RESULT_MS);
       const message = ipc.parseSupervisorMessage(
         { type: 'profile_request', ...slot.scope, requestId: wait.id, uid },
         slot.scope,

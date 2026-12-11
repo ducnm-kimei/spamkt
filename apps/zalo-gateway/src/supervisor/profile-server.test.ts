@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 import {
   type ZaloProfileReply,
   type ZaloProfileRequest,
+  type SendCommand,
   ZALO_PROFILE_REPLY_TTL_S,
   zaloProfileCommandKey,
   zaloProfileReplyKey,
@@ -11,7 +12,13 @@ import {
 } from '@spamkt/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger } from '../logger.js';
-import { ProfileServer } from './profile-server.js';
+import { MAX_PENDING_REQUESTS, type SupervisorMessage } from '../session/ipc.js';
+import { Supervisor } from './supervisor.js';
+import {
+  ProfileServer,
+  PROFILE_MAX_INFLIGHT,
+  PROFILE_MAX_INFLIGHT_PER_ACCOUNT,
+} from './profile-server.js';
 
 const UID = 'PRIVATE-UID';
 const FOUND = { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' } as const;
@@ -24,9 +31,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function setup() {
+async function setup(accountCount = 1) {
   const tenantId = randomUUID(),
     channelAccountId = randomUUID();
+  const accounts = [
+    channelAccountId,
+    ...Array.from({ length: accountCount - 1 }, () => randomUUID()),
+  ];
   const lines: string[] = [];
   const queue: [string, string][] = [];
   let wake: (() => void) | undefined;
@@ -61,9 +72,9 @@ async function setup() {
       return 'OK';
     }),
   };
-  const listing = new Map<string, { tenantId: string; desiredState: 'running' | 'stopped' }>([
-    [channelAccountId, { tenantId, desiredState: 'running' }],
-  ]);
+  const listing = new Map<string, { tenantId: string; desiredState: 'running' | 'stopped' }>(
+    accounts.map((id) => [id, { tenantId, desiredState: 'running' }]),
+  );
   const supervisor = {
     listed: (id: string) => listing.get(id),
     profile: vi.fn<(id: string, uid: string) => Promise<ZaloProfileReply>>(async () => FOUND),
@@ -86,7 +97,7 @@ async function setup() {
       expect(base).not.toHaveProperty('requestId');
     }
   });
-  server.setAccounts([channelAccountId.toUpperCase(), 'bad']);
+  server.setAccounts([...accounts.map((id) => id.toUpperCase()), 'bad']);
   await server.start();
   const request = (over: Partial<ZaloProfileRequest> = {}): ZaloProfileRequest => ({
     version: 1,
@@ -119,6 +130,7 @@ async function setup() {
     push,
     reply,
     replies,
+    accounts,
   };
 }
 
@@ -170,6 +182,122 @@ describe('ProfileServer', () => {
     await flush();
     expect(s.reply(first)?.value).toEqual(FOUND);
     expect(s.reply(second)?.value).toEqual(FOUND);
+  });
+
+  it('bounds a 50-uid burst across accounts, keeping excess commands in Redis', async () => {
+    const s = await setup(5);
+    const activeByAccount = new Map<string, number>();
+    const release: (() => void)[] = [];
+    let active = 0,
+      peak = 0,
+      accountPeak = 0;
+    s.supervisor.profile.mockImplementation((account) => {
+      activeByAccount.set(account, (activeByAccount.get(account) ?? 0) + 1);
+      peak = Math.max(peak, ++active);
+      accountPeak = Math.max(accountPeak, activeByAccount.get(account)!);
+      return new Promise<ZaloProfileReply>((resolve) => {
+        release.push(() => {
+          active--;
+          activeByAccount.set(account, activeByAccount.get(account)! - 1);
+          resolve(FOUND);
+        });
+      });
+    });
+    const requests = Array.from({ length: 50 }, (_, i) =>
+      s.request({ channelAccountId: s.accounts[i % s.accounts.length]!, uid: `${UID}-${i}` }),
+    );
+    await Promise.all(requests.map((r) => s.push(r, r.channelAccountId)));
+    expect(active).toBe(PROFILE_MAX_INFLIGHT);
+    expect(s.queue).toHaveLength(50 - PROFILE_MAX_INFLIGHT);
+    expect(s.replies.size).toBe(0);
+    for (let wave = 0; wave < requests.length && s.replies.size < requests.length; wave++) {
+      const batch = release.splice(0);
+      expect(batch.length).toBeGreaterThan(0);
+      for (const done of batch) done();
+      await flush();
+    }
+    expect(peak).toBeLessThanOrEqual(PROFILE_MAX_INFLIGHT);
+    expect(accountPeak).toBeLessThanOrEqual(PROFILE_MAX_INFLIGHT_PER_ACCOUNT);
+    expect(s.queue).toHaveLength(0);
+    for (const request of requests) expect(s.reply(request)?.value).toEqual(FOUND);
+  });
+
+  it('keeps IPC capacity for sends during a 50-uid burst on one real supervisor slot', async () => {
+    const s = await setup();
+    const { tenantId, channelAccountId } = s.request();
+    const posted: SupervisorMessage[] = [];
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      pid: 4242,
+      send: (message: SupervisorMessage, callback: (error: Error | null) => void) => {
+        posted.push(message);
+        callback(null);
+        return true;
+      },
+      kill: () => true,
+    });
+    const supervisor = new Supervisor({
+      accounts: [{ tenantId, channelAccountId, kind: 'zalo_personal' }],
+      fork: () => child,
+      credentials: { load: async () => null, save: async () => undefined },
+      quota: {
+        load: async () => ({ ok: true, snapshot: null, terminal: null }),
+        reserve: async () => ({ outcome: 'recorded', overCeiling: false }),
+        markTerminal: async () => undefined,
+      },
+      log: createGatewayLogger('silent'),
+    });
+    cleanups.push(async () => {
+      const stop = supervisor.stop();
+      child.connected = false;
+      child.emit('disconnect');
+      child.emit('exit', 0);
+      await stop;
+    });
+    supervisor.start();
+    await flush();
+    const command = (): SendCommand => ({
+      tenantId,
+      channelAccountId,
+      externalMessageId: randomUUID(),
+      origin: 'staff',
+      priority: 'manual',
+      threadType: 'user',
+      threadId: 'customer',
+      content: { type: 'text', text: 'reply' },
+      quoteMsgId: null,
+    });
+    // Leave exactly the bounded profile allowance and one send slot free.
+    const sends = MAX_PENDING_REQUESTS - PROFILE_MAX_INFLIGHT_PER_ACCOUNT - 1;
+    for (let i = 0; i < sends; i++) void supervisor.send(command());
+    s.supervisor.profile.mockImplementation(supervisor.profile.bind(supervisor));
+    await Promise.all(
+      Array.from({ length: 50 }, (_, i) => s.push(s.request({ uid: `${UID}-${i}` }))),
+    );
+    expect(posted.filter((m) => m.type === 'profile_request')).toHaveLength(
+      PROFILE_MAX_INFLIGHT_PER_ACCOUNT,
+    );
+    expect(s.queue).toHaveLength(50 - PROFILE_MAX_INFLIGHT_PER_ACCOUNT);
+    const manual = command();
+    const sent = supervisor.send(manual);
+    expect(posted.filter((m) => m.type === 'send')).toHaveLength(sends + 1);
+    child.emit('message', {
+      type: 'send_result',
+      tenantId,
+      channelAccountId,
+      requestId: manual.externalMessageId,
+      result: {
+        status: 'sent',
+        tenantId,
+        channelAccountId,
+        externalMessageId: manual.externalMessageId,
+        externalEventId: 'm1',
+        cliMsgId: null,
+        sentAt: new Date().toISOString(),
+      },
+    });
+    await expect(sent).resolves.toMatchObject({ status: 'sent' });
+    await s.server.close(); // also wakes a loop paused at the per-account limit
   });
 
   it('never caches errors or a rejected lookup', async () => {

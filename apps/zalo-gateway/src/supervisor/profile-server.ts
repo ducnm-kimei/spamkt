@@ -16,6 +16,10 @@ import type { Supervisor } from './supervisor.js';
 
 const CACHE_MS = 10 * 60_000;
 const CACHE_MAX = 5_000;
+// Profile lookups share the supervisor's IPC pending table with staff sends. Bound intake before
+// BRPOP, leaving excess work in Redis and keeping slots available for sends on every account.
+export const PROFILE_MAX_INFLIGHT_PER_ACCOUNT = 4;
+export const PROFILE_MAX_INFLIGHT = 16;
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 const uuid = z.uuid();
 type Code =
@@ -32,6 +36,7 @@ export class ProfileServer {
   readonly #cache = new Map<string, { reply: ZaloProfileReply; at: number }>();
   readonly #pending = new Map<string, Promise<ZaloProfileReply>>();
   readonly #inflight = new Set<Promise<void>>();
+  readonly #activeByKey = new Map<string, number>();
   readonly #abort = new AbortController();
   #keys: string[] = [];
   #wake: (() => void) | undefined;
@@ -94,19 +99,31 @@ export class ProfileServer {
   async #run(): Promise<void> {
     while (!this.#closed) {
       try {
-        if (this.#keys.length === 0) {
+        const keys =
+          this.#inflight.size >= PROFILE_MAX_INFLIGHT
+            ? []
+            : this.#keys.filter(
+                (key) => (this.#activeByKey.get(key) ?? 0) < PROFILE_MAX_INFLIGHT_PER_ACCOUNT,
+              );
+        if (keys.length === 0) {
           await this.#idle();
           continue;
         }
-        const popped = await this.client.brpop(...this.#keys, this.#blockSeconds);
+        const popped = await this.client.brpop(...keys, this.#blockSeconds);
         if (this.#failures > 0) this.#note('PROFILE_COMMAND_RESUMED');
         this.#failures = 0;
         if (popped && !this.#closed) {
-          const work = this.#handle(popped[0], popped[1]).catch(() =>
-            this.#note('PROFILE_COMMAND_FAILED'),
-          );
+          const [key, raw] = popped;
+          this.#activeByKey.set(key, (this.#activeByKey.get(key) ?? 0) + 1);
+          const work = this.#handle(key, raw).catch(() => this.#note('PROFILE_COMMAND_FAILED'));
           this.#inflight.add(work);
-          void work.finally(() => this.#inflight.delete(work));
+          void work.finally(() => {
+            this.#inflight.delete(work);
+            const active = this.#activeByKey.get(key)! - 1;
+            if (active === 0) this.#activeByKey.delete(key);
+            else this.#activeByKey.set(key, active);
+            this.#wake?.();
+          });
         }
       } catch {
         if (this.#closed) return;
