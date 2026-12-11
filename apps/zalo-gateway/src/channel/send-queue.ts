@@ -387,7 +387,7 @@ export function createQueuedChannel<U>(
     // The lane follows the origin: campaign traffic always rides the campaign lane (invariant 6).
     const lane = command.origin === 'campaign' ? 'campaign' : command.priority;
     return new Promise<SendResult>((resolve) => {
-      // Only staff replies (manual lane, kind `send`) may use the reserved 30% of each window.
+      // Lane order puts staff replies first (A16: no share, no general ceiling).
       enqueue(lane, {
         call: () => inner.send(command),
         // Thrown, timed out, invalid or about another message: ambiguous, never retried (#51 Q).
