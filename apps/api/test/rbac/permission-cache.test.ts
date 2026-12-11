@@ -6,7 +6,12 @@
 // nothing is computed or cached inside a transaction. Every test makes its own tenants and users
 // (fresh UUID v7), so no Redis key or row of an earlier run matters.
 import { createServer, type Server, type Socket } from 'node:net';
-import { type EffectivePermissions, PERMISSION_CATALOGUE, scopeOf } from '@spamkt/shared';
+import {
+  EFFECTIVE_PERMISSIONS_RULES_VERSION as RULES,
+  type EffectivePermissions,
+  PERMISSION_CATALOGUE,
+  scopeOf,
+} from '@spamkt/shared';
 import { eventually } from '@spamkt/shared/testing/eventually';
 import { eq } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -191,11 +196,13 @@ describe('PermissionCache', () => {
 
   it('keys entries by the code that computed them (catalogue, rules and loader)', async () => {
     expect(PERMISSION_LOADER_VERSION).toBe(1);
-    expect(PERMISSION_CODE_VERSION).toBe(permissionCodeVersion(1, 1, PERMISSION_CATALOGUE));
-    expect(permissionCodeVersion(2, 1, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
-    expect(permissionCodeVersion(1, 2, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
+    expect(PERMISSION_CODE_VERSION).toBe(permissionCodeVersion(RULES, 1, PERMISSION_CATALOGUE));
+    expect(permissionCodeVersion(RULES + 1, 1, PERMISSION_CATALOGUE)).not.toBe(
+      PERMISSION_CODE_VERSION,
+    );
+    expect(permissionCodeVersion(RULES, 2, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
     const changed = { ...PERMISSION_CATALOGUE, 'chat.view': { module: 'chat', scopes: ['all'] } };
-    expect(permissionCodeVersion(1, 1, changed)).not.toBe(PERMISSION_CODE_VERSION);
+    expect(permissionCodeVersion(RULES, 1, changed)).not.toBe(PERMISSION_CODE_VERSION);
     // Two builds of a rolling deploy keep separate entries: neither reads nor overwrites the other.
     const [tenant, user] = [uuidv7(), uuidv7()];
     const otherBuild = new PermissionCache(redis, { codeVersion: 'previous-build' });
