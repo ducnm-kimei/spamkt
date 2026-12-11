@@ -750,6 +750,42 @@ start_leader() {
 start_leader || exit 1
 notify "Bắt đầu $FLOW $TARGET (phiên $SHORT)"
 
+# A red task gate whose lane runner is dead asks one thing of the leader: reopen the lane (cook2-lanes.sh spawn), which resumes from
+# its sprint report and runs the gate again. When EVERY unacknowledged event is such a RED, do it here, with no leader wake (every
+# wake re-reads the whole context; S15, 11/12/2026: three of the six useful wakes ended in exactly this spawn). Anything else
+# (another event, no free slot, a task already respawned COOK2_RED_RESPAWN_MAX (2) times in the last 6 hours, a spawn that fails)
+# returns 1 and the leader is woken as before. The RED line stays unacknowledged on purpose: a lane that dies red again is
+# tried again up to the cap and then reaches the leader; COOK2_RED_AUTO_RESPAWN=off restores waking for every RED.
+auto_respawn_red() { # -> 0: every pending event was a RED and its lane was reopened
+  local ev="$MAIN/.cook2/boards/$TARGET.events.md" ack="$MAIN/.cook2/boards/$TARGET.events.acked" line t f n free _
+  local -a reds=()
+  [ "${COOK2_RED_AUTO_RESPAWN:-on}" = off ] && return 1
+  [ -s "$ev" ] || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    grep -qxF -- "$line" "$ack" 2>/dev/null && continue
+    case "$line" in RED\ S*) t=${line#RED }; cook2_is_task "$t" || return 1; reds+=("$t") ;; *) return 1 ;; esac
+  done < "$ev"
+  [ "${#reds[@]}" -gt 0 ] || return 1
+  mkdir -p "$DIR/red-respawn" || return 1
+  read -r _ _ free <<<"$("$SRC/scripts/cook2-lanes.sh" slots 2>/dev/null)"
+  [ "${free:-0}" -ge "${#reds[@]}" ] || return 1
+  for t in "${reds[@]}"; do
+    f="$DIR/red-respawn/$t"
+    find "$f" -maxdepth 0 -mmin +360 -exec rm -f {} + 2>/dev/null   # an old count no longer holds back a new failure
+    n=$(cat "$f" 2>/dev/null); [ "${n:-0}" -lt "${COOK2_RED_RESPAWN_MAX:-2}" ] || return 1
+  done
+  for t in "${reds[@]}"; do
+    f="$DIR/red-respawn/$t"; n=$(cat "$f" 2>/dev/null); echo $(( ${n:-0} + 1 )) > "$f"
+    if "$SRC/scripts/cook2-lanes.sh" spawn "$t" "$TARGET" "$MERGE_MODE" >>"$DIR/red-respawn/spawn.log" 2>&1; then
+      log "RED $t: luồng phụ đã chết, runner mở lại luồng (lần $(( ${n:-0} + 1 ))), không đánh thức leader"
+    else
+      log "RED $t: mở lại luồng không được (xem $DIR/red-respawn/spawn.log); đánh thức leader"; return 1
+    fi
+  done
+  return 0
+}
+
 IDLE_CHECK=0 FIN_CHECK=0 FIN="" TICK_CHECK=0 TICK_REWAKES=0 TICK_LASTDIG="" TICK_WOKE=0
 while :; do
   sleep "$POLL"
@@ -783,6 +819,8 @@ while :; do
     [ "$_tdig" != "$TICK_LASTDIG" ] && { TICK_LASTDIG=$_tdig; TICK_REWAKES=0; }
     if [ "$_trc" -eq 10 ] && [ "$TICK_REWAKES" -ge 2 ]; then
       [ "$TICK_REWAKES" -eq 2 ] && { notify "Leader $TARGET đã được đánh thức 2 lần mà chưa xác nhận (--ack) sự kiện; dừng đánh thức tự động. Xem: scripts/workflow-stable/leader-tick.sh $TARGET --show"; TICK_REWAKES=3; }
+    elif [ "$_trc" -eq 10 ] && [ "$(session_field "$SHORT" status)" != busy ] && ! other_busy && auto_respawn_red; then
+      continue   # only RED events of dead lanes: reopened above, the leader stays parked
     elif [ "$_trc" -eq 10 ] && [ "$(session_field "$SHORT" status)" != busy ] && ! other_busy; then
       log "leader-tick: có việc cần phán đoán ($(tr '\n' ';' < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null | cut -c1-200)); mở phiên leader"
       TICK_REWAKES=$((TICK_REWAKES + 1)); TICK_WOKE=$(date +%s); budget_count=0   # a park in between: no longer "in a row"
