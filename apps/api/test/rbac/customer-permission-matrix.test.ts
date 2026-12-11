@@ -1235,7 +1235,9 @@ describe('negative proof: a widened scope cell is reported for exactly its role 
     [...new Set(cellsOf(bad).map((c) => c.split(' ')[0]!))].sort();
   const holdersOf = (w: CustomerWorld, role: 'technician' | 'sale') =>
     w.cw.actors
+      // S15-06a: a manager already reaches every customer at `all`, so widening another role adds nothing for it.
       .filter((x) => x.assignments.some((a) => a.role === role))
+      .filter((x) => !x.assignments.some((a) => a.role === 'manager'))
       .map((x) => x.key)
       .sort();
   const setScope = (
