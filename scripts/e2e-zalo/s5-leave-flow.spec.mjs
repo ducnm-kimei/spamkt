@@ -219,7 +219,7 @@ test('S5 leave flow: roster, use_shifts, slots, leave, approval, affected and my
       const service = (services?.items ?? []).find((s) => s.name === h.serviceName);
       expect(UUID.test(service?.id)).toBe(true);
       const customerName = `Khach E2E nghi ${randomBytes(3).toString('hex')}`;
-      const customer = ok(await api(h.host, 'POST', '/customers', { fullName: customerName, primaryBranchId: branchId }, ownerToken), 201);
+      const customer = ok(await api(h.host, 'POST', '/customers', { fullName: customerName }, ownerToken), 201);
       const rooms = ok(await api(h.host, 'GET', `/branches/${branchId}/resources`, undefined, ownerToken), 200);
       const room = (rooms?.items ?? []).find((r) => r.kind === 'room');
       expect(UUID.test(room?.id)).toBe(true);

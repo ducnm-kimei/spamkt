@@ -893,10 +893,10 @@ const customerCount = async (w: CustomerWorld) =>
     .map((r) => r[0]!.n)
     .join('/');
 
-/** POST /customers (S15-06, ADR 0003 M6/M19): every actor creates `{ fullName }`. 403 without
+/** POST /customers (S15-07, ADR 0003 M6/M19): every actor creates `{ fullName }`. 403 without
  * customer.edit, 403 with edit but a `branch`-only (or `own`) view, 201 with view `all` or
- * `assigned`. The branch of the body is ignored (the owner naming tenant B's branch still gets 201
- * and tenant B gains nothing). A refusal creates no customer in either tenant. */
+ * `assigned`. A create in tenant A leaves tenant B's customer count unchanged.
+ * A refusal creates no customer in either tenant. */
 async function createCases(row: Row, spec: CustomerWriteSpec, w: CustomerWorld): Promise<string[]> {
   const bad: string[] = [];
   for (const actor of w.cw.actors) {
@@ -926,7 +926,7 @@ async function createCases(row: Row, spec: CustomerWriteSpec, w: CustomerWorld):
       refusedChecked.set('create', (refusedChecked.get('create') ?? 0) + 1);
     }
   }
-  // Tenant isolation: a branch id of tenant B in the body is ignored, never a cross-tenant write.
+  // Tenant isolation: creating a customer in tenant A never writes to tenant B.
   const owner = w.cw.actors.find((x) => x.key === 'owner')!;
   const beforeB = await inTenantOf<{ n: number }>(
     w.cw.b.tenantId,
@@ -938,11 +938,11 @@ async function createCases(row: Row, spec: CustomerWriteSpec, w: CustomerWorld):
     w.cw.a.host,
     await tokenOf(w.cw.a, owner.userId),
     undefined,
-    { fullName: 'Khach Thu', primaryBranchId: w.cw.b.q1 },
+    { fullName: 'Khach Thu' },
   );
   check(
     bad,
-    { route: row.route, who: 'owner', cust: 'b-q1 ignored', case: 'ok' } as Cell,
+    { route: row.route, who: 'owner', cust: 'tenant B unchanged', case: 'ok' } as Cell,
     writeOk(row, spec),
     foreign,
     true,

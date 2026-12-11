@@ -60,7 +60,6 @@ export async function inventoryE2eFixture(
         '/customers',
         {
           fullName: customerName,
-          primaryBranchId: branchId,
         },
         201,
       )

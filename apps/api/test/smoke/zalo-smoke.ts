@@ -808,13 +808,7 @@ async function setupS5(
     const customerName = `Khach E2E ${kind} ${sfx}`;
     const customer = await expectStatus(
       S,
-      call(
-        host,
-        'POST',
-        '/customers',
-        { fullName: customerName, primaryBranchId: branchId },
-        token,
-      ),
+      call(host, 'POST', '/customers', { fullName: customerName }, token),
       201,
     );
     if (typeof customer.id !== 'string') throw new StepError(S, 'no customer id');
