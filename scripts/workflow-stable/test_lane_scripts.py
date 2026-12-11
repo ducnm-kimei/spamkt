@@ -978,12 +978,6 @@ wt_orphaned && echo orphan || echo ok
     def test_removed_and_recreated_worktree(self):
         self.assertEqual(self.check(True), "orphan")
 
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HeavyTierRouting(unittest.TestCase):
     """Owner decision 11/12/2026: only the sprint (and full) tier takes the machine-wide heavy lock; the task tier's
     tests go through the medium queue; every other tier runs directly."""
@@ -996,3 +990,6 @@ class HeavyTierRouting(unittest.TestCase):
         out = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.split()
         self.assertEqual(out, ["sprint=HEAVY", "full=HEAVY", "task=MEDIUM", "=DIRECT", "fast=DIRECT"])
 
+
+if __name__ == "__main__":
+    unittest.main()
