@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
-import { ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
+import { E164_PHONE_PATTERN, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { withTenant } from '../../../platform/db/index.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
@@ -8,6 +8,7 @@ import { linkZaloPhone, markProfileLookup } from '../../customer/zalo-profile-li
 import { requestZaloProfile } from './profile-client.js';
 
 const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
+const PROFILE_SWEEP_BATCH = 5;
 export async function processDueProfileLookups(
   tenantId: string,
   deps: {
@@ -17,6 +18,12 @@ export async function processDueProfileLookups(
     limit?: number;
   },
 ) {
+  const limit = Math.min(
+    PROFILE_SWEEP_BATCH,
+    Math.max(0, Math.floor(deps.limit ?? PROFILE_SWEEP_BATCH)),
+  );
+  // A short committed claim precedes I/O; a crashed worker leaves work retryable after this lease.
+  const leaseMs = (Math.max(0, deps.waitMs ?? ZALO_PROFILE_WAIT_MS) + 30_000) * PROFILE_SWEEP_BATCH;
   const rows = await withTenant(
     tenantId,
     async (tx) =>
@@ -25,10 +32,17 @@ export async function processDueProfileLookups(
           accountId: string;
           uid: string;
           attempts: number;
-        }>(sql`SELECT l.channel_account_id AS "accountId", l.uid, l.attempts FROM zalo_profile_lookups l
-    JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
-    WHERE l.status = 'pending' AND l.next_attempt_at <= now() AND a.lifecycle = 'active'
-    ORDER BY l.next_attempt_at, l.channel_account_id, l.uid LIMIT ${Math.min(20, Math.max(0, Math.floor(deps.limit ?? 20)))}`)
+          claimedUntil: string;
+        }>(sql`WITH due AS (
+      SELECT l.tenant_id, l.channel_account_id, l.uid FROM zalo_profile_lookups l
+      JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
+      WHERE l.status = 'pending' AND l.next_attempt_at <= now() AND a.lifecycle = 'active'
+      ORDER BY l.next_attempt_at, l.channel_account_id, l.uid LIMIT ${limit}
+      FOR UPDATE OF l SKIP LOCKED
+    ) UPDATE zalo_profile_lookups l SET next_attempt_at = clock_timestamp() + make_interval(secs => ${leaseMs / 1000}),
+        updated_at = now() FROM due
+      WHERE l.tenant_id = due.tenant_id AND l.channel_account_id = due.channel_account_id AND l.uid = due.uid
+      RETURNING l.channel_account_id AS "accountId", l.uid, l.attempts, l.next_attempt_at::text AS "claimedUntil"`)
       ).rows,
   );
   for (const row of rows) {
@@ -38,45 +52,67 @@ export async function processDueProfileLookups(
       deps.waitMs ?? ZALO_PROFILE_WAIT_MS,
     );
     await withTenant(tenantId, async (tx) => {
-      // Concurrent jobs may have read the same candidate. Re-check the attempt under its row lock.
+      // A replaced claim cannot apply a stale reply or spend another attempt.
       const current = await tx.execute(sql`SELECT 1 FROM zalo_profile_lookups l
         JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
         WHERE l.channel_account_id = ${row.accountId} AND l.uid = ${row.uid}
-          AND l.status = 'pending' AND l.attempts = ${row.attempts} AND l.next_attempt_at <= now()
+          AND l.status = 'pending' AND l.attempts = ${row.attempts}
+          AND l.next_attempt_at = ${row.claimedUntil}::timestamptz
           AND a.lifecycle = 'active' FOR UPDATE OF l`);
       if (!current.rows.length) return;
-      if (reply && reply.status !== 'error') {
-        if (reply.status === 'found' && reply.phone) {
-          const owner = (
-            await tx.execute<{ id: string }>(sql`
-            SELECT COALESCE(c.merged_into_id, c.id) AS id FROM customer_identities i
-            JOIN customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id
-            WHERE i.kind = 'zalo_uid' AND i.channel_account_id = ${row.accountId} AND i.value = ${row.uid}`)
-          ).rows[0];
-          // A lookup never creates a customer or moves the UID's conversations.
-          if (!owner) return;
-          await linkZaloPhone(tx, {
-            accountId: row.accountId,
-            phone: reply.phone,
-            uidOwner: owner.id,
-            bidx: await phoneBlindIndex(deps.crypto, tx, tenantId, reply.phone),
-          });
-        }
-        await markProfileLookup(tx, {
-          ...row,
-          status: reply.status === 'found' && (reply.phone || reply.globalId) ? 'done' : 'missing',
-        });
-      } else {
-        const attempts = row.attempts + 1;
-        const now = (await tx.execute<{ at: string }>(sql`SELECT now()::text AS at`)).rows[0]!.at;
-        await markProfileLookup(tx, {
-          ...row,
-          attempts,
-          status: attempts >= 10 ? 'failed' : 'pending',
-          nextAttemptAt: new Date(Date.parse(now) + BACKOFF_MS[Math.min(attempts - 1, 4)]!),
-          lastError: reply?.status === 'error' ? reply.code : 'timeout',
-        });
+      const owner = (
+        await tx.execute<{ id: string }>(sql`
+        SELECT COALESCE(c.merged_into_id, c.id) AS id FROM customer_identities i
+        JOIN customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id
+        WHERE i.kind = 'zalo_uid' AND i.channel_account_id = ${row.accountId} AND i.value = ${row.uid}`)
+      ).rows[0];
+      if (!owner) {
+        await markProfileLookup(tx, { ...row, status: 'missing' });
+        return;
       }
+      let lastError: string = reply?.status === 'error' ? reply.code : 'timeout';
+      if (reply && reply.status !== 'error') {
+        let usable = true;
+        if (reply.status === 'found' && reply.phone) {
+          if (!E164_PHONE_PATTERN.test(reply.phone)) {
+            usable = false;
+            lastError = 'invalid_phone';
+          } else {
+            await tx.execute(sql`SAVEPOINT profile_hint`);
+            try {
+              await linkZaloPhone(tx, {
+                accountId: row.accountId,
+                phone: reply.phone,
+                uidOwner: owner.id,
+                bidx: await phoneBlindIndex(deps.crypto, tx, tenantId, reply.phone),
+              });
+              await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+            } catch {
+              await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_hint`);
+              await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+              usable = false;
+              lastError = 'failed';
+            }
+          }
+        }
+        if (usable) {
+          await markProfileLookup(tx, {
+            ...row,
+            status:
+              reply.status === 'found' && (reply.phone || reply.globalId) ? 'done' : 'missing',
+          });
+          return;
+        }
+      }
+      const attempts = row.attempts + 1;
+      const now = (await tx.execute<{ at: string }>(sql`SELECT now()::text AS at`)).rows[0]!.at;
+      await markProfileLookup(tx, {
+        ...row,
+        attempts,
+        status: attempts >= 10 ? 'failed' : 'pending',
+        nextAttemptAt: new Date(Date.parse(now) + BACKOFF_MS[Math.min(attempts - 1, 4)]!),
+        lastError,
+      });
     });
   }
 }

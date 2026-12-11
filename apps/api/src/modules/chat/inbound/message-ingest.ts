@@ -1,5 +1,6 @@
 import { v7 as uuidv7 } from 'uuid';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
+import { E164_PHONE_PATTERN } from '@spamkt/shared';
 import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
@@ -102,26 +103,47 @@ export function createMessageHandler(
       SELECT 1 FROM customer_identities WHERE kind = 'zalo_uid'
         AND channel_account_id = ${account.id} AND value = ${event.threadId}`)
       ).rows.length > 0;
-    const reply = hint?.reply;
-    const phoneHint =
-      event.threadType === 'user' &&
-      event.origin === 'customer' &&
-      reply?.status === 'found' &&
-      reply.phone &&
-      deps.phoneIndex
-        ? { phone: reply.phone, bidx: await deps.phoneIndex(tx, event.tenantId, reply.phone) }
-        : null;
-    const customerId =
-      event.threadType === 'user'
-        ? await findOrCreateCustomer(
-            tx,
-            account,
-            event.threadId,
-            event.origin === 'customer' ? event.senderName : null,
-            phoneHint,
-          )
-        : null;
-    if (event.threadType === 'user' && !known) {
+    // Take the lookup lock before customer locks, matching the sweep's apply transaction.
+    const retryLookup =
+      known &&
+      (
+        await tx.execute<{ retry: boolean }>(sql`
+      SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')) AS retry
+      FROM zalo_profile_lookups WHERE channel_account_id = ${account.id} AND uid = ${event.threadId}
+      FOR UPDATE`)
+      ).rows[0]?.retry === true;
+    let reply = hint?.reply;
+    let hintFailed =
+      reply?.status === 'found' && reply.phone !== null && !E164_PHONE_PATTERN.test(reply.phone);
+    let customerId: string | null = null;
+    if (event.threadType === 'user') {
+      const name = event.origin === 'customer' ? event.senderName : null;
+      if (
+        !hintFailed &&
+        event.origin === 'customer' &&
+        reply?.status === 'found' &&
+        reply.phone &&
+        deps.phoneIndex
+      ) {
+        await tx.execute(sql`SAVEPOINT profile_hint`);
+        try {
+          const bidx = await deps.phoneIndex(tx, event.tenantId, reply.phone);
+          customerId = await findOrCreateCustomer(tx, account, event.threadId, name, {
+            phone: reply.phone,
+            bidx,
+          });
+          await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+        } catch {
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_hint`);
+          await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+          customerId = null;
+          hintFailed = true;
+        }
+      }
+      customerId ??= await findOrCreateCustomer(tx, account, event.threadId, name);
+    }
+    if (event.threadType === 'user' && (!known || hintFailed || retryLookup)) {
+      if (hintFailed || retryLookup) reply = undefined;
       const status =
         reply?.status === 'found'
           ? reply.phone || reply.globalId
@@ -130,7 +152,12 @@ export function createMessageHandler(
           : reply?.status === 'missing'
             ? 'missing'
             : 'pending';
-      await markProfileLookup(tx, { accountId: account.id, uid: event.threadId, status });
+      await markProfileLookup(tx, {
+        accountId: account.id,
+        uid: event.threadId,
+        status,
+        ...(retryLookup ? { attempts: 0 } : {}),
+      });
       profileLogger.info('zalo_profile.link', { outcome: status });
     }
     const contentKind = contentKindOf(event.msgType);

@@ -121,8 +121,8 @@ export async function markProfileLookup(
       attempts = COALESCE(${input.attempts ?? null}::int, zalo_profile_lookups.attempts),
       next_attempt_at = EXCLUDED.next_attempt_at, last_error = EXCLUDED.last_error, updated_at = now()
     RETURNING tenant_id AS "tenantId"`);
-  // Only first-UID ingest arms a job; its runner delays itself until no active pending rows remain.
-  if (input.status === 'pending' && input.attempts === undefined)
+  // New UIDs and message-triggered retries arm a job; backoff attempts reuse the running job.
+  if (input.status === 'pending' && (input.attempts ?? 0) === 0)
     await enqueue(tx, {
       tenantId: row.rows[0]!.tenantId,
       type: 'channel.profile_sweep',

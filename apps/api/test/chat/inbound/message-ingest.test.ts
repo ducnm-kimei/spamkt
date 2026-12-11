@@ -765,12 +765,14 @@ async function messageRecord(f: Fixture, m = event(f)): Promise<StreamRecord> {
   if (!parsed.ok) throw new Error('FIXTURE_RECORD_INVALID');
   return parsed.record;
 }
-async function ingestProfile(f: Fixture, hint: ProfileHint | null, m = event(f)) {
+async function ingestProfile(
+  f: Fixture,
+  hint: ProfileHint | null,
+  m = event(f),
+  handler = profiledMessage,
+) {
   const record = await messageRecord(f, m);
-  const process = createIngestProcessor(
-    { message: profiledMessage },
-    { profileHint: async () => hint },
-  );
+  const process = createIngestProcessor({ message: handler }, { profileHint: async () => hint });
   expect(await process(record)).toEqual({ kind: 'ack' });
   return { record, process };
 }
@@ -817,7 +819,12 @@ const profileState = (f: Fixture) =>
     SELECT payload FROM outbox_events WHERE event_type = 'queue.job' AND payload->>'type' = 'channel.profile_sweep'`)
     ).rows,
   }));
-async function answering<T>(f: Fixture, reply: unknown, run: () => Promise<T>) {
+async function answering<T>(
+  f: Fixture,
+  reply: unknown,
+  run: () => Promise<T>,
+  beforeReply?: () => Promise<void>,
+) {
   const reader = redis.duplicate({ maxRetriesPerRequest: 1 });
   reader.on('error', () => undefined);
   let replyKey: string | undefined;
@@ -830,6 +837,7 @@ async function answering<T>(f: Fixture, reply: unknown, run: () => Promise<T>) {
       expect(request.tenantId).toBe(f.tenantId);
       expect(request.channelAccountId).toBe(f.channelAccountId);
       expect(request.notAfter).toBeGreaterThan(started);
+      await beforeReply?.();
       replyKey = zaloProfileReplyKey(f.channelAccountId, request.requestId);
       await redis.set(
         replyKey,
@@ -896,6 +904,58 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     expect(state.jobs).toHaveLength(1);
     expect(state.jobs[0]?.payload.data).toEqual({});
   });
+  it('ignores a shared-schema phone that fails the database E.164 pattern before indexing it', async () => {
+    const f = await fixture();
+    let indexCalls = 0;
+    const handler = createMessageHandler(logger, {
+      profileLogger,
+      phoneIndex: async () => {
+        indexCalls++;
+        return Buffer.alloc(32);
+      },
+    });
+    const hint = phoneHint('+841234');
+    const m = event(f);
+    const { result } = await answering(f, hint.reply, async () => {
+      const record = await messageRecord(f, m);
+      const process = createIngestProcessor(
+        { message: handler },
+        { profileHint: createProfileHint(redis, 1000) },
+      );
+      return process(record);
+    });
+    expect(result).toEqual({ kind: 'ack' });
+    expect(indexCalls).toBe(0);
+    const state = await profileState(f);
+    expect(state.customers).toHaveLength(1);
+    expect(state.created).toHaveLength(1);
+    expect(state.identities.map((i) => i.kind)).toEqual(['zalo_uid']);
+    expect(state.lookups).toMatchObject([{ status: 'pending', attempts: 0 }]);
+    expect(state.jobs).toHaveLength(1);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+  });
+  it.each(['key_provider', 'phone_check'] as const)(
+    'rolls back a %s hint failure and still commits the message with a pending lookup',
+    async (failure) => {
+      const f = await fixture();
+      const handler = createMessageHandler(logger, {
+        profileLogger,
+        phoneIndex: async () => {
+          if (failure === 'key_provider') throw new Error('KEY_PROVIDER_FAILED');
+          // A real INSERT then fails the bidx CHECK (23514), after the temporary customer/outbox.
+          return Buffer.alloc(1);
+        },
+      });
+      await ingestProfile(f, phoneHint(), event(f), handler);
+      const state = await profileState(f);
+      expect(state.customers).toHaveLength(1);
+      expect(state.created).toHaveLength(1);
+      expect(state.identities.map((i) => i.kind)).toEqual(['zalo_uid']);
+      expect(state.lookups).toMatchObject([{ status: 'pending', attempts: 0 }]);
+      expect(state.jobs).toHaveLength(1);
+      expect((await snapshot(f)).messages).toHaveLength(1);
+    },
+  );
   it.each([
     [{ status: 'found', phone: null, globalId: 'private-global' }, 'done'],
     [{ status: 'found', phone: null, globalId: null }, 'missing'],
@@ -942,7 +1002,72 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     ]);
     expect(state.lookups).toMatchObject([{ status: 'done', attempts: 0 }]);
   });
-  it('uses the specified backoff and fails after ten provider errors; new messages preserve failed', async () => {
+  it('marks a lookup without a uid owner missing instead of leaving it due forever', async () => {
+    const f = await fixture();
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`
+      INSERT INTO zalo_profile_lookups (tenant_id, channel_account_id, uid)
+      VALUES (${f.tenantId}, ${f.channelAccountId}, 'orphan-uid')`),
+    );
+    await sweep(f, phoneHint().reply);
+    const state = await profileState(f);
+    expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
+    expect(state.customers).toEqual([]);
+    expect(state.identities).toEqual([]);
+    await processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 30 });
+    expect(await redis.llen(zaloProfileCommandKey(f.channelAccountId))).toBe(0);
+  });
+  it('backs off an invalid sweep phone without trying to link it', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    await sweep(f, phoneHint('+841234').reply);
+    const state = await profileState(f);
+    expect(state.lookups).toMatchObject([{ status: 'pending', attempts: 1, delay: 60 }]);
+    expect(state.identities.map((i) => i.kind)).toEqual(['zalo_uid']);
+  });
+  it('backs off a sweep key-provider failure and releases its claim', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    const brokenCrypto = new CryptoService(
+      {
+        currentVersion: () => 1,
+        masterKey: async () => {
+          throw new Error('KEY_PROVIDER_FAILED');
+        },
+        fingerprint: async () => keyCheckValue(master),
+      },
+      new TenantKeyRepository(),
+    );
+    await answering(f, phoneHint().reply, () =>
+      processDueProfileLookups(f.tenantId, { redis, crypto: brokenCrypto, waitMs: 1000 }),
+    );
+    expect((await profileState(f)).lookups).toMatchObject([
+      { status: 'pending', attempts: 1, delay: 60 },
+    ]);
+    await due(f);
+    await sweep(f, phoneHint().reply);
+    const state = await profileState(f);
+    expect(state.lookups).toMatchObject([{ status: 'done' }]);
+    expect(state.identities.filter((i) => i.kind === 'phone')).toHaveLength(1);
+  });
+  it('claims a due uid before profile I/O so two concurrent sweeps send only one lookup', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    await answering(
+      f,
+      phoneHint().reply,
+      () => processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 1000 }),
+      async () => {
+        // The first sweep is waiting for its reply while the second runs against the real DB.
+        await processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 30 });
+        expect(await redis.llen(zaloProfileCommandKey(f.channelAccountId))).toBe(0);
+      },
+    );
+    const state = await profileState(f);
+    expect(state.lookups).toMatchObject([{ status: 'done', attempts: 0 }]);
+    expect(state.identities.filter((i) => i.kind === 'phone')).toHaveLength(1);
+  });
+  it('uses the specified backoff and resets failed only when a new message arrives', async () => {
     const f = await fixture();
     const m = event(f);
     await ingestProfile(f, null, m);
@@ -959,9 +1084,49 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         },
       ]);
     }
-    await ingestProfile(f, null, { ...m, externalEventId: uuidv7() });
+    await ingestProfile(f, null, m);
     expect((await profileState(f)).lookups).toMatchObject([{ status: 'failed', attempts: 10 }]);
+    await ingestProfile(f, null, { ...m, externalEventId: uuidv7() });
+    const state = await profileState(f);
+    expect(state.lookups).toMatchObject([
+      { status: 'pending', attempts: 0, last_error: null, delay: 0 },
+    ]);
+    expect(state.jobs).toHaveLength(2);
+    expect((await snapshot(f)).messages).toHaveLength(2);
   });
+  it.each([
+    ['failed', 0, true],
+    ['missing', 8, true],
+    ['missing', 6, false],
+    ['done', 8, false],
+    ['pending', 8, false],
+  ] as const)(
+    'handles a known uid with %s lookup aged %i days (retry=%s)',
+    async (status, days, retry) => {
+      const f = await fixture();
+      const m = event(f);
+      await ingestProfile(f, { reply: { status: 'missing' } }, m);
+      await withTenant(f.tenantId, (tx) =>
+        tx.execute(sql`
+      UPDATE zalo_profile_lookups SET status = ${status}, attempts = 3, last_error = 'timeout',
+        updated_at = now() - make_interval(days => ${days}), next_attempt_at = now()
+      WHERE channel_account_id = ${f.channelAccountId} AND uid = ${m.threadId}`),
+      );
+      await ingestProfile(f, null, { ...m, externalEventId: uuidv7() });
+      const state = await profileState(f);
+      expect(state.lookups).toMatchObject([
+        {
+          status: retry ? 'pending' : status,
+          attempts: retry ? 0 : 3,
+          last_error: retry ? null : 'timeout',
+        },
+      ]);
+      expect(state.jobs).toHaveLength(retry ? 1 : 0);
+      expect(state.customers).toHaveLength(1);
+      expect(state.identities).toHaveLength(1);
+      expect((await snapshot(f)).messages).toHaveLength(2);
+    },
+  );
   it('backs off a missing Redis reply with a timeout code', async () => {
     const f = await fixture();
     await ingestProfile(f, null);
@@ -1069,6 +1234,21 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       'pending',
     ]);
   });
+  it.each([undefined, 20])(
+    'processes at most five rows with limit %s and leaves due work for the next pass',
+    async (limit) => {
+      const f = await fixture();
+      for (let i = 0; i < 6; i++) await ingestProfile(f, null);
+      const deps = { redis, crypto, waitMs: 0, ...(limit === undefined ? {} : { limit }) };
+      await processDueProfileLookups(f.tenantId, deps);
+      let state = await profileState(f);
+      expect(state.lookups.filter((l) => l.attempts === 1)).toHaveLength(5);
+      expect(state.lookups.filter((l) => l.attempts === 0)).toHaveLength(1);
+      await processDueProfileLookups(f.tenantId, deps);
+      state = await profileState(f);
+      expect(state.lookups.every((l) => l.attempts === 1)).toBe(true);
+    },
+  );
   it('uses the Redis profile protocol before ingest and avoids looking up a known uid again', async () => {
     const f = await fixture();
     const m = event(f);
