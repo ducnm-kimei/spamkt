@@ -52,7 +52,7 @@ interface ConfigRepository {
     input: DraftConfig & {
       actorUserId: string;
       branchId: string;
-      channelAccountId: string;
+      channelAccountIds: string[];
       kind: shared.CampaignContinuousKind;
       context?: AuditContext;
     },
@@ -661,6 +661,60 @@ describe('continuous create: access, scope, channel and segment', () => {
         );
     });
   });
+
+  // S15-08b (ADR 0003 M11): an account set selectable in the creator's campaign.create scope.
+  const setBody = (ids: string[], extra: Body = {}) =>
+    body({ channelAccountId: undefined, channelAccountIds: ids, ...extra });
+  const createdSet = async (key: Key, b: Body) => {
+    const r = await call(key, 'POST', '/campaigns', b);
+    expect(r.status, r.text).toBe(201);
+    return json(r.text) as unknown as {
+      id: string;
+      channelAccountId: string;
+      channelAccountIds: string[];
+    };
+  };
+
+  it('owner (all) creates with accounts of two branches; old body gives a one-account set', async () => {
+    const c = await createdSet('owner', setBody([accA, accB]));
+    expect(c.channelAccountId).toBe(accA);
+    expect(c.channelAccountIds).toEqual([accA, accB]);
+    expect((await createdSet('ma', body())).channelAccountIds).toEqual([accA]);
+  });
+
+  it('a branch manager selects an account of branch B also linked to A', async () => {
+    const linked = await account(tenant, B);
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO channel_account_branches (tenant_id, channel_account_id, branch_id)
+        VALUES (${tenant}, ${linked}, ${A})`),
+    );
+    expect((await createdSet('ma', setBody([linked, accA]))).channelAccountIds).toEqual([
+      linked,
+      accA,
+    ]);
+  });
+
+  it('refuses a set with any account outside the scope, tenant or lifecycle (422, no write)', async () => {
+    await expectNoWrites(async () => {
+      for (const other of [accB, accRemoved, foreignAccount, uuidv7()])
+        expect(await createCode('ma', setBody([accA, other]))).toBe(
+          '422 CAMPAIGN_CHANNEL_UNAVAILABLE',
+        );
+      expect(await createCode('sa', setBody([accA]))).toBe('403 PERMISSION_DENIED');
+      expect(await createCode('ma', setBody([accA], { branchId: B }))).toBe('404 NOT_FOUND');
+      expect(await createCode('ma', body({ channelAccountIds: [accA] }))).toBe('400 BAD_REQUEST');
+    });
+  });
+
+  it('an editor must cover every account of the stored set (422 otherwise)', async () => {
+    const c = await createdSet('owner', setBody([accA, accB]));
+    await expectNoWrites(async () => {
+      expect(await patchCode('ma', c.id, { version: 1, name: 'Đổi tên' })).toBe(
+        '422 CAMPAIGN_CHANNEL_UNAVAILABLE',
+      );
+    });
+    expect(await patchCode('owner', c.id, { version: 1, name: 'Đổi tên' })).toBe('200');
+  });
 });
 
 describe('continuous edit (PATCH): merged with the stored row, then validated and gated', () => {
@@ -753,6 +807,7 @@ describe('continuous edit (PATCH): merged with the stored row, then validated an
       for (const extra of [
         { branchId: B },
         { channelAccountId: accB },
+        { channelAccountIds: [accA] },
         { kind: 'event' },
         { status: 'running' },
         { approvedBy: actors.ma.userId },
@@ -808,7 +863,7 @@ describe('dormant continuous draft helpers (real Postgres, real AuditWriter)', (
   const input = (o: Partial<DraftConfig> = {}) => ({
     actorUserId: actors.ma.userId,
     branchId: A,
-    channelAccountId: accA,
+    channelAccountIds: [accA],
     kind: 'drip' as const,
     name: `Helper ${uuidv7()}`,
     segmentId: segBig as string | null,
@@ -1057,6 +1112,7 @@ describe('OpenAPI: strict continuous request bodies', () => {
           'name',
           'branchId',
           'channelAccountId',
+          'channelAccountIds',
           'segmentId',
           'template',
           'startsAt',

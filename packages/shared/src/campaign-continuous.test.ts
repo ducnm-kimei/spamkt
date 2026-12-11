@@ -868,3 +868,35 @@ describe('enrollment query and public DTO', () => {
     }
   });
 });
+
+// S15-08b (ADR 0003 M11): the continuous create body takes one account or an ordered set of 1-20.
+describe('continuous create account set', () => {
+  const B = '0190a000-0000-7000-8000-0000000000bb';
+  const schema = () => contract('campaignContinuousCreateSchema');
+  const noAccount = Object.fromEntries(
+    Object.entries(create()).filter(([key]) => key !== 'channelAccountId'),
+  );
+  const many = (n: number) =>
+    Array.from({ length: n }, (_, i) => `0190a000-0000-7000-8000-${String(i).padStart(12, '0')}`);
+
+  it('accepts the old single account and a set', () => {
+    expect(schema().safeParse(create()).success).toBe(true);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: [ID, B] }).success).toBe(true);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: many(20) }).success).toBe(true);
+  });
+  it('rejects both, neither, empty, 21 ids and case-insensitive duplicates', () => {
+    expect(schema().safeParse({ ...create(), channelAccountIds: [ID] }).success).toBe(false);
+    expect(schema().safeParse(noAccount).success).toBe(false);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: [] }).success).toBe(false);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: many(21) }).success).toBe(false);
+    expect(
+      schema().safeParse({ ...noAccount, channelAccountIds: [B, B.toUpperCase()] }).success,
+    ).toBe(false);
+  });
+  it('keeps the account set out of the patch body (immutable)', () => {
+    expect(
+      contract('campaignContinuousPatchSchema').safeParse({ version: 1, channelAccountIds: [ID] })
+        .success,
+    ).toBe(false);
+  });
+});

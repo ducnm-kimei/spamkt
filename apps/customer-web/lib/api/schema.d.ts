@@ -674,8 +674,13 @@ export interface components {
       branchId: string;
       /** Format: date-time */
       cancelledAt: string | null;
-      /** Format: uuid */
+      /**
+       * Format: uuid
+       * @description The primary account (first of channelAccountIds).
+       */
       channelAccountId: string;
+      /** @description The campaign account set, primary first; immutable after creation. */
+      channelAccountIds: string[];
       /** Format: date-time */
       completedAt: string | null;
       /** Format: date-time */
@@ -1589,8 +1594,13 @@ export interface components {
     CreateCampaignBodyDto: {
       /** Format: uuid */
       branchId: string;
-      /** Format: uuid */
-      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Single sending account (legacy form); exactly one of this or channelAccountIds.
+       */
+      channelAccountId?: string;
+      /** @description Sending accounts, the first is the primary. Each must be active and linked to an active branch in the caller campaign.create scope, else 422 CAMPAIGN_CHANNEL_UNAVAILABLE. */
+      channelAccountIds?: string[];
       /**
        * Format: date-time
        * @description Required for continuous kinds: after activation, at most 90 days from it.

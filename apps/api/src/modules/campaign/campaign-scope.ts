@@ -72,6 +72,31 @@ const SEGMENT_RESOURCE: ScopedResource = { branchId: segments.branchId };
 export const segmentScopeWhere = (p: EffectivePermissions, userId: string) =>
   scopePredicate(SEGMENT_RESOURCE, { userId, scope: scopeOf(p, 'campaign.create') });
 
+/**
+ * S15-08b (ADR 0003 M11): every id is an `active` account of the tenant (RLS) linked through
+ * channel_account_branches to at least one `active` branch in the caller's campaign.create scope
+ * (`all`: any branch). One query; false without the permission or for an empty/duplicate list.
+ */
+export async function selectableAccounts(
+  tx: Tx,
+  p: EffectivePermissions,
+  ids: readonly string[],
+): Promise<boolean> {
+  const scope = scopeOf(p, 'campaign.create');
+  if (scope === undefined || ids.length === 0) return false;
+  const inScope = scope.all
+    ? sql``
+    : sql`AND cab.branch_id = ANY(${sql.param([...scope.branchIds])}::uuid[])`;
+  const { rows } = await tx.execute<{ n: number }>(sql`SELECT count(DISTINCT a.id)::int AS n
+    FROM channel_accounts a
+    WHERE a.id = ANY(${sql.param([...ids])}::uuid[]) AND a.lifecycle = 'active'
+      AND EXISTS (SELECT 1 FROM channel_account_branches cab
+        JOIN branches br ON br.tenant_id = cab.tenant_id AND br.id = cab.branch_id
+          AND br.status = 'active'
+        WHERE cab.tenant_id = a.tenant_id AND cab.channel_account_id = a.id ${inScope})`);
+  return (rows[0]?.n ?? 0) === ids.length;
+}
+
 /** 403 CAMPAIGN_DISABLED unless the tenant's plan includes the campaign feature. */
 export async function requireCampaignEnabled(tx: Tx): Promise<void> {
   const { rows } = await tx.execute<{ features: string[] }>(sql`SELECT p.features

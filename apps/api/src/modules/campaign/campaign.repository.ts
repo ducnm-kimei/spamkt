@@ -20,8 +20,15 @@ const RECIPIENT_COUNTS = sql`(SELECT jsonb_build_object('pending', count(*) FILT
       'skipped', count(*) FILTER (WHERE r.status = 'skipped'))
     FROM campaign_recipients r WHERE r.tenant_id = campaigns.tenant_id
       AND r.campaign_id = campaigns.id)`;
+/** S15-08b: the campaign's account set, primary first (the primary alone when no row is visible). */
+const ACCOUNT_SET = sql`COALESCE((SELECT array_agg(s.channel_account_id::text
+        ORDER BY s.channel_account_id = campaigns.channel_account_id DESC, s.created_at,
+          s.channel_account_id)
+      FROM campaign_channel_accounts s WHERE s.tenant_id = campaigns.tenant_id
+        AND s.campaign_id = campaigns.id), ARRAY[campaigns.channel_account_id::text])`;
 export const CAMPAIGN_PROJECTION = sql`campaigns.id::text AS id, campaigns.branch_id::text AS "branchId",
-  campaigns.channel_account_id::text AS "channelAccountId", campaigns.kind, campaigns.name,
+  campaigns.channel_account_id::text AS "channelAccountId", ${ACCOUNT_SET} AS "channelAccountIds",
+  campaigns.kind, campaigns.name,
   campaigns.status, campaigns.segment_id::text AS "segmentId", campaigns.template,
   campaigns.trigger, campaigns.steps,
   campaigns.filter_snapshot AS "filterSnapshot", campaigns.filter_version::int AS "filterVersion",
@@ -130,44 +137,73 @@ export async function listCampaigns(
   };
 }
 
+/**
+ * S15-08b: the rest of a new campaign's account set, in the creating transaction (the AFTER INSERT
+ * trigger of migration 0097 already linked the primary). The caller checked selectableAccounts.
+ */
+export async function insertCampaignAccounts(
+  tx: Tx,
+  campaignId: string,
+  ids: readonly string[],
+): Promise<void> {
+  await tx.execute(sql`INSERT INTO campaign_channel_accounts (tenant_id, campaign_id, channel_account_id)
+    SELECT current_setting('app.tenant_id')::uuid, ${campaignId}::uuid, x
+    FROM unnest(${sql.param([...ids])}::uuid[]) AS x
+    ON CONFLICT DO NOTHING`);
+}
+
+/** Re-reads a campaign written in this transaction (a RETURNING subquery misses trigger rows). */
+const reread = async (tx: Tx, id: string): Promise<CampaignRow> =>
+  (await campaignRowOf(
+    tx,
+    sql`SELECT ${CAMPAIGN_PROJECTION} FROM campaigns
+    WHERE campaigns.id = ${id}::uuid`,
+  ))!;
+
+/** Broadcast draft on the account set `channelAccountIds` (primary = first). */
 export async function insertCampaign(
   tx: Tx,
   userId: string,
   b: {
     name: string;
     branchId: string;
-    channelAccountId: string;
+    channelAccountIds: readonly string[];
     segmentId: string;
     template: string;
     startsAt: string | null;
   },
 ): Promise<CampaignRow> {
   const id = uuidv7();
-  const rows = await rowsOf(
-    tx,
-    sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind, name, status,
-        segment_id, template, starts_at, created_by)
-      VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${b.branchId}::uuid,
-        ${b.channelAccountId}::uuid, 'broadcast', ${b.name}, 'draft', ${b.segmentId}::uuid,
-        ${b.template}, ${b.startsAt}::timestamptz, ${userId}::uuid)
-      RETURNING ${CAMPAIGN_PROJECTION}`,
-  );
+  await tx.execute(sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind,
+      name, status, segment_id, template, starts_at, created_by)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${b.branchId}::uuid,
+      ${b.channelAccountIds[0]!}::uuid, 'broadcast', ${b.name}, 'draft', ${b.segmentId}::uuid,
+      ${b.template}, ${b.startsAt}::timestamptz, ${userId}::uuid)`);
+  await insertCampaignAccounts(tx, id, b.channelAccountIds);
   await tx.execute(sql`INSERT INTO campaign_status_history (id, tenant_id, campaign_id, from_status,
       to_status, actor_user_id, reason_code)
     VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${id}::uuid, NULL, 'draft',
       ${userId}::uuid, NULL)`);
-  return strip(rows[0]!);
+  return reread(tx, id);
 }
 
-export async function channelAccountUsable(
-  tx: Tx,
-  accountId: string,
-  branchId: string,
-): Promise<boolean> {
-  const { rows } = await tx.execute(sql`SELECT 1 FROM channel_accounts
-    WHERE id = ${accountId}::uuid AND branch_id = ${branchId}::uuid
-      AND lifecycle = 'active'`);
-  return rows.length > 0;
+/**
+ * S15-08b: every account of the campaign's set is `active` and linked (channel_account_branches)
+ * to at least one `active` branch. Replaces the single-account branch_id equality check, which
+ * rejected campaigns created on an account that another branch owns and shares (ADR 0003 M11).
+ */
+export async function campaignAccountsUsable(tx: Tx, campaignId: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ ok: boolean }>(sql`SELECT
+      count(*) > 0 AND bool_and(a.lifecycle = 'active' AND EXISTS (
+        SELECT 1 FROM channel_account_branches cab
+        JOIN branches br ON br.tenant_id = cab.tenant_id AND br.id = cab.branch_id
+          AND br.status = 'active'
+        WHERE cab.tenant_id = a.tenant_id AND cab.channel_account_id = a.id)) AS ok
+    FROM campaigns c
+    JOIN campaign_channel_accounts s ON s.tenant_id = c.tenant_id AND s.campaign_id = c.id
+    JOIN channel_accounts a ON a.tenant_id = s.tenant_id AND a.id = s.channel_account_id
+    WHERE c.id = ${campaignId}::uuid`);
+  return rows[0]?.ok === true;
 }
 
 export async function segmentForCampaign(

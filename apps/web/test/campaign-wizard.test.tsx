@@ -392,6 +392,7 @@ const dto = (version: number, template: string) => ({
   name: 'Tri ân tháng 11',
   branchId: uid(2),
   channelAccountId: Q1_ACCOUNT,
+  channelAccountIds: [Q1_ACCOUNT],
   segmentId: uid(50),
   template,
   startsAt: null,

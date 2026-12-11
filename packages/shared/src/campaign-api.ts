@@ -33,7 +33,35 @@ export const CAMPAIGN_ERROR_CODES = {
   CAMPAIGN_SETTINGS_INVALID: 'CAMPAIGN_SETTINGS_INVALID',
 } as const;
 
-export const CAMPAIGN_LIMITS = { activePerBranch: 5, recipientsPerCampaign: 5000 } as const;
+export const CAMPAIGN_LIMITS = {
+  activePerBranch: 5,
+  recipientsPerCampaign: 5000,
+  channelAccountsPerCampaign: 20,
+} as const;
+
+/**
+ * S15-08b (ADR 0003 M11): the Zalo accounts a campaign sends through, 1-20 distinct ids (compared
+ * case-insensitively). The first one is the primary (campaigns.channel_account_id).
+ */
+export const campaignAccountIdsSchema = z
+  .array(z.uuid())
+  .min(1)
+  .max(CAMPAIGN_LIMITS.channelAccountsPerCampaign)
+  .refine(
+    (ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length,
+    'duplicate account',
+  );
+/** Exactly one of the old single `channelAccountId` or the `channelAccountIds` set. */
+export const oneAccountForm = (b: { channelAccountId?: unknown; channelAccountIds?: unknown }) =>
+  (b.channelAccountId === undefined) !== (b.channelAccountIds === undefined);
+/** Pure: the ordered account set of a create body (lower-cased; the first is the primary). */
+export function campaignAccountIdsOf(b: {
+  channelAccountId?: string | undefined;
+  channelAccountIds?: readonly string[] | undefined;
+}): string[] {
+  const ids = b.channelAccountIds ?? (b.channelAccountId === undefined ? [] : [b.channelAccountId]);
+  return ids.map((id) => id.toLowerCase());
+}
 
 const campaignName = z
   .string()
@@ -41,15 +69,18 @@ const campaignName = z
   .transform((s) => s.trim())
   .refine((s) => [...s].length >= 1 && [...s].length <= 120, 'not 1-120 chars');
 
-export const campaignCreateSchema = z.strictObject({
-  name: campaignName,
-  branchId: z.uuid(),
-  channelAccountId: z.uuid(),
-  segmentId: z.uuid(),
-  template: z.string().max(4000),
-  startsAt: z.iso.datetime({ offset: true }).nullable(),
-  kind: z.string().max(40).optional(),
-});
+export const campaignCreateSchema = z
+  .strictObject({
+    name: campaignName,
+    branchId: z.uuid(),
+    channelAccountId: z.uuid().optional(),
+    channelAccountIds: campaignAccountIdsSchema.optional(),
+    segmentId: z.uuid(),
+    template: z.string().max(4000),
+    startsAt: z.iso.datetime({ offset: true }).nullable(),
+    kind: z.string().max(40).optional(),
+  })
+  .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export type CampaignCreateBody = z.infer<typeof campaignCreateSchema>;
 
 // S6-08b: optimistic lock of every campaign write (campaigns.version is an int4).
@@ -69,16 +100,19 @@ export type CampaignPatchBody = z.infer<typeof campaignPatchSchema>;
  * caller's scope so each failure keeps its own code (unknown nested key 400, else 422). No start
  * time: activation owns it. Branch, account and kind are immutable on patch.
  */
-export const campaignContinuousCreateEnvelopeSchema = z.strictObject({
-  name: campaignName,
-  branchId: z.uuid(),
-  channelAccountId: z.uuid(),
-  kind: z.string().max(40),
-  segmentId: z.uuid().nullable().optional(),
-  trigger: z.unknown().optional(),
-  steps: z.unknown().optional(),
-  endsAt: z.unknown().optional(),
-});
+export const campaignContinuousCreateEnvelopeSchema = z
+  .strictObject({
+    name: campaignName,
+    branchId: z.uuid(),
+    channelAccountId: z.uuid().optional(),
+    channelAccountIds: campaignAccountIdsSchema.optional(),
+    kind: z.string().max(40),
+    segmentId: z.uuid().nullable().optional(),
+    trigger: z.unknown().optional(),
+    steps: z.unknown().optional(),
+    endsAt: z.unknown().optional(),
+  })
+  .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export const campaignContinuousPatchEnvelopeSchema = z.strictObject({
   version: campaignVersion,
   name: campaignName.optional(),
@@ -193,7 +227,10 @@ export function startsAtAllowed(
 interface CampaignDtoBase {
   id: string;
   branchId: string;
+  /** The primary account (first of channelAccountIds). */
   channelAccountId: string;
+  /** S15-08b: the campaign's account set, primary first; immutable after creation. */
+  channelAccountIds: string[];
   name: string;
   status: CampaignStatus;
   filterSnapshot: Record<string, unknown> | null;

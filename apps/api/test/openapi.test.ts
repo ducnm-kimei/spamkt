@@ -1110,6 +1110,7 @@ describe('pagination schemas', () => {
       const ids = new Set([
         '$.branchId',
         '$.channelAccountId',
+        '$.channelAccountIds[]',
         '$.segmentId',
         '$.trigger.serviceIds[]',
       ]);
@@ -1153,6 +1154,7 @@ describe('pagination schemas', () => {
         'name',
         'branchId',
         'channelAccountId',
+        'channelAccountIds',
         'segmentId',
         'template',
         'startsAt',

@@ -286,6 +286,7 @@ describe('campaign wizard kinds and triggers', () => {
       name: 'Sau dịch vụ',
       branchId: uid(2),
       channelAccountId: ACCOUNT,
+      channelAccountIds: [ACCOUNT],
       kind: 'event',
       trigger: { type: 'appointment_completed', serviceIds: null, delayMinutes: 1440 },
       segmentId: null,
