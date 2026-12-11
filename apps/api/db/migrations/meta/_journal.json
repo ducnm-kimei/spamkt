@@ -694,6 +694,13 @@
       "when": 1794240000019,
       "tag": "0098_s15_customer_global_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1794240000020,
+      "tag": "0099_s15_channel_contacts",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,70 @@
+-- S15-15a (CLAUDE.md invariants 1, 5, 7): per-account Zalo friend/group storage and zalo_sync source.
+-- Hand-written, no snapshot (as 0098). Gateway writes sync columns; API owns customer/exclusion links.
+-- Safe in one transaction: new table, CHECK replaced with a superset, no enum, no data change.
+-- Drizzle journals this once; a failure rolls back the whole batch of pending migrations.
+-- Rollback (spa_migrator, with tenant context for each tenant containing zalo_sync customers):
+-- UPDATE customers SET source = 'zalo' WHERE source = 'zalo_sync';
+-- ALTER TABLE customers DROP CONSTRAINT customers_source;
+-- ALTER TABLE customers ADD CONSTRAINT customers_source CHECK (source IN ('zalo','manual','booking','import'));
+-- DROP TABLE channel_contacts;
+CREATE TABLE "channel_contacts" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"tenant_id" uuid NOT NULL,
+	"channel_account_id" uuid NOT NULL,
+	"kind" text NOT NULL,
+	"external_id" text NOT NULL,
+	"display_name" text,
+	"global_id" text,
+	"is_friend" boolean,
+	"member_count" integer,
+	"last_synced_at" timestamp with time zone NOT NULL,
+	"gone_at" timestamp with time zone,
+	"history_pulled_at" timestamp with time zone,
+	"excluded_at" timestamp with time zone,
+	"excluded_by_user_id" uuid,
+	"customer_id" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "channel_contacts_tenant_id_id_key" UNIQUE ("tenant_id", "id"),
+	CONSTRAINT "channel_contacts_account_key" UNIQUE ("tenant_id", "channel_account_id", "kind", "external_id"),
+	CONSTRAINT "channel_contacts_account_fk" FOREIGN KEY ("tenant_id", "channel_account_id") REFERENCES "public"."channel_accounts" ("tenant_id", "id"),
+	CONSTRAINT "channel_contacts_customer_fk" FOREIGN KEY ("tenant_id", "customer_id") REFERENCES "public"."customers" ("tenant_id", "id"),
+	CONSTRAINT "channel_contacts_excluded_by_fk" FOREIGN KEY ("tenant_id", "excluded_by_user_id") REFERENCES "public"."users" ("tenant_id", "id"),
+	CONSTRAINT "channel_contacts_kind" CHECK ("kind" IN ('user', 'group')),
+	CONSTRAINT "channel_contacts_external_id" CHECK ("external_id" ~ '^[0-9A-Za-z_-]{1,64}$'),
+	CONSTRAINT "channel_contacts_display_name" CHECK (char_length("display_name") BETWEEN 1 AND 200),
+	CONSTRAINT "channel_contacts_global_id" CHECK ("global_id" ~ '^[A-Za-z0-9_-]{1,128}$'),
+	CONSTRAINT "channel_contacts_member_count" CHECK ("member_count" >= 0),
+	CONSTRAINT "channel_contacts_kind_shape" CHECK (("kind" = 'user' AND "member_count" IS NULL AND "history_pulled_at" IS NULL AND "is_friend" IS NOT NULL) OR ("kind" = 'group' AND "global_id" IS NULL AND "is_friend" IS NULL AND "customer_id" IS NULL)),
+	CONSTRAINT "channel_contacts_exclusion_pair" CHECK (("excluded_at" IS NULL) = ("excluded_by_user_id" IS NULL))
+);
+--> statement-breakpoint
+CREATE INDEX "channel_contacts_customer_idx" ON "channel_contacts" USING btree ("tenant_id", "customer_id") WHERE "customer_id" IS NOT NULL;
+--> statement-breakpoint
+CREATE INDEX "channel_contacts_pending_idx" ON "channel_contacts" USING btree ("tenant_id", "channel_account_id", "kind") WHERE "customer_id" IS NULL AND "excluded_at" IS NULL AND "gone_at" IS NULL;
+--> statement-breakpoint
+ALTER TABLE "channel_contacts" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
+CREATE POLICY "tenant_isolation" ON "channel_contacts" AS PERMISSIVE FOR ALL TO public USING (tenant_id = current_setting('app.tenant_id')::uuid) WITH CHECK (tenant_id = current_setting('app.tenant_id')::uuid);
+--> statement-breakpoint
+ALTER TABLE "channel_contacts" FORCE ROW LEVEL SECURITY;
+--> statement-breakpoint
+CREATE TRIGGER "customer_follows_merge" BEFORE UPDATE OF "customer_id" ON "public"."channel_contacts" FOR EACH ROW EXECUTE FUNCTION "public"."customer_follows_merge"();
+--> statement-breakpoint
+CREATE TRIGGER "no_truncate" BEFORE TRUNCATE ON "public"."channel_contacts" FOR EACH STATEMENT EXECUTE FUNCTION "public"."refuse_truncate"();
+--> statement-breakpoint
+REVOKE ALL ON TABLE "channel_contacts" FROM PUBLIC, spa_app, spa_gateway, spa_platform, spa_relay;
+--> statement-breakpoint
+GRANT SELECT ON TABLE "channel_contacts" TO spa_app;
+--> statement-breakpoint
+GRANT UPDATE ("customer_id", "excluded_at", "excluded_by_user_id", "updated_at") ON TABLE "channel_contacts" TO spa_app;
+--> statement-breakpoint
+GRANT SELECT ("tenant_id", "id", "channel_account_id", "kind", "external_id", "global_id", "is_friend", "last_synced_at", "gone_at", "history_pulled_at", "excluded_at") ON TABLE "channel_contacts" TO spa_gateway;
+--> statement-breakpoint
+GRANT INSERT ("tenant_id", "id", "channel_account_id", "kind", "external_id", "display_name", "global_id", "is_friend", "member_count", "last_synced_at") ON TABLE "channel_contacts" TO spa_gateway;
+--> statement-breakpoint
+GRANT UPDATE ("display_name", "global_id", "is_friend", "member_count", "last_synced_at", "gone_at", "history_pulled_at", "updated_at") ON TABLE "channel_contacts" TO spa_gateway;
+--> statement-breakpoint
+ALTER TABLE "customers" DROP CONSTRAINT "customers_source";
+--> statement-breakpoint
+ALTER TABLE "customers" ADD CONSTRAINT "customers_source" CHECK ("source" IN ('zalo', 'manual', 'booking', 'import', 'zalo_sync'));

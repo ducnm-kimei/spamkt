@@ -17,6 +17,7 @@ import { CUSTOMER_RESOURCE, type CustomerAccess, customerScopeWhere } from './cu
 export const CUSTOMER_LINKS = {
   customer_identities: 'move',
   customer_global_ids: 'move', // S15-14a / ADR 0003 M13: the globalId follows the kept profile
+  channel_contacts: 'move', // S15-15a: the friend row follows the kept profile
   conversations: 'move',
   customer_assignees: 'union',
   customer_tags: 'union',
@@ -55,6 +56,7 @@ export function uncoveredTables(catalog: readonly string[], links: Links = CUSTO
 export const HANDLED = [
   'customer_identities',
   'customer_global_ids',
+  'channel_contacts',
   'conversations',
   'customer_assignees',
   'customer_tags',
@@ -151,6 +153,9 @@ export async function applyMerge(
     updated_at = now() WHERE customer_id = ${mergedId}`);
   // customer_global_ids (move): (tenant_id, global_id) stays unique, only the owner changes.
   const globalIds = await tx.execute(sql`UPDATE customer_global_ids SET customer_id = ${keptId},
+    updated_at = now() WHERE customer_id = ${mergedId}`);
+  // channel_contacts (move): preserve the account-scoped friend row and exclusion choice.
+  await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
   // conversations (move): customer locks precede conversation locks.
   const conversations = await tx.execute(sql`UPDATE conversations SET customer_id = ${keptId},

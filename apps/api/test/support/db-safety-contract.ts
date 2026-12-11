@@ -448,6 +448,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'INSERT'],
       columns: { UPDATE: ['customer_id', 'updated_at'] },
     },
+    // S15-15a, migration 0099: API owns the customer link and owner's exclusion only.
+    'public.channel_contacts': {
+      table: ['SELECT'],
+      columns: { UPDATE: ['customer_id', 'excluded_at', 'excluded_by_user_id', 'updated_at'] },
+    },
     // S4-02a, migration 0052: no DELETE (archive a service or resource, disable a branch service).
     'public.services': {
       table: ['SELECT', 'INSERT'],
@@ -1307,6 +1312,46 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'tenant_id',
         ],
         UPDATE: ['display_name', 'self_uid', 'session_enc', 'session_key_version', 'updated_at'],
+      },
+    },
+    // S15-15a, migration 0099: sync columns only; no customer link or exclusion actor access.
+    'public.channel_contacts': {
+      columns: {
+        SELECT: [
+          'channel_account_id',
+          'excluded_at',
+          'external_id',
+          'global_id',
+          'gone_at',
+          'history_pulled_at',
+          'id',
+          'is_friend',
+          'kind',
+          'last_synced_at',
+          'tenant_id',
+        ],
+        INSERT: [
+          'channel_account_id',
+          'display_name',
+          'external_id',
+          'global_id',
+          'id',
+          'is_friend',
+          'kind',
+          'last_synced_at',
+          'member_count',
+          'tenant_id',
+        ],
+        UPDATE: [
+          'display_name',
+          'global_id',
+          'gone_at',
+          'history_pulled_at',
+          'is_friend',
+          'last_synced_at',
+          'member_count',
+          'updated_at',
+        ],
       },
     },
     // Existing DEKs only; gateway never creates or rotates tenant keys.
