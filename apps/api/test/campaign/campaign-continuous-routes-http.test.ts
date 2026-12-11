@@ -385,7 +385,7 @@ describe('S7-06g continuous read HTTP authorization', () => {
       { kind: 'reactivation', trigger: { type: 'reactivation' } },
       { kind: 'drip', trigger: { type: 'segment_entry' } },
     ]) {
-      expect(ok<shared.CampaignEligibilityPreviewDto>(await preview('mc', f, mode)).total).toBe(1);
+      expect(ok<shared.CampaignEligibilityPreviewDto>(await preview('ma', f, mode)).total).toBe(1);
       expect(codeOf(await preview('ma2', f, mode))).toBe('403 PERMISSION_DENIED');
     }
     for (const key of ['mc', 'ma2'] as const)
