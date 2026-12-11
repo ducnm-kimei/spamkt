@@ -471,12 +471,12 @@ describe('PATCH /api/roles/:id', () => {
   });
 
   it('404 and system-role 403 win over 422 for owner-only grants', async () => {
-    const ownerOnly = { version: 1, grants: [{ permission: 'channel.connect', scope: 'all' }] };
-    expect(codeOf(await patch(sys.owner, ownerOnly, owner.token))).toBe(
+    const systemOnly = { version: 1, grants: [{ permission: 'channel.connect', scope: 'all' }] };
+    expect(codeOf(await patch(sys.owner, systemOnly, owner.token))).toBe(
       '403 SYSTEM_ROLE_IMMUTABLE',
     );
-    expect(codeOf(await patch(foreignRoleId, ownerOnly, owner.token))).toBe('404 NOT_FOUND');
-    expect(codeOf(await patch(uuidv7(), ownerOnly, owner.token))).toBe('404 NOT_FOUND');
+    expect(codeOf(await patch(foreignRoleId, systemOnly, owner.token))).toBe('404 NOT_FOUND');
+    expect(codeOf(await patch(uuidv7(), systemOnly, owner.token))).toBe('404 NOT_FOUND');
   });
 
   it('an edit that changes nothing is 200, writes and audits nothing, keeps the version', async () => {

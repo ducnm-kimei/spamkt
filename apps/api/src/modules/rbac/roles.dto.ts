@@ -29,8 +29,8 @@ class PermissionCatalogueEntryDto implements PermissionCatalogueEntry {
   @ApiProperty()
   sensitive!: boolean;
 
-  @ApiProperty({ description: 'Only the owner role holds it; custom roles cannot grant it.' })
-  ownerOnly!: boolean;
+  @ApiProperty({ description: 'Only system roles hold it; custom roles cannot grant it.' })
+  systemOnly!: boolean;
 
   @ApiProperty({ enum: [1, 2] })
   phase!: 1 | 2;
@@ -96,7 +96,7 @@ class RoleListDto implements RoleListResponse {
 
 @ApiSchema({
   description:
-    'Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422).',
+    'Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. System-only permissions are refused (422).',
 })
 export class RoleCreateRequestDto {
   @ApiProperty({

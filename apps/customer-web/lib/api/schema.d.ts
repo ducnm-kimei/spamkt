@@ -2688,8 +2688,6 @@ export interface components {
       module: string;
       /** @description i18n message key of its module. */
       moduleLabelKey: string;
-      /** @description Only the owner role holds it; custom roles cannot grant it. */
-      ownerOnly: boolean;
       /** @enum {string} */
       permission:
         | 'chat.view'
@@ -2732,6 +2730,8 @@ export interface components {
       phase: 1 | 2;
       scopes: ('own' | 'assigned' | 'branch' | 'all')[];
       sensitive: boolean;
+      /** @description Only system roles hold it; custom roles cannot grant it. */
+      systemOnly: boolean;
     };
     PlatformAccessTokenResponseDto: {
       /** @description Platform access token (JWT): send as Authorization: Bearer. */
@@ -3320,7 +3320,7 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
-    /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
+    /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. System-only permissions are refused (422). */
     RoleCreateRequestDto: {
       /**
        * Format: uuid

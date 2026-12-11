@@ -129,8 +129,8 @@ describe('system role templates', () => {
     }
   });
 
-  it('give owner-only permissions to the owner role only (channel.connect)', () => {
-    for (const permission of PERMISSIONS.filter((name) => PERMISSION_CATALOGUE[name].ownerOnly)) {
+  it('give system-only permissions to the owner role only today (channel.connect)', () => {
+    for (const permission of PERMISSIONS.filter((name) => PERMISSION_CATALOGUE[name].systemOnly)) {
       for (const template of Object.values(SYSTEM_ROLE_TEMPLATES)) {
         expect(permission in template.grants, `${template.key} ${permission}`).toBe(
           template.key === 'owner',
@@ -185,7 +185,7 @@ describe('system role templates', () => {
       expect(role.grants['chat.recalled.view'], role.key).toBeUndefined();
     expect(PERMISSION_CATALOGUE['chat.recalled.view']).toMatchObject({
       sensitive: true,
-      ownerOnly: false,
+      systemOnly: false,
       scopes: ['branch', 'all'],
     });
   });
@@ -198,7 +198,7 @@ describe('system role templates', () => {
       expect(role.grants['booking.settings'], role.key).toBeUndefined();
     expect(PERMISSION_CATALOGUE['booking.settings']).toMatchObject({
       sensitive: false,
-      ownerOnly: false,
+      systemOnly: false,
       scopes: ['branch', 'all'],
     });
   });

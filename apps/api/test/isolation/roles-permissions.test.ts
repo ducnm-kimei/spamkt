@@ -58,11 +58,11 @@ describe('schema constants match @spamkt/shared', () => {
     expect(ROLE_PERMISSION_SCOPES).toEqual(PERMISSION_SCOPES);
   });
 
-  it("the catalogue's ownerOnly set is exactly the key the 0015 trigger protects", async () => {
-    const ownerOnly = Object.entries(PERMISSION_CATALOGUE)
-      .filter(([, definition]) => definition.ownerOnly)
+  it("the catalogue's system-only set is exactly the key the 0015 trigger protects", async () => {
+    const systemOnly = Object.entries(PERMISSION_CATALOGUE)
+      .filter(([, definition]) => definition.systemOnly)
       .map(([key]) => key);
-    expect(ownerOnly).toEqual([OWNER_ONLY_PERMISSION]);
+    expect(systemOnly).toEqual([OWNER_ONLY_PERMISSION]);
     // Every permission key the trigger names (quoted dotted literals in its body).
     const [fn] = await onFreshConnection((q) =>
       q(
@@ -70,7 +70,7 @@ describe('schema constants match @spamkt/shared', () => {
       ),
     );
     const named = [...String(fn!.prosrc).matchAll(/'([a-z_]+(?:\.[a-z_]+)+)'/g)].map((m) => m[1]);
-    expect([...new Set(named)]).toEqual(ownerOnly);
+    expect([...new Set(named)]).toEqual(systemOnly);
   });
 });
 
