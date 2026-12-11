@@ -1678,12 +1678,54 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
   });
 
   it('refuses without a call when the session is down', async () => {
-    const { channel, fake, advance } = await setup();
+    const reserve = vi.fn();
+    const { channel, fake, advance } = await setup({ quota: { reserve } });
     fake.connected = false;
     const found = channel.profile('u1');
     await advance(1);
     expect((await rejection(found)).code).toBe('not_connected');
     expect(fake.profileArgs).toEqual([]);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(channel.quota().profiles).toEqual([]);
+  });
+
+  it('times out a hung profile at 10 seconds without stalling later profiles or staff sends', async () => {
+    const onStall = vi.fn();
+    const { channel, fake, advance } = await setup({ onStall });
+    fake.profileBehaviour = () => new Promise(() => undefined);
+    const timedOut = rejection(channel.profile('hung'));
+    await advance(9_999);
+    expect(channel.stalled()).toBe(false);
+    await advance(1);
+    expect((await timedOut).code).toBe('timeout');
+    expect(channel.stalled()).toBe(false);
+    expect(onStall).not.toHaveBeenCalled();
+    fake.profileBehaviour = () => Promise.resolve(null);
+    const next = channel.profile('next');
+    const reply = channel.send(command());
+    await advance(3 * GAP);
+    await expect(reply).resolves.toMatchObject({ status: 'sent' });
+    await expect(next).resolves.toBeNull();
+    expect(fake.profileArgs).toEqual(['hung', 'next']);
+  });
+
+  it('leaves no asynchronous gap between the final connection check, counting and getProfile', async () => {
+    const { channel, fake, advance } = await setup();
+    const status = fake.status.bind(fake);
+    let checks = 0;
+    fake.status = () => {
+      if (++checks === 2) queueMicrotask(() => (fake.connected = false));
+      return status();
+    };
+    fake.profileBehaviour = () => {
+      if (!fake.connected) throw new Error('not_connected');
+      return Promise.resolve(null);
+    };
+    const found = channel.profile('u1');
+    const observed = Promise.allSettled([found]);
+    await advance(1);
+    expect(await observed).toEqual([{ status: 'fulfilled', value: null }]);
+    expect(channel.quota().profiles).toHaveLength(1); // a provider call really started
   });
 
   it('reserves the profiles list before the call', async () => {

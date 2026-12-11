@@ -281,6 +281,42 @@ describe('QR messages', () => {
   });
 });
 
+describe('profile IPC', () => {
+  const request = { type: 'profile_request', ...SCOPE, requestId: REQ, uid: 'u1' };
+  const result = { type: 'profile_result', ...SCOPE, requestId: REQ, reply: { status: 'missing' } };
+  it('validates both directions, including scope and strict replies', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(result, SCOPE)).toEqual(result);
+    expect(ipcError(() => parseSupervisorMessage({ ...request, uid: '' }, SCOPE)).code).toBe(
+      'IPC_INVALID',
+    );
+    expect(ipcError(() => parseSupervisorMessage({ ...request, tenantId: T2 }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    expect(ipcError(() => parseChildMessage({ ...result, channelAccountId: B }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    expect(
+      ipcError(() =>
+        parseChildMessage({ ...result, reply: { status: 'missing', uid: 'u1' } }, SCOPE),
+      ).code,
+    ).toBe('IPC_INVALID');
+  });
+  it('correlates profile results independently and drops late replies without retaining data', async () => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'profile_result' }, 10_000, REQ);
+    const parsed = parseChildMessage(result, SCOPE);
+    if (parsed.type !== 'profile_result') throw new Error('expected profile_result');
+    expect(pending.settle(parsed)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(result);
+    expect(pending.size).toBe(0);
+    const dropped = pending.wait({ type: 'profile_result' }, 10_000, REQ);
+    pending.drop(dropped.id);
+    await expect(dropped.reply).rejects.toMatchObject({ code: 'IPC_DROPPED' });
+    expect(ipcError(() => pending.settle(parsed)).code).toBe('IPC_UNCORRELATED');
+  });
+});
+
 describe('quota messages', () => {
   const start = (quota: unknown) => ({
     type: 'start',

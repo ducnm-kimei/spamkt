@@ -20,6 +20,12 @@ import {
   zaloSendReplyKey,
   zaloSendRequestSchema,
   parseZaloSendCommandKey,
+  ZALO_PROFILE_COMMAND_TTL_S,
+  ZALO_PROFILE_WAIT_MS,
+  zaloProfileCommandKey,
+  zaloProfileReplyKey,
+  zaloProfileRequestSchema,
+  zaloProfileReplySchema,
 } from './zalo-streams.ts';
 
 const id = '0199a000-0000-7000-8000-0000000000a1';
@@ -52,6 +58,66 @@ describe('Zalo stream contract', () => {
     'zalo:events:',
   ])('ignores non-account keys (%s)', (key) => {
     expect(parseZaloEventsStreamKey(key)).toBeNull();
+  });
+});
+
+describe('profile request/reply contract', () => {
+  const requestId = '0199a000-0000-7000-8000-0000000000d4';
+  const request = {
+    version: 1,
+    requestId,
+    tenantId: id,
+    channelAccountId: id,
+    uid: 'u1',
+    notAfter: 1_800_000_000_000,
+  };
+  it('uses validated lowercase account/request keys and bounded lifetimes', () => {
+    expect(zaloProfileCommandKey(id.toUpperCase())).toBe(`zalo:profile:cmd:${id}`);
+    expect(zaloProfileReplyKey(id.toUpperCase(), requestId.toUpperCase())).toBe(
+      `zalo:profile:reply:${id}:${requestId}`,
+    );
+    expect(ZALO_PROFILE_COMMAND_TTL_S).toBe(60);
+    expect(ZALO_PROFILE_WAIT_MS).toBe(10_000);
+    expect(() => zaloProfileReplyKey(id, 'bad')).toThrow(TypeError);
+    expect(() => zaloProfileCommandKey('bad')).toThrow(TypeError);
+  });
+  it('requires a strict versioned and scoped request', () => {
+    expect(zaloProfileRequestSchema.parse(request)).toEqual(request);
+    for (const patch of [
+      { version: undefined },
+      { version: 2 },
+      { uid: '' },
+      { uid: 'x'.repeat(129) },
+      { requestId: 'bad' },
+      { tenantId: 'bad' },
+      { channelAccountId: 'bad' },
+      { notAfter: 0 },
+      { notAfter: 1.5 },
+      { extra: true },
+    ])
+      expect(zaloProfileRequestSchema.safeParse({ ...request, ...patch }).success).toBe(false);
+  });
+  it('accepts only strict found, missing and known error replies', () => {
+    for (const value of [
+      { status: 'found', phone: '+84912345678', globalId: 'G_1-x' },
+      { status: 'found', phone: null, globalId: null },
+      { status: 'missing' },
+      ...['rate_limited', 'not_connected', 'timeout', 'failed', 'unavailable'].map((code) => ({
+        status: 'error',
+        code,
+      })),
+    ])
+      expect(zaloProfileReplySchema.parse(value)).toEqual(value);
+    for (const value of [
+      { status: 'missing', phone: null },
+      { status: 'error', code: 'other' },
+      { status: 'error', code: 'failed', uid: 'u1' },
+      { status: 'found' },
+      { status: 'found', phone: '0912345678', globalId: null },
+      { status: 'found', phone: '+0123', globalId: null },
+      { status: 'found', phone: null, globalId: 'bad id' },
+    ])
+      expect(zaloProfileReplySchema.safeParse(value).success).toBe(false);
   });
 });
 

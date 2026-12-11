@@ -5,6 +5,7 @@ import { connectRedis } from '../stream.js';
 import { QrStore } from './qr-store.js';
 import { CommandSubscriber } from './commands.js';
 import { SendCommandServer } from './send-server.js';
+import { ProfileServer } from './profile-server.js';
 import { redisStatusStream, type StatusStream } from './status-stream.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -94,6 +95,7 @@ export function createSupervisor(
       : new DevCredentialStore(dataDir!, fileKeyProvider(config.credentialsKeyFile)));
   let redis: Redis | undefined, qr: QrStore | undefined, commands: CommandSubscriber | undefined;
   let sendServer: SendCommandServer | undefined;
+  let profileServer: ProfileServer | undefined;
   let statuses: StatusStream | undefined; // the supervisor's own statuses for the core (S2-21a)
   let running: string[] = []; // the last listing's running accounts, for a send server built later
   const requireQr = () => {
@@ -154,6 +156,7 @@ export function createSupervisor(
         await supervisor.reconcile(served);
         running = served.filter((a) => a.desiredState === 'running').map((a) => a.channelAccountId);
         sendServer?.setAccounts(running);
+        profileServer?.setAccounts(running);
       } catch {
         log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_LIST_FAILED' });
         throw new Error('ACCOUNTS_LIST_FAILED');
@@ -185,12 +188,17 @@ export function createSupervisor(
       sendServer = new SendCommandServer(redis, supervisor, log);
       sendServer.setAccounts(running);
       await sendServer.start();
+      profileServer = new ProfileServer(redis, supervisor, log);
+      profileServer.setAccounts(running);
+      await profileServer.start();
     } catch {
       log.warn(GATEWAY_LOG.reconcile, { code: 'COMMAND_FAILED' });
       await commands?.close();
       await sendServer?.close();
+      await profileServer?.close();
       commands = undefined;
       sendServer = undefined;
+      profileServer = undefined;
       qr = undefined;
       statuses = undefined;
       redis?.disconnect();
@@ -213,6 +221,7 @@ export function createSupervisor(
         await connecting;
         await commands?.close();
         await sendServer?.close(); // no new send reaches a child once the supervisor stops
+        await profileServer?.close();
         const result = await supervisor.stop();
         redis?.disconnect();
         await pending;
@@ -223,5 +232,6 @@ export function createSupervisor(
     state: supervisor.state.bind(supervisor),
     view: supervisor.view.bind(supervisor),
     send: supervisor.send.bind(supervisor),
+    profile: supervisor.profile.bind(supervisor),
   };
 }
