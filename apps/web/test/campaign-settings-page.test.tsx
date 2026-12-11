@@ -155,7 +155,10 @@ describe('campaign settings page', () => {
     expect(
       within(card).getByText('Khách chưa kết bạn: tối đa 3 tin/giờ, 25 tin/ngày.'),
     ).toBeTruthy();
-    expect(within(card).getByText(/chỉ để xem/)).toBeTruthy();
+    const note = within(card).getByText(/chỉ để xem/);
+    expect(note.textContent).toMatch(/cách nhau ít nhất 2 giây/);
+    expect(note.textContent).not.toMatch(/PoC/);
+    expect(within(card).queryByText(/không giới hạn/)).toBeNull();
     expect(card.querySelector('input,select,button')).toBeNull();
   });
 

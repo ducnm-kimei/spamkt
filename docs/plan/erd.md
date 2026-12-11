@@ -673,7 +673,7 @@ Brief §3, §4, §6; ADR 0001; US-CH-01…07, US-ADM-07. Mọi bảng tenant: EN
 | `self_uid` | text | uid Zalo của tài khoản spa; gateway ghi ở lần đăng nhập đầu, sau đó chỉ đổi được về NULL (gỡ); quét lại bằng uid khác → `account_mismatch`, không ghi (US-CH-04). `UNIQUE (tenant_id, kind, self_uid) WHERE lifecycle = 'active' AND self_uid IS NOT NULL`: một Zalo không chạy ở hai cơ sở của cùng tenant. Không ép xuyên tenant (unique toàn cục làm lộ tồn tại qua 23505); hai phiên của cùng Zalo sẽ đá nhau và hiện `taken_over` |
 | `session_enc` | bytea | cookie + imei + user agent, envelope AES-256-GCM (`platform/crypto`, DEK của tenant, AAD gắn `tenant_id` + `id`); chỉ `spa_gateway` đọc/ghi; `CHECK (session_enc IS NULL) = (session_key_version IS NULL)`; `CHECK lifecycle = 'active' OR session_enc IS NULL`; trigger gỡ xóa phiên và phiên bản khóa |
 | `session_key_version` | integer | phiên bản DEK đã dùng (`crypto-key-lifecycle.md`) |
-| `send_limits` | jsonb not null default `{}` | ghi đè hạn mức gửi theo tài khoản (`perHour`, `perDay`, `minGapMs`); `{}` = mặc định cấu hình (20/giờ, 150/ngày, ≥ 5 s, Q-01); `CHECK jsonb_typeof = 'object'`, kiểm khóa bằng zod; S2 không có API sửa |
+| `send_limits` | jsonb not null default `{}` | ghi đè hạn mức gửi theo tài khoản (`perHour`, `perDay`, `minGapMs`); `{}` = mặc định cấu hình (A16: không trần giờ/ngày, ≥ 2 s + ngẫu nhiên < 1 s, tra 30/giờ; bộ giới hạn chưa đọc cột này); `CHECK jsonb_typeof = 'object'`, kiểm khóa bằng zod; S2 không có API sửa |
 | `removed_at` | timestamptz | giữ giá trị đầu (`keep_once_set`) |
 | `created_by` | uuid | FK `(tenant_id, created_by)` → `users` (Chủ sở hữu kết nối) |
 | `created_at`, `updated_at` | timestamptz | |

@@ -44,13 +44,13 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 | `undo` mang `globalMsgId` = `msgId` tin gốc | Đặt `recalled_at` cho đúng tin, giữ nội dung gốc theo quyền |
 | Lấy bù trả mọi tin kể từ lúc tài khoản được kết nối; không có tin trước đó | Lấy bù sau mỗi lần `connected`; nói rõ với spa: lịch sử chỉ có từ lúc kết nối |
 | `uid` của cùng một người giữa 2 tài khoản: **chưa kiểm** | Zalo ID luôn kèm `channel_account_id`; không gộp khách theo Zalo ID giữa hai cơ sở (Q-07) |
-| Tốc độ gửi an toàn: **chưa đo** | Mặc định 20 tin/giờ, cách ≥ 5 s; `findUser` 10/giờ, chỉ từng khách, không quét hàng loạt |
+| Tốc độ gửi an toàn: **chưa đo** (Q-01) | A16 (S15-13): cách ≥ 2 s + ngẫu nhiên < 1 s, không trần tin/giờ, tin/ngày; `findUser` 30/giờ, chỉ từng khách, không quét hàng loạt |
 
 ## Tin ra: luôn qua hàng đợi theo tài khoản
 
 - API kiểm quyền → `messages` trạng thái `queued` → BullMQ queue `send:<channel_account_id>` (concurrency 1). Không có đường gọi gateway trực tiếp.
 - Ưu tiên: chat tay > nhắc lịch/xác nhận lịch > campaign.
-- Rate limiter theo tài khoản: tin/giờ, tin/ngày (cấu hình, mặc định thận trọng), độ trễ ngẫu nhiên giữa tin; hạn mức riêng thấp hơn cho người chưa kết bạn (con số chốt sau PoC, `open-questions.md` Q-01).
+- Rate limiter theo tài khoản (A16, S15-13): giãn cách ≥ 2 s + ngẫu nhiên < 1 s giữa hai tin, giữ qua khởi động lại; không trần tin/giờ, tin/ngày (cấu hình chỉ siết, đặt lại trần được trong 1–1000; hằng số ở `packages/shared/src/send-limits.ts`); hạn mức riêng cho khách chưa kết bạn giữ 3/giờ, 25/ngày (Q-49 (b)).
 - Kết quả `sent` / `failed` (kèm mã lỗi) cập nhật realtime; retry có giới hạn với lỗi tạm thời, không retry lỗi bị chặn.
 
 ## Campaign: quy tắc kiểm ở server

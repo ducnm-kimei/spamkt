@@ -87,7 +87,7 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 **Tiêu chí nghiệm thu**
 - [ ] Bấm gửi → tin hiện ngay trạng thái "Đang gửi" (optimistic UI) → chuyển "Đã gửi" hoặc "Lỗi" theo kết quả thật, cập nhật realtime.
 - [ ] Server kiểm `chat.send` + phạm vi trên hội thoại; ghi tin trạng thái `queued` và job gửi vào hàng đợi **theo tài khoản Zalo** trong cùng transaction (outbox); không có đường nào gọi gateway trực tiếp (bất biến 6, test).
-- [ ] Hàng đợi tuần tự (một tin một lúc mỗi tài khoản), rate limit tin/giờ và tin/ngày theo cấu hình (mặc định 20/giờ, 150/ngày, cách ≥ 5 giây + độ trễ ngẫu nhiên), ưu tiên chat tay > nhắc lịch > campaign (test thứ tự).
+- [ ] Hàng đợi tuần tự (một tin một lúc mỗi tài khoản), giãn cách ≥ 2 giây + ngẫu nhiên < 1 giây giữa hai tin, giữ qua khởi động lại; không trần tin/giờ, tin/ngày chung (A16, S15-13; cấu hình chỉ siết, đặt lại trần được), ưu tiên chat tay > nhắc lịch > campaign (test thứ tự).
 - [ ] Gửi lại cùng một yêu cầu (mất mạng, bấm hai lần) với cùng khóa idempotency → một tin (test).
 - [ ] Kết quả `rate_limited` / `temporary` / `not_connected`: tin giữ "Đang chờ gửi" và tự thử lại có giới hạn; `blocked` / `invalid_recipient`: "Lỗi", không tự thử lại; `unknown` (có thể đã tới khách): "Không rõ kết quả", không tự gửi lại, nút "Gửi lại" tạo tin mới sau khi xác nhận.
 - [ ] Tài khoản Zalo không `connected` hoặc đã gỡ: vẫn nhận vào hàng đợi khi `disconnected` (gửi khi nối lại, có hạn chờ cấu hình) nhưng từ chối ngay khi `removed` (`CHANNEL_ACCOUNT_REMOVED`).

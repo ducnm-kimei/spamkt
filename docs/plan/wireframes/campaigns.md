@@ -167,8 +167,9 @@ Segment đang được campaign đã lên lịch/đang gửi dùng: nút Sửa m
 │ Tối đa mỗi khách [2 ▾] tin / 7 ngày (1–2)                            │
 │ Tự tạm dừng khi lỗi vượt [10 ▾] % (5–10)                             │
 │ Campaign cần Chủ sở hữu duyệt  [● Bật]                               │
-│ Hạn mức mỗi tài khoản (chỉ đọc): 20 tin/giờ · 150/ngày; campaign ≤ 14/giờ · 105/ngày; │
-│   khách chưa kết bạn ≤ 3/giờ · 25/ngày. Con số chốt sau PoC.          │
+│ Hạn mức mỗi tài khoản (chỉ đọc): mọi tin campaign tính vào hạn mức   │
+│   khách chưa kết bạn ≤ 3/giờ · 25/ngày (Q-49 (b)). Mọi tin cách     │
+│   nhau ≥ 2 giây (A16).                                               │
 ```
 
 ## Hồ sơ khách và hộp chat
