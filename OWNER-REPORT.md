@@ -84,3 +84,5 @@
 ## S15-05b (#1739)
 - Hai truy vấn chọn hội thoại (thông báo, đề xuất giờ) của S15-05a đã sửa ở PR này (resolver M10).
 - Cần quyết (đã chọn: giữ theo đặc tả M10): hệ thống tự mở hội thoại 1-1 khi khách đã có zalo_uid trên tài khoản mặc định của cơ sở; thứ tự chọn hội thoại ưu tiên last_inbound_at (owner-spot-check).
+- S15-05c (#1741): POST booking-link thiếu branchId khi nhiều cơ sở → 422; đã chọn giữ M10, UI chọn ở S15-05d. owner-spot-check.
+- S15-05d (#1743): gửi lại cùng externalMessageId sau lỗi mạng thì server trả link cơ sở đầu tiên dù khách đổi cơ sở; đã chọn giữ hành vi M10 hiện tại (hiếm, ghi follow-up: đổi externalMessageId khi đổi cơ sở ở client). owner-spot-check.
