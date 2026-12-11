@@ -103,6 +103,44 @@ export async function lockConversation(
   `);
   return { ...found.rows[0]!, created: false };
 }
+/**
+ * S15-05b (ADR 0003 M10 step 3): open the 1-1 thread of a known zalo_uid identity for a first
+ * outbound message on an active account. Lock order customer -> conversation, as ingest; a merged
+ * or missing customer gets nothing. branch_id is the account's creating branch (M3), status
+ * `waiting` (first message outbound). The times use the app clock so that the message writeQueued
+ * stamps right after (same clock, later) becomes the last message. No event here: writeQueued ->
+ * applyConversation emits conversation.updated. A thread already owned by another customer -> null.
+ */
+export async function openOutboundUserConversation(
+  tx: Tx,
+  input: { accountId: string; uid: string; customerId: string },
+): Promise<string | null> {
+  const { accountId, uid, customerId } = input;
+  const customer = await tx.execute<{ merged: string | null }>(sql`
+    SELECT merged_into_id AS merged FROM customers WHERE id = ${customerId} FOR NO KEY UPDATE`);
+  if (customer.rows[0] === undefined || customer.rows[0].merged !== null) return null;
+  // A plain read (no lock on channel_accounts: ingest locks it, #456); removed -> nothing.
+  const account = await tx.execute<{ branchId: string }>(sql`
+    SELECT branch_id::text AS "branchId" FROM channel_accounts
+    WHERE id = ${accountId} AND lifecycle = 'active'`);
+  if (account.rows[0] === undefined) return null;
+  const at = new Date().toISOString();
+  const inserted = await tx.execute<{ id: string }>(sql`
+    INSERT INTO conversations (id, tenant_id, channel_account_id, branch_id, thread_type, thread_id,
+      customer_id, status, status_at, last_message_at, last_message_id, last_message_preview,
+      last_message_direction, last_inbound_at)
+    VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${accountId},
+      ${account.rows[0].branchId}, 'user', ${uid}, ${customerId}, 'waiting', ${at}, ${at},
+      NULL, NULL, NULL, NULL)
+    ON CONFLICT (tenant_id, channel_account_id, thread_type, thread_id) DO NOTHING RETURNING id::text
+  `);
+  if (inserted.rows[0]) return inserted.rows[0].id;
+  const found = await tx.execute<{ id: string; customerId: string | null }>(sql`
+    SELECT id::text, customer_id::text AS "customerId" FROM conversations
+    WHERE channel_account_id = ${accountId} AND thread_type = 'user' AND thread_id = ${uid}`);
+  const row = found.rows[0];
+  return row !== undefined && row.customerId === customerId.toLowerCase() ? row.id : null;
+}
 export async function applyConversation(
   tx: Tx,
   conversationId: string,

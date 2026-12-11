@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { fail, frameFor, type Row } from './appointment-write.repository.js';
+import { resolveNoticeTarget } from './notice-target.repository.js';
 
 /** Called after scoped row lock/version/edge checks, inside the transition transaction. */
 export async function createProposal(tx: Tx, row: Row, startsAt: string, userId: string) {
@@ -26,21 +27,24 @@ export async function createProposal(tx: Tx, row: Row, startsAt: string, userId:
     false,
     row.id,
   );
-  const conversation = (
-    await tx.execute<{ id: string; customerId: string }>(sql`
-    WITH k AS (SELECT a.id, COALESCE(
-      (SELECT m.merged_into_id FROM customers m WHERE m.tenant_id=a.tenant_id AND m.id=a.customer_id),
-      a.customer_id) AS customer_id FROM appointments a WHERE a.id=${row.id})
-    -- A merge moves conversations to the kept customer; the appointment keeps the old id.
-    -- The link must also name the kept customer: the public lookup skips merged customers.
-    SELECT c.id::text, k.customer_id::text AS "customerId" FROM appointments a
-    JOIN k ON k.id=a.id
-    JOIN conversations c ON c.tenant_id=a.tenant_id AND c.customer_id=k.customer_id
-      AND c.branch_id=a.branch_id AND c.thread_type='user'
-    JOIN channel_accounts ca ON ca.tenant_id=c.tenant_id AND ca.id=c.channel_account_id
-      AND ca.branch_id=c.branch_id AND ca.lifecycle='active'
-    WHERE a.id=${row.id} ORDER BY c.id LIMIT 1`)
-  ).rows[0];
+  // M10 (S15-05b): the link's conversation is the notice target; the link stays at branch B.
+  const target = await resolveNoticeTarget(
+    tx,
+    row.id,
+    sql`(SELECT l.conversation_id FROM booking_links l WHERE l.id = a.booking_link_id)`,
+  );
+  let conversation: { id: string; customerId: string } | null = null;
+  if (target?.conversationId) {
+    // A merge moves conversations to the kept customer; the appointment keeps the old id.
+    // The link must also name the kept customer: the public lookup skips merged customers.
+    const kept = (
+      await tx.execute<{ customerId: string }>(sql`
+      SELECT COALESCE(
+        (SELECT m.merged_into_id FROM customers m WHERE m.tenant_id=a.tenant_id AND m.id=a.customer_id),
+        a.customer_id)::text AS "customerId" FROM appointments a WHERE a.id=${row.id}`)
+    ).rows[0]!;
+    conversation = { id: target.conversationId, customerId: kept.customerId };
+  }
   await tx.execute(sql`INSERT INTO appointment_holds
     (id,tenant_id,kind,appointment_id,branch_id,performer_user_id,resource_id,starts_at,ends_at,blocked_until,expires_at)
     VALUES (${uuid()},current_setting('app.tenant_id')::uuid,'proposal',${row.id},${row.branchId},

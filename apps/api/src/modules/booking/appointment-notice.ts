@@ -1,4 +1,4 @@
-import { sql, type SQL } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import {
   effectiveBookingSettings,
@@ -10,6 +10,7 @@ import {
 import type { Tx } from '../../platform/db/index.js';
 import { nameOf } from '../chat/content-mask.js';
 import { queueSystemMessage } from '../chat/send/outbound.repository.js';
+import { resolveNoticeTarget } from './notice-target.repository.js';
 
 type NoticeInput = {
   readonly appointmentId: string;
@@ -44,26 +45,15 @@ type Loaded = {
   serviceName: string;
   branchName: string;
   settings: unknown;
-  conversationId: string | null;
 };
 
-/** RLS scopes the lookup; reminders retain a removed fallback for their precise skip code. */
-async function loadNotice(tx: Tx, appointmentId: string, preferred: SQL, includeRemoved = false) {
+/** Template fields; RLS scopes the lookup. The target conversation is resolveNoticeTarget's (M10). */
+async function loadNotice(tx: Tx, appointmentId: string) {
   return (
     await tx.execute<Loaded>(sql`SELECT a.tenant_id::text AS "tenantId",
         a.starts_at AS "startsAt", a.proposed_starts_at AS "proposedStartsAt",
         COALESCE(kept.full_name, c.full_name) AS "customerName",
-        s.name AS "serviceName", b.name AS "branchName", t.settings,
-        (SELECT conv.id::text FROM conversations conv
-          JOIN channel_accounts ca ON ca.tenant_id = conv.tenant_id
-            AND ca.id = conv.channel_account_id
-          WHERE conv.tenant_id = a.tenant_id AND conv.thread_type = 'user'
-            AND conv.customer_id = COALESCE(c.merged_into_id, c.id)
-             AND ca.branch_id = a.branch_id AND (${includeRemoved} OR ca.lifecycle <> 'removed')
-           ORDER BY (ca.lifecycle <> 'removed') DESC,
-             (conv.id = ${preferred}) IS TRUE DESC, conv.last_message_at DESC NULLS LAST,
-            conv.id
-          LIMIT 1) AS "conversationId"
+        s.name AS "serviceName", b.name AS "branchName", t.settings
       FROM appointments a
       LEFT JOIN customers c ON c.tenant_id = a.tenant_id AND c.id = a.customer_id
       LEFT JOIN customers kept ON kept.tenant_id = c.tenant_id AND kept.id = c.merged_into_id
@@ -82,15 +72,22 @@ export async function queueAppointmentNotice(tx: Tx, input: NoticeInput): Promis
       ? sql`(SELECT l.conversation_id FROM booking_links l WHERE l.appointment_id = a.id
         AND l.purpose = 'proposal' ORDER BY l.created_at DESC, l.id DESC LIMIT 1)`
       : sql`(SELECT l.conversation_id FROM booking_links l WHERE l.id = a.booking_link_id)`;
-  const loaded = await loadNotice(tx, appointmentId, preferred);
+  const loaded = await loadNotice(tx, appointmentId);
   if (loaded === undefined) return 'not_found';
   const setFlag = async (flag: boolean) => {
     await tx.execute(sql`UPDATE appointments
       SET customer_not_notified = ${flag}, updated_at = clock_timestamp()
       WHERE id = ${appointmentId}::uuid`);
   };
-  // A proposal without its link would be unanswerable: it counts as not notified.
-  if (loaded.conversationId === null || (kind === 'proposed' && !input.link)) {
+  // A proposal without its link would be unanswerable: it counts as not notified (checked before
+  // resolving, so no conversation is opened for a message that is never sent).
+  if (kind === 'proposed' && !input.link) {
+    await setFlag(true);
+    return 'not_notified';
+  }
+  const target = await resolveNoticeTarget(tx, appointmentId, preferred);
+  if (target === undefined) return 'not_found';
+  if (target.conversationId === null) {
     await setFlag(true);
     return 'not_notified';
   }
@@ -106,7 +103,7 @@ export async function queueAppointmentNotice(tx: Tx, input: NoticeInput): Promis
   });
   const result = await queueSystemMessage(tx, {
     tenantId: loaded.tenantId,
-    conversationId: loaded.conversationId,
+    conversationId: target.conversationId,
     externalMessageId: uuidv5(`${appointmentId.toLowerCase()}/${kind}/notice`, uuidv5.URL),
     text,
   });
@@ -128,14 +125,15 @@ export async function queueReminderNotice(
   | { queued: false; reason: 'no_conversation' | 'channel_removed' | 'replayed' | 'not_found' }
 > {
   const { appointmentId, kind, reminderId } = input;
-  const loaded = await loadNotice(
+  const loaded = await loadNotice(tx, appointmentId);
+  if (!loaded) return { queued: false, reason: 'not_found' };
+  const target = await resolveNoticeTarget(
     tx,
     appointmentId,
     sql`(SELECT l.conversation_id FROM booking_links l WHERE l.id = a.booking_link_id)`,
-    true,
   );
-  if (!loaded) return { queued: false, reason: 'not_found' };
-  if (!loaded.conversationId) return { queued: false, reason: 'no_conversation' };
+  if (target === undefined) return { queued: false, reason: 'not_found' };
+  if (target.conversationId === null) return { queued: false, reason: target.reason };
   const text = renderBookingTemplate(
     kind,
     effectiveBookingSettings(loaded.settings).messageTemplates[kind].text,
@@ -148,7 +146,7 @@ export async function queueReminderNotice(
   );
   const result = await queueSystemMessage(tx, {
     tenantId: loaded.tenantId,
-    conversationId: loaded.conversationId,
+    conversationId: target.conversationId,
     externalMessageId: uuidv5(`${reminderId.toLowerCase()}/reminder`, uuidv5.URL),
     text,
     priority: 'reminder',
