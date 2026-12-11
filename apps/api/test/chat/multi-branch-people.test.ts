@@ -57,12 +57,14 @@ const unlink = (t: PushTenant) =>
 async function staff(t: PushTenant, assignments: readonly Assignment[]): Promise<SignedIn> {
   return openSession(t.tenantId, await addStaff(t, assignments));
 }
-/** The provisioned owner (chain-wide role). */
+/** The provisioned owner (chain-wide role), made active: provisioning leaves them `invited`. */
 const ownerOf = (t: PushTenant) =>
   withTenant(t.tenantId, async (tx) => {
     const { rows } = await tx.execute<{ id: string }>(sql`SELECT user_id::text AS id
       FROM user_branch_roles WHERE role_id = ${t.roleIds.owner} ORDER BY user_id LIMIT 1`);
-    return rows[0]!.id;
+    const id = rows[0]!.id;
+    await tx.execute(sql`UPDATE users SET status = 'active' WHERE id = ${id}::uuid`);
+    return id;
   });
 
 /** slaRecipients for a conversation, with its account's branch list read as sla-check does. */
@@ -146,8 +148,9 @@ describe('SLA recipients by the account branch list (cases 1-4, 8)', () => {
     ];
     await link(t);
     const { conversationId } = await addThread(t);
+    const owner = await ownerOf(t);
     const found = await recipients(t, conversationId);
-    expect(found).toContain(await ownerOf(t));
+    expect(found).toContain(owner);
     for (const id of strangers) expect(found).not.toContain(id);
   });
 });
