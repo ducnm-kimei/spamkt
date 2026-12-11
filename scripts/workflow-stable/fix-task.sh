@@ -8,6 +8,7 @@
 #   scripts/workflow-stable/fix-task.sh join <fix task> <blocked task>...    # the same failure is already being fixed: only wait for it
 #   scripts/workflow-stable/fix-task.sh list                                 # blocked tasks and the fix task each waits for
 #   scripts/workflow-stable/fix-task.sh rerun <task> [auto|owner]            # RERUN: drop the wait, reopen the lane (it runs its gate again)
+#   scripts/workflow-stable/fix-task.sh cancel <task>...                     # the fix task was dropped: stop waiting
 # new: picks the next free id of the sprint (S15-16), adds its row (todo, no dependency) and a section with the failure to
 #      docs/plan/tasks/<sprint>.md through a docs PR merged like mark-done.sh (--auto R1), writes the wait marks
 #      <main>/.cook2/waits/<blocked task> ("<fix task>") and spawns the fix lane when a slot is free (else the SLOT event offers it).
@@ -16,7 +17,7 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
 WAITS="$main/.cook2/waits"; mkdir -p "$WAITS"
-usage() { sed -n '7,10p' "$0" >&2; exit 2; }
+usage() { sed -n '7,11p' "$0" >&2; exit 2; }
 is_task() { [[ "$1" =~ ^S[0-9]+-[0-9]+[a-z]?$ ]]; }
 wait_on() { # $1 fix task, rest blocked tasks
   local f=$1 t; shift
@@ -31,11 +32,15 @@ case "${1:-}" in
   rerun)
     t=${2:-}; is_task "$t" || usage
     rm -f "$WAITS/$t"
-    cd "$main" || exit 1
+    LANES="$COOK2_HELPERS/../cook2-lanes.sh"
     p=$(cat "$(cook2_wt "$t")/.cook2/$t/runner/lock/pid" 2>/dev/null)
     if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo "fix-task: lane $t is running: it runs its gate itself"; exit 0; fi
-    scripts/cook2-lanes.sh release "$t" >/dev/null 2>&1
-    scripts/cook2-lanes.sh spawn "$t" "${t%%-*}" "${3:-auto}" 2>&1 | tail -1; exit "${PIPESTATUS[0]}" ;;
+    bash "$COOK2_HELPERS/finished.sh" task "$t" >/dev/null 2>&1 && { echo "fix-task: $t is already done"; exit 0; }
+    "$LANES" release "$t" >/dev/null 2>&1
+    "$LANES" spawn "$t" "${t%%-*}" "${3:-auto}" 2>&1 | tail -1; exit "${PIPESTATUS[0]}" ;;
+  cancel)   # the fix task was dropped: the blocked tasks stop waiting (their RED/FIX reach the leader again)
+    shift; [ $# -gt 0 ] || usage
+    for t in "$@"; do is_task "$t" || usage; rm -f "$WAITS/$t" && echo "fix-task: $t no longer waits"; done; exit 0 ;;
   new) shift ;;
   *) usage ;;
 esac
@@ -124,6 +129,7 @@ Không có.
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 MD
 pr=$(gh pr create --base "$COOK2_BASE" --head "$BR" --title "$title" --body-file "$body" --label cook2-trial --label process 2>/dev/null | grep -oE '[0-9]+$')
+[ -n "$pr" ] || pr=$(gh pr create --base "$COOK2_BASE" --head "$BR" --title "$title" --body-file "$body" --label cook2-trial 2>/dev/null | grep -oE '[0-9]+$')
 rm -f "$body"
 [ -n "$pr" ] || { echo "fix-task: gh pr create failed (branch $BR pushed)"; exit 1; }
 head=$(git rev-parse HEAD)
@@ -131,5 +137,5 @@ head=$(git rev-parse HEAD)
 git -C "$main" fetch -q origin "$COOK2_BASE"
 cd "$main" || exit 1
 wait_on "$FIX" "${BLOCKED[@]}"
-if scripts/cook2-lanes.sh spawn "$FIX" "$SPR" "$MERGE" 2>&1 | tail -1; then :; else echo "fix-task: $FIX not spawned now (no free slot?): the SLOT event offers it"; fi
+if "$COOK2_HELPERS/../cook2-lanes.sh" spawn "$FIX" "$SPR" "$MERGE" 2>&1 | tail -1; then :; else echo "fix-task: $FIX not spawned now (no free slot?): the SLOT event offers it"; fi
 echo "$FIX"

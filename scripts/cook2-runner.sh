@@ -277,7 +277,7 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
 oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
   [ "$1" = done ] && return 1
   case "$2" in needs_owner|blocked) return 1 ;; esac
-  case "$3" in needs_owner|blocked|done|stopped|planned) return 1 ;; esac   # stopped/planned: a lane's own end (waits for a dependency, PREP plan done)
+  case "$3" in needs_owner|needs_fix|blocked|done|stopped|planned) return 1 ;; esac   # stopped/planned: a lane's own end (waits for a dependency, PREP plan done)
   return 0
 }
 
@@ -953,6 +953,9 @@ auto_respawn_red() { # -> 0: every pending event was a RED and its lane was reop
   done < "$ev"
   [ $(( ${#reds[@]} + ${#reruns[@]} )) -gt 0 ] || return 1
   mkdir -p "$DIR/red-respawn" || return 1
+  local -a only=()   # a task in RERUN is reopened by that line: never a second spawn for its RED
+  for t in ${reds[@]+"${reds[@]}"}; do case " ${reruns[*]+${reruns[*]}} " in *" $t "*) ;; *) only+=("$t") ;; esac; done
+  reds=(${only[@]+"${only[@]}"})
   read -r _ _ free <<<"$("$SRC/scripts/cook2-lanes.sh" slots 2>/dev/null)"
   [ "${free:-0}" -ge $(( ${#reds[@]} + ${#reruns[@]} )) ] || return 1
   for t in ${reruns[@]+"${reruns[@]}"}; do
@@ -1133,7 +1136,7 @@ while :; do
     case "$(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null)" in
       done) notify "Luồng phụ $TARGET xong (kết quả trong claim, thiếu dòng COOK_RESULT); đóng để nhả chỗ."; close_lane done; exit 0 ;;
       planned) notify "Luồng phụ $TARGET đã lập kế hoạch xong (chế độ chuẩn bị, thiếu dòng COOK_RESULT); đóng để nhả chỗ."; close_lane stopped; exit 0 ;;
-      stopped|needs_owner|blocked) notify "Luồng phụ $TARGET dừng (kết quả trong claim, thiếu dòng COOK_RESULT); đóng để nhả chỗ."; close_lane stopped; exit 0 ;;
+      stopped|needs_owner|needs_fix|blocked) notify "Luồng phụ $TARGET dừng (kết quả trong claim, thiếu dòng COOK_RESULT); đóng để nhả chỗ."; close_lane stopped; exit 0 ;;
     esac
   fi
 

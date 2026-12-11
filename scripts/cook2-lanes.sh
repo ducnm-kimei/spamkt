@@ -8,7 +8,7 @@
 #   scripts/cook2-lanes.sh status [--line]            # owner report: lanes running, each with task, step, Remote Control
 #   scripts/cook2-lanes.sh list                       # task  owner  status  alive  result
 #   scripts/cook2-lanes.sh claim <task> <owner>       # atomic; exit 1 if a live runner holds it, 4 if the task is done
-#   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|blocked|stopped
+#   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|needs_fix|blocked|stopped
 #   scripts/cook2-lanes.sh release <task>             # leader, after recording the result in the tasks table
 #   scripts/cook2-lanes.sh spawn <task> <sprint> [auto|owner]   # claim + start `make workflow-stable-bg T=<task>` as a lane
 #   scripts/cook2-lanes.sh wait [seconds]             # block until a lane changes or the time passes ("changed"/"timeout")

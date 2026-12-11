@@ -360,6 +360,32 @@ SPRINT_RUNNER = re.compile(r"\.cook2/S\d+/runner/lock/pid|cook2-runner\\?\.sh[ \
 MACHINE_WIDE_NAMES = {"node", "npm", "npx", "pnpm", "vitest", "next-server", "claude", "opencode", "docker", "dockerd", "containerd", "bash", "python3", "playwright", "chrome", "chromium"}
 
 
+MACHINE_WIDE_HELP = ("pkill/killall theo tên tiến trình (node, claude, opencode, docker, vitest…) giết cả luồng khác và repo khác trên máy: "
+                     "chỉ dừng tiến trình của chính worktree này (pkill -f '<đường dẫn tuyệt đối của worktree>…' hoặc kill <pid>)")
+
+
+def machine_wide_kill(args):
+    """pkill/killall args that reach processes of the whole machine: a bare name, or a -f pattern without an absolute path"""
+    if "-0" in args:
+        return False   # a liveness probe
+    vals, i, full = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if a in ("-f", "--full"):
+            full = True
+        elif a in ("-u", "-U", "-g", "-G", "-P", "-s", "-t", "--signal", "-o", "-n") and i + 1 < len(args):
+            i += 1
+        elif not a.startswith("-") and not re.fullmatch(r"\d+", a):
+            vals.append(a.strip("'\""))
+        i += 1
+    if not vals:
+        return False
+    pat = vals[0]
+    if full:
+        return not re.search(r"(^|\s)/\S|spamkt-cook2-|cook2-runner", pat)   # a lane runner by target: the sprint rule above
+    return re.sub(r"[\^$]", "", pat) in MACHINE_WIDE_NAMES or bool(re.fullmatch(r"\^?(node|claude|opencode|vitest|docker)\$?", pat))
+
+
 def only_probes(cmd):
     """every kill in the line is `kill -0` (a liveness probe)"""
     kills = re.findall(r"(?:^|[\s;&|(])(?:kill|pkill|killall)\s+(\S+)", cmd)
@@ -382,11 +408,8 @@ def check_leader_stop(argv, cwd):
         if SPRINT_RUNNER.search(rest) or re.search(r"cook2-runner(\\?\.sh)?(?![\\.\w]*[ \\]+S\d+-\d)", rest):
             block("leader", LEADER_HELP)
     # pkill/killall by a bare process name hits every repo and lane on the machine (S15-03, 11/12/2026: pkill -u $USER -x node)
-    if name in ("pkill", "killall"):
-        names = [a for a in argv[1:] if not a.startswith("-") and not re.fullmatch(r"\d+|\$\w+|\$\{\w+\}", a)]
-        if any(n.strip("'\"") in MACHINE_WIDE_NAMES for n in names):
-            block("leader", "pkill/killall theo tên tiến trình (node, claude, opencode, docker, vitest…) giết cả luồng khác và repo khác trên máy: "
-                  "chỉ dừng tiến trình của chính worktree này (pkill -f '<đường dẫn worktree>' hoặc kill <pid>)")
+    if name in ("pkill", "killall") and machine_wide_kill(argv[1:]):
+        block("leader", MACHINE_WIDE_HELP)
     if os.path.basename(argv[0]) == "cook2-account.sh" or (name in ("bash", "sh") and len(argv) > 1 and argv[1].endswith("cook2-account.sh")):
         sub = argv[1:] if os.path.basename(argv[0]) == "cook2-account.sh" else argv[2:]
         if sub and sub[0] in ("pause", "switch"):
@@ -406,6 +429,15 @@ def check_bash(cmd, cwd, exported=None):
     # `kill $(cat .cook2/S15/runner/lock/pid)`: the parser splits the substitution off the kill, so look at the whole line too
     if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd) and not only_probes(cmd):
         check_leader_stop(["kill", cmd], cwd)
+    # pkill/killall behind timeout/sudo/nohup, and kill fed by pgrep: by name, machine-wide
+    if in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0])):
+        for m in re.finditer(r"(?:^|[\s;&|(])(?:pkill|killall)((?:\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&|)]+))*)", cmd):
+            try: args = shlex.split(m.group(1))
+            except ValueError: args = m.group(1).split()
+            if machine_wide_kill(args):
+                block("leader", MACHINE_WIDE_HELP)
+        if re.search(r"pgrep\s+(?:-\S+\s+)*['\"]?\^?(node|claude|opencode|vitest|docker)\b[^|;&]*(\|\s*xargs\s+kill|\))", cmd) and re.search(r"\bkill\b", cmd):
+            block("leader", MACHINE_WIDE_HELP)
     try:
         segs = segments(cmd)
     except ValueError:

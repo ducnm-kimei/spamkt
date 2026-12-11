@@ -102,16 +102,20 @@ for t in sorted(os.listdir(cdir)) if os.path.isdir(cdir) else []:
     claims[t] = (rd("status"), rd("result"))
 # Waits (fix-task.sh): a blocked task waits silently for its fix task, then RERUN (owner rule 11/12/2026)
 wdir = f"{MAIN}/.cook2/waits"
-waiting = {}
+waiting = {}   # blocked task -> its fix task, fix not done yet; or done: RERUN (handled by the runner, nothing else for it)
 for t in sorted(os.listdir(wdir)) if os.path.isdir(wdir) else []:
     if not t.startswith(S + "-"): continue
     f = open(f"{wdir}/{t}").read().split()
     if not f: continue
+    if done(t):   # the blocked task finished meanwhile: the wait is over, nothing to rerun
+        try: os.remove(f"{wdir}/{t}")
+        except OSError: pass
+        continue
+    waiting[t] = f[0]
     if done(f[0]): lines.append(f"RERUN {t}: fix {f[0]} done")
-    else: waiting[t] = f[0]
 for t, (st, res) in claims.items():
     if isdone(rows.get(t, {}).get("status", "")): continue
-    if t in waiting: continue   # waits for its fix task: nothing for the leader until RERUN
+    if t in waiting: continue   # waits for its fix task, or RERUN above: no FIX/RESULT for it
     if st == "needs_fix":
         lines.append(f"FIX {t}: {res[:300]}")
     elif st in ("needs_owner", "blocked", "stopped"):
@@ -121,7 +125,8 @@ for t, (st, res) in claims.items():
         lines.append(f"DONE {t}: {sha or 'chưa có dấu cổng task'}")
 red = f"{MAIN}/.cook/ci-red"
 for t in sorted(os.listdir(red)) if os.path.isdir(red) else []:
-    if not t.startswith(S + "-") or t in waiting: continue   # waiting for a fix task: RERUN comes when it is done
+    if not t.startswith(S + "-") or t in waiting: continue   # waiting for a fix task, or RERUN: never also a RED
+    if claims.get(t, ("", ""))[0] == "needs_fix": continue   # reported FIX: the leader opens a fix task, no lane reopen
     # A lane whose runner is alive repairs its own red task gate (it opens the fix PR itself); one that hangs shows up as LANE TREO.
     # Waking the leader for it only re-reads the whole context to answer "the lane handles it" (S15, 11/12/2026, 09:28).
     # A red task with no live runner (ended, killed, never reopened) still needs the leader.
@@ -146,6 +151,7 @@ if FREE > 0:
             if t in claims or planned(t) or os.path.isdir(PREFIX + t.lower()): continue
             cands.append(t); continue
         if claims.get(t, ("", ""))[0] != "planned" and t in claims: continue
+        if t in waiting: continue   # waits for its fix task (fix-task.sh): RERUN reopens it, never a SLOT
         if os.path.isdir(PREFIX + t.lower()): continue
         if all(done(d) for d in deps(r["deps"]) if d != t): cands.append(t)
     if cands: lines.append(f"{'PLAN' if PREP_MODE else 'SLOT'} free={FREE} candidates={','.join(cands)}")

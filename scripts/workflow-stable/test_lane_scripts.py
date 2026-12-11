@@ -276,6 +276,11 @@ auto_respawn_red && echo handled || echo wake
         self.assertEqual(out, "handled")
         self.assertEqual(calls, ["fix-task rerun S9-04 auto"])
 
+    def test_red_and_rerun_of_the_same_task_spawn_once(self):
+        out, calls = self.run_case("RED S9-04\nRERUN S9-04: fix S9-16 done\n", free=1)
+        self.assertEqual(out, "handled")
+        self.assertEqual(calls, ["fix-task rerun S9-04 auto"])
+
     def test_rerun_with_red_both_handled(self):
         out, calls = self.run_case("RED S9-02\nRERUN S9-04: fix S9-16 done\n")
         self.assertEqual(out, "handled")

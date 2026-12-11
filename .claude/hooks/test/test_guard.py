@@ -122,6 +122,12 @@ class LeaderRule(unittest.TestCase):
         "killall node",
         "pkill vitest",
         "pkill -x 'claude'",
+        "timeout 5 pkill node",
+        "pkill '^node$'",
+        "pkill -f 'vitest run'",
+        "pkill -f node_modules/.bin/vitest",
+        "pgrep node | xargs kill",
+        "kill $(pgrep -x node)",
     )
     ALLOWED = (
         "make cook2-stop T=S15-03",
@@ -133,6 +139,9 @@ class LeaderRule(unittest.TestCase):
         "kill -0 $(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid)",
         "scripts/cook2-account.sh status",
         "pkill -f '/Volumes/World War/Workspace/spamkt-cook2-s15-03/apps/web'",
+        "pkill -0 node",
+        "pkill -f 'spamkt-cook2-s15-03/node_modules/.bin/vitest'",
+        "pgrep -fl node",
     )
 
     def setUp(self):
