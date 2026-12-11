@@ -3628,6 +3628,23 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     );
     // The set is backfilled before the recipient FK to it is validated.
     expect(at('INSERT INTO public.campaign_channel_accounts')).toBeLessThan(recipientFk);
+    // Tenants are enumerated from campaigns itself (complete, unlike tenant_domains or
+    // platform_channel_health) under a temporary owner-only SELECT policy dropped in the same block.
+    const backfillStart = text.indexOf('DO $backfill$');
+    expect(backfillStart).toBeGreaterThan(0);
+    const backfill = text.slice(backfillStart, text.indexOf('$backfill$;', backfillStart));
+    const createPolicy = backfill.indexOf(
+      'CREATE POLICY "s15_08a_backfill_enumerate" ON public.campaigns AS PERMISSIVE FOR SELECT TO spa_migrator USING (true);',
+    );
+    const dropPolicy = backfill.indexOf(
+      'DROP POLICY "s15_08a_backfill_enumerate" ON public.campaigns;',
+    );
+    expect(createPolicy).toBeGreaterThan(0);
+    expect(dropPolicy).toBeGreaterThan(createPolicy);
+    expect(backfill.indexOf('FOREACH t IN ARRAY tenant_ids')).toBeGreaterThan(dropPolicy);
+    expect(backfill).not.toMatch(/tenant_domains|platform_channel_health/);
+    // Only the backfill block names the policy (the header comment aside): created and dropped once.
+    expect(statements.filter((s) => s.includes('s15_08a_backfill_enumerate'))).toHaveLength(2);
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
     );

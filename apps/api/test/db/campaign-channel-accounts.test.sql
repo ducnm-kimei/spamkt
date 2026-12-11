@@ -4,7 +4,9 @@
 --      INVOKER trigger function, the swapped campaigns / campaign_recipients FKs);
 --   2. static: nothing replaced, no ALTER TYPE, no INDEX CONCURRENTLY, no RLS bypass;
 --   3. the AFTER INSERT link_primary_account trigger; a primary account of another branch;
---   4-5. the real backfill block replayed from the file (restored context, idempotence);
+--   4-5. the real backfill block replayed from the file (restored context, idempotence, a tenant
+--      with no tenant_domains and no platform_channel_health row whose recipient then passes the
+--      re-added campaign_recipients_campaign_account_fk, no enumeration policy left behind);
 --   6. recipients: secondary account in the set accepted, account outside the set refused;
 --   7. FK, PK, RLS and TRUNCATE refusals; 8. FORCE RLS hides A from context B.
 -- Runtime coverage as spa_app (UPDATE/DELETE 42501, cross-tenant): isolation/campaign-channel-accounts.test.ts.
@@ -12,6 +14,7 @@
 \set VERBOSITY terse
 \set backfill `sed -n '/^DO \$backfill\$/,/^\$backfill\$;/p' apps/api/db/migrations/0097_s15_campaign_channel_accounts.sql`
 \set mig `cat apps/api/db/migrations/0097_s15_campaign_channel_accounts.sql`
+\set setfk `sed -n '/^ALTER TABLE "campaign_recipients" ADD CONSTRAINT "campaign_recipients_campaign_account_fk"/p' apps/api/db/migrations/0097_s15_campaign_channel_accounts.sql`
 BEGIN;
 SELECT set_config('cca.mig', :'mig', true) IS NOT NULL AS loaded \gset
 -- Labels of tenant A's set rows: <campaign>:<account>, sorted.
@@ -129,7 +132,8 @@ BEGIN
   IF strpos(mig, forbidden) <> 0 THEN RAISE EXCEPTION 'migration 0097 contains %', forbidden; END IF;
  END LOOP;
 
- -- ===== Fixtures. Tenant A is routed (tenant_domains), so the backfill visits it.
+ -- ===== Fixtures. Tenant A is routed (tenant_domains); tenant B has no tenant_domains row and
+ -- no platform_channel_health row (account inserted by SQL), as createTestTenant tenants.
  PERFORM set_config('cca.a', a::text, true); PERFORM set_config('cca.b', b::text, true);
  PERFORM set_config('cca.a1', a1::text, true); PERFORM set_config('cca.a2', a2::text, true);
  PERFORM set_config('cca.x1', x1::text, true); PERFORM set_config('cca.x2', x2::text, true);
@@ -175,6 +179,30 @@ BEGIN
  IF got <> '' THEN RAISE EXCEPTION 'A set not deleted: %', got; END IF;
 END $setup$;
 
+-- Tenant B as before the migration: a recipient on its campaign and no set row. The recipient FK
+-- to the set is dropped here (rolled back) and re-added from the file after the backfill.
+DO $setup_b$
+DECLARE
+ b constant uuid := current_setting('cca.b')::uuid; bb uuid;
+ cb constant uuid := current_setting('cca.cb')::uuid; xb constant uuid := current_setting('cca.xb')::uuid;
+ kb uuid := gen_random_uuid(); n int;
+BEGIN
+ PERFORM set_config('app.tenant_id', b::text, true);
+ SELECT count(*) INTO n FROM tenant_domains WHERE tenant_id = b;
+ IF n <> 0 THEN RAISE EXCEPTION 'tenant B must have no tenant_domains row'; END IF;
+ SELECT count(*) INTO n FROM platform_channel_health WHERE account_tenant_id = b;
+ IF n <> 0 THEN RAISE EXCEPTION 'tenant B must have no platform_channel_health row'; END IF;
+ ALTER TABLE campaign_recipients DROP CONSTRAINT campaign_recipients_campaign_account_fk;
+ DELETE FROM campaign_channel_accounts;
+ SELECT count(*) INTO n FROM campaign_channel_accounts WHERE tenant_id = b;
+ IF n <> 0 THEN RAISE EXCEPTION 'B set not deleted'; END IF;
+ SELECT branch_id INTO bb FROM campaigns WHERE id = cb;
+ INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (kb, b, bb, 'zalo');
+ INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id)
+  VALUES (gen_random_uuid(), b, cb, xb, kb);
+ PERFORM set_config('app.tenant_id', current_setting('cca.a'), true);
+END $setup_b$;
+
 SELECT :'backfill' \gexec
 
 DO $backfill_check$
@@ -186,6 +214,14 @@ BEGIN
  END IF;
  EXECUTE current_setting('cca.q') INTO got;
  IF got IS DISTINCT FROM 'c1:x1,c2:x2' THEN RAISE EXCEPTION 'backfilled set is %', got; END IF;
+ -- Tenant B (no route, no health row) is enumerated from campaigns and gets its primary account.
+ PERFORM set_config('app.tenant_id', current_setting('cca.b'), true);
+ SELECT count(*) INTO n FROM campaign_channel_accounts
+  WHERE campaign_id = current_setting('cca.cb')::uuid AND channel_account_id = current_setting('cca.xb')::uuid;
+ IF n <> 1 THEN RAISE EXCEPTION 'backfill skipped the unrouted tenant B'; END IF;
+ PERFORM set_config('app.tenant_id', current_setting('cca.a'), true);
+ SELECT count(*) INTO n FROM pg_policy WHERE polrelid = 'public.campaigns'::regclass AND polname = 's15_08a_backfill_enumerate';
+ IF n <> 0 THEN RAISE EXCEPTION 'backfill left its enumeration policy on campaigns'; END IF;
  -- 5. Idempotence: row count and fingerprint before a second replay.
  SELECT count(*) INTO n FROM campaign_channel_accounts;
  PERFORM set_config('cca.n', n::text, true);
@@ -193,6 +229,11 @@ BEGIN
   INTO got FROM campaign_channel_accounts;
  PERFORM set_config('cca.fp', got, true);
 END $backfill_check$;
+
+-- The recipient FK to the set validates again over B's pre-existing recipient (as in the file).
+REVOKE SELECT ON TABLE "campaign_recipients" FROM spa_migrator;
+SELECT :'setfk' \gexec
+GRANT SELECT ON TABLE "campaign_recipients" TO spa_migrator;
 
 SELECT :'backfill' \gexec
 

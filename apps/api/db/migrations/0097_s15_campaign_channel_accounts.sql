@@ -11,12 +11,15 @@
 -- campaigns_tenant_id_id_channel_account_id_key is kept (harmless, no longer referenced).
 -- No API behaviour change; every send still goes through the per-account queue (invariant 6).
 -- Backfill: every existing campaign gets its primary account in the set, before the recipient FK
--- is validated. FORCE RLS applies to spa_migrator, so tenants are enumerated outside RLS tables
--- as in 0092 (tenant_domains, the platform_channel_health account tenants and the fixed demo
--- fixture id), app.tenant_id is set per tenant and the caller's value is restored. ON CONFLICT DO
--- NOTHING makes the block replayable (the SQL test replays it from this file). A campaign of a
--- tenant outside that enumeration would make the recipient FK validation fail and roll the whole
--- run back (loud, never silent).
+-- is validated. FORCE RLS applies to spa_migrator and no RLS-free table lists every tenant
+-- (tenant_domains / platform_channel_health miss tenants without a route or a health row), so the
+-- tenants are enumerated from campaigns itself: inside the block a temporary policy
+-- "s15_08a_backfill_enumerate" (FOR SELECT TO spa_migrator USING (true)) is created on campaigns,
+-- SELECT DISTINCT tenant_id is read, and the policy is dropped before the block ends (same
+-- transaction, net catalog unchanged; an error rolls it back with the rest). app.tenant_id is set
+-- to the nil uuid while reading (tenant_isolation casts it), then per tenant for the inserts, which
+-- stay under the forced WITH CHECK of campaign_channel_accounts; the caller's value is restored.
+-- ON CONFLICT DO NOTHING makes the block replayable (the SQL test replays it from this file).
 -- FK swaps: as in 0094, spa_migrator's SELECT on the referencing table is revoked around ADD
 -- CONSTRAINT so the owner skips the bulk FK check that would evaluate the forced tenant policy
 -- without app.tenant_id; the per-row trigger check still validates every row. SELECT is granted
@@ -78,11 +81,14 @@ DO $backfill$
 DECLARE
 	prev text := pg_catalog.current_setting('app.tenant_id', true);
 	t uuid;
+	tenant_ids uuid[];
 BEGIN
-	FOR t IN SELECT d.tenant_id FROM public.tenant_domains AS d
-		UNION SELECT h.account_tenant_id FROM public.platform_channel_health AS h
-		UNION SELECT '0199f000-0000-7000-8000-00000000d001'::uuid
-		ORDER BY 1 LOOP
+	-- Every tenant holding a campaign, read under a temporary owner-only SELECT policy.
+	CREATE POLICY "s15_08a_backfill_enumerate" ON public.campaigns AS PERMISSIVE FOR SELECT TO spa_migrator USING (true);
+	PERFORM pg_catalog.set_config('app.tenant_id', '00000000-0000-0000-0000-000000000000', true);
+	SELECT COALESCE(array_agg(DISTINCT c.tenant_id ORDER BY c.tenant_id), '{}') INTO tenant_ids FROM public.campaigns AS c;
+	DROP POLICY "s15_08a_backfill_enumerate" ON public.campaigns;
+	FOREACH t IN ARRAY tenant_ids LOOP
 		PERFORM pg_catalog.set_config('app.tenant_id', t::text, true);
 		INSERT INTO public.campaign_channel_accounts (tenant_id, campaign_id, channel_account_id)
 			SELECT c.tenant_id, c.id, c.channel_account_id FROM public.campaigns AS c WHERE c.tenant_id = t
