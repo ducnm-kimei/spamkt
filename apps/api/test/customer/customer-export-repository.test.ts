@@ -20,8 +20,8 @@ import {
 } from '../../src/modules/customer/customer-export.repository.js';
 import { loadEffectivePermissions } from '../../src/modules/rbac/permissions.repository.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { createCustomerExportFixture } from './customer-export.fixture.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
+import { createCustomerExportFixture, exportMembersAt } from './customer-export.fixture.js';
 
 type CustomerFixtureInsert = Omit<typeof customers.$inferInsert, 'createdAt'> & {
   createdAt: Date | SQL;
@@ -291,6 +291,11 @@ describe('loadCustomerExport authorization', () => {
               createdAt: sql`date_trunc('milliseconds', now())`,
             })),
           );
+          await exportMembersAt(
+            tx,
+            context,
+            customerIds.map((id, index) => [id, context.branchIds[index < 3 ? 0 : 1]!] as const),
+          );
           await tx.insert(customerAssignees).values(
             [0, 3, 4].map((index) => ({
               tenantId: context.tenantId,
@@ -418,6 +423,14 @@ describe('loadCustomerExport authorization', () => {
               kind: 'sale' as const,
             })),
         );
+        await exportMembersAt(
+          tx,
+          context,
+          Object.entries(ids).map(
+            ([name, id]) =>
+              [id, name === 'branch' ? context.branchIds[1]! : context.branchIds[0]!] as const,
+          ),
+        );
         await tx.execute(
           sql`UPDATE customers SET merged_into_id=${ids.kept}, merged_at=now() WHERE id=${ids.merged}`,
         );
@@ -454,6 +467,7 @@ describe('loadCustomerExport authorization', () => {
         userId: fixture.creatorId,
         kind: 'sale',
       });
+      await exportMembersAt(tx, fixture, [[lateCustomerId, fixture.branchIds[0]!]]);
     });
     await withTenant(fixture.tenantId, async (tx) => {
       const row = (
@@ -526,6 +540,11 @@ describe('loadCustomerExport authorization', () => {
           createdAt: sql`timestamptz '2026-11-27 21:38:33.337021+00'`,
         },
       ]);
+      await exportMembersAt(
+        tx,
+        fixture,
+        [beforeId, equalId, afterId].map((id) => [id, fixture.branchIds[0]!] as const),
+      );
       const row = await loadCustomerExport(tx, exportId, fixture.creatorId);
       const loaded = await loadEffectivePermissions(tx, fixture.creatorId);
       const scopes = {
@@ -568,6 +587,7 @@ describe('loadCustomerExport authorization', () => {
         displayName: 'Customer from before the cutoff day',
         createdAt: sql`timestamptz '2026-11-26 21:38:33.123456+00'`,
       });
+      await exportMembersAt(tx, fixture, [[customerId, fixture.branchIds[0]!]]);
       const row = await loadCustomerExport(tx, exportId, fixture.creatorId);
       const loaded = await loadEffectivePermissions(tx, fixture.creatorId);
       const scopes = {
@@ -581,6 +601,86 @@ describe('loadCustomerExport authorization', () => {
       expect(result.map(({ id }) => id)).toEqual([customerId]);
       expect(result[0]!.createdAt).toBeInstanceOf(Date);
       expect(result[0]!.createdAt.toISOString()).toBe('2026-11-26T21:38:33.123Z');
+    });
+  });
+});
+
+// S15-06b, ADR 0003 M6: the export filters by branch membership, never by primary_branch_id.
+describe('customer export M6 membership', () => {
+  const scopesOf = async (tx: Tx, creatorId: string) => {
+    const loaded = await loadEffectivePermissions(tx, creatorId);
+    return {
+      userId: creatorId,
+      view: scopeOf(loaded!.effective, 'customer.view')!,
+      export: scopeOf(loaded!.effective, 'customer.export')!,
+    };
+  };
+
+  it('custom view+export `branch` B exports members of B only, whatever their primary branch', async () => {
+    const [member, primaryOnly] = [uuidv7(), uuidv7()];
+    const fixture = await createCustomerExportFixture({
+      branchCount: 2,
+      assignedBranchIndexes: [0],
+      exportBranchIndexes: [0],
+      rowCount: 1,
+      beforeExport: async (tx, context) => {
+        await tx.insert(customers).values([
+          {
+            id: member,
+            tenantId: context.tenantId,
+            primaryBranchId: context.branchIds[1]!,
+            source: 'manual',
+            displayName: 'Member of B',
+            createdAt: sql`date_trunc('milliseconds', now())`,
+          } satisfies CustomerFixtureInsert,
+          {
+            id: primaryOnly,
+            tenantId: context.tenantId,
+            primaryBranchId: context.branchIds[0]!,
+            source: 'manual',
+            displayName: 'Primary B only',
+            createdAt: sql`date_trunc('milliseconds', now())`,
+          } satisfies CustomerFixtureInsert,
+        ]);
+        await exportMembersAt(tx, context, [[member, context.branchIds[0]!]]);
+      },
+    });
+    await withTenant(fixture.tenantId, async (tx) => {
+      const row = await loadCustomerExport(tx, fixture.exportId, fixture.creatorId);
+      const scopes = await scopesOf(tx, fixture.creatorId);
+      expect(await countCustomerExportRows(tx, row, scopes)).toBe(1);
+      const result = await listCustomerExportRows(tx, row, scopes, row.rowCount + 1);
+      expect(result.map(({ id }) => id)).toEqual([member]);
+      // The branch cell still names the stored primary branch (export branch 2 here).
+      expect(result[0]!.branchName).toBe('Export branch 2');
+    });
+  });
+
+  it('view+export `all` exports a customer without primary branch, branch cell empty', async () => {
+    const orphan = uuidv7();
+    const fixture = await createCustomerExportFixture({
+      permissionScopes: { 'customer.view': 'all', 'customer.export': 'all' },
+      rowCount: 1,
+      beforeExport: async (tx, context) => {
+        await tx.insert(customers).values({
+          id: orphan,
+          tenantId: context.tenantId,
+          primaryBranchId: context.branchIds[0]!,
+          source: 'manual',
+          displayName: 'No branch',
+          createdAt: sql`date_trunc('milliseconds', now())`,
+        } satisfies CustomerFixtureInsert);
+        // S15-06a: primary_branch_id is nullable; this customer belongs to no branch at all.
+        await tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${orphan}`);
+      },
+    });
+    await withTenant(fixture.tenantId, async (tx) => {
+      const row = await loadCustomerExport(tx, fixture.exportId, fixture.creatorId);
+      const scopes = await scopesOf(tx, fixture.creatorId);
+      expect(await countCustomerExportRows(tx, row, scopes)).toBe(1);
+      const result = await listCustomerExportRows(tx, row, scopes, row.rowCount + 1);
+      expect(result.map(({ id }) => id)).toEqual([orphan]);
+      expect(result[0]!.branchName).toBeNull();
     });
   });
 });

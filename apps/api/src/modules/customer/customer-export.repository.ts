@@ -11,7 +11,7 @@ import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { loadPermissionInputs } from '../rbac/permissions.repository.js';
 import { scopePredicate, scopedNotFound } from '../rbac/scope-sql.js';
-import { CUSTOMER_RESOURCE } from './customer-scope.js';
+import { CUSTOMER_RESOURCE, customerInBranches } from './customer-scope.js';
 
 export type CustomerExportRecord = typeof customerExports.$inferSelect;
 type CustomerExportSnapshot = Pick<
@@ -33,7 +33,7 @@ export interface CustomerExportRow {
   readonly id: string;
   readonly name: string | null;
   readonly phone: string | null;
-  readonly branchName: string;
+  readonly branchName: string | null;
   readonly tags: string[];
   readonly tier: string;
   readonly stage: string;
@@ -132,10 +132,12 @@ function exportWhere(row: CustomerExportSnapshot, scopes: CustomerExportScopes, 
       AND ${customerExports.id} = ${row.id}::uuid)`;
   return and(
     isNull(customers.mergedIntoId),
-    inArray(customers.primaryBranchId, row.branchIds),
-    filter.branchIds === undefined
+    // ADR 0003 M6: branch membership, never primary_branch_id. A chain-wide export (view and
+    // export both `all`) has no branch condition: customers without any branch are exported too.
+    scopes.view.all && scopes.export.all
       ? undefined
-      : inArray(customers.primaryBranchId, filter.branchIds),
+      : customerInBranches(customers.id, row.branchIds),
+    filter.branchIds === undefined ? undefined : customerInBranches(customers.id, filter.branchIds),
     sql`${customers.createdAt} <= ${createdAt}`,
     filter.source === undefined ? undefined : eq(customers.source, filter.source),
     filter.tier === undefined ? undefined : eq(customers.tier, filter.tier),
@@ -194,7 +196,7 @@ export async function listCustomerExportRows(
         FROM customer_assignees a JOIN users u
           ON u.tenant_id = a.tenant_id AND u.id = a.user_id
         WHERE a.tenant_id = customers.tenant_id AND a.customer_id = customers.id), ARRAY[]::text[]) AS assignees
-    FROM customers JOIN branches b
+    FROM customers LEFT JOIN branches b
       ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
     WHERE ${exportWhere(row, scopes)}
     ORDER BY customers.created_at, customers.id LIMIT ${limit}`);

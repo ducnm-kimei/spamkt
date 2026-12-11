@@ -30,7 +30,7 @@ import { ExportStorage } from '../../src/platform/storage/export-storage.js';
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { send } from '../support/http.js';
 import { config, openSession } from '../support/session-http.js';
-import { createCustomerExportFixture } from './customer-export.fixture.js';
+import { createCustomerExportFixture, exportMembersAtPrimary } from './customer-export.fixture.js';
 
 const R = randomBytes(6)
   .toString('hex')
@@ -105,6 +105,8 @@ async function fixture(foreign = false) {
         VALUES (${tag}, ${context.tenantId}, ${foreign ? 'Foreign tag' : TAG}, 'teal')`);
       await tx.execute(sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
         VALUES (${context.tenantId}, ${customer}, ${tag}, ${context.creatorId})`);
+      // S15-06b (ADR 0003 M6): membership of the customer's branch.
+      await exportMembersAtPrimary(tx, context);
     },
   });
   const host = `sweep-export-${uuid()}.spa.localhost`;

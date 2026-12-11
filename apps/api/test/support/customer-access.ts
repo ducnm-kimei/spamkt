@@ -25,7 +25,8 @@ export type CustomerPermission =
 export interface BuiltCustomer {
   readonly key: string;
   readonly tenant: TenantKey;
-  /** The customer's primary branch (customers.primary_branch_id). */
+  /** The fixture's branch: customers.primary_branch_id and, through its 1-1 conversation on that
+   * branch's account, its only M6 membership (customer-world.ts `place()`). */
   readonly primary: CustomerLoc;
   readonly assignees: readonly { readonly label: string; readonly kind: 'sale' | 'technician' }[];
   /** The customer's own latest clinical_data consent record is `granted` (erd.md decision 30). */
@@ -89,6 +90,13 @@ export const holdsCustomerPermission = (
   permission: CustomerPermission,
 ): boolean => grantsOf(matrix, actor, permission).length > 0;
 
+/**
+ * The customer's M6 branch membership as the fixture builds it (customer-world.ts `place()`: one
+ * 1-1 conversation on chat-world's account of the fixture's branch, listed only for that branch;
+ * no appointment), so the fixture's branch is its only membership.
+ */
+const member = (cust: SeenCustomer, loc: string): boolean => cust.primary === loc;
+
 /** `permission` reaches the customer (§1, §4.2; §5 and erd.md decision 29 for the exclusions). */
 export function customerReach(
   matrix: DocMatrix,
@@ -110,9 +118,9 @@ export function customerReach(
     // §1 `all`: the whole tenant.
     if (g.scope === 'all') return true;
     // §1/§4.2 `branch`: the branch of the assignment; chain-wide `branch` = every branch.
-    // Assumption: a customer belongs to its primary branch (permissions.md §1 "branch_id = ANY",
-    // CLAUDE.md "Khách thuộc tenant, có cơ sở chính"); history at other branches does not widen it.
-    if (g.scope === 'branch') return g.loc === 'chain' || g.loc === cust.primary;
+    // S15-06b, ADR 0003 M6: a customer belongs to a branch by membership (an appointment there, or
+    // a 1-1 conversation on a Zalo account listed for it), never by its primary branch.
+    if (g.scope === 'branch') return g.loc === 'chain' || member(cust, g.loc);
     // §1/§4.2 `assigned`: the actor is an assignee of the customer, any kind (§7.1 item 1: Sale,
     // KTV, bác sỹ quen), at any branch.
     if (g.scope === 'assigned') return cust.assigned;
@@ -251,8 +259,8 @@ const branchesReached = (
  * POST /customers/:id/merge (US-CUS-06; §7.1 item 2h "gộp: phủ cả hai, chỉ cặp có ghi nhận SĐT
  * trùng, tập cơ sở > 1 cần phủ mọi cơ sở"): customer.edit reaches both sides (customerEditable),
  * and when the pair spans more than one branch, customer.edit reaches every one of them.
- * Assumptions: the branch set is the two primary branches (the callers' pairs have no
- * conversation); "phủ" a set of branches is the `branch`/`all` reach of §1 (an `assigned` grant
+ * Assumptions: the branch set is the two fixtures' branches (M6 membership: each side's 1-1
+ * conversation on its branch's account; customer-merge.repository mergeBranchIds); "phủ" a set of branches is the `branch`/`all` reach of §1 (an `assigned` grant
  * covers no set of branches); the phone duplicate is the caller's precondition (the matrix records
  * one for every pair), not modelled here.
  */

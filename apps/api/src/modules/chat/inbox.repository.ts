@@ -36,7 +36,7 @@ import {
 import { encodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
 import { CUSTOMER_RESOURCE } from '../customer/customer-scope.js';
 
-// Brainstorm decision 7: customer.phone.full via the primary branch or any assignee kind.
+// Brainstorm decision 7: customer.phone.full via branch membership (ADR 0003 M6) or any assignee kind.
 export const CUSTOMER_PHONE_RESOURCE: ScopedResource = CUSTOMER_RESOURCE;
 type QueueFilter = 'unassigned' | 'exclude';
 export interface InboxListOptions {

@@ -116,7 +116,6 @@ const keysWhere = (pred: (c: BuiltCustomer) => boolean) =>
     .sort();
 
 const A_LIVE = keysWhere((c) => c.tenant === 'a' && !c.merged);
-const Q1_LIVE = keysWhere((c) => c.tenant === 'a' && !c.merged && c.primary === 'q1');
 
 const visible = (k: string) =>
   keysWhere((c) => customerVisible(matrix, 'a', actor(k), customerSeenBy(c, k)));
@@ -152,27 +151,9 @@ describe('customer scope model (permissions.md §1, §2, §4.2, §5, §7.1 item 
     expect([...CUSTOMER_COLUMNS]).toEqual([...SYSTEM_COLUMNS]);
     expect(matrix['customer.view']).toEqual(['all', 'all', 'all', 'assigned', 'assigned']);
     expect(matrix['customer.edit']).toEqual(['all', 'all', undefined, 'assigned', undefined]);
-    expect(matrix['customer.clinical.view']).toEqual([
-      'all',
-      'all',
-      'all',
-      undefined,
-      'assigned',
-    ]);
-    expect(matrix['customer.clinical.note']).toEqual([
-      'all',
-      'all',
-      'all',
-      undefined,
-      'assigned',
-    ]);
-    expect(matrix['customer.phone.full']).toEqual([
-      'all',
-      'all',
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect(matrix['customer.clinical.view']).toEqual(['all', 'all', 'all', undefined, 'assigned']);
+    expect(matrix['customer.clinical.note']).toEqual(['all', 'all', 'all', undefined, 'assigned']);
+    expect(matrix['customer.phone.full']).toEqual(['all', 'all', undefined, undefined, undefined]);
   });
 
   // [actor, view, edit, phone.full, clinical reach (view = note for every template)]

@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import {
   branches,
@@ -12,6 +13,50 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 
 type ExportPermission = 'customer.view' | 'customer.export' | 'customer.phone.full';
 type FixtureContext = { tenantId: string; creatorId: string; branchIds: string[] };
+
+/** A bookable service at `branchIds` (appointments_service_fk needs branch_services). */
+async function serviceAt(tx: Tx, tenantId: string, branchIds: Iterable<string>) {
+  const service = uuidv7();
+  await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+    VALUES (${service}, ${tenantId}, 'Treatment', 30, 0)`);
+  for (const branchId of new Set(branchIds))
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${tenantId}, ${branchId}, ${service})`);
+  return service;
+}
+
+/**
+ * S15-06b (ADR 0003 M6): makes each customer a member of its branch through a cancelled
+ * appointment there (no performer needed); the customer scope never reads primary_branch_id.
+ */
+export async function exportMembersAt(
+  tx: Tx,
+  context: Pick<FixtureContext, 'tenantId' | 'creatorId'>,
+  members: readonly (readonly [customerId: string, branchId: string])[],
+) {
+  const service = await serviceAt(
+    tx,
+    context.tenantId,
+    members.map(([, branchId]) => branchId),
+  );
+  for (const [customerId, branchId] of members)
+    await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
+        service_id, starts_at, ends_at, blocked_until, status, source, created_by)
+      VALUES (${uuidv7()}, ${context.tenantId}, ${customerId}, ${branchId}, ${service},
+        now() + interval '1 day', now() + interval '1 day 30 minutes',
+        now() + interval '1 day 30 minutes', 'cancelled', 'staff', ${context.creatorId})`);
+}
+
+/** exportMembersAt for every customer of the tenant at its primary branch (one statement). */
+export async function exportMembersAtPrimary(tx: Tx, context: FixtureContext) {
+  const service = await serviceAt(tx, context.tenantId, context.branchIds);
+  await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
+      service_id, starts_at, ends_at, blocked_until, status, source, created_by)
+    SELECT gen_random_uuid(), c.tenant_id, c.id, c.primary_branch_id, ${service},
+      now() + interval '1 day', now() + interval '1 day 30 minutes',
+      now() + interval '1 day 30 minutes', 'cancelled', 'staff', ${context.creatorId}
+      FROM customers c WHERE c.primary_branch_id IS NOT NULL`);
+}
 
 export async function createCustomerExportFixture(
   options: {

@@ -40,7 +40,7 @@ import { createApp } from '../../src/app.module.js';
 import { createLogger } from '@spamkt/logger';
 import type { AddressInfo } from 'node:net';
 import { discover } from '../support/permission-driver.js';
-import { createCustomerExportFixture } from './customer-export.fixture.js';
+import { createCustomerExportFixture, exportMembersAtPrimary } from './customer-export.fixture.js';
 import { codeOf, config, json, openSession, type Server } from '../support/session-http.js';
 import { send } from '../support/http.js';
 
@@ -450,6 +450,8 @@ describe('POST /customers/exports', () => {
               source: 'manual' as const,
             })),
           );
+          // S15-06b (ADR 0003 M6): membership of each customer's branch.
+          await exportMembersAtPrimary(tx, context);
         },
       });
       const status = await acceptedExport(actor);
@@ -562,6 +564,8 @@ describe('POST /customers/exports', () => {
               kind: 'sale' as const,
             })),
         );
+        // S15-06b (ADR 0003 M6): membership of each customer's branch.
+        await exportMembersAtPrimary(tx, context);
         await tx.execute(
           sql`UPDATE customers SET merged_into_id=${ids[0]}, merged_at=now() WHERE id=${ids[8]}`,
         );
@@ -596,6 +600,8 @@ describe('POST /customers/exports', () => {
         INSERT INTO customers (id,tenant_id,primary_branch_id,source)
         SELECT gen_random_uuid(),${context.tenantId}::uuid,${context.branchIds[0]}::uuid,'manual'
         FROM generate_series(1,20001)`);
+        // S15-06b (ADR 0003 M6): membership of the branch for all 20001 customers.
+        await exportMembersAtPrimary(tx, context);
       },
     });
     const before = await totals(fixture);
@@ -849,6 +855,8 @@ describe('GET /customers/exports/:id/download', () => {
           address: 'EXPORT_ADDRESS_MARKER',
           customFields: { private: 'EXPORT_NOTE_MARKER' },
         });
+        // S15-06b (ADR 0003 M6): membership of the customer's branch.
+        await exportMembersAtPrimary(tx, context);
         await tx.insert(customerIdentities).values({
           id: uuidv7(),
           tenantId: context.tenantId,

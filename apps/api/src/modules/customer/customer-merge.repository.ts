@@ -82,7 +82,6 @@ export async function lockMergePair(
       id: customers.id,
       version: customers.version,
       mergedIntoId: customers.mergedIntoId,
-      primaryBranchId: customers.primaryBranchId,
     })
     .from(customers)
     .where(
@@ -105,13 +104,21 @@ export async function hasPhoneClaimBetween(tx: Tx, a: string, b: string): Promis
   return rows[0]!.found;
 }
 
+/** ADR 0003 M6: the branches either profile of the pair belongs to: appointments (any status) on
+ * either lineage, and the branch lists of the accounts of either profile's 1-1 conversations. */
 export async function mergeBranchIds(tx: Tx, a: string, b: string): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(sql`
-    SELECT primary_branch_id AS id FROM customers
-      WHERE id IN (${a}, ${b}) AND primary_branch_id IS NOT NULL
-    UNION SELECT branch_id AS id FROM conversations
-      WHERE customer_id IN (${a}, ${b}) AND thread_type = 'user'`);
-  return rows.map((row) => row.id);
+    SELECT DISTINCT ap.branch_id::text AS id FROM appointments ap
+      WHERE ap.tenant_id = current_setting('app.tenant_id')::uuid
+        AND (ap.customer_id = ANY (${customerLineage(sql`${a}::uuid`)})
+          OR ap.customer_id = ANY (${customerLineage(sql`${b}::uuid`)}))
+    UNION
+    SELECT cab.branch_id::text AS id FROM conversations cv
+      JOIN channel_account_branches cab
+        ON cab.tenant_id = cv.tenant_id AND cab.channel_account_id = cv.channel_account_id
+      WHERE cv.tenant_id = current_setting('app.tenant_id')::uuid
+        AND cv.customer_id IN (${a}::uuid, ${b}::uuid) AND cv.thread_type = 'user'`);
+  return rows.map((row) => row.id.toLowerCase());
 }
 
 export async function applyMerge(

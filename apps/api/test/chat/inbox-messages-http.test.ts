@@ -47,7 +47,8 @@ let ta: string;
 let tb: string;
 let actors: Record<string, SignedIn>;
 // c1: q1, Sale = sale (messages + attachments); c3: q1 queue; c4: q2; c5: q1 thread of a
-// customer whose primary branch is q2; foreign: tenant B.
+// customer whose primary branch is q2 (a q1 member through that thread, ADR 0003 M6); foreign:
+// tenant B.
 let c: Record<'c1' | 'c3' | 'c4' | 'c5' | 'foreign', string>;
 let storedId: string;
 let firstMessage: string;
@@ -186,7 +187,8 @@ beforeAll(async () => {
       const roleIds = await seedSystemRoles(tx, tenantId);
       const customId = uuidv7();
       // S15-06a: Quản lý holds customer.* at all (ADR 0003 M6), so the branch-scoped phone case
-      // (customer.phone.full at q1 only) is a custom role of its own.
+      // (customer.phone.full at q1 only) is a custom role of its own. S15-06b: chat.view at all,
+      // so it opens c4 (q2 thread, q2 customer) whose customer is no q1 member: the masked case.
       const phoneBId = uuidv7();
       if (tenantId === ta) {
         customRoleId = customId;
@@ -203,7 +205,7 @@ beforeAll(async () => {
             tenantId,
             roleId: phoneBId,
             permissionKey,
-            scope: 'branch' as const,
+            scope: permissionKey === 'chat.view' ? ('all' as const) : ('branch' as const),
           })),
         );
       }
@@ -307,8 +309,9 @@ describe('GET /conversations/:id/messages', () => {
     expect(sale.text).toEqual([MASKED_TEXT]);
     expect(sale.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
     expect(sale.reply.text).not.toContain(RAW_NAME);
-    // phoneB: customer.phone.full on q1. The customer of c1 has primary branch q1: full; the
-    // customer of c5 (a q1 thread) has primary branch q2: masked.
+    // phoneB: customer.phone.full on q1. The customer of c1 is a q1 member: full. S15-06b (ADR
+    // 0003 M6): the customer of c5 (primary branch q2) is a q1 member through its q1 thread: full;
+    // the customer of c4 (q2 thread, primary q2) is not: masked.
     const inBranch = await view(c.c1, actors.phoneB!);
     expect(inBranch.text).toEqual([PHONE_TEXT]);
     expect(inBranch.items.every((item) => item.senderName === RAW_NAME)).toBe(true);
@@ -316,7 +319,10 @@ describe('GET /conversations/:id/messages', () => {
     const managerOutside = await view(c.c5, actors.manager!);
     expect(managerOutside.text).toEqual([PHONE_TEXT]);
     expect(managerOutside.items.every((item) => item.senderName === RAW_NAME)).toBe(true);
-    const outside = await view(c.c5, actors.phoneB!);
+    const member = await view(c.c5, actors.phoneB!);
+    expect(member.text).toEqual([PHONE_TEXT]);
+    expect(member.items.every((item) => item.senderName === RAW_NAME)).toBe(true);
+    const outside = await view(c.c4, actors.phoneB!);
     expect(outside.text).toEqual([MASKED_TEXT]);
     expect(outside.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
     expect(outside.reply.text).not.toContain(RAW_NAME);
@@ -333,10 +339,10 @@ describe('GET /conversations/:id/messages', () => {
           SELECT ${id}, tenant_id, now() + ${i}::int * interval '1 second', id, channel_account_id,
             'inbound', 'customer', 'chat.recommended', 'link', 'Bảng giá', ${`z-${uuidv7()}`},
             now(), ${urls[i] ?? urls[0]!}, ${i === 2 ? sql`now()` : sql`NULL`}
-          FROM conversations WHERE id = ${c.c5}`);
+          FROM conversations WHERE id = ${c.c4}`);
     });
     const linksOf = async (actor: SignedIn) => {
-      const reply = await call('GET', `/conversations/${c.c5}/messages`, actor);
+      const reply = await call('GET', `/conversations/${c.c4}/messages`, actor);
       expect(reply.status).toBe(200);
       const items = page(reply.text).items;
       expect(items.filter((m) => !ids.includes(m.id)).every((m) => !('linkUrl' in m))).toBe(true);
@@ -349,7 +355,7 @@ describe('GET /conversations/:id/messages', () => {
       ['link', undefined, []],
     ]);
     expect(owner[2]).toMatchObject({ recalled: true, text: null });
-    // phoneB on c5: masked (customer of another branch), so the address with a phone is gone.
+    // phoneB on c4: masked (no q1 member), so the address with a phone is gone.
     const phoneB = await linksOf(actors.phoneB!);
     expect(phoneB.map((m) => m.linkUrl)).toEqual([urls[0], undefined, undefined]);
     expect(texts.at(-1)).not.toContain('0912345678');
@@ -403,12 +409,12 @@ describe('GET /conversations/:id/messages', () => {
   });
 
   it('an unmasked page writes one conversation.phone_viewed row; a masked page none', async () => {
-    const before = { c1: (await phoneAudits(c.c1)).length, c5: (await phoneAudits(c.c5)).length };
-    // Masked: Sale on c1 (no customer.phone.full), phoneB on c5 (customer of another branch).
+    const before = { c1: (await phoneAudits(c.c1)).length, c4: (await phoneAudits(c.c4)).length };
+    // Masked: Sale on c1 (no customer.phone.full), phoneB on c4 (customer of no q1 membership).
     expect((await call('GET', `/conversations/${c.c1}/messages`, actors.sale!)).status).toBe(200);
-    expect((await call('GET', `/conversations/${c.c5}/messages`, actors.phoneB!)).status).toBe(200);
+    expect((await call('GET', `/conversations/${c.c4}/messages`, actors.phoneB!)).status).toBe(200);
     expect(await phoneAudits(c.c1)).toHaveLength(before.c1);
-    expect(await phoneAudits(c.c5)).toHaveLength(before.c5);
+    expect(await phoneAudits(c.c4)).toHaveLength(before.c4);
     // A refused page writes nothing either.
     const miss = await call('GET', `/conversations/${c.c1}/messages?limit=51`, actors.manager!);
     expect(codeOf(miss)).toBe('400 BAD_REQUEST');

@@ -41,12 +41,34 @@ const snapshot = () =>
     UNION ALL SELECT row_to_json(l)::text FROM audit_logs l
     UNION ALL SELECT row_to_json(o)::text FROM outbox_events o ORDER BY row`);
 
+/** A customer of `branch`: S15-06b (ADR 0003 M6) branch membership comes from a 1-1 conversation
+ * on the branch's account (or an appointment there), not from the primary branch. */
 async function customer(key: Key = 'owner', branch = w.B) {
   const fullName = `Gop ${letters()}`;
   secrets.push(fullName);
   const reply = await request(w, key, 'POST', '/customers', { fullName, primaryBranchId: branch });
   expect(reply.status, reply.text).toBe(201);
-  return customerDetailSchema.parse(json(reply.text)).id;
+  const id = customerDetailSchema.parse(json(reply.text)).id;
+  await conversation(id, branch === w.C ? 'C' : 'B');
+  return id;
+}
+let service: string | undefined;
+/** A cancelled appointment (no performer needed) of `customerId` at `branch`: M6 membership. */
+async function appointmentAt(customerId: string, branch: 'B' | 'C') {
+  await withTenant(w.ta, async (tx) => {
+    if (service === undefined) {
+      service = uuidv7();
+      await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes,
+          cleanup_minutes) VALUES (${service}, ${w.ta}, 'Treatment', 30, 0)`);
+      await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+        VALUES (${w.ta}, ${w.B}, ${service}), (${w.ta}, ${w.C}, ${service})`);
+    }
+    await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
+        service_id, starts_at, ends_at, blocked_until, status, source, created_by)
+      VALUES (${uuidv7()}, ${w.ta}, ${customerId}, ${w[branch]}, ${service},
+        now() + interval '1 day', now() + interval '1 day 30 minutes',
+        now() + interval '1 day 30 minutes', 'cancelled', 'staff', ${w.actors.owner.userId})`);
+  });
 }
 /** A new phone on `holder` (201), then the same phone typed on `claimer`: 409 and a claim. */
 async function claim(holder: string, claimer: string, key: Key = 'owner') {
@@ -273,14 +295,20 @@ describe('POST /customers/:id/merge evidence and branches', () => {
   });
 
   it('a pair touching two branches needs customer.edit over both: 422 MERGE_CROSS_BRANCH', async () => {
+    // Both members of B (conversations on B's account); m also has an appointment at C (M6).
     const { k, m } = await pair();
-    await conversation(m, 'C');
+    await appointmentAt(m, 'C');
     const before = await snapshot();
     expect(codeOf(await merge('editB', k, m))).toBe('422 MERGE_CROSS_BRANCH');
     expect(await snapshot()).toEqual(before);
     const reply = await merge('owner', k, m);
     expect(reply.status, reply.text).toBe(200);
     expect(await mergedInto(m)).toBe(k);
+    const other = await pair();
+    await appointmentAt(other.m, 'C');
+    const managed = await merge('mgrB', other.k, other.m);
+    expect(managed.status, managed.text).toBe(200);
+    expect(await mergedInto(other.m)).toBe(other.k);
   });
   it('S15-06a: mgrB (customer.edit at all) merges a pair spanning branches B and C', async () => {
     const { k, m } = await pair('owner', [w.B, w.C]);

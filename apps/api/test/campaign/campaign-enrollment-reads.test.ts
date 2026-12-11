@@ -150,6 +150,21 @@ async function enrollment(
        VALUES ($1, $2, $3, 'phone', $4, decode(md5($5) || md5($4), 'hex'))`,
       [uuidv7(), w.tenant, customerId, PHONE, `bidx-${customerId}`],
     );
+    // S15-06b, ADR 0003 M6: branch membership through a 1-1 thread on the branch's account.
+    const branchKey = o.customerBranch ?? 'A';
+    await w.exec(
+      `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+         thread_type, thread_id, status, status_at, last_message_at)
+       VALUES ($1, $2, $3, $4, $5, 'user', $6, 'done', now(), now())`,
+      [
+        uuidv7(),
+        w.tenant,
+        w[branchKey],
+        branchKey === 'A' ? w.accA : w.accB,
+        customerId,
+        `enrollment-${customerId}`,
+      ],
+    );
   }
   const status = o.status ?? 'active';
   await w.exec(
