@@ -44,14 +44,12 @@ const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const meWith = (permissions: Record<string, typeof ALL>) => ({ ...ownerMe, permissions });
 const viewer = meWith({ 'customer.view': ALL });
 const editor = meWith({ 'customer.view': ALL, 'customer.edit': ALL });
-const BRANCH_Q1 = uid(2);
 const NEW_ID = uid(80);
 
-const side = (n: number, name: string | null, branch = 'Cơ sở Q1') => ({
+const side = (n: number, name: string | null) => ({
   id: uid(n),
   name,
   phone: '09xx xxx 123',
-  primaryBranch: { id: BRANCH_Q1, name: branch },
   version: 1,
 });
 
@@ -186,7 +184,7 @@ describe('duplicate hint', () => {
 
   it('counts the pairs, lists them in a dialog and links the first side, with no merge button', async () => {
     const pairs = [
-      { customers: [side(61, 'Lan'), side(62, null, 'Cơ sở Q3')], reason: 'phone' },
+      { customers: [side(61, 'Lan'), side(62, null)], reason: 'phone' },
       { customers: [side(63, 'Hoa'), side(64, 'Hoa B')], reason: 'phone' },
     ];
     const calls = setup(editor, () => undefined, pairs);

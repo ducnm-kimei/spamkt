@@ -33,7 +33,6 @@ const sideOf = (row: DuplicateSideRow): shared.CustomerDuplicateSide => ({
   id: row.id,
   name: nameOf(row.fullName ?? row.displayName, row.phoneFull),
   phone: row.phone === null ? null : shared.maskPhone(row.phone),
-  primaryBranch: row.primaryBranch,
   version: row.version,
 });
 

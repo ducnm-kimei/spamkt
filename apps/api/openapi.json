@@ -4322,11 +4322,6 @@
             "maxLength": 32,
             "minLength": 1,
             "type": "string"
-          },
-          "primaryBranchId": {
-            "description": "Ignored (S15-06); the customer has no primary branch.",
-            "format": "uuid",
-            "type": "string"
           }
         },
         "required": ["fullName"],
@@ -4681,19 +4676,6 @@
         "required": ["userId", "name", "kind"],
         "type": "object"
       },
-      "CustomerBranchDto": {
-        "properties": {
-          "id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": ["id", "name"],
-        "type": "object"
-      },
       "CustomerClinicalDto": {
         "properties": {
           "consent": {
@@ -4937,15 +4919,6 @@
             "pattern": "^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$",
             "type": "string"
           },
-          "primaryBranch": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/CustomerBranchDto"
-              }
-            ],
-            "nullable": true,
-            "type": "object"
-          },
           "source": {
             "enum": ["zalo", "manual", "booking", "import"],
             "type": "string"
@@ -4992,7 +4965,6 @@
           "optedOut",
           "optedOutAt",
           "optOutSource",
-          "primaryBranch",
           "assignees",
           "tags",
           "customFields",
@@ -5074,21 +5046,12 @@
             "pattern": "^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$",
             "type": "string"
           },
-          "primaryBranch": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/CustomerBranchDto"
-              }
-            ],
-            "nullable": true,
-            "type": "object"
-          },
           "version": {
             "minimum": 1,
             "type": "integer"
           }
         },
-        "required": ["id", "name", "phone", "primaryBranch", "version"],
+        "required": ["id", "name", "phone", "version"],
         "type": "object"
       },
       "CustomerExportDownloadDto": {
@@ -5493,15 +5456,6 @@
             "pattern": "^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$",
             "type": "string"
           },
-          "primaryBranch": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/CustomerBranchDto"
-              }
-            ],
-            "nullable": true,
-            "type": "object"
-          },
           "saleAssignees": {
             "items": {
               "$ref": "#/components/schemas/CustomerSaleAssigneeDto"
@@ -5534,7 +5488,6 @@
           "name",
           "phone",
           "tags",
-          "primaryBranch",
           "source",
           "tier",
           "stage",

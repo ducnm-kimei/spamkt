@@ -2,7 +2,7 @@
 // invariants 1, 2, 3, 6, 7, 8. One withTenant per call; permissions re-read in it (customer.edit
 // and customer.view: 403). Edit: the scoped, locked, unmerged customer (404), optimistic version
 // (409), only the columns that really change, one customer.updated audit row (column names and
-// codes). Create (S15-06): no primary branch, customer.view `all` or `assigned` (else 403), the
+// codes). Create: customers have no branch column, customer.view `all` or `assigned` (else 403), the
 // phone by blind index (409 PHONE_EXISTS rolls everything back, no id), the creator as `sale`
 // without `all`, one customer.created audit row. Answers the masked profile read in the same
 // transaction. Nothing logged: no name, address, birth date, phone or custom value leaves here.
@@ -136,7 +136,7 @@ export class CustomerWriteService {
     const row = await withTenant(actor.tenantId, async (tx) => {
       const effective = await permissionsOf(tx, actor.userId);
       editScopeOf(effective);
-      // ADR 0003 M6/M19: the new customer has no primary branch and no history, so only `all`
+      // ADR 0003 M6/M19: the new customer has no branch column and no history, so only `all`
       // or `assigned` (the creator becomes the sale) can read it back; `branch` alone: 403.
       const view = scopeIn(effective, 'customer.view');
       if (view === undefined || (!view.all && !view.assigned))

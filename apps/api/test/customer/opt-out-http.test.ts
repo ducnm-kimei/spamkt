@@ -31,10 +31,9 @@ const counts = async () =>
       (SELECT count(*) FROM audit_logs WHERE action = 'customer.opt_out_changed')::text AS a,
       (SELECT count(*) FROM outbox_events WHERE event_type = 'customer.opted_out')::text AS o`)
   )[0]!;
-async function customer(key: Key = 'owner', branch = w.B) {
+async function customer(key: Key = 'owner') {
   const reply = await request(w, key, 'POST', '/customers', {
     fullName: `Opt ${letters()}`,
-    primaryBranchId: branch,
   });
   expect(reply.status, reply.text).toBe(201);
   return customerDetailSchema.parse(json(reply.text)).id;
@@ -82,7 +81,7 @@ describe('customer opt-out and opt-in', () => {
   });
 
   it('identical 404 for another branch, another tenant, an unknown and a malformed id', async () => {
-    const elsewhere = await customer('owner', w.C);
+    const elsewhere = w.k.kC;
     const before = await counts();
     const misses = [];
     for (const [key, id] of [

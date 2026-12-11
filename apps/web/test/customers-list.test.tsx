@@ -38,7 +38,6 @@ const item = (n: number, over: Record<string, unknown> = {}) => ({
   name: `Khách ${n}`,
   phone: '09xx xxx 123',
   tags: [{ id: TAG, name: 'VIP', color: 'rose' }],
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   source: 'zalo',
   tier: 'new',
   stage: 'consulting',
@@ -93,7 +92,7 @@ describe('customer list page', () => {
 
   it('renders a customer without a primary branch (ADR 0003 M19)', async () => {
     setup(viewer, () => ({
-      items: [item(3, { primaryBranch: null })],
+      items: [item(3)],
       nextCursor: null,
     }));
     renderScreen(<Page />);

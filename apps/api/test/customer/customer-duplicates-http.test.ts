@@ -248,7 +248,6 @@ it('phones always masked, names masked without customer.phone.full, no blind ind
     id: holder,
     name: `Khach ${inName}`,
     phone: `09xx xxx ${phone.value.slice(-3)}`,
-    primaryBranch: { id: w.B, name: 'Branch B' },
     version: 1,
   });
   const viewAll = await sideOf('viewAll'); // customer.view all, no customer.phone.full
@@ -257,20 +256,16 @@ it('phones always masked, names masked without customer.phone.full, no blind ind
   for (const form of [inName, `913${rest}`]) expect(viewAll.text).not.toContain(form);
 });
 
-it('a side without a primary branch is listed with primaryBranch null (S15-06d, ADR 0003 M19)', async () => {
+it('lists both sides without primaryBranch (S15-07a, ADR 0003 M19)', async () => {
   const [holder, claimer] = [await customer(), await customer()];
   await claimOn(claimer, (await phoneOn(holder)).value);
-  // Nothing writes NULL before S15-06e: the fixture sets it as spa_app under RLS.
+  // Exercise both nullable and legacy branch values until the column is removed.
   await withTenant(w.ta, (tx) =>
     tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${holder}`),
   );
   const [item] = await list('owner', `?customerId=${holder}`);
   expect(item?.customers.map((c) => c.id).sort()).toEqual([holder, claimer].sort());
-  expect(item?.customers.find((c) => c.id === holder)?.primaryBranch).toBeNull();
-  expect(item?.customers.find((c) => c.id === claimer)?.primaryBranch).toEqual({
-    id: w.B,
-    name: 'Branch B',
-  });
+  for (const side of item!.customers) expect(side).not.toHaveProperty('primaryBranch');
 });
 
 it('logs no name, phone or Zalo uid', () => {

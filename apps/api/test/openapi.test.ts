@@ -1736,22 +1736,31 @@ it('documents the duplicate list (S3-11f)', async () => {
   );
   const side = schemaOf(doc, 'CustomerDuplicateSideDto');
   expect(Object.keys(side?.properties ?? {}).sort()).toEqual(
-    ['id', 'name', 'phone', 'primaryBranch', 'version'].sort(),
+    ['id', 'name', 'phone', 'version'].sort(),
   );
   expect(JSON.stringify(doc.paths['/customers/duplicates'])).not.toMatch(/bidx/i);
 });
 
-it('documents primaryBranch as nullable in customer and inbox responses (S15-06d, ADR 0003 M19)', async () => {
+it('omits primaryBranch and primaryBranchId from customer contracts (S15-07a, ADR 0003 M19)', async () => {
   const doc = await createOpenApiDocument();
-  for (const name of ['CustomerListItemDto', 'CustomerDetailDto', 'CustomerDuplicateSideDto']) {
-    const branch = schemaOf(doc, name)?.properties?.primaryBranch as
-      (Schema & { allOf?: Schema[] }) | undefined;
-    expect(branch, name).toMatchObject({
-      nullable: true,
-      allOf: [{ $ref: '#/components/schemas/CustomerBranchDto' }],
-    });
-    expect(schemaOf(doc, name)?.required ?? [], name).toContain('primaryBranch');
+  for (const name of [
+    'CustomerListItemDto',
+    'CustomerDetailDto',
+    'CustomerDuplicateSideDto',
+    'CreateCustomerBodyDto',
+  ]) {
+    const schema = schemaOf(doc, name);
+    expect(schema, name).toBeDefined();
+    for (const key of ['primaryBranch', 'primaryBranchId']) {
+      expect(schema?.properties ?? {}, name).not.toHaveProperty(key);
+      expect(schema?.required ?? [], name).not.toContain(key);
+    }
   }
+  expect(doc.components?.schemas).not.toHaveProperty('CustomerBranchDto');
+});
+
+it('documents nullable primary branch fields in the inbox response (S15-06d, ADR 0003 M19)', async () => {
+  const doc = await createOpenApiDocument();
   const panel = schemaOf(doc, 'ConversationCustomerDto');
   expect(panel?.properties?.primaryBranchId).toMatchObject({
     type: 'string',

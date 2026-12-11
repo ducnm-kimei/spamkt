@@ -58,8 +58,6 @@ export const customerListItemSchema = z.strictObject({
     .regex(/^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/)
     .nullable(),
   tags: z.array(customerTagRefSchema),
-  // null when the customer has no primary branch (S15-06, ADR 0003 M19; field removed by S15-07)
-  primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }).nullable(),
   source: z.enum(CUSTOMER_SOURCES),
   tier: z.enum(CUSTOMER_TIERS),
   stage: z.enum(CUSTOMER_STAGES),
@@ -141,8 +139,6 @@ export const customerDetailSchema = z.strictObject({
   optedOut: z.boolean(),
   optedOutAt: z.iso.datetime().nullable(),
   optOutSource: z.enum(['customer_keyword', 'staff']).nullable(),
-  // null when the customer has no primary branch (S15-06, ADR 0003 M19; field removed by S15-07)
-  primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }).nullable(),
   assignees: z
     .array(
       z.strictObject({ userId: z.uuid(), name: z.string(), kind: z.enum(CUSTOMER_ASSIGNEE_KINDS) }),
@@ -263,8 +259,6 @@ export const updateCustomerBodySchema = z
 export type UpdateCustomerBody = z.infer<typeof updateCustomerBodySchema>;
 export const createCustomerBodySchema = z.strictObject({
   fullName,
-  /** Ignored since S15-06 (ADR 0003 M19), removed by S15-07. A malformed value is still a 400. */
-  primaryBranchId: uuid.optional(),
   /** As typed; the API normalizes it to E.164 (an invalid number: 400). */
   phone: z.string().min(1).max(32).optional(),
   gender: gender.optional(),
@@ -306,8 +300,6 @@ export const customerDuplicateSideSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().nullable(),
   phone: maskedPhone.nullable(),
-  // null when the customer has no primary branch (S15-06, ADR 0003 M19; field removed by S15-07)
-  primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }).nullable(),
   version: z.int().min(1),
 });
 export type CustomerDuplicateSide = z.infer<typeof customerDuplicateSideSchema>;

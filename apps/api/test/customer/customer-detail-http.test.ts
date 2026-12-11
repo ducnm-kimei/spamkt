@@ -57,8 +57,8 @@ describe('GET /customers/:id', () => {
       tier: 'vip',
       stage: 'booked',
       source: 'zalo',
-      primaryBranch: { id: w.B, name: 'Branch B' },
     });
+    expect(own).not.toHaveProperty('primaryBranch');
     expect(own.assignees).toEqual([
       { userId: w.actors.ktvB.userId, name: 'Staff ktvB', kind: 'technician' },
     ]);
@@ -153,18 +153,20 @@ describe('GET /customers/:id', () => {
     expect(reply.text).not.toMatch(/clinical|consent|skin/i);
   });
 
-  // Last: it clears kC's primary branch. Nothing writes NULL before S15-06e (ADR 0003 M19), so
-  // the fixture sets it as spa_app under RLS.
-  it('a customer without a primary branch: 200 with primaryBranch null, same four cases (S15-06d)', async () => {
+  // Exercise a nullable legacy branch value until the column is removed.
+  it('a customer without a primary branch: 200 without primaryBranch, same four cases (S15-07a)', async () => {
     await withTenant(w.ta, (tx) =>
       tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${w.k.kC}`),
     );
     for (const key of ['owner', 'mgrB'] as const) {
       const body = await profile(key, w.k.kC);
-      expect(body).toMatchObject({ id: w.k.kC, primaryBranch: null });
+      expect(body.id).toBe(w.k.kC);
+      expect(body).not.toHaveProperty('primaryBranch');
     }
     // A merged id still resolves to the kept customer that has no branch.
-    expect(await profile('owner', w.k.kMerged2)).toMatchObject({ id: w.k.kC, primaryBranch: null });
+    const merged = await profile('owner', w.k.kMerged2);
+    expect(merged.id).toBe(w.k.kC);
+    expect(merged).not.toHaveProperty('primaryBranch');
     const denied = await get('chatOnly', w.k.kC);
     expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
     await sameMisses([

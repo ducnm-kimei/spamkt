@@ -39,7 +39,6 @@ const customer = {
   id: customerId,
   name: 'Ngọc',
   phone: '09xx xxx 123',
-  primaryBranch: { id: branchId },
   saleAssignees: [{ userId: me.user.id }],
 };
 const slot = {
@@ -444,11 +443,8 @@ it.each([
 const searchParams = (calls: Call[]) =>
   new URLSearchParams(calls.find(({ path }) => path === '/customers')?.search);
 
-it('lists customers of another primary branch for a manager, without branch or assignee filter', async () => {
-  const other = { ...customer, primaryBranch: { id: uid(3) } };
-  const calls = mockApi((call) =>
-    call.path === '/customers' ? json({ items: [other], nextCursor: null }) : read(call),
-  );
+it('lists tenant customers for a manager, without branch or assignee filter', async () => {
+  const calls = mockApi(read);
   const manager: Me = {
     ...me,
     isOwner: false,

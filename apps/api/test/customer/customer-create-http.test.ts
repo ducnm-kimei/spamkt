@@ -1,6 +1,6 @@
 // S3-10d (US-CUS-01/02; permissions.md §5, §8; CLAUDE.md invariants 1, 2, 3, 6, 7, 8): POST
-// /customers over real HTTP. S15-06 (ADR 0003 M6/M19): no primary branch, `primaryBranchId` is
-// ignored (a malformed one still 400); customer.edit and a customer.view scope that reads the new
+// /customers over real HTTP. S15-07 (ADR 0003 M6/M19): no primary branch, `primaryBranchId` is
+// rejected (400); customer.edit and a customer.view scope that reads the new
 // customer back: `all`, or `assigned` (the creator becomes the customer's sale: history row, audit
 // in the same transaction, sees it in the list); `branch` only is 403 (no history to reach it by).
 // A phone is normalized to E.164 with the tenant's blind index (created on first use), always
@@ -74,6 +74,7 @@ async function created(key: Key, body: Record<string, unknown>) {
   const reply = await create(key, { fullName: MARKER, ...body });
   expect(reply.status, reply.text).toBe(201);
   expect(reply.headers['cache-control']).toBe('no-store');
+  expect(json(reply.text)).not.toHaveProperty('primaryBranch');
   return customerDetailSchema.parse(json(reply.text));
 }
 
@@ -95,7 +96,6 @@ describe('POST /customers', () => {
       const body = await created(key, { gender: 'female' });
       expect(body).toMatchObject({
         source: 'manual',
-        primaryBranch: null,
         version: 1,
         gender: 'female',
         displayName: null,
@@ -122,12 +122,15 @@ describe('POST /customers', () => {
     }
   });
 
-  it('primaryBranchId is ignored: a foreign, random or archived branch still stores none', async () => {
-    for (const branchId of [foreignBranch, uuidv7(), archivedBranch, w.C]) {
-      const body = await created('owner', { primaryBranchId: branchId });
-      expect(body.primaryBranch).toBeNull();
-      expect(await primaryBranchOf(body.id)).toBeNull();
+  it('rejects primaryBranchId for existing, foreign, random, archived, malformed and null values', async () => {
+    const before = await customerCount();
+    const audits = await auditCount('customer.created');
+    for (const primaryBranchId of [w.B, foreignBranch, uuidv7(), archivedBranch, 'abc', null]) {
+      const reply = await create('owner', { fullName: MARKER, primaryBranchId });
+      expect(codeOf(reply), JSON.stringify(primaryBranchId)).toBe('400 BAD_REQUEST');
     }
+    expect(await customerCount()).toBe(before);
+    expect(await auditCount('customer.created')).toBe(audits);
   });
 
   it('saleB (assigned): 201, becomes the sale assignee and sees the customer in the list', async () => {
@@ -175,7 +178,6 @@ describe('POST /customers', () => {
       await create('doctor', { fullName: MARKER }),
       await create('ktvB', { fullName: MARKER }),
       await create('editB', { fullName: MARKER }),
-      await create('editB', { fullName: MARKER, primaryBranchId: w.B }),
     ];
     for (const reply of replies) expect(codeOf(reply)).toBe('403 PERMISSION_DENIED');
     expect(await customerCount()).toBe(before);

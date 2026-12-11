@@ -65,7 +65,6 @@ const profile = {
   stage: 'consulting',
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-02T00:00:00.000Z',
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   assignees: [],
   tags: [],
   customFields: {},
