@@ -103,37 +103,46 @@ export function createMessageHandler(
       SELECT 1 FROM customer_identities WHERE kind = 'zalo_uid'
         AND channel_account_id = ${account.id} AND value = ${event.threadId}`)
       ).rows.length > 0;
-    // Take the lookup lock before customer locks, matching the sweep's apply transaction.
-    const retryLookup =
-      known &&
-      (
-        await tx.execute<{ retry: boolean }>(sql`
+    // Take the lookup lock before cgid/customer locks, matching the sweep's apply transaction
+    // (ADR 0003 M17). S15-14c: a known UID without a lookup row (contact from before S15-09) is
+    // looked up once; pending/done/recent missing rows send nothing per message.
+    const lookup = known
+      ? (
+          await tx.execute<{ retry: boolean }>(sql`
       SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')) AS retry
       FROM zalo_profile_lookups WHERE channel_account_id = ${account.id} AND uid = ${event.threadId}
       FOR UPDATE`)
-      ).rows[0]?.retry === true;
+        ).rows[0]
+      : undefined;
+    const retryLookup = known && (lookup === undefined || lookup.retry);
     let reply = hint?.reply;
     let hintFailed =
       reply?.status === 'found' && reply.phone !== null && !E164_PHONE_PATTERN.test(reply.phone);
     let customerId: string | null = null;
     if (event.threadType === 'user') {
       const name = event.origin === 'customer' ? event.senderName : null;
-      if (
-        !hintFailed &&
-        event.origin === 'customer' &&
-        reply?.status === 'found' &&
-        reply.phone &&
-        deps.phoneIndex
-      ) {
+      const found = reply?.status === 'found' ? reply : null;
+      const phone = found?.phone && deps.phoneIndex ? found.phone : null;
+      const globalId = found?.globalId ?? null;
+      if (!hintFailed && event.origin === 'customer' && (phone || globalId)) {
         await tx.execute(sql`SAVEPOINT profile_hint`);
         try {
-          const bidx = await deps.phoneIndex(tx, event.tenantId, reply.phone);
-          customerId = await findOrCreateCustomer(tx, account, event.threadId, name, {
-            phone: reply.phone,
-            bidx,
-          });
+          const phoneHint =
+            phone && deps.phoneIndex
+              ? { phone, bidx: await deps.phoneIndex(tx, event.tenantId, phone) }
+              : null;
+          customerId = await findOrCreateCustomer(
+            tx,
+            account,
+            event.threadId,
+            name,
+            phoneHint,
+            globalId,
+          );
           await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
         } catch {
+          // Never lose the message: drop the hint (phone and g) and fall back to a provisional
+          // profile with a pending lookup.
           await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_hint`);
           await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
           customerId = null;
@@ -144,9 +153,10 @@ export function createMessageHandler(
     }
     if (event.threadType === 'user' && (!known || hintFailed || retryLookup)) {
       if (hintFailed || retryLookup) reply = undefined;
+      // S15-14 (A17): done only once the globalId is known; a phone alone is not done.
       const status =
         reply?.status === 'found'
-          ? reply.phone || reply.globalId
+          ? reply.globalId
             ? 'done'
             : 'missing'
           : reply?.status === 'missing'

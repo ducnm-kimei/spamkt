@@ -136,6 +136,26 @@ describe('PATCH /customers/:id', () => {
     expect(await updatedAudits(id)).toHaveLength(2);
   });
 
+  it('S15-14: a staff edit clears provisional; a manually created customer is not provisional', async () => {
+    const created = await call('owner', 'POST', '/customers', { fullName: 'Khach Tao Tay' });
+    expect(created.status, created.text).toBe(201);
+    const manual = customerDetailSchema.parse(json(created.text)).id;
+    const provisional = async (id: string) =>
+      (
+        await inTenant<{ provisional: boolean }>(
+          sql`SELECT provisional FROM customers WHERE id = ${id}`,
+        )
+      )[0]!.provisional;
+    expect(await provisional(manual)).toBe(false);
+    // An ingest-created profile (A17) is provisional until staff edit it.
+    const id = await fresh('C');
+    await inTenant(sql`UPDATE customers SET provisional = true WHERE id = ${id}`);
+    expect(await provisional(id)).toBe(true);
+    const reply = await patch('owner', id, { version: 1, tier: 'loyal' });
+    expect(reply.status, reply.text).toBe(200);
+    expect(await provisional(id)).toBe(false);
+  });
+
   it('the stored name_fold follows the new name: the list finds it by an unaccented word', async () => {
     const id = await fresh('C', 'Ten Cu');
     const reply = await patch('owner', id, { version: 1, fullName: 'Trần Văn Bình' });

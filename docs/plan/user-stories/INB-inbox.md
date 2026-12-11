@@ -2,9 +2,9 @@
 
 Brief: §6 (luồng nhận, đảm bảo không mất tin, luồng gửi, tính năng hộp chat), §12 (Chat), §13 · Phase: 1 · Sprint: S2 (phần nhận/gửi/xem), S3 (chỉ định, ghi chú, quick reply, SLA); S15 (US-INB-18…20) · Trạng thái: S2 đã làm; S3 (US-INB-09…17) nháp · Cập nhật: 2026-11-08
 
-Quy ước chung: quyền và phạm vi theo `permissions.md` (§2, §5, §7.1). `chat.view` / `chat.send` có phạm vi `all` / `branch` / `assigned`; phạm vi `branch` theo `branch_id` của tài khoản Zalo nhận tin; `assigned` theo người phụ trách khách (`permissions.md` §7.1 mục 1). Hàng chờ "chưa phân công" xem bằng quyền `chat.queue` (P-03 (a)). Mọi danh sách, sự kiện realtime đều lọc theo quyền + phạm vi ở server (bất biến 2); ngoài phạm vi hoặc tenant khác → 404. Zalo ID luôn đi kèm `channel_account_id`; không gộp khách theo Zalo ID giữa hai tài khoản (Q-07, bất biến 5). Test dùng `FakeChannel`. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`.
+Quy ước chung: quyền và phạm vi theo `permissions.md` (§2, §5, §7.1). `chat.view` / `chat.send` có phạm vi `all` / `branch` / `assigned`; phạm vi `branch` theo `branch_id` của tài khoản Zalo nhận tin; `assigned` theo người phụ trách khách (`permissions.md` §7.1 mục 1). Hàng chờ "chưa phân công" xem bằng quyền `chat.queue` (P-03 (a)). Mọi danh sách, sự kiện realtime đều lọc theo quyền + phạm vi ở server (bất biến 2); ngoài phạm vi hoặc tenant khác → 404. Zalo `uid` luôn lưu kèm `channel_account_id` và không bao giờ so khớp giữa hai tài khoản; khách giữa hai tài khoản chỉ khớp theo `globalId` trong cùng tenant (bất biến 5; Q-07 đã kiểm 07/12/2026, A17, S15-14): hồ sơ tạm sạch tự gộp, còn lại ghi xung đột, không gộp ngầm. Test dùng `FakeChannel`. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`.
 
-Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được tạo cho mỗi Zalo ID mới trong một tài khoản kênh (tên Zalo, cơ sở chính = cơ sở của tài khoản) (tới S15-11, xem US-INB-18). Hồ sơ đầy đủ, gộp trùng theo SĐT, panel hồ sơ là S3 (module CUS).
+Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được tạo cho mỗi Zalo ID mới trong một tài khoản kênh (tên Zalo, cơ sở chính = cơ sở của tài khoản) (tới S15-11, xem US-INB-18). Từ S15-14, khách ingest tạo là hồ sơ tạm (`provisional = true`); UID mới có `globalId` đã có chủ trong tenant thì gắn vào hồ sơ đó, không tạo khách. Hồ sơ đầy đủ, gộp trùng theo SĐT, panel hồ sơ là S3 (module CUS).
 
 ## Nhận tin
 

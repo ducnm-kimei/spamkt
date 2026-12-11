@@ -10,6 +10,7 @@ import {
   recordIdentityConflict,
   type PhoneHint,
 } from '../../customer/zalo-profile-link.js';
+import { globalIdOwner, insertGlobalId, lockGlobalId } from '../../customer/customer-global-id.js';
 import type { LockedAccount } from '../../channel/inbound/ingest.js';
 import type { ConversationState } from './conversation-state.js';
 
@@ -35,19 +36,31 @@ export async function findOrCreateCustomer(
   uid: string,
   name: string | null,
   hint?: PhoneHint | null,
+  globalId?: string | null,
 ): Promise<string> {
-  if (!hint) return findCustomer(tx, account, uid, name);
+  if (!hint && !globalId) return findCustomer(tx, account, uid, name);
   // A unique race with a manual phone write must roll back the new customer and its outbox too.
   await tx.execute(sql`SAVEPOINT profile_customer`);
   try {
-    const id = await findCustomer(tx, account, uid, name, hint);
+    const id = await findCustomer(tx, account, uid, name, hint ?? undefined, globalId);
     await tx.execute(sql`RELEASE SAVEPOINT profile_customer`);
     return id;
   } catch (error) {
     if (sqlStateOf(error) !== '23505') throw error;
     await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_customer`);
     await tx.execute(sql`RELEASE SAVEPOINT profile_customer`);
-    return findOrCreateCustomer(tx, account, uid, name, hint);
+    return findOrCreateCustomer(tx, account, uid, name, hint, globalId);
+  }
+}
+/** S15-14c (ADR 0003 M13, M17): the effective customer of `customerId`, locked like the UID
+ * owner branch below; follows a merge committed while waiting for the lock. */
+async function lockEffective(tx: Tx, customerId: string): Promise<string> {
+  for (let id = customerId; ;) {
+    const row = await tx.execute<{ merged: string | null }>(sql`
+      SELECT merged_into_id AS merged FROM customers WHERE id = ${id} FOR NO KEY UPDATE`);
+    const merged = row.rows[0]?.merged ?? null;
+    if (merged === null) return id;
+    id = merged;
   }
 }
 async function findCustomer(
@@ -56,6 +69,7 @@ async function findCustomer(
   uid: string,
   name: string | null,
   hint?: PhoneHint,
+  globalId?: string | null,
 ): Promise<string> {
   const found = await tx.execute<{
     customerId: string;
@@ -67,17 +81,41 @@ async function findCustomer(
     WHERE channel_account_id = ${account.id} AND kind = 'zalo_uid' AND value = ${uid}
   `);
   let id = found.rows[0]?.customerId;
+  // S15-14c (ADR 0003 M13, M17, A17): a new UID whose globalId already has an owner in this tenant
+  // joins that owner. Lock order: account (held) -> cgid -> cphone -> customers. The UID stays tied
+  // to this account; a known UID ignores g here (the sweep applies it). g is never logged.
+  const g = !found.rows[0] && globalId ? globalId : null;
+  let gOwner: string | null = null;
+  let gConflict: string | null = null;
+  if (g) {
+    await lockGlobalId(tx, g);
+    gOwner = await globalIdOwner(tx, g);
+    if (gOwner) {
+      const occupied = await tx.execute(sql`SELECT 1 FROM customer_identities i
+        JOIN customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id
+        WHERE COALESCE(c.merged_into_id, c.id) = ${gOwner} AND i.kind = 'zalo_uid'
+          AND i.channel_account_id = ${account.id}`);
+      // This account already addresses g's owner through another UID: never attach a second one.
+      if (occupied.rows.length) gConflict = gOwner;
+      else id = gOwner;
+    }
+  }
   const link = hint
     ? await linkZaloPhone(tx, { ...hint, accountId: account.id, uidOwner: id ?? null })
     : null;
+  if (gOwner && !gConflict) {
+    // linkZaloPhone already locked the g owner's effective id; otherwise lock it here.
+    id = link?.customerId ?? (await lockEffective(tx, gOwner));
+  }
   if (!id && link?.outcome === 'use_owner') id = link.customerId!;
   if (!id) {
     id = uuidv7();
     // ADR 0003 M19: no primary branch; branch membership comes from the conversation on this
-    // account (M6).
+    // account (M6). S15-14 (A17): every ingest-created customer is provisional until staff edit
+    // it or the globalId sweep merges it.
     await tx.execute(sql`
-      INSERT INTO customers (id, tenant_id, display_name, source)
-      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, 'zalo')
+      INSERT INTO customers (id, tenant_id, display_name, source, provisional)
+      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, 'zalo', true)
     `);
     await writeCustomerCreatedEvent(tx, { customerId: id, source: 'zalo' });
     if (hint && link?.outcome === 'create_with_phone') await insertProfilePhone(tx, id, hint);
@@ -96,6 +134,22 @@ async function findCustomer(
         otherCustomerId: link.customerId!,
         channelAccountId: account.id,
       });
+    if (gConflict && gConflict !== id)
+      await recordIdentityConflict(tx, {
+        kind: 'global_id',
+        customerId: id,
+        otherCustomerId: gConflict,
+        channelAccountId: account.id,
+      });
+    else if (g && !gOwner) {
+      // A profile already holding another g keeps it; no conflict row (it would pair id with
+      // itself, as in applyGlobalId).
+      const other = await tx.execute(sql`SELECT 1 FROM customer_global_ids g
+        JOIN customers c ON c.tenant_id = g.tenant_id AND c.id = g.customer_id
+        WHERE COALESCE(c.merged_into_id, c.id) = ${id}::uuid`);
+      if (!other.rows.length)
+        await insertGlobalId(tx, { globalId: g, customerId: id, accountId: account.id });
+    }
   } else {
     // S3-11c, US-CUS-05, brainstorm §4.3-4.4, invariants 4, 5: wait for a merge,
     // then follow its committed target. Lock order remains customer before conversation;
