@@ -29,7 +29,7 @@ export function ClinicalNoteForm({
   const { toast } = useToast();
   const me = useMe();
   // The page has the profile cached; `enabled` false only reads it, it never asks.
-  const primaryId = useCustomerSummary(customerId, false).data?.primaryBranch.id;
+  const primaryId = useCustomerSummary(customerId, false).data?.primaryBranch?.id;
   const branches = me.data ? editBranchOptions(me.data, 'customer.clinical.note') : [];
   const add = useAddClinicalNote(customerId);
   const ids = useId();

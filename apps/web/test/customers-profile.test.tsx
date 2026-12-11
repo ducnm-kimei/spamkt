@@ -228,6 +228,14 @@ describe('phone reveal', () => {
 });
 
 describe('overview tab', () => {
+  it('renders a profile without a primary branch and opens the consent tab', async () => {
+    setup({ summary: () => json(profile({ primaryBranch: null })) });
+    render();
+    expect(await screen.findByRole('tab', { name: /Đồng ý/ })).toBeTruthy();
+    expect(screen.queryByText(/Cơ sở chính/)).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: /Đồng ý/ }));
+  });
+
   it('shows the appointments card and create button with appointment permissions', async () => {
     const calls = setup({
       me: meWith({

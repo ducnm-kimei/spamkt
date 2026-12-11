@@ -440,3 +440,43 @@ it.each([
   change('Người làm', performerId);
   expect(await screen.findByText(message)).toBeTruthy();
 });
+
+const searchParams = (calls: Call[]) =>
+  new URLSearchParams(calls.find(({ path }) => path === '/customers')?.search);
+
+it('lists customers of another primary branch for a manager, without branch or assignee filter', async () => {
+  const other = { ...customer, primaryBranch: { id: uid(3) } };
+  const calls = mockApi((call) =>
+    call.path === '/customers' ? json({ items: [other], nextCursor: null }) : read(call),
+  );
+  const manager: Me = {
+    ...me,
+    isOwner: false,
+    permissions: {
+      'appointment.create': { ...all, all: false, branchIds: [branchId] },
+      'customer.view': all,
+    },
+  };
+  show(manager);
+  change('Tìm khách', 'Ngọc');
+  expect(await screen.findByRole('button', { name: /Ngọc.*09xx xxx 123/ })).toBeTruthy();
+  expect(searchParams(calls).has('branchIds')).toBe(false);
+  expect(searchParams(calls).has('assigneeUserId')).toBe(false);
+});
+
+it('sends no branch or assignee filter for the owner', async () => {
+  const calls = mockApi(read);
+  show();
+  change('Tìm khách', 'Ngọc');
+  await screen.findByRole('button', { name: /Ngọc.*09xx xxx 123/ });
+  expect(searchParams(calls).has('branchIds')).toBe(false);
+  expect(searchParams(calls).has('assigneeUserId')).toBe(false);
+});
+
+it('does not search without appointment.create', async () => {
+  const calls = mockApi(read);
+  show({ ...me, isOwner: false, permissions: { 'customer.view': all } });
+  change('Tìm khách', 'Ngọc');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(calls.some(({ path }) => path === '/customers')).toBe(false);
+});
