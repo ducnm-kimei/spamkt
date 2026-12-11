@@ -195,7 +195,7 @@ describe('Kênh Zalo page', () => {
     const list = await cardList();
     expect(calls.some((c) => c.path === '/channel-accounts/branch-links')).toBe(true);
     const q1 = within(list).getByRole('heading', { name: 'Cơ sở Q1' }).closest('li');
-    expect(q1 && within(q1).getAllByText('Spa Hoa Mai Q2').length).toBeGreaterThan(0);
+    expect(q1 && within(q1).getAllByText(/Spa Hoa Mai Q2/).length).toBeGreaterThan(0);
     expect(within(list).queryByText('Chưa kết nối')).toBeNull();
     expect(screen.queryAllByRole('button', { name: /^Kết nối bằng QR/ })).toHaveLength(0);
     expect(

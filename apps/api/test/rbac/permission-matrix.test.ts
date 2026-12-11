@@ -256,6 +256,10 @@ describe.each(guardedRows)('$access $route', (row) => {
             spec.allOf.every((p) => coverageOf(matrix, world.a, actor, p).holds)) &&
           (row.access !== 'permission' ||
             coverageOf(matrix, world.a, actor, row.permission!).holds) &&
+          // A chain-wide write refuses a smaller scope (403) before any lookup.
+          (spec.scopeAll !== true ||
+            row.access !== 'permission' ||
+            coverageOf(matrix, world.a, actor, row.permission!).all) &&
           (spec.anyOf === undefined ||
             spec.anyOf.some((p) => coverageOf(matrix, world.a, actor, p).holds) ||
             (spec.performerOwn !== undefined && holdsOwnScope(matrix, actor, spec.performerOwn)));
