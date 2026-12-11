@@ -277,7 +277,13 @@ export class SessionWorker {
   // unchanged: h2 records max(at, its now) after the skew check (no slot expires before the call).
   async #reserve(lists: readonly (keyof QuotaSnapshot)[], at: number): Promise<void> {
     if (this.#down) throw new Error('stopping');
-    const kind = lists.includes('bulk') ? 'bulk' : lists.includes('lookups') ? 'lookup' : 'send';
+    const kind = lists.includes('bulk')
+      ? 'bulk'
+      : lists.includes('lookups')
+        ? 'lookup'
+        : lists.includes('profiles')
+          ? 'profile'
+          : 'send';
     const { id, reply } = this.#quota.wait({ type: 'quota_ack', kind }, QUOTA_TIMEOUT_MS);
     const request = { type: 'quota_request', ...this.#d.scope, requestId: id, kind } as const;
     this.#post({ ...request, at: Math.ceil(at) }).catch(() => this.#quota.drop(id));

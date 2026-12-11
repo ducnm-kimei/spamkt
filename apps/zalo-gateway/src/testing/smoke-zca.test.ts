@@ -123,4 +123,24 @@ describe('smokeSdk', () => {
     );
     api.listener.stop();
   });
+
+  it('answers getUserInfo from profiles.json (S15-09): entry, stranger, failure', async () => {
+    const dir = fresh();
+    const api = await smokeSdk(dir)(SDK_OPTIONS).login(OWN);
+    // No file: nobody has a profile.
+    await expect(api.getUserInfo('91')).resolves.toEqual({ changed_profiles: {} });
+    writeFileSync(
+      join(dir, 'profiles.json'),
+      JSON.stringify({ '91': { phoneNumber: '84900000001', globalId: 'G91' }, '92': {} }),
+    );
+    await expect(api.getUserInfo('91')).resolves.toEqual({
+      changed_profiles: { '91': { userId: '91', phoneNumber: '84900000001', globalId: 'G91' } },
+    });
+    await expect(api.getUserInfo('92')).resolves.toEqual({
+      changed_profiles: { '92': { userId: '92' } },
+    });
+    await expect(api.getUserInfo('93')).resolves.toEqual({ changed_profiles: {} });
+    writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ __fail: true }));
+    await expect(api.getUserInfo('91')).rejects.toThrow('fake_failure');
+  });
 });

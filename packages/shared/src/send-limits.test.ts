@@ -8,6 +8,7 @@ describe('ZALO_SEND_LIMITS (A16)', () => {
       minGapMs: 2_000,
       jitterMs: 1_000,
       lookupsPerHour: 30,
+      profilesPerHour: 20,
       maxCeiling: 1_000,
     });
   });

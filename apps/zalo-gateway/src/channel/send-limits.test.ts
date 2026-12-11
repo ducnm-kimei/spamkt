@@ -5,8 +5,10 @@ import {
   DEFAULT_SEND_LIMITS,
   MAX_RESTORED_STARTS,
   MAX_TIMER_MS,
+  parseQuotaSnapshot,
   QuotaRefusedError,
   quotaLists,
+  quotaWindowFull,
   resolveSendLimits,
   SendClockError,
   systemClock,
@@ -52,7 +54,7 @@ const windows = (overrides = {}, initial?: QuotaSnapshot, c = fakeClock(), rando
 /** Starts and ends `n` calls of `kind`, `every` ms apart (end straight after start, no jitter). */
 const calls = (
   { w, c }: ReturnType<typeof windows>,
-  kind: 'send' | 'bulk' | 'lookup',
+  kind: 'send' | 'bulk' | 'lookup' | 'profile',
   n: number,
   every = 10_000,
 ) => {
@@ -67,6 +69,7 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
   it('ships the A16 defaults: spacing and lookups, no send ceiling', () => {
     expect(DEFAULT_SEND_LIMITS).toEqual({
       lookupsPerHour: 30,
+      profilesPerHour: 20,
       minGapMs: 2_000,
       jitterMs: 1_000,
       maxWaitMs: 60_000,
@@ -80,6 +83,7 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
     { sendsPerHour: 0 },
     { sendsPerDay: Number.NaN },
     { lookupsPerHour: -1 },
+    { profilesPerHour: 0 },
     { sendsPerHour: Number.POSITIVE_INFINITY },
     { minGapMs: 0 },
     { sendTimeoutMs: 0 },
@@ -94,6 +98,8 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
 
   it.each([
     { lookupsPerHour: 31 },
+    { profilesPerHour: 21 },
+    { profilesPerHour: 50 },
     { minGapMs: 1_999 },
     { jitterMs: 999 },
     { sendTimeoutMs: 1 },
@@ -155,6 +161,7 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
     expect(quotaLists('send')).toEqual(['sends']);
     expect(quotaLists('bulk')).toEqual(['sends', 'bulk']);
     expect(quotaLists('lookup')).toEqual(['lookups']);
+    expect(quotaLists('profile')).toEqual(['profiles']);
   });
 });
 
@@ -279,7 +286,12 @@ describe('createSendWindows', () => {
       w.ended(0);
       c.tick(GAP);
       w.start('lookup');
-      expect(w.snapshot()).toEqual({ sends: [START], bulk: [START], lookups: [START + GAP] });
+      expect(w.snapshot()).toEqual({
+        sends: [START],
+        bulk: [START],
+        lookups: [START + GAP],
+        profiles: [],
+      });
     });
 
     it('restores, sorts and prunes a snapshot into a fresh monotonic clock', () => {
@@ -294,12 +306,14 @@ describe('createSendWindows', () => {
         sends: [START - 30, START - 10],
         bulk: [START - 10],
         lookups: [START - 20],
+        profiles: [],
       });
       c.tick(HOUR - 30);
       expect(w.snapshot()).toEqual({
         sends: [START - 30, START - 10],
         bulk: [START - 10],
         lookups: [START - 20],
+        profiles: [],
       });
     });
 
@@ -333,6 +347,7 @@ describe('createSendWindows', () => {
         sends: [START - 20, START - 10, START, START, START, START],
         bulk: [START - 10],
         lookups: [START, START, START, START],
+        profiles: [],
       });
     });
 
@@ -359,6 +374,7 @@ describe('createSendWindows', () => {
           sends: Array.from({ length: 150 }, () => START),
           bulk: [],
           lookups: Array.from({ length: 30 }, () => START),
+          profiles: [],
         });
         expect(w.wait('send')).toBe(DAY);
         expect(w.wait('lookup')).toBe(HOUR);
@@ -580,7 +596,7 @@ describe('createSendWindows', () => {
   describe('no snapshot (#109 review)', () => {
     it.each([null, undefined])('treats initial %s as a fresh account: sends at once', (initial) => {
       const { w } = windows({}, initial as QuotaSnapshot | undefined);
-      expect(w.snapshot()).toEqual({ sends: [], bulk: [], lookups: [] });
+      expect(w.snapshot()).toEqual({ sends: [], bulk: [], lookups: [], profiles: [] });
       for (const kind of ['send', 'bulk', 'lookup'] as const) expect(w.wait(kind)).toBe(0);
       expect(() => w.start('send')).not.toThrow();
     });
@@ -593,7 +609,12 @@ describe('createSendWindows', () => {
       ctx.c.tick(10_000);
       calls(ctx, 'send', 1);
       ctx.c.tick(HOUR - 1);
-      expect(ctx.w.snapshot()).toEqual({ sends: [START + 30_000], bulk: [], lookups: [] });
+      expect(ctx.w.snapshot()).toEqual({
+        sends: [START + 30_000],
+        bulk: [],
+        lookups: [],
+        profiles: [],
+      });
     });
 
     it('caps every reservation list at its ceiling, however many are never released', () => {
@@ -659,6 +680,7 @@ describe('createSendWindows', () => {
         sends: [START - HOUR + 1],
         bulk: [],
         lookups: [START + 30_000],
+        profiles: [],
       });
     });
 
@@ -723,6 +745,7 @@ describe('A16 limits', () => {
     const limits = resolveSendLimits();
     expect(limits).toEqual({
       lookupsPerHour: 30,
+      profilesPerHour: 20,
       minGapMs: 2_000,
       jitterMs: 1_000,
       maxWaitMs: 60_000,
@@ -815,6 +838,47 @@ describe('A16 limits', () => {
     const restarted = windows({}, saved, fakeClock(0, ctx.c.wall));
     expect(restarted.w.wait('lookup')).toBe(HOUR - 30 * GAP);
     expect(() => restarted.w.start('lookup')).toThrow(QuotaRefusedError);
+  });
+
+  it('refuses the 21st profile lookup of the hour (S15-09), apart from lookups', () => {
+    const ctx = windows();
+    calls(ctx, 'profile', 20, GAP);
+    ctx.c.tick(GAP);
+    expect(() => ctx.w.start('profile')).toThrow(QuotaRefusedError);
+    expect(ctx.w.wait('lookup')).toBe(0);
+    const saved = JSON.parse(JSON.stringify(ctx.w.snapshot())) as QuotaSnapshot;
+    expect(saved.profiles).toHaveLength(20);
+    expect(saved.lookups).toEqual([]);
+    const restarted = windows({}, saved, fakeClock(0, ctx.c.wall));
+    expect(restarted.w.wait('profile')).toBe(HOUR - 20 * GAP);
+  });
+
+  it('only tightens profilesPerHour: 5 refuses the 6th', () => {
+    expect(resolveSendLimits({ profilesPerHour: 5 }).profilesPerHour).toBe(5);
+    const ctx = windows({ profilesPerHour: 5 });
+    calls(ctx, 'profile', 5, GAP);
+    ctx.c.tick(GAP);
+    expect(() => ctx.w.start('profile')).toThrow(QuotaRefusedError);
+  });
+
+  it('restores a snapshot from before S15-09 (no profiles list) as an empty profile window', () => {
+    const old = { sends: [START - 500], bulk: [], lookups: [START - 500] } as QuotaSnapshot;
+    const { w, c } = windows({}, old);
+    expect(w.snapshot().profiles).toEqual([]);
+    c.tick(GAP);
+    expect(w.wait('profile')).toBe(0);
+    // A malformed one (present, not a list) is never read as none: the window is full.
+    const bad = { ...old, profiles: 'x' } as unknown as QuotaSnapshot;
+    expect(windows({}, bad).w.snapshot().profiles).toHaveLength(20);
+    // The supervisor side: parsed, reserved into, never blocked or filled.
+    expect(parseQuotaSnapshot(old)).toEqual({ ok: true, snapshot: old });
+    const next = withReservation(resolveSendLimits(), old, quotaLists('profile'), START, START);
+    expect(next.profiles).toEqual([START]);
+    expect(quotaWindowFull(resolveSendLimits(), old, 'profile', START)).toBe(false);
+    expect(parseQuotaSnapshot({ ...old, profiles: null })).toEqual({
+      ok: false,
+      code: 'QUOTA_SNAPSHOT_MALFORMED',
+    });
   });
 
   it('never lets a re-imposed ceiling exceed what a restore scans', () => {

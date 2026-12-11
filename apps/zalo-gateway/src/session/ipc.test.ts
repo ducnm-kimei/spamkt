@@ -314,7 +314,7 @@ describe('quota messages', () => {
   });
 
   it('carries a reservation request and its acknowledgement', () => {
-    for (const kind of ['send', 'bulk', 'lookup']) {
+    for (const kind of ['send', 'bulk', 'lookup', 'profile']) {
       expect(parseChildMessage({ ...request, kind }, SCOPE)).toEqual({ ...request, kind });
     }
     for (const outcome of ['recorded', 'unavailable']) {

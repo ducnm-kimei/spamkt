@@ -13,6 +13,7 @@
 //   its reconnect after stop(). A listener `error` (e.g. an undecodable frame) is `listener_error`
 //   plus a catch-up; LISTENER_ERROR_LIMIT within the window is fatal. After stop() only a no-op
 //   `error` handler stays. `requestHistory` (catch-up, probe: spike rule 2) needs an open socket.
+// • `getUserInfo` (S15-09) returns the raw answer, parsed by profile.ts; a throw is `profile_failed`.
 // • `sendText` returns the msgId (spike rule 3). zca-js 2.2.0 sets `clientId: Date.now()` inside
 //   sendMessage and neither takes nor returns it: `cliMsgId` is null, correlation uses msgId only.
 // • `fatal` (once): the child must exit (`consumer_failed`: onEvent threw or rejected, e.g.
@@ -52,6 +53,8 @@ export interface ZcaApi {
     threadId: string,
     type: ThreadType,
   ): Promise<{ message: { msgId: number | string } | null }>;
+  /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
+  getUserInfo(userId: string): Promise<unknown>;
 }
 export interface QrEvent {
   type: LoginQRCallbackEventType;
@@ -112,7 +115,8 @@ export type ZcaPortErrorCode =
   | 'not_connected' // no open socket: zca-js would drop the request silently
   | 'stopped'
   | 'history_failed'
-  | 'send_failed';
+  | 'send_failed'
+  | 'profile_failed';
 
 export class ZcaPortError extends Error {
   override readonly name = 'ZcaPortError';
@@ -259,6 +263,20 @@ export class ZcaPort {
     const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
     // cliMsgId: zca-js 2.2.0 keeps its clientId to itself (see the header).
     return { externalEventId: valid && String(id) !== '' ? String(id) : null, cliMsgId: null };
+  }
+
+  /**
+   * One profile lookup by uid (S15-09); the caller (send queue) has already reserved quota. The raw
+   * answer carries the full phone: returned to the caller only. A throw is `profile_failed` (the
+   * SDK's text, which may quote the phone, never leaves).
+   */
+  async getUserInfo(uid: string): Promise<unknown> {
+    const api = this.#ready();
+    try {
+      return await api.getUserInfo(uid);
+    } catch {
+      throw new ZcaPortError('profile_failed');
+    }
   }
 
   /** Stops the socket, drops the data handlers and settles a pending login. Idempotent. */

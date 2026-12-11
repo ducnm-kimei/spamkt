@@ -35,6 +35,7 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     listener,
     getOwnId: vi.fn(() => 'port-self'),
     sendMessage: vi.fn(async () => ({ message: { msgId: 7_000_000_001 } })),
+    getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
   };
   let qrCallback: ((event: QrEvent) => unknown) | undefined;
   const qrDone = Promise.withResolvers<ZcaApi>();
@@ -595,6 +596,25 @@ describe('ZcaPort sendText', () => {
     const { port, api } = await started();
     vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error(SECRET));
     expect(await codeOf(port.sendText('hi', 'uid-1', 'user'))).toBe('send_failed');
+  });
+});
+
+describe('ZcaPort getUserInfo (S15-09)', () => {
+  it('returns the raw answer for the uid', async () => {
+    const { port, api } = await started();
+    const answer = { changed_profiles: { u1: { userId: 'u1', globalId: 'G1' } } };
+    vi.mocked(api.getUserInfo).mockResolvedValueOnce(answer);
+    expect(await port.getUserInfo('u1')).toBe(answer);
+    expect(api.getUserInfo).toHaveBeenCalledWith('u1');
+  });
+
+  it('maps a failure to profile_failed without its text (it may quote the phone)', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.getUserInfo).mockRejectedValueOnce(new Error('0912345678'));
+    const err = await port.getUserInfo('u1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ZcaPortError);
+    expect((err as ZcaPortError).code).toBe('profile_failed');
+    expect(String((err as Error).message)).not.toContain('0912345678');
   });
 });
 

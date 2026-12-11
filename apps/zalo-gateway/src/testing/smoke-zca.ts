@@ -20,6 +20,10 @@
 //   emits the self echo, as Zalo does with selfListen. Spike rule 3 (the echo may arrive before the
 //   msgId): odd sends (the 1st, 3rd, ...) echo first and answer SMOKE_ECHO_LEAD_MS later; even
 //   sends answer first, then echo.
+// • `getUserInfo(uid)` (S15-09) answers from `profiles.json` ({ "<uid>": { phoneNumber?, globalId? } },
+//   synthetic numbers only) as `{ changed_profiles: { [uid]: { userId: uid, ...entry } } }`; no file
+//   or no entry: `{ changed_profiles: {} }` (a stranger Zalo does not show). A file with
+//   `"__fail": true` makes every call throw `fake_failure`.
 import { EventEmitter } from 'node:events';
 import {
   appendFileSync,
@@ -150,6 +154,22 @@ class SmokeListener extends EventEmitter implements ZcaListener {
   }
 }
 
+/** The fake `getUserInfo` answer of `dir`/profiles.json for `uid` (see the header). */
+export function smokeUserInfo(dir: string, uid: string): unknown {
+  let file: unknown;
+  try {
+    file = JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8'));
+  } catch {
+    file = null; // no file (or unreadable): nobody has a profile
+  }
+  const profiles =
+    typeof file === 'object' && file !== null ? (file as Record<string, unknown>) : {};
+  if (profiles['__fail'] === true) throw new Error('fake_failure');
+  const entry = Object.hasOwn(profiles, uid) ? profiles[uid] : undefined;
+  if (typeof entry !== 'object' || entry === null) return { changed_profiles: {} };
+  return { changed_profiles: { [uid]: { ...entry, userId: uid } } };
+}
+
 /** The SDK factory for runChild's `sdk` override, over one account's control directory. */
 export function smokeSdk(dir: string, report: SmokeReport = () => undefined): ZcaSdkFactory {
   mkdirSync(dir, { recursive: true });
@@ -169,6 +189,7 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         } else setTimeout(() => listener.echo(msgId, text, String(threadId)), 0);
         return { message: { msgId } };
       },
+      getUserInfo: async (uid) => smokeUserInfo(dir, uid),
     };
   };
   const client: ZcaClient = {

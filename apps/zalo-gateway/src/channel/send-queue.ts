@@ -1,6 +1,6 @@
 // The only path from the core to a channel's `send` (CLAUDE.md invariant 6, ADR 0001): one serial
-// lane per Zalo account, priority manual > lookup > reminder > campaign, send-limits.ts before every
-// provider call. The child builds its channel inside `createQueuedChannel`, so the raw channel never
+// lane per Zalo account, priority manual > lookup > profile > reminder > campaign, send-limits.ts
+// before every provider call. The child builds its channel inside `createQueuedChannel`, so the raw channel never
 // leaves this module. Pure: clocks, sleep and RNG are injected. Not wired into main.ts yet.
 import {
   accountScopeSchema,
@@ -12,6 +12,7 @@ import {
   type SendErrorCode,
   type SendResult,
 } from '@spamkt/shared';
+import type { ZaloProfile } from './profile.js';
 import {
   createSendWindows,
   QuotaRefusedError,
@@ -49,13 +50,22 @@ export interface UserLookup<U> {
   findUser(phone: string): Promise<U>;
 }
 
+/**
+ * The provider's profile by Zalo uid (zca `getUserInfo`, S15-09); null: no profile for that uid.
+ * The answer carries the full phone (invariant 7): it only goes back to the caller.
+ */
+export interface ProfileSource {
+  getProfile(uid: string): Promise<ZaloProfile | null>;
+}
+
 /** Nothing reached Zalo, except `timeout` (the call may have). */
 export type LookupError =
   'rate_limited' | 'quota_unavailable' | 'closed' | 'not_connected' | 'stalled';
 
 /**
- * Thrown by `lookup` when it did not get an answer; `failed` means `findUser` threw. Code only: the
- * SDK's error may carry the full phone number (invariant 7), so it never leaves this module.
+ * Thrown by `lookup` and `profile` when they did not get an answer; `failed` means `findUser` or
+ * `getProfile` threw. Code only: the SDK's error may carry the full phone number (invariant 7), so
+ * it never leaves this module.
  */
 export class LookupRejectedError extends Error {
   // A plain field, not a parameter property: Node's type stripping (gateway dev) cannot run those.
@@ -85,6 +95,11 @@ export class AccountScopeError extends Error {
 export interface QueuedChannel<U> extends MessagingChannel {
   /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
   lookup(phone: string): Promise<U>;
+  /**
+   * Rate-limited `getProfile(uid)` on the same serial lane: its own hourly window (`profiles`) and
+   * lane, after lookups and before reminders; waits while a staff send is queued.
+   */
+  profile(uid: string): Promise<ZaloProfile | null>;
   quota(): QuotaSnapshot;
   /**
    * True once a provider call outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
@@ -108,11 +123,12 @@ export interface SendQueueOptions {
 
 type Outcome = { ok: unknown } | { err: unknown } | 'timeout';
 type Timer = { fired: Promise<Outcome>; abort: AbortController };
-type Lane = 'manual' | 'lookup' | 'reminder' | 'campaign';
+type Lane = 'manual' | 'lookup' | 'profile' | 'reminder' | 'campaign';
 /** Every item of a lane has the same kind, so a pass only looks at the head of each lane. */
 const LANE_KIND: Record<Lane, QuotaKind> = {
   manual: 'send',
   lookup: 'lookup',
+  profile: 'profile',
   reminder: 'bulk',
   campaign: 'bulk',
 };
@@ -124,7 +140,7 @@ type Item = {
   refuse: (error: LookupError) => void;
 };
 
-const PRIORITIES: readonly Lane[] = ['manual', 'lookup', 'reminder', 'campaign'];
+const PRIORITIES: readonly Lane[] = ['manual', 'lookup', 'profile', 'reminder', 'campaign'];
 // Nothing reached Zalo for any of these, so each is retryable.
 const REFUSED: Record<LookupError, 'rate_limited' | 'temporary' | 'not_connected'> = {
   rate_limited: 'rate_limited',
@@ -156,7 +172,7 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
 export function createQueuedChannel<U>(
-  create: () => MessagingChannel & UserLookup<U>,
+  create: () => MessagingChannel & UserLookup<U> & ProfileSource,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
 ): QueuedChannel<U> {
@@ -292,6 +308,7 @@ export function createQueuedChannel<U>(
       send: windows.wait('send'),
       bulk: windows.wait('bulk'),
       lookup: windows.wait('lookup'),
+      profile: windows.wait('profile'),
     };
     for (const [lane, items] of lanes) {
       // Staff sends are refused only by a ceiling (all of them at once, so FIFO holds), never for
@@ -302,12 +319,14 @@ export function createQueuedChannel<U>(
         items.shift()!.refuse('rate_limited');
       }
     }
-    // First ready lane by priority; lookups wait while a staff send is queued (never take its gap).
+    // First ready lane by priority; lookups and profile lookups wait while a staff send is queued
+    // (never take its gap).
     const staff = lanes.get('manual')!.length > 0;
     let ready: Lane | undefined;
     let sleep = Infinity;
     for (const lane of PRIORITIES) {
-      if (lanes.get(lane)!.length === 0 || (lane === 'lookup' && staff)) continue;
+      const yields = lane === 'lookup' || lane === 'profile';
+      if (lanes.get(lane)!.length === 0 || (yields && staff)) continue;
       const w = wait[LANE_KIND[lane]];
       if (w <= 0) {
         ready = lane;
@@ -415,6 +434,21 @@ export function createQueuedChannel<U>(
       });
     });
 
+  const profile = (uid: string): Promise<ZaloProfile | null> =>
+    new Promise<ZaloProfile | null>((resolve, reject) => {
+      enqueue('profile', {
+        call: () => inner.getProfile(uid),
+        // The SDK's error never leaves (it may quote the phone): a code only.
+        finish: (o) =>
+          o === 'timeout'
+            ? reject(new LookupRejectedError('timeout'))
+            : 'ok' in o
+              ? resolve(o.ok as ZaloProfile | null)
+              : reject(new LookupRejectedError('failed')),
+        refuse: (e) => reject(new LookupRejectedError(e)),
+      });
+    });
+
   return {
     kind: inner.kind,
     start: async (scope) => {
@@ -454,6 +488,7 @@ export function createQueuedChannel<U>(
     status: () => inner.status(),
     send,
     lookup,
+    profile,
     quota: () => windows.snapshot(),
     stalled: () => stalled,
     close: () => {
