@@ -14,7 +14,7 @@ git init -q --bare -b dev "$T/origin.git"
 git clone -q "$T/origin.git" "$T/repo" 2>/dev/null
 cd "$T/repo" || exit 1
 git config user.email t@example.invalid && git config user.name t
-mkdir -p scripts && cp -R "$SRC/scripts/workflow-stable" scripts/
+mkdir -p scripts && cp -R "$SRC/scripts/workflow-stable" scripts/; cp "$SRC/scripts/cook2-lib.sh" scripts/
 cat > scripts/workflow-stable/verify.sh <<'V'
 #!/usr/bin/env bash
 . "$(dirname "$0")/common.sh"
