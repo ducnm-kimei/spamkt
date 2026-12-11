@@ -682,6 +682,8 @@ Quyền khác không đổi so với §2.
 | Campaign | `campaigns.branch_id` = B (cơ sở sở hữu); Zalo chọn thuộc danh sách của một cơ sở trong phạm vi `campaign.create`; đối tượng = khách trong phạm vi `customer.view` của người tạo (M11) | `campaign_channel_accounts` (`erd.md` mục 19) | S15-08 |
 | Báo cáo | số liệu lịch theo `appointments.branch_id`; khách của B trong kỳ = khách có lịch không ở trạng thái Từ chối/Đã hủy tại B; phản hồi chat nhóm theo tài khoản Zalo, lọc B = tài khoản trong danh sách của B, dòng tổng đếm mỗi hội thoại một lần (M8) | báo cáo theo `report.view` | S15-04, S15-06 |
 
+- `assigned` giữ nghĩa cũ (M4) cho tới khi chủ dự án trả lời câu hỏi A14/M4 của S15-04 (OWNER-REPORT).
+
 **Người nhận realtime, push, thông báo, SLA** (M5):
 
 - Cùng hàm phạm vi của bảng trên, tính lúc gửi (kiểm lại lúc gửi và lúc mở thông báo, §8); danh sách Zalo không cache.
@@ -704,7 +706,7 @@ Quyền khác không đổi so với §2.
 
 Sửa danh sách ghi audit `channel_account.branches_changed` (chỉ id, cờ mặc định) cùng transaction; kết nối, quét lại, gỡ vẫn audit như hiện có.
 
-- **Tin mẫu** (M12): hội thoại hiện tin mẫu toàn spa + tin mẫu của các cơ sở trong danh sách tài khoản mà `chat.send` của người dùng phủ (`all`: mọi cơ sở trong danh sách); quản lý tin mẫu cơ sở giữ §7.1 mục 2f.
+- **Tin mẫu** (M12): hội thoại hiện tin mẫu toàn spa + tin mẫu của các cơ sở trong danh sách tài khoản mà `chat.send` của người dùng phủ (`all`: mọi cơ sở trong danh sách). Người gửi chỉ có `assigned`/`own` hoặc gửi từ hàng chờ: thêm tin mẫu của cơ sở trong danh sách mà người đó có role (role toàn chuỗi: mọi cơ sở) hoặc `queueReach` phủ (S15-04c, cook tự chọn, chờ chủ dự án xác nhận). Quản lý tin mẫu cơ sở giữ §7.1 mục 2f.
 - **Xung đột định danh** (M16): xem cần `customer.edit` phủ cả hai hồ sơ (thiếu quyền → 403, không phủ → 404); không DTO nào trả `globalId`; giải quyết qua màn gộp hiện có khi có SĐT trùng.
 - **Chống leo thang**: `channel.connect` không cấp được cho custom role (cờ "chỉ role hệ thống", §6); grant A12 chỉ áp cho role hệ thống (migration grant cho tenant cũ, `provision_tenant` cho tenant mới), custom role không tự nhận; xóa cache quyền sau migration grant; danh sách Zalo của cơ sở không nằm trong cache quyền, đọc mỗi request.
 

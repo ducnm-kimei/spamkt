@@ -1441,7 +1441,7 @@ export interface paths {
     };
     /**
      * Quick replies for the composer.
-     * @description Whole spa first, then the conversation's branch, by title. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.
+     * @description Whole spa first, then each branch of the conversation's Zalo account list that the caller covers (chat.send or the queue reach; an assigned/own sender: a branch they hold a role at), by branch name then title; branchName names the branch. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.
      */
     get: operations['listConversationQuickReplies'];
     put?: never;
@@ -5344,6 +5344,8 @@ export interface components {
        * @description null: the whole spa; else one active branch. Never changes.
        */
       branchId: string | null;
+      /** @description The reply's branch name; null = whole spa. */
+      branchName: string | null;
       /** Format: uuid */
       id: string;
       /** @description Variables without data, rendered as nothing; gio_hen uses the nearest visible future confirmed appointment. */

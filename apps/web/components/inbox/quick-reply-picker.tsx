@@ -77,7 +77,7 @@ export function QuickReplyPicker({
             ) : (
               <div className="flex max-h-[50dvh] flex-col gap-3 overflow-y-auto">
                 {groups.map((group) => (
-                  <section key={group.branchName ?? 'all'} className="flex flex-col gap-1">
+                  <section key={group.key} className="flex flex-col gap-1">
                     <h3 className="text-xs font-semibold text-ink-muted">
                       {group.branchName ?? t('wholeSpa')}
                     </h3>

@@ -15,7 +15,7 @@ import { ConversationQuickReplyListDto } from './quick-replies.controller.js';
 import { QuickRepliesService } from './quick-replies.service.js';
 
 const DESCRIPTION =
-  "Whole spa first, then the conversation's branch, by title. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.";
+  "Whole spa first, then each branch of the conversation's Zalo account list that the caller covers (chat.send or the queue reach; an assigned/own sender: a branch they hold a role at), by branch name then title; branchName names the branch. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.";
 const NOT_FOUND = `Missing, out of scope or another tenant's (${API_ERROR_CODES.NOT_FOUND}, same body). Scope: chat.send, or an unassigned 1-1 thread of the queue reach.`;
 
 @ApiTags('conversations')

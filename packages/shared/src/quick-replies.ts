@@ -68,17 +68,21 @@ export type QuickReplyList = z.infer<typeof quickReplyListSchema>;
 
 const quickReplyVariableSchema = z.enum(QUICK_REPLY_VARIABLES);
 /** A quick reply rendered for one conversation: `text` is what the composer receives. */
-export const conversationQuickReplySchema = z.strictObject({
-  id: z.uuid(),
-  branchId: z.uuid().nullable(),
-  title: z.string(),
-  text: z.string().refine((s) => codePoints(s) <= SEND_TEXT_MAX, `over ${SEND_TEXT_MAX} chars`),
-  missing: z
-    .array(quickReplyVariableSchema)
-    .max(QUICK_REPLY_VARIABLES.length)
-    .refine((v) => new Set(v).size === v.length, 'duplicate variable'),
-  tooLong: z.boolean(),
-});
+export const conversationQuickReplySchema = z
+  .strictObject({
+    id: z.uuid(),
+    branchId: z.uuid().nullable(),
+    /** S15-04c: the reply's branch name, for grouping by branch; null exactly when whole spa. */
+    branchName: z.string().min(1).nullable(),
+    title: z.string(),
+    text: z.string().refine((s) => codePoints(s) <= SEND_TEXT_MAX, `over ${SEND_TEXT_MAX} chars`),
+    missing: z
+      .array(quickReplyVariableSchema)
+      .max(QUICK_REPLY_VARIABLES.length)
+      .refine((v) => new Set(v).size === v.length, 'duplicate variable'),
+    tooLong: z.boolean(),
+  })
+  .refine((r) => (r.branchId === null) === (r.branchName === null), 'branchName iff branchId');
 export type ConversationQuickReply = z.infer<typeof conversationQuickReplySchema>;
 export const conversationQuickReplyListSchema = z.strictObject({
   items: z.array(conversationQuickReplySchema).max(QUICK_REPLY_MAX_PER_TENANT),

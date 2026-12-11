@@ -8,6 +8,8 @@
 // masked without customer.phone.full, one conversation.phone_viewed when an unmasked name with a
 // phone is shown). `text` is '' when there is nothing to insert: the composer never gets the raw
 // template (blank result, or tooLong).
+// S15-04c (M12): the conversation's replies follow its Zalo account's branch list (the branches the
+// sender covers by chat.send ∪ the queue reach, or by a role there with an assigned/own send).
 import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
@@ -47,7 +49,7 @@ import {
   insertQuickReply,
   isActiveBranch,
   isTitleTaken,
-  listForConversationBranch,
+  listForConversation,
   listQuickReplies,
   lockTenantQuickReplies,
   type QuickReplyRow,
@@ -135,7 +137,8 @@ export class QuickRepliesService {
   }
 
   /** S3-08c, the composer: chat.send (none = 403) in the send scope incl. the queue (else 404);
-   * whole spa + the conversation's branch, rendered. Reads only, plus the phone audit. */
+   * whole spa + the covered branches of the account's list (S15-04c), rendered. Reads only,
+   * plus the phone audit. */
   async forConversation(
     actor: InboxActor,
     conversationId: string,
@@ -170,7 +173,20 @@ export class QuickRepliesService {
         }
       }
       const ctx = { customerName: name, phoneFull: target.phoneFull, appointmentLabel };
-      const rows = await listForConversationBranch(tx, target.branchId);
+      const { send: sendScope, queueReach } = access;
+      const reach = {
+        userId: actor.userId,
+        all: sendScope.all || queueReach?.all === true,
+        branchIds: [
+          ...new Set(
+            [...sendScope.branchIds, ...(queueReach?.branchIds ?? [])].map((id) =>
+              id.toLowerCase(),
+            ),
+          ),
+        ].sort(),
+        viaRoles: sendScope.assigned || sendScope.own,
+      };
+      const rows = await listForConversation(tx, target.channelAccountId, reach);
       const shown = rows.map((row) => ({ row, out: renderQuickReply(row.body, ctx) }));
       const nameShown = shown.some(
         ({ row, out }) => !out.tooLong && row.body.includes('{ten_khach}'),
@@ -185,10 +201,11 @@ export class QuickRepliesService {
       }
       return shown.map(({ row, out }): ConversationQuickReply => {
         const empty = out.tooLong || out.text.trim() === '';
-        const { id, branchId, title } = row;
+        const { id, branchId, branchName, title } = row;
         return {
           id,
           branchId,
+          branchName,
           title,
           text: empty ? '' : out.text,
           missing: out.missing,

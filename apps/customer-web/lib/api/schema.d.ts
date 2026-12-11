@@ -1470,6 +1470,8 @@ export interface components {
        * @description null: the whole spa; else one active branch. Never changes.
        */
       branchId: string | null;
+      /** @description The reply's branch name; null = whole spa. */
+      branchName: string | null;
       /** Format: uuid */
       id: string;
       /** @description Variables without data, rendered as nothing; gio_hen uses the nearest visible future confirmed appointment. */

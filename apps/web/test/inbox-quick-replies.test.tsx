@@ -81,6 +81,7 @@ const detailOf = (canSend: boolean) => ({
 const reply = (n: number, title: string, text: string, extra: Record<string, unknown> = {}) => ({
   id: uid(n),
   branchId: null,
+  branchName: null,
   title,
   text,
   missing: [],
