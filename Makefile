@@ -514,6 +514,9 @@ workflow-stable-fallback: ## Owner switch: on|off = when Claude hits its usage l
 
 cook2-stop: ## Stop the /cook2 runner of T: closes its session, leftover helpers and containers, stops its stack
 	@test -n "$(T)" || (echo "usage: make cook2-stop T=S2" && exit 1)
+	@# a sprint leader is not stopped while its sprint is not finished (owner rule 11/12/2026): restart it instead, or FORCE=1 (owner)
+	@if echo "$(T)" | grep -qE '^S[0-9]+$$' && [ "$(FORCE)" != 1 ] && ! bash scripts/workflow-stable/finished.sh sprint $(T) >/dev/null 2>&1; then \
+	  echo "cook2-stop: leader $(T) chưa xong sprint nên không dừng (luật 11/12/2026). Nạp code mới: scripts/workflow-stable/restart-runner.sh $(T) (chờ leader rảnh, tiếp tục đúng phiên). Chủ dự án muốn dừng hẳn: make cook2-stop T=$(T) FORCE=1"; exit 1; fi
 	@pid=$$(cat "$(COOK2_WT)/.cook2/$(T)/runner/lock/pid" 2>/dev/null); \
 	if [ -n "$$pid" ] && kill -TERM "$$pid" 2>/dev/null; then echo "stopping cook2 runner $$pid"; else echo "no cook2 runner for $(T)"; fi
 

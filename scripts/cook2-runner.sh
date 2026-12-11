@@ -331,10 +331,11 @@ leader_turn_parks() { # $1 state -> 0: park
   case "${SHORT:-}" in ""|oc-*) return 1 ;; esac
   [ "$1" = done ]
 }
-# Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md): a restart that pulled new rules from origin/dev must open a fresh
-# session, because the short resume prompt tells the leader not to read them again.
+# Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md), with the commit they came from (leader-rules-rev): a restart that
+# pulled new rules from origin/dev resumes the same session and hands it the diff since that commit, instead of a fresh session.
 # python3 hashlib, not sha1sum (absent on macOS); prints nothing if it cannot hash, and callers treat that as "rules unknown".
 rules_hash() { cat "$WT/.claude/skills/workflow-stable/SKILL.md" "$WT/CLAUDE.md" 2>/dev/null | python3 -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null; }
+rules_mark() { rules_hash > "$DIR/leader-rules"; git -C "$WT" rev-parse HEAD > "$DIR/leader-rules-rev" 2>/dev/null || rm -f "$DIR/leader-rules-rev"; }
 remember_leader_session() { # $1 = session id this one was resumed from (optional)
   is_leader && [ -n "${SESSION:-}" ] || return 0
   case "${SHORT:-}" in ""|oc-*) return 0 ;; esac
@@ -345,76 +346,229 @@ remember_leader_session() { # $1 = session id this one was resumed from (optiona
   if [ -s "$DIR/leader-rules" ] && [ -n "$saved" ] && { [ "$saved" = "$SESSION" ] || [ "$saved" = "${1:-}" ]; }; then
     printf '%s\n' "$SESSION" > "$DIR/leader-session"; return 0
   fi
-  printf '%s\n' "$SESSION" > "$DIR/leader-session"; rules_hash > "$DIR/leader-rules"
+  printf '%s\n' "$SESSION" > "$DIR/leader-session"; rules_mark
+  return 0
+}
+
+# ONE SESSION PER WORKTREE (owner rule 11/12/2026, whole project). Every background Claude session of this worktree, on every
+# account, as "<config dir>\t<short id>\t<state>\t<status>\t<pid>". Interactive sessions (the owner's terminal) are not listed.
+wt_sessions() {
+  local d
+  for d in $(cook_account_dirs); do
+    CLAUDE_CONFIG_DIR=$d claude agents --json --all 2>/dev/null | python3 -c '
+import json, os, sys
+try: data = json.load(sys.stdin)
+except Exception: data = []
+here = os.getcwd()
+for s in data:
+    c = s.get("cwd") or ""
+    if (c == here or c.startswith(here + "/")) and s.get("kind") == "background" and s.get("id"):
+        # "-" for an empty field: IFS=tab read merges empty columns and would shift status into pid
+        print("\t".join([sys.argv[1], s["id"], s.get("state") or "-", s.get("status") or "-", str(s.get("pid") or "-")]))' "$d"
+  done
+}
+# Before a session is opened or resumed (launch_claude), and every ~5 minutes while the runner polls: every OTHER background
+# session of this worktree is stopped AND removed from the list (`claude rm` keeps the transcript, so the leader's conversation
+# can still be resumed by id). A stopped entry left in the list is not harmless: a message the owner sends to it from the
+# Remote Control app brings it back to life next to the runner's session (S15, 11/12/2026: old leader e0af7491 woke on a chat
+# and reopened two lanes while a fresh leader handled the same events). A foreign session that is working right now (the
+# owner chatting in it) is left alone and removed on a later pass, once it is idle. Returns 1 when such a session was seen.
+REAP_BUSY_SEEN=""
+reap_sessions() { # $@ short ids to keep
+  local cfg id st stt pid k busy="" i
+  while IFS=$'\t' read -r cfg id st stt pid; do
+    [ -n "$id" ] || continue
+    [ "$pid" = - ] && pid=""
+    for k in "$@"; do [ "$id" = "$k" ] && continue 2; done
+    # the session holding the target's session lock is closed only by whoever closes it on purpose (close_session,
+    # leader_continue, leader_compact, the owner), never swept here: while it lives no other session opens (lock_wait)
+    if [ "$id" = "$(lock_holder_short)" ]; then continue; fi
+    if [ "$st" = working ] && [ "$stt" = busy ]; then
+      busy=1; [ "$REAP_BUSY_SEEN" = "$id" ] || log "phiên $id đang chạy trong worktree mà không phải của runner: để yên, dọn khi nó rảnh"
+      REAP_BUSY_SEEN=$id; continue
+    fi
+    [ "$st" = stopped ] || CLAUDE_CONFIG_DIR=$cfg claude stop "$id" >/dev/null 2>&1
+    CLAUDE_CONFIG_DIR=$cfg claude rm "$id" >/dev/null 2>&1 && log "dọn phiên $id ($st/$stt) khỏi worktree: chỉ giữ một phiên"
+    # stopped means its process is gone, not only its entry: wait for it, then end it
+    if [ -n "$pid" ] && [ "$pid" != "$$" ]; then
+      for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+      kill -0 "$pid" 2>/dev/null && { kill -TERM "$pid" 2>/dev/null; log "tiến trình $pid của phiên $id chưa thoát sau stop: gửi TERM"; }
+    fi
+  done < <(wt_sessions)
+  [ -z "$busy" ]
+}
+# SESSION LOCK, one per target (owner rule 11/12/2026: one coordinator session per task, and per sprint). $DIR/session.lock names
+# the session that holds it ("<short> <config dir> <pid> <since>"). It is released only once that session is closed (stopped,
+# removed from the list, its process gone); while it is held, NO new session is opened: the runner waits, and reports it, a lane
+# to its leader (<main>/.cook2/locks/<task>, the LOCK event of leader-tick), a leader to the owner. No timeout: a session still
+# alive is either working (wait for it) or stuck (the leader or the owner stops it, and the lock frees within a minute).
+LOCKF="$DIR/session.lock"
+lock_holder_alive() { # -> 0 while the process of the session named in the lock still runs
+  # by process, not by state: `claude stop` ends the process at once but leaves the entry "done" with pid None (tested 11/12/2026)
+  local short cfg pid _r
+  read -r short cfg pid _r < "$LOCKF" 2>/dev/null || return 1
+  [ -n "$short" ] || return 1
+  [ "$cfg" = - ] && cfg=""
+  # a pid of the lock may have been reused (runner killed, machine up for long): it counts only while it is a claude process
+  [ -n "$pid" ] && [ "$pid" != - ] && kill -0 "$pid" 2>/dev/null && ps -o command= -p "$pid" 2>/dev/null | grep -q claude && return 0
+  { if [ -n "$cfg" ]; then CLAUDE_CONFIG_DIR=$cfg claude agents --json --all; else claude agents --json --all; fi; } 2>/dev/null | python3 -c '
+import json, os, sys
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(0)   # the list cannot be read: count it as alive (never two sessions on a hiccup)
+for s in data:
+    if s.get("id") == sys.argv[1] and s.get("pid"):
+        try: os.kill(int(s["pid"]), 0); sys.exit(0)   # listed under this id: the claude process itself
+        except (OSError, ValueError): pass
+sys.exit(1)' "$short"
+}
+lock_holder_short() { # short id of the lock holder while it is alive, else nothing
+  [ -s "$LOCKF" ] && lock_holder_alive && cut -d' ' -f1 "$LOCKF"
+  return 0
+}
+# A runner that starts while the session lock is held by a live session of this same target (the previous runner died or was
+# restarted without closing it, or a second `make wf T=<T>` ran) does not open another one: it ADOPTS that session (same account)
+# and watches it like its own. Another account: lock_wait (report, wait until it is closed).
+lock_adopt() {
+  local short cfg _r
+  [ -s "$LOCKF" ] && lock_holder_alive || return 1
+  read -r short cfg _r < "$LOCKF"
+  [ "$cfg" = "${CLAUDE_CONFIG_DIR:--}" ] || return 1
+  SHORT=$short SESSION=$(session_field "$short" sessionId) STARTED=$(date +%s)
+  [ -n "$SESSION" ] || { SHORT=""; return 1; }
+  is_leader && echo "$SESSION" > "$DIR/leader-session"
+  log "phiên $short còn sống và đang giữ khóa phiên $TARGET: dùng lại, không mở phiên mới"
+  return 0
+}
+lock_take() { # after a successful launch: the new session holds the lock
+  local pid; pid=$(session_field "$SHORT" pid)
+  printf '%s %s %s %s\n' "$SHORT" "${CLAUDE_CONFIG_DIR:--}" "${pid:--}" "$(date '+%FT%T')" > "$LOCKF"
+  rm -f "$MAIN/.cook2/locks/$TARGET"
+}
+lock_release() { # after the holder was stopped: free the lock once it is really gone; 1 (lock kept) if it is still alive
+  local i
+  [ -s "$LOCKF" ] || return 0
+  for i in $(seq 1 "${COOK2_LOCK_RELEASE_WAIT:-20}"); do
+    lock_holder_alive || { rm -f "$LOCKF"; return 0; }
+    sleep 1
+  done
+  CLOSED_BY_ME=$(cut -d' ' -f1 "$LOCKF")
+  log "phiên giữ khóa ($CLOSED_BY_ME) vẫn còn sống sau khi dừng: chưa nhả khóa"
+  return 1
+}
+CLOSED_BY_ME=""
+lock_wait() { # before a launch: wait until the lock is free (no timeout), reporting once
+  local short cfg pid since msg reported=""
+  while [ -s "$LOCKF" ] && lock_holder_alive; do
+    # a session this runner closed itself whose stop did not take: close it again (never someone else's session)
+    if [ -n "${CLOSED_BY_ME:-}" ] && [ "$(cut -d' ' -f1 "$LOCKF")" = "$CLOSED_BY_ME" ]; then
+      claude stop "$CLOSED_BY_ME" >/dev/null 2>&1; claude rm "$CLOSED_BY_ME" >/dev/null 2>&1
+      sleep 5; lock_holder_alive || break
+    fi
+    if [ -z "$reported" ]; then
+      read -r short cfg pid since < "$LOCKF"
+      msg="phiên $short (tài khoản $(basename "${cfg/#-/default}"), từ $since) còn sống, chưa nhả khóa phiên: chưa mở phiên mới cho $TARGET"
+      log "$msg"
+      if [ -n "${COOK2_LANE_OF:-}" ]; then mkdir -p "$MAIN/.cook2/locks" && printf '%s\n' "$msg" > "$MAIN/.cook2/locks/$TARGET"
+      else notify "$msg. Phiên đó xong việc hoặc được dừng (CLAUDE_CONFIG_DIR=${cfg/#-/} claude stop $short) thì runner tự mở tiếp."; fi
+      reported=1
+    fi
+    sleep "${COOK2_LOCK_POLL:-60}"
+  done
+  rm -f "$LOCKF" "$MAIN/.cook2/locks/$TARGET"
+  [ -n "$reported" ] && log "khóa phiên $TARGET đã nhả: mở phiên mới"
   return 0
 }
 launch_claude() { # $1 prompt, $2 session uuid to resume (optional) -> sets SHORT, SESSION, STARTED
   local out
+  # never two sessions: idle leftovers of this worktree go first (the session being resumed included: its transcript stays), and
+  # nothing is opened while the session lock is held by a session that is still alive
+  reap_sessions || true
+  lock_wait
   out=$(claude --bg ${2:+--resume "$2"} --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$1" </dev/null 2>&1)
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
-  if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; SESSION=""; return 1; fi
+  if [ -z "$SHORT" ]; then
+    log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; SESSION=""
+    sleep 5; reap_sessions || true   # a half-started session whose id we could not read must not live on next to the next one
+    return 1
+  fi
   SESSION=$(session_field "$SHORT" sessionId)
   STARTED=$(date +%s)
+  lock_take
   # kept for the main loop: when the id is read later, the resumed conversation must keep the rules hash it was loaded with
   RESUMED_FROM=${2:-}
   remember_leader_session "$RESUMED_FROM"
 }
 
-# One LEADER session for the whole sprint (owner decision 10/12/2026). A woken leader continues its own conversation
-# (claude --bg --resume) instead of opening a fresh session that re-reads CLAUDE.md and SKILL.md (about 40k tokens written to
-# the cache at twice the input price): the old conversation is read back from the prompt cache at a tenth of the price. A resume
-# only pays off while that cache is warm (one hour) and the conversation is small, so the runner starts fresh instead when the
-# session has been quiet for COOK2_LEADER_RESUME_MIN minutes (55) or its context passed COOK2_LEADER_MAX_CTX tokens (150k);
-# the leader's state lives in files (events, board, task table, OWNER-REPORT), so a fresh session loses nothing.
-# COOK2_LEADER_RESUME=off restores a fresh session per wake. Lanes keep one session per phase (SKILL.md §5): measured on S10/S11,
-# carrying a lane's earlier phases costs more than a new session.
+# ONE LEADER SESSION FOR THE WHOLE SPRINT (owner decisions 10/12 and 11/12/2026). Whatever brings the leader back (a leader-tick
+# event, a runner restart, a session that died, a usage limit, a network error), the runner continues the SAME conversation
+# (`claude --bg --resume <id>` after `claude rm` keeps the id: tested 11/12/2026) with a short prompt, never a fresh session that
+# reads CLAUDE.md and SKILL.md again. A large conversation is compacted in place first (`/compact`, sent through the same resume:
+# tested 11/12/2026) once its context passes COOK2_LEADER_COMPACT_CTX tokens (120k). Fresh only when there is nothing to resume
+# (no saved id, no transcript, OpenCode orchestrator, COOK2_LEADER_RESUME=off) or the resume itself failed; the old entry is
+# removed first either way (launch_claude). Lanes keep one session per phase from a short sprint report (SKILL.md §5).
 RESUME_SIG=""
-leader_resume_check() { # -> 0 if the current leader session may be resumed; prints why not on stdout otherwise
-  [ "${COOK2_LEADER_RESUME:-on}" = off ] && { echo "COOK2_LEADER_RESUME=off"; return 1; }
-  cook2_is_sprint "$TARGET" && [ -z "${COOK2_LANE_OF:-}" ] || { echo "không phải leader"; return 1; }
-  [ "$ORCH" = claude ] || { echo "orchestrator $ORCH"; return 1; }
-  case "$SHORT" in ""|oc-*) echo "không có phiên Claude"; return 1 ;; esac
-  [ -n "$SESSION" ] || { echo "không có id phiên"; return 1; }
-  python3 "$SRC/scripts/workflow-stable/resume-check.py" "$PROJDIR/$SESSION.jsonl" "${COOK2_LEADER_RESUME_MIN:-55}" "${COOK2_LEADER_MAX_CTX:-150000}" 2>&1
+leader_plan() { # $1 session uuid -> "resume|compact|fresh <why>"
+  [ "${COOK2_LEADER_RESUME:-on}" = off ] && { echo "fresh COOK2_LEADER_RESUME=off"; return; }
+  is_leader || { echo "fresh không phải leader"; return; }
+  [ "$ORCH" = claude ] || { echo "fresh orchestrator $ORCH"; return; }
+  [ -n "$1" ] || { echo "fresh chưa có phiên leader"; return; }
+  python3 "$SRC/scripts/workflow-stable/resume-check.py" "$PROJDIR/$1.jsonl" "${COOK2_LEADER_COMPACT_CTX:-120000}" 2>&1 || true
 }
-# A failed resume may have started a session whose id the runner could not read: stop the background sessions of this worktree
-# started since $1 (ms), never older ones (such as the owner's chat), so two leaders never handle the same events.
-stop_orphan_sessions() { # $1 = start time in ms
-  local _orph
-  sleep 5
-  while read -r _orph; do [ -n "$_orph" ] && claude stop "$_orph" >/dev/null 2>&1 && log "dừng phiên không theo dõi được $_orph"; done < <(
-    claude agents --json --all 2>/dev/null | python3 -c '
-import json, os, sys
-for s in json.load(sys.stdin):
-    if s.get("kind") == "background" and s.get("cwd") == os.getcwd() and s.get("id") and (s.get("startedAt") or 0) >= int(sys.argv[1]) - 2000:
-        print(s["id"])' "$1")
-}
-# Wake the parked leader with $1: resume its session when worthwhile, else close it and start fresh with the same hint.
-wake_leader() { # $1 hint
-  local why old_sig t0 old_session=$SESSION old_short=$SHORT
-  if why=$(leader_resume_check); then
-    dump_output > "$DIR/last-$SHORT.txt" 2>/dev/null
-    old_sig=$(grep -v '^[[:space:]]*$' "$DIR/last-$SHORT.txt" 2>/dev/null | tail -n 3 | cksum)
-    # Stop the parked process first (no usage line: the resumed conversation carries this one's messages, recorded once at the
-    # end), so the Remote Control name cook2-<sprint> is not held twice. Not "/workflow-stable": that would load SKILL.md again.
-    claude stop "$SHORT" >/dev/null 2>&1 || true
-    t0=$(( $(date +%s) * 1000 ))
-    if launch_claude "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) $1" "$old_session"; then
-      RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
-      log "đánh thức leader: tiếp tục phiên $old_session → $SHORT ($SESSION)"
-      # `claude --bg --resume` always creates a NEW session id and `stop` leaves the old entry "done" in the list, so every wake added
-      # one more "leader" line (S15, 11/12/2026: ten entries in two hours). `claude rm` drops the entry and keeps the conversation
-      # (tested: it does not touch a worktree that the session did not create, such as ours); best effort, never fails the wake.
-      [ -n "$old_short" ] && claude rm "$old_short" >/dev/null 2>&1 || true
-      return 0
-    fi
-    log "không tiếp tục được phiên $old_session; mở phiên mới"
-    SESSION=$old_session SHORT=$old_short
-    stop_orphan_sessions "$t0"
-  else
-    log "đánh thức leader bằng phiên mới: $why"
+# Compact the leader conversation $1 in place; on success SESSION is the id to resume next. The focus keeps what the leader needs.
+boundaries() { local n; n=$(grep -c 'compact_boundary' "$1" 2>/dev/null); echo "${n:-0}"; }   # grep -c prints 0 and exits 1 on no match
+leader_compact() { # $1 session uuid
+  local i before
+  # the same id is resumed every time, so the transcript may already hold an older boundary: a NEW one is required
+  before=$(boundaries "$PROJDIR/$1.jsonl")
+  launch_claude "/compact Giữ: vai trò leader $TARGET và luật đã nạp (SKILL.md, ref/leader.md, CLAUDE.md), chế độ merge $MERGE_MODE, quyết định và lời dặn của chủ dự án, luồng phụ đang chạy, việc đang dở. Bỏ: output lệnh, nội dung file đã đọc, sự kiện đã --ack." "$1" || return 1
+  for i in $(seq 1 60); do
+    sleep 10
+    [ -n "$SESSION" ] || SESSION=$(session_field "$SHORT" sessionId)
+    [ -n "$SESSION" ] && [ "$(boundaries "$PROJDIR/$SESSION.jsonl")" -gt "$before" ] \
+      && [ "$(session_field "$SHORT" status)" != busy ] && break
+  done
+  if [ -z "$SESSION" ] || [ "$(boundaries "$PROJDIR/$SESSION.jsonl")" -le "$before" ] \
+     || [ "$(session_field "$SHORT" status)" = busy ]; then
+    log "nén phiên leader $1 không xong"
+    # never leave the compacting session running: it holds the session lock
+    claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release || true; SHORT=""
+    return 1
   fi
-  close_session "leader-tick"
+  claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release; SHORT=""
+  log "đã nén phiên leader $1 → $SESSION"
+}
+# Continue the ONE leader conversation with prompt $1. 0 = continued; 1 = nothing to continue or the resume failed (the caller
+# then opens exactly one fresh session, after launch_claude removed every other one).
+leader_continue() { # $1 prompt
+  local uuid plan why old_sig
+  uuid=${SESSION:-$(cat "$DIR/leader-session" 2>/dev/null)}
+  read -r plan why <<<"$(leader_plan "$uuid")"
+  case "$plan" in resume|compact) ;; *) log "leader: không tiếp tục được phiên cũ (${why:-$plan}), mở phiên mới"; return 1 ;; esac
+  # the transcript still ends with the reply the leader parked on: the main loop waits for a NEW reply (RESUME_SIG)
+  old_sig=$(SESSION=$uuid SHORT=saved dump_output 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3 | cksum)
+  # no usage line here: the continued conversation carries these messages, recorded once when it ends
+  [ -n "$SHORT" ] && case "$SHORT" in oc-*|saved) ;; *) claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release ;; esac
+  if [ "$plan" = compact ]; then
+    SESSION=$uuid
+    if leader_compact "$uuid"; then uuid=$SESSION; else log "leader: nén không xong, tiếp tục phiên chưa nén"; fi
+  fi
+  if launch_claude "$1" "$uuid"; then
+    RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
+    # the rules hint of an adopted leader was delivered with this prompt: mark the rules as loaded (only then)
+    [ -n "${RULES_HINT:-}" ] && { rules_mark; RULES_HINT=""; }
+    log "leader: tiếp tục phiên $uuid → $SHORT ($SESSION) ($why)"
+    return 0
+  fi
+  log "leader: resume phiên $uuid không được"
+  SESSION="" SHORT=""
+  return 1
+}
+RULES_HINT=""
+leader_prompt() { echo "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).${RULES_HINT:-}$(prep_hint) $1"; }
+# Wake the parked leader with $1: continue its session; a fresh one only when it cannot be continued.
+wake_leader() { # $1 hint
+  if leader_continue "$(leader_prompt "$1")"; then return 0; fi
+  close_session "leader-tick"; SHORT="" SESSION=""
   WAKE_HINT=$1
   start_session
 }
@@ -462,7 +616,7 @@ Worktree của runner: \`$wt\` (đừng sửa file ở đó khi runner chạy). 
 
 - Trạng thái: \`cat $wt/.cook2/$TARGET/state.json\`, \`tail -30 $wt/$DIR/runner.log\`, \`claude agents\`, log task: \`$wt/.cook2/$TARGET/<task>/\`.
 - Treo = phiên \`busy\` hàng chục phút không đổi \`state.json\` và không có tiến trình con, hoặc runner đang \`sleep\` mà task chưa xong.
-- Dừng runner: SIGTERM pid trong \`$wt/$DIR/lock/pid\` (\`make cook2-stop\` hỏng khi đường dẫn có dấu cách). Phiên này sống tiếp sau khi runner dừng.
+- Leader (runner của sprint) **không dừng khi sprint chưa xong** (luật 11/12/2026): cần nạp code mới thì \`scripts/workflow-stable/restart-runner.sh $TARGET\` (chờ leader rảnh, tiếp tục đúng phiên leader). Runner của task: SIGTERM pid trong \`lock/pid\` của worktree task. Phiên này sống tiếp sau khi runner dừng.
 - Chạy lại, cùng tài khoản Claude: \`cd $1 && CLAUDE_CONFIG_DIR=\$CLAUDE_CONFIG_DIR make workflow-stable-bg T=$TARGET\`; trước đó cập nhật worktree: \`git -C $wt switch --detach origin/dev\`.
 - Merge: chỉ khi chủ dự án nhắn rõ "merge #N": review PR (skill code-review), rồi \`scripts/merge-pr.sh <PR> --owner --reviewed <sha>\` ở \`$1\` (tin nhắn của chủ dự án là sự cho phép; cần số PR và sha rõ ràng); PR R0–R2 có thể \`--auto\`. Không tự merge khi không được nhắn.
 - Không đổi cổng merge/hook khi không được yêu cầu, không trả lời câu hỏi mở của \`docs/plan/open-questions.md\` thay chủ dự án; luật ở CLAUDE.md.
@@ -615,12 +769,30 @@ cleanup_leftovers() {
   docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.oneoff=True" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1
 }
 stack_stop() { docker compose stop >/dev/null 2>&1 || true; }
-record_usage() { [ -n "$SESSION" ] && python3 scripts/cook2-usage.py "$PROJDIR" "$SESSION" "$(state_field task)" "$(state_field phase)" "$1" >> ".cook2/$TARGET/usage.md" 2>/dev/null; }
+# the seen file makes every line count only what is new: the leader records the same session several times (one session per sprint)
+record_usage() { [ -n "$SESSION" ] && python3 scripts/cook2-usage.py "$PROJDIR" "$SESSION" "$(state_field task)" "$(state_field phase)" "$1" "$DIR/usage-seen-$SESSION" >> ".cook2/$TARGET/usage.md" 2>/dev/null; }
 close_session() { # $1 why
   [ -n "$SHORT" ] || return 0
   case "$SHORT" in oc-*) oc_close "$SHORT"; return 0 ;; esac
   record_usage "$1"
   claude stop "$SHORT" >/dev/null 2>&1 || true
+  # and off the list: a stopped entry comes back to life when the owner messages it (one session per worktree, reap_sessions)
+  claude rm "$SHORT" >/dev/null 2>&1 || true
+  lock_release || true
+}
+# THE LEADER IS NEVER SHUT DOWN BY A SCRIPT WHILE ITS SPRINT IS NOT FINISHED (owner rule 11/12/2026). Everything that ends a lane
+# runner (failures in a row, lost session, deadline, a session that cannot start, a long park) parks the leader instead: its
+# current session is stopped, the runner stays, leader-tick keeps watching the lanes and wakes the SAME conversation on the next
+# event (leader_continue). Only a finished sprint (finished.sh) or the owner (make cook2-stop T=<S> FORCE=1, SIGTERM) ends it.
+# For a lane runner it returns 1 and the caller notifies and exits, as before.
+leader_hold() { # $1 why (told to the owner); 1 for a non-leader (the caller notifies and exits as before)
+  is_leader || return 1
+  # #6: the leader's Remote Control session is closed while held; the owner reaches the runner through cook2-<S>-watch
+  notify "$1 Leader $TARGET không thoát (sprint chưa xong): đỗ, leader-tick đánh thức lại đúng phiên này khi có sự kiện. Nhắn cho runner qua cook2-$TARGET-watch."
+  close_session "giữ leader"; SHORT="" SESSION=""
+  parked=hold parked_at=$(date +%s); fails=0 net_fails=0 same_count=0 empty=0
+  DEADLINE=$(( $(date +%s) + MAX_HOURS * 3600 ))
+  return 0
 }
 
 # Close the current session and start a new one from state.json.
@@ -635,21 +807,28 @@ rotate() { # $1 why, $2 "keep" to leave helpers running (limit, network)
     BUDGET_ROTATION=""; budget_count=$((budget_count + 1))
     if [ "$budget_count" -gt "$OC_MAX_ROTATIONS" ]; then
       close_session "$1"; SHORT="" SESSION=""
+      is_leader && { leader_hold "cook2 $TARGET cần bạn: $budget_count phiên OpenCode liền hết lượt gọi model (ở $sig)."; return 0; }
       notify "cook2 $TARGET cần bạn: $budget_count phiên OpenCode liền hết lượt gọi model (ở $sig). Runner dừng, xem .cook2/$TARGET/runner/runner.log"; exit 1
     fi
   else
     budget_count=0
     if [ "$sig" = "$same_sig" ]; then same_count=$((same_count + 1)); else same_sig=$sig same_count=1; fi
   fi
-  close_session "$1"
+  is_leader || close_session "$1"   # the leader's session is stopped by leader_continue (closed below only if it cannot go on)
   [ "${2:-}" = keep ] || cleanup_leftovers
   rm -f "$HANDOFF"; unpark; handled="" hoff_wait=0
   if [ "$same_count" -gt 3 ]; then
+    is_leader && { leader_hold "cook2 $TARGET cần bạn: $same_count phiên liền vẫn ở $sig (xem .cook2/$TARGET/runner/runner.log)."; return 0; }
     SHORT="" SESSION=""
     notify "cook2 $TARGET cần bạn: mở phiên mới $same_count lần mà vẫn ở $sig. Runner dừng, xem .cook2/$TARGET/runner/runner.log"; exit 1
   fi
+  # The leader never rotates to a fresh session: the same conversation goes on (limit, network error, a session that died).
+  if is_leader && leader_continue "$(leader_prompt "Phiên vừa dừng ($1): chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped.")"; then
+    log "đổi phiên ($1): tiếp tục phiên leader"; return 0
+  fi
+  is_leader && close_session "$1"
   log "đổi phiên ($1): $sig"
-  start_session || { SHORT="" SESSION=""; notify "cook2 $TARGET cần bạn: không mở được phiên mới"; exit 1; }
+  start_session || { SHORT="" SESSION=""; is_leader && { leader_hold "cook2 $TARGET cần bạn: không mở được phiên leader."; return 0; }; notify "cook2 $TARGET cần bạn: không mở được phiên mới"; exit 1; }
 }
 
 # Safety net: the owner hears about every wait even if the session forgets its own notification.
@@ -680,10 +859,18 @@ close_lane() { # $1 done|stopped
   log "đóng luồng phụ ($1)"
   rm -rf "$LOCK"
   bash "$SRC/scripts/cook2-lane-close.sh" "$TARGET" "$1" "$SHORT" 2>&1 | tail -6 >> "$MAIN/.cook2/lanes/$TARGET.log"
+  rm -f "$MAIN/.cook2/locks/$TARGET"
   SHORT="" SESSION=""
 }
+# A runner whose worktree was removed (lane-close) and made again by a new spawn still runs in the deleted directory: it no
+# longer sees its files, logs into nothing and holds no lock the others can read, yet keeps the task's name (S15-03,
+# 11/12/2026: such a runner slept for 15 minutes next to the new lane). It must leave without touching anything: the Compose
+# project, the claim and the lock belong to the new lane now.
+ORPHAN=""
+wt_orphaned() { command -v python3 >/dev/null 2>&1 || return 1; ! python3 -c 'import os,sys; a=os.stat("."); b=os.stat(sys.argv[1]); sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$WT" 2>/dev/null; }
 on_exit() {
   wake_stop
+  if [ -n "$ORPHAN" ] || wt_orphaned; then close_session "runner mồ côi"; return; fi
   # Whatever ends a lane (giving up after failures, lost session, deadline) closes it too, so no blocked session, stack and
   # worktree stay behind. NOT on a signal (the owner, cook2-account.sh pause or restart-runner.sh stopped it: no-close).
   if [ -n "${COOK2_LANE_OF:-}" ] && [ -z "$LANE_CLOSED$NO_LANE_CLOSE" ]; then close_lane stopped; return; fi
@@ -698,61 +885,51 @@ trap on_exit EXIT
 trap 'NO_LANE_CLOSE=1; touch "$DIR/no-close" 2>/dev/null; exit 143' TERM INT
 watch_start
 
-# Single coordinator: close idle background sessions left in this checkout, refuse if one is still working.
-while read -r old st; do
-  [ -n "$old" ] || continue
-  [ "$st" = busy ] && { echo "cook2-runner: phiên $old đang chạy trong worktree này; claude stop $old rồi chạy lại" >&2; NO_LANE_CLOSE=1; exit 1; }   # never close a lane whose session works
-  claude stop "$old" >/dev/null 2>&1 && log "đóng phiên cũ $old"
-done < <(claude agents --json 2>/dev/null | python3 -c '
-import json, os, sys
-for s in json.load(sys.stdin):
-    if s.get("kind") == "background" and s.get("cwd") == os.getcwd() and s.get("id"):
-        print(s["id"], s.get("status") or "")')
-cleanup_leftovers
-rm -f "$HANDOFF"
-# A restarted leader runner resumes the previous leader session when resume-check says it is still cheap (quiet < 55 min, context
-# < 150k), like wake_leader, and only if no session is alive in this worktree and the rules (SKILL.md + CLAUDE.md) are the ones that
-# session loaded. Anything else, or a failed resume, opens ONE fresh session (no retry loop).
-leader_live_sessions() { # background sessions of this worktree that are not stopped (every account dir)
-  local d
-  for d in $(cook_account_dirs); do
-    CLAUDE_CONFIG_DIR=$d claude agents --json --all 2>/dev/null | python3 -c '
-import json, os, sys
-try: data = json.load(sys.stdin)
-except Exception: data = []
-for s in data:
-    if s.get("cwd") == os.getcwd() and s.get("kind", "background") == "background" and s.get("state") not in ("stopped", "done", "failed") and s.get("id"): print(s["id"])'
-  done
-}
+# Single coordinator: every background session left in this worktree (any account) is stopped and removed; refuse if one is
+# still working (never cut a lane whose session works, nor the owner's chat).
+reap_sessions || { echo "cook2-runner: một phiên đang chạy trong worktree này (claude agents); đợi nó xong hoặc claude stop rồi chạy lại" >&2; NO_LANE_CLOSE=1; exit 1; }
+# an adopted session keeps its helpers (phase.sh, claude -p) and its handoff: only a runner that opens a new session cleans them
+if [ -z "$(lock_holder_short)" ]; then
+  cleanup_leftovers
+  rm -f "$HANDOFF"
+fi
+# A restarted leader runner continues the saved leader conversation (leader_continue), whatever changed meanwhile: sessions left
+# in the worktree were removed above; new rules from origin/dev are handed over as a diff since the commit the session loaded them
+# from, so the leader reads only what changed. A fresh session only when there is nothing to continue or the resume failed.
 start_leader() {
-  local prev why t0 old_sig; prev=$(cat "$DIR/leader-session" 2>/dev/null)
-  if is_leader && [ -n "$prev" ] && [ "${COOK2_LEADER_RESUME:-on}" != off ]; then
+  local prev rev hint="" refresh=""
+  prev=$(cat "$DIR/leader-session" 2>/dev/null)
+  if is_leader && [ -n "$prev" ]; then
     orch_refresh
-    if [ "$ORCH" != claude ]; then log "runner khởi động lại: orchestrator $ORCH, mở phiên mới"
-    elif [ -n "$(leader_live_sessions)" ]; then log "runner khởi động lại: còn phiên sống ở worktree, mở phiên mới"
-    elif [ -z "$(rules_hash)" ] || [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ]; then
-      log "runner khởi động lại: SKILL.md/CLAUDE.md đã đổi (hoặc chưa ghi dấu) từ lúc phiên leader $prev nạp luật: mở phiên mới"
-    else
-      SESSION=$prev SHORT=saved
-      if why=$(leader_resume_check); then
-        # The resumed transcript still ends with the reply the leader parked on: the main loop must wait for a new one (as wake_leader does)
-        old_sig=$(dump_output 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3 | cksum)
-        t0=$(( $(date +%s) * 1000 ))
-        if launch_claude "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) Runner vừa khởi động lại: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped." "$prev"; then
-          RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
-          log "runner khởi động lại: tiếp tục phiên leader $prev → $SHORT ($SESSION) ($why)"
-          return 0
-        fi
-        log "resume phiên leader $prev không được: mở phiên mới"
-        stop_orphan_sessions "$t0"
-      else log "runner khởi động lại: phiên leader $prev không đáng resume ($why): mở phiên mới"; fi
-      SESSION="" SHORT=""
+    if [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ] || [ -z "$(rules_hash)" ]; then
+      refresh=1; rev=$(cat "$DIR/leader-rules-rev" 2>/dev/null)
+      if [ -n "$rev" ] && git -C "$WT" cat-file -e "$rev^{commit}" 2>/dev/null; then
+        hint=" Luật đã đổi từ lúc phiên này nạp (commit ${rev:0:9}): chạy git diff $rev HEAD -- CLAUDE.md .claude/skills/workflow-stable/ và áp dụng đúng phần thay đổi, không đọc lại cả file."
+      else
+        hint=" Luật có thể đã đổi từ lúc phiên này nạp: đọc lại .claude/skills/workflow-stable/SKILL.md và ref/leader.md (chỉ hai file này)."
+      fi
     fi
+    SESSION=$prev SHORT=""
+    TICK_WOKE=$(date +%s)   # the park that follows is not news for the owner
+    if leader_continue "$(leader_prompt "Runner vừa khởi động lại.$hint Chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped.")"; then
+      [ -n "$refresh" ] && rules_mark
+      log "runner khởi động lại: tiếp tục phiên leader $prev${refresh:+ (kèm thay đổi luật)}"
+      return 0
+    fi
+    SESSION="" SHORT=""
   fi
   start_session
 }
-start_leader || exit 1
-notify "Bắt đầu $FLOW $TARGET (phiên $SHORT)"
+if lock_adopt; then
+  # the next wake of an adopted leader carries the rules hint start_leader would have given
+  if is_leader && [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ]; then
+    RULES_HINT=" Luật có thể đã đổi: đọc lại .claude/skills/workflow-stable/SKILL.md và ref/leader.md (chỉ phần thay đổi nếu biết commit đã nạp)."
+  fi
+  notify "Tiếp tục $FLOW $TARGET trên phiên đang mở $SHORT (không mở phiên mới)"
+else
+  start_leader || exit 1
+  notify "Bắt đầu $FLOW $TARGET (phiên $SHORT)"
+fi
 
 # A red task gate whose lane runner is dead asks one thing of the leader: reopen the lane (cook2-lanes.sh spawn), which resumes from
 # its sprint report and runs the gate again. When EVERY unacknowledged event is such a RED, do it here, with no leader wake (every
@@ -790,9 +967,15 @@ auto_respawn_red() { # -> 0: every pending event was a RED and its lane was reop
   return 0
 }
 
-IDLE_CHECK=0 FIN_CHECK=0 FIN="" TICK_CHECK=0 TICK_REWAKES=0 TICK_LASTDIG="" TICK_WOKE=0
+IDLE_CHECK=0 FIN_CHECK=0 FIN="" TICK_CHECK=0 TICK_REWAKES=0 TICK_LASTDIG="" TICK_WOKE=${TICK_WOKE:-0} REAP_CHECK=$(date +%s)
 while :; do
   sleep "$POLL"
+  if wt_orphaned; then ORPHAN=1; log "worktree $WT đã bị xóa hoặc tạo lại: runner này mồ côi, thoát mà không đụng luồng mới"; exit 0; fi
+  # Every ~5 minutes: one session per worktree (an old entry revived by a chat, a session left by a failed start).
+  if [ -n "$SHORT" ] && [ $(( $(date +%s) - REAP_CHECK )) -ge 300 ]; then
+    REAP_CHECK=$(date +%s)
+    case "$SHORT" in oc-*) ;; *) reap_sessions "$SHORT" || true ;; esac
+  fi
   watch_start >/dev/null 2>&1 || true # health check: restart the owner's watch session if it died
   # Every ~10 minutes: close lanes whose runner died, stop Compose stacks of this repo's cook2 worktrees that nothing uses.
   if [ $(( $(date +%s) - IDLE_CHECK )) -ge 600 ]; then
@@ -816,7 +999,10 @@ while :; do
   # candidates, a finished sprint). Exit 10 = something only the leader can judge: open ONE fresh session with a hint.
   # Never while another session of the worktree works (the owner may be chatting); after 2 wakes on the same unacknowledged
   # events, stop waking and tell the owner.
-  if [ -n "$parked" ] && cook2_is_sprint "$TARGET" && [ $(( $(date +%s) - TICK_CHECK )) -ge 180 ]; then
+  # $DIR/hold (sprint-gate-run.sh while ANOTHER sprint's gate runs): the leader stays up but is not woken and opens no lane.
+  # The file holds the gate's pid: a gate that died without its trap (KILL, reboot) does not hold the leader forever.
+  if [ -e "$DIR/hold" ] && ! kill -0 "$(cat "$DIR/hold" 2>/dev/null)" 2>/dev/null; then rm -f "$DIR/hold"; log "bỏ hold: cổng sprint giữ leader đã không còn chạy"; fi
+  if [ -n "$parked" ] && cook2_is_sprint "$TARGET" && [ ! -e "$DIR/hold" ] && [ $(( $(date +%s) - TICK_CHECK )) -ge 180 ]; then
     TICK_CHECK=$(date +%s)
     timeout 600 "$SRC/scripts/workflow-stable/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?
     _tdig=$(cksum < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null)
@@ -830,7 +1016,7 @@ while :; do
       TICK_REWAKES=$((TICK_REWAKES + 1)); TICK_WOKE=$(date +%s); budget_count=0   # a park in between: no longer "in a row"
       unpark; rm -f "$HANDOFF"; handled="" hoff_wait=0
       wake_leader "Phiên mở vì leader-tick có việc cần phán đoán: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng (RESULT/DONE/RED/LANE/SLOT/GATE, và với /workflow-stable: PREP/PLAN/OPEN), rồi scripts/workflow-stable/leader-tick.sh $TARGET --ack và kết thúc bằng COOK_RESULT: stopped. Không chạy scripts/cook2-lanes.sh wait, không lặp vòng chờ." \
-        || { notify "Không mở được phiên leader $TARGET"; exit 1; }
+        || leader_hold "Không mở được phiên leader $TARGET."
       continue
     fi
   fi
@@ -845,10 +1031,17 @@ while :; do
   fi
   # Never time out the park under a session the owner is using.
   [ -n "$parked" ] && other_busy && parked_at=$(date +%s)
+  # a parked leader of an unfinished sprint costs nothing (no session runs) and must stay: no park timeout, no deadline
+  if is_leader && [ -n "$parked" ]; then parked_at=$(date +%s); DEADLINE=$(( $(date +%s) + MAX_HOURS * 3600 )); fi
   if [ -n "$parked" ] && { [ "$(date +%s)" -ge "$DEADLINE" ] || [ $(( $(date +%s) - parked_at )) -ge $(( PARK_HOURS * 3600 )) ]; }; then
     notify "$FLOW $TARGET không có chat sau ${PARK_HOURS} giờ; runner thoát. Chạy lại make workflow-stable-bg T=$TARGET khi cần."; exit 0
   fi
-  if [ -z "$parked" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then notify "Dừng: quá ${MAX_HOURS} giờ"; exit 1; fi
+  if [ -z "$parked" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    is_leader && { notify "Leader $TARGET đã chạy quá ${MAX_HOURS} giờ: không dừng (sprint chưa xong), gia hạn."; DEADLINE=$(( $(date +%s) + MAX_HOURS * 3600 )); }
+    is_leader || { notify "Dừng: quá ${MAX_HOURS} giờ"; exit 1; }
+  fi
+  # held leader: no session to read (leader-tick above wakes it)
+  [ -n "$parked" ] && [ -z "$SHORT" ] && continue
 
   status=$(session_field "$SHORT" status); state=$(session_field "$SHORT" state)
   case "$SHORT" in oc-*)
@@ -877,7 +1070,7 @@ while :; do
     # Unknown is not "stopped": a CLI/JSON hiccup must never trigger a restart while the session still runs.
     empty=$((empty + 1))
     [ "$empty" -eq 10 ] && notify "Không đọc được trạng thái phiên $SHORT 10 phút liền; kiểm tra: claude agents"
-    [ "$empty" -ge 30 ] && { notify "Mất dấu phiên $SHORT 30 phút; runner thoát, không tự tiếp tục."; exit 1; }
+    [ "$empty" -ge 30 ] && { leader_hold "Mất dấu phiên $SHORT 30 phút." && continue; notify "Mất dấu phiên $SHORT 30 phút; runner thoát, không tự tiếp tục."; exit 1; }
     continue
   fi
   empty=0
@@ -963,12 +1156,12 @@ while :; do
 
   if is_net_error "$out"; then
     net_fails=$((net_fails + 1))
-    if [ "$net_fails" -gt "$MAX_NET" ]; then notify "Dừng: lỗi mạng/API $MAX_NET lần liên tiếp"; exit 1; fi
+    if [ "$net_fails" -gt "$MAX_NET" ]; then leader_hold "Lỗi mạng/API $MAX_NET lần liên tiếp." && continue; notify "Dừng: lỗi mạng/API $MAX_NET lần liên tiếp"; exit 1; fi
     backoff=(60 120 240 480 900); wait=${backoff[$(( net_fails <= 5 ? net_fails - 1 : 4 ))]}
     log "lỗi mạng/API (lần $net_fails), chờ ${wait}s rồi chờ có mạng"
     [ "$net_fails" -eq 1 ] && notify "Lỗi mạng/API, sẽ tự tiếp tục khi có mạng"
     sleep "$wait"
-    wait_for_network || { notify "Dừng: quá ${MAX_HOURS} giờ khi chờ mạng"; exit 1; }
+    wait_for_network || { leader_hold "Chờ mạng quá lâu." && continue; notify "Dừng: quá ${MAX_HOURS} giờ khi chờ mạng"; exit 1; }
     rotate "lỗi mạng" keep; continue
   fi
 
@@ -979,7 +1172,7 @@ while :; do
   case "$state" in
     done|stopped|failed)
       fails=$((fails + 1))
-      if [ "$fails" -ge "$MAX_FAILS" ]; then notify "cook2 $TARGET cần bạn: phiên kết thúc bất thường $fails lần liên tiếp"; exit 1; fi
+      if [ "$fails" -ge "$MAX_FAILS" ]; then leader_hold "cook2 $TARGET cần bạn: phiên kết thúc bất thường $fails lần liên tiếp." && continue; notify "cook2 $TARGET cần bạn: phiên kết thúc bất thường $fails lần liên tiếp"; exit 1; fi
       log "phiên kết thúc không rõ lý do (lần $fails), mở phiên mới sau 5 phút"
       sleep 300
       rotate "phiên kết thúc bất thường"; continue ;;

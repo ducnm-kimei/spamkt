@@ -22,7 +22,7 @@
 # COOK2_RESUME rounds are limited to COOK2_MAX_FIX_ROUNDS (2), exit 3 after that, except with
 # COOK2_RESUME_KIND=continue (after an interruption) or owner (the owner's `sửa #N`).
 # Exit code: the implementer's on failure (124 on timeout), 3 no rounds left, 4 checks still red (or the stack did not
-# start), 0 implementer and checks ok.
+# start), 75 another phase.sh of the same task is still running (nothing was started: wait for it), 0 implementer and checks ok.
 #
 # Implementer: Claude only. Each Claude run (first attempt, COOK2_RESUME, automatic round) is a NEW
 # `claude -p` process with its own context (no session to resume: a follow-up run is told the working tree already
@@ -41,6 +41,8 @@ CODE=${2:?code required}
 BRANCH=${3:?branch required}
 BASE_REF=${4:-origin/$COOK2_BASE}
 W=$(cook2_dir "$TASK")
+# one implementer per task at a time: a second call exits 75 without starting anything (common.sh cook2_single)
+cook2_single "phase-$TASK" "phase $CODE, branch $BRANCH"
 PROMPT="$W/prompt-$CODE.md"
 CLOG="$W/codex-$CODE.log"
 [ -f "$PROMPT" ] || cook2_die "missing $PROMPT"

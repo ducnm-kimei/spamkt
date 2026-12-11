@@ -48,4 +48,9 @@ ev=$(tick "$T/pt/S9.md"); check "RED with a live lane runner: no event" '! grep 
 echo 99999999 > "${PFX}s9-01/.cook2/S9-01/runner/lock/pid"
 ev=$(tick "$T/pt/S9.md"); check "RED with a dead runner pid: leader is told" 'grep -q "^RED S9-01$" <<<"$ev"'
 rm -rf "${PFX}s9-01" .cook/ci-red
+# LOCK: a lane runner waits for the session holding its task's session lock and reports it to the leader
+mkdir -p .cook2/locks; echo "phiên abc còn sống, chưa nhả khóa phiên" > .cook2/locks/S9-01; echo "x" > .cook2/locks/S10-01
+ev=$(tick "$T/pt/S9.md"); check "LOCK of a task of this sprint wakes the leader (not another sprint's)" 'grep -q "^LOCK S9-01: phiên abc" <<<"$ev" && ! grep -q "S10-01" <<<"$ev"'
+rm -rf .cook2/locks
+ev=$(tick "$T/pt/S9.md"); check "lock freed: no LOCK event" '! grep -q "^LOCK" <<<"$ev"'
 [ "$fails" = 0 ] && echo "leader-tick.test.sh: all ok" || { echo "leader-tick.test.sh: $fails failed"; exit 1; }

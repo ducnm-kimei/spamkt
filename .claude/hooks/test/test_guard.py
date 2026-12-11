@@ -103,6 +103,53 @@ class OwnerRule(unittest.TestCase):
             self.assertEqual(bash(cmd, "/tmp")[0], 0, cmd)
 
 
+class LeaderRule(unittest.TestCase):
+    """Inside a cook2 session the sprint leader is not shut down (owner rule 11/12/2026); lanes and restarts stay allowed."""
+    BLOCKED = (
+        "make cook2-stop T=S15",
+        "make cook2-stop T=S15 FORCE=1",
+        "cd /x && make cook2-pause",
+        "kill -TERM $(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid)",
+        "pkill -f 'cook2-runner.sh S15'",
+        "pkill -f \"cook2-runner\\.sh S15( |$)\"",
+        "pkill -f cook2-runner",
+        "make cook2-switch A=acc2",
+        "scripts/cook2-account.sh pause",
+        "bash scripts/cook2-account.sh switch acc2",
+        "kill -0 $(cat .cook2/S15/runner/lock/pid) && kill -TERM $(cat .cook2/S15/runner/lock/pid)",
+        "p=$(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid); kill -0 $p && kill -TERM $p",
+    )
+    ALLOWED = (
+        "make cook2-stop T=S15-03",
+        "scripts/workflow-stable/restart-runner.sh S15",
+        "kill -TERM $(cat .cook2/S15-03/runner/lock/pid)",
+        "pkill -f 'cook2-runner.sh S15-03'",
+        "make cook2-status T=S15",
+        "echo make cook2-stop T=S15",
+        "kill -0 $(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid)",
+        "scripts/cook2-account.sh status",
+    )
+
+    def setUp(self):
+        self.cook2 = os.path.join(tempfile.mkdtemp(), "spamkt-cook2-s15")
+        os.makedirs(self.cook2)
+        git(self.cook2, "init", "-q")
+
+    def test_blocked_in_cook2(self):
+        for cmd in self.BLOCKED:
+            rc, err = bash(cmd, self.cook2)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("guard[leader]", err)
+
+    def test_allowed_in_cook2(self):
+        for cmd in self.ALLOWED:
+            self.assertEqual(bash(cmd, self.cook2)[0], 0, cmd)
+
+    def test_the_owner_outside_cook2_may_stop_it(self):
+        for cmd in self.BLOCKED:
+            self.assertEqual(bash(cmd, "/tmp")[0], 0, cmd)
+
+
 class PushRule(unittest.TestCase):
     def test_blocks(self):
         for cmd in ("git push --force origin s3/x", "git push -f", "git push -uf origin x", "git push --force-with-lease",

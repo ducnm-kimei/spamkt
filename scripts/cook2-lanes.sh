@@ -140,19 +140,35 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     cook2_is_sprint "$sp" || { echo "spawn: sprint must look like S6" >&2; exit 2; }
     case "$m" in auto|owner) ;; *) echo "spawn: merge mode must be auto or owner" >&2; exit 2 ;; esac
     if finished "$t"; then echo "$t is done (green task gate mark or done row on origin): not spawning" >&2; exit 4; fi
+    # the leader is held while another sprint's gate runs (sprint-gate-run.sh): no new lane until it is released
+    hold="$(cook2_wt "$sp")/.cook2/$sp/runner/hold"   # holds the gate's pid; a dead gate does not hold anything
+    if [ -e "$hold" ] && [ -z "${COOK2_GATE_RESUME:-}" ] && kill -0 "$(cat "$hold" 2>/dev/null)" 2>/dev/null; then echo "leader $sp is held (another sprint gate runs): not spawning $t now" >&2; exit 1; fi
     read -r live max free <<<"$("$0" slots)"
     [ "$free" -gt 0 ] || { echo "no free slot ($live/$max runners live):" >&2; COOK2_SLOTS_LIST=1 "$0" slots >/dev/null; exit 1; }
     # A spawn can take minutes (worktree, .env, images) before the runner takes its lock. Mark it BEFORE the claim, so `reap` (run by
     # every runner and by the leader) never sees a claimed lane without the mark and closes a lane that is still being built (S15-10
     # was closed twice that way, 10/12/2026). reap ignores a mark older than COOK2_SPAWN_MARK_MIN (10) minutes, so a spawn that
     # crashed or gave up cannot shield a dead lane for ever; the mark is removed when the claim fails and when the spawn succeeds.
+    # A runner of this task left in a removed worktree (cwd "... (deleted)") keeps running and confuses every count: stop it first
+    # (it leaves without touching the new lane: cook2-runner.sh wt_orphaned). Linux /proc only; elsewhere nothing to do.
+    wt_t=$(cook2_wt "$t")
+    for p in $(pgrep -f "cook2-runner\.sh $t( |\$)" 2>/dev/null); do
+      c=$(readlink "/proc/$p/cwd" 2>/dev/null) || continue
+      case "$c" in "$wt_t (deleted)"|"$wt_t/"*" (deleted)") ;; *) continue ;; esac
+      pp=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+      kill -TERM "$p" 2>/dev/null && echo "stopped orphan runner $p of $t (its worktree was removed)" >&2
+      case "$(ps -o command= -p "$pp" 2>/dev/null)" in *systemd-inhibit*|*caffeinate*) kill -TERM "$pp" 2>/dev/null ;; esac
+    done
     mark="$MAIN/.cook2/lanes/$t.spawning"; date +%s > "$mark"
     "$0" claim "$t" "$t" || { rm -f "$mark"; exit 1; }
     rm -f "$MAIN/.cook2/lanes/$t.reap-kept"
     log="$MAIN/.cook2/lanes/$t.log"
     # a lane writes its code with the leader's implementer (claude or opencode) and, for opencode, its model
+    # always explicit (claude when the leader has no file): a lane restored from an archive keeps its OLD implementer file, and an
+    # empty value let that file win over the leader's current choice (S15-03 came back on OpenCode after `make wf T=S15`, 11/12/2026)
     lw=$(cook2_wt "$sp"); impl=$(cat "$lw/.cook2/$sp/implementer" 2>/dev/null); ocm=$(sed -n 1p "$lw/.cook2/$sp/oc-model" 2>/dev/null); ocp=$(sed -n 2p "$lw/.cook2/$sp/oc-model" 2>/dev/null)
-    orch=$(cat "$lw/.cook2/$sp/orchestrator" 2>/dev/null); fbu="" fbp=""; [ -f "$lw/.cook2/$sp/fallback" ] && read -r fbu fbp < "$lw/.cook2/$sp/fallback"
+    impl=${impl:-claude}
+    orch=$(cat "$lw/.cook2/$sp/orchestrator" 2>/dev/null); orch=${orch:-claude}; fbu="" fbp=""; [ -f "$lw/.cook2/$sp/fallback" ] && read -r fbu fbp < "$lw/.cook2/$sp/fallback"
     ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
