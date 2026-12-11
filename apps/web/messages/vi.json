@@ -2666,11 +2666,15 @@
       "button": "Gửi link đặt lịch",
       "confirmTitle": "Gửi link đặt lịch?",
       "confirmBody": "Gửi cho khách link đặt lịch qua Zalo của cơ sở này. Link có hiệu lực 7 ngày.",
+      "confirmBodyBranch": "Gửi cho khách link đặt lịch của cơ sở {branch} qua Zalo này. Link có hiệu lực 7 ngày.",
+      "chooseBranch": "Chọn cơ sở cho link đặt lịch",
+      "loadingBranches": "Đang tải danh sách cơ sở…",
       "confirm": "Gửi link",
       "sent": "Đã gửi link đặt lịch.",
       "errors": {
         "disabled": "Spa chưa mở đặt lịch trực tuyến. Chủ sở hữu bật ở Cài đặt → Đặt lịch.",
         "notAllowed": "Không gửi được link đặt lịch trong nhóm hoặc hội thoại chưa có khách.",
+        "branchRequired": "Chọn một cơ sở trước khi gửi.",
         "forbidden": "Bạn không có quyền gửi link đặt lịch.",
         "notFound": "Không tìm thấy hội thoại.",
         "generic": "Chưa gửi được link. Thử lại."
