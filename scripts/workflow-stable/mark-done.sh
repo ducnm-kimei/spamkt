@@ -15,6 +15,23 @@ T=${1:?usage: mark-done.sh <task> <gate sha>}; SHA=${2:?usage: mark-done.sh <tas
 main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
 mkdir -p "$main/.cook2/done"
 [ -s "$main/.cook2/done/$T" ] || echo "$SHA $(date -u +%FT%TZ)" > "$main/.cook2/done/$T"
+# The task is finished: make every progress record say so, so no leader reads a stale `needs_owner`/PR and no runner parks
+# for nothing. state.json of the task's own worktree and of its archived lane state (<main>/.cook2/lanes/<T>-state/) get
+# step=merged, no PR and a note; the claim is left to record-done.sh. Best effort, never fails the mark.
+for sf in "$main/.cook2/lanes/$T-state/state.json" "$(dirname "$main")/$(basename "$main")-cook2-$(echo "$T" | tr 'A-Z' 'a-z')/.cook2/$T/state.json"; do
+  [ -f "$sf" ] || continue
+  python3 -I - "$sf" "$SHA" <<'PY' 2>/dev/null || true
+import json, sys, datetime
+p, sha = sys.argv[1:3]
+s = json.load(open(p, encoding="utf-8"))
+s.update(step="merged", pr=None, note="Xong: cổng task xanh trên dev %s, dòng bảng đã ghi done. Không còn việc chờ chủ dự án." % sha[:7],
+         updated_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+s.pop("step_before_owner", None)
+import os
+json.dump(s, open(p + ".tmp", "w", encoding="utf-8"), ensure_ascii=False)
+os.replace(p + ".tmp", p)
+PY
+done
 SPR=${T%%-*}; FILE="docs/plan/tasks/$SPR.md"; BR="docs/$T-done"
 git fetch -q origin "$COOK2_BASE" || { echo "mark-done: fetch failed"; exit 1; }
 git show "origin/$COOK2_BASE:$FILE" 2>/dev/null | grep -qE "^\| $T \| .*\| *done( |\(|\|)" && { echo "mark-done: $T already done in the table"; exit 0; }
