@@ -13,7 +13,7 @@ import {
   type Scope,
   type SessionState,
 } from '@spamkt/shared';
-import { and, asc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
 import { z } from 'zod';
 import { branches, channelAccounts } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
@@ -25,8 +25,40 @@ import {
   type ScopeAccess,
 } from '../rbac/scope-sql.js';
 
+// S15-04a (ADR 0003 M4): an account belongs to every branch of its branch list
+// (channel_account_branches), never to channel_accounts.branch_id (the creating branch, M3). Read
+// on every query, no cache: removing a link applies to the next query. Under the caller's
+// withTenant; the explicit tenant condition only keeps the subquery on the tenant's index.
+
+/** `account` (an account id expression) is linked to one of `branchIds` (bound parameters). */
+export function accountInBranches(account: SQLWrapper, branchIds: readonly string[]): SQL {
+  const ids = sql.join(
+    branchIds.map((id) => sql`${id}::uuid`),
+    sql`, `,
+  );
+  return sql`((${account}) IN (SELECT cab.channel_account_id FROM channel_account_branches cab
+    WHERE cab.tenant_id = current_setting('app.tenant_id')::uuid AND cab.branch_id IN (${ids}))) IS TRUE`;
+}
+
+/** The branch ids (text, sorted) of `account`'s branch list, as an SQL array. */
+export function accountBranchIdsSql(account: SQLWrapper): SQL {
+  return sql`ARRAY(SELECT cab.branch_id::text FROM channel_account_branches cab
+    WHERE cab.tenant_id = current_setting('app.tenant_id')::uuid
+      AND cab.channel_account_id = ${account} ORDER BY 1)`;
+}
+
+/** `user` holds a role chain-wide or at one of `account`'s branches. */
+export function staffAtAccountBranches(user: SQLWrapper, account: SQLWrapper): SQL {
+  return sql`EXISTS (SELECT 1 FROM user_branch_roles r
+    WHERE r.tenant_id = current_setting('app.tenant_id')::uuid AND r.user_id = ${user}
+      AND (r.branch_id IS NULL OR r.branch_id IN (SELECT cab.branch_id FROM channel_account_branches cab
+        WHERE cab.tenant_id = r.tenant_id AND cab.channel_account_id = ${account})))`;
+}
+
 // No assignment or ownership column: those scope parts match nothing.
-export const CHANNEL_ACCOUNT_RESOURCE: ScopedResource = { branchId: channelAccounts.branchId };
+export const CHANNEL_ACCOUNT_RESOURCE: ScopedResource = {
+  branchIn: (ids) => accountInBranches(channelAccounts.id, ids),
+};
 type ListOptions = { cursor?: string; limit: number; asOf: Date };
 
 function assertLimit(limit: number): void {

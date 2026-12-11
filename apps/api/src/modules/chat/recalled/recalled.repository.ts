@@ -10,7 +10,11 @@ import { z } from 'zod';
 import { conversations, messages } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
 import { foundInScope, scopedNotFound, scopePredicate } from '../../rbac/scope-sql.js';
-import { type ConversationAccess, conversationScopeWhere } from '../conversation-scope.js';
+import {
+  CONVERSATION_BRANCH,
+  type ConversationAccess,
+  conversationScopeWhere,
+} from '../conversation-scope.js';
 
 const isUuid = (value: string) => z.uuid().safeParse(value).success;
 
@@ -51,10 +55,7 @@ export async function findRecalledMessage(
         isNotNull(messages.recalledAt),
         isNull(messages.mergedIntoId),
         conversationScopeWhere(access),
-        scopePredicate(
-          { branchId: conversations.branchId },
-          { userId: access.userId, scope: recalled },
-        ),
+        scopePredicate(CONVERSATION_BRANCH, { userId: access.userId, scope: recalled }),
       ),
     )
     .limit(1);

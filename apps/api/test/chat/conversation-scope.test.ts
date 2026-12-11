@@ -469,13 +469,16 @@ describe('queueReachOf / queueCovers (pure)', () => {
     expect(Object.isFrozen(got.branchIds)).toBe(true);
   });
 
+  // S15-04a (ADR 0003 M4): a thread belongs to every branch of its Zalo account's branch list.
   it.each([
-    ['no reach', undefined, B, false],
-    ['all', all, B, true],
-    ['branch in the set', reach({ branches: [B] }), B, true],
-    ['branch outside the set', reach({ branches: [B] }), C, false],
-    ['upper-case id of a branch in the set', reach({ branches: [B] }), B.toUpperCase(), true],
-  ] as const)('queueCovers: %s', (_name, s, branchId, expected) => {
-    expect(queueCovers(s, branchId)).toBe(expected);
+    ['no reach', undefined, [B], false],
+    ['no branch in the list, branch reach', reach({ branches: [B] }), [], false],
+    ['no branch in the list, all', all, [], true],
+    ['all', all, [B], true],
+    ['one of the account branches in the set', reach({ branches: [B] }), [C, B], true],
+    ['no account branch in the set', reach({ branches: [B] }), [C], false],
+    ['upper-case id of a branch in the set', reach({ branches: [B] }), [B.toUpperCase()], true],
+  ] as const)('queueCovers: %s', (_name, s, branchIds, expected) => {
+    expect(queueCovers(s, branchIds)).toBe(expected);
   });
 });
