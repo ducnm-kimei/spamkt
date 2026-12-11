@@ -132,8 +132,15 @@ const owner = {
     'chat.view': ALL,
     'chat.queue': ALL,
     'channel.view': ALL,
+    'channel.connect': ALL,
     'customer.view': ALL,
   },
+};
+const viewerOnly = {
+  ...owner,
+  permissions: Object.fromEntries(
+    Object.entries(owner.permissions).filter(([k]) => k !== 'channel.connect'),
+  ),
 };
 
 const A1 = uid(41);
@@ -171,9 +178,9 @@ const account = (id: string, displayName: string | null) => ({
   statusReason: null,
 });
 
-function show(accounts: Response | (() => Response)) {
-  mockApi((c: Call) => {
-    if (c.path === '/me') return json(owner);
+function show(accounts: Response | (() => Response), me: unknown = owner) {
+  const calls = mockApi((c: Call) => {
+    if (c.path === '/me') return json(me);
     if (c.path === '/conversations')
       return json({ items: [conv(uid(60), A1, 'Chị Thu Hà')], nextCursor: null });
     if (c.path === '/conversations/counts') return json({ unassigned: 0 });
@@ -188,6 +195,7 @@ function show(accounts: Response | (() => Response)) {
       <p>Chọn ở đây</p>
     </InboxLayout>,
   );
+  return calls;
 }
 
 describe('S15-11c inbox channel label', () => {
@@ -225,5 +233,15 @@ describe('S15-11c inbox channel label', () => {
     const select = screen.getByRole('combobox', { name: 'Tài khoản Zalo' });
     const labels = Array.from(select.querySelectorAll('option')).map((o) => o.textContent);
     expect(labels).toEqual(['Tất cả tài khoản', 'Cơ sở Q1', 'Cơ sở Q3']);
+  });
+
+  it('does not request the account list without channel.connect and shows branch names', async () => {
+    const calls = show(
+      json({ items: [account(A1, 'Zalo Spa Hoa')], nextCursor: null }),
+      viewerOnly,
+    );
+    const link = await screen.findByRole('link', { name: /Chị Thu Hà/ });
+    expect(link.textContent).toContain('Cơ sở Q1');
+    expect(calls.some((c) => c.path === '/channel-accounts')).toBe(false);
   });
 });

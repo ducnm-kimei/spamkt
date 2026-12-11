@@ -55,7 +55,7 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
   const channels = useChannelStatus();
   // One shared cached query for the account names; refused or missing -> branch names (S15-11c).
   const accountList = useChannelAccounts(
-    !!me.data && can(me.data, 'channel.view') && tabs.length > 0,
+    !!me.data && can(me.data, 'channel.connect') && tabs.length > 0,
   );
   const names = useMemo(() => channelNameMap(accountList.data), [accountList.data]);
   const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
