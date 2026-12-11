@@ -77,13 +77,14 @@ export function planBirthday(input: {
 export function isNewCustomerEligible(input: {
   source: string;
   merged: boolean;
-  primaryBranchId: string | null;
-  campaignBranchId: string;
+  provisional: boolean;
+  hasCampaignConversation: boolean;
 }): boolean {
   return (
     (NEW_CUSTOMER_SOURCES as readonly string[]).includes(input.source) &&
     !input.merged &&
-    input.primaryBranchId === input.campaignBranchId
+    !input.provisional &&
+    input.hasCampaignConversation
   );
 }
 

@@ -10,6 +10,7 @@ import {
 } from '../../src/modules/campaign/campaign-trigger.consumer.js';
 import { type Tx, withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
+import { linkCustomerToCampaignAccount } from '../support/campaign-e2e-world.js';
 import { codeOf, json } from '../support/session-http.js';
 import { type Key, transitionWorld } from './campaign-transitions.fixture.js';
 
@@ -135,9 +136,7 @@ async function customer(key: Key, branchId: string) {
   });
   expect(reply.status, reply.text).toBe(201);
   const id = (json(reply.text) as { id: string }).id;
-  // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
-  // until S15-08, so the fixture places the customer at the campaign's branch.
-  await w.exec('UPDATE customers SET primary_branch_id = $1 WHERE id = $2', [branchId, id]);
+  await linkCustomerToCampaignAccount(w.tenant, id, branchId === w.B ? w.accB : w.accA);
   return id;
 }
 

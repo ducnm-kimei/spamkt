@@ -353,9 +353,9 @@ beforeAll(async () => {
   foreignService = await service(otherTenant, [[F, true]]);
   // 5001 CRM customers with a user thread on accA: above the one-shot broadcast audience cap.
   await withTenant(tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at, full_name)
-      SELECT gen_random_uuid(), ${tenant}::uuid, ${A}::uuid, 'manual',
-        ${`${BIG_DAY}T05:00:00Z`}::timestamptz, 'Bulk ' || g
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at, full_name, provisional)
+      SELECT gen_random_uuid(), ${tenant}::uuid, 'manual',
+        ${`${BIG_DAY}T05:00:00Z`}::timestamptz, 'Bulk ' || g, false
       FROM generate_series(1, 5001) g`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)

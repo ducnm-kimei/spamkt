@@ -44,6 +44,7 @@ import {
 import {
   at,
   buildCampaignE2eWorld,
+  linkCustomerToCampaignAccount,
   startHarness,
   type CampaignE2eHarness,
   type CampaignE2eWorld,
@@ -136,17 +137,9 @@ async function customer(phone = false) {
     ...(phone ? { phone: '+84912345678' } : {}),
   });
   const id = (JSON.parse(reply.text) as { id: string }).id;
-  // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
-  // until S15-08, so the fixture places the customer at the campaign's branch.
-  await w.rows(
-    sql`UPDATE customers SET primary_branch_id = ${w.branchQ1}::uuid WHERE id = ${id}::uuid`,
-  );
+  await linkCustomerToCampaignAccount(w.tenant, id, w.account);
   await w.rows(sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
     VALUES (${w.tenant}, ${id}, ${tag}, ${w.owner.userId})`);
-  await w.rows(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-    customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at)
-    VALUES (gen_random_uuid(), ${w.tenant}, ${w.branchQ1}, ${w.account}, ${id}, 'user',
-      ${`thread-${id}`}, 'done', now() - interval '3 days', now() - interval '3 days', now() - interval '3 days')`);
   return id;
 }
 async function enroll(id: string, campaignId: string, anchorAt: number) {

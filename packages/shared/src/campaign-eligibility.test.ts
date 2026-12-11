@@ -207,7 +207,7 @@ describe('planBirthday', () => {
 });
 
 describe('isNewCustomerEligible', () => {
-  const base = { merged: false, primaryBranchId: 'branch-1', campaignBranchId: 'branch-1' };
+  const base = { merged: false, provisional: false, hasCampaignConversation: true };
 
   it.each([
     ['zalo', true],
@@ -221,12 +221,23 @@ describe('isNewCustomerEligible', () => {
   });
 
   it.each([
-    { name: 'merged customer', merged: true, primaryBranchId: 'branch-1' },
-    { name: 'another primary branch', merged: false, primaryBranchId: 'branch-2' },
-    { name: 'no primary branch', merged: false, primaryBranchId: null },
-  ])('rejects $name', ({ merged, primaryBranchId }) => {
-    expect(isNewCustomerEligible({ ...base, source: 'zalo', merged, primaryBranchId })).toBe(false);
+    { name: 'merged customer', source: 'zalo', merged: true, hasCampaignConversation: true },
+    {
+      name: 'manual customer without a campaign conversation',
+      source: 'manual',
+      merged: false,
+      hasCampaignConversation: false,
+    },
+  ])('rejects $name', ({ source, merged, hasCampaignConversation }) => {
+    expect(isNewCustomerEligible({ ...base, source, merged, hasCampaignConversation })).toBe(false);
   });
+
+  it.each(NEW_CUSTOMER_SOURCES)(
+    'rejects a provisional %s customer with a conversation',
+    (source) => {
+      expect(isNewCustomerEligible({ ...base, source, provisional: true })).toBe(false);
+    },
+  );
 });
 
 type ReplyRecipient = Parameters<typeof attributeReply>[0]['recipients'][number];
