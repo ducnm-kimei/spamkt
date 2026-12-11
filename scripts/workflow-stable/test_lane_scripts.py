@@ -215,6 +215,87 @@ leader_turn_parks '{state}' && echo park || echo no
         self.assertFalse(self.parks("done", short=""))
 
 
+class AutoRespawnRed(unittest.TestCase):
+    """auto_respawn_red: only RED events of dead lanes are handled by the runner (spawn), anything else wakes the leader."""
+
+    def run_case(self, events, acked="", free=2, counts=None, spawn_rc=0, env=""):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        main, src, d = (os.path.join(tmp.name, x) for x in ("main", "src", "runner"))
+        os.makedirs(os.path.join(main, ".cook2", "boards"))
+        os.makedirs(os.path.join(src, "scripts"))
+        os.makedirs(d)
+        with open(os.path.join(main, ".cook2", "boards", "S9.events.md"), "w") as f:
+            f.write(events)
+        with open(os.path.join(main, ".cook2", "boards", "S9.events.acked"), "w") as f:
+            f.write(acked)
+        os.makedirs(os.path.join(d, "red-respawn"))
+        for t, n in (counts or {}).items():
+            with open(os.path.join(d, "red-respawn", t), "w") as f:
+                f.write(str(n))
+        calls = os.path.join(tmp.name, "calls")
+        write_exec(
+            os.path.join(src, "scripts", "cook2-lanes.sh"),
+            "#!/usr/bin/env bash\n"
+            f'[ "$1" = slots ] && {{ echo "1 3 {free}"; exit 0; }}\n'
+            f'echo "$@" >> {calls}; exit {spawn_rc}\n',
+        )
+        script = f"""set -u
+MAIN={main}; SRC={src}; DIR={d}; TARGET=S9; MERGE_MODE=auto
+log() {{ :; }}
+cook2_is_task() {{ [[ "$1" =~ ^S[0-9]+-[0-9]+[a-z]?$ ]]; }}
+{env}
+{_extract("auto_respawn_red")}
+auto_respawn_red && echo handled || echo wake
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        spawned = []
+        if os.path.exists(calls):
+            with open(calls) as f:
+                spawned = f.read().split("\n")[:-1]
+        return r.stdout.strip(), spawned
+
+    def test_red_only_reopens_the_lane_without_waking(self):
+        out, spawned = self.run_case("RED S9-02\n")
+        self.assertEqual(out, "handled")
+        self.assertEqual(spawned, ["spawn S9-02 S9 auto"])
+
+    def test_another_event_wakes_the_leader(self):
+        for ev in ("RED S9-02\nSLOT free=1 candidates=S9-03\n", "RESULT S9-02 blocked: x\n", "LANE S9-02 TREO\n"):
+            out, spawned = self.run_case(ev)
+            self.assertEqual((out, spawned), ("wake", []), ev)
+
+    def test_an_acknowledged_red_is_not_touched(self):
+        out, spawned = self.run_case("RED S9-02\n", acked="RED S9-02")
+        self.assertEqual((out, spawned), ("wake", []))
+
+    def test_no_free_slot_wakes_the_leader(self):
+        self.assertEqual(self.run_case("RED S9-02\n", free=0), ("wake", []))
+
+    def test_cap_reached_wakes_the_leader(self):
+        self.assertEqual(self.run_case("RED S9-02\n", counts={"S9-02": 2}), ("wake", []))
+
+    def test_below_the_cap_still_reopens(self):
+        out, spawned = self.run_case("RED S9-02\n", counts={"S9-02": 1})
+        self.assertEqual((out, spawned), ("handled", ["spawn S9-02 S9 auto"]))
+
+    def test_failed_spawn_wakes_the_leader(self):
+        out, spawned = self.run_case("RED S9-02\n", spawn_rc=1)
+        self.assertEqual((out, len(spawned)), ("wake", 1))
+
+    def test_two_reds_need_two_free_slots(self):
+        self.assertEqual(self.run_case("RED S9-02\nRED S9-03\n", free=1), ("wake", []))
+        out, spawned = self.run_case("RED S9-02\nRED S9-03\n", free=2)
+        self.assertEqual((out, spawned), ("handled", ["spawn S9-02 S9 auto", "spawn S9-03 S9 auto"]))
+
+    def test_switch_off_wakes_the_leader(self):
+        self.assertEqual(self.run_case("RED S9-02\n", env="COOK2_RED_AUTO_RESPAWN=off"), ("wake", []))
+
+    def test_empty_events_wake_nothing_to_do(self):
+        self.assertEqual(self.run_case(""), ("wake", []))
+
+
 class LeaderLiveSessions(unittest.TestCase):
     """The real leader_live_sessions with a fake `claude`: only running background sessions of this worktree count."""
 
