@@ -4272,9 +4272,11 @@ export const bookingLinks = pgTable(
       foreignColumns: [customers.tenantId, customers.id],
     }),
     foreignKey({
+      // S15-05a (0094, ADR 0003 M3): tenant + conversation only; the link's branch is checked
+      // against the conversation account's branch list by the service.
       name: 'booking_links_conversation_fk',
-      columns: [t.tenantId, t.conversationId, t.branchId],
-      foreignColumns: [conversations.tenantId, conversations.id, conversations.branchId],
+      columns: [t.tenantId, t.conversationId],
+      foreignColumns: [conversations.tenantId, conversations.id],
     }),
     foreignKey({
       name: 'booking_links_appointment_fk',
