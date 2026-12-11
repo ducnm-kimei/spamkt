@@ -266,9 +266,12 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
   # ("COOK_RESULT: stopped — luồng đang chạy: S8-17", the habit of full OpenCode sessions, 04/12/2026), which the
   # runner counted as an abnormal end until the third one stopped the leader: only for a marker that opens its line
   # (⏺ or ** bold allowed; no backtick, no list marker - or *) and a note without backticks, so a line explaining the rule is not taken.
+  # Same for a note in parentheses ("COOK_RESULT: stopped (luồng đang chạy: S15-13)", the leader's habit, S15 11/12/2026: read as
+  # an abnormal end, it opened a fresh leader session instead of parking).
   grep -v '^[[:space:]]*$' "$1" | tail -n 15 \
     | sed -nE -e 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' \
-        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' | tail -1
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' \
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? \([^`()]*\)[.[:space:]]*$/\3/p' | tail -1
 }
 
 oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
@@ -317,6 +320,17 @@ start_session() { # no args
 # instead of always opening a fresh one: "one leader session per sprint" used to hold only on the wake-up path (S15, 10/12/2026).
 # Only the sprint leader writes it: a lane (COOK2_LANE_OF set) keeps one session per phase and never does.
 is_leader() { [ -z "${COOK2_LANE_OF:-}" ] && cook2_is_sprint "$TARGET"; }
+# A Claude LEADER turn that ended without a readable COOK_RESULT (state done/stopped: `claude --bg` marks a session "done" when its
+# turn ends, yet it still takes chat) is a park, not an abnormal end: the leader answered the owner's chat, or wrote the marker in a
+# form cook_result does not read. Rotating opened a fresh leader session (≈40k tokens of rules) and counted towards MAX_FAILS
+# (S15, 11/12/2026: twice in one hour, runner at 2/3); parked, leader-tick resumes this same session on the next event.
+# "failed" stays abnormal; lanes and OpenCode sessions keep the old path.
+leader_turn_parks() { # $1 state -> 0: park
+  is_leader || return 1
+  case "${SHORT:-}" in ""|oc-*) return 1 ;; esac
+  case "$1" in done|stopped) return 0 ;; esac
+  return 1
+}
 # Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md): a restart that pulled new rules from origin/dev must open a fresh
 # session, because the short resume prompt tells the leader not to read them again.
 # python3 hashlib, not sha1sum (absent on macOS); prints nothing if it cannot hash, and callers treat that as "rules unknown".
@@ -907,6 +921,10 @@ while :; do
     rotate "lỗi mạng" keep; continue
   fi
 
+  if leader_turn_parks "$state"; then
+    log "leader $SHORT hết lượt ($state) không có COOK_RESULT: coi như đã đỗ, leader-tick sẽ tiếp tục đúng phiên này"
+    LEADER_IDLE_POLLS=0; parked=$tail_sig parked_at=$(date +%s); wake_start; continue
+  fi
   case "$state" in
     done|stopped|failed)
       fails=$((fails + 1))

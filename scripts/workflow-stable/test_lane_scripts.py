@@ -176,6 +176,45 @@ SESSION=B; remember_leader_session {second_arg}; cat $DIR/leader-rules
         self.assertNotEqual(h1, h2)
 
 
+class LeaderTurnParks(unittest.TestCase):
+    """A leader turn that ended without COOK_RESULT (state done/stopped, e.g. after answering the owner's chat) parks the leader
+    instead of counting as an abnormal end that opens a fresh session (S15, 11/12/2026)."""
+
+    def parks(self, state, target="S9", lane="", short="264d1284"):
+        script = f"""set -u
+TARGET={target}; COOK2_LANE_OF='{lane}'; SHORT='{short}'
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+{_extract("is_leader")}
+{_extract("leader_turn_parks")}
+leader_turn_parks '{state}' && echo park || echo no
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip() == "park"
+
+    def test_leader_done_or_stopped_parks(self):
+        self.assertTrue(self.parks("done"))
+        self.assertTrue(self.parks("stopped"))
+
+    def test_failed_is_still_abnormal(self):
+        self.assertFalse(self.parks("failed"))
+
+    def test_working_or_empty_does_not_park(self):
+        self.assertFalse(self.parks("working"))
+        self.assertFalse(self.parks(""))
+
+    def test_a_lane_never_parks_this_way(self):
+        self.assertFalse(self.parks("done", target="S9-01", lane="S9"))
+        self.assertFalse(self.parks("done", lane="S9"))
+
+    def test_task_target_does_not_park(self):
+        self.assertFalse(self.parks("done", target="S9-01"))
+
+    def test_opencode_session_does_not_park(self):
+        self.assertFalse(self.parks("done", short="oc-abc"))
+        self.assertFalse(self.parks("done", short=""))
+
+
 class LeaderLiveSessions(unittest.TestCase):
     """The real leader_live_sessions with a fake `claude`: only running background sessions of this worktree count."""
 
