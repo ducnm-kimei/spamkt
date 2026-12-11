@@ -80,3 +80,7 @@
 
 ## S15-05a (#1738)
 - Cần quyết (tự chọn phương án an toàn): hai truy vấn chọn hội thoại còn theo cơ sở tạo; sửa ở S15-05b/c, không đổi PR này.
+
+## S15-05b (#1739)
+- Hai truy vấn chọn hội thoại (thông báo, đề xuất giờ) của S15-05a đã sửa ở PR này (resolver M10).
+- Cần quyết (đã chọn: giữ theo đặc tả M10): hệ thống tự mở hội thoại 1-1 khi khách đã có zalo_uid trên tài khoản mặc định của cơ sở; thứ tự chọn hội thoại ưu tiên last_inbound_at (owner-spot-check).
