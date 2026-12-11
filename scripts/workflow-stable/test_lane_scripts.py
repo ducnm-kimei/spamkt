@@ -982,3 +982,17 @@ wt_orphaned && echo orphan || echo ok
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeavyTierRouting(unittest.TestCase):
+    """Owner decision 11/12/2026: only the sprint (and full) tier takes the machine-wide heavy lock; the task tier's
+    tests go through the medium queue; every other tier runs directly."""
+
+    def test_heavy_routes_by_tier(self):
+        src = open(os.path.join(ROOT, "scripts", "cook-local-ci.sh"), encoding="utf-8").read()
+        line = next(l for l in src.splitlines() if l.startswith("heavy() {"))
+        script = ("cook_heavy() { echo HEAVY; }\nmedium() { echo MEDIUM; }\nHEAVY_LABEL=x\n" + line + "\n"
+                  "for t in sprint full task '' fast; do COOK_CI_TIER=$t; printf '%s=' \"$t\"; heavy echo DIRECT; done\n")
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.split()
+        self.assertEqual(out, ["sprint=HEAVY", "full=HEAVY", "task=MEDIUM", "=DIRECT", "fast=DIRECT"])
+

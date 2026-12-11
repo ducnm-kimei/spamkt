@@ -53,7 +53,7 @@ if bash "$(dirname "$0")/workflow-stable/finished.sh" "$FIN_KIND" "$TARGET" 2>/d
 fi
 # At most COOK2_MAX_PARALLEL (default 3) TASK runners of this repo at once: each owns a Docker stack. A task runner over the
 # limit waits here (re-checked every 5 minutes); a sprint runner (the leader) holds no slot and never waits. A runner that only
-# waits for its task gate (queued behind the heavy lock) holds no slot. Serialized by flock (Linux) until this runner has its lock.
+# waits for its task gate (queued behind the repo's CI lock and the medium queue) holds no slot. Serialized by flock (Linux) until this runner has its lock.
 MAX_PAR=${COOK2_MAX_PARALLEL:-3}
 if cook2_is_task "$TARGET" && command -v flock >/dev/null 2>&1; then
   exec 8>"${XDG_RUNTIME_DIR:-/tmp}/$(basename "$(cook_main)")-cook2-parallel.lock"
