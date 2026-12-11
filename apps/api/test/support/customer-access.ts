@@ -229,17 +229,18 @@ export const recordBranchCovered = (
     (g) => g.scope === 'all' || (g.scope !== 'own' && (g.loc === 'chain' || g.loc === loc)),
   );
 
-/** POST /customers (US-CUS-03): customer.edit covers the primary branch of the body
- * (recordBranchCovered); a branch of another tenant is never covered (§5: RLS, 404). Assumption:
- * customer.view is not needed (the route declares customer.edit; no fixture actor holds edit
- * without view). */
+/** POST /customers (US-CUS-03, S15-06, ADR 0003 M6/M19): a manual customer has no primary branch
+ * and the branch of the body is ignored. It needs customer.edit (any scope) and customer.view with
+ * scope `all` or `assigned` (the creator is assigned as the sale of the new customer under
+ * `assigned`); a `branch`-only or `own` view cannot see the new customer, so it is refused (403).
+ * The tenant is the caller's (RLS); the body's branch is ignored. */
 export const customerCreatable = (
   matrix: DocMatrix,
-  tenant: TenantKey,
+  _tenant: TenantKey,
   actor: ChatActor,
-  branchTenant: TenantKey,
-  loc: CustomerLoc,
-): boolean => branchTenant === tenant && recordBranchCovered(matrix, actor, loc, 'customer.edit');
+): boolean =>
+  grantsOf(matrix, actor, 'customer.edit').length > 0 &&
+  grantsOf(matrix, actor, 'customer.view').some((g) => g.scope === 'all' || g.scope === 'assigned');
 
 /** `permission` reaches every branch of `locs` through `all` or `branch` grants (§1). */
 const branchesReached = (

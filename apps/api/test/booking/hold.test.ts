@@ -243,7 +243,18 @@ it('converts a hold that was valid at creation when conversion moves inside mini
         sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
       )
     ).rows[0]!.now;
-    const startsAt = now + 125 * 60_000; // 5 min of slack over the 120 min lead: a loaded suite run may take over a minute here
+    // 5 min of slack over the 120 min lead: a loaded suite run may take over a minute here. The
+    // fixture opens 00:00-23:59 and the frame is 45 min, so a start from 22:00 local would run
+    // out of the hours near midnight (SLOT_UNAVAILABLE, time-of-day flake): it moves 12 hours on.
+    const plain = now + 125 * 60_000;
+    const localHour = Number(
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        hour: '2-digit',
+        hourCycle: 'h23',
+      }).format(new Date(plain)),
+    );
+    const startsAt = localHour >= 22 ? plain + 12 * 3_600_000 : plain;
     await tx.execute(sql`UPDATE branch_booking_settings SET min_lead_minutes=120
       WHERE branch_id=${base.branchId}`);
     return { ...base, startsAt };

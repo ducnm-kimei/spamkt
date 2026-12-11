@@ -44,7 +44,6 @@ import {
   clinicalRecordAccess,
   consentReadable,
   CUSTOMER_COLUMNS,
-  type CustomerLoc,
   type CustomerPermission,
   customerCreatable,
   customerEditable,
@@ -894,19 +893,46 @@ const customerCount = async (w: CustomerWorld) =>
     .map((r) => r[0]!.n)
     .join('/');
 
-/** POST /customers: every actor x the primary branch of the body (Q.1 and Q.3 of tenant A, Q.1 of
- * tenant B = foreignBody). A refusal creates no customer in either tenant. */
+/** POST /customers (S15-06, ADR 0003 M6/M19): every actor creates `{ fullName }`. 403 without
+ * customer.edit, 403 with edit but a `branch`-only (or `own`) view, 201 with view `all` or
+ * `assigned`. The branch of the body is ignored (the owner naming tenant B's branch still gets 201
+ * and tenant B gains nothing). A refusal creates no customer in either tenant. */
 async function createCases(row: Row, spec: CustomerWriteSpec, w: CustomerWorld): Promise<string[]> {
   const bad: string[] = [];
-  const places: { tenant: TenantKey; loc: CustomerLoc }[] = [
-    { tenant: 'a', loc: 'q1' },
-    { tenant: 'a', loc: 'q3' },
-    { tenant: 'b', loc: 'q1' },
-  ];
-  const branchIdOf = (p: { tenant: TenantKey; loc: CustomerLoc }) => tenantOf(w, p.tenant)[p.loc];
-  // The reference 404: the owner names tenant B's branch.
+  for (const actor of w.cw.actors) {
+    const token = await tokenOf(w.cw.a, actor.userId);
+    const creatable = customerCreatable(matrix, 'a', actor);
+    const want = creatable ? writeOk(row, spec) : DENIED;
+    const before = await customerCount(w);
+    const out = await callRoute(server, row, w.cw.a.host, token, undefined, {
+      fullName: 'Khach Thu',
+    });
+    const kind = writeDenied(matrix, spec, actor)
+      ? '403 no edit'
+      : creatable
+        ? 'ok'
+        : '403 view scope';
+    check(
+      bad,
+      { route: row.route, who: actor.key, cust: '-', case: kind } as Cell,
+      want,
+      out,
+      true,
+    );
+    writeLeaks(bad, `${row.route} ${actor.key}`, out, w);
+    if (!isOk(out)) {
+      if ((await customerCount(w)) !== before)
+        bad.push(`${row.route} ${actor.key}: a refused call created a customer`);
+      refusedChecked.set('create', (refusedChecked.get('create') ?? 0) + 1);
+    }
+  }
+  // Tenant isolation: a branch id of tenant B in the body is ignored, never a cross-tenant write.
   const owner = w.cw.actors.find((x) => x.key === 'owner')!;
-  const ref = await callRoute(
+  const beforeB = await inTenantOf<{ n: number }>(
+    w.cw.b.tenantId,
+    sql`SELECT count(*)::int AS n FROM customers`,
+  );
+  const foreign = await callRoute(
     server,
     row,
     w.cw.a.host,
@@ -914,34 +940,18 @@ async function createCases(row: Row, spec: CustomerWriteSpec, w: CustomerWorld):
     undefined,
     { fullName: 'Khach Thu', primaryBranchId: w.cw.b.q1 },
   );
-  if (ref.status !== 404) throw new Error(`BASELINE_NOT_404 ${row.route} ${ref.status}`);
-  baseline404.set(row.route, bodyOf404(ref.text));
-  for (const actor of w.cw.actors) {
-    const token = await tokenOf(w.cw.a, actor.userId);
-    const denied = writeDenied(matrix, spec, actor);
-    for (const place of denied ? [places[0]!] : places) {
-      const want = denied
-        ? DENIED
-        : customerCreatable(matrix, 'a', actor, place.tenant, place.loc)
-          ? writeOk(row, spec)
-          : NOT_FOUND;
-      const before = await customerCount(w);
-      const out = await callRoute(server, row, w.cw.a.host, token, undefined, {
-        fullName: 'Khach Thu',
-        primaryBranchId: branchIdOf(place),
-      });
-      const at = denied ? '-' : `${place.tenant}-${place.loc}`;
-      const cell = { route: row.route, who: actor.key, cust: at };
-      const kind = want.status === 403 ? '403' : want.status === 404 ? '404 branch' : 'ok';
-      check(bad, { ...cell, case: kind } as Cell, want, out, true);
-      writeLeaks(bad, `${row.route} ${actor.key} ${at}`, out, w);
-      if (!isOk(out)) {
-        if ((await customerCount(w)) !== before)
-          bad.push(`${row.route} ${actor.key} ${at}: a refused call created a customer`);
-        refusedChecked.set('create', (refusedChecked.get('create') ?? 0) + 1);
-      }
-    }
-  }
+  check(
+    bad,
+    { route: row.route, who: 'owner', cust: 'b-q1 ignored', case: 'ok' } as Cell,
+    writeOk(row, spec),
+    foreign,
+    true,
+  );
+  const afterB = await inTenantOf<{ n: number }>(
+    w.cw.b.tenantId,
+    sql`SELECT count(*)::int AS n FROM customers`,
+  );
+  if (afterB[0]!.n !== beforeB[0]!.n) bad.push(`${row.route}: a customer was created in tenant B`);
   return bad;
 }
 
@@ -1185,7 +1195,7 @@ describe('customer and skin/health writes (S3-20d)', () => {
     if (reply.status !== 200) throw new Error(`FIXTURE_CONSENT_VERSION ${reply.status}`);
   }, 60_000);
 
-  it('POST /customers: 403 without customer.edit, 201 at a covered branch, 404 elsewhere and in tenant B', async () => {
+  it('POST /customers: 403 without customer.edit or without an all/assigned view, 201 otherwise, the branch id is ignored', async () => {
     const row = writeRows.find((r) => r.route === 'POST /customers');
     expect(row).toBeDefined();
     expect(await createCases(row!, writeSpecOf(row!), world)).toEqual([]);

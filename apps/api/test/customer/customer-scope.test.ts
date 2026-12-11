@@ -52,7 +52,7 @@ const ids = (a: CustomerAccess) => idsIn(tenant, a);
 async function serviceAt(tx: Tx, tenantId: string, branchIds: readonly string[]) {
   const id = uuidv7();
   await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
-    VALUES (${id}, ${tenantId}, 'Treatment', 30, 0)`);
+    VALUES (${id}, ${tenantId}, ${`Treatment ${id}`}, 30, 0)`);
   await tx
     .insert(schema.branchServices)
     .values(branchIds.map((branchId) => ({ tenantId, branchId, serviceId: id })));
@@ -267,9 +267,11 @@ describe('M6 membership', () => {
         sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES (${m6}, ${k.assigned}, ${user}, 'sale')`,
       );
     });
-    // Another tenant: a customer with an appointment at a branch carrying B's id there.
+    // Another tenant: a customer with an appointment at a branch of its own (branch ids are
+    // globally unique, so B's id cannot be reused there).
     await withTenant(other, async (tx) => {
-      await tx.insert(schema.branches).values({ id: b, tenantId: other, name: 'B' });
+      const ob = uuidv7();
+      await tx.insert(schema.branches).values({ id: ob, tenantId: other, name: 'B' });
       await tx.insert(schema.users).values({
         id: otherUser,
         tenantId: other,
@@ -279,9 +281,9 @@ describe('M6 membership', () => {
       });
       await tx
         .insert(schema.customers)
-        .values({ id: foreign, tenantId: other, primaryBranchId: b, source: 'manual' as const });
-      const service = await serviceAt(tx, other, [b]);
-      await appointmentAt(tx, { tenantId: other, service, createdBy: otherUser }, foreign, b);
+        .values({ id: foreign, tenantId: other, primaryBranchId: ob, source: 'manual' as const });
+      const service = await serviceAt(tx, other, [ob]);
+      await appointmentAt(tx, { tenantId: other, service, createdBy: otherUser }, foreign, ob);
     });
   });
 

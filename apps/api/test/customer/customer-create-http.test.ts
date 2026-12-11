@@ -8,11 +8,10 @@
 // create rolled back. Audit customer.created with flags only; no phone or name in audit_logs,
 // outbox payloads or the API log.
 import { customerDetailSchema, customerListSchema, maskPhone } from '@spamkt/shared';
-import { eq, type SQL, sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import { randomInt } from 'node:crypto';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { channelAccounts } from '../../src/db/schema/index.js';
 import { findOrCreateCustomer } from '../../src/modules/chat/inbound/thread.repository.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
@@ -305,12 +304,23 @@ describe('a Zalo-ingested customer (S15-06, ADR 0003 M6/M19)', () => {
   /** The ingest seam: the new uid's customer on the branch's account plus its conversation. */
   const ingest = (branchId: string) =>
     withTenant(w.ta, async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(channelAccounts)
-        .where(eq(channelAccounts.branchId, branchId))
-        .limit(1);
-      const account = { ...row!, statusOrderAt: new Date() };
+      // Explicit columns: spa_app has no grant on every channel_accounts column (select * is 42501),
+      // the same list as the ingest lockAccount.
+      const { rows } = await tx.execute<{
+        id: string;
+        tenantId: string;
+        branchId: string;
+        kind: 'zalo_personal';
+        lifecycle: 'active';
+        sessionState: 'connected';
+        statusReason: null;
+        statusChangedAt: Date;
+        selfUid: string | null;
+      }>(sql`SELECT id, tenant_id AS "tenantId", branch_id AS "branchId", kind, lifecycle,
+          session_state AS "sessionState", status_reason AS "statusReason",
+          status_changed_at AS "statusChangedAt", self_uid AS "selfUid"
+        FROM channel_accounts WHERE branch_id = ${branchId} LIMIT 1`);
+      const account = { ...rows[0]!, statusOrderAt: new Date() };
       const uid = `zuid${uuidv7().replaceAll('-', '')}`;
       const customerId = await findOrCreateCustomer(tx, account, uid, null);
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,

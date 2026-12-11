@@ -269,6 +269,13 @@ it('enrolls a zalo customer created through the FakeChannel core ingest harness'
     );
     expect(customers).toHaveLength(1);
     const id = customers[0]!.id;
+    // Ingest stores no primary branch (S15-06, ADR 0003 M19), but the new_customer trigger still
+    // filters by it: S15-08 moves the trigger to conversation membership.
+    await withTenant(t.tenant, (tx) =>
+      tx.execute(
+        sql`UPDATE customers SET primary_branch_id = ${t.branch}::uuid WHERE id = ${id}::uuid`,
+      ),
+    );
     const [event] = await eventsFor(t.tenant, id);
     expect(event?.payload).toEqual({ customerId: id, source: 'zalo' });
     await customerCreatedSubscription.handle({

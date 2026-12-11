@@ -18,7 +18,7 @@ type FixtureContext = { tenantId: string; creatorId: string; branchIds: string[]
 async function serviceAt(tx: Tx, tenantId: string, branchIds: Iterable<string>) {
   const service = uuidv7();
   await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
-    VALUES (${service}, ${tenantId}, 'Treatment', 30, 0)`);
+    VALUES (${service}, ${tenantId}, ${`Treatment ${service}`}, 30, 0)`);
   for (const branchId of new Set(branchIds))
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
       VALUES (${tenantId}, ${branchId}, ${service})`);
