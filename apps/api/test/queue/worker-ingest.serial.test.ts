@@ -44,6 +44,8 @@ it.each([false, true])(
       NODE_ENV: 'test',
       APP_ROLE: 'worker',
       LOG_LEVEL: 'debug',
+      // Shutdown order is under test, not the inline profile wait (S15-09).
+      ZALO_PROFILE_INLINE_WAIT_MS: '0',
     });
     const app = await createWorker(config, createLogger('debug', h.destination), {
       registrations: [],

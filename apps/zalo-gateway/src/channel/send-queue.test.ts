@@ -1632,11 +1632,11 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const { channel, fake, advance } = await setup({
       quota: { initial: { sends: [], bulk: [], lookups: [], profiles } },
     });
-    const refused = channel.profile('u1');
+    const refused = rejection(channel.profile('u1'));
     const found = channel.lookup('0901');
     await advance(GAP);
     await expect(found).resolves.toBe('uid-0901');
-    expect((await rejection(refused)).code).toBe('rate_limited');
+    expect((await refused).code).toBe('rate_limited');
     expect(fake.profileArgs).toEqual([]);
   });
 
@@ -1668,9 +1668,9 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
   it('turns an SDK error into failed, never its text (it may quote the phone)', async () => {
     const { channel, fake, advance } = await setup();
     fake.profileBehaviour = () => Promise.reject(new Error('user 0912345678 not found'));
-    const found = channel.profile('u1');
+    const found = rejection(channel.profile('u1'));
     await advance(1);
-    const err = await rejection(found);
+    const err = await found;
     expect(err.code).toBe('failed');
     expect(err.message).not.toContain('0912345678');
     expect(JSON.stringify(err)).not.toContain('0912345678');
@@ -1681,9 +1681,9 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const reserve = vi.fn();
     const { channel, fake, advance } = await setup({ quota: { reserve } });
     fake.connected = false;
-    const found = channel.profile('u1');
+    const found = rejection(channel.profile('u1'));
     await advance(1);
-    expect((await rejection(found)).code).toBe('not_connected');
+    expect((await found).code).toBe('not_connected');
     expect(fake.profileArgs).toEqual([]);
     expect(reserve).not.toHaveBeenCalled();
     expect(channel.quota().profiles).toEqual([]);
