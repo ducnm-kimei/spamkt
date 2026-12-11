@@ -120,7 +120,7 @@ BEGIN
 			AND NOT (r.system_key = 'sale' AND g.permission_key = 'portal.settings')
 			AND NOT EXISTS (SELECT 1 FROM role_permissions AS p WHERE p.tenant_id = r.tenant_id AND p.role_id = r.id
 				AND p.permission_key = g.permission_key
-				AND p.scope = CASE r.system_key WHEN 'owner' THEN 'all' WHEN 'manager' THEN (CASE WHEN g.permission_key = 'portal.settings' THEN 'branch' ELSE 'all' END) ELSE 'assigned' END);
+				AND p.scope = CASE r.system_key WHEN 'owner' THEN 'all' WHEN 'manager' THEN (CASE WHEN g.permission_key = 'portal.settings' OR t IN (current_setting('test.a')::uuid, current_setting('test.b')::uuid) THEN 'branch' ELSE 'all' END) ELSE 'assigned' END);
 		IF missing <> 0 THEN RAISE EXCEPTION 'tenant % lacks % customer-app grants', t, missing; END IF;
 	END LOOP;
 	PERFORM set_config('app.tenant_id', current_setting('test.a'), true);

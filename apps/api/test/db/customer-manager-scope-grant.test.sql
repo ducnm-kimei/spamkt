@@ -90,7 +90,7 @@ END $revisions$;
 
 SELECT :'backfill' \gexec
 
-CREATE FUNCTION pg_temp.grants_of(label text) RETURNS text LANGUAGE plpgsql AS $fn$
+CREATE FUNCTION public.s1506_grants_of(label text) RETURNS text LANGUAGE plpgsql AS $fn$
 DECLARE
 	got text;
 BEGIN
@@ -101,7 +101,7 @@ BEGIN
 	RETURN got;
 END $fn$;
 
-CREATE FUNCTION pg_temp.expected_grants(label text) RETURNS text LANGUAGE sql AS $fn$
+CREATE FUNCTION public.s1506_expected_grants(label text) RETURNS text LANGUAGE sql AS $fn$
 	SELECT CASE label
 		WHEN 'a' THEN 'Quản lý phụ:customer.view=branch,doctor:customer.view=all,'
 			'manager:channel.connect=branch,manager:customer.clinical.note=all,manager:customer.clinical.view=all,'
@@ -127,8 +127,8 @@ BEGIN
 		RAISE EXCEPTION 'tenant context was not restored';
 	END IF;
 	FOREACH label IN ARRAY ARRAY['a', 'b', 'c'] LOOP
-		got := pg_temp.grants_of(label);
-		IF got IS DISTINCT FROM pg_temp.expected_grants(label) THEN
+		got := public.s1506_grants_of(label);
+		IF got IS DISTINCT FROM public.s1506_expected_grants(label) THEN
 			RAISE EXCEPTION 'tenant % grants after run 1: %', label, got;
 		END IF;
 		SELECT revision INTO rev FROM rbac_revisions;
@@ -179,8 +179,8 @@ BEGIN
 		RAISE EXCEPTION 'tenant context was not restored';
 	END IF;
 	FOREACH label IN ARRAY ARRAY['a', 'b', 'c'] LOOP
-		got := pg_temp.grants_of(label);
-		IF got IS DISTINCT FROM pg_temp.expected_grants(label) THEN
+		got := public.s1506_grants_of(label);
+		IF got IS DISTINCT FROM public.s1506_expected_grants(label) THEN
 			RAISE EXCEPTION 'tenant % grants after run 2: %', label, got;
 		END IF;
 		IF (SELECT count(*) FROM role_permissions) <> current_setting('test.count_' || label)::bigint THEN
