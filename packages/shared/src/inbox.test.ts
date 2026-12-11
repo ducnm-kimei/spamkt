@@ -57,8 +57,6 @@ const detail = {
   customer: {
     id,
     displayName: 'Lan',
-    primaryBranchId: id,
-    primaryBranchName: 'Q1',
     phone: null,
     optedOut: false,
   },
@@ -187,16 +185,27 @@ describe('inbox schemas', () => {
     );
   });
 
-  it('detail customer may have no primary branch (S15-06d, ADR 0003 M19)', () => {
-    const noBranch = {
-      ...detail,
-      customer: { ...detail.customer, primaryBranchId: null, primaryBranchName: null },
-    };
-    expect(conversationDetailSchema.safeParse(noBranch).success).toBe(true);
+  it('parses the customer panel without branch fields (S15-07c, ADR 0003 M19)', () => {
+    expect(conversationDetailSchema.parse(detail).customer).toEqual({
+      id,
+      displayName: 'Lan',
+      phone: null,
+      optedOut: false,
+    });
+  });
+
+  it.each([
+    { primaryBranchId: id },
+    { primaryBranchName: 'Q1' },
+    { primaryBranchId: null },
+    { primaryBranchName: null },
+    { primaryBranchId: id, primaryBranchName: 'Q1' },
+    { primaryBranchId: null, primaryBranchName: null },
+  ])('rejects stale customer panel branch fields %j', (fields) => {
     expect(
       conversationDetailSchema.safeParse({
         ...detail,
-        customer: { ...detail.customer, primaryBranchId: 'x' },
+        customer: { ...detail.customer, ...fields },
       }).success,
     ).toBe(false);
   });

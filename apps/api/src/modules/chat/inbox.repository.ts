@@ -9,7 +9,7 @@ import {
   UNREAD_COUNT_CAP,
 } from '@spamkt/shared';
 import { and, desc, eq, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
-import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
   branches,
@@ -234,10 +234,8 @@ export async function listConversations(
   const nextCursor = more ? encodeInboxCursor(last.cursorAt, last.id) : null;
   return { rows: page.map(rowOf), nextCursor };
 }
-const primaryBranch = alias(branches, 'primary_branch');
 // Sending answers 409 CHANNEL_ACCOUNT_REMOVED for such an account (send/outbound.repository.ts).
 const accountRemoved = sql<boolean>`${channelAccounts.lifecycle} = 'removed'`;
-const primaryBranchJoin = sameTenant(primaryBranch, customers.primaryBranchId, customers.tenantId);
 
 /** Same scope as the list (no tab filter); out of scope, another tenant's or malformed: 404.
  * `send` (the caller's verified chat.send Scope) and `queueReach` (queueReachOf, S3-06a) only
@@ -272,8 +270,6 @@ export async function findConversationDetail(
       canViewRecalled: canViewRecalled.mapWith(Boolean),
       channelAccountDisplayName: channelAccounts.displayName,
       channelAccountRemoved: accountRemoved.mapWith(Boolean),
-      customerPrimaryBranchId: customers.primaryBranchId,
-      customerPrimaryBranchName: primaryBranch.name,
       // S6-06d: boolean only; opt-out is per customer lineage, tenant-wide.
       customerOptedOut: sql<boolean>`EXISTS (SELECT 1 FROM opt_outs o
         WHERE o.tenant_id = ${conversations.tenantId} AND o.status = 'opted_out'
@@ -292,16 +288,12 @@ export async function findConversationDetail(
     .innerJoin(branches, sameTenant(branches, conversations.branchId))
     .innerJoin(channelAccounts, sameTenant(channelAccounts, conversations.channelAccountId))
     .leftJoin(customers, sameTenant(customers, conversations.customerId))
-    .leftJoin(primaryBranch, primaryBranchJoin)
     .leftJoin(conversationReads, readJoin(access.userId))
     .where(and(eq(conversations.id, id), conversationScopeWhere(access)))
     .limit(1);
   const r = foundInScope(rows);
-  const { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName } = r;
   const extra = {
-    channelAccountDisplayName,
-    customerPrimaryBranchId,
-    customerPrimaryBranchName,
+    channelAccountDisplayName: r.channelAccountDisplayName,
     customerOptedOut: r.customerOptedOut,
   };
   const flags = {

@@ -464,11 +464,10 @@ describe('phone flag and detail', () => {
     );
     expect(d).toMatchObject({
       id: c.c1.id,
+      customerId: c.c1.customerId,
       name: 'Lan',
       phone: '+84911111111',
       phoneFull: true,
-      customerPrimaryBranchId: A.q1,
-      customerPrimaryBranchName: `Branch ${A.q1}`,
       customerOptedOut: false,
       branchName: `Branch ${A.q1}`,
       channelAccountId: A.ca1,
@@ -485,13 +484,46 @@ describe('phone flag and detail', () => {
     expect(group).toMatchObject({
       name: 'Nhóm Q1',
       customerId: null,
-      customerPrimaryBranchId: null,
-      customerPrimaryBranchName: null,
       customerOptedOut: false,
       phone: null,
       phoneFull: false,
     });
+    for (const row of [d, group]) {
+      expect(row).not.toHaveProperty('customerPrimaryBranchId');
+      expect(row).not.toHaveProperty('customerPrimaryBranchName');
+    }
   });
+
+  it.each(['without a branch', 'merged'] as const)(
+    'keeps the conversation customer when its profile is %s',
+    async (state) => {
+      const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));
+      const rollback = new Error('rollback');
+      await expect(
+        withTenant(A.tenantId, async (tx) => {
+          await tx
+            .update(customers)
+            .set(
+              state === 'merged'
+                ? { mergedIntoId: c.c2.customerId!, mergedAt: new Date() }
+                : { primaryBranchId: null },
+            )
+            .where(sql`${customers.id} = ${c.c1.customerId}`);
+          const detail = await findConversationDetail(tx, owner, undefined, c.c1.id, undefined);
+          expect(detail).toMatchObject({
+            id: c.c1.id,
+            customerId: c.c1.customerId,
+            name: 'Lan',
+            branchId: A.q1,
+            branchName: `Branch ${A.q1}`,
+          });
+          expect(detail).not.toHaveProperty('customerPrimaryBranchId');
+          expect(detail).not.toHaveProperty('customerPrimaryBranchName');
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    },
+  );
 
   it('detail flags customerOptedOut for a direct and a merged-profile opt-out', async () => {
     const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));

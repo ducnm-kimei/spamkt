@@ -5324,9 +5324,6 @@ export interface components {
       optedOut: boolean;
       /** @description E.164 with customer.phone.full (audited), otherwise masked. */
       phone: string | null;
-      /** Format: uuid */
-      primaryBranchId: string | null;
-      primaryBranchName: string | null;
     };
     ConversationDayTimelineItemDto: {
       /**

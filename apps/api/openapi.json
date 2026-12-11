@@ -3690,26 +3690,9 @@
             "nullable": true,
             "pattern": "^(\\+[1-9][0-9]{6,14}|0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$",
             "type": "string"
-          },
-          "primaryBranchId": {
-            "format": "uuid",
-            "nullable": true,
-            "type": "string"
-          },
-          "primaryBranchName": {
-            "minLength": 1,
-            "nullable": true,
-            "type": "string"
           }
         },
-        "required": [
-          "id",
-          "displayName",
-          "primaryBranchId",
-          "primaryBranchName",
-          "phone",
-          "optedOut"
-        ],
+        "required": ["id", "displayName", "phone", "optedOut"],
         "type": "object"
       },
       "ConversationDayTimelineItemDto": {
