@@ -57,13 +57,15 @@ export function createCustomerCreatedSubscription(
       // The schema already excludes imports; defend direct callers too. The DB source wins below.
       if (String(data.source) === 'import') return;
       const campaigns = await withTenant(tenantId, async (tx) => {
-        const customer = await tx.execute<{ branchId: string | null }>(sql`
-          SELECT primary_branch_id::text AS "branchId" FROM customers WHERE id = ${data.customerId}::uuid`);
-        const branchId = customer.rows[0]?.branchId;
-        if (branchId === undefined || branchId === null) return [];
-        const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id FROM campaigns
-          WHERE status = 'running' AND kind IN ('event', 'drip')
-            AND trigger->>'type' = 'new_customer' AND branch_id = ${branchId}::uuid`);
+        const { rows } = await tx.execute<{
+          id: string;
+        }>(sql`SELECT c.id::text AS id FROM campaigns c
+          WHERE c.status = 'running' AND c.kind IN ('event', 'drip')
+            AND c.trigger->>'type' = 'new_customer'
+            AND EXISTS (SELECT 1 FROM campaign_channel_accounts s JOIN conversations cv
+              ON cv.tenant_id = s.tenant_id AND cv.channel_account_id = s.channel_account_id
+              WHERE s.tenant_id = c.tenant_id AND s.campaign_id = c.id
+                AND cv.customer_id = ${data.customerId}::uuid AND cv.thread_type = 'user')`);
         return rows.map(({ id }) => id);
       });
       const results = await Promise.allSettled(

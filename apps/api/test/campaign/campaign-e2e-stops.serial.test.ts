@@ -129,9 +129,7 @@ async function q3Campaign() {
     WHERE user_id = ${w.creator.userId}::uuid AND branch_id = ${w.branchQ1}::uuid
     RETURNING user_id::text AS "userId", branch_id::text AS "branchId"`);
   expect(granted).toEqual([{ userId: creator.userId, branchId: w.branchQ3 }]);
-  const customers = await w.addCustomers('otherAccount', EXPECTED.suspension.recipientsPerAccount);
-  await w.rows(sql`UPDATE customers SET primary_branch_id = ${w.branchQ3}::uuid
-    WHERE id = ANY(${sql.param(customers.map((c) => c.id))}::uuid[])`);
+  await w.addCustomers('otherAccount', EXPECTED.suspension.recipientsPerAccount);
   const segment = await apiCall('POST', '/segments', {
     name: 'Khách Quận 3',
     branchId: w.branchQ3,

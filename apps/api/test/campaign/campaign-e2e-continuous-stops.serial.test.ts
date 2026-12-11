@@ -9,6 +9,7 @@ import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import {
   at,
   buildCampaignE2eWorld,
+  linkCustomerToCampaignAccount,
   startHarness,
   stopHarness,
   type CampaignE2eHarness,
@@ -127,16 +128,7 @@ it(
     });
     expect(created.status, created.text).toBe(201);
     const customerId = JSON.parse(created.text).id as string;
-    // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
-    // until S15-08, so the fixture places the customer at the campaign's branch.
-    await w.rows(
-      sql`UPDATE customers SET primary_branch_id = ${w.branchQ1}::uuid WHERE id = ${customerId}::uuid`,
-    );
-    await w.rows(sql`INSERT INTO conversations
-      (id, tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id,
-       status, status_at, last_message_at)
-      VALUES (gen_random_uuid(), ${w.tenant}, ${w.branchQ1}, ${w.account}, ${customerId}, 'user',
-        ${`thread-${customerId}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+    await linkCustomerToCampaignAccount(w.tenant, customerId, w.account);
     const events = await w.rows<{ id: string; payload: unknown }>(sql`SELECT id::text AS id, payload
       FROM outbox_events WHERE event_type = 'customer.created' AND payload->>'customerId' = ${customerId}`);
     await customerCreatedSubscription.handle({
@@ -182,16 +174,7 @@ it(
       });
       expect(customer.status, customer.text).toBe(201);
       const id = JSON.parse(customer.text).id as string;
-      // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
-      // until S15-08, so the fixture places the customer at the campaign's branch.
-      await w.rows(
-        sql`UPDATE customers SET primary_branch_id = ${w.branchQ1}::uuid WHERE id = ${id}::uuid`,
-      );
-      await w.rows(sql`INSERT INTO conversations
-        (id, tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id,
-         status, status_at, last_message_at)
-        VALUES (gen_random_uuid(), ${w.tenant}, ${w.branchQ1}, ${w.account}, ${id}, 'user',
-          ${`thread-${id}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+      await linkCustomerToCampaignAccount(w.tenant, id, w.account);
       const events = await w.rows<{
         id: string;
         payload: unknown;
@@ -238,8 +221,6 @@ it(
     const q1 = await w.approvedCampaign(`S7SWEEP-Q1-${uuidv7()}`);
     const q3 = uuidv7();
     const q3Customers = await w.addCustomers('otherAccount', 2);
-    await w.rows(sql`UPDATE customers SET primary_branch_id = ${w.branchQ3}::uuid
-      WHERE id = ANY(${sql.param(q3Customers.map((customer) => customer.id))}::uuid[])`);
     const segment = await w.call(w.owner, 'POST', '/segments', {
       name: canary('q3-segment'),
       branchId: w.branchQ3,

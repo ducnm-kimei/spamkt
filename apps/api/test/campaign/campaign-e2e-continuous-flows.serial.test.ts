@@ -21,6 +21,7 @@ import type { JobRunner } from '../../src/platform/queue/index.js';
 import {
   at,
   buildCampaignE2eWorld,
+  linkCustomerToCampaignAccount,
   startHarness,
   stopHarness,
   type CampaignE2eHarness,
@@ -103,17 +104,8 @@ async function customer(branchId = w.branchQ1, name = canary('customer')) {
   });
   expect(reply.status, reply.text).toBe(201);
   const id = customerDetailSchema.parse(JSON.parse(reply.text)).id;
-  // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); new_customer still reads it
-  // until S15-08, so the fixture places the customer at the campaign's branch.
-  await w.rows(
-    sql`UPDATE customers SET primary_branch_id = ${branchId}::uuid WHERE id = ${id}::uuid`,
-  );
   const account = branchId === w.branchQ3 ? w.accountQ3 : w.account;
-  await w.rows(sql`INSERT INTO conversations
-    (id, tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id,
-     status, status_at, last_message_at)
-    VALUES (gen_random_uuid(), ${w.tenant}, ${branchId}, ${account}, ${id}, 'user',
-      ${`thread-${id}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
+  await linkCustomerToCampaignAccount(w.tenant, id, account);
   return id;
 }
 
@@ -438,6 +430,7 @@ it(
       );
       expect(importedCustomer.rows).toHaveLength(1);
       const importedId = importedCustomer.rows[0]!.id;
+      await linkCustomerToCampaignAccount(imported.ta, importedId, importedAccount);
       const enrolledIds = async () =>
         (
           await withTenant(imported.ta, (tx) =>
@@ -446,12 +439,13 @@ it(
           )
         ).rows.map((row) => row.id);
       expect(await enrolledIds()).not.toContain(importedId);
-      // Positive control: a manually created customer in the same branch is enrolled by the same scan.
+      // Positive control: the same scan enrolls a manual customer reachable on this campaign account.
       const manualId = uuidv7();
       await withTenant(imported.ta, (tx) =>
-        tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-          VALUES (${manualId}, ${imported.ta}, ${imported.B}, 'manual', ${canary('manual-customer')})`),
+        tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+          VALUES (${manualId}, ${imported.ta}, 'manual', ${canary('manual-customer')})`),
       );
+      await linkCustomerToCampaignAccount(imported.ta, manualId, importedAccount);
       await runImportedTicks();
       const enrolled = await enrolledIds();
       expect(enrolled).toContain(manualId);
@@ -601,8 +595,8 @@ it(
     });
     const customers = Array.from({ length: 1000 }, () => uuidv7());
     await w.rows(sql`WITH people AS (
-      INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      SELECT id, ${w.tenant}, ${w.branchQ1}, 'manual', ${canary('reactivation-customer')}
+      INSERT INTO customers (id, tenant_id, source, full_name)
+      SELECT id, ${w.tenant}, 'manual', ${canary('reactivation-customer')}
       FROM unnest(${sql.param(customers)}::uuid[]) AS ids(id) RETURNING id
     ) INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
       thread_type, thread_id, status, status_at, last_message_at)
