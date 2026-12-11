@@ -175,3 +175,45 @@ Mobile gộp danh sách và bảng sức khỏe thành thẻ theo cơ sở. Qué
 | Quản lý (`channel.view` `branch`) | chỉ cơ sở được gán, bảng sức khỏe (không phần danh sách có nút) | không có nút; gọi API thao tác → 403 |
 | Role khác (không `channel.view`) | không có mục menu; mở URL → 403 "Bạn không có quyền xem trang này" | — |
 | Custom role | không bao giờ có `channel.connect` (không cấp được); có thể có `channel.view` nếu người tạo có | chỉ xem |
+
+## S15: danh sách Zalo theo cơ sở (Chủ sở hữu)
+
+Nguồn: (ADR 0003; story US-CH-08, US-CH-09, US-CH-10; task S15-03, S15-11). Câu "Mỗi cơ sở có một tài khoản." trong dải đầu trang và khung "Desktop theo demo" ở trên đúng tới S15-11; từ S15-11 trang hiện thẻ theo từng Zalo như dưới đây.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│ Cài đặt  [Thông tin spa] [Cơ sở] [ Kết nối Zalo ] [Thông báo] [Giao diện]        │
+├──────────────────────────────────────────────────────────────────────────────────┤
+│ ⓘ Chủ sở hữu chọn Zalo cho từng cơ sở; nhiều cơ sở dùng chung được một Zalo. [1] │
+│ ⓘ Phải cho phép nhận tin nhắn từ người lạ trong cài đặt Zalo, nếu không          │
+│   khách mới nhắn sẽ không vào hộp chat.                                     [2]  │
+├──────────────────────────────────────────────────────────────────────────────────┤
+│ Danh sách Zalo theo cơ sở                                                   [3]  │
+│ Cơ sở              Spa Hoa Mai Q1   Spa Hoa Mai Q3   Mặc định             [4]    │
+│ Q.1 – Lê Lợi        [x]              [x]             (•) Q1   ( ) Q3             │
+│ Q.3 – Võ Văn Tần    [x]              [x]             ( ) Q1   (•) Q3             │
+│ Thủ Đức             [ ]              [x]                      (•) Q3             │
+│                                                                     [Lưu]        │
+└──────────────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────┬────────────────────────────────────────┐
+│ [Z]          ● Đã kết nối              │ [Z]          ● Đã kết nối              │
+│ Zalo: Spa Hoa Mai Q1                   │ Zalo: Spa Hoa Mai Q3                   │
+│ Dùng ở: Q.1, Q.3          [5]          │ Dùng ở: Q.1, Q.3, Thủ Đức              │
+│ ⓘ Cho phép tin từ người lạ             │ ⓘ Cho phép tin từ người lạ             │
+│ [Quét QR lại]          [Gỡ]            │ [Quét QR lại]          [Gỡ]            │
+└────────────────────────────────────────┴────────────────────────────────────────┘
+```
+
+1. Dải đầu trang thay câu "Mỗi cơ sở có một tài khoản." (A15).
+2. Lời nhắc người lạ (US-CH-10) ở đầu trang, trong hộp QR khi kết nối/quét lại và trên mỗi thẻ; chỉ là chữ, không gọi Zalo.
+3. Bảng cơ sở × Zalo: cột là các Zalo `active` của spa, ô tick = cơ sở được dùng Zalo đó; chỉ `channel.connect` `all` sửa (M9). Bỏ tick ô cuối cùng của một Zalo → "Zalo phải thuộc ít nhất một cơ sở." (409 `CHANNEL_ACCOUNT_NEEDS_BRANCH`).
+4. "Mặc định": mỗi hàng một radio, chỉ bật ở Zalo đã tick trong hàng (sai → 422). Lưu ghi audit `channel_account.branches_changed`; nhân viên của cơ sở bị bỏ khỏi danh sách mất hội thoại của Zalo đó từ request kế tiếp (M4, M5).
+5. Mỗi Zalo một thẻ, "Dùng ở:" liệt kê cơ sở. Quét cùng một Zalo ở cơ sở khác bị từ chối: "Zalo này đã được kết nối. Hãy thêm cơ sở vào danh sách ở bảng trên." (M2).
+
+### Biến thể theo quyền
+
+| Role | Thấy | Thao tác |
+| --- | --- | --- |
+| Chủ sở hữu (`channel.connect` `all`) | mọi Zalo, bảng cơ sở × Zalo, lời nhắc | sửa danh sách và Zalo mặc định, kết nối, quét QR lại, gỡ |
+| Quản lý (`channel.connect` `branch`, role hệ thống) | Zalo thuộc danh sách các cơ sở được gán; bảng cơ sở × Zalo chỉ đọc (không ô tick, không nút Lưu) | "Kết nối bằng QR" cho cơ sở mình, "Quét QR lại"; nút "Gỡ" ẩn với Zalo dùng chung (API → 403); sửa danh sách → 403 |
+| Sale | không có mục menu; mở URL → 403 "Bạn không có quyền xem trang này" | không |

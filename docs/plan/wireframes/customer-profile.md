@@ -161,7 +161,7 @@ S7 (US-CUS-14): bộ lọc thêm “Campaign”, mục “📣 Campaign · <tên
 | Người dùng | Thấy khách | Sửa | SĐT | Da/sức khỏe | Gộp |
 | --- | --- | --- | --- | --- | --- |
 | Chủ sở hữu | tất cả | có | che, bấm xem đầy đủ | xem + ghi | có |
-| Quản lý | cơ sở chính trong cơ sở được gán | có | che, bấm xem đầy đủ | xem + ghi | có (cả hai hồ sơ trong phạm vi) |
+| Quản lý | cơ sở chính trong cơ sở được gán (bỏ ở S15) | có | che, bấm xem đầy đủ | xem + ghi | có (cả hai hồ sơ trong phạm vi) |
 | Bác sỹ | tất cả | không (chỉ ghi chú chuyên môn) | che | xem + ghi | không |
 | Sale | khách mình phụ trách | khách mình | che | **thẻ không có nội dung** | chỉ khi phụ trách cả hai hồ sơ (`customer.edit` `assigned` phủ cả hai) |
 | KTV | khách mình phụ trách | không | che | xem + ghi chú buổi làm (khách mình) | không |
@@ -222,7 +222,7 @@ Story: US-CUS-12; mở từ Nhập khách, quyền `customer.import` phạm vi `
 └───────────────────────────────────────────────────────────────────┘
 ```
 
-18. File mẫu có cột nhận theo US-CUS-12; cơ sở chính từng dòng phải trong phạm vi. Tối đa 3 lần/ngày/tenant, một lần đang chạy/tenant, tổng khách theo hạn mức gói.
+18. File mẫu có cột nhận theo US-CUS-12; cơ sở chính từng dòng phải trong phạm vi (bỏ ở S15). Tối đa 3 lần/ngày/tenant, một lần đang chạy/tenant, tổng khách theo hạn mức gói.
 19. Lỗi dòng theo `permissions.md` §7.9: `name_required`, `phone_invalid`, `phone_exists`, `phone_duplicate_file`, `branch_invalid`, `birth_date_invalid`, `gender_invalid`, `tag_unknown`, `too_long`; bảng lỗi chỉ số dòng + mã đã dịch, SĐT xem trước luôn che. Trùng SĐT bỏ qua, không ghi đè/gộp; không dẫn tới hồ sơ ngoài phạm vi. Ghi chú cố định: “Khách nhập không nhận campaign Khách mới; chỉ nhận tin khi đã có chat Zalo”.
 20. Sau xác nhận chạy nền, hiển thị tiến độ rồi ba số kết quả; đóng/mở lại xem cùng lần nhập. “File gốc xóa sau 7 ngày” từ lúc tải lên; chỉ người tạo được xem lần nhập. Lỗi theo §7.9, hiện cạnh chọn file hoặc xác nhận, giữ lần nhập hiện tại:
 
@@ -264,3 +264,41 @@ Biến thể quyền/mobile cho hai hộp thoại: nút ẩn khi thiếu quyền
 | [Xác nhận nhập]                      |
 +--------------------------------------+
 ```
+
+## S15: hồ sơ không cơ sở chính, định danh theo Zalo, xung đột
+
+Nguồn: (ADR 0003; story US-CUS-15, US-CUS-16, US-CUS-17; task S15-07, S15-11, S15-14). Ô "Cơ sở chính" trong các khung ASCII ở trên đúng tới S15 (không sửa khung cũ). Tên và SĐT dưới đây là dữ liệu giả.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ ← Khách hàng                                                                 │
+│ Chị Lan  [Hồ sơ tạm] [1]   [Có thể trùng (1)] [2]             [Sửa] [Gộp]    │
+│ SĐT 09xx xxx 123  [Xem đầy đủ]    Nguồn: Zalo    Nhãn: Khách mới             │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────┬─────────────────────────────────────────┐
+│ Phụ trách                          [3]  │ Zalo                                [4] │
+│ Sale phụ trách: Mai                     │ Spa Hoa Mai Q1 · tên Zalo: Lan Ng.      │
+│ KTV/bác sỹ quen: —                      │ Spa Hoa Mai Q3 · tên Zalo: Lan          │
+│                                         │ [Mở hội thoại] ở từng dòng              │
+└─────────────────────────────────────────┴─────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Có thể trùng                                                            [2]  │
+│ Lan Nguyễn · SĐT 09xx xxx 123 · trùng SĐT              [Mở màn gộp]          │
+│ Chị Lan · trùng định danh Zalo           Cần hỗ trợ kỹ thuật để xử lý        │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+1. Nhãn "Hồ sơ tạm": hồ sơ hệ thống tạo khi khách nhắn lần đầu, chưa ai sửa; hồ sơ tạm sạch tự gộp vào hồ sơ trùng (M15).
+2. "Có thể trùng": chỉ hiện với người có `customer.edit` phủ cả hai hồ sơ; bấm mở danh sách xung đột. Trùng SĐT → màn gộp US-CUS-06; chỉ trùng định danh Zalo → "Cần hỗ trợ kỹ thuật để xử lý" (M16). Không ghi đè, không gộp ngầm.
+3. Khối "Phụ trách" bỏ dòng "Cơ sở chính" từ S15 (A7; M19); tạo khách mới không chọn cơ sở.
+4. Khối "Zalo": mỗi dòng một tài khoản Zalo của spa và tên Zalo khách trên tài khoản đó; không hiện `globalId` hay Zalo ID (M13). "Mở hội thoại" theo `chat.view`.
+
+### Biến thể theo quyền
+
+| Role | Thấy | Thao tác |
+| --- | --- | --- |
+| Chủ sở hữu | mọi khách; SĐT che, bấm xem đầy đủ; nhãn "Có thể trùng" | sửa, gộp, mở danh sách xung đột |
+| Quản lý | mọi khách của spa (A12); SĐT che, bấm xem đầy đủ; da/sức khỏe cần đồng ý, ghi log mỗi lần xem | sửa, gộp, mở danh sách xung đột; nhập/xuất vẫn tắt |
+| Bác sỹ | như hiện tại (`customer.view` `all`); SĐT che | không sửa hồ sơ; không thấy nhãn "Có thể trùng" |
+| Sale | khách mình phụ trách | sửa khách mình; "Có thể trùng" chỉ khi phụ trách cả hai hồ sơ |
+| KTV | khách mình phụ trách | không sửa; không thấy nhãn "Có thể trùng" |

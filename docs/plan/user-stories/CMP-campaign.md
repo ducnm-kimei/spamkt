@@ -1,6 +1,6 @@
 # CMP — Campaign chăm sóc
 
-Brief: §10 (loại campaign, các bước tạo, quy tắc bảo vệ, báo cáo), §3 (rủi ro khóa tài khoản), §6 (luồng gửi, ưu tiên chat tay), §7 (segment, khách trong CRM), §5 (`campaign.create`, `campaign.approve`), §13, §14 (hạn mức khách chưa kết bạn đo ở PoC) · Phase: 1 · Sprint: S6 (US-CMP-01…16: segment, broadcast, quy tắc bảo vệ, tự tạm dừng); S7 (US-CMP-17…28: theo sự kiện, drip, tái kích hoạt, lượt người nhận, lịch phát sinh qua link có mã campaign, báo cáo, xét lại ảnh/kết bạn sau PoC, cổng giai đoạn 4); import/export Excel thuộc CUS (US-CUS-12…14) · Trạng thái: nháp · Cập nhật: 2026-11-26
+Brief: §10 (loại campaign, các bước tạo, quy tắc bảo vệ, báo cáo), §3 (rủi ro khóa tài khoản), §6 (luồng gửi, ưu tiên chat tay), §7 (segment, khách trong CRM), §5 (`campaign.create`, `campaign.approve`), §13, §14 (hạn mức khách chưa kết bạn đo ở PoC) · Phase: 1 · Sprint: S6 (US-CMP-01…16: segment, broadcast, quy tắc bảo vệ, tự tạm dừng); S7 (US-CMP-17…28: theo sự kiện, drip, tái kích hoạt, lượt người nhận, lịch phát sinh qua link có mã campaign, báo cáo, xét lại ảnh/kết bạn sau PoC, cổng giai đoạn 4); S15 (US-CMP-29, US-CMP-30: chọn Zalo, khách toàn spa); import/export Excel thuộc CUS (US-CUS-12…14) · Trạng thái: nháp · Cập nhật: 2026-11-26
 
 Quy ước chung:
 - Quyền theo `permissions.md` §2: `campaign.create` (tạo/sửa nháp, gửi duyệt, tạm dừng, segment) và `campaign.approve` (duyệt/từ chối, tiếp tục sau khi tự tạm dừng); Chủ sở hữu `all`, Quản lý `branch`, role khác tắt. Không thêm quyền xem riêng: xem campaign cần một trong hai quyền phủ cơ sở của campaign. Điều kiện SQL phạm vi: `permissions.md` §7.6 (viết ở S6-01). Thiếu quyền → 403; campaign/segment ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
@@ -368,6 +368,33 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 - [ ] Tiêu chí qua cổng theo Q-68; kết luận "không bị hạn chế" là **chủ dự án xác nhận** trên thiết bị/tài khoản Zalo thật của spa pilot và ghi `OWNER-REPORT.md`, cook không tự kết luận.
 
 **Ưu tiên:** Must · **Ước lượng:** S
+
+## US-CMP-29: Campaign toàn spa, chọn Zalo
+
+**Là** Quản lý, **tôi muốn** tạo campaign tới khách toàn spa và chọn Zalo gửi, **để** chăm sóc cả khách đã nhắn vào Zalo dùng chung.
+
+**Tiêu chí nghiệm thu**
+- [ ] Campaign chọn một hoặc nhiều Zalo (M11).
+- [ ] Chủ sở hữu chọn được mọi Zalo; Quản lý chỉ chọn Zalo thuộc danh sách các cơ sở trong phạm vi `campaign.create` của mình (Q1 của ADR 0003, chờ chủ dự án) (M11).
+- [ ] Đối tượng = khách trong phạm vi `customer.view` của người tạo; Quản lý là toàn spa (A13).
+- [ ] Mỗi khách tối đa một lượt mỗi campaign, gửi qua hội thoại 1-1 gần nhất trên các Zalo đã chọn (A13; M11).
+- [ ] Khách không có hội thoại trên các Zalo đã chọn → bỏ qua với lý do `no_thread` (M11).
+- [ ] Giữ mọi quy tắc bảo vệ: khung giờ, tần suất tối đa, opt-out, bỏ khách đang chat hoặc vừa nhắn tay trong 24h, hạn mức theo từng Zalo, khách chưa kết bạn 3/giờ và 25/ngày, tự tạm dừng khi lỗi vượt ngưỡng (A16; bất biến 6).
+- [ ] Nhóm Zalo không là đích gửi (M11).
+
+**Ghi chú:** task S15-08; ADR 0003. Wireframe `campaigns.md` mục "S15: chọn Zalo cho campaign".
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CMP-30: Campaign khách mới không theo cơ sở chính
+
+**Là** Quản lý, **tôi muốn** campaign khách mới chạy theo Zalo khách nhắn, **để** khách mới của Zalo dùng chung cũng được chào.
+
+**Tiêu chí nghiệm thu**
+- [ ] Trigger `new_customer` nhận khách có hội thoại 1-1 trên một Zalo đã chọn của campaign, không xét cơ sở chính (M11, M19).
+- [ ] Hồ sơ tạm bị gộp vào hồ sơ khác → lượt tính theo hồ sơ giữ lại, không gửi trùng (M15).
+
+**Ghi chú:** task S15-08; ADR 0003.
+**Ưu tiên:** Should · **Ước lượng:** S
 
 ## Ngoài phạm vi S7
 
