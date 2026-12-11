@@ -1,9 +1,9 @@
 // S3-07b; US-INB-12; permissions.md §7.1 item 2g; erd.md internal_note_mentions, notifications;
 // CLAUDE.md invariants 2, 3, 7. Who may be mentioned in a note of one conversation, inside the
-// caller's withTenant (RLS hides other tenants): an active staff member with a role at the
-// conversation's branch or chain-wide (the SQL prefilter, as assignee-writes insertEligible),
-// whose OWN effective permissions, read in this transaction, reach the conversation through
-// findConversationInScope. Never inferred by hand, never the permission cache. A refused id is
+// caller's withTenant (RLS hides other tenants): an active staff member with a role chain-wide or
+// at a branch of the conversation's Zalo account list (S15-04b, ADR 0003 M5; the SQL prefilter, as
+// assignee-writes insertEligible), whose OWN effective permissions, read in this transaction,
+// reach the conversation through findConversationInScope. Never inferred by hand, never the permission cache. A refused id is
 // one 422 MENTION_NOT_ALLOWED whatever the reason (no leak of the conversation or of the user);
 // the caller's transaction rolls the note back. Notifications carry ids and codes only.
 import { CHAT_NOTE_ERROR_CODES, MENTIONABLE_MAX } from '@spamkt/shared';
@@ -11,6 +11,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
+import { staffAtAccountBranches } from '../../channel/channel-health.repository.js';
 import { loadEffectivePermissions } from '../../rbac/permissions.repository.js';
 import { conversationAccessOf, findConversationInScope } from '../conversation-scope.js';
 import { enqueueNotificationPush } from '../notifications/notifications.repository.js';
@@ -22,16 +23,15 @@ const likeEscaped = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 interface Target {
   readonly id: string;
-  readonly branchId: string;
 }
 type Staff = { userId: string; name: string };
 
-/** Active staff with a role at `branchId` or chain-wide, narrowed by `where`. */
-function eligibleStaffSql(branchId: string, where: SQL): SQL {
+/** Active staff with a role chain-wide or at a branch of the conversation's account list. */
+function eligibleStaffSql(conversationId: string, where: SQL): SQL {
+  const account = sql`(SELECT c.channel_account_id FROM conversations c
+    WHERE c.id = ${conversationId}::uuid)`;
   return sql`SELECT u.id::text AS "userId", u.full_name AS "name" FROM users u
-    WHERE u.status = 'active' AND ${where} AND EXISTS (SELECT 1 FROM user_branch_roles r
-      WHERE r.tenant_id = u.tenant_id AND r.user_id = u.id
-        AND (r.branch_id = ${branchId}::uuid OR r.branch_id IS NULL))
+    WHERE u.status = 'active' AND ${where} AND ${staffAtAccountBranches(sql`u.id`, account)}
     ORDER BY u.full_name, u.id LIMIT ${CANDIDATES}`;
 }
 
@@ -61,7 +61,7 @@ export async function listMentionable(
 ): Promise<Staff[]> {
   const name = q ? sql`u.full_name ILIKE '%' || ${likeEscaped(q)} || '%'` : sql`true`;
   const where = sql`u.id <> ${callerId}::uuid AND ${name}`;
-  const { rows } = await tx.execute<Staff>(eligibleStaffSql(target.branchId, where));
+  const { rows } = await tx.execute<Staff>(eligibleStaffSql(target.id, where));
   const found: Staff[] = [];
   for (const row of rows) {
     if (found.length === MENTIONABLE_MAX) break;
@@ -83,9 +83,7 @@ export async function saveMentions(
     userIds.map((id) => sql`${id}::uuid`),
     sql`, `,
   );
-  const { rows } = await tx.execute<Staff>(
-    eligibleStaffSql(target.branchId, sql`u.id IN (${listed})`),
-  );
+  const { rows } = await tx.execute<Staff>(eligibleStaffSql(target.id, sql`u.id IN (${listed})`));
   if (rows.length !== userIds.length) throw notAllowed();
   for (const userId of userIds) {
     if (!(await seesConversation(tx, userId, target.id))) throw notAllowed();

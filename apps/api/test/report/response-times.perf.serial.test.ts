@@ -145,8 +145,8 @@ describe('response time report over 3,000 conversations (10,000 with RESPONSE_PE
       const branch = await responseTimeReport(tx, accesses.branch!, range, 15);
       expect(all.totals.answered).toBeGreaterThan(0);
       expect(all.totals.overdueOpen).toBeGreaterThan(0);
-      expect(all.byBranch).toHaveLength(2);
-      expect(branch.byBranch.map((r) => r.branchId)).toEqual([q1]);
+      expect(all.byChannelAccount).toHaveLength(2);
+      expect(branch.byChannelAccount.map((r) => r.channelAccountId)).toEqual([ca1]);
       expect(branch.totals.answered).toBeLessThan(all.totals.answered);
 
       for (const [name, access] of Object.entries(accesses)) {

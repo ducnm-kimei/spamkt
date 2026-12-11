@@ -6,7 +6,7 @@ import { slaMinutesSchema } from './sla.ts';
 export const RESPONSE_REPORT_DEFAULT_DAYS = 7;
 export const RESPONSE_REPORT_MAX_DAYS = 92;
 export const RESPONSE_REPORT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
-export const RESPONSE_REPORT_MAX_ROWS = 200; // rows of byBranch, of byResponder
+export const RESPONSE_REPORT_MAX_ROWS = 200; // rows of byChannelAccount, of byResponder
 
 // A calendar day (YYYY-MM-DD) in RESPONSE_REPORT_TIME_ZONE. A requested day before 2000 is refused,
 // so the database never sees an out-of-range date (year 0000 passes the ISO pattern).
@@ -52,12 +52,15 @@ export const responseTimeReportSchema = z.strictObject({
   /** The tenant's threshold the report was computed with; null = SLA off. */
   slaMinutes: slaMinutesSchema.nullable(),
   totals: responseMetricsSchema,
-  /** Branches in the caller's scope, by name. */
-  byBranch: z
+  /**
+   * Zalo accounts in the caller's scope (ADR 0003 M8: an account listed for one of its branches),
+   * by name (unnamed last), then id. A removed account still counts.
+   */
+  byChannelAccount: z
     .array(
       z.strictObject({
-        branchId: z.uuid(),
-        branchName: z.string(),
+        channelAccountId: z.uuid(),
+        channelAccountName: z.string().nullable(),
         ...responseMetricsSchema.shape,
       }),
     )

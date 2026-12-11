@@ -13,6 +13,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../../platform/db/index.js';
 import type { JobHandlers, JobRunner } from '../../../platform/queue/index.js';
+import { accountBranchIdsSql } from '../../channel/channel-health.repository.js';
 import {
   CONVERSATION_SLA_OVERDUE_EVENT,
   NOTIFICATIONS_CHANGED_EVENT,
@@ -71,24 +72,36 @@ async function alertOverdue(
     AND sla_notified_since IS DISTINCT FROM awaiting_reply_since`;
   const due = sql`awaiting_reply_since
     <= clock_timestamp() - make_interval(mins => ${slaMinutes}::int)`;
+  // S15-04b (ADR 0003 M5): the recipients follow the account's branch list, read here.
   const read = await tx.execute<{
-    branchId: string;
+    accountId: string;
+    branchIds: string[];
     customerId: string | null;
     same: boolean;
     due: boolean;
-  }>(sql`SELECT branch_id::text AS "branchId", customer_id::text AS "customerId",
+  }>(sql`SELECT channel_account_id::text AS "accountId",
+      ${accountBranchIdsSql(sql`conversations.channel_account_id`)} AS "branchIds",
+      customer_id::text AS "customerId",
       coalesce(${pending}, false) AS same, coalesce(${due}, false) AS due
     FROM conversations WHERE id = ${conversationId}::uuid`);
   const conv = read.rows[0];
   if (conv === undefined || !conv.same) return 'gone';
   if (!conv.due) return 'not_due';
-  const { branchId, customerId } = conv;
-  const recipients = await slaRecipients(tx, { id: conversationId, branchId, customerId });
-  // The same guards, and the branch/customer the recipients were computed for.
+  const { accountId, branchIds, customerId } = conv;
+  const recipients = await slaRecipients(tx, {
+    id: conversationId,
+    channelAccountId: accountId,
+    branchIds,
+    customerId,
+  });
+  // The same guards, and the account/customer the recipients were computed for. A branch list
+  // changed between the two statements is not guarded here: opening the notification checks the
+  // reader's permissions again (permissions.md §7.1 item 2g).
   const marked = await tx.execute(sql`UPDATE conversations
       SET sla_notified_since = awaiting_reply_since, updated_at = now()
     WHERE id = ${conversationId}::uuid AND ${pending} AND ${due}
-      AND branch_id = ${branchId}::uuid AND customer_id IS NOT DISTINCT FROM ${customerId}::uuid`);
+      AND channel_account_id = ${accountId}::uuid
+      AND customer_id IS NOT DISTINCT FROM ${customerId}::uuid`);
   if (marked.rowCount !== 1) {
     const { rows } = await tx.execute<{ same: boolean }>(sql`SELECT coalesce(${pending}, false)
         AS same FROM conversations WHERE id = ${conversationId}::uuid`);

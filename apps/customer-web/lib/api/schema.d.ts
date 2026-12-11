@@ -3263,14 +3263,15 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
-    ResponseTimeBranchDto: {
+    ResponseTimeChannelAccountDto: {
       /** @description First responses recorded. */
       answered: number;
       /** @description Answered within the current threshold (0 when off). */
       answeredWithinSla: number;
       /** Format: uuid */
-      branchId: string;
-      branchName: string;
+      channelAccountId: string;
+      /** @description Zalo display name; null if unknown. */
+      channelAccountName: string | null;
       /** @description Conversations with a customer wait in the range. */
       conversations: number;
       /** @description Median first response time, rounded. */
@@ -3283,7 +3284,7 @@ export interface components {
       withinSlaRate: number | null;
     };
     ResponseTimeReportDto: {
-      byBranch: components['schemas']['ResponseTimeBranchDto'][];
+      byChannelAccount: components['schemas']['ResponseTimeChannelAccountDto'][];
       byResponder: components['schemas']['ResponseTimeResponderDto'][];
       /** Format: date */
       from: string;

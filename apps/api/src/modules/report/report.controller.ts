@@ -57,9 +57,10 @@ export class ResponseMetricsDto implements ResponseMetrics {
   @ApiProperty({ ...SECONDS, description: '90th percentile first response time, rounded.' })
   p90Seconds!: number | null;
 }
-export class ResponseTimeBranchDto extends ResponseMetricsDto {
-  @ApiProperty({ format: 'uuid' }) branchId!: string;
-  @ApiProperty() branchName!: string;
+export class ResponseTimeChannelAccountDto extends ResponseMetricsDto {
+  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiProperty({ type: String, nullable: true, description: 'Zalo display name; null if unknown.' })
+  channelAccountName!: string | null;
 }
 export class ResponseTimeResponderDto extends ResponseMetricsDto {
   @ApiProperty({ enum: ['staff', 'other_device'], description: 'other_device: the spa phone.' })
@@ -81,8 +82,8 @@ export class ResponseTimeReportDto implements ResponseTimeReport {
   })
   slaMinutes!: number | null;
   @ApiProperty({ type: ResponseMetricsDto }) totals!: ResponseMetricsDto;
-  @ApiProperty({ type: [ResponseTimeBranchDto], maxItems: MAX_ROWS })
-  byBranch!: ResponseTimeBranchDto[];
+  @ApiProperty({ type: [ResponseTimeChannelAccountDto], maxItems: MAX_ROWS })
+  byChannelAccount!: ResponseTimeChannelAccountDto[];
   @ApiProperty({ type: [ResponseTimeResponderDto], maxItems: MAX_ROWS })
   byResponder!: ResponseTimeResponderDto[];
 }
@@ -147,7 +148,7 @@ export const REPORT_MODELS = {
   AppointmentReportPerformerDto,
   AppointmentReportDto,
   ResponseMetricsDto,
-  ResponseTimeBranchDto,
+  ResponseTimeChannelAccountDto,
   ResponseTimeResponderDto,
   ResponseTimeReportDto,
 };
@@ -165,7 +166,7 @@ export class ReportController {
   @Header('Cache-Control', 'no-store')
   @ApiOperation({
     operationId: 'getResponseTimeReport',
-    summary: 'First response times by branch and responder, by Vietnam day.',
+    summary: 'First response times by Zalo account and responder, by Vietnam day.',
     description: `Days in ${RESPONSE_REPORT_TIME_ZONE}; default the last ${RESPONSE_REPORT_DEFAULT_DAYS} days to today, at most ${RESPONSE_REPORT_MAX_DAYS}. Out-of-scope data is not counted.`,
   })
   @ApiQuery({ name: 'from', required: false, schema: { type: 'string', format: 'date' } })
@@ -173,7 +174,8 @@ export class ReportController {
   @ApiQuery({
     name: 'branchIds',
     required: false,
-    description: 'Comma-separated branch ids (or repeated); only narrows the scope.',
+    description:
+      'Comma-separated branch ids (or repeated); narrows to the accounts listed for these branches, only within the scope.',
     schema: { type: 'string' },
   })
   @ApiOkResponse({ type: ResponseTimeReportDto })

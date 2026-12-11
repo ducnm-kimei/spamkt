@@ -8812,7 +8812,7 @@
         ],
         "type": "object"
       },
-      "ResponseTimeBranchDto": {
+      "ResponseTimeChannelAccountDto": {
         "properties": {
           "answered": {
             "description": "First responses recorded.",
@@ -8824,11 +8824,13 @@
             "minimum": 0,
             "type": "integer"
           },
-          "branchId": {
+          "channelAccountId": {
             "format": "uuid",
             "type": "string"
           },
-          "branchName": {
+          "channelAccountName": {
+            "description": "Zalo display name; null if unknown.",
+            "nullable": true,
             "type": "string"
           },
           "conversations": {
@@ -8869,16 +8871,16 @@
           "withinSlaRate",
           "medianSeconds",
           "p90Seconds",
-          "branchId",
-          "branchName"
+          "channelAccountId",
+          "channelAccountName"
         ],
         "type": "object"
       },
       "ResponseTimeReportDto": {
         "properties": {
-          "byBranch": {
+          "byChannelAccount": {
             "items": {
-              "$ref": "#/components/schemas/ResponseTimeBranchDto"
+              "$ref": "#/components/schemas/ResponseTimeChannelAccountDto"
             },
             "maxItems": 200,
             "type": "array"
@@ -8913,7 +8915,15 @@
             "$ref": "#/components/schemas/ResponseMetricsDto"
           }
         },
-        "required": ["from", "to", "timeZone", "slaMinutes", "totals", "byBranch", "byResponder"],
+        "required": [
+          "from",
+          "to",
+          "timeZone",
+          "slaMinutes",
+          "totals",
+          "byChannelAccount",
+          "byResponder"
+        ],
         "type": "object"
       },
       "ResponseTimeResponderDto": {
@@ -47920,7 +47930,7 @@
         "operationId": "getResponseTimeReport",
         "parameters": [
           {
-            "description": "Comma-separated branch ids (or repeated); only narrows the scope.",
+            "description": "Comma-separated branch ids (or repeated); narrows to the accounts listed for these branches, only within the scope.",
             "in": "query",
             "name": "branchIds",
             "required": false,
@@ -48031,7 +48041,7 @@
             "bearer": []
           }
         ],
-        "summary": "First response times by branch and responder, by Vietnam day.",
+        "summary": "First response times by Zalo account and responder, by Vietnam day.",
         "tags": ["reports"],
         "x-permission": "report.view",
         "x-route-access": "permission"

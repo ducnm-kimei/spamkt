@@ -33,6 +33,7 @@ async function fixture() {
     ['Owner', 'Manager', 'Sale', 'Custom'].map((name) => signedIn(tenantId, name)),
   );
   const [a, b] = [uuidv7(), uuidv7()];
+  const accounts: string[] = [];
   await withTenant(tenantId, async (tx) => {
     await seedSystemRoles(tx, tenantId);
     await tx.insert(branches).values([
@@ -73,6 +74,7 @@ async function fixture() {
         1,
       );
       if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+      accounts.push(account.id);
       const customerId = uuidv7();
       await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, full_name, source)
         VALUES (${customerId}, ${tenantId}, ${branchId}, 'Private Customer Marker', 'zalo')`);
@@ -93,7 +95,20 @@ async function fixture() {
   });
   const get = (token = owner!.token, query = 'from=2026-01-02&to=2026-01-02') =>
     call(server, 'GET', host, `/reports/response-times?${query}`, token);
-  return { tenantId, a, b, owner: owner!, manager: manager!, sale: sale!, denied: denied!, get };
+  const [accountA, accountB] = accounts as [string, string];
+  return {
+    tenantId,
+    host,
+    a,
+    b,
+    accountA,
+    accountB,
+    owner: owner!,
+    manager: manager!,
+    sale: sale!,
+    denied: denied!,
+    get,
+  };
 }
 const empty = {
   conversations: 0,
@@ -123,13 +138,17 @@ describe('response time report HTTP', () => {
       medianSeconds: 600,
       p90Seconds: 1920,
     });
-    expect(report.byBranch.map((r) => r.branchId)).toEqual([f.a, f.b]);
+    // One Zalo account per fixture branch, all unnamed: by display_name (NULLS LAST), then id.
+    expect(report.byChannelAccount.map((r) => r.channelAccountId)).toEqual(
+      [f.accountA, f.accountB].sort(),
+    );
+    expect(report.byChannelAccount.map((r) => r.channelAccountName)).toEqual([null, null]);
     expect(report.byResponder.map((r) => [r.origin, r.answered, r.overdueOpen])).toEqual([
       ['staff', 4, 0],
       ['other_device', 1, 0],
     ]);
     const branch = responseTimeReportSchema.parse(JSON.parse((await f.get(f.manager.token)).text));
-    expect(branch.byBranch.map((r) => r.branchId)).toEqual([f.a]);
+    expect(branch.byChannelAccount.map((r) => r.channelAccountId)).toEqual([f.accountA]);
     expect(branch.totals).toEqual({
       conversations: 4,
       answered: 3,
@@ -144,7 +163,7 @@ describe('response time report HTTP', () => {
         (await f.get(f.manager.token, `from=2026-01-02&to=2026-01-02&branchIds=${f.b}`)).text,
       ),
     );
-    expect(outside).toMatchObject({ totals: empty, byBranch: [], byResponder: [] });
+    expect(outside).toMatchObject({ totals: empty, byChannelAccount: [], byResponder: [] });
     const own = responseTimeReportSchema.parse(JSON.parse((await f.get(f.sale.token)).text));
     expect(own.totals).toMatchObject({ answered: 4, overdueOpen: 0 });
     expect(own.byResponder).toHaveLength(1);
@@ -200,5 +219,63 @@ describe('response time report HTTP', () => {
     const current = responseTimeReportSchema.parse(JSON.parse((await f.get()).text));
     expect(previous.totals.answered).toBe(1);
     expect(current.totals.answered).toBe(6);
+  });
+  // S15-04b (ADR 0003 M8; permissions.md §7.13): rows are Zalo accounts, a branch scope or filter
+  // means the accounts listed for those branches, and a conversation counts once in the totals.
+  it('groups by Zalo account and scopes by the account branch list', async () => {
+    const f = await fixture();
+    const c = uuidv7();
+    const [managerB, managerC] = await Promise.all(
+      ['Manager B', 'Manager C'].map((name) => signedIn(f.tenantId, name)),
+    );
+    await withTenant(f.tenantId, async (tx) => {
+      await tx.insert(branches).values({ id: c, tenantId: f.tenantId, name: 'C' });
+      const { rows } = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM roles WHERE system_key = 'manager'`,
+      );
+      for (const [person, branchId] of [
+        [managerB!, f.b],
+        [managerC!, c],
+      ] as const) {
+        await tx.insert(userBranchRoles).values({
+          tenantId: f.tenantId,
+          userId: person.userId,
+          branchId,
+          roleId: rows[0]!.id,
+        });
+      }
+    });
+    const report = async (token: string, query = 'from=2026-01-02&to=2026-01-02') =>
+      responseTimeReportSchema.parse(JSON.parse((await f.get(token, query)).text));
+
+    const before = await report(managerB!.token);
+    expect(before.byChannelAccount.map((r) => r.channelAccountId)).toEqual([f.accountB]);
+    expect(before.totals.conversations).toBe(3);
+
+    // The account of A is linked to B too: the B manager now sees its numbers.
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO channel_account_branches (tenant_id, channel_account_id, branch_id)
+        VALUES (${f.tenantId}, ${f.accountA}, ${f.b})`),
+    );
+    const linked = await report(managerB!.token);
+    expect(linked.byChannelAccount.map((r) => r.channelAccountId)).toEqual(
+      [f.accountA, f.accountB].sort(),
+    );
+    expect(linked.totals.conversations).toBe(7);
+    const rowA = linked.byChannelAccount.find((r) => r.channelAccountId === f.accountA);
+    expect(rowA).toMatchObject({ conversations: 4, answered: 3, overdueOpen: 1 });
+
+    // Both branches filtered: the account listed at A and B still counts each conversation once.
+    const both = await report(
+      f.owner.token,
+      `from=2026-01-02&to=2026-01-02&branchIds=${f.a},${f.b}`,
+    );
+    expect(both.totals.conversations).toBe(7);
+    expect(both.totals.answered).toBe(5);
+    expect(both.byChannelAccount).toHaveLength(2);
+
+    // A manager of a branch no account lists sees no account and counts nothing.
+    const outside = await report(managerC!.token);
+    expect(outside).toMatchObject({ totals: empty, byChannelAccount: [] });
   });
 });
