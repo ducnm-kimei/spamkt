@@ -18,7 +18,8 @@ Rules (each blocked call names the right way to do it):
             COOK2_NO_MERGE is set, merge-pr.sh/cook-stack-merge.sh --owner): an --owner merge is the owner's
             own act, run by the owner outside cook2 (agent-workflow.md §6, option A of 09/11/2026).
   leader    inside a cook2 session, the sprint leader is not shut down (owner rule 11/12/2026): no `make cook2-stop T=<sprint>`
-            (FORCE or not), no `make cook2-pause`, no kill aimed at a sprint runner (its lock/pid or `cook2-runner.sh S<n>`).
+            (FORCE or not), no `make cook2-pause|cook2-switch`, no `cook2-account.sh pause|switch`, no kill aimed at a sprint
+            runner (its lock/pid, `cook2-runner.sh S<n>`, or every runner at once); `kill -0` probes stay allowed.
             restart-runner.sh stays allowed: it waits for the leader to be idle and continues the same session.
   model     inside a cook session (cook2 or cook3), every Agent call uses the model of its role
             (scripts/workflow-stable/models.json via model.py, owner decision 14/11/2026): the description
@@ -361,12 +362,19 @@ def check_leader_stop(argv, cwd):
     name = os.path.basename(argv[0])
     if name in ("make", "gmake"):
         targets = [a for a in argv[1:] if not a.startswith("-") and "=" not in a]
-        if "cook2-pause" in targets:
+        if "cook2-pause" in targets or "cook2-switch" in targets:
             block("leader", LEADER_HELP)
         if "cook2-stop" in targets and any(re.match(r"^T=S\d+$", a) for a in argv[1:]):
             block("leader", LEADER_HELP)
-    if name in ("kill", "pkill", "killall") and SPRINT_RUNNER.search(" ".join(argv[1:])):
-        block("leader", LEADER_HELP)
+    if name in ("kill", "pkill", "killall") and "-0" not in argv[1:]:
+        rest = " ".join(argv[1:])
+        # a sprint runner by its lock or its target, or every runner at once (no task target after cook2-runner)
+        if SPRINT_RUNNER.search(rest) or re.search(r"cook2-runner(\\?\.sh)?(?![\\.\w]*[ \\]+S\d+-\d)", rest):
+            block("leader", LEADER_HELP)
+    if os.path.basename(argv[0]) == "cook2-account.sh" or (name in ("bash", "sh") and len(argv) > 1 and argv[1].endswith("cook2-account.sh")):
+        sub = argv[1:] if os.path.basename(argv[0]) == "cook2-account.sh" else argv[2:]
+        if sub and sub[0] in ("pause", "switch"):
+            block("leader", LEADER_HELP)
 
 
 def expand(value, shell_vars):
@@ -380,7 +388,7 @@ def check_bash(cmd, cwd, exported=None):
     exported = {} if exported is None else exported
     shell_vars = dict(exported)
     # `kill $(cat .cook2/S15/runner/lock/pid)`: the parser splits the substitution off the kill, so look at the whole line too
-    if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd):
+    if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd) and not re.search(r"\bkill\s+-0\b", cmd):
         check_leader_stop(["kill", cmd], cwd)
     try:
         segs = segments(cmd)

@@ -589,6 +589,7 @@ LOCKF="$DIR/session.lock"
 log() {{ echo "log: $*" >> {calls}; }}
 notify() {{ echo "notify: $*" >> {calls}; }}
 session_field() {{ echo 4242; }}
+reap_sessions() {{ echo "reap" >> {calls}; }}
 claude() {{ echo '{json.dumps(listed or [])}'; }}
 {funcs}
 {body}
@@ -609,7 +610,7 @@ claude() {{ echo '{json.dumps(listed or [])}'; }}
 
     def test_a_live_holder_blocks_and_is_reported_to_the_leader(self):
         # the holder's process lives until the background sleep ends: lock_wait reports once, then opens when it is gone
-        body = 'sleep 3 & h=$!; echo "old - $h t" > "$LOCKF"; (sleep 1; cat "$MAIN/.cook2/locks/S9-01" > "$DIR/seen") & lock_wait; echo waited; cat "$DIR/seen"; ls "$MAIN/.cook2/locks"'
+        body = '(exec -a claude sleep 6) & h=$!; echo "old - $h t" > "$LOCKF"; (sleep 4; cat "$MAIN/.cook2/locks/S9-01" > "$DIR/seen") & lock_wait; echo waited; cat "$DIR/seen"; ls "$MAIN/.cook2/locks"'
         stdout, calls, _, _ = self.run_lock(body)
         self.assertIn("waited", stdout)
         self.assertIn("phiên old", stdout)          # the leader's event file existed while waiting
@@ -618,19 +619,102 @@ claude() {{ echo '{json.dumps(listed or [])}'; }}
         self.assertNotIn("notify", calls)
 
     def test_a_leader_holder_is_reported_to_the_owner(self):
-        body = 'sleep 2 & h=$!; echo "old - $h t" > "$LOCKF"; lock_wait'
+        body = '(exec -a claude sleep 4) & h=$!; echo "old - $h t" > "$LOCKF"; lock_wait'
         _, calls, _, main = self.run_lock(body, lane="")
         self.assertIn("notify: ", calls)
         self.assertFalse(os.path.exists(os.path.join(main, ".cook2", "locks", "S9-01")))
 
     def test_release_keeps_the_lock_while_the_holder_lives(self):
-        body = 'sleep 5 & h=$!; echo "old - $h t" > "$LOCKF"; lock_release && echo released || echo kept; kill $h'
+        body = '(exec -a claude sleep 5) & h=$!; echo "old - $h t" > "$LOCKF"; lock_release && echo released || echo kept; kill $h'
         stdout, _, _, _ = self.run_lock(body)
         self.assertIn("kept", stdout)
 
     def test_a_listed_stopped_entry_without_process_is_not_alive(self):
         stdout, _, _, _ = self.run_lock('echo "old - - t" > "$LOCKF"; lock_holder_alive && echo alive || echo gone', listed=[{"id": "old", "state": "done", "pid": None}])
         self.assertIn("gone", stdout)
+
+
+class SessionLockPidReuse(SessionLock):
+    """Only the cases below; the parent's tests are not run twice."""
+    def test_take_writes_the_holder(self): pass
+    def test_a_dead_holder_frees_the_lock_at_once(self): pass
+    def test_a_live_holder_blocks_and_is_reported_to_the_leader(self): pass
+    def test_a_leader_holder_is_reported_to_the_owner(self): pass
+    def test_release_keeps_the_lock_while_the_holder_lives(self): pass
+    def test_a_listed_stopped_entry_without_process_is_not_alive(self): pass
+
+    def test_a_reused_pid_that_is_not_claude_does_not_hold_the_lock(self):
+        stdout, _, _, _ = self.run_lock('sleep 5 & h=$!; echo "old - $h t" > "$LOCKF"; lock_holder_alive && echo alive || echo gone; kill $h')
+        self.assertIn("gone", stdout)
+
+
+class LeaderHold(unittest.TestCase):
+    """leader_hold: a leader parks instead of exiting (owner rule 11/12/2026); a lane runner gets 1 and its caller notifies and exits."""
+
+    def run_hold(self, lane):
+        script = f"""set -u
+TARGET=S9; COOK2_LANE_OF='{lane}'; MAX_HOURS=1; SHORT=abc; SESSION=uuid; parked=""; fails=3; net_fails=2; same_count=4; empty=9
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+notify() {{ echo "notify: $*"; }}
+close_session() {{ echo "close $1"; }}
+{_extract("is_leader")}
+{_extract("leader_hold")}
+leader_hold "boom" && echo "rc=0 parked=$parked SHORT=$SHORT fails=$fails empty=$empty" || echo "rc=1 SHORT=$SHORT"
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_a_leader_parks_and_keeps_running(self):
+        out = self.run_hold("")
+        self.assertIn("close giữ leader", out)
+        self.assertIn("rc=0 parked=hold SHORT= fails=0 empty=0", out)
+        self.assertIn("cook2-S9-watch", out)
+
+    def test_a_lane_runner_is_left_to_its_caller(self):
+        out = self.run_hold("S9")
+        self.assertIn("rc=1 SHORT=abc", out)
+        self.assertNotIn("notify", out)
+
+
+class LeaderCompact(unittest.TestCase):
+    """leader_compact requires a NEW compact boundary (the same id is resumed, so an old one may be there) and never leaves the
+    compacting session running when it fails."""
+
+    def run_compact(self, adds_boundary):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tr = os.path.join(tmp.name, "uuid.jsonl")
+        with open(tr, "w") as f:
+            f.write(json.dumps({"type": "system", "subtype": "compact_boundary"}) + "\n")
+        add = f"echo '{{\"subtype\":\"compact_boundary\"}}' >> {tr}" if adds_boundary else ":"
+        script = f"""set -u
+PROJDIR={tmp.name}; TARGET=S9; MERGE_MODE=auto; SHORT=""; SESSION=""
+sleep() {{ :; }}
+log() {{ echo "log: $*"; }}
+claude() {{ echo "claude $*" >> {tmp.name}/calls; }}
+lock_release() {{ echo "lock_release"; }}
+session_field() {{ case "$2" in sessionId) echo uuid ;; status) echo idle ;; esac; }}
+launch_claude() {{ SHORT=c1; SESSION=uuid; {add}; }}
+{_extract("boundaries")}
+{_extract("leader_compact")}
+leader_compact uuid && echo "rc=0 SESSION=$SESSION SHORT=$SHORT" || echo "rc=1 SHORT=$SHORT"
+cat {tmp.name}/calls 2>/dev/null
+"""
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_an_old_boundary_alone_is_a_failure_and_the_session_is_closed(self):
+        out = self.run_compact(False)
+        self.assertIn("rc=1 SHORT=", out)
+        self.assertIn("claude stop c1", out)
+        self.assertIn("claude rm c1", out)
+        self.assertIn("lock_release", out)
+
+    def test_a_new_boundary_is_a_success(self):
+        out = self.run_compact(True)
+        self.assertIn("rc=0 SESSION=uuid SHORT=", out)
 
 
 class PhaseSingleRun(unittest.TestCase):

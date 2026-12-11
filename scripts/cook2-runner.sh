@@ -363,7 +363,8 @@ here = os.getcwd()
 for s in data:
     c = s.get("cwd") or ""
     if (c == here or c.startswith(here + "/")) and s.get("kind") == "background" and s.get("id"):
-        print("\t".join([sys.argv[1], s["id"], s.get("state") or "", s.get("status") or "", str(s.get("pid") or "")]))' "$d"
+        # "-" for an empty field: IFS=tab read merges empty columns and would shift status into pid
+        print("\t".join([sys.argv[1], s["id"], s.get("state") or "-", s.get("status") or "-", str(s.get("pid") or "-")]))' "$d"
   done
 }
 # Before a session is opened or resumed (launch_claude), and every ~5 minutes while the runner polls: every OTHER background
@@ -377,6 +378,7 @@ reap_sessions() { # $@ short ids to keep
   local cfg id st stt pid k busy="" i
   while IFS=$'\t' read -r cfg id st stt pid; do
     [ -n "$id" ] || continue
+    [ "$pid" = - ] && pid=""
     for k in "$@"; do [ "$id" = "$k" ] && continue 2; done
     if [ "$st" = working ] && [ "$stt" = busy ]; then
       busy=1; [ "$REAP_BUSY_SEEN" = "$id" ] || log "phiên $id đang chạy trong worktree mà không phải của runner: để yên, dọn khi nó rảnh"
@@ -404,14 +406,15 @@ lock_holder_alive() { # -> 0 while the process of the session named in the lock 
   read -r short cfg pid _r < "$LOCKF" 2>/dev/null || return 1
   [ -n "$short" ] || return 1
   [ "$cfg" = - ] && cfg=""
-  [ -n "$pid" ] && [ "$pid" != - ] && kill -0 "$pid" 2>/dev/null && return 0
+  # a pid of the lock may have been reused (runner killed, machine up for long): it counts only while it is a claude process
+  [ -n "$pid" ] && [ "$pid" != - ] && kill -0 "$pid" 2>/dev/null && ps -o command= -p "$pid" 2>/dev/null | grep -q claude && return 0
   { if [ -n "$cfg" ]; then CLAUDE_CONFIG_DIR=$cfg claude agents --json --all; else claude agents --json --all; fi; } 2>/dev/null | python3 -c '
 import json, os, sys
 try: data = json.load(sys.stdin)
 except Exception: sys.exit(0)   # the list cannot be read: count it as alive (never two sessions on a hiccup)
 for s in data:
     if s.get("id") == sys.argv[1] and s.get("pid"):
-        try: os.kill(int(s["pid"]), 0); sys.exit(0)
+        try: os.kill(int(s["pid"]), 0); sys.exit(0)   # listed under this id: the claude process itself
         except (OSError, ValueError): pass
 sys.exit(1)' "$short"
 }
@@ -433,6 +436,10 @@ lock_release() { # after the holder was stopped: free the lock once it is really
 lock_wait() { # before a launch: wait until the lock is free (no timeout), reporting once
   local short cfg pid since msg reported=""
   while [ -s "$LOCKF" ] && lock_holder_alive; do
+    # a holder that became idle (a /compact that outlived its wait, a stop that failed while it was busy) is closed here
+    reap_sessions || true
+    sleep 2
+    lock_holder_alive || break
     if [ -z "$reported" ]; then
       read -r short cfg pid since < "$LOCKF"
       msg="phiên $short (tài khoản $(basename "${cfg/#-/default}"), từ $since) còn sống, chưa nhả khóa phiên: chưa mở phiên mới cho $TARGET"
@@ -484,15 +491,25 @@ leader_plan() { # $1 session uuid -> "resume|compact|fresh <why>"
   python3 "$SRC/scripts/workflow-stable/resume-check.py" "$PROJDIR/$1.jsonl" "${COOK2_LEADER_COMPACT_CTX:-120000}" 2>&1 || true
 }
 # Compact the leader conversation $1 in place; on success SESSION is the id to resume next. The focus keeps what the leader needs.
+boundaries() { local n; n=$(grep -c 'compact_boundary' "$1" 2>/dev/null); echo "${n:-0}"; }   # grep -c prints 0 and exits 1 on no match
 leader_compact() { # $1 session uuid
-  local i
+  local i before
+  # the same id is resumed every time, so the transcript may already hold an older boundary: a NEW one is required
+  before=$(boundaries "$PROJDIR/$1.jsonl")
   launch_claude "/compact Giữ: vai trò leader $TARGET và luật đã nạp (SKILL.md, ref/leader.md, CLAUDE.md), chế độ merge $MERGE_MODE, quyết định và lời dặn của chủ dự án, luồng phụ đang chạy, việc đang dở. Bỏ: output lệnh, nội dung file đã đọc, sự kiện đã --ack." "$1" || return 1
   for i in $(seq 1 60); do
     sleep 10
     [ -n "$SESSION" ] || SESSION=$(session_field "$SHORT" sessionId)
-    [ -n "$SESSION" ] && grep -q 'compact_boundary' "$PROJDIR/$SESSION.jsonl" 2>/dev/null && [ "$(session_field "$SHORT" status)" != busy ] && break
+    [ -n "$SESSION" ] && [ "$(boundaries "$PROJDIR/$SESSION.jsonl")" -gt "$before" ] \
+      && [ "$(session_field "$SHORT" status)" != busy ] && break
   done
-  if [ -z "$SESSION" ] || ! grep -q 'compact_boundary' "$PROJDIR/$SESSION.jsonl" 2>/dev/null; then log "nén phiên leader $1 không xong"; return 1; fi
+  if [ -z "$SESSION" ] || [ "$(boundaries "$PROJDIR/$SESSION.jsonl")" -le "$before" ] \
+     || [ "$(session_field "$SHORT" status)" = busy ]; then
+    log "nén phiên leader $1 không xong"
+    # never leave the compacting session running: it holds the session lock
+    claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release || true; SHORT=""
+    return 1
+  fi
   claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release; SHORT=""
   log "đã nén phiên leader $1 → $SESSION"
 }
@@ -740,10 +757,11 @@ close_session() { # $1 why
 # runner (failures in a row, lost session, deadline, a session that cannot start, a long park) parks the leader instead: its
 # current session is stopped, the runner stays, leader-tick keeps watching the lanes and wakes the SAME conversation on the next
 # event (leader_continue). Only a finished sprint (finished.sh) or the owner (make cook2-stop T=<S> FORCE=1, SIGTERM) ends it.
-# For anything else this exits with $2 (1), as before.
-leader_hold() { # $1 why (told to the owner), $2 exit code for a non-leader
-  is_leader || exit "${2:-1}"
-  notify "$1 Leader $TARGET không thoát (sprint chưa xong): đỗ, leader-tick đánh thức lại đúng phiên này khi có sự kiện."
+# For a lane runner it returns 1 and the caller notifies and exits, as before.
+leader_hold() { # $1 why (told to the owner); 1 for a non-leader (the caller notifies and exits as before)
+  is_leader || return 1
+  # #6: the leader's Remote Control session is closed while held; the owner reaches the runner through cook2-<S>-watch
+  notify "$1 Leader $TARGET không thoát (sprint chưa xong): đỗ, leader-tick đánh thức lại đúng phiên này khi có sự kiện. Nhắn cho runner qua cook2-$TARGET-watch."
   close_session "giữ leader"; SHORT="" SESSION=""
   parked=hold parked_at=$(date +%s); fails=0 net_fails=0 same_count=0 empty=0
   DEADLINE=$(( $(date +%s) + MAX_HOURS * 3600 ))
@@ -944,6 +962,8 @@ while :; do
   # Never while another session of the worktree works (the owner may be chatting); after 2 wakes on the same unacknowledged
   # events, stop waking and tell the owner.
   # $DIR/hold (sprint-gate-run.sh while ANOTHER sprint's gate runs): the leader stays up but is not woken and opens no lane.
+  # The file holds the gate's pid: a gate that died without its trap (KILL, reboot) does not hold the leader forever.
+  if [ -e "$DIR/hold" ] && ! kill -0 "$(cat "$DIR/hold" 2>/dev/null)" 2>/dev/null; then rm -f "$DIR/hold"; log "bỏ hold: cổng sprint giữ leader đã không còn chạy"; fi
   if [ -n "$parked" ] && cook2_is_sprint "$TARGET" && [ ! -e "$DIR/hold" ] && [ $(( $(date +%s) - TICK_CHECK )) -ge 180 ]; then
     TICK_CHECK=$(date +%s)
     timeout 600 "$SRC/scripts/workflow-stable/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?

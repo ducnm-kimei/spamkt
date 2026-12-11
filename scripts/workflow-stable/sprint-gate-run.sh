@@ -79,7 +79,7 @@ pause_one() { # $1 pid  $2 target  $3 lane_of ("-": a leader)
   # A leader is never stopped while its sprint is not finished (owner rule 11/12/2026): it is HELD instead (runner/hold: no
   # leader-tick, no wake, no new lane; cook2-lanes.sh spawn refuses), its session and runner stay. resume_one lifts the hold.
   if [ "${3:--}" = - ]; then
-    mkdir -p "$w/.cook2/$t/runner" && : > "$w/.cook2/$t/runner/hold"
+    mkdir -p "$w/.cook2/$t/runner" && echo $$ > "$w/.cook2/$t/runner/hold"
     echo "sprint-gate-run: holding leader $t (pid $pid), not stopping it"
     return 0
   fi
@@ -129,6 +129,8 @@ resume_one() { # $1 target  $2 merge  $3 lane_of ("-": a leader)
 resume_all() { # lanes first (their leader adopts the claims), then leaders; idempotent: the trap and the normal path
   [ -s "$RESUME" ] || return 0
   local _ t m lane
+  # holds go first: a lane cannot be spawned while its leader is held (cook2-lanes.sh spawn)
+  while IFS=$'\t' read -r _ t m lane; do [ "$lane" = - ] && rm -f "$(cook2_wt "$t")/.cook2/$t/runner/hold"; done < "$RESUME"
   while IFS=$'\t' read -r _ t m lane; do [ "$lane" != - ] && resume_one "$t" "$m" "$lane"; done < "$RESUME"
   while IFS=$'\t' read -r _ t m lane; do [ "$lane" = - ] && resume_one "$t" "$m" "$lane"; done < "$RESUME"
   : > "$RESUME"

@@ -141,7 +141,8 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     case "$m" in auto|owner) ;; *) echo "spawn: merge mode must be auto or owner" >&2; exit 2 ;; esac
     if finished "$t"; then echo "$t is done (green task gate mark or done row on origin): not spawning" >&2; exit 4; fi
     # the leader is held while another sprint's gate runs (sprint-gate-run.sh): no new lane until it is released
-    if [ -e "$(cook2_wt "$sp")/.cook2/$sp/runner/hold" ]; then echo "leader $sp is held (another sprint gate runs): not spawning $t now" >&2; exit 1; fi
+    hold="$(cook2_wt "$sp")/.cook2/$sp/runner/hold"   # holds the gate's pid; a dead gate does not hold anything
+    if [ -e "$hold" ] && [ -z "${COOK2_GATE_RESUME:-}" ] && kill -0 "$(cat "$hold" 2>/dev/null)" 2>/dev/null; then echo "leader $sp is held (another sprint gate runs): not spawning $t now" >&2; exit 1; fi
     read -r live max free <<<"$("$0" slots)"
     [ "$free" -gt 0 ] || { echo "no free slot ($live/$max runners live):" >&2; COOK2_SLOTS_LIST=1 "$0" slots >/dev/null; exit 1; }
     # A spawn can take minutes (worktree, .env, images) before the runner takes its lock. Mark it BEFORE the claim, so `reap` (run by

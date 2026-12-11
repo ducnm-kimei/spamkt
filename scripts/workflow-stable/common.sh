@@ -77,7 +77,9 @@ cook2_single() { # $1 lock name, $2 what (shown to a second caller)
       echo "cook2: $1 đang chạy (pid $pid: $(cat "$d/what" 2>/dev/null)). KHÔNG chạy lần hai: chờ tiến trình đó xong (kill -0 $pid) rồi đọc kết quả của nó." >&2
       exit 75
     fi
-    rm -rf "$d"; mkdir "$d" 2>/dev/null || { echo "cook2: $1 vừa được tiến trình khác giữ; không chạy lần hai" >&2; exit 75; }
+    # move the dead lock aside under a unique name: two callers that both saw it dead cannot remove each other's new lock
+    mv "$d" "$d.dead.$$" 2>/dev/null && rm -rf "$d.dead.$$"
+    mkdir "$d" 2>/dev/null || { echo "cook2: $1 vừa được tiến trình khác giữ; không chạy lần hai" >&2; exit 75; }
   fi
   echo $$ > "$d/pid"; printf '%s %s\n' "${2:-}" "$(cook2_now)" > "$d/what"
   COOK2_EXIT_FILES+=("$d"); trap cook2_on_exit EXIT
