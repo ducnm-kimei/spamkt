@@ -109,6 +109,9 @@ export async function applyGlobalId(
       }
       let result: { outcome: GlobalIdOutcome; customerId: string };
       if (gOwner === null) {
+        // The UID owner already holds a different g: never attach the new one, write nothing.
+        // No conflict row: g rows follow merges (trigger customer_follows_merge), so the holder
+        // is uOwner itself and the pair (uOwner, uOwner) breaks customer_identity_conflicts_distinct.
         const other = await tx.execute(sql`SELECT 1 FROM customer_global_ids g
           JOIN customers c ON c.tenant_id = g.tenant_id AND c.id = g.customer_id
           WHERE COALESCE(c.merged_into_id, c.id) = ${uOwner}::uuid`);

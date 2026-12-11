@@ -253,6 +253,7 @@ describe('applyGlobalId (S15-14b)', () => {
     await apply(w, p, g1);
     expect(await apply(w, p, g2)).toEqual({ outcome: 'conflict', customerId: p });
     expect(await globalRows(w)).toEqual([{ global_id: g1, customer_id: p }]);
+    // No row: the only holder of g1 is p itself and a conflict needs two distinct customers.
     expect(await conflicts(w)).toEqual([]);
   });
 
