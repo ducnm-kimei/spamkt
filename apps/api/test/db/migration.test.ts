@@ -23,6 +23,8 @@ import {
   type Query,
 } from '../support/db.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { gate } from '../support/db-catalog-check.js';
+import { readCatalog } from '../support/db-catalog.js';
 import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
@@ -36,6 +38,37 @@ const TABLES = [
 ] as const;
 
 afterAll(closeDatabase);
+
+it('0099: the migration catalog gate accepts the split grants and rejects extra contact access', async () => {
+  const snapshot = await readCatalog((text) => onFreshConnection((q) => q(text)));
+  expect(gate(JSON.stringify(snapshot))).toEqual({ code: 0, lines: ['catalog-gate: ok'] });
+  const contacts = snapshot.relations.find(
+    (r) => r.schema === 'public' && r.name === 'channel_contacts',
+  );
+  expect(contacts).toBeDefined();
+  for (const [role, privilege, column] of [
+    ['spa_app', 'INSERT', null],
+    ['spa_app', 'DELETE', null],
+    ['spa_gateway', 'SELECT', null],
+    ['spa_gateway', 'DELETE', null],
+    ['spa_gateway', 'SELECT', 'customer_id'],
+    ['spa_gateway', 'UPDATE', 'customer_id'],
+    ['spa_gateway', 'SELECT', 'excluded_by_user_id'],
+    ['spa_gateway', 'UPDATE', 'excluded_by_user_id'],
+    ['spa_gateway', 'UPDATE', 'excluded_at'],
+    ['spa_platform', 'SELECT', null],
+    ['spa_relay', 'SELECT', null],
+  ] as const) {
+    contacts!.grants.push({ role, privilege, column, grantable: false });
+    const category = column === null ? 'privilege' : 'column-privilege';
+    const subject = `public.channel_contacts${column === null ? '' : `.${column}`}`;
+    expect(gate(JSON.stringify(snapshot))).toEqual({
+      code: 1,
+      lines: [`catalog-gate: ${category}-${role}-${privilege}: ${subject}`],
+    });
+    contacts!.grants.pop();
+  }
+});
 
 // Migration 0021 (S1-08c): the durable RBAC revision as spa_app sees it. The owner-side catalog,
 // every trigger and the savepoint case are in test/db/rbac-revision.test.sql.
@@ -306,7 +339,7 @@ describe('migrations 0000-0003: tenant tables', () => {
   // spa_app's column grants in the next test. spa_platform: no table-level grant on tenants (INSERT revoked in 0027, S1-16i) and UPDATE of
   // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants list columns (0019 id; 0023 slug, name, status, created_at, updated_at); no
   // other column grant.
-  it.each(TABLES)(
+  it.each([...TABLES, 'channel_contacts'] as const)(
     '%s: explicit grants only (owner, spa_app, spa_platform, spa_gateway), no PUBLIC',
     async (table) => {
       const [found] = await query(`SELECT to_regclass('public.' || $1) IS NOT NULL AS found`, [
@@ -324,7 +357,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           [table],
         );
       expect(await acl('pg_class c, aclexplode(c.relacl) a')).toEqual([
-        { grantee: 'spa_app', privileges: EXPECTED_ACL[table] },
+        {
+          grantee: 'spa_app',
+          privileges: table === 'channel_contacts' ? 'SELECT' : EXPECTED_ACL[table],
+        },
       ]);
       // Column grants of anyone but spa_app (the next test) and spa_relay (outbox-relay.test.ts),
       // one row per column.
@@ -367,7 +403,35 @@ describe('migrations 0000-0003: tenant tables', () => {
             : table === 'tenant_index_keys'
               ? // S2-07a: existence probe only; never index key material or key writes.
                 [{ grantee: 'spa_gateway', col: 'tenant_id', privileges: 'SELECT' }]
-              : [],
+              : table === 'channel_contacts'
+                ? // S15-15a, 0099: sync columns only; customer/exclusion actor stay in the API.
+                  [
+                    ...['channel_account_id', 'external_id', 'id', 'kind', 'tenant_id'].map(
+                      (col) => ({
+                        grantee: 'spa_gateway',
+                        col,
+                        privileges: 'INSERT,SELECT',
+                      }),
+                    ),
+                    ...['global_id', 'is_friend', 'last_synced_at'].map((col) => ({
+                      grantee: 'spa_gateway',
+                      col,
+                      privileges: 'INSERT,SELECT,UPDATE',
+                    })),
+                    ...['display_name', 'member_count'].map((col) => ({
+                      grantee: 'spa_gateway',
+                      col,
+                      privileges: 'INSERT,UPDATE',
+                    })),
+                    ...['gone_at', 'history_pulled_at'].map((col) => ({
+                      grantee: 'spa_gateway',
+                      col,
+                      privileges: 'SELECT,UPDATE',
+                    })),
+                    { grantee: 'spa_gateway', col: 'excluded_at', privileges: 'SELECT' },
+                    { grantee: 'spa_gateway', col: 'updated_at', privileges: 'UPDATE' },
+                  ].sort((a, b) => a.col.localeCompare(b.col))
+                : [],
       );
     },
   );
@@ -468,6 +532,13 @@ describe('migrations 0000-0003: tenant tables', () => {
           'customers.provisional',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
         { col: 'customer_merges.actor_kind', privileges: 'INSERT' },
+        // S15-15a, migration 0099: only the API owns the customer link and exclusion pair.
+        ...[
+          'channel_contacts.customer_id',
+          'channel_contacts.excluded_at',
+          'channel_contacts.excluded_by_user_id',
+          'channel_contacts.updated_at',
+        ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S2-03, migration 0032: projected account reads; server-stamped status events.
         { col: 'channel_account_status_events.at', privileges: 'INSERT' },
         { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },
@@ -3622,6 +3693,18 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
     );
+  });
+
+  it('0099 documents rollback and stays safe in one transaction without data changes', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0099_s15_channel_contacts.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    expect(text).toMatch(/^-- Rollback\b/m);
+    expect(text).not.toMatch(/\bCONCURRENTLY\b/i);
+    expect(statements.filter((s) => /^ALTER TABLE .* FOREIGN KEY/is.test(s))).toEqual([]);
+    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
   });
 
   it('0097 re-creates the campaign and recipient FKs without a FORCE RLS join', () => {

@@ -1584,7 +1584,8 @@ export const customers = pgTable(
   },
   (t) => [
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
-    check('customers_source', sql`${t.source} IN (${inList(CUSTOMER_SOURCES)})`),
+    // S15-15a: storage accepts zalo_sync; shared/API source catalog changes in S15-15e.
+    check('customers_source', sql`${t.source} IN (${inList([...CUSTOMER_SOURCES, 'zalo_sync'])})`),
     check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`),
     foreignKey({
       name: 'customers_primary_branch_fk',
@@ -1919,6 +1920,68 @@ export const customerGlobalIds = pgTable(
     check('customer_global_ids_value', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
     index('customer_global_ids_customer_idx').on(t.tenantId, t.customerId),
     index('customer_global_ids_account_idx').on(t.tenantId, t.sourceChannelAccountId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S15-15a, migration 0099: gateway sync projection; API owns customer and exclusion updates.
+export const channelContacts = pgTable(
+  'channel_contacts',
+  {
+    id: uuid('id').primaryKey().notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    kind: text('kind', { enum: ['user', 'group'] }).notNull(),
+    externalId: text('external_id').notNull(),
+    displayName: text('display_name'),
+    globalId: text('global_id'),
+    isFriend: boolean('is_friend'),
+    memberCount: integer('member_count'),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }).notNull(),
+    goneAt: timestamp('gone_at', { withTimezone: true }),
+    historyPulledAt: timestamp('history_pulled_at', { withTimezone: true }),
+    excludedAt: timestamp('excluded_at', { withTimezone: true }),
+    excludedByUserId: uuid('excluded_by_user_id'),
+    customerId: uuid('customer_id'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('channel_contacts_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('channel_contacts_account_key').on(t.tenantId, t.channelAccountId, t.kind, t.externalId),
+    foreignKey({
+      name: 'channel_contacts_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'channel_contacts_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'channel_contacts_excluded_by_fk',
+      columns: [t.tenantId, t.excludedByUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check('channel_contacts_kind', sql`${t.kind} IN ('user', 'group')`),
+    check('channel_contacts_external_id', sql`${t.externalId} ~ '^[0-9A-Za-z_-]{1,64}$'`),
+    check('channel_contacts_display_name', sql`char_length(${t.displayName}) <= 2000`),
+    check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
+    check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),
+    check(
+      'channel_contacts_kind_shape',
+      sql`(${t.kind} = 'user' AND ${t.memberCount} IS NULL AND ${t.historyPulledAt} IS NULL AND ${t.isFriend} IS NOT NULL) OR (${t.kind} = 'group' AND ${t.globalId} IS NULL AND ${t.isFriend} IS NULL AND ${t.customerId} IS NULL)`,
+    ),
+    check(
+      'channel_contacts_exclusion_pair',
+      sql`(${t.excludedAt} IS NULL) = (${t.excludedByUserId} IS NULL)`,
+    ),
+    index('channel_contacts_customer_idx')
+      .on(t.tenantId, t.customerId)
+      .where(sql`${t.customerId} IS NOT NULL`),
+    index('channel_contacts_pending_idx')
+      .on(t.tenantId, t.channelAccountId, t.kind)
+      .where(sql`${t.customerId} IS NULL AND ${t.excludedAt} IS NULL AND ${t.goneAt} IS NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
