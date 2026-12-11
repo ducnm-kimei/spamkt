@@ -46,7 +46,7 @@ const snapshot = () =>
 async function customer(key: Key = 'owner', branch = w.B) {
   const fullName = `Gop ${letters()}`;
   secrets.push(fullName);
-  const reply = await request(w, key, 'POST', '/customers', { fullName, primaryBranchId: branch });
+  const reply = await request(w, key, 'POST', '/customers', { fullName });
   expect(reply.status, reply.text).toBe(201);
   const id = customerDetailSchema.parse(json(reply.text)).id;
   await conversation(id, branch === w.C ? 'C' : 'B');
@@ -146,6 +146,7 @@ describe('POST /customers/:id/merge access', () => {
       expect(reply.status, reply.text).toBe(200);
       const detail = customerDetailSchema.parse(json(reply.text));
       expect(detail.id).toBe(k);
+      expect(detail).not.toHaveProperty('primaryBranch');
       expect(await mergedInto(m)).toBe(k);
       expect(await mergesOf(m)).toEqual([{ id: expect.any(String), kept: k }]);
     },
@@ -326,7 +327,6 @@ describe('after a merge', () => {
     const created = async (name: string) => {
       const reply = await request(w, 'owner', 'POST', '/customers', {
         fullName: name,
-        primaryBranchId: w.B,
       });
       expect(reply.status, reply.text).toBe(201);
       return customerDetailSchema.parse(json(reply.text)).id;

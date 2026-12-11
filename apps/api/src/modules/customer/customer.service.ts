@@ -292,7 +292,6 @@ export class CustomerService {
         name: nameOf(r.fullName ?? r.displayName, r.phoneFull),
         phone: r.phone === null ? null : shared.maskPhone(r.phone),
         tags: r.tags,
-        primaryBranch: r.primaryBranch,
         source: r.source,
         tier: r.tier,
         stage: r.stage,

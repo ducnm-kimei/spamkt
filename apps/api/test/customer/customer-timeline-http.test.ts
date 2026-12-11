@@ -274,7 +274,7 @@ describe('GET /customers/:id/timeline profile sources (S3-13b)', () => {
     return reply;
   }
   async function newCustomer() {
-    const body = { fullName: `Khach ${uuidv7().slice(-6)}`, primaryBranchId: w.B };
+    const body = { fullName: `Khach ${uuidv7().slice(-6)}` };
     return customerDetailSchema.parse(
       json((await call('owner', 'POST', '/customers', 201, body)).text),
     ).id;

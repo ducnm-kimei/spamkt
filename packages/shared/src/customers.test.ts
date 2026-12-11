@@ -26,7 +26,6 @@ const item = {
   name: 'Lan',
   phone: '09xx xxx 678',
   tags: [],
-  primaryBranch: { id, name: 'B' },
   source: 'manual',
   tier: 'new',
   stage: 'consulting',
@@ -98,7 +97,6 @@ const detail = {
   stage: 'consulting',
   createdAt: '2026-11-10T00:00:00.000Z',
   updatedAt: '2026-11-10T00:00:00.000Z',
-  primaryBranch: { id, name: 'B' },
   assignees: [{ userId: id, name: 'Sale', kind: 'sale' }],
   tags: [{ id, name: 'VIP', color: 'rose', archived: true }],
   customFields: { note: 'x', count: 2, ok: true },
@@ -230,16 +228,13 @@ describe('customer edit and create contracts (S3-10d)', () => {
   ])('update rejects %s', (_, body) => {
     expect(updateCustomerBodySchema.safeParse(body).success).toBe(false);
   });
-  it('create: fullName required, primaryBranchId optional, phone 1-32 chars', () => {
-    const upper = id.toUpperCase();
-    expect(createCustomerBodySchema.parse({ fullName: ' Lan ', primaryBranchId: upper })).toEqual({
+  it('create: fullName required, phone 1-32 chars', () => {
+    expect(createCustomerBodySchema.parse({ fullName: ' Lan ' })).toEqual({
       fullName: 'Lan',
-      primaryBranchId: id,
     });
     expect(
       createCustomerBodySchema.parse({
         fullName: 'Lan',
-        primaryBranchId: id,
         phone: '0912 345 678',
         gender: 'female',
         birthDate: '1990-02-28',
@@ -247,24 +242,20 @@ describe('customer edit and create contracts (S3-10d)', () => {
       }),
     ).toEqual({
       fullName: 'Lan',
-      primaryBranchId: id,
       phone: '0912 345 678',
       gender: 'female',
       birthDate: '1990-02-28',
       address: null,
     });
-    // S15-06: primaryBranchId is optional (ADR 0003 M6/M19), only fullName is required.
-    expect(createCustomerBodySchema.parse({ fullName: 'Lan' })).toEqual({ fullName: 'Lan' });
     for (const body of [
-      { primaryBranchId: id },
-      { fullName: 'Lan', primaryBranchId: 'b' },
-      { fullName: 'Lan', primaryBranchId: id, phone: '' },
-      { fullName: 'Lan', primaryBranchId: id, phone: '1'.repeat(33) },
-      { fullName: 'Lan', primaryBranchId: id, source: 'manual' },
-      { fullName: 'Lan', primaryBranchId: id, displayName: 'x' },
-      { fullName: 'Lan', primaryBranchId: id, tier: 'vip' },
-      { fullName: 'Lan', primaryBranchId: id, stage: 'booked' },
-      { fullName: 'Lan', primaryBranchId: id, customFields: {} },
+      {},
+      { fullName: 'Lan', phone: '' },
+      { fullName: 'Lan', phone: '1'.repeat(33) },
+      { fullName: 'Lan', source: 'manual' },
+      { fullName: 'Lan', displayName: 'x' },
+      { fullName: 'Lan', tier: 'vip' },
+      { fullName: 'Lan', stage: 'booked' },
+      { fullName: 'Lan', customFields: {} },
     ])
       expect(createCustomerBodySchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
   });
@@ -284,24 +275,26 @@ describe('customer edit and create contracts (S3-10d)', () => {
       );
   });
 
-  it('create body is strict and needs fullName; primaryBranchId is optional', () => {
-    const branch = '0198a000-0000-7000-8000-000000000001';
-    expect(
-      createCustomerBodySchema.safeParse({ fullName: 'A', primaryBranchId: branch }).success,
-    ).toBe(true);
-    expect(createCustomerBodySchema.safeParse({ primaryBranchId: branch }).success).toBe(false);
+  it('create body is strict and needs fullName', () => {
     expect(createCustomerBodySchema.safeParse({ fullName: 'A' }).success).toBe(true);
+    expect(createCustomerBodySchema.safeParse({}).success).toBe(false);
     for (const extra of [
       { source: 'import' },
       { displayName: 'x' },
       { tier: 'vip' },
       { customFields: {} },
     ])
-      expect(
-        createCustomerBodySchema.safeParse({ fullName: 'A', primaryBranchId: branch, ...extra })
-          .success,
-      ).toBe(false);
+      expect(createCustomerBodySchema.safeParse({ fullName: 'A', ...extra }).success).toBe(false);
   });
+
+  it.each([id, id.toUpperCase(), '0198a000-0000-7000-8000-000000000001', 'abc', null])(
+    'create rejects the removed primaryBranchId key with value %j',
+    (primaryBranchId) => {
+      expect(createCustomerBodySchema.safeParse({ fullName: 'Lan', primaryBranchId }).success).toBe(
+        false,
+      );
+    },
+  );
 });
 
 describe('customer phone input (S3-11b)', () => {
@@ -352,7 +345,6 @@ describe('customer duplicates (S3-11f)', () => {
     id,
     name: 'Lan',
     phone: '09xx xxx 678',
-    primaryBranch: { id, name: 'B' },
     version: 1,
   };
   const pair = { reason: 'phone', customers: [side, { ...side, phone: null }] };
@@ -384,12 +376,11 @@ describe('customer duplicates (S3-11f)', () => {
   });
 });
 
-describe('nullable primary branch (S15-06d, ADR 0003 M19)', () => {
+describe('customer responses omit primaryBranch (S15-07a, ADR 0003 M19)', () => {
   const side = {
     id,
     name: 'Lan',
     phone: '09xx xxx 678',
-    primaryBranch: { id, name: 'B' },
     version: 1,
   };
   const cases = [
@@ -397,15 +388,11 @@ describe('nullable primary branch (S15-06d, ADR 0003 M19)', () => {
     ['detail', customerDetailSchema, detail],
     ['duplicate side', customerDuplicateSideSchema, side],
   ] as const;
-  it.each(cases)('%s accepts primaryBranch null', (_, schema, base) => {
-    expect(schema.safeParse({ ...base, primaryBranch: null }).success).toBe(true);
+  it.each(cases)('%s accepts a response without primaryBranch', (_, schema, base) => {
+    expect(schema.parse(base)).toEqual(base);
   });
-  it.each(cases)('%s still accepts a { id, name } branch', (_, schema, base) => {
-    expect(schema.safeParse({ ...base, primaryBranch: { id, name: 'B' } }).success).toBe(true);
-  });
-  it.each(cases)('%s rejects a branch object of nulls (a missed LEFT JOIN)', (_, schema, base) => {
-    expect(schema.safeParse({ ...base, primaryBranch: { id: null, name: null } }).success).toBe(
-      false,
-    );
+  it.each(cases)('%s rejects the removed primaryBranch key', (_, schema, base) => {
+    for (const primaryBranch of [null, { id, name: 'B' }, { id: null, name: null }])
+      expect(schema.safeParse({ ...base, primaryBranch }).success).toBe(false);
   });
 });

@@ -1644,11 +1644,6 @@ export interface components {
       gender?: 'male' | 'female' | 'other' | 'unknown';
       /** @description As typed; normalized to E.164, unique in the spa. */
       phone?: string;
-      /**
-       * Format: uuid
-       * @description Ignored (S15-06); the customer has no primary branch.
-       */
-      primaryBranchId?: string;
     };
     CreateCustomerFieldBodyDto: {
       /** @description Never changes. */
@@ -1782,11 +1777,6 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
-    CustomerBranchDto: {
-      /** Format: uuid */
-      id: string;
-      name: string;
-    };
     CustomerClinicalDto: {
       /** @description The consent in force (granted). */
       consent: components['schemas']['ConsentEntryDto'];
@@ -1872,7 +1862,6 @@ export interface components {
       optedOutAt: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'] | null;
       /** @enum {string} */
       source: 'zalo' | 'manual' | 'booking' | 'import';
       /** @enum {string} */
@@ -1908,7 +1897,6 @@ export interface components {
       name: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'] | null;
       version: number;
     };
     CustomerExportDownloadDto: {
@@ -2047,7 +2035,6 @@ export interface components {
       name: string | null;
       /** @description Always masked, including for customer.phone.full holders. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'] | null;
       saleAssignees: components['schemas']['CustomerSaleAssigneeDto'][];
       /** @enum {string} */
       source: 'zalo' | 'manual' | 'booking' | 'import';

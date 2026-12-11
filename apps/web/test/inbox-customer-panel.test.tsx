@@ -73,7 +73,6 @@ const summaryOf = (canEdit: boolean, tags: unknown[] = [VIP]) => ({
   phone: '09xx xxx 123',
   tier: 'loyal',
   stage: 'consulting',
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   tags: tags.map((tag) => ({ ...(tag as object), archived: false })),
   canEdit,
   canRevealPhone: false,

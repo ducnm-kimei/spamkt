@@ -150,7 +150,6 @@ describe('customer module response scan', () => {
     const forms = [e164, `0913${rest}`, `913${rest}`];
     const created = await request(w, 'saleB', 'POST', '/customers', {
       fullName: `Khach 0913${rest}`,
-      primaryBranchId: w.B,
       phone: `0913 ${rest.slice(0, 3)} ${rest.slice(3)}`,
     });
     expect(created.status, created.text).toBe(201);
@@ -214,7 +213,6 @@ it('merge answers the kept profile without a full phone to saleB (S3-11e)', asyn
   const make = async () => {
     const reply = await request(w, 'saleB', 'POST', '/customers', {
       fullName: 'Khach gop',
-      primaryBranchId: w.B,
     });
     expect(reply.status, reply.text).toBe(201);
     return customerDetailSchema.parse(JSON.parse(reply.text)).id;

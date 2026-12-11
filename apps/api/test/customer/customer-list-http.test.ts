@@ -387,9 +387,8 @@ describe('GET /customers', () => {
       server.app.get(CustomerService).list({ tenantId: ta, userId: uuidv7() }, undefined, {}),
     ).rejects.toMatchObject({ code: 'AUTH_UNAUTHENTICATED' });
   });
-  // Last: it clears kC's primary branch. Nothing writes NULL before S15-06e (ADR 0003 M19), so
-  // the fixture sets it as spa_app under RLS.
-  it('lists a customer without a primary branch with primaryBranch null (S15-06d)', async () => {
+  // Exercise both nullable and legacy branch values until the column is removed.
+  it('lists customers without exposing primaryBranch (S15-07a)', async () => {
     await withTenant(ta, (tx) =>
       tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${kC}`),
     );
@@ -397,11 +396,7 @@ describe('GET /customers', () => {
     // Scoped to this file's fixture: the pagination test above leaves 35 more customers in the tenant.
     const mine = page.items.filter((r) => liveIds.includes(r.id));
     expect(mine.map((r) => r.id).sort()).toEqual([...liveIds].sort());
-    expect(page.items.find((r) => r.id === kC)?.primaryBranch).toBeNull();
-    expect(page.items.find((r) => r.id === kB)?.primaryBranch).toEqual({
-      id: B,
-      name: expect.any(String),
-    });
+    for (const item of mine) expect(item).not.toHaveProperty('primaryBranch');
     expect(await ids('saleB')).toEqual([kB, kSale].sort());
   });
 });
