@@ -460,7 +460,7 @@ lock_wait() { # before a launch: wait until the lock is free (no timeout), repor
   local short cfg pid since msg reported=""
   while [ -s "$LOCKF" ] && lock_holder_alive; do
     # a session this runner closed itself whose stop did not take: close it again (never someone else's session)
-    if [ -n "$CLOSED_BY_ME" ] && [ "$(cut -d' ' -f1 "$LOCKF")" = "$CLOSED_BY_ME" ]; then
+    if [ -n "${CLOSED_BY_ME:-}" ] && [ "$(cut -d' ' -f1 "$LOCKF")" = "$CLOSED_BY_ME" ]; then
       claude stop "$CLOSED_BY_ME" >/dev/null 2>&1; claude rm "$CLOSED_BY_ME" >/dev/null 2>&1
       sleep 5; lock_holder_alive || break
     fi

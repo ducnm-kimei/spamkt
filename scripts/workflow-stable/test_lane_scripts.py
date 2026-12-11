@@ -677,8 +677,7 @@ kill $h 2>/dev/null
     def test_startup_cleans_helpers_only_when_nothing_is_adopted(self):
         # an adopted lane keeps its running phase.sh / claude -p and its handoff (review of #1722, A1)
         src = open(os.path.join(ROOT, "scripts/cook2-runner.sh")).read()
-        i = src.index("\ncleanup_leftovers\n") if "\ncleanup_leftovers\n" in src else src.index("  cleanup_leftovers\n")
-        self.assertIn('if [ -z "$(lock_holder_short)" ]; then', src[i - 200:i])
+        i = src.index('if [ -z "$(lock_holder_short)" ]; then\n  cleanup_leftovers\n')
         self.assertLess(i, src.index("if lock_adopt; then"))
 
     def test_reap_never_sweeps_the_holder(self):
