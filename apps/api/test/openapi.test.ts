@@ -312,6 +312,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/assignees/{userId}',
       '/conversations/{id}/assignees/{userId}/transfer',
       '/conversations/{id}/booking-link',
+      '/conversations/{id}/booking-link/branches',
       '/conversations/{id}/done', // S2-13c
       '/conversations/{id}/mentionable', // S3-07b
       '/conversations/{id}/messages',
@@ -900,6 +901,8 @@ describe('pagination schemas', () => {
         ...Object.keys(APPOINTMENT_MODELS), // S4-07a
         'CustomerAppointmentsPageDto',
         // S4 appointment actions, booking link, session note, SPA version
+        'BookingLinkBranchDto',
+        'BookingLinkBranchesDto',
         'BookingLinkDto',
         'BookingLinkResponseDto',
         'CancelAppointmentDto',
