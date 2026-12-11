@@ -982,6 +982,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S15-08a, migration 0097 (ADR 0003 M3/M11): the campaign's Zalo set is immutable after
+    // creation (no UPDATE, no DELETE); trigger link_primary_account inserts the primary account.
+    'public.campaign_channel_accounts': { table: ['SELECT', 'INSERT'] },
     // S7-02b, migration 0073: import/export snapshots and processing state only; no DELETE.
     'public.customer_imports': {
       table: ['SELECT', 'INSERT'],
@@ -1340,7 +1343,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // staff_weekly_schedules, time_off_requests, time_off_request_history, shift_swap_requests,
   // shift_swap_request_history, opt_outs,
   // opt_out_events, segments, campaigns, campaign_enrollments, campaign_status_history,
-  // campaign_recipients (erd.md §2).
+  // campaign_recipients, campaign_channel_accounts (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

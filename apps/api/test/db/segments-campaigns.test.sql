@@ -50,7 +50,7 @@ BEGIN
   ('public.campaigns'::regclass, 'campaigns_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
   ('public.campaigns'::regclass, 'campaigns_tenant_id_id_branch_id_key', 'UNIQUE (tenant_id, id, branch_id)'),
   ('public.campaigns'::regclass, 'campaigns_tenant_id_id_channel_account_id_key', 'UNIQUE (tenant_id, id, channel_account_id)'),
-  ('public.campaigns'::regclass, 'campaigns_channel_account_fk', 'FOREIGN KEY (tenant_id, channel_account_id, branch_id) REFERENCES channel_accounts(tenant_id, id, branch_id) ON DELETE RESTRICT'),
+  ('public.campaigns'::regclass, 'campaigns_channel_account_fk', 'FOREIGN KEY (tenant_id, channel_account_id) REFERENCES channel_accounts(tenant_id, id) ON DELETE RESTRICT'),
   ('public.campaigns'::regclass, 'campaigns_branch_fk', 'FOREIGN KEY (tenant_id, branch_id) REFERENCES branches(tenant_id, id) ON DELETE RESTRICT'),
   ('public.campaigns'::regclass, 'campaigns_segment_fk', 'FOREIGN KEY (tenant_id, segment_id) REFERENCES segments(tenant_id, id) ON DELETE RESTRICT'),
   ('public.campaigns'::regclass, 'campaigns_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id) ON DELETE RESTRICT'),
@@ -81,12 +81,13 @@ BEGIN
   IF got IS DISTINCT FROM r.def THEN RAISE EXCEPTION '%: index is %', r.name, got; END IF;
  END LOOP;
 
- -- Triggers: identity guard (SECURITY INVOKER, fixed search_path, owner spa_migrator) and no_truncate.
+ -- Triggers: identity guard and the 0097 primary-account link (SECURITY INVOKER, fixed search_path,
+ -- owner spa_migrator) and no_truncate.
  SELECT string_agg(t.tgrelid::regclass::text || '.' || t.tgname || ':' || p.proname || '():' || p.prosecdef::text
    || ':' || array_to_string(p.proconfig, ',') || ':' || pg_get_userbyid(p.proowner), ';' ORDER BY t.tgrelid::regclass::text, t.tgname)
   INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
   WHERE t.tgrelid IN ('public.segments'::regclass, 'public.campaigns'::regclass) AND NOT t.tgisinternal;
- IF got IS DISTINCT FROM 'campaigns.identity_final:campaigns_refuse_identity_change():false:search_path=pg_catalog:spa_migrator;campaigns.no_truncate:refuse_truncate():false:search_path=pg_catalog:spa_migrator;segments.no_truncate:refuse_truncate():false:search_path=pg_catalog:spa_migrator' THEN
+ IF got IS DISTINCT FROM 'campaigns.identity_final:campaigns_refuse_identity_change():false:search_path=pg_catalog:spa_migrator;campaigns.link_primary_account:campaigns_link_primary_account():false:search_path=pg_catalog, pg_temp:spa_migrator;campaigns.no_truncate:refuse_truncate():false:search_path=pg_catalog:spa_migrator;segments.no_truncate:refuse_truncate():false:search_path=pg_catalog:spa_migrator' THEN
   RAISE EXCEPTION 'segments/campaigns: triggers are %', got;
  END IF;
  IF has_function_privilege('spa_app', 'public.campaigns_refuse_identity_change()', 'EXECUTE') THEN
@@ -94,14 +95,14 @@ BEGIN
  END IF;
  BEGIN
   -- Include the referencing tables (0068, 0069, and booking_links of 0070 with its own referencing
-  -- chain), plus S7 enrollments, so the FK check reaches the TRUNCATE guard.
-    TRUNCATE campaigns, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+  -- chain), plus S7 enrollments and the 0097 Zalo set, so the FK check reaches the TRUNCATE guard.
+    TRUNCATE campaigns, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
   RAISE EXCEPTION 'expected no_truncate guard on campaigns';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
  BEGIN
   -- Include the referencing table so the FK check reaches the TRUNCATE guard.
-    TRUNCATE segments, campaigns, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
+    TRUNCATE segments, campaigns, campaign_channel_accounts, campaign_enrollments, campaign_status_history, campaign_recipients, booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements;
   RAISE EXCEPTION 'expected no_truncate guard on segments';
  EXCEPTION WHEN insufficient_privilege THEN NULL;
  END;
@@ -217,7 +218,8 @@ BEGIN
   (draft || '{"template": ""}', '23514', 'campaigns_template'),
   (draft || jsonb_build_object('template', repeat('t', 1001)), '23514', 'campaigns_template'),
   (draft || '{"version": 0}', '23514', 'campaigns_version'),
-  (draft || jsonb_build_object('channel_account_id', other_account), '23503', 'campaigns_channel_account_fk'),
+  -- 0097: an account of another branch of the tenant is accepted; an unknown account is not.
+  (draft || jsonb_build_object('channel_account_id', gen_random_uuid()), '23503', 'campaigns_channel_account_fk'),
   (draft || jsonb_build_object('segment_id', gen_random_uuid()), '23503', 'campaigns_segment_fk'),
   (draft || jsonb_build_object('created_by', gen_random_uuid()), '23503', 'campaigns_created_by_fk'),
   (sched || jsonb_build_object('approved_by', gen_random_uuid()), '23503', 'campaigns_approved_by_fk'),
