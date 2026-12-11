@@ -3174,6 +3174,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
     'validate constraint public.time_off_requests.time_off_requests_user_fk',
     'validate constraint public.shift_swap_requests.shift_swap_requests_user_fk',
   ],
+  // S15-05a: booking_links_conversation_fk re-created on (tenant_id, conversation_id); owner SELECT
+  // revoked/restored around validation, as in 0070.
+  '0094_s15_booking_link_conversation_fk.sql': ['booking_links_conversation_fk'],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
