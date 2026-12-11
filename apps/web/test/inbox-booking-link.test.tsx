@@ -24,7 +24,13 @@ afterEach(() => {
 
 const ID = uid(60);
 const PATH = `/conversations/${ID}/booking-link`;
+const BRANCHES = `${PATH}/branches`;
 const SETTINGS = '/tenant/booking';
+const B1 = { id: uid(91), name: 'Quận 1' };
+const B2 = { id: uid(92), name: 'Thảo Điền' };
+const BODY_ONE =
+  'Gửi cho khách link đặt lịch của cơ sở Quận 1 qua Zalo này. Link có hiệu lực 7 ngày.';
+const PICK = 'Chọn cơ sở cho link đặt lịch';
 const SENT = 'Đã gửi link đặt lịch.';
 const SECRET = 'https://spa.example.test/dat-lich/token-fixture';
 const REQUIRED = ['appointment.create', 'chat.send', 'customer.view'];
@@ -74,11 +80,13 @@ function setup({
   canSend = true,
   publicEnabled = true,
   send = () => success(),
+  branches = () => json({ branches: [B1] }),
 }: {
   permissions?: string[];
   canSend?: boolean;
   publicEnabled?: boolean;
   send?: () => Response | Promise<Response>;
+  branches?: () => Response | Promise<Response>;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const calls = mockApi((call) => {
@@ -90,6 +98,7 @@ function setup({
     }
     if (call.path === SETTINGS) return json({ publicEnabled });
     if (call.path === PATH && call.method === 'POST') return send();
+    if (call.path === BRANCHES && call.method === 'GET') return branches();
     if (call.path.endsWith('/assignees')) return json({ items: [], canAssign: false });
     if (call.path === `/conversations/${ID}/messages`) return json({ items: [], nextCursor: null });
     return undefined;
@@ -98,13 +107,24 @@ function setup({
     <CustomerPanel conversation={{ ...conversation, canSend }} conversationId={ID} />,
     client,
   );
-  return { calls, client, posts: () => calls.filter((call) => call.method === 'POST') };
+  return {
+    calls,
+    client,
+    posts: () => calls.filter((call) => call.method === 'POST'),
+    branchGets: () => calls.filter((call) => call.method === 'GET' && call.path === BRANCHES),
+  };
 }
 
 const button = () => screen.findByRole('button', { name: 'Gửi link đặt lịch' });
-async function confirmDialog(user: ReturnType<typeof userEvent.setup>) {
+async function openDialog(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await button());
   return within(await screen.findByRole('dialog', { name: 'Gửi link đặt lịch?' }));
+}
+// Default fixture: the account serves one branch; wait until its list has loaded.
+async function confirmDialog(user: ReturnType<typeof userEvent.setup>) {
+  const dialog = await openDialog(user);
+  await dialog.findByText(BODY_ONE);
+  return dialog;
 }
 
 it('shows the action with all required permissions and does not read booking settings', async () => {
@@ -119,9 +139,10 @@ it.each([
   { missing: 'customer.view', permissions: ['appointment.create', 'chat.send'], canSend: true },
   { missing: 'canSend', permissions: REQUIRED, canSend: false },
 ])('hides the action without $missing', async ({ permissions, canSend }) => {
-  const { client } = setup({ permissions, canSend });
+  const { client, branchGets } = setup({ permissions, canSend });
   await waitFor(() => expect(client.getQueryState(['me'])?.status).toBe('success'));
   expect(screen.queryByRole('button', { name: 'Gửi link đặt lịch' })).toBeNull();
+  expect(branchGets()).toHaveLength(0);
 });
 
 it.each([true, false])(
@@ -145,11 +166,7 @@ it('cancels without posting', async () => {
   const { posts } = setup();
   const user = userEvent.setup();
   const dialog = await confirmDialog(user);
-  expect(
-    dialog.getByText(
-      'Gửi cho khách link đặt lịch qua Zalo của cơ sở này. Link có hiệu lực 7 ngày.',
-    ),
-  ).toBeTruthy();
+  expect(dialog.getByText(BODY_ONE)).toBeTruthy();
   await user.click(dialog.getByRole('button', { name: 'Hủy' }));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(posts()).toHaveLength(0);
@@ -171,6 +188,7 @@ it.each([201, 200])(
           externalMessageId: expect.stringMatching(
             /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
           ),
+          branchId: B1.id,
         },
       },
     ]);
@@ -202,6 +220,7 @@ it.each([
   ],
   [403, 'FORBIDDEN', 'Bạn không có quyền gửi link đặt lịch.'],
   [404, 'NOT_FOUND', 'Không tìm thấy hội thoại.'],
+  [422, 'BOOKING_LINK_BRANCH_REQUIRED', 'Chọn một cơ sở trước khi gửi.'],
 ])('keeps the dialog open on %s %s', async (status, code, message) => {
   setup({ send: () => problem(status, code) });
   const user = userEvent.setup();
@@ -268,10 +287,74 @@ it.each([
   [new ApiError(404, null, ''), 'notFound'],
   [new ApiError(409, null, '', 'BOOKING_DISABLED'), 'disabled'],
   [new ApiError(422, null, '', 'BOOKING_LINK_NOT_ALLOWED'), 'notAllowed'],
+  [new ApiError(422, null, '', 'BOOKING_LINK_BRANCH_REQUIRED'), 'branchRequired'],
+  [new ApiError(400, null, '', 'BOOKING_LINK_BRANCH_REQUIRED'), 'generic'],
   [new ApiError(409, null, '', 'CONFLICT'), 'generic'],
   [new ApiError(422, null, '', 'BOOKING_DISABLED'), 'generic'],
   [new Error('offline'), 'generic'],
 ])('maps %s to %s', async (error, key) => {
   const { bookingLinkErrorOf } = await import('../lib/inbox/booking-link');
   expect(bookingLinkErrorOf(error)).toBe(key);
+});
+
+it('asks for a branch when the Zalo account serves several and sends the chosen one', async () => {
+  const { posts } = setup({ branches: () => json({ branches: [B1, B2] }) });
+  const user = userEvent.setup();
+  const dialog = await openDialog(user);
+  const group = await dialog.findByRole('group', { name: PICK });
+  const radios = within(group).getAllByRole('radio');
+  expect(radios.map((radio) => (radio as HTMLInputElement).name)).toEqual([
+    'booking-link-branch',
+    'booking-link-branch',
+  ]);
+  expect(within(group).getByRole('radio', { name: B1.name })).toBeTruthy();
+  const confirm = dialog.getByRole('button', { name: 'Gửi link' });
+  expect(confirm.getAttribute('aria-disabled')).toBe('true');
+  await user.click(confirm);
+  expect(posts()).toHaveLength(0);
+
+  await user.click(within(group).getByRole('radio', { name: B2.name }));
+  expect(confirm.getAttribute('aria-disabled')).toBe('false');
+  await user.click(confirm);
+  expect(await screen.findByText(SENT)).toBeTruthy();
+  expect(posts()).toMatchObject([{ path: PATH, body: { branchId: B2.id } }]);
+
+  const next = await openDialog(user);
+  const again = await next.findByRole('group', { name: PICK });
+  expect(
+    within(again)
+      .getAllByRole('radio')
+      .some((radio) => (radio as HTMLInputElement).checked),
+  ).toBe(false);
+});
+
+it('shows not found and never posts when the conversation has no branch to offer', async () => {
+  const { posts } = setup({ branches: () => problem(404, 'NOT_FOUND') });
+  const user = userEvent.setup();
+  const dialog = await openDialog(user);
+  expect((await dialog.findByRole('alert')).textContent).toContain('Không tìm thấy hội thoại.');
+  const confirm = dialog.getByRole('button', { name: 'Gửi link' });
+  expect(confirm.getAttribute('aria-disabled')).toBe('true');
+  await user.click(confirm);
+  expect(posts()).toHaveLength(0);
+});
+
+it('keeps the confirm disabled while the branch list loads', async () => {
+  setup({ branches: () => new Promise<Response>(() => undefined) });
+  const user = userEvent.setup();
+  const dialog = await openDialog(user);
+  expect(dialog.getByText('Đang tải danh sách cơ sở…')).toBeTruthy();
+  expect(dialog.getByRole('button', { name: 'Gửi link' }).getAttribute('aria-disabled')).toBe(
+    'true',
+  );
+});
+
+it('reloads the branch list every time the dialog opens', async () => {
+  const { branchGets } = setup();
+  const user = userEvent.setup();
+  const dialog = await confirmDialog(user);
+  expect(branchGets()).toHaveLength(1);
+  await user.click(dialog.getByRole('button', { name: 'Hủy' }));
+  await confirmDialog(user);
+  await waitFor(() => expect(branchGets()).toHaveLength(2));
 });
