@@ -1,6 +1,5 @@
 // S7-15c: customer exports use real HTTP, sessions, RLS and permission grants.
 import {
-  CUSTOMER_EXPORT_FIELDS,
   customerExportDownloadSchema,
   customerExportStatusSchema,
   jobEnvelopeSchema,
@@ -40,7 +39,11 @@ import { createApp } from '../../src/app.module.js';
 import { createLogger } from '@spamkt/logger';
 import type { AddressInfo } from 'node:net';
 import { discover } from '../support/permission-driver.js';
-import { createCustomerExportFixture, exportMembersAtPrimary } from './customer-export.fixture.js';
+import {
+  createCustomerExportFixture,
+  exportMembersAt,
+  exportMembersAtPrimary,
+} from './customer-export.fixture.js';
 import { codeOf, config, json, openSession, type Server } from '../support/session-http.js';
 import { send } from '../support/http.js';
 
@@ -232,7 +235,7 @@ describe('POST /customers/exports', () => {
       format: 'xlsx',
       rowCount: 0,
       branchIds: [fixture.branchIds[0]],
-      fields: [...CUSTOMER_EXPORT_FIELDS],
+      fields: ['name', 'phone', 'tags', 'tier', 'stage', 'source', 'created_at', 'assignees'],
       fullPhone: false,
     });
     const jobs = stored.jobs
@@ -384,6 +387,7 @@ describe('POST /customers/exports', () => {
     { q: 'private search' },
     { fullPhone: true },
     { fullPhone: false },
+    { fields: ['name', 'phone', 'primary_branch'] },
     { format: 'csv' },
     { format: 'xlsx' },
     { cursor: 'private search' },
@@ -845,6 +849,8 @@ describe('GET /customers/exports/:id/download', () => {
     const literal = '=HYPERLINK("https://example.test","Export cell")';
     const customerId = uuidv7();
     const { fixture, actor } = await fixtureActor({
+      branchCount: 2,
+      assignedBranchIndexes: [0, 1],
       beforeExport: async (tx, context) => {
         await tx.insert(customers).values({
           id: customerId,
@@ -857,6 +863,7 @@ describe('GET /customers/exports/:id/download', () => {
         });
         // S15-06b (ADR 0003 M6): membership of the customer's branch.
         await exportMembersAtPrimary(tx, context);
+        await exportMembersAt(tx, context, [[customerId, context.branchIds[1]!]]);
         await tx.insert(customerIdentities).values({
           id: uuidv7(),
           tenantId: context.tenantId,
@@ -907,6 +914,16 @@ describe('GET /customers/exports/:id/download', () => {
       expect(workbook.rows).toHaveLength(1);
       expect(workbook.rows[0]!.cells[0]).toEqual({ text: literal, kind: 'text' });
       expect(workbook.rows[0]!.cells[1]).toEqual({ text: '09xx xxx 678', kind: 'text' });
+      expect(workbook.rows[0]!.cells.map((cell) => cell.text)).toEqual([
+        literal,
+        '09xx xxx 678',
+        '',
+        'new',
+        'consulting',
+        'manual',
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u),
+        '',
+      ]);
       const publicData = await withTenant(fixture.tenantId, async (tx) => ({
         audits: await tx.select().from(auditLogs),
         events: await tx.select().from(outboxEvents),

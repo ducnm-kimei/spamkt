@@ -33,7 +33,6 @@ export interface CustomerExportRow {
   readonly id: string;
   readonly name: string | null;
   readonly phone: string | null;
-  readonly branchName: string | null;
   readonly tags: string[];
   readonly tier: string;
   readonly stage: string;
@@ -132,7 +131,7 @@ function exportWhere(row: CustomerExportSnapshot, scopes: CustomerExportScopes, 
       AND ${customerExports.id} = ${row.id}::uuid)`;
   return and(
     isNull(customers.mergedIntoId),
-    // ADR 0003 M6: branch membership, never primary_branch_id. A chain-wide export (view and
+    // ADR 0003 M6: branch membership, no branch column on customers. A chain-wide export (view and
     // export both `all`) has no branch condition: customers without any branch are exported too.
     scopes.view.all && scopes.export.all
       ? undefined
@@ -186,7 +185,7 @@ export async function listCustomerExportRows(
       (SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id
           AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone,
-      b.name AS "branchName", customers.tier, customers.stage, customers.source,
+      customers.tier, customers.stage, customers.source,
       customers.created_at AS "createdAt",
       coalesce((SELECT array_agg(d.name ORDER BY d.name, d.id)
         FROM customer_tags t JOIN customer_tag_defs d
@@ -196,8 +195,7 @@ export async function listCustomerExportRows(
         FROM customer_assignees a JOIN users u
           ON u.tenant_id = a.tenant_id AND u.id = a.user_id
         WHERE a.tenant_id = customers.tenant_id AND a.customer_id = customers.id), ARRAY[]::text[]) AS assignees
-    FROM customers LEFT JOIN branches b
-      ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
+    FROM customers
     WHERE ${exportWhere(row, scopes)}
     ORDER BY customers.created_at, customers.id LIMIT ${limit}`);
   return rows.map((result) => ({ ...result, createdAt: new Date(result.createdAt) }));

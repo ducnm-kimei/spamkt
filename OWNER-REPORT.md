@@ -93,3 +93,5 @@
 
 - S15-14b (#1794): inline lookup có globalId chưa lưu g trong message-ingest.ts (chỉ khi ZALO_PROFILE_INLINE_WAIT_MS > 0) → đã chọn: sửa ở S15-14c. Xung đột "một hồ sơ nhiều g" chưa ghi được (ràng buộc distinct) → giữ g cũ, cân nhắc ở 14c.
 - S15-14c (#1795): hint có g1 chưa có chủ nhưng SĐT thuộc khách P đã giữ g2 → UID gắn vào P, g1 bỏ qua, không ghi xung đột (khớp applyGlobalId của 14b); đã chọn giữ nguyên, cân nhắc ghi xung đột sau. Sweep đã đổi sang khóa cgid trước cphone (đúng ADR M17). Chưa có test ingest/sweep đồng thời và test producer gateway thật chạy ở cổng task/sprint. owner-spot-check.
+- S15-07a #1801: client ngoài gửi primaryBranchId nay nhận 400 → đã chọn giữ 400 (strictObject)
+- S15-07b #1803: nhập khách vẫn bắt buộc và kiểm cột "Cơ sở chính" (branch_required/branch_invalid) nhưng không còn lưu giá trị → đã chọn: giữ nguyên kiểm (không đổi hành vi, an toàn hơn), chốt bỏ cột khỏi template nhập sau. Khách nhập có primary_branch_id NULL tới khi phase d đổi new_customer.

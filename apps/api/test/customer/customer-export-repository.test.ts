@@ -651,12 +651,11 @@ describe('customer export M6 membership', () => {
       expect(await countCustomerExportRows(tx, row, scopes)).toBe(1);
       const result = await listCustomerExportRows(tx, row, scopes, row.rowCount + 1);
       expect(result.map(({ id }) => id)).toEqual([member]);
-      // The branch cell still names the stored primary branch (export branch 2 here).
-      expect(result[0]!.branchName).toBe('Export branch 2');
+      expect(result[0]).not.toHaveProperty('branchName');
     });
   });
 
-  it('view+export `all` exports a customer without primary branch, branch cell empty', async () => {
+  it('view+export `all` exports a customer without any branch and omits branchName', async () => {
     const orphan = uuidv7();
     const fixture = await createCustomerExportFixture({
       permissionScopes: { 'customer.view': 'all', 'customer.export': 'all' },
@@ -680,7 +679,55 @@ describe('customer export M6 membership', () => {
       expect(await countCustomerExportRows(tx, row, scopes)).toBe(1);
       const result = await listCustomerExportRows(tx, row, scopes, row.rowCount + 1);
       expect(result.map(({ id }) => id)).toEqual([orphan]);
-      expect(result[0]!.branchName).toBeNull();
+      expect(result[0]).not.toHaveProperty('branchName');
     });
   });
+
+  it.each(['all', 'branch'] as const)(
+    'exports a customer with appointments at two branches once with %s scopes',
+    async (scope) => {
+      const customerId = uuidv7();
+      const fixture = await createCustomerExportFixture({
+        branchCount: 2,
+        assignedBranchIndexes: [0, 1],
+        exportBranchIndexes: [0, 1],
+        permissionScopes: { 'customer.view': scope, 'customer.export': scope },
+        filter: ({ branchIds }) => ({ branchIds }),
+        rowCount: 1,
+        beforeExport: async (tx, context) => {
+          await tx.insert(customers).values({
+            id: customerId,
+            tenantId: context.tenantId,
+            source: 'manual',
+            fullName: 'Customer at two branches',
+            createdAt: sql`date_trunc('milliseconds', now())`,
+          } satisfies CustomerFixtureInsert);
+          await exportMembersAt(
+            tx,
+            context,
+            context.branchIds.map((branchId) => [customerId, branchId] as const),
+          );
+        },
+      });
+
+      await withTenant(fixture.tenantId, async (tx) => {
+        const row = await loadCustomerExport(tx, fixture.exportId, fixture.creatorId);
+        const scopes = await scopesOf(tx, fixture.creatorId);
+        expect(await countCustomerExportRows(tx, row, scopes)).toBe(1);
+        expect(await listCustomerExportRows(tx, row, scopes, row.rowCount + 1)).toEqual([
+          {
+            id: customerId,
+            name: 'Customer at two branches',
+            phone: null,
+            tags: [],
+            tier: 'new',
+            stage: 'consulting',
+            source: 'manual',
+            createdAt: expect.any(Date),
+            assignees: [],
+          },
+        ]);
+      });
+    },
+  );
 });
