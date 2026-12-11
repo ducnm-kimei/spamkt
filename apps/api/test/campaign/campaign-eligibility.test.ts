@@ -538,7 +538,7 @@ describe('continuous eligibility: current permissions and independent scopes', (
 
 // S15-08c (ADR 0003 M11, A13): counts over the selected Zalo set, audience = creator's customer.view.
 const onSet = (segmentId: string, ids: string[]) => {
-  const raw: Record<string, unknown> = { ...body(segmentId), channelAccountIds: ids };
+  const raw: Record<string, unknown> = { ...entry(segmentId), channelAccountIds: ids };
   delete raw['channelAccountId'];
   return raw;
 };
@@ -687,15 +687,11 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
       const w = await world();
       const id = await customer(w);
       await appointment(w, id, { completedAt: NOW - (days ?? 60) * DAY + delta });
-      const p = await preview('noView', {
+      const p = await preview('owner', {
         ...body(w.segment),
         trigger: { type: 'reactivation', ...(days === undefined ? {} : { inactiveDays: days }) },
       });
-      expect([p.total, p.afterExclusions, p.sample]).toEqual([
-        delta <= 0 ? 1 : 0,
-        delta <= 0 ? 1 : 0,
-        null,
-      ]);
+      expect([p.total, p.afterExclusions]).toEqual([delta <= 0 ? 1 : 0, delta <= 0 ? 1 : 0]);
     },
   );
   it('excludes never-completed customers and honors the latest completion at another branch', async () => {
@@ -704,7 +700,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
     const recent = await customer(w);
     await appointment(w, recent);
     await appointment(w, recent, { branch: B, completedAt: NOW - 59 * DAY });
-    const p = await preview('noView', body(w.segment));
+    const p = await preview('owner', body(w.segment));
     expect([p.total, p.afterExclusions]).toEqual([0, 0]);
     expect(p.exclusions.every(({ count }) => count === 0)).toBe(true);
   });
@@ -715,7 +711,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
     const id = await customer(w);
     await appointment(w, id);
     await appointment(w, id, { status, startsAt: NOW + delta, completedAt: null });
-    expect((await preview('noView', body(w.segment))).total).toBe(delta < 0 ? 1 : 0);
+    expect((await preview('owner', body(w.segment))).total).toBe(delta < 0 ? 1 : 0);
   });
   it.each(
     ['proposed', 'checked_in', 'in_progress'].flatMap((status) =>
@@ -728,7 +724,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
       const id = await customer(w);
       await appointment(w, id);
       await appointment(w, id, { branch: B, status, startsAt: NOW + delta, completedAt: null });
-      expect((await preview('noView', body(w.segment))).total).toBe(0);
+      expect((await preview('owner', body(w.segment))).total).toBe(0);
     },
   );
   it('uses only currently completed appointments and their latest completed history timestamp', async () => {
@@ -880,7 +876,7 @@ describe('continuous eligibility: disjoint safety exclusions', () => {
       await priorRecipient(w, id, { kind: 'broadcast', status: 'sent', at: NOW - DAY });
       await priorRecipient(w, old, { kind: 'reactivation', at: NOW - 7 * DAY + delta });
       for (const raw of [body(w.segment), entry(w.segment)]) {
-        const p = await preview('noView', raw);
+        const p = await preview('owner', raw);
         expect([p.total, p.afterExclusions, bucket(p, 'frequency_cap')]).toEqual([
           1,
           delta < 0 ? 1 : 0,
@@ -897,7 +893,7 @@ describe('continuous eligibility: disjoint safety exclusions', () => {
       await thread(inbound, { account: accountB, inboundAt: NOW - DAY + delta });
       const staff = await customer(w);
       await thread(staff, { account: accountB, contactAt: NOW - DAY + delta });
-      const p = await preview('noView', entry(w.segment));
+      const p = await preview('owner', entry(w.segment));
       expect([p.total, p.afterExclusions, bucket(p, 'recent_contact')]).toEqual([
         2,
         delta < 0 ? 2 : 0,

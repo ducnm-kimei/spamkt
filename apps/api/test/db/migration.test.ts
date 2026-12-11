@@ -1934,8 +1934,8 @@ describe('migration 0067: segments and campaigns runtime privileges', () => {
         };
         // WITH CHECK: a row of another tenant cannot be written from tenant A.
         await deny(insertCampaign(tenantB, b), '42501');
-        // The sending account must belong to the campaign branch.
-        await deny(insertCampaign(tenantA, { ...a, account: a.otherAccount }), '23503');
+        // S15-08a (M11): the primary account may belong to another branch of the tenant (the
+        // creator's campaign.create scope is checked in the service); only the tenant must match.
         // Account, segment or user of another tenant.
         await deny(insertCampaign(tenantA, { ...a, account: b.account }), '23503');
         await deny(insertCampaign(tenantA, { ...a, segment: b.segment }), '23503');

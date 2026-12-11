@@ -1172,7 +1172,7 @@ describe('pagination schemas', () => {
       '$.steps[]': steps,
     });
     inspect(schema('CampaignEligibilityPreviewBodyDto'), {
-      $: ['branchId', 'channelAccountId', 'segmentId', 'kind', 'trigger'],
+      $: ['branchId', 'channelAccountId', 'channelAccountIds', 'segmentId', 'kind', 'trigger'],
       '$.trigger': ['type', 'inactiveDays'],
     });
     const preview = doc.paths['/campaigns/eligibility-preview']?.post;
@@ -1199,12 +1199,7 @@ describe('pagination schemas', () => {
       expect(JSON.stringify(operation.responses['404'])).toContain('NOT_FOUND');
     }
     const previewInput = schema('CampaignEligibilityPreviewBodyDto');
-    expect(previewInput.required?.slice().sort()).toEqual([
-      'branchId',
-      'channelAccountId',
-      'kind',
-      'trigger',
-    ]);
+    expect(previewInput.required?.slice().sort()).toEqual(['branchId', 'kind', 'trigger']);
     expect(previewInput.properties?.kind).toMatchObject({
       type: 'string',
       enum: ['reactivation', 'drip'],
