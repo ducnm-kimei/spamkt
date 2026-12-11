@@ -163,6 +163,13 @@ function setup(
     getOwnId: vi.fn(() => 'adapter-self'),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
+    getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
+    getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
+    getGroupChatHistory: vi.fn<ZcaApi['getGroupChatHistory']>(async () => ({
+      groupMsgs: [],
+      more: 0,
+    })),
   };
   let qr: ((e: QrEvent) => unknown) | undefined;
   const client: ZcaClient = {

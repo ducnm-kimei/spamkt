@@ -14,6 +14,7 @@
 //   plus a catch-up; LISTENER_ERROR_LIMIT within the window is fatal. After stop() only a no-op
 //   `error` handler stays. `requestHistory` (catch-up, probe: spike rule 2) needs an open socket.
 // • `getUserInfo` (S15-09) returns the raw answer, parsed by profile.ts; a throw is `profile_failed`.
+// • S15-15: friend/group listing and group history, raw answers returned to the caller only (phones dropped by contacts.ts)
 // • `sendText` returns the msgId (spike rule 3). zca-js 2.2.0 sets `clientId: Date.now()` inside
 //   sendMessage and neither takes nor returns it: `cliMsgId` is null, correlation uses msgId only.
 // • `fatal` (once): the child must exit (`consumer_failed`: onEvent threw or rejected, e.g.
@@ -55,6 +56,10 @@ export interface ZcaApi {
   ): Promise<{ message: { msgId: number | string } | null }>;
   /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
   getUserInfo(userId: string): Promise<unknown>;
+  getAllFriends(count?: number, page?: number): Promise<unknown>;
+  getAllGroups(): Promise<unknown>;
+  getGroupInfo(groupId: string | string[]): Promise<unknown>;
+  getGroupChatHistory(groupId: string, count?: number): Promise<unknown>;
 }
 export interface QrEvent {
   type: LoginQRCallbackEventType;
@@ -116,7 +121,9 @@ export type ZcaPortErrorCode =
   | 'stopped'
   | 'history_failed'
   | 'send_failed'
-  | 'profile_failed';
+  | 'profile_failed'
+  | 'contacts_failed'
+  | 'group_history_failed';
 
 export class ZcaPortError extends Error {
   override readonly name = 'ZcaPortError';
@@ -276,6 +283,46 @@ export class ZcaPort {
       return await api.getUserInfo(uid);
     } catch {
       throw new ZcaPortError('profile_failed');
+    }
+  }
+
+  async friendsPage(page: number, count: number): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getAllFriends(count, page);
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
+  async groupIds(): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getAllGroups();
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
+  async groupInfo(ids: string[]): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getGroupInfo(ids);
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
+  async groupHistory(groupId: string, count: number): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getGroupChatHistory(groupId, count);
+    } catch {
+      throw new ZcaPortError('group_history_failed');
     }
   }
 
