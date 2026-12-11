@@ -155,6 +155,34 @@ describe('approve with approval required', () => {
   });
 });
 
+// S15-08c (ADR 0003 M11): entry checks every account of the set, not the primary's branch.
+describe('approve over the Zalo account set', () => {
+  it('approves an Owner campaign at A whose primary account was created at B', async () => {
+    const id = await pending('o2', { channelAccountId: undefined, channelAccountIds: [w.accB] });
+    const c = await ok('owner', id, 'approve', v(2));
+    expect(c).toMatchObject({ status: 'scheduled', branchId: w.A, channelAccountId: w.accB });
+  });
+
+  it('refuses approval once a secondary account of the set is removed', async () => {
+    const secondary = uuidv7();
+    await w.exec(
+      `INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, session_state)
+       VALUES ($1, $2, $3, 'zalo_personal', 'connected')`,
+      [secondary, w.tenant, w.A],
+    );
+    const id = await pending('o2', {
+      channelAccountId: undefined,
+      channelAccountIds: [w.accA, secondary],
+    });
+    await w.exec(
+      `UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped',
+         removed_at = now() WHERE id = $1`,
+      [secondary],
+    );
+    expect(await code('owner', id, 'approve', v(2))).toBe('422 CAMPAIGN_CHANNEL_UNAVAILABLE');
+  });
+});
+
 describe('schedule directly', () => {
   it('lets an all-scope approver schedule their own draft (reason direct)', async () => {
     const d = await w.create('owner');

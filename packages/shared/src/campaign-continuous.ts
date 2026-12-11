@@ -213,21 +213,28 @@ export function validateCampaignContinuousConfig(
   return end.ok ? { ok: true, config: parsed.data } : end;
 }
 
-const previewScope = { branchId: z.uuid(), channelAccountId: z.uuid() };
-export const campaignEligibilityPreviewBodySchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    ...previewScope,
-    kind: z.literal('reactivation'),
-    trigger: reactivationTrigger,
-    segmentId,
-  }),
-  z.strictObject({
-    ...previewScope,
-    kind: z.literal('drip'),
-    trigger: segmentEntryTrigger,
-    segmentId: z.uuid(),
-  }),
-]);
+// S15-08c (ADR 0003 M11): the branch plus exactly one of the single account or the account set.
+const previewScope = {
+  branchId: z.uuid(),
+  channelAccountId: z.uuid().optional(),
+  channelAccountIds: campaignAccountIdsSchema.optional(),
+};
+export const campaignEligibilityPreviewBodySchema = z
+  .discriminatedUnion('kind', [
+    z.strictObject({
+      ...previewScope,
+      kind: z.literal('reactivation'),
+      trigger: reactivationTrigger,
+      segmentId,
+    }),
+    z.strictObject({
+      ...previewScope,
+      kind: z.literal('drip'),
+      trigger: segmentEntryTrigger,
+      segmentId: z.uuid(),
+    }),
+  ])
+  .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export type CampaignEligibilityPreviewBody = z.infer<typeof campaignEligibilityPreviewBodySchema>;
 const previewEnvelopeSchema = z.strictObject({
   ...previewScope,
@@ -246,6 +253,7 @@ export function validateCampaignEligibilityPreview(
     const code = configError(envelope.error, undefined);
     return { ok: false, code: code === 'TRIGGER_INVALID' ? code : 'BAD_REQUEST' };
   }
+  if (!oneAccountForm(envelope.data)) return { ok: false, code: 'BAD_REQUEST' };
   // The envelope already rejected unknown keys and malformed identities. Remaining failures are
   // unsupported preview modes or a missing segment, including valid fields of another trigger arm.
   const parsed = campaignEligibilityPreviewBodySchema.safeParse(envelope.data);

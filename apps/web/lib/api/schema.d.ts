@@ -4671,8 +4671,13 @@ export interface components {
     CampaignEligibilityPreviewBodyDto: {
       /** Format: uuid */
       branchId: string;
-      /** Format: uuid */
-      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Single account (legacy form); exactly one of this or channelAccountIds.
+       */
+      channelAccountId?: string;
+      /** @description Accounts of the set; each must be active and linked to an active branch in the caller campaign.create scope, else 404. A customer with a 1-1 thread on any of them counts once. */
+      channelAccountIds?: string[];
       /**
        * @description reactivation requires its matching trigger; drip requires segment_entry.
        * @enum {string}

@@ -1,8 +1,10 @@
 // S6-07a: pure campaign branch coverage.
 import type { EffectivePermissions } from '@spamkt/shared';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   campaignApproverMay,
+  campaignAudienceWhere,
   campaignBranchCovered,
 } from '../../src/modules/campaign/campaign-scope.js';
 
@@ -58,5 +60,38 @@ describe('campaignApproverMay', () => {
   });
   it('create only never approves', () => {
     expect(campaignApproverMay(grant(all), U, row, false)).toBe(false);
+  });
+});
+
+describe('campaignAudienceWhere (S15-08c, A13)', () => {
+  const U = '0190a000-0000-7000-8000-0000000000c1';
+  const render = (p: EffectivePermissions) =>
+    new PgDialect().sqlToQuery(campaignAudienceWhere(p, U));
+  const view = (scope: { all: boolean; branchIds: string[]; assigned?: boolean }) =>
+    ({
+      isOwner: false,
+      permissions: {
+        'campaign.create': { all: true, branchIds: [], assigned: false, own: false },
+        'customer.view': { assigned: false, own: false, ...scope },
+      },
+    }) as EffectivePermissions;
+
+  it('reaches nobody without customer.view, even with campaign.create all', () => {
+    expect(render(grant({ all: true, branchIds: [] }))).toEqual({ sql: 'false', params: [] });
+    expect(render(none)).toEqual({ sql: 'false', params: [] });
+  });
+  it('reaches every customer of the tenant (RLS) with customer.view all', () => {
+    expect(render(view({ all: true, branchIds: [] }))).toEqual({ sql: 'true', params: [] });
+  });
+  it('narrows a branch scope by M6 membership on the unaliased customers table', () => {
+    const q = render(view({ all: false, branchIds: [A] }));
+    expect(q.sql).toContain('"customers"."id"');
+    expect(q.sql).toContain('channel_account_branches');
+    expect(q.params).toContain(A);
+  });
+  it("narrows an assigned scope to the user's assignee rows", () => {
+    const q = render(view({ all: false, branchIds: [], assigned: true }));
+    expect(q.sql).toContain('customer_assignees');
+    expect(q.params).toContain(U);
   });
 });

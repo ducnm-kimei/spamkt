@@ -14,6 +14,7 @@ import { scopedNotFound } from '../rbac/scope-sql.js';
 import { editContinuousDraft, requireContinuousAvailable } from './campaign-config.js';
 import {
   campaignViewWhere,
+  creatorAudienceWhere,
   keyCovers,
   requireCampaignCreate,
   requireCampaignEnabled,
@@ -138,7 +139,12 @@ export class CampaignTransitionService {
     if (segment === undefined) throw scopedNotFound();
     const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
     if (!filter.ok) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
-    const n = await repo.countRecipientCandidates(tx, filter.filter, row.channelAccountId);
+    const n = await repo.countRecipientCandidates(
+      tx,
+      filter.filter,
+      row.channelAccountIds,
+      await creatorAudienceWhere(tx, row.createdBy),
+    );
     if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
     return segment.id;
   }
@@ -326,7 +332,12 @@ export class CampaignTransitionService {
     if (segment === undefined) throw fail(422, C.CAMPAIGN_SEGMENT_UNAVAILABLE);
     const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
     if (!filter.ok) throw fail(422, C.CAMPAIGN_SEGMENT_UNAVAILABLE);
-    const n = await repo.countRecipientCandidates(tx, filter.filter, row.channelAccountId);
+    const n = await repo.countRecipientCandidates(
+      tx,
+      filter.filter,
+      row.channelAccountIds,
+      await creatorAudienceWhere(tx, row.createdBy),
+    );
     if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
     await active.lockActive(tx, row.branchId);
     if (

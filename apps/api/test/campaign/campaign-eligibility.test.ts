@@ -9,8 +9,14 @@ import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import { effectiveOf } from '../../src/modules/booking/booking-access.js';
 import * as eligibilityRepo from '../../src/modules/campaign/campaign-eligibility.repository.js';
 import * as campaignModule from '../../src/modules/campaign/campaign.module.js';
+import { countRecipientCandidates } from '../../src/modules/campaign/campaign.repository.js';
+import {
+  campaignAudienceWhere,
+  creatorAudienceWhere,
+} from '../../src/modules/campaign/campaign-scope.js';
 import { whereFragment } from '../../src/modules/campaign/segment-preview.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -428,8 +434,10 @@ describe('continuous eligibility: current permissions and independent scopes', (
     const w = await world();
     const id = await customer(w);
     await appointment(w, id);
-    for (const key of ['owner', 'branch', 'noView'] as const)
+    for (const key of ['owner', 'branch'] as const)
       expect((await preview(key, body(w.segment))).total).toBe(1);
+    // S15-08c (A13): the audience is the caller's customer.view; none without it.
+    expect((await preview('noView', body(w.segment))).total).toBe(0);
     await rejects('none', body(w.segment), 403, 'PERMISSION_DENIED');
     await rejects('report', body(w.segment), 403, 'PERMISSION_DENIED');
     await rejects(
@@ -508,11 +516,14 @@ describe('continuous eligibility: current permissions and independent scopes', (
       tx.execute(sql`INSERT INTO customer_assignees
       (tenant_id, customer_id, user_id, kind) VALUES (${tenant}, ${mine}, ${actors.assigned.userId}, 'sale')`),
     );
+    // S15-08c (A13): the assigned viewer's audience is its assigned customers, counts included.
     const p = await preview('assigned', entry(w.segment));
-    expect(p).toMatchObject({ total: 26, afterExclusions: 26 });
+    expect(p).toMatchObject({ total: 1, afterExclusions: 1 });
     expect(p.sample).toEqual([{ id: mine, name: 'Call 09xx xxx 123', phone: '09xx xxx 123' }]);
-    expect((await preview('owner', entry(w.segment))).sample).toHaveLength(20);
-    expect((await preview('noView', entry(w.segment))).sample).toBeNull();
+    const owner = await preview('owner', entry(w.segment));
+    expect([owner.total, owner.sample?.length]).toEqual([26, 20]);
+    const noView = await preview('noView', entry(w.segment));
+    expect([noView.total, noView.sample]).toEqual([0, null]);
     const isolated = await world();
     const display = await customer(isolated, {
       name: null,
@@ -522,6 +533,150 @@ describe('continuous eligibility: current permissions and independent scopes', (
     expect((await preview('owner', entry(isolated.segment))).sample).toEqual([
       { id: display, name: 'Call 09xx xxx 123', phone: '09xx xxx 123' },
     ]);
+  });
+});
+
+// S15-08c (ADR 0003 M11, A13): counts over the selected Zalo set, audience = creator's customer.view.
+const onSet = (segmentId: string, ids: string[]) => {
+  const raw: Record<string, unknown> = { ...body(segmentId), channelAccountIds: ids };
+  delete raw['channelAccountId'];
+  return raw;
+};
+async function foreignCustomerWithThread(w: World) {
+  const id = uuid();
+  await withTenant(foreignTenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+      full_name, tier) VALUES (${id}, ${foreignTenant}, ${foreignBranch}, 'manual',
+      ${w.at}::timestamptz, 'Foreign customer', 'new')`);
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+      customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${uuid()}, ${foreignTenant}, ${foreignBranch}, ${foreignAccount}, ${id}, 'user',
+        ${`eligibility-foreign-${id}`}, 'done', now(), now())`);
+  });
+  return id;
+}
+/** campaign.create all (spa-wide) plus customer.view `branch` at A only. */
+async function branchViewer() {
+  const viewer = await signedIn(tenant, 'Eligibility branch viewer');
+  await withTenant(tenant, async (tx) => {
+    const creator = uuid();
+    const view = uuid();
+    await tx.insert(roles).values([
+      { id: creator, tenantId: tenant, name: `Audience creator ${creator}` },
+      { id: view, tenantId: tenant, name: `Audience view ${view}` },
+    ]);
+    await tx.insert(rolePermissions).values([
+      { tenantId: tenant, roleId: creator, permissionKey: 'campaign.create', scope: 'all' },
+      { tenantId: tenant, roleId: view, permissionKey: 'customer.view', scope: 'branch' },
+    ]);
+    await tx.insert(userBranchRoles).values([
+      { tenantId: tenant, userId: viewer.userId, roleId: creator, branchId: null },
+      { tenantId: tenant, userId: viewer.userId, roleId: view, branchId: A },
+    ]);
+  });
+  return viewer.userId;
+}
+async function previewAs(userId: string, raw: unknown): Promise<Preview> {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  try {
+    return await service().preview({ tenantId: tenant, userId }, raw);
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+describe('S15-08c: audience over the selected Zalo set', () => {
+  it('counts a customer once over the set, never an unselected account, a group thread or another tenant', async () => {
+    const w = await world();
+    const x = await customer(w);
+    await thread(x, { account: accountB });
+    const accountC = await account(A);
+    await customer(w, { account: accountC });
+    const groupOnly = await customer(w, { thread: false });
+    await thread(groupOnly, { type: 'group' });
+    await foreignCustomerWithThread(w);
+    for (const raw of [onSet(w.segment, [accountA, accountB]), onSet(w.segment, [accountB])]) {
+      const p = await preview('owner', raw);
+      expect([p.total, p.afterExclusions]).toEqual([1, 1]);
+      expect(sampleIds(p)).toEqual([x]);
+    }
+    const all = await withTenant(tenant, async (tx) => {
+      const audience = campaignAudienceWhere(
+        await effectiveOf(tx, actors.owner.userId),
+        actors.owner.userId,
+      );
+      return {
+        count: await countRecipientCandidates(tx, w.filter, [accountA, accountB], audience),
+        ids: await eligibilityRepo.candidateCustomerIdsOn(
+          tx,
+          w.filter,
+          [accountA, accountB],
+          audience,
+        ),
+        none: await countRecipientCandidates(tx, w.filter, [], audience),
+      };
+    });
+    expect(all).toEqual({ count: 1, ids: [x], none: 0 });
+  });
+  it('limits the audience to the creator customer.view scope by M6 membership', async () => {
+    const w = await world();
+    const viewer = await branchViewer();
+    const member = await customer(w);
+    // Thread only on accountB (listed for B) and an appointment at B: not a member of A.
+    const outside = await customer(w, { branch: B, account: accountB });
+    await appointment(w, outside, { branch: B });
+    const raw = onSet(w.segment, [accountA, accountB]);
+    const narrowed = await previewAs(viewer, raw);
+    expect([narrowed.total, sampleIds(narrowed)]).toEqual([1, [member]]);
+    const owner = await preview('owner', raw);
+    expect([owner.total, sampleIds(owner)]).toEqual([2, [member, outside].sort()]);
+    const counts = await withTenant(tenant, async (tx) => ({
+      viewer: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA, accountB],
+        await creatorAudienceWhere(tx, viewer),
+      ),
+      owner: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA, accountB],
+        await creatorAudienceWhere(tx, actors.owner.userId),
+      ),
+      noView: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA],
+        await creatorAudienceWhere(tx, actors.noView.userId),
+      ),
+      unknown: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA],
+        await creatorAudienceWhere(tx, uuid()),
+      ),
+      deleted: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA],
+        await creatorAudienceWhere(tx, null),
+      ),
+    }));
+    expect(counts).toEqual({ viewer: 1, owner: 2, noView: 0, unknown: 0, deleted: 0 });
+  });
+  it('requires every account of the set selectable and exactly one account form', async () => {
+    const w = await world();
+    await rejects(
+      'owner',
+      { ...body(w.segment), channelAccountIds: [accountA] },
+      400,
+      'BAD_REQUEST',
+    );
+    await rejects('owner', onSet(w.segment, [accountA, removedAccount]), 404, 'NOT_FOUND');
+    await rejects('owner', onSet(w.segment, [accountA, foreignAccount]), 404, 'NOT_FOUND');
+    // The A-scoped creator cannot select accountB (listed for B only).
+    await rejects('branch', onSet(w.segment, [accountA, accountB]), 404, 'NOT_FOUND');
+    expect((await preview('branch', onSet(w.segment, [accountA]))).total).toBe(0);
   });
 });
 
@@ -639,7 +794,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
           completedAt: NOW - 90 * DAY,
         },
       ]);
-      const facts = await eligibilityRepo.safetyFacts(tx, [left], accountA, NOW);
+      const facts = await eligibilityRepo.safetyFacts(tx, [left], [accountA], NOW);
       expect(facts).toEqual([
         {
           id: left,

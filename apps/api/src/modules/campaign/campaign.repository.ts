@@ -6,7 +6,7 @@ import { tenants } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { isUuid } from '../booking/booking-access.js';
 import { encodeInboxCursor } from '../chat/inbox-cursor.js';
-import { matchingCustomerIds } from './segment-preview.repository.js';
+import { countCandidatesOn } from './campaign-eligibility.repository.js';
 
 export type CampaignRow = CampaignDto;
 type Row = CampaignRow & { cursorAt: string } & Record<string, unknown>;
@@ -221,24 +221,16 @@ export async function segmentForCampaign(
   return rows[0];
 }
 
-/** Customers matching the filter with a user thread on the account. The ids are joined from unnest,
- * not `= ANY(array)` (see sampleCustomers: ANY seq-scans and times out on large id lists). */
-export async function countRecipientCandidates(
+/**
+ * S15-08c (ADR 0003 M11, A13): customers matching the filter with a 1-1 thread on any account of
+ * the set, each counted once, within `audience` (campaignAudienceWhere / creatorAudienceWhere).
+ */
+export const countRecipientCandidates = (
   tx: Tx,
   filter: SegmentFilterV1,
-  accountId: string,
-): Promise<number> {
-  const ids = await matchingCustomerIds(tx, filter);
-  if (ids.length === 0) return 0;
-  const { rows } = await tx.execute<{
-    n: number;
-  }>(sql`SELECT count(DISTINCT cv.customer_id)::int AS n
-    FROM unnest(${sql.param(ids)}::uuid[]) AS i(id)
-    JOIN conversations cv ON cv.tenant_id = current_setting('app.tenant_id')::uuid
-      AND cv.customer_id = i.id AND cv.channel_account_id = ${accountId}::uuid
-      AND cv.thread_type = 'user'`);
-  return rows[0]?.n ?? 0;
-}
+  accountIds: readonly string[],
+  audience: SQL,
+): Promise<number> => countCandidatesOn(tx, filter, accountIds, audience);
 
 /** S6-08d: called only with the tenant row locked (lockTenantProfile); other settings keys survive. */
 export async function saveCampaignSettings(

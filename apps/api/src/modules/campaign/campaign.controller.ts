@@ -160,7 +160,22 @@ export class CampaignEligibilityTriggerDto {
 }
 export class CampaignEligibilityPreviewBodyDto {
   @ApiProperty({ format: 'uuid' }) branchId!: string;
-  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Single account (legacy form); exactly one of this or channelAccountIds.',
+  })
+  channelAccountId?: string;
+  @ApiPropertyOptional({
+    type: 'array',
+    items: { type: 'string', format: 'uuid' },
+    minItems: 1,
+    maxItems: shared.CAMPAIGN_LIMITS.channelAccountsPerCampaign,
+    uniqueItems: true,
+    description:
+      'Accounts of the set; each must be active and linked to an active branch in the caller ' +
+      'campaign.create scope, else 404. A customer with a 1-1 thread on any of them counts once.',
+  })
+  channelAccountIds?: string[];
   @ApiProperty({
     type: String,
     enum: ['reactivation', 'drip'],

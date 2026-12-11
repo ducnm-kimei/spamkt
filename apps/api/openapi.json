@@ -1855,8 +1855,20 @@
             "type": "string"
           },
           "channelAccountId": {
+            "description": "Single account (legacy form); exactly one of this or channelAccountIds.",
             "format": "uuid",
             "type": "string"
+          },
+          "channelAccountIds": {
+            "description": "Accounts of the set; each must be active and linked to an active branch in the caller campaign.create scope, else 404. A customer with a 1-1 thread on any of them counts once.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
           },
           "kind": {
             "description": "reactivation requires its matching trigger; drip requires segment_entry.",
@@ -1873,7 +1885,7 @@
             "$ref": "#/components/schemas/CampaignEligibilityTriggerDto"
           }
         },
-        "required": ["branchId", "channelAccountId", "kind", "trigger"],
+        "required": ["branchId", "kind", "trigger"],
         "type": "object"
       },
       "CampaignEligibilityPreviewDto": {
