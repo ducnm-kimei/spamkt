@@ -1000,7 +1000,8 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     expect(state.identities.filter((i) => i.kind === 'phone')).toMatchObject([
       { customer_id: owner, value: '+84912345678' },
     ]);
-    expect(state.lookups).toMatchObject([{ status: 'done', attempts: 0 }]);
+    // S15-14b (M17): a phone without a globalId is not done.
+    expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
   });
   it('marks a lookup without a uid owner missing instead of leaving it due forever', async () => {
     const f = await fixture();
@@ -1047,7 +1048,7 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     await due(f);
     await sweep(f, phoneHint().reply);
     const state = await profileState(f);
-    expect(state.lookups).toMatchObject([{ status: 'done' }]);
+    expect(state.lookups).toMatchObject([{ status: 'missing' }]);
     expect(state.identities.filter((i) => i.kind === 'phone')).toHaveLength(1);
   });
   it('claims a due uid before profile I/O so two concurrent sweeps send only one lookup', async () => {
@@ -1064,8 +1065,61 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       },
     );
     const state = await profileState(f);
-    expect(state.lookups).toMatchObject([{ status: 'done', attempts: 0 }]);
+    expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
     expect(state.identities.filter((i) => i.kind === 'phone')).toHaveLength(1);
+  });
+  it('sweep with globalId merges a clean provisional', async () => {
+    // S15-14b (ADR 0003 M18): synthetic globalId; K already owns it through account A.
+    const a = await fixture();
+    const b = await fixture(a.tenantId);
+    await ingestProfile(a, { reply: { status: 'missing' } });
+    await ingestProfile(b, null);
+    const kept = (await snapshot(a)).conversations[0]!.customer_id;
+    const temp = (await snapshot(b)).conversations[0]!.customer_id;
+    expect(temp).not.toBe(kept);
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customer_global_ids
+        (tenant_id, global_id, customer_id, source_channel_account_id)
+        VALUES (${a.tenantId}, 'synthetic-gid-sweep', ${kept}, ${a.channelAccountId})`);
+      await tx.execute(sql`UPDATE customers SET provisional = true WHERE id = ${temp}`);
+    });
+    await sweep(b, { status: 'found', phone: null, globalId: 'synthetic-gid-sweep' });
+    const state = await profileState(a);
+    expect(state.customers).toEqual(
+      expect.arrayContaining([
+        { id: kept, merged: null },
+        { id: temp, merged: kept },
+      ]),
+    );
+    expect(state.identities.filter((i) => i.kind === 'zalo_uid')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ customer_id: kept, channel_account_id: b.channelAccountId }),
+      ]),
+    );
+    expect(state.conflicts).toEqual([]);
+    expect((await snapshot(b)).conversations[0]!.customer_id).toBe(kept);
+    const lookup = await withTenant(b.tenantId, (tx) =>
+      tx.execute(sql`SELECT status FROM zalo_profile_lookups
+        WHERE channel_account_id = ${b.channelAccountId}`),
+    );
+    expect(lookup.rows).toEqual([{ status: 'done' }]);
+    const merges = await withTenant(b.tenantId, (tx) =>
+      tx.execute(sql`SELECT actor_kind, actor_user_id FROM customer_merges
+        WHERE merged_customer_id = ${temp}`),
+    );
+    expect(merges.rows).toEqual([{ actor_kind: 'system', actor_user_id: null }]);
+  });
+  it('sweep found without globalId marks missing', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    await sweep(f, { status: 'found', phone: null, globalId: null });
+    const state = await profileState(f);
+    expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
+    expect(state.identities.map((i) => i.kind)).toEqual(['zalo_uid']);
+    expect(
+      (await withTenant(f.tenantId, (tx) => tx.execute(sql`SELECT 1 FROM customer_global_ids`)))
+        .rows,
+    ).toEqual([]);
   });
   it('uses the specified backoff and resets failed only when a new message arrives', async () => {
     const f = await fixture();

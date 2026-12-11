@@ -82,7 +82,7 @@ export class CustomerMergeService {
       const { mergeId } = await repo.applyMerge(tx, {
         keptId: kept.id,
         mergedId: source.id,
-        actorUserId: actor.userId,
+        actor: { kind: 'user', userId: actor.userId },
       });
       await this.audit.record(tx, {
         action: 'customer.merged',

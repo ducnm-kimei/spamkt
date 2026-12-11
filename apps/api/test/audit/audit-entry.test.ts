@@ -1704,9 +1704,18 @@ describe('customer.merged (S3-11e)', () => {
   ])('rejects names, phones and unknown fields %j', (extra) => {
     rejection(entry({ mergedCustomerId: uuidv7(), mergeId: uuidv7(), ...extra }));
   });
-  it('is written by a user only', () => {
-    for (const actor of [{ kind: 'system' }, { kind: 'anonymous' }, { kind: 'gateway' }])
-      rejection(entry({ mergedCustomerId: uuidv7(), mergeId: uuidv7() }, actor));
+  it('is written by a user or, for a clean provisional profile (S15-14b), by the system', () => {
+    const after = { mergedCustomerId: uuidv7(), mergeId: uuidv7() };
+    expect(sanitizeAuditEntry(entry(after, { kind: 'system' }))).toMatchObject({
+      actor: { kind: 'system', id: null },
+      after,
+    });
+    for (const actor of [
+      { kind: 'anonymous' },
+      { kind: 'gateway' },
+      { kind: 'customer', id: uuidv7() },
+    ])
+      rejection(entry(after, actor));
   });
 });
 

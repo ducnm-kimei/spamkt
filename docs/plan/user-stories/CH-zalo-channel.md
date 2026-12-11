@@ -148,7 +148,7 @@ Quy ước chung: kênh Phase 1 là `zalo_personal` (zca-js, chỉ trong `apps/z
 - Web Push khi phiên rớt (S3, PUSH).
 - Kênh `zalo_oa` / ZNS (Phase 2): chỉ chừa `kind` trong schema và `MessagingChannel`.
 - Nhiều hơn 1 tài khoản mỗi cơ sở: schema cho phép, cấu hình mặc định 1.
-- Đo hạn mức gửi an toàn (Q-01), `uid` giữa hai tài khoản (Q-07): PoC với spa thật.
+- Đo hạn mức gửi an toàn (Q-01): PoC với spa thật. Q-07 đã kiểm 07/12/2026, khớp theo `globalId` (S15-14).
 
 ## Câu hỏi mở
 

@@ -3,8 +3,14 @@ import type { Redis } from 'ioredis';
 import { E164_PHONE_PATTERN, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { withTenant } from '../../../platform/db/index.js';
+import { AuditWriter } from '../../audit/audit-writer.js';
+import { applyGlobalId } from '../../customer/customer-global-id.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
-import { linkZaloPhone, markProfileLookup } from '../../customer/zalo-profile-link.js';
+import {
+  linkZaloPhone,
+  lockProfilePhone,
+  markProfileLookup,
+} from '../../customer/zalo-profile-link.js';
 import { requestZaloProfile } from './profile-client.js';
 
 const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
@@ -16,8 +22,10 @@ export async function processDueProfileLookups(
     crypto: CryptoService;
     waitMs?: number;
     limit?: number;
+    audit?: AuditWriter;
   },
 ) {
+  const audit = deps.audit ?? new AuditWriter();
   const limit = Math.min(
     PROFILE_SWEEP_BATCH,
     Math.max(0, Math.floor(deps.limit ?? PROFILE_SWEEP_BATCH)),
@@ -73,8 +81,43 @@ export async function processDueProfileLookups(
       let lastError: string = reply?.status === 'error' ? reply.code : 'timeout';
       if (reply && reply.status !== 'error') {
         let usable = true;
-        if (reply.status === 'found' && reply.phone) {
-          if (!E164_PHONE_PATTERN.test(reply.phone)) {
+        // M17 lock order everywhere: cphone -> cgid -> customers. applyGlobalId keeps its customer
+        // locks, so the phone lock linkZaloPhone needs is taken first (ingest takes cphone first too).
+        let phoneBidx: Buffer | null = null;
+        if (reply.status === 'found' && reply.phone && E164_PHONE_PATTERN.test(reply.phone)) {
+          await tx.execute(sql`SAVEPOINT profile_bidx`);
+          try {
+            phoneBidx = await phoneBlindIndex(deps.crypto, tx, tenantId, reply.phone);
+            await tx.execute(sql`RELEASE SAVEPOINT profile_bidx`);
+          } catch {
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_bidx`);
+            await tx.execute(sql`RELEASE SAVEPOINT profile_bidx`);
+            usable = false;
+            lastError = 'failed';
+          }
+          if (phoneBidx) await lockProfilePhone(tx, phoneBidx);
+        }
+        // S15-14b (ADR 0003 M17/M18): g first, so the phone step works on the owner after a merge.
+        if (usable && reply.status === 'found' && reply.globalId) {
+          await tx.execute(sql`SAVEPOINT profile_global`);
+          try {
+            const result = await applyGlobalId(tx, {
+              globalId: reply.globalId,
+              accountId: row.accountId,
+              uidOwner: owner.id,
+              audit,
+            });
+            owner.id = result.customerId;
+            await tx.execute(sql`RELEASE SAVEPOINT profile_global`);
+          } catch {
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_global`);
+            await tx.execute(sql`RELEASE SAVEPOINT profile_global`);
+            usable = false;
+            lastError = 'failed';
+          }
+        }
+        if (usable && reply.status === 'found' && reply.phone) {
+          if (!phoneBidx) {
             usable = false;
             lastError = 'invalid_phone';
           } else {
@@ -84,7 +127,7 @@ export async function processDueProfileLookups(
                 accountId: row.accountId,
                 phone: reply.phone,
                 uidOwner: owner.id,
-                bidx: await phoneBlindIndex(deps.crypto, tx, tenantId, reply.phone),
+                bidx: phoneBidx,
               });
               await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
             } catch {
@@ -96,10 +139,10 @@ export async function processDueProfileLookups(
           }
         }
         if (usable) {
+          // Done only once g is known (M17); a phone alone leaves the lookup missing.
           await markProfileLookup(tx, {
             ...row,
-            status:
-              reply.status === 'found' && (reply.phone || reply.globalId) ? 'done' : 'missing',
+            status: reply.status === 'found' && reply.globalId ? 'done' : 'missing',
           });
           return;
         }

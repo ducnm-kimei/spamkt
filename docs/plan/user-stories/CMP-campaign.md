@@ -4,7 +4,7 @@ Brief: §10 (loại campaign, các bước tạo, quy tắc bảo vệ, báo cá
 
 Quy ước chung:
 - Quyền theo `permissions.md` §2: `campaign.create` (tạo/sửa nháp, gửi duyệt, tạm dừng, segment) và `campaign.approve` (duyệt/từ chối, tiếp tục sau khi tự tạm dừng); Chủ sở hữu `all`, Quản lý `branch`, role khác tắt. Không thêm quyền xem riêng: xem campaign cần một trong hai quyền phủ cơ sở của campaign. Điều kiện SQL phạm vi: `permissions.md` §7.6 (viết ở S6-01). Thiếu quyền → 403; campaign/segment ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi.
-- Một campaign thuộc **một cơ sở và một tài khoản Zalo** của cơ sở đó (brief §10 "chọn cơ sở và tài khoản Zalo gửi"). Người nhận chỉ là khách **có trong CRM** của tenant và có hội thoại 1–1 trên đúng tài khoản gửi (Q-50); không có tính năng nhập danh sách số lạ, không gộp khách theo Zalo ID giữa hai tài khoản (bất biến 5, Q-07).
+- Một campaign thuộc **một cơ sở và một tài khoản Zalo** của cơ sở đó (brief §10 "chọn cơ sở và tài khoản Zalo gửi"). Người nhận chỉ là khách **có trong CRM** của tenant và có hội thoại 1–1 trên đúng tài khoản gửi (Q-50); không có tính năng nhập danh sách số lạ, không gộp khách theo Zalo ID giữa hai tài khoản (bất biến 5, Q-07); một hồ sơ có thể có nhiều `zalo_uid` (mỗi tài khoản một, S15-14); vẫn cần hội thoại trên đúng tài khoản gửi.
 - **Mọi tin campaign đi qua hàng đợi `send-<channel_account_id>`** với ưu tiên `campaign` (thấp nhất: dưới chat tay và tin tự động giao dịch/nhắc lịch), chung hàng đợi và giãn cách của tài khoản (≥ 2 giây + ngẫu nhiên < 1 giây, không trần tin/giờ, tin/ngày chung theo A16, S15-13; hạn mức khách chưa kết bạn ở US-CMP-09) (bất biến 6). Không có đường gửi nào bỏ qua hàng đợi.
 - Quy tắc bảo vệ kiểm **ở server**, hai lần: khi đưa người nhận vào hàng đợi và ngay trước khi gọi kênh. Người nhận bị loại được ghi lý do mã vào `campaign_recipients`. Các quy tắc bắt buộc, không tắt được; tenant chỉ được **siết** (Q-55).
 - Giờ lưu UTC, nhập và hiển thị `Asia/Ho_Chi_Minh` (bất biến 10). Sửa campaign/segment dùng khóa lạc quan `version` (409 `VERSION_CONFLICT`).
@@ -354,7 +354,7 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 
 **Tiêu chí nghiệm thu**
 - [ ] **Chỉ làm khi chủ dự án xét lại Q-49/Q-50 sau PoC** (cần số đo Q-01 và kiểm `getAllFriends`/`findUser` trên tài khoản thử nghiệm); trước đó giữ hành vi S6: mọi khách "chưa rõ", khách không có hội thoại `skipped` `no_thread`.
-- [ ] Khi mở theo Q-49 (a): cờ kết bạn lưu theo identity `zalo_uid` **kèm `channel_account_id`**, không suy ra cho tài khoản khác, không gộp uid giữa hai tài khoản (Q-07); `listFriends` tối đa 1 lần/ngày/tài khoản.
+- [ ] Khi mở theo Q-49 (a): cờ kết bạn lưu theo identity `zalo_uid` **kèm `channel_account_id`**, không suy ra cho tài khoản khác, không gộp uid giữa hai tài khoản (Q-07); một hồ sơ có thể có nhiều `zalo_uid` (mỗi tài khoản một, S15-14); vẫn cần hội thoại trên đúng tài khoản gửi; `listFriends` tối đa 1 lần/ngày/tài khoản.
 - [ ] Nếu Q-50 chọn (b)/(c): `findUser` chỉ từng khách có trong CRM, trong hạn mức 30 lần/giờ của ADR 0001 (A16), không bao giờ tra hàng loạt từ file import; uid tìm được lưu cho đúng tài khoản tra.
 
 **Ưu tiên:** Could · **Ước lượng:** L

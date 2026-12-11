@@ -60,6 +60,14 @@ export const HANDLED = [
   'customer_tags',
   'customer_phone_claims',
 ] as const;
+// S15-14b (ADR 0003 M18): what a clean provisional profile may hold; every other move, union or
+// lineage row of CUSTOMER_LINKS blocks the automatic merge (customer-global-id.ts).
+export const CLEAN_EXEMPT = [
+  'customer_identities',
+  'conversations',
+  'customer_global_ids',
+  'customers',
+] as const;
 const writableLinks = Object.fromEntries(
   Object.entries(CUSTOMER_LINKS).filter(([, mode]) => mode === 'move' || mode === 'union'),
 );
@@ -125,11 +133,14 @@ export async function mergeBranchIds(tx: Tx, a: string, b: string): Promise<stri
   return rows.map((row) => row.id.toLowerCase());
 }
 
+/** Who merged: a staff user (S3-11e) or the system resolving a Zalo globalId (S15-14b, M18). */
+export type MergeActor = { kind: 'user'; userId: string } | { kind: 'system' };
+
 export async function applyMerge(
   tx: Tx,
-  input: { keptId: string; mergedId: string; actorUserId: string },
+  input: { keptId: string; mergedId: string; actor: MergeActor },
 ) {
-  const { keptId, mergedId, actorUserId } = input;
+  const { keptId, mergedId, actor } = input;
   // customers (self): mark the source before any move, then flatten its children.
   await tx.execute(sql`UPDATE customers SET merged_into_id = ${keptId}, merged_at = now(),
     version = version + 1, updated_at = now() WHERE id = ${mergedId}`);
@@ -167,8 +178,9 @@ export async function applyMerge(
   };
   const mergeId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_merges
-    (id, tenant_id, kept_customer_id, merged_customer_id, actor_user_id, moved)
+    (id, tenant_id, kept_customer_id, merged_customer_id, actor_kind, actor_user_id, moved)
     VALUES (${mergeId}, current_setting('app.tenant_id')::uuid, ${keptId}, ${mergedId},
-      ${actorUserId}, ${JSON.stringify(moved)}::jsonb)`);
+      ${actor.kind}, ${actor.kind === 'user' ? actor.userId : null}::uuid,
+      ${JSON.stringify(moved)}::jsonb)`);
   return { mergeId, moved };
 }

@@ -355,7 +355,11 @@ async function merge(keptId: string, mergedId: string) {
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`SELECT id FROM customers WHERE id IN (${keptId}::uuid, ${mergedId}::uuid)
       ORDER BY id FOR UPDATE`);
-    await applyMerge(tx, { keptId, mergedId, actorUserId: w.actors.owner.userId });
+    await applyMerge(tx, {
+      keptId,
+      mergedId,
+      actor: { kind: 'user', userId: w.actors.owner.userId },
+    });
   });
 }
 

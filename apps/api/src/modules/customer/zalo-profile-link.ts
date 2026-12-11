@@ -25,13 +25,18 @@ export async function insertProfilePhone(tx: Tx, customerId: string, hint: Phone
     VALUES (${uuidv7()}, ${tenant}, ${customerId}, 'phone', ${hint.phone}, ${hint.bidx})`);
 }
 
+/** M17 cphone lock; re-taking it in the same transaction is a no-op. */
+export async function lockProfilePhone(tx: Tx, bidx: Buffer) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
+    'cphone:' || ${tenant}::text || ':' || encode(${bidx}::bytea, 'hex'), 0))`);
+}
+
 /** M17: account (ingest only) -> cphone -> effective customers in ascending id order. */
 export async function linkZaloPhone(
   tx: Tx,
   input: PhoneHint & { accountId: string; uidOwner: string | null },
 ): Promise<{ outcome: PhoneLinkOutcome; customerId: string | null }> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(
-    'cphone:' || ${tenant}::text || ':' || encode(${input.bidx}::bytea, 'hex'), 0))`);
+  await lockProfilePhone(tx, input.bidx);
   for (;;) {
     // Rollback releases customer locks before re-reading a raced owner, preserving sorted locks.
     await tx.execute(sql`SAVEPOINT profile_phone`);
