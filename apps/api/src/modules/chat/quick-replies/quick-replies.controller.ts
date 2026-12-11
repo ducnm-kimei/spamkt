@@ -72,6 +72,12 @@ export class ConversationQuickReplyDto implements ConversationQuickReply {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ type: String, format: 'uuid', nullable: true, description: BRANCH })
   branchId!: string | null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: "The reply's branch name; null = whole spa.",
+  })
+  branchName!: string | null;
   @ApiProperty({ minLength: 1, maxLength: TITLE_MAX }) title!: string;
   @ApiProperty({ maxLength: SEND_TEXT_MAX, description: TEXT }) text!: string;
   @ApiProperty({

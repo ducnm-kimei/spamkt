@@ -3976,6 +3976,11 @@
             "nullable": true,
             "type": "string"
           },
+          "branchName": {
+            "description": "The reply's branch name; null = whole spa.",
+            "nullable": true,
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -4004,7 +4009,7 @@
             "type": "boolean"
           }
         },
-        "required": ["id", "branchId", "title", "text", "missing", "tooLong"],
+        "required": ["id", "branchId", "branchName", "title", "text", "missing", "tooLong"],
         "type": "object"
       },
       "ConversationQuickReplyListDto": {
@@ -24579,7 +24584,7 @@
     },
     "/conversations/{id}/quick-replies": {
       "get": {
-        "description": "Whole spa first, then the conversation's branch, by title. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.",
+        "description": "Whole spa first, then each branch of the conversation's Zalo account list that the caller covers (chat.send or the queue reach; an assigned/own sender: a branch they hold a role at), by branch name then title; branchName names the branch. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.",
         "operationId": "listConversationQuickReplies",
         "parameters": [
           {

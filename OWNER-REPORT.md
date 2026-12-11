@@ -75,3 +75,5 @@
 - PR #1697/#1700 (R3, `needs-owner`) tự merge qua `--auto R3`, cần bạn đọc lại (`owner-spot-check`).
 - Đã chọn: khi có cấu hình đặt lại trần giờ/ngày (production không đặt), trần tính chung cho mọi loại tin kể cả nhắc lịch, không đưa lại phần 70%. Bật trần sau này thì `:all` chưa có lịch sử các tin đã gửi trước đó.
 - Rollback code làm bộ đếm cũ thiếu tới 24 giờ. `open-questions.md` Q-50 vẫn ghi "10 lần/giờ" (câu hỏi mở, không tự sửa); ADR 0001 đã ghi 30/giờ.
+- S15-04b #1718: (1) SLA UPDATE không kiểm lại danh sách cơ sở giữa hai câu lệnh → đã chọn: giữ (quyền kiểm lại khi mở thông báo). (2) DTO báo cáo phản hồi đổi byBranch→byChannelAccount (phá tương thích, không client).
+- S15-04c #1721: tin mẫu theo danh sách cơ sở (M12) có thể rộng hơn chat.send ở hai chỗ (phạm vi hàng chờ cộng vào mọi hội thoại; assigned/own thấy tin mẫu mọi cơ sở có role). Đã chọn: giữ theo đặc tả, chỉ lộ văn bản mẫu của chính tenant; cần bạn xác nhận (owner-spot-check).
