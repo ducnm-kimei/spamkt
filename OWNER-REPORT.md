@@ -68,3 +68,10 @@
 - ADR 0002 §2 ghi service worker nhân viên bỏ qua đường dẫn "bắt đầu `/khach`"; làm đúng chữ thì bỏ luôn trang nhân viên `/khach-hang`. Đã chọn: chỉ bỏ qua `/khach` và `/khach/*` (khớp Caddy). Bấm thông báo của nhân viên cũng không chuyển hướng tab app khách. Nên sửa câu chữ ADR khi bạn duyệt.
 - Cần để ý trước khi app khách có link GET dùng một lần: service worker nhân viên vẫn bật navigation preload nhưng bỏ qua `/khach`, nên trình duyệt có thể gửi GET đó hai lần (chưa thử trên trình duyệt thật). Đã chọn: giữ đúng ADR 0002 §2 (SW nhân viên không xử lý fetch dưới `/khach`) vì hiện chưa có link như vậy; ghi follow-up.
 - S16-04a (đã merge #1613) cần bạn đọc lại: Ca sáng/Ca chiều mặc định chia 08–14 và 14–20; vai trò chuỗi (chain-wide) cho lịch tuần mặc định ở mọi cơ sở đang hoạt động; cơ sở mới nay có sẵn 3 ca mẫu nên API gợi ý ca mẫu cũ không còn hiện cho cơ sở mới (ý C1, dọn sau); hàm `staff_weekly_schedule_apply` chỉ gọi được khi endpoint đã kiểm quyền và phạm vi.
+
+## S15-13 (hạn mức Zalo A16, 11/12/2026)
+
+- Đã bỏ trần tin/giờ, tin/ngày và phần 70% cho campaign ở cả gateway (#1697) và lõi (#1700) theo A16; giữ giãn cách 2 giây + ngẫu nhiên 1 giây qua khởi động lại, tra SĐT 30/giờ, hạn mức khách chưa kết bạn 3/giờ, 25/ngày. Tốc độ gửi an toàn vẫn chưa đo (Q-01): campaign lớn có thể làm Zalo khóa tài khoản; bạn đã chấp nhận ở A16.
+- PR #1697/#1700 (R3, `needs-owner`) tự merge qua `--auto R3`, cần bạn đọc lại (`owner-spot-check`).
+- Đã chọn: khi có cấu hình đặt lại trần giờ/ngày (production không đặt), trần tính chung cho mọi loại tin kể cả nhắc lịch, không đưa lại phần 70%. Bật trần sau này thì `:all` chưa có lịch sử các tin đã gửi trước đó.
+- Rollback code làm bộ đếm cũ thiếu tới 24 giờ. `open-questions.md` Q-50 vẫn ghi "10 lần/giờ" (câu hỏi mở, không tự sửa); ADR 0001 đã ghi 30/giờ.
