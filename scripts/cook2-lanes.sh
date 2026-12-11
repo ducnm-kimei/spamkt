@@ -142,7 +142,12 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     if finished "$t"; then echo "$t is done (green task gate mark or done row on origin): not spawning" >&2; exit 4; fi
     read -r live max free <<<"$("$0" slots)"
     [ "$free" -gt 0 ] || { echo "no free slot ($live/$max runners live):" >&2; COOK2_SLOTS_LIST=1 "$0" slots >/dev/null; exit 1; }
-    "$0" claim "$t" "$t" || exit 1
+    # A spawn can take minutes (worktree, .env, images) before the runner takes its lock. Mark it BEFORE the claim, so `reap` (run by
+    # every runner and by the leader) never sees a claimed lane without the mark and closes a lane that is still being built (S15-10
+    # was closed twice that way, 10/12/2026). reap ignores a mark older than COOK2_SPAWN_MARK_MIN (10) minutes, so a spawn that
+    # crashed or gave up cannot shield a dead lane for ever; the mark is removed when the claim fails and when the spawn succeeds.
+    mark="$MAIN/.cook2/lanes/$t.spawning"; date +%s > "$mark"
+    "$0" claim "$t" "$t" || { rm -f "$mark"; exit 1; }
     rm -f "$MAIN/.cook2/lanes/$t.reap-kept"
     log="$MAIN/.cook2/lanes/$t.log"
     # a lane writes its code with the leader's implementer (claude or opencode) and, for opencode, its model
@@ -151,6 +156,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
+      rm -f "$mark"
       echo "spawned lane $t (log: $log, Remote Control: cook2-$t)"
     else
       echo "lane $t did not start; see $log and .cook2/make-cook2-$t.out" >&2; tail -5 "$MAIN/.cook2/make-cook2-$t.out" >&2 2>/dev/null
@@ -198,6 +204,8 @@ print(int(max(ts)) if ts else 0)')
       runner_alive "$t" && continue
       pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1 && continue   # queued for a slot, lock not taken yet
       find "$w/.git" -maxdepth 0 -mmin -15 2>/dev/null | grep -q . && continue
+      # a spawn of this lane is in progress (its runner has not taken the lock yet)
+      find "$MAIN/.cook2/lanes/$t.spawning" -maxdepth 0 -mmin "-${COOK2_SPAWN_MARK_MIN:-10}" 2>/dev/null | grep -q . && continue
       # anything but a Claude session working there (a finished or blocked lane session is what we are here to stop)
       for p in /proc/[0-9]*; do
         case "$(readlink "$p/cwd" 2>/dev/null)" in "$w"|"$w"/*)

@@ -266,9 +266,12 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
   # ("COOK_RESULT: stopped — luồng đang chạy: S8-17", the habit of full OpenCode sessions, 04/12/2026), which the
   # runner counted as an abnormal end until the third one stopped the leader: only for a marker that opens its line
   # (⏺ or ** bold allowed; no backtick, no list marker - or *) and a note without backticks, so a line explaining the rule is not taken.
+  # Same for a note in parentheses ("COOK_RESULT: stopped (luồng đang chạy: S15-13)", the leader's habit, S15 11/12/2026: read as
+  # an abnormal end, it opened a fresh leader session instead of parking).
   grep -v '^[[:space:]]*$' "$1" | tail -n 15 \
     | sed -nE -e 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' \
-        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' | tail -1
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' \
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? \([^`()]*\)[.[:space:]]*$/\3/p' | tail -1
 }
 
 oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
@@ -313,6 +316,38 @@ start_session() { # no args
   RESUME_SIG=""
   log "phiên $SHORT ($SESSION): $prompt"
 }
+# The sprint leader's session id survives a runner restart in $DIR/leader-session, so a restarted runner can resume it (start_leader)
+# instead of always opening a fresh one: "one leader session per sprint" used to hold only on the wake-up path (S15, 10/12/2026).
+# Only the sprint leader writes it: a lane (COOK2_LANE_OF set) keeps one session per phase and never does.
+is_leader() { [ -z "${COOK2_LANE_OF:-}" ] && cook2_is_sprint "$TARGET"; }
+# A Claude LEADER turn that ended without a readable COOK_RESULT (state done/stopped: `claude --bg` marks a session "done" when its
+# turn ends, yet it still takes chat) is a park, not an abnormal end: the leader answered the owner's chat, or wrote the marker in a
+# form cook_result does not read. Rotating opened a fresh leader session (≈40k tokens of rules) and counted towards MAX_FAILS
+# (S15, 11/12/2026: twice in one hour, runner at 2/3); parked, leader-tick resumes this same session on the next event.
+# "failed" stays abnormal; lanes and OpenCode sessions keep the old path.
+leader_turn_parks() { # $1 state -> 0: park
+  is_leader || return 1
+  case "${SHORT:-}" in ""|oc-*) return 1 ;; esac
+  case "$1" in done|stopped) return 0 ;; esac
+  return 1
+}
+# Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md): a restart that pulled new rules from origin/dev must open a fresh
+# session, because the short resume prompt tells the leader not to read them again.
+# python3 hashlib, not sha1sum (absent on macOS); prints nothing if it cannot hash, and callers treat that as "rules unknown".
+rules_hash() { cat "$WT/.claude/skills/workflow-stable/SKILL.md" "$WT/CLAUDE.md" 2>/dev/null | python3 -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null; }
+remember_leader_session() { # $1 = session id this one was resumed from (optional)
+  is_leader && [ -n "${SESSION:-}" ] || return 0
+  case "${SHORT:-}" in ""|oc-*) return 0 ;; esac
+  mkdir -p "$DIR" || return 0
+  # A resumed session carries the rules of the conversation it continues: keep the hash taken when they were loaded (a hash taken
+  # now would hide rules that a refresh from origin/dev brought in since). Same for the same session id seen again.
+  local saved; saved=$(cat "$DIR/leader-session" 2>/dev/null)
+  if [ -s "$DIR/leader-rules" ] && [ -n "$saved" ] && { [ "$saved" = "$SESSION" ] || [ "$saved" = "${1:-}" ]; }; then
+    printf '%s\n' "$SESSION" > "$DIR/leader-session"; return 0
+  fi
+  printf '%s\n' "$SESSION" > "$DIR/leader-session"; rules_hash > "$DIR/leader-rules"
+  return 0
+}
 launch_claude() { # $1 prompt, $2 session uuid to resume (optional) -> sets SHORT, SESSION, STARTED
   local out
   out=$(claude --bg ${2:+--resume "$2"} --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$1" </dev/null 2>&1)
@@ -320,6 +355,7 @@ launch_claude() { # $1 prompt, $2 session uuid to resume (optional) -> sets SHOR
   if [ -z "$SHORT" ]; then log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; SESSION=""; return 1; fi
   SESSION=$(session_field "$SHORT" sessionId)
   STARTED=$(date +%s)
+  remember_leader_session "${2:-}"
 }
 
 # One LEADER session for the whole sprint (owner decision 10/12/2026). A woken leader continues its own conversation
@@ -339,6 +375,18 @@ leader_resume_check() { # -> 0 if the current leader session may be resumed; pri
   [ -n "$SESSION" ] || { echo "không có id phiên"; return 1; }
   python3 "$SRC/scripts/workflow-stable/resume-check.py" "$PROJDIR/$SESSION.jsonl" "${COOK2_LEADER_RESUME_MIN:-55}" "${COOK2_LEADER_MAX_CTX:-150000}" 2>&1
 }
+# A failed resume may have started a session whose id the runner could not read: stop the background sessions of this worktree
+# started since $1 (ms), never older ones (such as the owner's chat), so two leaders never handle the same events.
+stop_orphan_sessions() { # $1 = start time in ms
+  local _orph
+  sleep 5
+  while read -r _orph; do [ -n "$_orph" ] && claude stop "$_orph" >/dev/null 2>&1 && log "dừng phiên không theo dõi được $_orph"; done < <(
+    claude agents --json --all 2>/dev/null | python3 -c '
+import json, os, sys
+for s in json.load(sys.stdin):
+    if s.get("kind") == "background" and s.get("cwd") == os.getcwd() and s.get("id") and (s.get("startedAt") or 0) >= int(sys.argv[1]) - 2000:
+        print(s["id"])' "$1")
+}
 # Wake the parked leader with $1: resume its session when worthwhile, else close it and start fresh with the same hint.
 wake_leader() { # $1 hint
   local why old_sig t0 old_session=$SESSION old_short=$SHORT
@@ -356,15 +404,7 @@ wake_leader() { # $1 hint
     fi
     log "không tiếp tục được phiên $old_session; mở phiên mới"
     SESSION=$old_session SHORT=$old_short
-    # The resume may have started a session whose id the runner could not read: stop the background sessions of this worktree
-    # started since the attempt (never older ones, such as the owner's chat), so two leaders never handle the same events.
-    sleep 5
-    while read -r _orph; do [ -n "$_orph" ] && claude stop "$_orph" >/dev/null 2>&1 && log "dừng phiên không theo dõi được $_orph"; done < <(
-      claude agents --json --all 2>/dev/null | python3 -c '
-import json, os, sys
-for s in json.load(sys.stdin):
-    if s.get("kind") == "background" and s.get("cwd") == os.getcwd() and s.get("id") and (s.get("startedAt") or 0) >= int(sys.argv[1]) - 2000:
-        print(s["id"])' "$t0")
+    stop_orphan_sessions "$t0"
   else
     log "đánh thức leader bằng phiên mới: $why"
   fi
@@ -664,7 +704,48 @@ for s in json.load(sys.stdin):
         print(s["id"], s.get("status") or "")')
 cleanup_leftovers
 rm -f "$HANDOFF"
-start_session || exit 1
+# A restarted leader runner resumes the previous leader session when resume-check says it is still cheap (quiet < 55 min, context
+# < 150k), like wake_leader, and only if no session is alive in this worktree and the rules (SKILL.md + CLAUDE.md) are the ones that
+# session loaded. Anything else, or a failed resume, opens ONE fresh session (no retry loop).
+leader_live_sessions() { # background sessions of this worktree that are not stopped (every account dir)
+  local d
+  for d in $(cook_account_dirs); do
+    CLAUDE_CONFIG_DIR=$d claude agents --json --all 2>/dev/null | python3 -c '
+import json, os, sys
+try: data = json.load(sys.stdin)
+except Exception: data = []
+for s in data:
+    if s.get("cwd") == os.getcwd() and s.get("kind", "background") == "background" and s.get("state") not in ("stopped", "done", "failed") and s.get("id"): print(s["id"])'
+  done
+}
+start_leader() {
+  local prev why t0 old_sig; prev=$(cat "$DIR/leader-session" 2>/dev/null)
+  if is_leader && [ -n "$prev" ] && [ "${COOK2_LEADER_RESUME:-on}" != off ]; then
+    orch_refresh
+    if [ "$ORCH" != claude ]; then log "runner khởi động lại: orchestrator $ORCH, mở phiên mới"
+    elif [ -n "$(leader_live_sessions)" ]; then log "runner khởi động lại: còn phiên sống ở worktree, mở phiên mới"
+    elif [ -z "$(rules_hash)" ] || [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ]; then
+      log "runner khởi động lại: SKILL.md/CLAUDE.md đã đổi (hoặc chưa ghi dấu) từ lúc phiên leader $prev nạp luật: mở phiên mới"
+    else
+      SESSION=$prev SHORT=saved
+      if why=$(leader_resume_check); then
+        # The resumed transcript still ends with the reply the leader parked on: the main loop must wait for a new one (as wake_leader does)
+        old_sig=$(dump_output 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 3 | cksum)
+        t0=$(( $(date +%s) * 1000 ))
+        if launch_claude "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).$(prep_hint) Runner vừa khởi động lại: chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped." "$prev"; then
+          RESUME_SIG=$old_sig LEADER_IDLE_POLLS=0
+          log "runner khởi động lại: tiếp tục phiên leader $prev → $SHORT ($SESSION) ($why)"
+          return 0
+        fi
+        log "resume phiên leader $prev không được: mở phiên mới"
+        stop_orphan_sessions "$t0"
+      else log "runner khởi động lại: phiên leader $prev không đáng resume ($why): mở phiên mới"; fi
+      SESSION="" SHORT=""
+    fi
+  fi
+  start_session
+}
+start_leader || exit 1
 notify "Bắt đầu $FLOW $TARGET (phiên $SHORT)"
 
 IDLE_CHECK=0 FIN_CHECK=0 FIN="" TICK_CHECK=0 TICK_REWAKES=0 TICK_LASTDIG="" TICK_WOKE=0
@@ -756,7 +837,7 @@ while :; do
     continue
   fi
   empty=0
-  [ -z "$SESSION" ] && SESSION=$(session_field "$SHORT" sessionId)
+  if [ -z "$SESSION" ]; then SESSION=$(session_field "$SHORT" sessionId); remember_leader_session; fi
   if [ "$status" = busy ]; then
     if [ -n "$parked" ]; then log "phiên $SHORT chạy lại sau khi dừng"; unpark; STARTED=$(date +%s); fi
     # A long productive stretch resets the "consecutive" failure counters.
@@ -847,6 +928,10 @@ while :; do
     rotate "lỗi mạng" keep; continue
   fi
 
+  if leader_turn_parks "$state"; then
+    log "leader $SHORT hết lượt ($state) không có COOK_RESULT: coi như đã đỗ, leader-tick sẽ tiếp tục đúng phiên này"
+    LEADER_IDLE_POLLS=0; parked=$tail_sig parked_at=$(date +%s); wake_start; continue
+  fi
   case "$state" in
     done|stopped|failed)
       fails=$((fails + 1))

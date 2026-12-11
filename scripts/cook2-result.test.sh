@@ -30,5 +30,12 @@ expect "note with a backtick is rejected"   ""      'COOK_RESULT: done — xem `
 expect "dash with nothing after rejected"   ""      'COOK_RESULT: done —'
 expect "star list item is rejected"         ""      '* COOK_RESULT: done - in this when finished'
 expect "⏺ prefix with a note"               stopped '⏺ COOK_RESULT: stopped — S8-17 đang chạy'
-expect "last marker wins"                   done    'COOK_RESULT: stopped\nmore\nCOOK_RESULT: done — xong'
+expect "note in parentheses (leader S15)"   stopped 'x\nCOOK_RESULT: stopped (luồng đang chạy: S15-13, S15-01)'
+expect "bold marker, note in parentheses"   stopped '**COOK_RESULT: stopped** (không có luồng phụ đang chạy)'
+expect "parenthesised note then a dot"      done    'COOK_RESULT: done (S15 xong).'
+expect "parentheses with a backtick rejected" ""    'COOK_RESULT: done (xem `make test`)'
+expect "unclosed parenthesis rejected"      ""      'COOK_RESULT: done (hết task'
+expect "glued parenthesis rejected"         ""      'COOK_RESULT: done(x)'
+expect "list item with parentheses rejected" ""     '- COOK_RESULT: done (khi xong)'
+expect "last marker wins"                 done    'COOK_RESULT: stopped\nmore\nCOOK_RESULT: done — xong'
 [ "$fails" -eq 0 ] && echo "cook2-result.test: all passed" || { echo "cook2-result.test: $fails failed"; exit 1; }
