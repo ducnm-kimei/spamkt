@@ -1965,7 +1965,7 @@ export const channelContacts = pgTable(
     }),
     check('channel_contacts_kind', sql`${t.kind} IN ('user', 'group')`),
     check('channel_contacts_external_id', sql`${t.externalId} ~ '^[0-9A-Za-z_-]{1,64}$'`),
-    check('channel_contacts_display_name', sql`char_length(${t.displayName}) BETWEEN 1 AND 200`),
+    check('channel_contacts_display_name', sql`char_length(${t.displayName}) <= 2000`),
     check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
     check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),
     check(

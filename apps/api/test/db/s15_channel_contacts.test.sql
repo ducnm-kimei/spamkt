@@ -12,7 +12,7 @@ DECLARE
  ca uuid := gen_random_uuid(); oa uuid := gen_random_uuid(); xa uuid := gen_random_uuid();
  cb uuid := gen_random_uuid(); ob uuid := gen_random_uuid(); xb uuid := gen_random_uuid();
  ua uuid := gen_random_uuid(); ub uuid := gen_random_uuid();
- friend_id uuid := gen_random_uuid(); group_id uuid := gen_random_uuid();
+ friend_id uuid := gen_random_uuid(); group_id uuid := gen_random_uuid(); link_id uuid := gen_random_uuid();
  r record; tbl regclass := 'public.channel_contacts'::regclass; got text; state text; cname text;
  actor text; priv text; col text; allowed boolean; n int;
  expected_policy constant text := 'tenant_isolation:*:true:{-}:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)';
@@ -74,11 +74,19 @@ BEGIN
   IF got IS NULL OR got NOT LIKE r.pattern THEN RAISE EXCEPTION '%: index is %', r.name, got; END IF;
  END LOOP;
  FOR r IN SELECT * FROM (VALUES
-  ('customer_follows_merge', 'public.customer_follows_merge()'), ('no_truncate', 'public.refuse_truncate()')
+  ('channel_contacts_customer_link', 'public.channel_contacts_customer_link()'), ('no_truncate', 'public.refuse_truncate()')
  ) AS cases(name, function_name) LOOP
   SELECT count(*) INTO n FROM pg_trigger WHERE tgrelid = tbl AND tgname = r.name AND NOT tgisinternal
    AND tgfoid = r.function_name::regprocedure;
   IF n <> 1 THEN RAISE EXCEPTION '%: trigger % missing', tbl, r.name; END IF;
+ END LOOP;
+ SELECT count(*) INTO n FROM pg_proc WHERE oid = 'public.channel_contacts_customer_link()'::regprocedure
+  AND NOT prosecdef AND proowner = 'spa_migrator'::regrole AND proconfig = ARRAY['search_path=pg_catalog'];
+ IF n <> 1 THEN RAISE EXCEPTION 'channel_contacts_customer_link hardening differs'; END IF;
+ FOREACH actor IN ARRAY ARRAY['spa_app','spa_gateway','spa_platform','spa_relay'] LOOP
+  IF has_function_privilege(actor, 'public.channel_contacts_customer_link()'::regprocedure, 'EXECUTE') THEN
+   RAISE EXCEPTION '%: may execute channel_contacts_customer_link', actor;
+  END IF;
  END LOOP;
 
  -- Same fixture shape as S15-14a, including a customer created from the friend list.
@@ -101,9 +109,24 @@ BEGIN
  UPDATE channel_contacts SET gone_at = now(), history_pulled_at = now() WHERE id = group_id;
  SELECT count(*) INTO n FROM channel_contacts WHERE id = group_id AND gone_at IS NOT NULL AND history_pulled_at IS NOT NULL;
  IF n <> 1 THEN RAISE EXCEPTION 'group sync timestamps did not update'; END IF;
- -- Seed an already-linked row as owner to exercise the API's merge-only customer update.
- INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id, is_friend, customer_id, last_synced_at)
-  VALUES (gen_random_uuid(), a, aa, 'user', 'linked_friend', true, ca, now());
+ -- A gateway-inserted friend (customer_id NULL) is linked once by the API, only to a live customer.
+ INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
+  VALUES (a, link_id, aa, 'user', 'linked_friend', '', 'global_2', true, NULL, now());
+ UPDATE customers SET merged_into_id = oa, merged_at = now() WHERE id = xa;
+ BEGIN
+  UPDATE channel_contacts SET customer_id = xa, updated_at = now() WHERE id = link_id;
+  RAISE EXCEPTION 'expected check_violation linking a merged customer';
+ EXCEPTION WHEN check_violation THEN NULL;
+ END;
+ BEGIN
+  UPDATE channel_contacts SET customer_id = cb, updated_at = now() WHERE id = link_id;
+  RAISE EXCEPTION 'expected check_violation linking another tenant customer';
+ EXCEPTION WHEN check_violation THEN NULL;
+ END;
+ UPDATE channel_contacts SET customer_id = ca, updated_at = now() WHERE id = link_id;
+ SELECT count(*) INTO n FROM channel_contacts WHERE id = link_id AND customer_id = ca;
+ IF n <> 1 THEN RAISE EXCEPTION 'unlinked contact did not link to a live customer'; END IF;
+ UPDATE channel_contacts SET customer_id = ca, updated_at = now() WHERE id = link_id;
  FOR r IN SELECT * FROM (VALUES
   (format('INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id, is_friend, last_synced_at) VALUES (gen_random_uuid(), %L, %L, ''user'', ''friend_1'', true, now())', a, aa), '23505', 'channel_contacts_account_key'),
   (format('INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id, is_friend, last_synced_at) VALUES (gen_random_uuid(), %L, %L, ''user'', ''foreign_account'', true, now())', a, ab), '23503', 'channel_contacts_account_fk'),
@@ -118,11 +141,11 @@ BEGIN
   (format('UPDATE channel_contacts SET kind = ''other'' WHERE id = %L', friend_id), '23514', 'channel_contacts_kind'),
   (format('UPDATE channel_contacts SET external_id = ''has space'' WHERE id = %L', friend_id), '23514', 'channel_contacts_external_id'),
   (format('UPDATE channel_contacts SET external_id = repeat(''x'', 65) WHERE id = %L', friend_id), '23514', 'channel_contacts_external_id'),
-  (format('UPDATE channel_contacts SET display_name = '''' WHERE id = %L', friend_id), '23514', 'channel_contacts_display_name'),
-  (format('UPDATE channel_contacts SET display_name = repeat(''x'', 201) WHERE id = %L', friend_id), '23514', 'channel_contacts_display_name'),
+  (format('UPDATE channel_contacts SET display_name = repeat(''x'', 2001) WHERE id = %L', friend_id), '23514', 'channel_contacts_display_name'),
   (format('UPDATE channel_contacts SET global_id = ''has space'' WHERE id = %L', friend_id), '23514', 'channel_contacts_global_id'),
   (format('UPDATE channel_contacts SET member_count = -1 WHERE id = %L', group_id), '23514', 'channel_contacts_member_count'),
-  (format('UPDATE channel_contacts SET customer_id = %L WHERE external_id = ''linked_friend''', oa), '23514', ''),
+  (format('UPDATE channel_contacts SET customer_id = %L WHERE id = %L', oa, link_id), '23514', ''),
+  (format('UPDATE channel_contacts SET customer_id = NULL WHERE id = %L', link_id), '23514', ''),
   (format('INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (gen_random_uuid(), %L, %L, ''x'')', a, ba), '23514', 'customers_source'),
   ('TRUNCATE channel_contacts', '42501', '')
  ) AS cases(statement, expected_state, expected_constraint) LOOP
@@ -136,17 +159,26 @@ BEGIN
    END IF;
   END;
  END LOOP;
+ UPDATE channel_contacts SET display_name = repeat('x', 200) WHERE id = friend_id;
+ UPDATE channel_contacts SET display_name = repeat('x', 2000) WHERE id = friend_id;
+ SELECT count(*) INTO n FROM channel_contacts WHERE id = friend_id AND char_length(display_name) = 2000;
+ IF n <> 1 THEN RAISE EXCEPTION 'long Zalo display name was not accepted'; END IF;
  UPDATE channel_contacts SET excluded_at = now(), excluded_by_user_id = ua, updated_at = now() WHERE id = friend_id;
  SELECT count(*) INTO n FROM channel_contacts WHERE id = friend_id AND excluded_at IS NOT NULL AND excluded_by_user_id = ua;
  IF n <> 1 THEN RAISE EXCEPTION 'paired exclusion did not update'; END IF;
  UPDATE customers SET merged_into_id = oa, merged_at = now() WHERE id = ca;
  BEGIN
-  UPDATE channel_contacts SET customer_id = xa WHERE external_id = 'linked_friend';
+  UPDATE channel_contacts SET customer_id = xa WHERE id = link_id;
   RAISE EXCEPTION 'expected check_violation moving away from the merge target';
  EXCEPTION WHEN check_violation THEN NULL;
  END;
- UPDATE channel_contacts SET customer_id = oa, updated_at = now() WHERE external_id = 'linked_friend';
- SELECT count(*) INTO n FROM channel_contacts WHERE external_id = 'linked_friend' AND customer_id = oa;
+ BEGIN
+  UPDATE channel_contacts SET customer_id = NULL WHERE id = link_id;
+  RAISE EXCEPTION 'expected check_violation clearing a merged link';
+ EXCEPTION WHEN check_violation THEN NULL;
+ END;
+ UPDATE channel_contacts SET customer_id = oa, updated_at = now() WHERE id = link_id;
+ SELECT count(*) INTO n FROM channel_contacts WHERE id = link_id AND customer_id = oa;
  IF n <> 1 THEN RAISE EXCEPTION 'contact did not follow the merge target'; END IF;
 
  PERFORM set_config('app.tenant_id', b::text, true);
