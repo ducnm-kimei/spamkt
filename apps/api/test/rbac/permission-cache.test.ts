@@ -197,7 +197,9 @@ describe('PermissionCache', () => {
   it('keys entries by the code that computed them (catalogue, rules and loader)', async () => {
     expect(PERMISSION_LOADER_VERSION).toBe(1);
     expect(PERMISSION_CODE_VERSION).toBe(permissionCodeVersion(RULES, 1, PERMISSION_CATALOGUE));
-    expect(permissionCodeVersion(RULES + 1, 1, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
+    expect(permissionCodeVersion(RULES + 1, 1, PERMISSION_CATALOGUE)).not.toBe(
+      PERMISSION_CODE_VERSION,
+    );
     expect(permissionCodeVersion(RULES, 2, PERMISSION_CATALOGUE)).not.toBe(PERMISSION_CODE_VERSION);
     const changed = { ...PERMISSION_CATALOGUE, 'chat.view': { module: 'chat', scopes: ['all'] } };
     expect(permissionCodeVersion(RULES, 1, changed)).not.toBe(PERMISSION_CODE_VERSION);
