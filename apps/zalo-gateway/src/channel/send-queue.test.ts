@@ -429,7 +429,9 @@ describe('failures are never retried here', () => {
   });
 
   it('reports a thrown send as ambiguous (unknown, not retryable) after exactly one call', async () => {
-    const { channel, fake, advance } = await setup();
+    // A re-imposed day ceiling keeps the start in quota() past the hour advanced below (A16 keeps
+    // only the newest start, for one hour; an hour ceiling drops it at exactly one hour).
+    const { channel, fake, advance } = await setup({ limits: { sendsPerDay: 20 } });
     fake.behaviour = () => Promise.reject(new Error('socket hang up'));
     const sent = channel.send(command());
     await advance(HOUR);
@@ -1287,9 +1289,10 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
   it('reports a start() refused by the windows as rate_limited, uncounted and released', async () => {
     const release = vi.fn();
     // A re-imposed ceiling keeps every counted start in the snapshot (A16 keeps only the newest).
+    // A day one: the clock passes an hour below, which an hour ceiling's window would drop.
     const { channel, fake, advance } = await setup({
       quota: { reserve: vi.fn(), release },
-      limits: { sendsPerHour: 20 },
+      limits: { sendsPerDay: 20 },
     });
     refuseStarts.next = 1;
     const first = command();
