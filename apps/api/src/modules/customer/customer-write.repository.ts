@@ -77,7 +77,8 @@ export async function updateCustomer(
     sets.push(sql`custom_fields = (custom_fields || ${JSON.stringify(set)}::jsonb)
       - ${sql.param(unset)}::text[]`);
   }
-  sets.push(sql`version = version + 1`, sql`updated_at = now()`);
+  // S15-14 (A17): a staff edit makes an ingest-created provisional profile a real one.
+  sets.push(sql`provisional = false`, sql`version = version + 1`, sql`updated_at = now()`);
   const { rows } = await tx.execute(sql`UPDATE customers SET ${sql.join(sets, sql`, `)}
     WHERE id = ${id}::uuid AND version = ${version} RETURNING id`);
   return rows.length === 1;

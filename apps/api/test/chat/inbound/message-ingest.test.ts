@@ -872,7 +872,8 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     let state = await profileState(a);
     expect(state.customers).toHaveLength(1);
     expect(state.identities.map((i) => i.kind).sort()).toEqual(['phone', 'zalo_uid']);
-    expect(state.lookups).toMatchObject([{ status: 'done', attempts: 0 }]);
+    // S15-14 (A17): a phone without a globalId is not done.
+    expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
     await ingestProfile(b, phoneHint());
     state = await profileState(a);
     expect(state.customers).toHaveLength(1);
@@ -959,6 +960,7 @@ describe('Zalo profile phone linking (S15-09d)', () => {
   it.each([
     [{ status: 'found', phone: null, globalId: 'private-global' }, 'done'],
     [{ status: 'found', phone: null, globalId: null }, 'missing'],
+    [{ status: 'found', phone: '+84912345678', globalId: null }, 'missing'],
     [{ status: 'missing' }, 'missing'],
     [{ status: 'error', code: 'unavailable' }, 'pending'],
   ] as const)('marks a new uid from reply %j as %s', async (reply, status) => {

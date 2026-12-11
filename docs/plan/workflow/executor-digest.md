@@ -21,7 +21,7 @@ Bạn chỉ sửa cây làm việc của phase. Claude chạy Docker, `make`, te
 - Quyền `module.action` theo phạm vi `all > branch > assigned > own`, kiểm ở server cho endpoint, danh sách, realtime, push. Thiếu quyền chức năng → 403; ngoài phạm vi hoặc tenant khác → 404. Realtime/push chỉ tới người có quyền xem, **kiểm lại lúc gửi**. Không leo thang quyền.
 - SĐT **che** (`09xx xxx 123`) ở mọi đường ra nếu thiếu quyền xem đầy đủ. Không log/đưa vào payload, outbox, audit: cookie, token, mật khẩu, SĐT đầy đủ, dữ liệu da/sức khỏe (xem dữ liệu da/sức khỏe phải ghi log và cần `consents`). Thông báo/sự kiện chỉ mang id + enum.
 - Audit và outbox ghi **cùng transaction** với thao tác gốc; audit append-only.
-- Chỉ `apps/zalo-gateway` import zca-js. Sự kiện Zalo thô ghi bền **trước** khi xử lý, idempotent theo `(channel_account_id, zalo_msg_id)`; không gộp khách theo Zalo ID giữa hai tài khoản. Mọi tin gửi đi qua hàng đợi theo tài khoản (rate limit); campaign tôn trọng `opt_outs`, khung giờ, tần suất. Cookie/phiên Zalo mã hóa (cột `_enc`).
+- Chỉ `apps/zalo-gateway` import zca-js. Sự kiện Zalo thô ghi bền **trước** khi xử lý, idempotent theo `(channel_account_id, zalo_msg_id)`; `uid` không so khớp giữa hai tài khoản; khách giữa các tài khoản chỉ khớp theo `globalId` trong cùng tenant (A17, S15-14: hồ sơ tạm sạch tự gộp, còn lại ghi xung đột). Mọi tin gửi đi qua hàng đợi theo tài khoản (rate limit); campaign tôn trọng `opt_outs`, khung giờ, tần suất. Cookie/phiên Zalo mã hóa (cột `_enc`).
 - Không gọi dịch vụ thật (Zalo, push, mạng ngoài): chỉ `FakeChannel` và bản giả trong test. Lưu UTC.
 
 ## Cấm

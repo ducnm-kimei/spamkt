@@ -90,3 +90,6 @@
 - S15-11a (#1765): nút "Chọn Zalo" hiện cả cho Quản lý phạm vi branch, API trả 403 vì PUT branch-links cần phạm vi all. Đã giữ nguyên (an toàn hơn); cân nhắc ẩn nút theo phạm vi. Gắn owner-spot-check.
 - S15-08b (#1790): chọn phương án an toàn, gắn owner-spot-check: campaignAccountsUsable chưa kiểm lại phạm vi người tạo lúc duyệt; test hồi quy để sau.
 - S15-08c (#1793): số đếm/duyệt theo bộ Zalo + đối tượng người tạo đã vào dev, nhưng đường gửi (snapshotRecipients) và ghi danh hằng ngày vẫn theo Zalo chính, chưa lọc đối tượng, nên trần 5000 khi gửi có thể lệch số đếm; S15-21 (08d) sửa. Chọn merge vì lọc đối tượng khi gửi chưa từng có. owner-spot-check.
+
+- S15-14b (#1794): inline lookup có globalId chưa lưu g trong message-ingest.ts (chỉ khi ZALO_PROFILE_INLINE_WAIT_MS > 0) → đã chọn: sửa ở S15-14c. Xung đột "một hồ sơ nhiều g" chưa ghi được (ràng buộc distinct) → giữ g cũ, cân nhắc ở 14c.
+- S15-14c (#1795): hint có g1 chưa có chủ nhưng SĐT thuộc khách P đã giữ g2 → UID gắn vào P, g1 bỏ qua, không ghi xung đột (khớp applyGlobalId của 14b); đã chọn giữ nguyên, cân nhắc ghi xung đột sau. Sweep đã đổi sang khóa cgid trước cphone (đúng ADR M17). Chưa có test ingest/sweep đồng thời và test producer gateway thật chạy ở cổng task/sprint. owner-spot-check.

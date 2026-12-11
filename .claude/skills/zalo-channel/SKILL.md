@@ -50,7 +50,7 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 | Người lạ: không có SĐT; bạn bè hoặc người có trong danh bạ: có SĐT (`84…`); `globalId` ≠ `userId` | Hồ sơ khách từ người lạ chỉ có Zalo ID; chuẩn hóa SĐT về một dạng trước khi so khớp |
 | `undo` mang `globalMsgId` = `msgId` tin gốc | Đặt `recalled_at` cho đúng tin, giữ nội dung gốc theo quyền |
 | Lấy bù trả mọi tin kể từ lúc tài khoản được kết nối; không có tin trước đó | Lấy bù sau mỗi lần `connected`; nói rõ với spa: lịch sử chỉ có từ lúc kết nối |
-| `uid` của cùng một người giữa 2 tài khoản: **chưa kiểm** | Zalo ID luôn kèm `channel_account_id`; không gộp khách theo Zalo ID giữa hai cơ sở (Q-07) |
+| `uid` của cùng một người giữa 2 tài khoản: **khác nhau** (Q-07 đã kiểm 07/12/2026); `globalId` giống nhau | `uid` luôn kèm `channel_account_id`, không bao giờ so giữa hai tài khoản; chỉ khớp khách theo `globalId` trong cùng tenant (A17, S15-14): UID mới trùng g thì gắn vào hồ sơ có sẵn, hồ sơ tạm sạch tự gộp, còn lại ghi xung đột, không gộp ngầm; không log/trả g qua DTO |
 | Tốc độ gửi an toàn: **chưa đo** (Q-01) | A16 (S15-13): cách ≥ 2 s + ngẫu nhiên < 1 s, không trần tin/giờ, tin/ngày; `findUser` 30/giờ, chỉ từng khách, không quét hàng loạt |
 
 ## Tin ra: luôn qua hàng đợi theo tài khoản

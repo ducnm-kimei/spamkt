@@ -2,7 +2,7 @@
 
 Brief: §7 (CRM), §5 (quyền hồ sơ khách), §12 (Khách hàng), §13 (dữ liệu cá nhân) · Phase: 1 · Sprint: S3 (hồ sơ, identities, gộp trùng, timeline, che SĐT, da/sức khỏe + đồng ý); S6 (segment, `opt_outs`); S7 (US-CUS-12…14: import Excel, export, campaign đã nhận trên timeline); S15 (US-CUS-15…17) · Trạng thái: nháp · Cập nhật: 2026-11-26
 
-Quy ước chung: khách thuộc **tenant**, một hồ sơ duy nhất trong tenant (`customers` 1–n `customer_identities`). Quyền theo `permissions.md` §2: `customer.view`, `customer.edit` (`assigned`/`branch`/`all`), `customer.phone.full`, `customer.clinical.view`, `customer.clinical.note` (quyền nhạy cảm, tách riêng), `customer.export` (S7). Phạm vi `branch` theo **cơ sở chính** (`customers.primary_branch_id`); `assigned` theo người phụ trách (`customer_assignees`, `permissions.md` §7.1 mục 1) (tới S15-06/S15-07, xem US-CUS-15). Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (bất biến 2). Zalo ID luôn kèm `channel_account_id`; **không gộp khách theo Zalo ID giữa hai tài khoản** khi Q-07 còn mở (bất biến 5). SĐT lưu E.164 + blind index, hiển thị dạng che `09xx xxx 123` khi thiếu `customer.phone.full` (bất biến 7). Không log SĐT đầy đủ, tên khách, dữ liệu da/sức khỏe. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Đã có từ S2: khách tối thiểu tạo từ Zalo (`display_name`, cơ sở chính, identity `zalo_uid`), hàm che SĐT dùng chung (`maskPhone`, `maskPhonesInText`), mã audit `customer.clinical_viewed`, `customer.phone_viewed` (tới S15-06/S15-07, xem US-CUS-15).
+Quy ước chung: khách thuộc **tenant**, một hồ sơ duy nhất trong tenant (`customers` 1–n `customer_identities`). Quyền theo `permissions.md` §2: `customer.view`, `customer.edit` (`assigned`/`branch`/`all`), `customer.phone.full`, `customer.clinical.view`, `customer.clinical.note` (quyền nhạy cảm, tách riêng), `customer.export` (S7). Phạm vi `branch` theo **cơ sở chính** (`customers.primary_branch_id`); `assigned` theo người phụ trách (`customer_assignees`, `permissions.md` §7.1 mục 1) (tới S15-06/S15-07, xem US-CUS-15). Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (bất biến 2). Zalo `uid` luôn lưu kèm `channel_account_id` và không bao giờ so khớp giữa hai tài khoản; khách giữa hai tài khoản chỉ khớp theo `globalId` trong cùng tenant (bất biến 5; Q-07 đã kiểm 07/12/2026, A17, S15-14): hồ sơ tạm sạch tự gộp, còn lại ghi xung đột, không gộp ngầm. SĐT lưu E.164 + blind index, hiển thị dạng che `09xx xxx 123` khi thiếu `customer.phone.full` (bất biến 7). Không log SĐT đầy đủ, tên khách, dữ liệu da/sức khỏe. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Đã có từ S2: khách tối thiểu tạo từ Zalo (`display_name`, cơ sở chính, identity `zalo_uid`), hàm che SĐT dùng chung (`maskPhone`, `maskPhonesInText`), mã audit `customer.clinical_viewed`, `customer.phone_viewed` (tới S15-06/S15-07, xem US-CUS-15).
 
 Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thuộc toàn spa, không cơ sở chính (A7, ADR 0003, US-CUS-15).
 
@@ -222,7 +222,7 @@ Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thu�
 - [ ] Không hiện và không log `globalId` (M13; bất biến 7).
 - [ ] Định danh chung không mở quyền nhắn trên Zalo khác: nhắn vẫn theo hội thoại và phạm vi chat (M4).
 
-**Ghi chú:** task S15-09, S15-14; ADR 0003. Thay quy tắc "không gộp khách theo Zalo ID giữa hai tài khoản" (Q-07) bằng gộp theo `globalId` trong tenant (A17).
+**Ghi chú:** task S15-09, S15-14; ADR 0003. Thay quy tắc "không gộp khách theo Zalo ID giữa hai tài khoản" (Q-07) bằng gộp theo `globalId` trong tenant (A17). **Trạng thái:** S15-14 đã làm nhánh `globalId`: ingest gắn UID mới vào chủ `globalId` có sẵn (tra trực tiếp), không có/lỗi thì tạo hồ sơ tạm + tra bền `pending`, sweep gộp hồ sơ tạm sạch; tự gộp theo SĐT chưa làm (vẫn ghi xung đột như S15-09).
 **Ưu tiên:** Must · **Ước lượng:** L
 
 ## US-CUS-17: Xung đột định danh
@@ -235,7 +235,7 @@ Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thu�
 - [ ] Có SĐT trùng → dùng màn gộp sẵn có (US-CUS-06); chỉ trùng `globalId` → hiện "Cần hỗ trợ kỹ thuật" (M16).
 - [ ] App khách gặp hồ sơ đang tranh chấp → lỗi trung tính, không liên kết tài khoản (M16, M17).
 
-**Ghi chú:** task S15-14; ADR 0003. Wireframe `customer-profile.md` mục S15.
+**Ghi chú:** task S15-14; ADR 0003. Wireframe `customer-profile.md` mục S15. **Trạng thái:** S15-14 ghi xung đột `global_id` (UID mới trên tài khoản đã có UID khác của chủ `globalId`, hồ sơ tạm không sạch); nhân viên sửa hồ sơ thì hết tạm (`provisional = false`).
 **Ưu tiên:** Should · **Ước lượng:** M
 
 ## Ngoài phạm vi S3
