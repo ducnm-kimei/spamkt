@@ -659,6 +659,13 @@
       "when": 1794240000014,
       "tag": "0093_s15_channel_connect_manager",
       "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1794240000015,
+      "tag": "0094_s15_booking_link_conversation_fk",
+      "breakpoints": true
     }
   ]
 }

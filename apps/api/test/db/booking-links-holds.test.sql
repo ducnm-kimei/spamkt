@@ -2,7 +2,9 @@
 -- digests, no hard delete) and appointment_holds (temporary rows, delete guard), plus the
 -- booking_links FK of appointments; always rolled back. Digests are local sha256 values of random
 -- uuids, never a real token. S6-04b, migration 0070: booking_links.campaign_id (INSERT only, FK to
--- a campaign of the same tenant and branch, 'booking' links only).
+-- a campaign of the same tenant and branch, 'booking' links only). S15-05a, migration 0094 (ADR 0003
+-- M3): booking_links_conversation_fk is (tenant_id, conversation_id) only; the link's branch is
+-- checked against the conversation account's branch list by the service, not by the DB.
 \set ON_ERROR_STOP 1
 BEGIN;
 DO $suite$
@@ -108,7 +110,7 @@ BEGIN
   ('booking_links_purpose_appointment', 'CHECK (((purpose = ''proposal''::text) = (appointment_id IS NOT NULL)))'),
   ('booking_links_expiry_window', 'CHECK (((expires_at > created_at) AND (expires_at <= (created_at + ''7 days''::interval))))'),
   ('booking_links_customer_fk', 'FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)'),
-  ('booking_links_conversation_fk', 'FOREIGN KEY (tenant_id, conversation_id, branch_id) REFERENCES conversations(tenant_id, id, branch_id)'),
+  ('booking_links_conversation_fk', 'FOREIGN KEY (tenant_id, conversation_id) REFERENCES conversations(tenant_id, id)'),
   ('booking_links_appointment_fk', 'FOREIGN KEY (tenant_id, appointment_id, branch_id) REFERENCES appointments(tenant_id, id, branch_id)'),
   ('booking_links_created_by_fk', 'FOREIGN KEY (tenant_id, created_by) REFERENCES users(tenant_id, id)'),
   ('booking_links_campaign_fk', 'FOREIGN KEY (tenant_id, campaign_id, branch_id) REFERENCES campaigns(tenant_id, id, branch_id)'),
@@ -213,6 +215,12 @@ BEGIN
  SELECT count(*) INTO n FROM booking_links
   WHERE id = lk AND revoked_at IS NULL AND created_at = now() AND updated_at IS NOT NULL;
  IF n <> 1 THEN RAISE EXCEPTION 'booking_links defaults differ'; END IF;
+ -- 0094 (ADR 0003 M3): a link may name a branch other than the conversation's creating branch
+ -- (cv belongs to ba); the DB only ties the conversation to the tenant.
+ INSERT INTO booking_links (id,tenant_id,customer_id,branch_id,conversation_id,purpose,token_digest,expires_at,created_by)
+  VALUES (gen_random_uuid(),a,cust,ba2,cv,'booking',sha256(gen_random_uuid()::text::bytea),now() + interval '7 days',u1);
+ SELECT count(*) INTO n FROM booking_links WHERE conversation_id = cv AND branch_id = ba2;
+ IF n <> 1 THEN RAISE EXCEPTION 'booking_links: link of branch 2 on a branch 1 conversation not stored'; END IF;
  lbase := jsonb_build_object('tenant_id', a, 'customer_id', cust, 'branch_id', ba,
   'conversation_id', cv, 'purpose', 'booking', 'expires_at', now() + interval '1 day',
   'created_by', u1, 'created_at', now(), 'updated_at', now());
@@ -226,7 +234,9 @@ BEGIN
   (jsonb_build_object('expires_at', now() - interval '1 second'), '23514', 'booking_links_expiry_window'),
   (jsonb_build_object('expires_at', now() + interval '7 days 1 second'), '23514', 'booking_links_expiry_window'),
   (jsonb_build_object('token_digest', dig), '23505', 'booking_links_token_digest_key'),
-  (jsonb_build_object('branch_id', ba2), '23503', 'booking_links_conversation_fk'),
+  -- The conversation must exist in the same tenant (0094): another tenant's or an unknown id fails.
+  (jsonb_build_object('conversation_id', cvb), '23503', 'booking_links_conversation_fk'),
+  (jsonb_build_object('conversation_id', gen_random_uuid()), '23503', 'booking_links_conversation_fk'),
   (jsonb_build_object('customer_id', custb), '23503', 'booking_links_customer_fk'),
   (jsonb_build_object('created_by', ub), '23503', 'booking_links_created_by_fk'),
   (jsonb_build_object('purpose', 'proposal', 'appointment_id', gen_random_uuid()), '23503', 'booking_links_appointment_fk'),
@@ -384,7 +394,7 @@ BEGIN
   END;
  END LOOP;
  -- FORCE RLS: each tenant sees its own rows only.
- FOR r IN SELECT * FROM (VALUES ('booking_links', 4, 1), ('appointment_holds', 3, 0)) AS v(t, na, nb) LOOP
+ FOR r IN SELECT * FROM (VALUES ('booking_links', 5, 1), ('appointment_holds', 3, 0)) AS v(t, na, nb) LOOP
   PERFORM set_config('app.tenant_id', a::text, true);
   EXECUTE format('SELECT count(*) FROM %I', r.t) INTO n;
   IF n <> r.na THEN RAISE EXCEPTION '%: % rows in A, expected %', r.t, n, r.na; END IF;
