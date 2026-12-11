@@ -246,6 +246,13 @@ describe('inbox list scope (4 cases)', () => {
     expect(await idsOf(A, access(A.user.owner, all, all))).not.toContain(bConversation);
   });
 
+  it('list rows carry the name of the conversation branch', async () => {
+    const all = scope({ all: true });
+    const { rows } = await list(A, access(A.user.owner, all, all));
+    expect(rows.find((r) => r.id === c.c1.id)?.branchName).toBe(`Branch ${A.q1}`);
+    expect(rows.find((r) => r.id === c.c5.id)?.branchName).toBe(`Branch ${A.q2}`);
+  });
+
   it('manager with branch q1 sees only q1', async () => {
     const q1 = scope({ branches: [A.q1] });
     expect(await idsOf(A, access(A.user.manager, q1, q1))).toEqual(

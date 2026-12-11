@@ -110,6 +110,14 @@ const taggedCustomersInScope = (tag: { id: string; customerScope: ScopeAccess })
 // S3-17a/k: a group (customer_id null) never matches.
 const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) =>
   inSet(conversations.customerId, taggedCustomersInScope(tag));
+// S15-19: the branch name as a correlated sub-select, not a join. An inner join to branches is
+// reorderable: over unanalyzed rows the planner drove from branches, walked
+// conversations_branch_recent_idx and sorted every conversation before LIMIT (listConversations
+// p95 370 ms). conversations.branch_id is NOT NULL and reaches branches through the account
+// FK, so the row always exists; with no inner join the list is always driven by conversations
+// and its recent index. Tenant predicate repeated (RLS still applies underneath).
+const branchNameSql = sql<string>`(SELECT b.name FROM branches b
+  WHERE b.tenant_id = ${conversations.tenantId} AND b.id = ${conversations.branchId})`;
 const rowFields = (
   access: ConversationAccess,
   phone: Scope | undefined,
@@ -117,7 +125,6 @@ const rowFields = (
 ) => ({
   id: conversations.id,
   branchId: conversations.branchId,
-  branchName: branches.name,
   channelAccountId: conversations.channelAccountId,
   threadType: conversations.threadType,
   customerId: conversations.customerId,
@@ -181,12 +188,12 @@ export function buildConversationListQuery(
   return tx
     .select({
       ...rowFields(access, phone, slaMinutes),
+      branchName: branchNameSql,
       // Microseconds: a JS Date would lose them and skip or repeat rows between pages.
       cursorAt: sql<string>`to_char(${conversations.lastMessageAt} AT TIME ZONE 'UTC',
         'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
     })
     .from(conversations)
-    .innerJoin(branches, sameTenant(branches, conversations.branchId))
     .leftJoin(customers, sameTenant(customers, conversations.customerId))
     .leftJoin(conversationReads, readJoin(access.userId))
     .where(
@@ -257,6 +264,7 @@ export async function findConversationDetail(
   const rows = await tx
     .select({
       ...rowFields(access, phone, slaMinutes),
+      branchName: branches.name,
       statusAt: conversations.statusAt,
       canSend: canSend.mapWith(Boolean),
       canViewRecalled: canViewRecalled.mapWith(Boolean),
