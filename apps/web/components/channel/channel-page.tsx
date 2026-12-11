@@ -33,7 +33,7 @@ function ChannelScreen({ me, owner }: Readonly<{ me: Me; owner: boolean }>) {
   useChannelRealtime();
   const health = useChannelHealth();
   const { branches, accounts, links } = useOwnerChannelData(owner);
-  const actions = useOwnerActions();
+  const actions = useOwnerActions(accounts.data ?? [], links.data ?? []);
   const rows =
     branches.data && accounts.data && links.data
       ? branchRowsOf(branches.data, accounts.data, links.data)
@@ -60,6 +60,7 @@ function ChannelScreen({ me, owner }: Readonly<{ me: Me; owner: boolean }>) {
     <SettingsFrame me={me} current="/cai-dat/kenh-zalo">
       <Notice>
         <p>{t('ownerOnly')}</p>
+        {owner ? <p>{t('strangerNotice')}</p> : null}
         <p>
           {t('notice')}{' '}
           <Link

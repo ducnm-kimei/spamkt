@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
+import { Notice } from '@/components/ui/notice';
 import { Dialog } from '@/components/ui/dialog';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -74,6 +75,9 @@ export function ConnectDialog({
             <li>{t('connect.ruleHistory')}</li>
             <li>{t('connect.ruleNoWeb')}</li>
           </ul>
+          <Notice tone="warning">
+            <p>{t('strangerNotice')}</p>
+          </Notice>
           {create.isError ? (
             <FormError id="channel-connect-error">
               {t(`errors.${channelErrorKey(create.error)}` as const)}

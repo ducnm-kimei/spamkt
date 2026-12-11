@@ -254,3 +254,29 @@ export function useRescan(accountId: string) {
     onSettled: () => void client.invalidateQueries({ queryKey: CHANNEL_KEYS.all }),
   });
 }
+
+/** S15-11a: replace the active Zalo accounts that serve one branch, and the branch's default. */
+export function useUpdateBranchLinks() {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (v: {
+      branchId: string;
+      channelAccountIds: string[];
+      defaultChannelAccountId: string | null;
+    }) =>
+      unwrap(
+        session.api().PUT('/channel-accounts/branch-links/{id}', {
+          params: { path: { id: v.branchId } },
+          body: {
+            channelAccountIds: v.channelAccountIds,
+            defaultChannelAccountId: v.defaultChannelAccountId,
+          },
+        }),
+      ),
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: CHANNEL_KEYS.branchLinks });
+      void client.invalidateQueries({ queryKey: CHANNEL_KEYS.accounts });
+    },
+  });
+}
