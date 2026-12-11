@@ -1,6 +1,6 @@
 // S7-06e; CLAUDE.md invariants 1, 2, 6, 7. Bulk reads inside the caller's withTenant only.
 import { buildSegmentWhere, DAY_MS, type SegmentFilterV1 } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { COUNTS_AS_SENT } from './campaign-feed.repository.js';
 import { whereFragment } from './segment-preview.repository.js';
@@ -20,6 +20,51 @@ export async function candidateCustomerIds(tx: Tx, filter: SegmentFilterV1, acco
         AND cv.channel_account_id = ${accountId}::uuid AND cv.thread_type = 'user'
     ) eligible`);
   return rows.map(({ id }) => id);
+}
+
+/**
+ * S15-08c (ADR 0003 M11, A13): segment matches with a 1-1 thread on ANY account of `accountIds`,
+ * each customer once (INTERSECT), limited to `audience` (campaignAudienceWhere: the creator's
+ * customer.view). The segment fragment needs the `c` alias and the audience the bare `customers`
+ * table, so the audience is probed through its own unaliased scan of the same row.
+ */
+const candidatesOn = (filter: SegmentFilterV1, accountIds: readonly string[], audience: SQL) => sql`
+    SELECT c.id FROM customers c
+    WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
+      AND ${whereFragment(buildSegmentWhere(filter))}
+      AND EXISTS (SELECT 1 FROM customers
+        WHERE customers.tenant_id = c.tenant_id AND customers.id = c.id AND (${audience}))
+    INTERSECT
+    SELECT cv.customer_id AS id FROM conversations cv
+    WHERE cv.tenant_id = current_setting('app.tenant_id')::uuid
+      AND cv.channel_account_id = ANY(${sql.param([...accountIds])}::uuid[])
+      AND cv.thread_type = 'user'`;
+
+export async function candidateCustomerIdsOn(
+  tx: Tx,
+  filter: SegmentFilterV1,
+  accountIds: readonly string[],
+  audience: SQL,
+): Promise<string[]> {
+  if (accountIds.length === 0) return [];
+  const { rows } = await tx.execute<{ id: string }>(
+    sql`SELECT eligible.id::text AS id FROM (${candidatesOn(filter, accountIds, audience)}) eligible`,
+  );
+  return rows.map(({ id }) => id);
+}
+
+/** The number of candidateCustomerIdsOn rows, without shipping the ids. */
+export async function countCandidatesOn(
+  tx: Tx,
+  filter: SegmentFilterV1,
+  accountIds: readonly string[],
+  audience: SQL,
+): Promise<number> {
+  if (accountIds.length === 0) return 0;
+  const { rows } = await tx.execute<{ n: number }>(
+    sql`SELECT count(*)::int AS n FROM (${candidatesOn(filter, accountIds, audience)}) eligible`,
+  );
+  return rows[0]?.n ?? 0;
 }
 
 // Join from ids, avoiding a large ANY comparison for every customer. Recursion also covers older
@@ -73,11 +118,17 @@ export type SafetyFacts = {
 };
 /** Each fact is its own row kind (no multiplying messages, opt-outs and queued steps), grouped
  * once by root: no join between CTEs whose row estimates can be wrong. */
-export async function safetyFacts(tx: Tx, ids: readonly string[], accountId: string, now: number) {
+export async function safetyFacts(
+  tx: Tx,
+  ids: readonly string[],
+  accountIds: readonly string[],
+  now: number,
+) {
   if (ids.length === 0) return [];
   const { rows } = await tx.execute<SafetyFacts>(sql`
     ${lineageOf(ids)}, facts AS (
-      SELECT l.root, 'contact' AS kind, cv.channel_account_id = ${accountId}::uuid AS has_thread,
+      SELECT l.root, 'contact' AS kind,
+        cv.channel_account_id = ANY(${sql.param([...accountIds])}::uuid[]) AS has_thread,
         cv.status, greatest(cv.last_inbound_at, m.sent_at) AS contact_at, NULL::timestamptz AS queued_at
       FROM lineage l CROSS JOIN LATERAL (
         SELECT cv.id, cv.tenant_id, cv.channel_account_id, cv.status, cv.last_inbound_at

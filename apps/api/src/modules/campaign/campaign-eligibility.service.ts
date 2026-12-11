@@ -1,7 +1,6 @@
 // S7-06e; CLAUDE.md invariants 1, 2, 6, 7. Read-only aggregates and independently scoped samples.
 import { Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { effectiveOf } from '../booking/booking-access.js';
@@ -9,13 +8,15 @@ import { customerAccessOf } from '../customer/customer-scope.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as repo from './campaign-eligibility.repository.js';
 import {
+  campaignAudienceWhere,
   campaignBranchCovered,
   requireCampaignCreate,
   requireCampaignEnabled,
   segmentScopeWhere,
+  selectableAccounts,
 } from './campaign-scope.js';
 import { sampleCustomers, tenantCampaignSettings } from './segment-preview.repository.js';
-import { findSegment } from './segment.repository.js';
+import { branchActive, findSegment } from './segment.repository.js';
 
 @Injectable()
 export class CampaignEligibilityService {
@@ -30,13 +31,14 @@ export class CampaignEligibilityService {
       const parsed = shared.validateCampaignEligibilityPreview(raw);
       if (!parsed.ok) throw new AppException(400, parsed.code);
       const b = parsed.body;
-      const { rows } = await tx.execute<{ branchId: string }>(sql`
-        SELECT a.branch_id::text AS "branchId" FROM channel_accounts a
-        JOIN branches br ON br.tenant_id = a.tenant_id AND br.id = a.branch_id
-        WHERE a.id = ${b.channelAccountId}::uuid AND a.branch_id = ${b.branchId}::uuid
-          AND a.lifecycle = 'active' AND br.status = 'active'`);
-      const account = rows[0];
-      if (account === undefined || !campaignBranchCovered(p, account.branchId))
+      // S15-08c (ADR 0003 M11): the branch is active and covered, and every account of the set is
+      // selectable in the caller's campaign.create scope; anything else is the scoped 404.
+      const accountIds = shared.campaignAccountIdsOf(b);
+      if (
+        !campaignBranchCovered(p, b.branchId) ||
+        !(await branchActive(tx, b.branchId)) ||
+        !(await selectableAccounts(tx, p, accountIds))
+      )
         throw scopedNotFound();
       let filter: shared.SegmentFilterV1 = {};
       if (b.segmentId !== undefined && b.segmentId !== null) {
@@ -48,8 +50,7 @@ export class CampaignEligibilityService {
         );
         if (
           segment === undefined ||
-          (segment.branchId !== null &&
-            segment.branchId.toLowerCase() !== account.branchId.toLowerCase())
+          (segment.branchId !== null && segment.branchId.toLowerCase() !== b.branchId.toLowerCase())
         )
           throw scopedNotFound();
         if (segment.status !== 'active')
@@ -59,7 +60,12 @@ export class CampaignEligibilityService {
         filter = f.filter;
       }
       const now = Date.now();
-      let ids = await repo.candidateCustomerIds(tx, filter, b.channelAccountId);
+      let ids = await repo.candidateCustomerIdsOn(
+        tx,
+        filter,
+        accountIds,
+        campaignAudienceWhere(p, actor.userId),
+      );
       if (b.kind === 'reactivation' && ids.length > 0) {
         const { inactiveDays } = b.trigger;
         const appointments = await repo.reactivationAppointments(tx, ids);
@@ -75,7 +81,7 @@ export class CampaignEligibilityService {
       const remaining: string[] = [];
       if (ids.length > 0) {
         const rules = shared.effectiveCampaignSettings(await tenantCampaignSettings(tx));
-        const facts = await repo.safetyFacts(tx, ids, b.channelAccountId, now);
+        const facts = await repo.safetyFacts(tx, ids, accountIds, now);
         for (const f of facts) {
           const decision = shared.decideRecipient({
             now,

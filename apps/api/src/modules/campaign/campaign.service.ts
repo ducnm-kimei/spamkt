@@ -11,6 +11,7 @@ import { decodeInboxCursor } from '../chat/inbox-cursor.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { createContinuousDraft } from './campaign-config.js';
 import {
+  campaignAudienceWhere,
   campaignViewWhere,
   keyCovers,
   requireCampaignCreate,
@@ -110,7 +111,12 @@ export class CampaignService {
       }
       const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
       if (!filter.ok) throw badRequest();
-      const candidates = await repo.countRecipientCandidates(tx, filter.filter, accountIds[0]!);
+      const candidates = await repo.countRecipientCandidates(
+        tx,
+        filter.filter,
+        accountIds,
+        campaignAudienceWhere(p, actor.userId),
+      );
       if (candidates > shared.CAMPAIGN_LIMITS.recipientsPerCampaign)
         throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
       const row = await repo.insertCampaign(tx, actor.userId, {
