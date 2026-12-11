@@ -77,3 +77,6 @@
 - Rollback code làm bộ đếm cũ thiếu tới 24 giờ. `open-questions.md` Q-50 vẫn ghi "10 lần/giờ" (câu hỏi mở, không tự sửa); ADR 0001 đã ghi 30/giờ.
 - S15-04b #1718: (1) SLA UPDATE không kiểm lại danh sách cơ sở giữa hai câu lệnh → đã chọn: giữ (quyền kiểm lại khi mở thông báo). (2) DTO báo cáo phản hồi đổi byBranch→byChannelAccount (phá tương thích, không client).
 - S15-04c #1721: tin mẫu theo danh sách cơ sở (M12) có thể rộng hơn chat.send ở hai chỗ (phạm vi hàng chờ cộng vào mọi hội thoại; assigned/own thấy tin mẫu mọi cơ sở có role). Đã chọn: giữ theo đặc tả, chỉ lộ văn bản mẫu của chính tenant; cần bạn xác nhận (owner-spot-check).
+
+## S15-05a (#1738)
+- Cần quyết (tự chọn phương án an toàn): hai truy vấn chọn hội thoại còn theo cơ sở tạo; sửa ở S15-05b/c, không đổi PR này.
