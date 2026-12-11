@@ -93,7 +93,8 @@ describe('customer.created outbox', () => {
     ).toBe('403 PERMISSION_DENIED');
     expect(
       codeOf(
-        await request(w, 'mgrB', 'POST', '/customers', {
+        // S15-06a: mgrB holds customer.edit at all; editB is the branch-scoped editor.
+        await request(w, 'editB', 'POST', '/customers', {
           fullName: 'Uncovered',
           primaryBranchId: w.C,
         }),

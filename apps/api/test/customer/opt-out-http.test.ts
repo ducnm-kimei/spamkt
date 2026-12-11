@@ -86,7 +86,7 @@ describe('customer opt-out and opt-in', () => {
     const before = await counts();
     const misses = [];
     for (const [key, id] of [
-      ['mgrB', elsewhere],
+      ['editB', elsewhere], // S15-06a: mgrB holds customer.edit at all
       ['ownerT2', elsewhere],
       ['owner', w.k.kForeign],
       ['owner', '018f0000-0000-7000-8000-000000000000'],

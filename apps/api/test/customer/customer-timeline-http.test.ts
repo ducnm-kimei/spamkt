@@ -130,6 +130,7 @@ describe('GET /customers/:id/timeline access', () => {
     ['owner', 'kB'],
     ['owner', 'kSale'],
     ['mgrB', 'kB'],
+    ['mgrB', 'kSale'], // S15-06a: Quản lý holds customer.view at all
     ['saleB', 'kSale'],
     ['ktvB', 'kB'],
     ['doctor', 'kB'],
@@ -147,7 +148,7 @@ describe('GET /customers/:id/timeline access', () => {
 
   it('the same 404 out of scope, for another tenant and for a malformed id', async () => {
     const replies = [
-      await get('mgrB', w.k.kC),
+      await get('editB', w.k.kC),
       await get('saleB', w.k.kB),
       await get('owner', w.k.kForeign),
       await get('owner', 'not-a-uuid'),

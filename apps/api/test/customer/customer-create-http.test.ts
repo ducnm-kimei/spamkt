@@ -158,7 +158,7 @@ describe('POST /customers', () => {
         '403 PERMISSION_DENIED',
       );
     const misses = [
-      await create('mgrB', { fullName: MARKER, primaryBranchId: w.C }),
+      await create('editB', { fullName: MARKER, primaryBranchId: w.C }),
       await create('saleB', { fullName: MARKER, primaryBranchId: w.C }),
       await create('owner', { fullName: MARKER, primaryBranchId: archivedBranch }),
       await create('mgrB', { fullName: MARKER, primaryBranchId: archivedBranch }),

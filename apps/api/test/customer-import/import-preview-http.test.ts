@@ -1,7 +1,8 @@
 // S7-14c (US-CUS-12; permissions.md §7.8 item 2; CLAUDE.md invariants 1, 2, 7): GET
 // /customers/imports/template and POST /customers/imports over real HTTP (real RLS, permissions,
-// MinIO). customer.import gates both (403 before any byte is read); rows whose branch is outside
-// the caller's import scope or unknown are the same branch_invalid; a phone already known is
+// MinIO). customer.import gates both (403 before any byte is read); the upload needs it at all
+// (S15-06a, ADR 0003 M6: branch counts as not granted); a row whose branch is unknown is
+// branch_invalid; a phone already known is
 // phone_exists with a masked phone in the answer only; the body is bounded (declared and streamed);
 // at most 20 previews per spa per day. The stored row, object and purge job belong to the caller's
 // tenant only. No name or phone of the file reaches the answer (except masked) or the API log.
@@ -290,23 +291,19 @@ describe('POST /customers/imports', () => {
     expect(await importCount(w.ta, w.actors.saleB.userId)).toBe(before);
   });
 
-  it('importer with customer.import branch at B: a row at C or an unknown branch is branch_invalid', async () => {
-    const body = preview(
-      await upload(
-        importerB,
-        workbook([
-          [name('m1'), '', '', '', '', 'Branch B'],
-          [name('m2'), '', '', '', '', 'Branch C'],
-          [name('m3'), '', '', '', '', `Nowhere ${TAG}`],
-        ]),
-      ),
+  it('importer with customer.import branch at B: 403 PERMISSION_DENIED, nothing stored (ADR 0003 M6)', async () => {
+    // S15-06a: customer.import is usable only at all; a branch grant counts as not granted.
+    const before = await importCount(w.ta, importerB.userId);
+    const reply = await upload(
+      importerB,
+      workbook([
+        [name('m1'), '', '', '', '', 'Branch B'],
+        [name('m2'), '', '', '', '', 'Branch C'],
+      ]),
     );
-    expect(body).toMatchObject({ valid: 1, duplicate: 0, invalid: 2 });
-    expect(body.errors).toEqual([
-      { row: 3, code: 'branch_invalid' },
-      { row: 4, code: 'branch_invalid' },
-    ]);
-    expect((await storedRow(w.ta, body.id))!.branchIds).toEqual([w.B]);
+    expect(reply.status).toBe(403);
+    expect(problem(reply).code).toBe('PERMISSION_DENIED');
+    expect(await importCount(w.ta, importerB.userId)).toBe(before);
   });
 
   it('revoked: a grant removed after login (cache cleared) is 403', async () => {

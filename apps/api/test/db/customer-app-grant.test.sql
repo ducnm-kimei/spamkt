@@ -120,7 +120,7 @@ BEGIN
 			AND NOT (r.system_key = 'sale' AND g.permission_key = 'portal.settings')
 			AND NOT EXISTS (SELECT 1 FROM role_permissions AS p WHERE p.tenant_id = r.tenant_id AND p.role_id = r.id
 				AND p.permission_key = g.permission_key
-				AND p.scope = CASE r.system_key WHEN 'owner' THEN 'all' WHEN 'manager' THEN 'branch' ELSE 'assigned' END);
+				AND p.scope = CASE r.system_key WHEN 'owner' THEN 'all' WHEN 'manager' THEN (CASE WHEN g.permission_key = 'portal.settings' OR t IN (current_setting('test.a')::uuid, current_setting('test.b')::uuid) THEN 'branch' ELSE 'all' END) ELSE 'assigned' END);
 		IF missing <> 0 THEN RAISE EXCEPTION 'tenant % lacks % customer-app grants', t, missing; END IF;
 	END LOOP;
 	PERFORM set_config('app.tenant_id', current_setting('test.a'), true);
@@ -176,9 +176,10 @@ BEGIN
 			OR position('"customer.portal_invite":"all"' IN line) = 0 OR position('"customer.package":"all"' IN line) = 0) THEN
 			RAISE EXCEPTION 'owner template lacks customer-app all grants';
 		END IF;
+		-- S15-06a (migration 0095, ADR 0003 M6 / A12): the manager's customer actions moved to all.
 		IF line ~ '^\s*"manager":' AND (position('"portal.settings":"branch"' IN line) = 0
-			OR position('"customer.portal_invite":"branch"' IN line) = 0 OR position('"customer.package":"branch"' IN line) = 0) THEN
-			RAISE EXCEPTION 'manager template lacks customer-app branch grants';
+			OR position('"customer.portal_invite":"all"' IN line) = 0 OR position('"customer.package":"all"' IN line) = 0) THEN
+			RAISE EXCEPTION 'manager template lacks customer-app grants (portal.settings branch, customer actions all)';
 		END IF;
 		IF line ~ '^\s*"sale":' AND (position('"customer.portal_invite":"assigned"' IN line) = 0
 			OR position('"customer.package":"assigned"' IN line) = 0 OR position('portal.settings' IN line) > 0) THEN

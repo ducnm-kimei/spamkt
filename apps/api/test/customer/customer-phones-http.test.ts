@@ -100,7 +100,7 @@ describe.each(['POST', 'PUT', 'DELETE'])('%s phone access', (method) => {
     const before = await snapshot();
     const misses = [];
     for (const [key, id] of [
-      ['mgrB', w.k.kC],
+      ['editB', w.k.kC],
       ['saleB', w.k.kB],
       ['owner', w.k.kForeign],
       ['ownerT2', w.k.kB],

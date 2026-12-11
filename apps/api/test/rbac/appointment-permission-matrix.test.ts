@@ -143,7 +143,8 @@ function reachesBranch(actor: Actor, a: BuiltAppointment, p: AppointmentPermissi
 function customerReached(actor: Actor, a: BuiltAppointment): boolean {
   if (a.tenant !== 'main') return false;
   if (actor.key === 'owner' || actor.key === 'doctor') return true;
-  if (actor.key.startsWith('manager')) return actor.branches.includes(customer(a).primary);
+  // S15-06a: the manager holds customer.view at all, so every customer of the tenant is visible.
+  if (actor.key.startsWith('manager')) return true;
   return customer(a).assigneeRows.some((r) => r.userId === actor.userId);
 }
 

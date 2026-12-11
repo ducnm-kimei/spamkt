@@ -1559,7 +1559,8 @@ export const customers = pgTable(
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     displayName: text('display_name'),
-    primaryBranchId: uuid('primary_branch_id').notNull(),
+    // Nullable since S15-06 (migration 0095; nothing writes NULL before S15-06e), dropped by S15-07.
+    primaryBranchId: uuid('primary_branch_id'),
     source: text('source', { enum: CUSTOMER_SOURCES }).notNull(),
     ...timestamps(),
     fullName: text('full_name'),

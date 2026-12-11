@@ -139,7 +139,7 @@ BEGIN
 		'0199f000-0000-7000-8000-0000000000b1', 'Cơ sở chính', '0199f000-0000-7000-8000-0000000000c1',
 		'Chủ spa', 'chu@example.vn', '+84901234567', tok, adm, '203.0.113.7', gen_random_uuid());
 	IF current_setting('app.tenant_id') <> t1::text THEN RAISE EXCEPTION 'caller tenant context changed'; END IF;
-	IF provtest.snap(t1) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,2,2,1,2' THEN
+	IF provtest.snap(t1) <> '1,1,1,1,1,5,96,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'success: unexpected row counts %', provtest.snap(t1);
 	END IF;
 	SELECT count(*) INTO n FROM tenants WHERE id = t1 AND name = 'Spa Một' AND slug = 'spa-one' AND status = 'active';
@@ -166,8 +166,9 @@ BEGIN
 		SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
 		  FROM roles r JOIN role_permissions p ON p.tenant_id = r.tenant_id AND p.role_id = r.id
 		  WHERE p.permission_key = who;
+		-- S15-06a (ADR 0003 M6 / A12): Quản lý holds the customer actions at all.
 		IF got IS DISTINCT FROM (CASE who WHEN 'portal.settings' THEN 'manager=branch,owner=all'
-			ELSE 'manager=branch,owner=all,sale=assigned' END) THEN
+			ELSE 'manager=all,owner=all,sale=assigned' END) THEN
 			RAISE EXCEPTION 'success: % grants %', who, got;
 		END IF;
 	END LOOP;
@@ -257,7 +258,7 @@ BEGIN
 		RAISE EXCEPTION 'shadow tables received rows';
 	END IF;
 	DROP SCHEMA shadow CASCADE;
-	IF provtest.snap(t2) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,2,2,1,2' THEN
+	IF provtest.snap(t2) <> '1,1,1,1,1,5,96,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'shadow success: unexpected row counts %', provtest.snap(t2);
 	END IF;
 

@@ -238,6 +238,8 @@ beforeAll(async () => {
     await tx.insert(rolePermissions).values([
       { tenantId: ta, roleId: customId, permissionKey: 'chat.view', scope: 'all' },
       { tenantId: ta, roleId: customId, permissionKey: 'chat.recalled.view', scope: 'branch' },
+      // S15-06a: the branch-scoped phone case (Quản lý holds customer.phone.full at all now).
+      { tenantId: ta, roleId: customId, permissionKey: 'customer.phone.full', scope: 'branch' },
     ]);
     const rows: [Key, string, string | null][] = [
       ['owner', ids.owner, null],
@@ -372,17 +374,21 @@ describe('POST /conversations/:id/messages/:messageId/recalled-content', () => {
   it('masks phones without customer.phone.full; a full phone is audited once', async () => {
     const phoneBefore = (await phoneViewed(cv.cB2)).length;
     const viewedBefore = (await viewed(m.masked)).length;
-    // Manager of B on a B thread of a customer of C: no customer.phone.full there.
-    const masked = await reveal(u.mgrB, cv.cB2, m.masked);
+    // custom (customer.phone.full at B) on a B thread of a customer of C: no full phone there.
+    const masked = await reveal(u.custom, cv.cB2, m.masked);
     expect(masked.status).toBe(200);
     expect(content(masked.text).text).toBe(`${SECRET} goi em ${MASKED}`);
     expect(masked.text).not.toContain(PHONE);
     expect(await viewed(m.masked)).toHaveLength(viewedBefore + 1);
     expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore);
-    // Owner: the original text and exactly one conversation.phone_viewed.
+    // S15-06a (ADR 0003 M6): the manager of B holds customer.phone.full at all: full, one row.
+    const manager = await reveal(u.mgrB, cv.cB2, m.masked);
+    expect(content(manager.text).text).toBe(`${SECRET} goi em ${PHONE}`);
+    expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore + 1);
+    // Owner: the original text and exactly one more conversation.phone_viewed.
     const full = await reveal(u.owner, cv.cB2, m.masked);
     expect(content(full.text).text).toBe(`${SECRET} goi em ${PHONE}`);
-    expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore + 1);
+    expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore + 2);
     // No phone in the content: no conversation.phone_viewed.
     const quiet = (await phoneViewed(cv.cB3)).length;
     const plain = await reveal(u.owner, cv.cB3, m.noPhone);

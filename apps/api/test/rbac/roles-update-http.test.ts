@@ -154,7 +154,8 @@ describe('PATCH /api/roles/:id', () => {
       [
         'raise the scope above the actor own',
         unused,
-        { version: 1, grants: view('all') },
+        // S15-06a: the manager holds customer.view at all; appointment.view stays branch.
+        { version: 1, grants: [...view(), { permission: 'appointment.view', scope: 'all' }] },
         '403 ROLE_ESCALATION',
       ],
       [
@@ -451,7 +452,8 @@ describe('PATCH /api/roles/:id', () => {
     const small = await makeRole('Small', view());
     for (const grants of [
       [...view(), { permission: 'customer.export', scope: 'all' }],
-      view('all'),
+      // S15-06a: customer.view all is the manager's own scope now; appointment.view all is above it.
+      [...view(), { permission: 'appointment.view', scope: 'all' }],
     ]) {
       expect(codeOf(await patch(small, { version: 1, grants }, manager.token))).toBe(
         '403 ROLE_ESCALATION',

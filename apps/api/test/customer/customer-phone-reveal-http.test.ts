@@ -15,6 +15,7 @@ import {
   type Key,
   PHONE_B,
   PHONE_FORMS,
+  PHONE_SALE,
   problemOf,
   type ProfileWorld,
   request,
@@ -65,9 +66,8 @@ describe('POST /customers/:id/phone/reveal', () => {
       noPhone(reply.text);
     }
     const misses = [
-      await reveal('mgrB', w.k.kC),
-      await reveal('mgrB', w.k.kSale),
       await reveal('viewPhoneB', w.k.kSale),
+      await reveal('viewPhoneB', w.k.kC),
       await reveal('owner', w.k.kForeign),
       await reveal('ownerT2', w.k.kB),
       await reveal('owner', w.k.kMerged),
@@ -82,6 +82,23 @@ describe('POST /customers/:id/phone/reveal', () => {
     // The intersection: viewPhoneB sees kSale (customer.view all) but its phone scope is B only.
     expect((await request(w, 'viewPhoneB', 'GET', `/customers/${w.k.kSale}`)).status).toBe(200);
     expect((await reveal('viewPhoneB', w.k.kB)).status).toBe(200);
+  });
+
+  it('S15-06a: mgrB (customer.phone.full at all) reveals a customer of branch C, audited', async () => {
+    const before = (await audits(w.k.kSale)).length;
+    const reply = await reveal('mgrB', w.k.kSale);
+    expect(reply.status, reply.text).toBe(200);
+    const body = customerPhoneRevealSchema.parse(json(reply.text));
+    expect(body.customerId).toBe(w.k.kSale);
+    expect(body.phones.map((p) => p.value)).toEqual([PHONE_SALE]);
+    const rows = await audits(w.k.kSale);
+    expect(rows).toHaveLength(before + 1);
+    expect(rows.at(-1)).toMatchObject({ actorId: w.actors.mgrB.userId, objectType: 'customer' });
+    // kC has no phone: 200 with no number and no audit row.
+    const empty = await reveal('mgrB', w.k.kC);
+    expect(empty.status).toBe(200);
+    expect(customerPhoneRevealSchema.parse(json(empty.text)).phones).toEqual([]);
+    expect(await audits(w.k.kC)).toHaveLength(0);
   });
 
   it('one audit row per call that returns a number; none on 403/404 or without a number', async () => {
@@ -134,7 +151,7 @@ describe('POST /customers/:id/phone/reveal', () => {
     const replies = [
       await reveal('owner', w.k.kB),
       await reveal('saleB', w.k.kSale),
-      await reveal('mgrB', w.k.kC),
+      await reveal('viewPhoneB', w.k.kC),
     ];
     expect(replies.map((r) => r.status)).toEqual([200, 403, 404]);
     for (const reply of replies) expect(reply.headers['cache-control']).toBe('no-store');

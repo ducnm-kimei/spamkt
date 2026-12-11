@@ -157,7 +157,8 @@ describe('canAssign: giving a role to a staff member at a location', () => {
     ],
     ['manager assigns technician at own branch', managerA, system('technician'), A, false, ok],
     [
-      'manager assigns doctor at own branch (customer.view all)',
+      // S15-06a: the manager holds customer.view at all; chat.view / chat.send all still exceed it.
+      'manager assigns doctor at own branch (chat.view all)',
       managerA,
       system('doctor'),
       A,
@@ -199,7 +200,7 @@ describe('canAssign: giving a role to a staff member at a location', () => {
       ok,
     ],
     [
-      'doctor template (customer.view all) is above a branch manager',
+      'doctor template (chat.view all) is above a branch manager',
       managerA,
       system('doctor'),
       A,
@@ -268,11 +269,13 @@ describe('canGrantRole: creating or changing a custom role', () => {
   });
   it.each<[string, EffectivePermissions, Input, readonly Grant[], EscalationVerdict]>([
     ['owner creates customer.package all', owner, create, [['customer.package', 'all']], ok],
+    // S15-06a (ADR 0003 M6 / A12): the manager holds customer.package at all.
+    ['manager creates customer.package all', managerA, create, [['customer.package', 'all']], ok],
     [
-      'manager cannot create customer.package all',
+      'manager cannot create customer.import all (off for the manager)',
       managerA,
       create,
-      [['customer.package', 'all']],
+      [['customer.import', 'all']],
       refused('ROLE_ESCALATION'),
     ],
     [
@@ -457,7 +460,7 @@ describe('isNotWeakerThan', () => {
     ['owner vs owner', owner, owner, true],
     ['manager vs sale at the same branch', managerA, user([A, sale]), true],
     ['manager at A vs sale at B (shift.view at B)', managerA, user([B, sale]), false],
-    ['manager vs doctor (customer.view all)', managerA, user([A, system('doctor')]), false],
+    ['manager vs doctor (chat.view all)', managerA, user([A, system('doctor')]), false],
     ['manager at A+B vs manager at A', managerAB, managerA, true],
     ['manager at A vs manager at A+B', managerA, managerAB, false],
     ['anyone vs a user with nothing', user([A, system('sale')]), user(), true],

@@ -70,6 +70,7 @@ describe('GET /customers/:id/consents access', () => {
     for (const [key, id] of [
       ['owner', w.k.kB],
       ['mgrB', w.k.kB],
+      ['mgrB', w.k.kC], // S15-06a: Quản lý holds customer.view at all
       ['doctor', w.k.kB],
       ['saleB', w.k.kSale],
       ['viewAll', w.k.kC],
@@ -93,7 +94,7 @@ describe('GET /customers/:id/consents access', () => {
   it('one 404 body: out of scope, another tenant, malformed and merged', async () => {
     const misses = [
       await get('saleB', w.k.kB),
-      await get('mgrB', w.k.kC),
+      await get('saleB', w.k.kC),
       await get('owner', w.k.kForeign),
       await get('ownerT2', w.k.kB),
       await get('owner', 'not-a-uuid'),

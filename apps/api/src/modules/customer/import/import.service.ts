@@ -110,7 +110,8 @@ export class ImportService {
     const lookups = await withTenant(tenantId, async (tx) => {
       const effective = await permissionsOf(tx, actor.userId);
       const scope = scopeIn(effective, 'customer.import');
-      if (scope === undefined) throw new AppException(403, PERMISSION_DENIED);
+      // ADR 0003 M6 (S15-06a): customer.import is usable only at all; branch counts as not granted.
+      if (scope === undefined || !scope.all) throw new AppException(403, PERMISSION_DENIED);
       if ((await repo.countPreviewsToday(tx)) >= IMPORT_PREVIEWS_PER_DAY) throw limitReached();
       return {
         branchesByName: buildNameMap(await repo.importBranches(tx, scope)),
@@ -219,12 +220,9 @@ export class ImportService {
         const row = await repo.lockForConfirm(tx, id, actor.userId);
         if (row === undefined) throw notFound();
 
+        // ADR 0003 M6 (S15-06a): customer.import is usable only at all; branch counts as not granted.
         const scope = scopeIn(await permissionsOf(tx, actor.userId), 'customer.import');
-        if (
-          scope === undefined ||
-          (!scope.all && !row.branchIds.every((branch) => scope.branchIds.includes(branch)))
-        )
-          throw notFound();
+        if (scope === undefined || !scope.all) throw new AppException(403, PERMISSION_DENIED);
 
         if (row.status === 'running' || row.status === 'completed' || row.status === 'failed') {
           const current = await repo.statusOf(tx, id, actor.userId);

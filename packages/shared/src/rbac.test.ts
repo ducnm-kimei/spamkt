@@ -246,7 +246,7 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
 
   it('turns the system templates into the expected unions', () => {
     const manager = of([at(B, system('manager'))]);
-    expect(scopeOf(manager, 'customer.view')).toEqual(scope({ branchIds: [B] }));
+    expect(scopeOf(manager, 'customer.view')).toEqual(ALL); // S15-06a (ADR 0003 M6)
     expect(scopeOf(manager, 'channel.connect')).toEqual(scope({ branchIds: [B] })); // S15-03c
     expect(scopeOf(manager, 'customer.import')).toBeUndefined(); // off by default
     expect(scopeOf(manager, 'customer.export')).toBeUndefined(); // off by default

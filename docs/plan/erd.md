@@ -323,7 +323,7 @@ Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER`
 | `customer_global_ids` (S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `customer_id`, `updated_at` (chỉ dùng khi gộp); không DELETE | không | không | M13: không log, không DTO; audit/outbox chỉ id/enum |
 | `zalo_profile_lookups` (S15-09, S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `attempts`, `next_attempt_at`, `last_error`, `updated_at`; không DELETE | không | không | M14: hàng tra hồ sơ bền; worker lõi gọi gateway `getUserInfo`, gateway không ghi bảng |
 | `customer_identity_conflicts` (S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `resolved_at`, `resolved_by`, `updated_at`; không DELETE | không | không | M16: không lưu giá trị định danh |
-| `customers` (bổ sung) | tenant | UPDATE thêm `provisional` (S15-14); S15-06 bỏ NOT NULL `primary_branch_id`; S15-07 thu UPDATE `primary_branch_id` khi xóa cột | không | không | M15, M19; quyết định 87 |
+| `customers` (bổ sung) | tenant | UPDATE thêm `provisional` (S15-14); S15-06 bỏ NOT NULL `primary_branch_id` (migration 0095, S15-06a; quyền cột không đổi); S15-07 thu UPDATE `primary_branch_id` khi xóa cột | không | không | M15, M19; quyết định 87 |
 
 ## 3. Tổ chức
 
@@ -708,7 +708,7 @@ Brief §7; Q-07; `permissions.md` §7.1. Khách thuộc tenant; S2 tạo một k
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `display_name` | text | tên Zalo lúc tạo (CHECK 1–2000 ký tự khi khác null, có thể là SĐT: DTO che khi thiếu `customer.phone.full`); null → giao diện hiện "Khách Zalo" |
-| `primary_branch_id` | uuid not null | FK `(tenant_id, primary_branch_id)` → `branches`; S2 = cơ sở của tài khoản nhận tin đầu tiên. S15-06 bỏ NOT NULL, thôi đọc; S15-07 xóa cột, `customers_primary_branch_idx`, `customers_branch_recent_idx`, GRANT UPDATE (M19) |
+| `primary_branch_id` | uuid null | FK `(tenant_id, primary_branch_id)` → `branches` (NULL bỏ qua kiểm FK); S2 = cơ sở của tài khoản nhận tin đầu tiên. S15-06 bỏ NOT NULL (migration 0095, S15-06a; chưa nơi nào ghi NULL, S15-06e bắt đầu ghi), thôi đọc; S15-07 xóa cột, `customers_primary_branch_idx`, `customers_branch_recent_idx`, GRANT UPDATE (M19) |
 | `source` | text not null | `zalo` \| `manual` \| `booking` \| `import` (S7-02b thêm `import` vào CHECK `customers_source` và `CUSTOMER_SOURCES`); giữ cột text + CHECK, không enum. S2 chỉ ghi `zalo`, S3 thêm `manual`; import theo quyết định 53 |
 | `full_name` | text | S3-03. Họ tên do nhân viên nhập; CHECK 1–200 ký tự khi khác null; giao diện ưu tiên `full_name`, rồi `display_name` |
 | `birth_date` | date | S3-03 |
