@@ -6,11 +6,13 @@
 #      refuses it in production and the runtime image has no fake SDK);
 #   3. the driver (apps/api/test/smoke/zalo-smoke.ts) in the `tools` service (DEV database, Redis DB 0,
 #      the gateway volume at /zalodata) through Caddy, its tenant alone allowlisted for the fake:
-#      fresh tenant -> owner login -> connect -> QR -> connected -> inbound -> reply -> sent;
+#      fresh tenant -> owner login -> connect -> QR -> connected -> inbound -> reply -> sent ->
+#      profile (S15-09e: the fake SDK's profiles.json gives the inbound uid a synthetic phone);
 #   4. always: the gateway container is removed (no fake-mode gateway left running).
 # Exit codes: 0 passed; 2 refused (project, real gateway running); 3 stack or migrations failed;
-# 4 gateway/worker did not start; 10-17 the driver's failing step (zalo-smoke.ts SMOKE_EXIT):
-# 10 setup, 11 login, 12 connect, 13 qr, 14 connected, 15 inbound, 16 reply, 17 sent; 1 other.
+# 4 gateway/worker did not start; 10-18 the driver's failing step (zalo-smoke.ts SMOKE_EXIT):
+# 10 setup, 11 login, 12 connect, 13 qr, 14 connected, 15 inbound, 16 reply, 17 sent,
+# 18 profile (smoke mode only); 1 other.
 # On a failure the last gateway and worker log lines (codes, no secrets or text) are printed.
 # --e2e (make e2e-zalo, S2-22a): steps 1-2 alike, then the driver does only `setup` (SMOKE_MODE=e2e-setup:
 #   fresh tenant, allowlist, a one-time handoff file on the gateway volume) and the Playwright spec
@@ -345,6 +347,7 @@ case "$step" in
   inbound) code=15 ;;
   reply) code=16 ;;
   sent) code=17 ;;
+  profile) code=18 ;;
   s3-login) code=21 ;;
   s3-queue) code=22 ;;
   s3-reply) code=23 ;;
