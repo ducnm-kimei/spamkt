@@ -449,6 +449,18 @@ describe('migrations 0000-0003: tenant tables', () => {
         // S15-02a, migration 0092: the default flag of an account-branch link.
         { col: 'channel_account_branches.is_default', privileges: 'UPDATE' },
         { col: 'channel_account_branches.updated_at', privileges: 'UPDATE' },
+        // S15-09a, migration 0096: lookup state and conflict resolution only.
+        ...[
+          'zalo_profile_lookups.attempts',
+          'zalo_profile_lookups.last_error',
+          'zalo_profile_lookups.next_attempt_at',
+          'zalo_profile_lookups.status',
+          'zalo_profile_lookups.updated_at',
+          'customer_identity_conflicts.resolved_at',
+          'customer_identity_conflicts.resolved_by',
+          'customer_identity_conflicts.status',
+          'customer_identity_conflicts.updated_at',
+        ].map((col) => ({ col, privileges: 'UPDATE' })),
         // S2-03, migration 0032: projected account reads; server-stamped status events.
         { col: 'channel_account_status_events.at', privileges: 'INSERT' },
         { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },

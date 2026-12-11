@@ -1532,6 +1532,9 @@ export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
 export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
 export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
+export const ZALO_PROFILE_LOOKUP_STATUSES = ['pending', 'done', 'missing', 'failed'] as const;
+export const CUSTOMER_IDENTITY_CONFLICT_KINDS = ['global_id', 'phone', 'uid'] as const;
+export const CUSTOMER_IDENTITY_CONFLICT_STATUSES = ['open', 'resolved'] as const;
 export const CUSTOMER_ASSIGNEE_KINDS = ['sale', 'technician', 'doctor'] as const;
 export const CUSTOMER_ASSIGNEE_EVENT_ACTIONS = ['assigned', 'unassigned'] as const;
 export const CUSTOMER_ASSIGNEE_EVENT_SOURCES = ['self_first_reply', 'manager', 'system'] as const;
@@ -1884,6 +1887,104 @@ export const customerIdentities = pgTable(
     index('customer_identities_phone_tail_idx')
       .on(t.tenantId, t.phoneTail)
       .where(sql`${t.phoneTail} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S15-09a, migration 0096; ADR 0003 M14/M16. Only spa_app writes lookup/resolution state.
+export const zaloProfileLookups = pgTable(
+  'zalo_profile_lookups',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    uid: text('uid').notNull(),
+    status: text('status', { enum: ZALO_PROFILE_LOOKUP_STATUSES }).notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    lastError: text('last_error'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'zalo_profile_lookups_pkey',
+      columns: [t.tenantId, t.channelAccountId, t.uid],
+    }),
+    foreignKey({
+      name: 'zalo_profile_lookups_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    check('zalo_profile_lookups_uid_length', sql`char_length(${t.uid}) BETWEEN 1 AND 128`),
+    check(
+      'zalo_profile_lookups_status',
+      sql`${t.status} IN (${inList(ZALO_PROFILE_LOOKUP_STATUSES)})`,
+    ),
+    check('zalo_profile_lookups_attempts', sql`${t.attempts} BETWEEN 0 AND 1000`),
+    check(
+      'zalo_profile_lookups_last_error',
+      sql`${t.lastError} IS NULL OR ${t.lastError} ~ '^[a-z_]{1,40}$'`,
+    ),
+    index('zalo_profile_lookups_due_idx')
+      .on(t.tenantId, t.nextAttemptAt)
+      .where(sql`${t.status} = 'pending'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Reference pairs only: never store a phone number, uid or globalId in a conflict.
+export const customerIdentityConflicts = pgTable(
+  'customer_identity_conflicts',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    kind: text('kind', { enum: CUSTOMER_IDENTITY_CONFLICT_KINDS }).notNull(),
+    customerId: uuid('customer_id').notNull(),
+    otherCustomerId: uuid('other_customer_id').notNull(),
+    channelAccountId: uuid('channel_account_id'),
+    status: text('status', { enum: CUSTOMER_IDENTITY_CONFLICT_STATUSES }).notNull().default('open'),
+    ...timestamps(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolvedBy: uuid('resolved_by'),
+  },
+  (t) => [
+    unique('customer_identity_conflicts_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'customer_identity_conflicts_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_identity_conflicts_other_customer_fk',
+      columns: [t.tenantId, t.otherCustomerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_identity_conflicts_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'customer_identity_conflicts_resolved_by_fk',
+      columns: [t.tenantId, t.resolvedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check(
+      'customer_identity_conflicts_kind',
+      sql`${t.kind} IN (${inList(CUSTOMER_IDENTITY_CONFLICT_KINDS)})`,
+    ),
+    check(
+      'customer_identity_conflicts_status',
+      sql`${t.status} IN (${inList(CUSTOMER_IDENTITY_CONFLICT_STATUSES)})`,
+    ),
+    check('customer_identity_conflicts_distinct', sql`${t.customerId} <> ${t.otherCustomerId}`),
+    check(
+      'customer_identity_conflicts_resolved_pair',
+      sql`(${t.status} = 'resolved') = (${t.resolvedAt} IS NOT NULL)`,
+    ),
+    uniqueIndex('customer_identity_conflicts_open_key')
+      .on(t.tenantId, t.kind, t.customerId, t.otherCustomerId)
+      .where(sql`${t.status} = 'open'`),
+    index('customer_identity_conflicts_other_customer_idx').on(t.tenantId, t.otherCustomerId),
     tenantIsolation(),
   ],
 ).enableRLS();

@@ -430,6 +430,17 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT'],
       columns: { INSERT: ['created_by', 'customer_id', 'tenant_id', 'value_bidx'] },
     },
+    // S15-09a, migration 0096: only lookup/reconciliation state may change.
+    'public.zalo_profile_lookups': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['attempts', 'last_error', 'next_attempt_at', 'status', 'updated_at'],
+      },
+    },
+    'public.customer_identity_conflicts': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['resolved_at', 'resolved_by', 'status', 'updated_at'] },
+    },
     // S4-02a, migration 0052: no DELETE (archive a service or resource, disable a branch service).
     'public.services': {
       table: ['SELECT', 'INSERT'],

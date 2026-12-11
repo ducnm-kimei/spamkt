@@ -223,12 +223,14 @@ Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không 
 | `customer_field_defs` (S3-03b, migration 0045) | tenant | SELECT, INSERT; UPDATE chỉ `label`, `options`, `sort_order`, `archived_at`, `version`, `updated_at`; không DELETE | — | — | `key`, `type` bất biến; trigger `definition_final` (`refuse_column_change('key','type')`) |
 | `customer_merges` (S3-03a, migration 0044) | tenant, append-only | SELECT, INSERT (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` + `refuse_truncate()` |
 | `customer_phone_claims` (S3-11a, migration 0050) | tenant, append-only | SELECT, INSERT theo cột `tenant_id`, `customer_id`, `value_bidx`, `created_by` (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` (`refuse_update_delete()`) + `no_truncate` (`refuse_truncate()`), cả chủ bảng; chỉ blind index, không SĐT; quyết định 33 |
+| `zalo_profile_lookups` | tenant (RLS) | SELECT, INSERT; UPDATE chỉ `status`, `attempts`, `next_attempt_at`, `last_error`, `updated_at`; không DELETE/TRUNCATE | — | — | S15-09a, migration 0096; ADR 0003 M14/M16; không lưu giá trị định danh trong lỗi; `uid` chỉ làm khóa tra hồ sơ |
+| `customer_identity_conflicts` | tenant (RLS) | SELECT, INSERT; UPDATE chỉ `status`, `resolved_at`, `resolved_by`, `updated_at`; không DELETE/TRUNCATE | — | — | S15-09a, migration 0096; ADR 0003 M14/M16; không lưu giá trị định danh |
 | `consents` (S3-04a, migration 0046) | tenant, append-only | SELECT, INSERT theo cột `branch_id`, `customer_id`, `id`, `kind`, `method`, `recorded_by`, `status`, `tenant_id`, `text_version` (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` (`refuse_update_delete()`) + `no_truncate` (`refuse_truncate()`), cả chủ bảng |
 | `customer_clinical_profiles` (S3-04b, migration 0047) | tenant, nhạy cảm | SELECT, INSERT theo cột (không `version`, `created_at`, `updated_at`); UPDATE chỉ `skin_condition_enc`, `allergies_enc`, `contraindications_enc`, `key_version`, `version`, `updated_by`, `updated_at`; không DELETE | — | — | `refuse_truncate()`; trigger `consent_guard` (`clinical_consent_guard()`, INVOKER, S3-12a, migration 0051: INSERT và UPDATE ba cột `_enc` cần đồng ý hiệu lực, khách chưa gộp); quyết định 27, 31 |
 | `customer_clinical_notes` (S3-04a, migration 0046) | tenant, nhạy cảm, append-only | SELECT, INSERT theo cột `appointment_id`, `author_user_id`, `body_enc`, `branch_id`, `customer_id`, `id`, `key_version`, `kind`, `tenant_id` (không `created_at`); không UPDATE/DELETE | — | — | trigger `append_only` (`refuse_update_delete()`) + `no_truncate` (`refuse_truncate()`), cả chủ bảng; trigger `consent_guard` (`clinical_consent_guard()`, INVOKER, S3-12a, migration 0051: INSERT cần đồng ý hiệu lực, khách chưa gộp) |
 | `customer_clinical_photos` (S3-04b, migration 0047) | tenant, nhạy cảm | SELECT, INSERT theo cột `customer_id`, `id`, `kind`, `mime_type`, `size_bytes`, `storage_key`, `taken_on`, `tenant_id`, `uploaded_by` (không `created_at`), DELETE; không UPDATE | — | — | `refuse_truncate()`; trigger `consent_guard` (`clinical_consent_guard()`, INVOKER, S3-12a, migration 0051: INSERT cần đồng ý hiệu lực, khách chưa gộp; DELETE không bị chặn); xóa dòng cùng transaction với audit, xóa đối tượng S3 best effort sau COMMIT (S3-12h) |
 
-Test âm bắt buộc (S2-03, S2-05, S2-07, S2-18): `spa_app` `SELECT session_enc` → 42501; `spa_gateway` không đọc `messages`, `customers`, `conversations`, `channel_events_raw`, `audit_logs`, không ghi cột trạng thái; `spa_platform` không đọc `channel_accounts`, `messages`, `customers`, `conversations`, `channel_events_raw`; không ai ngoài `spa_platform` đọc `platform_channel_health`. S3-02, S3-05: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền nào trên 8 bảng S3 ở trên (`customer_assignee_events`, `internal_notes`, `internal_note_mentions`, `quick_replies`, `notifications`, `conversation_response_events`, `push_subscriptions`, `user_notification_settings`; test catalog âm cho từng bảng); `spa_app` UPDATE `internal_notes.body`, `customer_assignees` → 42501. S3-03, S3-04, S3-11: tương tự cho 10 bảng khách/da/sức khỏe (`customer_notes`, `customer_tag_defs`, `customer_tags`, `customer_field_defs`, `customer_merges`, `customer_phone_claims`, `consents`, `customer_clinical_profiles`, `customer_clinical_notes`, `customer_clinical_photos`); `spa_platform` SELECT bảng da/sức khỏe → 42501; `spa_app` UPDATE/DELETE `consents`, `customer_clinical_notes`, `customer_merges`, `customer_phone_claims` → lỗi; `spa_app` INSERT `customer_phone_claims.created_at` → 42501; `spa_app` UPDATE `customer_identities.value`/`value_bidx`, `customer_field_defs.key` → 42501; `spa_app` DELETE `customer_identities` dòng `zalo_uid` → 42501; đổi `conversations.customer_id` sang khách không phải `merged_into_id` → lỗi trigger.
+Test âm bắt buộc (S2-03, S2-05, S2-07, S2-18): `spa_app` `SELECT session_enc` → 42501; `spa_gateway` không đọc `messages`, `customers`, `conversations`, `channel_events_raw`, `audit_logs`, không ghi cột trạng thái; `spa_platform` không đọc `channel_accounts`, `messages`, `customers`, `conversations`, `channel_events_raw`; không ai ngoài `spa_platform` đọc `platform_channel_health`. S3-02, S3-05: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền nào trên 8 bảng S3 ở trên (`customer_assignee_events`, `internal_notes`, `internal_note_mentions`, `quick_replies`, `notifications`, `conversation_response_events`, `push_subscriptions`, `user_notification_settings`; test catalog âm cho từng bảng); `spa_app` UPDATE `internal_notes.body`, `customer_assignees` → 42501. S3-03, S3-04, S3-11: tương tự cho 10 bảng khách/da/sức khỏe (`customer_notes`, `customer_tag_defs`, `customer_tags`, `customer_field_defs`, `customer_merges`, `customer_phone_claims`, `consents`, `customer_clinical_profiles`, `customer_clinical_notes`, `customer_clinical_photos`); `spa_platform` SELECT bảng da/sức khỏe → 42501; `spa_app` UPDATE/DELETE `consents`, `customer_clinical_notes`, `customer_merges`, `customer_phone_claims` → lỗi; `spa_app` INSERT `customer_phone_claims.created_at` → 42501; `spa_app` UPDATE `customer_identities.value`/`value_bidx`, `customer_field_defs.key` → 42501; `spa_app` DELETE `customer_identities` dòng `zalo_uid` → 42501; đổi `conversations.customer_id` sang khách không phải `merged_into_id` → lỗi trigger. S15-09a: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền trên `zalo_profile_lookups`, `customer_identity_conflicts`; `spa_app` UPDATE cột định danh, DELETE/TRUNCATE cả hai bảng → 42501; thiếu `app.tenant_id` thì SELECT lỗi.
 
 ### 2.2 Bảng S4: Dịch vụ & lịch (S4-01a; migration từ 0052, S4-02, S4-03)
 
@@ -312,7 +314,7 @@ Không ngoại lệ RLS mới, không role mới. Mọi đọc/ghi (kể cả jo
 
 Đơn đặt hàng, liên kết sổ → dòng đơn và kind `inventory_alert` chi tiết ở mục 17; quyết định 61–66.
 
-### 2.5 Bảng S15: Nhiều cơ sở (thiết kế S15-01; migration ở S15-02, S15-05, S15-08, S15-14)
+### 2.5 Bảng S15: Nhiều cơ sở (thiết kế S15-01; migration ở S15-02, S15-05, S15-08, S15-09a, S15-14)
 
 Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER` mới; mọi đọc/ghi chạy `spa_app` trong `withTenant`. `spa_relay` không có quyền trên bảng nào dưới đây; `spa_app` không có `TRUNCATE`. Chi tiết cột ở mục 19; quyết định 81–88; ADR 0003 (M1–M23).
 
@@ -321,8 +323,8 @@ Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER`
 | `channel_account_branches` (S15-02, migration 0092) | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `is_default`, `updated_at` | không | không | M1: danh sách Zalo n–n của cơ sở, Zalo mặc định; `gateway_list_channel_accounts()` và `platform_channel_health` không đổi (M2). Ba trigger `SECURITY INVOKER` (`search_path` cố định, không cấp `EXECUTE`): `branch_link` (AFTER INSERT trên `channel_accounts`), `unset_default` (AFTER UPDATE OF `lifecycle` `active` → `removed` trên `channel_accounts`), `default_guard` (BEFORE INSERT/UPDATE OF `is_default` khi bật cờ; tài khoản không `active` → 23514 `CHANNEL_DEFAULT_NOT_ACTIVE`) |
 | `campaign_channel_accounts` (S15-08) | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | M11: Zalo đã chọn của campaign; thay bộ = DELETE + INSERT |
 | `customer_global_ids` (S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `customer_id`, `updated_at` (chỉ dùng khi gộp); không DELETE | không | không | M13: không log, không DTO; audit/outbox chỉ id/enum |
-| `zalo_profile_lookups` (S15-09, S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `attempts`, `next_attempt_at`, `last_error`, `updated_at`; không DELETE | không | không | M14: hàng tra hồ sơ bền; worker lõi gọi gateway `getUserInfo`, gateway không ghi bảng |
-| `customer_identity_conflicts` (S15-14) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `resolved_at`, `resolved_by`, `updated_at`; không DELETE | không | không | M16: không lưu giá trị định danh |
+| `zalo_profile_lookups` (S15-09a, migration 0096) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `attempts`, `next_attempt_at`, `last_error`, `updated_at`; không DELETE/TRUNCATE | — | — | M14: hàng tra hồ sơ bền; worker lõi gọi gateway `getUserInfo`, gateway không ghi bảng; lỗi không lưu giá trị định danh |
+| `customer_identity_conflicts` (S15-09a, migration 0096) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `resolved_at`, `resolved_by`, `updated_at`; không DELETE/TRUNCATE | — | — | M16: không lưu giá trị định danh |
 | `customers` (bổ sung) | tenant | UPDATE thêm `provisional` (S15-14); S15-06 bỏ NOT NULL `primary_branch_id` (migration 0095, S15-06a; quyền cột không đổi); S15-07 thu UPDATE `primary_branch_id` khi xóa cột | không | không | M15, M19; quyết định 87 |
 
 ## 3. Tổ chức
@@ -744,6 +746,14 @@ Index `customers_primary_branch_idx (tenant_id, primary_branch_id)`. Migration 0
 Unique index `customer_identities_zalo_uid_key (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid'` (Q-07: cùng uid ở hai tài khoản → hai khách); `customer_identities_phone_key (tenant_id, value_bidx) WHERE kind = 'phone'`; index `customer_identities_customer_idx (tenant_id, customer_id)`. S2 chỉ ghi `zalo_uid` (quyết định 12). Không log `value`. S3-03: ghi `phone` khi nhân viên thêm SĐT (`customer.edit`; trùng → 409 `PHONE_EXISTS` + gợi ý gộp); `value` giữ plain E.164 (quyết định 12); index `customer_identities_phone_tail_idx (tenant_id, phone_tail) WHERE phone_tail IS NOT NULL` cho tìm đuôi bằng `phone_tail = '1234'` dưới RLS. `phone_tail` là cột text GENERATED ALWAYS STORED: `CASE WHEN kind = 'phone' THEN right(value, 4) END`, không cấp UPDATE; `kind` là text nên biểu thức không cần ép enum không immutable. Khách đổi tên Zalo thì UPDATE `display_name`. Gỡ/đổi SĐT (US-CUS-04, migration 0044) = DELETE dòng `phone` + INSERT dòng mới; trigger `delete_guard` chặn xóa `zalo_uid`, không cấp UPDATE `value`/`value_bidx`.
 
 Q-07 đã kiểm: S15-14 khớp hai tài khoản qua `customer_global_ids` (mục 19), không qua `value` của `zalo_uid`.
+
+### Tra hồ sơ và xung đột định danh (S15-09a, migration 0096)
+
+`zalo_profile_lookups` giữ trạng thái tra theo PK `(tenant_id, channel_account_id, uid)`: FK tài khoản cùng tenant, `uid` text 1–128 ký tự, `status` `pending|done|missing|failed` mặc định `pending`, `attempts` integer 0–1000 mặc định 0, `next_attempt_at` mặc định now(), `last_error` chỉ mã `^[a-z_]{1,40}$` hoặc NULL, `created_at`/`updated_at` mặc định now(). Index `zalo_profile_lookups_due_idx (tenant_id, next_attempt_at) WHERE status = 'pending'`.
+
+`customer_identity_conflicts` chỉ giữ cặp tham chiếu, không SĐT, uid hay globalId: `id` UUID v7 PK, `tenant_id`, `kind` `global_id|phone|uid`, hai FK khách cùng tenant `customer_id`/`other_customer_id` (CHECK khác nhau), `channel_account_id` nullable (FK cùng tenant), `status` `open|resolved` mặc định `open`, `created_at`/`updated_at` mặc định now(), `resolved_at` nullable và `resolved_by` nullable (FK cùng tenant tới `users`). CHECK `(status = 'resolved') = (resolved_at IS NOT NULL)`; UNIQUE `(tenant_id, id)`; unique index `customer_identity_conflicts_open_key (tenant_id, kind, customer_id, other_customer_id) WHERE status = 'open'`; index `customer_identity_conflicts_other_customer_idx (tenant_id, other_customer_id)`.
+
+Cả hai ENABLE + FORCE RLS, policy `tenant_isolation`; quyền cột tại §2.1. Chi tiết luồng ADR 0003 M14/M16 tại mục 19.
 
 ### `customer_assignees`
 
@@ -2448,7 +2458,7 @@ RLS ENABLE + FORCE + `tenant_isolation`; GRANT như M1 không có UPDATE (mục 
 
 RLS ENABLE + FORCE + `tenant_isolation`. PK `(tenant_id, global_id)` là chốt cuối của thứ tự khóa: 23505 → rollback savepoint, đọc lại, đi nhánh "đã có" (M17). Audit/outbox chỉ id/enum (M13).
 
-### `zalo_profile_lookups` (S15-09, S15-14)
+### `zalo_profile_lookups` (S15-09a, migration 0096; dùng chung S15-09, S15-14)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
@@ -2456,14 +2466,14 @@ RLS ENABLE + FORCE + `tenant_isolation`. PK `(tenant_id, global_id)` là chốt 
 | `channel_account_id` | uuid not null | FK `(tenant_id, channel_account_id)` → `channel_accounts (tenant_id, id)` |
 | `uid` | text not null | uid khách trên tài khoản này (CHECK 1–128 ký tự, như `customer_identities.value`); không log |
 | `status` | text not null default `pending` | `pending` \| `done` \| `missing` \| `failed` (CHECK). `done` = có `globalId`; `missing` = Zalo trả không có ID (không đoán; chỉ thử lại khi có tin mới sau 7 ngày); `failed` sau 10 lần; tin mới của cùng UID đặt lại `pending` nếu `failed` |
-| `attempts` | integer not null default 0 | CHECK `attempts >= 0` |
+| `attempts` | integer not null default 0 | CHECK `attempts BETWEEN 0 AND 1000` |
 | `next_attempt_at` | timestamptz not null default now() | backoff khi lỗi, timeout 10 s hoặc chạm hạn mức: 1 phút, 5 phút, 30 phút, 2 giờ, 6 giờ rồi giữ 6 giờ |
-| `last_error` | text | mã máy (CHECK `^[a-z0-9_]{1,64}$`, như `channel_accounts.status_reason`), không văn bản tự do |
-| `created_at`, `updated_at` | timestamptz not null | |
+| `last_error` | text | NULL hoặc mã máy (CHECK `^[a-z_]{1,40}$`), không văn bản tự do hay giá trị định danh |
+| `created_at`, `updated_at` | timestamptz not null default now() | |
 
-RLS ENABLE + FORCE + `tenant_isolation`. Ingest chèn `pending` cùng transaction tạo định danh `zalo_uid` mới (không gọi mạng). Worker lấy dòng đến hạn, gọi gateway `getUserInfo` qua lane `profile`, mặc định ≤ 20 lượt/giờ/tài khoản (cấu hình chỉ siết). Kết quả có SĐT (S15-09) đi cùng đường, so khớp theo "So khớp sau tra" (M14).
+RLS ENABLE + FORCE + `tenant_isolation`. Index `zalo_profile_lookups_due_idx (tenant_id, next_attempt_at) WHERE status = 'pending'`. Ingest chèn `pending` cùng transaction tạo định danh `zalo_uid` mới (không gọi mạng). Worker lấy dòng đến hạn, gọi gateway `getUserInfo` qua lane `profile`, mặc định ≤ 20 lượt/giờ/tài khoản (cấu hình chỉ siết). Kết quả có SĐT (S15-09) đi cùng đường, so khớp theo "So khớp sau tra" (M14).
 
-### `customer_identity_conflicts` (S15-14)
+### `customer_identity_conflicts` (S15-09a, migration 0096; dùng chung S15-09, S15-14)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
@@ -2475,9 +2485,9 @@ RLS ENABLE + FORCE + `tenant_isolation`. Ingest chèn `pending` cùng transactio
 | `status` | text not null default `open` | `open` \| `resolved` (CHECK) |
 | `resolved_at` | timestamptz | |
 | `resolved_by` | uuid | FK `(tenant_id, resolved_by)` → `users (tenant_id, id)` |
-| `created_at`, `updated_at` | timestamptz not null | |
+| `created_at`, `updated_at` | timestamptz not null default now() | |
 
-RLS ENABLE + FORCE + `tenant_isolation`. Unique `(tenant_id, kind, customer_id, other_customer_id) WHERE status = 'open'`. Không lưu giá trị định danh. Xem cần `customer.edit` phủ cả hai hồ sơ; giải quyết bằng màn gộp hiện có chỉ khi có SĐT trùng, còn lại hỗ trợ kỹ thuật (M16).
+RLS ENABLE + FORCE + `tenant_isolation`. CHECK `customer_id <> other_customer_id`; CHECK `(status = 'resolved') = (resolved_at IS NOT NULL)`. Unique index `customer_identity_conflicts_open_key (tenant_id, kind, customer_id, other_customer_id) WHERE status = 'open'`; index `customer_identity_conflicts_other_customer_idx (tenant_id, other_customer_id)`. Không lưu giá trị định danh. Xem cần `customer.edit` phủ cả hai hồ sơ; giải quyết bằng màn gộp hiện có chỉ khi có SĐT trùng, còn lại hỗ trợ kỹ thuật (M16).
 
 ### FK đổi
 
