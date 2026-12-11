@@ -1759,18 +1759,14 @@ it('omits primaryBranch and primaryBranchId from customer contracts (S15-07a, AD
   expect(doc.components?.schemas).not.toHaveProperty('CustomerBranchDto');
 });
 
-it('documents nullable primary branch fields in the inbox response (S15-06d, ADR 0003 M19)', async () => {
+it('omits primary branch fields from the inbox response (S15-07c, ADR 0003 M19)', async () => {
   const doc = await createOpenApiDocument();
   const panel = schemaOf(doc, 'ConversationCustomerDto');
-  expect(panel?.properties?.primaryBranchId).toMatchObject({
-    type: 'string',
-    format: 'uuid',
-    nullable: true,
-  });
-  expect(panel?.properties?.primaryBranchName).toMatchObject({ type: 'string', nullable: true });
-  expect(panel?.required ?? []).toEqual(
-    expect.arrayContaining(['primaryBranchId', 'primaryBranchName']),
-  );
+  expect(panel).toBeDefined();
+  for (const key of ['primaryBranchId', 'primaryBranchName']) {
+    expect(panel?.properties ?? {}).not.toHaveProperty(key);
+    expect(panel?.required ?? []).not.toContain(key);
+  }
 });
 
 it('documents the customer timeline (S3-13a)', async () => {

@@ -388,33 +388,35 @@ describe('GET /conversations/:id', () => {
   });
 
   it('keeps the conversation customerId when its customer has been merged', async () => {
-    const customerId = c.c1.customerId;
-    await withTenant(ta, (tx) =>
-      tx
+    const [id, customerId, targetId, threadId] = [uuidv7(), uuidv7(), uuidv7(), `thr-${uuidv7()}`];
+    threadIds.push(threadId);
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, display_name)
+        VALUES (${customerId}, ${ta}, 'zalo', 'Lan'),
+          (${targetId}, ${ta}, 'manual', 'Merge target')`);
+      // Reuse only the in-scope branch/account; the customer and conversation are test-local.
+      await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_preview)
+        SELECT ${id}, ${ta}, branch_id, channel_account_id, ${customerId}, 'user', ${threadId},
+          'new', now(), now(), 'Lan'
+        FROM conversations WHERE tenant_id = ${ta} AND id = ${c.c1.id}`);
+      await tx
         .update(customers)
-        .set({ mergedIntoId: c.c2.customerId, mergedAt: new Date() })
-        .where(eq(customers.id, customerId)),
-    );
-    try {
-      for (const actor of [actors.owner!, actors.manager!]) {
-        const reply = await call(`/conversations/${c.c1.id}`, actor);
-        expect(reply.status, reply.text).toBe(200);
-        const detail = conversationDetailSchema.parse(json(reply.text));
-        expect(detail.customerId).toBe(customerId);
-        expect(detail.customer).toEqual({
-          id: customerId,
-          displayName: 'Lan',
-          phone: null,
-          optedOut: false,
-        });
-      }
-    } finally {
-      await withTenant(ta, (tx) =>
-        tx
-          .update(customers)
-          .set({ mergedIntoId: null, mergedAt: null })
-          .where(eq(customers.id, customerId)),
-      );
+        .set({ mergedIntoId: targetId, mergedAt: new Date() })
+        .where(eq(customers.id, customerId));
+    });
+    for (const actor of [actors.owner!, actors.manager!]) {
+      const reply = await call(`/conversations/${id}`, actor);
+      expect(reply.status, reply.text).toBe(200);
+      const detail = conversationDetailSchema.parse(json(reply.text));
+      expect(detail.id).toBe(id);
+      expect(detail.customerId).toBe(customerId);
+      expect(detail.customer).toEqual({
+        id: customerId,
+        displayName: 'Lan',
+        phone: null,
+        optedOut: false,
+      });
     }
   });
 
