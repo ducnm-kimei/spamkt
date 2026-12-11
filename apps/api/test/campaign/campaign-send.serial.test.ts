@@ -876,7 +876,7 @@ it(
 async function claimedState(t: Target) {
   const id = await retryState(t);
   await w.exec(`UPDATE messages SET send_attempts = 1, send_error = 'unknown' WHERE id = $1`, [id]);
-  const held = await reserveSend(redis, w.accA, `${t.ext}:0`, 'bulk', CORE_SEND_LIMITS);
+  const held = await reserveSend(redis, w.accA, `${t.ext}:0`, CORE_SEND_LIMITS);
   expect(held.ok).toBe(true);
   return id;
 }
@@ -1116,7 +1116,7 @@ it('at 21:00 VN the recipient goes back to pending, nothing is sent', async () =
   // Dropped by the recheck before the limiter: no gap is left for the account's staff sends.
   expect(await redis.get(rateKey(w.accA, 'next'))).toBeNull();
   expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
-  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, 'send', CORE_SEND_LIMITS);
+  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, CORE_SEND_LIMITS);
   expect(manual).toEqual({ ok: true });
 });
 
@@ -1176,7 +1176,7 @@ it('3 campaign sends in the hour delay the 4th with no command; a staff send sti
   expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: null });
   expect(await messagesOf(t.conversation)).toEqual([]);
   expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
-  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, 'send', CORE_SEND_LIMITS);
+  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, CORE_SEND_LIMITS);
   expect(manual).toEqual({ ok: true });
 });
 
