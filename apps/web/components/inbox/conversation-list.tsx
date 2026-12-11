@@ -28,6 +28,8 @@ import {
   unreadLabel,
   type InboxTab,
 } from '@/lib/inbox/model';
+import { channelLabelOf, channelNameMap } from '@/lib/inbox/channel-label';
+import { useChannelAccounts } from '@/lib/channel/queries';
 import { useChannelStatus, useConversationCounts, useConversationList } from '@/lib/inbox/queries';
 
 export const CONVERSATION_ROW_HEIGHT = 92;
@@ -51,6 +53,11 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
   const list = useConversationList(filters, tab?.queue);
   const counts = useConversationCounts(tabs.some((x) => x.key === 'unassigned'));
   const channels = useChannelStatus();
+  // One shared cached query for the account names; refused or missing -> branch names (S15-11c).
+  const accountList = useChannelAccounts(
+    !!me.data && can(me.data, 'channel.view') && tabs.length > 0,
+  );
+  const names = useMemo(() => channelNameMap(accountList.data), [accountList.data]);
   const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
   const tabsId = useId();
 
@@ -89,7 +96,7 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
             </Link>
           ))}
         </div>
-        <ListFilters me={me.data} filters={filters} tabs={tabs} accounts={accounts} />
+        <ListFilters me={me.data} filters={filters} tabs={tabs} accounts={accounts} names={names} />
       </div>
       <div
         id={`${tabsId}-panel`}
@@ -123,6 +130,7 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
         ) : (
           <Rows
             rows={rows}
+            names={names}
             query={query}
             activeId={activeId}
             hasNextPage={list.hasNextPage}
@@ -159,6 +167,7 @@ export function ConversationList({ activeId }: Readonly<{ activeId: string | nul
 
 function Rows({
   rows,
+  names,
   query,
   activeId,
   hasNextPage,
@@ -169,6 +178,7 @@ function Rows({
   empty,
 }: Readonly<{
   rows: ConversationListItem[];
+  names: ReadonlyMap<string, string>;
   query: string;
   activeId: string | null;
   hasNextPage: boolean;
@@ -227,7 +237,14 @@ function Rows({
               className="absolute inset-x-0 top-0"
               style={{ height: v.size, transform: `translateY(${v.start}px)` }}
             >
-              <ConversationRow row={row} query={query} active={active} when={when} now={now} />
+              <ConversationRow
+                row={row}
+                channelLabel={channelLabelOf(names, row.channelAccountId, row.branchName)}
+                query={query}
+                active={active}
+                when={when}
+                now={now}
+              />
             </li>
           );
         })}

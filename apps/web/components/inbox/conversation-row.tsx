@@ -16,12 +16,15 @@ import { cn } from '@/lib/utils';
 
 export function ConversationRow({
   row,
+  channelLabel,
   query,
   active,
   when,
   now,
 }: Readonly<{
   row: ConversationListItem;
+  /** The Zalo account name (S15-11c), or the branch name when names are unavailable. */
+  channelLabel: string;
   query: string;
   active: boolean;
   when: (iso: string) => string;
@@ -71,7 +74,7 @@ export function ConversationRow({
           <span>{row.lastMessagePreview ?? t('noPreview')}</span>
         </span>
         <span className="flex items-center gap-2 text-xs text-ink-muted">
-          <span className="min-w-0 flex-1 truncate">{row.branchName}</span>
+          <span className="min-w-0 flex-1 truncate">{channelLabel}</span>
           <Badge tone={CONVERSATION_STATUS_TONE[row.status]}>{t(`status.${row.status}`)}</Badge>
           {overdue && row.awaitingReplySince ? (
             <Badge tone="danger">
