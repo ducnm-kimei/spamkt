@@ -5,11 +5,12 @@
 // stop() that waits for pending writes, generation-bound IPC, quota acknowledged only once
 // recorded, and logs without secrets.
 import { EventEmitter } from 'node:events';
-import type { SessionStatus } from '@spamkt/shared';
+import { ZALO_PROFILE_WAIT_MS, type SessionStatus } from '@spamkt/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGatewayLogger, GATEWAY_LOG } from '../logger.js';
 import { GatewayDbError } from '../db/gateway-db.js';
 import { DbCredentialError } from '../session/db-credentials.js';
+import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { CredentialStoreError } from '../session/credentials.js';
 import { MAX_PENDING_REQUESTS, MAX_QUOTA_SKEW_MS, type SupervisorMessage } from '../session/ipc.js';
 import { CHILD_EXIT } from '../session/worker.js';
@@ -22,6 +23,7 @@ import {
   MAX_SEND_ATTEMPT,
   RESTART_MAX_MS,
   SEND_RESULT_MS,
+  PROFILE_RESULT_MS,
   type SessionChild,
   STOP_FLUSH_MS,
   STOP_KILL_MS,
@@ -164,6 +166,71 @@ const quotaRequest = (requestId: string, at: number, scope = A) => ({
   requestId,
   kind: 'send',
   at,
+});
+
+describe('Supervisor profile()', () => {
+  it('routes a profile to the current account child and clears its wait on reply', async () => {
+    const s = setup(),
+      { a, b } = await started(s);
+    const pending = s.supervisor.profile(A.channelAccountId.toUpperCase(), 'PRIVATE-UID');
+    const [request] = a.of('profile_request');
+    expect(request).toMatchObject({ ...A, type: 'profile_request', uid: 'PRIVATE-UID' });
+    expect(b.of('profile_request')).toEqual([]);
+    const reply = { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' };
+    a.emit('message', { type: 'profile_result', ...A, requestId: request!.requestId, reply });
+    await expect(pending).resolves.toEqual(reply);
+    await s.advance(ZALO_PROFILE_WAIT_MS);
+    expect(s.logs().filter((l) => l.msg === 'ipc.rejected')).toEqual([]);
+    for (const secret of ['PRIVATE-UID', '+84', 'PRIVATE-GLOBAL'])
+      expect(s.lines.join('')).not.toContain(secret);
+  });
+  it('waits for the queue, quota and provider budgets, then times out; exit remains unavailable', async () => {
+    const s = setup();
+    await expect(s.supervisor.profile(A.channelAccountId, 'u1')).resolves.toEqual({
+      status: 'error',
+      code: 'not_connected',
+    });
+    const { a } = await started(s);
+    let answered = false;
+    const pending = s.supervisor
+      .profile(A.channelAccountId, 'u1')
+      .then((reply) => ((answered = true), reply));
+    expect(PROFILE_RESULT_MS).toBeGreaterThan(
+      DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS,
+    );
+    await s.advance(PROFILE_RESULT_MS - 1);
+    expect(answered).toBe(false);
+    await s.advance(1);
+    await expect(pending).resolves.toEqual({ status: 'error', code: 'timeout' });
+    const exited = s.supervisor.profile(A.channelAccountId, 'u1');
+    a.exit(CHILD_EXIT.restart, true); // no need to wait for the IPC drain timer
+    await expect(exited).resolves.toEqual({ status: 'error', code: 'unavailable' });
+  });
+  it('ignores an uncorrelated result and releases waits when a post fails', async () => {
+    const s = setup(),
+      { a } = await started(s);
+    a.throwSend = true;
+    await expect(s.supervisor.profile(A.channelAccountId, 'u1')).resolves.toEqual({
+      status: 'error',
+      code: 'unavailable',
+    });
+    a.throwSend = false;
+    const pending = s.supervisor.profile(A.channelAccountId, 'u1');
+    a.emit('message', {
+      type: 'profile_result',
+      ...A,
+      requestId: REQ_1,
+      reply: { status: 'missing' },
+    });
+    expect(s.logs().map((l) => l.code)).toContain('IPC_UNCORRELATED');
+    a.emit('message', {
+      type: 'profile_result',
+      ...A,
+      requestId: a.of('profile_request').at(-1)!.requestId,
+      reply: { status: 'missing' },
+    });
+    await expect(pending).resolves.toEqual({ status: 'missing' });
+  });
 });
 
 describe('Supervisor', () => {

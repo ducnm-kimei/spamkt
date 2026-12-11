@@ -14,6 +14,7 @@ import {
   type SendCommand,
   type SendResult,
   type SessionStatus,
+  type ZaloProfileReply,
 } from '@spamkt/shared';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
@@ -21,7 +22,12 @@ import { StreamTrimmer, type TrimClient, type TrimResult } from '../channel/stre
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
 import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
 import type { SendLimits } from '../channel/send-limits.js';
-import { AccountScopeError, failed, type QueuedChannel } from '../channel/send-queue.js';
+import {
+  AccountScopeError,
+  failed,
+  LookupRejectedError,
+  type QueuedChannel,
+} from '../channel/send-queue.js';
 import type { SendQueueDeps } from '../channel/send-queue.js';
 import { createZcaChannel } from '../channel/zca-adapter.js';
 import { ZcaPortError, type ZcaSdkFactory } from '../channel/zca-port.js';
@@ -117,6 +123,7 @@ export class SessionWorker {
     }
     if (m.type === 'start') void this.#start(m);
     else if (m.type === 'send') this.#send(m.requestId, m.command);
+    else if (m.type === 'profile_request') void this.#profile(m.requestId, m.uid);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
     } else if (m.type === 'credentials_saved') {
@@ -271,6 +278,31 @@ export class SessionWorker {
 
   #reply(requestId: string, result: SendResult): void {
     void this.#post({ type: 'send_result', ...this.#d.scope, requestId, result });
+  }
+
+  async #profile(requestId: string, uid: string): Promise<void> {
+    let reply: ZaloProfileReply;
+    try {
+      if (this.#phase !== 'running' || !this.#channel)
+        throw new LookupRejectedError('not_connected');
+      const profile = await this.#channel.profile(uid);
+      reply = profile ? { status: 'found', ...profile } : { status: 'missing' };
+    } catch (err) {
+      const code = err instanceof LookupRejectedError ? err.code : 'unavailable';
+      reply = {
+        status: 'error',
+        code:
+          code === 'rate_limited' ||
+          code === 'not_connected' ||
+          code === 'timeout' ||
+          code === 'failed'
+            ? code
+            : 'unavailable',
+      };
+    }
+    await this.#post({ type: 'profile_result', ...this.#d.scope, requestId, reply }).catch(
+      () => undefined,
+    );
   }
 
   // The queue calls the provider only once this resolves (`recorded`). `at`, its latest start, goes

@@ -16,9 +16,12 @@ import {
   type SendResult,
   type SessionState,
   type SessionStatus,
+  type ZaloProfileReply,
+  ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
 import { failed } from '../channel/send-queue.js';
+import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { GatewayDbError, type ListedAccount } from '../db/gateway-db.js';
 import type { GatewayAccount } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger, type GatewayLogMessage } from '../logger.js';
@@ -41,6 +44,10 @@ export const STOP_FLUSH_MS = 30_000; // stop()'s bound past the kill, then on pe
 // A send's result wait; past it `unknown`, though the child may still send it: a `manual` send has
 // no queue-wait bound (send-queue.ts). The core's send path (j1, #118) decides the real bound.
 export const SEND_RESULT_MS = 120_000;
+// The child may queue for maxWaitMs, reserve quota for sendTimeoutMs, then call Zalo for 10 s.
+// Keep its IPC request open for all three budgets plus delivery time, so a valid result is taken.
+export const PROFILE_RESULT_MS =
+  DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS + 5_000;
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -108,6 +115,7 @@ class Run {
   gen = 0; // the slot's generation when forked
   startedAt = 0; // monotonic
   readonly sends = new Set<string>(); // its open send requests: dropped (`unknown`) at its end
+  readonly profiles = new Set<string>(); // dropped without retaining profile data when the child exits
 }
 class Slot {
   forceQr = false;
@@ -346,6 +354,50 @@ export class Supervisor {
     return result;
   }
 
+  async profile(accountId: string, uid: string): Promise<ZaloProfileReply> {
+    const slot = this.#slots.get(accountId.toLowerCase());
+    const run = slot?.run;
+    if (
+      !slot ||
+      !run ||
+      run.code !== undefined ||
+      run.verdict ||
+      slot.draining ||
+      this.#stopping ||
+      !run.child.connected
+    )
+      return { status: 'error', code: 'not_connected' };
+    let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
+    try {
+      wait = slot.pending.wait({ type: 'profile_result' }, PROFILE_RESULT_MS);
+      const message = ipc.parseSupervisorMessage(
+        { type: 'profile_request', ...slot.scope, requestId: wait.id, uid },
+        slot.scope,
+      );
+      run.profiles.add(wait.id);
+      const id = wait.id;
+      try {
+        run.child.send(message, (error) => void (error && slot.pending.drop(id)));
+      } catch {
+        slot.pending.forget(id);
+      }
+      const result = await wait.reply;
+      return result.type === 'profile_result'
+        ? result.reply
+        : { status: 'error', code: 'unavailable' };
+    } catch (err) {
+      return {
+        status: 'error',
+        code: err instanceof ipc.IpcError && err.code === 'IPC_TIMEOUT' ? 'timeout' : 'unavailable',
+      };
+    } finally {
+      if (wait) {
+        slot.pending.forget(wait.id);
+        run.profiles.delete(wait.id);
+      }
+    }
+  }
+
   /**
    * Stops every child and launch (bounded), then the queued writes (a retry: one last try).
    * `timedOut`: a child outlived its kill bound or the writes their flush bound (STOP_TIMEOUT).
@@ -501,9 +553,10 @@ export class Supervisor {
     }
     if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return this.#clearQr(slot);
-    if (m.type === 'send_result') {
+    if (m.type === 'send_result' || m.type === 'profile_result') {
       try {
-        if (slot.pending.settle(m) === 'late') this.#late(slot, m.requestId, m.result);
+        if (slot.pending.settle(m) === 'late' && m.type === 'send_result')
+          this.#late(slot, m.requestId, m.result);
       } catch {
         slot.log.warn(GATEWAY_LOG.ipcRejected, { code: 'IPC_UNCORRELATED' });
       }
@@ -560,6 +613,7 @@ export class Supervisor {
   /** Usually right before a normal `exit`: no warning; SIGKILL only if no exit ever follows. */
   #onDisconnect(slot: Slot, run: Run): void {
     run.ipcClosed = true;
+    for (const id of run.profiles) slot.pending.drop(id);
     if (run.code !== undefined) return this.#finish(slot, run);
     run.timer ??= this.#scheduler.setTimeout(() => this.#signal(run, 'SIGKILL'), STOP_KILL_MS);
   }
@@ -567,6 +621,7 @@ export class Supervisor {
   #onExit(slot: Slot, run: Run, code: number | null): void {
     if (run.code !== undefined) return;
     run.code = code;
+    for (const id of run.profiles) slot.pending.drop(id);
     if (run.timer !== null) this.#scheduler.clearTimeout(run.timer);
     run.timer = null;
     if (run.ipcClosed) return this.#finish(slot, run);

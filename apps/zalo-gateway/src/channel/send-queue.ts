@@ -11,6 +11,7 @@ import {
   type SendCommand,
   type SendErrorCode,
   type SendResult,
+  ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
 import type { ZaloProfile } from './profile.js';
 import {
@@ -102,7 +103,7 @@ export interface QueuedChannel<U> extends MessagingChannel {
   profile(uid: string): Promise<ZaloProfile | null>;
   quota(): QuotaSnapshot;
   /**
-   * True once a provider call outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
+   * True once a send/phone lookup outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
    * queue never calls the provider again (even after that call ends) until the child is replaced.
    */
   stalled(): boolean;
@@ -226,15 +227,15 @@ export function createQueuedChannel<U>(
   };
 
   /**
-   * A `sendTimeoutMs` timer, or undefined if the sleep throws (not armed: nothing starts). A sleep
-   * that rejects, at once or later, counts as the timeout firing: the call is then unbounded, so it
-   * is reported ambiguous and stalls the lane for good (never a second call without a bound). No
+   * A provider/reservation timer, or undefined if the sleep throws (not armed: nothing starts).
+   * A rejected sleep counts as a timeout: sends/phone lookups stall permanently, while profiles
+   * release the lane after their own timeout. No
    * tick counting: node:timers/promises never rejects for our valid delay and fresh signal.
    */
-  const arm = (): Timer | undefined => {
+  const arm = (ms = limits.sendTimeoutMs): Timer | undefined => {
     const abort = new AbortController();
     try {
-      const fired = Promise.resolve(deps.sleep(limits.sendTimeoutMs, abort.signal)).then(
+      const fired = Promise.resolve(deps.sleep(ms, abort.signal)).then(
         (): Outcome => 'timeout',
         (): Outcome => 'timeout',
       );
@@ -246,19 +247,19 @@ export function createQueuedChannel<U>(
   };
 
   /** Starts `task` under an armed timer; a late settlement of `task` is ignored (never rejects). */
-  const race = async (timer: Timer, task: () => unknown): Promise<Outcome> => {
-    const call = Promise.resolve()
-      .then(task)
-      .then(
-        (ok): Outcome => ({ ok }),
-        (err: unknown): Outcome => ({ err }),
-      );
+  const race = async (timer: Timer, task: () => unknown, immediate = false): Promise<Outcome> => {
+    // Invoke synchronously after the final live check and quota count: no microtask may disconnect
+    // the session between counting a profile call and getProfile refusing it as not_connected.
+    const call = (immediate ? Promise.try(task) : Promise.resolve().then(task)).then(
+      (ok): Outcome => ({ ok }),
+      (err: unknown): Outcome => ({ err }),
+    );
     const first = await Promise.race([call, timer.fired]);
     timer.abort.abort();
     return first;
   };
 
-  /** One provider call; a call that outlives the timeout stalls the lane for good. */
+  /** One provider call; only a send/phone lookup timeout stalls the lane for good. */
   const execute = async (timer: Timer, item: Item, kind: QuotaKind, stamp?: number) => {
     try {
       try {
@@ -271,9 +272,9 @@ export function createQueuedChannel<U>(
         if (stamp !== undefined) void giveBack(kind, stamp);
         return item.refuse('rate_limited');
       }
-      const first = await race(timer, item.call);
+      const first = await race(timer, item.call, kind === 'profile');
       item.finish(first);
-      if (first !== 'timeout') return;
+      if (first !== 'timeout' || kind === 'profile') return; // read-only lookup: release the lane
       // The call may still reach Zalo, and its late end proves nothing about the session: never
       // call the provider again on it. Fail everything fast; the supervisor replaces the child.
       stalled = true;
@@ -360,7 +361,7 @@ export function createQueuedChannel<U>(
         return item.refuse(closed ? 'closed' : 'quota_unavailable');
     }
     // The call's timer before the final checks, so nothing runs between them and the call.
-    const timer = arm();
+    const timer = arm(kind === 'profile' ? ZALO_PROFILE_WAIT_MS : limits.sendTimeoutMs);
     // close() or a disconnect may have come during the reservation: nothing reached Zalo yet.
     const live = !closed && connected();
     // Not redundant with the reservation's own timer: timers fire late, never early, so a reserve

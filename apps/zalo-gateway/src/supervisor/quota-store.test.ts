@@ -211,6 +211,25 @@ describe('DevQuotaStore', () => {
     expect(after.ok && after.snapshot?.profiles).toHaveLength(4);
   });
 
+  it('supports the documented downgrade by removing only profiles from the stored quota', async () => {
+    await store().reserve(ACC, 'lookup', NOW);
+    await store().reserve(ACC, 'profile', NOW);
+    const file = JSON.parse(await readFile(statePath(), 'utf8'));
+    delete file.quota.profiles; // before starting a gateway version from before S15-09
+    await writeFile(statePath(), JSON.stringify(file), { mode: 0o600 });
+    await expect(store().load(ACC)).resolves.toMatchObject({
+      ok: true,
+      snapshot: { lookups: [NOW] },
+      terminal: null,
+    });
+    const restored = await store().load(ACC);
+    expect(restored.ok && restored.snapshot).not.toHaveProperty('profiles');
+    await store().reserve(ACC, 'profile', NOW + 1);
+    await expect(store().load(ACC)).resolves.toMatchObject({
+      snapshot: { lookups: [NOW], profiles: [NOW + 1] },
+    });
+  });
+
   it('serializes concurrent reservations of one account: none is lost', async () => {
     const s = store();
     // Lookups: the list A16 keeps in full (up to 30 an hour).

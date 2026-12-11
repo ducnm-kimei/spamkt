@@ -1,7 +1,7 @@
 // The session child worker over a fake zca-js SDK, an in-memory Redis stream (writer + gateway group)
 // and one fake clock: no network, no real Zalo (invariant 10).
 import { EventEmitter } from 'node:events';
-import { zaloEventsStreamKey, type SendCommand } from '@spamkt/shared';
+import { zaloEventsStreamKey, type SendCommand, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
@@ -10,6 +10,8 @@ import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { AccountScopeError } from '../channel/send-queue.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
+import { createGatewayLogger } from '../logger.js';
+import { Supervisor } from '../supervisor/supervisor.js';
 import { EventStreamWriter, type StreamClient } from '../stream.js';
 import type { ChildMessage } from './ipc.js';
 import {
@@ -179,7 +181,12 @@ function fakeTime() {
   return { deps, scheduler, advance };
 }
 
-type Options = { store?: FakeStore; open?: () => Promise<WorkerStore>; shutdownTimeoutMs?: number };
+type Options = {
+  store?: FakeStore;
+  open?: () => Promise<WorkerStore>;
+  shutdownTimeoutMs?: number;
+  onPost?: (message: ChildMessage) => void;
+};
 function setup(o: Options = {}) {
   const time = fakeTime();
   /** `stuck`: the supervisor stops reading IPC; `breakWall`: the next wall-clock read throws. */
@@ -213,7 +220,11 @@ function setup(o: Options = {}) {
   const sdk = vi.fn(() => client);
   const worker = new SessionWorker({
     scope: SCOPE,
-    post: (m) => (posted.push(m), io.stuck ? new Promise(() => undefined) : Promise.resolve()),
+    post: (m) => (
+      posted.push(m),
+      o.onPost?.(m),
+      io.stuck ? new Promise(() => undefined) : Promise.resolve()
+    ),
     exit: (code) => void exits.push(code),
     open,
     onError: (code) => void codes.push(code),
@@ -235,8 +246,8 @@ function setup(o: Options = {}) {
     posted.filter((m): m is Extract<ChildMessage, { type: T }> => m.type === type);
   const states = () => of('status').map((m) => `${m.status.state}:${m.status.reason ?? ''}`);
   /** Logged in, socket up, catch-up requested and its (empty) batch durable. */
-  const connect = async () => {
-    start();
+  const connect = async (begin = true) => {
+    if (begin) start();
     await until(() => vi.mocked(client.login).mock.calls.length > 0);
     await flush();
     listener.emit('connected');
@@ -508,6 +519,136 @@ describe('session worker sends and quota', () => {
     expect(s.api.sendMessage).toHaveBeenCalledOnce();
     expect(s.codes).toContain('duplicate_request');
   });
+});
+
+describe('session worker profiles', () => {
+  it.each([
+    [
+      'found',
+      {
+        changed_profiles: {
+          x: { userId: CUSTOMER, phoneNumber: '84912345678', globalId: 'PRIVATE-GLOBAL' },
+        },
+      },
+      { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' },
+    ],
+    ['missing', { changed_profiles: {} }, { status: 'missing' }],
+  ])('answers %s through the profile quota lane', async (_kind, response, reply) => {
+    const s = setup();
+    await s.connect();
+    s.api.getUserInfo.mockResolvedValue(response);
+    s.worker.handle({ type: 'profile_request', ...SCOPE, requestId: REQ_1, uid: CUSTOMER });
+    await until(() => s.of('quota_request').length === 1);
+    expect(s.of('quota_request')[0]?.kind).toBe('profile');
+    expect(s.api.getUserInfo).not.toHaveBeenCalled();
+    s.ack();
+    await until(() => s.of('profile_result').length === 1);
+    expect(s.of('profile_result')).toEqual([
+      { type: 'profile_result', ...SCOPE, requestId: REQ_1, reply },
+    ]);
+    expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    expect(s.store.input()).toEqual([]); // profiles are never persisted in event streams
+    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL'])
+      expect(s.codes.join('')).not.toContain(secret);
+  });
+
+  it.each(['not_connected', 'unavailable', 'failed', 'timeout', 'rate_limited'])(
+    'answers error %s with codes only',
+    async (code) => {
+      const s = setup();
+      if (code === 'rate_limited') {
+        s.worker.handle({
+          type: 'start',
+          ...SCOPE,
+          account: { ...SCOPE, kind: 'zalo_personal', selfUid: SPA },
+          credentials: CREDS,
+          quota: { sends: [], bulk: [], lookups: [], profiles: Array(20).fill(START) },
+        });
+        await s.connect(false);
+      } else if (code !== 'not_connected') await s.connect();
+      if (code === 'failed')
+        s.api.getUserInfo.mockRejectedValue(new Error('+84912345678 PRIVATE-GLOBAL'));
+      if (code === 'timeout') s.api.getUserInfo.mockReturnValue(new Promise(() => undefined));
+      s.worker.handle({ type: 'profile_request', ...SCOPE, requestId: REQ_1, uid: CUSTOMER });
+      if (code !== 'not_connected' && code !== 'rate_limited') {
+        await until(() => s.of('quota_request').length === 1);
+        s.ack(code === 'unavailable' ? 'unavailable' : 'recorded');
+        if (code === 'timeout') await s.advance(ZALO_PROFILE_WAIT_MS);
+      }
+      await until(() => s.of('profile_result').length === 1);
+      expect(s.of('profile_result')[0]?.reply).toEqual({ status: 'error', code });
+      expect(s.codes.join('')).not.toContain('+84');
+      expect(s.codes.join('')).not.toContain('PRIVATE-GLOBAL');
+      if (code === 'not_connected' || code === 'rate_limited') {
+        expect(s.api.getUserInfo).not.toHaveBeenCalled();
+        expect(s.of('quota_request')).toEqual([]);
+      }
+    },
+  );
+
+  it.each([0, 8_000])(
+    'delivers a profile after 8 s behind a staff send and %i ms recording quota',
+    async (quotaMs) => {
+      const child = Object.assign(new EventEmitter(), {
+        connected: true,
+        pid: 4242,
+        send: (message: unknown, callback: (err: Error | null) => void) => {
+          s.worker.handle(message);
+          callback(null);
+          return true;
+        },
+        kill: () => true,
+      });
+      const s = setup({ onPost: (message) => child.emit('message', message) });
+      const lines: string[] = [];
+      const reserve = vi.fn(async (_account: unknown, kind: string) => {
+        if (kind === 'profile' && quotaMs > 0) await s.deps.sleep(quotaMs);
+        return { outcome: 'recorded', overCeiling: false } as const;
+      });
+      const supervisor = new Supervisor({
+        accounts: [{ ...SCOPE, kind: 'zalo_personal' }],
+        fork: () => child,
+        credentials: { load: async () => CREDS, save: async () => undefined },
+        quota: {
+          load: async () => ({ ok: true, snapshot: null, terminal: null }),
+          reserve,
+          markTerminal: async () => undefined,
+        },
+        log: createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
+        now: s.deps.now,
+        wallNow: s.deps.wall,
+        scheduler: s.scheduler,
+      });
+      supervisor.start();
+      await s.connect(false);
+      s.api.sendMessage.mockImplementation(async () => {
+        await s.deps.sleep(6_000);
+        return { message: { msgId: 9001 } };
+      });
+      s.api.getUserInfo.mockImplementation(async () => {
+        await s.deps.sleep(3_000);
+        return { changed_profiles: { x: { userId: CUSTOMER, globalId: 'G1' } } };
+      });
+      const sent = supervisor.send(command());
+      await until(() => s.api.sendMessage.mock.calls.length === 1);
+      const reply = supervisor.profile(ACCOUNT, CUSTOMER);
+      await s.advance(7_999);
+      expect(reserve.mock.calls.filter(([, kind]) => kind === 'profile')).toEqual([]);
+      expect(s.api.getUserInfo).not.toHaveBeenCalled();
+      await s.advance(1 + quotaMs + 3_000);
+      await expect(sent).resolves.toMatchObject({ status: 'sent' });
+      await expect(reply).resolves.toEqual({ status: 'found', phone: null, globalId: 'G1' });
+      expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
+      expect(reserve.mock.calls.filter(([, kind]) => kind === 'profile')).toHaveLength(1);
+      expect(lines.join('')).not.toContain('IPC_UNCORRELATED');
+      const stop = supervisor.stop();
+      child.connected = false;
+      child.emit('disconnect');
+      child.emit('exit', CHILD_EXIT.stopped);
+      await stop;
+    },
+  );
 });
 
 // S2-21a: the core sets channel_accounts.session_state only from the account stream.

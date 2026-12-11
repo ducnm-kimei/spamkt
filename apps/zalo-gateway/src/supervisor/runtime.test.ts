@@ -31,6 +31,7 @@ import {
 import type { GatewayDb, ListedAccount } from '../db/gateway-db.js';
 import { type SessionChild, Supervisor } from './supervisor.js';
 import { SendCommandServer } from './send-server.js';
+import { ProfileServer } from './profile-server.js';
 
 vi.mock('node:child_process', () => ({ fork: vi.fn() }));
 
@@ -149,12 +150,15 @@ describe('createSupervisor', () => {
     expect(child).not.toHaveProperty('ZALO_ACCOUNTS');
   });
 
-  it('env-account mode builds no send server', () => {
+  it('env-account mode builds no command servers', () => {
     const start = vi.spyOn(SendCommandServer.prototype, 'start');
+    const profile = vi.spyOn(ProfileServer.prototype, 'start');
     const log = createGatewayLogger('silent');
     expect(createSupervisor(env, { fork: () => new FakeChild(), log })).toBeInstanceOf(Supervisor);
     expect(start).not.toHaveBeenCalled();
+    expect(profile).not.toHaveBeenCalled();
     start.mockRestore();
+    profile.mockRestore();
   });
 
   it('builds no default that is overridden (no key file read)', () => {
@@ -305,12 +309,31 @@ describe('DB runtime reconciliation', () => {
       }),
     });
     const setAccounts = vi.spyOn(SendCommandServer.prototype, 'setAccounts');
+    const profileAccounts = vi.spyOn(ProfileServer.prototype, 'setAccounts');
+    const profileBlocking = Object.assign(new EventEmitter(), {
+      options: {},
+      connect: vi.fn(async () => void order.push('profile-server')),
+      brpop: vi.fn(
+        () =>
+          new Promise<null>((_resolve, reject) =>
+            profileBlocking.once('closed', () => reject(new Error('Connection is closed.'))),
+          ),
+      ),
+      disconnect: vi.fn(() => {
+        order.push(s.children[0]!.sent.some((m) => m.type === 'stop') ? 'late' : 'closed');
+        profileBlocking.emit('closed');
+      }),
+    });
     socket.psubscribe.mockImplementation(async () => {
       order.push('psubscribe');
       return 1;
     });
     const redis = {
-      duplicate: vi.fn().mockReturnValueOnce(socket).mockReturnValueOnce(blocking),
+      duplicate: vi
+        .fn()
+        .mockReturnValueOnce(socket)
+        .mockReturnValueOnce(blocking)
+        .mockReturnValueOnce(profileBlocking),
       set: vi.fn(async () => 'OK'),
       del: vi.fn(async () => 1),
       disconnect: vi.fn(),
@@ -319,12 +342,14 @@ describe('DB runtime reconciliation', () => {
     const s = setupDb(async () => redis as unknown as Redis);
     s.sup.start();
     await until(() => s.children[0]?.sent[0]?.type === 'start');
-    expect(redis.duplicate).toHaveBeenCalledTimes(2);
+    expect(redis.duplicate).toHaveBeenCalledTimes(3);
     expect(redis.duplicate).toHaveBeenNthCalledWith(1, { lazyConnect: true });
     expect(redis.duplicate).toHaveBeenNthCalledWith(2, { lazyConnect: true });
+    expect(redis.duplicate).toHaveBeenNthCalledWith(3, { lazyConnect: true });
     expect(socket.psubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
-    expect(order).toEqual(['psubscribe', 'send-server']); // after the command subscriber
+    expect(order).toEqual(['psubscribe', 'send-server', 'profile-server']);
     await until(() => setAccounts.mock.calls.at(-1)?.[0]?.[0] === A.channelAccountId);
+    expect(profileAccounts).toHaveBeenLastCalledWith([A.channelAccountId]);
     // The first listing wakes the idle send server at once (no wait for its block time).
     const woke = Date.now();
     await until(() => blocking.brpop.mock.calls.length > 0);
@@ -357,17 +382,22 @@ describe('DB runtime reconciliation', () => {
     expect(order.at(-1)).toBe('closed'); // before the supervisor stops any child
     expect(socket.punsubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
     expect(socket.quit).toHaveBeenCalledOnce();
+    expect(profileBlocking.disconnect).toHaveBeenCalledOnce();
     s.children[0]!.exit(CHILD_EXIT.stopped);
     await stop;
     expect(redis.del).toHaveBeenCalledWith(zaloQrKey(A.channelAccountId));
     expect(redis.disconnect).toHaveBeenCalledOnce();
     setAccounts.mockRestore();
+    profileAccounts.mockRestore();
   });
   it('serves only the running accounts of each listing through the send server', async () => {
     const B = { ...A, channelAccountId: '0199d000-0000-7000-8000-0000000000b2' };
     const setAccounts = vi.spyOn(SendCommandServer.prototype, 'setAccounts');
     const start = vi.spyOn(SendCommandServer.prototype, 'start').mockResolvedValue();
     const close = vi.spyOn(SendCommandServer.prototype, 'close').mockResolvedValue();
+    const profileAccounts = vi.spyOn(ProfileServer.prototype, 'setAccounts');
+    const profileStart = vi.spyOn(ProfileServer.prototype, 'start').mockResolvedValue();
+    const profileClose = vi.spyOn(ProfileServer.prototype, 'close').mockResolvedValue();
     const socket = Object.assign(new EventEmitter(), {
       status: 'wait',
       options: {},
@@ -384,6 +414,8 @@ describe('DB runtime reconciliation', () => {
     s.sup.start();
     await until(() => setAccounts.mock.calls.at(-1)?.[0]?.[0] === A.channelAccountId);
     expect(start).toHaveBeenCalledOnce();
+    expect(profileStart).toHaveBeenCalledOnce();
+    expect(profileAccounts).toHaveBeenLastCalledWith([A.channelAccountId]);
     expect(setAccounts).toHaveBeenLastCalledWith([A.channelAccountId]); // B is stopped
     s.listAccounts.mockResolvedValue([
       { ...A, desiredState: 'running' },
@@ -392,11 +424,14 @@ describe('DB runtime reconciliation', () => {
     s.tickReconcile();
     await until(() => setAccounts.mock.calls.at(-1)?.[0]?.length === 2);
     expect(setAccounts).toHaveBeenLastCalledWith([A.channelAccountId, B.channelAccountId]);
+    expect(profileAccounts).toHaveBeenLastCalledWith([A.channelAccountId, B.channelAccountId]);
     const stop = s.sup.stop();
     for (const child of s.children) child.exit(CHILD_EXIT.stopped);
     await stop;
     expect(close).toHaveBeenCalledOnce();
-    for (const spy of [start, setAccounts, close]) spy.mockRestore();
+    expect(profileClose).toHaveBeenCalledOnce();
+    for (const spy of [start, setAccounts, close, profileAccounts, profileStart, profileClose])
+      spy.mockRestore();
   });
   it('lists initially and every 60 s; listing failure preserves running children; stop cancels polling and closes DB', async () => {
     const s = setupDb();

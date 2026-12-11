@@ -1,7 +1,7 @@
 // QR credentials require credentials_saved before listener startup; credentials_refused ends a mismatched login.
 // Supervisor ↔ session child messages (ADR 0001): credentials only in their own types, every scope
 // at every depth must be the child's own account (invariant 1; a nested scope therefore equals the
-// envelope's), errors never carry the rejected message. A send and a quota reservation are
+// envelope's), errors never carry the rejected message. A send, profile lookup and quota reservation are
 // request/reply pairs correlated by `requestId` (PendingRequests). A child never calls the
 // provider before the supervisor acknowledged its reservation as `recorded` (durably stored, h1);
 // past the ±MAX_QUOTA_SKEW_MS check the supervisor records it at max(at, its now) (reservationTime).
@@ -15,6 +15,7 @@ import {
   sendResultSchema,
   sessionStatusSchema,
   utcTimestampSchema,
+  zaloProfileReplySchema,
 } from '@spamkt/shared';
 import { z } from 'zod';
 import { type QuotaKind, quotaKindSchema, quotaSnapshotSchema } from '../channel/send-limits.js';
@@ -54,6 +55,12 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     quota: quotaSnapshotSchema.nullable(),
   }),
   z.strictObject({ type: z.literal('send'), ...scope, requestId, command: sendCommandSchema }),
+  z.strictObject({
+    type: z.literal('profile_request'),
+    ...scope,
+    requestId,
+    uid: externalIdSchema,
+  }),
   // `recorded`: stored durably, the call may start; `unavailable`: not stored, it must not start.
   z.strictObject({
     type: z.literal('quota_ack'),
@@ -114,6 +121,12 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     at: z.int().nonnegative(),
   }),
   z.strictObject({ type: z.literal('send_result'), ...scope, requestId, result: sendResultSchema }),
+  z.strictObject({
+    type: z.literal('profile_result'),
+    ...scope,
+    requestId,
+    reply: zaloProfileReplySchema,
+  }),
 ]);
 export type ChildMessage = z.infer<typeof childMessageSchema>;
 
@@ -212,9 +225,10 @@ export const reservationTime = (request: QuotaRequest, now: number): number | nu
 /** The reply a request awaits: its type and what it must echo (the send's row, the quota kind). */
 export type AwaitedReply =
   | { readonly type: 'send_result'; readonly externalMessageId: string }
+  | { readonly type: 'profile_result' }
   | { readonly type: 'quota_ack'; readonly kind: QuotaKind };
 type Reply =
-  | Extract<ChildMessage, { type: 'send_result' }>
+  | Extract<ChildMessage, { type: 'send_result' | 'profile_result' }>
   | Extract<SupervisorMessage, { type: 'quota_ack' }>;
 
 /** Requests one side may have open at once (sends wait in the queue, not here). */
@@ -226,7 +240,9 @@ export const LATE_SEND_TTL_MS = 15 * 60 * 1000;
 const replyKey = (r: AwaitedReply) =>
   r.type === 'send_result'
     ? `send_result:${r.externalMessageId.toLowerCase()}`
-    : `quota_ack:${r.kind}`;
+    : r.type === 'quota_ack'
+      ? `quota_ack:${r.kind}`
+      : 'profile_result';
 
 /** The timers a wait runs on: setTimeout by default (the lifecycle's Scheduler fits). */
 export interface IpcTimers {
@@ -240,7 +256,7 @@ const systemTimers: IpcTimers = {
 type Waiter = { resolve: (reply: Reply) => void; reject: (err: IpcError) => void; timer: unknown };
 
 /**
- * Open requests of one side, by `requestId`: the supervisor's sends, a child's quota requests. A
+ * Open requests by `requestId`: the supervisor's sends/profiles, a child's quota requests. A
  * reply settles only the request it names, with the reply type and echo that request awaits.
  * `wait` also owns the caller's resolver and deadline (#118): one place settles, drops and times
  * out, so no timer outlives its request and no timeout fires after the reply. `now` is monotonic
@@ -306,7 +322,9 @@ export class PendingRequests {
     const awaited: AwaitedReply =
       reply.type === 'send_result'
         ? { type: reply.type, externalMessageId: reply.result.externalMessageId }
-        : { type: reply.type, kind: reply.kind };
+        : reply.type === 'quota_ack'
+          ? { type: reply.type, kind: reply.kind }
+          : { type: reply.type };
     const key = replyKey(awaited);
     if (this.#open.get(reply.requestId) === key) {
       this.#open.delete(reply.requestId);
@@ -326,7 +344,7 @@ export class PendingRequests {
 
   /**
    * Gives up on a request (timeout, child gone). A dropped send keeps taking its late result for
-   * LATE_SEND_TTL_MS (newest MAX_LATE_SENDS); a late quota acknowledgement is uncorrelated.
+   * LATE_SEND_TTL_MS (newest MAX_LATE_SENDS); late profile results and quota acks are uncorrelated.
    */
   drop(id: string): boolean {
     return this.#give(id.toLowerCase(), 'IPC_DROPPED');

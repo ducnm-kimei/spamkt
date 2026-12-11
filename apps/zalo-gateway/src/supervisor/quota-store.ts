@@ -379,6 +379,8 @@ function parseState(text: string, scope: Scope, wall: number): QuotaState {
   if (tenantId !== scope.tenantId || channelAccountId !== scope.channelAccountId) {
     return notOk('QUOTA_STATE_SCOPE_MISMATCH');
   }
+  // Downgrade to a pre-S15-09 gateway: remove only `profiles` from each quota JSON's `quota`
+  // object before starting it; its strict snapshot schema rejects that new key. Keep other lists.
   const snapshot = quotaSnapshotSchema.safeParse(quota);
   if (!snapshot.success) return notOk('QUOTA_SNAPSHOT_MALFORMED');
   return { ok: true, snapshot: clampFuture(snapshot.data, wall), terminal };
