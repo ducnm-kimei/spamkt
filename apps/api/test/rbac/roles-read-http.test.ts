@@ -119,7 +119,7 @@ describe('GET /api/permissions', () => {
     );
     expect(body.items.map((i) => i.permission)).toEqual([...PERMISSIONS]);
     const connect = body.items.find((i) => i.permission === 'channel.connect')!;
-    expect(connect).toMatchObject({ ownerOnly: true, labelKey: 'permission.channel.connect' });
+    expect(connect).toMatchObject({ systemOnly: true, labelKey: 'permission.channel.connect' });
     expect(body.items.some((i) => i.phase === 2)).toBe(
       PERMISSIONS.some((p) => PERMISSION_CATALOGUE[p].phase === 2),
     );

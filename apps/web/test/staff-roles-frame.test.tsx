@@ -194,7 +194,9 @@ describe('role editor frame', { timeout: 30_000 }, () => {
     mockApi(routes(ownerMe));
     renderScreen(<RoleDetail id={custom.id} />);
     expect(
-      await screen.findByText('Quyền kết nối Zalo chỉ dành cho Chủ sở hữu, không thể cấp.'),
+      await screen.findByText(
+        'Quyền kết nối Zalo chỉ thuộc vai trò hệ thống, không cấp được cho vai trò tùy chỉnh.',
+      ),
     ).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Quyền nhạy cảm · Tách riêng' })).toBeTruthy();
     expect(screen.queryByRole('radio', { name: /Kết nối Zalo/ })).toBeNull();

@@ -149,14 +149,14 @@ export function RoleEditor({
 
   const row = (entry: PermissionCatalogueEntry) => {
     const label = root(`perm.${entry.permission}`);
-    const locked = entry.ownerOnly || entry.phase === 2;
+    const locked = entry.systemOnly || entry.phase === 2;
     const current: Choice = selection[entry.permission] ?? 'none';
     return (
       <tr key={entry.permission} className="border-b border-line last:border-0">
         <th scope="row" className="py-2 pr-3 text-left font-normal">
           {label} <code className="text-xs text-ink-muted">{entry.permission}</code>
-          {entry.ownerOnly ? (
-            <span className="block text-xs text-ink-muted">{e('ownerOnly')}</span>
+          {entry.systemOnly ? (
+            <span className="block text-xs text-ink-muted">{e('systemOnly')}</span>
           ) : null}
           {entry.phase === 2 ? (
             <span className="block text-xs text-ink-muted">{e('phase2')}</span>
@@ -279,7 +279,7 @@ export function RoleEditor({
             <tbody>{sensitive.map(row)}</tbody>
           </table>
         </section>
-        <p className="text-sm font-medium text-danger">{e('zaloOwnerOnly')}</p>
+        <p className="text-sm font-medium text-danger">{e('zaloSystemOnly')}</p>
       </div>
 
       <ConfirmDialog

@@ -53,25 +53,25 @@ import { RoleCreateRequestDto, RoleDto, RoleListDto, RoleUpdateRequestDto } from
 import { RolesService } from './roles.service.js';
 
 /**
- * The body without its owner-only grants when that alone made it invalid, else undefined: a 422
+ * The body without its system-only grants when that alone made it invalid, else undefined: a 422
  * candidate (the service decides AFTER the 404 / system-role checks), not a 400.
  */
-function withoutOwnerOnly<T>(
+function withoutSystemOnly<T>(
   body: unknown,
   schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
 ): T | undefined {
   const grants = (body as { grants?: unknown } | null)?.grants;
   if (typeof body !== 'object' || body === null || !Array.isArray(grants)) return undefined;
-  const isOwnerOnly = (g: unknown) => {
+  const isSystemOnly = (g: unknown) => {
     const key = (g as { permission?: unknown } | null)?.permission;
-    return typeof key === 'string' && PERMISSION_CATALOGUE[key as Permission]?.ownerOnly === true;
+    return typeof key === 'string' && PERMISSION_CATALOGUE[key as Permission]?.systemOnly === true;
   };
-  if (!grants.some(isOwnerOnly)) return undefined;
-  const stripped = schema.safeParse({ ...body, grants: grants.filter((g) => !isOwnerOnly(g)) });
+  if (!grants.some(isSystemOnly)) return undefined;
+  const stripped = schema.safeParse({ ...body, grants: grants.filter((g) => !isSystemOnly(g)) });
   return stripped.success ? stripped.data : undefined;
 }
-const onlyOwnerOnlyGrants = (body: unknown, schema: typeof roleCreateRequestSchema) =>
-  withoutOwnerOnly(body, schema) !== undefined;
+const onlySystemOnlyGrants = (body: unknown, schema: typeof roleCreateRequestSchema) =>
+  withoutSystemOnly(body, schema) !== undefined;
 
 @ApiTags('roles')
 @Controller('roles')
@@ -103,12 +103,12 @@ export class RolesController {
   @ApiProblemResponse(409, `The name is taken (${ROLE_ERROR_CODES.ROLE_NAME_TAKEN}).`)
   @ApiProblemResponse(
     422,
-    `The body is otherwise valid but grants an owner-only permission, or chat.send wider than chat.view (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
+    `The body is otherwise valid but grants a system-only permission, or chat.send wider than chat.view (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
   )
   async create(@Req() req: Request, @Body() body: unknown): Promise<Role> {
     const parsed = roleCreateRequestSchema.safeParse(body);
     if (!parsed.success) {
-      throw onlyOwnerOnlyGrants(body, roleCreateRequestSchema)
+      throw onlySystemOnlyGrants(body, roleCreateRequestSchema)
         ? new AppException(422, ROLE_ERROR_CODES.INVALID_GRANT)
         : new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     }
@@ -143,14 +143,14 @@ export class RolesController {
   )
   @ApiProblemResponse(
     422,
-    `Owner-only permission in grants, or chat.send wider than chat.view (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
+    `System-only permission in grants, or chat.send wider than chat.view (${ROLE_ERROR_CODES.INVALID_GRANT}).`,
   )
   async update(@Req() req: Request, @Param('id') id: string, @Body() body: unknown): Promise<Role> {
     const roleId = uuidParam(id);
     const parsed = roleUpdateRequestSchema.safeParse(body);
     if (!parsed.success) {
-      // Owner-only grants: the service answers 404 / 403 SYSTEM_ROLE_IMMUTABLE first, then 422.
-      const stripped = withoutOwnerOnly(body, roleUpdateRequestSchema);
+      // System-only grants: the service answers 404 / 403 SYSTEM_ROLE_IMMUTABLE first, then 422.
+      const stripped = withoutSystemOnly(body, roleUpdateRequestSchema);
       if (stripped === undefined) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
       return guarded(
         this.roles.update(actorOf(req), roleId, stripped, auditContextOf(req), {

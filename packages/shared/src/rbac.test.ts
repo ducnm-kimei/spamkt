@@ -199,16 +199,39 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
   });
 
   it("validates a role's grants once, however many branches it is assigned at", () => {
+    // System roles are checked with the plain grant schema (they may hold system-only grants).
     const custom = vi.spyOn(customRoleGrantSchema, 'safeParse');
+    const plain = vi.spyOn(permissionGrantSchema, 'safeParse');
     const manager = system('manager');
     of([at(A, manager), at(B, manager), at(C, manager)]);
-    expect(custom).toHaveBeenCalledTimes(manager.grants.length);
+    expect(custom).toHaveBeenCalledTimes(0);
+    expect(plain).toHaveBeenCalledTimes(manager.grants.length);
     custom.mockRestore();
-    // The owner role is checked with the plain grant schema (it may hold owner-only grants).
-    const plain = vi.spyOn(permissionGrantSchema, 'safeParse');
-    of([at(null, system('owner'))]);
-    expect(plain).toHaveBeenCalledTimes(system('owner').grants.length);
     plain.mockRestore();
+    const ownerPlain = vi.spyOn(permissionGrantSchema, 'safeParse');
+    of([at(null, system('owner'))]);
+    expect(ownerPlain).toHaveBeenCalledTimes(system('owner').grants.length);
+    ownerPlain.mockRestore();
+    // A custom role is checked with the custom-role schema.
+    const customOnly = vi.spyOn(customRoleGrantSchema, 'safeParse');
+    const clone = role([['chat.view', 'branch']]);
+    of([at(A, clone), at(B, clone)]);
+    expect(customOnly).toHaveBeenCalledTimes(clone.grants.length);
+    customOnly.mockRestore();
+  });
+
+  it.each<[string, SystemRoleKey | null, Scope | undefined]>([
+    ['a system role keeps a system-only grant', 'manager', ALL],
+    ['a custom role drops it', null, undefined],
+  ])('system-only channel.connect: %s', (_, systemKey, expected) => {
+    const r = role(
+      [
+        ...(Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants) as Grant[]),
+        ['channel.connect', 'all'],
+      ],
+      systemKey,
+    );
+    expect(scopeOf(of([at(A, r)]), 'channel.connect')).toEqual(expected);
   });
 
   it('keeps ownership a separate fact from the permissions held', () => {

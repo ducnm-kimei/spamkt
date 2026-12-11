@@ -13,8 +13,8 @@
 //   branch    the assignment's branch, or every ACTIVE branch for a chain-wide assignment
 //             (branch_id NULL);
 //   assigned  records assigned to the user, own  records of the user: at any branch (§4.2).
-// Grants are checked with the catalogue's own schemas (permissionGrantSchema, customRoleGrantSchema
-// for every role but the owner's), once per distinct role: one that fails is ignored, malformed
+// Grants are checked with the catalogue's own schemas (customRoleGrantSchema for custom roles;
+// system roles with the plain schema, permissionGrantSchema), once per distinct role: one that fails is ignored, malformed
 // security data never grants. `audit.view` at `branch` grants nothing until S1-23 attributes audit
 // rows to branches (catalogue note). Ownership is a separate fact (`isOwner`: an eligible
 // owner-role assignment), never inferred from holding permissions. A chain-wide `branch` grant is a
@@ -40,7 +40,7 @@ import type { SystemRoleKey } from './system-role-templates.ts';
  * apps/api/src/modules/rbac/permissions.repository.ts: bump THAT one for loader SQL or parsing
  * changes), so a deploy that changes any of them never serves results computed by the old code.
  */
-export const EFFECTIVE_PERMISSIONS_RULES_VERSION = 1;
+export const EFFECTIVE_PERMISSIONS_RULES_VERSION = 2;
 
 const branchIdSchema = z.uuid();
 
@@ -102,9 +102,13 @@ const nothing = (): EffectivePermissions => ({ isOwner: false, permissions: {} }
 const withheld = (grant: PermissionGrant) =>
   grant.permission === 'audit.view' && grant.scope === 'branch';
 
-/** The valid grants of a role (see the header); invalid ones are dropped. */
+/**
+ * The valid grants of a role (see the header); invalid ones are dropped. System roles are read-only
+ * templates seeded by migrations and may hold system-only grants; only custom roles are written by
+ * tenants, so only they are held to the custom-role schema.
+ */
 function validGrants(role: RoleAssignment['role']): PermissionGrant[] {
-  const schema = role.systemKey === 'owner' ? permissionGrantSchema : customRoleGrantSchema;
+  const schema = role.systemKey !== null ? permissionGrantSchema : customRoleGrantSchema;
   return role.grants.flatMap((grant) => {
     const parsed = schema.safeParse(grant);
     return parsed.success && !withheld(parsed.data) ? [parsed.data] : [];

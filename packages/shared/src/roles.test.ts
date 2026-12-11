@@ -1,4 +1,4 @@
-// Roles contracts (S1-14a): strict shapes, name rules, duplicate/ownerOnly/scope grant rejection,
+// Roles contracts (S1-14a): strict shapes, name rules, duplicate/systemOnly/scope grant rejection,
 // create/clone semantics, mandatory version, catalogue parity.
 import { describe, expect, it } from 'vitest';
 import {
@@ -187,13 +187,13 @@ describe('permission catalogue response', () => {
         module: def.module,
         scopes: [...def.scopes],
         sensitive: def.sensitive,
-        ownerOnly: def.ownerOnly,
+        systemOnly: def.systemOnly,
         phase: def.phase,
       });
       expect(e.labelKey).toBe(`permission.${e.permission}`);
       expect(e.moduleLabelKey).toBe(`permission.module.${def.module}`);
     }
-    expect(res.items.find((e) => e.permission === 'channel.connect')?.ownerOnly).toBe(true);
+    expect(res.items.find((e) => e.permission === 'channel.connect')?.systemOnly).toBe(true);
     // S8-02a: every inventory.* permission left phase 2 behind; no phase-2 entry remains in the catalogue.
     expect(res.items.some((e) => e.phase === 2)).toBe(false);
   });

@@ -27,7 +27,7 @@ export const ROLE_ERROR_CODES = {
   SYSTEM_ROLE_IMMUTABLE: 'SYSTEM_ROLE_IMMUTABLE',
   /** 403: the change would give someone a role beyond what the caller holds (anti-escalation). */
   ROLE_ESCALATION: 'ROLE_ESCALATION',
-  /** 422: the body is valid but grants an owner-only permission (or a stored grant that no longer fits). */
+  /** 422: the body is valid but grants a system-only permission (or a stored grant that no longer fits). */
   INVALID_GRANT: 'INVALID_GRANT',
   /** 409 delete: the role is still assigned (any status, any location). */
   ROLE_IN_USE: 'ROLE_IN_USE',
@@ -48,7 +48,7 @@ const uniqueGrants = <T extends { permission: Permission }>(grant: z.ZodType<T>)
     .max(PERMISSIONS.length)
     .refine((list) => new Set(list.map((g) => g.permission)).size === list.length);
 
-/** Grants a client may write: valid scope per permission, no owner-only permission. */
+/** Grants a client may write: valid scope per permission, no system-only permission. */
 export const roleGrantsInputSchema = uniqueGrants(customRoleGrantSchema);
 
 /**
@@ -133,7 +133,7 @@ export const permissionCatalogueEntrySchema = z.strictObject({
   module: z.string().min(1),
   scopes: z.array(permissionScopeSchema).min(1),
   sensitive: z.boolean(),
-  ownerOnly: z.boolean(),
+  systemOnly: z.boolean(),
   phase: z.union([z.literal(1), z.literal(2)]),
   labelKey: z.string().min(1),
   moduleLabelKey: z.string().min(1),
@@ -154,7 +154,7 @@ export const permissionCatalogueResponse = (): PermissionCatalogueResponse => ({
       module: def.module,
       scopes: [...def.scopes],
       sensitive: def.sensitive,
-      ownerOnly: def.ownerOnly,
+      systemOnly: def.systemOnly,
       phase: def.phase,
       labelKey: `permission.${permission}`,
       moduleLabelKey: `permission.module.${def.module}`,
