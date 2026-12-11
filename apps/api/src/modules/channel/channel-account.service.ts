@@ -39,6 +39,7 @@ import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import { type ScopeAccess, scopedNotFound } from '../rbac/scope-sql.js';
 import {
   accountLinkCount,
+  activeBranchLinkCount,
   activeLinksOfBranch,
   type BranchLinkRow,
   coversBranch,
@@ -270,14 +271,14 @@ export class ChannelAccountService {
       const added = requested.filter((id) => !currentIds.includes(id));
       const currentDefault = current.find((link) => link.isDefault)?.channelAccountId ?? null;
       const response = {
-        branchId,
+        branchId: branchId.toLowerCase(),
         channelAccountIds: requested,
         defaultChannelAccountId: defaultId,
       };
       if (dropped.length === 0 && added.length === 0 && currentDefault === defaultId)
         return response;
       for (const id of dropped) {
-        if ((await accountLinkCount(tx, id)) === 1)
+        if ((await activeBranchLinkCount(tx, id)) === 1)
           throw new AppException(409, CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_ACCOUNT_NEEDS_BRANCH);
       }
       const touched = [...locked].sort();

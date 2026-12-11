@@ -60,6 +60,16 @@ export async function accountLinkCount(tx: Tx, channelAccountId: string): Promis
   return result.rows[0]?.count ?? 0;
 }
 
+/** The link rows of the account to branches that are not archived (ADR 0003 M9: >= 1 needed). */
+export async function activeBranchLinkCount(tx: Tx, channelAccountId: string): Promise<number> {
+  const result = await tx.execute<{ count: number }>(sql`
+    SELECT count(*)::int AS count FROM channel_account_branches l
+    JOIN branches b ON b.tenant_id = l.tenant_id AND b.id = l.branch_id
+    WHERE l.channel_account_id = ${channelAccountId} AND b.status <> 'archived'
+  `);
+  return result.rows[0]?.count ?? 0;
+}
+
 export interface BranchLinkRow {
   readonly channelAccountId: string;
   readonly branchId: string;

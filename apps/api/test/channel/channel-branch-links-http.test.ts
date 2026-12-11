@@ -303,6 +303,24 @@ describe('PUT /channel-accounts/branch-links/:id', () => {
     expect(await audits(x.id)).toEqual([]);
   });
 
+  it('a link to an archived branch does not count: dropping the last active branch is 409', async () => {
+    const x = await account();
+    const archived = await branch();
+    await link(x.id, archived);
+    await withTenant(tenantA, (tx) =>
+      tx.execute(
+        sql`UPDATE branches SET status = 'archived', archived_at = now() WHERE id = ${archived}`,
+      ),
+    );
+    const before = await linksOf(x.id);
+    expect(before).toHaveLength(2);
+    expect(
+      codeOf(await put(x.branchId, { channelAccountIds: [], defaultChannelAccountId: null })),
+    ).toBe('409 CHANNEL_ACCOUNT_NEEDS_BRANCH');
+    expect(await linksOf(x.id)).toEqual(before);
+    expect(await audits(x.id)).toEqual([]);
+  });
+
   it('refuses duplicate (any case) and malformed ids, and a bad path id (400)', async () => {
     const x = await account();
     for (const body of [
