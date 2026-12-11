@@ -252,6 +252,8 @@ class AutoRespawnRed(unittest.TestCase):
             f'[ "$1" = slots ] && {{ echo "1 3 {free}"; exit 0; }}\n'
             f'echo "$@" >> {calls}; exit {spawn_rc}\n',
         )
+        os.makedirs(os.path.join(src, "scripts", "workflow-stable"))
+        write_exec(os.path.join(src, "scripts", "workflow-stable", "fix-task.sh"), f'#!/usr/bin/env bash\necho "fix-task $@" >> {calls}; exit {spawn_rc}\n')
         script = f"""set -u
 MAIN={main}; SRC={src}; DIR={d}; TARGET=S9; MERGE_MODE=auto
 log() {{ :; }}
@@ -267,6 +269,32 @@ auto_respawn_red && echo handled || echo wake
             with open(calls) as f:
                 spawned = f.read().split("\n")[:-1]
         return r.stdout.strip(), spawned
+
+    def test_rerun_reopens_the_blocked_lane_without_waking(self):
+        # the fix task it waited for is done (owner rule 11/12/2026)
+        out, calls = self.run_case("RERUN S9-04: fix S9-16 done\n")
+        self.assertEqual(out, "handled")
+        self.assertEqual(calls, ["fix-task rerun S9-04 auto"])
+
+    def test_red_and_rerun_of_the_same_task_spawn_once(self):
+        out, calls = self.run_case("RED S9-04\nRERUN S9-04: fix S9-16 done\n", free=1)
+        self.assertEqual(out, "handled")
+        self.assertEqual(calls, ["fix-task rerun S9-04 auto"])
+
+    def test_rerun_with_red_both_handled(self):
+        out, calls = self.run_case("RED S9-02\nRERUN S9-04: fix S9-16 done\n")
+        self.assertEqual(out, "handled")
+        self.assertEqual(calls, ["fix-task rerun S9-04 auto", "spawn S9-02 S9 auto"])
+
+    def test_fix_request_wakes_the_leader(self):
+        out, calls = self.run_case("FIX S9-04: 4 test đỏ của S9-03\n")
+        self.assertEqual(out, "wake")
+        self.assertEqual(calls, [])
+
+    def test_rerun_runs_even_when_the_leader_is_woken_for_something_else(self):
+        out, calls = self.run_case("DONE S9-16: abc\nRERUN S9-04: fix S9-16 done\n")
+        self.assertEqual(out, "wake")
+        self.assertEqual(calls, ["fix-task rerun S9-04 auto"])
 
     def test_red_only_reopens_the_lane_without_waking(self):
         out, spawned = self.run_case("RED S9-02\n")
@@ -880,6 +908,49 @@ done
         self.assertEqual(r.returncode, 0, r.stderr)
         got, me = r.stdout.split(" me=")
         self.assertEqual(got.strip(), me.strip())
+
+
+class FixTaskScript(unittest.TestCase):
+    """fix-task.sh: the new row/section and id; join/list/rerun of the waits."""
+
+    def snippet(self, n):
+        src = open(os.path.join(ROOT, "scripts/workflow-stable/fix-task.sh")).read()
+        return src.split("<<'PY'")[n].split("\nPY\n")[0].split("\n", 1)[1]
+
+    def test_next_id_and_row_follow_the_table_layout(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        f = os.path.join(tmp.name, "S9.md")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("# S9\n\n| ID | Task | Phụ thuộc | Vùng nhạy cảm | Rủi ro | Độ phức tạp | Trạng thái |\n| --- | --- | --- | --- | --- | --- | --- |\n"
+                     "| S9-01 | a | — | — | R1 | thấp | done |\n| S9-14 | b | S9-01 | — | R2 | cao | todo |\n\n## S9-01: a\n\nx\n")
+        r = subprocess.run(["python3", "-c", self.snippet(1), f, "S9"], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "S9-15")
+        r = subprocess.run(["python3", "-c", self.snippet(2), f, "S9-15", "4 test kênh", "R2", "channel-page.test.tsx đỏ", "S9-04, S9-03"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = open(f, encoding="utf-8").read()
+        self.assertIn("| S9-15 | Sửa cổng task đỏ: 4 test kênh (chặn S9-04, S9-03) | — | — | R2 | trung bình | todo |", text)
+        lines = text.split("\n")
+        self.assertEqual(lines.index("| S9-15 | Sửa cổng task đỏ: 4 test kênh (chặn S9-04, S9-03) | — | — | R2 | trung bình | todo |"), 6)   # right after the last row
+        self.assertIn("## S9-15: sửa cổng task đỏ (4 test kênh)", text)
+        self.assertIn("**Lỗi:** channel-page.test.tsx đỏ", text)
+
+    def test_join_and_list(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = os.path.join(tmp.name, "spamkt")
+        os.makedirs(os.path.join(repo, "scripts"))
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["cp", "-R", os.path.join(ROOT, "scripts/workflow-stable"), os.path.join(repo, "scripts/")], check=True)
+        subprocess.run(["cp", os.path.join(ROOT, "scripts/cook2-lib.sh"), os.path.join(repo, "scripts/")], check=True)
+        env = dict(os.environ, COMPOSE_PROJECT_NAME="t", COOK2_SPRINT="S9")
+        r = subprocess.run(["bash", "scripts/workflow-stable/fix-task.sh", "join", "S9-16", "S9-04", "S9-03"], cwd=repo, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip().split("\n")[-1], "S9-16")
+        r = subprocess.run(["bash", "scripts/workflow-stable/fix-task.sh", "list"], cwd=repo, capture_output=True, text=True, env=env)
+        self.assertEqual(sorted(r.stdout.split("\n")[:-1]), ["S9-03 -> S9-16", "S9-04 -> S9-16"])
+        r = subprocess.run(["bash", "scripts/workflow-stable/fix-task.sh", "join", "S9-16", "bad"], cwd=repo, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 2)
 
 
 class WtOrphaned(unittest.TestCase):

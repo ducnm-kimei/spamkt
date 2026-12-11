@@ -118,6 +118,19 @@ class LeaderRule(unittest.TestCase):
         "bash scripts/cook2-account.sh switch acc2",
         "kill -0 $(cat .cook2/S15/runner/lock/pid) && kill -TERM $(cat .cook2/S15/runner/lock/pid)",
         "p=$(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid); kill -0 $p && kill -TERM $p",
+        "pkill -u $USER -x node 2>/dev/null; true",
+        "killall node",
+        "pkill vitest",
+        "pkill -x 'claude'",
+        "timeout 5 pkill node",
+        "pkill '^node$'",
+        "pkill -f 'vitest run'",
+        "pkill -f node_modules/.bin/vitest",
+        "pgrep node | xargs kill",
+        "kill $(pgrep -x node)",
+        "sudo pkill -x node",
+        "pgrep -f vitest | xargs -r kill -9",
+        "pkill -f /usr/bin/node",
     )
     ALLOWED = (
         "make cook2-stop T=S15-03",
@@ -128,6 +141,15 @@ class LeaderRule(unittest.TestCase):
         "echo make cook2-stop T=S15",
         "kill -0 $(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid)",
         "scripts/cook2-account.sh status",
+        "pkill -f '/Volumes/World War/Workspace/spamkt-cook2-s15-03/apps/web'",
+        "pkill -0 node",
+        "pkill -f 'spamkt-cook2-s15-03/node_modules/.bin/vitest'",
+        "pgrep -fl node",
+        'git commit -m "guard: block pkill node machine-wide"',
+        'echo "never pkill node"',
+        "cat <<'EOF'\nuse pkill -f vitest\nEOF",
+        'pkill -f "$WT/node_modules/.bin/vitest"',
+        'pkill -f "$(pwd)/apps/web"',
     )
 
     def setUp(self):

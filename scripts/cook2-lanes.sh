@@ -8,7 +8,7 @@
 #   scripts/cook2-lanes.sh status [--line]            # owner report: lanes running, each with task, step, Remote Control
 #   scripts/cook2-lanes.sh list                       # task  owner  status  alive  result
 #   scripts/cook2-lanes.sh claim <task> <owner>       # atomic; exit 1 if a live runner holds it, 4 if the task is done
-#   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|blocked|stopped
+#   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|needs_fix|blocked|stopped
 #   scripts/cook2-lanes.sh release <task>             # leader, after recording the result in the tasks table
 #   scripts/cook2-lanes.sh spawn <task> <sprint> [auto|owner]   # claim + start `make workflow-stable-bg T=<task>` as a lane
 #   scripts/cook2-lanes.sh wait [seconds]             # block until a lane changes or the time passes ("changed"/"timeout")
@@ -105,7 +105,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     echo "$o" > "$CL/$t/owner"; date -u +%FT%TZ > "$CL/$t/since" ;;
   result)
     t=${1:?task}; s=${2:?status}; shift 2
-    case "$s" in done|needs_owner|blocked|stopped|planned) ;; *) echo "status must be done|needs_owner|blocked|stopped|planned" >&2; exit 2 ;; esac
+    case "$s" in done|needs_owner|needs_fix|blocked|stopped|planned) ;; *) echo "status must be done|needs_owner|needs_fix|blocked|stopped|planned" >&2; exit 2 ;; esac
     [ -d "$CL/$t" ] || { echo "no claim for $t" >&2; exit 1; }
     echo "$s" > "$CL/$t/status"; printf '%s\n' "$*" > "$CL/$t/result" ;;
   planned)
