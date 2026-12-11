@@ -4,9 +4,10 @@
 // phones always masked, phone-like text masked without customer.phone.full, display-only flags,
 // and no skin/health keys.
 import { customerDetailSchema, type CustomerDetail } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { closeDatabase } from '../../src/platform/db/index.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
   ACCOUNT_NAME,
@@ -150,5 +151,26 @@ describe('GET /customers/:id', () => {
     for (const key of ['clinical', 'consent', 'skin', 'notes'])
       expect(Object.keys(json(reply.text))).not.toContain(key);
     expect(reply.text).not.toMatch(/clinical|consent|skin/i);
+  });
+
+  // Last: it clears kC's primary branch. Nothing writes NULL before S15-06e (ADR 0003 M19), so
+  // the fixture sets it as spa_app under RLS.
+  it('a customer without a primary branch: 200 with primaryBranch null, same four cases (S15-06d)', async () => {
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${w.k.kC}`),
+    );
+    for (const key of ['owner', 'mgrB'] as const) {
+      const body = await profile(key, w.k.kC);
+      expect(body).toMatchObject({ id: w.k.kC, primaryBranch: null });
+    }
+    // A merged id still resolves to the kept customer that has no branch.
+    expect(await profile('owner', w.k.kMerged2)).toMatchObject({ id: w.k.kC, primaryBranch: null });
+    const denied = await get('chatOnly', w.k.kC);
+    expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+    await sameMisses([
+      ['saleB', w.k.kC],
+      ['ownerT2', w.k.kC],
+      ['owner', uuidv7()],
+    ]);
   });
 });

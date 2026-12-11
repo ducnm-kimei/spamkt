@@ -187,6 +187,20 @@ describe('inbox schemas', () => {
     );
   });
 
+  it('detail customer may have no primary branch (S15-06d, ADR 0003 M19)', () => {
+    const noBranch = {
+      ...detail,
+      customer: { ...detail.customer, primaryBranchId: null, primaryBranchName: null },
+    };
+    expect(conversationDetailSchema.safeParse(noBranch).success).toBe(true);
+    expect(
+      conversationDetailSchema.safeParse({
+        ...detail,
+        customer: { ...detail.customer, primaryBranchId: 'x' },
+      }).success,
+    ).toBe(false);
+  });
+
   it('detail phone is E.164 or the masked form only', () => {
     const withPhone = (phone: string) => ({ ...detail, customer: { ...detail.customer, phone } });
     expect(conversationDetailSchema.safeParse(withPhone('+84912345678')).success).toBe(true);

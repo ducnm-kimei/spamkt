@@ -111,8 +111,9 @@ export const conversationDetailSchema = z.strictObject({
     .strictObject({
       id: z.uuid(),
       displayName: name.nullable(),
-      primaryBranchId: z.uuid(),
-      primaryBranchName: branchName,
+      // null when the customer has no primary branch (S15-06, ADR 0003 M19; field removed by S15-07)
+      primaryBranchId: z.uuid().nullable(),
+      primaryBranchName: branchName.nullable(),
       phone: z.string().regex(PHONE_VIEW).nullable(),
       optedOut: z.boolean(),
     })

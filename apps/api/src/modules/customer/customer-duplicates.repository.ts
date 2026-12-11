@@ -15,7 +15,8 @@ export type DuplicateSideRow = {
   /** Earliest phone identity, E.164: the service masks it. */
   phone: string | null;
   phoneFull: boolean;
-  primaryBranch: { id: string; name: string };
+  /** null when the customer has no primary branch (S15-06, ADR 0003 M19). */
+  primaryBranch: { id: string; name: string } | null;
   version: number;
 };
 export type DuplicatePairRow = [DuplicateSideRow, DuplicateSideRow];
@@ -50,8 +51,9 @@ export async function listDuplicatePairs(
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone,
       ${scope.phoneFullOf(access)} AS "phoneFull",
-      json_build_object('id', b.id, 'name', b.name) AS "primaryBranch", customers.version
-    FROM customers JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
+      CASE WHEN b.id IS NULL THEN NULL
+        ELSE json_build_object('id', b.id, 'name', b.name) END AS "primaryBranch", customers.version
+    FROM customers LEFT JOIN branches b ON b.tenant_id = customers.tenant_id AND b.id = customers.primary_branch_id
     WHERE customers.id = ANY(${ids}::uuid[]) AND ${scope.notMerged} AND ${scope.customerScopeWhere(access)}`);
   const byId = new Map(sides.map((s) => [s.id, s]));
   // A side merged or out of scope between the two reads (READ COMMITTED) drops its pair.
