@@ -37,9 +37,18 @@ async function customer(key: Key = 'owner', branch = w.B, fullName = `Trung ${le
   const id = customerDetailSchema.parse(json(reply.text)).id;
   // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); the fixture places the
   // customer at `branch` so branch-scoped viewers (editB) reach it as before.
-  await withTenant(w.ta, (tx) =>
-    tx.execute(sql`UPDATE customers SET primary_branch_id = ${branch}::uuid WHERE id = ${id}`),
-  );
+  // M6: a branch-scoped viewer reaches a customer only through branch membership (a 1-1
+  // conversation on an account of the branch), so the fixture gives the customer one too.
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(
+      sql`UPDATE customers SET primary_branch_id = ${branch}::uuid WHERE id = ${id}`,
+    );
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      SELECT ${uuidv7()}, ${w.ta}, ${branch}, a.id, ${id}, 'user', ${`thr-${uuidv7()}`}, 'open',
+        now(), now()
+      FROM channel_accounts a WHERE a.branch_id = ${branch} LIMIT 1`);
+  });
   return id;
 }
 /** A new phone on `holder` (201): its national form and its identity id. */

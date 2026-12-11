@@ -47,7 +47,7 @@ const profile = (over: Record<string, unknown> = {}) => ({
   displayName: 'Thu Hà',
   phone: '09xx xxx 567',
   birthDate: null,
-  gender: null,
+  gender: 'unknown',
   address: null,
   source: 'zalo',
   tier: 'loyal',

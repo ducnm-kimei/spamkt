@@ -230,7 +230,7 @@ describe('customer edit and create contracts (S3-10d)', () => {
   ])('update rejects %s', (_, body) => {
     expect(updateCustomerBodySchema.safeParse(body).success).toBe(false);
   });
-  it('create: fullName and primaryBranchId required, phone 1-32 chars', () => {
+  it('create: fullName required, primaryBranchId optional, phone 1-32 chars', () => {
     const upper = id.toUpperCase();
     expect(createCustomerBodySchema.parse({ fullName: ' Lan ', primaryBranchId: upper })).toEqual({
       fullName: 'Lan',
@@ -253,9 +253,10 @@ describe('customer edit and create contracts (S3-10d)', () => {
       birthDate: '1990-02-28',
       address: null,
     });
+    // S15-06: primaryBranchId is optional (ADR 0003 M6/M19), only fullName is required.
+    expect(createCustomerBodySchema.parse({ fullName: 'Lan' })).toEqual({ fullName: 'Lan' });
     for (const body of [
       { primaryBranchId: id },
-      { fullName: 'Lan' },
       { fullName: 'Lan', primaryBranchId: 'b' },
       { fullName: 'Lan', primaryBranchId: id, phone: '' },
       { fullName: 'Lan', primaryBranchId: id, phone: '1'.repeat(33) },
@@ -283,13 +284,13 @@ describe('customer edit and create contracts (S3-10d)', () => {
       );
   });
 
-  it('create body is strict and needs fullName and primaryBranchId', () => {
+  it('create body is strict and needs fullName; primaryBranchId is optional', () => {
     const branch = '0198a000-0000-7000-8000-000000000001';
     expect(
       createCustomerBodySchema.safeParse({ fullName: 'A', primaryBranchId: branch }).success,
     ).toBe(true);
     expect(createCustomerBodySchema.safeParse({ primaryBranchId: branch }).success).toBe(false);
-    expect(createCustomerBodySchema.safeParse({ fullName: 'A' }).success).toBe(false);
+    expect(createCustomerBodySchema.safeParse({ fullName: 'A' }).success).toBe(true);
     for (const extra of [
       { source: 'import' },
       { displayName: 'x' },
