@@ -1,7 +1,10 @@
 // S15-12a: the multi-branch chat test world (expectations: multi-branch-expectations.ts). One
 // provisioned tenant (pushTenant: Q.1, Q.3, real system roles, account P = accountQ1 on Q.1) plus
 // account S on Q.1 (optionally linked to Q.3 through channel_account_branches) and account R on
-// Q.3, one customer and one queue (unassigned, status 'new') 1-1 thread on each account. Explicit
+// Q.3, and one queue (unassigned, status 'new') 1-1 thread on each account, each with its OWN
+// customer: threads must not share a customer, because queue membership is per customer
+// (unassignedUserThread checks customer_assignees kind 'sale' by customer_id), so a first reply on
+// one thread would auto-assign the sale and pull the other threads out of the queue too. Explicit
 // SQL as spa_app in withTenant (invariant 1); no Zalo call (invariant 10).
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -14,7 +17,8 @@ export interface MbWorld extends PushTenant {
   readonly ownerUserId: string;
   readonly accountS: string;
   readonly accountR: string;
-  readonly customerId: string;
+  /** One customer per thread (the queue is per customer, so threads must not share one). */
+  readonly customerIds: Readonly<Record<MbAccount, string>>;
   /** The queue thread of the customer on each account. */
   readonly conv: Readonly<Record<MbAccount, string>>;
 }
@@ -38,23 +42,25 @@ export async function mbWorld(label: string): Promise<MbWorld> {
     };
     const accountS = await account(t.q1);
     const accountR = await account(t.q3);
-    const customerId = uuidv7();
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, display_name)
-      VALUES (${customerId}, ${t.tenantId}, 'zalo', ${`Khach nhieu co so ${label}`})`);
     const threads: readonly [MbAccount, string, string][] = [
       ['P', t.accountQ1, t.q1],
       ['S', accountS, t.q1],
       ['R', accountR, t.q3],
     ];
     const conv = {} as Record<MbAccount, string>;
+    const customerIds = {} as Record<MbAccount, string>;
     for (const [key, channelAccountId, branchId] of threads) {
+      const customerId = uuidv7();
+      customerIds[key] = customerId;
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, display_name)
+        VALUES (${customerId}, ${t.tenantId}, 'zalo', ${`Khach nhieu co so ${label} ${key}`})`);
       conv[key] = uuidv7();
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
           customer_id, thread_type, thread_id, status, status_at, last_message_at)
         VALUES (${conv[key]}, ${t.tenantId}, ${branchId}, ${channelAccountId}, ${customerId},
           'user', ${`thr-${uuidv7()}`}, 'new', now(), now())`);
     }
-    return { ...t, ownerUserId: owner.userId, accountS, accountR, customerId, conv };
+    return { ...t, ownerUserId: owner.userId, accountS, accountR, customerIds, conv };
   });
 }
 
