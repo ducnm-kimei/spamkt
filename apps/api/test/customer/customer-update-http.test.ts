@@ -47,12 +47,11 @@ async function stored(id: string): Promise<Stored> {
     custom_fields AS "customFields" FROM customers WHERE id = ${id}`);
   return rows[0]!;
 }
-/** A new customer at branch `at` (B or C), tier new, version 1. */
-async function fresh(at: 'B' | 'C', fullName = 'Khach Moi'): Promise<string> {
+/** A new customer of no branch, tier new, version 1. */
+async function fresh(fullName = 'Khach Moi'): Promise<string> {
   const id = uuidv7();
-  const branchId = at === 'B' ? w.B : w.C;
-  await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-    VALUES (${id}, ${w.ta}, ${branchId}, 'manual', ${fullName})`);
+  await inTenant(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+    VALUES (${id}, ${w.ta}, 'manual', ${fullName})`);
   return id;
 }
 const updatedAudits = (id: string) =>
@@ -80,8 +79,8 @@ afterAll(async () => {
 describe('PATCH /customers/:id', () => {
   it('four cases: 200 in the edit scope, 403 without customer.edit, the same 404 outside', async () => {
     const targets: [Key, string][] = [
-      ['owner', await fresh('C')],
-      ['mgrB', await fresh('B')],
+      ['owner', await fresh()],
+      ['mgrB', await fresh()],
       ['saleB', w.k.kSale],
     ];
     for (const [key, id] of targets) {
@@ -120,7 +119,7 @@ describe('PATCH /customers/:id', () => {
   });
 
   it('a stale version is 409 VERSION_CONFLICT; two concurrent edits: one 200, one 409', async () => {
-    const id = await fresh('C');
+    const id = await fresh();
     expect((await patch('owner', id, { version: 1, tier: 'loyal' })).status).toBe(200);
     const before = await stored(id);
     expect(codeOf(await patch('owner', id, { version: 1, tier: 'vip' }))).toBe(
@@ -148,7 +147,7 @@ describe('PATCH /customers/:id', () => {
       )[0]!.provisional;
     expect(await provisional(manual)).toBe(false);
     // An ingest-created profile (A17) is provisional until staff edit it.
-    const id = await fresh('C');
+    const id = await fresh();
     await inTenant(sql`UPDATE customers SET provisional = true WHERE id = ${id}`);
     expect(await provisional(id)).toBe(true);
     const reply = await patch('owner', id, { version: 1, tier: 'loyal' });
@@ -157,7 +156,7 @@ describe('PATCH /customers/:id', () => {
   });
 
   it('the stored name_fold follows the new name: the list finds it by an unaccented word', async () => {
-    const id = await fresh('C', 'Ten Cu');
+    const id = await fresh('Ten Cu');
     const reply = await patch('owner', id, { version: 1, fullName: 'Trần Văn Bình' });
     expect(reply.status, reply.text).toBe(200);
     expect(customerDetailSchema.parse(json(reply.text)).fullName).toBe('Trần Văn Bình');
@@ -175,7 +174,7 @@ describe('PATCH /customers/:id', () => {
     ['mergedIntoId', { mergedIntoId: '019a0000-0000-7000-8000-000000000001' }],
     ['only version', {}],
   ])('a strict body: %s is 400', async (_name, extra) => {
-    const id = await fresh('C');
+    const id = await fresh();
     const reply = await patch('owner', id, { version: 1, ...extra });
     expect(codeOf(reply)).toBe('400 BAD_REQUEST');
     expect((await stored(id)).version).toBe(1);
@@ -193,7 +192,7 @@ describe('custom field values', () => {
     ] as const)
       await field(key, type, options === undefined ? undefined : [...options]);
     const old = await field('old_field', 'text');
-    const id = await fresh('C');
+    const id = await fresh();
     const set = await patch('owner', id, {
       version: 1,
       customFields: {
@@ -248,7 +247,7 @@ describe('custom field values', () => {
 describe('customer.updated audit', () => {
   it('one row per change with column names and codes; none for a no-op', async () => {
     await field('visits_audit', 'number');
-    const id = await fresh('C', 'Ten Truoc');
+    const id = await fresh('Ten Truoc');
     const reply = await patch('owner', id, {
       version: 1,
       fullName: `${MARKER} Moi`,
@@ -286,7 +285,7 @@ describe('customer.updated audit', () => {
 
   it('no name, address, birth date or custom value in audit_logs, outbox or the API log', async () => {
     await field('note_leak', 'text');
-    const id = await fresh('C');
+    const id = await fresh();
     const reply = await patch('owner', id, {
       version: 1,
       fullName: `${MARKER} Ten`,

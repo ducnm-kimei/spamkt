@@ -199,8 +199,8 @@ beforeAll(async () => {
       VALUES (${service}::uuid, ${tenant}::uuid, 'Treatment', 30)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
       VALUES (${tenant}::uuid, ${A}::uuid, ${service}::uuid)`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customer}::uuid, ${tenant}::uuid, ${A}::uuid, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${customer}::uuid, ${tenant}::uuid, 'manual')`);
   });
   const app = await createApp(config, createLogger('silent'), [], {
     tenantResolver: { resolve: async () => tenant },

@@ -179,11 +179,9 @@ describe('customer.import v1', () => {
         fullName: string;
         gender: string;
         birthDate: string;
-        primaryBranchId: string | null;
         source: string;
       }>(sql`SELECT full_name AS "fullName", gender,
-          to_char(birth_date, 'YYYY-MM-DD') AS "birthDate",
-          primary_branch_id AS "primaryBranchId", source
+          to_char(birth_date, 'YYYY-MM-DD') AS "birthDate", source
         FROM customers WHERE full_name IN (${fullName}, ${outsideName})`),
     );
     expect(result.rows).toEqual([
@@ -191,7 +189,6 @@ describe('customer.import v1', () => {
         fullName,
         gender: 'female',
         birthDate: '1990-03-15',
-        primaryBranchId: null,
         source: 'import',
       },
     ]);

@@ -179,7 +179,6 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
       {
         id: k.kB,
         tenantId: ta,
-        primaryBranchId: B,
         source: 'zalo',
         fullName: 'Nguyễn Thị Hồng',
         displayName: 'Hong Zalo',
@@ -191,15 +190,14 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
       {
         id: k.kSale,
         tenantId: ta,
-        primaryBranchId: C,
         source: 'zalo',
         displayName: '0987654321',
         address: 'Gọi 0987654321',
         customFields: { note: '0987654321', visits: 3, vip: true },
       },
-      { id: k.kC, tenantId: ta, primaryBranchId: C, source: 'manual', fullName: 'Khach C' },
-      { id: k.kMerged, tenantId: ta, primaryBranchId: B, source: 'manual', fullName: 'Merged' },
-      { id: k.kMerged2, tenantId: ta, primaryBranchId: B, source: 'manual', fullName: 'Merged 2' },
+      { id: k.kC, tenantId: ta, source: 'manual', fullName: 'Khach C' },
+      { id: k.kMerged, tenantId: ta, source: 'manual', fullName: 'Merged' },
+      { id: k.kMerged2, tenantId: ta, source: 'manual', fullName: 'Merged 2' },
     ]);
     await tx.execute(sql`UPDATE customers SET merged_into_id = ${k.kB}, merged_at = now()
       WHERE id = ${k.kMerged}`);
@@ -247,7 +245,6 @@ export async function buildProfileWorld(prefix: string): Promise<ProfileWorld> {
     await tx.insert(customers).values({
       id: k.kForeign,
       tenantId: tb,
-      primaryBranchId: F,
       source: 'manual',
       fullName: 'Foreign',
     });

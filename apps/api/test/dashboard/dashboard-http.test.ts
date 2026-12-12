@@ -86,20 +86,20 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
       await tx.execute(sql`INSERT INTO staff_skills(tenant_id,branch_id,user_id,service_id)
         VALUES (${tenantId},${branch},${who.userId},${service})`);
     }
-    const customerAt = async (branch: string, createdAt: ReturnType<typeof vn> | null) => {
+    const customerAt = async (createdAt: ReturnType<typeof vn> | null) => {
       const id = uuidv7();
-      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name,created_at)
-        VALUES (${id},${tenantId},${branch},'manual',${MARKER},${createdAt ?? sql`now()`})`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name,created_at)
+        VALUES (${id},${tenantId},'manual',${MARKER},${createdAt ?? sql`now()`})`);
       return id;
     };
-    const ca = await customerAt(a, null);
-    const merged = await customerAt(a, null);
+    const ca = await customerAt(null);
+    const merged = await customerAt(null);
     await tx.execute(
       sql`UPDATE customers SET merged_into_id = ${ca}, merged_at = now() WHERE id = ${merged}`,
     );
-    await customerAt(a, vn('-10 days'));
-    const cb = await customerAt(b, null);
-    for (let i = 1; i < rows; i++) await customerAt(a, null);
+    await customerAt(vn('-10 days'));
+    const cb = await customerAt(null);
+    for (let i = 1; i < rows; i++) await customerAt(null);
     // Channel accounts: A needs a QR, B was taken over.
     for (const [branch, state] of [
       [a, 'blocked'],
@@ -164,7 +164,9 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
     withTenant(tenantId, async (tx) => {
       const [customer] = (
         await tx.execute<{ id: string }>(
-          sql`SELECT id FROM customers WHERE primary_branch_id = ${branch} LIMIT 1`,
+          // S15-06 (ADR 0003 M6): a customer of the branch through its conversation there.
+          sql`SELECT customer_id AS id FROM conversations
+            WHERE branch_id = ${branch} AND customer_id IS NOT NULL LIMIT 1`,
         )
       ).rows;
       const start = sql`now() + ${interval}::interval`;
@@ -501,8 +503,8 @@ describe('dashboard HTTP', () => {
           const created = vn(day);
           const sent = sql`${created} - interval '1 minute'`;
           const expires = sql`(${sent}) + interval '7 days'`;
-          await execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-            VALUES (${customer},${t.tenantId},${branch},'manual')`);
+          await execute(sql`INSERT INTO customers(id,tenant_id,source)
+            VALUES (${customer},${t.tenantId},'manual')`);
           await execute(sql`INSERT INTO conversations(id,tenant_id,branch_id,channel_account_id,customer_id,
             thread_type,thread_id,status_at,last_message_at)
             VALUES (${conversation},${t.tenantId},${branch},${account},${customer},'user',${conversation},now(),now())`);

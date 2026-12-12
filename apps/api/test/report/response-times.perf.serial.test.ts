@@ -83,9 +83,8 @@ describe('response time report over 3,000 conversations (10,000 with RESPONSE_PE
         const made = await createChannelAccount(tx, { ...input, createdBy: owner }, 1);
         if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
       }
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-        SELECT ${uuidOf(tenantId, ':u:')}, ${tenantId},
-          CASE WHEN n % 2 = 0 THEN ${q1}::uuid ELSE ${q2}::uuid END, 'zalo'
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        SELECT ${uuidOf(tenantId, ':u:')}, ${tenantId}, 'zalo'
         FROM generate_series(1, ${CONVERSATIONS}::int) AS n`);
       // Every 20th conversation (5%) still waits, since a day of the last 30 days.
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, channel_account_id, branch_id,

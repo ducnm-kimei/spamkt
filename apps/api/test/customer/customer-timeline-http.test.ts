@@ -107,8 +107,8 @@ beforeAll(async () => {
     WHERE id = ${notes.deleted}::uuid`);
   paged = uuidv7();
   await withTenant(w.ta, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${paged}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Khach phan trang')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${paged}::uuid, ${w.ta}::uuid, 'manual', 'Khach phan trang')`);
     // One transaction: every note has the same now().
     for (let n = 0; n < 35; n += 1) {
       const id = uuidv7();
@@ -360,8 +360,8 @@ describe('GET /customers/:id/timeline profile sources (S3-13b)', () => {
     // Two kinds at one instant: one transaction, one now().
     ids.kT = uuidv7();
     await withTenant(w.ta, async (tx) => {
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-        VALUES (${ids.kT}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Khach trung gio')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${ids.kT}::uuid, ${w.ta}::uuid, 'manual', 'Khach trung gio')`);
       for (let n = 0; n < 2; n += 1) {
         const note = uuidv7();
         const event = uuidv7();
@@ -579,8 +579,7 @@ describe('GET /customers/:id/timeline chat sources (S3-13c)', () => {
       ${f.into?.[0] ?? null}::uuid, ${f.into?.[1] ?? null}::timestamptz
     FROM conversations c WHERE c.id = ${conversationId}::uuid`;
   const customerIn = (id: string, name: string) => sql`INSERT INTO customers (id, tenant_id,
-      primary_branch_id, source, full_name) VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid,
-      'manual', ${name})`;
+      source, full_name) VALUES (${id}::uuid, ${w.ta}::uuid, 'manual', ${name})`;
   const conversationOf = (id: string, customerId: string) => sql`INSERT INTO conversations (id,
       tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id, status,
       status_at, last_message_at) VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid,
@@ -951,8 +950,8 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
     // The database refuses clinical rows for an already merged customer (S3-12a), so the merged
     // profile's note is written first and that profile (branch B) is then merged into kB.
     const mergedLater = uuidv7();
-    await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${mergedLater}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Gop sau')`);
+    await inTenant(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${mergedLater}::uuid, ${w.ta}::uuid, 'manual', 'Gop sau')`);
     await grant(mergedLater);
     await inTenant(clinicalNote(ids.noteMerged, mergedLater, 'session_note'));
     await inTenant(sql`UPDATE customers SET merged_into_id = ${w.k.kB}::uuid, merged_at = now()

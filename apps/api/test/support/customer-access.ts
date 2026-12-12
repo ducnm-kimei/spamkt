@@ -25,8 +25,8 @@ export type CustomerPermission =
 export interface BuiltCustomer {
   readonly key: string;
   readonly tenant: TenantKey;
-  /** The fixture's branch: customers.primary_branch_id and, through its 1-1 conversation on that
-   * branch's account, its only M6 membership (customer-world.ts `place()`). */
+  /** The fixture's branch: through its 1-1 conversation on that branch's account, its only M6
+   * membership (customer-world.ts `place()`). */
   readonly primary: CustomerLoc;
   readonly assignees: readonly { readonly label: string; readonly kind: 'sale' | 'technician' }[];
   /** The customer's own latest clinical_data consent record is `granted` (erd.md decision 30). */

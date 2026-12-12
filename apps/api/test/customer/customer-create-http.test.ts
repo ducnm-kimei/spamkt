@@ -42,12 +42,8 @@ const call = (key: Key, method: string, path: string, body?: unknown) =>
     },
   );
 const create = (key: Key, body: unknown) => call(key, 'POST', '/customers', body);
-const primaryBranchOf = async (id: string) =>
-  (
-    await inTenant<{ branch: string | null }>(
-      sql`SELECT primary_branch_id AS "branch" FROM customers WHERE id = ${id}`,
-    )
-  )[0]?.branch;
+const customerExists = async (id: string) =>
+  (await inTenant<{ id: string }>(sql`SELECT id FROM customers WHERE id = ${id}`)).length === 1;
 const rowsIn = async <T extends Record<string, unknown>>(tenantId: string, query: SQL) =>
   withTenant(tenantId, async (tx) => (await tx.execute<T>(query)).rows);
 const inTenant = <T extends Record<string, unknown>>(query: SQL) => rowsIn<T>(w.ta, query);
@@ -74,7 +70,6 @@ async function created(key: Key, body: Record<string, unknown>) {
   const reply = await create(key, { fullName: MARKER, ...body });
   expect(reply.status, reply.text).toBe(201);
   expect(reply.headers['cache-control']).toBe('no-store');
-  expect(json(reply.text)).not.toHaveProperty('primaryBranch');
   return customerDetailSchema.parse(json(reply.text));
 }
 
@@ -91,7 +86,7 @@ afterAll(async () => {
 });
 
 describe('POST /customers', () => {
-  it('owner and mgrB (view all): 201, no primary branch, source manual, no assignee added', async () => {
+  it('owner and mgrB (view all): 201, persists a manual customer without an assignee', async () => {
     for (const key of ['owner', 'mgrB'] as const) {
       const body = await created(key, { gender: 'female' });
       expect(body).toMatchObject({
@@ -104,7 +99,7 @@ describe('POST /customers', () => {
         stage: 'consulting',
         assignees: [],
       });
-      expect(await primaryBranchOf(body.id)).toBeNull();
+      expect(await customerExists(body.id)).toBe(true);
       const assignees = await inTenant(
         sql`SELECT 1 FROM customer_assignees WHERE customer_id = ${body.id}`,
       );
@@ -135,7 +130,7 @@ describe('POST /customers', () => {
 
   it('saleB (assigned): 201, becomes the sale assignee and sees the customer in the list', async () => {
     const body = await created('saleB', {});
-    expect(await primaryBranchOf(body.id)).toBeNull();
+    expect(await customerExists(body.id)).toBe(true);
     const sale = w.actors.saleB.userId;
     expect(body.assignees).toEqual([expect.objectContaining({ userId: sale, kind: 'sale' })]);
     expect(
@@ -332,10 +327,10 @@ describe('a Zalo-ingested customer (S15-06, ADR 0003 M6/M19)', () => {
       return customerId;
     });
 
-  it('has no primary branch and is reached through the conversation branch', async () => {
+  it('persists customers reached through the conversation branch', async () => {
     const atB = await ingest(w.B);
     const atC = await ingest(w.C);
-    for (const id of [atB, atC]) expect(await primaryBranchOf(id)).toBeNull();
+    for (const id of [atB, atC]) expect(await customerExists(id)).toBe(true);
     const status = async (key: Key, id: string) =>
       (await call(key, 'GET', `/customers/${id}`)).status;
     // editB: a custom role with customer.view `branch` at B, the account's branch of atB.

@@ -4,10 +4,9 @@
 // phones always masked, phone-like text masked without customer.phone.full, display-only flags,
 // and no skin/health keys.
 import { customerDetailSchema, type CustomerDetail } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase } from '../../src/platform/db/index.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
   ACCOUNT_NAME,
@@ -58,7 +57,6 @@ describe('GET /customers/:id', () => {
       stage: 'booked',
       source: 'zalo',
     });
-    expect(own).not.toHaveProperty('primaryBranch');
     expect(own.assignees).toEqual([
       { userId: w.actors.ktvB.userId, name: 'Staff ktvB', kind: 'technician' },
     ]);
@@ -153,20 +151,14 @@ describe('GET /customers/:id', () => {
     expect(reply.text).not.toMatch(/clinical|consent|skin/i);
   });
 
-  // Exercise a nullable legacy branch value until the column is removed.
-  it('a customer without a primary branch: 200 without primaryBranch, same four cases (S15-07a)', async () => {
-    await withTenant(w.ta, (tx) =>
-      tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${w.k.kC}`),
-    );
+  it('a customer profile: 200 and the same four permission cases (S15-07a)', async () => {
     for (const key of ['owner', 'mgrB'] as const) {
       const body = await profile(key, w.k.kC);
       expect(body.id).toBe(w.k.kC);
-      expect(body).not.toHaveProperty('primaryBranch');
     }
-    // A merged id still resolves to the kept customer that has no branch.
+    // A merged id still resolves to the kept customer.
     const merged = await profile('owner', w.k.kMerged2);
     expect(merged.id).toBe(w.k.kC);
-    expect(merged).not.toHaveProperty('primaryBranch');
     const denied = await get('chatOnly', w.k.kC);
     expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
     await sameMisses([

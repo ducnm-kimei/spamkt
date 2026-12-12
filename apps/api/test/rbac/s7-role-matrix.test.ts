@@ -94,9 +94,9 @@ async function seed(account: string, day: string) {
       actor,
     ]);
     await c.query(
-      `INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-      VALUES ($1,$2,$3,'manual')`,
-      [customer, tenant, branch],
+      `INSERT INTO customers(id,tenant_id,source)
+      VALUES ($1,$2,'manual')`,
+      [customer, tenant],
     );
     await c.query(
       `INSERT INTO conversations(id,tenant_id,branch_id,channel_account_id,customer_id,

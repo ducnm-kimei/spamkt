@@ -37,8 +37,8 @@ async function thread(threadType: 'user' | 'group' = 'user') {
   const customer = uuid(),
     conversation = uuid();
   await withTenant(f.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-      VALUES (${customer},${f.tenant},${f.branch},'manual')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source)
+      VALUES (${customer},${f.tenant},'manual')`);
     await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
       VALUES (${conversation},${f.tenant},${account},${f.branch},${threadType},${uuid()},
               ${threadType === 'user' ? customer : null},'new',now(),now())`);

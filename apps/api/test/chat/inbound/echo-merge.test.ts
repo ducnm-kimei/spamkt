@@ -197,9 +197,8 @@ async function snapshot(f: Fixture, tenantId = f.tenantId) {
         await tx.execute<{
           id: string;
           display_name: string | null;
-          primary_branch_id: string | null;
         }>(sql`
-      SELECT DISTINCT c.id, c.display_name, c.primary_branch_id FROM customers c
+      SELECT DISTINCT c.id, c.display_name FROM customers c
       JOIN customer_identities i ON i.customer_id = c.id
       WHERE i.channel_account_id = ${f.channelAccountId} AND i.kind = 'zalo_uid'`)
       ).rows,

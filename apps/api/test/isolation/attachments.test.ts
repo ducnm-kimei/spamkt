@@ -61,7 +61,6 @@ async function fixture() {
     await tx.insert(customers).values({
       id: customerId,
       tenantId,
-      primaryBranchId: branchId,
       source: 'zalo',
     });
     await tx.insert(conversations).values({

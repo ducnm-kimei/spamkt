@@ -1,6 +1,6 @@
 // S3-10a: 100,000 customers, one rollback-only spa_app transaction; no new index/grant.
 // S15-06b (ADR 0003 M6): scope `branch` is membership: 1-1 conversations on an account listed for
-// B (n % 2 = 0) and cancelled appointments at B (n % 100 = 1), not primary_branch_id.
+// B (n % 2 = 0) and cancelled appointments at B (n % 100 = 1).
 import { customerListQuerySchema, type Scope } from '@spamkt/shared';
 import { and, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -63,9 +63,8 @@ it('prints plans and p95 for six customer list shapes and a branch count over 10
         status: 'active' as const,
       })),
     );
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
-      SELECT md5(${tenantId}::text || ':' || n)::uuid, ${tenantId},
-        CASE WHEN n % 2 = 0 THEN ${B}::uuid ELSE ${C}::uuid END, 'manual',
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, created_at)
+      SELECT md5(${tenantId}::text || ':' || n)::uuid, ${tenantId}, 'manual',
         CASE WHEN n % 1000 = 0 THEN 'Nguyen Hong ' ELSE 'Khach ' END || n,
         now() - n * interval '1 second' FROM generate_series(1, 100000) n`);
     await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
@@ -83,7 +82,7 @@ it('prints plans and p95 for six customer list shapes and a branch count over 10
         FROM generate_series(1, 100000) n WHERE n % 2000 = 0`);
     // M6 membership of B: 1-1 conversations on an account created at B (listed for B by the
     // channel_account_branches trigger) for n % 2 = 0; cancelled appointments at B for n % 100 = 1
-    // (no performer needed). primary_branch_id above is no longer read by the scope.
+    // (no performer needed).
     const account = await createChannelAccount(
       tx,
       { tenantId, branchId: B, kind: 'zalo_personal', createdBy: owner },

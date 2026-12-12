@@ -70,10 +70,17 @@ const allViewAudits = async () =>
       WHERE action = 'customer.clinical_viewed'`)
   )[0]!.n;
 
-async function freshCustomer(branchId = w.B) {
+async function freshCustomer(branchId?: string) {
   const id = uuidv7();
-  await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-    VALUES (${id}::uuid, ${w.ta}::uuid, ${branchId}::uuid, 'manual', 'Khach da lieu')`);
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${id}::uuid, ${w.ta}::uuid, 'manual', 'Khach da lieu')`);
+    if (branchId !== undefined)
+      await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        SELECT ${uuidv7()}, ${w.ta}, ${branchId}, a.id, ${id}, 'user', ${`thr-${uuidv7()}`}, 'open',
+          now(), now() FROM channel_accounts a WHERE a.branch_id = ${branchId} LIMIT 1`);
+  });
   return id;
 }
 /** A clinical_data consent (append-only) recorded by the owner at branch B. */

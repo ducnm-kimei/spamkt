@@ -173,8 +173,8 @@ async function addAppointmentData(
       VALUES (${serviceId},${tenant.tenantId},${`Matrix service ${serviceId}`},30)`);
     await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id)
       VALUES (${tenant.tenantId},${tenant.q1},${serviceId})`);
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${customerId},${tenant.tenantId},${tenant.q1},'manual','Private matrix customer')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${customerId},${tenant.tenantId},'manual','Private matrix customer')`);
     await tx.execute(sql`INSERT INTO appointments
       (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,status,source,created_by,
        starts_at,ends_at,blocked_until,proposed_starts_at,proposed_ends_at,proposed_expires_at)

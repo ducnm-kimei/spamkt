@@ -54,8 +54,8 @@ async function conversation(
   names.push(name);
   await withTenant(T, async (tx) => {
     if (!group) {
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, display_name, primary_branch_id,
-          source) VALUES (${customerId}, ${T}, ${name}, ${B}, 'zalo')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, display_name,
+          source) VALUES (${customerId}, ${T}, ${name}, 'zalo')`);
     }
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)

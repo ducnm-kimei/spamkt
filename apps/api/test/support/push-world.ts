@@ -87,8 +87,8 @@ export async function addThread(
 ): Promise<{ conversationId: string; customerId: string }> {
   const [customerId, conversationId] = [uuidv7(), uuidv7()];
   await withTenant(t.tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
-        display_name) VALUES (${customerId}, ${t.tenantId}, ${t.q1}, 'zalo',
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source,
+        display_name) VALUES (${customerId}, ${t.tenantId}, 'zalo',
         ${options.name ?? 'Khach thu push'})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)

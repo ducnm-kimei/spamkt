@@ -35,14 +35,9 @@ async function customer(key: Key = 'owner', branch = w.B, fullName = `Trung ${le
   const reply = await request(w, key, 'POST', '/customers', { fullName });
   expect(reply.status, reply.text).toBe(201);
   const id = customerDetailSchema.parse(json(reply.text)).id;
-  // S15-06e: POST /customers stores no primary branch (ADR 0003 M19); the fixture places the
-  // customer at `branch` so branch-scoped viewers (editB) reach it as before.
-  // M6: a branch-scoped viewer reaches a customer only through branch membership (a 1-1
-  // conversation on an account of the branch), so the fixture gives the customer one too.
+  // M6: a branch-scoped viewer reaches a customer through a 1-1 conversation on an account
+  // listed for the branch.
   await withTenant(w.ta, async (tx) => {
-    await tx.execute(
-      sql`UPDATE customers SET primary_branch_id = ${branch}::uuid WHERE id = ${id}`,
-    );
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       SELECT ${uuidv7()}, ${w.ta}, ${branch}, a.id, ${id}, 'user', ${`thr-${uuidv7()}`}, 'open',
@@ -208,7 +203,6 @@ it('the same Zalo uid on two accounts is no pair (Q-07)', async () => {
       [z1, z2].map((id) => ({
         id,
         tenantId: w.ta,
-        primaryBranchId: w.B,
         source: 'zalo' as const,
       })),
     );
@@ -256,16 +250,11 @@ it('phones always masked, names masked without customer.phone.full, no blind ind
   for (const form of [inName, `913${rest}`]) expect(viewAll.text).not.toContain(form);
 });
 
-it('lists both sides without primaryBranch (S15-07a, ADR 0003 M19)', async () => {
+it('lists both customer profiles (S15-07a, ADR 0003 M19)', async () => {
   const [holder, claimer] = [await customer(), await customer()];
   await claimOn(claimer, (await phoneOn(holder)).value);
-  // Exercise both nullable and legacy branch values until the column is removed.
-  await withTenant(w.ta, (tx) =>
-    tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${holder}`),
-  );
   const [item] = await list('owner', `?customerId=${holder}`);
   expect(item?.customers.map((c) => c.id).sort()).toEqual([holder, claimer].sort());
-  for (const side of item!.customers) expect(side).not.toHaveProperty('primaryBranch');
 });
 
 it('logs no name, phone or Zalo uid', () => {

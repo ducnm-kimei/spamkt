@@ -99,7 +99,6 @@ async function addConversations(w: World, specs: ConvSpec[]) {
         await tx.insert(customers).values({
           id: customerId,
           tenantId: w.tenantId,
-          primaryBranchId: branchId,
           source: 'zalo',
           displayName: s.name ?? null,
         });
@@ -488,10 +487,6 @@ describe('phone flag and detail', () => {
       phone: null,
       phoneFull: false,
     });
-    for (const row of [d, group]) {
-      expect(row).not.toHaveProperty('customerPrimaryBranchId');
-      expect(row).not.toHaveProperty('customerPrimaryBranchName');
-    }
   });
 
   it.each(['without a branch', 'merged'] as const)(
@@ -501,14 +496,12 @@ describe('phone flag and detail', () => {
       const rollback = new Error('rollback');
       await expect(
         withTenant(A.tenantId, async (tx) => {
-          await tx
-            .update(customers)
-            .set(
-              state === 'merged'
-                ? { mergedIntoId: c.c2.customerId!, mergedAt: new Date() }
-                : { primaryBranchId: null },
-            )
-            .where(sql`${customers.id} = ${c.c1.customerId}`);
+          // S15-07: every fixture customer is already without a branch; only `merged` changes it.
+          if (state === 'merged')
+            await tx
+              .update(customers)
+              .set({ mergedIntoId: c.c2.customerId!, mergedAt: new Date() })
+              .where(sql`${customers.id} = ${c.c1.customerId}`);
           const detail = await findConversationDetail(tx, owner, undefined, c.c1.id, undefined);
           expect(detail).toMatchObject({
             id: c.c1.id,
@@ -517,8 +510,6 @@ describe('phone flag and detail', () => {
             branchId: A.q1,
             branchName: `Branch ${A.q1}`,
           });
-          expect(detail).not.toHaveProperty('customerPrimaryBranchId');
-          expect(detail).not.toHaveProperty('customerPrimaryBranchName');
           throw rollback;
         }),
       ).rejects.toBe(rollback);
@@ -545,9 +536,9 @@ describe('phone flag and detail', () => {
     await expect(
       withTenant(A.tenantId, async (tx) => {
         const merged = uuidv7();
-        await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, source,
             merged_into_id, merged_at)
-          VALUES (${merged}, ${A.tenantId}, ${A.q1}, 'manual', ${c.c1.customerId}, now())`);
+          VALUES (${merged}, ${A.tenantId}, 'manual', ${c.c1.customerId}, now())`);
         expect(await flag(tx)).toBe(false);
         await tx.execute(optOut(merged));
         expect(await flag(tx)).toBe(true);

@@ -76,8 +76,8 @@ async function fixture() {
       if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
       accounts.push(account.id);
       const customerId = uuidv7();
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, full_name, source)
-        VALUES (${customerId}, ${tenantId}, ${branchId}, 'Private Customer Marker', 'zalo')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, full_name, source)
+        VALUES (${customerId}, ${tenantId}, 'Private Customer Marker', 'zalo')`);
       for (const seconds of [...secondsList, 0]) {
         const id = uuidv7();
         await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
