@@ -57,7 +57,8 @@
       "scripts/workflow-stable/oc-backend.sh": "deny",
       "scripts/workflow-stable/opencode.sh": "deny",
       "scripts/cook2-runner.sh": "deny",
-      "scripts/cook2-lanes.sh": "deny"
+      "scripts/cook2-lanes.sh": "deny",
+      "scripts/wfcoc/*": "deny"
     }
   },
   "agent": {

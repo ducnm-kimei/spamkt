@@ -1,0 +1,58 @@
+---
+name: wfcoc
+description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek Flash (OpenCode) nhưng mỗi vai do router tất định scripts/wfcoc/router.py chọn model và backend, tự chuyển provider khi hết hạn mức. Brainstorm/lập kế hoạch/review dùng Claude Sonnet hoặc GLM 5.3 (Opus cho brainstorm phức tạp, review R3, reviewer ghim); code dùng DeepSeek Flash cho giao diện và logic low/medium, Sonnet cho logic high, Opus chỉ từ vòng sửa thứ 2. Dùng khi user gõ /wfcoc <sprint|task-id>, `make wfcoc T=...`, hoặc runner scripts/cook2-runner.sh chạy với WFC_FLOW=1.
+---
+
+# wfcoc: điều phối rẻ, model theo vai
+
+wfcoc là biến thể của `workflow-stable`: **cùng** runner/leader/lane/cổng/merge, nhưng **khác ai làm vai nào và model nào**. Tài liệu chuẩn: `docs/plan/workflow/wfcoc.md`. Luật chung (bất biến, tenant-data, zalo-channel, definition-of-done, engineering-rules, `workflow-stable/SKILL.md`) vẫn thắng; skill này chỉ ghi phần khác.
+
+## Chạy
+
+```
+make wfcoc    T=S6|S6-11 [MERGE=owner]     # chạy foreground (make wfcoc-bg để tách terminal)
+make wfcoc-status T=S6
+make wfcoc-test                             # test router/dispatch/wrapper, host python3
+```
+
+- Maker ghi `.cook2/<target>/flow=wfcoc`; chạy lại không kèm biến vẫn là wfcoc. Trả target về workflow-stable: `WFC_FLOW=0 make wf T=<target>` (xoá `flow`, `orchestrator`, `implementer`, `oc-model` do wfcoc đặt rồi ép Claude). `rm .cook2/<target>/flow` một mình không đủ vì còn marker OpenCode.
+- Runner dùng backend OpenCode cho **phiên điều phối** (DeepSeek Flash, lấy từ `models.json` qua `oc-backend.sh`; không qua `router.py` và không tự đổi model khi hết hạn mức) như `workflow-stable-ocfull`, nhưng không giao brainstorm/plan/review cho agent OpenCode: phiên điều phối gọi helper trong `scripts/wfcoc/`.
+- Một target không chạy song song hai luồng khác nhau; khóa runner như cũ.
+
+## Policy model (scripts/wfcoc/policy.json)
+
+Router chọn **tất định** từ độ phức tạp, vùng file và vòng sửa; không để LLM tự chọn model.
+
+| Vai | Mặc định | Dự phòng khi hết hạn mức |
+| --- | --- | --- |
+| Điều phối / leader | `opencode-go/deepseek-v4.1-flash` | `glm-5.3` |
+| Brainstorm low/medium | `claude/sonnet` | `opencode-go/glm-5.3` |
+| Brainstorm high | `claude/opus` | `opencode-go/glm-5.3` |
+| Planning | `claude/sonnet` | `opencode-go/glm-5.3` |
+| Code UI (mọi độ phức tạp) | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` |
+| Code logic low/medium | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` |
+| Code logic high | `claude/sonnet` | `opencode-go/glm-5.3` |
+| Code từ vòng sửa thứ 2 | `claude/opus`, **không hạ** | — (owner quyết) |
+| Review R0–R2 | `claude/sonnet` | `opencode-go/glm-5.3` |
+| Review R3 | `claude/opus`, **không hạ** | — (owner quyết) |
+| Reviewer ghim tenant/zalo/security | `claude/opus`, **không hạ** | — (owner quyết) |
+
+- Vùng file: có bất kỳ đường dẫn logic (`apps/api/`, `apps/zalo-gateway/`, `db/migrations/`, `.sql`, …) → `logic` (an toàn, không hạ model); chỉ UI (`apps/web/`, `packages/ui/`, `.tsx`, `.css`, …) → `ui`; không rõ → `logic`. Khớp theo biên thư mục (`apps/web` không khớp `apps/webhook`).
+- Code Opus **chỉ từ vòng sửa thứ 2** (`code_escalate_opus_from_fix_round: 2`); R3 **không** tự nâng Opus (chủ dự án chốt 12/12/2026, khác `models.json`, có chủ đích). `--risk` vẫn truyền nhưng không đổi model code.
+- Ngân sách Claude theo độ phức tạp (low $4/30', medium $10/45', high $25/45'); vòng sửa giảm nửa ngân sách, effort tối đa `medium`. OpenCode tính theo gói OpenCode Go, không đặt USD.
+- Override của chủ dự án: `WFC_PROVIDER`, `WFC_MODEL`, `WFC_EFFORT`, `WFC_BUDGET_USD`, `WFC_TIMEOUT` (ghim một lượt, bỏ dự phòng). Không dùng `fable`.
+
+## Helper
+
+- `scripts/wfcoc/router.py` — `resolve`/`order`/`area`, nguồn duy nhất của quyết định model. Sai input → exit 2, không âm thầm chọn model khác.
+- `scripts/wfcoc/dispatch.sh <role> --prompt-file F [--log F] [--complexity …] [--risk …] [--area …] [--fix-round …] [--artifacts DIR]` — chạy một vai bằng `claude -p` hoặc `opencode.sh exec`; hết hạn mức thì sang ứng viên kế tiếp, trừ vai `never_downgrade` (exit 3 → hỏi chủ dự án). Chỉ quota/429 mới fallback; lỗi khác trả nguyên mã. `--artifacts DIR`: OpenCode không ghi được `.cook2` trong sandbox, nên model ghi ra `.wfcoc/out-*` rồi dispatch chỉ chép `brainstorm.md`, `plan.md`, `prompt-*.md` (từ chối symlink/không đè control file). Review chạy trong **worktree tạm tách biệt** ở HEAD: sửa/commit ở đó bị vứt, không đụng cây thật.
+- `scripts/wfcoc/phase-wfcoc.sh <task> <code> <branch> [base]` — chọn model code theo độ phức tạp + vùng + rủi ro + vòng sửa rồi gọi `workflow-stable/phase.sh` với env tương ứng; giữ nguyên nhánh/verify/vòng tự sửa. `--plan` in thứ tự model sẽ dùng. Fallback thì tiếp tục trên cây hiện tại (`COOK2_RESUME_KIND=continue`), không làm lại từ đầu.
+- Phiên điều phối đọc `scripts/wfcoc/orchestrator-addendum.md` (runner tự ghép sau `opencode-orchestrator.md`): brainstorm/plan/review gọi `dispatch.sh`, code gọi `phase-wfcoc.sh`, reviewer ghim vẫn Opus và ngữ cảnh riêng.
+
+## Không đổi
+
+Leader/lane, `leader-tick.sh`, `cook2-lanes.sh`, cổng task/cổng sprint, `finish.sh`/`merge-pr.sh`, `COOK_RESULT`, handoff, ngân sách 100 lượt OpenCode: y như `workflow-stable`. Mọi merge vẫn qua cổng script; chỉ chủ dự án merge `dev` → `main`.
+
+## Kiểm chứng
+
+`make wfcoc-test` (router 20 test, dispatch 11 test fake CLI, wrapper 5 test). Thêm vào `make hooks-test`. Chưa chạy end-to-end thật (cần OpenCode Go + Claude login + Docker): xem mục "Giới hạn" trong `docs/plan/workflow/wfcoc.md`.

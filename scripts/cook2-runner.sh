@@ -91,7 +91,7 @@ if [ ! -d "$WT" ]; then
 fi
 # Copy the workflow-stable skill and scripts when origin/dev does not have them yet (never overwrite). The copies stay
 # untracked and are excluded, so a phase commit never picks them up.
-for f in .claude/skills/workflow-stable scripts/workflow-stable scripts/cook2-runner.sh scripts/cook2-progress.sh \
+for f in .claude/skills/workflow-stable .claude/skills/wfcoc scripts/workflow-stable scripts/wfcoc scripts/cook2-runner.sh scripts/cook2-progress.sh \
          scripts/cook2-lib.sh scripts/cook2-lanes.sh scripts/cook2-lane-close.sh scripts/cook2-account.sh \
          scripts/workflow-stable/finished.sh scripts/workflow-stable/mark-done.sh scripts/workflow-stable/record-done.sh \
          scripts/workflow-stable/leader-tick.sh scripts/workflow-stable/sprint-board.sh scripts/workflow-stable/restart-runner.sh; do
@@ -178,6 +178,24 @@ else
   ORCH=$(cat "$ORCH_FILE" 2>/dev/null || echo claude)
 fi
 if [ "$ORCH" = opencode ]; then IMPL=opencode; [ -n "${COOK2_ORCH:-}" ] && IMPL_WRITE=1; fi
+# wfcoc flow (owner 12/12/2026): a DeepSeek-Flash OpenCode coordinator dispatches every role through scripts/wfcoc/
+# (router.py picks the model, dispatch.sh/phase-wfcoc.sh run it). The marker .cook2/<target>/flow=wfcoc keeps it sticky;
+# WFC_FLOW=0 clears it (and the OpenCode markers it set) so the target returns to workflow-stable.
+if [ "${WFC_FLOW:-}" = 0 ]; then
+  if [ "$(cat ".cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; then
+    rm -f ".cook2/$TARGET/orchestrator" ".cook2/$TARGET/implementer" ".cook2/$TARGET/oc-model" ".cook2/$TARGET/fallback"
+  fi
+  rm -f ".cook2/$TARGET/flow"; WFC_FLOW=""
+fi
+case "$(cat ".cook2/$TARGET/flow" 2>/dev/null)" in wfcoc) WFC_FLOW=1 ;; esac
+WFC_PROMPT=""
+if [ -n "${WFC_FLOW:-}" ]; then
+  WFC_FLOW=1; ORCH=opencode; IMPL=opencode; ORCH_WRITE=1; IMPL_WRITE=1; FLOW="/wfcoc"
+  WFC_PROMPT="$SRC/scripts/wfcoc/orchestrator-addendum.md"
+  [ -r "$WFC_PROMPT" ] && [ -r "$SRC/scripts/wfcoc/router.py" ] \
+    || { echo "cook2-runner: wfcoc needs $SRC/scripts/wfcoc/{router.py,orchestrator-addendum.md}; not readable" >&2; exit 2; }
+  mkdir -p ".cook2/$TARGET" && printf 'wfcoc\n' > ".cook2/$TARGET/flow"
+fi
 if [ "$IMPL" = opencode ] || [ "$ORCH" = opencode ]; then
   bash "$SRC/scripts/workflow-stable/opencode.sh" --check >&2 || { echo "cook2-runner: the opencode implementer cannot start (see above)" >&2; exit 2; }
 fi
@@ -307,7 +325,14 @@ start_session() { # no args
   prompt="$prompt$FILL_HINT$(prep_hint)${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
   orch_refresh
   if [ "$ORCH" = opencode ]; then
-    oc_start "$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md") ${prompt#"$FLOW "}$(oc_budget_note)" || { log "không khởi động được phiên OpenCode"; return 1; }
+    local orch_prompt
+    orch_prompt=$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md")
+    if [ -n "${WFC_PROMPT:-}" ] && [ -r "$WFC_PROMPT" ]; then
+      orch_prompt="$orch_prompt
+
+$(cat "$WFC_PROMPT")"
+    fi
+    oc_start "$orch_prompt ${prompt#"$FLOW "}$(oc_budget_note)" || { log "không khởi động được phiên OpenCode"; return 1; }
     printf '0/%s\n' "$OC_MAX_CALLS" > "$DIR/oc-calls"
     log "phiên OpenCode $SHORT: $prompt"; STARTED=$(date +%s); return 0
   fi
