@@ -33,7 +33,7 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 
 ## Tra hồ sơ (S15-09, ADR 0003 M14, M17, M18)
 
-- UID mới vào → ingest chèn `zalo_profile_lookups` `pending` cùng transaction tạo định danh `zalo_uid` (không gọi mạng trong ingest; tra inline chỉ khi `ZALO_PROFILE_INLINE_WAIT_MS` > 0).
+- UID mới vào → ingest chèn `zalo_profile_lookups` `pending` cùng transaction tạo định danh `zalo_uid` (không gọi mạng trong ingest; tra inline mặc định tắt: `ZALO_PROFILE_INLINE_WAIT_MS` mặc định 0, chỉ bật khi đặt > 0; hồ sơ tạm theo UID rồi tra lại bền).
 - Worker `channel.profile_sweep` (`profile-sweep.ts`) hỏi gateway `getUserInfo` qua Redis + IPC (`profile-server.ts`), lane `profile` ≤ 20 lượt/giờ/tài khoản (cấu hình chỉ siết), chờ ≤ 10 s; lỗi thì backoff, 10 lần → `failed`.
 - SĐT trả về chuẩn hóa E.164 trong gateway (`zaloPhoneToE164`), sai dạng → `invalid_phone`; liên kết qua `linkZaloPhone` theo thứ tự khóa M17: gắn UID vào khách đang giữ SĐT, thêm SĐT cho khách của UID, hoặc ghi `customer_identity_conflicts` (không tự gộp).
 - Không log/in SĐT; sự kiện chỉ mang outcome. Smoke: `make smoke-zalo` bước `profile` (mã 18) ghi `profiles.json` SĐT giả cho UID của tin vào. S15-14 thêm nhánh `globalId` (g).
