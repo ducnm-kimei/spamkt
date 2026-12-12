@@ -21,7 +21,7 @@ import { Queue } from 'bullmq';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { findLinkByDigest } from '../../src/modules/booking/public/public-booking.repository.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
@@ -45,7 +45,6 @@ import {
   relayBatch,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { relayJobId } from '../../src/platform/outbox/relay.js';
 import { enqueue, type JobRunner, verifyAccount } from '../../src/platform/queue/index.js';
 import {
   createWorker,
@@ -107,24 +106,42 @@ async function drain(): Promise<void> {
     if (claimed === 0) return;
   }
 }
-async function stopWorker(): Promise<void> {
+// A test that outlives its timeout keeps running; `epoch` ends its worker starts at the next
+// afterEach so it cannot start a worker (and send commands) inside a later test.
+let epoch = 0;
+let closing: Promise<void> = Promise.resolve();
+function stopWorker(): Promise<void> {
   const current = app;
   app = undefined;
-  if (!current) return;
-  await current.close();
-  openDatabase();
-  openOutboxRelay();
+  // Chain on the close in flight: a second caller waits for the teardown instead of racing it.
+  closing = closing.then(async () => {
+    if (!current) return;
+    await current.close();
+    openDatabase();
+    openOutboxRelay();
+  });
+  return closing;
 }
 async function startSendWorker() {
+  const mine = epoch;
   await stopWorker();
-  app = await createWorker(config, createLogger('debug', destination), {
+  const created = await createWorker(config, createLogger('debug', destination), {
     ingest: false,
     registrations: [],
     send: { limits: {}, timing: TIMING },
     relay: { idleMs: 50, backoffMs: [50, 200] },
     destination,
   });
-  await startWorker(app);
+  app = created;
+  if (mine !== epoch) {
+    await stopWorker();
+    throw new Error('the test ended before its worker started');
+  }
+  await startWorker(created);
+  if (mine !== epoch) {
+    await stopWorker();
+    throw new Error('the test ended while its worker started');
+  }
 }
 
 beforeAll(async () => {
@@ -148,6 +165,7 @@ beforeEach(async () => {
   await redis.del(...limiterKeys(w.accA));
 });
 afterEach(async () => {
+  epoch += 1;
   await stopWorker();
   for (const gateway of gateways.splice(0)) await gateway.stop();
   await redis.del(...limiterKeys(w.accA), zaloSendCommandKey(w.accA));
@@ -905,7 +923,7 @@ it('a queued staff message reaches the real worker gateway before three continuo
   ownKeys(w.accA, manualExt);
   const staffText = `staff-${uuidv7()}`;
   secrets.push(staffText);
-  const { row: manual } = await withTenant(w.tenant, (tx) =>
+  await withTenant(w.tenant, (tx) =>
     queueOutboundMessage(
       tx,
       access,
@@ -933,29 +951,21 @@ it('a queued staff message reaches the real worker gateway before three continuo
         ref,
       );
   });
-  const [s, us] = await redis.time();
-  const redisNow = Number(s) * 1000 + Math.floor(Number(us) / 1000);
-  await redis.set(rateKey(w.accA, 'next'), redisNow + 60 * MIN, 'PX', 60 * MIN);
   const queue = new Queue(sendQueueName(w.accA), {
     connection: redisOptions(config.redis),
     prefix: QUEUE_PREFIX,
   });
   try {
+    // Hold the queue so no worker takes a job until all four are in it; the staff message must
+    // then win by priority, not by the order the relay happened to publish them.
+    await queue.pause();
     await startSendWorker();
-    const eventId = (
-      await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM outbox_events
-        WHERE event_type = 'queue.job' AND payload->'data'->>'messageId' = ${manual.message.id}`)
-    )[0]!.id;
-    await vi.waitFor(
-      async () =>
-        expect(await queue.getJob(relayJobId({ tenantId: w.tenant, id: eventId }))).toBeDefined(),
-      { timeout: LONG, interval: 200 },
-    );
+    await eventually(async () => {
+      const counts = await queue.getJobCounts('waiting', 'prioritized', 'delayed');
+      expect(Object.values(counts).reduce((sum, n) => sum + n, 0)).toBe(4);
+    });
     expect(gw.commands).toHaveLength(0);
-    await stopWorker();
-    await redis.del(...limiterKeys(w.accA));
-    await queue.removeRateLimitKey();
-    await startSendWorker();
+    await queue.resume();
     await eventually(() => expect(gw.commands.length).toBeGreaterThanOrEqual(1));
     expect(gw.commands[0]!.command).toMatchObject({
       externalMessageId: manualExt,
@@ -963,6 +973,8 @@ it('a queued staff message reaches the real worker gateway before three continuo
     });
     await stopWorker();
   } finally {
+    await stopWorker();
+    await queue.resume().catch(() => undefined);
     await queue.obliterate({ force: true }).catch(() => undefined);
     await queue.close();
     await redis.srem(SEND_QUEUES_KEY, sendQueueName(w.accA));
