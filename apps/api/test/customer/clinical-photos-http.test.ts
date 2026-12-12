@@ -141,8 +141,8 @@ const allClinicalAudits = async () =>
 
 async function freshCustomer() {
   const id = uuidv7();
-  await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-    VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Khach anh')`);
+  await inTenant(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+    VALUES (${id}::uuid, ${w.ta}::uuid, 'manual', 'Khach anh')`);
   return id;
 }
 const consent = (customerId: string, status: 'granted' | 'withdrawn') =>

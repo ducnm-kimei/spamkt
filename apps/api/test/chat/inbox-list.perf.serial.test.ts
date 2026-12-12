@@ -103,9 +103,8 @@ describe('inbox list over 10,000 conversations (serial container benchmark)', ()
         const made = await createChannelAccount(tx, { ...input, createdBy: owner }, 1);
         if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
       }
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-        SELECT md5(${tenantId}::text || ':' || n)::uuid, ${tenantId},
-          CASE WHEN n % 2 = 0 THEN ${q1}::uuid ELSE ${q2}::uuid END, 'zalo'
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        SELECT md5(${tenantId}::text || ':' || n)::uuid, ${tenantId}, 'zalo'
         FROM generate_series(1, ${COUNT}::int) AS n`);
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, channel_account_id, branch_id,
           thread_type, thread_id, customer_id, status_at, last_message_at)

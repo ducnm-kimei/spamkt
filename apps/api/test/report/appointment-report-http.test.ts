@@ -86,8 +86,8 @@ async function fixture() {
     await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
       VALUES (${tenantId},${a},${manager!.userId})`);
     for (const [i, id] of customers.entries()) {
-      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-        VALUES (${id},${tenantId},${a},'manual',${`${MARKERS[0]} ${i}`})`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+        VALUES (${id},${tenantId},'manual',${`${MARKERS[0]} ${i}`})`);
     }
   });
   let seq = 0;
@@ -312,10 +312,10 @@ describe('appointment report HTTP', () => {
     const at = (h: number) => new Date(localDateTimeToUtcMs(day, h * 60, ZONE)).toISOString();
     const [target, source] = [uuidv7(), uuidv7()];
     await withTenant(f.tenantId, async (tx) => {
-      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-        VALUES (${target},${f.tenantId},${f.a},'manual','Merge target')`);
-      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name,merged_into_id,merged_at)
-        VALUES (${source},${f.tenantId},${f.a},'manual','Merge source',${target},now())`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+        VALUES (${target},${f.tenantId},'manual','Merge target')`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name,merged_into_id,merged_at)
+        VALUES (${source},${f.tenantId},'manual','Merge source',${target},now())`);
     });
     await f.appointment(f.a, f.p1.userId, 'completed', source, at(9));
     await f.appointment(f.a, f.p1.userId, 'completed', target, at(10));

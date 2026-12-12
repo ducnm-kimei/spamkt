@@ -52,9 +52,7 @@ async function fixture() {
       { id: userId, tenantId, fullName: 'Staff', email: 'staff@spa.vn' },
       { id: otherUserId, tenantId, fullName: 'Other', email: 'other@spa.vn' },
     ]);
-    await tx
-      .insert(customers)
-      .values({ id: customerId, tenantId, primaryBranchId: branchId, source: 'manual' });
+    await tx.insert(customers).values({ id: customerId, tenantId, source: 'manual' });
     await tx
       .insert(services)
       .values({ id: serviceId, tenantId, name: 'Massage', durationMinutes: 60 });

@@ -141,9 +141,9 @@ describe('inventory auto-deduction', () => {
         [w.tc, branch, w.actors.ownerC.userId],
       );
       await client.query(
-        `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-        VALUES ($1, $2, $3, 'manual', 'No inventory')`,
-        [customer, w.tc, branch],
+        `INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES ($1, $2, 'manual', 'No inventory')`,
+        [customer, w.tc],
       );
       await client.query(
         `INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,

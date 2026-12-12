@@ -38,8 +38,8 @@ async function fixture(threadType = 'user', removed = false) {
       100,
     );
     if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${customerId}, ${tenantId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at,
         awaiting_reply_since)

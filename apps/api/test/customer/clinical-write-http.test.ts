@@ -87,10 +87,10 @@ const clinicalRows = async () =>
       + (SELECT count(*) FROM customer_clinical_profiles) AS n`)
   )[0]!.n;
 
-async function freshCustomer(branchId = w.B) {
+async function freshCustomer() {
   const id = uuidv7();
-  await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-    VALUES (${id}::uuid, ${w.ta}::uuid, ${branchId}::uuid, 'manual', 'Khach ghi da lieu')`);
+  await inTenant(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+    VALUES (${id}::uuid, ${w.ta}::uuid, 'manual', 'Khach ghi da lieu')`);
   return id;
 }
 const consent = (customerId: string, status: 'granted' | 'withdrawn') =>

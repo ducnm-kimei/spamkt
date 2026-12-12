@@ -144,16 +144,16 @@ beforeAll(async () => {
       { id: a2, tenantId: ta, name: 'A2' },
     ]);
     await seedSystemRoles(tx, ta);
-    for (const [id, name, branch] of [
-      [customerK, 'Khach K', a1],
-      [other, 'Khach khac', a2],
+    for (const [id, name] of [
+      [customerK, 'Khach K'],
+      [other, 'Khach khac'],
     ] as const) {
       await tx.execute(
-        sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${id}, ${ta}, ${branch}, 'manual', ${name})`,
+        sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${id}, ${ta}, 'manual', ${name})`,
       );
     }
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, merged_into_id, merged_at) VALUES (${merged}, ${ta}, ${a1}, 'manual', 'Khach M', ${customerK}, now())`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name, merged_into_id, merged_at) VALUES (${merged}, ${ta}, 'manual', 'Khach M', ${customerK}, now())`,
     );
   });
   await withTenant(tb, async (tx) => {
@@ -166,7 +166,7 @@ beforeAll(async () => {
       branchId: null,
     });
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${customerB}, ${tb}, ${bBranch}, 'manual', 'Khach B')`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${customerB}, ${tb}, 'manual', 'Khach B')`,
     );
   });
   const creator = actors.plain.userId;

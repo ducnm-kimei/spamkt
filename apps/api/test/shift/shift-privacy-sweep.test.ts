@@ -153,8 +153,8 @@ async function world(tag: string): Promise<World> {
       VALUES (${w.service}::uuid, ${tenant}::uuid, 'Treatment', 30)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
       VALUES (${tenant}::uuid, ${w.branch}::uuid, ${w.service}::uuid)`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${w.customer}::uuid, ${tenant}::uuid, ${w.branch}::uuid, 'manual', ${CUSTOMER_NAME})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${w.customer}::uuid, ${tenant}::uuid, 'manual', ${CUSTOMER_NAME})`);
   });
   const created = await call(w, 'owner', 'POST', `/branches/${w.branch}/shift-templates`, {
     name: `Afternoon ${uuid()}`,

@@ -245,8 +245,8 @@ export async function addConversation(t: TenantWorld): Promise<string> {
     );
     const branchId = rows[0]?.branchId;
     if (branchId === undefined) throw new Error('FIXTURE_ACCOUNT_MISSING');
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customerId}, ${t.tenantId}, ${branchId}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${customerId}, ${t.tenantId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${id}, ${t.tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',
@@ -259,14 +259,15 @@ export async function addConversation(t: TenantWorld): Promise<string> {
   return id;
 }
 
-/** S3-10b: a fresh customer whose primary branch is a fresh branch, so only chain-wide (`all`)
- * customer scopes reach it. Explicit SQL as spa_app; returns its id. */
+/** S3-10b: a fresh customer of no branch (no appointment, no conversation: ADR 0003 M6), so only
+ * chain-wide (`all`) customer scopes reach it. A fresh branch is still added, as before S15-07.
+ * Explicit SQL as spa_app; returns its id. */
 export async function addCustomer(t: TenantWorld): Promise<string> {
-  const branchId = await addBranch(t);
+  await addBranch(t);
   const id = uuidv7();
   await withTenant(t.tenantId, (tx) =>
-    tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${id}, ${t.tenantId}, ${branchId}, 'manual')`),
+    tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${id}, ${t.tenantId}, 'manual')`),
   );
   return id;
 }

@@ -285,7 +285,6 @@ describe('loadCustomerExport authorization', () => {
             customerIds.map<CustomerFixtureInsert>((id, index) => ({
               id,
               tenantId: context.tenantId,
-              primaryBranchId: context.branchIds[index < 3 ? 0 : 1]!,
               source: 'manual',
               displayName: `Scoped customer ${index}`,
               createdAt: sql`date_trunc('milliseconds', now())`,
@@ -388,7 +387,6 @@ describe('loadCustomerExport authorization', () => {
           Object.entries(ids).map(([name, id]): CustomerFixtureInsert => ({
             id,
             tenantId: context.tenantId,
-            primaryBranchId: name === 'branch' ? context.branchIds[1]! : context.branchIds[0]!,
             source: name === 'source' ? 'booking' : 'manual',
             fullName: name === 'matched' ? '=HYPERLINK("https://example.test","Lan")' : name,
             tier: name === 'tier' ? 'new' : 'vip',
@@ -441,7 +439,6 @@ describe('loadCustomerExport authorization', () => {
       await tx.insert(customers).values({
         id: lateCustomerId,
         tenantId: fixture.tenantId,
-        primaryBranchId: fixture.branchIds[0]!,
         source: 'manual',
         fullName: 'After snapshot',
         tier: 'vip',
@@ -518,7 +515,6 @@ describe('loadCustomerExport authorization', () => {
         {
           id: beforeId,
           tenantId: fixture.tenantId,
-          primaryBranchId: fixture.branchIds[0]!,
           source: 'manual',
           displayName: 'One microsecond before cutoff',
           createdAt: sql`timestamptz '2026-11-27 21:38:33.337019+00'`,
@@ -526,7 +522,6 @@ describe('loadCustomerExport authorization', () => {
         {
           id: equalId,
           tenantId: fixture.tenantId,
-          primaryBranchId: fixture.branchIds[0]!,
           source: 'manual',
           displayName: 'Exactly at cutoff',
           createdAt: sql`timestamptz '2026-11-27 21:38:33.337020+00'`,
@@ -534,7 +529,6 @@ describe('loadCustomerExport authorization', () => {
         {
           id: afterId,
           tenantId: fixture.tenantId,
-          primaryBranchId: fixture.branchIds[0]!,
           source: 'manual',
           displayName: 'One microsecond after cutoff',
           createdAt: sql`timestamptz '2026-11-27 21:38:33.337021+00'`,
@@ -582,7 +576,6 @@ describe('loadCustomerExport authorization', () => {
       await tx.insert(customers).values({
         id: customerId,
         tenantId: fixture.tenantId,
-        primaryBranchId: fixture.branchIds[0]!,
         source: 'manual',
         displayName: 'Customer from before the cutoff day',
         createdAt: sql`timestamptz '2026-11-26 21:38:33.123456+00'`,
@@ -605,7 +598,7 @@ describe('loadCustomerExport authorization', () => {
   });
 });
 
-// S15-06b, ADR 0003 M6: the export filters by branch membership, never by primary_branch_id.
+// S15-06b, ADR 0003 M6: the export filters by branch membership.
 describe('customer export M6 membership', () => {
   const scopesOf = async (tx: Tx, creatorId: string) => {
     const loaded = await loadEffectivePermissions(tx, creatorId);
@@ -616,8 +609,8 @@ describe('customer export M6 membership', () => {
     };
   };
 
-  it('custom view+export `branch` B exports members of B only, whatever their primary branch', async () => {
-    const [member, primaryOnly] = [uuidv7(), uuidv7()];
+  it('custom view+export `branch` B exports members of B only, excluding customers with no membership', async () => {
+    const [member, nonMember] = [uuidv7(), uuidv7()];
     const fixture = await createCustomerExportFixture({
       branchCount: 2,
       assignedBranchIndexes: [0],
@@ -628,17 +621,15 @@ describe('customer export M6 membership', () => {
           {
             id: member,
             tenantId: context.tenantId,
-            primaryBranchId: context.branchIds[1]!,
             source: 'manual',
             displayName: 'Member of B',
             createdAt: sql`date_trunc('milliseconds', now())`,
           } satisfies CustomerFixtureInsert,
           {
-            id: primaryOnly,
+            id: nonMember,
             tenantId: context.tenantId,
-            primaryBranchId: context.branchIds[0]!,
             source: 'manual',
-            displayName: 'Primary B only',
+            displayName: 'No branch membership',
             createdAt: sql`date_trunc('milliseconds', now())`,
           } satisfies CustomerFixtureInsert,
         ]);
@@ -664,13 +655,10 @@ describe('customer export M6 membership', () => {
         await tx.insert(customers).values({
           id: orphan,
           tenantId: context.tenantId,
-          primaryBranchId: context.branchIds[0]!,
           source: 'manual',
           displayName: 'No branch',
           createdAt: sql`date_trunc('milliseconds', now())`,
         } satisfies CustomerFixtureInsert);
-        // S15-06a: primary_branch_id is nullable; this customer belongs to no branch at all.
-        await tx.execute(sql`UPDATE customers SET primary_branch_id = NULL WHERE id = ${orphan}`);
       },
     });
     await withTenant(fixture.tenantId, async (tx) => {

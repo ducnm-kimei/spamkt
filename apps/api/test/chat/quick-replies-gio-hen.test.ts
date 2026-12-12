@@ -82,8 +82,8 @@ async function customer(mergedInto: string | null = null) {
   const id = uuid();
   await withTenant(f.tenant, (tx) =>
     tx.execute(sql`INSERT INTO customers
-      (id,tenant_id,primary_branch_id,source,merged_into_id,merged_at)
-      VALUES (${id},${f.tenant},${f.branch},'manual',${mergedInto},${mergedInto ? sql`now()` : null})`),
+      (id,tenant_id,source,merged_into_id,merged_at)
+      VALUES (${id},${f.tenant},'manual',${mergedInto},${mergedInto ? sql`now()` : null})`),
   );
   return id;
 }

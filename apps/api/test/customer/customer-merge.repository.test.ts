@@ -57,9 +57,7 @@ async function fixture() {
         .insert(users)
         .values({ id, tenantId, fullName: 'User', email: `${id}@example.test` });
     for (const id of [k, m, child, third])
-      await tx
-        .insert(customers)
-        .values({ id, tenantId, primaryBranchId: id === third ? c : b, source: 'manual' });
+      await tx.insert(customers).values({ id, tenantId, source: 'manual' });
     for (const [id, branchId] of [
       [account1, c],
       [account2, b],
@@ -420,8 +418,7 @@ it('matches only current phone claims in both directions and collects M6 branche
     );
     expect(await hasPhoneClaimBetween(tx, a.k, a.m)).toBe(false);
     // S15-06b (ADR 0003 M6): the fixture gives k a 1-1 conversation on account2 (branch b) and m
-    // one on account1 (branch c), and an appointment at b each, so the pair already spans {b, c};
-    // the primary branch (b) of k and m is never read.
+    // one on account1 (branch c), and an appointment at b each, so the pair already spans {b, c}.
     expect((await mergeBranchIds(tx, a.k, a.m)).sort()).toEqual([a.b, a.c].sort());
     const service = uuidv7();
     await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes,cleanup_minutes)

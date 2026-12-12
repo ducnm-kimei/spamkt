@@ -146,7 +146,6 @@ describe('POST /customers/:id/merge access', () => {
       expect(reply.status, reply.text).toBe(200);
       const detail = customerDetailSchema.parse(json(reply.text));
       expect(detail.id).toBe(k);
-      expect(detail).not.toHaveProperty('primaryBranch');
       expect(await mergedInto(m)).toBe(k);
       expect(await mergesOf(m)).toEqual([{ id: expect.any(String), kept: k }]);
     },
@@ -271,7 +270,6 @@ describe('POST /customers/:id/merge evidence and branches', () => {
         [z1, z2].map((id) => ({
           id,
           tenantId: w.ta,
-          primaryBranchId: w.B,
           source: 'zalo' as const,
         })),
       );

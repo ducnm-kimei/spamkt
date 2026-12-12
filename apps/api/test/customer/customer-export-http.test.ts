@@ -42,7 +42,7 @@ import { discover } from '../support/permission-driver.js';
 import {
   createCustomerExportFixture,
   exportMembersAt,
-  exportMembersAtPrimary,
+  exportMembersInBranch,
 } from './customer-export.fixture.js';
 import { codeOf, config, json, openSession, type Server } from '../support/session-http.js';
 import { send } from '../support/http.js';
@@ -387,7 +387,7 @@ describe('POST /customers/exports', () => {
     { q: 'private search' },
     { fullPhone: true },
     { fullPhone: false },
-    { fields: ['name', 'phone', 'primary_branch'] },
+    { fields: ['name', 'phone', 'branch_name'] },
     { format: 'csv' },
     { format: 'xlsx' },
     { cursor: 'private search' },
@@ -446,16 +446,16 @@ describe('POST /customers/exports', () => {
         assignedBranchIndexes: [0, 1],
         permissionScopes: { 'customer.view': view, 'customer.export': exportScope },
         beforeExport: async (tx, context) => {
+          const members = context.branchIds.map((branchId) => [uuidv7(), branchId] as const);
           await tx.insert(customers).values(
-            context.branchIds.map((branchId) => ({
-              id: uuidv7(),
+            members.map(([id]) => ({
+              id,
               tenantId: context.tenantId,
-              primaryBranchId: branchId,
               source: 'manual' as const,
             })),
           );
           // S15-06b (ADR 0003 M6): membership of each customer's branch.
-          await exportMembersAtPrimary(tx, context);
+          await exportMembersAt(tx, context, members);
         },
       });
       const status = await acceptedExport(actor);
@@ -539,7 +539,6 @@ describe('POST /customers/exports', () => {
           ids.map((id, i) => ({
             id,
             tenantId: context.tenantId,
-            primaryBranchId: context.branchIds[i === 7 ? 1 : 0]!,
             fullName: `Export filtered ${i}`,
             source: i === 2 ? ('booking' as const) : ('manual' as const),
             tier: i === 3 ? ('new' as const) : ('vip' as const),
@@ -569,7 +568,11 @@ describe('POST /customers/exports', () => {
             })),
         );
         // S15-06b (ADR 0003 M6): membership of each customer's branch.
-        await exportMembersAtPrimary(tx, context);
+        await exportMembersAt(
+          tx,
+          context,
+          ids.map((id, i) => [id, context.branchIds[i === 7 ? 1 : 0]!] as const),
+        );
         await tx.execute(
           sql`UPDATE customers SET merged_into_id=${ids[0]}, merged_at=now() WHERE id=${ids[8]}`,
         );
@@ -601,11 +604,11 @@ describe('POST /customers/exports', () => {
       createExport: false,
       beforeExport: async (tx, context) => {
         await tx.execute(sql`
-        INSERT INTO customers (id,tenant_id,primary_branch_id,source)
-        SELECT gen_random_uuid(),${context.tenantId}::uuid,${context.branchIds[0]}::uuid,'manual'
+        INSERT INTO customers (id,tenant_id,source)
+        SELECT gen_random_uuid(),${context.tenantId}::uuid,'manual'
         FROM generate_series(1,20001)`);
         // S15-06b (ADR 0003 M6): membership of the branch for all 20001 customers.
-        await exportMembersAtPrimary(tx, context);
+        await exportMembersInBranch(tx, context, context.branchIds[0]!);
       },
     });
     const before = await totals(fixture);
@@ -855,14 +858,13 @@ describe('GET /customers/exports/:id/download', () => {
         await tx.insert(customers).values({
           id: customerId,
           tenantId: context.tenantId,
-          primaryBranchId: context.branchIds[0]!,
           source: 'manual',
           fullName: literal,
           address: 'EXPORT_ADDRESS_MARKER',
           customFields: { private: 'EXPORT_NOTE_MARKER' },
         });
         // S15-06b (ADR 0003 M6): membership of the customer's branch.
-        await exportMembersAtPrimary(tx, context);
+        await exportMembersAt(tx, context, [[customerId, context.branchIds[0]!]]);
         await exportMembersAt(tx, context, [[customerId, context.branchIds[1]!]]);
         await tx.insert(customerIdentities).values({
           id: uuidv7(),

@@ -48,8 +48,8 @@ let ta: string;
 let tb: string;
 type Key = 'owner' | 'mgrB' | 'mgrC' | 'saleB' | 'ktvB' | 'custom' | 'ownerT2';
 let u: Record<Key, SignedIn>;
-// cB: branch B, customer of B (saleB assigned); cB2: branch B, customer of C; cB3: branch B;
-// cC: branch C; cT2: tenant B.
+// cB: branch B, customer of B (saleB assigned); cB2: branch B, a customer of no other branch;
+// cB3: branch B; cC: branch C; cT2: tenant B.
 let cv: Record<'cB' | 'cB2' | 'cB3' | 'cC' | 'cT2', string>;
 let m: Record<
   | 'recalled'
@@ -79,17 +79,12 @@ async function account(tenantId: string, branchId: string, userId: string) {
   if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
   return made.id;
 }
-/** A 1-1 conversation of a new customer whose primary branch is `customerBranchId`. */
-async function conversation(
-  tenantId: string,
-  branchId: string,
-  accountId: string,
-  customerBranchId = branchId,
-) {
+/** A 1-1 conversation of a new customer. */
+async function conversation(tenantId: string, branchId: string, accountId: string) {
   const [id, customerId] = [uuidv7(), uuidv7()];
   await withTenant(tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customerId}, ${tenantId}, ${customerBranchId}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${customerId}, ${tenantId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',
@@ -273,7 +268,7 @@ beforeAll(async () => {
   const cB = await conversation(ta, B, aB);
   cv = {
     cB: cB.id,
-    cB2: (await conversation(ta, B, aB, C)).id,
+    cB2: (await conversation(ta, B, aB)).id,
     cB3: (await conversation(ta, B, aB)).id,
     cC: (await conversation(ta, C, aC)).id,
     cT2: (await conversation(tb, qT2, aT2)).id,
@@ -378,8 +373,8 @@ describe('POST /conversations/:id/messages/:messageId/recalled-content', () => {
   it('masks phones without customer.phone.full; a full phone is audited once', async () => {
     const phoneBefore = (await phoneViewed(cv.cB2)).length;
     const viewedBefore = (await viewed(m.masked)).length;
-    // custom (customer.phone.full at C) on a B thread of a customer whose primary branch is C:
-    // M6 membership is B only (the thread's account), never the primary branch: no full phone.
+    // custom (customer.phone.full at C) on a B thread: M6 membership is B only (the thread's
+    // account), not C: no full phone.
     const masked = await reveal(u.custom, cv.cB2, m.masked);
     expect(masked.status).toBe(200);
     expect(content(masked.text).text).toBe(`${SECRET} goi em ${MASKED}`);

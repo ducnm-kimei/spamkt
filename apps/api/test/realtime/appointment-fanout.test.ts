@@ -193,8 +193,8 @@ beforeAll(async () => {
       VALUES (${fixture.a.serviceId},${a.tenantId},${PRIVATE_SERVICE},30)`);
     await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id)
       VALUES (${a.tenantId},${a.q1},${fixture.a.serviceId})`);
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${fixture.a.customerId},${a.tenantId},${a.q1},'manual',${PRIVATE_CUSTOMER})`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${fixture.a.customerId},${a.tenantId},'manual',${PRIVATE_CUSTOMER})`);
     await tx.execute(sql`INSERT INTO customer_assignees(tenant_id,customer_id,user_id,kind)
       VALUES (${a.tenantId},${fixture.a.customerId},${saleId},'sale')`);
     await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
@@ -211,8 +211,8 @@ beforeAll(async () => {
       VALUES (${fixture.b.serviceId},${b.tenantId},${PRIVATE_SERVICE},30)`);
     await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id)
       VALUES (${b.tenantId},${b.q1},${fixture.b.serviceId})`);
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${fixture.b.customerId},${b.tenantId},${b.q1},'manual',${PRIVATE_CUSTOMER})`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${fixture.b.customerId},${b.tenantId},'manual',${PRIVATE_CUSTOMER})`);
   });
   tenantB = await makeAppointment(b, 'cancelled', null, foreignId);
   sentinelB = await makeAppointment(b, 'cancelled', null, foreignId);

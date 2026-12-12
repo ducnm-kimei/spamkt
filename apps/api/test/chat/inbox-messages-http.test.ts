@@ -47,8 +47,7 @@ let ta: string;
 let tb: string;
 let actors: Record<string, SignedIn>;
 // c1: q1, Sale = sale (messages + attachments); c3: q1 queue; c4: q2; c5: q1 thread of a
-// customer whose primary branch is q2 (a q1 member through that thread, ADR 0003 M6); foreign:
-// tenant B.
+// customer with no other branch (a q1 member through that thread, ADR 0003 M6); foreign: tenant B.
 let c: Record<'c1' | 'c3' | 'c4' | 'c5' | 'foreign', string>;
 let storedId: string;
 let firstMessage: string;
@@ -67,19 +66,14 @@ async function account(tenantId: string, branchId: string, userId: string) {
   return made.id;
 }
 /** A user conversation with two inbound messages, both with a phone-like sender name; the newer
- * one has a phone in its text. The customer's primary branch defaults to the thread's. */
-async function conversation(
-  tenantId: string,
-  branchId: string,
-  accountId: string,
-  customerBranchId = branchId,
-) {
+ * one has a phone in its text. */
+async function conversation(tenantId: string, branchId: string, accountId: string) {
   const [id, customerId, older, newer] = [uuidv7(), uuidv7(), uuidv7(), uuidv7()];
   const ids = [`z-${uuidv7()}`, `z-${uuidv7()}`, `uid-${uuidv7()}`];
   secrets.push(...ids);
   await withTenant(tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customerId}, ${tenantId}, ${customerBranchId}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${customerId}, ${tenantId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',
@@ -235,7 +229,7 @@ beforeAll(async () => {
     c1: c1.id,
     c3: (await conversation(ta, q1, a1)).id,
     c4: (await conversation(ta, q2, a2)).id,
-    c5: (await conversation(ta, q1, a1, q2)).id,
+    c5: (await conversation(ta, q1, a1)).id,
     foreign: (await conversation(tb, qb, ab)).id,
   };
   await asOwnerTenant(ta, (client) =>
@@ -310,8 +304,8 @@ describe('GET /conversations/:id/messages', () => {
     expect(sale.items.every((item) => item.senderName === '09xx xxx 678')).toBe(true);
     expect(sale.reply.text).not.toContain(RAW_NAME);
     // phoneB: customer.phone.full on q1. The customer of c1 is a q1 member: full. S15-06b (ADR
-    // 0003 M6): the customer of c5 (primary branch q2) is a q1 member through its q1 thread: full;
-    // the customer of c4 (q2 thread, primary q2) is not: masked.
+    // 0003 M6): the customer of c5 is a q1 member through its q1 thread: full; the customer of c4
+    // (q2 thread only) is not: masked.
     const inBranch = await view(c.c1, actors.phoneB!);
     expect(inBranch.text).toEqual([PHONE_TEXT]);
     expect(inBranch.items.every((item) => item.senderName === RAW_NAME)).toBe(true);

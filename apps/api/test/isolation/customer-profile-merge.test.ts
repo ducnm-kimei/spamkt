@@ -39,7 +39,6 @@ async function fixture() {
       await tx.insert(customers).values({
         id,
         tenantId,
-        primaryBranchId: branchId,
         source: 'manual',
       });
     }

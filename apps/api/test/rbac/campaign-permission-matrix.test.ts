@@ -406,8 +406,8 @@ beforeAll(async () => {
   createPending = await newCampaign('pending_approval', 'createQ1');
   planlessCustomer = uuid();
   await withTenant(planless.tenantId, (tx) =>
-    tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${planlessCustomer}::uuid, ${planless.tenantId}::uuid, ${planless.q1}::uuid, 'manual')`),
+    tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${planlessCustomer}::uuid, ${planless.tenantId}::uuid, 'manual')`),
   );
 }, 180_000);
 

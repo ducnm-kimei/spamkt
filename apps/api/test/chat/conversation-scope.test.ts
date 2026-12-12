@@ -106,7 +106,6 @@ beforeAll(async () => {
           await tx.insert(customers).values({
             id: customerId,
             tenantId,
-            primaryBranchId: branchId,
             source: 'zalo',
           });
           await tx.insert(customerIdentities).values({
@@ -152,7 +151,6 @@ beforeAll(async () => {
     tx.insert(customers).values({
       id: fAssignedCustomer,
       tenantId: ids.f,
-      primaryBranchId: ids.fb,
       source: 'manual',
     }),
   );

@@ -84,7 +84,6 @@ async function fixture() {
     await tx.insert(customers).values({
       id: customerId,
       tenantId,
-      primaryBranchId: branchId,
       source: 'zalo',
     });
     await tx.insert(customerIdentities).values({
@@ -260,7 +259,6 @@ describe('customers and conversations as spa_app', () => {
       await tx.insert(customers).values({
         id: secondCustomerId,
         tenantId: a.tenantId,
-        primaryBranchId: a.branchId,
         source: 'zalo',
       });
       await tx.insert(customerIdentities).values({
@@ -360,7 +358,7 @@ describe('customers and conversations as spa_app', () => {
     }
     // Assignees and identities have no UPDATE privilege, even for rows hidden by RLS.
     for (const statement of [
-      sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (${uuidv7()},${a.tenantId},${a.branchId},'zalo')`,
+      sql`INSERT INTO customers (id,tenant_id,source) VALUES (${uuidv7()},${a.tenantId},'zalo')`,
       sql`INSERT INTO customer_identities (id,tenant_id,customer_id,channel_account_id,kind,value) VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.accountId},'zalo_uid','other')`,
       sql`INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at) VALUES (${uuidv7()},${a.tenantId},${a.accountId},${a.branchId},'user','other',${a.customerId},now(),now())`,
       sql`INSERT INTO conversation_reads (tenant_id,conversation_id,user_id,last_read_at) VALUES (${a.tenantId},${a.conversationId},${a.userId},now())`,

@@ -108,7 +108,6 @@ beforeAll(async () => {
       [kB, kC, assigned, merged].map((id) => ({
         id,
         tenantId: tenant,
-        primaryBranchId: id === kB || id === merged ? B : C,
         source: 'manual' as const,
       })),
     );
@@ -193,7 +192,7 @@ describe('customer scope', () => {
 
 // S15-06b, ADR 0003 M6: customer ∈ branch iff an appointment (any status) at the branch on the
 // customer or a profile merged into it, or a 1-1 conversation on a Zalo account listed for the
-// branch (channel_account_branches). primary_branch_id is never read.
+// branch (channel_account_branches).
 describe('M6 membership', () => {
   let m6: string;
   let other: string;
@@ -210,7 +209,7 @@ describe('M6 membership', () => {
     linked: uuidv7(),
     unlinked: uuidv7(),
     groupOnly: uuidv7(),
-    primaryOnly: uuidv7(),
+    noTie: uuidv7(),
     atC: uuidv7(),
     assigned: uuidv7(),
   };
@@ -235,12 +234,11 @@ describe('M6 membership', () => {
         email: `${user}@spa.vn`,
         status: 'active',
       });
-      // primary_branch_id = C for everyone except primaryOnly (B): the primary branch never counts.
+      // noTie has no appointment and no conversation: a customer of no branch.
       await tx.insert(schema.customers).values(
         Object.values(k).map((id) => ({
           id,
           tenantId: m6,
-          primaryBranchId: id === k.primaryOnly ? b : c,
           source: 'manual' as const,
         })),
       );
@@ -281,7 +279,7 @@ describe('M6 membership', () => {
       });
       await tx
         .insert(schema.customers)
-        .values({ id: foreign, tenantId: other, primaryBranchId: ob, source: 'manual' as const });
+        .values({ id: foreign, tenantId: other, source: 'manual' as const });
       const service = await serviceAt(tx, other, [ob]);
       await appointmentAt(tx, { tenantId: other, service, createdBy: otherUser }, foreign, ob);
     });
@@ -306,10 +304,10 @@ describe('M6 membership', () => {
     );
     expect(await idsIn(m6, view({ branchIds: [b] }))).not.toContain(k.unlinked);
   });
-  it('excludes group threads only and the primary branch only', async () => {
+  it('excludes group threads only and a customer of no branch', async () => {
     const seen = await idsIn(m6, view({ branchIds: [b] }));
     expect(seen).not.toContain(k.groupOnly);
-    expect(seen).not.toContain(k.primaryOnly);
+    expect(seen).not.toContain(k.noTie);
   });
   it("excludes an appointment at C only and another tenant's customer", async () => {
     const seen = await idsIn(m6, view({ branchIds: [b] }));

@@ -23,8 +23,8 @@ beforeAll(async () => {
     await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
       VALUES (${accountA},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId}),
              (${accountB},${f.tenant},${f.other},'zalo_personal',${f.actors.owner.userId})`);
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-      VALUES (${customer},${f.tenant},${f.branch},'manual'),(${other},${f.tenant},${f.other},'manual')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source)
+      VALUES (${customer},${f.tenant},'manual'),(${other},${f.tenant},'manual')`);
     await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
       VALUES (${conversationA},${f.tenant},${accountA},${f.branch},'user',${uuid()},${customer},'new',now(),now()),
              (${conversationB},${f.tenant},${accountB},${f.other},'user',${uuid()},${customer},'new',now(),now())`);

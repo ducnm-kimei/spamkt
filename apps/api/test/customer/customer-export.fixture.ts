@@ -27,7 +27,7 @@ async function serviceAt(tx: Tx, tenantId: string, branchIds: Iterable<string>) 
 
 /**
  * S15-06b (ADR 0003 M6): makes each customer a member of its branch through a cancelled
- * appointment there (no performer needed); the customer scope never reads primary_branch_id.
+ * appointment there (no performer needed).
  */
 export async function exportMembersAt(
   tx: Tx,
@@ -47,18 +47,17 @@ export async function exportMembersAt(
         now() + interval '1 day 30 minutes', 'cancelled', 'staff', ${context.creatorId})`);
 }
 
-/** exportMembersAt for every customer of the tenant at its primary branch (batched). */
-export async function exportMembersAtPrimary(tx: Tx, context: FixtureContext) {
-  const service = await serviceAt(tx, context.tenantId, context.branchIds);
+/** exportMembersAt for every customer of the tenant at the specified branch (batched). */
+export async function exportMembersInBranch(tx: Tx, context: FixtureContext, branchId: string) {
+  const service = await serviceAt(tx, context.tenantId, [branchId]);
   // One statement over 20001 customers (~1 ms a row, FK + 15 indexes) ran past the 15 s
   // statement_timeout (S15-18): insert in batches of 2000 customers, each its own statement.
-  const ids = await tx.execute<{ id: string }>(sql`SELECT id FROM customers
-    WHERE primary_branch_id IS NOT NULL ORDER BY id`);
+  const ids = await tx.execute<{ id: string }>(sql`SELECT id FROM customers ORDER BY id`);
   const all = ids.rows.map((row) => row.id);
   for (let i = 0; i < all.length; i += 2000) {
     await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
         service_id, starts_at, ends_at, blocked_until, status, source, created_by)
-      SELECT gen_random_uuid(), c.tenant_id, c.id, c.primary_branch_id, ${service},
+      SELECT gen_random_uuid(), c.tenant_id, c.id, ${branchId}, ${service},
         now() + interval '1 day', now() + interval '1 day 30 minutes',
         now() + interval '1 day 30 minutes', 'cancelled', 'staff', ${context.creatorId}
         FROM customers c WHERE c.id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(all.slice(i, i + 2000))}::jsonb))`);

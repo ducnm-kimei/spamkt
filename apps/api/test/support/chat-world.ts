@@ -104,8 +104,8 @@ async function build(
   const customerId = spec.thread === 'group' ? null : uuidv7();
   await withTenant(t.tenantId, async (tx) => {
     if (customerId !== null) {
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-        VALUES (${customerId}, ${t.tenantId}, ${branchId}, 'zalo')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        VALUES (${customerId}, ${t.tenantId}, 'zalo')`);
     }
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
