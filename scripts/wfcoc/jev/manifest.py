@@ -8,6 +8,7 @@ from .context import reference
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 SHA = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
+EXTERNAL = {"task_done"}  # completed only by the spawned lane's own gate, never by a model action
 
 
 def relative(value):
@@ -17,10 +18,26 @@ def relative(value):
     return value
 
 
+def in_scope(path, allowed):
+    """Exact approved path, or below an approved directory prefix ending with '/'."""
+    try:
+        relative(path)
+    except ValueError:
+        return False
+    return any(path == a or (a.endswith("/") and path.startswith(a)) for a in allowed)
+
+
+def overlaps(a, b):
+    """Conservative footprint overlap: equal, or one is a directory prefix of the other."""
+    a, b = a.rstrip("/"), b.rstrip("/")
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
 def validate(root, source):
     m = copy.deepcopy(source)
     allowed = {"schema_version", "kind", "target", "plan_revision", "execution_authorized",
-               "semantic_approval", "requirements_hash", "phases", "brief", "merge_mode", "tasks"}
+               "semantic_approval", "requirements_hash", "phases", "brief", "merge_mode", "tasks",
+               "max_lanes"}
     if not isinstance(m, dict) or set(m) - allowed:
         raise ValueError("unknown workflow control fields")
     if (m.get("schema_version") != 1 or m.get("kind") not in ("task", "sprint")
@@ -30,6 +47,9 @@ def validate(root, source):
         raise ValueError("workflow needs an approved versioned task contract")
     if m.get("merge_mode", "auto") not in ("auto", "owner"):
         raise ValueError("invalid inherited merge mode")
+    if "max_lanes" in m and (m["kind"] != "sprint" or type(m["max_lanes"]) is not int
+                             or not 1 <= m["max_lanes"] <= 3):
+        raise ValueError("max_lanes is a sprint-only integer 1..3")
     if m["kind"] == "sprint":
         return validate_sprint(root, m)
     if not isinstance(m.get("phases"), list) or not m["phases"]:
@@ -84,6 +104,8 @@ def validate_sprint(root, m):
         reference(root, task.get("brief", {}))
         if task.get("complexity") not in ("low", "medium", "high") or task.get("risk") not in ("R0", "R1", "R2", "R3"):
             raise ValueError("planning policy facts are required")
+        if not isinstance(task.get("footprint", []), list):
+            raise ValueError("task footprint must be a list of paths")
         for path in task.get("footprint", []):
             relative(path)
     pending, done = list(tasks), set()
@@ -108,8 +130,10 @@ def jobs(m):
             add(t + ":brainstorm", "brainstorm", [], task=t)
             add(t + ":plan", "plan", [t + ":brainstorm"], task=t)
             add(t + ":plan_check", "plan_check", [t + ":plan"], task=t)
-            add(t + ":spawn", "spawn", [t + ":plan_check"], task=t)
-        add(m["target"] + ":sprint_gate", "sprint_gate", [t["id"] + ":spawn" for t in m["tasks"]])
+            add(t + ":spawn", "spawn", [t + ":plan_check"] + [d + ":task_done" for d in task.get("depends", [])],
+                task=t)
+            add(t + ":task_done", "task_done", [t + ":spawn"], task=t)
+        add(m["target"] + ":sprint_gate", "sprint_gate", [t["id"] + ":task_done" for t in m["tasks"]])
         return result
     previous = []
     for p in m["phases"]:

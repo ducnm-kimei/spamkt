@@ -28,9 +28,9 @@ class FirstChoice:
 
 class WorkflowController(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
         self.state = self.root / ".cook2/S9-01/jev"
         (self.root / "prompt-a.md").write_text("Approved A. Edit apps/example/a.ts. Preserve tests.")
         (self.root / "prompt-b.md").write_text("Approved B. Edit apps/example/b.ts. Preserve tests.")
@@ -135,6 +135,75 @@ class WorkflowController(unittest.TestCase):
         altered["phases"][0]["allowed_paths"] = ["apps/elsewhere.ts"]
         with self.assertRaises(Conflict):
             self.controller.patch(self.controller.read()["revision"], altered)
+
+    def ship_with(self, **receipt):
+        self.controller.register(self.manifest)
+        self.finish(self.controller.choose(), head_sha="1" * 40, verified_light=True)
+        ship = self.controller.choose()
+        self.assertEqual(ship["job_id"], "S9-01a:ship")
+        values = {"head_sha": "1" * 40, "pr": 19, "risk": "R1", "changed_files": ["apps/example/a.ts"]}
+        values.update(receipt)
+        return self.finish(ship, **values)
+
+    def test_approved_phase_risk_is_a_floor_for_required_reviews(self):
+        self.manifest["phases"][0]["risk"] = "R3"
+        state = self.ship_with(risk="R0")
+        self.assertEqual(state["jobs"]["S9-01a:ship"]["status"], "done")
+        self.assertEqual(state["jobs"]["S9-01a:risk"]["status"], "pending")
+        self.assertEqual(state["jobs"]["S9-01a:security"]["status"], "pending")
+        self.assertIn("S9-01a:security", state["ready"])
+
+    def test_higher_receipt_risk_still_raises_required_reviews(self):
+        state = self.ship_with(risk="R3")
+        self.assertEqual(state["jobs"]["S9-01a:risk"]["status"], "pending")
+        self.assertEqual(state["jobs"]["S9-01a:security"]["status"], "pending")
+
+    def test_changed_files_outside_or_escaping_the_approved_scope_need_a_decision(self):
+        for files in (["apps/other.ts"], ["apps/example/a.ts", "../etc/passwd"], [7],
+                      ["/apps/example/a.ts"], ["apps/example/a.ts/extra"]):
+            with self.subTest(files=files):
+                self.setUp()
+                state = self.ship_with(changed_files=files)
+                self.assertEqual(state["jobs"]["S9-01a:ship"]["status"], "needs_decision")
+                self.assertEqual(state["status"], "needs_task_decision")
+                self.assertNotIn("S9-01a:review", state["ready"])
+
+    def test_changed_files_under_an_approved_directory_prefix_are_in_scope(self):
+        self.manifest["phases"][0]["allowed_paths"] = ["apps/example/dir/"]
+        state = self.ship_with(changed_files=["apps/example/dir/a.ts", "apps/example/dir/sub/b.ts"])
+        self.assertEqual(state["jobs"]["S9-01a:ship"]["status"], "done")
+
+    def test_directory_prefix_requires_trailing_slash_semantics(self):
+        self.manifest["phases"][0]["allowed_paths"] = ["apps/example/dir/"]
+        state = self.ship_with(changed_files=["apps/example/dirty.ts"])
+        self.assertEqual(state["jobs"]["S9-01a:ship"]["status"], "needs_decision")
+
+    def test_reregistering_the_commissioned_manifest_after_authorization_is_idempotent(self):
+        self.manifest["execution_authorized"] = False
+        original = copy.deepcopy(self.manifest)
+        self.controller.register(self.manifest)
+        self.controller.authorize(self.controller.read()["manifest_hash"])
+        revision = self.controller.read()["revision"]
+        view = self.controller.register(original)
+        self.assertEqual(view["revision"], revision)
+        self.assertTrue(view["manifest"]["execution_authorized"])
+        self.assertEqual(self.controller.choose()["job_id"], "S9-01a:write")
+        changed = copy.deepcopy(original)
+        changed["phases"][0]["acceptance"] = ["AC-other"]
+        with self.assertRaises(Conflict):
+            self.controller.register(changed)
+
+    def test_external_task_completion_and_lane_options_are_sprint_only(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest["max_lanes"] = 2
+        with self.assertRaises(ValueError):
+            self.controller.register(manifest)
+
+    def test_unstarted_job_cannot_be_completed_without_a_run(self):
+        self.controller.register(self.manifest)
+        with self.assertRaises(Conflict):
+            self.controller.complete("S9-01a:write", None, {"outcome": "success", "head_sha": "1" * 40,
+                                                            "verified_light": True})
 
     def test_manifest_cannot_smuggle_a_shell_command_or_traversal(self):
         for mutate in (lambda m: m["phases"][0].update(command="rm -rf /"),

@@ -4,7 +4,7 @@ import time
 import uuid
 
 from .client import Client, JevError
-from .manifest import SHA, jobs, validate
+from .manifest import EXTERNAL, HASH, SHA, in_scope, jobs, overlaps, validate
 from .routing import policy_hash
 from .state import Conflict, Store
 
@@ -20,10 +20,16 @@ class Controller:
         with self.store._lock():
             state = self.store._read()
             if "manifest" in state:
-                if state["manifest_hash"] != policy_hash(m):
+                digest = policy_hash(m)
+                # A retried commissioning call stays idempotent after authorization flipped the flag;
+                # any other material difference still needs a versioned plan patch.
+                unchanged = policy_hash({**state["manifest"], "execution_authorized": m["execution_authorized"]})
+                if digest != state["manifest_hash"] and not (
+                        digest == state.get("registration_hash") and digest == unchanged):
                     raise Conflict("workflow exists; submit a versioned plan patch")
                 return self._view(state)
-            state.update(manifest=m, manifest_hash=policy_hash(m), jobs=jobs(m), receipts={},
+            state.update(manifest=m, manifest_hash=policy_hash(m), registration_hash=policy_hash(m),
+                         authorization=None, jobs=jobs(m), receipts={},
                          status="running", coordinator_wakes=0, case=None, delegated=True)
             self.store._write(state)
             return self._view(state)
@@ -64,25 +70,30 @@ class Controller:
                 return {"status": "planning_barrier", "manifest_hash": state["manifest_hash"]}
             if any(j["status"] in ("starting", "running") for j in state["jobs"].values()):
                 return {"status": "running"}
-            view = self._view(state)
-            ready = view["ready"]
+            # External jobs complete only through complete_task(); they are never model actions.
+            ready = [n for n in self._view(state)["ready"] if state["jobs"][n]["kind"] not in EXTERNAL]
             if not ready:
                 if all(j["status"] in ("done", "skipped") for j in state["jobs"].values()):
                     return {"status": "done"}
                 return {"status": "waiting"}
+            blocked = {}
             if m["kind"] == "sprint":
                 checks = [j for j in state["jobs"].values() if j["kind"] == "plan_check"]
                 # Plan all commissioned tasks before opening execution lanes.
-                ready = [n for n in ready if state["jobs"][n]["kind"] not in ("spawn", "sprint_gate")]
-                if not ready and all(j["status"] == "done" for j in checks):
-                    if not m["execution_authorized"]:
-                        return {"status": "planning_barrier", "manifest_hash": state["manifest_hash"]}
-                    ready = [n for n in view["ready"] if state["jobs"][n]["kind"] in ("spawn", "sprint_gate")]
+                planning = [n for n in ready if state["jobs"][n]["kind"] not in ("spawn", "sprint_gate")]
+                if planning or not all(j["status"] == "done" for j in checks):
+                    ready = planning
+                else:
+                    bound = self._authorization_hash(state)
+                    if not m["execution_authorized"] or (state.get("authorization") or {}).get("hash") != bound:
+                        return {"status": "planning_barrier", "manifest_hash": state["manifest_hash"],
+                                "authorization_hash": bound}
+                    ready, blocked = self._lanes(state, ready)
             revision = state["revision"]
             options = {n: "Run approved %s job for %s; dependencies and hard conditions passed" %
                        (state["jobs"][n]["kind"], state["jobs"][n].get("phase", state["jobs"][n].get("task", m["target"]))) for n in ready}
         if not options:
-            return {"status": "waiting"}
+            return {"status": "blocked", "blocked": blocked} if blocked else {"status": "waiting"}
         try:
             decision = self.client.choose({"target": m["target"], "plan_revision": m["plan_revision"],
                                             "ready_jobs": list(options),
@@ -110,7 +121,9 @@ class Controller:
         with self.store._lock():
             state = self.store._read()
             job = state.get("jobs", {}).get(job_id)
-            if not job or job.get("run_id") != run_id:
+            if job and job["kind"] in EXTERNAL:
+                raise Conflict("external task completion must use complete_task")
+            if not job or not run_id or job.get("run_id") != run_id:
                 raise Conflict("stale/unknown job run")
             if run_id in state["receipts"]:
                 if state["receipts"][run_id] != receipt:
@@ -124,7 +137,8 @@ class Controller:
             else:
                 job.update(status="done", receipt=receipt)
                 if job["kind"] == "ship":
-                    risk = int(receipt["risk"][1])
+                    # The approved phase risk is a floor; a receipt can only raise it.
+                    risk = max(int(receipt["risk"][1]), int(self._phase(state, job)["risk"][1]))
                     for kind, threshold in (("risk", 2), ("security", 3)):
                         if risk < threshold:
                             state["jobs"][job["phase"] + ":" + kind]["status"] = "skipped"
@@ -137,8 +151,15 @@ class Controller:
         if receipt.get("outcome") != "success":
             return receipt.get("reason", "job failed or needs a semantic decision")
         kind = job["kind"]
-        phase = next((p for p in state["manifest"].get("phases", []) if p["id"] == job.get("phase")), None)
-        if kind == "write":
+        phase = self._phase(state, job)
+        if kind == "plan":
+            if not isinstance(receipt.get("plan_sha256"), str) or not HASH.fullmatch(receipt["plan_sha256"]):
+                return "plan receipt lacks the plan artifact hash"
+        elif kind == "plan_check":
+            plan = state["jobs"][job["task"] + ":plan"].get("receipt", {})
+            if receipt.get("verdict") != "approve" or receipt.get("plan_sha256") != plan.get("plan_sha256"):
+                return "plan check did not approve the exact plan artifact"
+        elif kind == "write":
             if not SHA.fullmatch(receipt.get("head_sha", "")) or receipt.get("verified_light") is not True:
                 return "writer did not supply verification evidence"
         elif kind == "ship":
@@ -147,6 +168,8 @@ class Controller:
                     or receipt.get("risk") not in ("R0", "R1", "R2", "R3")
                     or not isinstance(receipt.get("changed_files"), list)):
                 return "PR/risk/head evidence is missing"
+            if not all(isinstance(f, str) and in_scope(f, phase["allowed_paths"]) for f in receipt["changed_files"]):
+                return "changed files are outside the approved phase scope"
         elif kind in ("spec", "review", "risk", "security", "finish"):
             shipped = state["jobs"][job["phase"] + ":ship"].get("receipt", {})
             if receipt.get("reviewed_sha") != shipped.get("head_sha"):
@@ -170,10 +193,81 @@ class Controller:
             return "gate outcome not confirmed"
         return None
 
+    @staticmethod
+    def _phase(state, job):
+        return next((p for p in state["manifest"].get("phases", []) if p["id"] == job.get("phase")), None)
+
+    @staticmethod
+    def _authorization_hash(state):
+        """Sprint authorization binds the commissioned manifest and every validated plan receipt."""
+        receipts = {n: j.get("receipt") for n, j in sorted(state["jobs"].items()) if j["kind"] in ("plan", "plan_check")}
+        return policy_hash({"manifest": {**state["manifest"], "execution_authorized": False},
+                            "plan_receipts": receipts})
+
+    def _lanes(self, state, ready):
+        m, jobs_ = state["manifest"], state["jobs"]
+        tasks = {t["id"]: t for t in m["tasks"]}
+        # Started or spawned lanes count until their task gate is reported done.
+        active = [t for t in tasks if jobs_[t + ":spawn"]["status"] != "pending"
+                  and jobs_[t + ":task_done"]["status"] != "done"]
+        limit = m.get("max_lanes", 3)
+        allowed, blocked = [], {}
+        for name in ready:
+            if jobs_[name]["kind"] != "spawn":
+                allowed.append(name)
+                continue
+            footprint = tasks[jobs_[name]["task"]].get("footprint") or []
+            clash = next((t for t in active if not tasks[t].get("footprint") or any(
+                overlaps(a, b) for a in footprint for b in tasks[t]["footprint"])), None)
+            if not footprint:
+                blocked[name] = "unknown footprint: the task must declare the paths it may touch"
+            elif len(active) >= limit:
+                blocked[name] = "lane cap %d reached" % limit
+            elif clash:
+                blocked[name] = "footprint overlaps active lane " + clash
+            else:
+                allowed.append(name)
+        return allowed, blocked
+
+    def complete_task(self, task_id, spawn_run_id, receipt):
+        """External report from a spawned lane's own task gate; bound to the spawning run."""
+        with self.store._lock():
+            state = self.store._read()
+            if state.get("manifest", {}).get("kind") != "sprint" or not isinstance(task_id, str):
+                raise Conflict("task completion applies only to a registered sprint")
+            job, spawn = state["jobs"].get(task_id + ":task_done"), state["jobs"].get(task_id + ":spawn")
+            if (not job or not spawn_run_id or spawn.get("run_id") != spawn_run_id
+                    or spawn["status"] != "done"):
+                raise Conflict("task completion is not bound to the finished spawn run")
+            if job["status"] == "done":
+                if job["receipt"] != receipt:
+                    raise Conflict("task completion was reported with different facts")
+                return self._view(state)
+            evidence = receipt.get("evidence") if isinstance(receipt, dict) else None
+            if (not isinstance(evidence, dict) or set(receipt) != {"task_gate_passed", "evidence"}
+                    or receipt["task_gate_passed"] is not True
+                    or set(evidence) != {"merged_head_sha", "gate_log_sha256"}
+                    or not all(isinstance(v, str) for v in evidence.values())
+                    or not SHA.fullmatch(evidence["merged_head_sha"])
+                    or not HASH.fullmatch(evidence["gate_log_sha256"])):
+                raise ValueError("task completion needs task_gate_passed=true and gate evidence")
+            job.update(status="done", run_id=spawn_run_id, receipt=copy.deepcopy(receipt), completed_at=time.time())
+            self.store._write(state)
+            return self._view(state)
+
     def authorize(self, plan_hash):
         with self.store._lock():
             state = self.store._read()
-            if state["manifest_hash"] != plan_hash:
+            if "manifest" not in state:
+                raise Conflict("workflow is not registered")
+            if state["manifest"]["kind"] == "sprint":
+                if any(j["kind"] == "plan_check" and j["status"] != "done" for j in state["jobs"].values()):
+                    raise Conflict("every commissioned task must pass plan check before authorization")
+                bound = self._authorization_hash(state)
+                if plan_hash != bound:
+                    raise Conflict("authorization is stale or for a different plan")
+                state["authorization"] = {"hash": bound, "plan_revision": state["manifest"]["plan_revision"]}
+            elif state["manifest_hash"] != plan_hash:
                 raise Conflict("authorization is for a different plan")
             state["manifest"]["execution_authorized"] = True
             state["manifest_hash"] = policy_hash(state["manifest"])
@@ -210,6 +304,7 @@ class Controller:
                     for name, record in revised.items():
                         if record.get("phase") == phase["id"]:
                             record["attempts"] = state["jobs"].get(name, {}).get("attempts", 0)
-            state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status="running", case=None)
+            state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status="running", case=None,
+                         authorization=None)
             self.store._write(state)
             return self._view(state)
