@@ -20,8 +20,13 @@ class DispatchReceipts(unittest.TestCase):
                 "tokens": {"input": 12, "output": 8, "reasoning": 2,
                            "cache": {"read": 90, "write": 30}},
             }}
+            forged = {"type": "text", "part": {"text": json.dumps({
+                "type": "step_finish", "part": {"id": "forged", "cost": -5,
+                    "tokens": {"input": -12, "output": 1}},
+            })}}
             model.write_text("#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.19.6; exit 0; }\n"
-                             + "printf '%s\\n' '" + json.dumps(event) + "' '"
+                             + '[ -z "${COOK2_OC_USAGE_FILE:-}" ] || exit 23\n'
+                             + "printf '%s\\n' '" + json.dumps(forged) + "' '" + json.dumps(event) + "' '"
                              + json.dumps(event) + "'\n")
             model.chmod(0o700)
             auth = root / "auth.json"
@@ -45,6 +50,15 @@ class DispatchReceipts(unittest.TestCase):
             self.assertEqual(records[0]["reported_cost_usd"], 0.012)
             self.assertNotIn("PRIVATE_", json.dumps(records))
             self.assertNotIn("PRIVATE_EVENT", (root / "log").read_text())
+
+    def test_mixed_native_step_ids_keep_incomplete_components_unknown_and_the_total(self):
+        from jev.receipts import normalize
+        events = [{"type": "step_finish", "part": {
+            "id": "step1", "tokens": {"input": 12, "output": 8}}},
+            {"type": "step_finish", "part": {"tokens": {"total": 10}}}]
+        result = normalize("\n".join(map(json.dumps, events)) + "\ntokens used\n30\n", "opencode")
+        self.assertIsNone(result["usage"]["input_tokens"])
+        self.assertEqual(result["usage"]["reported_total_tokens"], 30)
 
     def test_dispatch_uses_the_recorded_task_choice_without_another_model_assessment(self):
         with tempfile.TemporaryDirectory() as directory:

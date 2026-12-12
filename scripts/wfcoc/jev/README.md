@@ -8,8 +8,10 @@ autonomous Jev orchestration.
 
 - Opt-in immutable dispatcher receipts; Claude usage and deduplicated OpenCode
   native step usage through the real wrapper. With receipts enabled, the wrapper
-  exports only hashed step IDs, numeric usage and cost, excluding other event
-  payloads. Legacy steps without IDs retain total-only reporting; missing
+  writes a private, controller-created sidecar containing only hashed step IDs,
+  numeric usage and cost, excluding prose and other event payloads. The worker
+  does not receive the sidecar path. Mixed/legacy steps without IDs retain
+  total-only reporting; missing
   components remain `null`, not zero. Ordinary wrapper output remains unchanged.
 - Atomic process-locked events/decisions, revision checks and per-event ack.
 - Standalone phase context rendering: approved prompt/input hashes, path checks,
