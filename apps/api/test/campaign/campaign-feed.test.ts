@@ -99,9 +99,9 @@ async function customer(
   const id = uuidv7();
   const conversation = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
         full_name, merged_into_id, merged_at)
-      VALUES (${id}, ${w.tenant}, ${w.A}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id},
+      VALUES (${id}, ${w.tenant}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id},
         ${opts.merged ?? null}::uuid, CASE WHEN ${opts.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
     if (opts.thread !== false)
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,

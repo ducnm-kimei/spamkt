@@ -337,8 +337,8 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
   if (options.endsAt === null)
     await w.exec('UPDATE campaigns SET ends_at = NULL WHERE id = $1', [campaignId]);
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.tenant}, ${w.A}, 'manual', ${customerName})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.tenant}, 'manual', ${customerName})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
@@ -411,8 +411,8 @@ it('keeps the broadcast UUID key unchanged', async () => {
   const recipientId = uuidv7();
   secrets.push('Broadcast canary');
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.tenant}, ${w.A}, 'manual', 'Broadcast canary')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.tenant}, 'manual', 'Broadcast canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
@@ -481,8 +481,8 @@ it('broadcast completed retains campaign_completed', async () => {
   const conversationId = uuidv7();
   const recipientId = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.tenant}, ${w.A}, 'manual', 'Broadcast complete canary')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.tenant}, 'manual', 'Broadcast complete canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
@@ -673,9 +673,9 @@ it('skips a kept profile step already sent in a merged lineage and sends its lat
   });
   const child = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name,
         merged_into_id, merged_at)
-      VALUES (${child}, ${w.tenant}, ${w.A}, 'manual', 'Prior child', ${first.customerId}, now())`);
+      VALUES (${child}, ${w.tenant}, 'manual', 'Prior child', ${first.customerId}, now())`);
     const childEnrollment = uuidv7();
     await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id, customer_id,
         source_key, trigger_type, anchor_at, status, current_step)
@@ -735,9 +735,9 @@ it('sends a birthday enrollment after a prior year reached a merged profile outs
   const oldBirthday = uuidv7();
   const oldSentAt = new Date(NOW - 365 * DAY_MS).toISOString();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name,
         merged_into_id, merged_at)
-      VALUES (${oldBirthdayCustomer}, ${w.tenant}, ${w.A}, 'manual', 'Prior birthday profile',
+      VALUES (${oldBirthdayCustomer}, ${w.tenant}, 'manual', 'Prior birthday profile',
         ${birthday.customerId}, now())`);
     await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id,
         customer_id, source_key, trigger_type, anchor_at, status, current_step)
@@ -852,8 +852,8 @@ it('a recipient of tenant B is unchanged by a job scoped to tenant A', async () 
         approved_by::text AS approver FROM campaigns
       WHERE id = ${foreignCampaign.id}::uuid`);
     const c = rows[0]!;
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.otherTenant}, ${c.branch}, 'manual', 'Foreign canary')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.otherTenant}, 'manual', 'Foreign canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.otherTenant}, ${c.branch}, ${c.account}, ${customerId}, 'user',

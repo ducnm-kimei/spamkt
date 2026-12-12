@@ -148,8 +148,8 @@ async function world(label: string): Promise<World> {
       { tenantId: tenant, userId: w.actors.owner.userId, roleId: ids.owner, branchId: null },
       { tenantId: tenant, userId: w.actors.mgrQ1.userId, roleId: ids.manager, branchId: w.branch },
     ]);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${w.customer}::uuid, ${tenant}::uuid, ${w.branch}::uuid, 'manual', ${CUSTOMER_NAME})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${w.customer}::uuid, ${tenant}::uuid, 'manual', ${CUSTOMER_NAME})`);
     await tx.execute(sql`INSERT INTO customer_identities
       (id, tenant_id, customer_id, kind, value, value_bidx)
       VALUES (${uuid()}::uuid, ${tenant}::uuid, ${w.customer}::uuid, 'phone', ${PHONE},

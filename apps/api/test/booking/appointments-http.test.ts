@@ -149,7 +149,7 @@ beforeAll(async () => {
       .values({ tenantId: tb, branchId: branch, userId: actors.tenantB.userId });
     const foreignCustomer = uuid();
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${foreignCustomer}, ${tb}, ${branch}, 'manual', 'Tenant B')`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${foreignCustomer}, ${tb}, 'manual', 'Tenant B')`,
     );
     const foreignAppointment = uuid();
     await tx.execute(
@@ -180,7 +180,7 @@ beforeAll(async () => {
       sql`INSERT INTO branch_opening_hours (tenant_id, branch_id, weekday, opens_at, closes_at) SELECT ${ta}, ${branchA}, day, '08:00', '18:00' FROM generate_series(1, 7) day`,
     );
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${uuid()}, ${ta}, ${branchA}, 'manual', 'Lan 0912345678')`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${uuid()}, ${ta}, 'manual', 'Lan 0912345678')`,
     );
     customerA = (
       await tx.execute<{ id: string }>(
@@ -189,7 +189,7 @@ beforeAll(async () => {
     ).rows[0]!.id;
     customerB = uuid();
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${customerB}, ${ta}, ${branchB}, 'manual', 'Mai')`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${customerB}, ${ta}, 'manual', 'Mai')`,
     );
     for (const [branchId, performer, status, appointmentCustomer] of [
       [branchA, actors.staff.userId, 'pending', customerA],
@@ -577,7 +577,7 @@ describe('appointments HTTP', () => {
     const mergedAppointmentId = uuid();
     await withTenant(ta, async (tx) => {
       await tx.execute(
-        sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, merged_into_id, merged_at) VALUES (${mergedId}, ${ta}, ${branchA}, 'manual', 'Merged source', ${customerB}, now())`,
+        sql`INSERT INTO customers (id, tenant_id, source, full_name, merged_into_id, merged_at) VALUES (${mergedId}, ${ta}, 'manual', 'Merged source', ${customerB}, now())`,
       );
       await tx.execute(
         sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind) VALUES (${ta}, ${customerB}, ${actors.sale.userId}, 'sale') ON CONFLICT DO NOTHING`,

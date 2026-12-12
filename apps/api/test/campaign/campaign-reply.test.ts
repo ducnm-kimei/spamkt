@@ -148,9 +148,9 @@ async function person(t = target(), group = false): Promise<Person> {
   const conversation = uuidv7();
   await asOwnerTenant(t.tenant, async (client) => {
     await client.query(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
-       VALUES ($1, $2, $3, 'manual', 'Reply customer', $4::timestamptz)`,
-      [customer, t.tenant, t.branch, iso(NOW - 4 * DAY)],
+      `INSERT INTO customers (id, tenant_id, source, full_name, created_at)
+       VALUES ($1, $2, 'manual', 'Reply customer', $3::timestamptz)`,
+      [customer, t.tenant, iso(NOW - 4 * DAY)],
     );
     await client.query(
       `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,

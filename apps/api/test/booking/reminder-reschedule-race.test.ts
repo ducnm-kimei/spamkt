@@ -34,8 +34,8 @@ async function confirmed(startsAt = oldStart) {
   const customer = uuid();
   const account = uuid();
   await withTenant(f.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${customer},${f.tenant},${f.branch},'manual','Reminder race customer')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${customer},${f.tenant},'manual','Reminder race customer')`);
     await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
       VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
     await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)

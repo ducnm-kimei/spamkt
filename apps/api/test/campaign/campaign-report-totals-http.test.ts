@@ -46,9 +46,9 @@ async function seed(
     for (let i = 0; i < sent; i++) {
       const [customer, conversation, message, link] = Array.from({ length: 4 }, () => uuidv7());
       await c.query(
-        `INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-        VALUES ($1,$2,$3,'manual','PRIVATE-TOTALS-NAME')`,
-        [customer, tenant, branch],
+        `INSERT INTO customers(id,tenant_id,source,full_name)
+        VALUES ($1,$2,'manual','PRIVATE-TOTALS-NAME')`,
+        [customer, tenant],
       );
       if (key === 'ma' && i === 0)
         await c.query(

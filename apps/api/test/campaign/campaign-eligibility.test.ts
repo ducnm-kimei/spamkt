@@ -189,7 +189,6 @@ async function thread(
 async function customer(
   w: World,
   options: {
-    branch?: string;
     merged?: string;
     thread?: boolean;
     account?: string;
@@ -202,9 +201,9 @@ async function customer(
 ) {
   const id = uuid();
   await withTenant(tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
       full_name, display_name, birth_date, tier, merged_into_id, merged_at)
-      VALUES (${id}, ${tenant}, ${options.branch ?? A}, ${options.source ?? 'manual'}, ${w.at}::timestamptz,
+      VALUES (${id}, ${tenant}, ${options.source ?? 'manual'}, ${w.at}::timestamptz,
         ${options.name === undefined ? 'Eligibility customer' : options.name}, ${options.displayName ?? null},
         '1991-02-03'::date, ${options.tier ?? 'new'}, ${options.merged ?? null}::uuid,
         CASE WHEN ${options.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
@@ -498,9 +497,9 @@ describe('continuous eligibility: current permissions and independent scopes', (
   });
   it('uses the account relationship for counts and M6 branch membership for sample scope', async () => {
     const w = await world();
-    // S15-06b, ADR 0003 M6: primary branch B and an appointment at B, but the 1-1 thread on
+    // S15-06b, ADR 0003 M6: an appointment at B, but the 1-1 thread on
     // accountA (listed for A) makes the customer a member of A: the A-scoped viewer samples it.
-    const id = await customer(w, { branch: B });
+    const id = await customer(w);
     await appointment(w, id, { branch: B });
     const p = await preview('branch', body(w.segment));
     expect(p).toMatchObject({ total: 1, afterExclusions: 1 });
@@ -545,8 +544,8 @@ const onSet = (segmentId: string, ids: string[]) => {
 async function foreignCustomerWithThread(w: World) {
   const id = uuid();
   await withTenant(foreignTenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
-      full_name, tier) VALUES (${id}, ${foreignTenant}, ${foreignBranch}, 'manual',
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
+      full_name, tier) VALUES (${id}, ${foreignTenant}, 'manual',
       ${w.at}::timestamptz, 'Foreign customer', 'new')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
       customer_id, thread_type, thread_id, status, status_at, last_message_at)
@@ -623,7 +622,7 @@ describe('S15-08c: audience over the selected Zalo set', () => {
     const viewer = await branchViewer();
     const member = await customer(w);
     // Thread only on accountB (listed for B) and an appointment at B: not a member of A.
-    const outside = await customer(w, { branch: B, account: accountB });
+    const outside = await customer(w, { account: accountB });
     await appointment(w, outside, { branch: B });
     const raw = onSet(w.segment, [accountA, accountB]);
     const narrowed = await previewAs(viewer, raw);
@@ -773,9 +772,9 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
     // Deliberately malformed legacy lineage: INSERT does not run the merge UPDATE guard.
     await withTenant(tenant, (tx) =>
       tx.execute(sql`INSERT INTO customers
-      (id, tenant_id, primary_branch_id, source, created_at, merged_into_id, merged_at)
-      VALUES (${left}, ${tenant}, ${A}, 'manual', ${w.at}::timestamptz, ${right}, now()),
-        (${right}, ${tenant}, ${B}, 'manual', ${w.at}::timestamptz, ${left}, now())`),
+      (id, tenant_id, source, created_at, merged_into_id, merged_at)
+      VALUES (${left}, ${tenant}, 'manual', ${w.at}::timestamptz, ${right}, now()),
+        (${right}, ${tenant}, 'manual', ${w.at}::timestamptz, ${left}, now())`),
     );
     await thread(right);
     await appointment(w, right);
@@ -805,7 +804,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
   }, 20_000);
   it('requires a user thread on the chosen account and matches the stored segment filter', async () => {
     const w = await world({ tiers: ['vip'] });
-    const eligible = await customer(w, { tier: 'vip', branch: B, source: 'import' });
+    const eligible = await customer(w, { tier: 'vip', source: 'import' });
     await thread(eligible);
     await customer(w, { tier: 'vip', merged: eligible });
     await customer(w, { tier: 'vip', thread: false });
@@ -1143,8 +1142,8 @@ async function bulk(w: World, n: number) {
     // Test seeding only: the app's 15s statement_timeout would cancel the 20000-row generate_series inserts.
     await tx.execute(sql`SET LOCAL statement_timeout = 0`);
     await tx.execute(sql`WITH inserted AS (INSERT INTO customers
-      (id, tenant_id, primary_branch_id, source, created_at, full_name)
-      SELECT gen_random_uuid(), ${tenant}::uuid, ${A}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk customer'
+      (id, tenant_id, source, created_at, full_name)
+      SELECT gen_random_uuid(), ${tenant}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk customer'
       FROM generate_series(1, ${n}) RETURNING id)
       INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id, thread_type,
         thread_id, status, status_at, last_message_at)

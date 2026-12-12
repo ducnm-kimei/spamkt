@@ -105,9 +105,9 @@ async function person(date = birth(), account: string | null = w.accA): Promise<
   const id = uuidv7();
   birthDates.push(date);
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, birth_date)
-    VALUES ($1, $2, $3, 'manual', 'Khách thử nghiệm', $4::date)`,
-    [id, w.tenant, w.A, date],
+    `INSERT INTO customers (id, tenant_id, source, full_name, birth_date)
+    VALUES ($1, $2, 'manual', 'Khách thử nghiệm', $3::date)`,
+    [id, w.tenant, date],
   );
   if (account !== null) {
     const thread = uuidv7();
@@ -315,8 +315,8 @@ it('pages past 200 skipped customers without dropping a later eligible customer'
   birthDates.push(birth());
   await w.exec(
     `WITH people AS (
-      INSERT INTO customers (id, tenant_id, primary_branch_id, source, birth_date)
-      SELECT c.id, $1, $2, 'manual', $4::date FROM unnest($3::uuid[]) c(id) RETURNING id
+      INSERT INTO customers (id, tenant_id, source, birth_date)
+      SELECT c.id, $1, 'manual', $4::date FROM unnest($3::uuid[]) c(id) RETURNING id
     ) INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
         thread_type, thread_id, status, status_at, last_message_at)
       SELECT t.id, $1, $2, $5, p.id, 'user', p.id::text, 'done', now(), now()
@@ -424,18 +424,17 @@ it('caps 5000 new enrollments per VN day and allows the next day', async () => {
   const customer = await person();
   await w.exec(
     `WITH batch AS (
-      SELECT ($4::uuid[])[n] AS customer, ($5::uuid[])[n] AS enrollment
+      SELECT ($3::uuid[])[n] AS customer, ($4::uuid[])[n] AS enrollment
       FROM generate_series(1, 5000) s(n)
     ), people AS (
-      INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      SELECT customer, $1, $2, 'manual' FROM batch RETURNING id
+      INSERT INTO customers (id, tenant_id, source)
+      SELECT customer, $1, 'manual' FROM batch RETURNING id
     ) INSERT INTO campaign_enrollments (id, tenant_id, campaign_id, customer_id,
         source_key, trigger_type, anchor_at, created_at)
-      SELECT b.enrollment, $1, $3, p.id, $6, 'birthday', $7, $7
+      SELECT b.enrollment, $1, $2, p.id, $5, 'birthday', $6, $6
       FROM batch b JOIN people p ON p.id = b.customer`,
     [
       w.tenant,
-      w.A,
       id,
       Array.from({ length: 5000 }, () => uuidv7()),
       Array.from({ length: 5000 }, () => uuidv7()),
@@ -459,8 +458,8 @@ it('isolates tenant B customers and cannot run tenant A campaigns in tenant B', 
   const customer = await person();
   const foreign = uuidv7();
   await withTenant(w.otherTenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, birth_date)
-      SELECT ${foreign}::uuid, current_setting('app.tenant_id')::uuid, id, 'manual', ${birth()}::date
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, birth_date)
+      SELECT ${foreign}::uuid, current_setting('app.tenant_id')::uuid, 'manual', ${birth()}::date
       FROM branches LIMIT 1`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
