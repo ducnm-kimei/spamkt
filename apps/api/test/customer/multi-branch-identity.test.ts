@@ -261,7 +261,7 @@ async function appointmentOf(f: Account, customerId: string, days: number) {
   const at = (minutes: number) => `${days} days ${minutes} minutes`;
   await withTenant(f.tenantId, async (tx) => {
     await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes, resource_kind)
-      VALUES (${serviceId}, ${f.tenantId}, 'Service', 30, 15, 'room')`);
+      VALUES (${serviceId}, ${f.tenantId}, ${`Service ${serviceId}`}, 30, 15, 'room')`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
       VALUES (${f.tenantId}, ${f.branchId}, ${serviceId})`);
     await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
