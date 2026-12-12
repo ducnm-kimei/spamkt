@@ -46,6 +46,7 @@ import { phoneBlindIndex } from '../../../src/modules/customer/customer-write.se
 import { CryptoService } from '../../../src/platform/crypto/crypto.service.js';
 import { keyCheckValue } from '../../../src/platform/crypto/key-provider.js';
 import { TenantKeyRepository } from '../../../src/platform/crypto/tenant-key.repository.js';
+import { onGatewayConnection } from '../../support/db.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
 import { createTestStreams } from '../../support/zalo-stream.js';
 
@@ -568,6 +569,83 @@ describe('message ingest', () => {
 });
 
 // S3-15d2 (US-PUSH-03,05; brainstorm §3.7; invariants 1,4,10): producer under real RLS.
+// S15-15e: contact rows are written by spa_gateway (the only writer of synced columns).
+async function syncedContact(f: Fixture, kind: 'user' | 'group', externalId: string) {
+  const id = uuidv7();
+  await onGatewayConnection(async (query) => {
+    await query('BEGIN');
+    try {
+      await query("SELECT set_config('app.tenant_id', $1, true)", [f.tenantId]);
+      await query(
+        `INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id,
+           display_name, global_id, is_friend, member_count, last_synced_at)
+         VALUES ($1, $2, $3, $4, $5, NULL, NULL, $6, NULL, now())`,
+        [f.tenantId, id, f.channelAccountId, kind, externalId, kind === 'user' ? true : null],
+      );
+      await query('COMMIT');
+    } catch (error) {
+      await query('ROLLBACK');
+      throw error;
+    }
+  });
+  return id;
+}
+async function excludeContact(f: Fixture, contactId: string) {
+  await withTenant(f.tenantId, async (tx) => {
+    const owner = (await tx.execute<{ id: string }>(sql`SELECT id FROM users LIMIT 1`)).rows[0]!;
+    await tx.execute(sql`UPDATE channel_contacts SET excluded_at = now(),
+      excluded_by_user_id = ${owner.id}, updated_at = now() WHERE id = ${contactId}`);
+  });
+}
+const rawRows = (f: Fixture, m: InboundMessage) =>
+  withTenant(
+    f.tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM channel_events_raw
+          WHERE channel_account_id = ${f.channelAccountId} AND external_event_id = ${m.externalEventId}`)
+      ).rows[0]!.n,
+  );
+describe('excluded group contacts (S15-15e)', () => {
+  it('keeps the raw row of an excluded group message but writes no message or conversation', async () => {
+    const f = await fixture();
+    const group = `grp-${uuidv7()}`;
+    await excludeContact(f, await syncedContact(f, 'group', group));
+    const m = event(f, { threadType: 'group', threadId: group });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await rawRows(f, m)).toBe(1);
+    const data = await snapshot(f);
+    expect(data.messages).toEqual([]);
+    expect(data.conversations).toEqual([]);
+    expect(data.customers).toEqual([]);
+  });
+  it('stores a message of the same group while it is not excluded', async () => {
+    const f = await fixture();
+    const group = `grp-${uuidv7()}`;
+    await syncedContact(f, 'group', group);
+    const m = event(f, { threadType: 'group', threadId: group });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.conversations).toMatchObject([{ thread_type: 'group' }]);
+  });
+  it('stores a 1-1 message from a user whose friend row is excluded', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await excludeContact(f, await syncedContact(f, 'user', m.threadId));
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.conversations).toMatchObject([{ thread_type: 'user' }]);
+  });
+});
+
 const pushJobs = (f: Fixture) =>
   withTenant(
     f.tenantId,

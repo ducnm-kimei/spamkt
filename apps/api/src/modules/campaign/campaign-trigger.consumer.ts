@@ -2,6 +2,7 @@
 // functions so both paths share tenant isolation, eligibility, running history and lock rules.
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { NEW_CUSTOMER_SOURCES } from '@spamkt/shared';
 import { withTenant } from '../../platform/db/index.js';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
 import {
@@ -54,8 +55,9 @@ export function createCustomerCreatedSubscription(
     version: CUSTOMER_EVENT_VERSION,
     schema: customerCreatedEventSchema,
     handle: async ({ tenantId, data }) => {
-      // The schema already excludes imports; defend direct callers too. The DB source wins below.
-      if (String(data.source) === 'import') return;
+      // Imports never emit; zalo_sync (S15-15e friend sweep) is emitted but is not a new-customer
+      // source. Defend direct callers too. The DB source wins below.
+      if (!(NEW_CUSTOMER_SOURCES as readonly string[]).includes(String(data.source))) return;
       const campaigns = await withTenant(tenantId, async (tx) => {
         const { rows } = await tx.execute<{
           id: string;

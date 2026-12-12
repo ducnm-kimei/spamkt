@@ -45,7 +45,11 @@ class AccountNotFound extends Error {
     super('ACCOUNT_NOT_FOUND');
   }
 }
-async function lockAccount(tx: Tx, id: string, kind: StreamRecord['kind']): Promise<LockedAccount> {
+export async function lockAccount(
+  tx: Tx,
+  id: string,
+  kind: StreamRecord['kind'],
+): Promise<LockedAccount> {
   type AccountRow = Omit<LockedAccount, 'statusChangedAt' | 'statusOrderAt'> & {
     statusChangedAt: Date | string;
     statusOrderAt: Date | string;
