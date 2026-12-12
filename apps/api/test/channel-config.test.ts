@@ -36,12 +36,12 @@ describe('channel configuration', () => {
     expect(loadApiConfig(env).channel).toEqual({
       accountsPerBranch: 1,
       ingest: { maxAttempts: 5, concurrency: 4 },
-      profileInlineWaitMs: 1500,
+      profileInlineWaitMs: 0,
     });
     expect(loadApiConfig({ ...env, CHANNEL_ACCOUNTS_PER_BRANCH: '3' }).channel).toEqual({
       accountsPerBranch: 3,
       ingest: { maxAttempts: 5, concurrency: 4 },
-      profileInlineWaitMs: 1500,
+      profileInlineWaitMs: 0,
     });
     expect(
       loadApiConfig({ ...env, ZALO_PROFILE_INLINE_WAIT_MS: '0' }).channel.profileInlineWaitMs,
@@ -86,8 +86,8 @@ describe('core ingest configuration', () => {
 
 describe('inline Zalo profile wait configuration', () => {
   it.each([
-    [undefined, 1500],
-    ['', 1500],
+    [undefined, 0],
+    ['', 0],
     ['0', 0],
     ['1500', 1500],
     ['2500', 2500],

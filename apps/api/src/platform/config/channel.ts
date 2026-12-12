@@ -9,7 +9,7 @@ export const CHANNEL_ACCOUNTS_PER_BRANCH_MAX = 20;
 export interface ApiChannelConfig {
   readonly accountsPerBranch: number;
   readonly ingest: { readonly maxAttempts: number; readonly concurrency: number };
-  /** 0 disables inline lookups; at most the gateway profile wait (10 seconds). */
+  /** 0 (default) disables inline lookups so ingest never waits on the gateway; positive is opt-in, at most the gateway profile wait (10 seconds). */
   readonly profileInlineWaitMs: number;
 }
 
@@ -21,7 +21,7 @@ const limitSchema = z
 
 function profileInlineWaitMs(env: Env): number {
   const raw = env.ZALO_PROFILE_INLINE_WAIT_MS;
-  if (raw === undefined || raw === '') return 1500;
+  if (raw === undefined || raw === '') return 0;
   const parsed = z
     .string()
     .regex(/^\d+$/)
