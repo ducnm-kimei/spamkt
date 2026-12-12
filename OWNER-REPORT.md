@@ -98,3 +98,17 @@
 
 ## S15-07: new_customer theo hội thoại Zalo của campaign
 - S15-07d (#1807): điều kiện new_customer nay là khách có hội thoại 1-1 trên Zalo **chính** của campaign và không phải hồ sơ tạm (`provisional`). Đã chọn (an toàn hơn): (1) chỉ xét Zalo chính, vì đường gửi hiện chỉ gửi qua Zalo chính (M11 nhiều Zalo chờ S15-21); (2) loại hồ sơ tạm để không phá gộp tự động theo globalId (A17); hệ quả: khách nguồn `zalo` chưa được nhân viên sửa hồ sơ thì chưa nhận tin chào; (3) khách tạo tay/đặt lịch không ghi danh từ sự kiện `customer.created` (chưa có hội thoại), chỉ vòng quét bắt nếu có hội thoại trong độ trễ + 24h. Cần chủ dự án xác nhận ba điểm này. owner-spot-check.
+
+## S15-15 (đồng bộ bạn bè/nhóm Zalo, 12/12/2026) — CẦN BẠN QUYẾT
+- PR #1826 (`cook2/S15-15e-contact-sweep`) đang mở, đã **2 vòng sửa** (hết hạn mức sửa tự động). Còn 2 lỗi: (1) contact sweep bỏ sót `globalId` vì `linkContact` chưa gọi `applyGlobalId`; (2) nguồn `zalo_sync` không được cập nhật khi khách chat/đặt lịch.
+- Không tự chạy vòng sửa thứ 3. Đề xuất (khuyến nghị): mở task kế tiếp trong S15 để sửa đúng 2 lỗi trên (PR nhỏ, không mở rộng phạm vi) rồi merge #1826 cùng lúc hoặc thay #1826. Phương án khác: chấp nhận #1826 như hiện tại (2 lỗi còn lại thành follow-up). Bạn chốt giúp.
+- **Chủ dự án trả lời (12/12/2026):** KHÔNG chấp nhận #1826 hiện tại; tiếp tục sửa 2 lỗi. Đã mở task **S15-22** (docs #1831) trên nhánh PR #1826, PR nhỏ stacked; S15-15 đang chờ S15-22. Sau khi S15-22 xong, rerun cổng S15-15 và merge #1826 cùng lúc hoặc thay thế.
+
+## S15-22 (sửa 2 lỗi S15-15e, 12/12/2026) — CẦN BẠN QUYẾT: cách merge
+- **Xong code:** #1834 (`S15-22a`, sửa globalId ở contact sweep) và #1836 (`S15-22b`, đổi nguồn `zalo_sync` khi khách chat/đặt lịch) đều `ready`, review tenant+zalo+security **sạch** (Opus, ngữ cảnh riêng, security comment đã đăng). Head #1836 `8703e69`.
+- **Vướng:** cả hai có base `origin/cook2/S15-15e-contact-sweep` (chồng trên #1826, chưa vào dev) nên `finish.sh`/merge-check từ chối base không phải dev.
+- **Chi tiết kỹ thuật:** #1834 và #1836 là **anh em** cùng base #1826, không phải chuỗi: #1836 **không** chứa commit #1834; nhưng hai PR không đụng cùng file (#1834 chỉ `contact-sweep.ts`). Vì vậy không chạy thẳng `cook-stack-merge.sh 1826 1834 1836` được (script đòi base của con = head của PR trước).
+- **Phương án A (khuyến nghị):** gộp #1834 và #1836 vào nhánh #1826 (không xung đột file), rồi squash #1826 vào `dev` ⇒ dev nhận #1826 + cả 2 bản sửa; sau đó rerun cổng S15-15 và S15-22. Cần bạn cho phép vì có gộp vào PR của task khác (#1826 của S15-15).
+- **Phương án B** ("thay #1826", đặc tả S15-22 cho phép): retarget #1834/#1836 sang `dev`, merge lần lượt (mỗi PR mang nội dung #1826 + bản sửa của nó), rồi đóng #1826. Cũng cần bạn cho phép (đóng PR của S15-15).
+- **Phương án C:** để nguyên chờ. Hệ quả: S15-15 và S15-22 chưa `done`, sprint S15 chưa đóng.
+- **Cần quyết thêm (không chặn):** (1) gộp tay một hồ sơ `zalo`/`booking` vào hồ sơ giữ lại đang `zalo_sync` **không** đổi `source` (customer-merge không chạm source) ⇒ khách vẫn bị ẩn khỏi segment/campaign mặc định tới tin 1-1/lịch kế tiếp; (2) sau khi promote lên `zalo`/`booking`, khách có thể được ghi danh campaign `new_customer` trong cửa sổ delay+24h (đúng kế hoạch §4.4); (3) `applyGlobalId` không kiểm "chủ globalId đã có UID khác cùng tài khoản" ⇒ ca hiếm có thể giữ 2 UID thay vì ghi xung đột (khớp S15-14b, giữ nguyên). Reviewer: không có phát hiện nghiêm trọng.
