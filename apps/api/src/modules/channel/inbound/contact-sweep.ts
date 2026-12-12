@@ -2,14 +2,19 @@
 // become CRM customers only through the shared S15-14 path (findOrCreateCustomer) and only when the
 // friend carries a globalId (owner decision 10/12/2026: no globalId, no customer, no guess). Such
 // customers have source zalo_sync, which is never a new-customer campaign source. Runs as spa_app in
-// withTenant; one transaction per contact with the ingest lock order account -> cgid -> customers.
+// withTenant; one transaction per contact with the lock order account -> contact row -> cgid
+// (applyGlobalId or the g branch of findOrCreateCustomer) -> customers (ascending id).
+// S15-22a: a UID that already has a customer gets the friend globalId through applyGlobalId (attach,
+// system merge of a clean provisional, or conflict), as the profile sweep does (S15-14b).
 // Logs carry the contact id and a code only: never the UID, globalId or a name.
 import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
 import { sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
+import { AuditWriter } from '../../audit/audit-writer.js';
 import { findOrCreateCustomer } from '../../chat/inbound/thread.repository.js';
+import { applyGlobalId } from '../../customer/customer-global-id.js';
 import { lockAccount } from './ingest.js';
 
 export const CONTACT_SWEEP_JOB = 'channel.contact_sweep';
@@ -40,10 +45,15 @@ const QUALIFIES = sql`c.kind = 'user' AND c.is_friend AND c.global_id IS NOT NUL
 
 export async function processContactCustomers(
   tenantId: string,
-  options: { limit?: number; logger?: ReturnType<typeof createContactSweepLogger> } = {},
+  options: {
+    limit?: number;
+    logger?: ReturnType<typeof createContactSweepLogger>;
+    audit?: AuditWriter;
+  } = {},
 ): Promise<{ processed: number; linked: number; failed: number; more: boolean }> {
   const limit = Math.max(1, Math.floor(options.limit ?? CONTACT_SWEEP_BATCH));
   const logger = options.logger ?? defaultLogger;
+  const audit = options.audit ?? new AuditWriter();
   const candidates = await withTenant(
     tenantId,
     async (tx) =>
@@ -61,7 +71,7 @@ export async function processContactCustomers(
   let failed = 0;
   for (const candidate of candidates) {
     try {
-      if (await withTenant(tenantId, (tx) => linkContact(tx, candidate))) linked += 1;
+      if (await withTenant(tenantId, (tx) => linkContact(tx, candidate, audit))) linked += 1;
     } catch (error) {
       failed += 1;
       logger.warn('channel.contact_sweep', {
@@ -87,7 +97,7 @@ export async function processContactCustomers(
   return { processed: candidates.length, linked, failed, more };
 }
 
-async function linkContact(tx: Tx, candidate: Candidate): Promise<boolean> {
+async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Promise<boolean> {
   // Lock order as ingest: account (FOR NO KEY UPDATE serializes identity creation per account),
   // then the g lock and customers inside findOrCreateCustomer.
   const account = await lockAccount(tx, candidate.accountId, 'event');
@@ -100,6 +110,21 @@ async function linkContact(tx: Tx, candidate: Candidate): Promise<boolean> {
   const contact = current.rows[0];
   // Linked, excluded, gone or unfriended since the read: nothing to do.
   if (!contact) return false;
+  // A UID that already has a customer: findOrCreateCustomer ignores g for it, so apply it here
+  // (M17/M18). Errors are not caught: the per-contact transaction rolls back, the contact stays
+  // unlinked and the caller logs the code and rotates it. A new UID takes the g branch of
+  // findOrCreateCustomer instead.
+  const owner = (
+    await tx.execute<{ id: string }>(sql`SELECT customer_id AS id FROM customer_identities
+      WHERE channel_account_id = ${account.id} AND kind = 'zalo_uid' AND value = ${contact.uid}`)
+  ).rows[0];
+  if (owner)
+    await applyGlobalId(tx, {
+      globalId: contact.g,
+      accountId: account.id,
+      uidOwner: owner.id,
+      audit,
+    });
   const customerId = await findOrCreateCustomer(
     tx,
     account,
@@ -109,6 +134,7 @@ async function linkContact(tx: Tx, candidate: Candidate): Promise<boolean> {
     contact.g,
     'zalo_sync',
   );
+  // Last write: a linked contact row makes the customer "not clean" and would block the merge.
   await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${customerId}, updated_at = now()
     WHERE id = ${contact.id}`);
   return true;

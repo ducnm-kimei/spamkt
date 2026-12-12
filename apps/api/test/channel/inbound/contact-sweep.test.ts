@@ -5,7 +5,7 @@
 import { Writable } from 'node:stream';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, withTenant } from '../../../src/platform/db/index.js';
 import { createChannelAccount } from '../../../src/modules/channel/channel-account.repository.js';
 import {
@@ -18,6 +18,21 @@ import { lockAccount } from '../../../src/modules/channel/inbound/ingest.js';
 import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
 import { onGatewayConnection } from '../../support/db.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
+
+// A real SQL error (division by zero, 22012) in the conflict recorder, switched on per test.
+const failure = vi.hoisted(() => ({ recordIdentityConflict: false }));
+vi.mock('../../../src/modules/customer/zalo-profile-link.js', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('../../../src/modules/customer/zalo-profile-link.js')>();
+  const { sql: q } = await import('drizzle-orm');
+  return {
+    ...real,
+    recordIdentityConflict: async (...args: Parameters<typeof real.recordIdentityConflict>) => {
+      if (failure.recordIdentityConflict) await args[0].execute(q`SELECT 1 / 0`);
+      return real.recordIdentityConflict(...args);
+    },
+  };
+});
 
 const logs: string[] = [];
 const secrets: string[] = [];
@@ -141,6 +156,17 @@ const fromMessage = (a: Account, u: string, g: string) =>
     const locked = await lockAccount(tx, a.accountId, 'event');
     return findOrCreateCustomer(tx, locked, u, 'Message', null, g);
   });
+/** The message path without a globalId: a provisional customer for `u` that holds no g. */
+const fromMessageNoG = (a: Account, u: string) =>
+  withTenant(a.tenantId, async (tx) => {
+    const locked = await lockAccount(tx, a.accountId, 'event');
+    return findOrCreateCustomer(tx, locked, u, 'Message');
+  });
+const merges = (tenantId: string) =>
+  rows<{ merged_customer_id: string; kept_customer_id: string; actor_kind: string }>(
+    tenantId,
+    sql`SELECT merged_customer_id, kept_customer_id, actor_kind FROM customer_merges`,
+  );
 
 afterEach(() => {
   for (const secret of secrets) expect(logs.join('')).not.toContain(secret);
@@ -328,5 +354,143 @@ describe('contact sweep (S15-15e)', () => {
     await withTenant(a.tenantId, (tx) => armContactSweep(tx, a.tenantId, a.accountId));
     await withTenant(a.tenantId, (tx) => armContactSweep(tx, a.tenantId, a.accountId));
     expect(await jobs()).toHaveLength(1);
+  });
+});
+
+describe('contact sweep applies the friend globalId to a known UID (S15-22a)', () => {
+  it('attaches g to the customer already owning the UID without changing its source', async () => {
+    const a = await account();
+    const g = gid();
+    const u = uid();
+    const x = await fromMessageNoG(a, u);
+    const c = await friend(a, { uid: u, g });
+    expect(await sweep(a.tenantId)).toEqual({ processed: 1, linked: 1, failed: 0, more: false });
+    const s = await state(a.tenantId);
+    expect(s.customers).toMatchObject([{ id: x, source: 'zalo', merged: null }]);
+    expect(s.globalIds).toEqual([{ global_id: g, customer_id: x }]);
+    expect(await contactOf(a.tenantId, c.id)).toBe(x);
+    expect(s.created).toEqual([{ customerId: x, source: 'zalo' }]);
+  });
+
+  it('merges a clean provisional UID owner into the g owner as the system, audited without secrets', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const u = uid();
+    const y = await fromMessage(b, uid(), g);
+    const x = await fromMessageNoG(a, u);
+    const c = await friend(a, { uid: u, g });
+    expect(await sweep(a.tenantId)).toEqual({ processed: 1, linked: 1, failed: 0, more: false });
+    const s = await state(a.tenantId);
+    expect(s.customers.find((k) => k.id === x)!.merged).toBe(y);
+    expect(await merges(a.tenantId)).toEqual([
+      { merged_customer_id: x, kept_customer_id: y, actor_kind: 'system' },
+    ]);
+    const audit = await rows<{ actor_kind: string; row: string }>(
+      a.tenantId,
+      sql`SELECT actor_kind, row_to_json(a)::text AS row FROM audit_logs a
+        WHERE action = 'customer.merged'`,
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.actor_kind).toBe('system');
+    expect(audit[0]!.row).not.toContain(u);
+    expect(audit[0]!.row).not.toContain(g);
+    expect(await contactOf(a.tenantId, c.id)).toBe(y);
+    expect(s.globalIds).toEqual([{ global_id: g, customer_id: y }]);
+    expect(s.conflicts).toEqual([]);
+    expect(await sweep(a.tenantId)).toEqual({ processed: 0, linked: 0, failed: 0, more: false });
+    expect(await merges(a.tenantId)).toHaveLength(1);
+  });
+
+  it('records a global_id conflict, not a merge, when the UID owner is no longer provisional', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const u = uid();
+    const y = await fromMessage(b, uid(), g);
+    const x = await fromMessageNoG(a, u);
+    await withTenant(a.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET provisional = false WHERE id = ${x}`),
+    );
+    const c = await friend(a, { uid: u, g });
+    expect(await sweep(a.tenantId)).toEqual({ processed: 1, linked: 1, failed: 0, more: false });
+    const s = await state(a.tenantId);
+    expect(await merges(a.tenantId)).toEqual([]);
+    expect(s.customers.every((k) => k.merged === null)).toBe(true);
+    expect(s.customers.find((k) => k.id === x)!.source).toBe('zalo');
+    expect(s.conflicts).toHaveLength(1);
+    expect(s.conflicts[0]!.kind).toBe('global_id');
+    expect([s.conflicts[0]!.customer_id, s.conflicts[0]!.other_customer_id].sort()).toEqual(
+      [x, y].sort(),
+    );
+    expect(await contactOf(a.tenantId, c.id)).toBe(x);
+    expect(s.globalIds).toEqual([{ global_id: g, customer_id: y }]);
+    // Linked: not retried, nothing changes.
+    expect(await sweep(a.tenantId)).toEqual({ processed: 0, linked: 0, failed: 0, more: false });
+    const again = await state(a.tenantId);
+    expect(again.conflicts).toEqual(s.conflicts);
+    expect(await merges(a.tenantId)).toEqual([]);
+  });
+
+  it('keeps the g the UID owner already holds and links without a conflict row', async () => {
+    const a = await account();
+    const g1 = gid();
+    const g2 = gid();
+    const u = uid();
+    const x = await fromMessage(a, u, g1);
+    const c = await friend(a, { uid: u, g: g2 });
+    expect(await sweep(a.tenantId)).toEqual({ processed: 1, linked: 1, failed: 0, more: false });
+    const s = await state(a.tenantId);
+    expect(await contactOf(a.tenantId, c.id)).toBe(x);
+    expect(s.globalIds).toEqual([{ global_id: g1, customer_id: x }]);
+    expect(s.conflicts).toEqual([]);
+    expect(s.customers).toHaveLength(1);
+  });
+
+  it('two parallel sweeps over two accounts holding the same g converge without deadlock', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const ua = uid();
+    const ub = uid();
+    await fromMessageNoG(a, ua);
+    await fromMessageNoG(b, ub);
+    const ca = await friend(a, { uid: ua, g });
+    const cb = await friend(b, { uid: ub, g });
+    const results = await Promise.all([sweep(a.tenantId), sweep(a.tenantId)]);
+    expect(results.map((r) => r.failed)).toEqual([0, 0]);
+    const s = await state(a.tenantId);
+    const alive = s.customers.filter((k) => k.merged === null);
+    expect(alive).toHaveLength(1);
+    const id = alive[0]!.id;
+    expect(await contactOf(a.tenantId, ca.id)).toBe(id);
+    expect(await contactOf(a.tenantId, cb.id)).toBe(id);
+    expect(await merges(a.tenantId)).toHaveLength(1);
+    expect(s.conflicts).toEqual([]);
+    expect(s.globalIds).toEqual([{ global_id: g, customer_id: id }]);
+  });
+
+  it('rolls the contact back when the globalId step fails and finishes it on the next run', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const u = uid();
+    await fromMessage(b, uid(), g);
+    const x = await fromMessageNoG(a, u);
+    await withTenant(a.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET provisional = false WHERE id = ${x}`),
+    );
+    const c = await friend(a, { uid: u, g });
+    failure.recordIdentityConflict = true;
+    try {
+      expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 0, failed: 1 });
+    } finally {
+      failure.recordIdentityConflict = false;
+    }
+    expect(await contactOf(a.tenantId, c.id)).toBeNull();
+    expect((await state(a.tenantId)).conflicts).toEqual([]);
+    expect(await sweep(a.tenantId)).toMatchObject({ processed: 1, linked: 1, failed: 0 });
+    expect(await contactOf(a.tenantId, c.id)).toBe(x);
+    expect((await state(a.tenantId)).conflicts).toHaveLength(1);
   });
 });
