@@ -48,8 +48,8 @@ async function customer(): Promise<{ customer: string; conversation: string }> {
   const id = uuidv7();
   const conversation = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${id}, ${w.tenant}, ${w.A}, 'manual', 'Khach ' || ${id})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${id}, ${w.tenant}, 'manual', 'Khach ' || ${id})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${id}, 'user',

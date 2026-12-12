@@ -272,8 +272,8 @@ it('rejection sends the fixed sentence of the reason code, never the typed note'
 it('proposal for a merged customer links and notifies on the kept conversation', async () => {
   const merged = uuid();
   await withTenant(f.tenant, (tx) =>
-    tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${merged},${f.tenant},${f.branch},'manual','Merged duplicate')`),
+    tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${merged},${f.tenant},'manual','Merged duplicate')`),
   );
   const { id } = await create('pending', merged);
   await withTenant(f.tenant, (tx) =>

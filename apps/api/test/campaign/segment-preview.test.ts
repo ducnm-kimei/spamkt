@@ -66,9 +66,9 @@ const ago = (hours: number, minutes = 0) =>
 async function customer(w: World, extra: { merged?: string; phone?: string } = {}) {
   const id = uuidv7();
   await withTenant(tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
         full_name, merged_into_id, merged_at)
-      VALUES (${id}, ${tenant}, ${A}, 'manual', ${w.at}::timestamptz, 'Khach ' || ${id},
+      VALUES (${id}, ${tenant}, 'manual', ${w.at}::timestamptz, 'Khach ' || ${id},
         ${extra.merged ?? null}::uuid, CASE WHEN ${extra.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
     if (extra.phone !== undefined)
       await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value,
@@ -378,8 +378,8 @@ describe('segments preview: sample and phone', () => {
 describe('segments preview: cost', () => {
   const seed = (w: World, n: number) =>
     withTenant(tenant, (tx) =>
-      tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at, full_name)
-        SELECT gen_random_uuid(), ${tenant}::uuid, ${A}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk ' || g
+      tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at, full_name)
+        SELECT gen_random_uuid(), ${tenant}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk ' || g
         FROM generate_series(1, ${n}) g`),
     );
   const statements = async (w: World) => {

@@ -102,9 +102,9 @@ async function customer(day: Day): Promise<string> {
   const id = uuidv7();
   const conversation = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
         full_name)
-      VALUES (${id}, ${w.tenant}, ${w.A}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id})`);
+      VALUES (${id}, ${w.tenant}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${id}, 'user',

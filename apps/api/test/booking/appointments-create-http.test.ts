@@ -187,9 +187,9 @@ it('rejects confirmed appointments when no skilled performer exists and does not
 it('M7: create scope is relative to the appointment branch, not the customer membership', async () => {
   const fresh = uuid();
   await withTenant(f.tenant, async (tx) => {
-    // No appointment, no conversation, no primary branch: a member of no branch at all.
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${fresh},${f.tenant},NULL,'manual','Fresh customer')`);
+    // No appointment or conversation: a member of no branch at all.
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${fresh},${f.tenant},'manual','Fresh customer')`);
     // The manager (Quản lý, customer.view `all`) also manages the appointment's branch.
     await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
       SELECT ${uuid()},${f.tenant},${f.actors.manager.userId},r.id,${f.branch}

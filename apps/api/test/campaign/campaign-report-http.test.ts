@@ -47,9 +47,9 @@ async function person(name = `Customer ${uuidv7()}`, withPhone = false): Promise
   const customer = uuidv7();
   const conversation = uuidv7();
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-     VALUES ($1, $2, $3, 'manual', $4)`,
-    [customer, w.tenant, w.A, name],
+    `INSERT INTO customers (id, tenant_id, source, full_name)
+     VALUES ($1, $2, 'manual', $3)`,
+    [customer, w.tenant, name],
   );
   if (withPhone)
     await w.exec(
@@ -278,9 +278,9 @@ beforeAll(async () => {
     const foreignMessage = uuidv7();
     const foreignLink = uuidv7();
     await client.query(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES ($1, $2, $3, 'manual')`,
-      [foreignCustomer, w.otherTenant, foreignBranch],
+      `INSERT INTO customers (id, tenant_id, source)
+      VALUES ($1, $2, 'manual')`,
+      [foreignCustomer, w.otherTenant],
     );
     await client.query(
       `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,

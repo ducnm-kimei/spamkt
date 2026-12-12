@@ -41,8 +41,8 @@ async function account(id: string, branch: string) {
 async function customer(mergedInto: string | null = null) {
   const id = uuid();
   await inTenant((tx) =>
-    tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name,merged_into_id,merged_at)
-      VALUES (${id},${f.tenant},${B1},'manual','Notice target',${mergedInto},
+    tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name,merged_into_id,merged_at)
+      VALUES (${id},${f.tenant},'manual','Notice target',${mergedInto},
         ${mergedInto === null ? null : new Date()})`),
   );
   return id;

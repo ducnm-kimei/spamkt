@@ -34,7 +34,7 @@ it('RLS hides tenant B appointment rows from tenant A and errors without tenant 
       sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id) VALUES (${tb}, ${branch}, ${user})`,
     );
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (${customer}, ${tb}, ${branch}, 'manual')`,
+      sql`INSERT INTO customers (id, tenant_id, source) VALUES (${customer}, ${tb}, 'manual')`,
     );
     const result =
       await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)

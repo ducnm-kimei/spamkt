@@ -91,9 +91,9 @@ async function customer(day: Day, opts: { thread?: 'A' | 'B'; merged?: string } 
   const id = uuidv7();
   const conversation = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
         full_name, merged_into_id, merged_at)
-      VALUES (${id}, ${w.tenant}, ${w.A}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id},
+      VALUES (${id}, ${w.tenant}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id},
         ${opts.merged ?? null}::uuid, CASE WHEN ${opts.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
     if (opts.thread !== undefined) {
       const [branch, account] = opts.thread === 'A' ? [w.A, w.accA] : [w.B, w.accB];
@@ -221,9 +221,9 @@ it('keeps every threaded customer when the snapshot hits the recipient limit', a
   const limit = CAMPAIGN_LIMITS.recipientsPerCampaign;
   const lonely = Array.from({ length: limit }, () => uuidv7()).sort();
   await withTenant(w.tenant, (tx) =>
-    tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+    tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
         full_name)
-      SELECT i.id, ${w.tenant}, ${w.A}, 'manual', ${day.at}::timestamptz, 'Khach ' || i.id
+      SELECT i.id, ${w.tenant}, 'manual', ${day.at}::timestamptz, 'Khach ' || i.id
       FROM unnest(${sql.param(lonely)}::uuid[]) AS i(id)`),
   );
   const threaded = await customer(day, { thread: 'A' });

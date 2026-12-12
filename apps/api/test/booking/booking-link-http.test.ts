@@ -68,8 +68,8 @@ beforeAll(async () => {
       VALUES (${shared},${f.tenant},${f.other},'zalo_personal',${f.actors.owner.userId})`);
     await tx.execute(sql`INSERT INTO channel_account_branches(tenant_id,channel_account_id,branch_id)
       VALUES (${f.tenant},${shared},${f.branch})`);
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${sharedCustomer},${f.tenant},${f.other},'manual','Private shared')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${sharedCustomer},${f.tenant},'manual','Private shared')`);
     await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
       VALUES (${sharedConversation},${f.tenant},${shared},${f.other},'user',${sharedConversation},${sharedCustomer},'new',now(),now())`);
   });
@@ -399,15 +399,15 @@ it('treats an uppercase branch id as lowercase', async () => {
     branchId: f.other,
   });
 });
-// S15-06b, ADR 0003 M6/M7: a customer without any history at B (no primary branch, no
-// appointment) whose 1-1 conversation is on an account listed for B: the manager of B (customer.view
+// S15-06b, ADR 0003 M6/M7: a customer without any appointment at B whose 1-1 conversation
+// is on an account listed for B: the manager of B (customer.view
 // `all`, appointment.create `branch` B) sends a link for B.
 it('M7: the manager of B sends a link on a conversation of an account listed for B', async () => {
   const customer = uuid();
   const target = uuid();
   await withTenant(f.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${customer},${f.tenant},NULL,'zalo','Private newcomer')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${customer},${f.tenant},'zalo','Private newcomer')`);
     await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
       VALUES (${target},${f.tenant},${shared},${f.other},'user',${target},${customer},'new',now(),now())`);
   });

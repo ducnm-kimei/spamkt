@@ -141,9 +141,9 @@ async function enrollment(
   const customerId = o.customerId ?? uuidv7();
   if (o.customerId === undefined) {
     await w.exec(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, birth_date)
-       VALUES ($1, $2, $3, 'manual', $4, '1990-03-11')`,
-      [customerId, w.tenant, w[o.customerBranch ?? 'A'], o.name ?? 'Khach enrollment'],
+      `INSERT INTO customers (id, tenant_id, source, full_name, birth_date)
+       VALUES ($1, $2, 'manual', $3, '1990-03-11')`,
+      [customerId, w.tenant, o.name ?? 'Khach enrollment'],
     );
     await w.exec(
       `INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)

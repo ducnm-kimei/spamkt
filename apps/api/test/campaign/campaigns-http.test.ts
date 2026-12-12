@@ -188,8 +188,8 @@ beforeAll(async () => {
   await withTenant(tenant, async (tx) => {
     for (let i = 0; i < 3; i++) {
       const customer = uuidv7();
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at, full_name)
-        VALUES (${customer}, ${tenant}, ${A}, 'manual', ${`${DAY}T05:00:00Z`}::timestamptz, ${`Khach ${i}`})`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at, full_name)
+        VALUES (${customer}, ${tenant}, 'manual', ${`${DAY}T05:00:00Z`}::timestamptz, ${`Khach ${i}`})`);
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
           customer_id, thread_type, thread_id, status, status_at, last_message_at)
         VALUES (${uuidv7()}, ${tenant}, ${A}, ${accA}, ${customer}, 'user', ${`thr-${uuidv7()}`},

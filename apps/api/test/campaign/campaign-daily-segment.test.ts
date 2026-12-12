@@ -89,9 +89,9 @@ async function thread(customer: string, account = w.accA) {
 async function person(account: string | null = w.accA, tagged = true) {
   const id = uuidv7();
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-    VALUES ($1, $2, $3, 'manual')`,
-    [id, w.tenant, w.A],
+    `INSERT INTO customers (id, tenant_id, source)
+    VALUES ($1, $2, 'manual')`,
+    [id, w.tenant],
   );
   if (tagged) await addTag(id);
   if (account !== null) await thread(id, account);
@@ -271,11 +271,11 @@ it('commits at most 500 baseline rows per transaction and leaves an interrupted 
   const ids = Array.from({ length: 501 }, () => uuidv7());
   await w.exec(
     `WITH people AS (
-    INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-    SELECT u.id, $1, $2, 'manual' FROM unnest($3::uuid[]) u(id) RETURNING id
+    INSERT INTO customers (id, tenant_id, source)
+    SELECT u.id, $1, 'manual' FROM unnest($2::uuid[]) u(id) RETURNING id
   ) INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
-    SELECT $1, id, $4, $5 FROM people`,
-    [w.tenant, w.A, ids, tag, w.actors.owner.userId],
+    SELECT $1, id, $3, $4 FROM people`,
+    [w.tenant, ids, tag, w.actors.owner.userId],
   );
   const base = jobContext();
   let now = NOW;
@@ -421,8 +421,8 @@ it('leaves tagged tenant B customers untouched and cannot scan tenant A from ten
     const foreignTag = uuidv7();
     await tx.execute(sql`INSERT INTO customer_tag_defs (id, tenant_id, name, color)
       VALUES (${foreignTag}, current_setting('app.tenant_id')::uuid, 'Foreign tag', 'sky')`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      SELECT ${foreign}, current_setting('app.tenant_id')::uuid, id, 'manual' FROM branches LIMIT 1`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      SELECT ${foreign}, current_setting('app.tenant_id')::uuid, 'manual' FROM branches LIMIT 1`);
     await tx.execute(sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
       VALUES (current_setting('app.tenant_id')::uuid, ${foreign}, ${foreignTag}, ${w.actors.foreign.userId})`);
   });

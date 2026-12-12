@@ -188,9 +188,9 @@ async function appointment(
       : w.exec(text, params);
   if (options.customer === undefined)
     await exec(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
-       VALUES ($1, $2, $3, 'manual', $4, $5::timestamptz)`,
-      [customer, tenant, branch, `Trigger customer ${customer}`, iso(completedAt - HOUR)],
+      `INSERT INTO customers (id, tenant_id, source, full_name, created_at)
+       VALUES ($1, $2, 'manual', $3, $4::timestamptz)`,
+      [customer, tenant, `Trigger customer ${customer}`, iso(completedAt - HOUR)],
     );
   await exec(
     `INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
@@ -690,9 +690,9 @@ it('uses one enrollment per customer across appointments and follows merge linea
   const keeper = uuidv7();
   const merged = await appointment({ service: servicesForCampaign.get(mergedCampaign) });
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-     VALUES ($1, $2, $3, 'manual', 'Merge keeper')`,
-    [keeper, w.tenant, w.A],
+    `INSERT INTO customers (id, tenant_id, source, full_name)
+     VALUES ($1, $2, 'manual', 'Merge keeper')`,
+    [keeper, w.tenant],
   );
   await w.exec(`UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1`, [
     merged.customer,

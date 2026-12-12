@@ -35,8 +35,8 @@ async function fixture(tx: Tx, tenantId: string) {
     VALUES (${tenantId}, ${branchId}, ${userId}, ${serviceId})`);
   await tx.execute(sql`INSERT INTO resources (id, tenant_id, branch_id, name, kind)
     VALUES (${resourceId}, ${tenantId}, ${branchId}, 'Room', 'room')`);
-  await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-    VALUES (${customerId}, ${tenantId}, ${branchId}, 'manual')`);
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+    VALUES (${customerId}, ${tenantId}, 'manual')`);
   await tx.execute(sql`INSERT INTO branch_booking_settings
     (tenant_id, branch_id, min_lead_minutes, max_advance_days, slot_step_minutes)
     VALUES (${tenantId}, ${branchId}, 0, 90, 15)`);

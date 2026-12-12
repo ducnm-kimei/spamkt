@@ -87,9 +87,9 @@ async function campaign(filter?: unknown, filterVersion = 1) {
 async function person(account: string | null = w.accA) {
   const id = uuidv7();
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-    VALUES ($1, $2, $3, 'manual')`,
-    [id, w.tenant, w.A],
+    `INSERT INTO customers (id, tenant_id, source)
+    VALUES ($1, $2, 'manual')`,
+    [id, w.tenant],
   );
   if (account !== null) {
     const conversation = uuidv7();
@@ -320,8 +320,8 @@ it('evaluates each chunk of at most 200 customers in its own tenant transaction'
   const ids = Array.from({ length: 201 }, () => uuidv7()).sort();
   await w.exec(
     `WITH people AS (
-      INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      SELECT id, $1, $2, 'manual' FROM unnest($3::uuid[]) p(id) RETURNING id
+      INSERT INTO customers (id, tenant_id, source)
+      SELECT id, $1, 'manual' FROM unnest($3::uuid[]) p(id) RETURNING id
     ), tags AS (
       INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
       SELECT $1, id, $4, $5 FROM people
@@ -375,15 +375,15 @@ it('caps reactivation enrollments at 5000 per VN day and resumes the next day', 
   const people = Array.from({ length: 5000 }, () => uuidv7());
   await w.exec(
     `WITH batch AS (
-      SELECT * FROM unnest($4::uuid[], $5::uuid[]) b(customer, enrollment)
+      SELECT * FROM unnest($3::uuid[], $4::uuid[]) b(customer, enrollment)
     ), people AS (
-      INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      SELECT customer, $1, $2, 'manual' FROM batch RETURNING id
+      INSERT INTO customers (id, tenant_id, source)
+      SELECT customer, $1, 'manual' FROM batch RETURNING id
     ) INSERT INTO campaign_enrollments (id, tenant_id, campaign_id, customer_id,
         source_key, trigger_type, anchor_at, created_at)
-      SELECT b.enrollment, $1, $3, p.id, 'customer', 'reactivation', $6, $6
+      SELECT b.enrollment, $1, $2, p.id, 'customer', 'reactivation', $5, $5
       FROM batch b JOIN people p ON p.id = b.customer`,
-    [w.tenant, w.A, id, people, people.map(() => uuidv7()), iso(NOW)],
+    [w.tenant, id, people, people.map(() => uuidv7()), iso(NOW)],
   );
   await tick(id);
   expect(await enrollments(id)).toHaveLength(5000);
@@ -499,8 +499,8 @@ it('enrolls 3000 eligible customers in batches and feeds at most 20 waiting send
       SELECT * FROM unnest($4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[])
         b(customer, conversation, appointment, history)
     ), people AS (
-      INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      SELECT customer, $1, $2, 'manual' FROM batch RETURNING id
+      INSERT INTO customers (id, tenant_id, source)
+      SELECT customer, $1, 'manual' FROM batch RETURNING id
     ), threads AS (
       INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
         thread_type, thread_id, status, status_at, last_message_at)
@@ -561,8 +561,8 @@ it('isolates an eligible tenant B customer and rejects a tenant B tick for tenan
       VALUES (${w.otherTenant}, ${a.branch}, ${treatment})`);
     await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
       VALUES (${w.otherTenant}, ${a.branch}, ${w.actors.foreign.userId})`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${foreign}, ${w.otherTenant}, ${a.branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${foreign}, ${w.otherTenant}, 'manual')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${uuidv7()}, ${w.otherTenant}, ${a.branch}, ${a.account}, ${foreign},

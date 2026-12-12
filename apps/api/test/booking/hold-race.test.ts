@@ -57,7 +57,7 @@ async function setup(tx: Tx, tenantId: string) {
   await tx.execute(sql`INSERT INTO resources (id,tenant_id,branch_id,name,kind)
     VALUES (${uuidv7()},${tenantId},${other},'Race 2','room')`);
   await tx.execute(
-    sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (${customer},${tenantId},${branch},'manual')`,
+    sql`INSERT INTO customers (id,tenant_id,source) VALUES (${customer},${tenantId},'manual')`,
   );
   const account = uuidv7();
   const otherAccount = uuidv7();
