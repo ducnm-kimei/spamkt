@@ -33,6 +33,7 @@ import {
   type LifecycleOutcome,
   type Scheduler,
 } from '../session/lifecycle.js';
+import { collectContacts, type ContactSnapshot } from './contacts.js';
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
@@ -58,6 +59,7 @@ import {
 export const DEFAULT_SWEEP_EVERY_MS = 10_000;
 export const START_BUDGET = 1 / 3; // of sendTimeoutMs for `sendStarted`; the rest: the SDK call
 export const CATCH_UP_EVERY_MS = 5_000; // between `input_failed` catch-ups (then one follow-up)
+export const CONTACT_COLLECT_TIMEOUT_MS = 8 * 60_000; // below the supervisor's 10-minute IPC wait
 
 export type ZcaIngress = ZcaInputs &
   Pick<Ingress, 'sendStarted' | 'sendCompleted' | 'sendFailed' | 'sweep' | 'drain'>;
@@ -87,12 +89,13 @@ export interface ZcaChannelOptions {
   mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
 }
 
+export type ZcaChannel = QueuedChannel<never> & { contacts(): Promise<ContactSnapshot> };
 /** The account's channel: the zca adapter inside its own per-account send queue. */
 export function createZcaChannel(
   options: ZcaChannelOptions,
   deps: SendQueueDeps,
   queue: SendQueueOptions = {},
-): QueuedChannel<never> {
+): ZcaChannel {
   const { sendTimeoutMs } = resolveSendLimits(queue.limits);
   // A send outliving the hold would see its early echo emitted as other_device (origin.ts).
   if (!(sendTimeoutMs < (options.correlatorHoldMs ?? DEFAULT_HOLD_MS))) {
@@ -106,14 +109,15 @@ export function createZcaChannel(
     throw new RangeError('mediaTimeoutMs must be an integer in [1, 2^31-1]');
   }
   const budget = Math.floor(sendTimeoutMs * START_BUDGET);
-  const queued = createQueuedChannel(() => new ZcaAdapter(options, deps, budget), deps, queue);
+  const adapter = new ZcaAdapter(options, deps, budget);
+  const queued = createQueuedChannel(() => adapter, deps, queue);
   // A quote is a property of the command: refused before the queue (no slot, no state), so it
   // never comes back retryable (`not_connected`) first.
   const send = async (command: SendCommand): Promise<SendResult> =>
     command.quoteMsgId != null
       ? failed(sendCommandSchema.parse(command), 'quote_unsupported', false)
       : queued.send(command);
-  return { ...queued, send };
+  return { ...queued, send, contacts: () => adapter.contacts() };
 }
 
 class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
@@ -137,6 +141,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   #lastCatchUp = -Infinity;
   #groupDue = false; // the next lifecycle history request is a catch-up: ask 'group' too
   #catchUpTimer: unknown = null;
+  #contacts: Promise<ContactSnapshot> | null = null; // the one collection running
 
   constructor(options: ZcaChannelOptions, deps: SendQueueDeps, startBudgetMs: number) {
     this.#o = options;
@@ -215,6 +220,32 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   async getProfile(uid: string): Promise<ZaloProfile | null> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
     return parseZaloProfile(await this.#port.getUserInfo(uid), uid);
+  }
+  async contacts(): Promise<ContactSnapshot> {
+    if (!this.#live()) throw new ZcaPortError('not_connected');
+    if (this.#contacts) throw new ZcaPortError('busy');
+    let finished = false;
+    const deadline = Promise.withResolvers<never>();
+    const timer = this.#scheduler.setTimeout(() => {
+      finished = true;
+      deadline.reject(new ZcaPortError('contacts_failed'));
+    }, CONTACT_COLLECT_TIMEOUT_MS);
+    const sleep = async (ms: number) => {
+      // An expired SDK call may resolve later: stop before any further provider call.
+      if (finished) throw new ZcaPortError('stopped');
+      await new Promise<void>((resolve) => void this.#scheduler.setTimeout(resolve, ms));
+      if (finished) throw new ZcaPortError('stopped');
+    };
+    const run: Promise<ContactSnapshot> = Promise.race([
+      collectContacts(this.#port, { sleep }),
+      deadline.promise,
+    ]).finally(() => {
+      finished = true;
+      this.#scheduler.clearTimeout(timer);
+      if (this.#contacts === run) this.#contacts = null;
+    });
+    this.#contacts = run;
+    return run;
   }
   downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload> {
     const { fetchMedia = globalThis.fetch, mediaTimeoutMs: timeoutMs } = this.#o;

@@ -61,6 +61,9 @@ function setup(text = JSON.stringify(credentials)) {
     dekVersion: vi.fn(async () => record),
     latestDek: async () => record,
     writeSession: async () => 1,
+    lastContactSync: async () => null,
+    upsertContacts: async () => 0,
+    markContactsGone: async () => 0,
   };
   const db: GatewayDb = {
     listAccounts: async () => [],

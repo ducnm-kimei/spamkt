@@ -1,7 +1,12 @@
-// Pool construction and query failures with mocks: no database connection is opened.
-import { beforeEach, expect, it, vi } from 'vitest';
+// Pool construction and query failures with mocks: no database connection is opened. The
+// channel_contacts tests (S15-15c) at the end hand the real Pool over and need Postgres.
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEV_MASTER_KEY } from '@spamkt/shared/crypto';
+import type { ContactGroup, ContactUser } from '../channel/contacts.js';
 import { loadGatewayConfig } from '../config.js';
 import {
+  CONTACT_SQL,
   createGatewayDb,
   DB_CONNECT_TIMEOUT_MS,
   DB_IDLE_TRANSACTION_TIMEOUT_MS,
@@ -86,3 +91,234 @@ it.each([
     await db.close();
   },
 );
+
+// S15-15c, real Postgres (tools): channel_contacts as spa_gateway under RLS. `pg` is mocked above,
+// so these tests hand the real Pool to createGatewayDb; fixtures stay under their own tenant.
+describe('channel_contacts as spa_gateway (DB)', () => {
+  const env = {
+    ...process.env,
+    NODE_ENV: 'test',
+    ZALO_ACCOUNTS: undefined,
+    ZALO_CREDENTIALS_KEY_FILE: undefined,
+    CRYPTO_MASTER_KEY: DEV_MASTER_KEY,
+    CRYPTO_MASTER_KEY_FILE: undefined,
+    CRYPTO_MASTER_KEY_VERSION: '1',
+    CRYPTO_MASTER_KEYRING_FILE: undefined,
+  };
+  let real: typeof import('pg');
+  let owner: import('pg').Pool;
+  let db: ReturnType<typeof createGatewayDb>;
+  const user = (externalId: string, globalId: string | null = null): ContactUser => ({
+    kind: 'user',
+    externalId,
+    displayName: 'Chị Lan',
+    globalId,
+    isFriend: true,
+  });
+  const group = (externalId: string): ContactGroup => ({
+    kind: 'group',
+    externalId,
+    displayName: 'Nhóm VIP',
+    memberCount: 4,
+  });
+
+  async function asOwner<T>(tenant: string, fn: (c: import('pg').PoolClient) => Promise<T>) {
+    const c = await owner.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('app.tenant_id', $1, true)", [tenant]);
+      const result = await fn(c);
+      await c.query('COMMIT');
+      return result;
+    } catch (error) {
+      await c.query('ROLLBACK');
+      throw error;
+    } finally {
+      c.release();
+    }
+  }
+  async function fixture() {
+    const tenantId = uuidv7();
+    const branch = uuidv7();
+    const account = uuidv7();
+    const slug = `c-${uuidv7().replaceAll('-', '').slice(-20)}`;
+    await asOwner(tenantId, async (c) => {
+      await c.query('INSERT INTO tenants (id, tenant_id, name, slug) VALUES ($1, $1, $2, $3)', [
+        tenantId,
+        'Contact sync test',
+        slug,
+      ]);
+      await c.query('INSERT INTO tenant_domains (id, tenant_id, hostname) VALUES ($1, $2, $3)', [
+        uuidv7(),
+        tenantId,
+        `${slug}.spa.localhost`,
+      ]);
+      await c.query('INSERT INTO branches (id, tenant_id, name) VALUES ($1, $2, $3)', [
+        branch,
+        tenantId,
+        'Contact branch',
+      ]);
+      await c.query(
+        'INSERT INTO channel_accounts (id, tenant_id, branch_id, kind) VALUES ($1, $2, $3, $4)',
+        [account, tenantId, branch, 'zalo_personal'],
+      );
+    });
+    return { tenantId, account };
+  }
+  type Row = {
+    id: string;
+    kind: string;
+    external_id: string;
+    global_id: string | null;
+    display_name: string | null;
+    member_count: number | null;
+    is_friend: boolean | null;
+    gone_at: Date | null;
+    last_synced_at: Date;
+    updated_at: Date;
+  };
+  const rows = (tenantId: string) =>
+    asOwner(tenantId, async (c) => {
+      const r = await c.query<Row>(
+        'SELECT id, kind, external_id, display_name, global_id, is_friend, member_count, gone_at, last_synced_at, updated_at FROM channel_contacts WHERE tenant_id = $1 ORDER BY kind, external_id',
+        [tenantId],
+      );
+      return r.rows;
+    });
+
+  beforeAll(async () => {
+    const actual = await vi.importActual<typeof import('pg')>('pg');
+    real = (actual as unknown as { default?: typeof import('pg') }).default ?? actual; // CJS
+    owner = new real.Pool({
+      host: process.env.DB_HOST,
+      port: Number(process.env.DB_PORT ?? '5432'),
+      database: process.env.DB_NAME,
+      user: process.env.DB_MIGRATOR_USER,
+      password: process.env.DB_MIGRATOR_PASSWORD,
+      max: 2,
+    });
+  });
+  beforeEach(() => {
+    mocks.Pool.mockImplementation(function (options: import('pg').PoolConfig) {
+      return new real.Pool(options);
+    });
+    db = createGatewayDb(loadGatewayConfig(env).db!);
+  });
+  afterEach(async () => {
+    await db.close();
+  });
+  afterAll(async () => {
+    await owner.end();
+  });
+
+  it('upserts idempotently: same rows, stable ids, updated_at moves, a null globalId keeps the stored one', async () => {
+    const { tenantId, account } = await fixture();
+    const t1 = new Date('2026-12-12T01:00:00Z');
+    const t2 = new Date('2026-12-12T02:00:00Z');
+    const snapshot = [user('1001', 'G1001'), user('1002'), group('2001')];
+    expect(await db.withTenant(tenantId, (q) => q.upsertContacts(account, t1, snapshot))).toBe(3);
+    const first = await rows(tenantId);
+    await new Promise((r) => setTimeout(r, 20));
+    const again = [
+      { ...user('1001', null), displayName: 'Tên mới' },
+      user('1002'),
+      { ...group('2001'), memberCount: 8 },
+    ];
+    expect(await db.withTenant(tenantId, (q) => q.upsertContacts(account, t2, again))).toBe(3);
+    const second = await rows(tenantId);
+    expect(second).toHaveLength(3);
+    expect(second.map((r) => r.id)).toEqual(first.map((r) => r.id));
+    for (const [i, row] of second.entries()) {
+      expect(row.updated_at.getTime()).toBeGreaterThan(first[i]!.updated_at.getTime());
+      expect(row.last_synced_at.toISOString()).toBe(t2.toISOString());
+    }
+    expect(second.find((r) => r.external_id === '1001')?.global_id).toBe('G1001');
+    expect(second.find((r) => r.external_id === '1001')?.display_name).toBe('Tên mới');
+    expect(second.find((r) => r.kind === 'group')).toMatchObject({
+      global_id: null,
+      is_friend: null,
+      member_count: 8,
+    });
+    expect(await db.withTenant(tenantId, (q) => q.lastContactSync(account))).toEqual(t2);
+  });
+
+  it('marks gone only the older rows of that kind, and clears gone when seen again', async () => {
+    const { tenantId, account } = await fixture();
+    const t1 = new Date('2026-12-12T01:00:00Z');
+    const t2 = new Date('2026-12-12T02:00:00Z');
+    const t3 = new Date('2026-12-12T03:00:00Z');
+    await db.withTenant(tenantId, (q) =>
+      q.upsertContacts(account, t1, [user('1001'), user('1002'), group('2001')]),
+    );
+    await db.withTenant(tenantId, (q) => q.upsertContacts(account, t2, [user('1001')]));
+    expect(await db.withTenant(tenantId, (q) => q.markContactsGone(account, 'user', t2))).toBe(1);
+    const after = await rows(tenantId);
+    expect(after.find((r) => r.external_id === '1002')).toMatchObject({ is_friend: false });
+    expect(after.find((r) => r.external_id === '1002')?.gone_at?.toISOString()).toBe(
+      t2.toISOString(),
+    );
+    expect(after.find((r) => r.external_id === '1001')?.gone_at).toBeNull();
+    expect(after.find((r) => r.kind === 'group')?.gone_at).toBeNull();
+    expect(await db.withTenant(tenantId, (q) => q.markContactsGone(account, 'user', t2))).toBe(0);
+    await db.withTenant(tenantId, (q) => q.upsertContacts(account, t3, [user('1002')]));
+    expect((await rows(tenantId)).find((r) => r.external_id === '1002')).toMatchObject({
+      gone_at: null,
+      is_friend: true,
+    });
+  });
+
+  it('keeps tenants apart: tenant B neither sees nor marks tenant A rows', async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const t1 = new Date('2026-12-12T01:00:00Z');
+    await db.withTenant(a.tenantId, (q) => q.upsertContacts(a.account, t1, [user('1001')]));
+    expect(await db.withTenant(b.tenantId, (q) => q.lastContactSync(a.account))).toBeNull();
+    const later = new Date('2026-12-13T01:00:00Z');
+    expect(
+      await db.withTenant(b.tenantId, (q) => q.markContactsGone(a.account, 'user', later)),
+    ).toBe(0);
+    // Tenant B cannot write a row for tenant A's account (composite FK + RLS WITH CHECK).
+    await expect(
+      db.withTenant(b.tenantId, (q) => q.upsertContacts(a.account, t1, [user('1001')])),
+    ).rejects.toMatchObject({ code: 'DB_FAILED' });
+    expect((await rows(a.tenantId))[0]?.gone_at).toBeNull();
+  });
+
+  it('never names a column spa_gateway lacks; reading customer_id is refused (42501)', async () => {
+    for (const sql of CONTACT_SQL) {
+      for (const column of ['customer_id', 'excluded_by_user_id', 'excluded_at', 'created_at'])
+        expect(sql).not.toContain(column);
+      expect(sql).not.toMatch(/\bDELETE\b/i);
+      // EXCLUDED reads require SELECT too: the write-only fields must come from the input CTE.
+      expect(sql).not.toMatch(/EXCLUDED\.(display_name|member_count)/i);
+    }
+    const { tenantId } = await fixture();
+    const gateway = new real.Pool({ ...loadGatewayConfig(env).db!, max: 1 });
+    const c = await gateway.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+      await expect(c.query('SELECT customer_id FROM channel_contacts')).rejects.toMatchObject({
+        code: '42501',
+      });
+    } finally {
+      await c.query('ROLLBACK').catch(() => undefined);
+      c.release();
+      await gateway.end();
+    }
+  });
+
+  it('refuses oversized batches without writing rows', async () => {
+    const { tenantId, account } = await fixture();
+    await expect(
+      db.withTenant(tenantId, (q) =>
+        q.upsertContacts(
+          account,
+          new Date(),
+          Array.from({ length: 501 }, (_, i) => user(String(i))),
+        ),
+      ),
+    ).rejects.toThrow(RangeError);
+    expect(await rows(tenantId)).toEqual([]);
+  });
+});

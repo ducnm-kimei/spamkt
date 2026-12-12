@@ -433,6 +433,68 @@ describe('DB runtime reconciliation', () => {
     for (const spy of [start, setAccounts, close, profileAccounts, profileStart, profileClose])
       spy.mockRestore();
   });
+  it('wires connected contacts to tenant writes and clears timers before closing the DB', async () => {
+    const s = setupDb();
+    const writes: unknown[] = [];
+    s.db.withTenant = async (tenantId, fn) => {
+      expect(tenantId).toBe(A.tenantId);
+      return fn({
+        readSession: async () => null,
+        readIdentity: async () => null,
+        writeSession: async () => 0,
+        latestDek: async () => null,
+        dekVersion: async () => null,
+        lastContactSync: async () => null,
+        upsertContacts: async (id, at, rows) => {
+          writes.push({ id, at, rows });
+          return rows.length;
+        },
+        markContactsGone: async () => 0,
+      });
+    };
+    s.sup.start();
+    await until(() => s.children[0]?.sent[0]?.type === 'start');
+    const child = s.children[0]!;
+    child.emit('message', {
+      type: 'status',
+      ...A,
+      status: {
+        ...A,
+        state: 'connected',
+        reason: null,
+        closeCode: null,
+        lastProbeAt: null,
+        at: new Date().toISOString(),
+      },
+    });
+    await until(() => child.sent.some((m) => m.type === 'contacts_sync'));
+    const request = child.sent.find((m) => m.type === 'contacts_sync')!;
+    child.emit('message', {
+      type: 'contacts_result',
+      ...A,
+      requestId: request.requestId,
+      result: {
+        ok: true,
+        snapshot: {
+          users: [
+            { kind: 'user', externalId: 'u1', displayName: null, globalId: null, isFriend: true },
+          ],
+          groups: [],
+          usersComplete: true,
+          groupsComplete: true,
+          dropped: 0,
+        },
+      },
+    });
+    await until(() => writes.length === 1);
+    const stopping = s.sup.stop();
+    await until(() => child.sent.some((m) => m.type === 'stop'));
+    child.exit(CHILD_EXIT.stopped);
+    await stopping;
+    expect(s.tasks.size).toBe(0);
+    expect(s.close).toHaveBeenCalledOnce();
+    expect(writes[0]).toMatchObject({ id: A.channelAccountId, rows: [{ externalId: 'u1' }] });
+  });
   it('lists initially and every 60 s; listing failure preserves running children; stop cancels polling and closes DB', async () => {
     const s = setupDb();
     s.sup.start();

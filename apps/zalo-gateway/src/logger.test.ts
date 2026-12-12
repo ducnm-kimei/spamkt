@@ -15,6 +15,7 @@ const LINE_KEYS = new Set([
   ...['level', 'time', 'msg', 'service', 'droppedFields', 'requestId', 'tenantId'],
   ...['channelAccountId', 'state', 'code', 'closeCode', 'attempt', 'durationMs', 'count'],
   ...['variables', 'err'],
+  ...['users', 'groups', 'dropped', 'gone', 'usersComplete', 'groupsComplete'],
 ]);
 
 const capture = () => {
@@ -47,6 +48,36 @@ class ZaloApiError extends Error {
 }
 
 describe('gateway logger', () => {
+  it('logs contact counts, boolean completeness and stable failure codes without private fields', () => {
+    const lines = logged((log) => {
+      log.info(GATEWAY_LOG.contactsSynced, {
+        tenantId: T,
+        channelAccountId: A,
+        users: 2,
+        groups: 1,
+        dropped: 0,
+        gone: 3,
+        usersComplete: true,
+        groupsComplete: false,
+        displayName: 'Chào chị',
+        externalId: PHONE,
+        globalId: 'COOKIE-SENTINEL',
+      } as never);
+      log.warn(GATEWAY_LOG.contactsSyncFailed, { code: 'not_connected' });
+    });
+    expect(lines[0]).toMatchObject({
+      users: 2,
+      groups: 1,
+      dropped: 0,
+      gone: 3,
+      usersComplete: true,
+      groupsComplete: false,
+      droppedFields: 3,
+    });
+    expect(lines[1]).toMatchObject({ code: 'not_connected' });
+    expect(lines[1]).not.toHaveProperty('droppedFields');
+  });
+
   it('logs stream trimming with only scope, status code and trimmed count', () => {
     const lines = logged((log) => {
       const child = log.child({ tenantId: T, channelAccountId: A });

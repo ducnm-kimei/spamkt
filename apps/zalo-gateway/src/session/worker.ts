@@ -22,14 +22,9 @@ import { StreamTrimmer, type TrimClient, type TrimResult } from '../channel/stre
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
 import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
 import type { SendLimits } from '../channel/send-limits.js';
-import {
-  AccountScopeError,
-  failed,
-  LookupRejectedError,
-  type QueuedChannel,
-} from '../channel/send-queue.js';
+import { AccountScopeError, failed, LookupRejectedError } from '../channel/send-queue.js';
 import type { SendQueueDeps } from '../channel/send-queue.js';
-import { createZcaChannel } from '../channel/zca-adapter.js';
+import { createZcaChannel, type ZcaChannel } from '../channel/zca-adapter.js';
 import { ZcaPortError, type ZcaSdkFactory } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
 import { EventStreamWriter, StreamWriteError, type StreamClient } from '../stream.js';
@@ -89,7 +84,7 @@ export class SessionWorker {
   #trimmer: StreamTrimmer | null = null;
   #lastTrimWarning = -Infinity;
   #blockedTrimCount = 0;
-  #channel: QueuedChannel<never> | null = null;
+  #channel: ZcaChannel | null = null;
   readonly #sends = new Map<string, { command: SendCommand; done: Promise<void> }>();
   readonly #begun = new Set<string>(); // externalMessageIds whose provider call may have started
   readonly #answered: ipc.AnsweredRequests<SendResult>; // a re-delivered send gets the same answer
@@ -124,6 +119,7 @@ export class SessionWorker {
     if (m.type === 'start') void this.#start(m);
     else if (m.type === 'send') this.#send(m.requestId, m.command);
     else if (m.type === 'profile_request') void this.#profile(m.requestId, m.uid);
+    else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
     } else if (m.type === 'credentials_saved') {
@@ -210,7 +206,7 @@ export class SessionWorker {
     }
   }
 
-  #createChannel(m: Start, ingress: Ingress, limits: SendLimits): QueuedChannel<never> {
+  #createChannel(m: Start, ingress: Ingress, limits: SendLimits): ZcaChannel {
     const scope = this.#d.scope;
     const channel = createZcaChannel(
       {
@@ -301,6 +297,26 @@ export class SessionWorker {
       };
     }
     await this.#post({ type: 'profile_result', ...this.#d.scope, requestId, reply }).catch(
+      () => undefined,
+    );
+  }
+
+  async #contacts(requestId: string): Promise<void> {
+    let result: ipc.ContactsResult;
+    try {
+      if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
+      const parsed = ipc.contactSnapshotSchema.safeParse(await this.#channel.contacts());
+      result = parsed.success
+        ? { ok: true, snapshot: parsed.data }
+        : { ok: false, code: 'contacts_failed' };
+    } catch (err) {
+      const code = err instanceof ZcaPortError ? err.code : null;
+      result = {
+        ok: false,
+        code: code === 'not_connected' || code === 'busy' ? code : 'contacts_failed',
+      };
+    }
+    await this.#post({ type: 'contacts_result', ...this.#d.scope, requestId, result }).catch(
       () => undefined,
     );
   }

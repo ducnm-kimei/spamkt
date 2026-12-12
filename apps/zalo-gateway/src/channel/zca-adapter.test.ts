@@ -4,12 +4,19 @@ import { EventEmitter } from 'node:events';
 import type { SendCommand, SessionStatus } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventStreamWriter, type StreamClient } from '../stream.js';
+import { CONTACTS_RESULT_MS } from '../supervisor/supervisor.js';
 import { Ingress, IngressError, type EntryContext } from './ingest.js';
 import { EchoCorrelator } from './origin.js';
 import { DEFAULT_SEND_LIMITS } from './send-limits.js';
 import { MediaError, type MediaFetch, type MediaResponse } from './media.js';
-import { createZcaChannel, START_BUDGET, type SessionEnd, type ZcaIngress } from './zca-adapter.js';
-import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from './zca-port.js';
+import {
+  CONTACT_COLLECT_TIMEOUT_MS,
+  createZcaChannel,
+  START_BUDGET,
+  type SessionEnd,
+  type ZcaIngress,
+} from './zca-adapter.js';
+import { QR_EVENT, ZcaPortError, type QrEvent, type ZcaApi, type ZcaClient } from './zca-port.js';
 
 const TENANT = '0199a000-0000-7000-8000-000000000001';
 const ACCOUNT = '0199a000-0000-7000-8000-0000000000a1';
@@ -239,6 +246,83 @@ afterEach(async () => {
   await flush();
   process.off('unhandledRejection', onUnhandled);
   expect(unhandled).toEqual([]);
+});
+
+describe('zca adapter contact deadline', () => {
+  const deadlineMs = 8 * 60_000;
+  const friend = { userId: 'u1', isFr: 1 };
+  const keepConnected = (s: ReturnType<typeof setup>) => {
+    s.listener.requestOldMessages.mockImplementation(() => s.listener.emit('old_messages', [], 0));
+  };
+
+  it('allows eight minutes of collection within the supervisor IPC wait', () => {
+    expect(CONTACT_COLLECT_TIMEOUT_MS).toBe(deadlineMs);
+    expect(CONTACT_COLLECT_TIMEOUT_MS).toBeLessThan(CONTACTS_RESULT_MS);
+  });
+
+  it.each(['getAllFriends', 'getAllGroups', 'getGroupInfo'] as const)(
+    'expires a hung %s collection and permits a later sync',
+    async (method) => {
+      const s = setup();
+      await s.connect();
+      keepConnected(s);
+      s.api.getAllFriends.mockResolvedValue([friend]);
+      s.api.getAllGroups.mockResolvedValue({ gridVerMap: { g1: '1' } });
+      s.api.getGroupInfo.mockResolvedValue({
+        gridInfoMap: { g1: { groupId: 'g1', name: 'Group' } },
+      });
+      s.api[method].mockReturnValueOnce(new Promise<never>(() => undefined));
+      let settled = false;
+      let failure: unknown;
+      void s.channel.contacts().then(
+        () => {
+          settled = true;
+        },
+        (error: unknown) => {
+          settled = true;
+          failure = error;
+        },
+      );
+      await expect(s.channel.contacts()).rejects.toMatchObject({ code: 'busy' });
+      await s.advance(deadlineMs - 1);
+      expect(settled).toBe(false);
+      await s.advance(1);
+      expect(failure).toBeInstanceOf(ZcaPortError);
+      expect(failure).toMatchObject({ code: 'contacts_failed' });
+      expect(s.ends).toEqual([]);
+      const next = s.channel.contacts();
+      await s.advance(2_000);
+      await expect(next).resolves.toMatchObject({
+        users: [{ externalId: 'u1' }],
+        groups: [{ externalId: 'g1' }],
+      });
+      await s.channel.stop();
+    },
+  );
+
+  it('ignores a late snapshot without making more SDK calls or unlocking a newer collection', async () => {
+    const s = setup();
+    await s.connect();
+    keepConnected(s);
+    const late = Promise.withResolvers<unknown>();
+    const current = Promise.withResolvers<unknown>();
+    s.api.getAllFriends.mockReturnValueOnce(late.promise).mockReturnValueOnce(current.promise);
+    let failure: unknown;
+    void s.channel.contacts().catch((error: unknown) => {
+      failure = error;
+    });
+    await s.advance(deadlineMs);
+    expect(failure).toMatchObject({ code: 'contacts_failed' });
+    const next = s.channel.contacts();
+    late.resolve([{ userId: 'late-user', isFr: 1 }]);
+    await s.advance(1_000);
+    expect(s.api.getAllGroups).not.toHaveBeenCalled();
+    await expect(s.channel.contacts()).rejects.toMatchObject({ code: 'busy' });
+    current.resolve([friend]);
+    await s.advance(1_000);
+    await expect(next).resolves.toMatchObject({ users: [{ externalId: 'u1' }] });
+    await s.channel.stop();
+  });
 });
 
 describe('zca adapter sends', () => {
