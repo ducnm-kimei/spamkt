@@ -147,7 +147,14 @@ export class SessionWorker {
       const { account } = m;
       this.#selfUid = account.selfUid ?? null;
       const currentSelfUid = () => this.#selfUid;
-      const writer = (this.#writer = new EventStreamWriter(store.stream, account));
+      // The retry sleep, deadline clock and jitter come from the injected time (the tests' fake clock;
+      // in production `systemTime` is performance.now / node:timers/promises / Math.random, the
+      // writer's own defaults). The admission stall `timer` stays on its real default on purpose.
+      const writer = (this.#writer = new EventStreamWriter(store.stream, account, {
+        sleep: (ms) => this.#time.sleep(ms),
+        clock: () => this.#time.now(),
+        random: () => this.#time.random(),
+      }));
       const { now: monotonicNow } = this.#time;
       const { sendTimeoutMs } = limits;
       const ingress = (this.#ingress = new Ingress({
