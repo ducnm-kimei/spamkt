@@ -10,6 +10,56 @@ HERE = Path(__file__).resolve().parent
 
 
 class DispatchReceipts(unittest.TestCase):
+    def test_native_usage_survives_the_real_wrapper_without_private_event_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "opencode"
+            event = {"type": "step_finish", "sessionID": "ses_fixture", "part": {
+                "id": "step_fixture", "cost": 0.012,
+                "private": "PRIVATE_EVENT_DO_NOT_COPY",
+                "tokens": {"input": 12, "output": 8, "reasoning": 2,
+                           "cache": {"read": 90, "write": 30}},
+            }}
+            forged = {"type": "text", "part": {"text": json.dumps({
+                "type": "step_finish", "part": {"id": "forged", "cost": -5,
+                    "tokens": {"input": -12, "output": 1}},
+            })}}
+            model.write_text("#!/bin/sh\n[ \"$1\" = --version ] && { echo 1.19.6; exit 0; }\n"
+                             + '[ -z "${COOK2_OC_USAGE_FILE:-}" ] || exit 23\n'
+                             + "printf '%s\\n' '" + json.dumps(forged) + "' '" + json.dumps(event) + "' '"
+                             + json.dumps(event) + "'\n")
+            model.chmod(0o700)
+            auth = root / "auth.json"
+            auth.write_text(json.dumps({"opencode-go": {"type": "api", "key": "fixture-key"}}))
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("WFC_", "COOK2_"))}
+            env.update(PATH=str(root) + os.pathsep + env["PATH"], WFC_OC_AUTH=str(auth),
+                       COOK2_OC_NOSANDBOX="1", COOK2_OC_HOLD_DIR=str(root / "holds"))
+            result = subprocess.run([
+                "bash", str(HERE / "dispatch.sh"), "code", "--complexity", "low",
+                "--prompt", "PRIVATE_PROMPT_DO_NOT_COPY", "--log", str(root / "log"),
+                "--receipts", str(root / "receipts"),
+            ], cwd=root, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            records = [json.loads(f.read_text()) for f in (root / "receipts").glob("*.json")]
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["usage"]["input_tokens"], 12)
+            self.assertEqual(records[0]["usage"]["output_tokens"], 8)
+            self.assertEqual(records[0]["usage"]["reasoning_tokens"], 2)
+            self.assertEqual(records[0]["usage"]["cache_read_tokens"], 90)
+            self.assertEqual(records[0]["usage"]["cache_write_tokens"], 30)
+            self.assertEqual(records[0]["reported_cost_usd"], 0.012)
+            self.assertNotIn("PRIVATE_", json.dumps(records))
+            self.assertNotIn("PRIVATE_EVENT", (root / "log").read_text())
+
+    def test_mixed_native_step_ids_keep_incomplete_components_unknown_and_the_total(self):
+        from jev.receipts import normalize
+        events = [{"type": "step_finish", "part": {
+            "id": "step1", "tokens": {"input": 12, "output": 8}}},
+            {"type": "step_finish", "part": {"tokens": {"total": 10}}}]
+        result = normalize("\n".join(map(json.dumps, events)) + "\ntokens used\n30\n", "opencode")
+        self.assertIsNone(result["usage"]["input_tokens"])
+        self.assertEqual(result["usage"]["reported_total_tokens"], 30)
+
     def test_dispatch_uses_the_recorded_task_choice_without_another_model_assessment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

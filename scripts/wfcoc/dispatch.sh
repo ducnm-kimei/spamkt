@@ -67,6 +67,7 @@ if [ -z "$DRY" ]; then
 fi
 BASE_PROMPT=$PROMPT
 OUT=""
+USAGE_LOG=""
 REVIEW_WT=""; ORIG_PWD=$PWD
 
 if [ -z "$LOGF" ]; then
@@ -79,6 +80,7 @@ fi
 mkdir -p "$(dirname "$LOGF")" || die "cannot create the log directory for $LOGF"
 LOGF="$(cd "$(dirname "$LOGF")" && pwd)/$(basename "$LOGF")"
 cleanup() {
+  [ -z "${USAGE_LOG:-}" ] || rm -f "$USAGE_LOG"
   if [ -n "${OUT:-}" ]; then rm -rf "$OUT"; fi
   if [ -n "${REVIEW_WT:-}" ]; then
     git -C "$ORIG_PWD" worktree remove --force "$REVIEW_WT" >/dev/null 2>&1
@@ -130,6 +132,8 @@ run_opencode() { # $1 provider $2 model $3 timeout
   (
     unset TYPESAFE_API_KEY
     export COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider"
+    unset COOK2_OC_USAGE_JSON COOK2_OC_USAGE_FILE
+    [ -z "$USAGE_LOG" ] || export COOK2_OC_USAGE_FILE="$USAGE_LOG"
     [ -n "$OUT" ] && export WFC_OUT="$OUT" COOK2_OC_ENV_PASS="WFC_OUT ${COOK2_OC_ENV_PASS:-}"
     if [ -n "$key" ]; then export OC_PROVIDER_KEY="$key" COOK2_OC_KEY_ENV=OC_PROVIDER_KEY; fi
     perl -e "alarm $tmo; exec @ARGV" "${WFC_OPENCODE_SH:-$HERE/../workflow-stable/opencode.sh}" \
@@ -199,6 +203,11 @@ while IFS= read -r line; do
   RUN_START=$(wc -l < "$LOGF" 2>/dev/null || echo 0)
   receipt_started=$(date +%s)
   receipt_attempt=$((receipt_attempt + 1))
+  [ -z "$USAGE_LOG" ] || rm -f "$USAGE_LOG"
+  USAGE_LOG=""
+  if [ -n "$RECEIPTS" ] && [ "$backend" = opencode ]; then
+    USAGE_LOG=$(mktemp "${TMPDIR:-/tmp}/wfcoc-usage.XXXXXX") || exit 2
+  fi
   prepare_prompt "$backend"
   if [ "$backend" = claude ]; then
     run_claude "$model" "$effort" "$budget" "$tmo"; rc=$?
@@ -207,10 +216,13 @@ while IFS= read -r line; do
   fi
   if [ -n "$RECEIPTS" ]; then
     receipt_quota=0; is_quota && receipt_quota=1
+    usage_args=()
+    [ -z "$USAGE_LOG" ] || usage_args=(--native-usage-log "$USAGE_LOG")
     "$PY" "$HERE/jev/receipts.py" --directory "$RECEIPTS" --log "$LOGF" \
       --start-line "$RUN_START" --started-at "$receipt_started" --attempt "$receipt_attempt" \
       --provider "$provider" --backend "$backend" --model "$model" --role "$ROLE" \
       --run-id "$receipt_run" --exit-code "$rc" --quota "$receipt_quota" \
+      "${usage_args[@]}" \
       || echo "wfcoc: receipt unavailable; model outcome unchanged (log $LOGF)" >&2
   fi
   if [ "$rc" -eq 0 ] && ! is_quota; then

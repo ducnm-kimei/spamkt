@@ -13,7 +13,7 @@ import sys
 def normalize(text, backend):
     usage = {k: None for k in ("input_tokens", "cache_write_tokens", "cache_read_tokens",
                               "output_tokens", "reasoning_tokens", "reported_total_tokens")}
-    models, cost, steps = set(), None, {}
+    models, cost, steps, incomplete = set(), None, {}, False
     for line in text.splitlines():
         try:
             obj = json.loads(line)
@@ -34,7 +34,9 @@ def normalize(text, backend):
             # A step ID is required for deduplication; missing IDs stay unknown.
             if isinstance(part, dict) and part.get("id"):
                 steps[part["id"]] = part
-    if steps:
+            else:
+                incomplete = True
+    if steps and not incomplete:
         fields = {"input_tokens": ("input",), "output_tokens": ("output",),
                   "reasoning_tokens": ("reasoning",), "cache_read_tokens": ("cache", "read"),
                   "cache_write_tokens": ("cache", "write")}
@@ -50,7 +52,7 @@ def normalize(text, backend):
         costs = [s.get("cost") for s in steps.values()]
         if all(isinstance(v, (int, float)) for v in costs):
             cost = sum(costs)
-    if backend == "opencode" and not steps:
+    if backend == "opencode":
         # The existing wrapper supplies only a total. Do not invent components.
         totals = re.findall(r"tokens used\s*\n\s*([0-9,]+)", text, re.I)
         if totals:
@@ -58,11 +60,16 @@ def normalize(text, backend):
     return {"usage": usage, "resolved_models": sorted(models), "reported_cost_usd": cost}
 
 
-def record(directory, metadata, output):
+def record(directory, metadata, output, native_output=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    payload = {"schema_version": 1, **metadata,
-               **normalize(output, metadata["backend"])}
+    normalized = normalize(output if native_output is None else native_output, metadata["backend"])
+    if native_output is not None:
+        # Model prose shares the human log, so never parse native events from it.
+        totals = re.findall(r"tokens used\s*\n\s*([0-9,]+)", output, re.I)
+        if totals:
+            normalized["usage"]["reported_total_tokens"] = int(totals[-1].replace(",", ""))
+    payload = {"schema_version": 1, **metadata, **normalized}
     payload["duration_s"] = max(0, time.time() - payload["started_at"])
     fd, tmp = tempfile.mkstemp(prefix=".attempt-", dir=directory)
     try:
@@ -88,14 +95,19 @@ def main():
     p.add_argument("--attempt", type=int, required=True)
     p.add_argument("--exit-code", type=int, required=True)
     p.add_argument("--quota", choices=("0", "1"), required=True)
+    p.add_argument("--native-usage-log")
     args = p.parse_args()
     with open(args.log, encoding="utf-8", errors="replace") as stream:
         output = "".join(line for n, line in enumerate(stream) if n >= args.start_line)
     failure = "quota" if args.quota == "1" else "success" if args.exit_code == 0 else "execution"
+    native_output = None
+    if args.native_usage_log:
+        with open(args.native_usage_log, encoding="utf-8") as stream:
+            native_output = stream.read()
     record(args.directory, {"run_id": args.run_id, "attempt": args.attempt,
            "target": os.environ.get("COOK2_SPRINT"), "role": args.role,
            "provider": args.provider, "backend": args.backend, "model": args.model,
-           "exit_code": args.exit_code, "failure_class": failure, "started_at": args.started_at}, output)
+           "exit_code": args.exit_code, "failure_class": failure, "started_at": args.started_at}, output, native_output)
 
 
 if __name__ == "__main__":
