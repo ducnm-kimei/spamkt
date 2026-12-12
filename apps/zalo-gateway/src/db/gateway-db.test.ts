@@ -8,6 +8,7 @@ import { loadGatewayConfig } from '../config.js';
 import {
   CONTACT_SQL,
   createGatewayDb,
+  GROUP_HISTORY_SQL,
   DB_CONNECT_TIMEOUT_MS,
   DB_IDLE_TRANSACTION_TIMEOUT_MS,
   DB_QUERY_TIMEOUT_MS,
@@ -306,6 +307,101 @@ describe('channel_contacts as spa_gateway (DB)', () => {
       c.release();
       await gateway.end();
     }
+  });
+
+  describe('group history once per group (S15-15d)', () => {
+    const t1 = new Date('2026-12-12T01:00:00Z');
+    const t2 = new Date('2026-12-12T02:00:00Z');
+    const pulledAt = new Date('2026-12-12T03:00:00Z');
+    const toPull = (tenantId: string, account: string) =>
+      db.withTenant(tenantId, (q) => q.groupsToPull(account, 10));
+
+    it('lists only groups never pulled, not excluded and not gone, oldest sync first', async () => {
+      const { tenantId, account } = await fixture();
+      await db.withTenant(tenantId, (q) =>
+        q.upsertContacts(account, t1, [
+          group('3001'),
+          group('3002'),
+          group('3003'),
+          group('3004'),
+          user('1001'),
+        ]),
+      );
+      await db.withTenant(tenantId, (q) => q.upsertContacts(account, t2, [group('3005')]));
+      const staff = uuidv7();
+      await asOwner(tenantId, async (c) => {
+        await c.query(
+          "INSERT INTO users (id, tenant_id, full_name, email, status) VALUES ($1, $2, 'Owner', $3, 'active')",
+          [staff, tenantId, `${staff}@t.vn`],
+        );
+        await c.query(
+          "UPDATE channel_contacts SET excluded_at = now(), excluded_by_user_id = $2 WHERE tenant_id = $1 AND external_id = '3002'",
+          [tenantId, staff],
+        );
+      });
+      await asOwner(tenantId, (c) =>
+        c.query(
+          "UPDATE channel_contacts SET gone_at = now() WHERE tenant_id = $1 AND external_id = '3003'",
+          [tenantId],
+        ),
+      );
+      const pulled = (await rows(tenantId)).find((r) => r.external_id === '3004')!;
+      expect(await db.withTenant(tenantId, (q) => q.markHistoryPulled(pulled.id, pulledAt))).toBe(
+        1,
+      );
+      const listed = await toPull(tenantId, account);
+      expect(listed.map((g) => g.externalId)).toEqual(['3001', '3005']);
+      const byExternal = new Map((await rows(tenantId)).map((r) => [r.external_id, r.id]));
+      expect(listed).toEqual([
+        { id: byExternal.get('3001'), externalId: '3001' },
+        { id: byExternal.get('3005'), externalId: '3005' },
+      ]);
+      expect(
+        (await db.withTenant(tenantId, (q) => q.groupsToPull(account, 1))).map((g) => g.externalId),
+      ).toEqual(['3001']);
+    });
+
+    it('marks a group pulled once: a second call updates 0 rows and keeps the first time', async () => {
+      const { tenantId, account } = await fixture();
+      await db.withTenant(tenantId, (q) => q.upsertContacts(account, t1, [group('3001')]));
+      const [g] = await toPull(tenantId, account);
+      expect(await db.withTenant(tenantId, (q) => q.markHistoryPulled(g!.id, pulledAt))).toBe(1);
+      expect(await db.withTenant(tenantId, (q) => q.markHistoryPulled(g!.id, t2))).toBe(0);
+      expect(await toPull(tenantId, account)).toEqual([]);
+      const stored = await asOwner(tenantId, (c) =>
+        c.query<{ history_pulled_at: Date }>(
+          'SELECT history_pulled_at FROM channel_contacts WHERE id = $1',
+          [g!.id],
+        ),
+      );
+      expect(stored.rows[0]?.history_pulled_at.toISOString()).toBe(pulledAt.toISOString());
+      // A resync keeps the mark: the history is never pulled twice.
+      await db.withTenant(tenantId, (q) => q.upsertContacts(account, t2, [group('3001')]));
+      expect(await toPull(tenantId, account)).toEqual([]);
+    });
+
+    it('keeps tenants apart: tenant B neither lists nor marks tenant A groups', async () => {
+      const a = await fixture();
+      const b = await fixture();
+      await db.withTenant(a.tenantId, (q) => q.upsertContacts(a.account, t1, [group('3001')]));
+      const [g] = await toPull(a.tenantId, a.account);
+      expect(await toPull(b.tenantId, a.account)).toEqual([]);
+      expect(await db.withTenant(b.tenantId, (q) => q.markHistoryPulled(g!.id, pulledAt))).toBe(0);
+      expect(await toPull(a.tenantId, a.account)).toEqual([g]);
+    });
+
+    it('names no column spa_gateway lacks and bounds the limit', async () => {
+      for (const sql of GROUP_HISTORY_SQL) {
+        for (const column of ['customer_id', 'excluded_by_user_id', 'created_at'])
+          expect(sql).not.toContain(column);
+        expect(sql).not.toMatch(/\bDELETE\b/i);
+      }
+      const { tenantId, account } = await fixture();
+      for (const limit of [0, 101, 1.5])
+        await expect(
+          db.withTenant(tenantId, (q) => q.groupsToPull(account, limit)),
+        ).rejects.toThrow(RangeError);
+    });
   });
 
   it('refuses oversized batches without writing rows', async () => {

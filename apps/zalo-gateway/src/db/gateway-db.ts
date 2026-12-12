@@ -37,7 +37,15 @@ export interface TenantQueries {
   lastContactSync(accountId: string): Promise<Date | null>;
   upsertContacts(accountId: string, syncAt: Date, rows: readonly ContactRow[]): Promise<number>;
   markContactsGone(accountId: string, kind: 'user' | 'group', syncAt: Date): Promise<number>;
+  groupsToPull(accountId: string, limit: number): Promise<GroupToPull[]>;
+  markHistoryPulled(id: string, at: Date): Promise<number>;
 }
+/** S15-15d: a group whose history was never pulled (its row id and Zalo group id). */
+export interface GroupToPull {
+  id: string;
+  externalId: string;
+}
+export const MAX_GROUPS_TO_PULL = 100;
 export const MAX_CONTACT_UPSERT = 500;
 export class GatewayDbError extends Error {
   constructor(
@@ -67,7 +75,11 @@ SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.externa
 FROM contacts r WHERE true
 ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL, updated_at = now()`;
 const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND ${tenantFilter}`;
+// S15-15d: once per group; excluded, gone and already pulled groups are never pulled.
+const groupsToPullSql = `SELECT id, external_id AS "externalId" FROM channel_contacts WHERE channel_account_id = $1 AND kind = 'group' AND history_pulled_at IS NULL AND excluded_at IS NULL AND gone_at IS NULL AND ${tenantFilter} ORDER BY last_synced_at, id LIMIT $2`;
+const markHistoryPulledSql = `UPDATE channel_contacts SET history_pulled_at = $2, updated_at = now() WHERE id = $1 AND kind = 'group' AND history_pulled_at IS NULL AND ${tenantFilter}`;
 export const CONTACT_SQL = [lastContactSyncSql, upsertContactsSql, markContactsGoneSql] as const;
+export const GROUP_HISTORY_SQL = [groupsToPullSql, markHistoryPulledSql] as const;
 
 // Bound pool acquisition and both client/server query waits; idle transactions cannot pin a client.
 export const DB_CONNECT_TIMEOUT_MS = 5_000;
@@ -168,6 +180,13 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
           },
           markContactsGone: async (id, kind, syncAt) =>
             (await query(markContactsGoneSql, [id, kind, syncAt])).rowCount ?? 0,
+          groupsToPull: async (id, limit) => {
+            if (!(Number.isSafeInteger(limit) && limit >= 1 && limit <= MAX_GROUPS_TO_PULL))
+              throw new RangeError('limit out of range');
+            return (await query(groupsToPullSql, [id, limit])).rows as GroupToPull[];
+          },
+          markHistoryPulled: async (id, at) =>
+            (await query(markHistoryPulledSql, [id, at])).rowCount ?? 0,
         };
         const result = await fn(q);
         await query('COMMIT');

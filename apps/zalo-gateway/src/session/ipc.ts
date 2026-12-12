@@ -84,6 +84,15 @@ export const contactsResultSchema = z.discriminatedUnion('ok', [
   }),
 ]);
 export type ContactsResult = z.infer<typeof contactsResultSchema>;
+/** S15-15d: one group's history pulled through the durable ingress; only its item count returns. */
+export const groupHistoryResultSchema = z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), count: z.int().nonnegative() }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.enum(['not_connected', 'busy', 'group_history_failed']),
+  }),
+]);
+export type GroupHistoryResult = z.infer<typeof groupHistoryResultSchema>;
 
 /** Supervisor → child. `start` comes first: saved credentials, or null to log in by QR. */
 export const supervisorMessageSchema = z.discriminatedUnion('type', [
@@ -107,6 +116,7 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     uid: externalIdSchema,
   }),
   z.strictObject({ type: z.literal('contacts_sync'), ...scope, requestId }),
+  z.strictObject({ type: z.literal('group_history'), ...scope, requestId, groupId: contactId }),
   // `recorded`: stored durably, the call may start; `unavailable`: not stored, it must not start.
   z.strictObject({
     type: z.literal('quota_ack'),
@@ -178,6 +188,12 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     requestId,
     result: contactsResultSchema,
+  }),
+  z.strictObject({
+    type: z.literal('group_history_result'),
+    ...scope,
+    requestId,
+    result: groupHistoryResultSchema,
   }),
 ]);
 export type ChildMessage = z.infer<typeof childMessageSchema>;
@@ -279,9 +295,13 @@ export type AwaitedReply =
   | { readonly type: 'send_result'; readonly externalMessageId: string }
   | { readonly type: 'profile_result' }
   | { readonly type: 'contacts_result' }
+  | { readonly type: 'group_history_result' }
   | { readonly type: 'quota_ack'; readonly kind: QuotaKind };
 type Reply =
-  | Extract<ChildMessage, { type: 'send_result' | 'profile_result' | 'contacts_result' }>
+  | Extract<
+      ChildMessage,
+      { type: 'send_result' | 'profile_result' | 'contacts_result' | 'group_history_result' }
+    >
   | Extract<SupervisorMessage, { type: 'quota_ack' }>;
 
 /** Requests one side may have open at once (sends wait in the queue, not here). */

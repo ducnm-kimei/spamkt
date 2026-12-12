@@ -143,7 +143,8 @@ export interface ZcaPortOptions {
   maxQrRenewals?: number; // expired QRs renewed per login (default DEFAULT_MAX_QR_RENEWALS)
 }
 
-const THREAD = { user: ThreadType.User, group: ThreadType.Group } as const;
+/** zca thread types, so callers pass one without importing zca-js (invariant 5). */
+export const THREAD = { user: ThreadType.User, group: ThreadType.Group } as const;
 const quietly = (step: () => unknown) => {
   try {
     step();

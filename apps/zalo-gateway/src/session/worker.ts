@@ -120,6 +120,7 @@ export class SessionWorker {
     else if (m.type === 'send') this.#send(m.requestId, m.command);
     else if (m.type === 'profile_request') void this.#profile(m.requestId, m.uid);
     else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
+    else if (m.type === 'group_history') void this.#groupHistory(m.requestId, m.groupId);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
     } else if (m.type === 'credentials_saved') {
@@ -317,6 +318,24 @@ export class SessionWorker {
       };
     }
     await this.#post({ type: 'contacts_result', ...this.#d.scope, requestId, result }).catch(
+      () => undefined,
+    );
+  }
+
+  /** S15-15d: the channel's contact job slot keeps one collection or group history at a time. */
+  async #groupHistory(requestId: string, groupId: string): Promise<void> {
+    let result: ipc.GroupHistoryResult;
+    try {
+      if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
+      result = { ok: true, count: await this.#channel.pullGroupHistory(groupId) };
+    } catch (err) {
+      const code = err instanceof ZcaPortError ? err.code : null;
+      result = {
+        ok: false,
+        code: code === 'not_connected' || code === 'busy' ? code : 'group_history_failed',
+      };
+    }
+    await this.#post({ type: 'group_history_result', ...this.#d.scope, requestId, result }).catch(
       () => undefined,
     );
   }

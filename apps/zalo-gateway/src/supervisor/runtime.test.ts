@@ -436,6 +436,7 @@ describe('DB runtime reconciliation', () => {
   it('wires connected contacts to tenant writes and clears timers before closing the DB', async () => {
     const s = setupDb();
     const writes: unknown[] = [];
+    const marked: string[] = [];
     s.db.withTenant = async (tenantId, fn) => {
       expect(tenantId).toBe(A.tenantId);
       return fn({
@@ -450,6 +451,9 @@ describe('DB runtime reconciliation', () => {
           return rows.length;
         },
         markContactsGone: async () => 0,
+        groupsToPull: async () =>
+          marked.length ? [] : [{ id: 'row-g1', externalId: '4000000000000000004' }],
+        markHistoryPulled: async (id) => (marked.push(id), 1),
       });
     };
     s.sup.start();
@@ -487,6 +491,18 @@ describe('DB runtime reconciliation', () => {
       },
     });
     await until(() => writes.length === 1);
+    // S15-15d: the group never pulled goes to the child, and is marked once it answers ok.
+    await until(() => child.sent.some((m) => m.type === 'group_history'));
+    const pull = child.sent.find((m) => m.type === 'group_history')!;
+    expect(pull).toMatchObject({ ...A, groupId: '4000000000000000004' });
+    child.emit('message', {
+      type: 'group_history_result',
+      ...A,
+      requestId: pull.requestId,
+      result: { ok: true, count: 3 },
+    });
+    await until(() => marked.length === 1);
+    expect(marked).toEqual(['row-g1']);
     const stopping = s.sup.stop();
     await until(() => child.sent.some((m) => m.type === 'stop'));
     child.exit(CHILD_EXIT.stopped);

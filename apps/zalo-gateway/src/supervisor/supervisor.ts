@@ -49,6 +49,8 @@ export const SEND_RESULT_MS = 120_000;
 export const PROFILE_RESULT_MS =
   DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS + 5_000;
 export const CONTACTS_RESULT_MS = 10 * 60_000;
+/** Above the child's 60 s SDK deadline plus the durable ingress write of up to 200 messages. */
+export const GROUP_HISTORY_RESULT_MS = 3 * 60_000;
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -443,6 +445,49 @@ export class Supervisor {
     }
   }
 
+  /** S15-15d: one group's history pulled by the child through its durable ingress (count only). */
+  async groupHistory(scope: ipc.IpcScope, groupId: string): Promise<ipc.GroupHistoryResult> {
+    const slot = this.#slots.get(scope.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (
+      !slot ||
+      !run ||
+      slot.scope.tenantId.toLowerCase() !== scope.tenantId.toLowerCase() ||
+      run.code !== undefined ||
+      run.verdict ||
+      slot.draining ||
+      this.#stopping ||
+      !run.child.connected
+    )
+      return { ok: false, code: 'not_connected' };
+    let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
+    try {
+      wait = slot.pending.wait({ type: 'group_history_result' }, GROUP_HISTORY_RESULT_MS);
+      const message = ipc.parseSupervisorMessage(
+        { type: 'group_history', ...slot.scope, requestId: wait.id, groupId },
+        slot.scope,
+      );
+      run.profiles.add(wait.id);
+      const id = wait.id;
+      try {
+        run.child.send(message, (error) => void (error && slot.pending.drop(id)));
+      } catch {
+        slot.pending.forget(id);
+      }
+      const result = await wait.reply;
+      return result.type === 'group_history_result'
+        ? result.result
+        : { ok: false, code: 'group_history_failed' };
+    } catch {
+      return { ok: false, code: 'group_history_failed' };
+    } finally {
+      if (wait) {
+        slot.pending.forget(wait.id);
+        run.profiles.delete(wait.id);
+      }
+    }
+  }
+
   /**
    * Stops every child and launch (bounded), then the queued writes (a retry: one last try).
    * `timedOut`: a child outlived its kill bound or the writes their flush bound (STOP_TIMEOUT).
@@ -598,7 +643,12 @@ export class Supervisor {
     }
     if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return this.#clearQr(slot);
-    if (m.type === 'send_result' || m.type === 'profile_result' || m.type === 'contacts_result') {
+    if (
+      m.type === 'send_result' ||
+      m.type === 'profile_result' ||
+      m.type === 'contacts_result' ||
+      m.type === 'group_history_result'
+    ) {
       try {
         if (slot.pending.settle(m) === 'late' && m.type === 'send_result')
           this.#late(slot, m.requestId, m.result);

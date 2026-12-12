@@ -106,6 +106,7 @@ export function createSupervisor(
         timers: o.scheduler,
         now: o.wallNow,
         request: (scope) => supervisor.contacts(scope),
+        groupHistory: (scope, groupId) => supervisor.groupHistory(scope, groupId),
       })
     : null;
   const requireQr = () => {
