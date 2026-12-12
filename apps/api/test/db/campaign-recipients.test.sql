@@ -177,7 +177,7 @@ BEGIN
   VALUES (u_segment,other,ub,'VIP','{}',1,u_user);
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
   VALUES (uc,other,ub,ua,'Other',u_segment,'Hi',u_user);
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (uk,other,ub,'zalo');
+ INSERT INTO customers (id,tenant_id,source) VALUES (uk,other,'zalo');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (uv,other,ua,ub,'user','u-thread',uk,now(),now());
  INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,conversation_id)
@@ -198,8 +198,8 @@ BEGIN
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,kind,trigger,steps,created_by)
   VALUES (c2,tenant,b1,a1,'Continuous','drip','{"type":"birthday"}',
    '[{"delayDays":0,"template":"Hello"},{"delayDays":1,"template":"Again"},{"delayDays":2,"template":"Three"},{"delayDays":3,"template":"Four"},{"delayDays":4,"template":"Five"}]',marketer);
- INSERT INTO customers (id,tenant_id,primary_branch_id,source)
-  VALUES (k1,tenant,b1,'zalo'),(k2,tenant,b1,'zalo'),(k3,tenant,b1,'zalo');
+ INSERT INTO customers (id,tenant_id,source)
+  VALUES (k1,tenant,'zalo'),(k2,tenant,'zalo'),(k3,tenant,'zalo');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (v1,tenant,a1,b1,'user','k1-a1',k1,now(),now()),
          (v2,tenant,a2,b2,'user','k1-a2',k1,now(),now()),

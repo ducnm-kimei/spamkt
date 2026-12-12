@@ -80,7 +80,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (custb,b,'manual');
  INSERT INTO customer_tag_defs (id,tenant_id,name,color) VALUES (tagb,b,'VIP','rose');
  INSERT INTO customer_tags (tenant_id,customer_id,tag_id,created_by) VALUES (b,custb,tagb,ub);
  INSERT INTO customer_field_defs (id,tenant_id,key,label,type) VALUES (gen_random_uuid(),b,'nickname','Nickname','text');
@@ -89,7 +89,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Test','s-' || replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cust,a,'manual');
  INSERT INTO customer_tag_defs (id,tenant_id,name,color) VALUES (tag,a,'VIP','rose');
  INSERT INTO customer_tags (tenant_id,customer_id,tag_id,created_by) VALUES (a,cust,tag,ua);
  INSERT INTO customer_field_defs (id,tenant_id,key,label,type) VALUES (field,a,'nickname','Nickname','text');

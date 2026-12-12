@@ -135,13 +135,13 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'B');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'B','b@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (cb,b,bb,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (kb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (kb,b,'manual');
  PERFORM set_config('app.tenant_id', a::text, true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Merge A','s-'||replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'A');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'A','a@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (ca,a,ba,'zalo_personal'),(ca2,a,ba,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (k,a,ba,'manual'),(m,a,ba,'zalo'),(child,a,ba,'manual'),(x,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (k,a,'manual'),(m,a,'zalo'),(child,a,'manual'),(x,a,'manual');
  IF NOT EXISTS (SELECT 1 FROM customers WHERE id=k AND gender='unknown' AND tier='new' AND stage='consulting'
  AND custom_fields='{}'::jsonb AND version=1 AND merged_into_id IS NULL AND merged_at IS NULL)
  THEN RAISE EXCEPTION 'profile defaults differ'; END IF;

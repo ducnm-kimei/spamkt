@@ -33,8 +33,8 @@ async function fixture() {
       VALUES (${resolver}, ${tenant}, 'Resolver', 'profile@example.test')`);
     await tx.execute(sql`INSERT INTO channel_accounts (id, tenant_id, branch_id, kind)
       VALUES (${account}, ${tenant}, ${branch}, 'zalo_personal')`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customer}, ${tenant}, ${branch}, 'zalo'), (${other}, ${tenant}, ${branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${customer}, ${tenant}, 'zalo'), (${other}, ${tenant}, 'manual')`);
     await tx.execute(sql`INSERT INTO zalo_profile_lookups (tenant_id, channel_account_id, uid)
       VALUES (${tenant}, ${account}, 'uid-a')`);
     await tx.execute(sql`INSERT INTO customer_identity_conflicts

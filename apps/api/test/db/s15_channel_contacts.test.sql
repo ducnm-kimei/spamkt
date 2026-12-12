@@ -97,9 +97,9 @@ BEGIN
   INSERT INTO branches (id, tenant_id, name) VALUES (r.branch, r.tenant, 'Branch');
   INSERT INTO users (id, tenant_id, full_name, email) VALUES (r.actor, r.tenant, 'Actor', 'contacts@example.test');
   INSERT INTO channel_accounts (id, tenant_id, branch_id, kind) VALUES (r.account, r.tenant, r.branch, 'zalo_personal');
-  INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-   VALUES (r.customer, r.tenant, r.branch, 'zalo_sync'), (r.other_customer, r.tenant, r.branch, 'manual'),
-    (r.third_customer, r.tenant, r.branch, 'manual');
+  INSERT INTO customers (id, tenant_id, source)
+   VALUES (r.customer, r.tenant, 'zalo_sync'), (r.other_customer, r.tenant, 'manual'),
+    (r.third_customer, r.tenant, 'manual');
  END LOOP;
  PERFORM set_config('app.tenant_id', a::text, true);
  -- These columns are exactly the gateway's allowed sync INSERT projection.
@@ -146,7 +146,7 @@ BEGIN
   (format('UPDATE channel_contacts SET member_count = -1 WHERE id = %L', group_id), '23514', 'channel_contacts_member_count'),
   (format('UPDATE channel_contacts SET customer_id = %L WHERE id = %L', oa, link_id), '23514', ''),
   (format('UPDATE channel_contacts SET customer_id = NULL WHERE id = %L', link_id), '23514', ''),
-  (format('INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (gen_random_uuid(), %L, %L, ''x'')', a, ba), '23514', 'customers_source'),
+  (format('INSERT INTO customers (id, tenant_id, source) VALUES (gen_random_uuid(), %L, ''x'')', a), '23514', 'customers_source'),
   ('TRUNCATE channel_contacts', '42501', '')
  ) AS cases(statement, expected_state, expected_constraint) LOOP
   BEGIN

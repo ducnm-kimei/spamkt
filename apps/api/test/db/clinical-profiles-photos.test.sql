@@ -92,7 +92,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cb1,b,bb,'manual'), (cb2,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cb1,b,'manual'), (cb2,b,'manual');
  -- S3-12a (0051): clinical rows need a granted clinical_data consent first.
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
  VALUES (gen_random_uuid(),b,cb1,bb,'clinical_data','granted','v1','staff_attested',ub);
@@ -105,7 +105,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Test','s-' || replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (c1,a,ba,'manual'), (c2,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (c1,a,'manual'), (c2,a,'manual');
  -- S3-12a (0051): granted consents, so the CHECK/FK/unique errors below are not masked.
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by)
  VALUES (gen_random_uuid(),a,c1,ba,'clinical_data','granted','v1','staff_attested',ua),

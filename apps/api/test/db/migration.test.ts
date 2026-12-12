@@ -1812,8 +1812,8 @@ describe('migration 0064: reminder and acknowledgement runtime privileges', () =
     await tx.insert(schema.branches).values({ id: t.branch, tenantId: t.tenant, name: 'Branch' });
     await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
       VALUES (${t.user}, ${t.tenant}, 'Performer', ${`${t.user}@spa.vn`})`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${t.customer}, ${t.tenant}, ${t.branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${t.customer}, ${t.tenant}, 'manual')`);
     await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
       VALUES (${t.service}, ${t.tenant}, 'Massage', 60)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
@@ -2123,8 +2123,8 @@ describe('migrations 0075 / 0076: campaign enrollment runtime privileges', () =>
       VALUES (${t.branch}, ${t.tenant}, 'Enrollment branch')`);
     await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
       VALUES (${t.user}, ${t.tenant}, 'Enrollment user', ${`${t.user}@spa.vn`})`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${t.customer}, ${t.tenant}, ${t.branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${t.customer}, ${t.tenant}, 'manual')`);
     await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
       VALUES (${t.service}, ${t.tenant}, 'Massage', 60)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
@@ -2197,8 +2197,8 @@ describe('migrations 0075 / 0076: campaign enrollment runtime privileges', () =>
         // A fresh customer keeps the valid customer/appointment_completed pair unique, so the
         // appointment FK failure cannot be masked by the source/trigger check or source key.
         const appointmentCustomer = uuidv7();
-        await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-          VALUES (${appointmentCustomer}, ${a.tenant}, ${a.branch}, 'manual')`);
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+          VALUES (${appointmentCustomer}, ${a.tenant}, 'manual')`);
         await deny(
           sql`INSERT INTO campaign_enrollments
             (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, appointment_id, anchor_at)
@@ -2522,8 +2522,8 @@ describe('migrations 0069 / 0076 / 0077: campaign recipients runtime privileges'
     await tx.execute(sql`INSERT INTO campaigns
       (id, tenant_id, branch_id, channel_account_id, name, segment_id, template, created_by)
       VALUES (${t.campaign}, ${tenant}, ${t.branch}, ${t.account}, 'Campaign', ${t.segment}, 'Hello', ${t.user})`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${t.customer}, ${tenant}, ${t.branch}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${t.customer}, ${tenant}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations
       (id, tenant_id, channel_account_id, branch_id, thread_type, thread_id, customer_id, status_at, last_message_at)
       VALUES (${t.conversation}, ${tenant}, ${t.account}, ${t.branch}, 'user', ${`thread-${t.customer}`}, ${t.customer}, now(), now())`);
