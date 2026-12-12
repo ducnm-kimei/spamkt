@@ -21,6 +21,7 @@ import { createChannelAccount } from '../../../src/modules/channel/channel-accou
 import {
   createIngestProcessor,
   type IngestHandlers,
+  lockAccount,
   type ProfileHint,
 } from '../../../src/modules/channel/inbound/ingest.js';
 import {
@@ -41,6 +42,7 @@ import {
   parseStreamRecord,
   type StreamRecord,
 } from '../../../src/modules/channel/inbound/stream-record.js';
+import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
 import { linkZaloPhone } from '../../../src/modules/customer/zalo-profile-link.js';
 import { phoneBlindIndex } from '../../../src/modules/customer/customer-write.service.js';
 import { CryptoService } from '../../../src/platform/crypto/crypto.service.js';
@@ -1480,5 +1482,99 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         ),
       ).toEqual([]);
     }
+  });
+});
+
+describe('zalo_sync promotion (S15-22b)', () => {
+  /** A customer as the friend-list sweep creates it, with its uid identity on the fixture account. */
+  async function seedCustomer(f: Fixture, uid: string, source: 'zalo_sync' | 'zalo') {
+    return withTenant(f.tenantId, async (tx) => {
+      const locked = await lockAccount(tx, f.channelAccountId, 'event');
+      return findOrCreateCustomer(tx, locked, uid, `seed-${uuidv7()}`, null, null, source);
+    });
+  }
+  const sourceOf = (f: Fixture, id: string) =>
+    withTenant(
+      f.tenantId,
+      async (tx) =>
+        (await tx.execute<{ source: string }>(sql`SELECT source FROM customers WHERE id = ${id}`))
+          .rows[0]!.source,
+    );
+
+  it('moves a zalo_sync customer to zalo on a 1-1 customer message, once, across redelivery', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const id = await seedCustomer(f, m.threadId, 'zalo_sync');
+    expect(await sourceOf(f, id)).toBe('zalo_sync');
+    await f.fake.inject(m);
+    f.setReplay();
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 4);
+    expect(await sourceOf(f, id)).toBe('zalo');
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.customers.map((c) => c.id)).toEqual([id]);
+  });
+  it('keeps zalo_sync on an other_device message and promotes on the next customer message', async () => {
+    const f = await fixture();
+    const m = event(f, {
+      origin: 'other_device',
+      direction: 'outbound',
+      ts: new Date(Date.now() - 1000).toISOString(),
+    });
+    const id = await seedCustomer(f, m.threadId, 'zalo_sync');
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('zalo_sync');
+    await f.fake.inject({
+      ...m,
+      externalEventId: uuidv7(),
+      origin: 'customer',
+      direction: 'inbound',
+      externalMessageId: null,
+      ts: m.receivedAt,
+    });
+    await drained(f, outcomes, 4);
+    expect(await sourceOf(f, id)).toBe('zalo');
+  });
+  it('keeps zalo_sync on a group message from the same uid and creates no customer', async () => {
+    const f = await fixture();
+    const m = event(f, { threadType: 'group', threadId: `grp-${uuidv7()}` });
+    const id = await seedCustomer(f, m.senderUid!, 'zalo_sync');
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('zalo_sync');
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.customers.map((c) => c.id)).toEqual([id]);
+  });
+  it('leaves a manual customer with a zalo_uid identity manual', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const id = uuidv7();
+    await withTenant(f.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, provisional)
+        VALUES (${id}, ${f.tenantId}, 'manual', false)`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, channel_account_id, value, display_name)
+        VALUES (${uuidv7()}, ${f.tenantId}, ${id}, 'zalo_uid', ${f.channelAccountId}, ${m.threadId}, NULL)`);
+    });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('manual');
+    expect((await snapshot(f)).messages).toHaveLength(1);
+  });
+  it('leaves a zalo customer zalo', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const id = await seedCustomer(f, m.threadId, 'zalo');
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('zalo');
   });
 });

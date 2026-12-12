@@ -26,6 +26,7 @@ import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
 import { markProfileLookup } from '../../customer/zalo-profile-link.js';
+import { promoteZaloSyncSource } from '../../customer/customer-source.js';
 
 export const createProfileLogger = (level: LogLevel, destination?: DestinationStream) =>
   createLogger<'zalo_profile.link', { outcome: string }>(level, destination, {
@@ -158,6 +159,10 @@ export function createMessageHandler(
         }
       }
       customerId ??= await findOrCreateCustomer(tx, account, event.threadId, name);
+      // S15-22b: a friend-list (zalo_sync) customer who writes first becomes a 'zalo' customer.
+      if (event.origin === 'customer' && customerId) {
+        await promoteZaloSyncSource(tx, customerId, 'zalo');
+      }
     }
     if (event.threadType === 'user' && (!known || hintFailed || retryLookup)) {
       if (hintFailed || retryLookup) reply = undefined;

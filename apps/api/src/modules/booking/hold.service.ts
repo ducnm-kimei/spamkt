@@ -9,6 +9,7 @@ import { lockFrame, releaseBookingHold } from './hold.repository.js';
 import { enqueueHoldCleanup } from './hold-cleanup.job.js';
 
 import { AuditWriter } from '../audit/audit-writer.js';
+import { promoteZaloSyncSource } from '../customer/customer-source.js';
 import { enqueuePendingOverdue } from './appointment-jobs.repository.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { queueAppointmentNotice } from './appointment-notice.js';
@@ -293,6 +294,8 @@ export class HoldService {
         objectId: id,
         after: { source: 'booking_link' },
       });
+      // S15-22b: a friend-list customer with an appointment becomes a 'booking' customer.
+      await promoteZaloSyncSource(tx, params.customerId, 'booking');
       return row.rows[0]!;
     });
   }

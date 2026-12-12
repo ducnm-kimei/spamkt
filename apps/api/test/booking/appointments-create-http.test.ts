@@ -207,3 +207,37 @@ it('M7: create scope is relative to the appointment branch, not the customer mem
     expect(reply.status, `${actor} ${reply.text}`).toBe(status);
   }
 });
+const syncCustomer = async () => {
+  const id = uuid();
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(
+      sql`INSERT INTO customers(id,tenant_id,source) VALUES (${id},${f.tenant},'zalo_sync')`,
+    ),
+  );
+  return id;
+};
+const sourceOf = (id: string) =>
+  withTenant(
+    f.tenant,
+    async (tx) =>
+      (await tx.execute<{ source: string }>(sql`SELECT source FROM customers WHERE id=${id}`))
+        .rows[0]!.source,
+  );
+it('moves a zalo_sync customer to booking when staff create an appointment (S15-22b)', async () => {
+  const id = await syncCustomer();
+  const reply = await create('owner', { ...f.body, customerId: id, startsAt: at(9) });
+  expect(reply.status, reply.text).toBe(200);
+  expect(await sourceOf(id)).toBe('booking');
+});
+it('leaves a zalo_sync customer unchanged when the request is denied (S15-22b)', async () => {
+  const id = await syncCustomer();
+  for (const [actor, body, status] of [
+    ['staff', { ...f.body, customerId: id, startsAt: at(10) }, 403],
+    ['foreign', { ...f.body, customerId: id, startsAt: at(10) }, 404],
+    ['sale', { ...f.body, customerId: id, startsAt: at(10) }, 404],
+  ] as const) {
+    const reply = await create(actor, body);
+    expect(reply.status, reply.text).toBe(status);
+    expect(await sourceOf(id)).toBe('zalo_sync');
+  }
+});
