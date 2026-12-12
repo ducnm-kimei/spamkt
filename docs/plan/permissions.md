@@ -13,7 +13,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `assigned` | Khách/hội thoại được chỉ định cho user | `assignee_user_id = :userId` (hoặc bảng phân công) |
 | `own` | Dữ liệu do chính user tạo / của chính user | `created_by = :userId` hoặc `user_id = :userId` |
 
-**Khách ở phạm vi `branch` (S15-06, ADR 0003 M6).** Khách không có cột cơ sở: khách thuộc cơ sở B khi (a) có lịch hẹn bất kỳ trạng thái tại B, trên chính hồ sơ hoặc trên hồ sơ đã gộp vào nó (`merged_into_id`), hoặc (b) có hội thoại 1-1 trên tài khoản Zalo thuộc danh sách của B (`channel_account_branches`); hội thoại nhóm không tính. Không đọc `primary_branch_id`. Đọc lại mỗi truy vấn, không cache: gỡ tài khoản khỏi danh sách của B có hiệu lực ở truy vấn kế. Bộ lọc cơ sở trên giao diện dùng cùng định nghĩa. Nguồn duy nhất: `customerInBranches` (`apps/api/src/modules/customer/customer-scope.ts`).
+**Khách ở phạm vi `branch` (S15-06, ADR 0003 M6).** Khách không có cột cơ sở (cột `primary_branch_id` đã xóa ở migration 0100, S15-07): khách thuộc cơ sở B khi (a) có lịch hẹn bất kỳ trạng thái tại B, trên chính hồ sơ hoặc trên hồ sơ đã gộp vào nó (`merged_into_id`), hoặc (b) có hội thoại 1-1 trên tài khoản Zalo thuộc danh sách của B (`channel_account_branches`); hội thoại nhóm không tính. Không đọc `primary_branch_id`. Đọc lại mỗi truy vấn, không cache: gỡ tài khoản khỏi danh sách của B có hiệu lực ở truy vấn kế. Bộ lọc cơ sở trên giao diện dùng cùng định nghĩa. Nguồn duy nhất: `customerInBranches` (`apps/api/src/modules/customer/customer-scope.ts`).
 
 ## 2. Role mặc định (template hệ thống)
 
