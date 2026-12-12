@@ -8,7 +8,7 @@ Nền tảng SaaS multi-tenant giúp chuỗi spa chăm sóc khách qua Zalo: h�
 
 ## Cách dự án được làm
 
-Code do luồng tự động **cook** thực hiện: Claude Code điều phối, Codex lập kế hoạch (chỉ đọc), agent Claude code trong git worktree, review bằng `code-review`, PR vào nhánh `dev`. Chủ dự án duyệt PR nhạy cảm và điều khiển từ app Claude trên điện thoại (Remote Control). Chi tiết: [`docs/plan/workflow/agent-workflow.md`](docs/plan/workflow/agent-workflow.md).
+Code do luồng tự động **cook** thực hiện: Claude Code điều phối, Codex lập kế hoạch (chỉ đọc), agent Claude code trong git worktree, review bằng `code-review`, PR vào nhánh `dev`. Chủ dự án duyệt PR nhạy cảm và theo dõi qua `OWNER-REPORT.md`, `make cook2-status` và thông báo trên máy (không dùng Remote Control hay ntfy). Chi tiết: [`docs/plan/workflow/agent-workflow.md`](docs/plan/workflow/agent-workflow.md).
 
 ```bash
 make cook2-check       # kiểm tra claude, codex, gh, docker, python3

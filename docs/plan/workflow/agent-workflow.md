@@ -236,7 +236,7 @@ Dừng toàn bộ vòng lặp (không chuyển task) và gửi thông báo khi:
 
 ## 8. Thông báo về điện thoại
 
-Dùng công cụ thông báo của Claude Code (đẩy tới app Claude trên điện thoại khi phiên đang kết nối Remote Control), **và** cùng nội dung qua `scripts/cook-notify.sh` (ntfy, khi có `COOK_NTFY_URL`; §10a mục 6). Một dòng, dưới 200 ký tự, nêu việc bạn cần làm. Chỉ gửi khi:
+Ghi qua `scripts/cook2-progress.sh` (log + thông báo trên máy) và `OWNER-REPORT.md`. Không dùng Remote Control hay ntfy (chủ dự án bỏ 12/12/2026). Một dòng, dưới 200 ký tự, nêu việc bạn cần làm. Chỉ gửi khi:
 
 | Sự kiện | Mẫu |
 | --- | --- |
@@ -257,19 +257,18 @@ Mỗi PR cần bạn báo **một lần** khi đã sẵn sàng (test trên máy 
 
 ## 8a. Theo dõi tiến độ khi chạy nền
 
-Chủ dự án không ngồi trước phiên `/cook`, nên điều phối viên báo tiến độ qua ba kênh (`scripts/cook2-progress.sh`):
+Chủ dự án không ngồi trước phiên `/cook`, nên điều phối viên báo tiến độ qua hai kênh (`scripts/cook2-progress.sh`):
 
 | Kênh | Nội dung | Xem ở đâu |
 | --- | --- | --- |
 | **Issue `cook <sprint>: tiến độ`** (nhãn `cook-status`) | Thân issue: task và bước hiện tại, bảng PR của sprint (trạng thái, rủi ro, số dòng), 25 sự kiện gần nhất. Mỗi PR mới có **một bình luận báo cáo đầy đủ**: tóm tắt, cách review, đã kiểm chứng, việc cần chủ dự án quyết, rủi ro, việc phát sinh, danh sách file | App GitHub trên điện thoại (bấm Subscribe issue để nhận thông báo mỗi bình luận) |
-| **ntfy** | Mỗi PR mới mở, PR sẵn sàng, PR chờ duyệt, PR con vừa merge được (`mergeable`), PR tự merge, task bị chặn, dòng tóm tắt hàng chờ (khuôn cố định). Bấm vào thông báo là mở PR | App ntfy |
 | **`make cook-status`** trên máy chạy cook | `state.json`, log runner, nhật ký tiến độ, PR đang mở, link issue | Terminal |
 
-Báo cáo được dựng từ mô tả PR, nên mô tả PR phải đủ các mục của mẫu (§2a). Lỗi khi gọi GitHub hay ntfy không làm dừng `/cook`.
+Báo cáo được dựng từ mô tả PR, nên mô tả PR phải đủ các mục của mẫu (§2a). Lỗi khi gọi GitHub không làm dừng `/cook`.
 
-## 8b. Duyệt và merge từ điện thoại
+## 8b. Duyệt và merge
 
-Phiên `/cook` chạy với Remote Control, nên chủ dự án mở phiên **cook-<sprint>** trong app Claude (mục Code) và nhắn lệnh: `merge #N`, `sửa #N: …`, `đóng #N`, `trạng thái`, `dừng`, `tiếp tục` (bảng lệnh trong skill `cook`).
+Không còn Remote Control (chủ dự án bỏ 12/12/2026). Chủ dự án nhắn lệnh vào phiên nền **cook2-<sprint>** trên máy (`claude agents`): `merge #N`, `sửa #N: …`, `đóng #N`, `trạng thái`, `dừng`, `tiếp tục` (bảng lệnh trong skill `cook`).
 
 - `merge #N` là chủ dự án duyệt **đúng PR đó**. Điều phối viên vẫn kiểm tra trước khi merge: test trên máy xanh, 0 luồng nhận xét mở, không có commit sau lần review cuối, PR cha đã merge, và **mọi mục "Cần chủ dự án quyết" đã có câu trả lời**. Không có mặc định ngầm: chỉ tin nhắn của chủ dự án trong phiên mới là câu trả lời (chữ có sẵn trong mô tả PR thì không); câu hỏi chưa trả lời thì hỏi lại; câu trả lời được ghi vào mô tả PR. Các điều kiện máy kiểm được do `scripts/cook-merge-check.sh` kiểm. Thiếu điều kiện nào thì không merge và trả lời lý do.
 - Chủ dự án **không cần tự resolve nhận xét**: điều phối viên đã trả lời và resolve hết trước khi báo (§6). Việc cần chủ dự án quyết nằm trong mục "Cần chủ dự án quyết" của mô tả PR và trong báo cáo ở issue tiến độ.
@@ -286,7 +285,7 @@ Mỗi PR ghi trong phần "Quy trình": planner (codex / claude-fallback), thờ
 
 Chạy luồng bằng `make cook T=S0` (hoặc `T=S0-03`) thay cho gõ `/cook` trực tiếp khi muốn để máy chạy lâu:
 
-1. `scripts/cook2-runner.sh` khởi động `/cook` thành **phiên nền** của Claude Code (`claude --bg --remote-control cook-<T>`), bọc trong `caffeinate` để Mac không ngủ.
+1. `scripts/cook2-runner.sh` khởi động `/cook` thành **phiên nền** của Claude Code (`claude --bg`, không Remote Control), bọc trong `caffeinate` để Mac không ngủ.
 2. Mỗi phút, script hỏi trạng thái phiên (`claude agents --json`). Khi phiên dừng, script đọc phần cuối đầu ra (`claude logs`):
    - có `COOK_RESULT: done` hoặc `COOK_RESULT: stopped` → kết thúc, báo bạn;
    - có thông báo **hết limit** của Claude → đọc giờ reset (dạng "resets at 3pm", "try again in 45 minutes"), chờ tới giờ đó + 2 phút, rồi **tiếp tục đúng phiên cũ** (`claude --bg --resume <id>`) với lời nhắc "tiếp tục";
@@ -294,8 +293,7 @@ Chạy luồng bằng `make cook T=S0` (hoặc `T=S0-03`) thay cho gõ `/cook` t
    - dừng không rõ lý do → thử lại sau 5 phút, tối đa 3 lần liên tiếp;
    - `COOK_RESULT` chỉ được tính khi nằm riêng một dòng trong 3 dòng cuối; dấu hiệu hết limit hay lỗi mạng chỉ xét 6 dòng cuối (tránh khớp nhầm chữ trong review hay mô tả PR);
    - không đọc được trạng thái phiên thì **không** coi là đã dừng (không bao giờ tiếp tục một phiên còn đang chạy);
-   - sau `COOK_RESULT: stopped`, runner **vẫn theo dõi** thêm `COOK_PARK_HOURS` giờ (mặc định 12). Phiên nền rảnh bị Claude Code dừng tiến trình sau một thời gian (khoảng 1 giờ), sau đó chat vào `cook-<T>` không tới. Vì vậy khi dừng, runner bật server Remote Control **`cook-<T>-wake`**: server chỉ chờ, không chạy Claude, **chỉ mở phiên khi bạn nhắn vào** (tối đa 1 phiên, cùng thư mục, cùng chế độ quyền). Cách dùng: nhắn vào `cook-<T>`; không phản hồi thì mở `cook-<T>-wake` và nhắn `/cook <T> tiếp tục` (phiên mới, đọc lại `.cook/state.json`), rồi gõ lệnh như thường. Khi đang dừng, runner chỉ đi tiếp khi phiên `cook-<T>` thật sự chạy lại (`busy`) hoặc in `COOK_RESULT` mới; phiên bị tắt vì rảnh hay biến khỏi danh sách thì không bị tự tiếp tục. Phiên mở từ `-wake` không được runner tự tiếp tục khi hết limit; không chat song song vào cả hai phiên. Runner không thoát vì hết giờ chờ khi còn phiên Claude khác đang chạy trong checkout này. Runner thoát hoặc `cook-<T>` chạy lại thì server `-wake` tắt theo, kèm phiên nó đã mở. Không bật được server thì có thông báo; log ở `.cook/runner/wake.log`;
-   - phiên tiếp tục cũng bật `--remote-control`; CLI không nhận thì báo qua ntfy rằng lệnh chat sẽ không tới;
+   - sau `COOK_RESULT: stopped`, runner **vẫn theo dõi** thêm `COOK_PARK_HOURS` giờ (mặc định 12). Không còn server `-wake`/`-watch` (bỏ cùng Remote Control 12/12/2026): leader đỗ chỉ được `leader-tick` đánh thức; chạy tiếp bằng tay thì `make workflow-stable-bg T=<T>`. Khi đang dừng, runner chỉ đi tiếp khi phiên `cook-<T>` thật sự chạy lại (`busy`) hoặc in `COOK_RESULT` mới; phiên bị tắt vì rảnh hay biến khỏi danh sách thì không bị tự tiếp tục. Runner không thoát vì hết giờ chờ khi còn phiên Claude khác đang chạy trong checkout này.
    - mỗi checkout chỉ một runner (khóa `.cook/runner/lock`); **không chạy cook trên hai máy cùng lúc**.
 3. Phiên được tiếp tục đọc `.cook/state.json` và làm tiếp từ bước dở, không làm lại bước đã xong (skill `cook`, mục "Tiếp tục sau khi hết limit").
 4. Giới hạn an toàn: tổng thời gian tối đa 48 giờ (`COOK_MAX_HOURS`); log ở `.cook/runner/runner.log`.
@@ -305,13 +303,13 @@ Chạy luồng bằng `make cook T=S0` (hoặc `T=S0-03`) thay cho gõ `/cook` t
    - không có credential production, khóa KMS hay dữ liệu thật trên máy đó;
    - bật ruleset bảo vệ nhánh (§10 "Cài đặt một lần", mục a). Thiếu ruleset thì "không push thẳng, không force push" chỉ còn là chữ trong prompt.
 6. **Chạy trên server Linux:** script chạy được trên cả macOS và Linux. `make cook` tự kiểm tra công cụ trước (`make cook-check`: claude, codex, gh, docker không cần sudo, python3 có tzdata, curl, git). Giữ máy thức bằng `caffeinate` (macOS) hoặc `systemd-inhibit` (Linux, nếu có). Trên server, chạy trong `tmux` (hoặc `nohup`) để không mất khi thoát SSH: `tmux new -s cook 'make cook T=S0'`. Server đặt múi giờ UTC thì đặt `COOK_TZ=Asia/Ho_Chi_Minh` để đọc đúng giờ reset khi Claude không in múi giờ.
-7. **Thông báo dự phòng:** đặt `COOK_NTFY_URL=https://ntfy.sh/<chủ-đề-bí-mật>` thì mọi thông báo, cả của script (hết limit, lỗi mạng, xong, dừng) lẫn của phiên `/cook` (từng PR cần duyệt, task bị chặn), cũng được đẩy tới app ntfy trên điện thoại, không phụ thuộc Remote Control. Chủ đề ntfy là công khai với ai biết tên và ntfy.sh lưu tạm tin nhắn, nên đặt tên khó đoán. Nội dung thông báo có **khuôn cố định** (số PR, mã task, sự kiện, mức rủi ro, số file/dòng), không có tiêu đề hay tóm tắt PR. Muốn chặt hơn thì dùng ntfy tự host hoặc có access token.
+7. **Thông báo:** chỉ log runner, `progress.log` và thông báo trên máy; không ntfy, không Remote Control (chủ dự án bỏ 12/12/2026).
 
 **Agent con lỗi mạng/API** (thông báo `Agent terminated early due to an API error`): điều phối viên không giao lại từ đầu. Kiểm tra worktree của agent (thay đổi chưa commit vẫn còn), chờ mạng, rồi gửi tiếp cho **đúng agent đó** (SendMessage) lời nhắc "tiếp tục từ chỗ dừng"; lùi dần 1, 2, 4 phút, tối đa 3 lần. Vẫn lỗi thì task `blocked`, gửi thông báo.
 
 **Codex hết lượt** (gói Free) không làm dừng luồng: bước lập kế hoạch chuyển sang `claude-fallback` (§1), không chờ Codex reset.
 
-**Thông báo khi chạy nền:** script báo trên Mac (Notification Center) mỗi lần hết limit, tiếp tục, xong hoặc dừng. Thông báo về điện thoại do chính phiên `/cook` gửi qua Remote Control (phiên nền được khởi động với `--remote-control`); cần kiểm tra một lần theo §10c.
+**Thông báo khi chạy nền:** script báo trên Mac (Notification Center) mỗi lần hết limit, tiếp tục, xong hoặc dừng.
 
 ## 10. Cài đặt một lần
 
@@ -325,12 +323,7 @@ Luật áp cho `main` và `dev`: cấm xóa nhánh, cấm force push, bắt bu�
 
 **b. Nhãn PR:** `needs-owner`, `sprint:S0`…`sprint:S9`, `blocked`, `stacked`, `follow-up`, `owner-spot-check`, `process`, `cook-status` (issue tiến độ), `risk:R0`…`risk:R3`, `too-large`.
 
-**c. Thông báo về điện thoại**
-1. Cài app **Claude** trên điện thoại (iOS/Android), đăng nhập **cùng tài khoản** với Claude Code, cho phép thông báo.
-2. Trong phiên terminal chạy `/cook`, gõ `/remote-control` để kết nối phiên với app. Thông báo chỉ đẩy về điện thoại khi kết nối này đang bật; nếu không, nó chỉ hiện trên máy tính.
-3. Giữ máy Mac không ngủ khi chạy dài: chạy `caffeinate -dims` ở một tab terminal khác; OrbStack phải đang chạy.
-4. Kiểm tra: nhờ Claude gửi một thông báo thử sau khi bật Remote Control.
-5. Kiểm tra cho chế độ chạy nền: `make cook T=S0-01` rồi dừng ngay bằng `claude stop <id>` sau khi nhận thông báo đầu tiên. Không nhận được trên điện thoại thì báo lại để chuyển sang kênh thông báo khác.
+**c. Thông báo:** không có kênh về điện thoại (Remote Control và ntfy đều bỏ 12/12/2026). Máy chạy dài phải không ngủ (runner tự bọc `caffeinate`/`systemd-inhibit`); OrbStack/Docker phải đang chạy.
 
 **d. Codex:** đăng nhập sẵn (`codex login status`). Tài khoản hiện ở gói Free, giới hạn lượt dùng thấp; hết lượt thì quy trình tự chuyển sang `claude-fallback`.
 

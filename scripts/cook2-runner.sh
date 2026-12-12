@@ -192,7 +192,6 @@ notify() {
   elif command -v notify-send >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     notify-send "cook2-runner" "$1" >/dev/null 2>&1 || true
   fi
-  COOK_NTFY_TITLE="cook2 $TARGET" scripts/cook-notify.sh "$1"
 }
 strip_ansi() { sed -E $'s/\x1b\\[[0-9;?]*[a-zA-Z]//g; s/\x1b\\][^\x07]*\x07//g'; }
 
@@ -370,7 +369,7 @@ for s in data:
 # Before a session is opened or resumed (launch_claude), and every ~5 minutes while the runner polls: every OTHER background
 # session of this worktree is stopped AND removed from the list (`claude rm` keeps the transcript, so the leader's conversation
 # can still be resumed by id). A stopped entry left in the list is not harmless: a message the owner sends to it from the
-# Remote Control app brings it back to life next to the runner's session (S15, 11/12/2026: old leader e0af7491 woke on a chat
+# chat brings it back to life next to the runner's session (S15, 11/12/2026: old leader e0af7491 woke on a chat
 # and reopened two lanes while a fresh leader handled the same events). A foreign session that is working right now (the
 # owner chatting in it) is left alone and removed on a later pass, once it is idle. Returns 1 when such a session was seen.
 REAP_BUSY_SEEN=""
@@ -484,7 +483,7 @@ launch_claude() { # $1 prompt, $2 session uuid to resume (optional) -> sets SHOR
   # nothing is opened while the session lock is held by a session that is still alive
   reap_sessions || true
   lock_wait
-  out=$(claude --bg ${2:+--resume "$2"} --model "$COOK_MODEL" --remote-control "cook2-$TARGET" --permission-mode "$MODE" "$1" </dev/null 2>&1)
+  out=$(claude --bg ${2:+--resume "$2"} --model "$COOK_MODEL" --permission-mode "$MODE" "$1" </dev/null 2>&1)
   SHORT=$(printf '%s' "$out" | strip_ansi | grep -oE 'claude stop [a-z0-9]+' | awk '{print $3}' | head -1)
   if [ -z "$SHORT" ]; then
     log "không khởi động được phiên: $(printf '%s' "$out" | strip_ansi | tail -3)"; SESSION=""
@@ -573,86 +572,10 @@ wake_leader() { # $1 hint
   start_session
 }
 
-# While parked, a Remote Control server listens for the owner's chat and starts a Claude session only
-# when a message arrives (no Claude process, no tokens until then). The parked /workflow-stable session itself is
-# stopped by Claude Code after a while idle (about an hour) and then no longer receives chat.
-# The server runs in its own process group so wake_stop also ends any session it spawned.
-WAKE_PID="" WAKE_FAILED=""
-wake_start() {
-  [ "$ORCH" = opencode ] && return 0   # no Remote Control in full OpenCode: a parked leader is woken by leader-tick only
-  [ -n "$WAKE_FAILED" ] && return 1
-  [ -n "$WAKE_PID" ] && kill -0 "$WAKE_PID" 2>/dev/null && return 0
-  perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-wake" --no-create-session-in-dir \
-    --capacity 1 --permission-mode "$MODE" </dev/null >>"$DIR/wake.log" 2>&1 &
-  WAKE_PID=$!
-  sleep 5
-  if ! kill -0 "$WAKE_PID" 2>/dev/null; then
-    WAKE_PID="" WAKE_FAILED=1
-    log "Remote Control cook2-$TARGET-wake không chạy: $(strip_ansi < "$DIR/wake.log" | tr '\r' '\n' | grep -v '^[[:space:]]*$' | tail -1)"
-    notify "Không bật được cook2-$TARGET-wake; khi phiên cook2-$TARGET đã tắt, chat sẽ không tới. Xem $DIR/wake.log"
-    return 1
-  fi
-  log "chờ chat: Remote Control cook2-$TARGET-wake (pid $WAKE_PID)"
-}
-wake_stop() { [ -n "$WAKE_PID" ] && kill -TERM -- "-$WAKE_PID" 2>/dev/null; WAKE_PID=""; }
-unpark() { parked=""; wake_stop; }
-# Watch session (owner decision 12/11/2026): for the whole sprint, not only while parked, a Remote Control server
-# cook2-<target>-watch stays up. It costs no tokens until the owner messages it. A message starts a full-power Claude
-# session in the MAIN checkout (not the cook2 worktree), so the owner can operate the server from the phone without ssh:
-# look at a stuck cook2 session, stop/restart the runner, read logs, and merge when the owner asks (merge-pr.sh --owner
-# is allowed there: it is outside a cook2 session). The guide is written to $DIR/WATCH.md and copied to
-# <main checkout>/.cook/WATCH-<target>.md (absolute paths inside). The server outlives the runner on purpose: the owner
-# must still reach it when the runner stopped, crashed or hung; it is reused (pid file) and restarted by the poll loop
-# when dead. Stop it by hand: kill -TERM -- -$(cat <worktree>/$DIR/watch.pid). Its sessions are not the runner's
-# "other_busy" (that looks at the worktree only).
-WATCH_FAILED_NOTIFIED=""
-watch_guide() { # $1 = main checkout
-  local wt=$PWD
-  cat > "$wt/$DIR/WATCH.md" <<GUIDE
-# Giám sát cook2 $TARGET (phiên song song của chủ dự án)
-
-Bạn chạy ở checkout chính \`$1\`, thay cho ssh vào server. **Không** chạy /workflow-stable, không tự viết code của task; chỉ làm việc chủ dự án nhắn.
-Worktree của runner: \`$wt\` (đừng sửa file ở đó khi runner chạy). Mọi đường dẫn dưới đây là tuyệt đối.
-
-- Trạng thái: \`cat $wt/.cook2/$TARGET/state.json\`, \`tail -30 $wt/$DIR/runner.log\`, \`claude agents\`, log task: \`$wt/.cook2/$TARGET/<task>/\`.
-- Treo = phiên \`busy\` hàng chục phút không đổi \`state.json\` và không có tiến trình con, hoặc runner đang \`sleep\` mà task chưa xong.
-- Leader (runner của sprint) **không dừng khi sprint chưa xong** (luật 11/12/2026): cần nạp code mới thì \`scripts/workflow-stable/restart-runner.sh $TARGET\` (chờ leader rảnh, tiếp tục đúng phiên leader). Runner của task: SIGTERM pid trong \`lock/pid\` của worktree task. Phiên này sống tiếp sau khi runner dừng.
-- Chạy lại, cùng tài khoản Claude: \`cd $1 && CLAUDE_CONFIG_DIR=\$CLAUDE_CONFIG_DIR make workflow-stable-bg T=$TARGET\`; trước đó cập nhật worktree: \`git -C $wt switch --detach origin/dev\`.
-- Merge: chỉ khi chủ dự án nhắn rõ "merge #N": review PR (skill code-review), rồi \`scripts/merge-pr.sh <PR> --owner --reviewed <sha>\` ở \`$1\` (tin nhắn của chủ dự án là sự cho phép; cần số PR và sha rõ ràng); PR R0–R2 có thể \`--auto\`. Không tự merge khi không được nhắn.
-- Không đổi cổng merge/hook khi không được yêu cầu, không trả lời câu hỏi mở của \`docs/plan/open-questions.md\` thay chủ dự án; luật ở CLAUDE.md.
-GUIDE
-  mkdir -p "$1/.cook" && cp "$wt/$DIR/WATCH.md" "$1/.cook/WATCH-$TARGET.md"
-}
-watch_start() {
-  local wt=$PWD main_co pid
-  [ -n "${COOK2_LANE_OF:-}" ] && return 0   # a lane has no watch session: the leader's cook2-<sprint>-watch covers it
-  pid=$(cat "$wt/$DIR/watch.pid" 2>/dev/null)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
-  main_co=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
-  if [ ! -d "$main_co" ] || [ "$main_co" = "$wt" ]; then
-    log "không tìm thấy checkout chính để chạy cook2-$TARGET-watch (có phiên watch ở worktree cook2 là sai thiết kế): bỏ qua"
-    return 1
-  fi
-  watch_guide "$main_co"
-  # The watch session does mechanical work (status, stop/restart the runner, run the gated merge script the owner
-  # names): haiku by default (models.json roles.chore, owner decision 14/11/2026); COOK2_WATCH_MODEL=sonnet|opus overrides.
-  local wmodel=${COOK2_WATCH_MODEL:-haiku}
-  case "$wmodel" in haiku|sonnet|opus) ;; *) log "COOK2_WATCH_MODEL phải là haiku|sonnet|opus, dùng haiku"; wmodel=haiku ;; esac
-  printf '{"model": "%s"}\n' "$wmodel" > "$wt/$DIR/watch-settings.json"
-  (cd "$main_co" && unset COOK_FLOW && exec perl -e 'setpgrp(0, 0); exec @ARGV' claude remote-control --name "cook2-$TARGET-watch" \
-    --no-create-session-in-dir --capacity 2 --permission-mode "$MODE" --settings "$wt/$DIR/watch-settings.json") </dev/null >>"$wt/$DIR/watch.log" 2>&1 &
-  pid=$!
-  sleep 5
-  if ! kill -0 "$pid" 2>/dev/null; then
-    log "Remote Control cook2-$TARGET-watch không chạy: $(strip_ansi < "$wt/$DIR/watch.log" | tr '\r' '\n' | grep -v '^[[:space:]]*$' | tail -1)"
-    [ -n "$WATCH_FAILED_NOTIFIED" ] || notify "Không bật được cook2-$TARGET-watch (phiên giám sát). Xem $wt/$DIR/watch.log"
-    WATCH_FAILED_NOTIFIED=1
-    return 1
-  fi
-  echo "$pid" > "$wt/$DIR/watch.pid"; WATCH_FAILED_NOTIFIED=""
-  log "phiên giám sát: Remote Control cook2-$TARGET-watch (pid $pid, checkout chính); hướng dẫn: $main_co/.cook/WATCH-$TARGET.md"
-}
-# True if another Claude session in this checkout is working (e.g. one the owner opened via -wake).
+# No Remote Control (owner decision 12/12/2026): a parked leader is woken by leader-tick only; the owner is reached by
+# notify (runner.log, desktop notification) and OWNER-REPORT.md, and acts from the shell.
+unpark() { parked=""; }
+# True if another Claude session in this checkout is working (e.g. one the owner opened by hand).
 other_busy() {
   claude agents --json 2>/dev/null | python3 -c '
 import json, os, sys
@@ -686,11 +609,7 @@ if [ -n "$other" ] && [ -d "/proc/$other/cwd" ]; then
   [ -n "$_theirs" ] && [ "$_theirs" != "$_mine" ] && other=""
 fi
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
-# Hand the ntfy URL to the /workflow-stable session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
-# The URL comes from the environment, else from the main checkout's .cook/notify.env (a worktree runner has none of its own).
-[ -n "${COOK_NTFY_URL:-}" ] || COOK_NTFY_URL=$(sed -n 's/^COOK_NTFY_URL=//p' "$MAIN/.cook/notify.env" 2>/dev/null | head -1)
-if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi
 
 if [ -n "$IMPL_WRITE" ]; then
   # oc-model only records an owner override (COOK2_OC_MODEL); without one the models come from models.json by role
@@ -722,7 +641,7 @@ PY
 }
 
 # The last assistant message of the session, from its transcript; `claude logs` is terminal output whose
-# cursor moves eat spaces, and a remote-controlled session does not reach state "done" when its turn ends.
+# cursor moves eat spaces, and a session may not reach state "done" when its turn ends.
 dump_output() {
   case "$SHORT" in oc-*) oc_dump "$SHORT"; return ;; esac
   local f="$PROJDIR/$SESSION.jsonl"
@@ -787,8 +706,7 @@ close_session() { # $1 why
 # For a lane runner it returns 1 and the caller notifies and exits, as before.
 leader_hold() { # $1 why (told to the owner); 1 for a non-leader (the caller notifies and exits as before)
   is_leader || return 1
-  # #6: the leader's Remote Control session is closed while held; the owner reaches the runner through cook2-<S>-watch
-  notify "$1 Leader $TARGET không thoát (sprint chưa xong): đỗ, leader-tick đánh thức lại đúng phiên này khi có sự kiện. Nhắn cho runner qua cook2-$TARGET-watch."
+  notify "$1 Leader $TARGET không thoát (sprint chưa xong): đỗ, leader-tick đánh thức lại đúng phiên này khi có sự kiện."
   close_session "giữ leader"; SHORT="" SESSION=""
   parked=hold parked_at=$(date +%s); fails=0 net_fails=0 same_count=0 empty=0
   DEADLINE=$(( $(date +%s) + MAX_HOURS * 3600 ))
@@ -853,7 +771,6 @@ close_lane() { # $1 done|stopped
     for _i in 1 2 3 4 5 6 7 8 9 10; do oc_alive "$SHORT" || break; sleep 1; done
     oc_sweep ;;             # the lane's sessions leave OpenCode's store with the lane (owner 05/12/2026)
   esac
-  wake_stop
   record_usage "lane $1"
   cleanup_leftovers
   log "đóng luồng phụ ($1)"
@@ -869,7 +786,6 @@ close_lane() { # $1 done|stopped
 ORPHAN=""
 wt_orphaned() { command -v python3 >/dev/null 2>&1 || return 1; ! python3 -c 'import os,sys; a=os.stat("."); b=os.stat(sys.argv[1]); sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$WT" 2>/dev/null; }
 on_exit() {
-  wake_stop
   if [ -n "$ORPHAN" ] || wt_orphaned; then close_session "runner mồ côi"; return; fi
   # Whatever ends a lane (giving up after failures, lost session, deadline) closes it too, so no blocked session, stack and
   # worktree stay behind. NOT on a signal (the owner, cook2-account.sh pause or restart-runner.sh stopped it: no-close).
@@ -883,7 +799,6 @@ on_exit() {
 }
 trap on_exit EXIT
 trap 'NO_LANE_CLOSE=1; touch "$DIR/no-close" 2>/dev/null; exit 143' TERM INT
-watch_start
 
 # Single coordinator: every background session left in this worktree (any account) is stopped and removed; refuse if one is
 # still working (never cut a lane whose session works, nor the owner's chat).
@@ -999,7 +914,6 @@ while :; do
     REAP_CHECK=$(date +%s)
     case "$SHORT" in oc-*) ;; *) reap_sessions "$SHORT" || true ;; esac
   fi
-  watch_start >/dev/null 2>&1 || true # health check: restart the owner's watch session if it died
   # Every ~10 minutes: close lanes whose runner died, stop Compose stacks of this repo's cook2 worktrees that nothing uses.
   if [ $(( $(date +%s) - IDLE_CHECK )) -ge 600 ]; then
     IDLE_CHECK=$(date +%s)
@@ -1015,7 +929,7 @@ while :; do
       log "leader $SHORT idle ${LEADER_IDLE_POLLS} lần poll không có COOK_RESULT: coi như đã đỗ, chạy leader-tick"
       # same signature the parked branch compares: an old COOK_RESULT still in the log tail must not read as a new result
       dump_output > "$DIR/last-$SHORT.txt" 2>/dev/null
-      LEADER_IDLE_POLLS=0; parked=$(grep -v '^[[:space:]]*$' "$DIR/last-$SHORT.txt" | tail -n 3 | cksum); parked_at=$(date +%s); wake_start
+      LEADER_IDLE_POLLS=0; parked=$(grep -v '^[[:space:]]*$' "$DIR/last-$SHORT.txt" | tail -n 3 | cksum); parked_at=$(date +%s)
     fi
   fi
   # Parked LEADER: every ~3 minutes the mechanical pass (leader-tick.sh: board, lane results, done rows, free slots with
@@ -1117,7 +1031,6 @@ while :; do
     RESUME_SIG=""
   fi
   if [ -n "$parked" ]; then
-    wake_start
     # A quick run between two polls: handle it only if it ended with a new message.
     [ "$parked" = "$tail_sig" ] && continue
     unpark
@@ -1130,14 +1043,14 @@ while :; do
       # A lane does not park: its result is in its claim and the leader reports it, so it frees its slot, stack and
       # worktree now (owner commands for its PRs go to the leader cook2-<sprint>).
       if [ -n "${COOK2_LANE_OF:-}" ]; then
-        notify "Luồng phụ $TARGET dừng ($(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null || echo '?')), đã đóng để nhả chỗ. Lệnh cho PR của nó nhắn vào cook2-$COOK2_LANE_OF; chạy tiếp: make workflow-stable-bg T=$TARGET."
+        notify "Luồng phụ $TARGET dừng ($(cat "$MAIN/.cook2/claims/$TARGET/status" 2>/dev/null || echo '?')), đã đóng để nhả chỗ. Leader $COOK2_LANE_OF báo PR của nó; chạy tiếp: make workflow-stable-bg T=$TARGET."
         close_lane stopped; exit 0
       fi
       # A leader that parks again right after a leader-tick wake: no "needs you" ping, unless a lane asks something (RESULT).
       { [ $(( $(date +%s) - TICK_WOKE )) -lt 1800 ] && ! grep -q '^RESULT' "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null; } \
-        || notify "$FLOW $TARGET dừng, cần bạn. Nhắn vào cook2-$TARGET; không phản hồi thì nhắn $FLOW $TARGET tiếp tục vào cook2-$TARGET-wake."
+        || notify "$FLOW $TARGET dừng, cần bạn. Xem OWNER-REPORT.md và $DIR/runner.log."
       TICK_WOKE=0
-      parked=$tail_sig parked_at=$(date +%s); stack_stop; wake_start; continue ;;
+      parked=$tail_sig parked_at=$(date +%s); stack_stop; continue ;;
   esac
   # A lane that recorded its result in its claim but ended without COOK_RESULT is finished all the same (unless it only hit a
   # limit or a network error: then it waits below).
@@ -1151,7 +1064,7 @@ while :; do
 
   if grep -qE 'Login expired|Please run /login' "$out"; then
     notify "cook2 $TARGET cần bạn: Claude hết đăng nhập, chạy /login rồi nhắn tiếp tục vào cook2-$TARGET"
-    parked=$tail_sig parked_at=$(date +%s); wake_start; continue
+    parked=$tail_sig parked_at=$(date +%s); continue
   fi
 
   wait=$(limit_wait "$out")
@@ -1190,7 +1103,7 @@ while :; do
 
   if leader_turn_parks "$state"; then
     log "leader $SHORT hết lượt ($state) không có COOK_RESULT: coi như đã đỗ, leader-tick sẽ tiếp tục đúng phiên này"
-    LEADER_IDLE_POLLS=0; parked=$tail_sig parked_at=$(date +%s); wake_start; continue
+    LEADER_IDLE_POLLS=0; parked=$tail_sig parked_at=$(date +%s); continue
   fi
   case "$state" in
     done|stopped|failed)
@@ -1204,7 +1117,7 @@ while :; do
   # Alive and idle with no marker. Waiting for the owner: park (stack off). Otherwise it may be stalled.
   case "$(state_field step)" in
     needs_owner|blocked)
-      parked=$tail_sig parked_at=$(date +%s); stack_stop; wake_start; continue ;;
+      parked=$tail_sig parked_at=$(date +%s); stack_stop; continue ;;
   esac
   [ $(( $(date +%s) - STARTED )) -lt $(( IDLE_MIN * 60 )) ] && continue
   helper_running && continue

@@ -10,7 +10,7 @@
 # A "session" is one background `opencode run --format json` process per runner turn: SHORT is `oc-<epoch>`, its files are
 # $DIR/oc/<SHORT>.{jsonl,err,pid,prompt}. busy = process alive, idle = it ended; the session id (ses_…) is read from the events.
 # Differences from the Claude backend, all deliberate:
-#   - no Remote Control (wake/watch are Claude-only): a parked leader is woken by leader-tick only;
+#   - no Remote Control (as in the Claude flow): a parked leader is woken by leader-tick only;
 #   - no guard.py hook: the rules that matter are re-stated as OpenCode permissions in opencode-orchestrator.json (merge, force push,
 #     push to dev/main, down -v, zalo-reset, --owner merges, gate/hook files, docs/brief); merges still go through finish.sh;
 #   - not sandboxed (the orchestrator needs git, gh and docker); the phase code writer (opencode.sh) still is.

@@ -32,7 +32,7 @@ log "close lane $TASK ($RESULT)"
 
 # 1. the Claude session(s) of the lane, on every account
 # every session of the lane, stopped or not, is also removed from the list (`claude rm` keeps the transcript): a stopped entry comes
-# back to life when the owner messages it from the Remote Control app, next to the lane opened later (one session per worktree)
+# back to life when the owner messages it, next to the lane opened later (one session per worktree)
 for d in $(cook_account_dirs); do
   while read -r id st; do
     [ -n "$id" ] || continue
