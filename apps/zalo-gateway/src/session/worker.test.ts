@@ -878,7 +878,27 @@ describe('session worker group history (S15-15d)', () => {
       expect(JSON.stringify(m)).not.toContain('Chị Lan');
   });
 
-  it('replies group_history_failed when the ingress rejects: nothing acknowledged as pulled', async () => {
+  it('replies group_history_failed when the ingress stays down past the retry deadline: nothing acknowledged as pulled', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue({ groupMsgs: [groupMessage('8101')], more: 0 });
+    // Every XADD rejects. The writer retries on the worker's fake clock (100, 200, 400, 800, then
+    // 1000 ms apart) and gives up with a sticky `unavailable` at about 9.5 s (deadline 10 s).
+    vi.spyOn(s.store.stream, 'xadd').mockRejectedValue(new Error('redis down'));
+    s.worker.handle(pull());
+    for (let i = 0; i < 12 && s.of('group_history_result').length === 0; i++)
+      await s.advance(1_000);
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({
+      ok: false,
+      code: 'group_history_failed',
+    });
+    expect(historyRaws(s)).toEqual([]);
+    expect(s.store.input()).toEqual([]);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1); // no re-pull
+  });
+
+  it('rides out one rejected XADD: the writer retries and the pull still succeeds', async () => {
     const s = setup();
     await s.connect();
     s.api.getGroupChatHistory.mockResolvedValue({ groupMsgs: [groupMessage('8101')], more: 0 });
@@ -886,11 +906,10 @@ describe('session worker group history (S15-15d)', () => {
     s.worker.handle(pull());
     for (let i = 0; i < 5 && s.of('group_history_result').length === 0; i++) await s.advance(1_000);
     await until(() => s.of('group_history_result').length === 1);
-    expect(s.of('group_history_result')[0]?.result).toEqual({
-      ok: false,
-      code: 'group_history_failed',
-    });
-    expect(s.store.input()).toEqual([]);
+    expect(s.of('group_history_result')[0]?.result).toEqual({ ok: true, count: 1 });
+    expect(historyRaws(s)).toHaveLength(1);
+    expect(s.store.input()).toHaveLength(1);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1);
   });
 
   it.each([
