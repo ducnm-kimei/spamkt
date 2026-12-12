@@ -148,7 +148,7 @@ Khi dừng hoặc xong: tóm tắt cho chủ dự án, gửi **một** thông b�
 
 ## 11. Tiến độ
 
-`scripts/cook2-progress.sh event <target> "<msg>"`, `… pr <target> <PR> opened|ready|needs-owner|mergeable|fixing|merged|blocked`, `… status <target>`. Log ở `.cook2/<target>/progress.log`; thông báo qua `scripts/cook-notify.sh` (log và thông báo trên máy), không bao giờ kèm tiêu đề PR, dữ liệu khách hay secret.
+`scripts/cook2-progress.sh event <target> "<msg>"`, `… pr <target> <PR> opened|ready|needs-owner|mergeable|fixing|merged|blocked`, `… status <target>`. Log ở `.cook2/<target>/progress.log`; thông báo trên máy (osascript/notify-send), không bao giờ kèm tiêu đề PR, dữ liệu khách hay secret.
 
 ## 12. Song song (tối đa 3 luồng task + 1 luồng chính; lấy từ workshopman-crm 24/11/2026)
 

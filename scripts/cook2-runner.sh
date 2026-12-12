@@ -641,7 +641,7 @@ PY
 }
 
 # The last assistant message of the session, from its transcript; `claude logs` is terminal output whose
-# cursor moves eat spaces, and a remote-controlled session does not reach state "done" when its turn ends.
+# cursor moves eat spaces, and a session may not reach state "done" when its turn ends.
 dump_output() {
   case "$SHORT" in oc-*) oc_dump "$SHORT"; return ;; esac
   local f="$PROJDIR/$SESSION.jsonl"
