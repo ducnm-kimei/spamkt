@@ -708,6 +708,13 @@
       "when": 1794240000021,
       "tag": "0100_s15_customers_drop_primary_branch",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1794240000022,
+      "tag": "0101_s15_customers_source_promote",
+      "breakpoints": true
     }
   ]
 }

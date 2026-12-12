@@ -601,6 +601,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'channel_contacts.excluded_by_user_id',
           'channel_contacts.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
+        // S15-22b, migration 0101: zalo_sync -> zalo|booking only (trigger source_guard).
+        { col: 'customers.source', privileges: 'UPDATE' },
         // S2-03, migration 0032: projected account reads; server-stamped status events.
         { col: 'channel_account_status_events.at', privileges: 'INSERT' },
         { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },

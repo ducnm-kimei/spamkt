@@ -10,6 +10,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import { loadAvailabilityInput } from './availability.repository.js';
 import { lockFrame } from './hold.repository.js';
 import type { CreateAppointment } from './appointment-write-dto.js';
+import { promoteZaloSyncSource } from '../customer/customer-source.js';
 export const fail = (status: number, code: string) => new AppException(status, code);
 export const projection = sql`id::text,status,version,performer_user_id::text AS "performerUserId",
   resource_id::text AS "resourceId",starts_at AS "startsAt",ends_at AS "endsAt",blocked_until AS "blockedUntil"`;
@@ -115,6 +116,8 @@ export async function insertAppointment(
   ])
     await tx.execute(sql`INSERT INTO appointment_status_history(id,tenant_id,appointment_id,from_status,to_status,actor_kind,actor_user_id)
       VALUES (${uuid()},current_setting('app.tenant_id')::uuid,${id},${from},${to},'user',${userId})`);
+  // S15-22b: a friend-list customer with an appointment becomes a 'booking' customer.
+  await promoteZaloSyncSource(tx, b.customerId, 'booking');
   return row;
 }
 export async function emitCreated(tx: Tx, row: Row) {
