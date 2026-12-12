@@ -32,12 +32,14 @@ export type ContactSnapshot = {
 export const CONTACT_ID = /^[0-9A-Za-z_-]{1,64}$/;
 export const CONTACT_GLOBAL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 export const CONTACT_NAME_MAX = 200; // code points
+export const CONTACT_MEMBER_COUNT_MAX = 2_147_483_647; // PostgreSQL integer
 const ID = CONTACT_ID;
 const GLOBAL_ID = CONTACT_GLOBAL_ID;
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+const hasNul = (v: unknown): boolean => typeof v === 'string' && v.includes('\u0000');
 const name = (v: unknown): string | null => {
-  if (typeof v !== 'string') return null;
+  if (typeof v !== 'string' || hasNul(v)) return null;
   const trimmed = v.trim();
   const length = [...trimmed].length;
   return length >= 1 && length <= CONTACT_NAME_MAX ? trimmed : null;
@@ -64,10 +66,14 @@ export function parseFriends(raw: unknown): {
       }
       if (users.has(id)) continue;
       const globalId = item['globalId'];
+      const rawName = item['displayName'];
+      const displayName = name(rawName);
+      const fallback = displayName === null ? item['zaloName'] : undefined;
+      if (hasNul(rawName) || hasNul(fallback)) dropped++;
       users.set(id, {
         kind: 'user',
         externalId: id,
-        displayName: name(item['displayName']) ?? name(item['zaloName']),
+        displayName: displayName ?? name(fallback),
         globalId: typeof globalId === 'string' && GLOBAL_ID.test(globalId) ? globalId : null,
         isFriend: item['isFr'] === 1,
       });
@@ -87,7 +93,7 @@ function groupIdList(raw: unknown): { ids: string[]; complete: boolean } | null 
     const ids = keys.filter((id) => ID.test(id));
     return {
       ids: ids.slice(0, GROUP_MAX),
-      complete: ids.length === keys.length && ids.length <= GROUP_MAX,
+      complete: ids.length > 0 && ids.length === keys.length && ids.length <= GROUP_MAX,
     };
   } catch {
     return null;
@@ -96,27 +102,39 @@ function groupIdList(raw: unknown): { ids: string[]; complete: boolean } | null 
 
 export const parseGroupIds = (raw: unknown): string[] | null => groupIdList(raw)?.ids ?? null;
 
-export function parseGroupInfo(raw: unknown): ContactGroup[] | null {
+function groupDetails(raw: unknown): { groups: ContactGroup[]; dropped: number } | null {
   try {
     if (!isObject(raw)) return null;
     const map = raw['gridInfoMap'];
     if (!isObject(map)) return null;
     const groups: ContactGroup[] = [];
+    let dropped = 0;
     for (const [id, item] of Object.entries(map)) {
       if (!ID.test(id) || !isObject(item) || item['groupId'] !== id) return null;
       const count = item['totalMember'];
+      const rawName = item['name'];
+      if (hasNul(rawName)) dropped++;
       groups.push({
         kind: 'group',
         externalId: id,
-        displayName: name(item['name']),
+        displayName: name(rawName),
         memberCount:
-          typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : null,
+          typeof count === 'number' &&
+          Number.isInteger(count) &&
+          count >= 0 &&
+          count <= CONTACT_MEMBER_COUNT_MAX
+            ? count
+            : null,
       });
     }
-    return groups;
+    return { groups, dropped };
   } catch {
     return null;
   }
+}
+
+export function parseGroupInfo(raw: unknown): ContactGroup[] | null {
+  return groupDetails(raw)?.groups ?? null;
 }
 
 // Keep the port dependency type-only so this pure module never loads the SDK. Only contacts_failed
@@ -157,7 +175,7 @@ export async function collectContacts(
         if (!users.has(user.externalId)) users.set(user.externalId, user);
       }
       if (parsed.count !== FRIEND_PAGE_SIZE) {
-        usersComplete = parsed.count < FRIEND_PAGE_SIZE;
+        usersComplete = parsed.count < FRIEND_PAGE_SIZE && (page > 1 || parsed.count > 0);
         break;
       }
     }
@@ -170,12 +188,13 @@ export async function collectContacts(
       groupsComplete = list.complete;
       for (let i = 0; i < list.ids.length; i += GROUP_INFO_BATCH) {
         const ids = list.ids.slice(i, i + GROUP_INFO_BATCH);
-        const parsed = parseGroupInfo(await call(() => source.groupInfo(ids)));
+        const parsed = groupDetails(await call(() => source.groupInfo(ids)));
         if (!parsed) {
           groupsComplete = false;
           break;
         }
-        for (const group of parsed) {
+        dropped += parsed.dropped;
+        for (const group of parsed.groups) {
           if (ids.includes(group.externalId) && !groups.has(group.externalId)) {
             groups.set(group.externalId, group);
           }

@@ -97,9 +97,12 @@ describe('parseFriends', () => {
     ]);
   });
 
-  it.each([undefined, null, 1, '', 'bad id', 'u'.repeat(65)])('drops invalid uid %j', (userId) => {
-    expect(parseFriends([{ userId }])).toEqual({ users: [], dropped: 1, count: 1 });
-  });
+  it.each([undefined, null, 1, '', 'bad id', 'u'.repeat(65), 'u\u0000-1'])(
+    'drops invalid uid %j',
+    (userId) => {
+      expect(parseFriends([{ userId }])).toEqual({ users: [], dropped: 1, count: 1 });
+    },
+  );
 
   it('counts bad entries, preserves raw length and keeps the first duplicate', () => {
     expect(
@@ -137,10 +140,23 @@ describe('parseFriends', () => {
     ['', null],
     ['g'.repeat(129), null],
     ['bad+id', null],
+    ['G\u00001', null],
     [1, null],
     [null, null],
   ])('validates globalId %j', (globalId, expected) => {
     expect(parseFriends([{ userId: 'u-1', globalId }]).users[0]?.globalId).toBe(expected);
+  });
+
+  it.each(['displayName', 'zaloName'] as const)('drops a NUL-bearing %s and counts it', (field) => {
+    const parsed = parseFriends([{ userId: 'u-1', [field]: 'Bad\u0000name', isFr: 1 }]);
+    expect(parsed).toEqual({
+      users: [
+        { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: true },
+      ],
+      dropped: 1,
+      count: 1,
+    });
+    expect(JSON.stringify(parsed)).not.toContain('\\u0000');
   });
 
   it.each([null, undefined, {}, 'friends', 7])('handles a non-array answer %j', (raw) => {
@@ -176,6 +192,9 @@ describe('group parsing', () => {
   it.each([
     [0, 0],
     [2, 2],
+    [2_147_483_647, 2_147_483_647],
+    [2_147_483_648, null],
+    [Number.MAX_SAFE_INTEGER, null],
     [-1, null],
     [1.5, null],
     ['2', null],
@@ -195,6 +214,12 @@ describe('group parsing', () => {
     ]);
   });
 
+  it('keeps a group with an invalid NUL-bearing name as unnamed', () => {
+    expect(
+      parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: 'Bad\u0000name' } } }),
+    ).toEqual([{ kind: 'group', externalId: 'g1', displayName: null, memberCount: null }]);
+  });
+
   it.each([null, {}, { gridInfoMap: [] }, { gridInfoMap: { g1: null } }])(
     'rejects malformed group info %j',
     (raw) => expect(parseGroupInfo(raw)).toBeNull(),
@@ -203,6 +228,8 @@ describe('group parsing', () => {
   it('rejects invalid group ids and mismatched map entries', () => {
     expect(parseGroupInfo({ gridInfoMap: { 'bad/id': { groupId: 'bad/id' } } })).toBeNull();
     expect(parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g2' } } })).toBeNull();
+    expect(parseGroupIds(groupList(['g\u00001', 'g1']))).toEqual(['g1']);
+    expect(parseGroupInfo(groupInfo(['g\u00001']))).toBeNull();
   });
 });
 
@@ -270,6 +297,7 @@ describe('collectContacts', () => {
     s.source.friendsPage
       .mockResolvedValueOnce(friends(200))
       .mockRejectedValueOnce(new ZcaPortError('contacts_failed'));
+    s.source.groupIds.mockResolvedValue(groupList(['g1']));
     const result = await s.collect();
     expect(result.users).toHaveLength(200);
     expect(result.usersComplete).toBe(false);
@@ -295,6 +323,33 @@ describe('collectContacts', () => {
     const s = setup();
     s.source.friendsPage.mockResolvedValueOnce({ users: [] });
     expect((await s.collect()).usersComplete).toBe(false);
+  });
+
+  it('keeps an empty first friends page incomplete while retaining a complete group listing', async () => {
+    const s = setup([[]]);
+    s.source.groupIds.mockResolvedValue(groupList(['g1']));
+    expect(await s.collect()).toMatchObject({
+      users: [],
+      usersComplete: false,
+      groupsComplete: true,
+    });
+  });
+
+  it('counts discarded NUL-bearing names without losing contacts or safe fallback names', async () => {
+    const s = setup([
+      [{ userId: 'u1', displayName: 'Bad\u0000name', zaloName: 'Safe fallback', isFr: 1 }],
+    ]);
+    s.source.groupIds.mockResolvedValue(groupList(['g1']));
+    s.source.groupInfo.mockResolvedValue({
+      gridInfoMap: { g1: { groupId: 'g1', name: 'Bad\u0000group', totalMember: 2_147_483_648 } },
+    });
+    const result = await s.collect();
+    expect(result).toMatchObject({
+      users: [{ externalId: 'u1', displayName: 'Safe fallback' }],
+      groups: [{ externalId: 'g1', displayName: null, memberCount: null }],
+      dropped: 2,
+    });
+    expect(JSON.stringify(result)).not.toContain('\\u0000');
   });
 
   it.each(['friendsPage', 'groupIds', 'groupInfo'] as const)(
@@ -461,6 +516,7 @@ describe('collectContacts', () => {
 
   it('awaits the injected gap before making the next SDK call', async () => {
     const s = setup();
+    s.source.groupIds.mockResolvedValue(groupList(['g1']));
     const gap = Promise.withResolvers<void>();
     s.sleep.mockReturnValueOnce(gap.promise);
     const collecting = s.collect();
@@ -470,13 +526,13 @@ describe('collectContacts', () => {
     expect((await collecting).groupsComplete).toBe(true);
   });
 
-  it('returns an empty complete snapshot for no friends and no groups', async () => {
+  it('keeps empty friends and group listings incomplete so stored contacts cannot all be marked gone', async () => {
     const s = setup();
     expect(await s.collect()).toEqual({
       users: [],
       groups: [],
-      usersComplete: true,
-      groupsComplete: true,
+      usersComplete: false,
+      groupsComplete: false,
       dropped: 0,
     });
     expect(s.sleep).toHaveBeenCalledExactlyOnceWith(1000);

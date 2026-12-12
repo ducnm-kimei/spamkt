@@ -1,6 +1,11 @@
 // S15-15c: the scheduled contact sync with a fake DB, a fake supervisor request and a fake clock.
 import { describe, expect, it } from 'vitest';
-import type { ContactGroup, ContactSnapshot, ContactUser } from '../channel/contacts.js';
+import {
+  collectContacts,
+  type ContactGroup,
+  type ContactSnapshot,
+  type ContactUser,
+} from '../channel/contacts.js';
 import type { ContactsResult } from '../session/ipc.js';
 import { ContactSync, type ContactQueries } from './contact-sync.js';
 
@@ -36,7 +41,7 @@ const snapshot = (o: Partial<ContactSnapshot> = {}): ContactSnapshot => ({
   ...o,
 });
 
-function setup(o: { result?: ContactsResult; failChunk?: number } = {}) {
+function setup(o: { result?: ContactsResult; failChunk?: number; failEveryChunk?: number } = {}) {
   let now = T0;
   const timers: { due: number; fn: () => void; id: number }[] = [];
   let nextId = 0;
@@ -77,7 +82,8 @@ function setup(o: { result?: ContactsResult; failChunk?: number } = {}) {
     },
     upsertContacts: async (_id, syncAt, chunk) => {
       upsertCalls++;
-      if (o.failChunk === upsertCalls) throw new Error('DB_FAILED');
+      if (o.failChunk === upsertCalls || (o.failEveryChunk && upsertCalls % o.failEveryChunk === 0))
+        throw new Error('DB_FAILED');
       upserts.push(chunk.length);
       for (const c of chunk)
         rows.set(`${c.kind}:${c.externalId}`, {
@@ -226,6 +232,53 @@ describe('ContactSync', () => {
     expect(s.gone).toEqual(['group']);
   });
 
+  it('preserves stored users and groups when the SDK returns empty listings', async () => {
+    const empty = await collectContacts(
+      {
+        friendsPage: async () => [],
+        groupIds: async () => ({ gridVerMap: {} }),
+        groupInfo: async () => ({ gridInfoMap: {} }),
+      },
+      { sleep: async () => undefined },
+    );
+    const s = setup({ result: { ok: true, snapshot: empty } });
+    s.rows.set('user:old', { kind: 'user', lastSyncedAt: T0 - 2 * DAY, goneAt: null });
+    s.rows.set('group:old', { kind: 'group', lastSyncedAt: T0 - 2 * DAY, goneAt: null });
+    await s.sync.onConnected(SCOPE);
+    expect(s.gone).toEqual([]);
+    expect(s.rows.get('user:old')?.goneAt).toBeNull();
+    expect(s.rows.get('group:old')?.goneAt).toBeNull();
+  });
+
+  it.each([1, 2])(
+    'limits consecutive retry bypasses when every %i chunk fails',
+    async (failEveryChunk) => {
+      const users = Array.from({ length: 600 }, (_, i) => user(i));
+      const s = setup({
+        failEveryChunk,
+        result: { ok: true, snapshot: snapshot({ users, groups: [] }) },
+      });
+      const reconnect = async () => {
+        s.sync.onStopped(SCOPE);
+        await s.sync.onConnected(SCOPE);
+      };
+      await s.sync.onConnected(SCOPE);
+      for (let i = 0; i < 3; i++) await reconnect();
+      expect(s.requests).toHaveLength(4); // initial attempt and three bounded retries
+      for (let i = 0; i < 5; i++) await reconnect();
+      expect(s.requests).toHaveLength(4);
+      expect(s.gone).toEqual([]);
+      await s.advance(HOUR - 1);
+      await reconnect();
+      expect(s.requests).toHaveLength(4);
+      await s.advance(1);
+      await reconnect();
+      expect(s.requests).toHaveLength(5);
+      for (let i = 0; i < 4; i++) await reconnect();
+      expect(s.requests).toHaveLength(8); // a new hourly window has three more retries
+    },
+  );
+
   it('marks nothing gone and logs a failure when a chunk write fails; the next trigger retries', async () => {
     const users = Array.from({ length: 600 }, (_, i) => user(i));
     const s = setup({ failChunk: 2, result: { ok: true, snapshot: snapshot({ users }) } });
@@ -241,6 +294,8 @@ describe('ContactSync', () => {
     await s.sync.onConnected(SCOPE); // chunk 1 committed, yet the failed run is retried
     expect(s.requests).toHaveLength(2);
     expect(s.gone.sort()).toEqual(['group', 'user']);
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toHaveLength(2); // successful retry returns to the normal interval guard
   });
 
   it.each(['not_connected', 'busy', 'contacts_failed'] as const)(

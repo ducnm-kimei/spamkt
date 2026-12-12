@@ -21,6 +21,7 @@ import { z } from 'zod';
 import {
   CONTACT_GLOBAL_ID,
   CONTACT_ID,
+  CONTACT_MEMBER_COUNT_MAX,
   CONTACT_NAME_MAX,
   FRIEND_MAX_PAGES,
   FRIEND_PAGE_SIZE,
@@ -52,7 +53,7 @@ const qrImage = z
 const contactName = z
   .string()
   .min(1)
-  .refine((v) => v.trim() === v && [...v].length <= CONTACT_NAME_MAX)
+  .refine((v) => !v.includes('\u0000') && v.trim() === v && [...v].length <= CONTACT_NAME_MAX)
   .nullable();
 const contactId = z.string().regex(CONTACT_ID);
 const contactUser = z.strictObject({
@@ -66,7 +67,7 @@ const contactGroup = z.strictObject({
   kind: z.literal('group'),
   externalId: contactId,
   displayName: contactName,
-  memberCount: z.int().nonnegative().nullable(),
+  memberCount: z.int().nonnegative().max(CONTACT_MEMBER_COUNT_MAX).nullable(),
 });
 export const contactSnapshotSchema = z.strictObject({
   users: z.array(contactUser).max(FRIEND_MAX_PAGES * FRIEND_PAGE_SIZE),

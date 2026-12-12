@@ -754,7 +754,7 @@ describe('session worker contacts (S15-15c)', () => {
     // contacts_failed from one listing is partial discovery: the snapshot comes back incomplete.
     expect(s.of('contacts_result')[1]).toMatchObject({
       requestId: REQ_1,
-      result: { ok: true, snapshot: { usersComplete: true, groupsComplete: false } },
+      result: { ok: true, snapshot: { usersComplete: false, groupsComplete: false } },
     });
     expect(s.codes.join('')).not.toContain('+84');
   });
@@ -801,7 +801,7 @@ describe('session worker contacts (S15-15c)', () => {
         ],
         groups: [],
         usersComplete: true,
-        groupsComplete: true,
+        groupsComplete: false,
         dropped: 0,
       },
     });

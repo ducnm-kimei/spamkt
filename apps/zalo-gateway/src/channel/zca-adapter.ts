@@ -59,6 +59,7 @@ import {
 export const DEFAULT_SWEEP_EVERY_MS = 10_000;
 export const START_BUDGET = 1 / 3; // of sendTimeoutMs for `sendStarted`; the rest: the SDK call
 export const CATCH_UP_EVERY_MS = 5_000; // between `input_failed` catch-ups (then one follow-up)
+export const CONTACT_COLLECT_TIMEOUT_MS = 5 * 60_000; // below the supervisor's 10-minute IPC wait
 
 export type ZcaIngress = ZcaInputs &
   Pick<Ingress, 'sendStarted' | 'sendCompleted' | 'sendFailed' | 'sweep' | 'drain'>;
@@ -223,10 +224,25 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   async contacts(): Promise<ContactSnapshot> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
     if (this.#contacts) throw new ZcaPortError('busy');
-    const sleep = (ms: number) =>
-      new Promise<void>((resolve) => void this.#scheduler.setTimeout(resolve, ms));
-    const run = collectContacts(this.#port, { sleep }).finally(() => {
-      this.#contacts = null;
+    let finished = false;
+    const deadline = Promise.withResolvers<never>();
+    const timer = this.#scheduler.setTimeout(() => {
+      finished = true;
+      deadline.reject(new ZcaPortError('contacts_failed'));
+    }, CONTACT_COLLECT_TIMEOUT_MS);
+    const sleep = async (ms: number) => {
+      // An expired SDK call may resolve later: stop before any further provider call.
+      if (finished) throw new ZcaPortError('stopped');
+      await new Promise<void>((resolve) => void this.#scheduler.setTimeout(resolve, ms));
+      if (finished) throw new ZcaPortError('stopped');
+    };
+    const run: Promise<ContactSnapshot> = Promise.race([
+      collectContacts(this.#port, { sleep }),
+      deadline.promise,
+    ]).finally(() => {
+      finished = true;
+      this.#scheduler.clearTimeout(timer);
+      if (this.#contacts === run) this.#contacts = null;
     });
     this.#contacts = run;
     return run;

@@ -6,6 +6,7 @@ import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
 
 export const CONTACT_SYNC_MIN_INTERVAL_MS = 3_600_000; // 1 h
 export const CONTACT_SYNC_PERIOD_MS = 86_400_000; // 24 h
+const MAX_RETRY_BYPASSES = 3;
 
 export type ContactQueries = Pick<
   TenantQueries,
@@ -30,7 +31,7 @@ export class ContactSync {
   readonly #inflight = new Map<string, Promise<void>>(); // by account id
   readonly #periodic = new Map<string, unknown>(); // by account id: the 24 h timer
   readonly #lastRun = new Map<string, number>(); // by account id: syncAt of the last full write
-  readonly #retry = new Set<string>(); // a write failed after some chunks: skip the interval check
+  readonly #retry = new Map<string, { bypasses: number; lastAttemptAt: number }>();
   #closed = false;
 
   constructor(deps: ContactSyncDeps) {
@@ -93,15 +94,22 @@ export class ContactSync {
   async #run(scope: IpcScope, key: string): Promise<void> {
     let code = 'READ_FAILED';
     try {
-      if (!this.#retry.has(key)) {
+      const retry = this.#retry.get(key);
+      if (!retry || retry.bypasses >= MAX_RETRY_BYPASSES) {
         const stored = await this.#d.db.withTenant(scope.tenantId, (q) =>
           q.lastContactSync(scope.channelAccountId),
         );
-        const last = Math.max(stored?.getTime() ?? -Infinity, this.#lastRun.get(key) ?? -Infinity);
+        const last = Math.max(
+          stored?.getTime() ?? -Infinity,
+          this.#lastRun.get(key) ?? -Infinity,
+          retry?.lastAttemptAt ?? -Infinity,
+        );
         if (this.#now() - last < this.#minIntervalMs) return;
-      }
+        if (retry) retry.bypasses = 0;
+      } else retry.bypasses++;
       if (this.#closed || !this.#periodic.has(key)) return;
       const syncAt = new Date(this.#now());
+      if (retry) retry.lastAttemptAt = syncAt.getTime();
       const id = scope.channelAccountId;
       code = 'REQUEST_FAILED';
       const result = await this.#d.request(scope);
@@ -135,8 +143,9 @@ export class ContactSync {
         gone,
       });
     } catch {
-      // Committed chunks set last_synced_at: the next trigger must still retry the incomplete run.
-      if (code === 'WRITE_FAILED') this.#retry.add(key);
+      // Retrying partial writes may bypass their stored timestamp, but only three times per window.
+      if (code === 'WRITE_FAILED' && !this.#retry.has(key))
+        this.#retry.set(key, { bypasses: 0, lastAttemptAt: this.#now() });
       this.#failed(scope, code);
     }
   }

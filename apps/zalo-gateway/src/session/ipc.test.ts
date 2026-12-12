@@ -331,6 +331,51 @@ describe('contacts IPC (S15-15c)', () => {
   };
   const result = { type: 'contacts_result', ...SCOPE, requestId: REQ };
   const ok = { ...result, result: { ok: true, snapshot } };
+  it.each([0, 2_147_483_647, null])(
+    'accepts a PostgreSQL integer member count %j',
+    (memberCount) => {
+      const message = {
+        ...result,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, groups: [{ ...snapshot.groups[0], memberCount }] },
+        },
+      };
+      expect(parseChildMessage(message, SCOPE)).toEqual(message);
+    },
+  );
+  it.each([2_147_483_648, Number.MAX_SAFE_INTEGER])(
+    'refuses an overflowing member count %j',
+    (memberCount) => {
+      const message = {
+        ...result,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, groups: [{ ...snapshot.groups[0], memberCount }] },
+        },
+      };
+      expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
+    },
+  );
+  it.each([
+    ['user', 'displayName'],
+    ['user', 'externalId'],
+    ['user', 'globalId'],
+    ['group', 'displayName'],
+    ['group', 'externalId'],
+  ] as const)('refuses NUL in a %s %s', (kind, field) => {
+    const message = {
+      ...result,
+      result: {
+        ok: true,
+        snapshot:
+          kind === 'user'
+            ? { ...snapshot, users: [{ ...snapshot.users[0], [field]: 'Bad\u0000value' }] }
+            : { ...snapshot, groups: [{ ...snapshot.groups[0], [field]: 'Bad\u0000value' }] },
+      },
+    };
+    expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
+  });
   it('validates both directions: scope, strict snapshot, failure codes', () => {
     expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
     expect(parseChildMessage(ok, SCOPE)).toEqual(ok);
