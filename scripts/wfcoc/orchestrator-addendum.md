@@ -51,6 +51,11 @@ không đổi `models.json`.
    khách hoặc toàn bộ log/hội thoại vào brief. Khi gọi `dispatch.sh brainstorm|plan`, thêm `--task <task>`
    `--task-brief <brief.json> --jev-state <thư mục jev>`. Helper gọi Jev bên trong, router kiểm lựa chọn; không mở thêm
    một lượt điều phối chỉ để hỏi Jev. `phase-wfcoc.sh` đọc brief/config của task và dùng lại đánh giá model còn hợp lệ.
-   Mặc định `off`; `shadow` không đổi model thực thi. **Chưa có điều phối callback, giữ native task session hay tự sửa
-   plan bằng controller trong đợt nền tảng này**: tiếp tục luật chờ helper/handoff như trên, không giả lập task đỗ bằng
-   `COOK_RESULT: stopped`. Chi tiết năng lực đang có: `scripts/wfcoc/jev/README.md`.
+   Mặc định `off`; `shadow` không đổi model thực thi. Với target đã register, `flow=wfcoc`, mode active và đúng scope,
+   runner nhận callback trước lượt LLM: `planning_return` cho batch brainstorm/plan/check; `leader` chọn task đã được
+   phê duyệt; `phase` tiếp tục worker/review không wake coordinator thường xuyên. Leader luôn commission trước; batch
+   plan-ready vẫn cần lượt leader authorize hash theo quy trình hiện hữu. Khi được gọi vì case, chỉ xử lý case đó và
+   dùng `jev-cli.py case ...` hoặc `patch --candidate ... --revision N`; không viết controller state trực tiếp.
+   `active_plan.plan`/manifest trong một revision là nguồn chuẩn; projection legacy có thể cũ. Giữ explicit SID, park
+   sau directive, dispose khi task hoàn tất; không handoff ở ranh giới phase thường và không giả lane đỗ bằng
+   `COOK_RESULT: stopped`. Target chưa bật vẫn giữ luật cũ. Chi tiết: `scripts/wfcoc/jev/README.md`.

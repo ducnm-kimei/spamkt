@@ -130,6 +130,11 @@ mkdir -p "$DIR"
 # A lane: the marker tells cook2-lanes.sh reap / sprint-board.sh --heal that this worktree belongs to a lane of that sprint
 # (a single-task run of the owner has none and is never reaped). A restarted runner takes the lane over again.
 if [ -n "${COOK2_LANE_OF:-}" ]; then printf '%s\n' "$COOK2_LANE_OF" > ".cook2/$TARGET/lane-of"; fi
+if [ -n "${WFC_JEV_PARENT_STATE:-}" ]; then
+  python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" \
+    --parent-state "$WFC_JEV_PARENT_STATE" --spawn-run "${WFC_JEV_SPAWN_RUN:?missing explicit parent run}" >/dev/null || exit 1
+  unset WFC_JEV_PARENT_STATE WFC_JEV_SPAWN_RUN
+fi
 rm -f "$DIR/no-close"
 # Started by a sprint leader as a parallel lane: the session must know. A sprint target is the leader: it coordinates only.
 LANE_ARG=""; [ -n "${COOK2_LANE_OF:-}" ] && LANE_ARG=" lane $COOK2_LANE_OF"
@@ -811,6 +816,15 @@ close_lane() { # $1 done|stopped
 ORPHAN=""
 wt_orphaned() { command -v python3 >/dev/null 2>&1 || return 1; ! python3 -c 'import os,sys; a=os.stat("."); b=os.stat(sys.argv[1]); sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$WT" 2>/dev/null; }
 on_exit() {
+  if [ -n "${JEV_OWNED:-}" ]; then
+    # Supervised jobs outlive a model turn/runner crash. An explicit stop drains
+    # only this target; never invoke legacy stopped-lane cleanup over live jobs.
+    if [ -n "$NO_LANE_CLOSE" ]; then
+      python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --stop >> "$DIR/runner.log" 2>&1 || true
+    fi
+    rm -rf "$LOCK"
+    return
+  fi
   if [ -n "$ORPHAN" ] || wt_orphaned; then close_session "runner mồ côi"; return; fi
   # Whatever ends a lane (giving up after failures, lost session, deadline) closes it too, so no blocked session, stack and
   # worktree stay behind. NOT on a signal (the owner, cook2-account.sh pause or restart-runner.sh stopped it: no-close).
@@ -824,6 +838,13 @@ on_exit() {
 }
 trap on_exit EXIT
 trap 'NO_LANE_CLOSE=1; touch "$DIR/no-close" 2>/dev/null; exit 143' TERM INT
+
+# Check before any legacy reap/cleanup/start. A restarted owner adopts durable
+# supervised jobs rather than opening a competing task coordinator.
+JEV_OWNED=""
+. "$SRC/scripts/wfcoc/jev-runner.sh"
+jev_runner_probe; _jrc=$?
+case "$_jrc" in 10) jev_runner_loop ;; 0) ;; *) JEV_OWNED=1; jev_runner_loop ;; esac
 
 # Single coordinator: every background session left in this worktree (any account) is stopped and removed; refuse if one is
 # still working (never cut a lane whose session works, nor the owner's chat).
@@ -934,6 +955,24 @@ IDLE_CHECK=0 FIN_CHECK=0 FIN="" TICK_CHECK=0 TICK_REWAKES=0 TICK_LASTDIG="" TICK
 while :; do
   sleep "$POLL"
   if wt_orphaned; then ORPHAN=1; log "worktree $WT đã bị xóa hoặc tạo lại: runner này mồ côi, thoát mà không đụng luồng mới"; exit 0; fi
+  # A bootstrap/planning turn may have registered a controller manifest. Transfer
+  # ownership only after its session and legacy helpers are idle; ordinary wfcoc
+  # without an active scoped registration follows the original path unchanged.
+  if [ "$(session_field "$SHORT" status)" != busy ] && ! helper_running; then
+    jev_runner_probe; _jrc=$?
+    case "$_jrc" in
+      10)
+        if cook2_is_task "$TARGET"; then
+          case "$SHORT" in oc-*)
+            python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" \
+              --attach-oc "$WT/$DIR/oc/$SHORT.jsonl" >> "$DIR/runner.log" 2>&1 || true ;;
+          esac
+        fi
+        close_session "Jev controller takeover"; SHORT="" SESSION=""; jev_runner_loop; start_leader || exit 1; continue ;;
+      0) ;;
+      *) JEV_OWNED=1; jev_runner_loop; start_leader || exit 1; continue ;;
+    esac
+  fi
   # Every ~5 minutes: one session per worktree (an old entry revived by a chat, a session left by a failed start).
   if [ -n "$SHORT" ] && [ $(( $(date +%s) - REAP_CHECK )) -ge 300 ]; then
     REAP_CHECK=$(date +%s)

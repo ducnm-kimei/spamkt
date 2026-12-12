@@ -64,9 +64,9 @@ CX=${CX:-medium}
 RISK=${WFC_RISK:-${COOK3_RISK:-R1}}
 FIX=${WFC_FIX_ROUND:-$(cat "$W/fix-rounds-$CODE" 2>/dev/null || echo 0)}
 
-AREA=logic
-PROMPT_FILE="$W/prompt-$CODE.md"
-if [ -r "$PROMPT_FILE" ]; then
+AREA=${WFC_JEV_AREA:-logic}
+PROMPT_FILE=${WFC_JEV_APPROVED_PROMPT:-$W/prompt-$CODE.md}
+if [ -z "${WFC_JEV_AREA:-}" ] && [ -r "$PROMPT_FILE" ]; then
   PATHS=()
   while IFS= read -r p; do PATHS+=("$p"); done < <(grep -oE '(apps|packages|db)/[A-Za-z0-9_./-]+|[A-Za-z0-9_./-]+\.(tsx?|jsx?|css|scss|sass|sql)' "$PROMPT_FILE" | sort -u)
   if [ "${#PATHS[@]}" -gt 0 ]; then

@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Small shell bridge for scoped session retention (no model calls)."""
+import argparse
+import sys
+from jev.sessions import all_retained_ids
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('command', choices=('retained',))
+p.add_argument('--directory', required=True)
+p.add_argument('--sid', required=True)
+a = p.parse_args()
+try:
+    sys.exit(0 if a.sid in all_retained_ids(a.directory) else 1)
+except (OSError, ValueError):
+    sys.exit(2)

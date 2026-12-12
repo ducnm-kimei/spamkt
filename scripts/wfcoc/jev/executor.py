@@ -1,0 +1,192 @@
+"""Fixed production job executor. Workflow data never supplies argv or environment.
+
+Publication is deliberately a separate trusted invocation permission, not implied
+by plan approval. A demo's authorization to write cannot authorize ship/merge.
+"""
+import os
+from pathlib import Path
+import subprocess
+
+from .artifacts import read_json, write_json
+from .context import reference
+from .controller import Controller
+from .engine import settings
+
+
+class Executor:
+    def __init__(self, root, directory, publication_file=None):
+        self.root = Path(root).resolve()
+        self.directory = Path(directory).resolve()
+        self.controller = Controller(self.root, self.directory)
+        self.publication_file = Path(publication_file).absolute() if publication_file else None
+
+    def publication_permission(self, state, phase):
+        from .publication import permission
+        return permission(self.root, self.publication_file, state, phase)
+
+    def assess(self, role, target, complexity, risk, paths, directory=None, fix_round=0):
+        """Resolve with private credentials here, before stripping them from model subprocesses."""
+        import router
+        from .engine import resolve_run
+        directory = Path(directory) if directory else self.directory
+        brief = directory/'task-brief.json'
+        area = router.area_of(router.load(), paths)
+        opts = router.parse(['--role', role, '--task', target, '--complexity', complexity, '--risk', risk,
+                             '--area', area, '--fix-round', str(fix_round), '--state-dir', str(directory),
+                             '--task-brief', str(brief)])
+        result = resolve_run(router.load(), opts)
+        return result, area
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.root), *args], text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+
+    def preflight(self):
+        # Existing workflow helpers change branches and run Docker. Never execute
+        # them in the shared main checkout, or inherit its Compose project.
+        if not (self.root / '.git').is_file() or not self.root.name.startswith('spamkt-cook2-'):
+            raise ValueError('executor requires an isolated git worktree named spamkt-cook2-<target>')
+        if self.git('rev-parse', '--show-toplevel') != str(self.root):
+            raise ValueError('isolated git worktree root mismatch')
+        if (self.directory.is_symlink() or not self.directory.is_relative_to(self.root / '.cook2')):
+            raise ValueError('executor state must belong to this worktree .cook2')
+
+    def execute(self, job_id, run_id):
+        state = self.controller.read()
+        job = state.get('jobs', {}).get(job_id)
+        if not job or job.get('run_id') != run_id or job['status'] not in ('starting', 'running'):
+            raise ValueError('stale/unknown executor job identity')
+        cfg = settings(self.directory)
+        scope = 'phase' if state['manifest']['kind'] == 'task' else (
+            'planning_return' if job['kind'] in ('brainstorm', 'plan', 'plan_check') else 'leader')
+        if cfg.get('mode') != 'active' or scope not in cfg.get('scopes', []):
+            raise ValueError('executor disabled; active '+scope+' scope required')
+        self.preflight()
+        manifest = state['manifest']
+        if manifest['kind'] == 'task' and not manifest['execution_authorized']:
+            raise ValueError('authorized task manifest required')
+        phase = Controller._phase(state, job)
+        target = manifest['target']
+        # Remove caller overrides that could replace trusted helpers, skip checks,
+        # change provider/model floors, or route to the main Compose project.
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('COOK2_', 'COOK3_', 'WFC_'))
+               and k not in ('TYPESAFE_API_KEY', 'TYPESAFE_API_KEY_FILE')}
+        env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=self.root.name.lower(),
+                   WFC_JEV_STATE_DIR=str(self.directory))
+        run = self.directory / 'jobs' / run_id
+        kind = job['kind']
+        if kind in ('brainstorm', 'plan', 'plan_check', 'spawn'):
+            from .planning import execute
+            return execute(self, state, job, run, env)
+        if kind == 'write':
+            reference(self.root, phase['prompt'])
+            for item in phase.get('inputs', []):
+                reference(self.root, item)
+            baseline = self.snapshot(phase)
+            write_json(run / 'baseline.json', baseline)
+            # phase.sh invokes the renderer AFTER checkout, immediately before
+            # the fresh writer. Neither approved prompt nor live context is overwritten.
+            env.update(WFC_COMPLEXITY=phase['complexity'], WFC_RISK=phase['risk'],
+                       WFC_FIX_ROUND=str(job['attempts']-1),
+                       WFC_JEV_APPROVED_PROMPT=str(self.root/phase['prompt']['path']),
+                       WFC_JEV_CONTEXT_STATE=str(self.directory), WFC_JEV_CONTEXT_JOB=job_id,
+                       WFC_JEV_CONTEXT_RUN=run_id)
+            if (self.directory/'task-brief.json').exists():
+                result, area = self.assess('code', target, phase['complexity'], phase['risk'], phase['allowed_paths'],
+                                           fix_round=job['attempts']-1)
+                env['WFC_JEV_AREA'] = area
+                selected = result.get('jev', {})
+                if selected.get('assessment'):
+                    record = read_json(selected['assessment'])
+                    env.update(WFC_JEV_ASSESSMENT=selected['assessment'], WFC_JEV_SCOPE_HASH=record['scope_hash'],
+                               WFC_JEV_PROFILE=record['profile_id'])
+            output = self.call(['bash', 'scripts/wfcoc/phase-wfcoc.sh', target, phase['id'],
+                               phase['branch'], phase.get('base', 'origin/dev')], env, run / 'helper.log')
+            if self.git('branch', '--show-current') != phase['branch']:
+                raise ValueError('writer returned on a different branch')
+            changed = self.changed(phase, baseline)
+            if not any(line.startswith('VERIFY: pass after ') for line in output.splitlines()):
+                raise ValueError('writer returned without light verification evidence')
+            context = read_json(run / 'context.json')
+            return {'outcome': 'success', 'head_sha': self.git('rev-parse', 'HEAD'),
+                    'verified_light': True, 'changed_files': changed, 'context': context}
+        if kind == 'ship' and self.publication_file:
+            from .publication import ship
+            return ship(self, state, phase, run, env)
+        if kind in ('spec', 'review', 'security', 'risk'):
+            from .publication import review
+            return review(self, state, phase, kind, run, env)
+        if kind in ('ship', 'finish'):
+            # No model/manifest can grant publication rights. Until a trusted
+            # publisher permission source is integrated these are safe boundaries.
+            return {'outcome': 'blocked', 'reason': 'publication authorization required: ' + kind +
+                    ' invokes commit/push/PR or merge; no publication was attempted'}
+        if kind in ('task_gate', 'sprint_gate'):
+            from .context import digest
+            self.call(['bash', 'scripts/workflow-stable/' + kind.replace('_', '-') + '.sh', target], env, run/'gate.log')
+            summary = self.directory.parent/('task-gate.json' if kind == 'task_gate' else 'sprint-gate.json')
+            facts = read_json(summary)
+            if facts.get('ok') is not True or not facts.get('sha'):
+                raise ValueError('gate helper did not produce a green exact-head summary')
+            return {'outcome': 'success', 'gate_passed': True, 'head_sha': facts['sha'],
+                    'gate_log_sha256': digest((run/'gate.log').read_bytes())}
+        raise ValueError('production job kind not wired: ' + kind + '; semantic check required')
+
+    def snapshot(self, phase):
+        from .context import digest
+        paths = set(self.git('diff', '--name-only', phase.get('base', 'origin/dev')).splitlines())
+        paths.update(self.git('ls-files', '--others', '--exclude-standard').splitlines())
+        return {p: digest((self.root / p).read_bytes()) if (self.root / p).is_file() else None for p in paths}
+
+    def changed(self, phase, baseline):
+        from .manifest import in_scope
+        current = self.snapshot(phase)
+        paths = {p for p in current.keys() | baseline.keys() if current.get(p) != baseline.get(p)}
+        outside = sorted(p for p in paths if not in_scope(p, phase['allowed_paths']))
+        if outside:
+            raise ValueError('writer changed paths outside the approved footprint: ' + ', '.join(outside))
+        return sorted(paths)
+
+    def call(self, argv, env, log=None):
+        if log:
+            with log.open('x', encoding='utf-8') as stream:
+                result = subprocess.run(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=stream, stderr=subprocess.STDOUT)
+            output = log.read_text()
+        else:
+            result = subprocess.run(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL)
+            output = ''
+        if result.returncode:
+            raise ValueError('registered helper failed with exit ' + str(result.returncode))
+        return output
+
+
+def pin_context(root, directory, job_id, run_id):
+    """Called by phase.sh after checkout, not before branch selection."""
+    from .context import render
+    executor = Executor(root, directory)
+    executor.preflight()
+    state = executor.controller.read()
+    job = state['jobs'][job_id]
+    if job.get('run_id') != run_id or job['status'] not in ('starting', 'running'):
+        raise ValueError('stale context attempt')
+    phase = Controller._phase(state, job)
+    manifest = state['manifest']
+    if executor.git('branch', '--show-current') != phase['branch']:
+        raise ValueError('context must be pinned on the actual phase branch')
+    context = render(root, {'schema_version': 1, 'task_id': manifest['target'], 'phase_id': phase['id'],
+                           'plan_revision': manifest['plan_revision'], 'semantic_approval': manifest['semantic_approval'],
+                           'prompt': phase['prompt'], 'inputs': phase.get('inputs', [])},
+                     {'plan_revision': manifest['plan_revision'], 'branch': phase['branch'],
+                       'head_sha': executor.git('rev-parse', 'HEAD'), 'base_ref': phase.get('base', 'origin/dev'),
+                       'model_profile': os.environ.get('WFC_JEV_PROFILE')})
+    run = Path(directory) / 'jobs' / run_id
+    path = run / ('context-' + context['sha256'] + '.md')
+    try:
+        with path.open('x', encoding='utf-8') as stream:
+            stream.write(context['text'])
+    except FileExistsError:
+        if path.is_symlink() or path.read_text() != context['text']:
+            raise ValueError('immutable context conflict')
+    write_json(run / 'context.json', {k: v for k, v in {**context, 'path': str(path)}.items() if k != 'text'})
+    return str(path)

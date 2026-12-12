@@ -2,9 +2,11 @@
 
 ## Jev cho wfcoc — nền tảng, mặc định tắt
 
-`make wfcoc-jev-test`: kiểm state/context/API/routing bằng model/CLI giả, không gọi trả phí. `make wfcoc-jev-config T=<task> MODE=off|shadow|active [SCOPES=model,code_model] [PROFILES=...]` ghi cấu hình **trong worktree đang gọi**; `make wfcoc-jev-status T=<task>` xem năng lực/cấu hình, không gọi API. Các test này dùng host Python theo ngoại lệ helper của `make wfcoc-test`.
+`make wfcoc-jev-test`: kiểm state/context/API/routing và các seam runner/helper bằng model/CLI/gate giả, không gọi trả phí. `make wfcoc-jev-config T=<task> MODE=off|shadow|active [SCOPES=model,code_model,planning_return,leader,phase] [PROFILES=...] [COORDINATOR=openai_sol|go_flash|go_glm53]` ghi cấu hình **trong worktree đang gọi**; scope mặc định vẫn chỉ model/code_model. `make wfcoc-jev-status T=<task>` xem năng lực/cấu hình, không gọi API. Các test này dùng host Python theo ngoại lệ helper của `make wfcoc-test`.
 
-Hiện chỉ chọn model được nối vào dispatch/phase wrapper; chưa có tự điều phối callback hoặc giữ/resume native task session. Cấu hình chưa tự truyền sang lane đang chạy. Đọc `scripts/wfcoc/jev/README.md` trước shadow/active; key `TYPESAFE_API_KEY` ở ngoài brief/artifact. OpenAI SOL, xingchi reserve và Haiku mở rộng vẫn khóa chờ tích hợp/đánh giá.
+Lệnh runtime: `python3 scripts/wfcoc/jev-cli.py register|authorize|tick|case|patch|stop|resume|wake --root <worktree> --state-dir <state-dir> ...`. Runner chỉ takeover target đã register, `flow=wfcoc`, mode active và đúng scope; lane mới kế thừa theo exact parent spawn/plan, không tự bật lane hiện hữu. `phase` pin context sau checkout; native wake resume SID chỉ đọc; `patch --candidate FILE --revision N` kiểm content độc lập rồi publish graph/prompt/plan cùng revision nguyên tử. Off/shadow giữ luồng cũ; rollback drain, stop phải resume rõ ràng. Xem `scripts/wfcoc/jev/README.md`. Status tách implemented/enabled và `live_merge_e2e_qualified=false`. Chỉ harness một PR demo có quyền riêng đã chạy thật (#1857, CLOSED/unmerged); không có quyền publish chung/merge hoặc bằng chứng gate task/sprint live.
+
+Canary gọi thật, tách khỏi CI: `python3 scripts/wfcoc/jev-demo.py --live --root "$PWD"` tạo worktree demo riêng dưới `/tmp/opencode`, giữ log/receipt; job giới hạn 300 giây. `--wake-case <worktree-demo> --native-canary` thử tối đa hai lượt native, ghi rõ case tổng hợp và lượt model thật. Kết quả timeout không được tính là E2E xanh. Cấu hình chưa tự truyền sang lane đang chạy. Key `TYPESAFE_API_KEY` hoặc `TYPESAFE_API_KEY_FILE` ở ngoài brief/artifact. OpenAI SOL, xingchi reserve và Haiku mở rộng vẫn khóa chờ tích hợp/đánh giá.
 
 ## Lệnh phát triển hiện có
 

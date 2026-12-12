@@ -13,7 +13,7 @@ from .client import Client, JevError
 from .routing import eligible, policy_hash
 from .state import Store
 
-SUPPORTED_SCOPES = {"model", "code_model"}
+SUPPORTED_SCOPES = {"model", "code_model", "phase", "leader", "planning_return"}
 REASONS = {"abstain": "abstained", "unavailable": "Jev unavailable or invalid", "invalid": "Jev unavailable or invalid"}
 
 
@@ -25,7 +25,8 @@ def settings(directory):
     mode = os.environ.get("WFC_JEV_MODE", cfg.get("mode", "off"))
     scopes = cfg.get("scopes", [])
     if (cfg.get("schema_version") != 1 or mode not in ("off", "shadow", "active")
-            or not isinstance(scopes, list) or not set(scopes) <= SUPPORTED_SCOPES):
+            or not isinstance(scopes, list) or not set(scopes) <= SUPPORTED_SCOPES
+            or cfg.get('coordinator_profile') not in (None, 'go_flash', 'go_glm53', 'openai_sol')):
         raise ValueError("invalid Jev config or scope not implemented yet")
     return {**cfg, "mode": mode}
 

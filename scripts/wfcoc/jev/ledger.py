@@ -135,10 +135,12 @@ def resolve(state, case_id, directive, trigger, now):
     return head
 
 
-def supersede(state, now):
-    """A new plan revision closes every open case and any escalation; history is kept."""
+def supersede(state, now, job_ids=None, case_ids=None):
+    """Close only cases addressed by a content repair (legacy graph patches select all)."""
     for case in state.setdefault("cases", []):
-        if case["status"] in OPEN:
+        selected = job_ids is None or case.get('job_id') in job_ids or case['id'] in (case_ids or set())
+        if case["status"] in OPEN and selected:
             case.update(status="superseded", resolution={"directive": "patch", "at": now})
-    state["escalated"] = None
+    if job_ids is None or any(c['id'] == state.get('escalated') and c['status'] == 'superseded' for c in state['cases']):
+        state["escalated"] = None
     sync(state)

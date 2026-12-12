@@ -172,7 +172,11 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     # a wfcoc leader's lanes are wfcoc too (the marker lives in the leader's worktree, not the lane's): pass it, else a lane
     # would start as plain full OpenCode and skip scripts/wfcoc/.
     wflow=$(cat "$lw/.cook2/$sp/flow" 2>/dev/null); case "$wflow" in wfcoc) wenv="WFC_FLOW=1" ;; *) wenv="" ;; esac
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${wenv:+WFC_FLOW=1} ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    jparent=""; jrun=""
+    if [ -f "$lw/.cook2/$sp/jev/state.json" ]; then
+      IFS=$'\t' read -r jparent jrun < <(python3 "$HERE/wfcoc/jev-runner.py" --root "$lw" --target "$sp" --spawn-context "$t")
+    fi
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${jparent:+WFC_JEV_PARENT_STATE="$jparent"} ${jrun:+WFC_JEV_SPAWN_RUN="$jrun"} ${wenv:+WFC_FLOW=1} ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       rm -f "$mark"
@@ -220,6 +224,11 @@ print(int(max(ts)) if ts else 0)')
       [ -d "$w" ] || continue
       t=$(cook2_target_of "$w"); cook2_is_task "$t" || continue
       [ -f "$w/.cook2/$t/lane-of" ] || continue
+      if [ -f "$w/.cook2/$t/jev/state.json" ]; then
+        python3 "$HERE/wfcoc/jev-runner.py" --root "$w" --target "$t" --probe >/dev/null 2>&1; jrc=$?
+        # Controller wait/paused/ambiguous jobs are not dead stopped lanes.
+        [ "$jrc" = 0 ] || continue
+      fi
       runner_alive "$t" && continue
       pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1 && continue   # queued for a slot, lock not taken yet
       find "$w/.git" -maxdepth 0 -mmin -15 2>/dev/null | grep -q . && continue

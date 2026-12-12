@@ -524,9 +524,9 @@ wfcoc-test: ## Tests of the wfcoc router, dispatcher and code wrapper (host pyth
 wfcoc-jev-test: ## Jev state/context/API/model-routing tests (host helpers, fake external models only)
 	@python3 -m unittest discover -s scripts/wfcoc -p 'test_jev*.py'
 
-wfcoc-jev-config: ## Configure Jev in this target worktree: T=S6-11 MODE=off|shadow|active [SCOPES=model,code_model]
+wfcoc-jev-config: ## Configure target-local Jev: MODE=off|shadow|active [SCOPES=...] [COORDINATOR=openai_sol]
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
-	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)")
+	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
 
 wfcoc-jev-status: ## Show target-local Jev capabilities/configuration; does not call an external model
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-status T=S6-11" && exit 1)

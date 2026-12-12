@@ -51,6 +51,11 @@ oc_budget_note() { # appended to every OpenCode prompt: the numbers the session 
 oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 2>&1; }
 
 oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it could not start
+  local native_sid=${2:-} native_args=()
+  if [ -n "$native_sid" ]; then
+    [[ "$native_sid" =~ ^ses_[A-Za-z0-9]{6,64}$ ]] || { log "opencode: invalid explicit native SID"; return 2; }
+    native_args=(--session "$native_sid")
+  fi
   local prompt=$1 envf prov model rprov rmodel fprov fmodel pprov pmodel cfg d mp="$SRC/scripts/workflow-stable/model.py"
   envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
   # an owner override: the environment, else the one the runner recorded (.cook2/<T>/oc-model: model, provider)
@@ -69,22 +74,30 @@ oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it coul
   oc_sweep                                            # the sessions that ended before this one are deleted from OpenCode
   SHORT="oc-$(date +%s)"
   cfg=$(python3 -I - "$SRC/scripts/workflow-stable/opencode-orchestrator.json" "$rprov/$rmodel" "$fprov/$fmodel" "$pprov/$pmodel" <<'PY'
-import json, sys
+import json, os, sys
 c = json.load(open(sys.argv[1]))
 c["agent"]["ws-reviewer"]["model"] = sys.argv[2]
 c["agent"]["ws-reviewer-fast"]["model"] = sys.argv[3]
 c["agent"]["ws-planner"]["model"] = sys.argv[4]
+if os.environ.get("COOK2_OC_READONLY") == "1":
+    c["permission"] = {"*": "deny", "read": "allow", "glob": "allow", "grep": "allow"}
+    for agent in c.get("agent", {}).values():
+        agent["permission"] = c["permission"]
 print(json.dumps(c))
 PY
   ) || { log "opencode: cannot build the orchestrator config"; return 1; }
   printf '%s' "$prompt" > "$d/$SHORT.prompt"
+  # Trusted route identity for scoped Jev bootstrap adoption; contains no key/prompt.
+  python3 -c 'import json,sys; json.dump({"provider":sys.argv[2],"model":sys.argv[3]},open(sys.argv[1],"w"))' \
+    "$d/$SHORT.identity.json" "$prov" "$model" || return 1
   (
     if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
     # COOK2_FULL_OC marks the merge gate (cook-merge-check.sh); the implementer/orchestrator choice is read from .cook2/<T>/ files, not the environment
     # COOK2_OC_MODEL is passed on only as the owner's override: phase.sh picks the implementer model by role otherwise
     export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_FULL_OC=1 COOK2_SPRINT="${COOK2_SPRINT:-}"
+    unset TYPESAFE_API_KEY TYPESAFE_API_KEY_FILE
     exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json --auto -m "$prov/$model" \
-      --dir "$PWD" --title "cook2-$TARGET" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
+      --dir "$PWD" --title "cook2-$TARGET" "${native_args[@]}" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
   ) &
   echo $! > "$d/$SHORT.pid"
   SESSION=""
@@ -155,6 +168,12 @@ oc_close() { # $1 short id
 
 oc_session_delete() { # $1 OpenCode session id; best effort, never blocks the runner for long
   case "$1" in ses_*) ;; *) return 0 ;; esac
+  # Retention is scoped to this task's registry; a corrupt registry fails closed.
+  if [ -d "$PWD/.cook2/$TARGET/jev/sessions" ]; then
+    python3 "$SRC/scripts/wfcoc/jev-session.py" retained --directory "$PWD/.cook2/$TARGET/jev/sessions" --sid "$1"
+    local retained_rc=$?
+    [ "$retained_rc" = 1 ] || return 0
+  fi
   timeout 30 "${COOK2_OC_BIN:-opencode}" session delete "$1" </dev/null >/dev/null 2>&1 || true
 }
 

@@ -2,6 +2,7 @@
 import copy
 import time
 import uuid
+from pathlib import Path
 
 from . import ledger
 from .client import Client, JevError
@@ -12,11 +13,11 @@ from .state import Conflict, Store
 
 class Controller:
     def __init__(self, root, directory, client=None, clock=None):
-        self.root, self.directory, self.clock = root, directory, clock or time.time
+        self.root, self.directory, self.clock = Path(root).resolve(), Path(directory), clock or time.time
         self.client = client or Client()
         self.store = Store(directory)
 
-    def register(self, manifest):
+    def register(self, manifest, parent_origin=None):
         m = validate(self.root, manifest)
         with self.store._lock():
             state = self.store._read()
@@ -31,7 +32,9 @@ class Controller:
                 return self._view(state)
             state.update(manifest=m, manifest_hash=policy_hash(m), registration_hash=policy_hash(m),
                          authorization=None, jobs=jobs(m), receipts={},
-                         status="running", coordinator_wakes=0, case=None, delegated=True)
+                          status="running", coordinator_wakes=0, case=None, delegated=True)
+            if parent_origin:
+                state['parent_origin'] = copy.deepcopy(parent_origin)
             self.store._write(state)
             return self._view(state)
 
@@ -71,6 +74,14 @@ class Controller:
                 return {"status": "running"}
             # External jobs complete only through complete_task(); they are never model actions.
             ready = [n for n in self._view(state)["ready"] if state["jobs"][n]["kind"] not in EXTERNAL]
+            exhausted = next((n for n in ready if state['jobs'][n]['attempts'] >= ledger.MAX_ATTEMPTS), None)
+            if exhausted:
+                state['jobs'][exhausted]['status'] = 'needs_decision'
+                ledger.open_case(state, 'job attempt budget exhausted; plan repair cannot reset it',
+                                 {'job_id': exhausted}, now)
+                ledger.deliver(state, now)
+                self.store._write(state)
+                return {'status': state['status'], 'case': copy.deepcopy(ledger.active(state))}
             if not ready:
                 if all(j["status"] in ("done", "skipped") for j in state["jobs"].values()):
                     return {"status": "done"}
@@ -137,8 +148,24 @@ class Controller:
             if "manifest" not in state or state["revision"] != expected_revision:
                 raise Conflict("stale or unregistered case decision")
             ledger.resolve(state, case_id, directive, trigger, self.clock())
+            resolved = next(c for c in state['cases'] if c['id'] == case_id)
+            event_id = resolved.get('evidence', {}).get('event_id')
+            if event_id and directive != 'defer':
+                state['events'][event_id]['status'] = 'acked'
             self.store._write(state)
+            self._park_resolved(state)
             return self._view(state)
+
+    def _park_resolved(self, state):
+        """Reconcile a resolved episode after a crash between state and registry writes."""
+        directory = self.directory / 'sessions'
+        if state['manifest']['kind'] != 'task' or not directory.is_dir():
+            return
+        from .sessions import SessionRegistry
+        registry = SessionRegistry(directory, state['manifest']['target'])
+        for case in state.get('cases', []):
+            if case['status'] not in ('open', 'deferred'):
+                registry.park_if_active(case['id'], case['plan_revision'], case['id'])
 
     def complete(self, job_id, run_id, receipt):
         with self.store._lock():
@@ -302,6 +329,10 @@ class Controller:
         with self.store._lock():
             state = self.store._read()
             old = state["manifest"]
+            if 'active_plan' in state:
+                raise Conflict('content-addressed plans require atomic content repair')
+            if state.get('repair_count', 0) >= 2:
+                raise Conflict('plan repair budget exhausted')
             if state["revision"] != expected_revision:
                 raise Conflict("stale plan patch")
             if (m["target"] != old["target"] or m["kind"] != old["kind"]
@@ -330,13 +361,27 @@ class Controller:
                 if replacement == phase:
                     for name, record in state["jobs"].items():
                         if record.get("phase") == phase["id"]:
-                            revised[name] = record
+                            if record['status'] in ('done', 'skipped') and record['depends'] != revised[name]['depends']:
+                                raise Conflict('completed dependency history is immutable')
+                            revised[name] = {**record, 'depends': revised[name]['depends']}
                 else:
                     for name, record in revised.items():
                         if record.get("phase") == phase["id"]:
                             record["attempts"] = state["jobs"].get(name, {}).get("attempts", 0)
+            for phase in m.get('phases', []):
+                ancestors = [p for p in old.get('phases', []) if any(overlaps(a, b)
+                             for a in p['allowed_paths'] for b in phase['allowed_paths'])]
+                if ancestors and phase['risk'] < max(p['risk'] for p in ancestors):
+                    raise Conflict('patch lowered a risk floor')
+                if phase not in old.get('phases', []):
+                    for record in revised.values():
+                        if record.get('phase') == phase['id']:
+                            record['attempts'] = max([record['attempts']]+[
+                                state['jobs'][p['id']+':'+record['kind']]['attempts'] for p in ancestors])
             state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status="running", case=None,
-                         authorization=None)
+                         repair_count=state.get('repair_count', 0)+1,
+                          authorization=None)
             ledger.supersede(state, self.clock())
+            self._view(state)
             self.store._write(state)
             return self._view(state)
