@@ -41,11 +41,20 @@ t_override_complexity() {
 t_r3_alone_keeps_policy() {
   WFC_RISK=R3 plan S9-01 S9-01a b | grep -qx 'opencode-go opencode deepseek-v4.1-flash'
 }
+base() { COOK2_SPRINT=S9 bash "$WRAP" "$@" --print-base 2>&1; }
+t_base_dev_normalized() { [ "$(base S9-01 S9-01a b dev)" = "origin/dev" ]; }
+t_base_main_normalized() { [ "$(base S9-01 S9-01a b main)" = "origin/main" ]; }
+t_base_empty_is_origin_dev() { [ "$(base S9-01 S9-01a b)" = "origin/dev" ]; }
+t_base_pr_branch_kept() { [ "$(base S9-01 S9-01a b origin/cook2/S15-15e-contact-sweep)" = "origin/cook2/S15-15e-contact-sweep" ]; }
 
 check t_ui_medium_deepseek
 check t_logic_high_sonnet
 check t_second_fix_round_opus
 check t_override_complexity
 check t_r3_alone_keeps_policy
+check t_base_dev_normalized
+check t_base_main_normalized
+check t_base_empty_is_origin_dev
+check t_base_pr_branch_kept
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }
