@@ -1,20 +1,24 @@
 import { MAX_TIMER_MS } from '../channel/send-limits.js';
 import { MAX_CONTACT_UPSERT, type TenantQueries } from '../db/gateway-db.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
-import type { ContactsResult, IpcScope } from '../session/ipc.js';
+import type { ContactsResult, GroupHistoryResult, IpcScope } from '../session/ipc.js';
 import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
 
 export const CONTACT_SYNC_MIN_INTERVAL_MS = 3_600_000; // 1 h
 export const CONTACT_SYNC_PERIOD_MS = 86_400_000; // 24 h
+export const GROUP_HISTORY_PER_RUN = 10; // S15-15d: groups whose history one successful sync pulls
+export const GROUP_HISTORY_GAP_MS = 2_000;
 const MAX_RETRY_BYPASSES = 3;
 
 export type ContactQueries = Pick<
   TenantQueries,
-  'lastContactSync' | 'upsertContacts' | 'markContactsGone'
+  'lastContactSync' | 'upsertContacts' | 'markContactsGone' | 'groupsToPull' | 'markHistoryPulled'
 >;
 export interface ContactSyncDeps {
   db: { withTenant<T>(tenantId: string, fn: (q: ContactQueries) => Promise<T>): Promise<T> };
   request: (scope: IpcScope) => Promise<ContactsResult>;
+  /** S15-15d: one group's history through the child's durable ingress. */
+  groupHistory: (scope: IpcScope, groupId: string) => Promise<GroupHistoryResult>;
   log: Pick<GatewayLogger, 'info' | 'warn'>;
   now?: () => number;
   timers?: Scheduler;
@@ -144,12 +148,60 @@ export class ContactSync {
         groupsComplete,
         gone,
       });
+      code = 'HISTORY_FAILED';
+      await this.#pullHistories(scope, key);
     } catch {
       // Retrying partial writes may bypass their stored timestamp, but only three times per window.
       if (code === 'WRITE_FAILED' && this.#periodic.has(key) && !this.#retry.has(key))
         this.#retry.set(key, { bypasses: 0, lastAttemptAt: this.#now() });
       this.#failed(scope, code);
     }
+  }
+
+  /**
+   * After a written snapshot: up to GROUP_HISTORY_PER_RUN groups never pulled, one at a time with a
+   * gap. Only a durable pull (`ok`) marks the group; a failure stays for the next run, and
+   * `not_connected` (or a stop) ends the loop. Logs counts only. groupsToPull picks at random each
+   * run (stateless, survives restarts), so groups that always fail cannot starve the others.
+   */
+  async #pullHistories(scope: IpcScope, key: string): Promise<void> {
+    const id = scope.channelAccountId;
+    const groups = await this.#d.db.withTenant(scope.tenantId, (q) =>
+      q.groupsToPull(id, GROUP_HISTORY_PER_RUN),
+    );
+    let pulled = 0;
+    let messages = 0;
+    let failed = 0;
+    for (const [i, group] of groups.slice(0, GROUP_HISTORY_PER_RUN).entries()) {
+      if (i > 0) await this.#sleep(GROUP_HISTORY_GAP_MS);
+      if (this.#closed || !this.#periodic.has(key)) break;
+      const result = await this.#d.groupHistory(scope, group.externalId);
+      if (!result.ok) {
+        failed++;
+        if (result.code === 'not_connected') break;
+        continue;
+      }
+      try {
+        await this.#d.db.withTenant(scope.tenantId, (q) =>
+          q.markHistoryPulled(group.id, new Date(this.#now())),
+        );
+        pulled++;
+        messages += result.count;
+      } catch {
+        failed++; // durable but unmarked: the next run pulls it again (idempotent by msgId)
+      }
+    }
+    if (groups.length === 0) return;
+    this.#d.log.info(GATEWAY_LOG.contactsHistoryPulled, {
+      ...scope,
+      groups: pulled,
+      messages,
+      failed,
+    });
+  }
+
+  #sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => void this.#timers.setTimeout(resolve, ms));
   }
 
   #failed(scope: IpcScope, code: string): void {

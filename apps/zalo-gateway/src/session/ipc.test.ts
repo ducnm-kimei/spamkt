@@ -440,6 +440,57 @@ describe('contacts IPC (S15-15c)', () => {
   });
 });
 
+describe('group history IPC (S15-15d)', () => {
+  const request = {
+    type: 'group_history',
+    ...SCOPE,
+    requestId: REQ,
+    groupId: '4000000000000000004',
+  };
+  const result = { type: 'group_history_result', ...SCOPE, requestId: REQ };
+  const ok = { ...result, result: { ok: true, count: 200 } };
+  it('validates both directions: scope, group id, count only, failure codes', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(ok, SCOPE)).toEqual(ok);
+    for (const code of ['not_connected', 'busy', 'group_history_failed']) {
+      const failed = { ...result, result: { ok: false, code } };
+      expect(parseChildMessage(failed, SCOPE)).toEqual(failed);
+    }
+    expect(ipcError(() => parseSupervisorMessage({ ...request, tenantId: T2 }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    for (const groupId of ['a b', '', 'x'.repeat(65), 'g\u0000'])
+      expect(ipcError(() => parseSupervisorMessage({ ...request, groupId }, SCOPE)).code).toBe(
+        'IPC_INVALID',
+      );
+    const invalid = [
+      { ...result, result: { ok: false, code: 'contacts_failed' } },
+      { ...result, result: { ok: true, count: -1 } },
+      { ...result, result: { ok: true, count: 1.5 } },
+      { ...result, result: { ok: true, count: 2, messages: ['+84912345678'] } },
+      { ...result, result: { ok: false, code: 'busy', detail: '+84912345678' } },
+    ];
+    for (const message of invalid)
+      expect(ipcError(() => parseChildMessage(message, SCOPE), ['+84912345678']).code).toBe(
+        'IPC_INVALID',
+      );
+  });
+  it('correlates a group history result only with a group history request', async () => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'group_history_result' }, 10_000, REQ);
+    const contacts = parseChildMessage(
+      { type: 'contacts_result', ...SCOPE, requestId: REQ, result: { ok: false, code: 'busy' } },
+      SCOPE,
+    );
+    if (contacts.type !== 'contacts_result') throw new Error('expected contacts_result');
+    expect(ipcError(() => pending.settle(contacts)).code).toBe('IPC_UNCORRELATED');
+    const parsed = parseChildMessage(ok, SCOPE);
+    if (parsed.type !== 'group_history_result') throw new Error('expected group_history_result');
+    expect(pending.settle(parsed)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(ok);
+  });
+});
+
 describe('quota messages', () => {
   const start = (quota: unknown) => ({
     type: 'start',

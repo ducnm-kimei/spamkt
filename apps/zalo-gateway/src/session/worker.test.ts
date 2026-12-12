@@ -813,6 +813,120 @@ describe('session worker contacts (S15-15c)', () => {
   });
 });
 
+describe('session worker group history (S15-15d)', () => {
+  const GROUP_ID = '4000000000000000004';
+  // A zca-js GroupMessage as getGroupChatHistory returns it (type 1, threadId = the group).
+  const groupMessage = (msgId: string) => ({
+    type: 1,
+    threadId: GROUP_ID,
+    isSelf: false,
+    data: {
+      msgId,
+      cliMsgId: `c${msgId}`,
+      uidFrom: CUSTOMER,
+      idTo: GROUP_ID,
+      dName: 'Chị Lan',
+      msgType: 'webchat',
+      ts: String(START),
+      content: SECRET_TEXT,
+    },
+  });
+  const pull = (requestId = REQ_1) =>
+    ({ type: 'group_history', ...SCOPE, requestId, groupId: GROUP_ID }) as const;
+  const historyRaws = (s: ReturnType<typeof setup>) =>
+    s.store
+      .of('raw')
+      .map((e) => JSON.parse(e.fields.payload!) as { listener: string; threadType: unknown })
+      .filter((env) => env.listener === 'old_messages');
+
+  it('answers not_connected before the session runs, no SDK call', async () => {
+    const s = setup();
+    s.worker.handle(pull());
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]).toEqual({
+      type: 'group_history_result',
+      ...SCOPE,
+      requestId: REQ_1,
+      result: { ok: false, code: 'not_connected' },
+    });
+    expect(s.api.getGroupChatHistory).not.toHaveBeenCalled();
+  });
+
+  it('pulls 200 once, writes both messages raw with the group thread type, then replies the count', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue({
+      groupMsgs: [groupMessage('8001'), groupMessage('8002')],
+      more: 1,
+    });
+    s.worker.handle(pull());
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledWith(GROUP_ID, 200);
+    expect(s.of('group_history_result')[0]?.result).toEqual({ ok: true, count: 2 });
+    const raws = historyRaws(s);
+    expect(raws).toHaveLength(2);
+    for (const env of raws) expect(env.threadType).toBe(1);
+    const events = s.store.input();
+    expect(events).toHaveLength(2);
+    for (const e of events) {
+      expect(e.fields.payload).toContain('"delivery":"history"');
+      expect(e.fields.payload).toContain('"threadType":"group"');
+    }
+    expect(s.of('quota_request')).toEqual([]); // outside the send queue and its quotas
+    for (const m of s.of('group_history_result'))
+      expect(JSON.stringify(m)).not.toContain('Chị Lan');
+  });
+
+  it('replies group_history_failed when the ingress rejects: nothing acknowledged as pulled', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue({ groupMsgs: [groupMessage('8101')], more: 0 });
+    vi.spyOn(s.store.stream, 'xadd').mockRejectedValueOnce(new Error('redis down'));
+    s.worker.handle(pull());
+    for (let i = 0; i < 5 && s.of('group_history_result').length === 0; i++) await s.advance(1_000);
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({
+      ok: false,
+      code: 'group_history_failed',
+    });
+    expect(s.store.input()).toEqual([]);
+  });
+
+  it.each([
+    ['groupMsgs missing', { more: 0 }],
+    ['groupMsgs not an array', { groupMsgs: { a: 1 }, more: 0 }],
+    ['a null answer', null],
+  ])('replies group_history_failed for %s, nothing written', async (_label, answer) => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue(answer);
+    s.worker.handle(pull());
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({
+      ok: false,
+      code: 'group_history_failed',
+    });
+    expect(historyRaws(s)).toEqual([]);
+  });
+
+  it('shares the contact job slot: a pull during a collection is busy', async () => {
+    const s = setup();
+    await s.connect();
+    const friends = Promise.withResolvers<unknown>();
+    s.api.getAllFriends.mockReturnValueOnce(friends.promise as never);
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    await flush();
+    s.worker.handle(pull(REQ_2));
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({ ok: false, code: 'busy' });
+    expect(s.api.getGroupChatHistory).not.toHaveBeenCalled();
+    friends.resolve([]);
+    for (let i = 0; i < 5 && s.of('contacts_result').length === 0; i++) await s.advance(1_000);
+    await until(() => s.of('contacts_result').length === 1);
+  });
+});
+
 // S2-21a: the core sets channel_accounts.session_state only from the account stream.
 describe('session worker status stream', () => {
   type Status = { state: string; lastProbeAt: string | null; at: string };

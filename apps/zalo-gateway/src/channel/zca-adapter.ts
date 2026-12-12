@@ -12,6 +12,8 @@
 //   account is unbound at stop() and every end); outside the send lane and its quota.
 // • Profile (S15-09): `getProfile(uid)` = zca `getUserInfo` through the port, parsed by profile.ts,
 //   only on a live session and only from the queue's profile lane (its own hourly window).
+// • Contacts (S15-15c) and one group's history (S15-15d) share one job slot (`busy`); the history
+//   goes through the Ingress like `old_messages` (raw first, delivery `history`, no push).
 import {
   sendCommandSchema,
   sessionStatusSchema,
@@ -33,7 +35,7 @@ import {
   type LifecycleOutcome,
   type Scheduler,
 } from '../session/lifecycle.js';
-import { collectContacts, type ContactSnapshot } from './contacts.js';
+import { collectContacts, GROUP_HISTORY_COUNT, type ContactSnapshot } from './contacts.js';
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
@@ -49,6 +51,7 @@ import {
   type UserLookup,
 } from './send-queue.js';
 import {
+  THREAD,
   ZcaPort,
   ZcaPortError,
   type ZcaInputs,
@@ -60,6 +63,7 @@ export const DEFAULT_SWEEP_EVERY_MS = 10_000;
 export const START_BUDGET = 1 / 3; // of sendTimeoutMs for `sendStarted`; the rest: the SDK call
 export const CATCH_UP_EVERY_MS = 5_000; // between `input_failed` catch-ups (then one follow-up)
 export const CONTACT_COLLECT_TIMEOUT_MS = 8 * 60_000; // below the supervisor's 10-minute IPC wait
+export const GROUP_HISTORY_TIMEOUT_MS = 60_000; // the SDK call only; the durable write is awaited
 
 export type ZcaIngress = ZcaInputs &
   Pick<Ingress, 'sendStarted' | 'sendCompleted' | 'sendFailed' | 'sweep' | 'drain'>;
@@ -89,7 +93,10 @@ export interface ZcaChannelOptions {
   mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
 }
 
-export type ZcaChannel = QueuedChannel<never> & { contacts(): Promise<ContactSnapshot> };
+export type ZcaChannel = QueuedChannel<never> & {
+  contacts(): Promise<ContactSnapshot>;
+  pullGroupHistory(groupId: string): Promise<number>;
+};
 /** The account's channel: the zca adapter inside its own per-account send queue. */
 export function createZcaChannel(
   options: ZcaChannelOptions,
@@ -117,7 +124,12 @@ export function createZcaChannel(
     command.quoteMsgId != null
       ? failed(sendCommandSchema.parse(command), 'quote_unsupported', false)
       : queued.send(command);
-  return { ...queued, send, contacts: () => adapter.contacts() };
+  return {
+    ...queued,
+    send,
+    contacts: () => adapter.contacts(),
+    pullGroupHistory: (groupId) => adapter.pullGroupHistory(groupId),
+  };
 }
 
 class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
@@ -141,7 +153,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   #lastCatchUp = -Infinity;
   #groupDue = false; // the next lifecycle history request is a catch-up: ask 'group' too
   #catchUpTimer: unknown = null;
-  #contacts: Promise<ContactSnapshot> | null = null; // the one collection running
+  #contactJob: Promise<unknown> | null = null; // the one contact collection or group history running
 
   constructor(options: ZcaChannelOptions, deps: SendQueueDeps, startBudgetMs: number) {
     this.#o = options;
@@ -223,7 +235,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   }
   async contacts(): Promise<ContactSnapshot> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
-    if (this.#contacts) throw new ZcaPortError('busy');
+    if (this.#contactJob) throw new ZcaPortError('busy');
     let finished = false;
     const deadline = Promise.withResolvers<never>();
     const timer = this.#scheduler.setTimeout(() => {
@@ -242,10 +254,48 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
     ]).finally(() => {
       finished = true;
       this.#scheduler.clearTimeout(timer);
-      if (this.#contacts === run) this.#contacts = null;
+      if (this.#contactJob === run) this.#contactJob = null;
     });
-    this.#contacts = run;
+    this.#contactJob = run;
     return run;
+  }
+  /**
+   * One getGroupChatHistory call (GROUP_HISTORY_COUNT, zca-js 2.2.0 has no cursor), then every
+   * message through `Ingress.history` with the group thread type: resolves with the item count only
+   * once all are durable (invariant 4); any failure is `group_history_failed`, nothing acknowledged.
+   */
+  async pullGroupHistory(groupId: string): Promise<number> {
+    if (!this.#live()) throw new ZcaPortError('not_connected');
+    if (this.#contactJob) throw new ZcaPortError('busy');
+    const run: Promise<number> = this.#groupHistory(groupId).finally(() => {
+      if (this.#contactJob === run) this.#contactJob = null;
+    });
+    this.#contactJob = run;
+    return run;
+  }
+  async #groupHistory(groupId: string): Promise<number> {
+    const deadline = Promise.withResolvers<never>();
+    const timer = this.#scheduler.setTimeout(
+      () => deadline.reject(new ZcaPortError('group_history_failed')),
+      GROUP_HISTORY_TIMEOUT_MS,
+    );
+    let raw: unknown;
+    try {
+      raw = await Promise.race([
+        this.#port.groupHistory(groupId, GROUP_HISTORY_COUNT),
+        deadline.promise,
+      ]);
+    } finally {
+      this.#scheduler.clearTimeout(timer);
+    }
+    const msgs = (raw as { groupMsgs?: unknown } | null | undefined)?.groupMsgs;
+    if (!Array.isArray(msgs)) throw new ZcaPortError('group_history_failed');
+    try {
+      await this.#o.ingress.history(msgs, THREAD.group);
+    } catch {
+      throw new ZcaPortError('group_history_failed');
+    }
+    return msgs.length;
   }
   downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload> {
     const { fetchMedia = globalThis.fetch, mediaTimeoutMs: timeoutMs } = this.#o;

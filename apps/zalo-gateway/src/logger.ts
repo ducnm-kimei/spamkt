@@ -30,6 +30,7 @@ export const GATEWAY_LOG = {
   sendCommand: 'send.command', // a core send command: its stable code, account, attempt
   contactsSynced: 'contacts.synced', // S15-15c: counts and completeness only
   contactsSyncFailed: 'contacts.sync_failed', // S15-15c: its stable code only
+  contactsHistoryPulled: 'contacts.history_pulled', // S15-15d: group/message/failure counts only
 } as const;
 export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
 
@@ -48,6 +49,8 @@ export type GatewayLogFields = Pick<
   gone?: number;
   usersComplete?: boolean;
   groupsComplete?: boolean;
+  messages?: number;
+  failed?: number;
 };
 type ScopeFields = Pick<GatewayLogFields, 'tenantId' | 'channelAccountId'>;
 export type GatewayLogger = ServiceLogger<GatewayLogMessage, GatewayLogFields, ScopeFields>;
@@ -69,6 +72,8 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     gone: 'count',
     usersComplete: { oneOf: [true, false] },
     groupsComplete: { oneOf: [true, false] },
+    messages: 'count',
+    failed: 'count',
     durationMs: 'durationMs',
     count: 'count',
     variables: 'variables',

@@ -6,8 +6,8 @@ import {
   type ContactSnapshot,
   type ContactUser,
 } from '../channel/contacts.js';
-import type { ContactsResult } from '../session/ipc.js';
-import { ContactSync, type ContactQueries } from './contact-sync.js';
+import type { ContactsResult, GroupHistoryResult } from '../session/ipc.js';
+import { ContactSync, GROUP_HISTORY_PER_RUN, type ContactQueries } from './contact-sync.js';
 
 const TENANT = '0199c000-0000-7000-8000-000000000001';
 const ACCOUNT = '0199c000-0000-7000-8000-0000000000a1';
@@ -41,7 +41,18 @@ const snapshot = (o: Partial<ContactSnapshot> = {}): ContactSnapshot => ({
   ...o,
 });
 
-function setup(o: { result?: ContactsResult; failChunk?: number; failEveryChunk?: number } = {}) {
+function setup(
+  o: {
+    result?: ContactsResult;
+    failChunk?: number;
+    failEveryChunk?: number;
+    /** S15-15d: group external ids never pulled; `history` answers each pull (default ok, 5). */
+    toPull?: string[];
+    history?: (groupId: string) => GroupHistoryResult;
+    /** Orders the pending groups per groupsToPull call (the SQL picks at random); default as is. */
+    pick?: (pending: string[], call: number) => string[];
+  } = {},
+) {
   let now = T0;
   const timers: { due: number; fn: () => void; id: number }[] = [];
   let nextId = 0;
@@ -75,7 +86,23 @@ function setup(o: { result?: ContactsResult; failChunk?: number; failEveryChunk?
   const upserts: number[] = [];
   const gone: string[] = [];
   let upsertCalls = 0;
+  // S15-15d: the groups never pulled, by row id = `row-<externalId>`, and every history call.
+  const unpulled = new Set(o.toPull ?? []);
+  const marked: string[] = [];
+  const pullLimits: number[] = [];
+  const pulls: { groupId: string; at: number }[] = [];
   const queries: ContactQueries = {
+    groupsToPull: async (_id, limit) => {
+      pullLimits.push(limit);
+      const pending = [...unpulled];
+      return (o.pick ? o.pick(pending, pullLimits.length) : pending)
+        .slice(0, limit)
+        .map((externalId) => ({ id: `row-${externalId}`, externalId }));
+    },
+    markHistoryPulled: async (id) => {
+      marked.push(id);
+      return unpulled.delete(id.slice('row-'.length)) ? 1 : 0;
+    },
     lastContactSync: async () => {
       const max = Math.max(...[...rows.values()].map((r) => r.lastSyncedAt));
       return Number.isFinite(max) ? new Date(max) : null;
@@ -127,9 +154,15 @@ function setup(o: { result?: ContactsResult; failChunk?: number; failEveryChunk?
     info: (msg: string, fields?: unknown) => void logs.push({ level: 'info', msg, fields }),
     warn: (msg: string, fields?: unknown) => void logs.push({ level: 'warn', msg, fields }),
   };
+  const groupHistory = async (scope: typeof SCOPE, groupId: string) => {
+    expect(scope).toEqual(SCOPE);
+    pulls.push({ groupId, at: now });
+    return o.history?.(groupId) ?? { ok: true as const, count: 5 };
+  };
   const sync = new ContactSync({
     db,
     request,
+    groupHistory,
     log,
     now: () => now,
     timers: scheduler,
@@ -146,6 +179,10 @@ function setup(o: { result?: ContactsResult; failChunk?: number; failEveryChunk?
     holdRequests,
     timers,
     resolve: (r: ContactsResult) => pending!.resolve(r),
+    unpulled,
+    marked,
+    pullLimits,
+    pulls,
   };
 }
 // A macrotask turn drains every microtask the fake DB and request chain queued.
@@ -419,6 +456,7 @@ describe('ContactSync', () => {
     const deps = {
       db: { withTenant: async () => undefined as never },
       request: async () => ({ ok: false, code: 'busy' }) as const,
+      groupHistory: async () => ({ ok: false, code: 'busy' }) as const,
       log: { info: () => undefined, warn: () => undefined },
     };
     expect(() => new ContactSync({ ...deps, ...options })).toThrow(RangeError);
@@ -429,6 +467,7 @@ describe('ContactSync', () => {
     const sync = new ContactSync({
       db: { withTenant: async () => null as never },
       request: async () => ({ ok: false, code: 'not_connected' }),
+      groupHistory: async () => ({ ok: false, code: 'not_connected' }),
       log: { info: () => undefined, warn: () => undefined },
       minIntervalMs: 2 ** 32,
       periodMs: 2 ** 32,
@@ -437,5 +476,152 @@ describe('ContactSync', () => {
     await sync.onConnected(SCOPE);
     expect(timers).toEqual([2 ** 31 - 1]);
     await sync.stop();
+  });
+});
+
+describe('ContactSync group history (S15-15d)', () => {
+  const groups = (n: number) => Array.from({ length: n }, (_, i) => group(i + 1).externalId);
+  // Each history pull after the first waits 2 s on the fake clock: drive it, then await the run.
+  const runWithGaps = async (s: ReturnType<typeof setup>) => {
+    const run = s.sync.onConnected(SCOPE);
+    for (let i = 0; i < GROUP_HISTORY_PER_RUN; i++) await s.advance(2_000);
+    await run;
+  };
+  const historyLogs = (s: ReturnType<typeof setup>) =>
+    s.logs.filter((l) => l.msg === 'contacts.history_pulled');
+
+  it('pulls 3 groups after the snapshot is written, marks each, 2 s apart', async () => {
+    const ids = groups(3);
+    const s = setup({ toPull: ids });
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toEqual(ids);
+    expect(s.pulls.map((p) => p.at - s.pulls[0]!.at)).toEqual([0, 2_000, 4_000]);
+    expect(s.marked).toEqual(ids.map((id) => `row-${id}`));
+    expect(s.unpulled.size).toBe(0);
+    expect(s.pullLimits).toEqual([GROUP_HISTORY_PER_RUN]);
+    expect(s.upserts).toEqual([3]); // the snapshot was written before any pull
+    expect(historyLogs(s)).toEqual([
+      {
+        level: 'info',
+        msg: 'contacts.history_pulled',
+        fields: { tenantId: TENANT, channelAccountId: ACCOUNT, groups: 3, messages: 15, failed: 0 },
+      },
+    ]);
+  });
+
+  it('pulls at most 10 groups per run; the rest wait for the next run', async () => {
+    const ids = groups(12);
+    const s = setup({ toPull: ids });
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toEqual(ids.slice(0, 10));
+    expect([...s.unpulled]).toEqual(ids.slice(10));
+  });
+
+  it('pulls nothing on a later run once every group is marked', async () => {
+    const s = setup({ toPull: groups(2) });
+    await runWithGaps(s);
+    expect(s.pulls).toHaveLength(2);
+    await s.advance(2 * HOUR);
+    await runWithGaps(s);
+    expect(s.requests).toHaveLength(2); // the snapshot ran again
+    expect(s.pulls).toHaveLength(2); // groupsToPull was empty: no request
+    expect(historyLogs(s)).toHaveLength(1); // nothing to pull: nothing logged
+  });
+
+  it('marks the others when one group fails; the failed one is retried by the next run', async () => {
+    const ids = groups(3);
+    const s = setup({
+      toPull: ids,
+      history: (id) =>
+        id === ids[1] ? { ok: false, code: 'group_history_failed' } : { ok: true, count: 2 },
+    });
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toEqual(ids);
+    expect(s.marked).toEqual([`row-${ids[0]}`, `row-${ids[2]}`]);
+    expect([...s.unpulled]).toEqual([ids[1]]);
+    expect(historyLogs(s)[0]?.fields).toMatchObject({ groups: 2, messages: 4, failed: 1 });
+  });
+
+  it('stops the loop on not_connected: the remaining groups are neither pulled nor marked', async () => {
+    const ids = groups(4);
+    const s = setup({
+      toPull: ids,
+      history: (id) =>
+        id === ids[1] ? { ok: false, code: 'not_connected' } : { ok: true, count: 1 },
+    });
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toEqual(ids.slice(0, 2));
+    expect(s.marked).toEqual([`row-${ids[0]}`]);
+    expect([...s.unpulled]).toEqual(ids.slice(1));
+  });
+
+  // A resync rewrites updated_at of every group and a restart forgets memory, so only the random
+  // pick of groupsToPull keeps 10 always-failing groups from starving the 11th (deterministic
+  // rotation here instead of real randomness).
+  it('does not starve: with 10 always-failing groups the 11th is pulled within a few runs', async () => {
+    const ids = groups(11);
+    const failing = new Set(ids.slice(0, 10));
+    const s = setup({
+      toPull: ids,
+      history: (id) =>
+        failing.has(id) ? { ok: false, code: 'group_history_failed' } : { ok: true, count: 1 },
+      // Run 1 draws the 10 failing groups first; run 2 draws another order.
+      pick: (pending, call) => (call % 2 === 1 ? pending : [...pending].reverse()),
+    });
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toEqual(ids.slice(0, 10));
+    expect(s.marked).toEqual([]);
+    s.sync.onStopped(SCOPE); // a restart: nothing in memory may be needed to reach the 11th
+    await s.advance(2 * HOUR);
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toContain(ids[10]);
+    expect(s.marked).toEqual([`row-${ids[10]}`]);
+    expect([...s.unpulled]).toEqual(ids.slice(0, 10));
+    expect(s.pullLimits.every((l) => l === GROUP_HISTORY_PER_RUN)).toBe(true);
+  });
+
+  it('stops before the next pull when the account stops during the gap', async () => {
+    const ids = groups(3);
+    const s = setup({ toPull: ids });
+    const run = s.sync.onConnected(SCOPE);
+    await settle();
+    expect(s.pulls).toHaveLength(1);
+    s.sync.onStopped(SCOPE);
+    await s.advance(10_000);
+    await run;
+    expect(s.pulls).toHaveLength(1);
+  });
+
+  it.each([
+    { ok: false, code: 'not_connected' },
+    { ok: false, code: 'busy' },
+    { ok: false, code: 'contacts_failed' },
+  ] as const)('pulls no history when the snapshot failed ($code)', async (result) => {
+    const s = setup({ result, toPull: groups(2) });
+    await runWithGaps(s);
+    expect(s.pullLimits).toEqual([]);
+    expect(s.pulls).toEqual([]);
+  });
+
+  it('pulls no history when the snapshot write failed', async () => {
+    const users = Array.from({ length: 600 }, (_, i) => user(i));
+    const s = setup({
+      failChunk: 2,
+      result: { ok: true, snapshot: snapshot({ users }) },
+      toPull: groups(2),
+    });
+    await runWithGaps(s);
+    expect(s.pulls).toEqual([]);
+  });
+
+  it('logs counts only: no group id, name or row id', async () => {
+    const ids = groups(2);
+    const s = setup({ toPull: ids });
+    await runWithGaps(s);
+    const text = JSON.stringify(historyLogs(s));
+    for (const secret of [...ids, 'row-', PRIVATE_NAME]) expect(text).not.toContain(secret);
+    expect(Object.keys(historyLogs(s)[0]!.fields as object).sort()).toEqual(
+      ['channelAccountId', 'failed', 'groups', 'messages', 'tenantId'].sort(),
+    );
   });
 });

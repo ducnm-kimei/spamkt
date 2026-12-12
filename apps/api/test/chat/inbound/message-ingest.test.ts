@@ -618,6 +618,22 @@ describe('live message push producer (S3-15d2)', () => {
       expect(await pushJobs(f)).toEqual([]);
     },
   );
+  // S15-15d: a pulled group history (gateway Ingress.history, delivery `history`) may be pulled
+  // again after a failed mark: one message row, no customer, never a push.
+  it('stores a group history message delivered twice once and enqueues no push', async () => {
+    const f = await fixture();
+    const m = event(f, { threadType: 'group', delivery: 'history' });
+    await f.fake.inject(m);
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 4);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.messages[0]?.zalo_msg_id).toBe(m.externalEventId);
+    expect(data.conversations).toHaveLength(1);
+    expect(data.customers).toHaveLength(0);
+    expect(await pushJobs(f)).toEqual([]);
+  });
   it('rolls back the push job with the message on an ingest failure', async () => {
     const f = await fixture();
     await f.fake.inject(event(f, { delivery: 'live' }));
