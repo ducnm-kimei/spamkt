@@ -46,7 +46,7 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 
 - `scripts/wfcoc/router.py` — `resolve`/`order`/`area`, nguồn duy nhất của quyết định model. Sai input → exit 2, không âm thầm chọn model khác.
 - `scripts/wfcoc/dispatch.sh <role> --prompt-file F [--log F] [--complexity …] [--risk …] [--area …] [--fix-round …] [--artifacts DIR]` — chạy một vai bằng `claude -p` hoặc `opencode.sh exec`; hết hạn mức thì sang ứng viên kế tiếp, trừ vai `never_downgrade` (exit 3 → hỏi chủ dự án). Chỉ quota/429 mới fallback; lỗi khác trả nguyên mã. `--artifacts DIR`: OpenCode không ghi được `.cook2` trong sandbox, nên model ghi ra `.wfcoc/out-*` rồi dispatch chỉ chép `brainstorm.md`, `plan.md`, `prompt-*.md` (từ chối symlink/không đè control file). Review chạy trong **worktree tạm tách biệt** ở HEAD: sửa/commit ở đó bị vứt, không đụng cây thật.
-- `scripts/wfcoc/phase-wfcoc.sh <task> <code> <branch> [base]` — chọn model code theo độ phức tạp + vùng + rủi ro + vòng sửa rồi gọi `workflow-stable/phase.sh` với env tương ứng; giữ nguyên nhánh/verify/vòng tự sửa. `--plan` in thứ tự model sẽ dùng. Fallback thì tiếp tục trên cây hiện tại (`COOK2_RESUME_KIND=continue`), không làm lại từ đầu.
+- `scripts/wfcoc/phase-wfcoc.sh <task> <code> <branch> [base]` — chọn model code theo độ phức tạp + vùng + rủi ro + vòng sửa rồi gọi `workflow-stable/phase.sh` với env tương ứng; giữ nguyên nhánh/verify/vòng tự sửa. Base `dev`/`main` trần tự đổi thành `origin/dev`/`origin/main` (local ref có thể cũ ở worktree khác); nhánh PR `origin/cook2/...` giữ nguyên. `--plan` in thứ tự model, `--print-base` in base đã chuẩn hoá. Fallback thì tiếp tục trên cây hiện tại (`COOK2_RESUME_KIND=continue`), không làm lại từ đầu.
 - Phiên điều phối đọc `scripts/wfcoc/orchestrator-addendum.md` (runner tự ghép sau `opencode-orchestrator.md`): brainstorm/plan/review gọi `dispatch.sh`, code gọi `phase-wfcoc.sh`, reviewer ghim vẫn Opus và ngữ cảnh riêng.
 
 ## Không đổi
@@ -55,4 +55,4 @@ Leader/lane, `leader-tick.sh`, `cook2-lanes.sh`, cổng task/cổng sprint, `fin
 
 ## Kiểm chứng
 
-`make wfcoc-test` (router 20 test, dispatch 11 test fake CLI, wrapper 5 test). Thêm vào `make hooks-test`. Chưa chạy end-to-end thật (cần OpenCode Go + Claude login + Docker): xem mục "Giới hạn" trong `docs/plan/workflow/wfcoc.md`.
+`make wfcoc-test` (router 20 test, dispatch 11 test fake CLI, wrapper 9 test). Thêm vào `make hooks-test`. Chưa chạy end-to-end thật (cần OpenCode Go + Claude login + Docker): xem mục "Giới hạn" trong `docs/plan/workflow/wfcoc.md`.

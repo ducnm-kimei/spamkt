@@ -16,6 +16,9 @@ không đổi `models.json`.
    không tin bản tóm tắt ở log.
 
 2. **Viết code — gọi `scripts/wfcoc/phase-wfcoc.sh` thay cho `phase.sh`.** Cùng tham số `<task> <code> <branch> [base]`.
+   `[base]` mặc định là `origin/dev`; nếu phase stacked trên một PR thì truyền `origin/<nhánh PR>` (ví dụ
+   `origin/cook2/S15-15e-contact-sweep`). Đừng truyền `dev`/`main` trần: wrapper tự đổi sang `origin/dev`/`origin/main`
+   vì worktree khác có thể giữ local branch cũ (S15-21, 12/12/2026).
    Nó chọn model theo độ phức tạp + vùng file + vòng sửa: giao diện/low/medium → DeepSeek Flash; high → Sonnet; **chỉ từ
    vòng sửa thứ 2 → Opus**, không hạ cấp (chủ dự án chốt 12/12/2026; R3 không tự nâng Opus). Nó tự chuyển provider khi
    hết hạn mức, giữ nguyên nhánh/verify/vòng tự sửa của `phase.sh`.

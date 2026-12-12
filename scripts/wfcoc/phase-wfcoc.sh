@@ -6,6 +6,9 @@
 #   scripts/wfcoc/phase-wfcoc.sh <task> <code> <branch> [base-ref]
 #   scripts/wfcoc/phase-wfcoc.sh S6-11 S6-11a cook2/S6-11a-ui [base]
 #   WFC_PLAN=1 scripts/wfcoc/phase-wfcoc.sh S6-11 S6-11a b        # print "provider backend model" the run would use
+#   ... --print-base                                              # print the normalized base ref (dev/main -> origin/…)
+# A bare `dev`/`main` base is mapped to `origin/dev`/`origin/main`: another worktree can hold the local branch stale
+# (S15-21, 12/12/2026: the lane branched from an old `dev` and the test file did not exist there).
 #
 # Policy (scripts/wfcoc/policy.json): UI paths always DeepSeek Flash; low/medium logic DeepSeek Flash; high logic
 # Sonnet; from the 2nd fix round Opus with no fallback. A provider out of usage/rate limited moves to the router's
@@ -15,15 +18,26 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PY=${PYTHON:-python3}
 WFC_PLAN=${WFC_PLAN:-0}
+WFC_PRINT_BASE=${WFC_PRINT_BASE:-0}
 args=()
 for a in "$@"; do
-  if [ "$a" = "--plan" ]; then WFC_PLAN=1; else args+=("$a"); fi
+  case "$a" in
+    --plan) WFC_PLAN=1 ;;
+    --print-base) WFC_PRINT_BASE=1 ;;
+    *) args+=("$a") ;;
+  esac
 done
 set -- ${args[@]+"${args[@]}"}
-TASK=${1:?usage: phase-wfcoc.sh <task> <code> <branch> [base-ref] [--plan]}
+TASK=${1:?usage: phase-wfcoc.sh <task> <code> <branch> [base-ref] [--plan] [--print-base]}
 CODE=${2:?code required}
 BRANCH=${3:?branch required}
 BASE=${4:-}
+# Never branch from a bare local ref: another worktree may hold `dev`/`main` stale (S15-21, 12/12/2026). phase.sh
+# itself defaults to origin/$COOK2_BASE; map the shortcut names the coordinator sometimes passes.
+case "$BASE" in
+  ""|dev) BASE=origin/dev ;;
+  main) BASE=origin/main ;;
+esac
 SPRINT=${COOK2_SPRINT:-}
 if [ -z "$SPRINT" ]; then
   if [ -d ".cook2/$TASK" ]; then
@@ -60,6 +74,10 @@ if [ -r "$PROMPT_FILE" ]; then
   fi
 fi
 
+if [ "$WFC_PRINT_BASE" = 1 ]; then
+  echo "$BASE"
+  exit 0
+fi
 if [ "${WFC_PLAN:-0}" = 1 ]; then
   exec "$PY" "$HERE/router.py" order --role code --complexity "$CX" --area "$AREA" --risk "$RISK" --fix-round "$FIX"
 fi

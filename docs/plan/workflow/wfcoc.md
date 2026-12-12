@@ -44,7 +44,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 | `scripts/wfcoc/policy.json` | chính sách model + vùng file + ngân sách |
 | `scripts/wfcoc/router.py` | `resolve`/`order`/`area`; nguồn duy nhất của quyết định model, exit 2 khi input sai |
 | `scripts/wfcoc/dispatch.sh` | chạy một vai (`claude -p` hoặc `opencode.sh exec`), dự phòng chéo provider, `--artifacts` chép kết quả vào `.cook2` |
-| `scripts/wfcoc/phase-wfcoc.sh` | chọn model code rồi gọi `workflow-stable/phase.sh`; giữ nguyên nhánh/verify/vòng tự sửa |
+| `scripts/wfcoc/phase-wfcoc.sh` | chọn model code rồi gọi `workflow-stable/phase.sh`; giữ nguyên nhánh/verify/vòng tự sửa; đổi base `dev`/`main` trần thành `origin/dev`/`origin/main` (tránh local ref cũ ở worktree khác) |
 | `scripts/wfcoc/orchestrator-addendum.md` | phần ghép sau `opencode-orchestrator.md`: helper nào thay cho `ws-planner`/`ws-reviewer`/`phase.sh` |
 | `scripts/wfcoc/test_router.py`, `test_dispatch.sh`, `test_phase_wfcoc.sh` | test host, không Docker, không model thật |
 | `Makefile`: `wfcoc`, `wfcoc-bg`, `wfcoc-status`, `wfcoc-test` | lệnh chủ dự án |
@@ -73,7 +73,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 
 - `test_router.py`: 20 test — orchestrator DeepSeek, brainstorm/plan Sonnet/Opus, code UI/low/medium DeepSeek, code high Sonnet, code R3 **không** nâng Opus, vòng sửa 2 → Opus không hạ, review R0–R2 Sonnet, R3 + reviewer ghim Opus, phát hiện vùng (kể cả biên `apps/webhook`), override, từ chối input sai.
 - `test_dispatch.sh`: 11 test — dry-run thứ tự, Claude thành công, quota → fallback OpenCode, R3 không hạ (exit 3), orchestrator OpenCode, thiếu prompt (exit 2), lỗi thật không thử lại, artifact OpenCode chỉ chép file cho phép, dọn `.wfcoc` khi lỗi, reviewer chạy worktree tạm (sửa không đụng cây thật), tự tạo thư mục log.
-- `test_phase_wfcoc.sh`: 5 test — UI medium → DeepSeek, logic high → Sonnet, vòng sửa 2 → Opus, R3 giữ chính sách, override độ phức tạp.
+- `test_phase_wfcoc.sh`: 9 test — UI medium → DeepSeek, logic high → Sonnet, vòng sửa 2 → Opus, R3 giữ chính sách, override độ phức tạp, base `dev`/`main`/trống → `origin/...`, nhánh PR `origin/cook2/...` giữ nguyên.
 
 ## 7. Giới hạn đã biết (chưa chạy end-to-end)
 
