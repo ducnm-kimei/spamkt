@@ -29,6 +29,7 @@ import { recallHandler } from '../../../src/modules/chat/inbound/recall.js';
 import { applySlaMessage } from '../../../src/modules/chat/sla/sla.repository.js';
 import type { LockedAccount } from '../../../src/modules/channel/inbound/ingest.js';
 import type { Tx } from '../../../src/platform/db/index.js';
+import { onGatewayConnection } from '../../support/db.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
 import { createTestStreams } from '../../support/zalo-stream.js';
 
@@ -506,5 +507,92 @@ describe('echo merge', () => {
     ).toMatchObject([{ origin: 'other_device' }]);
     expect(logs.join('')).toContain('ECHO_AFTER_FAILED');
     expect(logs.join('')).toContain('ECHO_UNMATCHED');
+  });
+});
+
+// S15-15e fix: an excluded group drops only events that would create a message; echoes of our
+// own sends into that group are still matched/claimed (invariant 4).
+async function excludedGroup(f: Fixture, group: string) {
+  const id = uuidv7();
+  await onGatewayConnection(async (query) => {
+    await query('BEGIN');
+    try {
+      await query("SELECT set_config('app.tenant_id', $1, true)", [f.tenantId]);
+      await query(
+        `INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id,
+           display_name, global_id, is_friend, member_count, last_synced_at)
+         VALUES ($1, $2, $3, 'group', $4, NULL, NULL, NULL, NULL, now())`,
+        [f.tenantId, id, f.channelAccountId, group],
+      );
+      await query('COMMIT');
+    } catch (error) {
+      await query('ROLLBACK');
+      throw error;
+    }
+  });
+  await withTenant(f.tenantId, async (tx) => {
+    await tx.execute(sql`UPDATE channel_contacts SET excluded_at = now(),
+      excluded_by_user_id = ${f.createdBy}, updated_at = now() WHERE id = ${id}`);
+  });
+}
+describe('excluded group echoes (S15-15e)', () => {
+  it('still matches an own echo into an excluded group but drops a customer message there', async () => {
+    const f = await fixture();
+    const group = `grp-${uuidv7()}`;
+    const seed = event(f, {
+      threadType: 'group',
+      threadId: group,
+      ts: new Date(Date.parse(f.at) - 1000).toISOString(),
+    });
+    await f.fake.inject(seed);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    const conversationId = (await snapshot(f)).conversations[0]!.id;
+    const id = uuidv7();
+    const externalMessageId = uuidv7();
+    await withTenant(f.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id, channel_account_id,
+        direction, origin, msg_type, content_kind, text, external_message_id, send_status, sent_by_user_id, received_at)
+        VALUES (${id}, current_setting('app.tenant_id')::uuid, ${f.at}, ${conversationId}, ${f.channelAccountId},
+        'outbound', 'staff', 'webchat', 'text', ${seed.text}, ${externalMessageId}, 'queued', ${f.createdBy}, ${f.at})`);
+      await tx.execute(sql`INSERT INTO message_keys (id, tenant_id, channel_account_id, kind, key, message_id, message_sent_at)
+        VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${f.channelAccountId}, 'external_message_id', ${externalMessageId}, ${id}, ${f.at})`);
+    });
+    await excludedGroup(f, group);
+    const command: SendCommand = {
+      tenantId: f.tenantId,
+      channelAccountId: f.channelAccountId,
+      externalMessageId,
+      origin: 'staff',
+      priority: 'manual',
+      threadType: 'group',
+      threadId: group,
+      content: { type: 'text', text: seed.text! },
+      quoteMsgId: null,
+    };
+    const result = await f.fake.send(command);
+    if (result.status !== 'sent') throw new Error('EXPECTED_SENT');
+    await f.fake.emitCorrelatedEcho(command, result.cliMsgId!);
+    await drained(f, outcomes, 4);
+    expect((await snapshot(f)).messages.find((m) => m.id === id)).toMatchObject({
+      origin: 'staff',
+      send_status: 'sent',
+      zalo_msg_id: result.externalEventId,
+    });
+    const customer = event(f, { threadType: 'group', threadId: group });
+    await f.fake.inject(customer);
+    await drained(f, outcomes, 6);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(2);
+    expect(data.messages.find((m) => m.zalo_msg_id === customer.externalEventId)).toBeUndefined();
+    const raw = await withTenant(
+      f.tenantId,
+      async (tx) =>
+        (
+          await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM channel_events_raw
+            WHERE channel_account_id = ${f.channelAccountId} AND external_event_id = ${customer.externalEventId}`)
+        ).rows[0]!.n,
+    );
+    expect(raw).toBe(1);
   });
 });

@@ -37,19 +37,21 @@ export async function findOrCreateCustomer(
   name: string | null,
   hint?: PhoneHint | null,
   globalId?: string | null,
+  // S15-15e: the friend-list sweep creates zalo_sync customers (never a new-customer campaign).
+  source: 'zalo' | 'zalo_sync' = 'zalo',
 ): Promise<string> {
-  if (!hint && !globalId) return findCustomer(tx, account, uid, name);
+  if (!hint && !globalId) return findCustomer(tx, account, uid, name, undefined, null, source);
   // A unique race with a manual phone write must roll back the new customer and its outbox too.
   await tx.execute(sql`SAVEPOINT profile_customer`);
   try {
-    const id = await findCustomer(tx, account, uid, name, hint ?? undefined, globalId);
+    const id = await findCustomer(tx, account, uid, name, hint ?? undefined, globalId, source);
     await tx.execute(sql`RELEASE SAVEPOINT profile_customer`);
     return id;
   } catch (error) {
     if (sqlStateOf(error) !== '23505') throw error;
     await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_customer`);
     await tx.execute(sql`RELEASE SAVEPOINT profile_customer`);
-    return findOrCreateCustomer(tx, account, uid, name, hint, globalId);
+    return findOrCreateCustomer(tx, account, uid, name, hint, globalId, source);
   }
 }
 /** S15-14c (ADR 0003 M13, M17): the effective customer of `customerId`, locked like the UID
@@ -70,6 +72,7 @@ async function findCustomer(
   name: string | null,
   hint?: PhoneHint,
   globalId?: string | null,
+  source: 'zalo' | 'zalo_sync' = 'zalo',
 ): Promise<string> {
   const found = await tx.execute<{
     customerId: string;
@@ -115,9 +118,9 @@ async function findCustomer(
     // it or the globalId sweep merges it.
     await tx.execute(sql`
       INSERT INTO customers (id, tenant_id, display_name, source, provisional)
-      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, 'zalo', true)
+      VALUES (${id}, current_setting('app.tenant_id')::uuid, ${name}, ${source}, true)
     `);
-    await writeCustomerCreatedEvent(tx, { customerId: id, source: 'zalo' });
+    await writeCustomerCreatedEvent(tx, { customerId: id, source });
     if (hint && link?.outcome === 'create_with_phone') await insertProfilePhone(tx, id, hint);
   }
   if (!found.rows[0]) {

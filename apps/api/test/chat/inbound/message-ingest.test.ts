@@ -21,6 +21,7 @@ import { createChannelAccount } from '../../../src/modules/channel/channel-accou
 import {
   createIngestProcessor,
   type IngestHandlers,
+  lockAccount,
   type ProfileHint,
 } from '../../../src/modules/channel/inbound/ingest.js';
 import {
@@ -41,11 +42,13 @@ import {
   parseStreamRecord,
   type StreamRecord,
 } from '../../../src/modules/channel/inbound/stream-record.js';
+import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
 import { linkZaloPhone } from '../../../src/modules/customer/zalo-profile-link.js';
 import { phoneBlindIndex } from '../../../src/modules/customer/customer-write.service.js';
 import { CryptoService } from '../../../src/platform/crypto/crypto.service.js';
 import { keyCheckValue } from '../../../src/platform/crypto/key-provider.js';
 import { TenantKeyRepository } from '../../../src/platform/crypto/tenant-key.repository.js';
+import { onGatewayConnection } from '../../support/db.js';
 import { createTestTenant } from '../../support/tenant-fixture.js';
 import { createTestStreams } from '../../support/zalo-stream.js';
 
@@ -568,6 +571,83 @@ describe('message ingest', () => {
 });
 
 // S3-15d2 (US-PUSH-03,05; brainstorm §3.7; invariants 1,4,10): producer under real RLS.
+// S15-15e: contact rows are written by spa_gateway (the only writer of synced columns).
+async function syncedContact(f: Fixture, kind: 'user' | 'group', externalId: string) {
+  const id = uuidv7();
+  await onGatewayConnection(async (query) => {
+    await query('BEGIN');
+    try {
+      await query("SELECT set_config('app.tenant_id', $1, true)", [f.tenantId]);
+      await query(
+        `INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id,
+           display_name, global_id, is_friend, member_count, last_synced_at)
+         VALUES ($1, $2, $3, $4, $5, NULL, NULL, $6, NULL, now())`,
+        [f.tenantId, id, f.channelAccountId, kind, externalId, kind === 'user' ? true : null],
+      );
+      await query('COMMIT');
+    } catch (error) {
+      await query('ROLLBACK');
+      throw error;
+    }
+  });
+  return id;
+}
+async function excludeContact(f: Fixture, contactId: string) {
+  await withTenant(f.tenantId, async (tx) => {
+    const owner = (await tx.execute<{ id: string }>(sql`SELECT id FROM users LIMIT 1`)).rows[0]!;
+    await tx.execute(sql`UPDATE channel_contacts SET excluded_at = now(),
+      excluded_by_user_id = ${owner.id}, updated_at = now() WHERE id = ${contactId}`);
+  });
+}
+const rawRows = (f: Fixture, m: InboundMessage) =>
+  withTenant(
+    f.tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM channel_events_raw
+          WHERE channel_account_id = ${f.channelAccountId} AND external_event_id = ${m.externalEventId}`)
+      ).rows[0]!.n,
+  );
+describe('excluded group contacts (S15-15e)', () => {
+  it('keeps the raw row of an excluded group message but writes no message or conversation', async () => {
+    const f = await fixture();
+    const group = `grp-${uuidv7()}`;
+    await excludeContact(f, await syncedContact(f, 'group', group));
+    const m = event(f, { threadType: 'group', threadId: group });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await rawRows(f, m)).toBe(1);
+    const data = await snapshot(f);
+    expect(data.messages).toEqual([]);
+    expect(data.conversations).toEqual([]);
+    expect(data.customers).toEqual([]);
+  });
+  it('stores a message of the same group while it is not excluded', async () => {
+    const f = await fixture();
+    const group = `grp-${uuidv7()}`;
+    await syncedContact(f, 'group', group);
+    const m = event(f, { threadType: 'group', threadId: group });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.conversations).toMatchObject([{ thread_type: 'group' }]);
+  });
+  it('stores a 1-1 message from a user whose friend row is excluded', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await excludeContact(f, await syncedContact(f, 'user', m.threadId));
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.conversations).toMatchObject([{ thread_type: 'user' }]);
+  });
+});
+
 const pushJobs = (f: Fixture) =>
   withTenant(
     f.tenantId,
@@ -1402,5 +1482,99 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         ),
       ).toEqual([]);
     }
+  });
+});
+
+describe('zalo_sync promotion (S15-22b)', () => {
+  /** A customer as the friend-list sweep creates it, with its uid identity on the fixture account. */
+  async function seedCustomer(f: Fixture, uid: string, source: 'zalo_sync' | 'zalo') {
+    return withTenant(f.tenantId, async (tx) => {
+      const locked = await lockAccount(tx, f.channelAccountId, 'event');
+      return findOrCreateCustomer(tx, locked, uid, `seed-${uuidv7()}`, null, null, source);
+    });
+  }
+  const sourceOf = (f: Fixture, id: string) =>
+    withTenant(
+      f.tenantId,
+      async (tx) =>
+        (await tx.execute<{ source: string }>(sql`SELECT source FROM customers WHERE id = ${id}`))
+          .rows[0]!.source,
+    );
+
+  it('moves a zalo_sync customer to zalo on a 1-1 customer message, once, across redelivery', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const id = await seedCustomer(f, m.threadId, 'zalo_sync');
+    expect(await sourceOf(f, id)).toBe('zalo_sync');
+    await f.fake.inject(m);
+    f.setReplay();
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 4);
+    expect(await sourceOf(f, id)).toBe('zalo');
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.customers.map((c) => c.id)).toEqual([id]);
+  });
+  it('keeps zalo_sync on an other_device message and promotes on the next customer message', async () => {
+    const f = await fixture();
+    const m = event(f, {
+      origin: 'other_device',
+      direction: 'outbound',
+      ts: new Date(Date.now() - 1000).toISOString(),
+    });
+    const id = await seedCustomer(f, m.threadId, 'zalo_sync');
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('zalo_sync');
+    await f.fake.inject({
+      ...m,
+      externalEventId: uuidv7(),
+      origin: 'customer',
+      direction: 'inbound',
+      externalMessageId: null,
+      ts: m.receivedAt,
+    });
+    await drained(f, outcomes, 4);
+    expect(await sourceOf(f, id)).toBe('zalo');
+  });
+  it('keeps zalo_sync on a group message from the same uid and creates no customer', async () => {
+    const f = await fixture();
+    const m = event(f, { threadType: 'group', threadId: `grp-${uuidv7()}` });
+    const id = await seedCustomer(f, m.senderUid!, 'zalo_sync');
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('zalo_sync');
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.customers.map((c) => c.id)).toEqual([id]);
+  });
+  it('leaves a manual customer with a zalo_uid identity manual', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const id = uuidv7();
+    await withTenant(f.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, provisional)
+        VALUES (${id}, ${f.tenantId}, 'manual', false)`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, channel_account_id, value, display_name)
+        VALUES (${uuidv7()}, ${f.tenantId}, ${id}, 'zalo_uid', ${f.channelAccountId}, ${m.threadId}, NULL)`);
+    });
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('manual');
+    expect((await snapshot(f)).messages).toHaveLength(1);
+  });
+  it('leaves a zalo customer zalo', async () => {
+    const f = await fixture();
+    const m = event(f);
+    const id = await seedCustomer(f, m.threadId, 'zalo');
+    await f.fake.inject(m);
+    const outcomes = consume(f);
+    await drained(f, outcomes, 2);
+    expect(await sourceOf(f, id)).toBe('zalo');
   });
 });

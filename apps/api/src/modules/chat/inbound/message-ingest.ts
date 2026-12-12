@@ -26,6 +26,7 @@ import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
 import { markProfileLookup } from '../../customer/zalo-profile-link.js';
+import { promoteZaloSyncSource } from '../../customer/customer-source.js';
 
 export const createProfileLogger = (level: LogLevel, destination?: DestinationStream) =>
   createLogger<'zalo_profile.link', { outcome: string }>(level, destination, {
@@ -92,6 +93,14 @@ export function createMessageHandler(
         }
       }
     }
+    if (event.threadType === 'group') {
+      // S15-15e: an excluded group creates no new messages or conversations; raw kept and own
+      // echoes above are still matched/claimed (invariant 4)
+      const excluded = await tx.execute(sql`SELECT 1 FROM channel_contacts
+        WHERE channel_account_id = ${account.id} AND kind = 'group'
+          AND external_id = ${event.threadId} AND excluded_at IS NOT NULL`);
+      if (excluded.rows.length) return;
+    }
     const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
     const id = uuidv7();
     const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
@@ -150,6 +159,10 @@ export function createMessageHandler(
         }
       }
       customerId ??= await findOrCreateCustomer(tx, account, event.threadId, name);
+      // S15-22b: a friend-list (zalo_sync) customer who writes first becomes a 'zalo' customer.
+      if (event.origin === 'customer' && customerId) {
+        await promoteZaloSyncSource(tx, customerId, 'zalo');
+      }
     }
     if (event.threadType === 'user' && (!known || hintFailed || retryLookup)) {
       if (hintFailed || retryLookup) reply = undefined;

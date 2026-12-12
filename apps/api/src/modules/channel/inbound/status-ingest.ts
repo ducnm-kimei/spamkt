@@ -5,6 +5,7 @@ import type { Tx } from '../../../platform/db/index.js';
 import type { IngestHandlers } from './ingest.js';
 import { CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT, writeChatEvent } from '../../chat/chat-events.js';
 import { syncPlatformChannelHealth } from '../platform-health-sync.js';
+import { armContactSweep } from './contact-sweep.js';
 
 export const createStatusLogger = (level: LogLevel, destination?: DestinationStream) =>
   createLogger<'ingest.status', { channelAccountId?: unknown; code?: unknown }>(
@@ -26,6 +27,10 @@ export function createStatusHandler(
       log('ACCOUNT_REMOVED');
       return;
     }
+    // S15-15e: a live account (connect, liveness probe) arms the friend -> customer sweep at most
+    // once per bucket, only when it has a friend with a globalId waiting.
+    if (account.lifecycle === 'active' && account.kind === 'zalo_personal')
+      await armContactSweep(tx, account.tenantId, account.id);
     if (event.selfUid && account.selfUid && event.selfUid !== account.selfUid)
       log('SELF_UID_MISMATCH');
     // The DB creation default is not a gateway timestamp. Once initialized, both sides are gateway

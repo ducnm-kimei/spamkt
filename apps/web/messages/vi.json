@@ -3995,7 +3995,8 @@
       "zalo": "Zalo",
       "manual": "Thêm tay",
       "booking": "Link đặt lịch",
-      "import": "Nhập từ Excel"
+      "import": "Nhập từ Excel",
+      "zalo_sync": "Bạn bè Zalo"
     },
     "tier": {
       "new": "Mới",

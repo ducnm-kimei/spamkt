@@ -52,7 +52,7 @@ BEGIN
   SELECT string_agg(t.tgname || ':' || p.oid::regprocedure::text, ',' ORDER BY t.tgname COLLATE "C")
   INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=tbl AND NOT t.tgisinternal;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'merge_guard:customers_merge_guard(),no_truncate:refuse_truncate()'
+   WHEN 'public.customers'::regclass THEN 'merge_guard:customers_merge_guard(),no_truncate:refuse_truncate(),source_guard:customers_source_guard()'
    WHEN 'public.customer_identities'::regclass THEN 'customer_follows_merge:customer_follows_merge(),delete_guard:customer_identities_delete_guard(),no_truncate:refuse_truncate()'
    WHEN 'public.conversations'::regclass THEN 'customer_follows_merge:customer_follows_merge(),no_truncate:refuse_truncate()'
    ELSE 'append_only:refuse_update_delete(),no_truncate:refuse_truncate()' END;

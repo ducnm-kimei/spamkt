@@ -1530,7 +1530,7 @@ export const channelAccountStatusEvents = pgTable(
 export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
-export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
+export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import', 'zalo_sync'] as const;
 export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
 export const ZALO_PROFILE_LOOKUP_STATUSES = ['pending', 'done', 'missing', 'failed'] as const;
 export const CUSTOMER_IDENTITY_CONFLICT_KINDS = ['global_id', 'phone', 'uid'] as const;
@@ -1584,8 +1584,7 @@ export const customers = pgTable(
   },
   (t) => [
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
-    // S15-15a: storage accepts zalo_sync; shared/API source catalog changes in S15-15e.
-    check('customers_source', sql`${t.source} IN (${inList([...CUSTOMER_SOURCES, 'zalo_sync'])})`),
+    check('customers_source', sql`${t.source} IN (${inList(CUSTOMER_SOURCES)})`),
     check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`),
     check('customers_full_name_length', sql`char_length(${t.fullName}) BETWEEN 1 AND 200`),
     check('customers_address_length', sql`char_length(${t.address}) <= 500`),

@@ -96,7 +96,20 @@ describe('changedFilterFields', () => {
 
 describe('buildSegmentWhere', () => {
   it('empty filter', () => {
-    expect(buildSegmentWhere({})).toEqual({ sql: 'c.merged_into_id IS NULL', params: [] });
+    expect(buildSegmentWhere({})).toEqual({
+      sql: "c.merged_into_id IS NULL AND c.source <> 'zalo_sync'",
+      params: [],
+    });
+  });
+  it('excludes zalo_sync customers unless the sources list names zalo_sync (S15-15e)', () => {
+    expect(buildSegmentWhere({ tiers: ['vip'] }).sql).toContain("c.source <> 'zalo_sync'");
+    const zaloOnly = buildSegmentWhere({ sources: ['zalo'] });
+    expect(zaloOnly.sql).not.toContain('<>');
+    expect(zaloOnly.params).toEqual([['zalo']]);
+    const synced = buildSegmentWhere({ sources: ['zalo_sync'] });
+    expect(synced.sql).toBe('c.merged_into_id IS NULL AND c.source = ANY($1::text[])');
+    expect(synced.params).toEqual([['zalo_sync']]);
+    expect(segmentFilterV1Schema.safeParse({ sources: ['zalo_sync'] }).success).toBe(true);
   });
   it('full filter binds every value', () => {
     const filter: SegmentFilterV1 = {

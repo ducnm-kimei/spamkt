@@ -198,7 +198,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // S2-04, migration 0033: tenant-scoped customer and conversation data.
     'public.customers': {
       table: ['SELECT', 'INSERT'],
-      // S3-03a, migration 0044: profile, merge and optimistic-lock columns; never source or generated name_fold.
+      // S3-03a, migration 0044: profile, merge and optimistic-lock columns; never generated name_fold; source only via 0101 (zalo_sync -> zalo|booking, trigger source_guard).
       columns: {
         UPDATE: [
           'address',
@@ -210,6 +210,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'merged_at',
           'merged_into_id',
           'provisional', // S15-14a, migration 0098 (ADR 0003 M15)
+          'source', // S15-22b, migration 0101: zalo_sync -> zalo|booking only
           'stage',
           'tier',
           'updated_at',

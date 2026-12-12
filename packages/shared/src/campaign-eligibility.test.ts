@@ -214,6 +214,7 @@ describe('isNewCustomerEligible', () => {
     ['booking', true],
     ['manual', true],
     ['import', false],
+    ['zalo_sync', false],
     ['', false],
     ['other', false],
   ])('source %s is eligible: %s', (source, expected) => {

@@ -48,7 +48,7 @@ BEGIN
    INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
    WHERE t.tgrelid = tbl AND NOT t.tgisinternal;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'merge_guard:customers_merge_guard(),no_truncate:refuse_truncate()'
+   WHEN 'public.customers'::regclass THEN 'merge_guard:customers_merge_guard(),no_truncate:refuse_truncate(),source_guard:customers_source_guard()'
    WHEN 'public.customer_identities'::regclass THEN 'customer_follows_merge:customer_follows_merge(),delete_guard:customer_identities_delete_guard(),no_truncate:refuse_truncate()'
    WHEN 'public.conversations'::regclass THEN 'customer_follows_merge:customer_follows_merge(),no_truncate:refuse_truncate()'
    ELSE 'no_truncate:refuse_truncate()' END;
@@ -90,7 +90,7 @@ BEGIN
   FROM (SELECT c.relname || '.' || col.attname || ':' || pg_get_userbyid(a.grantee) || ':' ||
    a.privilege_type || CASE WHEN a.is_grantable THEN '+' ELSE '' END AS e
    FROM pg_class c JOIN pg_attribute col ON col.attrelid = c.oid, aclexplode(col.attacl) a
-   WHERE c.oid = ANY (tables)) AS acl;
+   WHERE c.oid = ANY (tables) AND NOT col.attisdropped) AS acl;
  IF got IS DISTINCT FROM
   'conversation_reads.last_read_at:spa_app:UPDATE,'
   'conversation_reads.updated_at:spa_app:UPDATE,'
@@ -118,6 +118,7 @@ BEGIN
   'customers.merged_at:spa_app:UPDATE,'
   'customers.merged_into_id:spa_app:UPDATE,'
   'customers.provisional:spa_app:UPDATE,'
+  'customers.source:spa_app:UPDATE,'
   'customers.stage:spa_app:UPDATE,'
   'customers.tier:spa_app:UPDATE,'
   'customers.updated_at:spa_app:UPDATE,'

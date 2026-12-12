@@ -478,6 +478,29 @@ it('excludes customers from a real import job from events and the tick scan', as
   expect(await recipients(c, tenant)).toEqual([]);
 }, 60_000);
 
+// S15-15e: friend-list customers emit customer.created with zalo_sync, never a new-customer source.
+it('does not enroll a zalo_sync customer from its event or the tick; a zalo customer still enrolls', async () => {
+  const c = await campaign();
+  const synced = await customer({ source: 'zalo_sync' });
+  await createCustomerCreatedSubscription().handle({
+    eventId: uuidv7(),
+    tenantId: w.tenant,
+    data: { customerId: synced, source: 'zalo_sync' },
+  });
+  expect(await enrollments(c)).toEqual([]);
+  await deliver(synced); // a forged manual event: the DB source still wins
+  await runTick(c);
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+  const zalo = await customer({ source: 'zalo' });
+  await createCustomerCreatedSubscription().handle({
+    eventId: uuidv7(),
+    tenantId: w.tenant,
+    data: { customerId: zalo, source: 'zalo' },
+  });
+  expect(await enrollments(c)).toMatchObject([{ customer: zalo }]);
+});
+
 it('uses the DB source when an import customer receives a forged manual event', async () => {
   const c = await campaign();
   const id = await customer({ source: 'import' });

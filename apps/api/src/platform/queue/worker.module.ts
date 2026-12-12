@@ -30,6 +30,12 @@ import {
 } from '../../modules/chat/inbound/message-ingest.js';
 import { createProfileHint } from '../../modules/channel/inbound/profile-client.js';
 import { processDueProfileLookups } from '../../modules/channel/inbound/profile-sweep.js';
+import {
+  CONTACT_SWEEP_JOB,
+  CONTACT_SWEEP_MORE_MS,
+  createContactSweepLogger,
+  processContactCustomers,
+} from '../../modules/channel/inbound/contact-sweep.js';
 import { phoneBlindIndex } from '../../modules/customer/customer-write.service.js';
 import { sql } from 'drizzle-orm';
 import { resolveCoreSendLimits, type CoreSendLimits } from '../../modules/chat/send/send-rate.js';
@@ -356,6 +362,7 @@ export class WorkerRuntime implements OnModuleDestroy {
       : {};
     const exportPurge = exportHandlers['customer.file_purge']?.[1];
     const exportPurgeRunner = exportPurge && 'run' in exportPurge ? exportPurge : undefined;
+    const contactSweepLogger = createContactSweepLogger(config.logLevel, options.destination);
     const customerHandlers: JobHandlers = {
       'channel.profile_sweep': {
         1: {
@@ -372,6 +379,18 @@ export class WorkerRuntime implements OnModuleDestroy {
                 ).rows[0]!.delay,
             );
             if (next !== null) await job.delay(Math.max(1000, Number(next)));
+          },
+        },
+      },
+      // S15-15e: friends with a globalId become zalo_sync customers; armed by status ingest per
+      // bucket, continues while a batch fills (5 s), ends when idle (the next bucket re-arms).
+      [CONTACT_SWEEP_JOB]: {
+        1: {
+          run: async (_data, job) => {
+            const result = await processContactCustomers(job.tenantId, {
+              logger: contactSweepLogger,
+            });
+            if (result.more) await job.delay(CONTACT_SWEEP_MORE_MS);
           },
         },
       },
