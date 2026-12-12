@@ -43,13 +43,6 @@ export function createMessageHandler(
 ): NonNullable<IngestHandlers['message']> {
   const profileLogger = deps.profileLogger ?? createProfileLogger('info');
   return async (tx, account, input, _record, hint) => {
-    if (input.threadType === 'group') {
-      // S15-15e: an excluded group neither creates messages nor conversations; raw kept (invariant 4)
-      const excluded = await tx.execute(sql`SELECT 1 FROM channel_contacts
-        WHERE channel_account_id = ${account.id} AND kind = 'group'
-          AND external_id = ${input.threadId} AND excluded_at IS NOT NULL`);
-      if (excluded.rows.length) return;
-    }
     let event = input;
     if (event.origin === 'staff' || event.origin === 'campaign') {
       if (await handleOwnEcho(tx, account, event, logger)) return;
@@ -98,6 +91,14 @@ export function createMessageHandler(
           return;
         }
       }
+    }
+    if (event.threadType === 'group') {
+      // S15-15e: an excluded group creates no new messages or conversations; raw kept and own
+      // echoes above are still matched/claimed (invariant 4)
+      const excluded = await tx.execute(sql`SELECT 1 FROM channel_contacts
+        WHERE channel_account_id = ${account.id} AND kind = 'group'
+          AND external_id = ${event.threadId} AND excluded_at IS NOT NULL`);
+      if (excluded.rows.length) return;
     }
     const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
     const id = uuidv7();

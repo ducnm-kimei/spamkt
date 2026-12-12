@@ -10,6 +10,7 @@ import { closeDatabase, withTenant } from '../../../src/platform/db/index.js';
 import { createChannelAccount } from '../../../src/modules/channel/channel-account.repository.js';
 import {
   armContactSweep,
+  CONTACT_SWEEP_BATCH,
   createContactSweepLogger,
   processContactCustomers,
 } from '../../../src/modules/channel/inbound/contact-sweep.js';
@@ -257,6 +258,33 @@ describe('contact sweep (S15-15e)', () => {
     expect(await sweep(a.tenantId, 2)).toMatchObject({ processed: 1, linked: 1, more: false });
     expect(await sweep(a.tenantId)).toEqual({ processed: 0, linked: 0, failed: 0, more: false });
     expect((await state(a.tenantId)).customers).toHaveLength(3);
+  });
+
+  it('rotates durably failing rows to the back so a later healthy friend is reached', async () => {
+    const a = await account();
+    // An empty display name passes channel_contacts but fails customers_display_name_length on
+    // every run: a durable failure. Their ids sort before the healthy friend's uuidv7.
+    await asGateway(
+      a.tenantId,
+      `INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id,
+         display_name, global_id, is_friend, member_count, last_synced_at)
+       SELECT $1, ('00' || substr(replace(gen_random_uuid()::text, '-', ''), 3))::uuid, $2, 'user', 'fail-' || i || '-' || $3, '',
+         'fail-gid-' || i || '-' || $3, true, NULL, now()
+       FROM generate_series(1, $4::int) AS i`,
+      [a.tenantId, a.accountId, uuidv7().replaceAll('-', ''), CONTACT_SWEEP_BATCH + 5],
+    );
+    const healthy = await friend(a);
+    expect(await sweep(a.tenantId)).toEqual({
+      processed: CONTACT_SWEEP_BATCH,
+      linked: 0,
+      failed: CONTACT_SWEEP_BATCH,
+      more: false,
+    });
+    expect(await contactOf(a.tenantId, healthy.id)).toBeNull();
+    const second = await sweep(a.tenantId);
+    expect(second.linked).toBe(1);
+    expect(await contactOf(a.tenantId, healthy.id)).not.toBeNull();
+    expect((await state(a.tenantId)).customers).toHaveLength(1);
   });
 
   it('a sweep of tenant B neither reads nor changes tenant A rows', async () => {

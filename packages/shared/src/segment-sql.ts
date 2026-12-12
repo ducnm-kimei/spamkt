@@ -27,7 +27,10 @@ export function buildSegmentWhere(
   if (filter.tiers) parts.push(`c.tier = ANY(${add(filter.tiers)}::text[])`);
   if (filter.stages) parts.push(`c.stage = ANY(${add(filter.stages)}::text[])`);
   if (filter.genders) parts.push(`c.gender = ANY(${add(filter.genders)}::text[])`);
+  // S15-15e (invariant 6): friend-list customers (zalo_sync) are reached only when the filter
+  // names that source explicitly; a sources list without it already excludes them.
   if (filter.sources) parts.push(`c.source = ANY(${add(filter.sources)}::text[])`);
+  else parts.push("c.source <> 'zalo_sync'");
   if (filter.birthMonths) {
     parts.push(`EXTRACT(MONTH FROM c.birth_date) = ANY(${add(filter.birthMonths)}::int[])`);
   }

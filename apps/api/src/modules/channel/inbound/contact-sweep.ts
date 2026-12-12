@@ -53,7 +53,8 @@ export async function processContactCustomers(
         FROM channel_contacts c JOIN channel_accounts a
           ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
         WHERE ${QUALIFIES}
-        ORDER BY c.channel_account_id, c.id LIMIT ${limit}`)
+        -- A failed row moves to the back (updated_at bumped), so durable failures never starve the rest.
+        ORDER BY c.updated_at, c.channel_account_id, c.id LIMIT ${limit}`)
       ).rows,
   );
   let linked = 0;
@@ -67,6 +68,18 @@ export async function processContactCustomers(
         contactId: candidate.id,
         code: sqlStateOf(error) ?? 'CONTACT_LINK_FAILED',
       });
+      try {
+        await withTenant(tenantId, (tx) =>
+          tx.execute(
+            sql`UPDATE channel_contacts SET updated_at = now() WHERE id = ${candidate.id}`,
+          ),
+        );
+      } catch (bumpError) {
+        logger.warn('channel.contact_sweep', {
+          contactId: candidate.id,
+          code: sqlStateOf(bumpError) ?? 'CONTACT_ROTATE_FAILED',
+        });
+      }
     }
   }
   // A full batch that only failed does not spin every 5 s; the next bucket retries it.
