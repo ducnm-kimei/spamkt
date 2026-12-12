@@ -232,11 +232,9 @@ it('prints plans and p95 for six customer list shapes and a branch count over 10
       );
       if (c.name === 'all' || c.name === 'branch') {
         expect(
-          c.nodes.some((n) =>
-            ['customers_recent_idx', 'customers_branch_recent_idx'].includes(
-              String(n['Index Name']),
-            ),
-          ),
+          // S15-07f, migration 0100: customers_branch_recent_idx is dropped with primary_branch_id;
+          // both shapes walk customers_recent_idx.
+          c.nodes.some((n) => n['Index Name'] === 'customers_recent_idx'),
           c.name,
         ).toBe(true);
         expect(

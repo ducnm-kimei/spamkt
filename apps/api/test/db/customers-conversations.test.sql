@@ -56,7 +56,7 @@ BEGIN
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,primary_branch_id,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold,provisional'
+   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold,provisional'
    WHEN 'public.customer_identities'::regclass THEN 'id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx,display_name,created_at,updated_at,phone_tail'
    WHEN 'public.customer_assignees'::regclass THEN 'tenant_id,customer_id,user_id,kind,assigned_by,created_at,updated_at'
    WHEN 'public.conversations'::regclass THEN 'id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,title,status,status_at,last_message_at,last_message_id,last_message_preview,last_message_direction,last_inbound_at,created_at,updated_at,awaiting_reply_since,sla_notified_since'
@@ -65,7 +65,7 @@ BEGIN
   IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION '%: columns are %', tbl, got; END IF;
   SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid = tbl;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'customers_address_length,customers_custom_fields_object,customers_custom_fields_size,customers_display_name_length,customers_full_name_length,customers_gender,customers_merged_into_fk,customers_merged_pair,customers_not_merged_into_self,customers_pkey,customers_primary_branch_fk,customers_source,customers_stage,customers_tenant_id_id_key,customers_tier,customers_version_positive'
+   WHEN 'public.customers'::regclass THEN 'customers_address_length,customers_custom_fields_object,customers_custom_fields_size,customers_display_name_length,customers_full_name_length,customers_gender,customers_merged_into_fk,customers_merged_pair,customers_not_merged_into_self,customers_pkey,customers_source,customers_stage,customers_tenant_id_id_key,customers_tier,customers_version_positive'
    WHEN 'public.customer_identities'::regclass THEN 'customer_identities_bidx_length,customer_identities_channel_account_fk,customer_identities_customer_fk,customer_identities_display_name_length,customer_identities_kind,customer_identities_phone_has_bidx,customer_identities_phone_value,customer_identities_pkey,customer_identities_tenant_id_id_key,customer_identities_zalo_uid_has_account,customer_identities_zalo_uid_value'
    WHEN 'public.customer_assignees'::regclass THEN 'customer_assignees_assigned_by_fk,customer_assignees_customer_fk,customer_assignees_kind,customer_assignees_pkey,customer_assignees_user_fk'
    WHEN 'public.conversations'::regclass THEN 'conversations_awaiting_user_only,conversations_channel_account_fk,conversations_customer_fk,conversations_customer_matches_thread,conversations_last_direction,conversations_pkey,conversations_preview_length,conversations_status,conversations_tenant_id_id_key,conversations_thread_id_length,conversations_thread_key,conversations_thread_type,conversations_title_group_only,conversations_title_length'
@@ -117,7 +117,6 @@ BEGIN
   'customers.gender:spa_app:UPDATE,'
   'customers.merged_at:spa_app:UPDATE,'
   'customers.merged_into_id:spa_app:UPDATE,'
-  'customers.primary_branch_id:spa_app:UPDATE,'
   'customers.provisional:spa_app:UPDATE,'
   'customers.stage:spa_app:UPDATE,'
   'customers.tier:spa_app:UPDATE,'
@@ -167,10 +166,6 @@ BEGIN
   INSERT INTO customers (id,tenant_id,source,display_name) VALUES (gen_random_uuid(),a,'zalo','');
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
- BEGIN
-  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (gen_random_uuid(),a,bb,'zalo');
-  RAISE EXCEPTION 'expected foreign_key_violation';
- EXCEPTION WHEN foreign_key_violation THEN NULL; END;
  BEGIN
   INSERT INTO customer_identities (id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx) VALUES (gen_random_uuid(),a,c1,'zalo_uid',NULL,'same',NULL);
   RAISE EXCEPTION 'expected check_violation';

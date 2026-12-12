@@ -11,7 +11,7 @@
 --   2. a second run changes nothing;
 --   3. provision_tenant grants the 7 keys to Quản lý at all, portal.settings / channel.connect at
 --      branch, and no customer.import / customer.export;
---   4. customers.primary_branch_id is nullable and its branch FK is still in place.
+--   4. customers.primary_branch_id (nullable since 0095) and its branch FK are dropped (S15-07f, 0100).
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 \set backfill `sed -n '/^DO \$\$/,/^END \$\$;/p' apps/api/db/migrations/0095_s15_customer_scope_manager.sql`
@@ -227,19 +227,17 @@ BEGIN
 	END IF;
 END $provision$;
 
--- 4. customers.primary_branch_id is nullable; the composite branch FK is unchanged.
-DO $nullable$
+-- 4. S15-07f (migration 0100, ADR 0003 M19): customers.primary_branch_id and the composite branch
+--    FK are gone.
+DO $dropped$
 BEGIN
-	IF (SELECT a.attnotnull FROM pg_attribute AS a
-			WHERE a.attrelid = 'public.customers'::regclass AND a.attname = 'primary_branch_id' AND NOT a.attisdropped)
-			IS DISTINCT FROM false THEN
-		RAISE EXCEPTION 'customers.primary_branch_id is still NOT NULL';
+	IF EXISTS (SELECT 1 FROM pg_attribute AS a
+			WHERE a.attrelid = 'public.customers'::regclass AND a.attname = 'primary_branch_id' AND NOT a.attisdropped) THEN
+		RAISE EXCEPTION 'customers.primary_branch_id still exists';
 	END IF;
-	IF NOT EXISTS (SELECT 1 FROM pg_constraint AS c
-			WHERE c.conrelid = 'public.customers'::regclass AND c.conname = 'customers_primary_branch_fk'
-			AND c.contype = 'f' AND c.confrelid = 'public.branches'::regclass) THEN
-		RAISE EXCEPTION 'customers_primary_branch_fk is missing';
+	IF EXISTS (SELECT 1 FROM pg_constraint AS c WHERE c.conname = 'customers_primary_branch_fk') THEN
+		RAISE EXCEPTION 'customers_primary_branch_fk still exists';
 	END IF;
-END $nullable$;
+END $dropped$;
 
 ROLLBACK;
