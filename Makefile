@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc workflow-stable-fallback ntfy-listen ntfy-listen-bg ntfy-listen-stop cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test
 
@@ -495,16 +495,6 @@ wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc)
 workflow-stable-ocfull: ## workflow-stable-bg with OpenCode in EVERY role (models by role, models.json "opencode": DeepSeek Flash orchestrates and does sonnet-tier work, GLM 5.3 brainstorms, plans and reviews R3) (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
 	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
-
-ntfy-listen: ## Phone command channel (ntfy): status, prs, merge/stop/restart/start/pause with a PIN. Needs COOK_NTFY_CMD_URL, COOK_NTFY_URL, COOK_NTFY_PIN in .cook/notify.env
-	@python3 -I scripts/workflow-stable/ntfy-listen.py
-
-ntfy-listen-bg: ## ntfy-listen detached (pid .cook2/ntfy-listen.pid, log .cook2/ntfy-listen.out); stop with make ntfy-listen-stop
-	@mkdir -p .cook2; if [ -f .cook2/ntfy-listen.pid ] && kill -0 $$(cat .cook2/ntfy-listen.pid) 2>/dev/null; then echo "already running ($$(cat .cook2/ntfy-listen.pid))"; exit 0; fi; \
-	nohup python3 -I scripts/workflow-stable/ntfy-listen.py >> .cook2/ntfy-listen.out 2>&1 < /dev/null & echo $$! > .cook2/ntfy-listen.pid; echo "ntfy-listen started (pid $$(cat .cook2/ntfy-listen.pid))"
-
-ntfy-listen-stop: ## Stop the detached ntfy-listen
-	@if [ -f .cook2/ntfy-listen.pid ] && kill -TERM $$(cat .cook2/ntfy-listen.pid) 2>/dev/null; then echo stopped; else echo "not running"; fi; rm -f .cook2/ntfy-listen.pid
 
 cpuset-free: ## Give every CPU back to the containers the sprint gate pinned (the gate does it itself when it ends; for a gate killed with SIGKILL)
 	@bash scripts/cpuset-guard.sh free

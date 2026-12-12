@@ -19,8 +19,11 @@ mkdir -p "$D" 2>/dev/null || exit 0
 LOG="$D/progress.log"
 stamp() { date '+%Y-%m-%d %H:%M'; }
 notify() {
-  COOK_NTFY_TITLE="cook2 $TARGET" scripts/cook-notify.sh "$1" >/dev/null 2>&1 || true
-  command -v osascript >/dev/null 2>&1 && osascript -e "display notification \"${1//\"/\'}\" with title \"cook2 $TARGET\"" >/dev/null 2>&1
+  if command -v osascript >/dev/null 2>&1; then
+    osascript -e "display notification \"${1//\"/\'}\" with title \"cook2 $TARGET\"" >/dev/null 2>&1
+  elif command -v notify-send >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    notify-send "cook2 $TARGET" "$1" >/dev/null 2>&1
+  fi
   return 0
 }
 
@@ -53,7 +56,7 @@ case "$cmd" in
     esac
     printf '%s [pr] #%s %s\n' "$(stamp)" "$pr" "$what" >> "$LOG"
     printf '%s %s\n' "$pr" "$what" >> "$sent"
-    COOK_NTFY_CLICK=$url notify "$msg"
+    notify "$msg${url:+ $url}"
     ;;
   status)
     echo "== state ($D/state.json)"

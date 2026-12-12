@@ -192,7 +192,6 @@ notify() {
   elif command -v notify-send >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     notify-send "cook2-runner" "$1" >/dev/null 2>&1 || true
   fi
-  COOK_NTFY_TITLE="cook2 $TARGET" scripts/cook-notify.sh "$1"
 }
 strip_ansi() { sed -E $'s/\x1b\\[[0-9;?]*[a-zA-Z]//g; s/\x1b\\][^\x07]*\x07//g'; }
 
@@ -574,7 +573,7 @@ wake_leader() { # $1 hint
 }
 
 # No Remote Control (owner decision 12/12/2026): a parked leader is woken by leader-tick only; the owner is reached by
-# notify (ntfy, desktop) and acts from the shell.
+# notify (runner.log, desktop notification) and OWNER-REPORT.md, and acts from the shell.
 unpark() { parked=""; }
 # True if another Claude session in this checkout is working (e.g. one the owner opened by hand).
 other_busy() {
@@ -610,11 +609,7 @@ if [ -n "$other" ] && [ -d "/proc/$other/cwd" ]; then
   [ -n "$_theirs" ] && [ "$_theirs" != "$_mine" ] && other=""
 fi
 [ -z "$other" ] || { rm -rf "$LOCK"; echo "cook2-runner: another runner for $TARGET is running (pid $other); stop it first" >&2; exit 1; }
-# Hand the ntfy URL to the /workflow-stable session (it may not inherit this environment); see cook-notify.sh.
 mkdir -p .cook
-# The URL comes from the environment, else from the main checkout's .cook/notify.env (a worktree runner has none of its own).
-[ -n "${COOK_NTFY_URL:-}" ] || COOK_NTFY_URL=$(sed -n 's/^COOK_NTFY_URL=//p' "$MAIN/.cook/notify.env" 2>/dev/null | head -1)
-if [ -n "${COOK_NTFY_URL:-}" ]; then printf 'COOK_NTFY_URL=%s\n' "$COOK_NTFY_URL" > .cook/notify.env; else rm -f .cook/notify.env; fi
 
 if [ -n "$IMPL_WRITE" ]; then
   # oc-model only records an owner override (COOK2_OC_MODEL); without one the models come from models.json by role

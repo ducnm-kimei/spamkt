@@ -2,7 +2,7 @@
 # The run needs the owner: record it and notify (SKILL.md §7). The runner parks and stops the stack.
 #
 #   scripts/workflow-stable/ask-owner.sh "<one line, no customer data>"
-# The event goes to the phone over ntfy (cook2-progress.sh); no Remote Control. Then end the turn. The next state.json write, after the owner answers, clears the wait.
+# The event is logged and shown as a desktop notification (cook2-progress.sh); no Remote Control, no ntfy. Then end the turn. The next state.json write, after the owner answers, clears the wait.
 set -uo pipefail
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
@@ -20,4 +20,4 @@ s["updated_at"] = dt.datetime.now(dt.timezone.utc).strftime("%FT%TZ")
 json.dump(s, open(p, "w"), ensure_ascii=False)
 PY
 scripts/cook2-progress.sh event "$COOK2_SPRINT" "Cần bạn: $MSG"
-echo "recorded and notified; end the turn"
+echo "recorded; add it to OWNER-REPORT.md if it needs a decision, then end the turn"
