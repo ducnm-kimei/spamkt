@@ -15,6 +15,7 @@ import {
   buildResponseTimeReportQuery,
   type ReportRange,
   responseTimeReport,
+  withoutNestedLoops,
 } from '../../src/modules/report/response-times.repository.js';
 import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
@@ -40,8 +41,11 @@ function nodesOf(plan: unknown): PlanNode[] {
   return [node, ...Object.values(node).flatMap(nodesOf)];
 }
 
+/** EXPLAIN (FORMAT JSON) of `query` as responseTimeReport runs it (inside withoutNestedLoops). */
 async function explain(tx: Tx, query: SQL) {
-  const { rows } = await tx.execute<{ 'QUERY PLAN': unknown }>(sql`EXPLAIN (FORMAT JSON) ${query}`);
+  const { rows } = await withoutNestedLoops(tx, () =>
+    tx.execute<{ 'QUERY PLAN': unknown }>(sql`EXPLAIN (FORMAT JSON) ${query}`),
+  );
   const nodes = nodesOf(rows[0]!['QUERY PLAN']).filter((n) => typeof n['Node Type'] === 'string');
   return {
     shape: nodes.map((n) =>
@@ -50,7 +54,21 @@ async function explain(tx: Tx, query: SQL) {
     relations: nodes.flatMap((n) =>
       typeof n['Relation Name'] === 'string' ? [n['Relation Name']] : [],
     ),
+    // S15-26a: per-row subplans (`SubPlan N`, `hashed SubPlan N`); InitPlans run once.
+    perRow: nodes.flatMap((n) =>
+      n['Parent Relationship'] === 'SubPlan' ? [String(n['Subplan Name'])] : [],
+    ),
+    // S15-26a: a nested loop rescanned the tenant's conversations per event (7 s in the gate).
+    nestedLoops: nodes.filter((n) => n['Node Type'] === 'Nested Loop').length,
   };
+}
+
+/** EXPLAIN (ANALYZE, BUFFERS) text of `query`, for the run log. */
+async function explainAnalyze(tx: Tx, query: SQL): Promise<string> {
+  const { rows } = await withoutNestedLoops(tx, () =>
+    tx.execute<{ 'QUERY PLAN': string }>(sql`EXPLAIN (ANALYZE, BUFFERS) ${query}`),
+  );
+  return rows.map((r) => r['QUERY PLAN']).join('\n');
 }
 
 describe('response time report over 3,000 conversations (10,000 with RESPONSE_PERF_FULL=1) (serial container benchmark)', () => {
@@ -138,6 +156,10 @@ describe('response time report over 3,000 conversations (10,000 with RESPONSE_PE
           plan.relations.filter((r) => r.startsWith('messages')),
           name,
         ).toEqual([]);
+        // S15-26a: the scope's account set is an InitPlan, never a per-row SubPlan.
+        expect(plan.perRow, name).toEqual([]);
+        // S15-26a: events join conversations by hash or merge join, never a nested loop.
+        expect(plan.nestedLoops, name).toBe(0);
       }
 
       const all = await responseTimeReport(tx, accesses.all!, range, 15);
@@ -158,6 +180,12 @@ describe('response time report over 3,000 conversations (10,000 with RESPONSE_PE
         }
         timings[name] = percentile(times, 0.95);
       }
+      // S15-26a: the slowest scope's actual plan (timings, loops, buffers), always logged.
+      const [slowest] = Object.entries(timings).sort((a, b) => b[1] - a[1])[0]!;
+      console.info(
+        `response time report EXPLAIN (ANALYZE, BUFFERS) of the slowest scope: ${slowest}\n` +
+          (await explainAnalyze(tx, buildResponseTimeReportQuery(accesses[slowest]!, range, 15))),
+      );
       throw new Rollback();
     });
     // Any other error (a failed expectation included) is the real failure: rethrow it.
