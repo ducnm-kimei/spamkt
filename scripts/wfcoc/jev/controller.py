@@ -3,6 +3,7 @@ import copy
 import time
 import uuid
 
+from . import ledger
 from .client import Client, JevError
 from .manifest import EXTERNAL, HASH, SHA, in_scope, jobs, overlaps, validate
 from .routing import policy_hash
@@ -10,8 +11,8 @@ from .state import Conflict, Store
 
 
 class Controller:
-    def __init__(self, root, directory, client=None):
-        self.root, self.directory = root, directory
+    def __init__(self, root, directory, client=None, clock=None):
+        self.root, self.directory, self.clock = root, directory, clock or time.time
         self.client = client or Client()
         self.store = Store(directory)
 
@@ -37,34 +38,32 @@ class Controller:
     def _view(self, state):
         if "manifest" not in state:
             return {**state, "status": "unregistered", "ready": []}
+        state = copy.deepcopy(state)
+        if "cases" in state:
+            state["case"] = ledger.active(state)
         ready = []
         for name, job in state["jobs"].items():
             if job["status"] == "pending" and all(state["jobs"][d]["status"] in ("done", "skipped") for d in job["depends"]):
                 ready.append(name)
-        return {**copy.deepcopy(state), "ready": ready}
+        return {**state, "ready": ready}
 
     def read(self):
         with self.store._lock(False):
             return self._view(self.store._read())
-
-    def _case(self, state, reason, evidence=None):
-        if state.get("case") and not state["case"].get("resolved"):
-            return
-        state["case"] = {"id": uuid.uuid4().hex, "reason": reason, "evidence": evidence or {},
-                         "plan_revision": state["manifest"]["plan_revision"], "delivered": False}
-        state["status"] = "needs_task_decision" if state["manifest"]["kind"] == "task" else "needs_leader_decision"
 
     def choose(self):
         with self.store._lock():
             state = self.store._read()
             if "manifest" not in state:
                 return {"status": "unregistered"}
-            if state.get("case") and not state["case"].get("resolved"):
-                if not state["case"]["delivered"]:
-                    state["case"]["delivered"] = True
-                    state["coordinator_wakes"] += 1
-                    self.store._write(state)
-                return {"status": state["status"], "case_id": state["case"]["id"], "case": state["case"]}
+            now = self.clock()
+            changed = ledger.wake(state, now)
+            if ledger.deliver(state, now) or changed:
+                self.store._write(state)
+            head = ledger.active(state)
+            if head or state.get("escalated"):  # escalation halts automation without another wake
+                return {"status": state["status"], "case_id": head["id"] if head else state["escalated"],
+                        "case": copy.deepcopy(head)}
             m = state["manifest"]
             if m["kind"] == "task" and not m["execution_authorized"]:
                 return {"status": "planning_barrier", "manifest_hash": state["manifest_hash"]}
@@ -94,21 +93,10 @@ class Controller:
                        (state["jobs"][n]["kind"], state["jobs"][n].get("phase", state["jobs"][n].get("task", m["target"]))) for n in ready}
         if not options:
             return {"status": "blocked", "blocked": blocked} if blocked else {"status": "waiting"}
-        try:
-            decision = self.client.choose({"target": m["target"], "plan_revision": m["plan_revision"],
-                                            "ready_jobs": list(options),
-                                            "completed": [n for n, j in state["jobs"].items() if j["status"] in ("done", "skipped")]},
-                                          options, "Choose the next permitted workflow job. Prefer progress on the approved plan. "
-                                          "Do not invent work, skip required checks or reinterpret business requirements.")
-        except JevError:
-            decision = {"source": "fallback", "choice": "ABSTAIN", "usage": None}
+        decision = self._decide(m, state, options, revision)
         with self.store._lock():
             state = self.store._read()
             if state["revision"] != revision:
-                return {"status": "changed"}
-            if decision["choice"] not in options:
-                self._case(state, "Jev abstained or returned an invalid workflow action", decision)
-                self.store._write(state)
                 return {"status": "changed"}
             job = state["jobs"][decision["choice"]]
             run_id = uuid.uuid4().hex
@@ -116,6 +104,41 @@ class Controller:
                        decision=decision, started_at=time.time())
             self.store._write(state)
             return {"status": "launch", "job_id": job["id"], "run_id": run_id, "decision": decision}
+
+    def _decide(self, m, state, options, revision):
+        """One legal action is a rule; Jev error/abstain/invalid takes the first legal action, never a wake."""
+        names = list(options)
+        if len(names) == 1:
+            return {"source": "rule", "choice": names[0], "usage": None}
+        request_id, response, failure = uuid.uuid4().hex, {}, None
+        try:
+            response = self.client.choose({"target": m["target"], "plan_revision": m["plan_revision"],
+                                            "ready_jobs": names,
+                                            "completed": [n for n, j in state["jobs"].items() if j["status"] in ("done", "skipped")]},
+                                          options, "Choose the next permitted workflow job. Prefer progress on the approved plan. "
+                                          "Do not invent work, skip required checks or reinterpret business requirements.")
+            failure = None if response.get("choice") in options else (
+                "abstain" if response.get("choice") == "ABSTAIN" else "invalid")
+        except JevError:
+            failure = "unavailable"
+        # Persisted before the revision check: a raced decision was still billed.
+        ledger.record_request(self.directory, "orchestration", request_id, self.clock(), target=m["target"],
+                              plan_revision=m["plan_revision"], state_revision=revision, options=names,
+                              failure_class=failure, **{k: response.get(k) for k in ("choice", "source", "model", "usage")})
+        if failure:
+            return {"source": "fallback", "choice": names[0], "usage": response.get("usage"),
+                    "failure_class": failure, "request_id": request_id}
+        return {**response, "request_id": request_id}
+
+    def resolve_case(self, case_id, directive, expected_revision, trigger=None):
+        """Coordinator directive (retry|resume|defer|escalate) for the delivered head case, CAS on revision."""
+        with self.store._lock():
+            state = self.store._read()
+            if "manifest" not in state or state["revision"] != expected_revision:
+                raise Conflict("stale or unregistered case decision")
+            ledger.resolve(state, case_id, directive, trigger, self.clock())
+            self.store._write(state)
+            return self._view(state)
 
     def complete(self, job_id, run_id, receipt):
         with self.store._lock():
@@ -133,7 +156,7 @@ class Controller:
             error = self._validate_receipt(state, job, receipt)
             if error:
                 job.update(status="needs_decision", receipt=receipt)
-                self._case(state, error, {"job_id": job_id, "receipt": receipt})
+                ledger.open_case(state, error, {"job_id": job_id, "receipt": receipt}, self.clock())
             else:
                 job.update(status="done", receipt=receipt)
                 if job["kind"] == "ship":
@@ -314,5 +337,6 @@ class Controller:
                             record["attempts"] = state["jobs"].get(name, {}).get("attempts", 0)
             state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status="running", case=None,
                          authorization=None)
+            ledger.supersede(state, self.clock())
             self.store._write(state)
             return self._view(state)
