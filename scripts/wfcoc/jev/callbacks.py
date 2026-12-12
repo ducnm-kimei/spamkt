@@ -210,7 +210,10 @@ class Runner:
                 return {'ownership': 'legacy', 'status': 'needs_leader_decision'}
         result = runtime.tick(wait)
         if result['status'] == 'needs_task_decision':
-            if controller.read()['case']['reason'].startswith('publication authorization required:'):
+            case = controller.read()['case']
+            # Owner-level boundaries (no grant; trial finish) have nothing the paid coordinator could repair.
+            if (case['reason'].startswith('publication authorization required:')
+                    or case.get('evidence', {}).get('receipt', {}).get('boundary') == 'trial_finish_unsupported'):
                 return {'ownership': 'controller', **result}
             from .coordinator import wake, apply_directive
             native = wake(self.root, self.directory, wait)
@@ -246,6 +249,10 @@ class Runner:
         view = controller.read()
         origin = view.get('parent_origin')
         if origin:
+            from . import production
+            registered = production.registered(self.directory)
+            if (production.has_trial(view) or (registered and production.action_of(registered) == production.TRIAL)):
+                raise ValueError('a trial lane cannot report task completion to a production parent')
             gate = view['jobs'][self.target+':task_gate']['receipt']
             Controller(Path(origin['parent_directory']).parents[2], origin['parent_directory']).complete_task(
                 self.target, origin['spawn_run_id'], {'task_gate_passed': True, 'evidence': {

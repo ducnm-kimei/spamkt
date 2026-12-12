@@ -220,10 +220,20 @@ class Controller:
                 return "PR/risk/head evidence is missing"
             if not all(isinstance(f, str) and in_scope(f, phase["allowed_paths"]) for f in receipt["changed_files"]):
                 return "changed files are outside the approved phase scope"
+            mode = receipt.get("publication_mode")
+            if mode in ("production", "trial") and (
+                    receipt.get("branch") != phase["branch"] or not isinstance(receipt.get("repository"), str)
+                    or receipt.get("base_branch") != ("dev" if mode == "production" else receipt.get("base_branch"))
+                    or (mode == "trial" and (receipt.get("base_branch") in ("dev", "main")
+                                             or not SHA.fullmatch(str(receipt.get("trial_base_sha")))))):
+                return "published PR evidence is not bound to the approved repository/branch/base"
         elif kind in ("spec", "review", "risk", "security", "finish"):
             shipped = state["jobs"][job["phase"] + ":ship"].get("receipt", {})
             if receipt.get("reviewed_sha") != shipped.get("head_sha"):
                 return "review or merge used a stale SHA"
+            error = self._publication_error(job, kind, receipt, shipped)
+            if error:
+                return error
             if kind == "finish":
                 if receipt.get("merged") is not True:
                     return "merge not confirmed by the existing gate/helper"
@@ -239,8 +249,35 @@ class Controller:
                     return "spec check did not cover approved acceptance criteria"
                 if kind == "security" and not receipt.get("review_markdown", "").startswith("[security-review " + shipped["head_sha"][:7] + "]"):
                     return "security review lacks the required exact-SHA header"
-        elif kind in ("task_gate", "sprint_gate") and receipt.get("gate_passed") is not True:
-            return "gate outcome not confirmed"
+        elif kind in ("task_gate", "sprint_gate"):
+            if receipt.get("gate_passed") is not True:
+                return "gate outcome not confirmed"
+            if any((j.get("receipt") or {}).get("publication_mode") == "trial" for j in state["jobs"].values()):
+                return "a trial receipt can never satisfy a real task/sprint gate"
+        return None
+
+    @staticmethod
+    def _publication_error(job, kind, receipt, shipped):
+        """Reviewed-publication receipts must be bound to the exact job/run/PR/head/files; trial never finishes."""
+        mode, shipped_mode = receipt.get("publication_mode"), shipped.get("publication_mode")
+        if mode == "trial" and kind == "finish":
+            return "a trial receipt can never complete a real finish"
+        if shipped_mode not in ("production", "trial") and mode not in ("production", "trial"):
+            return None  # legacy / demo flow
+        if mode != shipped_mode:
+            return "evidence publication mode differs from the shipped PR"
+        if kind == "finish":
+            if (receipt.get("pr") != shipped.get("pr") or not SHA.fullmatch(str(receipt.get("merge_commit")))
+                    or receipt.get("changed_files") != sorted(shipped.get("changed_files", []))
+                    or receipt.get("base") != "dev" or receipt.get("repository") != shipped.get("repository")):
+                return "merge evidence is not bound to the shipped PR/files/dev base"
+            return None
+        ev = receipt.get("evidence")
+        if (not isinstance(ev, dict) or ev.get("job_id") != job["id"] or ev.get("run_id") != job.get("run_id")
+                or ev.get("phase") != job.get("phase") or ev.get("kind") != kind or ev.get("pr") != shipped.get("pr")
+                or ev.get("head_sha") != shipped.get("head_sha")
+                or ev.get("files") != sorted(shipped.get("changed_files", []))):
+            return "review evidence is not bound to this job/run/PR/head/files"
         return None
 
     @staticmethod

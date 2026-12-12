@@ -11,6 +11,7 @@ from .artifacts import read_json, write_json
 from .context import reference
 from .controller import Controller
 from .engine import settings
+from . import production
 
 
 class Executor:
@@ -18,6 +19,7 @@ class Executor:
         self.root = Path(root).resolve()
         self.directory = Path(directory).resolve()
         self.controller = Controller(self.root, self.directory)
+        publication_file = publication_file or production.registered(self.directory)
         self.publication_file = Path(publication_file).absolute() if publication_file else None
 
     def publication_permission(self, state, phase):
@@ -38,8 +40,16 @@ class Executor:
         return result, area
 
     def git(self, *args):
-        return subprocess.check_output(['git', '-C', str(self.root), *args], text=True,
-                                       stderr=subprocess.DEVNULL).strip()
+        # Never inherit GIT_DIR/GIT_WORK_TREE/GIT_CONFIG_* or shell startup hooks from the launching process.
+        result = subprocess.run(['git', '-C', str(self.root), *args], text=True, capture_output=True,
+                                env=production.scrubbed_env())
+        if result.returncode:
+            raise ValueError('git ' + ' '.join(args[:2]) + ' failed (exit %d)' % result.returncode)
+        return result.stdout.strip()
+
+    def grant_mode(self):
+        """production | trial | demo | None; an unreadable/unknown grant fails the job instead of falling back."""
+        return production.action_of(self.publication_file) if self.publication_file else None
 
     def preflight(self):
         # Existing workflow helpers change branches and run Docker. Never execute
@@ -69,7 +79,7 @@ class Executor:
         target = manifest['target']
         # Remove caller overrides that could replace trusted helpers, skip checks,
         # change provider/model floors, or route to the main Compose project.
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('COOK2_', 'COOK3_', 'WFC_'))
+        env = {k: v for k, v in production.scrubbed_env().items() if not k.startswith(('COOK2_', 'COOK3_', 'WFC_'))
                and k not in ('TYPESAFE_API_KEY', 'TYPESAFE_API_KEY_FILE')}
         env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=self.root.name.lower(),
                    WFC_JEV_STATE_DIR=str(self.directory))
@@ -110,10 +120,16 @@ class Executor:
             context = read_json(run / 'context.json')
             return {'outcome': 'success', 'head_sha': self.git('rev-parse', 'HEAD'),
                     'verified_light': True, 'changed_files': changed, 'context': context}
-        if kind == 'ship' and self.publication_file:
+        mode = self.grant_mode()
+        reviewed = mode in (production.PRODUCTION, production.TRIAL)
+        if kind in ('ship', 'finish') and reviewed:
+            return (production.ship if kind == 'ship' else production.finish)(self, state, phase, run, self.publication_file)
+        if kind == 'ship' and mode == 'demo':
             from .publication import ship
             return ship(self, state, phase, run, env)
         if kind in ('spec', 'review', 'security', 'risk'):
+            if reviewed:
+                return production.review(self, state, phase, kind, run, job_id, run_id, self.publication_file)
             from .publication import review
             return review(self, state, phase, kind, run, env)
         if kind in ('ship', 'finish'):
@@ -123,11 +139,13 @@ class Executor:
                     ' invokes commit/push/PR or merge; no publication was attempted'}
         if kind in ('task_gate', 'sprint_gate'):
             from .context import digest
+            pinned = production.gate_guard(self, state)  # trial/mixed veto BEFORE the helper marks anything done
             self.call(['bash', 'scripts/workflow-stable/' + kind.replace('_', '-') + '.sh', target], env, run/'gate.log')
             summary = self.directory.parent/('task-gate.json' if kind == 'task_gate' else 'sprint-gate.json')
             facts = read_json(summary)
             if facts.get('ok') is not True or not facts.get('sha'):
                 raise ValueError('gate helper did not produce a green exact-head summary')
+            production.gate_head(self, state, facts['sha'], pinned)
             return {'outcome': 'success', 'gate_passed': True, 'head_sha': facts['sha'],
                     'gate_log_sha256': digest((run/'gate.log').read_bytes())}
         raise ValueError('production job kind not wired: ' + kind + '; semantic check required')

@@ -12,6 +12,7 @@ from jev.engine import SUPPORTED_SCOPES, resolve_run, settings
 from jev.state import Store
 from jev.controller import Controller
 from jev.runtime import Runtime
+from jev import production
 
 
 def emit(value):
@@ -35,10 +36,20 @@ def main():
     status = commands.add_parser("status")
     status.add_argument("--state-dir", required=True)
     status.add_argument("--root", default=".")
-    for name in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake"):
+    for name in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake",
+                 "publication-register", "publication-revoke", "publication-template"):
         command = commands.add_parser(name)
         command.add_argument("--root", required=True)
         command.add_argument("--state-dir", required=True)
+        if name == 'publication-register':
+            command.add_argument('--grant-file', required=True)
+        if name == 'publication-template':
+            command.add_argument('--repository', required=True)
+            command.add_argument('--mode', choices=('production', 'trial'), default='production')
+            command.add_argument('--base-branch')
+            command.add_argument('--base-sha')
+        if name == 'tick':
+            command.add_argument('--publication-file')
         if name == 'register':
             command.add_argument("--manifest", required=True)
         if name == 'patch':
@@ -81,6 +92,13 @@ def main():
     elif args.command == "status":
         state = Store(args.state_dir).read()
         cfg = settings(args.state_dir)
+        registered = production.registered(args.state_dir)
+        registered_mode = None
+        if registered is not None:
+            try:
+                registered_mode = production.action_of(registered)
+            except ValueError:
+                registered_mode = 'unreadable'
         enabled = cfg['mode'] == 'active' and bool(set(cfg['scopes']) & {'phase', 'leader', 'planning_return'}) and 'manifest' in state
         flow = Path(args.state_dir).parent/'flow'
         callbacks = enabled and flow.exists() and flow.read_text().strip() == 'wfcoc'
@@ -88,16 +106,30 @@ def main():
               "workflow": Controller(args.root, args.state_dir).read() if "manifest" in state else None,
               "pending_events": sum(e["status"] == "pending" for e in state["events"].values()),
               "capabilities": {"task_model_assessment": True, "context_rendering": True,
-                               "supervised_writer": True, "publication": False,
+                               "supervised_writer": True, "publication": registered is not None,
                                "explicit_native_wake": True,
                                 "autonomous_callbacks": callbacks, "native_task_resume": enabled,
                                 'runner_callbacks_implemented': True, 'atomic_plan_content_repair': True,
                                 'native_resume_implemented': True, 'scoped_native_disposal': True,
                                 'live_merge_e2e_qualified': False,
-                                'publication_mode': 'explicit_one_demo_pr_only'}})
-    elif args.command in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake"):
+                                # An external owner-private grant is required for any effect; default is deny.
+                                # production = reviewed dev merge via finish.sh; trial = ship+review on one exact
+                                # feature base, finish is a typed boundary and never completes real work.
+                                'publication_mode': 'external_grant_required',
+                                'publication_registered_mode': registered_mode,
+                                'publication_trial_finish': 'unsupported_boundary'}})
+    elif args.command in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake",
+                          "publication-register", "publication-revoke", "publication-template"):
         controller = Controller(args.root, args.state_dir)
-        if args.command == "register":
+        if args.command == "publication-register":
+            emit(production.register(args.root, args.state_dir, args.grant_file, controller.read()))
+        elif args.command == "publication-revoke":
+            emit(production.revoke(args.state_dir))
+        elif args.command == "publication-template":
+            if args.mode == 'trial' and not (args.base_branch and args.base_sha):
+                raise ValueError('a trial template needs --base-branch and --base-sha')
+            emit(production.template(controller.read(), args.repository, args.mode, args.base_branch, args.base_sha))
+        elif args.command == "register":
             emit(controller.register(read_json(args.manifest)))
         elif args.command == "authorize":
             emit(controller.authorize(args.plan_hash))
@@ -121,7 +153,8 @@ def main():
                                              read_json(args.trigger_file) if args.trigger_file else None)
             emit(result)
         elif args.command == "tick":
-            emit(Runtime(args.root, args.state_dir, controller=controller).tick(args.wait))
+            emit(Runtime(args.root, args.state_dir, controller=controller,
+                         publication_file=args.publication_file).tick(args.wait))
         elif args.command == "wake":
             from jev.coordinator import wake
             if not 0 <= args.wait <= 30:
