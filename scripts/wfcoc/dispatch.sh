@@ -130,6 +130,7 @@ run_opencode() { # $1 provider $2 model $3 timeout
   (
     unset TYPESAFE_API_KEY
     export COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider"
+    [ -z "$RECEIPTS" ] || export COOK2_OC_USAGE_JSON=1
     [ -n "$OUT" ] && export WFC_OUT="$OUT" COOK2_OC_ENV_PASS="WFC_OUT ${COOK2_OC_ENV_PASS:-}"
     if [ -n "$key" ]; then export OC_PROVIDER_KEY="$key" COOK2_OC_KEY_ENV=OC_PROVIDER_KEY; fi
     perl -e "alarm $tmo; exec @ARGV" "${WFC_OPENCODE_SH:-$HERE/../workflow-stable/opencode.sh}" \

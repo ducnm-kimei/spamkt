@@ -186,7 +186,7 @@ child=""
 
 summarize() { # $1: exit status of the OpenCode run (or of the signal)
   OC_FALLBACK="${OC_FALLBACK:-}" OC_KEY="${!key_env}" OC_PREV_TOKENS="${prev_tokens:-0}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
-import json, os, sys
+import hashlib, json, math, os, sys
 out, err, provider, model, oc_rc = sys.argv[1:6]
 key = os.environ.get("OC_KEY", "")
 def red(s):
@@ -223,6 +223,17 @@ for line in open(out, errors="replace"):
     elif t == "step_finish":
         steps += 1
         tk = p.get("tokens") if isinstance(p.get("tokens"), dict) else {}
+        if os.environ.get("COOK2_OC_USAGE_JSON") == "1" and isinstance(p.get("id"), str) and p["id"]:
+            # Export only native accounting fields, never arbitrary event payloads.
+            # Hash IDs so telemetry carries no raw session identifiers or prose.
+            identity = json.dumps([provider, sid, p["id"]]).encode()
+            def number(v):
+                return v if type(v) in (int, float) and math.isfinite(v) and v >= 0 else None
+            cache = tk.get("cache") if isinstance(tk.get("cache"), dict) else {}
+            safe = {"id": hashlib.sha256(identity).hexdigest(), "cost": number(p.get("cost")),
+                    "tokens": {k: number(tk.get(k)) for k in ("input", "output", "reasoning", "total")}}
+            safe["tokens"]["cache"] = {k: number(cache.get(k)) for k in ("read", "write")}
+            print(json.dumps({"type": "step_finish", "part": safe}, allow_nan=False))
         try:
             total = tk.get("total")
             if total is None:   # OpenCode 2.x reports the parts only

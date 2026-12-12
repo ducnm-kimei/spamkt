@@ -7,8 +7,10 @@ autonomous Jev orchestration.
 ## Available now
 
 - Opt-in immutable dispatcher receipts; Claude usage and deduplicated OpenCode
-  JSON-step normalization. The current text wrapper exposes only a total to
-  dispatch: missing components remain `null`, not zero.
+  native step usage through the real wrapper. With receipts enabled, the wrapper
+  exports only hashed step IDs, numeric usage and cost, excluding other event
+  payloads. Legacy steps without IDs retain total-only reporting; missing
+  components remain `null`, not zero. Ordinary wrapper output remains unchanged.
 - Atomic process-locked events/decisions, revision checks and per-event ack.
 - Standalone phase context rendering: approved prompt/input hashes, path checks,
   a 9 KiB payload limit and no invented missing instructions.
