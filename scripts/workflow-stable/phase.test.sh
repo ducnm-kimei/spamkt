@@ -29,6 +29,7 @@ mkdir -p "$T/bin" .cook2/S9/S9-01
 cat > "$T/bin/claude" <<'C'
 #!/usr/bin/env bash
 n=$(ls "$FAKE_DIR" | wc -l); printf '%s\n' "$*" > "$FAKE_DIR/call-$((n + 1))"; echo claude >> "$FAKE_LOG"
+[ -z "${TYPESAFE_API_KEY:-}" ] || { echo 'Jev credential reached a code worker' >&2; exit 19; }
 [ -n "${FAKE_CLAUDE_FAIL:-}" ] && exit "$FAKE_CLAUDE_FAIL"
 echo "change $RANDOM" >> impl.txt
 echo '{"result":"done: impl.txt","usage":{"input_tokens":11,"cache_read_input_tokens":22,"output_tokens":33},"total_cost_usd":0.5,"num_turns":3}'
@@ -40,6 +41,7 @@ C
 chmod +x "$T/bin/claude" "$T/bin/codex"
 mkdir -p "$T/calls"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/calls.log" FAKE_DIR="$T/calls" COOK2_SPRINT=S9 COMPOSE_PROJECT_NAME=cook3-phase-test
+export TYPESAFE_API_KEY=not-for-code-workers
 unset COOK2_IMPLEMENTER COOK2_OC_MODEL COOK2_OC_PROVIDER COOK2_OC_PROVIDERS COOK2_OC_ENV COOK2_OC_SCRIPT COOK2_AUTO_FIX COOK3_COMPLEXITY COOK3_RISK COOK3_MODEL COOK3_EFFORT COOK3_BUDGET_USD COOK2_RESUME COOK2_RESUME_KIND   # a runner's or lane's own environment must not change what these tests prove
 # The tests below prove the opt-in per-phase check (COOK2_PHASE_VERIFY=1); the default (no check) is tested at the end.
 export COOK2_PHASE_VERIFY=1
@@ -75,6 +77,7 @@ git checkout -q -- . 2>/dev/null; git clean -qfd -e .cook2 >/dev/null; git switc
 cat > "$T/bin/oc.sh" <<'O'
 #!/usr/bin/env bash
 echo "oc $* model=$COOK2_OC_MODEL provider=${COOK2_OC_PROVIDER:-} key=${THIRDPARTY_API_KEY:+set} keyenv=${COOK2_OC_KEY_ENV:-} pkey=${OC_PROVIDER_KEY:-}" >> "$FAKE_LOG"; echo "change" >> impl.txt
+[ -z "${TYPESAFE_API_KEY:-}" ] || { echo 'Jev credential reached OpenCode wrapper' >&2; exit 19; }
 echo "session id: ses_abcdefgh12"; echo "tokens used"; echo 4321
 O
 chmod +x "$T/bin/oc.sh"; echo "THIRDPARTY_API_KEY=k-test" > "$T/oc.env"

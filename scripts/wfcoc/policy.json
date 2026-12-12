@@ -4,6 +4,15 @@
     "claude": "claude",
     "opencode-go": "opencode"
   },
+  "jev_profiles": {
+    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"]]},
+    "go_glm53": {"provider": "opencode-go", "model": "glm-5.3", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"]]},
+    "openai_sol": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code"], "enabled": false, "readiness": "provider/auth isolation and qualification required"},
+    "xingchi_sol_reserve": {"provider": "xingchi", "model": "gpt-6.1-sol", "roles": ["code"], "enabled": false, "reserve_only": true, "readiness": "confirmed exhaustion ledger and isolated provider path required"},
+    "claude_haiku55": {"provider": "claude", "model": "haiku", "roles": ["brainstorm", "plan"], "enabled": false, "readiness": "narrow non-code qualification required"},
+    "claude_sonnet55": {"provider": "claude", "model": "sonnet", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"]]},
+    "claude_opus55": {"provider": "claude", "model": "opus", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"]]}
+  },
   "code_escalate_opus_from_fix_round": 2,
   "code_risk_opus_at": null,
   "area_globs": {

@@ -27,7 +27,8 @@
 #     (status, diff, log, show) and git WRITES fail (phase.sh and ship.sh commit and push outside the sandbox). Never make the git
 #     dir or objects writable here: a run could forge a blob of origin/dev:scripts/cook-merge-check.sh that merge-pr.sh then runs
 #     outside the sandbox, or repoint commondir so git executes a config command (security review of PR #1263);
-#   - $HOME is an empty tmpfs; only the node install (~/.nvm, read-only), OpenCode's config (read-only) and a data
+#   - $HOME is an empty tmpfs; only the node install (~/.nvm, read-only), the resolved CLI executable (read-only),
+#     OpenCode's config (read-only) and a data
 #     directory of its own for workflow-stable (~/.local/share/opencode-workflow-stable, read-write, shown to OpenCode as its data dir, so
 #     a run cannot plant anything in the owner's own OpenCode snapshots) are mounted: no ~/.ssh, ~/.config/gh,
 #     ~/.claude*. Other worktrees and .env files stay readable (read-only) and the network stays open: accepted;
@@ -74,6 +75,7 @@ if [ "${1:-}" = --check ]; then
 fi
 
 command -v opencode >/dev/null 2>&1 || refuse "opencode is not on PATH (npm install -g opencode-ai)"
+oc_binary=$(realpath "$(command -v opencode)") || refuse "cannot resolve the opencode executable"
 command -v python3 >/dev/null 2>&1 || refuse "python3 is required"
 providers=${COOK2_OC_PROVIDER:-${COOK2_OC_PROVIDERS:-openai xingchi}}
 hold_dir=${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}
@@ -160,6 +162,9 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
       --bind "$workdir" "$workdir")
   [ -d "$HOME/.nvm" ] && bw+=(--ro-bind "$HOME/.nvm" "$HOME/.nvm")
   [ -d "$HOME/.opencode" ] && bw+=(--ro-bind "$HOME/.opencode" "$HOME/.opencode")
+  # HOME is hidden above. A .local/bin symlink may resolve to .local/lib;
+  # expose only that executable, not the owner's whole bin/lib or home tree.
+  bw+=(--ro-bind "$oc_binary" "$oc_binary")
   [ -d "$HOME/.config/opencode" ] && bw+=(--ro-bind "$HOME/.config/opencode" "$HOME/.config/opencode")
   bw+=(--bind "$datadir" "$HOME/.local/share/opencode")
   # .git is a FILE in a worktree (gitdir: …): bind whatever exists, so it cannot be repointed to a planted git dir.
@@ -285,7 +290,7 @@ failure_kind() {
 # runs in this process (inside the sandbox) and has no --standalone. 2.x: no --dir (the cwd is the project), and --standalone keeps
 # the work in this process tree instead of the owner's shared background service. Never --attach: that runs the tools in the
 # owner's server, outside the sandbox. The version is read once, outside the sandbox; anything not 1.x is treated as 2.x.
-oc_major=$(opencode --version 2>/dev/null | grep -oE '^[0-9]+' | head -1)
+oc_major=$("$oc_binary" --version 2>/dev/null | grep -oE '^[0-9]+' | head -1)
 if [ "${oc_major:-2}" = 1 ]; then run_where=(--dir "$workdir"); else run_where=(--standalone); fi
 # Between two attempts a signal is remembered, not dropped: phase.sh's time limit (perl alarm) fires only once.
 pend=""
@@ -298,7 +303,7 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   # where the run happens: --dir <worktree> on 1.x, --standalone on 2.x (see run_where above)
   run=(run "${run_where[@]}" --format json --auto -m "$provider/$model")
   if [ -n "$session" ]; then run+=(--session "$session"); elif [ "$last" = 1 ]; then run+=(--continue); fi
-  cmd=("${pre[@]}" opencode "${run[@]}" "$prompt")
+  cmd=("${pre[@]}" "$oc_binary" "${run[@]}" "$prompt")
   trap 'on_signal 124 142' ALRM
   trap 'on_signal 143 143' TERM
   trap 'on_signal 130 130' INT

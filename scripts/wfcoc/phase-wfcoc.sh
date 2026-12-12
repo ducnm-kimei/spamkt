@@ -78,12 +78,16 @@ if [ "$WFC_PRINT_BASE" = 1 ]; then
   echo "$BASE"
   exit 0
 fi
-if [ "${WFC_PLAN:-0}" = 1 ]; then
-  exec "$PY" "$HERE/router.py" order --role code --complexity "$CX" --area "$AREA" --risk "$RISK" --fix-round "$FIX"
-fi
-
-RES=$("$PY" "$HERE/router.py" resolve --role code --complexity "$CX" --area "$AREA" --risk "$RISK" --fix-round "$FIX") || exit $?
-ORDER=$("$PY" "$HERE/router.py" order --role code --complexity "$CX" --area "$AREA" --risk "$RISK" --fix-round "$FIX") || exit $?
+RARGS=(--role code --complexity "$CX" --area "$AREA" --risk "$RISK" --fix-round "$FIX" --task "$TASK"
+       --state-dir "${WFC_JEV_STATE_DIR:-$W/jev}")
+[ -z "${WFC_JEV_ASSESSMENT:-}" ] || RARGS+=(--assessment "$WFC_JEV_ASSESSMENT")
+[ -z "${WFC_JEV_SCOPE_HASH:-}" ] || RARGS+=(--scope-hash "$WFC_JEV_SCOPE_HASH")
+JEV_BRIEF=${WFC_JEV_TASK_BRIEF:-$W/jev/task-brief.json}
+[ ! -r "$JEV_BRIEF" ] || RARGS+=(--task-brief "$JEV_BRIEF")
+[ "${WFC_PLAN:-0}" != 1 ] || RARGS+=(--no-assess true)
+RES=$("$PY" "$HERE/jev-cli.py" resolve "${RARGS[@]}") || exit $?
+ORDER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); [print(x["provider"],x["backend"],x["model"]) for x in [r]+r.get("fallback",[])]') || exit $?
+if [ "${WFC_PLAN:-0}" = 1 ]; then printf '%s\n' "$ORDER"; exit 0; fi
 NEVER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("never_downgrade") else 0)')
 
 fields() { # $1 provider $2 model -> "effort budget timeout"

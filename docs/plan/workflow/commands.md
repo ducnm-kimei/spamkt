@@ -1,5 +1,13 @@
 # Lệnh phát triển và luật luồng tự động (chi tiết)
 
+## Jev cho wfcoc — nền tảng, mặc định tắt
+
+`make wfcoc-jev-test`: kiểm state/context/API/routing bằng model/CLI giả, không gọi trả phí. `make wfcoc-jev-config T=<task> MODE=off|shadow|active [SCOPES=model,code_model] [PROFILES=...]` ghi cấu hình **trong worktree đang gọi**; `make wfcoc-jev-status T=<task>` xem năng lực/cấu hình, không gọi API. Các test này dùng host Python theo ngoại lệ helper của `make wfcoc-test`.
+
+Hiện chỉ chọn model được nối vào dispatch/phase wrapper; chưa có tự điều phối callback hoặc giữ/resume native task session. Cấu hình chưa tự truyền sang lane đang chạy. Đọc `scripts/wfcoc/jev/README.md` trước shadow/active; key `TYPESAFE_API_KEY` ở ngoài brief/artifact. OpenAI SOL, xingchi reserve và Haiku mở rộng vẫn khóa chờ tích hợp/đánh giá.
+
+## Lệnh phát triển hiện có
+
 Chuyển nguyên văn từ mục "Lệnh phát triển" của `CLAUDE.md` ngày 10/12/2026, để mọi phiên Claude (kể cả agent con, `claude -p`) không phải nạp khoảng 8k token này mỗi lần mở. `CLAUDE.md` giữ bản tóm tắt và trỏ về đây; khi hai nơi lệch nhau, file này là bản đầy đủ. Sửa lệnh hay luật thì sửa ở đây, rồi cập nhật tóm tắt trong `CLAUDE.md` nếu ý chính đổi.
 
 Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần Docker; không cài Node/Postgres trên host để chạy app. Stack dev do task S0-01 dựng; trước đó các lệnh dưới đây chưa chạy được.

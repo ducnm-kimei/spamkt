@@ -133,4 +133,20 @@ check "opencode-go with only the xingchi key is refused (78), opencode never sta
 gk=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=opencode-go COOK2_OC_KEY_ENV=OC_PROVIDER_KEY OC_PROVIDER_KEY=k-go-key \
   bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); gkrc=$?
 check "opencode-go with its own key variable: the key is configured for opencode-go, never printed" '[ "$gkrc" = 0 ] && grep -qF "\"opencode-go\":{\"options\":{\"apiKey\":\"{env:OC_PROVIDER_KEY}\"" <<<"$gk" && ! grep -q k-go-key <<<"$gk"'
+# Real installations can resolve under HOME/.local/lib while HOME is a tmpfs.
+# Only the executable may be exposed, not its private sibling or all of HOME.
+HCLI=$(mktemp -d "$HOME/.ws-oc-cli-test.XXXXXX")
+trap 'rm -rf "$T" "$HCLI"' EXIT
+printf 'private sibling\n' > "$HCLI/private.txt"
+cat > "$HCLI/opencode" <<'F'
+#!/usr/bin/env bash
+[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }
+[ -e "$(dirname "$0")/private.txt" ] && echo HOME_PRIVATE_EXPOSED || echo HOME_PRIVATE_HIDDEN
+echo '{"type":"step_finish","sessionID":"ses_home1234567","part":{"tokens":{"total":1}}}'
+F
+chmod +x "$HCLI/opencode"
+home_run=$(PATH="$HCLI:$PATH" COOK2_OC_NOSANDBOX=0 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=p \
+  COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-home-test bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); home_rc=$?
+check "HOME-installed executable runs inside sandbox without exposing its private sibling" \
+  '[ "$home_rc" = 0 ] && grep -q HOME_PRIVATE_HIDDEN <<<"$home_run" && ! grep -q HOME_PRIVATE_EXPOSED <<<"$home_run"'
 [ "$fails" = 0 ] && echo "opencode.test.sh: all ok" || { echo "opencode.test.sh: $fails failed"; echo "$out" | tail -15; exit 1; }

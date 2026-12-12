@@ -519,6 +519,19 @@ wfcoc-test: ## Tests of the wfcoc router, dispatcher and code wrapper (host pyth
 	@bash scripts/wfcoc/test_dispatch.sh
 	@bash scripts/wfcoc/test_phase_wfcoc.sh
 
+.PHONY: wfcoc-jev-test wfcoc-jev-config wfcoc-jev-status
+
+wfcoc-jev-test: ## Jev state/context/API/model-routing tests (host helpers, fake external models only)
+	@python3 -m unittest discover -s scripts/wfcoc -p 'test_jev*.py'
+
+wfcoc-jev-config: ## Configure Jev in this target worktree: T=S6-11 MODE=off|shadow|active [SCOPES=model,code_model]
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
+	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)")
+
+wfcoc-jev-status: ## Show target-local Jev capabilities/configuration; does not call an external model
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev-status T=S6-11" && exit 1)
+	@python3 scripts/wfcoc/jev-cli.py status --state-dir ".cook2/$(T)/jev"
+
 workflow-stable-ocfull: ## workflow-stable-bg with OpenCode in EVERY role (models by role, models.json "opencode": DeepSeek Flash orchestrates and does sonnet-tier work, GLM 5.3 brainstorms, plans and reviews R3) (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
 	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(OC_MODEL),COOK2_OC_MODEL="$(OC_MODEL)" COOK2_OC_PROVIDER="$(or $(OC_PROVIDER),opencode-go)") $(MAKE) --no-print-directory workflow-stable-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))

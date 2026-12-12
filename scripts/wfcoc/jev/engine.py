@@ -1,0 +1,108 @@
+"""Opt-in, task-scoped model assessment boundary shared by dispatch and writer hooks."""
+import json
+import os
+from pathlib import Path
+import re
+import time
+import uuid
+
+import router
+from .artifacts import read_json, write_json
+from .client import Client, JevError
+from .routing import eligible, policy_hash
+from .state import Store
+
+SUPPORTED_SCOPES = {"model", "code_model"}
+
+
+def settings(directory):
+    file = Path(directory) / "config.json" if directory else None
+    cfg = read_json(file) if file and file.exists() else {"schema_version": 1, "mode": "off", "scopes": []}
+    if not isinstance(cfg, dict):
+        raise ValueError("Jev config must be an object")
+    mode = os.environ.get("WFC_JEV_MODE", cfg.get("mode", "off"))
+    scopes = cfg.get("scopes", [])
+    if (cfg.get("schema_version") != 1 or mode not in ("off", "shadow", "active")
+            or not isinstance(scopes, list) or not set(scopes) <= SUPPORTED_SCOPES):
+        raise ValueError("invalid Jev config or scope not implemented yet")
+    return {**cfg, "mode": mode}
+
+
+def resolve_run(policy, opts, client_factory=None):
+    base_opts = {k: v for k, v in opts.items() if k != "assessment"}
+    baseline = router.resolve(policy, base_opts, jev_mode="off")
+    directory = opts.get("state_dir") or os.environ.get("WFC_JEV_STATE_DIR")
+    cfg = settings(directory)
+    mode, role = cfg["mode"], opts["role"]
+    if mode == "off" or role not in ("brainstorm", "plan", "code") or baseline["never_downgrade"]:
+        return baseline
+    if opts.get("assessment"):
+        return router.resolve(policy, opts, jev_mode=mode)
+    scope = "code_model" if role == "code" else "model"
+    if (scope not in cfg["scopes"]
+            or os.environ.get("WFC_PROVIDER") or os.environ.get("WFC_MODEL")):
+        return baseline
+    brief_path = opts.get("task_brief") or os.environ.get("WFC_JEV_TASK_BRIEF")
+    task = opts.get("task")
+    if not directory or not brief_path or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", task or ""):
+        return {**baseline, "jev": {"status": "fallback", "reason": "task brief/state identity unavailable"}}
+    choices = eligible(policy, role, opts.get("complexity"), int(opts.get("fix_round") or 0))
+    qualified = cfg.get("profiles", list(choices))
+    if not isinstance(qualified, list) or any(p not in policy["jev_profiles"] for p in qualified):
+        raise ValueError("unknown qualified profile")
+    choices = {k: v for k, v in choices.items() if k in qualified}
+    if not choices:
+        return {**baseline, "jev": {"status": "fallback", "reason": "no qualified profile"}}
+    brief = read_json(brief_path)
+    if not isinstance(brief, dict) or brief.get("task_id") != task:
+        raise ValueError("brief does not belong to this task")
+    scope_hash = policy_hash(brief)
+    suitability = {k: opts.get(k) for k in ("complexity", "risk", "area")}
+    identity = policy_hash({"task": task, "stage": role, "scope": scope_hash,
+                            "policy": policy_hash(policy), "mode": mode, "choices": sorted(choices),
+                            "suitability": suitability})
+    path = Path(directory) / "assessments" / (identity + ".json")
+    with Store(Path(directory) / "assessment-locks" / identity)._lock():
+        cached = path.exists()
+        if not cached and opts.get("no_assess"):
+            return baseline
+        request_id = uuid.uuid4().hex
+        try:
+            if cached:
+                record = read_json(path)
+                if (record.get("scope_hash") != scope_hash or record.get("policy_hash") != policy_hash(policy)
+                        or record.get("task_id") != task or record.get("stage") != role
+                        or record.get("mode") != mode or record.get("profile_id") not in choices):
+                    raise ValueError("invalid cached assessment")
+            else:
+                client = client_factory() if client_factory else Client(model=os.environ.get("WFC_JEV_MODEL", "jev-latest"))
+                response = client.choose({"task": brief, "stage": role, "complexity": opts.get("complexity"),
+                                          "risk": opts.get("risk"), "area": opts.get("area")},
+                                         {k: json.dumps(v, sort_keys=True) for k, v in choices.items()},
+                                         "Assess this task's actual scope, novelty, dependencies and reasoning needs. "
+                                         "Choose a sufficient permitted model; minimize accepted-work cost including rework. "
+                                         "Do not always choose the cheapest model. Abstain if evidence is insufficient.")
+                write_json(Path(directory) / "requests" / (request_id + ".json"),
+                           {"schema_version": 1, "task_id": task, "stage": role,
+                            "scope_hash": scope_hash, "mode": mode, "response": response,
+                            "created_at": time.time()})
+                if response["choice"] == "ABSTAIN":
+                    return {**baseline, "jev": {"status": "fallback", "reason": "abstained", "request_id": request_id}}
+                if response["choice"] not in choices:
+                    raise JevError("profile is not eligible")
+                record = {"schema_version": 1, "task_id": task, "stage": role, "mode": mode,
+                          "policy_hash": policy_hash(policy), "scope_hash": scope_hash,
+                          "profile_id": response["choice"], "request_id": request_id,
+                          "suitability": suitability}
+                write_json(path, record)
+        except JevError:
+            write_json(Path(directory) / "requests" / (request_id + ".json"),
+                       {"schema_version": 1, "task_id": task, "stage": role, "mode": mode,
+                        "scope_hash": scope_hash, "failure_class": "unavailable", "usage": None,
+                        "created_at": time.time()})
+            return {**baseline, "jev": {"status": "fallback", "reason": "Jev unavailable or invalid"}}
+    result = baseline
+    if mode == "active":
+        result = router.resolve(policy, {**opts, "assessment": str(path), "scope_hash": scope_hash}, jev_mode=mode)
+    return {**result, "jev": {"status": mode, "cache_hit": cached, "assessment": str(path),
+                              "profile_id": record["profile_id"], "request_id": record["request_id"]}}

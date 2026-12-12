@@ -1,5 +1,7 @@
 # wfcoc: điều phối rẻ, model theo vai
 
+> **Jev đang triển khai, mặc định off:** đã có receipt/state/context và task-model assessment trong dispatcher/phase wrapper. Hướng dẫn: `scripts/wfcoc/jev/README.md`; lệnh `make wfcoc-jev-test|wfcoc-jev-config|wfcoc-jev-status`. Chưa bật callback tự động hoặc thay cơ chế handoff/resume task. Policy/bảng dưới là baseline khi Jev off.
+
 Trạng thái: chủ dự án chốt 12/12/2026 · biến thể của `workflow-stable` · thứ tự ưu tiên như `CLAUDE.md` (bất biến > skill dự án > ADR > tài liệu này). Quy trình từng bước: `.claude/skills/wfcoc/SKILL.md` + `.claude/skills/workflow-stable/SKILL.md` (phần dùng chung).
 
 ## 1. Ý tưởng
