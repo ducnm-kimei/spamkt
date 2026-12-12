@@ -317,6 +317,84 @@ describe('profile IPC', () => {
   });
 });
 
+describe('contacts IPC (S15-15c)', () => {
+  const request = { type: 'contacts_sync', ...SCOPE, requestId: REQ };
+  const snapshot = {
+    users: [
+      { kind: 'user', externalId: 'u1', displayName: 'Lan', globalId: 'G1', isFriend: true },
+      { kind: 'user', externalId: 'u2', displayName: null, globalId: null, isFriend: false },
+    ],
+    groups: [{ kind: 'group', externalId: 'g1', displayName: null, memberCount: 3 }],
+    usersComplete: true,
+    groupsComplete: false,
+    dropped: 1,
+  };
+  const result = { type: 'contacts_result', ...SCOPE, requestId: REQ };
+  const ok = { ...result, result: { ok: true, snapshot } };
+  it('validates both directions: scope, strict snapshot, failure codes', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(ok, SCOPE)).toEqual(ok);
+    for (const code of ['not_connected', 'busy', 'contacts_failed']) {
+      const failed = { ...result, result: { ok: false, code } };
+      expect(parseChildMessage(failed, SCOPE)).toEqual(failed);
+    }
+    expect(ipcError(() => parseSupervisorMessage({ ...request, tenantId: T2 }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    const invalid = [
+      { ...result, result: { ok: false, code: 'timeout' } },
+      { ...result, result: { ok: false, code: 'busy', detail: '+84912345678' } },
+      { ...ok, result: { ok: true, snapshot: { ...snapshot, dropped: -1 } } },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phone: '+84912345678' }] },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], externalId: 'a b' }] },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, groups: Array(2001).fill(snapshot.groups[0]) },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: Array(10_001).fill(snapshot.users[0]) },
+        },
+      },
+    ];
+    for (const message of invalid)
+      expect(ipcError(() => parseChildMessage(message, SCOPE), ['+84912345678']).code).toBe(
+        'IPC_INVALID',
+      );
+  });
+  it('correlates a contacts result only with a contacts request', async () => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'contacts_result' }, 10_000, REQ);
+    const profile = parseChildMessage(
+      { type: 'profile_result', ...SCOPE, requestId: REQ, reply: { status: 'missing' } },
+      SCOPE,
+    );
+    if (profile.type !== 'profile_result') throw new Error('expected profile_result');
+    expect(ipcError(() => pending.settle(profile)).code).toBe('IPC_UNCORRELATED');
+    const parsed = parseChildMessage(ok, SCOPE);
+    if (parsed.type !== 'contacts_result') throw new Error('expected contacts_result');
+    expect(pending.settle(parsed)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(ok);
+  });
+});
+
 describe('quota messages', () => {
   const start = (quota: unknown) => ({
     type: 'start',

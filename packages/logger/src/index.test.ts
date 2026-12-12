@@ -420,6 +420,33 @@ describe('@spamkt/logger', () => {
     }
   });
 
+  it('service constants allow booleans and a validated fallback rule', () => {
+    const out = capture();
+    const spec = {
+      service: 'svc',
+      messages: ['synced'],
+      fields: {
+        complete: { oneOf: [true, false] },
+        code: { oneOf: ['not_connected'], fallback: 'code' },
+      },
+    } as const;
+    const log = createLogger('info', out, spec);
+    log.info('synced', { complete: false, code: 'not_connected' });
+    log.info('synced', { complete: true, code: 'DB_FAILED' });
+    log.info('synced', { complete: 'phone', code: '+84912345678' } as never);
+    const lines = out.lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines[0]).toMatchObject({ complete: false, code: 'not_connected' });
+    expect(lines[1]).toMatchObject({ complete: true, code: 'DB_FAILED' });
+    expect(lines[2]).toMatchObject({ droppedFields: 2 });
+    expect(out.lines.join('')).not.toContain('+84912345678');
+    expect(() =>
+      createLogger('info', capture(), {
+        ...spec,
+        fields: { code: { oneOf: [], fallback: 'constructor' } },
+      } as never),
+    ).toThrow('invalid field spec');
+  });
+
   it('a service spec accepts only own rule names and well-formed shapes', () => {
     const spec = (field: unknown) =>
       ({ service: 'svc', messages: [], fields: { state: field as FieldSpec } }) as const;

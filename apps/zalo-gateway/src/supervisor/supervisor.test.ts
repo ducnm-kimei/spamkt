@@ -24,6 +24,7 @@ import {
   RESTART_MAX_MS,
   SEND_RESULT_MS,
   PROFILE_RESULT_MS,
+  CONTACTS_RESULT_MS,
   type SessionChild,
   STOP_FLUSH_MS,
   STOP_KILL_MS,
@@ -230,6 +231,78 @@ describe('Supervisor profile()', () => {
       reply: { status: 'missing' },
     });
     await expect(pending).resolves.toEqual({ status: 'missing' });
+  });
+});
+
+describe('Supervisor contacts()', () => {
+  it('routes the request to its tenant/account, correlates the reply and never logs contacts', async () => {
+    const s = setup(),
+      { a, b } = await started(s);
+    const pending = s.supervisor.contacts(A);
+    const [request] = a.of('contacts_sync');
+    expect(request).toMatchObject({ type: 'contacts_sync', ...A });
+    expect(b.of('contacts_sync')).toEqual([]);
+    const result = {
+      ok: true,
+      snapshot: {
+        users: [
+          {
+            kind: 'user',
+            externalId: 'PRIVATE-UID',
+            displayName: 'Private Name',
+            globalId: 'PRIVATE-GLOBAL',
+            isFriend: true,
+          },
+        ],
+        groups: [],
+        usersComplete: true,
+        groupsComplete: true,
+        dropped: 0,
+      },
+    };
+    a.emit('message', { type: 'contacts_result', ...A, requestId: REQ_1, result });
+    expect(s.logs().map((l) => l.code)).toContain('IPC_UNCORRELATED');
+    a.emit('message', { type: 'contacts_result', ...A, requestId: request!.requestId, result });
+    await expect(pending).resolves.toEqual(result);
+    await expect(s.supervisor.contacts({ ...A, tenantId: B.channelAccountId })).resolves.toEqual({
+      ok: false,
+      code: 'not_connected',
+    });
+    for (const secret of ['PRIVATE-UID', 'PRIVATE-GLOBAL', 'Private Name'])
+      expect(s.lines.join('')).not.toContain(secret);
+  });
+
+  it('releases contact waits after delivery failure, timeout and child exit', async () => {
+    const s = setup();
+    await expect(s.supervisor.contacts(A)).resolves.toEqual({ ok: false, code: 'not_connected' });
+    const { a } = await started(s);
+    a.throwSend = true;
+    await expect(s.supervisor.contacts(A)).resolves.toEqual({ ok: false, code: 'contacts_failed' });
+    a.throwSend = false;
+    const timed = s.supervisor.contacts(A);
+    await s.advance(CONTACTS_RESULT_MS);
+    await expect(timed).resolves.toEqual({ ok: false, code: 'contacts_failed' });
+    const exited = s.supervisor.contacts(A);
+    a.exit(CHILD_EXIT.restart, true);
+    await expect(exited).resolves.toEqual({ ok: false, code: 'contacts_failed' });
+  });
+
+  it('calls connection hooks on reconnect transitions and stop hooks when the child ends', async () => {
+    const onConnected = vi.fn(),
+      onStopped = vi.fn();
+    const s = setup({ onConnected, onStopped }),
+      { a } = await started(s);
+    status(a, A, 'connected', 'login');
+    status(a, A, 'connected', 'probe');
+    status(a, A, 'disconnected', 'network');
+    status(a, A, 'connected', 'reconnected');
+    await flush();
+    expect(onConnected.mock.calls).toEqual([[A], [A]]);
+    a.exit(CHILD_EXIT.restart);
+    status(a, A, 'connected', 'late');
+    await flush();
+    expect(onStopped.mock.calls).toEqual([[A]]);
+    expect(onConnected).toHaveBeenCalledTimes(2);
   });
 });
 

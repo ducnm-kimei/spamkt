@@ -21,6 +21,7 @@ import {
 } from '../config.js';
 import { createGatewayDb, type GatewayDb } from '../db/gateway-db.js';
 import { DbCredentialStore } from '../session/db-credentials.js';
+import { ContactSync } from './contact-sync.js';
 import { systemScheduler } from '../session/lifecycle.js';
 import { GATEWAY_LOG, createGatewayLogger } from '../logger.js';
 import { fileKeyProvider } from '../session/credential-key.js';
@@ -98,6 +99,15 @@ export function createSupervisor(
   let profileServer: ProfileServer | undefined;
   let statuses: StatusStream | undefined; // the supervisor's own statuses for the core (S2-21a)
   let running: string[] = []; // the last listing's running accounts, for a send server built later
+  const contactSync = db
+    ? new ContactSync({
+        db,
+        log,
+        timers: o.scheduler,
+        now: o.wallNow,
+        request: (scope) => supervisor.contacts(scope),
+      })
+    : null;
   const requireQr = () => {
     if (!qr) throw new Error('QR_UNAVAILABLE');
     return qr;
@@ -129,6 +139,14 @@ export function createSupervisor(
             return statuses.write(account, status);
           }
         : undefined),
+    onConnected: (s) => {
+      void contactSync?.onConnected(s);
+      return o.onConnected?.(s);
+    },
+    onStopped: (s) => {
+      contactSync?.onStopped(s);
+      return o.onStopped?.(s);
+    },
     log,
   });
   if (!db) return supervisor; // env-account (dev) mode: no Redis command path, so no send server
@@ -218,6 +236,7 @@ export function createSupervisor(
       return (stopped ??= (async () => {
         stopping = true;
         scheduler.clearTimeout(timer);
+        const contactsStopped = contactSync?.stop(); // timers off; a running sync settles below
         await connecting;
         await commands?.close();
         await sendServer?.close(); // no new send reaches a child once the supervisor stops
@@ -225,6 +244,7 @@ export function createSupervisor(
         const result = await supervisor.stop();
         redis?.disconnect();
         await pending;
+        await contactsStopped; // its last writes before the pool closes
         await db.close();
         return result;
       })());
@@ -233,5 +253,6 @@ export function createSupervisor(
     view: supervisor.view.bind(supervisor),
     send: supervisor.send.bind(supervisor),
     profile: supervisor.profile.bind(supervisor),
+    contacts: supervisor.contacts.bind(supervisor),
   };
 }

@@ -1,0 +1,332 @@
+// S15-15c: the scheduled contact sync with a fake DB, a fake supervisor request and a fake clock.
+import { describe, expect, it } from 'vitest';
+import type { ContactGroup, ContactSnapshot, ContactUser } from '../channel/contacts.js';
+import type { ContactsResult } from '../session/ipc.js';
+import { ContactSync, type ContactQueries } from './contact-sync.js';
+
+const TENANT = '0199c000-0000-7000-8000-000000000001';
+const ACCOUNT = '0199c000-0000-7000-8000-0000000000a1';
+const SCOPE = { tenantId: TENANT, channelAccountId: ACCOUNT };
+const T0 = Date.UTC(2026, 11, 12, 3, 0, 0);
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const PRIVATE_NAME = 'Chị Lan Spa';
+const PRIVATE_GLOBAL = 'PRIVATEGLOBAL99';
+
+const user = (i: number): ContactUser => ({
+  kind: 'user',
+  externalId: `9${String(i).padStart(18, '0')}`,
+  displayName: PRIVATE_NAME,
+  globalId: `${PRIVATE_GLOBAL}${i}`,
+  isFriend: true,
+});
+const group = (i: number): ContactGroup => ({
+  kind: 'group',
+  externalId: `7${String(i).padStart(18, '0')}`,
+  displayName: PRIVATE_NAME,
+  memberCount: 12,
+});
+const snapshot = (o: Partial<ContactSnapshot> = {}): ContactSnapshot => ({
+  users: [user(1), user(2)],
+  groups: [group(1)],
+  usersComplete: true,
+  groupsComplete: true,
+  dropped: 0,
+  ...o,
+});
+
+function setup(o: { result?: ContactsResult; failChunk?: number } = {}) {
+  let now = T0;
+  const timers: { due: number; fn: () => void; id: number }[] = [];
+  let nextId = 0;
+  const scheduler = {
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = ++nextId;
+      timers.push({ due: now + ms, fn, id });
+      return id;
+    },
+    clearTimeout: (handle: unknown) => {
+      const i = timers.findIndex((t) => t.id === handle);
+      if (i >= 0) timers.splice(i, 1);
+    },
+  };
+  const advance = async (ms: number) => {
+    const end = now + ms;
+    for (;;) {
+      timers.sort((a, b) => a.due - b.due);
+      const next = timers[0];
+      if (!next || next.due > end) break;
+      timers.shift();
+      now = next.due;
+      next.fn();
+      await settle();
+    }
+    now = end;
+    await settle();
+  };
+  // The DB as last_synced_at per contact, plus every call.
+  const rows = new Map<string, { kind: string; lastSyncedAt: number; goneAt: number | null }>();
+  const upserts: number[] = [];
+  const gone: string[] = [];
+  let upsertCalls = 0;
+  const queries: ContactQueries = {
+    lastContactSync: async () => {
+      const max = Math.max(...[...rows.values()].map((r) => r.lastSyncedAt));
+      return Number.isFinite(max) ? new Date(max) : null;
+    },
+    upsertContacts: async (_id, syncAt, chunk) => {
+      upsertCalls++;
+      if (o.failChunk === upsertCalls) throw new Error('DB_FAILED');
+      upserts.push(chunk.length);
+      for (const c of chunk)
+        rows.set(`${c.kind}:${c.externalId}`, {
+          kind: c.kind,
+          lastSyncedAt: syncAt.getTime(),
+          goneAt: null,
+        });
+      return chunk.length;
+    },
+    markContactsGone: async (_id, kind, syncAt) => {
+      gone.push(kind);
+      let n = 0;
+      for (const r of rows.values())
+        if (r.kind === kind && r.lastSyncedAt < syncAt.getTime() && r.goneAt === null) {
+          r.goneAt = syncAt.getTime();
+          n++;
+        }
+      return n;
+    },
+  };
+  const tenants: string[] = [];
+  const db = {
+    withTenant: async <T>(tenantId: string, fn: (q: ContactQueries) => Promise<T>) => {
+      tenants.push(tenantId);
+      return fn(queries);
+    },
+  };
+  const requests: unknown[] = [];
+  let pending: PromiseWithResolvers<ContactsResult> | null = null;
+  const holdRequests = { on: false };
+  const request = (scope: typeof SCOPE): Promise<ContactsResult> => {
+    requests.push(scope);
+    if (holdRequests.on) {
+      pending = Promise.withResolvers<ContactsResult>();
+      return pending.promise;
+    }
+    return Promise.resolve(o.result ?? { ok: true, snapshot: snapshot() });
+  };
+  const logs: { level: string; msg: string; fields: unknown }[] = [];
+  const log = {
+    info: (msg: string, fields?: unknown) => void logs.push({ level: 'info', msg, fields }),
+    warn: (msg: string, fields?: unknown) => void logs.push({ level: 'warn', msg, fields }),
+  };
+  const sync = new ContactSync({
+    db,
+    request,
+    log,
+    now: () => now,
+    timers: scheduler,
+  });
+  return {
+    sync,
+    advance,
+    rows,
+    upserts,
+    gone,
+    tenants,
+    requests,
+    logs,
+    holdRequests,
+    timers,
+    resolve: (r: ContactsResult) => pending!.resolve(r),
+  };
+}
+// A macrotask turn drains every microtask the fake DB and request chain queued.
+const settle = async () => {
+  for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+};
+
+describe('ContactSync', () => {
+  it('syncs on the first connected: rows upserted, unseen rows of complete kinds marked gone', async () => {
+    const s = setup();
+    s.rows.set('user:old', { kind: 'user', lastSyncedAt: T0 - 2 * DAY, goneAt: null });
+    s.rows.set('group:old', { kind: 'group', lastSyncedAt: T0 - 2 * DAY, goneAt: null });
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toEqual([SCOPE]);
+    expect(s.upserts).toEqual([3]);
+    expect(s.gone.sort()).toEqual(['group', 'user']);
+    expect(s.rows.get('user:old')?.goneAt).toBe(T0);
+    expect(s.rows.get('group:old')?.goneAt).toBe(T0);
+    expect(new Set(s.tenants)).toEqual(new Set([TENANT]));
+    expect(s.logs).toEqual([
+      {
+        level: 'info',
+        msg: 'contacts.synced',
+        fields: {
+          tenantId: TENANT,
+          channelAccountId: ACCOUNT,
+          users: 2,
+          groups: 1,
+          dropped: 0,
+          usersComplete: true,
+          groupsComplete: true,
+          gone: 2,
+        },
+      },
+    ]);
+  });
+
+  it('skips a connected 30 min after a sync, runs one 61 min after', async () => {
+    const s = setup();
+    await s.sync.onConnected(SCOPE);
+    await s.advance(30 * MIN);
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toHaveLength(1);
+    await s.advance(31 * MIN);
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toHaveLength(2);
+  });
+
+  it('runs one request for two connected events while one is in flight', async () => {
+    const s = setup();
+    s.holdRequests.on = true;
+    const first = s.sync.onConnected(SCOPE);
+    await settle();
+    const second = s.sync.onConnected(SCOPE);
+    await settle();
+    expect(s.requests).toHaveLength(1);
+    s.resolve({ ok: true, snapshot: snapshot() });
+    await Promise.all([first, second]);
+    expect(s.requests).toHaveLength(1);
+    expect(s.upserts).toEqual([3]);
+  });
+
+  it('does not request a snapshot when the account stops during the last-sync read', async () => {
+    const s = setup();
+    const pending = s.sync.onConnected(SCOPE);
+    s.sync.onStopped(SCOPE);
+    await pending;
+    expect(s.requests).toEqual([]);
+    expect(s.timers).toEqual([]);
+  });
+
+  it('throttles empty snapshots in memory and isolates each account', async () => {
+    const s = setup({ result: { ok: true, snapshot: snapshot({ users: [], groups: [] }) } });
+    const other = { ...SCOPE, channelAccountId: '0199c000-0000-7000-8000-0000000000b2' };
+    await s.sync.onConnected(SCOPE);
+    await s.sync.onConnected(SCOPE);
+    await s.sync.onConnected(other);
+    expect(s.requests).toEqual([SCOPE, other]);
+  });
+
+  it('marks no user gone when the user listing is incomplete; groups still', async () => {
+    const s = setup({ result: { ok: true, snapshot: snapshot({ usersComplete: false }) } });
+    await s.sync.onConnected(SCOPE);
+    expect(s.gone).toEqual(['group']);
+  });
+
+  it('marks nothing gone and logs a failure when a chunk write fails; the next trigger retries', async () => {
+    const users = Array.from({ length: 600 }, (_, i) => user(i));
+    const s = setup({ failChunk: 2, result: { ok: true, snapshot: snapshot({ users }) } });
+    await s.sync.onConnected(SCOPE);
+    expect(s.gone).toEqual([]);
+    expect(s.logs).toEqual([
+      {
+        level: 'warn',
+        msg: 'contacts.sync_failed',
+        fields: { tenantId: TENANT, channelAccountId: ACCOUNT, code: 'WRITE_FAILED' },
+      },
+    ]);
+    await s.sync.onConnected(SCOPE); // chunk 1 committed, yet the failed run is retried
+    expect(s.requests).toHaveLength(2);
+    expect(s.gone.sort()).toEqual(['group', 'user']);
+  });
+
+  it.each(['not_connected', 'busy', 'contacts_failed'] as const)(
+    'writes nothing for %s and logs the code only',
+    async (code) => {
+      const s = setup({ result: { ok: false, code } });
+      await s.sync.onConnected(SCOPE);
+      expect(s.upserts).toEqual([]);
+      expect(s.gone).toEqual([]);
+      expect(s.logs).toEqual([
+        {
+          level: 'warn',
+          msg: 'contacts.sync_failed',
+          fields: { tenantId: TENANT, channelAccountId: ACCOUNT, code },
+        },
+      ]);
+    },
+  );
+
+  it('writes 1 201 users in chunks of 500, 500 and 201', async () => {
+    const users = Array.from({ length: 1201 }, (_, i) => user(i));
+    const s = setup({ result: { ok: true, snapshot: snapshot({ users, groups: [] }) } });
+    await s.sync.onConnected(SCOPE);
+    expect(s.upserts).toEqual([500, 500, 201]);
+  });
+
+  it('runs once per 24 h period while the account runs, never after it stopped', async () => {
+    const s = setup();
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toHaveLength(1);
+    await s.advance(DAY - MIN);
+    expect(s.requests).toHaveLength(1);
+    await s.advance(MIN);
+    expect(s.requests).toHaveLength(2);
+    await s.advance(DAY);
+    expect(s.requests).toHaveLength(3);
+    s.sync.onStopped(SCOPE);
+    await s.advance(3 * DAY);
+    expect(s.requests).toHaveLength(3);
+    expect(s.timers).toHaveLength(0);
+  });
+
+  it('stop() clears every timer and refuses later triggers', async () => {
+    const s = setup();
+    await s.sync.onConnected(SCOPE);
+    await s.sync.stop();
+    expect(s.timers).toHaveLength(0);
+    await s.advance(2 * DAY);
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toHaveLength(1);
+  });
+
+  it('never logs a display name, external id or global id', async () => {
+    const s = setup();
+    await s.sync.onConnected(SCOPE);
+    const text = JSON.stringify(s.logs);
+    for (const secret of [PRIVATE_NAME, PRIVATE_GLOBAL, user(1).externalId, group(1).externalId])
+      expect(text).not.toContain(secret);
+  });
+
+  it.each([
+    [{ minIntervalMs: 60_000 }],
+    [{ periodMs: HOUR }],
+    [{ minIntervalMs: Number.NaN }],
+    [{ periodMs: Number.POSITIVE_INFINITY }],
+  ])('refuses options that loosen the bounds (%o)', (options) => {
+    const deps = {
+      db: { withTenant: async () => undefined as never },
+      request: async () => ({ ok: false, code: 'busy' }) as const,
+      log: { info: () => undefined, warn: () => undefined },
+    };
+    expect(() => new ContactSync({ ...deps, ...options })).toThrow(RangeError);
+  });
+
+  it('allows intervals longer than the native timer range', async () => {
+    const timers: number[] = [];
+    const sync = new ContactSync({
+      db: { withTenant: async () => null as never },
+      request: async () => ({ ok: false, code: 'not_connected' }),
+      log: { info: () => undefined, warn: () => undefined },
+      minIntervalMs: 2 ** 32,
+      periodMs: 2 ** 32,
+      timers: { setTimeout: (_fn, ms) => timers.push(ms), clearTimeout: () => undefined },
+    });
+    await sync.onConnected(SCOPE);
+    expect(timers).toEqual([2 ** 31 - 1]);
+    await sync.stop();
+  });
+});

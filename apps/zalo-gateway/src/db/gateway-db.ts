@@ -1,7 +1,9 @@
 // The gateway's only SQL boundary: spa_gateway, fixed queries, tenant transactions under RLS.
 import pg from 'pg';
+import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import type { StoredDek } from '@spamkt/shared/crypto';
+import type { ContactGroup, ContactUser } from '../channel/contacts.js';
 import { scopeId, type GatewayDbConfig } from '../config.js';
 
 const listedSchema = z.object({
@@ -14,6 +16,7 @@ export interface ListedAccount {
   channelAccountId: string;
   desiredState: 'running' | 'stopped';
 }
+type ContactRow = ContactUser | ContactGroup;
 export interface TenantQueries {
   clearSession?(id: string): Promise<void>;
   readSession(id: string): Promise<{
@@ -31,7 +34,11 @@ export interface TenantQueries {
   readIdentity(id: string): Promise<{ selfUid: string | null; lifecycle: string } | null>;
   latestDek(): Promise<StoredDek | null>;
   dekVersion(version: number): Promise<StoredDek | null>;
+  lastContactSync(accountId: string): Promise<Date | null>;
+  upsertContacts(accountId: string, syncAt: Date, rows: readonly ContactRow[]): Promise<number>;
+  markContactsGone(accountId: string, kind: 'user' | 'group', syncAt: Date): Promise<number>;
 }
+export const MAX_CONTACT_UPSERT = 500;
 export class GatewayDbError extends Error {
   constructor(
     readonly code: 'DB_FAILED' | 'TENANT_ID_INVALID' | 'ACCOUNTS_INVALID' | 'ACCOUNT_IN_USE',
@@ -50,6 +57,17 @@ const writeSessionTail = `updated_at = now() WHERE id = $1 AND lifecycle = 'acti
 const writeSessionSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, self_uid = COALESCE(self_uid, $4), display_name = $5, ${writeSessionTail}`;
 const writeSessionKeepNameSql = `UPDATE channel_accounts SET session_enc = $2, session_key_version = $3, self_uid = COALESCE(self_uid, $4), ${writeSessionTail}`;
 const dekSql = `SELECT ${dekColumns} FROM tenant_encryption_keys WHERE ${tenantFilter}`;
+// Only the columns spa_gateway holds (migration 0099); no customer or exclusion writes.
+const lastContactSyncSql = `SELECT max(last_synced_at) AS "last" FROM channel_contacts WHERE channel_account_id = $1 AND ${tenantFilter}`;
+// EXCLUDED also needs SELECT privileges: write-only values come from the input, matched by its id.
+const upsertContactsSql = `WITH contacts AS (
+SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::integer[]) AS r(id, kind, external_id, display_name, global_id, is_friend, member_count)
+) INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
+SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz
+FROM contacts r WHERE true
+ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL, updated_at = now()`;
+const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND ${tenantFilter}`;
+export const CONTACT_SQL = [lastContactSyncSql, upsertContactsSql, markContactsGoneSql] as const;
 
 // Bound pool acquisition and both client/server query waits; idle transactions cannot pin a client.
 export const DB_CONNECT_TIMEOUT_MS = 5_000;
@@ -130,6 +148,26 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
             ),
           latestDek: () => first(`${dekSql} ORDER BY key_version DESC LIMIT 1`),
           dekVersion: (v) => first(`${dekSql} AND key_version = $1`, [v]),
+          lastContactSync: async (id) =>
+            (await first<{ last: Date | null }>(lastContactSyncSql, [id]))?.last ?? null,
+          upsertContacts: async (id, syncAt, rows) => {
+            if (rows.length > MAX_CONTACT_UPSERT) throw new RangeError('too many contacts');
+            if (rows.length === 0) return 0;
+            const params = [
+              id,
+              syncAt,
+              rows.map(() => uuidv7()), // ignored on conflict: an existing row keeps its id
+              rows.map((r) => r.kind),
+              rows.map((r) => r.externalId),
+              rows.map((r) => r.displayName),
+              rows.map((r) => (r.kind === 'user' ? r.globalId : null)),
+              rows.map((r) => (r.kind === 'user' ? r.isFriend : null)),
+              rows.map((r) => (r.kind === 'group' ? r.memberCount : null)),
+            ];
+            return (await query(upsertContactsSql, params)).rowCount ?? 0;
+          },
+          markContactsGone: async (id, kind, syncAt) =>
+            (await query(markContactsGoneSql, [id, kind, syncAt])).rowCount ?? 0,
         };
         const result = await fn(q);
         await query('COMMIT');

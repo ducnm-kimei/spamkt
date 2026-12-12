@@ -18,6 +18,15 @@ import {
   zaloProfileReplySchema,
 } from '@spamkt/shared';
 import { z } from 'zod';
+import {
+  CONTACT_GLOBAL_ID,
+  CONTACT_ID,
+  CONTACT_NAME_MAX,
+  FRIEND_MAX_PAGES,
+  FRIEND_PAGE_SIZE,
+  GROUP_MAX,
+  type ContactSnapshot,
+} from '../channel/contacts.js';
 import { type QuotaKind, quotaKindSchema, quotaSnapshotSchema } from '../channel/send-limits.js';
 import { scopeId } from '../config.js';
 import { credentialsSchema } from './credentials-schema.js';
@@ -40,6 +49,41 @@ const qrImage = z
   .max(MAX_QR_IMAGE_CHARS)
   .regex(/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/);
 
+const contactName = z
+  .string()
+  .min(1)
+  .refine((v) => v.trim() === v && [...v].length <= CONTACT_NAME_MAX)
+  .nullable();
+const contactId = z.string().regex(CONTACT_ID);
+const contactUser = z.strictObject({
+  kind: z.literal('user'),
+  externalId: contactId,
+  displayName: contactName,
+  globalId: z.string().regex(CONTACT_GLOBAL_ID).nullable(),
+  isFriend: z.boolean(),
+});
+const contactGroup = z.strictObject({
+  kind: z.literal('group'),
+  externalId: contactId,
+  displayName: contactName,
+  memberCount: z.int().nonnegative().nullable(),
+});
+export const contactSnapshotSchema = z.strictObject({
+  users: z.array(contactUser).max(FRIEND_MAX_PAGES * FRIEND_PAGE_SIZE),
+  groups: z.array(contactGroup).max(GROUP_MAX),
+  usersComplete: z.boolean(),
+  groupsComplete: z.boolean(),
+  dropped: z.int().nonnegative(),
+}) satisfies z.ZodType<ContactSnapshot>;
+export const contactsResultSchema = z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), snapshot: contactSnapshotSchema }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.enum(['not_connected', 'busy', 'contacts_failed']),
+  }),
+]);
+export type ContactsResult = z.infer<typeof contactsResultSchema>;
+
 /** Supervisor → child. `start` comes first: saved credentials, or null to log in by QR. */
 export const supervisorMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({
@@ -61,6 +105,7 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     requestId,
     uid: externalIdSchema,
   }),
+  z.strictObject({ type: z.literal('contacts_sync'), ...scope, requestId }),
   // `recorded`: stored durably, the call may start; `unavailable`: not stored, it must not start.
   z.strictObject({
     type: z.literal('quota_ack'),
@@ -126,6 +171,12 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     requestId,
     reply: zaloProfileReplySchema,
+  }),
+  z.strictObject({
+    type: z.literal('contacts_result'),
+    ...scope,
+    requestId,
+    result: contactsResultSchema,
   }),
 ]);
 export type ChildMessage = z.infer<typeof childMessageSchema>;
@@ -226,9 +277,10 @@ export const reservationTime = (request: QuotaRequest, now: number): number | nu
 export type AwaitedReply =
   | { readonly type: 'send_result'; readonly externalMessageId: string }
   | { readonly type: 'profile_result' }
+  | { readonly type: 'contacts_result' }
   | { readonly type: 'quota_ack'; readonly kind: QuotaKind };
 type Reply =
-  | Extract<ChildMessage, { type: 'send_result' | 'profile_result' }>
+  | Extract<ChildMessage, { type: 'send_result' | 'profile_result' | 'contacts_result' }>
   | Extract<SupervisorMessage, { type: 'quota_ack' }>;
 
 /** Requests one side may have open at once (sends wait in the queue, not here). */
@@ -242,7 +294,7 @@ const replyKey = (r: AwaitedReply) =>
     ? `send_result:${r.externalMessageId.toLowerCase()}`
     : r.type === 'quota_ack'
       ? `quota_ack:${r.kind}`
-      : 'profile_result';
+      : r.type;
 
 /** The timers a wait runs on: setTimeout by default (the lifecycle's Scheduler fits). */
 export interface IpcTimers {

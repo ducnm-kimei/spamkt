@@ -123,6 +123,7 @@ export type ZcaPortErrorCode =
   | 'send_failed'
   | 'profile_failed'
   | 'contacts_failed'
+  | 'busy' // a contact collection already runs for this account (S15-15c)
   | 'group_history_failed';
 
 export class ZcaPortError extends Error {

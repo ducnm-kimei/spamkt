@@ -658,6 +658,161 @@ describe('session worker profiles', () => {
   );
 });
 
+describe('session worker contacts (S15-15c)', () => {
+  it('answers contacts_sync before the session runs with not_connected, no SDK call', async () => {
+    const s = setup();
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    await until(() => s.of('contacts_result').length === 1);
+    expect(s.of('contacts_result')).toEqual([
+      {
+        type: 'contacts_result',
+        ...SCOPE,
+        requestId: REQ_1,
+        result: { ok: false, code: 'not_connected' },
+      },
+    ]);
+    expect(s.api.getAllFriends).not.toHaveBeenCalled();
+  });
+
+  it('answers a connected session with a snapshot that carries no phone, outside the send queue', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getAllFriends.mockResolvedValue([
+      {
+        userId: CUSTOMER,
+        displayName: 'Chị Lan',
+        zaloName: 'lan',
+        globalId: 'PRIVATE-GLOBAL',
+        phoneNumber: '84912345678',
+        isFr: 1,
+      },
+      { userId: 'bad id', phoneNumber: '84912345679' },
+    ]);
+    s.api.getAllGroups.mockResolvedValue({ gridVerMap: { '4000000000000000004': '1' } });
+    s.api.getGroupInfo.mockResolvedValue({
+      gridInfoMap: {
+        '4000000000000000004': {
+          groupId: '4000000000000000004',
+          name: 'Nhóm khách VIP',
+          totalMember: 5,
+        },
+      },
+    });
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    for (let i = 0; i < 5 && s.of('contacts_result').length === 0; i++) await s.advance(1_000);
+    await until(() => s.of('contacts_result').length === 1);
+    expect(s.of('contacts_result')[0]?.result).toEqual({
+      ok: true,
+      snapshot: {
+        users: [
+          {
+            kind: 'user',
+            externalId: CUSTOMER,
+            displayName: 'Chị Lan',
+            globalId: 'PRIVATE-GLOBAL',
+            isFriend: true,
+          },
+        ],
+        groups: [
+          {
+            kind: 'group',
+            externalId: '4000000000000000004',
+            displayName: 'Nhóm khách VIP',
+            memberCount: 5,
+          },
+        ],
+        usersComplete: true,
+        groupsComplete: true,
+        dropped: 1,
+      },
+    });
+    expect(JSON.stringify(s.posted)).not.toContain('849123456');
+    expect(s.of('quota_request')).toEqual([]); // no send/lookup quota spent
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    expect(s.store.input()).toEqual([]); // contacts are never written to event streams
+    for (const secret of [CUSTOMER, 'PRIVATE-GLOBAL', 'Chị Lan', '849123456'])
+      expect(s.codes.join('')).not.toContain(secret);
+  });
+
+  it('answers busy while a collection runs and returns an incomplete snapshot on an SDK error', async () => {
+    const s = setup();
+    await s.connect();
+    const friends = Promise.withResolvers<unknown>();
+    s.api.getAllFriends.mockReturnValueOnce(friends.promise as never);
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    await flush();
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_2 });
+    await until(() => s.of('contacts_result').length === 1);
+    expect(s.of('contacts_result')[0]).toMatchObject({
+      requestId: REQ_2,
+      result: { ok: false, code: 'busy' },
+    });
+    friends.resolve([]);
+    s.api.getAllGroups.mockRejectedValue(new Error('+84912345678 sdk text'));
+    for (let i = 0; i < 5 && s.of('contacts_result').length === 1; i++) await s.advance(1_000);
+    await until(() => s.of('contacts_result').length === 2);
+    // contacts_failed from one listing is partial discovery: the snapshot comes back incomplete.
+    expect(s.of('contacts_result')[1]).toMatchObject({
+      requestId: REQ_1,
+      result: { ok: true, snapshot: { usersComplete: true, groupsComplete: false } },
+    });
+    expect(s.codes.join('')).not.toContain('+84');
+  });
+
+  it('delivers a snapshot through the real supervisor and worker IPC boundaries', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      pid: 4242,
+      send: (message: unknown, callback: (err: Error | null) => void) => {
+        s.worker.handle(message);
+        callback(null);
+        return true;
+      },
+      kill: () => true,
+    });
+    const s = setup({ onPost: (message) => child.emit('message', message) });
+    const log = createGatewayLogger('silent');
+    const supervisor = new Supervisor({
+      accounts: [{ ...SCOPE, kind: 'zalo_personal' }],
+      fork: () => child,
+      credentials: { load: async () => CREDS, save: async () => undefined },
+      quota: {
+        load: async () => ({ ok: true, snapshot: null, terminal: null }),
+        reserve: async () => ({ outcome: 'recorded', overCeiling: false }),
+        markTerminal: async () => undefined,
+      },
+      log,
+      now: s.deps.now,
+      wallNow: s.deps.wall,
+      scheduler: s.scheduler,
+    });
+    supervisor.start();
+    await s.connect(false);
+    s.api.getAllFriends.mockResolvedValue([
+      { userId: CUSTOMER, isFr: 1, phoneNumber: '84912345678' },
+    ]);
+    const pending = supervisor.contacts(SCOPE);
+    await s.advance(1_000);
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      snapshot: {
+        users: [
+          { kind: 'user', externalId: CUSTOMER, displayName: null, globalId: null, isFriend: true },
+        ],
+        groups: [],
+        usersComplete: true,
+        groupsComplete: true,
+        dropped: 0,
+      },
+    });
+    const stop = supervisor.stop();
+    child.connected = false;
+    child.emit('disconnect');
+    child.emit('exit', CHILD_EXIT.stopped);
+    await stop;
+  });
+});
+
 // S2-21a: the core sets channel_accounts.session_state only from the account stream.
 describe('session worker status stream', () => {
   type Status = { state: string; lastProbeAt: string | null; at: string };

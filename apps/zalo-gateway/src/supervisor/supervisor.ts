@@ -48,6 +48,7 @@ export const SEND_RESULT_MS = 120_000;
 // Keep its IPC request open for all three budgets plus delivery time, so a valid result is taken.
 export const PROFILE_RESULT_MS =
   DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS + 5_000;
+export const CONTACTS_RESULT_MS = 10 * 60_000;
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -93,6 +94,8 @@ export interface SupervisorDeps {
   status?: (account: GatewayAccount, status: SessionStatus) => Promise<void>;
   /** A send's result after its wait ended (`unknown` given): its msgId for the row (j1). */
   onLateResult?: (account: GatewayAccount, requestId: string, result: SendResult) => void;
+  onConnected?: (scope: ipc.IpcScope) => unknown;
+  onStopped?: (scope: ipc.IpcScope) => unknown;
 }
 
 /** Verdicts from low to high, whatever their order of arrival: the highest wins; none restarts. */
@@ -115,7 +118,7 @@ class Run {
   gen = 0; // the slot's generation when forked
   startedAt = 0; // monotonic
   readonly sends = new Set<string>(); // its open send requests: dropped (`unknown`) at its end
-  readonly profiles = new Set<string>(); // dropped without retaining profile data when the child exits
+  readonly profiles = new Set<string>(); // profile/contact reads: dropped, no data kept, at its exit
 }
 class Slot {
   forceQr = false;
@@ -398,6 +401,48 @@ export class Supervisor {
     }
   }
 
+  async contacts(scope: ipc.IpcScope): Promise<ipc.ContactsResult> {
+    const slot = this.#slots.get(scope.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (
+      !slot ||
+      !run ||
+      slot.scope.tenantId.toLowerCase() !== scope.tenantId.toLowerCase() ||
+      run.code !== undefined ||
+      run.verdict ||
+      slot.draining ||
+      this.#stopping ||
+      !run.child.connected
+    )
+      return { ok: false, code: 'not_connected' };
+    let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
+    try {
+      wait = slot.pending.wait({ type: 'contacts_result' }, CONTACTS_RESULT_MS);
+      const message = ipc.parseSupervisorMessage(
+        { type: 'contacts_sync', ...slot.scope, requestId: wait.id },
+        slot.scope,
+      );
+      run.profiles.add(wait.id);
+      const id = wait.id;
+      try {
+        run.child.send(message, (error) => void (error && slot.pending.drop(id)));
+      } catch {
+        slot.pending.forget(id);
+      }
+      const result = await wait.reply;
+      return result.type === 'contacts_result'
+        ? result.result
+        : { ok: false, code: 'contacts_failed' };
+    } catch {
+      return { ok: false, code: 'contacts_failed' };
+    } finally {
+      if (wait) {
+        slot.pending.forget(wait.id);
+        run.profiles.delete(wait.id);
+      }
+    }
+  }
+
   /**
    * Stops every child and launch (bounded), then the queued writes (a retry: one last try).
    * `timedOut`: a child outlived its kill bound or the writes their flush bound (STOP_TIMEOUT).
@@ -553,7 +598,7 @@ export class Supervisor {
     }
     if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return this.#clearQr(slot);
-    if (m.type === 'send_result' || m.type === 'profile_result') {
+    if (m.type === 'send_result' || m.type === 'profile_result' || m.type === 'contacts_result') {
       try {
         if (slot.pending.settle(m) === 'late' && m.type === 'send_result')
           this.#late(slot, m.requestId, m.result);
@@ -568,11 +613,22 @@ export class Supervisor {
     // Unknown unless this one was streamed: a status taken later (backpressure) may already have
     // replaced what the stream showed, so the next end is written again (the core dedups it).
     slot.streamed = m.streamed ? state : null;
+    const was = slot.session?.state;
     if (!gone) slot.session = { state, reason }; // a gone child's status: its verdict only
     if (state === 'connected') this.#clearQr(slot);
+    // Probe heartbeats repeat `connected`: only a transition to it is a (re)connection.
+    if (state === 'connected' && was !== 'connected' && !gone && !slot.draining && !this.#stopping)
+      this.#hook(slot, 'onConnected');
     if (reason) run.reasons.add(reason);
     if (reason === 'account_mismatch') this.#raise(slot, run, 'account_mismatch');
     if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
+  }
+
+  #hook(slot: Slot, name: 'onConnected' | 'onStopped'): void {
+    const scope = { ...slot.scope };
+    void Promise.try(() => this.#d[name]?.(scope)).catch(() =>
+      slot.log.warn(GATEWAY_LOG.sessionError, { code: 'CONTACT_HOOK_FAILED' }),
+    );
   }
 
   /** A late result (its caller got `unknown`) goes to the hook; logged by code only. */
@@ -637,6 +693,7 @@ export class Supervisor {
     run.finished = true;
     this.#clearQr(slot);
     slot.session = null;
+    this.#hook(slot, 'onStopped');
     for (const id of run.sends) slot.pending.drop(id); // its waiters resolve `unknown`
     const seen = (...reasons: string[]) => reasons.some((r) => run.reasons.has(r));
     // Exit 64 and 78 by the reason the child reported; without one, never a QR or scope fault.

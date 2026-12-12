@@ -29,15 +29,18 @@ export type ContactSnapshot = {
   dropped: number;
 };
 
-const ID = /^[0-9A-Za-z_-]{1,64}$/;
-const GLOBAL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+export const CONTACT_ID = /^[0-9A-Za-z_-]{1,64}$/;
+export const CONTACT_GLOBAL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+export const CONTACT_NAME_MAX = 200; // code points
+const ID = CONTACT_ID;
+const GLOBAL_ID = CONTACT_GLOBAL_ID;
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 const name = (v: unknown): string | null => {
   if (typeof v !== 'string') return null;
   const trimmed = v.trim();
   const length = [...trimmed].length;
-  return length >= 1 && length <= 200 ? trimmed : null;
+  return length >= 1 && length <= CONTACT_NAME_MAX ? trimmed : null;
 };
 
 export function parseFriends(raw: unknown): {
