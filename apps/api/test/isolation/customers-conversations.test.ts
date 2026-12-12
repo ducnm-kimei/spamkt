@@ -41,7 +41,6 @@ const grantedUpdates = [
   ['customer_identities', 'customer_id'],
   ['conversations', 'customer_id'],
   ['customers', 'display_name'],
-  ['customers', 'primary_branch_id'],
   ['customers', 'updated_at'],
   ['conversations', 'awaiting_reply_since'],
   ['conversations', 'last_inbound_at'],

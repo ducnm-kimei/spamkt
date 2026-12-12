@@ -209,7 +209,6 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'gender',
           'merged_at',
           'merged_into_id',
-          'primary_branch_id',
           'provisional', // S15-14a, migration 0098 (ADR 0003 M15)
           'stage',
           'tier',

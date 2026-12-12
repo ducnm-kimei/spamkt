@@ -114,7 +114,7 @@ export async function insertManualCustomer(
   },
 ): Promise<string> {
   const id = uuidv7();
-  // S15-06 (ADR 0003 M19): primary_branch_id stays NULL.
+  // S15-06 (ADR 0003 M19): customers have no branch; the column was dropped in S15-07f.
   await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, gender, birth_date,
       address)
     VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, 'manual', ${row.fullName}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,

@@ -701,6 +701,13 @@
       "when": 1794240000020,
       "tag": "0099_s15_channel_contacts",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1794240000021,
+      "tag": "0100_s15_customers_drop_primary_branch",
+      "breakpoints": true
     }
   ]
 }

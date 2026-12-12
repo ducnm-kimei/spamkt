@@ -70,6 +70,68 @@ it('0099: the migration catalog gate accepts the split grants and rejects extra 
   }
 });
 
+// S15-07f, migration 0100 (ADR 0003 M19): customers.primary_branch_id, its FK and both indexes are
+// gone. pg_catalog is readable by every role, so spa_app sees columns it holds no grant on (unlike
+// information_schema.columns, which hides them).
+it('0100: customers.primary_branch_id, its FK and indexes are dropped', async () => {
+  await onFreshConnection(async (q) => {
+    expect(
+      await q(
+        `SELECT c.relname AS tbl, a.attname AS col
+           FROM pg_catalog.pg_attribute a
+           JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'customers'
+            AND a.attname = 'primary_branch_id' AND NOT a.attisdropped`,
+      ),
+    ).toEqual([]);
+    expect(
+      await q(
+        `SELECT conname FROM pg_catalog.pg_constraint
+          WHERE conname = 'customers_primary_branch_fk'`,
+      ),
+    ).toEqual([]);
+    expect(
+      await q(
+        `SELECT indexname FROM pg_catalog.pg_indexes
+          WHERE schemaname = 'public'
+            AND indexname IN ('customers_primary_branch_idx', 'customers_branch_recent_idx')`,
+      ),
+    ).toEqual([]);
+    // The scope-all list index stays.
+    expect(
+      await q(
+        `SELECT indexname FROM pg_catalog.pg_indexes
+          WHERE schemaname = 'public' AND indexname = 'customers_recent_idx'`,
+      ),
+    ).toEqual([{ indexname: 'customers_recent_idx' }]);
+  });
+});
+
+it('0100: spa_app, spa_platform and spa_gateway hold no privilege on any primary_branch_id column', async () => {
+  await onFreshConnection(async (q) => {
+    // Every relation of every schema, read from the ACLs (not filtered by the current role).
+    expect(
+      await q(
+        `SELECT c.relname AS tbl, g.rolname AS grantee, x.privilege_type AS privilege
+           FROM pg_catalog.pg_attribute a
+           JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+           CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x
+           JOIN pg_catalog.pg_roles g ON g.oid = x.grantee
+          WHERE a.attname = 'primary_branch_id' AND NOT a.attisdropped
+            AND g.rolname IN ('spa_app', 'spa_platform', 'spa_gateway')`,
+      ),
+    ).toEqual([]);
+    expect(
+      await q(
+        `SELECT table_name FROM information_schema.column_privileges
+          WHERE column_name = 'primary_branch_id'
+            AND grantee IN ('spa_app', 'spa_platform', 'spa_gateway')`,
+      ),
+    ).toEqual([]);
+  });
+});
+
 // Migration 0021 (S1-08c): the durable RBAC revision as spa_app sees it. The owner-side catalog,
 // every trigger and the savepoint case are in test/db/rbac-revision.test.sql.
 describe('migration 0021: rbac_revisions as spa_app', () => {
@@ -1128,7 +1190,6 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'conversations.title', privileges: 'UPDATE' },
         { col: 'conversations.updated_at', privileges: 'UPDATE' },
         { col: 'customers.display_name', privileges: 'UPDATE' },
-        { col: 'customers.primary_branch_id', privileges: 'UPDATE' },
         { col: 'customers.updated_at', privileges: 'UPDATE' },
         // S2-05b, migration 0035.
         { col: 'message_keys.message_id', privileges: 'UPDATE' },
