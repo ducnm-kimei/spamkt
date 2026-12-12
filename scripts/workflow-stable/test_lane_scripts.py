@@ -751,7 +751,7 @@ leader_hold "boom" && echo "rc=0 parked=$parked SHORT=$SHORT fails=$fails empty=
         out = self.run_hold("")
         self.assertIn("close giữ leader", out)
         self.assertIn("rc=0 parked=hold SHORT= fails=0 empty=0", out)
-        self.assertIn("cook2-S9-watch", out)
+        self.assertNotIn("-watch", out)
 
     def test_a_lane_runner_is_left_to_its_caller(self):
         out = self.run_hold("S9")

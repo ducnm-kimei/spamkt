@@ -467,7 +467,7 @@ COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -
 	else set --; fi
 # Built in the shell: make's word functions (abspath, notdir) split a path with spaces ("World War").
 COOK2_WT = $(shell printf '%s/%s-cook2-%s' "$$(dirname "$(CURDIR)")" "$$(basename "$(CURDIR)")" "$$(printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]')")
-workflow-stable: ## Run /workflow-stable (the only flow): a sprint (T=S6) or ONE task (T=S6-11); MERGE=owner to never auto-merge; Remote Control cook2-<T>
+workflow-stable: ## Run /workflow-stable (the only flow): a sprint (T=S6) or ONE task (T=S6-11); MERGE=owner to never auto-merge; background session cook2-<T>
 	@test -n "$(T)" || (echo "usage: make workflow-stable T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)
 	@$(COOK2_AWAKE); exec "$$@" scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
@@ -529,7 +529,7 @@ cook2-check: ## Check the tools make cook2 needs (claude, gh, docker, python3 + 
 
 # Parallel lanes (ported from workshopman-crm, 24/11/2026; cook2 SKILL.md "Song song"): a sprint target is the leader and
 # opens one lane per task (scripts/cook2-lanes.sh spawn), at most COOK2_MAX_PARALLEL (3) lanes + the leader.
-cook2-lanes: ## How many cook2 lanes run now: task, step, Remote Control name of each, claims
+cook2-lanes: ## How many cook2 lanes run now: task, step, session name of each, claims
 	@scripts/cook2-lanes.sh status
 
 cook2-board: ## Sprint board of the lanes (T=S6): running, hung, waiting for the owner; HEAL=1 restarts hung lanes

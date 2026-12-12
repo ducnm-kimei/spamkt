@@ -5,7 +5,7 @@
 # Claims live in the MAIN checkout (.cook2/claims/<task>/, git-ignored) so every worktree sees the same set.
 #
 #   scripts/cook2-lanes.sh slots                      # "<live> <max> <free>" task runners of this repo, leader excluded
-#   scripts/cook2-lanes.sh status [--line]            # owner report: lanes running, each with task, step, Remote Control
+#   scripts/cook2-lanes.sh status [--line]            # owner report: lanes running, each with task, step, session name
 #   scripts/cook2-lanes.sh list                       # task  owner  status  alive  result
 #   scripts/cook2-lanes.sh claim <task> <owner>       # atomic; exit 1 if a live runner holds it, 4 if the task is done
 #   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|needs_fix|blocked|stopped
@@ -78,7 +78,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     else
       echo "Đang chạy song song: $n/$MAX luồng task + $leaders luồng chính (luồng chính không giữ chỗ)$([ "$waiting" -gt 0 ] && echo " (+$waiting chờ cổng task, không giữ chỗ)")"
       for r in ${rows[@]+"${rows[@]}"}; do IFS='|' read -r tg kind task phase step rc <<<"$r"
-        printf '  - %-8s %-11s task %-7s phase %-8s bước %-14s Remote Control: %s\n' "$tg" "$kind" "$task" "$phase" "$step" "$rc"; done
+        printf '  - %-8s %-11s task %-7s phase %-8s bước %-14s phiên: %s\n' "$tg" "$kind" "$task" "$phase" "$step" "$rc"; done
       w=$(find "$CL" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
       [ "$w" -gt 0 ] && echo "  claim: $(ls "$CL" | tr '\n' ' ')"
     fi ;;
@@ -129,7 +129,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     # a sprint leader makes its worktree and runs the checks first: give it up to 3 minutes. The marker is NOT removed on a slow start
     # (a leader that started late without it would code during the previous sprint's gate); `unprep <sprint>` cancels by hand.
     for _i in $(seq 1 "${COOK2_PREP_WAIT_POLLS:-36}"); do runner_alive "$sp" && break; sleep 5; done
-    if runner_alive "$sp"; then echo "preparing $sp (leader in PREP mode, merge $m; log: $log, Remote Control: cook2-$sp)"
+    if runner_alive "$sp"; then echo "preparing $sp (leader in PREP mode, merge $m; log: $log, phiên: cook2-$sp)"
     else echo "leader $sp is not up after 3 minutes (marker kept: it may still be starting); see $log; cancel with: cook2-lanes.sh unprep $sp" >&2; tail -5 "$log" >&2; exit 1; fi ;;
   release)
     t=${1:?task}; cook2_is_task "$t" || { echo "release takes one task id (S6-03)" >&2; exit 2; }
@@ -173,7 +173,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       rm -f "$mark"
-      echo "spawned lane $t (log: $log, Remote Control: cook2-$t)"
+      echo "spawned lane $t (log: $log, phiên: cook2-$t)"
     else
       echo "lane $t did not start; see $log and .cook2/make-cook2-$t.out" >&2; tail -5 "$MAIN/.cook2/make-cook2-$t.out" >&2 2>/dev/null
       rm -f "$mark"; "$0" release "$t"; exit 1

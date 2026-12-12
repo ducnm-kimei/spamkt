@@ -30,7 +30,7 @@ cook2_is_sprint "$T" && WHEN=--when-idle
 # helpers of the target still running (phase.sh, task-gate.sh: their pid files in .cook2/<T>/running/)
 helpers_alive() { local p; for p in "$W/.cook2/$T/running"/*; do [ -e "$p" ] && kill -0 "$(basename "$p")" 2>/dev/null && return 0; done; return 1; }
 if [ "$WHEN" = "--when-idle" ]; then
-  # busy = a session in the middle of a turn (status busy). NOT state "working": a parked Remote Control session stays
+  # busy = a session in the middle of a turn (status busy). NOT state "working": a parked background session stays
   # "working" with status idle for hours, and waiting on it held this script for its whole 3 hours (S15-04, 11/12/2026).
   end=$(( $(date +%s) + 3*3600 ))
   while [ "$(sessions | awk -F'\t' '$4=="busy"' | wc -l)" -gt 0 ] || helpers_alive || [ -n "$(cook2_oc_live "$W" "$T")" ]; do
