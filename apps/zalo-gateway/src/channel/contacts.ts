@@ -1,6 +1,5 @@
 // S15-15: bounded discovery from untrusted SDK answers. Only allowlisted fields survive; no phones,
 // logs or SDK runtime imports. All I/O, including the gap between calls, comes from the caller.
-import type { ZcaPort } from './zca-port.js';
 
 export const FRIEND_PAGE_SIZE = 200;
 export const FRIEND_MAX_PAGES = 50;
@@ -144,7 +143,18 @@ export function parseGroupInfo(raw: unknown): ContactGroup[] | null {
   return groupDetails(raw)?.groups ?? null;
 }
 
-// Keep the port dependency type-only so this pure module never loads the SDK. Only contacts_failed
+/**
+ * The three port calls discovery makes. The zca port satisfies it structurally (zca-adapter.ts passes
+ * its port, so a signature drift fails the typecheck there); declared here instead of imported so
+ * this pure module, which ipc.ts imports, never reaches the zca port or the SDK (invariant 5).
+ */
+export interface ContactSource {
+  friendsPage(page: number, count: number): Promise<unknown>;
+  groupIds(): Promise<unknown>;
+  groupInfo(ids: string[]): Promise<unknown>;
+}
+
+// This module imports nothing, so it matches a ZcaPortError by name and code. Only contacts_failed
 // permits partial discovery; every other port error stops collection and is rethrown unchanged.
 const rethrowPortError = (error: unknown): void => {
   if (
@@ -158,7 +168,7 @@ const rethrowPortError = (error: unknown): void => {
 };
 
 export async function collectContacts(
-  source: Pick<ZcaPort, 'friendsPage' | 'groupIds' | 'groupInfo'>,
+  source: ContactSource,
   { sleep }: { sleep: (ms: number) => Promise<void> },
 ): Promise<ContactSnapshot> {
   const users = new Map<string, ContactUser>();

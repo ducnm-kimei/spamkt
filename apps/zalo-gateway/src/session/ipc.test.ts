@@ -731,7 +731,9 @@ describe('IPC module graph', () => {
       }
     };
     walk(join(src, 'session/ipc.ts'));
+    // contacts.ts: ipc.ts validates the contact snapshot with its bounds (S15-15c); it imports nothing.
     expect([...seen].map((f) => f.slice(src.length + 1)).sort()).toEqual([
+      'channel/contacts.ts',
       'channel/send-limits.ts',
       'config.ts',
       'session/credentials-schema.ts',
