@@ -316,7 +316,7 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     const toPull = (tenantId: string, account: string) =>
       db.withTenant(tenantId, (q) => q.groupsToPull(account, 10));
 
-    it('lists only groups never pulled, not excluded and not gone, oldest sync first', async () => {
+    it('lists only groups never pulled, not excluded and not gone, in random order', async () => {
       const { tenantId, account } = await fixture();
       await db.withTenant(tenantId, (q) =>
         q.upsertContacts(account, t1, [
@@ -350,15 +350,14 @@ describe('channel_contacts as spa_gateway (DB)', () => {
         1,
       );
       const listed = await toPull(tenantId, account);
-      expect(listed.map((g) => g.externalId)).toEqual(['3001', '3005']);
       const byExternal = new Map((await rows(tenantId)).map((r) => [r.external_id, r.id]));
-      expect(listed).toEqual([
+      expect([...listed].sort((a, b) => a.externalId.localeCompare(b.externalId))).toEqual([
         { id: byExternal.get('3001'), externalId: '3001' },
         { id: byExternal.get('3005'), externalId: '3005' },
       ]);
-      expect(
-        (await db.withTenant(tenantId, (q) => q.groupsToPull(account, 1))).map((g) => g.externalId),
-      ).toEqual(['3001']);
+      const one = await db.withTenant(tenantId, (q) => q.groupsToPull(account, 1));
+      expect(one).toHaveLength(1);
+      expect(['3001', '3005']).toContain(one[0]?.externalId);
     });
 
     it('marks a group pulled once: a second call updates 0 rows and keeps the first time', async () => {
@@ -391,7 +390,11 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     });
 
     it('names no column spa_gateway lacks and bounds the limit', async () => {
+      // A random pick per run: a group that always fails cannot starve the others (every resync
+      // rewrites updated_at/last_synced_at, so no stored order can remember a failure).
+      expect(GROUP_HISTORY_SQL[0]).toMatch(/ORDER BY random\(\) LIMIT \$2$/);
       for (const sql of GROUP_HISTORY_SQL) {
+        expect(sql).toContain("tenant_id = current_setting('app.tenant_id')::uuid");
         for (const column of ['customer_id', 'excluded_by_user_id', 'created_at'])
           expect(sql).not.toContain(column);
         expect(sql).not.toMatch(/\bDELETE\b/i);

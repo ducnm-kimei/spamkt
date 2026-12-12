@@ -1,5 +1,5 @@
 import { MAX_TIMER_MS } from '../channel/send-limits.js';
-import { MAX_CONTACT_UPSERT, MAX_GROUPS_TO_PULL, type TenantQueries } from '../db/gateway-db.js';
+import { MAX_CONTACT_UPSERT, type TenantQueries } from '../db/gateway-db.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { ContactsResult, GroupHistoryResult, IpcScope } from '../session/ipc.js';
 import { systemScheduler, type Scheduler } from '../session/lifecycle.js';
@@ -36,8 +36,6 @@ export class ContactSync {
   readonly #periodic = new Map<string, unknown>(); // by account id: the 24 h timer
   readonly #lastRun = new Map<string, number>(); // by account id: syncAt of the last full write
   readonly #retry = new Map<string, { bypasses: number; lastAttemptAt: number }>();
-  /** By account id: row ids of groups whose pull failed, longest-failed first (S15-15d). */
-  readonly #historyFailed = new Map<string, Set<string>>();
   #closed = false;
 
   constructor(deps: ContactSyncDeps) {
@@ -67,7 +65,6 @@ export class ContactSync {
     this.#periodic.delete(key);
     this.#retry.delete(key);
     this.#lastRun.delete(key);
-    this.#historyFailed.delete(key);
   }
 
   async stop(): Promise<void> {
@@ -164,29 +161,14 @@ export class ContactSync {
   /**
    * After a written snapshot: up to GROUP_HISTORY_PER_RUN groups never pulled, one at a time with a
    * gap. Only a durable pull (`ok`) marks the group; a failure stays for the next run, and
-   * `not_connected` (or a stop) ends the loop. Logs counts only.
-   *
-   * Every resync rewrites `updated_at` of all groups, so the DB order (by id) cannot remember a
-   * failure: groups that failed here (other than `not_connected`) are listed behind the others on
-   * later runs, longest-failed first, so permanently failing groups never starve the rest.
+   * `not_connected` (or a stop) ends the loop. Logs counts only. groupsToPull picks at random each
+   * run (stateless, survives restarts), so groups that always fail cannot starve the others.
    */
   async #pullHistories(scope: IpcScope, key: string): Promise<void> {
     const id = scope.channelAccountId;
-    const failedBefore = this.#historyFailed.get(key) ?? new Set<string>();
-    const limit = Math.min(MAX_GROUPS_TO_PULL, GROUP_HISTORY_PER_RUN + failedBefore.size);
-    const listed = await this.#d.db.withTenant(scope.tenantId, (q) => q.groupsToPull(id, limit));
-    if (listed.length < limit) {
-      // The whole backlog was listed: forget failures of groups since pulled, excluded or gone.
-      const present = new Set(listed.map((g) => g.id));
-      for (const rowId of failedBefore) if (!present.has(rowId)) failedBefore.delete(rowId);
-    }
-    const rank = [...failedBefore];
-    const groups = [
-      ...listed.filter((g) => !failedBefore.has(g.id)),
-      ...listed
-        .filter((g) => failedBefore.has(g.id))
-        .sort((a, b) => rank.indexOf(a.id) - rank.indexOf(b.id)),
-    ];
+    const groups = await this.#d.db.withTenant(scope.tenantId, (q) =>
+      q.groupsToPull(id, GROUP_HISTORY_PER_RUN),
+    );
     let pulled = 0;
     let messages = 0;
     let failed = 0;
@@ -196,15 +178,13 @@ export class ContactSync {
       const result = await this.#d.groupHistory(scope, group.externalId);
       if (!result.ok) {
         failed++;
-        if (result.code === 'not_connected') break; // not the group's fault: keep its place
-        this.#markHistoryFailed(key, group.id);
+        if (result.code === 'not_connected') break;
         continue;
       }
       try {
         await this.#d.db.withTenant(scope.tenantId, (q) =>
           q.markHistoryPulled(group.id, new Date(this.#now())),
         );
-        this.#historyFailed.get(key)?.delete(group.id);
         pulled++;
         messages += result.count;
       } catch {
@@ -218,19 +198,6 @@ export class ContactSync {
       messages,
       failed,
     });
-  }
-
-  /** Moves the group to the back of the failed list; bounded by what one listing can return. */
-  #markHistoryFailed(key: string, rowId: string): void {
-    if (!this.#periodic.has(key)) return; // stopped meanwhile: onStopped already forgot the account
-    const failed = this.#historyFailed.get(key) ?? new Set<string>();
-    this.#historyFailed.set(key, failed);
-    failed.delete(rowId);
-    failed.add(rowId);
-    for (const oldest of failed) {
-      if (failed.size <= MAX_GROUPS_TO_PULL - GROUP_HISTORY_PER_RUN) break;
-      failed.delete(oldest);
-    }
   }
 
   #sleep(ms: number): Promise<void> {

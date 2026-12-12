@@ -75,8 +75,11 @@ SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.externa
 FROM contacts r WHERE true
 ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL, updated_at = now()`;
 const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND ${tenantFilter}`;
-// S15-15d: once per group; excluded, gone and already pulled groups are never pulled.
-const groupsToPullSql = `SELECT id, external_id AS "externalId" FROM channel_contacts WHERE channel_account_id = $1 AND kind = 'group' AND history_pulled_at IS NULL AND excluded_at IS NULL AND gone_at IS NULL AND ${tenantFilter} ORDER BY last_synced_at, id LIMIT $2`;
+// S15-15d: once per group; excluded, gone and already pulled groups are never pulled. A random pick
+// per run: every resync rewrites updated_at/last_synced_at of all groups (no stored order can
+// remember a failed pull, and in-memory state dies with each restart), so random() gives every
+// pending group the same chance and a group that always fails cannot permanently starve the rest.
+const groupsToPullSql = `SELECT id, external_id AS "externalId" FROM channel_contacts WHERE channel_account_id = $1 AND kind = 'group' AND history_pulled_at IS NULL AND excluded_at IS NULL AND gone_at IS NULL AND ${tenantFilter} ORDER BY random() LIMIT $2`;
 const markHistoryPulledSql = `UPDATE channel_contacts SET history_pulled_at = $2, updated_at = now() WHERE id = $1 AND kind = 'group' AND history_pulled_at IS NULL AND ${tenantFilter}`;
 export const CONTACT_SQL = [lastContactSyncSql, upsertContactsSql, markContactsGoneSql] as const;
 export const GROUP_HISTORY_SQL = [groupsToPullSql, markHistoryPulledSql] as const;
