@@ -118,6 +118,62 @@ class SprintController(unittest.TestCase):
         self.controller.patch(self.controller.read()["revision"], patched)
         self.assertEqual(self.plan_all()["status"], "planning_barrier")
 
+    def patched(self, manifest):
+        revised = copy.deepcopy(manifest)
+        revised.update(plan_revision=self.controller.read()["manifest"]["plan_revision"] + 1)
+        return revised
+
+    def test_sprint_patch_after_any_spawn_is_rejected_and_leaves_state_unchanged(self):
+        manifest = self.sprint([self.task("A1", footprint=["apps/a/"]), self.task("A2", footprint=["apps/b/"]),
+                                self.task("A3", footprint=["apps/c/"])], max_lanes=3)
+        self.controller.register(manifest)
+        self.authorize()
+        run1 = self.spawn("A1")
+        self.controller.complete_task("S9-A1", run1, self.gate())
+        run2 = self.spawn("A2")  # active lane: spawn done, task gate still pending
+        before = self.controller.read()
+        for revision in (before["revision"], before["revision"] - 1):
+            with self.subTest(revision=revision), self.assertRaises(Conflict):
+                self.controller.patch(revision, self.patched(manifest))
+            self.assertEqual(self.controller.read(), before)
+        self.assertEqual(before["jobs"]["S9-A2:spawn"]["run_id"], run2)
+        # The active lane keeps its run binding and still counts; no duplicate spawn is offered.
+        self.spawn("A3")
+        self.assertEqual(self.controller.choose()["status"], "waiting")
+        self.controller.complete_task("S9-A2", run2, self.gate())
+
+    def test_sprint_patch_after_only_a_completed_task_is_rejected(self):
+        manifest = self.sprint([self.task("A1", footprint=["apps/a/"]), self.task("A2", footprint=["apps/b/"])],
+                               max_lanes=1)
+        self.controller.register(manifest)
+        self.authorize()
+        self.controller.complete_task("S9-A1", self.spawn("A1"), self.gate())
+        before = self.controller.read()
+        with self.assertRaises(Conflict):
+            self.controller.patch(before["revision"], self.patched(manifest))
+        self.assertEqual(self.controller.read(), before)
+
+    def test_pre_execution_sprint_patch_invalidates_plan_receipts_but_keeps_attempt_budgets(self):
+        manifest = self.sprint([self.task("A1", footprint=["apps/a/"])])
+        self.controller.register(manifest)
+        old_hash = self.authorize()["authorization"]["hash"]
+        view = self.controller.patch(self.controller.read()["revision"], self.patched(manifest))
+        self.assertIsNone(view["authorization"])
+        for kind in ("brainstorm", "plan", "plan_check"):
+            job = view["jobs"]["S9-A1:" + kind]
+            self.assertEqual((job["status"], job["attempts"], job.get("receipt")), ("pending", 1, None), kind)
+        barrier = self.plan_all()
+        self.assertEqual(barrier["status"], "planning_barrier")
+        self.assertNotEqual(barrier["authorization_hash"], old_hash)
+        self.assertEqual(self.controller.read()["jobs"]["S9-A1:plan"]["attempts"], 2)
+
+    def test_noncanonical_footprints_are_rejected_at_the_manifest_boundary(self):
+        for path in (".", "./", "./apps/a/", "apps//a/", "apps/./a/", "apps/a/.", "apps/a//"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "canonical"):
+                self.controller.register(self.sprint([self.task("A1", footprint=["apps/a/"]),
+                                                      self.task("A2", footprint=[path])]))
+        self.assertEqual(self.controller.read()["status"], "unregistered")
+
     # (3): dependencies wait for the actual task gate, reported externally.
     def test_dependent_spawn_and_sprint_gate_wait_for_external_task_completion(self):
         self.controller.register(self.sprint([self.task("A1", footprint=["apps/a/"]),

@@ -15,6 +15,11 @@ def relative(value):
     if (not isinstance(value, str) or not value or Path(value).is_absolute()
             or ".." in Path(value).parts or any(c in value for c in "\x00\n\r")):
         raise ValueError("unsafe relative workflow path")
+    # Footprints/scopes are compared as strings, so only one spelling per path is accepted:
+    # no ".", leading "./", repeated "/" or "." segments (a trailing "/" marks a directory).
+    parts = value[:-1].split("/") if value.endswith("/") else value.split("/")
+    if any(part in ("", ".") for part in parts):
+        raise ValueError("workflow path must be canonical (no '.', './', '//' or '/./'): %r" % value)
     return value
 
 

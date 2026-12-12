@@ -287,10 +287,18 @@ class Controller:
                 raise Conflict("patch changed identity/requirements or revision")
             if any(j["status"] in ("starting", "running") for j in state["jobs"].values()):
                 raise Conflict("cannot rewrite a plan under an active job")
+            if old["kind"] == "sprint" and any(j["kind"] in ("spawn", "task_done") and j["status"] != "pending"
+                                               for j in state["jobs"].values()):
+                # Lanes own their spawned tasks; a re-planned sprint would drop run bindings and respawn.
+                raise Conflict("sprint execution has started; plan patches are only allowed before any spawn")
             approved_paths = {p for phase in old.get("phases", []) for p in phase["allowed_paths"]}
             if any(p not in approved_paths for phase in m.get("phases", []) for p in phase["allowed_paths"]):
                 raise Conflict("scope expansion needs a leader decision")
             revised = jobs(m)
+            if m["kind"] == "sprint":
+                # Pre-execution re-plan: every plan receipt is invalidated, attempt budgets carry over.
+                for name, record in revised.items():
+                    record["attempts"] = state["jobs"].get(name, {}).get("attempts", 0)
             for phase in old.get("phases", []):
                 replacement = next((p for p in m["phases"] if p["id"] == phase["id"]), None)
                 finished = state["jobs"][phase["id"] + ":finish"]["status"] == "done"

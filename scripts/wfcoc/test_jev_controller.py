@@ -168,6 +168,22 @@ class WorkflowController(unittest.TestCase):
                 self.assertEqual(state["status"], "needs_task_decision")
                 self.assertNotIn("S9-01a:review", state["ready"])
 
+    def test_noncanonical_allowed_and_input_paths_are_rejected(self):
+        for path in (".", "./apps/example/a.ts", "apps//example/a.ts", "apps/./example/a.ts"):
+            for mutate in (lambda m: m["phases"][0].update(allowed_paths=[path]),
+                           lambda m: m["phases"][0].update(inputs=[{"name": "x", "path": path, "sha256": "a" * 64}])):
+                manifest = copy.deepcopy(self.manifest)
+                mutate(manifest)
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "canonical"):
+                    self.controller.register(manifest)
+
+    def test_noncanonical_changed_file_is_not_in_scope(self):
+        for files in (["./apps/example/a.ts"], ["apps//example/a.ts"], ["apps/example/./a.ts"]):
+            with self.subTest(files=files):
+                self.setUp()
+                self.assertEqual(self.ship_with(changed_files=files)["jobs"]["S9-01a:ship"]["status"],
+                                 "needs_decision")
+
     def test_changed_files_under_an_approved_directory_prefix_are_in_scope(self):
         self.manifest["phases"][0]["allowed_paths"] = ["apps/example/dir/"]
         state = self.ship_with(changed_files=["apps/example/dir/a.ts", "apps/example/dir/sub/b.ts"])
