@@ -32,7 +32,7 @@ die() { echo "dispatch.sh: $*" >&2; exit 2; }
 ROLE=${1:-}
 [ -n "$ROLE" ] || die "usage: dispatch.sh <role> --prompt-file F [options]"
 shift
-PROMPT=""; PROMPT_FILE=""; LOGF=""; DRY=""; ARTIFACTS=""
+PROMPT=""; PROMPT_FILE=""; LOGF=""; DRY=""; ARTIFACTS=""; RECEIPTS=${WFC_RECEIPTS_DIR:-}
 RARGS=(--role "$ROLE")
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,6 +40,9 @@ while [ $# -gt 0 ]; do
     --prompt)      [ $# -ge 2 ] || die "$1 needs a value"; PROMPT=$2; shift 2 ;;
     --log)         [ $# -ge 2 ] || die "$1 needs a value"; LOGF=$2; shift 2 ;;
     --artifacts)   [ $# -ge 2 ] || die "$1 needs a value"; ARTIFACTS=$2; shift 2 ;;
+    --receipts)    [ $# -ge 2 ] || die "$1 needs a value"; RECEIPTS=$2; shift 2 ;;
+    --task|--assessment|--scope-hash|--task-brief) [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=("$1" "$2"); shift 2 ;;
+    --jev-state)   [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--state-dir "$2"); shift 2 ;;
     --complexity)  [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--complexity "$2"); shift 2 ;;
     --risk)        [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--risk "$2"); shift 2 ;;
     --area)        [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--area "$2"); shift 2 ;;
@@ -49,8 +52,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-RES=$("$PY" "$HERE/router.py" resolve "${RARGS[@]}") || exit $?
-ORDER=$("$PY" "$HERE/router.py" order "${RARGS[@]}") || exit $?
+[ -z "$DRY" ] || RARGS+=(--no-assess true)
+RES=$("$PY" "$HERE/jev-cli.py" resolve "${RARGS[@]}") || exit $?
+ORDER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); [print(x["provider"],x["backend"],x["model"]) for x in [r]+r.get("fallback",[])]') || exit $?
 NEVER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("never_downgrade") else 0)')
 case "$ROLE" in review|review_pinned) REVIEW=1 ;; *) REVIEW=0 ;; esac
 
@@ -113,7 +117,7 @@ run_claude() { # $1 model $2 effort $3 budget $4 timeout
   [ "$budget" != "-" ] && args+=(--max-budget-usd "$budget")
   [[ "$tmo" =~ ^[0-9]+$ ]] || tmo=2700
   echo "wfcoc run: claude/$model effort=$effort budget=$budget timeout=${tmo}s" >> "$LOGF"
-  perl -e "alarm $tmo; exec @ARGV" "${WFC_CLAUDE_BIN:-claude}" "${args[@]}" </dev/null >> "$LOGF" 2>&1
+  env -u TYPESAFE_API_KEY perl -e "alarm $tmo; exec @ARGV" "${WFC_CLAUDE_BIN:-claude}" "${args[@]}" </dev/null >> "$LOGF" 2>&1
   rc=$?; [ "$rc" -eq 142 ] && rc=124
   return "$rc"
 }
@@ -124,6 +128,7 @@ run_opencode() { # $1 provider $2 model $3 timeout
   key=$(oc_auth_key "$provider")
   echo "wfcoc run: opencode/$provider/$model timeout=${tmo}s" >> "$LOGF"
   (
+    unset TYPESAFE_API_KEY
     export COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider"
     [ -n "$OUT" ] && export WFC_OUT="$OUT" COOK2_OC_ENV_PASS="WFC_OUT ${COOK2_OC_ENV_PASS:-}"
     if [ -n "$key" ]; then export OC_PROVIDER_KEY="$key" COOK2_OC_KEY_ENV=OC_PROVIDER_KEY; fi
@@ -183,17 +188,30 @@ fi
 
 : > "$LOGF"
 first=1
+receipt_attempt=0
+receipt_run=""
+[ -z "$RECEIPTS" ] || receipt_run=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   read -r provider backend model <<< "$line"
   read -r effort budget tmo < <(fields "$provider" "$model")
   [ "$first" = 1 ] || echo "wfcoc fallback: -> $provider/$backend/$model" >> "$LOGF"
   RUN_START=$(wc -l < "$LOGF" 2>/dev/null || echo 0)
+  receipt_started=$(date +%s)
+  receipt_attempt=$((receipt_attempt + 1))
   prepare_prompt "$backend"
   if [ "$backend" = claude ]; then
     run_claude "$model" "$effort" "$budget" "$tmo"; rc=$?
   else
     run_opencode "$provider" "$model" "$tmo"; rc=$?
+  fi
+  if [ -n "$RECEIPTS" ]; then
+    receipt_quota=0; is_quota && receipt_quota=1
+    "$PY" "$HERE/jev/receipts.py" --directory "$RECEIPTS" --log "$LOGF" \
+      --start-line "$RUN_START" --started-at "$receipt_started" --attempt "$receipt_attempt" \
+      --provider "$provider" --backend "$backend" --model "$model" --role "$ROLE" \
+      --run-id "$receipt_run" --exit-code "$rc" --quota "$receipt_quota" \
+      || echo "wfcoc: receipt unavailable; model outcome unchanged (log $LOGF)" >&2
   fi
   if [ "$rc" -eq 0 ] && ! is_quota; then
     commit_artifacts

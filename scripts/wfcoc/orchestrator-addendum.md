@@ -43,4 +43,14 @@ không đổi `models.json`.
    `dispatch.sh` và `phase-wfcoc.sh` là lệnh dài: chờ chúng xong và đọc log trước khi bàn giao; không để tiến trình nền.
 
 7. Trước khi ship/merge: đọc **diff thật** và `git log`, không tin báo cáo của model viết code. Mọi cổng merge vẫn đi qua
-   `scripts/workflow-stable/finish.sh` / `scripts/merge-pr.sh` như luật chung.
+    `scripts/workflow-stable/finish.sh` / `scripts/merge-pr.sh` như luật chung.
+
+8. **Jev — chỉ khi chủ dự án đã cấu hình model scope cho target.** Không tự bật mode, sửa registry hay cấu hình key.
+   Với task có `.cook2/<task>/jev/config.json` (hoặc thư mục task tương ứng trong worktree leader), lưu brief JSON gọn
+   `task-brief.json` gồm `task_id`, revision phạm vi, mục tiêu/tiêu chí và dẫn chứng code đã đọc; không đưa secret, dữ liệu
+   khách hoặc toàn bộ log/hội thoại vào brief. Khi gọi `dispatch.sh brainstorm|plan`, thêm `--task <task>`
+   `--task-brief <brief.json> --jev-state <thư mục jev>`. Helper gọi Jev bên trong, router kiểm lựa chọn; không mở thêm
+   một lượt điều phối chỉ để hỏi Jev. `phase-wfcoc.sh` đọc brief/config của task và dùng lại đánh giá model còn hợp lệ.
+   Mặc định `off`; `shadow` không đổi model thực thi. **Chưa có điều phối callback, giữ native task session hay tự sửa
+   plan bằng controller trong đợt nền tảng này**: tiếp tục luật chờ helper/handoff như trên, không giả lập task đỗ bằng
+   `COOK_RESULT: stopped`. Chi tiết năng lực đang có: `scripts/wfcoc/jev/README.md`.
