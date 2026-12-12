@@ -169,7 +169,10 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     lw=$(cook2_wt "$sp"); impl=$(cat "$lw/.cook2/$sp/implementer" 2>/dev/null); ocm=$(sed -n 1p "$lw/.cook2/$sp/oc-model" 2>/dev/null); ocp=$(sed -n 2p "$lw/.cook2/$sp/oc-model" 2>/dev/null)
     impl=${impl:-claude}
     orch=$(cat "$lw/.cook2/$sp/orchestrator" 2>/dev/null); orch=${orch:-claude}; fbu="" fbp=""; [ -f "$lw/.cook2/$sp/fallback" ] && read -r fbu fbp < "$lw/.cook2/$sp/fallback"
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    # a wfcoc leader's lanes are wfcoc too (the marker lives in the leader's worktree, not the lane's): pass it, else a lane
+    # would start as plain full OpenCode and skip scripts/wfcoc/.
+    wflow=$(cat "$lw/.cook2/$sp/flow" 2>/dev/null); case "$wflow" in wfcoc) wenv="WFC_FLOW=1" ;; *) wenv="" ;; esac
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${wenv:+WFC_FLOW=1} ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
       rm -f "$mark"

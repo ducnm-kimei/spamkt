@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test
 
@@ -266,10 +266,13 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	python3 -m unittest discover -s .claude/hooks/test -p 'test_*.py'
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
 	python3 -m unittest discover -s scripts/workflow-stable -p 'test_*.py'
+	python3 -m unittest discover -s scripts/wfcoc -p 'test_*.py'
 	bash scripts/workflow-stable/phase.test.sh
 	bash scripts/workflow-stable/oc-backend.test.sh
 	bash scripts/workflow-stable/leader-tick.test.sh
 	bash scripts/workflow-stable/opencode.test.sh
+	bash scripts/wfcoc/test_dispatch.sh
+	bash scripts/wfcoc/test_phase_wfcoc.sh
 	bash scripts/cpuset-guard.test.sh
 	bash scripts/cook-medium.test.sh
 	bash scripts/cook2-result.test.sh
@@ -491,6 +494,30 @@ wf: ## Short for the full-Claude flow in the background: make wf T=S6|S6-11 [MER
 wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc): OpenCode writes the code, Claude brainstorms, plans, verifies, reviews. make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=..]
 	@test -n "$(T)" || (echo "usage: make wfoc T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)
 	@COOK2_ORCH=claude $(MAKE) --no-print-directory workflow-stable-oc T=$(T) $(if $(MERGE),MERGE=$(MERGE)) $(if $(OC_MODEL),OC_MODEL="$(OC_MODEL)") $(if $(OC_PROVIDER),OC_PROVIDER="$(OC_PROVIDER)")
+
+# wfcoc (scripts/wfcoc/, docs/plan/workflow/wfcoc.md): a cheap DeepSeek-Flash OpenCode coordinator dispatches every role
+# through scripts/wfcoc/router.py (deterministic model policy + cross-provider fallback). The target records
+# .cook2/<target>/flow=wfcoc; WFC_FLOW=0 returns that target to workflow-stable.
+wfcoc: ## Run the wfcoc flow: DeepSeek-Flash coordinator + routed models (Sonnet/GLM/Opus/DeepSeek); T=S6|S6-11, MERGE=owner
+	@test -n "$(T)" || (echo "usage: make wfcoc T=S6|S6-11 [MERGE=owner]" && exit 1)
+	@scripts/cook2-runner.sh --check $(T)
+	@$(COOK2_AWAKE); exec "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
+
+wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2-<T>.out
+	@test -n "$(T)" || (echo "usage: make wfcoc-bg T=S6 [MERGE=owner]" && exit 1)
+	@scripts/cook2-runner.sh --check $(T) >/dev/null
+	@mkdir -p .cook2
+	@$(COOK2_AWAKE); \
+	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
+	@echo "wfcoc $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
+
+wfcoc-status: ## Same view as cook2-status (T=S6)
+	@$(MAKE) --no-print-directory cook2-status T=$(T)
+
+wfcoc-test: ## Tests of the wfcoc router, dispatcher and code wrapper (host python3, no Docker, no real model)
+	@python3 -m unittest discover -s scripts/wfcoc -p 'test_*.py'
+	@bash scripts/wfcoc/test_dispatch.sh
+	@bash scripts/wfcoc/test_phase_wfcoc.sh
 
 workflow-stable-ocfull: ## workflow-stable-bg with OpenCode in EVERY role (models by role, models.json "opencode": DeepSeek Flash orchestrates and does sonnet-tier work, GLM 5.3 brainstorms, plans and reviews R3) (orchestrate, brainstorm, plan, code, review); also what a run falls back to when Claude hits its usage limit if the owner switched make workflow-stable-fallback V=on
 	@test -n "$(T)" || (echo "usage: make workflow-stable-ocfull T=S6|S6-11 [MERGE=owner] [OC_MODEL=<model> [OC_PROVIDER=opencode-go]]" && exit 1)

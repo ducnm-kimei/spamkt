@@ -12,6 +12,8 @@ coverage/
 next-env.d.ts
 .cook/
 .cook2/
+# wfcoc: transient model output dirs (dispatch.sh copies them into .cook2, then removes)
+.wfcoc/
 # make test-sql: the superuser catalog fixture script, removed after each run.
 .test-tmp/
 __pycache__/
