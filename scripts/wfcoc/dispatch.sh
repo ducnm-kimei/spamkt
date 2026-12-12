@@ -12,13 +12,18 @@
 #
 # Backends: claude -> `claude -p --model … --effort … --max-budget-usd …`; opencode-go -> opencode.sh exec --sandbox
 # workspace-write with COOK2_OC_MODEL/COOK2_OC_PROVIDER (key read from the owner's OpenCode login, never on a command
-# line). A run whose tail says the provider is out of usage/rate limited moves to the next candidate unless the router
-# said never_downgrade (R3 reviews, pinned reviewers, the Opus escalation after 2 fix rounds): then exit 3 and the
-# coordinator asks the owner. Any other failure is returned as is, never retried.
+# line). Every attempt is classified from TRUSTED evidence only (scripts/wfcoc/jev/availability.py): claude's own final result
+# object on stdout, or the wrapper's out-of-band failure record (COOK2_OC_FAILURE_FILE); never the shared log, which holds model
+# prose. Classes: success (exit 0, always), quota (exhaustion), transient (rate limit, 5xx, network), timeout (rc 124), execution
+# (everything else). Only quota moves to the next candidate, unless the router said never_downgrade (R3 reviews, pinned reviewers,
+# the Opus escalation after 2 fix rounds): then exit 3 and the coordinator asks the owner. Every failure is first reported to the
+# durable Jev state (a Store event, only when Jev is enabled; exit 70 when that report cannot be written: nothing switches on a
+# fact that was not recorded). transient, timeout (ambiguous side effects: reconcile first) and execution are returned as is.
 #
 # Output: the backend log is appended to --log (default .cook2/<target>/wfcoc-<role>.log when COOK2_SPRINT is set, else a
-# temp file); stdout gets one "wfcoc: ran <provider>/<model>, log <file>" line. Exit: 0 ok, 1 all candidates out of usage,
-# 2 bad usage, 3 never_downgrade hit a quota (owner needed), other = the backend's own code. review/review_pinned run in a
+# temp file); stdout gets one "wfcoc: ran <provider>/<model>, log <file>" line. Exit: 0 ok, 1 all candidates out of usage
+# (also when facts already say so: nothing is started), 2 bad usage, 3 never_downgrade hit a quota (owner needed), 70 durable report
+# failed (no switch), other = the backend's own code. review/review_pinned run in a
 # throwaway git worktree at HEAD (a reviewer that edits or commits there cannot change the branch it reviews).
 #
 # Owner overrides (passed through to router.py): WFC_PROVIDER, WFC_MODEL, WFC_EFFORT, WFC_BUDGET_USD, WFC_TIMEOUT.
@@ -32,7 +37,7 @@ die() { echo "dispatch.sh: $*" >&2; exit 2; }
 ROLE=${1:-}
 [ -n "$ROLE" ] || die "usage: dispatch.sh <role> --prompt-file F [options]"
 shift
-PROMPT=""; PROMPT_FILE=""; LOGF=""; DRY=""; ARTIFACTS=""; RECEIPTS=${WFC_RECEIPTS_DIR:-}
+PROMPT=""; PROMPT_FILE=""; LOGF=""; DRY=""; ARTIFACTS=""; RECEIPTS=${WFC_RECEIPTS_DIR:-}; JEV_STATE=${WFC_JEV_STATE_DIR:-}
 RARGS=(--role "$ROLE")
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,7 +47,7 @@ while [ $# -gt 0 ]; do
     --artifacts)   [ $# -ge 2 ] || die "$1 needs a value"; ARTIFACTS=$2; shift 2 ;;
     --receipts)    [ $# -ge 2 ] || die "$1 needs a value"; RECEIPTS=$2; shift 2 ;;
     --task|--assessment|--scope-hash|--task-brief) [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=("$1" "$2"); shift 2 ;;
-    --jev-state)   [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--state-dir "$2"); shift 2 ;;
+    --jev-state)   [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--state-dir "$2"); JEV_STATE=$2; shift 2 ;;
     --complexity)  [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--complexity "$2"); shift 2 ;;
     --risk)        [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--risk "$2"); shift 2 ;;
     --area)        [ $# -ge 2 ] || die "$1 needs a value"; RARGS+=(--area "$2"); shift 2 ;;
@@ -53,9 +58,14 @@ while [ $# -gt 0 ]; do
 done
 
 [ -z "$DRY" ] || RARGS+=(--no-assess true)
+case "$JEV_STATE" in ""|/*) ;; *) JEV_STATE=$PWD/$JEV_STATE ;; esac   # a review changes directory below
 RES=$("$PY" "$HERE/jev-cli.py" resolve "${RARGS[@]}") || exit $?
 ORDER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); [print(x["provider"],x["backend"],x["model"]) for x in [r]+r.get("fallback",[])]') || exit $?
 NEVER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("never_downgrade") else 0)')
+read -r UNAVAIL SKIPPED < <(printf '%s' "$RES" | "$PY" -c 'import json,sys
+a = json.load(sys.stdin).get("availability") or {}
+print(1 if a.get("all_unavailable") else 0, ",".join("%s/%s" % (x["provider"], x["model"]) for x in a.get("skipped", [])) or "-")')
+PINNED=0; [ -z "${WFC_PROVIDER:-}${WFC_MODEL:-}" ] || PINNED=1
 case "$ROLE" in review|review_pinned) REVIEW=1 ;; *) REVIEW=0 ;; esac
 
 if [ -z "$DRY" ]; then
@@ -67,7 +77,7 @@ if [ -z "$DRY" ]; then
 fi
 BASE_PROMPT=$PROMPT
 OUT=""
-USAGE_LOG=""
+USAGE_LOG=""; FAIL_LOG=""; CL_OUT=""
 REVIEW_WT=""; ORIG_PWD=$PWD
 
 if [ -z "$LOGF" ]; then
@@ -81,6 +91,8 @@ mkdir -p "$(dirname "$LOGF")" || die "cannot create the log directory for $LOGF"
 LOGF="$(cd "$(dirname "$LOGF")" && pwd)/$(basename "$LOGF")"
 cleanup() {
   [ -z "${USAGE_LOG:-}" ] || rm -f "$USAGE_LOG"
+  [ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"
+  [ -z "${CL_OUT:-}" ] || rm -f "$CL_OUT"
   if [ -n "${OUT:-}" ]; then rm -rf "$OUT"; fi
   if [ -n "${REVIEW_WT:-}" ]; then
     git -C "$ORIG_PWD" worktree remove --force "$REVIEW_WT" >/dev/null 2>&1
@@ -107,9 +119,21 @@ print(e.get("key") or "" if e.get("type") == "api" else "")' "${WFC_OC_AUTH:-$HO
 }
 
 RUN_START=0
-is_quota() { # only the current candidate's output (RUN_START is the log length before it ran); quota/429 only, not 5xx
-  tail -n +"$((RUN_START + 1))" "$LOGF" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 8 \
-    | grep -qiE 'usage limit|rate limit|insufficient quota|out of .*usage|hit your .*limit|try again at|quota exceeded|quota exhausted|429 Too Many Requests|API Error: 429|resource_exhausted'
+CLASS=execution; REASON=-; HSTATUS=-
+classify_attempt() { # $1 backend $2 rc -> CLASS REASON HSTATUS from trusted evidence only (never the shared log: it holds model prose)
+  local words
+  if words=$("$PY" -I "$HERE/jev/availability.py" classify --backend "$1" --rc "$2" ${CL_OUT:+--stdout-file "$CL_OUT"} ${FAIL_LOG:+--failure-file "$FAIL_LOG"} 2>/dev/null) \
+      && read -r CLASS REASON HSTATUS <<< "$words" && [ -n "$CLASS" ]; then return 0; fi
+  REASON=-; HSTATUS=-
+  case "$2" in 0) CLASS=success ;; 124) CLASS=timeout ;; *) CLASS=execution ;; esac   # the helper itself failed: no evidence, no switch
+}
+report_failure() { # $1 blocked (no further candidate): the durable fact first, before any switch; fails closed when Jev is enabled
+  [ -n "$JEV_STATE" ] || return 0
+  local reconcile=0; [ "$CLASS" != timeout ] || reconcile=1
+  "$PY" -I "$HERE/jev/availability.py" record --state-dir "$JEV_STATE" --run-id "$RUN_ID" --attempt "$receipt_attempt" \
+    --provider "$provider" --backend "$backend" --model "$model" --role "$ROLE" --class "$CLASS" \
+    --reason "$([ "$REASON" = - ] || echo "$REASON")" --http-status "$([ "$HSTATUS" = - ] || echo "$HSTATUS")" \
+    --never-downgrade "$NEVER" --pinned "$PINNED" --blocked "$1" --reconcile "$reconcile" >/dev/null 2>> "$LOGF"
 }
 
 run_claude() { # $1 model $2 effort $3 budget $4 timeout
@@ -119,8 +143,11 @@ run_claude() { # $1 model $2 effort $3 budget $4 timeout
   [ "$budget" != "-" ] && args+=(--max-budget-usd "$budget")
   [[ "$tmo" =~ ^[0-9]+$ ]] || tmo=2700
   echo "wfcoc run: claude/$model effort=$effort budget=$budget timeout=${tmo}s" >> "$LOGF"
-  env -u TYPESAFE_API_KEY perl -e "alarm $tmo; exec @ARGV" "${WFC_CLAUDE_BIN:-claude}" "${args[@]}" </dev/null >> "$LOGF" 2>&1
+  # stdout (claude's own json result object: the trusted evidence) is kept apart from stderr, then appended to the log for receipts
+  CL_OUT=$(mktemp "${TMPDIR:-/tmp}/wfcoc-claude.XXXXXX") || return 2
+  env -u TYPESAFE_API_KEY perl -e "alarm $tmo; exec @ARGV" "${WFC_CLAUDE_BIN:-claude}" "${args[@]}" </dev/null > "$CL_OUT" 2>> "$LOGF"
   rc=$?; [ "$rc" -eq 142 ] && rc=124
+  cat "$CL_OUT" >> "$LOGF"
   return "$rc"
 }
 
@@ -132,8 +159,9 @@ run_opencode() { # $1 provider $2 model $3 timeout
   (
     unset TYPESAFE_API_KEY
     export COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider"
-    unset COOK2_OC_USAGE_JSON COOK2_OC_USAGE_FILE
+    unset COOK2_OC_USAGE_JSON COOK2_OC_USAGE_FILE COOK2_OC_FAILURE_FILE
     [ -z "$USAGE_LOG" ] || export COOK2_OC_USAGE_FILE="$USAGE_LOG"
+    [ -z "$FAIL_LOG" ] || export COOK2_OC_FAILURE_FILE="$FAIL_LOG"
     [ -n "$OUT" ] && export WFC_OUT="$OUT" COOK2_OC_ENV_PASS="WFC_OUT ${COOK2_OC_ENV_PASS:-}"
     if [ -n "$key" ]; then export OC_PROVIDER_KEY="$key" COOK2_OC_KEY_ENV=OC_PROVIDER_KEY; fi
     perl -e "alarm $tmo; exec @ARGV" "${WFC_OPENCODE_SH:-$HERE/../workflow-stable/opencode.sh}" \
@@ -191,10 +219,18 @@ if [ "$REVIEW" = 1 ]; then
 fi
 
 : > "$LOGF"
+if [ "$UNAVAIL" = 1 ]; then   # facts already say every ordinary candidate is out of usage: start nothing, never re-pay an exhausted model
+  echo "wfcoc: every candidate is reported out of usage (skipped: $SKIPPED); nothing started (log $LOGF)" >> "$LOGF"
+  echo "wfcoc: every candidate reported out of usage (skipped: $SKIPPED); retry after the reported expiry (log $LOGF)" >&2
+  exit 1
+fi
+[ "$SKIPPED" = - ] || echo "wfcoc: skipped $SKIPPED (reported out of usage)" >> "$LOGF"
 first=1
 receipt_attempt=0
 receipt_run=""
-[ -z "$RECEIPTS" ] || receipt_run=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
+RUN_ID=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
+[ -z "$RECEIPTS" ] || receipt_run=$RUN_ID
+TOTAL=$(printf '%s\n' "$ORDER" | grep -c .)
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   read -r provider backend model <<< "$line"
@@ -204,45 +240,60 @@ while IFS= read -r line; do
   receipt_started=$(date +%s)
   receipt_attempt=$((receipt_attempt + 1))
   [ -z "$USAGE_LOG" ] || rm -f "$USAGE_LOG"
-  USAGE_LOG=""
+  [ -z "$FAIL_LOG" ] || rm -f "$FAIL_LOG"
+  [ -z "$CL_OUT" ] || rm -f "$CL_OUT"
+  USAGE_LOG=""; FAIL_LOG=""; CL_OUT=""
   if [ -n "$RECEIPTS" ] && [ "$backend" = opencode ]; then
     USAGE_LOG=$(mktemp "${TMPDIR:-/tmp}/wfcoc-usage.XXXXXX") || exit 2
   fi
+  [ "$backend" != opencode ] || FAIL_LOG=$(mktemp "${TMPDIR:-/tmp}/wfcoc-failure.XXXXXX") || exit 2
   prepare_prompt "$backend"
   if [ "$backend" = claude ]; then
     run_claude "$model" "$effort" "$budget" "$tmo"; rc=$?
   else
     run_opencode "$provider" "$model" "$tmo"; rc=$?
   fi
+  classify_attempt "$backend" "$rc"
   if [ -n "$RECEIPTS" ]; then
-    receipt_quota=0; is_quota && receipt_quota=1
     usage_args=()
     [ -z "$USAGE_LOG" ] || usage_args=(--native-usage-log "$USAGE_LOG")
     "$PY" "$HERE/jev/receipts.py" --directory "$RECEIPTS" --log "$LOGF" \
       --start-line "$RUN_START" --started-at "$receipt_started" --attempt "$receipt_attempt" \
       --provider "$provider" --backend "$backend" --model "$model" --role "$ROLE" \
-      --run-id "$receipt_run" --exit-code "$rc" --quota "$receipt_quota" \
+      --run-id "$receipt_run" --exit-code "$rc" --failure-class "$CLASS" \
       "${usage_args[@]}" \
       || echo "wfcoc: receipt unavailable; model outcome unchanged (log $LOGF)" >&2
   fi
-  if [ "$rc" -eq 0 ] && ! is_quota; then
+  if [ "$CLASS" = success ]; then   # exit 0 is success whatever the log says; a telemetry failure never repeats work
     commit_artifacts
     echo "wfcoc: ran $provider/$model, log $LOGF"
     exit 0
   fi
   [ -n "$OUT" ] && rm -rf "$OUT"; OUT=""
-  if is_quota; then
-    echo "wfcoc: $provider/$model is out of usage/rate limited" >> "$LOGF"
-    if [ "$NEVER" = 1 ]; then
-      echo "wfcoc: never_downgrade for this role; owner must act (log $LOGF)" >> "$LOGF"
-      echo "wfcoc: $provider/$model out of usage and this role never downgrades; owner needed (log $LOGF)" >&2
-      exit 3
-    fi
-    first=0
-    continue
+  blocked=0; [ "$CLASS" = quota ] && { [ "$NEVER" = 1 ] || [ "$receipt_attempt" -ge "$TOTAL" ]; } && blocked=1
+  if ! report_failure "$blocked"; then
+    echo "wfcoc: cannot record the $CLASS failure of $provider/$model durably; not switching (log $LOGF)" | tee -a "$LOGF" >&2
+    exit 70
   fi
+  case "$CLASS" in
+    quota)
+      echo "wfcoc: $provider/$model is out of usage" >> "$LOGF"
+      if [ "$NEVER" = 1 ]; then
+        echo "wfcoc: never_downgrade for this role; owner must act (log $LOGF)" >> "$LOGF"
+        echo "wfcoc: $provider/$model out of usage and this role never downgrades; owner needed (log $LOGF)" >&2
+        exit 3
+      fi
+      first=0
+      continue ;;
+    transient)
+      echo "wfcoc: $provider/$model transient provider error (${REASON}, exit $rc): not exhaustion, no fallback; retry later (log $LOGF)" | tee -a "$LOGF" >&2
+      exit "$rc" ;;
+    timeout)
+      echo "wfcoc: $provider/$model hit the time limit; the run may have changed files: reconcile before any retry, no fallback (log $LOGF)" | tee -a "$LOGF" >&2
+      exit "$rc" ;;
+  esac
   echo "wfcoc: run failed (exit $rc) on $provider/$model, not a quota error: no fallback" >> "$LOGF"
   exit "$rc"
 done <<< "$ORDER"
-echo "wfcoc: every candidate is out of usage/rate limited (log $LOGF)" >> "$LOGF"
+echo "wfcoc: every candidate is out of usage (log $LOGF)" >> "$LOGF"
 exit 1

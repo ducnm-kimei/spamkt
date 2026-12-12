@@ -7,10 +7,10 @@ import time
 import uuid
 
 import router
-from . import ledger
+from . import availability, ledger
 from .artifacts import read_json, write_json
 from .client import Client, JevError
-from .routing import eligible, policy_hash
+from .routing import eligible, ordinary_routes, policy_hash
 from .state import Store
 
 SUPPORTED_SCOPES = {"model", "code_model", "phase", "leader", "planning_return"}
@@ -32,6 +32,18 @@ def settings(directory):
 
 
 def resolve_run(policy, opts, client_factory=None, clock=None):
+    """The route for one role. When Jev is enabled, routes a failed invocation reported exhausted (provider + model, unexpired)
+    are skipped in favour of the route's own next policy candidate; never-downgrade floors and user pins are untouched, a cached
+    assessment is reused (no new paid request) and nothing outside the policy's ordinary routes is ever added."""
+    result = _resolve_run(policy, opts, client_factory, clock)
+    directory = opts.get("state_dir") or os.environ.get("WFC_JEV_STATE_DIR")
+    if (not directory or result.get("never_downgrade") or os.environ.get("WFC_PROVIDER") or os.environ.get("WFC_MODEL")
+            or settings(directory)["mode"] == "off"):
+        return result
+    return availability.apply(result, directory, (clock or time.time)(), ordinary_routes(policy))
+
+
+def _resolve_run(policy, opts, client_factory=None, clock=None):
     base_opts = {k: v for k, v in opts.items() if k != "assessment"}
     baseline = router.resolve(policy, base_opts, jev_mode="off")
     directory = opts.get("state_dir") or os.environ.get("WFC_JEV_STATE_DIR")

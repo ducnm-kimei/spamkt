@@ -42,6 +42,17 @@
 # Without bubblewrap, or when it cannot start, the script refuses (78); COOK2_OC_NOSANDBOX=1 is the owner's explicit
 # opt-out. The network stays open (the provider is reached over it).
 #
+# FAILURE DETECTION (model-recovery, 13/12/2026): the run is watched WHILE it lives. A CLI that prints a terminal provider error and
+# stays alive (the Go weekly quota) is classified from structured evidence only: a top-level {"type":"error"} JSON object on stdout
+# or stderr, read as complete lines (a chunked line waits for its newline). Model text, tool output, an error object quoted inside
+# text, informational log lines and plain stderr prose are never evidence. A short grace lets a CLI that exits by itself win, then
+# the run's OWN session/process group (created with setsid for it) gets TERM, KILL after COOK2_OC_KILL_GRACE, so no tool child is
+# orphaned; the partial session id, token usage and worktree are kept and summarized as before. Kinds: quota, rate, no-route,
+# transient (5xx/overloaded/network). quota/rate/no-route fall back to the next provider; transient never does (it is not exhaustion).
+# When COOK2_OC_FAILURE_FILE names a regular file (created by the caller, never visible to the model) the wrapper truncates it at
+# the start and appends one {"provider","kind","http_status"} line per classified failed attempt (emptied again when the run finishes
+# well): the only channel the dispatcher trusts. COOK2_OC_ERROR_GRACE (3 s) is the wait for a CLI to exit by itself after its error. The real Go error bytes are not known; an unstructured error is simply not classified (no switch, error text kept).
+#
 # Output, in the shape phase.sh greps for in the log: the model's text and tool lines, then
 #   provider: <id>            session id: <ses_...>            tokens used / <n>
 # The API key's value is replaced by *** in everything printed. A failed run (API error, no finished step) exits 1
@@ -180,9 +191,106 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   pre=("${bw[@]}")
 fi
 
-out=$(mktemp "${TMPDIR:-/tmp}/oc-out.XXXXXX") && err=$(mktemp "${TMPDIR:-/tmp}/oc-err.XXXXXX") || refuse "cannot create temporary files in ${TMPDIR:-/tmp}"
-trap 'rm -f "$out" "$err"' EXIT
-child=""
+out=$(mktemp "${TMPDIR:-/tmp}/oc-out.XXXXXX") && err=$(mktemp "${TMPDIR:-/tmp}/oc-err.XXXXXX") && verdict=$(mktemp "${TMPDIR:-/tmp}/oc-verdict.XXXXXX") || refuse "cannot create temporary files in ${TMPDIR:-/tmp}"
+trap 'rm -f "$out" "$err" "$verdict"; [ -z "${watcher:-}" ] || kill "$watcher" 2>/dev/null' EXIT
+child=""; watcher=""; vsig=""
+
+# Structured terminal-error detection. Modes: watch OUT ERR VERDICT PPID (signals PPID with USR1 once a conclusive error is seen),
+# final OUT ERR (post-mortem: "<kind> <status|->" of the last conclusive error), record PROVIDER KIND STATUS / reset (failure file).
+read -r -d '' OC_ERR_PY <<'PY' || true
+import json, os, re, signal, stat, sys, time
+RATE = re.compile(r"rate[ _-]?limit|too many requests", re.I)
+QUOTA = re.compile(r"usage[ _-]?limit|quota|insufficient[ _-]?(balance|credit|funds)|exceeded your|billing", re.I)
+R429 = re.compile(r"(^|[^0-9])429([^0-9]|$)")
+NOROUTE = re.compile(r"provider\.no-route|model unavailable", re.I)
+TRANSIENT = re.compile(r"overloaded|service unavailable|bad gateway|gateway time-?out|temporarily unavailable|ECONNRESET|ETIMEDOUT|"
+                       r"ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network error", re.I)
+
+def kind_of(msg, status):
+    if RATE.search(msg): return "rate"
+    if QUOTA.search(msg): return "quota"
+    if status == 429 or R429.search(msg): return "rate"
+    if NOROUTE.search(msg): return "no-route"
+    if (status is not None and (status in (408, 425) or 500 <= status <= 599)) or TRANSIENT.search(msg): return "transient"
+    return None
+
+def error_event(line):
+    """(kind|None, status|None) for a top-level {"type":"error"} object; None for anything else (text, tools, logs, prose)."""
+    line = line.strip()
+    if not line.startswith("{") or len(line) > 262144: return None
+    try: o = json.loads(line)
+    except ValueError: return None
+    if not isinstance(o, dict) or o.get("type") != "error": return None
+    e = o.get("error") if isinstance(o.get("error"), dict) else {}
+    d = e.get("data") if isinstance(e.get("data"), dict) else {}
+    parts = [x for x in (d.get("message"), e.get("message"), e.get("name")) if isinstance(x, str)]
+    if isinstance(d.get("responseBody"), str): parts.append(d["responseBody"][:2000])
+    status = None
+    for src in (d, e):
+        for key in ("statusCode", "status"):
+            v = src.get(key)
+            if type(v) is int and status is None: status = v
+    return kind_of(" ".join(parts), status), status
+
+class Tail:
+    def __init__(self, path): self.path, self.off, self.buf = path, 0, b""
+    def lines(self, final=False):
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.off); data = f.read(4 << 20)
+        except OSError: return []
+        self.off += len(data); self.buf += data
+        parts = self.buf.split(b"\n"); self.buf = parts.pop()
+        if len(self.buf) > (1 << 20): self.buf = b""   # runaway line without a newline
+        if final and self.buf: parts.append(self.buf); self.buf = b""
+        return [x.decode("utf-8", "replace") for x in parts]
+
+def watch(out, err, verdict, ppid):
+    tails = [Tail(out), Tail(err)]; found = None
+    while found is None:
+        for t in tails:
+            for line in t.lines():
+                ev = error_event(line)
+                if ev and ev[0]: found = ev; break
+            if found: break
+        if found or os.getppid() != ppid: break
+        time.sleep(0.25)
+    if found is None: return
+    with open(verdict, "w") as f: json.dump({"kind": found[0], "http_status": found[1]}, f)
+    while os.getppid() == ppid:   # repeated until the wrapper reaps this process: a signal that lands before its wait is not lost
+        try: os.kill(ppid, signal.SIGUSR1)
+        except OSError: return
+        time.sleep(0.5)
+
+def final(out, err):
+    last = None
+    for path in (out, err):
+        t = Tail(path)
+        while True:
+            before = t.off
+            for line in t.lines(final=True):
+                ev = error_event(line)
+                if ev and ev[0]: last = ev
+            if t.off == before: break
+    if last: print(last[0], "-" if last[1] is None else last[1])
+
+def failure_file(mode, *a):
+    path = os.environ.get("COOK2_OC_FAILURE_FILE")
+    if not path: return
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode): return
+            if mode == "reset": os.ftruncate(fd, 0)
+            else: os.write(fd, (json.dumps({"provider": a[0], "kind": a[1], "http_status": None if a[2] == "-" else int(a[2])}) + "\n").encode())
+        finally: os.close(fd)
+    except (OSError, ValueError): pass   # accounting must not turn a run into a failure
+
+m = sys.argv[1]
+if m == "watch": watch(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]))
+elif m == "final": final(sys.argv[2], sys.argv[3])
+else: failure_file(m, *sys.argv[2:])
+PY
 
 summarize() { # $1: exit status of the OpenCode run (or of the signal)
   OC_FALLBACK="${OC_FALLBACK:-}" OC_KEY="${!key_env}" OC_PREV_TOKENS="${prev_tokens:-0}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
@@ -279,11 +387,18 @@ if not ok:
 PY
 }
 
-stop_child() { # TERM, a few seconds of grace, then KILL: the time limit must hold
+# TERM the run's own session/process group (created for it with setsid below, so the CLI and every tool it started are in it and
+# nothing else is), wait COOK2_OC_KILL_GRACE seconds, then KILL: the time limit must hold and no tool child is left behind.
+kill_group() { # $1 group id (= pid of the process this script started)
+  local i; kill -0 -- "-$1" 2>/dev/null || return 0
+  kill -TERM -- "-$1" 2>/dev/null
+  for ((i = 0; i < ${COOK2_OC_KILL_GRACE:-10} * 5; i++)); do kill -0 -- "-$1" 2>/dev/null || return 0; sleep 0.2; done
+  kill -KILL -- "-$1" 2>/dev/null
+}
+stop_child() {
+  if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; watcher=""; fi
   [ -n "$child" ] || return 0
-  kill -TERM "$child" 2>/dev/null
-  local i; for ((i = 0; i < ${COOK2_OC_KILL_GRACE:-10}; i++)); do kill -0 "$child" 2>/dev/null || break; sleep 1; done
-  kill -KILL "$child" 2>/dev/null
+  kill_group "$child"
   wait "$child" 2>/dev/null
   child=""
 }
@@ -291,18 +406,12 @@ stop_child() { # TERM, a few seconds of grace, then KILL: the time limit must ho
 # hand stop: same, but not reported as a time limit.
 on_signal() { trap '' ALRM TERM INT; stop_child; summarize "$2"; exit "$1"; }
 
-# Why the provider failed, read from the error events and the end of stderr only (never from the model's text or ids):
-# "quota" = out of usage or quota (held COOK2_OC_HOLD_MIN), "rate" = rate limited / HTTP 429 (held COOK2_OC_RATE_HOLD_MIN,
-# 10), "no-route" = the provider does not offer the model here, e.g. no login (held like "rate"), anything else = no fallback.
-failure_kind() {
-  local e; e=$({ grep -E '"type" *: *"error"' "$out"; tail -n 40 "$err"; } 2>/dev/null)
-  # rate limits first: "Rate limit reached for ... per min" is a short wait, not an empty quota
-  if grep -qiE 'rate[ _-]?limit|too many requests' <<<"$e"; then echo rate
-  elif grep -qiE 'usage[ _-]?limit|quota|insufficient[ _-]?(balance|credit|funds)|exceeded your|billing' <<<"$e"; then echo quota
-  elif grep -qiE '(^|[^0-9])429([^0-9]|$)' <<<"$e"; then echo rate
-  elif grep -qiE 'provider\.no-route|model unavailable' <<<"$e"; then echo no-route   # not logged in / not offered here
-  fi
-}
+# Why the provider failed: see the FAILURE DETECTION note at the top. The kind comes from structured error objects only (OC_ERR_PY
+# `final`): "quota" = out of usage or quota (held COOK2_OC_HOLD_MIN), "rate" = rate limited / HTTP 429 (held COOK2_OC_RATE_HOLD_MIN,
+# 10), "no-route" = the provider does not offer the model here, e.g. no login (held like "rate"), "transient" = 5xx / overloaded /
+# network (never held, never a fallback), anything else = unclassified: no fallback.
+oc_launch=(); command -v setsid >/dev/null 2>&1 && oc_launch=(setsid) \
+  || oc_launch=(python3 -I -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])')
 # OpenCode 1.x and 2.x run differently (#1601 assumed 2.x; this machine has 1.19.6, 09/12/2026). 1.x: `run --dir <worktree>`
 # runs in this process (inside the sandbox) and has no --standalone. 2.x: no --dir (the cwd is the project), and --standalone keeps
 # the work in this process tree instead of the owner's shared background service. Never --attach: that runs the tools in the
@@ -326,17 +435,40 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   trap 'on_signal 130 130' INT
   # a signal remembered between the check above and these traps
   if [ -n "$pend" ]; then trap '' ALRM TERM INT; : > "$out"; : > "$err"; summarize "${pend#* }"; exit "${pend% *}"; fi
-  ( clean_env; exec "${cmd[@]}" ) < /dev/null > "$out" 2> "$err" &
+  : > "$verdict"; vsig=""; live=""
+  [ "$i" != 0 ] || [ -z "${COOK2_OC_FAILURE_FILE:-}" ] || python3 -I -c "$OC_ERR_PY" reset   # the file reflects this invocation only
+  trap 'vsig=1' USR1   # the watcher below signals once it has seen a conclusive terminal error
+  ( clean_env; exec "${oc_launch[@]}" "${cmd[@]}" ) < /dev/null > "$out" 2> "$err" &
   child=$!
-  wait "$child"
-  oc_rc=$?
-  child=""
-  trap 'pend="124 142"' ALRM; trap 'pend="143 143"' TERM; trap 'pend="130 130"' INT
-  kind=""
-  [ "$oc_rc" != 0 ] && [ $((i + 1)) -lt "${#order[@]}" ] && kind=$(failure_kind)
+  python3 -I -c "$OC_ERR_PY" watch "$out" "$err" "$verdict" "$$" &
+  watcher=$!
+  while :; do
+    wait "$child"; oc_rc=$?
+    if [ -s "$verdict" ] && kill -0 "$child" 2>/dev/null; then
+      # a terminal error with the CLI still alive: a short grace so a CLI that exits by itself wins, then end its own group
+      live=1
+      for ((k = 0; k < ${COOK2_OC_ERROR_GRACE:-3} * 5; k++)); do kill -0 "$child" 2>/dev/null || break; sleep 0.2; done
+      kill_group "$child"
+      wait "$child" 2>/dev/null; oc_rc=$?
+      break
+    fi
+    kill -0 "$child" 2>/dev/null || break
+  done
+  trap 'pend="124 142"' ALRM; trap 'pend="143 143"' TERM; trap 'pend="130 130"' INT; trap '' USR1
+  pg=$child; child=""
+  kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; watcher=""
+  kill_group "$pg"   # tool children the run left behind belong to its group and end with it
+  kind=""; kstatus="-"
+  if [ "$oc_rc" != 0 ] || [ -n "$live" ]; then
+    read -r kind kstatus < <(python3 -I -c "$OC_ERR_PY" final "$out" "$err")
+    [ -z "$kind" ] || [ -z "${COOK2_OC_FAILURE_FILE:-}" ] || python3 -I -c "$OC_ERR_PY" record "$provider" "$kind" "${kstatus:--}"
+  fi
+  case "$kind" in quota|rate|no-route) [ $((i + 1)) -lt "${#order[@]}" ] || kind="" ;; *) kind="" ;; esac   # only these fall back
   if [ -z "$kind" ]; then
     trap '' ALRM TERM INT   # the run is over: a late signal must not print the summary twice
     summarize "$oc_rc"; rc=$?
+    # a finished run leaves no failure record (an earlier provider's failure inside it is not this invocation's outcome)
+    [ "$rc" != 0 ] || [ -z "${COOK2_OC_FAILURE_FILE:-}" ] || python3 -I -c "$OC_ERR_PY" reset
     break
   fi
   # Falling back: keep the attempt's text and tool lines, but not its error lines (the orchestrator greps the log for
