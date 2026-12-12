@@ -721,7 +721,7 @@ describe('session worker contacts (S15-15c)', () => {
             memberCount: 5,
           },
         ],
-        usersComplete: true,
+        usersComplete: false,
         groupsComplete: true,
         dropped: 1,
       },

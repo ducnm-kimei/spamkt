@@ -59,7 +59,7 @@ import {
 export const DEFAULT_SWEEP_EVERY_MS = 10_000;
 export const START_BUDGET = 1 / 3; // of sendTimeoutMs for `sendStarted`; the rest: the SDK call
 export const CATCH_UP_EVERY_MS = 5_000; // between `input_failed` catch-ups (then one follow-up)
-export const CONTACT_COLLECT_TIMEOUT_MS = 5 * 60_000; // below the supervisor's 10-minute IPC wait
+export const CONTACT_COLLECT_TIMEOUT_MS = 8 * 60_000; // below the supervisor's 10-minute IPC wait
 
 export type ZcaIngress = ZcaInputs &
   Pick<Ingress, 'sendStarted' | 'sendCompleted' | 'sendFailed' | 'sweep' | 'drain'>;

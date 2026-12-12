@@ -59,6 +59,8 @@ export class ContactSync {
     const key = scope.channelAccountId.toLowerCase();
     this.#timers.clearTimeout(this.#periodic.get(key));
     this.#periodic.delete(key);
+    this.#retry.delete(key);
+    this.#lastRun.delete(key);
   }
 
   async stop(): Promise<void> {
@@ -131,7 +133,7 @@ export class ContactSync {
         });
       }
       this.#retry.delete(key);
-      this.#lastRun.set(key, syncAt.getTime());
+      if (this.#periodic.has(key)) this.#lastRun.set(key, syncAt.getTime());
       code = 'LOG_FAILED';
       this.#d.log.info(GATEWAY_LOG.contactsSynced, {
         ...scope,
@@ -144,7 +146,7 @@ export class ContactSync {
       });
     } catch {
       // Retrying partial writes may bypass their stored timestamp, but only three times per window.
-      if (code === 'WRITE_FAILED' && !this.#retry.has(key))
+      if (code === 'WRITE_FAILED' && this.#periodic.has(key) && !this.#retry.has(key))
         this.#retry.set(key, { bypasses: 0, lastAttemptAt: this.#now() });
       this.#failed(scope, code);
     }

@@ -67,6 +67,7 @@ describe('parseFriends', () => {
         { kind: 'user', externalId: 'u-1', displayName: 'User', globalId: 'G_1', isFriend: true },
       ],
       dropped: 0,
+      invalidEntries: 0,
       count: 1,
     });
     expect(parsed.users[0]).not.toHaveProperty('phoneNumber');
@@ -100,7 +101,12 @@ describe('parseFriends', () => {
   it.each([undefined, null, 1, '', 'bad id', 'u'.repeat(65), 'u\u0000-1'])(
     'drops invalid uid %j',
     (userId) => {
-      expect(parseFriends([{ userId }])).toEqual({ users: [], dropped: 1, count: 1 });
+      expect(parseFriends([{ userId }])).toEqual({
+        users: [],
+        dropped: 1,
+        invalidEntries: 1,
+        count: 1,
+      });
     },
   );
 
@@ -117,6 +123,7 @@ describe('parseFriends', () => {
         { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: false },
       ],
       dropped: 2,
+      invalidEntries: 2,
       count: 4,
     });
   });
@@ -154,13 +161,14 @@ describe('parseFriends', () => {
         { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: true },
       ],
       dropped: 1,
+      invalidEntries: 0,
       count: 1,
     });
     expect(JSON.stringify(parsed)).not.toContain('\\u0000');
   });
 
   it.each([null, undefined, {}, 'friends', 7])('handles a non-array answer %j', (raw) => {
-    expect(parseFriends(raw)).toEqual({ users: [], dropped: 0, count: 0 });
+    expect(parseFriends(raw)).toEqual({ users: [], dropped: 0, invalidEntries: 0, count: 0 });
   });
 
   it('drops a hostile entry without losing the next user or exposing its error', () => {
@@ -173,6 +181,7 @@ describe('parseFriends', () => {
       { userId: 'u-1' },
     ]);
     expect(parsed.dropped).toBe(1);
+    expect(parsed.invalidEntries).toBe(1);
     expect(parsed.users).toHaveLength(1);
     expect(JSON.stringify(parsed)).not.toContain('84912345678');
   });
@@ -313,10 +322,53 @@ describe('collectContacts', () => {
     ]);
     const result = await s.collect();
     expect(result.users).toHaveLength(200);
-    expect(result.usersComplete).toBe(true);
+    expect(result.usersComplete).toBe(false);
     expect(result.dropped).toBe(2);
     expect(s.source.friendsPage).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(result)).not.toContain('84912345678');
+  });
+
+  it.each([
+    {
+      label: 'all invalid',
+      page: [null, { userId: 'bad/id' }, { id: 'changed-sdk-format' }],
+      valid: 0,
+    },
+    { label: 'partial invalid id', page: [...friends(1), { userId: 'bad/id' }], valid: 1 },
+    { label: 'partial non-object', page: [...friends(1), null], valid: 1 },
+  ])('keeps a $label page incomplete', async ({ page, valid }) => {
+    const result = await setup([page]).collect();
+    expect(result.users).toHaveLength(valid);
+    expect(result.usersComplete).toBe(false);
+  });
+
+  it('remembers an invalid entry from a full page when the final page is valid', async () => {
+    const result = await setup([[...friends(199), null], friends(1, 200)]).collect();
+    expect(result.users).toHaveLength(200);
+    expect(result.usersComplete).toBe(false);
+  });
+
+  it.each([
+    { label: 'zero valid groups', info: { gridInfoMap: {} } },
+    { label: 'invalid group id', info: groupInfo(['bad/id']) },
+    { label: 'non-object group', info: { gridInfoMap: { g1: null } } },
+    {
+      label: 'partially invalid batch',
+      info: { gridInfoMap: { ...groupInfo(['g1']).gridInfoMap, g2: null } },
+    },
+  ])('keeps a non-empty group id list incomplete after $label', async ({ info }) => {
+    const s = setup();
+    s.source.groupIds.mockResolvedValue(groupList(['g1', 'g2']));
+    s.source.groupInfo.mockResolvedValue(info);
+    expect((await s.collect()).groupsComplete).toBe(false);
+  });
+
+  it('keeps a filtered group id list incomplete while retaining valid groups', async () => {
+    const s = setup();
+    s.source.groupIds.mockResolvedValue(groupList(['bad/id', 'g1']));
+    const result = await s.collect();
+    expect(result.groups).toHaveLength(1);
+    expect(result.groupsComplete).toBe(false);
   });
 
   it('does not call a malformed friend page complete', async () => {
@@ -347,6 +399,8 @@ describe('collectContacts', () => {
     expect(result).toMatchObject({
       users: [{ externalId: 'u1', displayName: 'Safe fallback' }],
       groups: [{ externalId: 'g1', displayName: null, memberCount: null }],
+      usersComplete: true,
+      groupsComplete: true,
       dropped: 2,
     });
     expect(JSON.stringify(result)).not.toContain('\\u0000');

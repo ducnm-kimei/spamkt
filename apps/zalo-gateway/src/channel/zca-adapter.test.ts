@@ -4,11 +4,18 @@ import { EventEmitter } from 'node:events';
 import type { SendCommand, SessionStatus } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventStreamWriter, type StreamClient } from '../stream.js';
+import { CONTACTS_RESULT_MS } from '../supervisor/supervisor.js';
 import { Ingress, IngressError, type EntryContext } from './ingest.js';
 import { EchoCorrelator } from './origin.js';
 import { DEFAULT_SEND_LIMITS } from './send-limits.js';
 import { MediaError, type MediaFetch, type MediaResponse } from './media.js';
-import { createZcaChannel, START_BUDGET, type SessionEnd, type ZcaIngress } from './zca-adapter.js';
+import {
+  CONTACT_COLLECT_TIMEOUT_MS,
+  createZcaChannel,
+  START_BUDGET,
+  type SessionEnd,
+  type ZcaIngress,
+} from './zca-adapter.js';
 import { QR_EVENT, ZcaPortError, type QrEvent, type ZcaApi, type ZcaClient } from './zca-port.js';
 
 const TENANT = '0199a000-0000-7000-8000-000000000001';
@@ -242,11 +249,16 @@ afterEach(async () => {
 });
 
 describe('zca adapter contact deadline', () => {
-  const deadlineMs = 5 * 60_000;
+  const deadlineMs = 8 * 60_000;
   const friend = { userId: 'u1', isFr: 1 };
   const keepConnected = (s: ReturnType<typeof setup>) => {
     s.listener.requestOldMessages.mockImplementation(() => s.listener.emit('old_messages', [], 0));
   };
+
+  it('allows eight minutes of collection within the supervisor IPC wait', () => {
+    expect(CONTACT_COLLECT_TIMEOUT_MS).toBe(deadlineMs);
+    expect(CONTACT_COLLECT_TIMEOUT_MS).toBeLessThan(CONTACTS_RESULT_MS);
+  });
 
   it.each(['getAllFriends', 'getAllGroups', 'getGroupInfo'] as const)(
     'expires a hung %s collection and permits a later sync',

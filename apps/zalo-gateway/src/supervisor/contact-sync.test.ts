@@ -226,22 +226,77 @@ describe('ContactSync', () => {
     expect(s.requests).toEqual([SCOPE, other]);
   });
 
+  it('clears the last-run cache when an account stops', async () => {
+    const s = setup({
+      result: {
+        ok: true,
+        snapshot: snapshot({ users: [], groups: [], usersComplete: false, groupsComplete: false }),
+      },
+    });
+    await s.sync.onConnected(SCOPE);
+    s.sync.onStopped({ ...SCOPE, channelAccountId: ACCOUNT.toUpperCase() });
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toHaveLength(2);
+  });
+
+  it('clears retry bypasses when an account stops so a restart reads the stored timestamp', async () => {
+    const s = setup({
+      failChunk: 2,
+      result: {
+        ok: true,
+        snapshot: snapshot({ users: Array.from({ length: 600 }, (_, i) => user(i)), groups: [] }),
+      },
+    });
+    await s.sync.onConnected(SCOPE);
+    s.sync.onStopped(SCOPE);
+    await s.sync.onConnected(SCOPE);
+    expect(s.requests).toHaveLength(1);
+  });
+
+  it.each([false, true])(
+    'does not restore stopped-account caches after a late run (write fails: %s)',
+    async (writeFails) => {
+      const s = setup(writeFails ? { failChunk: 2 } : {});
+      s.holdRequests.on = true;
+      const pending = s.sync.onConnected(SCOPE);
+      await settle();
+      s.sync.onStopped(SCOPE);
+      s.holdRequests.on = false;
+      s.resolve({
+        ok: true,
+        snapshot: snapshot({
+          users: writeFails ? Array.from({ length: 600 }, (_, i) => user(i)) : [],
+          groups: [],
+          usersComplete: false,
+          groupsComplete: false,
+        }),
+      });
+      await pending;
+      await s.sync.onConnected(SCOPE);
+      expect(s.requests).toHaveLength(writeFails ? 1 : 2);
+    },
+  );
+
   it('marks no user gone when the user listing is incomplete; groups still', async () => {
     const s = setup({ result: { ok: true, snapshot: snapshot({ usersComplete: false }) } });
     await s.sync.onConnected(SCOPE);
     expect(s.gone).toEqual(['group']);
   });
 
-  it('preserves stored users and groups when the SDK returns empty listings', async () => {
-    const empty = await collectContacts(
+  it.each([
+    { label: 'empty', page: [] },
+    { label: 'all invalid', page: [null, { userId: 'bad/id' }] },
+    { label: 'partially invalid', page: [{ userId: 'valid-user', isFr: 1 }, null] },
+  ])('preserves stored users and groups when the SDK returns $label listings', async ({ page }) => {
+    const collected = await collectContacts(
       {
-        friendsPage: async () => [],
+        friendsPage: async () => page,
         groupIds: async () => ({ gridVerMap: {} }),
         groupInfo: async () => ({ gridInfoMap: {} }),
       },
       { sleep: async () => undefined },
     );
-    const s = setup({ result: { ok: true, snapshot: empty } });
+    const s = setup({ result: { ok: true, snapshot: collected } });
     s.rows.set('user:old', { kind: 'user', lastSyncedAt: T0 - 2 * DAY, goneAt: null });
     s.rows.set('group:old', { kind: 'group', lastSyncedAt: T0 - 2 * DAY, goneAt: null });
     await s.sync.onConnected(SCOPE);
@@ -259,7 +314,6 @@ describe('ContactSync', () => {
         result: { ok: true, snapshot: snapshot({ users, groups: [] }) },
       });
       const reconnect = async () => {
-        s.sync.onStopped(SCOPE);
         await s.sync.onConnected(SCOPE);
       };
       await s.sync.onConnected(SCOPE);

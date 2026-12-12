@@ -48,20 +48,24 @@ const name = (v: unknown): string | null => {
 export function parseFriends(raw: unknown): {
   users: ContactUser[];
   dropped: number;
+  invalidEntries: number;
   count: number;
 } {
   const users = new Map<string, ContactUser>();
   let dropped = 0;
-  if (!Array.isArray(raw)) return { users: [], dropped, count: 0 };
+  let invalidEntries = 0; // Missing rows invalidate completeness; discarded names do not.
+  if (!Array.isArray(raw)) return { users: [], dropped, invalidEntries, count: 0 };
   for (const item of raw) {
     try {
       if (!isObject(item)) {
         dropped++;
+        invalidEntries++;
         continue;
       }
       const id = item['userId'];
       if (typeof id !== 'string' || !ID.test(id)) {
         dropped++;
+        invalidEntries++;
         continue;
       }
       if (users.has(id)) continue;
@@ -79,9 +83,10 @@ export function parseFriends(raw: unknown): {
       });
     } catch {
       dropped++; // A throwing getter's text may contain a phone; never retain it.
+      invalidEntries++;
     }
   }
-  return { users: [...users.values()], dropped, count: raw.length };
+  return { users: [...users.values()], dropped, invalidEntries, count: raw.length };
 }
 
 function groupIdList(raw: unknown): { ids: string[]; complete: boolean } | null {
@@ -159,6 +164,7 @@ export async function collectContacts(
   let usersComplete = false;
   let groupsComplete = false;
   let dropped = 0;
+  let invalidUsers = 0;
   let called = false;
   const call = async (run: () => Promise<unknown>): Promise<unknown> => {
     if (called) await sleep(CONTACT_CALL_GAP_MS);
@@ -171,11 +177,12 @@ export async function collectContacts(
       if (!Array.isArray(raw)) break;
       const parsed = parseFriends(raw);
       dropped += parsed.dropped;
+      invalidUsers += parsed.invalidEntries;
       for (const user of parsed.users) {
         if (!users.has(user.externalId)) users.set(user.externalId, user);
       }
       if (parsed.count !== FRIEND_PAGE_SIZE) {
-        usersComplete = parsed.count < FRIEND_PAGE_SIZE && (page > 1 || parsed.count > 0);
+        usersComplete = parsed.count < FRIEND_PAGE_SIZE && invalidUsers === 0 && users.size > 0;
         break;
       }
     }
@@ -210,7 +217,7 @@ export async function collectContacts(
     users: [...users.values()],
     groups: [...groups.values()],
     usersComplete,
-    groupsComplete,
+    groupsComplete: groupsComplete && groups.size > 0,
     dropped,
   };
 }
