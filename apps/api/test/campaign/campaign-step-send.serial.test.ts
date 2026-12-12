@@ -114,12 +114,14 @@ function stopWorker(): Promise<void> {
   const current = app;
   app = undefined;
   // Chain on the close in flight: a second caller waits for the teardown instead of racing it.
-  closing = closing.then(async () => {
-    if (!current) return;
-    await current.close();
-    openDatabase();
-    openOutboxRelay();
-  });
+  closing = closing
+    .catch(() => undefined)
+    .then(async () => {
+      if (!current) return;
+      await current.close();
+      openDatabase();
+      openOutboxRelay();
+    });
   return closing;
 }
 async function startSendWorker() {
@@ -132,11 +134,19 @@ async function startSendWorker() {
     relay: { idleMs: 50, backoffMs: [50, 200] },
     destination,
   });
-  app = created;
   if (mine !== epoch) {
-    await stopWorker();
+    // Stale: close only this worker (never `app`, which a later test may own).
+    closing = closing
+      .catch(() => undefined)
+      .then(async () => {
+        await created.close();
+        openDatabase();
+        openOutboxRelay();
+      });
+    await closing;
     throw new Error('the test ended before its worker started');
   }
+  app = created;
   await startWorker(created);
   if (mine !== epoch) {
     await stopWorker();
@@ -919,6 +929,21 @@ it('a queued staff message reaches the real worker gateway before three continuo
   const owner = w.actors.owner.userId;
   const scope = verifiedScope({ all: true, branchIds: [], assigned: false, own: false });
   const access: SendAccess = { userId: owner, send: scope, queueReach: undefined };
+  // The three campaign jobs are queued FIRST, so only priority can put the staff message ahead.
+  await withTenant(w.tenant, async (tx) => {
+    const ref = await verifyAccount(tx, w.accA, accountOfTenant);
+    for (const fixture of fixtures)
+      await enqueue(
+        tx,
+        {
+          tenantId: w.tenant,
+          type: 'campaign.send',
+          version: 1,
+          data: { recipientId: fixture.recipientId },
+        },
+        ref,
+      );
+  });
   const manualExt = uuidv7();
   ownKeys(w.accA, manualExt);
   const staffText = `staff-${uuidv7()}`;
@@ -937,20 +962,6 @@ it('a queued staff message reaches the real worker gateway before three continuo
       new AuditWriter(),
     ),
   );
-  await withTenant(w.tenant, async (tx) => {
-    const ref = await verifyAccount(tx, w.accA, accountOfTenant);
-    for (const fixture of fixtures)
-      await enqueue(
-        tx,
-        {
-          tenantId: w.tenant,
-          type: 'campaign.send',
-          version: 1,
-          data: { recipientId: fixture.recipientId },
-        },
-        ref,
-      );
-  });
   const queue = new Queue(sendQueueName(w.accA), {
     connection: redisOptions(config.redis),
     prefix: QUEUE_PREFIX,
@@ -971,7 +982,6 @@ it('a queued staff message reaches the real worker gateway before three continuo
       externalMessageId: manualExt,
       origin: 'staff',
     });
-    await stopWorker();
   } finally {
     await stopWorker();
     await queue.resume().catch(() => undefined);
