@@ -552,6 +552,45 @@ describe('ContactSync group history (S15-15d)', () => {
     expect([...s.unpulled]).toEqual(ids.slice(1));
   });
 
+  // A resync rewrites updated_at of every group, so the DB order (by id) never moves a failing
+  // group back: 10 permanent failures would starve every later group without this rotation.
+  it('does not starve: 10 failing groups go behind the 11th on the next run', async () => {
+    const ids = groups(11);
+    const failing = new Set(ids.slice(0, 10));
+    const s = setup({
+      toPull: ids,
+      history: (id) =>
+        failing.has(id) ? { ok: false, code: 'group_history_failed' } : { ok: true, count: 1 },
+    });
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toEqual(ids.slice(0, 10));
+    expect(s.marked).toEqual([]);
+    await s.advance(2 * HOUR);
+    const before = s.pulls.length;
+    await runWithGaps(s);
+    expect(s.pulls[before]?.groupId).toBe(ids[10]);
+    expect(s.marked).toEqual([`row-${ids[10]}`]);
+    expect(s.pullLimits[1]).toBeGreaterThan(GROUP_HISTORY_PER_RUN);
+    // The failed ones are still retried after it, longest-failed first.
+    expect(s.pulls.slice(before + 1).map((p) => p.groupId)).toEqual(ids.slice(0, 9));
+  });
+
+  it('keeps the order after not_connected: the group is retried first next run', async () => {
+    const ids = groups(3);
+    let offline = true;
+    const s = setup({
+      toPull: ids,
+      history: (id) =>
+        id === ids[0] && offline ? { ok: false, code: 'not_connected' } : { ok: true, count: 1 },
+    });
+    await runWithGaps(s);
+    offline = false;
+    await s.advance(2 * HOUR);
+    await runWithGaps(s);
+    expect(s.pulls.map((p) => p.groupId)).toEqual([ids[0], ...ids]);
+    expect(s.pullLimits).toEqual([GROUP_HISTORY_PER_RUN, GROUP_HISTORY_PER_RUN]);
+  });
+
   it('stops before the next pull when the account stops during the gap', async () => {
     const ids = groups(3);
     const s = setup({ toPull: ids });
