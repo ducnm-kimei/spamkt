@@ -131,7 +131,7 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'B');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'B','b@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (cb,b,bb,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (c3,b,bb,'zalo');
+ INSERT INTO customers (id,tenant_id,source) VALUES (c3,b,'zalo');
  INSERT INTO customer_identities (id,tenant_id,customer_id,kind,channel_account_id,value)
   VALUES (gen_random_uuid(),b,c3,'zalo_uid',cb,'same');
  PERFORM set_config('app.tenant_id', a::text, true);
@@ -140,7 +140,7 @@ BEGIN
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'A','a@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind)
   VALUES (ca1,a,ba,'zalo_personal'),(ca2,a,ba,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (c1,a,ba,'zalo'),(c2,a,ba,'zalo');
+ INSERT INTO customers (id,tenant_id,source) VALUES (c1,a,'zalo'),(c2,a,'zalo');
  -- Boundaries: names and group titles accepted at 2000, rejected at 2001.
  UPDATE customers SET display_name = repeat('x',2000) WHERE id = c1;
  INSERT INTO customer_identities (id,tenant_id,customer_id,kind,channel_account_id,value,display_name)
@@ -160,11 +160,11 @@ BEGIN
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN
-  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (gen_random_uuid(),a,ba,'x');
+  INSERT INTO customers (id,tenant_id,source) VALUES (gen_random_uuid(),a,'x');
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN
-  INSERT INTO customers (id,tenant_id,primary_branch_id,source,display_name) VALUES (gen_random_uuid(),a,ba,'zalo','');
+  INSERT INTO customers (id,tenant_id,source,display_name) VALUES (gen_random_uuid(),a,'zalo','');
   RAISE EXCEPTION 'expected check_violation';
  EXCEPTION WHEN check_violation THEN NULL; END;
  BEGIN

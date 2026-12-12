@@ -77,7 +77,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (tenant,tenant,'Test','s-' || replace(tenant::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (branch,tenant,'Branch'), (other_branch,tenant,'Other branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (performer,tenant,'Staff','staff@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (customer,tenant,branch,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (customer,tenant,'manual');
  INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (service,tenant,'Massage',60);
  INSERT INTO branch_services (tenant_id,branch_id,service_id) VALUES (tenant,branch,service);
  INSERT INTO branch_performers (tenant_id,branch_id,user_id) VALUES (tenant,branch,performer);

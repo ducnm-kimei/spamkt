@@ -101,7 +101,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Stock B','s-' || replace(b::text,'-',''));
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'Stock User B','stock-' || b || '@example.test');
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Stock Branch B');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cb,b,'manual');
  INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (sb,b,'Stock Service B',60);
  INSERT INTO branch_services (tenant_id,branch_id,service_id) VALUES (b,bb,sb);
  INSERT INTO branch_performers (tenant_id,branch_id,user_id) VALUES (b,bb,ub);
@@ -115,7 +115,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Stock A','s-' || replace(a::text,'-',''));
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'Stock User A','stock-' || a || '@example.test');
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Stock Branch A');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (ca,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (ca,a,'manual');
  INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (sa,a,'Stock Service A',60);
  INSERT INTO branch_services (tenant_id,branch_id,service_id) VALUES (a,ba,sa);
  INSERT INTO branch_performers (tenant_id,branch_id,user_id) VALUES (a,ba,ua);

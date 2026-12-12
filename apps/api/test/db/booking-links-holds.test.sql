@@ -171,7 +171,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'Other','other@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (custb,b,'manual');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (cb,b,bb,'zalo_personal');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (cvb,b,cb,bb,'user','b',custb,now(),now());
@@ -186,7 +186,7 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch'), (ba2,a,'Branch 2');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (u1,a,'Staff','staff@spa.vn'),
   (u2,a,'Other','other@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cust,a,'manual');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (ca,a,ba,'zalo_personal'), (ca2,a,ba2,'zalo_personal');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (cv,a,ca,ba,'user','a',cust,now(),now()), (cv2,a,ca2,ba2,'user','a2',cust,now(),now());

@@ -160,7 +160,7 @@ BEGIN
  INSERT INTO channel_accounts (id, tenant_id, branch_id, kind)
   VALUES (x1, a, a1, 'zalo_personal'), (x2, a, a2, 'zalo_personal'), (x3, a, a1, 'zalo_personal');
  INSERT INTO segments (id, tenant_id, branch_id, name, filter, filter_version, created_by) VALUES (sa, a, a1, 'VIP', '{}', 1, u);
- INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (k1, a, a1, 'zalo'), (k2, a, a1, 'zalo');
+ INSERT INTO customers (id, tenant_id, source) VALUES (k1, a, 'zalo'), (k2, a, 'zalo');
 
  -- ===== 3. Trigger: the primary account joins the set. c2's primary account x2 was created by
  -- branch A2 while c2 belongs to A1: accepted since 0097 (the FK no longer pins the branch).
@@ -197,7 +197,7 @@ BEGIN
  SELECT count(*) INTO n FROM campaign_channel_accounts WHERE tenant_id = b;
  IF n <> 0 THEN RAISE EXCEPTION 'B set not deleted'; END IF;
  SELECT branch_id INTO bb FROM campaigns WHERE id = cb;
- INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (kb, b, bb, 'zalo');
+ INSERT INTO customers (id, tenant_id, source) VALUES (kb, b, 'zalo');
  INSERT INTO campaign_recipients (id, tenant_id, campaign_id, channel_account_id, customer_id, status, reason_code, decided_at)
   VALUES (gen_random_uuid(), b, cb, xb, kb, 'skipped', 'no_thread', now());
  PERFORM set_config('app.tenant_id', current_setting('cca.a'), true);

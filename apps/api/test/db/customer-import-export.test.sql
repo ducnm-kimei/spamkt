@@ -153,8 +153,8 @@ BEGIN
  PERFORM public.s7_ie_test_expect_state(format('SELECT public.s7_ie_test_add_export(%L,%L,%L,p_branches => NULL)', gen_random_uuid(), tenant, creator), '23502');
 
  -- Source accepts import and continues to reject values outside the source list.
- INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (gen_random_uuid(), tenant, branch, 'import');
- PERFORM public.s7_ie_test_expect_state(format('INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (%L,%L,%L,''excel'')', gen_random_uuid(), tenant, branch), '23514');
+ INSERT INTO customers (id, tenant_id, source) VALUES (gen_random_uuid(), tenant, 'import');
+ PERFORM public.s7_ie_test_expect_state(format('INSERT INTO customers (id,tenant_id,source) VALUES (%L,%L,''excel'')', gen_random_uuid(), tenant), '23514');
 
  -- Isolation and owner-side TRUNCATE refusal.
  PERFORM set_config('app.tenant_id', other::text, true);

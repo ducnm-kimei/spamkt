@@ -158,7 +158,7 @@ BEGIN
    VALUES (r.tenant,r.tenant,'Test','s-' || replace(r.tenant::text,'-',''));
   INSERT INTO branches (id,tenant_id,name) VALUES (r.branch,r.tenant,'Branch');
   INSERT INTO users (id,tenant_id,full_name,email) VALUES (r.staff,r.tenant,'Staff','staff@spa.vn');
-  INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (r.customer,r.tenant,r.branch,'manual');
+  INSERT INTO customers (id,tenant_id,source) VALUES (r.customer,r.tenant,'manual');
   INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (r.service,r.tenant,'Massage',60);
   INSERT INTO branch_services (tenant_id,branch_id,service_id) VALUES (r.tenant,r.branch,r.service);
   INSERT INTO branch_performers (tenant_id,branch_id,user_id) VALUES (r.tenant,r.branch,r.staff);
@@ -177,8 +177,8 @@ BEGIN
    END IF;
   END IF;
  END LOOP;
- INSERT INTO customers (id,tenant_id,primary_branch_id,source)
-  VALUES (cust2,a,ba,'manual'),(cust3,a,ba,'manual'),(cust4,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source)
+  VALUES (cust2,a,'manual'),(cust3,a,'manual'),(cust4,a,'manual');
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,kind,trigger,steps,created_by)
   VALUES (campaign_a2,a,ba,account_a,'Second campaign','event','{"type":"birthday"}',
    '[{"delayDays":0,"template":"x"}]',ua);

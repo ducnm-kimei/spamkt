@@ -65,8 +65,8 @@ BEGIN
   INSERT INTO branches (id, tenant_id, name) VALUES (r.branch, r.tenant, 'Branch');
   INSERT INTO users (id, tenant_id, full_name, email) VALUES (r.resolver, r.tenant, 'Resolver', 'profile@example.test');
   INSERT INTO channel_accounts (id, tenant_id, branch_id, kind) VALUES (r.account, r.tenant, r.branch, 'zalo_personal');
-  INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-   VALUES (r.customer, r.tenant, r.branch, 'zalo'), (r.other_customer, r.tenant, r.branch, 'manual');
+  INSERT INTO customers (id, tenant_id, source)
+   VALUES (r.customer, r.tenant, 'zalo'), (r.other_customer, r.tenant, 'manual');
  END LOOP;
  PERFORM set_config('app.tenant_id', a::text, true);
  INSERT INTO zalo_profile_lookups (tenant_id, channel_account_id, uid) VALUES (a, aa, 'uid-a');

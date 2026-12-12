@@ -142,7 +142,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'Other','other@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (custb,b,'manual');
  INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (svcb,b,'Massage',60);
  INSERT INTO branch_services (tenant_id,branch_id,service_id) VALUES (b,bb,svcb);
  INSERT INTO branch_performers (tenant_id,branch_id,user_id) VALUES (b,bb,ub);
@@ -154,7 +154,7 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch'), (ba2,a,'Branch 2');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (u1,a,'Staff','staff@spa.vn'),
   (u2,a,'Other','other@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual'), (cust2,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cust,a,'manual'), (cust2,a,'manual');
  INSERT INTO services (id,tenant_id,name,duration_minutes) VALUES (svc,a,'Massage',60), (svc2,a,'Laser',60);
  INSERT INTO branch_services (tenant_id,branch_id,service_id) VALUES (a,ba,svc), (a,ba2,svc2);
  INSERT INTO resources (id,tenant_id,branch_id,name,kind) VALUES (res,a,ba,'Room','room'), (res2,a,ba2,'Room','room');
