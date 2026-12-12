@@ -54,7 +54,7 @@ Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần D
 
 ## Nguyên tắc thiết kế
 
-- **Multi-tenant 2 cấp** (§4): Tenant = thương hiệu spa, Branch = cơ sở. Khách thuộc tenant, có "cơ sở chính" và lịch sử ở cơ sở khác. Một user có role khác nhau ở từng cơ sở (`user_branch_roles`). Mỗi cơ sở kết nối đúng 1 tài khoản Zalo, nhưng schema giữ quan hệ 1–n và giới hạn bằng cấu hình.
+- **Multi-tenant 2 cấp** (§4): Tenant = thương hiệu spa, Branch = cơ sở. Khách thuộc tenant, không có cơ sở chính (A7; cột `customers.primary_branch_id` đã xóa ở S15-07, migration 0100): khách thuộc một cơ sở khi có lịch hẹn tại đó hoặc hội thoại 1-1 trên Zalo của cơ sở đó (`permissions.md` §2). Một user có role khác nhau ở từng cơ sở (`user_branch_roles`). Một cơ sở có thể gắn nhiều tài khoản Zalo và một tài khoản dùng chung nhiều cơ sở (`channel_account_branches`, A15, Q-27, ADR 0003); chi tiết lệch brief: ADR 0003 mục "Lệch brief".
 - **Khách hàng**: một hồ sơ duy nhất trong tenant, `customers` 1–n `customer_identities` (SĐT, Zalo ID); gộp trùng theo SĐT / `globalId` (§7, A17). Custom field lưu JSONB.
 - **Lịch hẹn**: máy trạng thái §8 (Chờ duyệt → Đề xuất giờ khác / Đã xác nhận / Từ chối → Đã check-in → Đang làm → Hoàn thành / Đã hủy / Vắng mặt), lưu `appointment_status_history`. Giữ chỗ tạm 15 phút khi khách chọn giờ. Khả dụng = ca làm − lịch đã nhận − nghỉ − thời gian dọn phòng. Sửa lịch dùng khóa lạc quan theo `version`. Tự duyệt thiết kế sẵn nhưng mặc định tắt.
 - **Sự kiện miền** (`appointment.completed`, `message.received`, …) phát qua outbox để campaign theo sự kiện và kho (S8: tự trừ vật tư) gắn vào mà không sửa lõi.

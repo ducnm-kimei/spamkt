@@ -4,6 +4,8 @@ Nguồn: `git grep` trên `4bd26f9a`, 11/12/2026; chỉ code sản phẩm (khôn
 
 ## A. `customers.primary_branch_id` / `primaryBranch`
 
+**Trạng thái (12/12/2026): đã xóa.** Mọi hàng dưới đây đã xử lý; cột xóa ở migration 0100 (S15-07). Bảng giữ làm lịch sử.
+
 | File | Dòng | Đọc gì | Task |
 | --- | --- | --- | --- |
 | `apps/api/src/db/schema/index.ts` | 1501, 1519, 1542, 1545, 1565 | Cột NOT NULL, FK, index `customers_primary_branch_idx`, index gần đây theo cơ sở | S15-07 |

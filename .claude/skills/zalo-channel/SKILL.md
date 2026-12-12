@@ -15,7 +15,7 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 
 ## Tài khoản
 
-- Mỗi cơ sở kết nối đúng 1 tài khoản Zalo của spa (giới hạn bằng cấu hình; schema `channel_accounts` 1–n theo `branch_id`).
+- Một cơ sở có thể gắn nhiều tài khoản Zalo của spa và một tài khoản dùng chung nhiều cơ sở (`channel_account_branches`, A15, Q-27); chat theo danh sách Zalo của cơ sở (A8/A14, ADR 0003).
 - Kết nối, quét QR lại, gỡ cần `channel.connect` (S15-03, ADR 0003 M9): Chủ sở hữu luôn có (`all`); Quản lý có ở phạm vi `branch`, chỉ trên tài khoản liên kết tới cơ sở của mình; role tùy chỉnh không giữ được. Gỡ tài khoản dùng chung nhiều cơ sở và sửa danh sách cơ sở của tài khoản cần `all`. Nhân viên không thêm Zalo cá nhân.
 - Cookie mã hóa (`session_enc`), giải mã chỉ trong gateway. Phiên rớt / hết hạn → trạng thái `disconnected`, push cho Chủ sở hữu, màn hình quét QR lại.
 - Mỗi tài khoản một **tiến trình con** do tiến trình giám sát fork; gặp lỗi phiên thì tiến trình con thoát, giám sát khởi động lại với backoff (ADR 0001). Mã đóng `3000`/`3003` = phiên bị chiếm (ai đó mở Zalo Web) → không khởi động lại, trạng thái `taken_over`, báo Chủ sở hữu.
