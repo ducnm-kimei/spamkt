@@ -19,7 +19,8 @@ def model(executor, role, instructions, run, env, complexity='low', risk='R1', a
             extra += ['--assessment', selected['assessment'], '--scope-hash', record['scope_hash']]
     executor.call(['bash', 'scripts/wfcoc/dispatch.sh', role, '--complexity', complexity,
                    '--risk', risk, '--prompt-file', str(prompt), '--log', str(log),
-                   '--receipts', str(run/'model-receipts'), *extra], env, run/'dispatch.log')
+                   '--receipts', str(run/'model-receipts'), *extra], env,
+                  run/('dispatch.log' if name == 'semantic' else name+'-dispatch.log'))   # one create-only log per turn
     outputs, text = [], []
     for line in log.read_text().splitlines():
         try:
