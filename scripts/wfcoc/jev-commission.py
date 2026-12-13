@@ -16,7 +16,8 @@ from pathlib import Path
 import re
 import sys
 import time
-sys.dont_write_bytecode = True
+sys.dont_write_bytecode = True   # trusted helper: never trust or write bytecode beside writer-reachable sources
+sys.pycache_prefix = '/dev/null'  # every module is compiled from the (protected) source
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jev.context import digest  # noqa: E402
 from jev.controller import Controller  # noqa: E402
