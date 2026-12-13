@@ -351,6 +351,15 @@ class LeaderHint(Base):
         self.assertIn("jev-commission.py authorize --root . --target S9 --hash " + "b" * 64,
                       self.hint("S9", self.ACTIVE, "planning_barrier", True))
 
+    def test_decisions_ride_along_with_the_planning_wake_and_a_partial_sprint_is_never_turned_off(self):
+        (self.root / ".cook2/S9").mkdir(parents=True, exist_ok=True)
+        (self.root / ".cook2/S9/jev-decisions.md").write_text("## S9-01\n\n1. q\n   - Chọn (70%): a\n2. r\n")
+        out = self.hint("S9", self.ACTIVE, "planning_barrier", True)
+        self.assertIn("Jev đã tự quyết 2 câu hỏi", out)
+        self.assertIn("KHÔNG tắt Jev", out)
+        self.assertNotIn("MODE=off", out)
+        self.assertNotIn("tự quyết", self.hint("S9", self.ACTIVE, "owned", True), "decisions never wake the leader")
+
     def test_tasks_lanes_and_inactive_jev_get_no_hint(self):
         self.assertEqual(self.hint("S9-01", self.ACTIVE).strip(), "")
         self.assertEqual(self.hint("S9", {**self.ACTIVE, "mode": "off"}).strip(), "")

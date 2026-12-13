@@ -533,9 +533,10 @@ wfcoc-jev-config: ## Configure target-local Jev: MODE=off|shadow|active [SCOPES=
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
 	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
 
+JEV_DEFAULT_SCOPES := model,code_model,planning_return,leader,phase
 wfcoc-jev-default: ## Jev for every new wfcoc target of this checkout (copied into a target without its own config; trials excluded): MODE=active|off (required) [SCOPES=...]
 	@test -n "$(MODE)" || (echo "usage: make wfcoc-jev-default MODE=active|off" && exit 1)
-	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/jev-default" --mode "$(MODE)" --scopes "$(or $(SCOPES),model,code_model,planning_return,leader,phase)" $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
+	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/jev-default" --mode "$(MODE)" --scopes "$(if $(SCOPES),$(SCOPES),$(JEV_DEFAULT_SCOPES))" $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
 	@cat .cook2/jev-default/config.json
 
 wfcoc-jev-status: ## Show target-local Jev capabilities/configuration; does not call an external model
