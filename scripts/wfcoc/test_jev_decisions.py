@@ -72,6 +72,16 @@ class Decide(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Q-31'):
             self.decide([{'options': [option('a', 80)], 'chosen': 'a', 'open_question': 'Q-31'},
                          {'options': [option('b', 80)], 'chosen': 'b'}])
+        with self.assertRaisesRegex(ValueError, 'Q-31'):
+            self.decide([{'options': [option('a', 80)], 'chosen': 'a', 'open_question': 'Q-31', 'blocks_task': True},
+                         {'options': [option('b', 80)], 'chosen': 'b'}])
+
+    def test_an_open_question_the_task_does_not_need_is_kept_out_of_scope_and_recorded(self):
+        out = self.decide([{'options': [option('keep campaign lookup out of S9-01', 85)],
+                            'chosen': 'keep campaign lookup out of S9-01', 'open_question': 'Q-50', 'blocks_task': False},
+                           {'options': [option('b', 80)], 'chosen': 'b'}])
+        self.assertEqual(out['unresolved_questions'], [])
+        self.assertIn('Câu hỏi mở Q-50 của chủ dự án: KHÔNG trả lời', (self.root / '.cook2/S9/OWNER-REPORT.md').read_text())
         with self.assertRaisesRegex(ValueError, 'invariant flag'):
             self.decide([{'options': [{'answer': 'a', 'confidence': 90}], 'chosen': 'a'},
                          {'options': [option('b', 80)], 'chosen': 'b'}])
