@@ -60,6 +60,64 @@ def prepare(root, directory, task, bundle):
             'plan_ref': {'path': str(file.relative_to(root)), 'sha256': digest(file.read_bytes())}}
 
 
+DECISION_FLOOR = 50   # below this confidence (or with no invariant-safe option) a question still escalates
+
+
+def decide(executor, task, brief, brainstorm, run, env, assessment):
+    """Owner decision 14/12/2026: Jev answers brainstorm questions itself and keeps going. A separate model turn weighs
+    the options of every question with a confidence (0-100); the highest-confidence option that keeps every CLAUDE.md
+    invariant is chosen (a near tie goes to the safer option, as the legacy auto rule does). The questions, options and
+    choices are written to decisions.md and the sprint OWNER-REPORT.md (owner-spot-check) and become plan input; the
+    leader is told at its next wake. Escalates only when a question has no invariant-safe option at the floor."""
+    questions = [q if isinstance(q, str) else json.dumps(q, ensure_ascii=False) for q in brainstorm['unresolved_questions']]
+    answer = model(executor, 'brainstorm',
+        'You decide open questions of a planned task so the automatic workflow can continue without the owner. Read '
+        'CLAUDE.md (business invariants win), the task brief, the brainstorm and the relevant source. For EACH question '
+        'list 2-4 concrete options with a confidence 0-100 that the option is what the owner/brief intends, and flag any '
+        'option that would break a CLAUDE.md invariant (e.g. calling real Zalo in tests/agents, bypassing RLS or the send '
+        'queue). Things only the owner can verify (a real Zalo test account) are recorded as owner follow-up while the '
+        'work proceeds with FakeChannel. Return {"decisions":[{"question":"<verbatim>","options":[{"answer":"...",'
+        '"confidence":0,"breaks_invariant":false}],"chosen":"<one option answer verbatim>","rationale":"...",'
+        '"owner_followup":"" }]} with exactly one decision per question, in order.\n'
+        + json.dumps({'task': task['id'], 'brief': brief, 'analysis': brainstorm['analysis'], 'questions': questions},
+                     ensure_ascii=False),
+        run, env, task['complexity'], task['risk'], assessment, name='decide')
+    decisions = answer.get('decisions')
+    if not isinstance(decisions, list) or len(decisions) != len(questions):
+        raise ValueError('brainstorm question decision does not answer every question')
+    for question, d in zip(questions, decisions):
+        options = d.get('options') if isinstance(d, dict) else None
+        if not isinstance(options, list) or not options or not all(
+                isinstance(o, dict) and isinstance(o.get('answer'), str) and isinstance(o.get('confidence'), (int, float))
+                and 0 <= o['confidence'] <= 100 for o in options):
+            raise ValueError('brainstorm question decision has malformed options')
+        safe = [o for o in options if o.get('breaks_invariant') is not True]
+        best = max((o['confidence'] for o in safe), default=-1)
+        chosen = next((o for o in safe if o['answer'] == d.get('chosen')), None)
+        if best < DECISION_FLOOR or chosen is None or chosen['confidence'] < best - 10:
+            raise ValueError('brainstorm question needs the owner: no invariant-safe option at %d%% (%s)'
+                             % (DECISION_FLOOR, question[:160]))
+        d['question'], d['confidence'] = question, chosen['confidence']
+    lines = ['## %s: Jev tự quyết câu hỏi brainstorm (owner-spot-check)' % task['id'], '']
+    for i, d in enumerate(decisions, 1):
+        lines += ['%d. %s' % (i, d['question']),
+                  '   - Chọn (%d%%): %s' % (d['confidence'], d['chosen']),
+                  '   - Phương án khác: %s' % '; '.join('%s (%d%%%s)' % (o['answer'], o['confidence'],
+                      ', phạm bất biến' if o.get('breaks_invariant') else '') for o in d['options']
+                      if o['answer'] != d['chosen']),
+                  '   - Lý do: %s' % d.get('rationale', '')]
+        if d.get('owner_followup'):
+            lines.append('   - Chủ dự án kiểm sau: %s' % d['owner_followup'])
+    text = '\n'.join(lines) + '\n\n'
+    (run/'decisions.md').write_text(text, encoding='utf-8')
+    sprint = executor.directory.parent
+    with open(sprint/'jev-decisions.md', 'a', encoding='utf-8') as out:
+        out.write(text)
+    with open(sprint/'OWNER-REPORT.md', 'a', encoding='utf-8') as out:
+        out.write('\n' + text)
+    return {**brainstorm, 'unresolved_questions': [], 'decided_questions': decisions}
+
+
 def execute(executor, state, job, run, env):
     task = next(t for t in state['manifest']['tasks'] if t['id'] == job['task'])
     brief = reference(executor.root, task['brief']).read_text()
@@ -77,8 +135,10 @@ def execute(executor, state, job, run, env):
         result = model(executor, 'brainstorm', 'Analyze this leader-commissioned task. Return '
                        '{"analysis":"...","unresolved_questions":[]}; preserve open questions.\n'+brief,
                        run, env, task['complexity'], task['risk'], assessment)
-        if not result.get('analysis') or result.get('unresolved_questions') != []:
-            raise ValueError('brainstorm has unresolved semantic questions')
+        if not result.get('analysis') or not isinstance(result.get('unresolved_questions'), list):
+            raise ValueError('brainstorm returned no analysis')
+        if result['unresolved_questions']:
+            result = decide(executor, task, brief, result, run, env, assessment)
         write_json(run/'brainstorm.json', result)
         return {'outcome': 'success', 'analysis_ref': {'path': str((run/'brainstorm.json').relative_to(executor.root)),
                                                      'sha256': digest((run/'brainstorm.json').read_bytes())}}
@@ -90,7 +150,8 @@ def execute(executor, state, job, run, env):
             '"prompt-'+task['id']+'a.md":"full operative instructions"}}. Phase prompt paths name those '
             'content keys, sha256 is SHA-256 of exact UTF-8 text. No code edits. Requirements hash must be '
             +task['brief']['sha256']+'. execution_authorized=false; plan_revision=1; kind=task; target='+task['id']
-            +'. Include tests, source anchors, required skills, acceptance, dependencies, risk floors.\n'
+            +'. Include tests, source anchors, required skills, acceptance, dependencies, risk floors. The brainstorm '
+            'decided_questions are settled decisions: follow the chosen answers and record owner follow-ups in plan.md.\n'
             +json.dumps({'commission': task, 'brief': brief, 'brainstorm': read_json(reference(executor.root, analysis))}),
             run, env, task['complexity'], task['risk'], assessment)
         return {'outcome': 'success', **prepare(executor.root, executor.directory, task, result)}

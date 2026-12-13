@@ -43,7 +43,12 @@ s = json.load(open(sys.argv[1])); print(s.get("status", ""), s.get("authorizatio
     unregistered)
       JEV_LEADER_HINT=" Jev đang bật cho sprint này: KHÔNG tự brainstorm/lập kế hoạch/viết code cho task. Đọc docs/plan/tasks/$TARGET.md và code liên quan để định phạm vi file của từng task, rồi giao Jev: python3 scripts/wfcoc/jev-commission.py commission --root . --target $TARGET${JEV_TASKS:+ --tasks $JEV_TASKS} --footprint <task>=<đường dẫn hoặc thư mục/,...> (mỗi task một --footprint, đủ rộng cho code + test + file gọi tới). Thành công thì kết thúc lượt bằng COOK_RESULT: stopped; lỗi thì sửa tham số và chạy lại." ;;
     planning_barrier)
-      JEV_LEADER_HINT=" Jev đã lập và kiểm xong kế hoạch các task đã giao: đọc .cook2/$TARGET/jev/plans/*/*/plan.md. Mọi plan đạt (đúng brief, đủ test, không phạm bất biến CLAUDE.md) thì chạy python3 scripts/wfcoc/jev-commission.py authorize --root . --target $TARGET --hash $hash rồi kết thúc bằng COOK_RESULT: stopped (duyệt cả lô một lần). Có plan không đạt thì không authorize: ghi lý do vào OWNER-REPORT.md, tắt Jev cho sprint (make wfcoc-jev-config T=$TARGET MODE=off) và chạy sprint theo luồng thường." ;;
+      JEV_LEADER_HINT=" Jev đã lập và kiểm xong kế hoạch các task đã giao: đọc .cook2/$TARGET/jev/plans/*/*/plan.md. Mọi plan đạt (đúng brief, đủ test, không phạm bất biến CLAUDE.md) thì chạy python3 scripts/wfcoc/jev-commission.py authorize --root . --target $TARGET --hash $hash rồi kết thúc bằng COOK_RESULT: stopped (duyệt cả lô một lần). Có plan không đạt thì không authorize: ghi lý do vào OWNER-REPORT.md, ${JEV_TASKS:+chỉ giao một phần sprint ($JEV_TASKS) nên KHÔNG tắt Jev và KHÔNG mở task nào khác: dừng chờ chủ dự án.}${JEV_TASKS:-tắt Jev cho sprint (make wfcoc-jev-config T=$TARGET MODE=off) và chạy sprint theo luồng thường.}"
+      # Decisions Jev took on brainstorm questions ride along with this wake (the leader reads the plans now anyway):
+      # never a wake of their own.
+      if [ -s "$WT/.cook2/$TARGET/jev-decisions.md" ]; then
+        JEV_LEADER_HINT="$JEV_LEADER_HINT Jev đã tự quyết $(grep -c '^[0-9]*\. ' "$WT/.cook2/$TARGET/jev-decisions.md") câu hỏi brainstorm theo phương án có % tin cậy cao nhất (đã ghi OWNER-REPORT.md, owner-spot-check): xem .cook2/$TARGET/jev-decisions.md khi duyệt plan; quyết định nào sai thì coi plan đó không đạt."
+      fi ;;
   esac
   if [ -n "$JEV_LEADER_HINT" ] && [ "$(cat "$DIR/jev-leader-hint" 2>/dev/null)" != "$status $hash" ]; then
     printf '%s' "$status $hash" > "$DIR/jev-leader-hint"
