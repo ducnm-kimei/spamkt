@@ -203,6 +203,7 @@ function setup(o: Options = {}) {
     getOwnId: vi.fn<ZcaApi['getOwnId']>(() => LOGIN_UID),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({})),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),

@@ -56,6 +56,8 @@ export interface ZcaApi {
   ): Promise<{ message: { msgId: number | string } | null }>;
   /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
   getUserInfo(userId: string): Promise<unknown>;
+  /** zca-js 2.2.0: `phoneNumber` is national digits (`84901234567`); answers a profile, or throws. */
+  findUser(phoneNumber: string): Promise<unknown>;
   getAllFriends(count?: number, page?: number): Promise<unknown>;
   getAllGroups(): Promise<unknown>;
   getGroupInfo(groupId: string | string[]): Promise<unknown>;
@@ -115,13 +117,15 @@ export type ZcaPortErrorCode =
   | 'not_logged_in'
   | 'already_logged_in'
   | 'already_started'
-  | 'unsupported' // not in this port yet (lookup by phone, media download)
+  | 'unsupported' // not in this port yet (media download)
   | 'start_failed'
   | 'not_connected' // no open socket: zca-js would drop the request silently
   | 'stopped'
   | 'history_failed'
   | 'send_failed'
   | 'profile_failed'
+  | 'lookup_refused' // Zalo answered the phone lookup with an API error (not found, blocked, limit)
+  | 'lookup_failed' // anything else (network, HTTP, SDK)
   | 'contacts_failed'
   | 'busy' // a contact collection already runs for this account (S15-15c)
   | 'group_history_failed';
@@ -286,6 +290,25 @@ export class ZcaPort {
     } catch {
       throw new ZcaPortError('profile_failed');
     }
+  }
+
+  /**
+   * One phone lookup (E.164 `+84…`; zca-js takes it without the `+`); the caller (send queue) has
+   * already reserved quota. A profile with a nonempty `uid` is the identity, anything else `null`.
+   * The SDK's text quotes the phone: never leaves, only `lookup_refused` / `lookup_failed`.
+   */
+  async findUser(phoneE164: string): Promise<{ uid: string; globalId: string | null } | null> {
+    if (this.#stopped || !this.#api || !this.#open) throw new ZcaPortError('not_connected');
+    let raw: unknown;
+    try {
+      raw = await this.#api.findUser(phoneE164.slice(1));
+    } catch (err) {
+      const refused = err instanceof Error && err.name === 'ZcaApiError';
+      throw new ZcaPortError(refused ? 'lookup_refused' : 'lookup_failed');
+    }
+    const { uid, globalId } = (raw ?? {}) as { uid?: unknown; globalId?: unknown };
+    if (typeof uid !== 'string' || uid === '') return null;
+    return { uid, globalId: typeof globalId === 'string' && globalId !== '' ? globalId : null };
   }
 
   async friendsPage(page: number, count: number): Promise<unknown> {

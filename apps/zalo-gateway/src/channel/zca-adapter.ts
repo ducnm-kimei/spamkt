@@ -15,6 +15,7 @@
 // • Contacts (S15-15c) and one group's history (S15-15d) share one job slot (`busy`); the history
 //   goes through the Ingress like `old_messages` (raw first, delivery `history`, no push).
 import {
+  lookupPhoneSchema,
   sendCommandSchema,
   sessionStatusSchema,
   toUtcInstant,
@@ -24,6 +25,7 @@ import {
   type MediaDownloadOptions,
   type MediaRef,
   type MessagingChannel,
+  type PhoneLookupResult,
   type SendCommand,
   type SendResult,
   type SessionStatus,
@@ -93,7 +95,7 @@ export interface ZcaChannelOptions {
   mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
 }
 
-export type ZcaChannel = QueuedChannel<never> & {
+export type ZcaChannel = QueuedChannel<PhoneLookupResult> & {
   contacts(): Promise<ContactSnapshot>;
   pullGroupHistory(groupId: string): Promise<number>;
 };
@@ -132,7 +134,7 @@ export function createZcaChannel(
   };
 }
 
-class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
+class ZcaAdapter implements MessagingChannel, UserLookup<PhoneLookupResult>, ProfileSource {
   readonly kind = 'zalo_personal' as const;
   readonly #o: ZcaChannelOptions;
   readonly #deps: SendQueueDeps;
@@ -145,6 +147,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   #credentialsReady: Promise<unknown> | null = null;
   #attempt = 0;
   #account: AccountScope | null = null;
+  #scope: { tenantId: string; channelAccountId: string } | null = null; // kept after the end
   #lifecycle: SessionLifecycle | null = null;
   #final: SessionStatus | null = null;
   #down: Promise<void> | null = null; // stop or end: socket off, ingress drained
@@ -168,6 +171,7 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   async start(account: AccountScope): Promise<void> {
     if (this.#lifecycle) throw new ZcaPortError('already_started');
     this.#account = account; // validated by the queue and again by the lifecycle
+    this.#scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
     this.#lifecycle = new SessionLifecycle({
       account,
       requestHistory: () => this.#requestHistory(),
@@ -227,7 +231,24 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   status(): SessionStatus | null {
     return this.#final ?? this.#lifecycle?.current() ?? null;
   }
-  findUser = () => Promise.reject(new ZcaPortError('unsupported'));
+  /**
+   * zca `findUser` (S11-01), only on a live session and only from the queue's lookup lane. Every
+   * outcome is a result, never a throw; the phone and the SDK's text are never kept or logged.
+   */
+  async findUser(phone: string): Promise<PhoneLookupResult> {
+    const scope = this.#scope;
+    if (!scope) throw new ZcaPortError('not_logged_in'); // never started: a caller bug
+    if (!lookupPhoneSchema.safeParse(phone).success) return { status: 'failed', ...scope };
+    if (!this.#live()) return { status: 'not_connected', ...scope };
+    try {
+      const found = await this.#port.findUser(phone);
+      return found ? { status: 'found', ...scope, ...found } : { status: 'not_found', ...scope };
+    } catch (err) {
+      const code = err instanceof ZcaPortError ? err.code : null;
+      if (code === 'not_connected') return { status: 'not_connected', ...scope };
+      return { status: code === 'lookup_refused' ? 'blocked' : 'failed', ...scope };
+    }
+  }
   /** zca `getUserInfo` (S15-09), only on a live session; runs inside the queue's profile lane. */
   async getProfile(uid: string): Promise<ZaloProfile | null> {
     if (!this.#live()) throw new ZcaPortError('not_connected');

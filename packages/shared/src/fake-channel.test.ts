@@ -492,3 +492,70 @@ describe('FakeChannel media', () => {
     expect((await channel.downloadMedia(ref)).bytes).toHaveLength(3);
   });
 });
+
+describe('FakeChannel.findUser (S11-01a)', () => {
+  const PHONE = '+84901234567';
+  const scope = { tenantId: TENANT, channelAccountId: ACCOUNT_A };
+
+  it('returns a scripted found with its globalId, bound to the account scope', async () => {
+    const { channel } = await started();
+    channel.setLookup(PHONE, { uid: 'u1', globalId: 'g1' });
+    expect(await channel.findUser(PHONE)).toEqual({
+      status: 'found',
+      ...scope,
+      uid: 'u1',
+      globalId: 'g1',
+    });
+    expect(channel.lookups).toEqual([PHONE]);
+  });
+
+  it('turns a missing globalId into null', async () => {
+    const { channel } = await started();
+    channel.setLookup(PHONE, { uid: 'u1' });
+    expect(await channel.findUser(PHONE)).toEqual({
+      status: 'found',
+      ...scope,
+      uid: 'u1',
+      globalId: null,
+    });
+  });
+
+  it.each(['not_found', 'blocked', 'rate_limited', 'failed'] as const)(
+    'returns the scripted status %s without an identity',
+    async (status) => {
+      const { channel } = await started();
+      channel.setLookup(PHONE, status);
+      expect(await channel.findUser(PHONE)).toEqual({ status, ...scope });
+    },
+  );
+
+  it('answers not_found for an unscripted phone', async () => {
+    const { channel } = await started();
+    expect(await channel.findUser(PHONE)).toEqual({ status: 'not_found', ...scope });
+  });
+
+  it('answers not_connected when the session is not connected, and still records the phone', async () => {
+    const { channel } = await started({ initialState: 'disconnected' });
+    channel.setLookup(PHONE, { uid: 'u1' });
+    expect(await channel.findUser(PHONE)).toEqual({ status: 'not_connected', ...scope });
+    expect(channel.lookups).toEqual([PHONE]);
+  });
+
+  it('rejects before start and for a phone that is not VN E.164', async () => {
+    await expect(new FakeChannel().findUser(PHONE)).rejects.toThrow('not started');
+    const { channel } = await started();
+    await expect(channel.findUser('0901234567')).rejects.toThrow();
+    expect(() => channel.setLookup('0901234567', 'failed')).toThrow();
+    expect(channel.lookups).toEqual([]);
+  });
+
+  it('forgets scripted outcomes and recorded phones on stop', async () => {
+    const { channel } = await started();
+    channel.setLookup(PHONE, { uid: 'u1' });
+    await channel.findUser(PHONE);
+    await channel.stop();
+    expect(channel.lookups).toEqual([]);
+    await channel.start(scopeA);
+    expect(await channel.findUser(PHONE)).toEqual({ status: 'not_found', ...scope });
+  });
+});

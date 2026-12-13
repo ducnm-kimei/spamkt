@@ -143,4 +143,20 @@ describe('smokeSdk', () => {
     writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ __fail: true }));
     await expect(api.getUserInfo('91')).rejects.toThrow('fake_failure');
   });
+
+  it('answers findUser from lookup-<digits>.json (S11-01a): identity, refused, missing', async () => {
+    const dir = fresh();
+    const api = await smokeSdk(dir)(SDK_OPTIONS).login(OWN);
+    // No file: Zalo knows nobody there.
+    await expect(api.findUser('84901234567')).resolves.toEqual({});
+    writeFileSync(
+      join(dir, 'lookup-84901234567.json'),
+      JSON.stringify({ uid: '91', globalId: 'G91' }),
+    );
+    await expect(api.findUser('84901234567')).resolves.toEqual({ uid: '91', globalId: 'G91' });
+    writeFileSync(join(dir, 'lookup-84901234568.json'), JSON.stringify({ refused: true }));
+    const err = await api.findUser('84901234568').catch((e: unknown) => e);
+    expect((err as Error).name).toBe('ZcaApiError');
+    await expect(api.findUser('84901234569')).resolves.toEqual({});
+  });
 });

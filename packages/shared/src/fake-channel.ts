@@ -8,8 +8,10 @@ import {
   externalIdSchema,
   inboundEventSchema,
   inboundMessageSchema,
+  lookupPhoneSchema,
   mediaDownloadOptionsSchema,
   mediaRefSchema,
+  phoneLookupResultSchema,
   sendCommandSchema,
   sendResultSchema,
   sessionStateSchema,
@@ -23,6 +25,7 @@ import {
   type MediaDownloadOptions,
   type MediaRef,
   type MessagingChannel,
+  type PhoneLookupResult,
   type SendCommand,
   type SendErrorCode,
   type SendResult,
@@ -46,6 +49,10 @@ export interface FakeChannelOptions {
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
 
+/** A scripted `findUser` outcome: an identity (`found`) or a bare status. */
+export type FakeLookup =
+  { uid: string; globalId?: string | null } | 'not_found' | 'blocked' | 'rate_limited' | 'failed';
+
 type Delivered = { command: SendCommand; msgId: string; cliMsgId: string };
 type Scope = { tenantId: string; channelAccountId: string };
 const sameScope = (a: Scope, b: Scope) =>
@@ -58,6 +65,8 @@ export class FakeChannel implements MessagingChannel {
   readonly kind: ChannelKind;
   /** Validated commands that reached `send` for the current account, including failed ones. */
   readonly sent: SendCommand[] = [];
+  /** Phones that reached `findUser` for the current account (E.164, test data only). */
+  readonly lookups: string[] = [];
   /** Errors of isolated listeners (current account); they never change the call's outcome. */
   readonly listenerErrors: unknown[] = [];
 
@@ -68,6 +77,7 @@ export class FakeChannel implements MessagingChannel {
   private readonly failures: SendErrorCode[] = [];
   private omitMsgIds = 0;
   private readonly media = new Map<string, MediaDownload>();
+  private readonly lookupOutcomes = new Map<string, FakeLookup>();
   /** Successful sends, by their provider msgId and by their cliMsgId. */
   private readonly delivered = new Map<string, Delivered>();
   private heldEchoes: Delivered[] = [];
@@ -108,6 +118,8 @@ export class FakeChannel implements MessagingChannel {
     this.failures.length = 0;
     this.omitMsgIds = 0;
     this.media.clear();
+    this.lookupOutcomes.clear();
+    this.lookups.length = 0;
     this.delivered.clear();
   }
 
@@ -151,6 +163,27 @@ export class FakeChannel implements MessagingChannel {
   /** Registers bytes that `downloadMedia` returns for `href` (https only, like `MediaRef`). */
   addMedia(href: string, download: MediaDownload): void {
     this.media.set(mediaRefSchema.shape.href.parse(href), download);
+  }
+
+  /** What `findUser` answers for `phone` (E.164): an identity or a status; default `not_found`. */
+  setLookup(phone: string, outcome: FakeLookup): void {
+    this.lookupOutcomes.set(lookupPhoneSchema.parse(phone), outcome);
+  }
+
+  async findUser(phone: string): Promise<PhoneLookupResult> {
+    const account = this.requireAccount();
+    const parsed = lookupPhoneSchema.parse(phone);
+    this.lookups.push(parsed);
+    const scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
+    if (this.current?.state !== 'connected') {
+      return phoneLookupResultSchema.parse({ status: 'not_connected', ...scope });
+    }
+    const outcome = this.lookupOutcomes.get(parsed) ?? 'not_found';
+    return phoneLookupResultSchema.parse(
+      typeof outcome === 'string'
+        ? { status: outcome, ...scope }
+        : { status: 'found', ...scope, uid: outcome.uid, globalId: outcome.globalId ?? null },
+    );
   }
 
   async send(command: SendCommand): Promise<SendResult> {

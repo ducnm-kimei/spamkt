@@ -183,5 +183,6 @@ describe('scripted listener', () => {
     await expect(client.loginQR({ language: 'vi' }, () => undefined)).rejects.toThrow();
     const { api } = await session(file);
     await expect(api.sendMessage('x', '1', USER)).rejects.toThrow();
+    await expect(api.findUser('84901234567')).rejects.toThrow('SCRIPTED_INBOUND_ONLY');
   });
 });

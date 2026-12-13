@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import type {
   AccountScope,
   MessagingChannel,
+  PhoneLookupResult,
   SendCommand,
   SendResult,
   SessionStatus,
@@ -46,6 +47,15 @@ const START = Date.UTC(2026, 9, 20, 2, 0, 0);
 const tenantId = '0190a6b2-0000-7000-8000-000000000001';
 const channelAccountId = '0190a6b2-0000-7000-8000-000000000002';
 const account: AccountScope = { tenantId, channelAccountId, kind: 'zalo_personal' };
+
+/** What a successful lookup of `phone` answers in these tests. */
+const foundOf = (phone: string): PhoneLookupResult => ({
+  status: 'found',
+  tenantId,
+  channelAccountId,
+  uid: `uid-${phone}`,
+  globalId: null,
+});
 
 type Priority = SendCommand['priority'];
 
@@ -116,7 +126,8 @@ class FakeChannel implements MessagingChannel {
   lookups = 0;
   connected = true;
   findUserArgs: unknown[][] = [];
-  lookupBehaviour: (phone: string) => Promise<string> = (phone) => Promise.resolve(`uid-${phone}`);
+  lookupBehaviour: (phone: string) => Promise<PhoneLookupResult> = (phone) =>
+    Promise.resolve(foundOf(phone));
   profileArgs: string[] = [];
   profileBehaviour: (uid: string) => Promise<ZaloProfile | null> = (uid) =>
     Promise.resolve({ phone: '+84912345678', globalId: `G-${uid}` });
@@ -150,7 +161,7 @@ class FakeChannel implements MessagingChannel {
     this.sendStarts.push({ at: this.clock(), command: c });
     return this.behaviour(c);
   }
-  findUser(...args: [string]): Promise<string> {
+  findUser(...args: [string]): Promise<PhoneLookupResult> {
     this.lookups++;
     this.findUserArgs.push(args);
     return this.lookupBehaviour(args[0]);
@@ -315,12 +326,23 @@ describe('rolling limits', () => {
     await advance(HOUR / 2);
     const settled = await all;
     expect(fake.lookups).toBe(30);
-    expect(settled[0]).toEqual({ status: 'fulfilled', value: 'uid-090' });
+    expect(settled[0]).toEqual({ status: 'fulfilled', value: foundOf('090') });
     const last = settled[30];
     expect(last?.status === 'rejected' && last.reason).toBeInstanceOf(LookupRejectedError);
     expect(last?.status === 'rejected' && (last.reason as LookupRejectedError).code).toBe(
       'rate_limited',
     );
+  });
+
+  it('answers MessagingChannel.findUser through the lookup lane: a refusal is a result', async () => {
+    const { channel, fake, advance } = await setup({ limits: { lookupsPerHour: 30 } });
+    const calls = Array.from({ length: 31 }, (_, i) => channel.findUser(`+8490123456${i % 10}`));
+    await advance(HOUR / 2);
+    const results = await Promise.all(calls);
+    expect(fake.lookups).toBe(30);
+    expect(results.slice(0, 30).every((r) => r.status === 'found')).toBe(true);
+    expect(results[30]).toEqual({ status: 'rate_limited', tenantId, channelAccountId });
+    expect(JSON.stringify(results[30])).not.toContain('+84');
   });
 
   it('gives a lookup only findUser(phone): no task, no channel, no send', async () => {
@@ -332,7 +354,7 @@ describe('rolling limits', () => {
     expect(typeOnly).toBeTypeOf('function');
     const found = channel.lookup('0901');
     await advance(1);
-    await expect(found).resolves.toBe('uid-0901');
+    await expect(found).resolves.toEqual(foundOf('0901'));
     expect(fake.findUserArgs).toEqual([['0901']]);
     expect(fake.sendStarts).toHaveLength(0);
   });
@@ -488,7 +510,7 @@ describe('failures are never retried here', () => {
   it('times out a hung lookup the same way instead of blocking the lane', async () => {
     const onStall = vi.fn();
     const { channel, fake, advance } = await setup({ onStall });
-    fake.lookupBehaviour = () => new Promise<string>(() => undefined);
+    fake.lookupBehaviour = () => new Promise<PhoneLookupResult>(() => undefined);
     const found = channel.lookup('0901');
     const rejected = expect(found).rejects.toMatchObject({ code: 'timeout' });
     const sent = channel.send(command());
@@ -711,7 +733,7 @@ describe('restored snapshots and mixed kinds', () => {
     expect(starts(fake)).toEqual([0]);
     expect(fake.lookups).toBe(0);
     await advance(30_000);
-    await expect(found).resolves.toBe('uid-0901');
+    await expect(found).resolves.toEqual(foundOf('0901'));
   });
 });
 
@@ -945,7 +967,7 @@ describe("owner's fix round (20/10)", () => {
       await expect(reply).resolves.toMatchObject({ status: 'sent' });
       expect(starts(fake)).toEqual([3_000]);
       await advance(5_000);
-      await expect(found).resolves.toBe('uid-0901');
+      await expect(found).resolves.toEqual(foundOf('0901'));
     });
 
     it('still goes ahead of reminder and campaign sends', async () => {
@@ -956,7 +978,7 @@ describe("owner's fix round (20/10)", () => {
       ];
       const found = channel.lookup('0901');
       await advance(GAP);
-      await expect(found).resolves.toBe('uid-0901');
+      await expect(found).resolves.toEqual(foundOf('0901'));
       expect(text(fake)).toEqual(['c0']);
       await advance(HOUR);
       await Promise.all(sent);
@@ -1160,7 +1182,7 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
       const found = channel.lookup('0901').catch((e: unknown) => e);
       await advance(HOUR);
       const results = await Promise.all(bulk);
-      expect(await found).toBe('uid-0901');
+      expect(await found).toEqual(foundOf('0901'));
       expect(results.at(-1)).toMatchObject({ error: 'rate_limited', retryable: true });
       expect(starts(fake).at(-1)).toBeLessThanOrEqual(DEFAULT_SEND_LIMITS.maxWaitMs);
     });
@@ -1335,7 +1357,9 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
   it('passes its results through, serially and spaced, and maps its failures unchanged', async () => {
     const time = fakeTime();
     class LookupFake extends SharedFakeChannel {
-      findUser = (phone: string) => Promise.resolve(`uid-${phone}`);
+      override findUser(phone: string) {
+        return Promise.resolve(foundOf(phone));
+      }
       getProfile = () => Promise.resolve(null);
     }
     const shared = new LookupFake({ echo: 'none' });
@@ -1347,7 +1371,7 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
     const [blocked, ok, found] = await Promise.all(sent);
     expect(blocked).toMatchObject({ status: 'failed', error: 'blocked', retryable: false });
     expect(ok).toMatchObject({ status: 'sent', externalEventId: 'fake-msg-1' });
-    expect(found).toBe('uid-0901');
+    expect(found).toEqual(foundOf('0901'));
     expect(shared.sent).toHaveLength(2);
     // A16: no send window, so the snapshot keeps the newest send only.
     expect(channel.quota().sends).toEqual([START + DEFAULT_SEND_LIMITS.minGapMs]);
@@ -1454,7 +1478,7 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
       const { channel, fake, advance } = await setup({ onStall });
       let fail!: () => void;
       fake.lookupBehaviour = () =>
-        new Promise<string>((_, reject) => (fail = () => reject(new Error('late'))));
+        new Promise<PhoneLookupResult>((_, reject) => (fail = () => reject(new Error('late'))));
       const found = channel.lookup('0901');
       const rejected = expect(found).rejects.toMatchObject({ code: 'timeout' });
       await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
@@ -1507,7 +1531,7 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
     expect(texts(fake)).toEqual(['staff']);
     expect(fake.lookups).toBe(0);
     await advance(60_000);
-    await expect(late).resolves.toBe('uid-0901');
+    await expect(late).resolves.toEqual(foundOf('0901'));
     expect(fake.lookups).toBe(1);
   });
 
@@ -1595,7 +1619,7 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     };
     fake.lookupBehaviour = (phone) => {
       order.push(`lookup:${phone}`);
-      return Promise.resolve('x');
+      return Promise.resolve(foundOf(phone));
     };
     const sendOf = fake.behaviour;
     fake.behaviour = (c) => {
@@ -1635,7 +1659,7 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const refused = rejection(channel.profile('u1'));
     const found = channel.lookup('0901');
     await advance(GAP);
-    await expect(found).resolves.toBe('uid-0901');
+    await expect(found).resolves.toEqual(foundOf('0901'));
     expect((await refused).code).toBe('rate_limited');
     expect(fake.profileArgs).toEqual([]);
   });

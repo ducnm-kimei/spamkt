@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { phoneLookupResultSchema, zaloGlobalIdSchema } from './messaging.ts';
 import {
   zaloCoreAttemptsKey,
   ZALO_CORE_DEAD_LETTER_STREAM,
@@ -118,6 +119,26 @@ describe('profile request/reply contract', () => {
       { status: 'found', phone: null, globalId: 'bad id' },
     ])
       expect(zaloProfileReplySchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('zaloGlobalIdSchema (S11-01a, shared with the phone lookup)', () => {
+  it('accepts 1-128 token characters and refuses anything else', () => {
+    for (const ok of ['G_1-x', 'a', 'A'.repeat(128)])
+      expect(zaloGlobalIdSchema.safeParse(ok).success).toBe(true);
+    for (const bad of ['', 'bad id', 'A'.repeat(129), 'g/1', null])
+      expect(zaloGlobalIdSchema.safeParse(bad).success).toBe(false);
+    expect(zaloGlobalIdSchema.nullable().parse(null)).toBeNull();
+  });
+  it('is what lookup results and profile replies both validate', () => {
+    const scope = {
+      tenantId: '0192f0a0-0000-7000-8000-000000000001',
+      channelAccountId: '0192f0a0-0000-7000-8000-00000000000a',
+    };
+    const found = { status: 'found', ...scope, uid: 'u1' };
+    expect(phoneLookupResultSchema.safeParse({ ...found, globalId: 'G_1-x' }).success).toBe(true);
+    expect(phoneLookupResultSchema.safeParse({ ...found, globalId: null }).success).toBe(true);
+    expect(phoneLookupResultSchema.safeParse({ ...found, globalId: 'bad id' }).success).toBe(false);
   });
 });
 

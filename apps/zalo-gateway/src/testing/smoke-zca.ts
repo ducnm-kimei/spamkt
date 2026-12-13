@@ -204,6 +204,31 @@ export function smokeUserInfo(dir: string, uid: string): unknown {
   return { changed_profiles: { [uid]: { ...entry, userId: uid } } };
 }
 
+/** What zca-js throws when Zalo answers with an API error (matched by name in zca-port.ts). */
+class SmokeApiError extends Error {
+  override readonly name = 'ZcaApiError';
+}
+
+/**
+ * `findUser(84901234567)` from `lookup-84901234567.json` in the control directory: the profile
+ * payload, `{ "refused": true }` throws a ZcaApiError (its text quotes the phone, like the SDK's),
+ * a missing or unreadable file answers `{}` (Zalo knows nobody there).
+ */
+function smokeFindUser(dir: string, phone: string): unknown {
+  const digits = phone.replace(/\D/g, '');
+  let file: unknown;
+  try {
+    file = JSON.parse(readFileSync(join(dir, `lookup-${digits}.json`), 'utf8'));
+  } catch {
+    return {};
+  }
+  if (typeof file !== 'object' || file === null) return {};
+  if ((file as { refused?: unknown }).refused === true) {
+    throw new SmokeApiError(`cannot find user ${phone}`);
+  }
+  return file;
+}
+
 /** The SDK factory for runChild's `sdk` override, over one account's control directory. */
 export function smokeSdk(dir: string, report: SmokeReport = () => undefined): ZcaSdkFactory {
   mkdirSync(dir, { recursive: true });
@@ -224,6 +249,7 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         return { message: { msgId } };
       },
       getUserInfo: async (uid) => smokeUserInfo(dir, uid),
+      findUser: async (phone) => smokeFindUser(dir, phone),
       getAllFriends: async (count = 200, page = 1) =>
         SMOKE_FRIENDS.slice((page - 1) * count, page * count),
       getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),

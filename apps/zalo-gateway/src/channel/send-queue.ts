@@ -8,6 +8,7 @@ import {
   sendResultSchema,
   type AccountScope,
   type MessagingChannel,
+  type PhoneLookupResult,
   type SendCommand,
   type SendErrorCode,
   type SendResult,
@@ -47,7 +48,7 @@ export interface SendQueueDeps extends SendClock {
 }
 
 /** The provider's lookup by phone (zca `findUser`); the only part of the channel a lookup sees. */
-export interface UserLookup<U> {
+export interface UserLookup<U extends PhoneLookupResult = PhoneLookupResult> {
   findUser(phone: string): Promise<U>;
 }
 
@@ -93,8 +94,13 @@ export class AccountScopeError extends Error {
 }
 
 /** `send` here is the queued one; the channel's own `send` stays inside this module. */
-export interface QueuedChannel<U> extends MessagingChannel {
-  /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
+export interface QueuedChannel<
+  U extends PhoneLookupResult = PhoneLookupResult,
+> extends MessagingChannel {
+  /**
+   * Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. Rejects
+   * with LookupRejectedError when the lane gave no answer; `findUser` below turns that into a result.
+   */
   lookup(phone: string): Promise<U>;
   /**
    * Rate-limited `getProfile(uid)` on the same serial lane: its own hourly window (`profiles`) and
@@ -172,7 +178,7 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 };
 
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
-export function createQueuedChannel<U>(
+export function createQueuedChannel<U extends PhoneLookupResult>(
   create: () => MessagingChannel & UserLookup<U> & ProfileSource,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
@@ -195,6 +201,7 @@ export function createQueuedChannel<U>(
   let wake: AbortController | undefined;
   let current: Item | undefined;
   let account: AccountScope | undefined;
+  let scope: { tenantId: string; channelAccountId: string } | undefined; // kept after close()
   // Set before `inner.start` resolves, so two concurrent start() calls cannot bind two accounts;
   // `starting` is that one inner.start, shared by every start() for the same scope.
   let binding: AccountScope | undefined;
@@ -452,8 +459,8 @@ export function createQueuedChannel<U>(
 
   return {
     kind: inner.kind,
-    start: async (scope) => {
-      const checked = accountScopeSchema.safeParse(scope); // the ZodError's input never leaves
+    start: async (startScope) => {
+      const checked = accountScopeSchema.safeParse(startScope); // the ZodError's input never leaves
       if (!checked.success) throw new AccountScopeError('config_invalid', 'invalid account scope');
       const parsed = checked.data;
       // Both terminal: a closed or stalled queue never binds again; the child is replaced.
@@ -465,6 +472,7 @@ export function createQueuedChannel<U>(
       // A concurrent or repeated start() for the same scope shares the one inner.start.
       if (!starting) {
         binding = parsed;
+        scope = { tenantId: parsed.tenantId, channelAccountId: parsed.channelAccountId };
         const attempt = Promise.resolve()
           .then(() => inner.start(parsed))
           .then(() => {
@@ -489,6 +497,18 @@ export function createQueuedChannel<U>(
     status: () => inner.status(),
     send,
     lookup,
+    // MessagingChannel.findUser through the lookup lane (its window, gap and stall rules): the
+    // provider call is never reachable any other way. A lane refusal is a result, not a throw.
+    findUser: async (phone) => {
+      if (!scope) throw new Error('queue is not started');
+      try {
+        return await lookup(phone);
+      } catch (error) {
+        const code = error instanceof LookupRejectedError ? error.code : 'failed';
+        const status = code === 'rate_limited' || code === 'not_connected' ? code : 'failed';
+        return { status, ...scope };
+      }
+    },
     profile,
     quota: () => windows.snapshot(),
     stalled: () => stalled,

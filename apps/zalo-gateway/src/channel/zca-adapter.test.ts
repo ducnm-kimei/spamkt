@@ -170,6 +170,7 @@ function setup(
     getOwnId: vi.fn(() => 'adapter-self'),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({})),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
@@ -841,5 +842,57 @@ it('forwards QR credentials with the authenticated identity unchanged', async ()
     credentials: { ...CREDS, language: 'vi' },
     selfUid: 'adapter-self',
     displayName: 'Adapter Name',
+  });
+});
+
+describe('zca adapter findUser (S11-01a)', () => {
+  const PHONE = '+84901234567';
+  const scope = { tenantId: TENANT, channelAccountId: ACCOUNT };
+  const ask = async (s: ReturnType<typeof setup>, phone = PHONE) => {
+    const answer = s.channel.findUser(phone);
+    await s.advance(5_000);
+    return answer;
+  };
+
+  it('maps a profile to found, with the account scope and the SDK called once', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.findUser.mockResolvedValueOnce({ uid: '1', globalId: 'G' });
+    expect(await ask(s)).toEqual({ status: 'found', ...scope, uid: '1', globalId: 'G' });
+    expect(s.api.findUser).toHaveBeenCalledExactlyOnceWith('84901234567');
+  });
+
+  it('maps an empty answer to not_found', async () => {
+    const s = setup();
+    await s.connect();
+    expect(await ask(s)).toEqual({ status: 'not_found', ...scope });
+  });
+
+  it('maps a ZcaApiError to blocked and any other failure to failed, without leaking text', async () => {
+    const s = setup();
+    await s.connect();
+    const refused = new Error('no user 84901234567');
+    refused.name = 'ZcaApiError';
+    s.api.findUser.mockRejectedValueOnce(refused);
+    const blocked = await ask(s);
+    expect(blocked).toEqual({ status: 'blocked', ...scope });
+    s.api.findUser.mockRejectedValueOnce(new TypeError('fetch failed 84901234567'));
+    const failed = await ask(s);
+    expect(failed).toEqual({ status: 'failed', ...scope });
+    expect(JSON.stringify([blocked, failed])).not.toContain('8490');
+  });
+
+  it('answers not_connected before the session is live, SDK untouched', async () => {
+    const s = setup();
+    await s.channel.start(account); // started, but not connected yet
+    expect(await ask(s)).toMatchObject({ status: 'not_connected', ...scope });
+    expect(s.api.findUser).not.toHaveBeenCalled();
+  });
+
+  it('answers failed for a phone that is not VN E.164, SDK untouched', async () => {
+    const s = setup();
+    await s.connect();
+    expect(await ask(s, '0901234567')).toEqual({ status: 'failed', ...scope });
+    expect(s.api.findUser).not.toHaveBeenCalled();
   });
 });

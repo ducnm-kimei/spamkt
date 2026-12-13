@@ -397,6 +397,38 @@ export const mediaDownloadOptionsSchema = z
 export type MediaDownloadOptions = z.input<typeof mediaDownloadOptionsSchema>;
 export type MediaDownload = { contentType: string; bytes: Uint8Array };
 
+/** Zalo `globalId` (S15-14, Q-07): the cross-account person key; token-like, never an identity store. */
+export const zaloGlobalIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+
+/** E.164 for a Vietnamese number (`+84` + 9-10 digits), like `normalizePhone` (auth.ts) returns. */
+export const lookupPhoneSchema = z.string().regex(/^\+84\d{9,10}$/);
+
+export const PHONE_LOOKUP_STATUSES = [
+  'found',
+  'not_found',
+  'blocked',
+  'rate_limited',
+  'not_connected',
+  'failed',
+] as const;
+export type PhoneLookupStatus = (typeof PHONE_LOOKUP_STATUSES)[number];
+
+// The outcome of one `findUser` (provider output, never a throw). Only `found` carries an identity;
+// the phone is not echoed back (invariant 7). Scope is the account that asked (invariant 5).
+export const phoneLookupResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('found'),
+    ...scoped,
+    uid: z.string().min(1).max(128),
+    globalId: zaloGlobalIdSchema.nullable(),
+  }),
+  z.strictObject({
+    status: z.enum(['not_found', 'blocked', 'rate_limited', 'not_connected', 'failed']),
+    ...scoped,
+  }),
+]);
+export type PhoneLookupResult = z.infer<typeof phoneLookupResultSchema>;
+
 // Channels await each listener; the gateway's resolves only after the durable XADD (invariant 4),
 // so no ack or catch-up cursor moves before it. If it rejects (durable write failed), the channel
 // must not ack that event or advance the cursor, and exits so the supervisor restarts the session
@@ -412,6 +444,11 @@ export interface MessagingChannel {
   /** Subscribes to events; returns the unsubscribe function. */
   onEvent(listener: InboundEventListener): () => void;
   send(command: SendCommand): Promise<SendResult>;
+  /**
+   * Looks a phone up on the provider. `phone` is E.164 `+84…`; only the per-account queue lane calls
+   * it (invariant 6); provider outcomes are results, never throws; never logs the phone.
+   */
+  findUser(phone: string): Promise<PhoneLookupResult>;
   downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload>;
   status(): SessionStatus | null;
 }

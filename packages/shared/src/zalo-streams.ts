@@ -6,7 +6,12 @@
 // S2-11 publishes commands through the outbox; QR readers check the account in withTenant
 // and compare the stored tenantId before serving the expiring Redis value.
 import { z } from 'zod';
-import { externalIdSchema, sendCommandSchema, utcTimestampSchema } from './messaging.ts';
+import {
+  externalIdSchema,
+  sendCommandSchema,
+  utcTimestampSchema,
+  zaloGlobalIdSchema,
+} from './messaging.ts';
 /** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
@@ -171,10 +176,7 @@ export const zaloProfileReplySchema = z.discriminatedUnion('status', [
       .string()
       .regex(/^\+[1-9]\d{1,14}$/)
       .nullable(),
-    globalId: z
-      .string()
-      .regex(/^[A-Za-z0-9_-]{1,128}$/)
-      .nullable(),
+    globalId: zaloGlobalIdSchema.nullable(),
   }),
   // The provider answered but parseZaloProfile found no profile for this uid.
   z.strictObject({ status: z.literal('missing') }),
