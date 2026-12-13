@@ -5,7 +5,16 @@ description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek 
 
 # wfcoc: điều phối rẻ, model theo vai
 
+> **Jev foundation (off mặc định):** receipt/state/context và đánh giá model task đã có trong `scripts/wfcoc/jev/`.
+> `make wfcoc-jev-test`, `wfcoc-jev-config`, `wfcoc-jev-status`; đọc `scripts/wfcoc/jev/README.md` và phụ lục mục 8.
+> Có scope `model`/`code_model`, `planning_return`, `leader`, `phase`; runner chỉ takeover target
+> đã register, `flow=wfcoc`, mode active và đúng scope. Vòng đời native SID và sửa plan nguyên tử
+> đã nối; đọc README để biết ranh giới đã test thật/fixture. Không tự bật mode. Router giữ model bắt buộc.
+> Full merge/task/sprint E2E chưa được chứng minh; quyền publish demo không cấp quyền merge.
+
 wfcoc là biến thể của `workflow-stable`: **cùng** runner/leader/lane/cổng/merge, nhưng **khác ai làm vai nào và model nào**. Tài liệu chuẩn: `docs/plan/workflow/wfcoc.md`. Luật chung (bất biến, tenant-data, zalo-channel, definition-of-done, engineering-rules, `workflow-stable/SKILL.md`) vẫn thắng; skill này chỉ ghi phần khác.
+
+> **Leader bằng Claude:** khi `opencode-go` hết quota, runner chuyển leader sang Claude ngay (không chờ) tới khi hold hết rồi quay lại OpenCode (`docs/plan/workflow/wfcoc.md` §5). Phiên Claude đó đọc `scripts/wfcoc/orchestrator-addendum.md` và điều phối như thường; ngân sách lượt OpenCode không áp dụng.
 
 ## Chạy
 
@@ -25,7 +34,7 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 
 | Vai | Mặc định | Dự phòng khi hết hạn mức |
 | --- | --- | --- |
-| Điều phối / leader | `opencode-go/deepseek-v4.1-flash` | `glm-5.3` |
+| Điều phối / leader | `opencode-go/deepseek-v4.1-flash` | Claude Sonnet (Flash và GLM chung quota `opencode-go`) |
 | Brainstorm low/medium | `claude/sonnet` | `opencode-go/glm-5.3` |
 | Brainstorm high | `claude/opus` | `opencode-go/glm-5.3` |
 | Planning | `claude/sonnet` | `opencode-go/glm-5.3` |

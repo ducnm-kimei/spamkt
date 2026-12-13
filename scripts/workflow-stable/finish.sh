@@ -36,16 +36,31 @@ _pm=$(dirname "$_pm")
 if [[ "$TASK" =~ ^(S[0-9]+)(-|$) ]] && [ -e "$_pm/.cook2/prep/${BASH_REMATCH[1]}" ]; then
   echo "NOT MERGING: sprint ${BASH_REMATCH[1]} is in PREP mode (planning only) until the previous sprint's gate is green" >&2; exit 3
 fi
+# Candidate-branch trial (S11-01/S11-02): validated context set by the Jev executor. The merge goes into the feature branch ONLY,
+# through the same gate; the gate scripts come from the pinned tooling commit (never the PR, never an unpinned ref).
+cook2_trial_init "$TASK"
 GATE=${COOK2_GATE:-}
 [ -n "$GATE" ] || cook2_die "COOK2_GATE required: \"--auto R1\", \"--auto R2\" or --owner"
 REVIEWED=${COOK2_REVIEWED:-}
 [[ "$REVIEWED" =~ ^[0-9a-f]{7,40}$ ]] || cook2_die "COOK2_REVIEWED required: the PR head SHA the review ran on"
 case "$GATE" in "--auto R0"|"--auto R1"|"--auto R2"|"--auto R3"|--owner) ;; *) cook2_die "bad COOK2_GATE '$GATE'" ;; esac
+[ -z "$COOK2_TRIAL" ] || [ "$GATE" = "--auto R3" ] || cook2_die "a trial merges only through the full gate (--auto R3), got '$GATE'"
 if [ "$GATE" = --owner ] && [ -z "${COOK2_NO_MERGE:-}" ]; then
   cook2_die "COOK2_GATE=--owner only with COOK2_NO_MERGE=1: the owner merges with scripts/merge-pr.sh $PR --owner outside cook2"
 fi
 W=$(cook2_dir "$TASK")
 mkdir -p "$W"
+# A trial must bind the actual GitHub target independently of its candidate gate.
+# Check before publication side effects and again immediately before the merge.
+cook2_trial_pr_base() {
+  [ -n "$COOK2_TRIAL" ] || return 0
+  local actual
+  actual=$(gh pr view "$PR" --json baseRefName --jq .baseRefName) \
+    || cook2_die "cannot read trial PR base"
+  [ "$actual" = "$COOK2_CMP_BASE" ] && [[ "$actual" != dev && "$actual" != main ]] \
+    || cook2_die "trial PR base '$actual' differs from the authorized feature base '$COOK2_CMP_BASE': refusing to merge"
+}
+cook2_trial_pr_base
 gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx cook2-trial || cook2_die "PR #$PR has no cook2-trial label"
 
 # 1. review comment (idempotent: post once per content). The argument is the review TEXT. A one-line argument
@@ -90,11 +105,11 @@ fi
 "$COOK2_HELPERS/resolve.sh" "$PR" || cook2_die "resolve failed"
 
 # 5. local CI + gate. Never chained with ';': each result is checked. Gate scripts come from origin/<base>.
-git fetch -q origin "$COOK2_BASE" || cook2_die "git fetch origin $COOK2_BASE failed"
+git fetch -q origin "$COOK2_CMP_BASE" || cook2_die "git fetch origin $COOK2_CMP_BASE failed"
 GATE_DIR=$(mktemp -d) || cook2_die "mktemp failed"
 trap 'rm -rf "$GATE_DIR"; rm -f "${COOK2_RUNNING_FILE:-}"' EXIT # keeps cook2_mark_running's cleanup
 for f in cook-local-ci.sh cook-merge-check.sh; do
-  git show "origin/$COOK2_BASE:scripts/$f" > "$GATE_DIR/$f" || cook2_die "cannot read scripts/$f from origin/$COOK2_BASE"
+  git show "$COOK2_GATE_SRC:scripts/$f" > "$GATE_DIR/$f" || cook2_die "cannot read scripts/$f from $COOK2_GATE_SRC"
 done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || cook2_die "cannot read PR head"
 # No local CI per PR (owner decision 10/11/2026; since 10/12/2026 no Docker check at all per PR): the light task gate
@@ -108,15 +123,26 @@ if [ -n "${COOK_CI_PER_PR:-}" ]; then
   tail -2 "$W/local-ci-$CODE.log"
 fi
 # shellcheck disable=SC2086  # GATE is "--auto R1" or "--owner": two words on purpose
-check=$(bash "$GATE_DIR/cook-merge-check.sh" "$PR" $GATE --reviewed "$REVIEWED" 2>&1)
+TRIAL_ARGS=()
+if [ -n "$COOK2_TRIAL" ]; then   # the gate sees exactly the accepted tip validated against the grant/ledger above, never a moved branch
+  TRIAL_TIP=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tip"])' "$COOK2_TRIAL_CONTEXT") || cook2_die "cannot read the validated trial tip"
+  TRIAL_ARGS=(--base "$COOK2_CMP_BASE" --tooling "$COOK2_GATE_SRC" --base-tip "$TRIAL_TIP")
+fi
+check=$(bash "$GATE_DIR/cook-merge-check.sh" "$PR" $GATE --reviewed "$REVIEWED" ${TRIAL_ARGS[@]+"${TRIAL_ARGS[@]}"} 2>&1)
 check_rc=$?
 printf '%s\n' "$check" | tail -12
 if [ "$check_rc" -ne 0 ] || ! printf '%s\n' "$check" | grep -qE "^OK #$PR "; then
   cook2_die "merge check did not print OK, refusing to merge"
 fi
 [ -n "${COOK2_NO_MERGE:-}" ] && { echo "COOK2_NO_MERGE: gate passed, not merging"; exit 0; }
+if [ -n "$COOK2_TRIAL" ]; then   # last look before the irreversible step: grant, ledger and accepted tip must still be the validated ones
+  now=$(python3 "$COOK2_ROOT/scripts/wfcoc/jev-trial.py" context --root "$COOK2_ROOT" --target "$COOK2_SPRINT" --grant "$COOK2_TRIAL_GRANT" \
+    --base "$COOK2_TRIAL_BASE" --tooling "$COOK2_TRIAL_TOOLING") && [ "$now" = "$COOK2_TRIAL_CONTEXT" ] \
+    || cook2_die "trial context changed between the gate and the merge (feature base moved?): not merging"
+fi
 
 # 6. merge
+cook2_trial_pr_base
 gh pr merge "$PR" --squash --delete-branch --match-head-commit "$head" \
   || [ "$(gh pr view "$PR" --json state --jq .state 2>/dev/null)" = MERGED ] \
   || cook2_die "gh pr merge failed"
@@ -133,4 +159,4 @@ fi
 scripts/cook2-progress.sh pr "$COOK2_SPRINT" "$PR" merged
 cook2_metric "$TASK" "- $CODE PR #$PR merged $(cook2_now) (gate: $GATE)"
 git fetch -q origin
-git switch -q --detach "origin/$COOK2_BASE" || echo "warning: could not switch back to origin/$COOK2_BASE"
+git switch -q --detach "origin/$COOK2_CMP_BASE" || echo "warning: could not switch back to origin/$COOK2_CMP_BASE"

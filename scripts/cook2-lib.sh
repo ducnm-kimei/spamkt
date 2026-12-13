@@ -23,6 +23,23 @@ cook2_wt() { # $1 target (S6, S6-03) -> its control worktree path
   local m; m=$(cook_main) || return 1
   printf '%s/%s-cook2-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
 }
+wfcoc_jev_wt() { # $1 target -> dedicated candidate-trial worktree
+  local m; m=$(cook_main) || return 1
+  printf '%s/%s-wfcoc-jev-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
+}
+cook2_trial_marker() { # $1 worktree, $2 target -> trial ownership, even without a valid grant
+  [ -f "$1/.cook2/$2/trial/config.json" ] || grep -qs '"mode": *"trial"' "$1/.cook2/$2/jev/publication-registration.json"
+}
+cook2_control_wt() { # shared runner/status lookup; optional $2 explicitly starts a trial
+  local old new
+  old=$(cook2_wt "$1") || return 1
+  new=$(wfcoc_jev_wt "$1") || return 1
+  if [ -e "$new" ] || [ -L "$new" ] || { [ -n "${2:-}" ] && ! cook2_trial_marker "$old" "$1"; }; then
+    printf '%s\n' "$new"
+  else
+    printf '%s\n' "$old"
+  fi
+}
 # Full OpenCode sessions of a runner (.cook2/<target>/runner/oc/<short>.pid, each `opencode run` leads its own process group):
 # not Claude sessions, so `claude stop` never reaches them, and a runner killed in its poll sleep never runs its own cleanup.
 cook2_oc_live() { # $1 worktree, $2 target -> pids of its OpenCode sessions still running
@@ -52,6 +69,8 @@ cook2_wt_prefix() { # "<parent>/<main name>-cook2-": every control worktree path
 }
 cook2_target_of() { # $1 worktree path -> its target in upper case (S6, S6-03), or nothing
   local p; p=$(cook2_wt_prefix) || return 1
+  case "$1" in "$p"*) cook_upper "${1#"$p"}"; return ;; esac
+  p=${p%-cook2-}-wfcoc-jev-
   case "$1" in "$p"*) cook_upper "${1#"$p"}" ;; esac
 }
 cook_proc_cwd() { readlink "/proc/$1/cwd" 2>/dev/null || lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'; }
@@ -60,8 +79,11 @@ cook_proc_env() { # $1 pid, $2 variable
   else ps eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; fi
 }
 cook2_runner_pid() { # $1 target -> pid of its live runner (from the lock), or nothing
-  local pid; pid=$(cat "$(cook2_wt "$1")/.cook2/$1/runner/lock/pid" 2>/dev/null)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && echo "$pid"
+  local pid wt
+  for wt in "$(cook2_wt "$1")" "$(wfcoc_jev_wt "$1")"; do
+    pid=$(cat "$wt/.cook2/$1/runner/lock/pid" 2>/dev/null)
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then echo "$pid"; return; fi
+  done
 }
 # Live runners of this repo, one line per target: "<pid>\t<target>". Read from the process table (cwd = a control
 # worktree). A runner's own subshells and wrappers match too, so each target is listed once: the pid holding its lock when

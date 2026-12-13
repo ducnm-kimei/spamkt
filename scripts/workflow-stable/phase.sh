@@ -45,7 +45,9 @@ W=$(cook2_dir "$TASK")
 cook2_single "phase-$TASK" "phase $CODE, branch $BRANCH"
 PROMPT="$W/prompt-$CODE.md"
 CLOG="$W/codex-$CODE.log"
-[ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
+if [ -z "${WFC_JEV_CONTEXT_STATE:-}" ]; then
+  [ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
+fi
 # Implementer: claude (default) or opencode (make workflow-stable-oc: OpenCode on a third-party API key writes the code, Claude
 # still orchestrates, plans, verifies and reviews). COOK2_IMPLEMENTER, else the target's file .cook2/<target>/implementer
 # (written by the runner, inherited by lanes), else claude.
@@ -69,6 +71,15 @@ if [ "$(git branch --show-current)" != "$BRANCH" ]; then
   fi
 fi
 echo "branch: $BRANCH ($(git rev-parse --short HEAD))"
+
+# Controller-owned attempts pin approved context against the checked-out tree.
+# Ordinary workflow-stable/wfcoc keeps its existing prompt path.
+if [ -n "${WFC_JEV_CONTEXT_STATE:-}" ]; then
+  PROMPT=$(python3 "$COOK2_ROOT/scripts/wfcoc/jev-job.py" --pin-context \
+    --root "$COOK2_ROOT" --state-dir "$WFC_JEV_CONTEXT_STATE" \
+    --job-id "${WFC_JEV_CONTEXT_JOB:?}" --run-id "${WFC_JEV_CONTEXT_RUN:?}") \
+    || cook2_die "Jev context preflight failed; no writer started"
+fi
 
 # Fix rounds asked for by the session are limited; continuing after an interruption and the owner's own
 # requests are not rounds (COOK2_RESUME_KIND=continue|owner). Automatic rounds below are counted separately.
@@ -123,7 +134,7 @@ run_claude() {
   n=$(( $(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | wc -l) + 1 ))
   json="$W/claude-$CODE-$n.json"
   echo "== claude -p #$n ${2:-exec} ($started): model $m, effort $e, budget \$$b, timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
-  perl -e "alarm $t; exec @ARGV" claude -p "$text" --model "$m" --effort "$e" --max-budget-usd "$b" \
+  env -u TYPESAFE_API_KEY perl -e "alarm $t; exec @ARGV" claude -p "$text" --model "$m" --effort "$e" --max-budget-usd "$b" \
     --permission-mode bypassPermissions --no-session-persistence --output-format json < /dev/null > "$json" 2>> "$CLOG"
   rc=$?
   [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
@@ -169,6 +180,7 @@ run_opencode() {
   echo "== opencode ${2:-exec} ($started): model ${provider:+$provider/}$model (tier $m), timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
   out=$(
     if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
+    unset TYPESAFE_API_KEY
     export COOK2_OC_MODEL="$model"
     if [ -n "$provider" ]; then
       export COOK2_OC_PROVIDER="$provider"

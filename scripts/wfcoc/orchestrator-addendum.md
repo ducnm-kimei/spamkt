@@ -43,4 +43,24 @@ không đổi `models.json`.
    `dispatch.sh` và `phase-wfcoc.sh` là lệnh dài: chờ chúng xong và đọc log trước khi bàn giao; không để tiến trình nền.
 
 7. Trước khi ship/merge: đọc **diff thật** và `git log`, không tin báo cáo của model viết code. Mọi cổng merge vẫn đi qua
-   `scripts/workflow-stable/finish.sh` / `scripts/merge-pr.sh` như luật chung.
+    `scripts/workflow-stable/finish.sh` / `scripts/merge-pr.sh` như luật chung.
+
+8. **Jev — chỉ khi chủ dự án đã cấu hình model scope cho target.** Không tự bật mode, sửa registry hay cấu hình key.
+   Với task có `.cook2/<task>/jev/config.json` (hoặc thư mục task tương ứng trong worktree leader), lưu brief JSON gọn
+   `task-brief.json` gồm `task_id`, revision phạm vi, mục tiêu/tiêu chí và dẫn chứng code đã đọc; không đưa secret, dữ liệu
+   khách hoặc toàn bộ log/hội thoại vào brief. Khi gọi `dispatch.sh brainstorm|plan`, thêm `--task <task>`
+   `--task-brief <brief.json> --jev-state <thư mục jev>`. Helper gọi Jev bên trong, router kiểm lựa chọn; không mở thêm
+   một lượt điều phối chỉ để hỏi Jev. `phase-wfcoc.sh` đọc brief/config của task và dùng lại đánh giá model còn hợp lệ.
+   Mặc định `off`; `shadow` không đổi model thực thi. Với target đã register, `flow=wfcoc`, mode active và đúng scope,
+   runner nhận callback trước lượt LLM: `planning_return` cho batch brainstorm/plan/check; `leader` chọn task đã được
+   phê duyệt; `phase` tiếp tục worker/review không wake coordinator thường xuyên. Leader luôn commission trước; batch
+   plan-ready vẫn cần lượt leader authorize hash theo quy trình hiện hữu. Khi được gọi vì case, chỉ xử lý case đó và
+   dùng `jev-cli.py case ...` hoặc `patch --candidate ... --revision N`; không viết controller state trực tiếp.
+   `active_plan.plan`/manifest trong một revision là nguồn chuẩn; projection legacy có thể cũ. Giữ explicit SID, park
+   sau directive, dispose khi task hoàn tất; không handoff ở ranh giới phase thường và không giả lane đỗ bằng
+   `COOK_RESULT: stopped`. Target chưa bật vẫn giữ luật cũ. Chi tiết: `scripts/wfcoc/jev/README.md`.
+   **Sprint có Jev bật (`make wfcoc-jev-default` hoặc config của sprint):** leader không tự làm task; giao Jev bằng
+   `scripts/wfcoc/jev-commission.py commission --target <S> [--tasks ...] --footprint <task>=<paths/,...>` (brief, rủi ro,
+   độ phức tạp, phụ thuộc lấy từ `docs/plan/tasks/<S>.md`), tới lượt plan-ready thì đọc plan Jev soạn và
+   `jev-commission.py authorize --target <S>`. Runner nhắc đúng lúc (`jev_leader_hint`). Jev escalate thì task trả về
+   luồng thường kèm `.cook2/<task>/handoff-notes.md`; commission một phần thì cổng sprint bị giữ.

@@ -28,18 +28,19 @@ def resolve(*args, **env_extra):
 
 
 class OrchestrateAndCheapRoles(unittest.TestCase):
-    def test_orchestrator_is_deepseek_flash_with_glm_fallback(self):
+    def test_orchestrator_is_deepseek_flash_with_claude_fallback(self):
+        # Flash and GLM share the opencode-go quota (owner 13/12/2026): a GLM fallback is skipped whenever Flash is out, so it falls to Claude
         rc, o = resolve("--role", "orchestrate")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["backend"], o["model"]), ("opencode-go", "opencode", "deepseek-v4.1-flash"))
-        self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3"])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
 
     def test_brainstorm_sonnet_by_default_glm_fallback(self):
         for cx in ("low", "medium"):
             rc, o = resolve("--role", "brainstorm", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("opencode-go", "glm-5.3")])
+            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("opencode-go", "glm-5.3"), ("openai", "gpt-6.1-sol")])
 
     def test_brainstorm_high_uses_opus(self):
         rc, o = resolve("--role", "brainstorm", "--complexity", "high")
@@ -51,7 +52,7 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
             rc, o = resolve("--role", "plan", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3"])
+            self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3", "gpt-6.1-sol"])
 
 
 class CodePolicy(unittest.TestCase):
@@ -61,20 +62,20 @@ class CodePolicy(unittest.TestCase):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "ui")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
 
     def test_low_and_medium_logic_are_deepseek_with_sonnet_fallback(self):
         for cx in ("low", "medium"):
             rc, o = resolve("--role", "code", "--complexity", cx, "--area", "logic")
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet")])
+            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
 
     def test_high_logic_is_sonnet_with_glm_fallback(self):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "logic")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("opencode-go", "glm-5.3")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("opencode-go", "glm-5.3"), ("openai", "gpt-6.1-sol")])
 
     def test_second_fix_round_escalates_to_opus_and_never_downgrades(self):
         rc, o = resolve("--role", "code", "--complexity", "low", "--area", "ui", "--fix-round", "2")
@@ -101,7 +102,7 @@ class ReviewPolicy(unittest.TestCase):
             rc, o = resolve("--role", "review", "--risk", risk)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3"])
+            self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3", "gpt-6.1-sol"])
 
     def test_r3_and_pinned_reviewers_stay_opus_never_downgraded(self):
         for args in (["--role", "review", "--risk", "R3"], ["--role", "review_pinned"]):
@@ -139,7 +140,8 @@ class Output(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         lines = [ln.split() for ln in r.stdout.splitlines() if ln.strip()]
         self.assertEqual(lines, [["opencode-go", "opencode", "deepseek-v4.1-flash"],
-                                 ["claude", "claude", "sonnet"]])
+                                 ["claude", "claude", "sonnet"],
+                                 ["openai", "opencode", "gpt-6.1-sol"]])
 
     def test_overrides_win(self):
         rc, o = resolve("--role", "brainstorm", "--complexity", "low",

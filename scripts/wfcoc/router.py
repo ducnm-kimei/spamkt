@@ -13,7 +13,7 @@ usage:
   router.py area    --paths <path>...                               -> ui | logic
 
 roles: orchestrate | brainstorm | plan | code | review | review_pinned.
-- orchestrate                                DeepSeek Flash (OpenCode), GLM fallback.
+- orchestrate                                DeepSeek Flash (OpenCode), Claude Sonnet fallback (Flash and GLM share one quota).
 - brainstorm/plan   need --complexity        Sonnet (Opus for a high brainstorm), GLM fallback.
 - code              need --complexity, --area [--risk]; UI always DeepSeek Flash regardless of complexity; low/medium
                     logic DeepSeek Flash, high logic Sonnet; from WFC code_escalate_opus_from_fix_round (2) -> Opus,
@@ -30,6 +30,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # explicit trusted siblings when real gates export PYTHONSAFEPATH=1
 COMPLEXITIES = ("low", "medium", "high")
 RISKS = ("R0", "R1", "R2", "R3")
 EFFORTS = ("low", "medium", "high")
@@ -105,7 +106,7 @@ def budget_complexity(role, opts):
     return cx or "medium"
 
 
-def resolve(cfg, opts):
+def resolve(cfg, opts, jev_mode=None):
     role = opts.get("role")
     if role not in ROLES:
         die("--role must be one of %s, got %r" % ("|".join(ROLES), role))
@@ -187,6 +188,27 @@ def resolve(cfg, opts):
     out = {"role": role, "key": key, "escalated": escalated, "never_downgrade": never_downgrade,
            "fallback": fallbacks}
     out.update(primary)
+    if role == "code" and out["model"] == "haiku":
+        die("Haiku is not permitted to write code")
+    try:
+        from jev.routing import selected
+        selection = selected(cfg, opts, out, jev_mode)
+        if selection:
+            profile_id, profile = selection
+            out.update(descriptor(cfg, profile["provider"], profile["model"], bc, fix))
+            for name, field in (("WFC_EFFORT", "effort"), ("WFC_BUDGET_USD", "max_budget_usd"), ("WFC_TIMEOUT", "timeout_s")):
+                if os.environ.get(name):
+                    out[field] = primary[field]
+            out["fallback"] = [descriptor(cfg, p, m, bc, fix) for p, m in profile.get("fallback", [])]
+            out["assessment_profile"] = profile_id
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        die("invalid Jev assessment: %s" % exc)
+    # An invocation cap applies to every candidate, including a Jev-selected
+    # profile's fallback, not just the first provider that happens to run.
+    for fallback in out["fallback"]:
+        for name, field in (("WFC_EFFORT", "effort"), ("WFC_BUDGET_USD", "max_budget_usd"), ("WFC_TIMEOUT", "timeout_s")):
+            if os.environ.get(name):
+                fallback[field] = primary[field]
     return out
 
 

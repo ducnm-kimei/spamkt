@@ -11,6 +11,7 @@ cd "$T" || exit 1; mkdir -p .cook2/S9 runner
 cat > fake-opencode <<'F'
 #!/usr/bin/env bash
 if [ "${1:-}" = session ]; then echo "$*" >> "$FAKE_DEL"; exit 0; fi
+[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }
 echo "$*" > "$FAKE_ARGS"; echo "key=${THIRDPARTY_API_KEY:-} model=${COOK2_OC_MODEL:-} full=${COOK2_FULL_OC:-} impl=${COOK2_IMPLEMENTER:-}" >> "$FAKE_ARGS"
 printf '%s\n' "${OPENCODE_CONFIG_CONTENT:-}" > "$FAKE_CFG"
 echo '{"type":"text","sessionID":"ses_testsession1","part":{"text":"working"}}'
@@ -109,4 +110,79 @@ echo "$(( $(date +%s) - 5 )) claude" > .cook2/S9/fallback; orch_refresh
 check "after the reset it goes back to Claude and drops the OpenCode files" '[ "$ORCH" = claude ] && [ "$IMPL" = claude ] && [ ! -e .cook2/S9/orchestrator ] && [ ! -e .cook2/S9/implementer ] && [ ! -e .cook2/S9/fallback ]'
 ORCH=opencode IMPL=opencode; echo opencode > .cook2/S9/orchestrator; echo opencode > .cook2/S9/implementer; echo "$(( $(date +%s) - 5 )) opencode" > .cook2/S9/fallback; orch_refresh
 check "a run that was OpenCode-only before the fallback keeps the OpenCode implementer" '[ "$ORCH" = claude ] && [ "$IMPL" = opencode ] && [ -e .cook2/S9/implementer ]'
+
+# --- OpenCode Go quota while the leader / task session lives (13/12/2026) ---------------------------------------------------------------
+# Real behavior (1.19.6): no JSON error event, the CLI stays alive, the only trace is its own log line on stderr (--print-logs). The runner
+# used to see a busy session forever (a pid check), so the whole flow hung when the leader opened already out of quota.
+cat > fake-quota <<'F'
+#!/usr/bin/env bash
+[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }
+m=""; pl=0; while [ $# -gt 1 ]; do case "$1" in -m) m=$2; shift ;; --print-logs) pl=1 ;; esac; shift; done
+echo "pl=$pl" > "$FAKE_QARGS"; echo $$ > "$FAKE_QPID"; sleep 40 & echo $! >> "$FAKE_QPID"
+p=${m%%/*}; mo=${m#*/}
+L='timestamp=2026-12-13T06:09:03.843Z level=ERROR run=a18a613d message="stream error" providerID='$p' modelID='$mo' session.id=ses_q12345678 small=false agent=build mode=primary error.error="AI_APICallError: OpenCode Go usage limit reached (weekly, resets in 17h 51m). To keep going now, turn on Use balance."'
+case "${FAKE_QMODE:-}" in
+  quota) [ "$pl" = 1 ] && echo "$L" >&2 ;;
+  other) echo "${L/small=false/small=true}" >&2; echo "${L/providerID=$p/providerID=other}" >&2 ;;
+  submodel) echo "${L/modelID=$mo/modelID=glm-5.3}" >&2 ;;
+  stdout) echo "$L"; echo '{"type":"text","sessionID":"ses_q12345678","part":{"text":"'"${L//\"/\\\"}"'"}}' ;;
+esac
+wait
+F
+chmod +x fake-quota
+mkdir -p "$T/hold"; export COOK2_OC_HOLD_DIR="$T/hold" FAKE_QPID="$T/qpid" FAKE_QARGS="$T/qargs"
+q_gone() { local i p n; for i in 1 2 3 4 5 6; do n=0; for p in $(cat "$FAKE_QPID" 2>/dev/null); do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done; [ "$n" = 0 ] && return 0; sleep 0.5; done; return 1; }
+q_wait_idle() { local i; for i in $(seq 1 40); do [ "$(oc_field "$1" status)" = idle ] && return 0; sleep 0.3; done; return 1; }
+OLD_BIN=$COOK2_OC_BIN; export COOK2_OC_BIN="$T/fake-quota"
+FAKE_QMODE=quota WFC_FLOW="" oc_start "P"; qs=$SHORT; WFC_FLOW=""
+check "outside wfcoc a quota-hit session is left alone (ocfull/wfoc keep the old behavior)" \
+  'sleep 1; [ "$(oc_field "$qs" status)" = busy ] && ! oc_quota_hit "$qs" && [ ! -e "$T/hold/opencode-go" ]'
+oc_close "$qs" 2>/dev/null; q_gone; WFC_FLOW=1
+FAKE_QMODE=quota oc_start "P"; qs=$SHORT
+check "quota while alive: the session is ended promptly by the runner side (not left busy), marker names the provider" \
+  'q_wait_idle "$qs" && oc_quota_hit "$qs" && grep -q "^opencode-go " "$DIR/oc/$qs.quota"'
+check "quota while alive: the run's whole process tree is gone" 'q_gone'
+check "quota while alive: the CLI was asked for its error log (--print-logs)" 'grep -q "^pl=1" "$FAKE_QARGS"'
+check "quota while alive: the provider is held until the reported reset (~17h51m) so dispatch skips it too" \
+  '[ -s "$T/hold/opencode-go" ] && [ $(( $(cat "$T/hold/opencode-go") - $(date +%s) )) -gt 60000 ] && [ $(( $(cat "$T/hold/opencode-go") - $(date +%s) )) -le 86400 ]'
+check "quota marker carries no message, key or URL" '! grep -qE "https?:|usage limit|k-test" "$DIR/oc/$qs.quota"'
+rm -f "$T/hold"/*
+for qm in other stdout; do
+  FAKE_QMODE=$qm oc_start "P"; qs=$SHORT; sleep 3
+  check "GUARD $qm: another provider/small-agent line, or the log shape on stdout/in text, never ends a live session" \
+    '[ "$(oc_field "$qs" status)" = busy ] && ! oc_quota_hit "$qs" && [ ! -e "$T/hold/opencode-go" ]'
+  oc_close "$qs"
+done
+export COOK2_OC_BIN=$OLD_BIN
+# the leader goes to Claude for the hold, then back to OpenCode
+LEADER_CLAUDE_FILE=.cook2/S9/leader-claude-until; rm -f "$LEADER_CLAUDE_FILE"; WFC_FLOW=1; ORCH=opencode
+orch_quota_switch opencode-go "$(( $(date +%s) + 3600 ))"
+check "orch_quota_switch: the leader runs on Claude until the hold ends, the OpenCode writers/dispatch are untouched" \
+  '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ] && [ "$IMPL" = opencode ]'
+ORCH=opencode; orch_refresh
+check "a new session before the hold ends still starts on Claude (leader opens already out of quota: no wasted start)" '[ "$ORCH" = claude ]'
+echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; ORCH=claude; orch_refresh
+check "after the hold the leader goes back to OpenCode and the marker is dropped" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
+echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; ORCH=opencode; orch_refresh
+check "provider already held (a phase hit the quota first): the leader opens on Claude without trying OpenCode" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; ORCH=opencode; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
+check "outside the wfcoc flow the leader is not moved (ocfull stays OpenCode-only)" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
+rm -f "$T/hold/opencode-go"; ORCH=opencode IMPL=opencode
+
+# A sprint leader is resumed with leader_continue (never through start_session): the route must be refreshed there too (review of #1861).
+eval "$(sed -n '/^leader_plan() /,/^}/p;/^leader_continue() /,/^}/p' "$SRC/scripts/cook2-runner.sh")"
+claude() { echo "claude $*" >> "$T/claude.log"; }; lock_release() { :; }
+WFC_FLOW=1; ORCH=claude; SHORT=abc123; SESSION=""; : > "$T/claude.log"; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"
+leader_continue "go" >/dev/null 2>&1; lrc=$?
+check "resuming the sprint leader after the hold goes back to OpenCode (fresh session), and the lingering Claude session is stopped" \
+  '[ "$lrc" = 1 ] && [ "$ORCH" = opencode ] && [ -z "$SHORT" ] && grep -q "^claude stop abc123" "$T/claude.log" && grep -q "^claude rm abc123" "$T/claude.log"'
+# an expired leader marker does not override a provider hold that is still running (extended by a later run)
+ORCH=claude; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
+check "expired leader marker but the provider is still held: stay on Claude, no wasted OpenCode start" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; SHORT=""; WFC_FLOW=""
+# quota is per provider: a sub-agent of the same provider on another model hits the same empty quota
+export COOK2_OC_BIN="$T/fake-quota"
+WFC_FLOW=1; FAKE_QMODE=submodel oc_start "P"; qs=$SHORT
+check "a main-agent quota line of ANOTHER model of the same provider also ends the session" 'q_wait_idle "$qs" && oc_quota_hit "$qs"'
+export COOK2_OC_BIN=$OLD_BIN; rm -f "$T/hold"/*; WFC_FLOW=""
 [ "$fails" = 0 ] && echo "oc-backend.test.sh: all ok" || { echo "oc-backend.test.sh: $fails failed"; exit 1; }

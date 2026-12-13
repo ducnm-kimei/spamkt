@@ -1,0 +1,192 @@
+"""Model-recovery stage 2 (13/12/2026): classification of one failed model invocation and its durable availability fact.
+
+Trusted evidence only: Claude's own final result object (is_error + api_error_status) or the OpenCode wrapper's out-of-band
+failure record; never model prose, tool output, a quoted JSON inside text or the shared human log. Facts are ordinary Store events
+(id model-availability:<run>:<attempt>), written only when Jev is enabled, idempotent, with no prompt/prose/credentials.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from jev import availability
+from jev.state import Conflict, Store
+
+HERE = Path(__file__).resolve().parent
+NOW = 1_800_000_000.0
+
+
+def result_line(**fields):
+    base = {"type": "result", "subtype": "success", "is_error": False, "result": "ok"}
+    return json.dumps({**base, **fields})
+
+
+class Classification(unittest.TestCase):
+    def claude(self, text, rc=1):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "stdout"
+            file.write_text(text)
+            return availability.classify_attempt("claude", rc, stdout_file=str(file))
+
+    def test_success_exit_is_always_success_whatever_the_prose_says(self):
+        text = result_line(result="usage limit reached, rate limit, 429 Too Many Requests, quota exceeded")
+        self.assertEqual(self.claude(text, rc=0)["failure_class"], "success")
+
+    def test_claude_error_result_with_usage_limit_is_quota(self):
+        got = self.claude(result_line(is_error=True, api_error_status=429, result="You have hit your usage limit; resets 3pm"))
+        self.assertEqual((got["failure_class"], got["http_status"]), ("quota", 429))
+
+    def test_claude_old_style_limit_message_without_status_is_quota_only_for_an_error_result(self):
+        self.assertEqual(self.claude(result_line(is_error=True, result="Claude AI usage limit reached|1700000000"))["failure_class"], "quota")
+
+    def test_plain_rate_limit_and_5xx_are_transient_never_exhaustion(self):
+        for status in (429, 500, 503, 529):
+            got = self.claude(result_line(is_error=True, api_error_status=status, result="API Error: %d overloaded" % status))
+            self.assertEqual(got["failure_class"], "transient", status)
+        self.assertEqual(self.claude(result_line(is_error=True, result="fetch failed: ECONNRESET"))["failure_class"], "transient")
+
+    def test_error_without_known_signature_is_execution(self):
+        self.assertEqual(self.claude(result_line(is_error=True, subtype="error_max_turns", result="Reached max turns, budget used up"))["failure_class"], "execution")
+
+    def test_prose_of_a_failed_run_is_not_evidence(self):
+        # no result object at all (killed, crashed): limit words in plain output prove nothing
+        self.assertEqual(self.claude("usage limit reached\n429 Too Many Requests\n")["failure_class"], "execution")
+        # a success result that merely quotes an error object, and a line that is not a top-level result object
+        quoted = result_line(result=json.dumps({"type": "result", "is_error": True, "api_error_status": 429}))
+        self.assertEqual(self.claude(quoted)["failure_class"], "execution")
+        inner = json.dumps({"type": "text", "text": result_line(is_error=True, api_error_status=429, result="usage limit")})
+        self.assertEqual(self.claude(inner)["failure_class"], "execution")
+
+    def test_time_limit_is_timeout_and_needs_reconciliation(self):
+        got = self.claude(result_line(is_error=True, api_error_status=429, result="usage limit"), rc=124)
+        self.assertEqual(got["failure_class"], "timeout")
+        self.assertTrue(got["reconcile_required"])
+
+    def test_opencode_failure_record_is_the_only_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "failure"
+            file.write_text(json.dumps({"provider": "opencode-go", "kind": "quota", "http_status": 429}) + "\n")
+            self.assertEqual(availability.classify_attempt("opencode", 1, failure_file=str(file))["failure_class"], "quota")
+            file.write_text(json.dumps({"kind": "rate"}) + "\n")
+            self.assertEqual(availability.classify_attempt("opencode", 1, failure_file=str(file))["failure_class"], "transient")
+            file.write_text(json.dumps({"kind": "transient", "http_status": 503}) + "\n")
+            self.assertEqual(availability.classify_attempt("opencode", 1, failure_file=str(file))["failure_class"], "transient")
+            file.write_text(json.dumps({"kind": "no-route"}) + "\n")
+            self.assertEqual(availability.classify_attempt("opencode", 1, failure_file=str(file))["failure_class"], "execution")
+            file.write_text("opencode error: You have hit your usage limit\n{not json}\n[]\n")
+            self.assertEqual(availability.classify_attempt("opencode", 1, failure_file=str(file))["failure_class"], "execution")
+            self.assertEqual(availability.classify_attempt("opencode", 1, failure_file=str(Path(directory) / "missing"))["failure_class"], "execution")
+            file.write_text(json.dumps({"kind": "quota"}) + "\n")
+            self.assertEqual(availability.classify_attempt("opencode", 0, failure_file=str(file))["failure_class"], "success")
+            self.assertEqual(availability.classify_attempt("opencode", 124, failure_file=str(file))["failure_class"], "timeout")
+
+
+class Recording(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name) / "state"
+        self.state.mkdir()
+        self.saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("WFC_")}
+        self.addCleanup(os.environ.update, self.saved)
+
+    def configure(self, mode="active"):
+        (self.state / "config.json").write_text(json.dumps({"schema_version": 1, "mode": mode, "scopes": ["code_model"]}))
+
+    def fact(self, **extra):
+        return {"provider": "opencode-go", "backend": "opencode", "model": "glm-5.3", "role": "code",
+                "failure_class": "quota", "reason": "usage_limit", "http_status": 429, "never_downgrade": False,
+                "pinned": False, "blocked": False, "reconcile_required": False, **extra}
+
+    def events(self):
+        return Store(self.state).read()["events"]
+
+    def test_disabled_writes_nothing(self):
+        for mode in ("off",):
+            self.configure(mode)
+            self.assertEqual(availability.record(self.state, "r1", 1, self.fact(), now=NOW), "disabled")
+        self.assertFalse((self.state / "state.json").exists())
+        self.assertEqual(availability.record(self.temp.name + "/none", "r1", 1, self.fact(), now=NOW), "disabled")
+        self.assertFalse(os.path.exists(self.temp.name + "/none"))
+
+    def test_record_is_an_informational_acked_event_without_prose(self):
+        self.configure()
+        self.assertEqual(availability.record(self.state, "r1", 1, self.fact(prompt="SECRET", log="You have hit"), now=NOW), "recorded")
+        (event_id, event), = self.events().items()
+        self.assertEqual(event_id, "model-availability:r1:1")
+        self.assertEqual(event["status"], "acked")
+        p = event["payload"]
+        self.assertEqual((p["kind"], p["failure_class"], p["provider"], p["model"], p["role"], p["attempt"]),
+                         ("model_availability", "quota", "opencode-go", "glm-5.3", "code", 1))
+        self.assertEqual(p["observed_at"], NOW)
+        self.assertEqual(p["expires_at"], NOW + availability.HOLD_S)
+        self.assertEqual(p["expiry_source"], "default_hold")
+        self.assertNotIn("SECRET", json.dumps(self.events()))
+        self.assertNotIn("You have hit", json.dumps(self.events()))
+
+    def test_only_quota_carries_an_expiry(self):
+        self.configure()
+        availability.record(self.state, "r1", 1, self.fact(failure_class="transient", reason="server_error"), now=NOW)
+        self.assertNotIn("expires_at", self.events()["model-availability:r1:1"]["payload"])
+
+    def test_actionable_facts_stay_pending_and_never_become_cases(self):
+        self.configure()
+        availability.record(self.state, "r1", 1, self.fact(never_downgrade=True), now=NOW)
+        availability.record(self.state, "r1", 2, self.fact(failure_class="timeout", reconcile_required=True, reason="time_limit"), now=NOW)
+        availability.record(self.state, "r1", 3, self.fact(blocked=True), now=NOW)
+        availability.record(self.state, "r1", 4, self.fact(pinned=True), now=NOW)
+        status = {k: v["status"] for k, v in self.events().items()}
+        self.assertEqual(set(status.values()), {"pending"}, status)
+        self.assertTrue(self.events()["model-availability:r1:2"]["payload"]["reconcile_required"])
+        self.assertNotIn("cases", Store(self.state).read())
+
+    def test_idempotent_per_run_and_attempt_and_conflict_on_different_facts(self):
+        self.configure()
+        first = availability.record(self.state, "r1", 1, self.fact(), now=NOW)
+        again = availability.record(self.state, "r1", 1, self.fact(), now=NOW + 50)   # a retried report: same fact, later clock
+        self.assertEqual((first, again), ("recorded", "exists"))
+        self.assertEqual(len(self.events()), 1)
+        self.assertEqual(self.events()["model-availability:r1:1"]["payload"]["observed_at"], NOW)
+        with self.assertRaises(Conflict):
+            availability.record(self.state, "r1", 1, self.fact(model="deepseek-v4.1-flash"), now=NOW)
+
+    def test_invalid_input_is_refused(self):
+        self.configure()
+        for bad in (self.fact(failure_class="success"), self.fact(failure_class="weird"), self.fact(provider="a b"), self.fact(model="")):
+            with self.assertRaises(ValueError):
+                availability.record(self.state, "r1", 1, bad, now=NOW)
+        with self.assertRaises(ValueError):
+            availability.record(self.state, "bad run id", 1, self.fact(), now=NOW)
+
+    def test_unavailable_reads_only_unexpired_quota_of_that_provider_and_model(self):
+        self.configure()
+        availability.record(self.state, "r1", 1, self.fact(), now=NOW)
+        availability.record(self.state, "r2", 1, self.fact(model="deepseek-v4.1-flash", failure_class="transient"), now=NOW)
+        availability.record(self.state, "r3", 1, self.fact(provider="claude", backend="claude", model="sonnet", failure_class="timeout"), now=NOW)
+        self.assertEqual(set(availability.unavailable(self.state, NOW + 60)), {("opencode-go", "glm-5.3")})
+        self.assertEqual(availability.unavailable(self.state, NOW + availability.HOLD_S + 1), {})
+
+    def test_cli_classify_and_record_round_trip(self):
+        self.configure()
+        script = str(HERE / "jev" / "availability.py")
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "stdout"
+            out.write_text(result_line(is_error=True, api_error_status=429, result="You have hit your usage limit"))
+            words = subprocess.run([sys.executable, "-I", script, "classify", "--backend", "claude", "--rc", "1", "--stdout-file", str(out)],
+                                   capture_output=True, text=True, timeout=30, cwd=directory)
+            self.assertEqual((words.returncode, words.stdout.split()), (0, ["quota", "usage_limit", "429"]), words.stderr)
+            args = [sys.executable, "-I", script, "record", "--state-dir", str(self.state), "--run-id", "r9", "--attempt", "1",
+                    "--provider", "claude", "--backend", "claude", "--model", "sonnet", "--role", "code", "--class", "quota",
+                    "--reason", "usage_limit", "--http-status", "429", "--never-downgrade", "0", "--pinned", "0", "--blocked", "0", "--reconcile", "0"]
+            done = subprocess.run(args, capture_output=True, text=True, timeout=30, cwd=directory)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("model-availability:r9:1", self.events())
+            broken = subprocess.run(args[:-1] + ["maybe"], capture_output=True, text=True, timeout=30, cwd=directory)
+            self.assertNotEqual(broken.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

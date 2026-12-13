@@ -2,7 +2,17 @@
   "_doc": "wfcoc model policy (owner 12/12/2026). A cheap OpenCode/DeepSeek-Flash coordinator dispatches every role through scripts/wfcoc/router.py, which reads this file and picks one backend (claude -> `claude -p`, opencode-go -> opencode.sh) plus a cross-provider fallback order. default/fallback entries are [provider, model]. Budgets are only charged for Claude (opencode-go bills through the owner's OpenCode Go login); effort, max_budget_usd and timeout_s are per Claude complexity, reduced after the first fix round. Edit here (a gate file): never inside a run.",
   "providers": {
     "claude": "claude",
-    "opencode-go": "opencode"
+    "opencode-go": "opencode",
+    "openai": "opencode"
+  },
+  "jev_profiles": {
+    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
+    "go_glm53": {"provider": "opencode-go", "model": "glm-5.3", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
+    "openai_sol": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"], ["claude", "sonnet"]]},
+    "xingchi_sol_reserve": {"provider": "xingchi", "model": "gpt-6.1-sol", "roles": ["code"], "enabled": false, "reserve_only": true, "readiness": "confirmed exhaustion ledger and isolated provider path required"},
+    "claude_haiku55": {"provider": "claude", "model": "haiku", "roles": ["brainstorm", "plan"], "enabled": false, "readiness": "narrow non-code qualification required"},
+    "claude_sonnet55": {"provider": "claude", "model": "sonnet", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
+    "claude_opus55": {"provider": "claude", "model": "opus", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]}
   },
   "code_escalate_opus_from_fix_round": 2,
   "code_risk_opus_at": null,
@@ -13,28 +23,28 @@
   "roles": {
     "orchestrate": {
       "default": ["opencode-go", "deepseek-v4.1-flash"],
-      "fallback": [["opencode-go", "glm-5.3"]]
+      "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]
     },
     "brainstorm": {
-      "low": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},
-      "medium": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},
-      "high": {"default": ["claude", "opus"], "fallback": [["opencode-go", "glm-5.3"]]}
+      "low": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
+      "medium": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
+      "high": {"default": ["claude", "opus"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]}
     },
     "plan": {
-      "low": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},
-      "medium": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},
-      "high": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]}
+      "low": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
+      "medium": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
+      "high": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]}
     },
     "code": {
-      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"]]},
-      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"]]},
-      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"]]},
-      "high": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]}
+      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
+      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
+      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
+      "high": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]}
     },
     "review": {
-      "R0": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},
-      "R1": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},
-      "R2": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},
+      "R0": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
+      "R1": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
+      "R2": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"], ["openai", "gpt-6.1-sol"]]},
       "R3": {"default": ["claude", "opus"], "fallback": [], "never_downgrade": true}
     },
     "review_pinned": {
