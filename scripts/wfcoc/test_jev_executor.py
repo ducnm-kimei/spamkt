@@ -47,6 +47,19 @@ class ExecutorBoundary(unittest.TestCase):
         receipt = json.loads(file.read_text())['receipt']
         self.assertIn('isolated git worktree', receipt['reason'])
 
+    def test_trial_layout_requires_a_linked_worktree_for_the_exact_target(self):
+        main = self.root / 'checkout with spaces'
+        root = self.root / 'checkout with spaces-wfcoc-jev-s11-01'
+        subprocess.run(['git', 'init', '-q', str(main)], check=True)
+        subprocess.run(['git', '-C', str(main), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                        'commit', '-qm', 'fixture', '--allow-empty'], check=True)
+        subprocess.run(['git', '-C', str(main), 'worktree', 'add', '-q', '--detach', str(root)], check=True)
+        Executor(root, root / '.cook2/S11-01/jev').preflight()
+        with self.assertRaisesRegex(ValueError, 'isolated git worktree'):
+            Executor(root, root / '.cook2/S11-02/jev').preflight()
+        with self.assertRaisesRegex(ValueError, 'isolated git worktree'):
+            Executor(main, main / '.cook2/S11-01/jev').preflight()
+
     def test_cli_can_register_authorize_and_tick_off_without_side_effects(self):
         manifest = self.controller.read()['manifest']
         manifest['execution_authorized'] = False

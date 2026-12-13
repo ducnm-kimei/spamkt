@@ -78,13 +78,20 @@ fi   # fd 8 is released once this runner holds its own lock (below)
 SRC=$(cd "$(dirname "$0")/.." && pwd)                       # checkout holding this script
 MAIN=$(git -C "$SRC" worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
 LOWER=$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]')
-WT="$(dirname "$MAIN")/$(basename "$MAIN")-cook2-$LOWER"
+WT=$(cook2_control_wt "$TARGET" "${WFC_TRIAL_GRANT:-}") || exit 2
+[ ! -L "$WT" ] || { echo "cook2-runner: control worktree must not be a symlink" >&2; exit 2; }
 PROJECT="$(basename "$MAIN" | tr '[:upper:]' '[:lower:]')-cook2-$LOWER"
+if [ "$WT" = "$(wfcoc_jev_wt "$TARGET")" ]; then
+  PROJECT="spamkt-wfcoc-jev-$LOWER"
+  if [ -z "${WFC_TRIAL_GRANT:-}" ] && [ ! -f "$WT/.cook2/$TARGET/trial/config.json" ]; then
+    echo "cook2-runner: dedicated Jev trial worktree requires a trial grant; refusing" >&2; exit 2
+  fi
+fi
 # Candidate-branch trial (make wfcoc T=S11-01|S11-02 TRIAL_GRANT=<owner-private trial grant>; scripts/wfcoc/trial-runner.sh): the checkout
 # base comes from the validated grant (the feature branch), a reused worktree must be clean, idle, detached and behind it. COOK2_BASE,
 # lanes and non-wfcoc runs are refused. Without a grant or a sticky trial config TRIAL_REF stays empty and everything below is unchanged.
 TRIAL_GRANT="" TRIAL_REF=""
-if [ -n "${WFC_TRIAL_GRANT:-}" ] || [ -f "$WT/.cook2/$TARGET/trial/config.json" ]; then
+if [ -n "${WFC_TRIAL_GRANT:-}" ] || cook2_trial_marker "$WT" "$TARGET"; then
   [ -r "$SRC/scripts/wfcoc/trial-runner.sh" ] || { echo "cook2-runner: a trial needs $SRC/scripts/wfcoc/trial-runner.sh" >&2; exit 2; }
   . "$SRC/scripts/wfcoc/trial-runner.sh"
   trial_runner_start || { echo "cook2-runner: the trial was refused; nothing was changed" >&2; exit 2; }

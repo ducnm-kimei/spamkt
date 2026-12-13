@@ -62,12 +62,19 @@ class Executor:
     def preflight(self):
         # Existing workflow helpers change branches and run Docker. Never execute
         # them in the shared main checkout, or inherit its Compose project.
-        if not (self.root / '.git').is_file() or not self.root.name.startswith('spamkt-cook2-'):
-            raise ValueError('executor requires an isolated git worktree named spamkt-cook2-<target>')
+        if not (self.root / '.git').is_file():
+            raise ValueError('executor requires an isolated git worktree')
         if self.git('rev-parse', '--show-toplevel') != str(self.root):
             raise ValueError('isolated git worktree root mismatch')
         if (self.directory.is_symlink() or not self.directory.is_relative_to(self.root / '.cook2')):
             raise ValueError('executor state must belong to this worktree .cook2')
+        if not self.root.name.startswith('spamkt-cook2-'):
+            target = self.directory.parent.name.lower()
+            main_entry = self.git('worktree', 'list', '--porcelain').splitlines()[0]
+            main = Path(main_entry.removeprefix('worktree '))
+            if (not main_entry.startswith('worktree ') or self.directory != self.root / '.cook2' / self.directory.parent.name / 'jev'
+                    or self.root != main.with_name(main.name + '-wfcoc-jev-' + target)):
+                raise ValueError('executor requires an isolated git worktree for the exact Jev target')
 
     def execute(self, job_id, run_id):
         state = self.controller.read()
@@ -81,6 +88,8 @@ class Executor:
             raise ValueError('executor disabled; active '+scope+' scope required')
         self.preflight()
         manifest = state['manifest']
+        if self.root.name.endswith('-wfcoc-jev-' + self.directory.parent.name.lower()) and manifest['target'] != self.directory.parent.name:
+            raise ValueError('manifest target does not match the dedicated Jev worktree')
         if manifest['kind'] == 'task' and not manifest['execution_authorized']:
             raise ValueError('authorized task manifest required')
         phase = Controller._phase(state, job)
@@ -89,7 +98,7 @@ class Executor:
         # change provider/model floors, or route to the main Compose project.
         env = {k: v for k, v in production.scrubbed_env().items() if not k.startswith(('COOK2_', 'COOK3_', 'WFC_'))
                and k not in ('TYPESAFE_API_KEY', 'TYPESAFE_API_KEY_FILE')}
-        env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=self.root.name.lower(),
+        env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=production.compose_project(target, self.root),
                    WFC_JEV_STATE_DIR=str(self.directory))
         run = self.directory / 'jobs' / run_id
         kind = job['kind']

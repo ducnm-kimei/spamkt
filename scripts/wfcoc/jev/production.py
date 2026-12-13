@@ -203,12 +203,19 @@ def template(state, repository, mode=PRODUCTION, base_branch=None, base_sha=None
 
 # --- environment, tools, ledger --------------------------------------------------------------------------
 
+def compose_project(target, root):
+    name = Path(root).name.lower()
+    if name.endswith('-wfcoc-jev-' + target.lower()):
+        return 'spamkt-wfcoc-jev-' + target.lower()
+    return name
+
+
 def helper_env(target, root, model=False):
     """Fixed allow-list: no inherited gate/base/helper/no-merge/model/git/shell override survives."""
     allowed = SAFE_ENV + (tuple(x for x in SSH_ENV if x not in ('GH_TOKEN', 'GITHUB_TOKEN')) if model else SSH_ENV)
     env = {k: v for k, v in os.environ.items() if k in allowed or k.startswith('LC_')
            or (model and k.startswith(('ANTHROPIC_', 'CLAUDE_')))}
-    env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=Path(root).name.lower(), GIT_TERMINAL_PROMPT='0', **PYTHON_TRUSTED)
+    env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=compose_project(target, root), GIT_TERMINAL_PROMPT='0', **PYTHON_TRUSTED)
     return env
 
 
