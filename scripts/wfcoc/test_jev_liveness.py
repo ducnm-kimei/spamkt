@@ -185,8 +185,12 @@ class NativeTerminalFailure(unittest.TestCase):
         return [Runner(worktree, 'DEMO-01').step(wait=wait) for _ in range(times)]
 
     def assertHaltedOnce(self, worktree, directory, controller, turns, results):
+        """A terminal native failure escalates once; production then returns the task to the legacy leader
+        (owner decision 14/12/2026) instead of idling: one handback, then plain legacy ownership."""
         view = controller.read()
-        self.assertEqual({r['status'] for r in results}, {'escalated'}, results)
+        self.assertEqual((results[0]['ownership'], results[0]['status']), ('legacy', 'handed_back'), results)
+        self.assertEqual({r['ownership'] for r in results}, {'legacy'}, results)
+        results = results[:1]
         self.assertEqual(view['status'], 'escalated')
         self.assertEqual(view['escalated'], next(c['id'] for c in view['cases'] if c['status'] == 'escalated'))
         self.assertEqual(turns(), 1, 'a terminal native failure is never retried: no further paid turn')
@@ -268,6 +272,7 @@ class NativeTerminalFailure(unittest.TestCase):
                               env=dict(os.environ), capture_output=True, text=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(done.stdout.count('NOTIFY'), 1, done.stdout)
+        self.assertIn('returned to the legacy leader', done.stdout)
         self.assertNotIn('CLOSE', done.stdout)
         self.assertEqual(turns(), 1)
         self.assertEqual(controller.read()['status'], 'escalated')

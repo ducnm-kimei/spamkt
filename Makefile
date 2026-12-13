@@ -266,7 +266,12 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	python3 -m unittest discover -s .claude/hooks/test -p 'test_*.py'
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
 	python3 -m unittest discover -s scripts/workflow-stable -p 'test_*.py'
-	python3 -m unittest discover -s scripts/wfcoc -p 'test_*.py'
+	python3 -m unittest discover -s scripts/wfcoc -p 'test_[!j]*.py'
+	@# Jev's own suite (~18 min, owner decision 14/12/2026) runs only when this branch changes scripts/wfcoc or the runner,
+	@# or with JEV_TESTS=1; an unknown base (no origin/dev, shallow clone) runs it too.
+	@if [ -z "$(JEV_TESTS)" ] && git diff --quiet origin/dev...HEAD -- scripts/wfcoc scripts/cook2-runner.sh scripts/cook2-lib.sh 2>/dev/null; then \
+	  echo 'wfcoc-jev-test: skipped (no change to scripts/wfcoc or the runner against origin/dev; JEV_TESTS=1 forces it)'; \
+	else $(MAKE) --no-print-directory wfcoc-jev-test; fi
 	bash scripts/workflow-stable/phase.test.sh
 	bash scripts/workflow-stable/oc-backend.test.sh
 	bash scripts/workflow-stable/leader-tick.test.sh
@@ -501,14 +506,14 @@ wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc)
 wfcoc: ## Run the wfcoc flow: DeepSeek-Flash coordinator + routed models (Sonnet/GLM/Opus/DeepSeek); T=S6|S6-11, MERGE=owner; candidate-branch trial of S11-01/S11-02: TRIAL_GRANT=<abs private grant>
 	@test -n "$(T)" || (echo "usage: make wfcoc T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)
-	@$(COOK2_AWAKE); exec "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
+	@$(COOK2_AWAKE); exec "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
 wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make wfcoc-bg T=S6 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T) >/dev/null
 	@mkdir -p .cook2
 	@$(COOK2_AWAKE); \
-	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
+	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "wfcoc $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
 wfcoc-status: ## Same view as cook2-status (T=S6)
@@ -527,6 +532,10 @@ wfcoc-jev-test: ## Jev state/context/API/model-routing tests (host helpers, fake
 wfcoc-jev-config: ## Configure target-local Jev: MODE=off|shadow|active [SCOPES=...] [COORDINATOR=openai_sol]
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
 	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
+
+wfcoc-jev-default: ## Jev for every new wfcoc target of this checkout (copied into a target without its own config; trials excluded): MODE=active|off [SCOPES=...]
+	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/jev-default" --mode "$(or $(MODE),active)" --scopes "$(or $(SCOPES),model,code_model,planning_return,leader,phase)" $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
+	@cat .cook2/jev-default/config.json
 
 wfcoc-jev-status: ## Show target-local Jev capabilities/configuration; does not call an external model
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-status T=S6-11" && exit 1)

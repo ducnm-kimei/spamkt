@@ -201,6 +201,63 @@ def template(state, repository, mode=PRODUCTION, base_branch=None, base_sha=None
             'tooling_sha': tooling_sha}
 
 
+AUTO_GRANT_DIR = ('.local', 'state', 'spamkt-jev')
+
+
+def auto_grant_dir():
+    return Path(os.environ.get('HOME') or Path.home()).joinpath(*AUTO_GRANT_DIR)
+
+
+def repository_of(root):
+    """owner/repo of the checkout's origin (https or ssh GitHub URL)."""
+    url = subprocess.run(['git', '-C', str(root), 'remote', 'get-url', 'origin'], capture_output=True, text=True,
+                         env=scrubbed_env()).stdout.strip()
+    match = re.search(r'github\.com[:/]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$', url)
+    if not match:
+        raise ValueError('cannot derive the GitHub repository from origin')
+    return match.group(1)
+
+
+def ensure_auto_grant(root, directory, state):
+    """Production publication authority for an AUTHORIZED task plan, as the legacy flow has it (owner decision 14/12/2026):
+    the trusted runner (never a model) writes the grant once the leader has authorized the exact manifest hash, and the
+    merge itself still needs ship.sh/finish.sh behind the origin/dev merge gate. The plan risk stays the floor (the
+    classifier and needs-owner only raise it); the ceiling is the legacy auto gate R3, so a raised risk takes the full gate
+    instead of halting. A trial, an unauthorized plan or a sprint manifest gets nothing; an owner-supplied grant is kept.
+    Returns the registered grant file, or None. A plan that reaches protected workflow code raises ValueError."""
+    manifest = state.get('manifest') or {}
+    if (manifest.get('kind') != 'task' or manifest.get('execution_authorized') is not True
+            or trial_registered(directory, state)):
+        return None
+    folder = auto_grant_dir()
+    current = registered(directory)
+    if current is not None and current.parent != folder:
+        return current  # the owner's own grant: never replaced by an automatic one
+    if current is not None and current.exists():
+        try:
+            load_grant(root, current, state)
+            return current
+        except ValueError:
+            pass  # a repaired plan (new manifest hash): issue a grant for the plan that is authorized now
+    try:
+        repository = repository_of(root)
+    except ValueError:
+        return None  # not a GitHub checkout: nothing to publish to (ship/finish keep their typed boundary)
+    doc = template(state, repository)
+    for entry in doc['phases'].values():
+        entry['max_gate'] = 'R3'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(folder, 0o700)
+    file = folder / ('%s-%s.json' % (manifest['target'], state['manifest_hash'][:16]))
+    write_json(file, doc)  # 0600 regular file, atomic
+    try:
+        register(root, directory, file, state)
+    except ValueError:
+        file.unlink(missing_ok=True)
+        raise
+    return file
+
+
 # --- environment, tools, ledger --------------------------------------------------------------------------
 
 def compose_project(target, root):

@@ -23,12 +23,40 @@ except ValueError as exc:
              "~/.config/spamkt/jev.env (mode 0600)" % exc)' "$SRC/scripts/wfcoc"
 }
 
+# Leader turns the controller needs (jev/callbacks.py returns them as legacy): commission a sprint to Jev, and authorize the
+# checked plan batch. JEV_LEADER_HINT is appended to the leader's next prompt (cook2-runner.sh leader_prompt/start_session).
+jev_leader_hint() {
+  JEV_LEADER_HINT=""
+  case "$TARGET" in S[0-9]*-*|*[!S0-9]*) return 0 ;; esac   # sprint targets only (S11), never a task/lane
+  local jev="$WT/.cook2/$TARGET/jev" status=""
+  python3 -I -c 'import json,sys
+c = json.load(open(sys.argv[1]))
+sys.exit(0 if c.get("mode") == "active" and "leader" in c.get("scopes", []) else 1)' "$jev/config.json" 2>/dev/null || return 0
+  if [ ! -f "$jev/state.json" ]; then
+    status=unregistered
+  else
+    status=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$DIR/jev-status.json" 2>/dev/null)
+  fi
+  case "$status" in
+    unregistered)
+      JEV_LEADER_HINT=" Jev đang bật cho sprint này: KHÔNG tự brainstorm/lập kế hoạch/viết code cho task. Đọc docs/plan/tasks/$TARGET.md và code liên quan để định phạm vi file của từng task, rồi giao Jev: python3 scripts/wfcoc/jev-commission.py commission --root . --target $TARGET${JEV_TASKS:+ --tasks $JEV_TASKS} --footprint <task>=<đường dẫn hoặc thư mục/,...> (mỗi task một --footprint, đủ rộng cho code + test + file gọi tới). Thành công thì kết thúc lượt bằng COOK_RESULT: stopped; lỗi thì sửa tham số và chạy lại." ;;
+    planning_barrier)
+      JEV_LEADER_HINT=" Jev đã lập và kiểm xong kế hoạch các task đã giao: đọc .cook2/$TARGET/jev/plans/*/*/plan.md. Đạt (đúng brief, đủ test, không phạm bất biến CLAUDE.md) thì chạy python3 scripts/wfcoc/jev-commission.py authorize --root . --target $TARGET rồi kết thúc bằng COOK_RESULT: stopped. Không đạt thì ghi lý do vào OWNER-REPORT.md và cho task đó chạy theo luồng thường." ;;
+  esac
+  [ -n "$JEV_LEADER_HINT" ] && declare -F log >/dev/null && log "Jev: nhắc leader $status"
+  return 0
+}
+
 jev_runner_probe() {
   # A registered trial without its Jev state is still the controller's (never the legacy coordinator's).
   [ -f "$WT/.cook2/$TARGET/jev/state.json" ] || [ -f "$WT/.cook2/$TARGET/trial/config.json" ] \
-    || grep -qs '"mode": *"trial"' "$WT/.cook2/$TARGET/jev/publication-registration.json" || return 0
+    || grep -qs '"mode": *"trial"' "$WT/.cook2/$TARGET/jev/publication-registration.json" || { jev_leader_hint; return 0; }
   jev_require_key || exit 1
+  local rc
   jev_controller --root "$WT" --target "$TARGET" --probe > "$DIR/jev-status.json"
+  rc=$?
+  [ "$rc" = 0 ] && { jev_handback_hint; jev_leader_hint; }
+  return "$rc"
 }
 
 # The runner keeps its claim while Jev is halted (escalated case, vanished native worker): tell the owner ONCE per halt identity,
@@ -59,6 +87,20 @@ if a.get("id") and a.get("detail"): print(a["id"] + "\t" + " ".join(str(a["detai
   if declare -F notify >/dev/null; then notify "$text"; else log "NOTIFY: $text"; fi
 }
 
+# A production escalation hands the task back (jev/callbacks.py _handback: Jev off, legacy state.json at the first unmerged
+# phase, handoff-notes.md). The next legacy session reads those notes first, once per handback.
+jev_handback_hint() {
+  local cfg="$WT/.cook2/$TARGET/jev/config.json" sig
+  sig=$(python3 -I -c 'import json,sys
+h = json.load(open(sys.argv[1])).get("handed_back") or {}
+print(h.get("case_id") or "", h.get("at") or "")' "$cfg" 2>/dev/null) || return 0
+  [ -n "${sig// /}" ] && [ -s "$WT/.cook2/$TARGET/handoff-notes.md" ] || return 0
+  [ "$(cat "$DIR/jev-handback-hinted" 2>/dev/null)" = "$sig" ] && return 0
+  printf '%s' "$sig" > "$DIR/jev-handback-hinted"
+  NOTES_HINT="Jev trả task về sau khi escalate"
+  declare -F log >/dev/null && log "Jev trả $TARGET về leader cũ (ca ${sig%% *}); phiên mới đọc .cook2/$TARGET/handoff-notes.md trước"
+}
+
 jev_runner_loop() {
   local rc
   JEV_OWNED=1
@@ -67,7 +109,7 @@ jev_runner_loop() {
     rc=$?
     jev_attention
     case "$rc" in
-      0) JEV_OWNED=""; return 0 ;; # rollback drained, or initial planning batch needs its leader
+      0) JEV_OWNED=""; jev_handback_hint; jev_leader_hint; return 0 ;; # rollback drained, planning batch needs its leader, or a handback
       20) close_lane done; exit 0 ;;
       21) trial_complete ;; # a trial finished on its candidate branch: never close_lane done / a dev done
       10) ;; # controller_wait is NOT legacy stopped; keep runner, claim and stack
