@@ -1,6 +1,8 @@
 """Reviewed publication through the existing workflow-stable helpers (ship.sh, finish.sh and its origin/dev gate).
 
-Authority is a separately trusted, owner-private grant file OUTSIDE every repository worktree (schema 2). The
+Authority is a separately trusted, owner-private grant file OUTSIDE every repository worktree (schema 2): written by the
+owner (trial), or by the trusted runner for a production task whose exact manifest hash trusted code recorded outside the
+worktree (ensure_auto_grant/record_approved, owner decision 14/12/2026). The
 registration pointer under the state directory is only a path, never authority. Manifest/plan approval and model
 output grant nothing. This module validates before an effect, records durable intent BEFORE it, runs the fixed
 helper with a fixed argv/environment, and independently re-reads git/GitHub afterwards: helper exit and prose are
@@ -205,7 +207,7 @@ AUTO_GRANT_DIR = ('.local', 'state', 'spamkt-jev')
 
 
 def auto_grant_dir():
-    return Path(os.environ.get('HOME') or Path.home()).joinpath(*AUTO_GRANT_DIR)
+    return Path(os.environ.get('HOME') or Path.home()).resolve().joinpath(*AUTO_GRANT_DIR)
 
 
 def repository_of(root):
@@ -216,6 +218,36 @@ def repository_of(root):
     if not match:
         raise ValueError('cannot derive the GitHub repository from origin')
     return match.group(1)
+
+
+def approved_file(root):
+    """Approved manifest hashes live in the repository's git common dir (read-only to the sandboxed writer, never part of a
+    worktree or a commit). None outside a git checkout."""
+    out = subprocess.run(['git', '-C', str(root), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                         capture_output=True, text=True, env=scrubbed_env())
+    return Path(out.stdout.strip()) / 'spamkt-jev' / 'approved.json' if out.returncode == 0 and out.stdout.strip() else None
+
+
+def record_approved(root, target, manifest_hash):
+    """Trusted registration (lane inheritance from an authorized sprint, an independently checked plan repair) records the
+    exact manifest hash outside the worktree; an automatic grant is only ever issued for a recorded hash, so editing
+    .cook2 state cannot mint publication rights."""
+    file = approved_file(root)
+    if file is None:
+        return
+    data = read_json(file) if file.exists() else {}
+    hashes = data.setdefault(target, [])
+    if manifest_hash not in hashes:
+        hashes.append(manifest_hash)
+        write_json(file, data)
+
+
+def approved(root, target, manifest_hash):
+    file = approved_file(root)
+    try:
+        return bool(file) and manifest_hash in (read_json(file).get(target) or [])
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def ensure_auto_grant(root, directory, state):
@@ -230,6 +262,9 @@ def ensure_auto_grant(root, directory, state):
             or trial_registered(directory, state)):
         return None
     folder = auto_grant_dir()
+    if registered(directory) is None or registered(directory).parent == folder:
+        if not approved(root, manifest['target'], state['manifest_hash']):
+            return None   # not registered by trusted code (record_approved): ship/finish keep their typed boundary
     current = registered(directory)
     if current is not None and current.parent != folder:
         return current  # the owner's own grant: never replaced by an automatic one

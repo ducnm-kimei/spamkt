@@ -7,8 +7,8 @@
       the leader's (paths or directories ending in '/'). Only `todo` tasks; --tasks narrows the set. Registers it unauthorized:
       Jev then brainstorms, plans and checks each task. When the set is a subset of the sprint's open tasks, the sprint gate is
       held (hold-sprint-gate): a partial sprint must never close the sprint.
-  authorize --root . --target S11
-      Authorizes the exact checked plan batch (the hash the controller computes) after the leader has read the plans.
+  authorize --root . --target S11 --hash <batch hash from the runner prompt>
+      Authorizes exactly the checked plan batch the leader read; a batch that changed since is refused as stale.
 """
 import argparse
 import json
@@ -64,6 +64,11 @@ def commission(root, sprint, tasks, footprint, max_lanes):
         raise ValueError('unknown or no tasks to commission: %s' % (', '.join(unknown) or 'none open'))
     if any(rows[t]['status'] != 'todo' for t in chosen):
         raise ValueError('only todo tasks can be commissioned: ' + ', '.join(t for t in chosen if rows[t]['status'] != 'todo'))
+    blocked = ['%s needs %s' % (t, d) for t in chosen for d in rows[t]['depends']
+               if d in rows and d not in chosen and rows[d]['status'] != 'done']
+    if blocked:
+        raise ValueError('a commissioned task depends on an open task of this sprint that is not commissioned: '
+                         + '; '.join(blocked))
     missing = [t for t in chosen if not footprint.get(t)]
     if missing:
         raise ValueError('the leader must declare a footprint for: ' + ', '.join(missing))
@@ -85,20 +90,19 @@ def commission(root, sprint, tasks, footprint, max_lanes):
                 'semantic_approval': 'leader commission %s from docs/plan/tasks/%s.md: %s'
                                      % (time.strftime('%Y-%m-%d'), sprint, ', '.join(chosen)),
                 'requirements_hash': digest(source.read_bytes()), 'tasks': entries}
-    view = Controller(root, directory).register(manifest)
-    hold = directory / HOLD
+    hold = directory / HOLD   # written BEFORE registration: a crash in between must never leave the gate unheld
     if set(chosen) != set(open_tasks):
         hold.write_text('partial commission: %s of %s\n' % (', '.join(chosen), ', '.join(open_tasks)))
-    elif hold.exists():
+    view = Controller(root, directory).register(manifest)
+    if set(chosen) == set(open_tasks) and hold.exists():
         hold.unlink()
     return {'target': sprint, 'tasks': chosen, 'held_sprint_gate': hold.exists(), 'manifest_hash': view['manifest_hash']}
 
 
-def authorize(root, sprint):
+def authorize(root, sprint, plan_hash):
+    """Authorizes exactly the plan batch the leader read (the hash the runner put in its prompt); a changed batch is stale."""
     directory = root / '.cook2' / sprint / 'jev'
-    controller = Controller(root, directory)
-    state = controller.store.read()
-    view = controller.authorize(Controller._authorization_hash(state))
+    view = Controller(root, directory).authorize(plan_hash)
     return {'target': sprint, 'authorized': view['manifest']['execution_authorized']}
 
 
@@ -110,6 +114,7 @@ def main():
     parser.add_argument('--tasks', default='')
     parser.add_argument('--footprint', action='append', default=[])
     parser.add_argument('--max-lanes', type=int, default=3)
+    parser.add_argument('--hash', default='')
     args = parser.parse_args()
     if not re.fullmatch(r'S\d+', args.target) or not ID.fullmatch(args.target):
         raise ValueError('target must be a sprint id like S11')
@@ -118,7 +123,9 @@ def main():
         tasks = [t for t in args.tasks.split(',') if t]
         result = commission(root, args.target, tasks, footprints(args.footprint), args.max_lanes)
     else:
-        result = authorize(root, args.target)
+        if not re.fullmatch(r'[0-9a-f]{64}', args.hash):
+            raise ValueError('authorize needs --hash: the plan batch hash given in the runner prompt')
+        result = authorize(root, args.target, args.hash)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 

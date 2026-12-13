@@ -838,6 +838,11 @@ trial_complete() {
 
 close_lane() { # $1 done|stopped
   [ -n "${COOK2_LANE_OF:-}" ] || return 0
+  # A lane Jev handed back to this legacy session reports its green task gate to the Jev sprint parent (jev/callbacks.py).
+  if [ "$1" = done ] && [ -f "$WT/.cook2/$TARGET/jev/state.json" ]; then
+    python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --report-handback >> "$DIR/runner.log" 2>&1 \
+      || log "Jev: không báo được task xong cho sprint cha (xem runner.log)"
+  fi
   LANE_CLOSED=1
   case "$SHORT" in oc-*)   # an OpenCode orchestrator is no Claude session: lane-close cannot stop it by cwd
     oc_close "$SHORT"
@@ -887,7 +892,8 @@ trap 'NO_LANE_CLOSE=1; touch "$DIR/no-close" 2>/dev/null; exit 143' TERM INT
 JEV_OWNED=""
 # `make wfcoc-jev-default`: Jev on for every new target of this checkout. A target with its own config (configured, or handed
 # back to the legacy leader: mode off) and a candidate-branch trial keep theirs.
-if [ -f "$MAIN/.cook2/jev-default/config.json" ] && [ ! -e "$WT/.cook2/$TARGET/jev/config.json" ] && [ -z "${TRIAL_GRANT:-}" ]; then
+if [ -f "$MAIN/.cook2/jev-default/config.json" ] && [ ! -e "$WT/.cook2/$TARGET/jev/config.json" ] && [ -z "${TRIAL_GRANT:-}" ] \
+    && { [ "${WFC_FLOW:-}" = 1 ] || [ "$(cat "$WT/.cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; }; then   # wfcoc only
   mkdir -p "$WT/.cook2/$TARGET/jev" && cp "$MAIN/.cook2/jev-default/config.json" "$WT/.cook2/$TARGET/jev/config.json" \
     && log "Jev bật cho $TARGET theo mặc định của checkout ($MAIN/.cook2/jev-default/config.json)"
 fi

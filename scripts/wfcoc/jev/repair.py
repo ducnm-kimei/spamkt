@@ -144,4 +144,8 @@ def publish(controller, revision, candidate, approval):
         controller._view(state)  # validate the whole dependency graph before the atomic pointer changes
         controller.store._write(state)
         controller._park_resolved(state)
-        return controller._view(state)
+        view = controller._view(state)
+    if view['manifest'].get('execution_authorized'):
+        from .production import record_approved
+        record_approved(controller.root, view['manifest']['target'], view['manifest_hash'])  # independently checked, scope-bounded repair
+    return view

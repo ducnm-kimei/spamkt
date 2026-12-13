@@ -28,22 +28,27 @@ except ValueError as exc:
 jev_leader_hint() {
   JEV_LEADER_HINT=""
   case "$TARGET" in S[0-9]*-*|*[!S0-9]*) return 0 ;; esac   # sprint targets only (S11), never a task/lane
-  local jev="$WT/.cook2/$TARGET/jev" status=""
+  local jev="$WT/.cook2/$TARGET/jev" status="" hash=""
+  [ "$(cat "$WT/.cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ] || return 0   # Jev only drives the wfcoc flow
   python3 -I -c 'import json,sys
 c = json.load(open(sys.argv[1]))
 sys.exit(0 if c.get("mode") == "active" and "leader" in c.get("scopes", []) else 1)' "$jev/config.json" 2>/dev/null || return 0
   if [ ! -f "$jev/state.json" ]; then
     status=unregistered
   else
-    status=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$DIR/jev-status.json" 2>/dev/null)
+    read -r status hash < <(python3 -I -c 'import json,sys
+s = json.load(open(sys.argv[1])); print(s.get("status", ""), s.get("authorization_hash", ""))' "$DIR/jev-status.json" 2>/dev/null)
   fi
   case "$status" in
     unregistered)
       JEV_LEADER_HINT=" Jev đang bật cho sprint này: KHÔNG tự brainstorm/lập kế hoạch/viết code cho task. Đọc docs/plan/tasks/$TARGET.md và code liên quan để định phạm vi file của từng task, rồi giao Jev: python3 scripts/wfcoc/jev-commission.py commission --root . --target $TARGET${JEV_TASKS:+ --tasks $JEV_TASKS} --footprint <task>=<đường dẫn hoặc thư mục/,...> (mỗi task một --footprint, đủ rộng cho code + test + file gọi tới). Thành công thì kết thúc lượt bằng COOK_RESULT: stopped; lỗi thì sửa tham số và chạy lại." ;;
     planning_barrier)
-      JEV_LEADER_HINT=" Jev đã lập và kiểm xong kế hoạch các task đã giao: đọc .cook2/$TARGET/jev/plans/*/*/plan.md. Đạt (đúng brief, đủ test, không phạm bất biến CLAUDE.md) thì chạy python3 scripts/wfcoc/jev-commission.py authorize --root . --target $TARGET rồi kết thúc bằng COOK_RESULT: stopped. Không đạt thì ghi lý do vào OWNER-REPORT.md và cho task đó chạy theo luồng thường." ;;
+      JEV_LEADER_HINT=" Jev đã lập và kiểm xong kế hoạch các task đã giao: đọc .cook2/$TARGET/jev/plans/*/*/plan.md. Mọi plan đạt (đúng brief, đủ test, không phạm bất biến CLAUDE.md) thì chạy python3 scripts/wfcoc/jev-commission.py authorize --root . --target $TARGET --hash $hash rồi kết thúc bằng COOK_RESULT: stopped (duyệt cả lô một lần). Có plan không đạt thì không authorize: ghi lý do vào OWNER-REPORT.md, tắt Jev cho sprint (make wfcoc-jev-config T=$TARGET MODE=off) và chạy sprint theo luồng thường." ;;
   esac
-  [ -n "$JEV_LEADER_HINT" ] && declare -F log >/dev/null && log "Jev: nhắc leader $status"
+  if [ -n "$JEV_LEADER_HINT" ] && [ "$(cat "$DIR/jev-leader-hint" 2>/dev/null)" != "$status $hash" ]; then
+    printf '%s' "$status $hash" > "$DIR/jev-leader-hint"
+    declare -F log >/dev/null && log "Jev: nhắc leader $status"
+  fi
   return 0
 }
 

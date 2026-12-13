@@ -54,7 +54,9 @@ class Base(unittest.TestCase):
         self.controller.register({"schema_version": 1, "kind": "task", "target": "S9-01", "plan_revision": 1,
                                   "execution_authorized": authorized, "semantic_approval": "plan-check-1",
                                   "requirements_hash": "a" * 64, "phases": phases or [self.phase("a"), self.phase("b")]})
-        return self.controller.read()
+        view = self.controller.read()
+        production.record_approved(self.root, "S9-01", view["manifest_hash"])  # as trusted lane inheritance does
+        return view
 
     def auto_dir(self):
         return self.home / ".local/state/spamkt-jev"
@@ -102,6 +104,7 @@ class AutoGrant(Base):
         first = production.ensure_auto_grant(self.root, self.directory, self.register())
         state = self.controller.read()
         state = {**state, "manifest_hash": "f" * 64}
+        production.record_approved(self.root, "S9-01", "f" * 64)   # an independently checked repair
         second = production.ensure_auto_grant(self.root, self.directory, state)
         self.assertNotEqual(first, second)
         self.assertEqual(production.load_grant(self.root, second, state)["manifest_hash"], "f" * 64)
@@ -110,6 +113,13 @@ class AutoGrant(Base):
         subprocess.run(["git", "-C", str(self.root), "remote", "set-url", "origin", "/srv/git/spamkt.git"], check=True)
         self.assertIsNone(production.ensure_auto_grant(self.root, self.directory, self.register()))
         self.assertIsNone(production.registered(self.directory))
+
+    def test_a_manifest_not_recorded_by_trusted_code_gets_no_grant(self):
+        state = self.register()
+        forged = {**state, "manifest_hash": "e" * 64}   # e.g. .cook2 state edited by hand or by a model
+        self.assertIsNone(production.ensure_auto_grant(self.root, self.directory, forged))
+        self.assertIsNone(production.registered(self.directory))
+        self.assertTrue(str(production.approved_file(self.root)).startswith(str(self.root / ".git")))
 
     def test_a_phase_reaching_workflow_code_is_refused(self):
         (self.root / "prompt-c.md").write_text("Edit the runner.")
@@ -168,6 +178,35 @@ class Handback(Base):
         Runner(self.root, "S9-01").step()
         legacy = json.loads((self.directory.parent / "state.json").read_text())
         self.assertEqual((legacy["phase"], legacy.get("pr"), legacy["step"]), ("S9-01a", None, "planned"))
+
+    def test_notes_wait_until_running_jobs_have_drained(self):
+        self.escalate(ship_pr=41)
+        view = self.controller.read()
+        running = dict(view["jobs"]["S9-01a:spec"], status="running", run_id="r1")
+        with patch.object(Controller, "read", lambda c: {**view, "jobs": {**view["jobs"], "S9-01a:spec": running}}):
+            first = Runner(self.root, "S9-01")._handback(self.controller, "escalated")
+        self.assertEqual(first["status"], "draining")
+        self.assertFalse((self.directory.parent / "handoff-notes.md").exists())
+        self.assertEqual(json.loads((self.directory.parent / "state.json").read_text())["step"], "planned")
+        result = Runner(self.root, "S9-01").step()   # drained: Jev is off, nothing runs
+        self.assertEqual((result["ownership"], result["status"]), ("legacy", "handed_back"))
+        self.assertIn("#41", (self.directory.parent / "handoff-notes.md").read_text())
+        self.assertEqual(Runner(self.root, "S9-01").step()["status"], "off")
+
+    def test_a_handed_back_lane_reports_its_green_task_gate_to_the_parent(self):
+        self.escalate()
+        Runner(self.root, "S9-01").step()
+        calls = []
+        with patch.object(Controller, "complete_task", lambda c, *a: calls.append(a)):
+            state = json.loads((self.directory / "state.json").read_text())
+            state["parent_origin"] = {"parent_directory": str(self.tmp / "p/.cook2/S9/jev"), "parent_target": "S9",
+                                      "spawn_run_id": "spawn-1"}
+            (self.directory / "state.json").write_text(json.dumps(state))
+            self.assertEqual(Runner(self.root, "S9-01").report_handback_done(), {"reported": False})
+            (self.directory.parent / "task-gate.json").write_text(json.dumps({"ok": True, "sha": "2" * 40}))
+            self.assertEqual(Runner(self.root, "S9-01").report_handback_done(), {"reported": True})
+        self.assertEqual(calls[0][:2], ("S9-01", "spawn-1"))
+        self.assertEqual(calls[0][2]["evidence"]["merged_head_sha"], "2" * 40)
 
     def test_a_trial_escalation_still_halts(self):
         self.escalate()
@@ -256,25 +295,33 @@ class Commission(Base):
         self.assertIn("todo", self.cli("commission", "--tasks", "S9-03", "--footprint", "S9-03=docs/").stderr)
         self.assertFalse((self.sprint / "state.json").exists())
 
+    def test_a_task_whose_open_dependency_is_not_commissioned_is_refused(self):
+        done = self.cli("commission", "--tasks", "S9-02", "--footprint", "S9-02=apps/api/db/")
+        self.assertIn("S9-02 needs S9-01", done.stderr)
+        self.assertFalse((self.sprint / "state.json").exists())
+
     def test_authorization_waits_for_every_plan_check(self):
         self.cli("commission", "--tasks", "S9-01", "--footprint", "S9-01=apps/zalo-gateway/")
-        done = self.cli("authorize")
+        self.assertIn("--hash", self.cli("authorize").stderr)
+        done = self.cli("authorize", "--hash", "0" * 64)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("plan check", done.stderr)
         self.assertFalse(Controller(self.root, self.sprint).read()["manifest"]["execution_authorized"])
 
 
 class LeaderHint(Base):
-    def hint(self, target, config, status=None, state=False):
+    def hint(self, target, config, status=None, state=False, flow="wfcoc"):
         jev = self.root / ".cook2" / target / "jev"
         jev.mkdir(parents=True, exist_ok=True)
         (jev / "config.json").write_text(json.dumps(config))
         if state:
             (jev / "state.json").write_text("{}")
+        if flow:
+            (jev.parent / "flow").write_text(flow + "\n")
         run = self.root / ".cook2" / target / "runner"
         run.mkdir(exist_ok=True)
         if status:
-            (run / "jev-status.json").write_text(json.dumps({"status": status}))
+            (run / "jev-status.json").write_text(json.dumps({"status": status, "authorization_hash": "b" * 64}))
         script = ('SRC="$1" WT="$2" TARGET="$3" DIR="$4" JEV_TASKS=S9-01; . "$SRC/scripts/wfcoc/jev-runner.sh"; '
                   'jev_leader_hint; echo "$JEV_LEADER_HINT"')
         return subprocess.run(["bash", "-c", script, "bash", str(HERE.parents[1]), str(self.root), target, str(run)],
@@ -287,12 +334,14 @@ class LeaderHint(Base):
         self.assertIn("jev-commission.py commission --root . --target S9 --tasks S9-01", out)
 
     def test_a_planning_barrier_asks_the_leader_to_authorize(self):
-        self.assertIn("jev-commission.py authorize --root . --target S9", self.hint("S9", self.ACTIVE, "planning_barrier", True))
+        self.assertIn("jev-commission.py authorize --root . --target S9 --hash " + "b" * 64,
+                      self.hint("S9", self.ACTIVE, "planning_barrier", True))
 
     def test_tasks_lanes_and_inactive_jev_get_no_hint(self):
         self.assertEqual(self.hint("S9-01", self.ACTIVE).strip(), "")
         self.assertEqual(self.hint("S9", {**self.ACTIVE, "mode": "off"}).strip(), "")
         self.assertEqual(self.hint("S9", self.ACTIVE, "owned", True).strip(), "")
+        self.assertEqual(self.hint("S9", self.ACTIVE, flow="3").strip(), "", "a non-wfcoc flow is never told to hand work to Jev")
 
 
 if __name__ == "__main__":
