@@ -355,6 +355,10 @@ $(cat "$WFC_PROMPT")"
     printf '0/%s\n' "$OC_MAX_CALLS" > "$DIR/oc-calls"
     log "phiên OpenCode $SHORT: $prompt"; STARTED=$(date +%s); return 0
   fi
+  # wfcoc leader on Claude (OpenCode out of quota): it needs the same coordinator addendum the OpenCode session gets appended
+  if [ "${WFC_FLOW:-}" = 1 ] && [ -n "${WFC_PROMPT:-}" ]; then
+    prompt="$prompt Bạn là leader wfcoc chạy bằng Claude vì OpenCode hết quota: đọc $WFC_PROMPT TRƯỚC TIÊN và điều phối đúng như đó (dispatch mọi vai qua scripts/wfcoc/); ngân sách lượt OpenCode không áp dụng."
+  fi
   launch_claude "$prompt" || return 1
   RESUME_SIG=""
   log "phiên $SHORT ($SESSION): $prompt"
@@ -583,7 +587,13 @@ leader_compact() { # $1 session uuid
 # Continue the ONE leader conversation with prompt $1. 0 = continued; 1 = nothing to continue or the resume failed (the caller
 # then opens exactly one fresh session, after launch_claude removed every other one).
 leader_continue() { # $1 prompt
-  local uuid plan why old_sig
+  local uuid plan why old_sig was=$ORCH
+  # a sprint leader is only ever resumed here, so the route (OpenCode quota hold, Claude limit fallback) is refreshed here too
+  orch_refresh
+  if [ "$was" = claude ] && [ "$ORCH" = opencode ]; then   # the parked Claude leader must not live on beside the new OpenCode one
+    case "$SHORT" in ''|oc-*|saved) ;; *) claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release ;; esac
+    SHORT=""
+  fi
   uuid=${SESSION:-$(cat "$DIR/leader-session" 2>/dev/null)}
   read -r plan why <<<"$(leader_plan "$uuid")"
   case "$plan" in resume|compact) ;; *) log "leader: không tiếp tục được phiên cũ (${why:-$plan}), mở phiên mới"; return 1 ;; esac
@@ -1156,8 +1166,18 @@ while :; do
     parked=$tail_sig parked_at=$(date +%s); continue
   fi
 
+  # wfcoc: the OpenCode leader / task session ran out of its provider's quota (oc_quota_check ended it). The quota is shared by every model
+  # of the provider, so there is nothing to wait for and no other OpenCode model to try: the leader goes to Claude NOW and returns to
+  # OpenCode when the hold ends. A full-OpenCode (non-wfcoc) target keeps the old behavior.
+  if [ "${WFC_FLOW:-}" = 1 ] && [ "$ORCH" = opencode ] && case "$SHORT" in oc-*) oc_quota_hit "$SHORT" ;; *) false ;; esac; then
+    qprov=$(cut -d' ' -f1 "$DIR/oc/$SHORT.quota"); qprov=${qprov:-$(oc_orch_provider)}
+    quntil=$(cat "$(oc_hold_dir)/$qprov" 2>/dev/null); [[ "$quntil" =~ ^[0-9]+$ ]] || quntil=$(( $(date +%s) + 18000 ))
+    orch_quota_switch "$qprov" "$quntil"
+    fails=0 net_fails=0
+    rotate "hết quota OpenCode, leader chuyển Claude" keep; continue
+  fi
   wait=$(limit_wait "$out")
-  if [ -n "$wait" ] && [ "$ORCH" != opencode ] && [ "${COOK2_LIMIT_FALLBACK:-$(cat "$MAIN/.cook2/limit-fallback" 2>/dev/null || echo off)}" = on ] && oc_check; then
+  if [ -n "$wait" ] && [ "$ORCH" != opencode ] && ! { [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ]; } && [ "${COOK2_LIMIT_FALLBACK:-$(cat "$MAIN/.cook2/limit-fallback" 2>/dev/null || echo off)}" = on ] && oc_check; then
     # Claude is out of tokens: do not sleep until the reset, run the WHOLE flow on OpenCode until then (oc-backend.sh).
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     printf '%s %s\n' "$(( $(date +%s) + wait + BUFFER ))" "$IMPL" > "$FALLBACK_FILE"

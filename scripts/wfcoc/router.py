@@ -13,7 +13,7 @@ usage:
   router.py area    --paths <path>...                               -> ui | logic
 
 roles: orchestrate | brainstorm | plan | code | review | review_pinned.
-- orchestrate                                DeepSeek Flash (OpenCode), GLM fallback.
+- orchestrate                                DeepSeek Flash (OpenCode), Claude Sonnet fallback (Flash and GLM share one quota).
 - brainstorm/plan   need --complexity        Sonnet (Opus for a high brainstorm), GLM fallback.
 - code              need --complexity, --area [--risk]; UI always DeepSeek Flash regardless of complexity; low/medium
                     logic DeepSeek Flash, high logic Sonnet; from WFC code_escalate_opus_from_fix_round (2) -> Opus,

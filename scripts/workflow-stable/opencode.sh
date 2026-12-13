@@ -259,6 +259,20 @@ def error_event(line):
             if type(v) is int and status is None: status = v
     return kind_of(" ".join(parts), status), status
 
+# OpenCode Go weekly quota (13/12/2026, 1.19.6): the CLI prints NO error event on stdout or stderr and stays alive; its only trace is its
+# own log line on stderr, present with --print-logs --log-level ERROR. Accepted only from the stderr file, anchored on the whole line, for
+# THIS run's provider (quota is per provider) and a non-small agent (small=false); a title/summary agent's error or another provider's line is noise. Model
+# text and tool output travel on stdout as JSON events, so they can never form such a line.
+ROUTE = os.environ.get("OC_ERR_ROUTE", "")
+LOGLINE = re.compile(r'^timestamp=\S+ level=ERROR (?:run=\S+ )?message="stream error" providerID=(\S+) modelID=(\S+) '
+                     r'(?:session\.id=\S+ )?small=(true|false) agent=\S+ mode=\S+ error\.error="(.*)"$')
+
+def log_event(line):
+    m = LOGLINE.match(line.strip()) if len(line) <= 65536 else None
+    if not m or not ROUTE or m.group(3) != "false" or m.group(1) != ROUTE.split("/", 1)[0]: return None   # quota is per provider
+    kind = kind_of(m.group(4), None)
+    return (kind, None) if kind == "quota" else None   # only the verified terminal case: a retried 429/5xx also logs a stream error
+
 class Tail:
     def __init__(self, path): self.path, self.off, self.buf = path, 0, b""
     def lines(self, final=False):
@@ -273,11 +287,11 @@ class Tail:
         return [x.decode("utf-8", "replace") for x in parts]
 
 def watch(out, err, verdict, ppid):
-    tails = [Tail(out), Tail(err)]; found = None
+    tails = [(Tail(out), False), (Tail(err), True)]; found = None
     while found is None:
-        for t in tails:
+        for t, is_err in tails:
             for line in t.lines():
-                ev = error_event(line)
+                ev = error_event(line) or (log_event(line) if is_err else None)
                 if ev and ev[0]: found = ev; break
             if found: break
         if found or os.getppid() != ppid: break
@@ -291,12 +305,12 @@ def watch(out, err, verdict, ppid):
 
 def final(out, err):
     last = None
-    for path in (out, err):
+    for path, is_err in ((out, False), (err, True)):
         t = Tail(path)
         while True:
             before = t.off
             for line in t.lines(final=True):
-                ev = error_event(line)
+                ev = error_event(line) or (log_event(line) if is_err else None)
                 if ev and ev[0]: last = ev
             if t.off == before: break
     if last: print(last[0], "-" if last[1] is None else last[1])
@@ -455,6 +469,8 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   : > "$out"; : > "$err"
   # where the run happens: --dir <worktree> on 1.x, --standalone on 2.x (see run_where above)
   run=(run "${run_where[@]}" --format json --auto -m "$provider/$model")
+  # 1.x only (verified on 1.19.6): the error log the quota classification reads, see log_event above
+  [ "${oc_major:-2}" != 1 ] || run+=(--print-logs --log-level ERROR)
   if [ -n "$session" ]; then run+=(--session "$session"); elif [ "$last" = 1 ]; then run+=(--continue); fi
   cmd=("${pre[@]}" "$oc_binary" "${run[@]}" "$prompt")
   trap 'on_signal 124 142' ALRM
@@ -467,7 +483,7 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   trap 'vsig=1' USR1   # the watcher below signals once it has seen a conclusive terminal error
   ( clean_env; exec "${oc_launch[@]}" "${cmd[@]}" ) < /dev/null > "$out" 2> "$err" &
   child=$!
-  python3 -I -c "$OC_ERR_PY" watch "$out" "$err" "$verdict" "$$" &
+  OC_ERR_ROUTE="$provider/$model" python3 -I -c "$OC_ERR_PY" watch "$out" "$err" "$verdict" "$$" &
   watcher=$!
   while :; do
     wait "$child"; oc_rc=$?
@@ -487,8 +503,12 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   kill_group "$pg"   # tool children the run left behind belong to its group and end with it
   kind=""; kstatus="-"
   if [ "$oc_rc" != 0 ] || [ -n "$live" ]; then
-    read -r kind kstatus < <(python3 -I -c "$OC_ERR_PY" final "$out" "$err")
+    read -r kind kstatus < <(OC_ERR_ROUTE="$provider/$model" python3 -I -c "$OC_ERR_PY" final "$out" "$err")
     [ -z "$kind" ] || [ -z "${COOK2_OC_FAILURE_FILE:-}" ] || python3 -I -c "$OC_ERR_PY" record "$provider" "$kind" "${kstatus:--}"
+  fi
+  # wfcoc (COOK2_OC_HOLD_PINNED=1) holds an empty quota even with no next provider: its leader and later runs read the hold
+  if [ -n "${COOK2_OC_HOLD_PINNED:-}" ] && [ "$kind" = quota ] && [ $((i + 1)) -ge "${#order[@]}" ] && [[ "$hold_min" =~ ^[0-9]+$ ]]; then
+    mkdir -p "$hold_dir" && echo $(($(date +%s) + hold_min * 60)) > "$hold_dir/$provider"
   fi
   case "$kind" in quota|rate|no-route) [ $((i + 1)) -lt "${#order[@]}" ] || kind="" ;; *) kind="" ;; esac   # only these fall back
   if [ -z "$kind" ]; then

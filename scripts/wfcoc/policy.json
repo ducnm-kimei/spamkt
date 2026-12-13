@@ -22,7 +22,7 @@
   "roles": {
     "orchestrate": {
       "default": ["opencode-go", "deepseek-v4.1-flash"],
-      "fallback": [["opencode-go", "glm-5.3"]]
+      "fallback": [["claude", "sonnet"]]
     },
     "brainstorm": {
       "low": {"default": ["claude", "sonnet"], "fallback": [["opencode-go", "glm-5.3"]]},

@@ -14,6 +14,8 @@ description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek 
 
 wfcoc là biến thể của `workflow-stable`: **cùng** runner/leader/lane/cổng/merge, nhưng **khác ai làm vai nào và model nào**. Tài liệu chuẩn: `docs/plan/workflow/wfcoc.md`. Luật chung (bất biến, tenant-data, zalo-channel, definition-of-done, engineering-rules, `workflow-stable/SKILL.md`) vẫn thắng; skill này chỉ ghi phần khác.
 
+> **Leader bằng Claude:** khi `opencode-go` hết quota, runner chuyển leader sang Claude ngay (không chờ) tới khi hold hết rồi quay lại OpenCode (`docs/plan/workflow/wfcoc.md` §5). Phiên Claude đó đọc `scripts/wfcoc/orchestrator-addendum.md` và điều phối như thường; ngân sách lượt OpenCode không áp dụng.
+
 ## Chạy
 
 ```
@@ -32,7 +34,7 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 
 | Vai | Mặc định | Dự phòng khi hết hạn mức |
 | --- | --- | --- |
-| Điều phối / leader | `opencode-go/deepseek-v4.1-flash` | `glm-5.3` |
+| Điều phối / leader | `opencode-go/deepseek-v4.1-flash` | Claude Sonnet (Flash và GLM chung quota `opencode-go`) |
 | Brainstorm low/medium | `claude/sonnet` | `opencode-go/glm-5.3` |
 | Brainstorm high | `claude/opus` | `opencode-go/glm-5.3` |
 | Planning | `claude/sonnet` | `opencode-go/glm-5.3` |

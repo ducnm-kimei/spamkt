@@ -28,11 +28,12 @@ def resolve(*args, **env_extra):
 
 
 class OrchestrateAndCheapRoles(unittest.TestCase):
-    def test_orchestrator_is_deepseek_flash_with_glm_fallback(self):
+    def test_orchestrator_is_deepseek_flash_with_claude_fallback(self):
+        # Flash and GLM share the opencode-go quota (owner 13/12/2026): a GLM fallback is skipped whenever Flash is out, so it falls to Claude
         rc, o = resolve("--role", "orchestrate")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["backend"], o["model"]), ("opencode-go", "opencode", "deepseek-v4.1-flash"))
-        self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3"])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet")])
 
     def test_brainstorm_sonnet_by_default_glm_fallback(self):
         for cx in ("low", "medium"):

@@ -17,7 +17,7 @@ Vì phiên OpenCode không gọi trực tiếp được agent Claude, các vai C
 
 | Vai | Mặc định | Dự phòng | Không hạ cấp |
 | --- | --- | --- | --- |
-| Điều phối (leader) | `opencode-go/deepseek-v4.1-flash` | `glm-5.3` | |
+| Điều phối (leader) | `opencode-go/deepseek-v4.1-flash` | Claude Sonnet | Flash/GLM chung quota |
 | Brainstorm low/medium | `claude/sonnet` | `opencode-go/glm-5.3` | |
 | Brainstorm high | `claude/opus` | `opencode-go/glm-5.3` | |
 | Planning (mọi bậc) | `claude/sonnet` | `opencode-go/glm-5.3` | |
@@ -66,6 +66,9 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 - Mỗi lượt helper chạy candidate đầu; nếu log của **lượt đó** (chỉ phần mới, không quét log cũ) có dấu hiệu hết hạn mức/rate limit/quota (usage limit, rate limit, 429, insufficient quota, …) thì sang candidate kế tiếp, ghi dòng `wfcoc fallback:`.
 - Vai `never_downgrade` gặp quota → exit 3; leader ghi `OWNER-REPORT.md`/claim `needs_owner`, báo chủ dự án, `COOK_RESULT: stopped`.
 - Lỗi không phải quota (5xx, lỗi cấu hình, lỗi thật) → trả nguyên mã lỗi, **không** fallback và **không** thử lại.
+- **Quota của OpenCode Go (đo trên 1.19.6, 13/12/2026):** CLI không phát sự kiện JSON `error` nào và **không thoát**; dấu vết duy nhất là dòng log của chính nó trên stderr (`level=ERROR message="stream error" providerID=… modelID=… small=false … error.error="… usage limit reached (weekly, resets in …)"`), chỉ có khi chạy với `--print-logs --log-level ERROR`. `opencode.sh` và `oc-backend.sh` thêm hai cờ này (chỉ 1.x) và chỉ nhận đúng dòng đó khi nó nằm ở stderr, đúng cả dòng, đúng provider của lượt chạy (quota tính theo provider) và không phải agent tiêu đề (`small=false`); lỗi của agent tiêu đề, của provider khác, hay chữ trên stdout/tool output không phải bằng chứng. Trước khi sửa, worker treo tới timeout rồi bị xếp `timeout` (không chuyển model).
+- **Provider chung quota:** Flash và GLM cùng `opencode-go` nên không chuyển giữa chúng khi hết quota. Hết quota thì provider bị giữ tới mốc reset do OpenCode báo (leader: mốc reset OpenCode báo, mặc định 300 phút, tối đa 24 giờ; worker: 300 phút). File hold dùng chung với `opencode.sh`; lượt ghim đúng một provider vẫn thử provider đó rồi mới chuyển, mất vài giây.
+- **Leader và task session (chủ dự án chốt 13/12/2026: không chờ, đổi ngay):** `oc_quota_check` dừng đúng process group của session OpenCode hết quota, ghi marker `<short>.quota` (chỉ `<provider> quota`, không có thông điệp hay URL) và hold. Chỉ trong flow wfcoc, runner chuyển **leader** sang Claude ngay (`.cook2/<T>/leader-claude-until` = epoch hết hold) và tự quay lại OpenCode khi hold hết; nếu provider đã bị giữ từ trước (một phase vừa chạm quota) thì leader mở thẳng bằng Claude, không tốn một lượt khởi động thất bại. Writer/reviewer không đổi: Jev và `dispatch.sh` định tuyến chúng và bỏ qua provider đang bị giữ. Target full OpenCode (`ocfull`) không bị chuyển. Claude hết limit trong lúc leader đang ở Claude vì quota thì không bật fallback OpenCode (sẽ lặp lại quota).
 - **Review chỉ đọc:** `dispatch.sh` chạy reviewer trong một **worktree tạm tách biệt** ở HEAD; mọi sửa/commit hay ghi file ignored ở đó bị vứt cùng worktree, không đụng nhánh đang review. Leader vẫn tự kiểm `git status` trước khi merge.
 - Exit 75 của `phase-wfcoc.sh` = còn một `phase.sh` khác của task đang chạy: chờ, không gọi lần hai.
 

@@ -157,9 +157,9 @@ check "HOME-installed executable runs inside sandbox without exposing its privat
 # run's own process tree, keep the partial session id / usage / worktree, then fall back (quota) or stop (transient) promptly.
 mkdir "$T/bin7" "$T/alive"; cat > "$T/bin7/opencode" <<'F'
 #!/usr/bin/env bash
-[ "${1:-}" = --version ] && exit 0
-m=""; s=""; while [ $# -gt 1 ]; do case "$1" in -m) m=$2; shift ;; --session) s=$2; shift ;; esac; shift; done
-echo "$m session=${s:-none} partial=$([ -e partial.txt ] && echo yes || echo no)" >> "$FAKE_LOG"
+[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }   # 1.x: the wrapper adds --print-logs there
+m=""; s=""; pl=0; while [ $# -gt 1 ]; do case "$1" in -m) m=$2; shift ;; --session) s=$2; shift ;; --print-logs) pl=1 ;; esac; shift; done
+echo "$m session=${s:-none} partial=$([ -e partial.txt ] && echo yes || echo no) logs=$pl" >> "$FAKE_LOG"
 if [ "${m%%/*}" != openai ]; then
   echo '{"type":"text","sessionID":"ses_alive12345","part":{"text":"done"}}'
   echo '{"type":"step_finish","sessionID":"ses_alive12345","part":{"tokens":{"total":7}}}'
@@ -179,6 +179,20 @@ case "${FAKE_MODE:-}" in
   plainerr) echo "Error: You have hit your usage limit (429)" >&2; sleep 1; kill "$kid" 2>/dev/null; exit 1 ;;   # unstructured stderr, process exits non-zero
   stderrtext) echo '{"type":"log","level":"error","message":"{\"type\":\"error\",\"error\":{\"data\":{\"message\":\"You have hit your usage limit\"}}}"}' >&2; sleep 3; kill "$kid" 2>/dev/null
     echo '{"type":"step_finish","sessionID":"ses_alive12345","part":{"tokens":{"total":9}}}'; exit 0 ;;   # not a top-level error object
+  golog|gologother|gologstdout|gologtransient)   # the REAL OpenCode Go weekly quota (13/12/2026, 1.19.6): no JSON error event on stdout or stderr at all, the CLI
+    # stays alive, and the only trace is its own log line, printed to stderr only with --print-logs (kept here without the account URL)
+    L='timestamp=2026-12-13T06:09:03.843Z level=ERROR run=a18a613d message="stream error" providerID=openai modelID=m session.id=ses_alive12345 small=false agent=build mode=primary error.error="AI_APICallError: OpenAI usage limit reached (weekly, resets in 17h 51m). To keep going now, turn on Use balance."'
+    T2='timestamp=2026-12-13T06:09:03.941Z level=ERROR run=a18a613d message="stream error" providerID=xingchi modelID=gpt-6.1-sol session.id=ses_alive12345 small=true agent=title mode=primary error.error="AI_APICallError: Model not supported by any configured account in this group"'
+    case "$FAKE_MODE" in
+      golog) [ "$pl" = 1 ] && { echo "$L" >&2; echo "$T2" >&2; } ;;
+      gologtransient) [ "$pl" = 1 ] && echo "${L/usage limit reached (weekly, resets in 17h 51m)/503 Service Unavailable: upstream overloaded}" >&2   # a retried failure also logs a stream error
+        sleep 4; kill "$kid" 2>/dev/null; echo '{"type":"step_finish","sessionID":"ses_alive12345","part":{"tokens":{"total":9}}}'; exit 0 ;;
+      gologother) [ "$pl" = 1 ] && echo "$T2" >&2   # another provider's small title-agent error: noise, never this run's verdict
+        echo "${L/providerID=openai/providerID=other}" >&2; echo "${L/small=false/small=true}" >&2; sleep 4; kill "$kid" 2>/dev/null
+        echo '{"type":"step_finish","sessionID":"ses_alive12345","part":{"tokens":{"total":9}}}'; exit 0 ;;
+      gologstdout) echo "$L"; echo '{"type":"text","sessionID":"ses_alive12345","part":{"text":"'"${L//\"/\\\"}"'"}}'   # on stdout (model-controllable channel) it is not evidence
+        sleep 4; kill "$kid" 2>/dev/null; echo '{"type":"step_finish","sessionID":"ses_alive12345","part":{"tokens":{"total":9}}}'; exit 0 ;;
+    esac ;;
   prose)   # model prose, tool output and an escaped error event INSIDE text are not provider errors; the run goes on and ends well
     echo '{"type":"text","sessionID":"ses_alive12345","part":{"text":"Added a limiter: when you hit your usage limit the API answers HTTP 429, quota exceeded, rate limit reached"}}'
     echo '{"type":"tool_use","sessionID":"ses_alive12345","part":{"tool":"bash","state":{"status":"completed","output":"429 Too Many Requests: usage limit exceeded, insufficient quota"}}}'
@@ -197,12 +211,12 @@ alive() { # $1 FAKE_MODE; the wrapper itself runs under a hard 25 s bound so a m
   reap_fixture; rm -f "$T/hold"/* "$T/alive/partial.txt"; : > "$T/alive.log"; : > "$T/alive.pids"; : > "$T/alive.fail"; a0=$(date +%s)
   aout=$(cd "$T/alive" && PATH="$T/bin7:$PATH" FAKE_MODE=$1 FAKE_LOG="$T/alive.log" FAKE_PIDS="$T/alive.pids" COOK2_OC_NOSANDBOX=1 \
     COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_KILL_GRACE=2 COOK2_OC_FAILURE_FILE="$T/alive.fail" COOK2_OC_MODEL=m COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-alive-test-key \
-    COOK2_OC_ENV_PASS="FAKE_MODE FAKE_LOG FAKE_PIDS" timeout --foreground -k 3 25 env ${ALIVE_PROV:+COOK2_OC_PROVIDER=$ALIVE_PROV} bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); arc=$?
+    COOK2_OC_ENV_PASS="FAKE_MODE FAKE_LOG FAKE_PIDS" timeout --foreground -k 3 25 env ${ALIVE_PROV:+COOK2_OC_PROVIDER=$ALIVE_PROV} ${ALIVE_PROV:+COOK2_OC_HOLD_PINNED=1} bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); arc=$?
   aelapsed=$(( $(date +%s) - a0 ))
 }
 alive_log() { cut -d" " -f1-3 "$T/alive.log" | tr "\n" "|"; }
 FELL="openai/m session=none partial=no|xingchi/m session=ses_alive12345 partial=yes|"
-for mode in stdout stderr chunked; do
+for mode in stdout stderr chunked golog; do
   alive "$mode"
   check "alive+$mode quota error: classified while the CLI lives (not at the time limit), exit 0 via xingchi, partial worktree and session kept" \
     '[ "$arc" = 0 ] && [ "$aelapsed" -lt 15 ] && [ "$(alive_log)" = "$FELL" ]'
@@ -211,12 +225,19 @@ for mode in stdout stderr chunked; do
   check "alive+$mode quota error: the process tree is reaped, nothing else killed" 'fixture_gone'
   check "alive+$mode quota error: a finished fallback run leaves no failure record (the invocation succeeded)" '[ ! -s "$T/alive.fail" ]'
 done
+check "alive+golog: the wrapper asks the CLI for its error log (--print-logs), the only place the real quota error appears" 'grep -q "^openai/m .* logs=1" "$T/alive.log"'
+for mode in gologother gologstdout gologtransient; do
+  alive "$mode"
+  check "GUARD $mode: another provider/small-agent log line, or the log shape on stdout/in text, is not this run's terminal error: one attempt, exit 0, no hold, no record" \
+    '[ "$arc" = 0 ] && [ "$aelapsed" -ge 4 ] && [ "$(alive_log)" = "openai/m session=none partial=no|" ] && [ ! -e "$T/hold/openai" ] && [ ! -s "$T/alive.fail" ] && ! grep -q "^opencode fallback" <<<"$aout"'
+done
 # no provider left to fall back to (pinned): the failure is final and the out-of-band record names provider and kind, nothing else
-for mode in stdout stderr chunked; do
+for mode in stdout stderr chunked golog; do
   ALIVE_PROV=openai alive "$mode"
   check "alive+$mode quota error, pinned provider: exit 1 promptly, record {provider, kind: quota}, no error lines lost" \
-    '[ "$arc" = 1 ] && [ "$aelapsed" -lt 15 ] && [ "$(wc -l < "$T/alive.fail")" = 1 ] && python3 -I -c "import json,sys; o=json.loads(open(sys.argv[1]).read()); sys.exit(0 if (o[\"provider\"], o[\"kind\"]) == (\"openai\", \"quota\") and set(o) <= {\"provider\", \"kind\", \"http_status\"} else 1)" "$T/alive.fail" && grep -qE "opencode (error|stderr): .*hit your" <<<"$aout" && grep -q "^session id: ses_alive12345" <<<"$aout" && [ "$(grep -A1 "^tokens used$" <<<"$aout" | tail -1)" = 5 ]'
+    '[ "$arc" = 1 ] && [ "$aelapsed" -lt 15 ] && [ "$(wc -l < "$T/alive.fail")" = 1 ] && python3 -I -c "import json,sys; o=json.loads(open(sys.argv[1]).read()); sys.exit(0 if (o[\"provider\"], o[\"kind\"]) == (\"openai\", \"quota\") and set(o) <= {\"provider\", \"kind\", \"http_status\"} else 1)" "$T/alive.fail" && grep -qE "opencode (error|stderr): .*(hit your|usage limit reached)" <<<"$aout" && grep -q "^session id: ses_alive12345" <<<"$aout" && [ "$(grep -A1 "^tokens used$" <<<"$aout" | tail -1)" = 5 ]'
   check "alive+$mode quota error, pinned provider: process tree reaped" 'fixture_gone'
+  check "alive+$mode quota error, pinned provider: the exhausted provider is still held, so the wfcoc leader and later runs see it" '[ -e "$T/hold/openai" ] && [ "$(left openai)" -ge 298 ]'
 done
 alive transient
 check "alive+transient 503: classified while alive, terminated promptly, no fallback to another provider (a transient error is not exhaustion)" \

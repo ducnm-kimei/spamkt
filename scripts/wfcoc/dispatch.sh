@@ -29,6 +29,7 @@
 # Owner overrides (passed through to router.py): WFC_PROVIDER, WFC_MODEL, WFC_EFFORT, WFC_BUDGET_USD, WFC_TIMEOUT.
 # Tests set WFC_CLAUDE_BIN and WFC_OPENCODE_SH to fakes (scripts/wfcoc/test_dispatch.sh).
 set -uo pipefail
+export COOK2_OC_HOLD_PINNED=1   # a pinned OpenCode run that hits an empty quota still holds the provider (the wfcoc leader reads it)
 HERE=$(cd "$(dirname "$0")" && pwd)
 PY=${PYTHON:-python3}
 export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1   # no foreign bytecode or cwd-module imports in trusted helpers

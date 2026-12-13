@@ -98,6 +98,10 @@ if os.environ.get("COOK2_OC_READONLY") == "1":
 print(json.dumps(c))
 PY
   ) || { log "opencode: cannot build the orchestrator config"; return 1; }
+  # OpenCode Go's weekly quota prints no JSON error event and keeps the CLI alive; its only trace is its own log line on stderr, which
+  # needs --print-logs (1.x, verified on 1.19.6). oc_quota_check reads it, anchored on this run's provider.
+  local log_args=()
+  [ "$("${COOK2_OC_BIN:-opencode}" --version 2>/dev/null | grep -oE '^[0-9]+' | head -1)" != 1 ] || log_args=(--print-logs --log-level ERROR)
   printf '%s' "$prompt" > "$d/$SHORT.prompt"
   # Trusted route identity for scoped Jev bootstrap adoption; contains no key/prompt.
   python3 -c 'import json,sys; json.dump({"provider":sys.argv[2],"model":sys.argv[3]},open(sys.argv[1],"w"))' \
@@ -108,7 +112,7 @@ PY
     # COOK2_OC_MODEL is passed on only as the owner's override: phase.sh picks the implementer model by role otherwise
     export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_FULL_OC=1 COOK2_SPRINT="${COOK2_SPRINT:-}"
     unset TYPESAFE_API_KEY TYPESAFE_API_KEY_FILE
-    exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json --auto -m "$prov/$model" \
+    exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json "${log_args[@]}" --auto -m "$prov/$model" \
       --dir "$PWD" --title "cook2-$TARGET" "${native_args[@]}" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
   ) &
   echo $! > "$d/$SHORT.pid"
@@ -118,10 +122,55 @@ PY
 
 oc_alive() { local p; p=$(cat "$DIR/oc/$1.pid" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
 
+oc_hold_dir() { printf '%s\n' "${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}"; }   # the hold files opencode.sh writes and skips by (read per call)
+
+# A live session that hit its provider's quota. Evidence: OpenCode's own log line on stderr (message="stream error", main agent, THIS run's
+# providerID, anchored on the whole line); model text and tool output travel on stdout as JSON, so they cannot form it. On a hit:
+# the marker $d/<short>.quota ("<provider> <kind>", no message/URL), the provider hold (until the reported reset, else 300 min, at most 24 h;
+# opencode.sh skips a held provider, so phases and reviews go to their next route too) and the run's own process group ends (TERM, KILL).
+oc_quota_check() { # $1 short id
+  local d="$DIR/oc" pid hold hdir
+  [ -e "$d/$1.quota" ] && return 0
+  oc_alive "$1" || return 1
+  [ -s "$d/$1.err" ] && [ -s "$d/$1.identity.json" ] || return 1
+  hold=$(python3 -I - "$d/$1.err" "$d/$1.identity.json" <<'PY'
+import json, re, sys
+try: provider = json.load(open(sys.argv[2]))["provider"]
+except (OSError, ValueError, KeyError): sys.exit(1)
+LOG = re.compile(r'^timestamp=\S+ level=ERROR (?:run=\S+ )?message="stream error" providerID=(\S+) modelID=(\S+) '
+                 r'(?:session\.id=\S+ )?small=(true|false) agent=\S+ mode=\S+ error\.error="(.*)"$')
+QUOTA = re.compile(r"usage[ _-]?limit|quota|insufficient[ _-]?(balance|credit|funds)|exceeded your|billing", re.I)
+RATE = re.compile(r"rate[ _-]?limit|too many requests", re.I)
+try: lines = open(sys.argv[1], errors="replace").read().split("\n")
+except OSError: sys.exit(1)
+for line in lines[:-1] if lines and lines[-1] else lines:   # complete lines only
+    m = LOG.match(line.strip()) if len(line) <= 65536 else None
+    if not m or m.group(3) != "false" or m.group(1) != provider: continue   # quota is per provider (sub-agents use other models)
+    msg = m.group(4)
+    if RATE.search(msg) or not QUOTA.search(msg): continue
+    r = re.search(r"resets? in\s+(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?", msg)
+    secs = 0
+    if r: secs = int(r.group(1) or 0) * 86400 + int(r.group(2) or 0) * 3600 + int(r.group(3) or 0) * 60
+    print(m.group(1), min(secs, 86400) if secs > 0 else 300 * 60)
+    sys.exit(0)
+sys.exit(1)
+PY
+  ) || return 1
+  printf '%s quota\n' "${hold% *}" > "$d/$1.quota"
+  hdir=$(oc_hold_dir); mkdir -p "$hdir" && echo $(( $(date +%s) + ${hold#* } )) > "$hdir/${hold% *}"
+  pid=$(cat "$d/$1.pid" 2>/dev/null)
+  if [ -n "$pid" ]; then   # oc_start made the run its own process group leader (setpgrp)
+    kill -TERM -- "-$pid" 2>/dev/null; sleep 1; kill -KILL -- "-$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null
+  fi
+  log "OpenCode ${hold% *} hết quota: phiên $1 đã dừng, provider bị giữ đến mốc reset"
+  return 0
+}
+oc_quota_hit() { [ -s "$DIR/oc/$1.quota" ]; } # $1 short id
+
 oc_field() { # $1 short id, $2 field
   case "$2" in
-    status) if oc_alive "$1"; then echo busy; else echo idle; fi ;;
-    state)  if oc_alive "$1"; then echo working; else echo done; fi ;;   # a finished turn is read from its output, like a Claude turn
+    status) oc_quota_check "$1" >/dev/null 2>&1; if oc_alive "$1"; then echo busy; else echo idle; fi ;;
+    state)  oc_quota_check "$1" >/dev/null 2>&1; if oc_alive "$1"; then echo working; else echo done; fi ;;   # a finished turn is read from its output, like a Claude turn
     sessionId) python3 -I - "$DIR/oc/$1.jsonl" <<'PY'
 import json, sys
 sid = ""
@@ -217,9 +266,43 @@ oc_sweep() { # delete the finished OpenCode sessions of this target (see the hea
   return 0
 }
 
+# wfcoc flow only (WFC_FLOW=1): the leader / task coordinator is an OpenCode session, and OpenCode Go's quota is shared by every model of
+# the provider (Flash and GLM), so waiting or trying the other model is pointless. When the provider is out of quota the leader runs on
+# Claude until the hold ends (.cook2/<T>/leader-claude-until, epoch), then returns to OpenCode. Writers/reviewers are not touched: Jev and
+# dispatch.sh route them, and they skip the held provider through the same hold file. Never moves a full-OpenCode (ocfull) target.
+LEADER_CLAUDE_FILE=".cook2/$TARGET/leader-claude-until"
+oc_orch_provider() { # provider of the OpenCode leader (the owner's coordinator pin first, as oc_start reads it)
+  local p=${COOK2_OC_ORCH_PROVIDER:-}
+  [ -n "$p" ] || p=$(sed -n 2p ".cook2/$TARGET/oc-orchestrator-model" 2>/dev/null)
+  [ -n "$p" ] || p=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
+  [ -n "$p" ] || p=$(python3 "$SRC/scripts/workflow-stable/model.py" oc orchestrator 2>/dev/null | awk '{print $1}')
+  printf '%s\n' "$p"
+}
+oc_provider_held() { local until; until=$(cat "$(oc_hold_dir)/$1" 2>/dev/null); [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ]; }
+orch_quota_switch() { # $1 provider, $2 epoch the hold ends
+  mkdir -p ".cook2/$TARGET" && printf '%s\n' "$2" > "$LEADER_CLAUDE_FILE"
+  ORCH=claude
+  log "leader chạy Claude tới $(date -d "@$2" '+%H:%M %d/%m' 2>/dev/null || echo "$2") vì $1 hết quota"
+  notify "OpenCode ($1) hết quota: leader $TARGET chuyển sang Claude ngay, không chờ; tự quay lại OpenCode khi quota reset."
+}
+orch_quota_refresh() {
+  [ "${WFC_FLOW:-}" = 1 ] || return 0
+  local until prov
+  until=$(cat "$LEADER_CLAUDE_FILE" 2>/dev/null)
+  if [[ "$until" =~ ^[0-9]+$ ]]; then
+    if [ "$(date +%s)" -lt "$until" ]; then ORCH=claude; return 0; fi
+    rm -f "$LEADER_CLAUDE_FILE"; ORCH=opencode; log "hold OpenCode đã hết: leader quay lại OpenCode"
+    # fall through: a hold extended by a later run still applies
+  fi
+  [ "$ORCH" = opencode ] || return 0
+  prov=$(oc_orch_provider)
+  if [ -n "$prov" ] && oc_provider_held "$prov"; then orch_quota_switch "$prov" "$(cat "$(oc_hold_dir)/$prov")"; fi
+}
+
 # Back to Claude once the Claude limit of a fallback has reset (checked whenever a session starts).
 orch_refresh() {
   local until prev
+  orch_quota_refresh
   [ -f "$FALLBACK_FILE" ] || return 0
   read -r until prev < "$FALLBACK_FILE"
   [ "$(date +%s)" -ge "${until:-0}" ] || return 0
