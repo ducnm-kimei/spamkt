@@ -133,5 +133,35 @@ class UnavailableReason(unittest.TestCase):
         self.assertEqual(record["reason"], "TYPESAFE_API_KEY is not configured")
 
 
+class HaltAttention(unittest.TestCase):
+    """An escalated case halts Jev for good: the owner must find out where, why and what to do, once per halt."""
+
+    def run_attention(self, tmp, times=1):
+        main, run = tmp / "main", tmp / "wt/.cook2/S9-01/runner"
+        run.mkdir(parents=True)
+        (main / ".cook2").mkdir(parents=True)
+        (run / "jev-status.json").write_text(json.dumps({"status": "escalated", "case_id": "c1", "attention": {
+            "id": "escalated:c1", "detail": "Jev escalated case c1: registered helper failed with exit 4"}}))
+        script = ('log() { echo "$*" >> "$DIR/runner.log"; }; SRC="$1" MAIN="$2" WT="$3" TARGET=S9-01 DIR="$4"; '
+                  '. "$SRC/scripts/wfcoc/jev-runner.sh"; for i in $(seq %d); do jev_attention; done' % times)
+        done = subprocess.run(["bash", "-c", script, "bash", str(ROOT), str(main), str(tmp / "wt"), str(run)],
+                              capture_output=True, text=True, env={"PATH": os.environ["PATH"], "HOME": str(tmp)})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return main / ".cook2/jev-attention.md", run / "runner.log"
+
+    def test_a_halt_is_recorded_once_with_the_case_and_where_to_look(self):
+        with tempfile.TemporaryDirectory() as name:
+            report, log = self.run_attention(Path(name), times=3)
+            text = report.read_text()
+            self.assertEqual(text.count("escalated:c1"), 1)
+            self.assertIn("registered helper failed with exit 4", text)
+            self.assertIn(".cook2/S9-01/runner/jev-status.json", text)
+            self.assertIn(".cook2/S9-01/jev/state.json", text)
+            notices = [line for line in log.read_text().splitlines() if "NOTIFY" in line]
+            self.assertEqual(len(notices), 1)
+            self.assertIn(".cook2/jev-attention.md", notices[0])
+            self.assertNotIn("OWNER-REPORT.md", notices[0])
+
+
 if __name__ == "__main__":
     unittest.main()

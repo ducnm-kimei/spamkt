@@ -42,7 +42,20 @@ if a.get("id") and a.get("detail"): print(a["id"] + "\t" + " ".join(str(a["detai
   sig=${line%%$'\t'*}
   [ "$(cat "$marker" 2>/dev/null)" = "$sig" ] && return 0
   printf '%s' "$sig" > "$marker"
-  local text="cook2 $TARGET cần bạn: ${line#*$'\t'}. Xem .cook2/$TARGET/runner/runner.log và OWNER-REPORT.md"
+  # No model session writes OWNER-REPORT.md while Jev owns the target: the halt goes to an untracked file of the main
+  # checkout (never the worktree, whose tree must stay clean for ship), with what to read before deciding.
+  local report="${MAIN:-$WT}/.cook2/jev-attention.md"
+  mkdir -p "${report%/*}"
+  {
+    printf '\n## %s %s: %s\n\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$TARGET" "$sig"
+    printf -- '- Lý do: %s\n' "${line#*$'\t'}"
+    printf -- '- Worktree: %s\n' "$WT"
+    printf -- '- Trạng thái Jev: %s/.cook2/%s/runner/jev-status.json, %s/.cook2/%s/jev/state.json (cases, jobs, receipts)\n' \
+      "$WT" "$TARGET" "$WT" "$TARGET"
+    printf -- '- Log runner: %s/runner.log\n' "$DIR"
+    printf -- '- Ca đã escalate không chạy tiếp và không tự thử lại: sửa nguyên nhân rồi chạy lại target.\n'
+  } >> "$report"
+  local text="cook2 $TARGET cần bạn: ${line#*$'\t'}. Xem ${report} và $DIR/runner.log"
   if declare -F notify >/dev/null; then notify "$text"; else log "NOTIFY: $text"; fi
 }
 
