@@ -59,3 +59,8 @@ không đổi `models.json`.
    `active_plan.plan`/manifest trong một revision là nguồn chuẩn; projection legacy có thể cũ. Giữ explicit SID, park
    sau directive, dispose khi task hoàn tất; không handoff ở ranh giới phase thường và không giả lane đỗ bằng
    `COOK_RESULT: stopped`. Target chưa bật vẫn giữ luật cũ. Chi tiết: `scripts/wfcoc/jev/README.md`.
+   **Sprint có Jev bật (`make wfcoc-jev-default` hoặc config của sprint):** leader không tự làm task; giao Jev bằng
+   `scripts/wfcoc/jev-commission.py commission --target <S> [--tasks ...] --footprint <task>=<paths/,...>` (brief, rủi ro,
+   độ phức tạp, phụ thuộc lấy từ `docs/plan/tasks/<S>.md`), tới lượt plan-ready thì đọc plan Jev soạn và
+   `jev-commission.py authorize --target <S>`. Runner nhắc đúng lúc (`jev_leader_hint`). Jev escalate thì task trả về
+   luồng thường kèm `.cook2/<task>/handoff-notes.md`; commission một phần thì cổng sprint bị giữ.

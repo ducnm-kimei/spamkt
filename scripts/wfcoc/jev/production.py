@@ -1,6 +1,8 @@
 """Reviewed publication through the existing workflow-stable helpers (ship.sh, finish.sh and its origin/dev gate).
 
-Authority is a separately trusted, owner-private grant file OUTSIDE every repository worktree (schema 2). The
+Authority is a separately trusted, owner-private grant file OUTSIDE every repository worktree (schema 2): written by the
+owner (trial), or by the trusted runner for a production task whose exact manifest hash trusted code recorded outside the
+worktree (ensure_auto_grant/record_approved, owner decision 14/12/2026). The
 registration pointer under the state directory is only a path, never authority. Manifest/plan approval and model
 output grant nothing. This module validates before an effect, records durable intent BEFORE it, runs the fixed
 helper with a fixed argv/environment, and independently re-reads git/GitHub afterwards: helper exit and prose are
@@ -199,6 +201,102 @@ def template(state, repository, mode=PRODUCTION, base_branch=None, base_sha=None
         return {**doc, 'action': 'production_publish_reviewed_dev_merge', 'base_branch': 'dev'}
     return {**doc, 'action': 'trial_publish_reviewed_feature_base', 'base_branch': base_branch, 'base_sha': base_sha,
             'tooling_sha': tooling_sha}
+
+
+AUTO_GRANT_DIR = ('.local', 'state', 'spamkt-jev')
+
+
+def auto_grant_dir():
+    return Path(os.environ.get('HOME') or Path.home()).resolve().joinpath(*AUTO_GRANT_DIR)
+
+
+def repository_of(root):
+    """owner/repo of the checkout's origin (https or ssh GitHub URL)."""
+    url = subprocess.run(['git', '-C', str(root), 'remote', 'get-url', 'origin'], capture_output=True, text=True,
+                         env=scrubbed_env()).stdout.strip()
+    match = re.search(r'github\.com[:/]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$', url)
+    if not match:
+        raise ValueError('cannot derive the GitHub repository from origin')
+    return match.group(1)
+
+
+def approved_file(root):
+    """Approved manifest hashes live in the repository's git common dir: never part of a worktree, a commit or the .cook2
+    state a model edits. This makes forging approval deliberate rather than a side effect of editing state; it is NOT a
+    boundary against a same-uid process (cf. jobs.py) - the merge gate taken from origin/dev stays the real one.
+    None outside a git checkout."""
+    out = subprocess.run(['git', '-C', str(root), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                         capture_output=True, text=True, env=scrubbed_env())
+    return Path(out.stdout.strip()) / 'spamkt-jev' / 'approved.json' if out.returncode == 0 and out.stdout.strip() else None
+
+
+def record_approved(root, target, manifest_hash):
+    """Trusted registration (lane inheritance from an authorized sprint, an independently checked plan repair) records the
+    exact manifest hash outside the worktree; an automatic grant is only ever issued for a recorded hash, so editing
+    .cook2 state cannot mint publication rights."""
+    import fcntl
+    file = approved_file(root)
+    if file is None:
+        return
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with open(file.parent/'approved.lock', 'a') as lock:   # lanes spawn concurrently: serialize read-modify-write
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = read_json(file) if file.exists() else {}
+        hashes = data.setdefault(target, [])
+        if manifest_hash not in hashes:
+            hashes.append(manifest_hash)
+            write_json(file, data)
+
+
+def approved(root, target, manifest_hash):
+    file = approved_file(root)
+    try:
+        return bool(file) and manifest_hash in (read_json(file).get(target) or [])
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def ensure_auto_grant(root, directory, state):
+    """Production publication authority for an AUTHORIZED task plan, as the legacy flow has it (owner decision 14/12/2026):
+    the trusted runner (never a model) writes the grant once the leader has authorized the exact manifest hash, and the
+    merge itself still needs ship.sh/finish.sh behind the origin/dev merge gate. The plan risk stays the floor (the
+    classifier and needs-owner only raise it); the ceiling is the legacy auto gate R3, so a raised risk takes the full gate
+    instead of halting. A trial, an unauthorized plan or a sprint manifest gets nothing; an owner-supplied grant is kept.
+    Returns the registered grant file, or None. A plan that reaches protected workflow code raises ValueError."""
+    manifest = state.get('manifest') or {}
+    if (manifest.get('kind') != 'task' or manifest.get('execution_authorized') is not True
+            or trial_registered(directory, state)):
+        return None
+    folder = auto_grant_dir()
+    if registered(directory) is None or registered(directory).parent == folder:
+        if not approved(root, manifest['target'], state['manifest_hash']):
+            return None   # not registered by trusted code (record_approved): ship/finish keep their typed boundary
+    current = registered(directory)
+    if current is not None and current.parent != folder:
+        return current  # the owner's own grant: never replaced by an automatic one
+    if current is not None and current.exists():
+        try:
+            load_grant(root, current, state)
+            return current
+        except ValueError:
+            pass  # a repaired plan (new manifest hash): issue a grant for the plan that is authorized now
+    try:
+        repository = repository_of(root)
+    except ValueError:
+        return None  # not a GitHub checkout: nothing to publish to (ship/finish keep their typed boundary)
+    doc = template(state, repository)
+    for entry in doc['phases'].values():
+        entry['max_gate'] = 'R3'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(folder, 0o700)
+    file = folder / ('%s-%s.json' % (manifest['target'], state['manifest_hash'][:16]))
+    write_json(file, doc)  # 0600 regular file, atomic
+    try:
+        register(root, directory, file, state)
+    except ValueError:
+        file.unlink(missing_ok=True)
+        raise
+    return file
 
 
 # --- environment, tools, ledger --------------------------------------------------------------------------

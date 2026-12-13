@@ -121,7 +121,7 @@ class Controller:
         names = list(options)
         if len(names) == 1:
             return {"source": "rule", "choice": names[0], "usage": None}
-        request_id, response, failure = uuid.uuid4().hex, {}, None
+        request_id, response, failure, reason = uuid.uuid4().hex, {}, None, None
         try:
             response = self.client.choose({"target": m["target"], "plan_revision": m["plan_revision"],
                                             "ready_jobs": names,
@@ -130,12 +130,12 @@ class Controller:
                                           "Do not invent work, skip required checks or reinterpret business requirements.")
             failure = None if response.get("choice") in options else (
                 "abstain" if response.get("choice") == "ABSTAIN" else "invalid")
-        except JevError:
-            failure = "unavailable"
+        except JevError as exc:
+            failure, reason = "unavailable", str(exc)  # static client messages; never key or response content
         # Persisted before the revision check: a raced decision was still billed.
         ledger.record_request(self.directory, "orchestration", request_id, self.clock(), target=m["target"],
                               plan_revision=m["plan_revision"], state_revision=revision, options=names,
-                              failure_class=failure, **{k: response.get(k) for k in ("choice", "source", "model", "usage")})
+                              failure_class=failure, reason=reason, **{k: response.get(k) for k in ("choice", "source", "model", "usage")})
         if failure:
             return {"source": "fallback", "choice": names[0], "usage": response.get("usage"),
                     "failure_class": failure, "request_id": request_id}

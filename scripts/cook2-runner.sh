@@ -348,6 +348,7 @@ start_session() { # no args
     prompt="$prompt Phiên trước bàn giao ($NOTES_HINT): đọc .cook2/$TARGET/handoff-notes.md TRƯỚC TIÊN và làm tiếp đúng bước kế ghi ở đó; chỉ đọc thêm phần skill/ref và file cần cho bước đó, không đọc lại những gì bản tóm tắt đã nêu."
   fi
   NOTES_HINT=""
+  prompt="$prompt${JEV_LEADER_HINT:-}"   # Jev commission/authorization turn (scripts/wfcoc/jev-runner.sh jev_leader_hint)
   prompt="$prompt$FILL_HINT$(prep_hint)${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
   orch_refresh
   if [ "$ORCH" = opencode ]; then
@@ -624,7 +625,7 @@ leader_continue() { # $1 prompt
   return 1
 }
 RULES_HINT=""
-leader_prompt() { echo "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).${RULES_HINT:-}$(prep_hint) $1"; }
+leader_prompt() { echo "Tiếp tục phiên leader $TARGET $MERGE_MODE (không gọi lại /workflow-stable, luật đã có ở trên).${RULES_HINT:-}$(prep_hint) $1${JEV_LEADER_HINT:-}"; }
 # Wake the parked leader with $1: continue its session; a fresh one only when it cannot be continued.
 wake_leader() { # $1 hint
   if leader_continue "$(leader_prompt "$1")"; then return 0; fi
@@ -837,6 +838,11 @@ trial_complete() {
 
 close_lane() { # $1 done|stopped
   [ -n "${COOK2_LANE_OF:-}" ] || return 0
+  # A lane Jev handed back to this legacy session reports its green task gate to the Jev sprint parent (jev/callbacks.py).
+  if [ "$1" = done ] && [ -f "$WT/.cook2/$TARGET/jev/state.json" ]; then
+    python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --report-handback >> "$DIR/runner.log" 2>&1 \
+      || log "Jev: không báo được task xong cho sprint cha (xem runner.log)"
+  fi
   LANE_CLOSED=1
   case "$SHORT" in oc-*)   # an OpenCode orchestrator is no Claude session: lane-close cannot stop it by cwd
     oc_close "$SHORT"
@@ -884,6 +890,13 @@ trap 'NO_LANE_CLOSE=1; touch "$DIR/no-close" 2>/dev/null; exit 143' TERM INT
 # Check before any legacy reap/cleanup/start. A restarted owner adopts durable
 # supervised jobs rather than opening a competing task coordinator.
 JEV_OWNED=""
+# `make wfcoc-jev-default`: Jev on for every new target of this checkout. A target with its own config (configured, or handed
+# back to the legacy leader: mode off) and a candidate-branch trial keep theirs.
+if [ -f "$MAIN/.cook2/jev-default/config.json" ] && [ ! -e "$WT/.cook2/$TARGET/jev/config.json" ] && [ -z "${TRIAL_GRANT:-}" ] \
+    && { [ "${WFC_FLOW:-}" = 1 ] || [ "$(cat "$WT/.cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; }; then   # wfcoc only
+  mkdir -p "$WT/.cook2/$TARGET/jev" && cp "$MAIN/.cook2/jev-default/config.json" "$WT/.cook2/$TARGET/jev/config.json" \
+    && log "Jev bật cho $TARGET theo mặc định của checkout ($MAIN/.cook2/jev-default/config.json)"
+fi
 . "$SRC/scripts/wfcoc/jev-runner.sh"
 jev_runner_probe; _jrc=$?
 case "$_jrc" in 10) jev_runner_loop ;; 0) ;; *) JEV_OWNED=1; jev_runner_loop ;; esac

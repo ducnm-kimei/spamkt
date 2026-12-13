@@ -75,6 +75,15 @@ if q: print("  queue: " + ", ".join(f"{t}={v}" for t,v in q.items()))' "$D/state
     echo "== PR cook2-trial đang mở"
     gh pr list --label cook2-trial --state open --json number,headRefName,baseRefName,labels \
       --jq '.[] | "  #\(.number) \(.headRefName) → \(.baseRefName) [\([.labels[].name]|join(","))]"' 2>/dev/null || echo "  (không đọc được GitHub)"
+    if [ -f "$D/runner/jev-status.json" ]; then
+      echo "== Jev ($D/runner/jev-status.json)"
+      python3 -c 'import json,sys
+s=json.load(open(sys.argv[1]))
+a=s.get("attention") or {}
+print("  status: %s" % s.get("status"))
+if a.get("detail"): print("  CẦN BẠN: %s (chi tiết: .cook2/jev-attention.md của checkout chính)" % a["detail"])' \
+        "$D/runner/jev-status.json" 2>/dev/null || echo "  (không đọc được)"
+    fi
     echo "== runner (8 dòng cuối)"
     tail -n 8 "$D/runner/runner.log" 2>/dev/null || echo "  (chưa có)"
     ;;

@@ -130,7 +130,10 @@ def inherit(root, target, parent_directory, spawn_run_id):
                 dest = directory/folder/source.relative_to(task_state/folder)
                 write_json(dest, read_json(source))
     controller.register(task_manifest, parent_origin=origin)
-    return controller.read()
+    from .production import record_approved
+    view = controller.read()
+    record_approved(root, target, view['manifest_hash'])   # the lane plan the leader authorized, recorded outside the worktree
+    return view
 
 
 class Runner:
@@ -179,6 +182,9 @@ class Runner:
             if native_status and native_status['state'] == 'completed':
                 from .coordinator import reconcile
                 reconcile(self.root, self.directory, native['wake_id'])
+            handed = cfg.get('handed_back') or {}
+            if handed.get('at') and not handed.get('written') and view['manifest']['kind'] == 'task':
+                return self._finish_handback(controller)   # the drain after a handback is over: notes from final facts
             if production.trial_registered(self.directory, view):
                 # A trial never hands over to the production coordinator (it would publish to dev and mark dev done):
                 # inactive/off/removed scope or drained stays a controller-owned stop until the owner reactivates it.
@@ -197,6 +203,15 @@ class Runner:
             return {'ownership': 'legacy', 'status': 'planning_barrier',
                     'authorization_hash': Controller._authorization_hash(view)
                     if view['manifest']['kind'] == 'sprint' else view['manifest_hash']}
+        if (active and not paused and view['manifest']['kind'] == 'task' and view['manifest']['execution_authorized']
+                and view.get('status') != 'escalated'):
+            try:
+                production.ensure_auto_grant(self.root, self.directory, view)  # legacy-equivalent publication authority
+            except ValueError as exc:
+                # The plan cannot be published by Jev (e.g. it reaches protected workflow code): the legacy leader does it.
+                handed = self._handback(controller, 'no automatic publication grant: %s' % exc)
+                if handed:
+                    return handed
         if probe:
             return {'ownership': 'controller', 'status':
                     'done' if active and not paused and view['status'] == 'done' else 'owned', **self._trial_marker(controller)}
@@ -224,13 +239,23 @@ class Runner:
             if controller.read().get('case'):
                 controller.choose()  # deliver one targeted case, never bulk-ack the batch
                 return {'ownership': 'legacy', 'status': 'needs_leader_decision'}
+        if view['manifest']['kind'] == 'sprint' and (self.directory/'hold-sprint-gate').exists():
+            ready = controller.read().get('ready', [])
+            if any(name.endswith(':sprint_gate') for name in ready):
+                # A partial commission (jev-commission.py) finished its tasks: the sprint gate must not close a sprint
+                # whose other tasks are still open. Idle here and tell the owner once.
+                return {'ownership': 'controller', 'status': 'held_before_sprint_gate',
+                        'attention': {'id': 'hold-sprint-gate:%s' % view['manifest_hash'][:12],
+                                      'detail': 'Jev finished the commissioned tasks of %s (%s); the sprint gate is held '
+                                                'because the commission was partial' % (
+                                                    self.target, ', '.join(t['id'] for t in view['manifest']['tasks']))}}
         result = runtime.tick(wait)
         if result['status'] == 'needs_task_decision':
             case = controller.read()['case']
             # Owner-level boundaries (no grant; trial finish) have nothing the paid coordinator could repair.
             if (case['reason'].startswith('publication authorization required:')
                     or case.get('evidence', {}).get('receipt', {}).get('boundary') == 'trial_finish_unsupported'):
-                return {'ownership': 'controller', **result}
+                return self._handback(controller, case['reason']) or {'ownership': 'controller', **result}
             from .coordinator import wake, apply_directive, halt_failed_wake, TURN_OK
             native = wake(self.root, self.directory, wait)
             if native.get('outcome') == 'succeeded':
@@ -251,8 +276,105 @@ class Runner:
             self._done(controller)
         return {'ownership': 'controller', **result, **self._trial_marker(controller)}
 
+    def _handback(self, controller, detail):
+        """Production escalation of a TASK returns it to the legacy leader (owner decision 14/12/2026, CLAUDE.md auto rule:
+        take the safer option, record it, never wait). Jev is switched off for this task first; running effects then drain
+        through the ordinary rollback path (never relaunched) and only once nothing runs is the legacy state.json brought to
+        the first unmerged phase and handoff-notes.md written (_finish_handback), so the leader never redoes a merged phase
+        or opens a duplicate PR. None for a trial (it never leaves the controller) and for a sprint manifest (a sprint case
+        keeps the notified controller halt: its lanes and their spawn runs stay bound to it)."""
+        from . import production
+        view = controller.read()
+        if production.trial_registered(self.directory, view) or view['manifest']['kind'] != 'task':
+            return None
+        case_id = view.get('escalated') or (view.get('case') or {}).get('id')
+        reason = next((c.get('reason') for c in view.get('cases', []) if c.get('id') == case_id), None) or detail
+        config = self.directory/'config.json'
+        cfg = read_json(config) if config.exists() else {'schema_version': 1, 'scopes': []}
+        prior = cfg.get('handed_back') or {}
+        if not prior.get('at') or prior.get('case_id') != case_id or cfg.get('mode') != 'off':
+            write_json(config, {**cfg, 'mode': 'off', 'handed_back': {'case_id': case_id, 'at': time.time(),
+                                                                       'reason': reason, 'detail': detail}})
+        if any(j['status'] in ('starting', 'running') for j in view['jobs'].values()):
+            return {'ownership': 'controller', 'status': 'draining', 'case_id': case_id,
+                    'attention': self._handback_attention(read_json(config)['handed_back'])}
+        return self._finish_handback(controller)
+
+    @staticmethod
+    def _handback_attention(handed):
+        return {'id': 'handback:%s' % handed.get('case_id'),
+                'detail': '%s; task returned to the legacy leader (case reason: %s)' % (handed.get('detail'),
+                                                                                      handed.get('reason'))}
+
+    def _finish_handback(self, controller):
+        """After the drain: sync the legacy state from the FINAL job facts and write the notes, once."""
+        view = controller.read()
+        config = self.directory/'config.json'
+        cfg = read_json(config)
+        handed = cfg['handed_back']
+        merged, current = [], None
+        for phase in view['manifest']['phases']:
+            jobs = {k: view['jobs'].get(phase['id'] + ':' + k, {}) for k in ('ship', 'finish')}
+            if jobs['finish'].get('status') == 'done':
+                merged.append(phase['id'])
+                continue
+            current = (phase, (jobs['ship'].get('receipt') or {}).get('pr') if jobs['ship'].get('status') == 'done' else None)
+            break
+        legacy_file = self.directory.parent/'state.json'
+        legacy = read_json(legacy_file) if legacy_file.exists() else {'target': self.target, 'task': self.target}
+        if current:
+            phase, pr = current
+            legacy.update(phase=phase['id'], branch=phase['branch'], pr=pr, step='pr_open' if pr else 'planned')
+        else:
+            last = view['manifest']['phases'][-1]
+            legacy.update(phase=last['id'], branch=last['branch'], step='merged')
+        legacy.update(phases=[p['id'] for p in view['manifest']['phases']],
+                      updated_at=time.strftime('%Y-%m-%dT%H:%M:%S%z'),
+                      jev_handback={'case_id': handed.get('case_id'), 'reason': handed.get('reason'), 'merged': merged})
+        write_json(legacy_file, legacy)
+        if current and current[1]:
+            doing = '%s, PR #%s đang mở (đừng mở PR mới, làm tiếp trên PR này)' % (current[0]['id'], current[1])
+        elif current:
+            doing = '%s, chưa có PR (nhánh %s có thể đã có commit của writer)' % (current[0]['id'], current[0]['branch'])
+        else:
+            doing = 'mọi phase đã merge; còn cổng task'
+        lines = ['# Jev trả task %s về leader' % self.target, '',
+                 '- Lý do: Jev escalate ca %s: %s' % (handed.get('case_id'), handed.get('reason')),
+                 '- Chi tiết: %s' % handed.get('detail'),
+                 '- Phase đã merge qua Jev: %s' % (', '.join(merged) or 'chưa có'),
+                 '- Phase đang làm: %s' % doing,
+                 '- Kế hoạch và prompt đã duyệt: %s' % view.get('active_plan', {}).get('plan', {}).get(
+                     'path', '.cook2/%s/plan.md' % self.target),
+                 '- Chi tiết Jev: %s/state.json (cases, jobs, receipts)' % self.directory.relative_to(self.root),
+                 '',
+                 'Việc của leader: xử lý nguyên nhân trên rồi làm tiếp theo luồng thường (state.json đã ở đúng phase/bước). '
+                 'Theo luật auto: chọn phương án an toàn hơn, ghi quyết định vào OWNER-REPORT.md và gắn nhãn '
+                 'owner-spot-check cho PR của phase này. Jev đã tắt cho task này, không tự bật lại.', '']
+        (self.directory.parent/'handoff-notes.md').write_text('\n'.join(lines), encoding='utf-8')
+        write_json(config, {**cfg, 'handed_back': {**handed, 'written': True}})
+        return {'ownership': 'legacy', 'status': 'handed_back', 'case_id': handed.get('case_id'),
+                'attention': self._handback_attention(handed)}
+
+    def report_handback_done(self):
+        """A lane the legacy leader finished after a handback reports its green task gate to the parent sprint, exactly as
+        _done does for a Jev-finished lane (the parent would otherwise count the lane as running forever)."""
+        view = Controller(self.root, self.directory).read()
+        origin = view.get('parent_origin')
+        cfg = read_json(self.directory/'config.json') if (self.directory/'config.json').exists() else {}
+        summary = self.directory.parent/'task-gate.json'
+        if not origin or not (cfg.get('handed_back') or {}).get('written') or not summary.exists():
+            return {'reported': False}
+        facts = read_json(summary)
+        if facts.get('ok') is not True or not isinstance(facts.get('sha'), str):
+            return {'reported': False, 'reason': 'task gate is not green'}
+        Controller(Path(origin['parent_directory']).parents[2], origin['parent_directory']).complete_task(
+            self.target, origin['spawn_run_id'], {'task_gate_passed': True, 'evidence': {
+                'merged_head_sha': facts['sha'], 'gate_log_sha256': digest(summary.read_bytes())}})
+        return {'reported': True}
+
     def _halted(self, controller):
-        """Controller-owned halt of an escalated case: the runner keeps its claim and idles, but the owner is told (once)."""
+        """Controller-owned halt of an escalated case: the runner keeps its claim and idles, but the owner is told (once).
+        Production returns the task to the legacy leader instead (_handback); only a trial halts."""
         from .coordinator import halt_record
         view = controller.read()
         case_id = view.get('escalated')
@@ -261,6 +383,9 @@ class Runner:
                   'Jev escalated case %s: the native coordinator turn %s ended %s (%s%s); automation is halted and nothing '
                   'is retried' % (case_id, found['wake_id'], found['outcome'], found['failure_class'],
                                   ', ' + found['reason'] if found.get('reason') else ''))
+        handed = self._handback(controller, detail)
+        if handed:
+            return handed
         return {'ownership': 'controller', 'status': 'escalated', 'case_id': case_id,
                 'attention': {'id': 'escalated:%s' % case_id, 'detail': detail}}
 

@@ -22,6 +22,7 @@ def main():
     parser.add_argument('--spawn-run')
     parser.add_argument('--spawn-context')
     parser.add_argument('--attach-oc', type=Path)
+    parser.add_argument('--report-handback', action='store_true')
     parser.add_argument('--wait', type=float, default=0)
     args = parser.parse_args()
     from jev.manifest import ID
@@ -42,6 +43,10 @@ def main():
         print(str(directory.resolve())+'\t'+job['run_id'])
         return 0
     runner = Runner(args.root, args.target)
+    if args.report_handback:
+        if (directory/'state.json').exists():
+            print(json.dumps(runner.report_handback_done()))
+        return 0
     if args.attach_oc:
         probe = runner.step(probe=True)
         if probe['ownership'] != 'controller':

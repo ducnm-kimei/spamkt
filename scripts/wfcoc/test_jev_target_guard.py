@@ -157,7 +157,13 @@ class ExplicitFlowOffOfARegistrationOnlyTrial(Fixture):
         w = self.registration_only()
         state = w.directory / 'state.json'
         state.rename(state.with_suffix('.moved'))     # registration exists, Jev state is missing
-        env = {k: v for k, v in w.env.items() if not k.startswith(('WFC_', 'COOK2_'))}
+        env = {k: v for k, v in w.env.items() if not k.startswith(('WFC_', 'COOK2_'))
+               and k not in ('TYPESAFE_API_KEY', 'TYPESAFE_API_KEY_FILE')}
+        # Active Jev refuses to start without a key (jev_require_key): give it a fake one, never the host's.
+        key = w.root.parent / 'jev-test.env'
+        key.write_text("export TYPESAFE_API_KEY='test-not-a-key'\n")
+        key.chmod(0o600)
+        env['TYPESAFE_API_KEY_FILE'] = str(key)
         command = ('SRC="$1"; WT="$2"; TARGET="$3"; DIR="$4"; . "$1/scripts/wfcoc/jev-runner.sh"; jev_runner_probe; echo "rc=$?"')
         out = w.root / '.cook2' / w.target
         result = subprocess.run(['bash', '-c', command, 'fixture', str(REPO), str(w.root), w.target, str(out)],
