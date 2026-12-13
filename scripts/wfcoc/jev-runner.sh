@@ -47,7 +47,7 @@ s = json.load(open(sys.argv[1])); print(s.get("status", ""), s.get("authorizatio
       # Decisions Jev took on brainstorm questions ride along with this wake (the leader reads the plans now anyway):
       # never a wake of their own.
       if [ -s "$WT/.cook2/$TARGET/jev-decisions.md" ]; then
-        JEV_LEADER_HINT="$JEV_LEADER_HINT Jev đã tự quyết $(grep -c '^[0-9]*\. ' "$WT/.cook2/$TARGET/jev-decisions.md") câu hỏi brainstorm theo phương án có % tin cậy cao nhất (đã ghi OWNER-REPORT.md, owner-spot-check): xem .cook2/$TARGET/jev-decisions.md khi duyệt plan; quyết định nào sai thì coi plan đó không đạt."
+        JEV_LEADER_HINT="$JEV_LEADER_HINT Jev đã tự quyết $(grep -c '^[0-9]\+\. ' "$WT/.cook2/$TARGET/jev-decisions.md") câu hỏi brainstorm theo phương án có % tin cậy cao nhất (đã ghi OWNER-REPORT.md, owner-spot-check): xem .cook2/$TARGET/jev-decisions.md khi duyệt plan; quyết định nào sai thì coi plan đó không đạt."
       fi ;;
   esac
   if [ -n "$JEV_LEADER_HINT" ] && [ "$(cat "$DIR/jev-leader-hint" 2>/dev/null)" != "$status $hash" ]; then

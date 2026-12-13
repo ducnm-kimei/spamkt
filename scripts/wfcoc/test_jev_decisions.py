@@ -53,7 +53,7 @@ class Decide(unittest.TestCase):
         self.assertIn('Chọn (70%): 10 min', report)
         self.assertIn('real Zalo probe (90%, phạm bất biến)', report)
         self.assertIn('Chủ dự án kiểm sau: check on test account', report)
-        self.assertTrue((self.root / '.cook2/S9/jev-decisions.md').read_text().startswith('## S9-01'))
+        self.assertIn('## S9-01', (self.root / '.cook2/S9/jev-decisions.md').read_text())
 
     def test_a_question_without_a_safe_option_at_the_floor_still_escalates(self):
         with self.assertRaisesRegex(ValueError, 'needs the owner'):
@@ -67,6 +67,20 @@ class Decide(unittest.TestCase):
                          {'options': [option('c', 60)], 'chosen': 'c'}])
         with self.assertRaisesRegex(ValueError, 'every question'):
             self.decide([{'options': [option('a', 80)], 'chosen': 'a'}])
+
+    def test_open_questions_and_options_without_the_invariant_flag_escalate(self):
+        with self.assertRaisesRegex(ValueError, 'Q-31'):
+            self.decide([{'options': [option('a', 80)], 'chosen': 'a', 'open_question': 'Q-31'},
+                         {'options': [option('b', 80)], 'chosen': 'b'}])
+        with self.assertRaisesRegex(ValueError, 'invariant flag'):
+            self.decide([{'options': [{'answer': 'a', 'confidence': 90}], 'chosen': 'a'},
+                         {'options': [option('b', 80)], 'chosen': 'b'}])
+
+    def test_a_rerun_of_the_same_job_does_not_duplicate_the_report(self):
+        ok = [{'options': [option('a', 80)], 'chosen': 'a'}, {'options': [option('b', 80)], 'chosen': 'b'}]
+        self.decide(ok)
+        self.decide(ok)
+        self.assertEqual((self.root / '.cook2/S9/OWNER-REPORT.md').read_text().count('Chọn (80%): a'), 1)
 
 
 if __name__ == '__main__':

@@ -65,8 +65,9 @@ DECISION_FLOOR = 50   # below this confidence (or with no invariant-safe option)
 
 def decide(executor, task, brief, brainstorm, run, env, assessment):
     """Owner decision 14/12/2026: Jev answers brainstorm questions itself and keeps going. A separate model turn weighs
-    the options of every question with a confidence (0-100); the highest-confidence option that keeps every CLAUDE.md
-    invariant is chosen (a near tie goes to the safer option, as the legacy auto rule does). The questions, options and
+    the options of every question with a confidence (0-100); the model's pick must keep every CLAUDE.md invariant and be
+    within 10 points of the best safe option (room for the safer of two near-equal options). An open item of
+    docs/plan/open-questions.md is never answered here (CLAUDE.md). The questions, options and
     choices are written to decisions.md and the sprint OWNER-REPORT.md (owner-spot-check) and become plan input; the
     leader is told at its next wake. Escalates only when a question has no invariant-safe option at the floor."""
     questions = [q if isinstance(q, str) else json.dumps(q, ensure_ascii=False) for q in brainstorm['unresolved_questions']]
@@ -76,9 +77,11 @@ def decide(executor, task, brief, brainstorm, run, env, assessment):
         'list 2-4 concrete options with a confidence 0-100 that the option is what the owner/brief intends, and flag any '
         'option that would break a CLAUDE.md invariant (e.g. calling real Zalo in tests/agents, bypassing RLS or the send '
         'queue). Things only the owner can verify (a real Zalo test account) are recorded as owner follow-up while the '
-        'work proceeds with FakeChannel. Return {"decisions":[{"question":"<verbatim>","options":[{"answer":"...",'
-        '"confidence":0,"breaks_invariant":false}],"chosen":"<one option answer verbatim>","rationale":"...",'
-        '"owner_followup":"" }]} with exactly one decision per question, in order.\n'
+        'work proceeds with FakeChannel. A question that is (or depends on) an OPEN item of docs/plan/open-questions.md '
+        'is never answered here: set "open_question":"Q-xx" for it. Return {"decisions":[{"question":"<verbatim>",'
+        '"open_question":"","options":[{"answer":"...","confidence":0,"breaks_invariant":false}],'
+        '"chosen":"<one option answer verbatim>","rationale":"...","owner_followup":""}]} with exactly one decision per '
+        'question, in order; breaks_invariant is required (true/false) on every option.\n'
         + json.dumps({'task': task['id'], 'brief': brief, 'analysis': brainstorm['analysis'], 'questions': questions},
                      ensure_ascii=False),
         run, env, task['complexity'], task['risk'], assessment, name='decide')
@@ -91,7 +94,12 @@ def decide(executor, task, brief, brainstorm, run, env, assessment):
                 isinstance(o, dict) and isinstance(o.get('answer'), str) and isinstance(o.get('confidence'), (int, float))
                 and 0 <= o['confidence'] <= 100 for o in options):
             raise ValueError('brainstorm question decision has malformed options')
-        safe = [o for o in options if o.get('breaks_invariant') is not True]
+        if not all(isinstance(o.get('breaks_invariant'), bool) for o in options):
+            raise ValueError('brainstorm question decision lacks the invariant flag on an option')
+        if d.get('open_question'):
+            raise ValueError('brainstorm question is open item %s of open-questions.md: the owner answers it'
+                             % str(d['open_question'])[:20])
+        safe = [o for o in options if o['breaks_invariant'] is False]
         best = max((o['confidence'] for o in safe), default=-1)
         chosen = next((o for o in safe if o['answer'] == d.get('chosen')), None)
         if best < DECISION_FLOOR or chosen is None or chosen['confidence'] < best - 10:
@@ -111,10 +119,12 @@ def decide(executor, task, brief, brainstorm, run, env, assessment):
     text = '\n'.join(lines) + '\n\n'
     (run/'decisions.md').write_text(text, encoding='utf-8')
     sprint = executor.directory.parent
-    with open(sprint/'jev-decisions.md', 'a', encoding='utf-8') as out:
-        out.write(text)
-    with open(sprint/'OWNER-REPORT.md', 'a', encoding='utf-8') as out:
-        out.write('\n' + text)
+    mark = '<!-- jev-decisions %s %s -->\n' % (task['id'], run.name)   # a re-run of the same job never duplicates
+    for name, lead in (('jev-decisions.md', ''), ('OWNER-REPORT.md', '\n')):
+        file = sprint/name
+        if not (file.exists() and mark in file.read_text(encoding='utf-8')):
+            with open(file, 'a', encoding='utf-8') as out:
+                out.write(lead + mark + text)
     return {**brainstorm, 'unresolved_questions': [], 'decided_questions': decisions}
 
 
