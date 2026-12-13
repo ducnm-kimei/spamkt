@@ -50,6 +50,17 @@ if [ "$GATE" = --owner ] && [ -z "${COOK2_NO_MERGE:-}" ]; then
 fi
 W=$(cook2_dir "$TASK")
 mkdir -p "$W"
+# A trial must bind the actual GitHub target independently of its candidate gate.
+# Check before publication side effects and again immediately before the merge.
+cook2_trial_pr_base() {
+  [ -n "$COOK2_TRIAL" ] || return 0
+  local actual
+  actual=$(gh pr view "$PR" --json baseRefName --jq .baseRefName) \
+    || cook2_die "cannot read trial PR base"
+  [ "$actual" = "$COOK2_CMP_BASE" ] && [[ "$actual" != dev && "$actual" != main ]] \
+    || cook2_die "trial PR base '$actual' differs from the authorized feature base '$COOK2_CMP_BASE': refusing to merge"
+}
+cook2_trial_pr_base
 gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx cook2-trial || cook2_die "PR #$PR has no cook2-trial label"
 
 # 1. review comment (idempotent: post once per content). The argument is the review TEXT. A one-line argument
@@ -131,6 +142,7 @@ if [ -n "$COOK2_TRIAL" ]; then   # last look before the irreversible step: grant
 fi
 
 # 6. merge
+cook2_trial_pr_base
 gh pr merge "$PR" --squash --delete-branch --match-head-commit "$head" \
   || [ "$(gh pr view "$PR" --json state --jq .state 2>/dev/null)" = MERGED ] \
   || cook2_die "gh pr merge failed"
