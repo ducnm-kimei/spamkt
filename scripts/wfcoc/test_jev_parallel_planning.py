@@ -64,10 +64,12 @@ if kind=='plan_check': receipt.update(plan_sha256='b'*64, verdict='approve')
         (self.root/'release').touch()
         restarted = Runtime(self.root, directory, controller=self.controller, worker=worker)
         self.addCleanup(restarted.stop)
-        for _ in range(100):
+        deadline = time.monotonic()+10
+        while time.monotonic() < deadline:
             result = restarted.tick(wait=.1)
             if result['status'] == 'planning_barrier':
                 break
+            time.sleep(.02)
         self.assertEqual(result['status'], 'planning_barrier')
         executions = (self.root/'executions').read_text().splitlines()
         self.assertEqual(len(executions), 12)
