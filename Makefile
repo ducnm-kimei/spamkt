@@ -469,7 +469,7 @@ COOK2_AWAKE = if command -v caffeinate >/dev/null 2>&1; then set -- caffeinate -
 	  set -- systemd-inhibit --what=idle --why="cook2 $(T)"; \
 	else set --; fi
 # Built in the shell: make's word functions (abspath, notdir) split a path with spaces ("World War").
-COOK2_WT = $(shell printf '%s/%s-cook2-%s' "$$(dirname "$(CURDIR)")" "$$(basename "$(CURDIR)")" "$$(printf '%s' '$(T)' | tr '[:upper:]' '[:lower:]')")
+COOK2_WT = $(shell bash -c '. scripts/cook2-lib.sh; cook2_control_wt "$$1"' _ '$(T)')
 workflow-stable: ## Run /workflow-stable (the only flow): a sprint (T=S6) or ONE task (T=S6-11); MERGE=owner to never auto-merge; background session cook2-<T>
 	@test -n "$(T)" || (echo "usage: make workflow-stable T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)

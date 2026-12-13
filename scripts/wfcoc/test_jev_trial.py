@@ -465,6 +465,25 @@ class TrialHelpers(TrialBase):
 
 
 class TrialRunner(TrialBase):
+    def test_new_layout_is_discoverable_and_preserves_registered_legacy_trial(self):
+        w = self.tworld()
+        dedicated = w.main.with_name(w.main.name + '-wfcoc-jev-s11-01')
+        legacy = w.main.with_name(w.main.name + '-cook2-s11-01')
+        def locate(*args):
+            return sh('bash', '-c', '. "$1"; shift; cook2_control_wt "$@"', 'fixture',
+                      str(REPO / 'scripts/cook2-lib.sh'), T1, *args, cwd=w.main, env=w.env)
+        self.assertEqual(locate(), str(legacy))
+        self.assertEqual(locate('explicit-grant'), str(dedicated))
+        config = legacy / '.cook2' / T1 / 'trial/config.json'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('{}')
+        self.assertEqual(locate('explicit-grant'), str(legacy))
+        w.git('worktree', 'add', '-q', '--detach', str(dedicated), w.tooling_sha)
+        self.assertEqual(locate(), str(dedicated))
+        result = trial_cli('reuse', '--main', str(w.main), '--wt', str(dedicated), '--target', T1,
+                           '--ref', w.base_sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def src(self):
         return str(REPO)
 

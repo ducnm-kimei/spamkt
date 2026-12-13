@@ -6,7 +6,9 @@
 trial_runner_start() {
   local cfg=""
   TRIAL_GRANT="" TRIAL_REF=""
-  [ -f "$WT/.cook2/$TARGET/trial/config.json" ] && cfg=$(python3 "$SRC/scripts/wfcoc/jev-trial.py" config --root "$WT" --target "$TARGET" 2>/dev/null)
+  if [ -f "$WT/.cook2/$TARGET/trial/config.json" ]; then
+    cfg=$(python3 "$SRC/scripts/wfcoc/jev-trial.py" config --root "$WT" --target "$TARGET" 2>/dev/null) || return 2
+  fi
   TRIAL_GRANT=${WFC_TRIAL_GRANT:-$cfg}
   # An explicit WFC_FLOW=0 would clear the sticky wfcoc marker (cook2-runner.sh) and hand the target to the production flow:
   # refuse it BEFORE any marker is touched. A trial never leaves wfcoc by a flag; the owner revokes it deliberately.
@@ -16,7 +18,12 @@ trial_runner_start() {
       || grep -qs '"mode": *"trial"' "$WT/.cook2/$TARGET/jev/publication-registration.json"; }; then
     echo "cook2-runner: WFC_FLOW=0 is refused for a registered trial ($TARGET): it would return the trial to the production flow; nothing was changed" >&2; return 2
   fi
-  [ -n "$TRIAL_GRANT" ] || return 0
+  if [ -z "$TRIAL_GRANT" ]; then
+    if grep -qs '"mode": *"trial"' "$WT/.cook2/$TARGET/jev/publication-registration.json"; then
+      echo "cook2-runner: registered trial requires its grant; refusing" >&2; return 2
+    fi
+    return 0
+  fi
   if [ -n "${COOK2_BASE:-}" ]; then
     echo "cook2-runner: a trial takes its base from the trial grant; COOK2_BASE='$COOK2_BASE' is refused (unset it)" >&2; return 2
   fi

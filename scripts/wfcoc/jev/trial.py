@@ -263,7 +263,8 @@ def reuse(main, worktree, target, ref, grant_file=None):
     from . import production
     check_target(target)
     worktree, main = Path(worktree).resolve(), Path(main).resolve()
-    if not worktree.name.endswith('-cook2-' + target.lower()):
+    if not (worktree.name.endswith('-cook2-' + target.lower())
+            or worktree == main.with_name(main.name + '-wfcoc-jev-' + target.lower())):
         raise ValueError('%s is not the control worktree of %s' % (worktree, target))
     tools = production.Tools(worktree, production.helper_env(target, worktree))
     common = lambda path: Path(subprocess.run(['git', '-C', str(path), 'rev-parse', '--path-format=absolute', '--git-common-dir'],

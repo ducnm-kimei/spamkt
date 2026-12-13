@@ -31,8 +31,8 @@ COOK2_BASE=dev
 
 if [ -z "${COOK2_SPRINT:-}" ]; then
   wt=$(basename "$COOK2_ROOT")
-  if [[ "$wt" =~ -cook2-(s[0-9]+(-[0-9]+)?)$ ]]; then
-    COOK2_SPRINT=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:lower:]' '[:upper:]')
+  if [[ "$wt" =~ -(cook2|wfcoc-jev)-(s[0-9]+(-[0-9]+)?)$ ]]; then
+    COOK2_SPRINT=$(printf '%s' "${BASH_REMATCH[2]}" | tr '[:lower:]' '[:upper:]')
   else
     latest=$(ls -t .cook2/*/state.json 2>/dev/null | head -1)
     [ -n "$latest" ] && COOK2_SPRINT=$(basename "$(dirname "$latest")")
@@ -99,14 +99,11 @@ cook2_die() {
 # control worktree: the sticky <target>/trial/config.json or a trial publication registration. Independent of every COOK2_TRIAL_*
 # variable and of the Jev mode, so a legacy fallback cannot make a trial look like an ordinary target.
 cook2_trial_registered() {
-  local t=${1:-$COOK2_SPRINT} lower main d
+  local t=${1:-$COOK2_SPRINT} d
   [ -n "$t" ] || return 1
-  lower=$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')
-  main=$(git worktree list --porcelain 2>/dev/null | awk 'NR==1{sub(/^worktree /,"");print}')
-  for d in "$COOK2_ROOT" "${main:+$(dirname "$main")/$(basename "$main")-cook2-$lower}"; do
+  for d in "$COOK2_ROOT" "$(cook2_wt "$t")" "$(wfcoc_jev_wt "$t")"; do
     [ -n "$d" ] || continue
-    [ -f "$d/.cook2/$t/trial/config.json" ] && return 0
-    grep -qs '"mode": *"trial"' "$d/.cook2/$t/jev/publication-registration.json" && return 0
+    cook2_trial_marker "$d" "$t" && return 0
   done
   return 1
 }
