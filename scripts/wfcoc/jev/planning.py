@@ -67,7 +67,8 @@ def decide(executor, task, brief, brainstorm, run, env, assessment):
     """Owner decision 14/12/2026: Jev answers brainstorm questions itself and keeps going. A separate model turn weighs
     the options of every question with a confidence (0-100); the model's pick must keep every CLAUDE.md invariant and be
     within 10 points of the best safe option (room for the safer of two near-equal options). An open item of
-    docs/plan/open-questions.md is never answered here (CLAUDE.md). The questions, options and
+    docs/plan/open-questions.md is never answered here (CLAUDE.md): it escalates unless the task can proceed with the
+    item explicitly kept out of scope (blocks_task false), which is recorded for the owner. The questions, options and
     choices are written to decisions.md and the sprint OWNER-REPORT.md (owner-spot-check) and become plan input; the
     leader is told at its next wake. Escalates only when a question has no invariant-safe option at the floor."""
     questions = [q if isinstance(q, str) else json.dumps(q, ensure_ascii=False) for q in brainstorm['unresolved_questions']]
@@ -77,9 +78,11 @@ def decide(executor, task, brief, brainstorm, run, env, assessment):
         'list 2-4 concrete options with a confidence 0-100 that the option is what the owner/brief intends, and flag any '
         'option that would break a CLAUDE.md invariant (e.g. calling real Zalo in tests/agents, bypassing RLS or the send '
         'queue). Things only the owner can verify (a real Zalo test account) are recorded as owner follow-up while the '
-        'work proceeds with FakeChannel. A question that is (or depends on) an OPEN item of docs/plan/open-questions.md '
-        'is never answered here: set "open_question":"Q-xx" for it. Return {"decisions":[{"question":"<verbatim>",'
-        '"open_question":"","options":[{"answer":"...","confidence":0,"breaks_invariant":false}],'
+        'work proceeds with FakeChannel. An OPEN item of docs/plan/open-questions.md is never answered here: set '
+        '"open_question":"Q-xx" and "blocks_task": true when this task cannot be done without the owner\'s answer, or '
+        'false when the task can proceed with that item kept out of scope (then the chosen option says how it is kept '
+        'out of scope, never which answer the owner should pick). Return {"decisions":[{"question":"<verbatim>",'
+        '"open_question":"","blocks_task":false,"options":[{"answer":"...","confidence":0,"breaks_invariant":false}],'
         '"chosen":"<one option answer verbatim>","rationale":"...","owner_followup":""}]} with exactly one decision per '
         'question, in order; breaks_invariant is required (true/false) on every option.\n'
         + json.dumps({'task': task['id'], 'brief': brief, 'analysis': brainstorm['analysis'], 'questions': questions},
@@ -96,7 +99,7 @@ def decide(executor, task, brief, brainstorm, run, env, assessment):
             raise ValueError('brainstorm question decision has malformed options')
         if not all(isinstance(o.get('breaks_invariant'), bool) for o in options):
             raise ValueError('brainstorm question decision lacks the invariant flag on an option')
-        if d.get('open_question'):
+        if d.get('open_question') and d.get('blocks_task') is not False:
             raise ValueError('brainstorm question is open item %s of open-questions.md: the owner answers it'
                              % str(d['open_question'])[:20])
         safe = [o for o in options if o['breaks_invariant'] is False]
@@ -114,6 +117,9 @@ def decide(executor, task, brief, brainstorm, run, env, assessment):
                       ', phạm bất biến' if o.get('breaks_invariant') else '') for o in d['options']
                       if o['answer'] != d['chosen']),
                   '   - Lý do: %s' % d.get('rationale', '')]
+        if d.get('open_question'):
+            lines.append('   - Câu hỏi mở %s của chủ dự án: KHÔNG trả lời, task giữ ngoài phạm vi'
+                         % str(d['open_question'])[:20])
         if d.get('owner_followup'):
             lines.append('   - Chủ dự án kiểm sau: %s' % d['owner_followup'])
     text = '\n'.join(lines) + '\n\n'
