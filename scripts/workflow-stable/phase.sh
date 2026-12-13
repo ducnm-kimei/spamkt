@@ -45,7 +45,9 @@ W=$(cook2_dir "$TASK")
 cook2_single "phase-$TASK" "phase $CODE, branch $BRANCH"
 PROMPT="$W/prompt-$CODE.md"
 CLOG="$W/codex-$CODE.log"
-[ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
+if [ -z "${WFC_JEV_CONTEXT_STATE:-}" ]; then
+  [ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
+fi
 # Implementer: claude (default) or opencode (make workflow-stable-oc: OpenCode on a third-party API key writes the code, Claude
 # still orchestrates, plans, verifies and reviews). COOK2_IMPLEMENTER, else the target's file .cook2/<target>/implementer
 # (written by the runner, inherited by lanes), else claude.
@@ -69,6 +71,15 @@ if [ "$(git branch --show-current)" != "$BRANCH" ]; then
   fi
 fi
 echo "branch: $BRANCH ($(git rev-parse --short HEAD))"
+
+# Controller-owned attempts pin approved context against the checked-out tree.
+# Ordinary workflow-stable/wfcoc keeps its existing prompt path.
+if [ -n "${WFC_JEV_CONTEXT_STATE:-}" ]; then
+  PROMPT=$(python3 "$COOK2_ROOT/scripts/wfcoc/jev-job.py" --pin-context \
+    --root "$COOK2_ROOT" --state-dir "$WFC_JEV_CONTEXT_STATE" \
+    --job-id "${WFC_JEV_CONTEXT_JOB:?}" --run-id "${WFC_JEV_CONTEXT_RUN:?}") \
+    || cook2_die "Jev context preflight failed; no writer started"
+fi
 
 # Fix rounds asked for by the session are limited; continuing after an interruption and the owner's own
 # requests are not rounds (COOK2_RESUME_KIND=continue|owner). Automatic rounds below are counted separately.

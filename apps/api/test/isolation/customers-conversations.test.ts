@@ -42,6 +42,8 @@ const grantedUpdates = [
   ['conversations', 'customer_id'],
   ['customers', 'display_name'],
   ['customers', 'updated_at'],
+  // S15-22b, migration 0101: UPDATE on source is granted; the source_guard trigger limits the values.
+  ['customers', 'source'],
   ['conversations', 'awaiting_reply_since'],
   ['conversations', 'last_inbound_at'],
   ['conversations', 'last_message_at'],
@@ -170,7 +172,6 @@ describe('customers and conversations as spa_app', () => {
   });
 
   it.each([
-    ['customers', 'source'],
     ['customer_identities', 'value'],
     ['conversations', 'branch_id'],
     ['conversations', 'channel_account_id'],
@@ -194,6 +195,19 @@ describe('customers and conversations as spa_app', () => {
         ),
       ),
     ).toBe('42501');
+  });
+
+  // Migration 0101: the UPDATE grant on source is value-limited by the source_guard trigger (23514, not 42501).
+  it('rejects a source change the source_guard trigger forbids with 23514', async () => {
+    const a = await fixture();
+    expect(
+      await sqlState(
+        asApp(
+          a.tenantId,
+          sql`UPDATE customers SET source = 'zalo_sync' WHERE tenant_id = ${a.tenantId}`,
+        ),
+      ),
+    ).toBe('23514');
   });
 
   it.each([

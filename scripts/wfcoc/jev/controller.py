@@ -2,7 +2,9 @@
 import copy
 import time
 import uuid
+from pathlib import Path
 
+from . import ledger
 from .client import Client, JevError
 from .manifest import EXTERNAL, HASH, SHA, in_scope, jobs, overlaps, validate
 from .routing import policy_hash
@@ -10,12 +12,12 @@ from .state import Conflict, Store
 
 
 class Controller:
-    def __init__(self, root, directory, client=None):
-        self.root, self.directory = root, directory
+    def __init__(self, root, directory, client=None, clock=None):
+        self.root, self.directory, self.clock = Path(root).resolve(), Path(directory), clock or time.time
         self.client = client or Client()
         self.store = Store(directory)
 
-    def register(self, manifest):
+    def register(self, manifest, parent_origin=None):
         m = validate(self.root, manifest)
         with self.store._lock():
             state = self.store._read()
@@ -30,41 +32,41 @@ class Controller:
                 return self._view(state)
             state.update(manifest=m, manifest_hash=policy_hash(m), registration_hash=policy_hash(m),
                          authorization=None, jobs=jobs(m), receipts={},
-                         status="running", coordinator_wakes=0, case=None, delegated=True)
+                          status="running", coordinator_wakes=0, case=None, delegated=True)
+            if parent_origin:
+                state['parent_origin'] = copy.deepcopy(parent_origin)
             self.store._write(state)
             return self._view(state)
 
     def _view(self, state):
         if "manifest" not in state:
             return {**state, "status": "unregistered", "ready": []}
+        state = copy.deepcopy(state)
+        if "cases" in state:
+            state["case"] = ledger.active(state)
         ready = []
         for name, job in state["jobs"].items():
             if job["status"] == "pending" and all(state["jobs"][d]["status"] in ("done", "skipped") for d in job["depends"]):
                 ready.append(name)
-        return {**copy.deepcopy(state), "ready": ready}
+        return {**state, "ready": ready}
 
     def read(self):
         with self.store._lock(False):
             return self._view(self.store._read())
-
-    def _case(self, state, reason, evidence=None):
-        if state.get("case") and not state["case"].get("resolved"):
-            return
-        state["case"] = {"id": uuid.uuid4().hex, "reason": reason, "evidence": evidence or {},
-                         "plan_revision": state["manifest"]["plan_revision"], "delivered": False}
-        state["status"] = "needs_task_decision" if state["manifest"]["kind"] == "task" else "needs_leader_decision"
 
     def choose(self):
         with self.store._lock():
             state = self.store._read()
             if "manifest" not in state:
                 return {"status": "unregistered"}
-            if state.get("case") and not state["case"].get("resolved"):
-                if not state["case"]["delivered"]:
-                    state["case"]["delivered"] = True
-                    state["coordinator_wakes"] += 1
-                    self.store._write(state)
-                return {"status": state["status"], "case_id": state["case"]["id"], "case": state["case"]}
+            now = self.clock()
+            changed = ledger.wake(state, now)
+            if ledger.deliver(state, now) or changed:
+                self.store._write(state)
+            head = ledger.active(state)
+            if head or state.get("escalated"):  # escalation halts automation without another wake
+                return {"status": state["status"], "case_id": head["id"] if head else state["escalated"],
+                        "case": copy.deepcopy(head)}
             m = state["manifest"]
             if m["kind"] == "task" and not m["execution_authorized"]:
                 return {"status": "planning_barrier", "manifest_hash": state["manifest_hash"]}
@@ -72,6 +74,14 @@ class Controller:
                 return {"status": "running"}
             # External jobs complete only through complete_task(); they are never model actions.
             ready = [n for n in self._view(state)["ready"] if state["jobs"][n]["kind"] not in EXTERNAL]
+            exhausted = next((n for n in ready if state['jobs'][n]['attempts'] >= ledger.MAX_ATTEMPTS), None)
+            if exhausted:
+                state['jobs'][exhausted]['status'] = 'needs_decision'
+                ledger.open_case(state, 'job attempt budget exhausted; plan repair cannot reset it',
+                                 {'job_id': exhausted}, now)
+                ledger.deliver(state, now)
+                self.store._write(state)
+                return {'status': state['status'], 'case': copy.deepcopy(ledger.active(state))}
             if not ready:
                 if all(j["status"] in ("done", "skipped") for j in state["jobs"].values()):
                     return {"status": "done"}
@@ -94,21 +104,10 @@ class Controller:
                        (state["jobs"][n]["kind"], state["jobs"][n].get("phase", state["jobs"][n].get("task", m["target"]))) for n in ready}
         if not options:
             return {"status": "blocked", "blocked": blocked} if blocked else {"status": "waiting"}
-        try:
-            decision = self.client.choose({"target": m["target"], "plan_revision": m["plan_revision"],
-                                            "ready_jobs": list(options),
-                                            "completed": [n for n, j in state["jobs"].items() if j["status"] in ("done", "skipped")]},
-                                          options, "Choose the next permitted workflow job. Prefer progress on the approved plan. "
-                                          "Do not invent work, skip required checks or reinterpret business requirements.")
-        except JevError:
-            decision = {"source": "fallback", "choice": "ABSTAIN", "usage": None}
+        decision = self._decide(m, state, options, revision)
         with self.store._lock():
             state = self.store._read()
             if state["revision"] != revision:
-                return {"status": "changed"}
-            if decision["choice"] not in options:
-                self._case(state, "Jev abstained or returned an invalid workflow action", decision)
-                self.store._write(state)
                 return {"status": "changed"}
             job = state["jobs"][decision["choice"]]
             run_id = uuid.uuid4().hex
@@ -116,6 +115,57 @@ class Controller:
                        decision=decision, started_at=time.time())
             self.store._write(state)
             return {"status": "launch", "job_id": job["id"], "run_id": run_id, "decision": decision}
+
+    def _decide(self, m, state, options, revision):
+        """One legal action is a rule; Jev error/abstain/invalid takes the first legal action, never a wake."""
+        names = list(options)
+        if len(names) == 1:
+            return {"source": "rule", "choice": names[0], "usage": None}
+        request_id, response, failure = uuid.uuid4().hex, {}, None
+        try:
+            response = self.client.choose({"target": m["target"], "plan_revision": m["plan_revision"],
+                                            "ready_jobs": names,
+                                            "completed": [n for n, j in state["jobs"].items() if j["status"] in ("done", "skipped")]},
+                                          options, "Choose the next permitted workflow job. Prefer progress on the approved plan. "
+                                          "Do not invent work, skip required checks or reinterpret business requirements.")
+            failure = None if response.get("choice") in options else (
+                "abstain" if response.get("choice") == "ABSTAIN" else "invalid")
+        except JevError:
+            failure = "unavailable"
+        # Persisted before the revision check: a raced decision was still billed.
+        ledger.record_request(self.directory, "orchestration", request_id, self.clock(), target=m["target"],
+                              plan_revision=m["plan_revision"], state_revision=revision, options=names,
+                              failure_class=failure, **{k: response.get(k) for k in ("choice", "source", "model", "usage")})
+        if failure:
+            return {"source": "fallback", "choice": names[0], "usage": response.get("usage"),
+                    "failure_class": failure, "request_id": request_id}
+        return {**response, "request_id": request_id}
+
+    def resolve_case(self, case_id, directive, expected_revision, trigger=None):
+        """Coordinator directive (retry|resume|defer|escalate) for the delivered head case, CAS on revision."""
+        with self.store._lock():
+            state = self.store._read()
+            if "manifest" not in state or state["revision"] != expected_revision:
+                raise Conflict("stale or unregistered case decision")
+            ledger.resolve(state, case_id, directive, trigger, self.clock())
+            resolved = next(c for c in state['cases'] if c['id'] == case_id)
+            event_id = resolved.get('evidence', {}).get('event_id')
+            if event_id and directive != 'defer':
+                state['events'][event_id]['status'] = 'acked'
+            self.store._write(state)
+            self._park_resolved(state)
+            return self._view(state)
+
+    def _park_resolved(self, state):
+        """Reconcile a resolved episode after a crash between state and registry writes."""
+        directory = self.directory / 'sessions'
+        if state['manifest']['kind'] != 'task' or not directory.is_dir():
+            return
+        from .sessions import SessionRegistry
+        registry = SessionRegistry(directory, state['manifest']['target'])
+        for case in state.get('cases', []):
+            if case['status'] not in ('open', 'deferred'):
+                registry.park_if_active(case['id'], case['plan_revision'], case['id'])
 
     def complete(self, job_id, run_id, receipt):
         with self.store._lock():
@@ -133,7 +183,7 @@ class Controller:
             error = self._validate_receipt(state, job, receipt)
             if error:
                 job.update(status="needs_decision", receipt=receipt)
-                self._case(state, error, {"job_id": job_id, "receipt": receipt})
+                ledger.open_case(state, error, {"job_id": job_id, "receipt": receipt}, self.clock())
             else:
                 job.update(status="done", receipt=receipt)
                 if job["kind"] == "ship":
@@ -170,10 +220,20 @@ class Controller:
                 return "PR/risk/head evidence is missing"
             if not all(isinstance(f, str) and in_scope(f, phase["allowed_paths"]) for f in receipt["changed_files"]):
                 return "changed files are outside the approved phase scope"
+            mode = receipt.get("publication_mode")
+            if mode in ("production", "trial") and (
+                    receipt.get("branch") != phase["branch"] or not isinstance(receipt.get("repository"), str)
+                    or receipt.get("base_branch") != ("dev" if mode == "production" else receipt.get("base_branch"))
+                    or (mode == "trial" and (receipt.get("base_branch") in ("dev", "main")
+                                             or not SHA.fullmatch(str(receipt.get("trial_base_sha")))))):
+                return "published PR evidence is not bound to the approved repository/branch/base"
         elif kind in ("spec", "review", "risk", "security", "finish"):
             shipped = state["jobs"][job["phase"] + ":ship"].get("receipt", {})
             if receipt.get("reviewed_sha") != shipped.get("head_sha"):
                 return "review or merge used a stale SHA"
+            error = self._publication_error(job, kind, receipt, shipped)
+            if error:
+                return error
             if kind == "finish":
                 if receipt.get("merged") is not True:
                     return "merge not confirmed by the existing gate/helper"
@@ -189,8 +249,45 @@ class Controller:
                     return "spec check did not cover approved acceptance criteria"
                 if kind == "security" and not receipt.get("review_markdown", "").startswith("[security-review " + shipped["head_sha"][:7] + "]"):
                     return "security review lacks the required exact-SHA header"
-        elif kind in ("task_gate", "sprint_gate") and receipt.get("gate_passed") is not True:
-            return "gate outcome not confirmed"
+        elif kind in ("task_gate", "sprint_gate"):
+            if receipt.get("gate_passed") is not True:
+                return "gate outcome not confirmed"
+            modes = [(j.get("receipt") or {}).get("publication_mode") for j in state["jobs"].values()]
+            if "trial" in modes:
+                # Only the trial task gate (trial-gate.sh, reported in trial mode) completes a trial, and only a trial.
+                if (kind != "task_gate" or receipt.get("publication_mode") != "trial" or receipt.get("gate_mode") != "trial"
+                        or "production" in modes):
+                    return "a trial receipt can never satisfy a real task/sprint gate"
+            elif receipt.get("publication_mode") == "trial" or receipt.get("gate_mode"):
+                return "a trial gate receipt needs trial finish receipts"
+        return None
+
+    @staticmethod
+    def _publication_error(job, kind, receipt, shipped):
+        """Reviewed-publication receipts must be bound to the exact job/run/PR/head/files; trial never finishes."""
+        mode, shipped_mode = receipt.get("publication_mode"), shipped.get("publication_mode")
+        if shipped_mode not in ("production", "trial") and mode not in ("production", "trial"):
+            return None  # legacy / demo flow
+        if mode != shipped_mode:
+            return "evidence publication mode differs from the shipped PR"
+        if kind == "finish":
+            trial = mode == "trial"
+            merge = receipt.get("trial_merge")
+            if (receipt.get("pr") != shipped.get("pr") or not SHA.fullmatch(str(receipt.get("merge_commit")))
+                    or receipt.get("changed_files") != sorted(shipped.get("changed_files", []))
+                    or receipt.get("base") != (shipped.get("base_branch") if trial else "dev")
+                    or receipt.get("repository") != shipped.get("repository")
+                    or (trial and (receipt.get("base") in ("dev", "main") or not isinstance(merge, dict)
+                                   or merge.get("merge_commit") != receipt.get("merge_commit")
+                                   or not SHA.fullmatch(str(merge.get("parent")))))):
+                return "merge evidence is not bound to the shipped PR/files/%s base" % ("trial" if trial else "dev")
+            return None
+        ev = receipt.get("evidence")
+        if (not isinstance(ev, dict) or ev.get("job_id") != job["id"] or ev.get("run_id") != job.get("run_id")
+                or ev.get("phase") != job.get("phase") or ev.get("kind") != kind or ev.get("pr") != shipped.get("pr")
+                or ev.get("head_sha") != shipped.get("head_sha")
+                or ev.get("files") != sorted(shipped.get("changed_files", []))):
+            return "review evidence is not bound to this job/run/PR/head/files"
         return None
 
     @staticmethod
@@ -279,6 +376,10 @@ class Controller:
         with self.store._lock():
             state = self.store._read()
             old = state["manifest"]
+            if 'active_plan' in state:
+                raise Conflict('content-addressed plans require atomic content repair')
+            if state.get('repair_count', 0) >= 2:
+                raise Conflict('plan repair budget exhausted')
             if state["revision"] != expected_revision:
                 raise Conflict("stale plan patch")
             if (m["target"] != old["target"] or m["kind"] != old["kind"]
@@ -307,12 +408,27 @@ class Controller:
                 if replacement == phase:
                     for name, record in state["jobs"].items():
                         if record.get("phase") == phase["id"]:
-                            revised[name] = record
+                            if record['status'] in ('done', 'skipped') and record['depends'] != revised[name]['depends']:
+                                raise Conflict('completed dependency history is immutable')
+                            revised[name] = {**record, 'depends': revised[name]['depends']}
                 else:
                     for name, record in revised.items():
                         if record.get("phase") == phase["id"]:
                             record["attempts"] = state["jobs"].get(name, {}).get("attempts", 0)
+            for phase in m.get('phases', []):
+                ancestors = [p for p in old.get('phases', []) if any(overlaps(a, b)
+                             for a in p['allowed_paths'] for b in phase['allowed_paths'])]
+                if ancestors and phase['risk'] < max(p['risk'] for p in ancestors):
+                    raise Conflict('patch lowered a risk floor')
+                if phase not in old.get('phases', []):
+                    for record in revised.values():
+                        if record.get('phase') == phase['id']:
+                            record['attempts'] = max([record['attempts']]+[
+                                state['jobs'][p['id']+':'+record['kind']]['attempts'] for p in ancestors])
             state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status="running", case=None,
-                         authorization=None)
+                         repair_count=state.get('repair_count', 0)+1,
+                          authorization=None)
+            ledger.supersede(state, self.clock())
+            self._view(state)
             self.store._write(state)
             return self._view(state)

@@ -9,6 +9,7 @@
 #
 set -uo pipefail
 unset COOK2_FULL_OC   # set by oc-backend.sh for the OpenCode orchestrator only: never inherited by a runner or Claude session it starts
+export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1   # no foreign bytecode or cwd-module imports in trusted helpers
 TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check [<target>]}
 
 if [ "$TARGET" = "--check" ]; then
@@ -79,9 +80,18 @@ MAIN=$(git -C "$SRC" worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"")
 LOWER=$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]')
 WT="$(dirname "$MAIN")/$(basename "$MAIN")-cook2-$LOWER"
 PROJECT="$(basename "$MAIN" | tr '[:upper:]' '[:lower:]')-cook2-$LOWER"
+# Candidate-branch trial (make wfcoc T=S11-01|S11-02 TRIAL_GRANT=<owner-private trial grant>; scripts/wfcoc/trial-runner.sh): the checkout
+# base comes from the validated grant (the feature branch), a reused worktree must be clean, idle, detached and behind it. COOK2_BASE,
+# lanes and non-wfcoc runs are refused. Without a grant or a sticky trial config TRIAL_REF stays empty and everything below is unchanged.
+TRIAL_GRANT="" TRIAL_REF=""
+if [ -n "${WFC_TRIAL_GRANT:-}" ] || [ -f "$WT/.cook2/$TARGET/trial/config.json" ]; then
+  [ -r "$SRC/scripts/wfcoc/trial-runner.sh" ] || { echo "cook2-runner: a trial needs $SRC/scripts/wfcoc/trial-runner.sh" >&2; exit 2; }
+  . "$SRC/scripts/wfcoc/trial-runner.sh"
+  trial_runner_start || { echo "cook2-runner: the trial was refused; nothing was changed" >&2; exit 2; }
+fi
 if [ ! -d "$WT" ]; then
   git -C "$MAIN" fetch -q origin || { echo "cook2-runner: git fetch failed" >&2; exit 1; }
-  git -C "$MAIN" worktree add -q --detach "$WT" origin/dev || { echo "cook2-runner: cannot create $WT" >&2; exit 1; }
+  git -C "$MAIN" worktree add -q --detach "$WT" "${TRIAL_REF:-origin/dev}" || { echo "cook2-runner: cannot create $WT" >&2; exit 1; }
   echo "control worktree: $WT"
   # A lane closed by cook2-lane-close.sh left its state in the main checkout: continue from it.
   if [ -d "$MAIN/.cook2/lanes/$TARGET-state" ]; then
@@ -125,11 +135,20 @@ fi
 grep -qx "COMPOSE_PROJECT_NAME=$PROJECT" "$WT/.env" || { echo "cook2-runner: $WT/.env has another COMPOSE_PROJECT_NAME; fix it by hand" >&2; exit 1; }
 export COMPOSE_PROJECT_NAME=$PROJECT
 cd "$WT" || exit 1
+if [ -n "$TRIAL_GRANT" ]; then   # the full grant must bind the existing plan (an archived planned state was restored above)
+  trial_runner_register || { echo "cook2-runner: the trial grant does not bind this target's registered plan (see jev-trial.py register); nothing was started" >&2; exit 2; }
+  echo "TRIAL: $TARGET on feature base origin/$WFC_TRIAL_BASE (candidate tooling pinned); nothing here marks dev done"
+fi
 DIR=".cook2/$TARGET/runner"
 mkdir -p "$DIR"
 # A lane: the marker tells cook2-lanes.sh reap / sprint-board.sh --heal that this worktree belongs to a lane of that sprint
 # (a single-task run of the owner has none and is never reaped). A restarted runner takes the lane over again.
 if [ -n "${COOK2_LANE_OF:-}" ]; then printf '%s\n' "$COOK2_LANE_OF" > ".cook2/$TARGET/lane-of"; fi
+if [ -n "${WFC_JEV_PARENT_STATE:-}" ]; then
+  python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" \
+    --parent-state "$WFC_JEV_PARENT_STATE" --spawn-run "${WFC_JEV_SPAWN_RUN:?missing explicit parent run}" >/dev/null || exit 1
+  unset WFC_JEV_PARENT_STATE WFC_JEV_SPAWN_RUN
+fi
 rm -f "$DIR/no-close"
 # Started by a sprint leader as a parallel lane: the session must know. A sprint target is the leader: it coordinates only.
 LANE_ARG=""; [ -n "${COOK2_LANE_OF:-}" ] && LANE_ARG=" lane $COOK2_LANE_OF"
@@ -183,7 +202,7 @@ if [ "$ORCH" = opencode ]; then IMPL=opencode; [ -n "${COOK2_ORCH:-}" ] && IMPL_
 # WFC_FLOW=0 clears it (and the OpenCode markers it set) so the target returns to workflow-stable.
 if [ "${WFC_FLOW:-}" = 0 ]; then
   if [ "$(cat ".cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; then
-    rm -f ".cook2/$TARGET/orchestrator" ".cook2/$TARGET/implementer" ".cook2/$TARGET/oc-model" ".cook2/$TARGET/fallback"
+    rm -f ".cook2/$TARGET/orchestrator" ".cook2/$TARGET/implementer" ".cook2/$TARGET/oc-model" ".cook2/$TARGET/fallback" ".cook2/$TARGET/oc-orchestrator-model"
   fi
   rm -f ".cook2/$TARGET/flow"; WFC_FLOW=""
 fi
@@ -644,6 +663,11 @@ if [ -n "$IMPL_WRITE" ]; then
 fi
 if [ -n "$ORCH_WRITE" ]; then
   if [ "$ORCH" = opencode ]; then
+    if [ -n "${COOK2_OC_ORCH_MODEL:-}${COOK2_OC_ORCH_PROVIDER:-}" ]; then
+      [[ "${COOK2_OC_ORCH_MODEL:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ && "${COOK2_OC_ORCH_PROVIDER:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+        || { echo "cook2-runner: coordinator pin requires both model and provider identifiers" >&2; rm -rf "$LOCK"; exit 2; }
+      printf '%s\n%s\n' "$COOK2_OC_ORCH_MODEL" "$COOK2_OC_ORCH_PROVIDER" > ".cook2/$TARGET/oc-orchestrator-model"
+    fi
     printf '%s\n' opencode > "$ORCH_FILE"
     if [ -n "${COOK2_FALLBACK_UNTIL:-}" ]; then printf '%s %s\n' "$COOK2_FALLBACK_UNTIL" "${COOK2_FALLBACK_PREV:-claude}" > "$FALLBACK_FILE"; else rm -f "$FALLBACK_FILE"; fi
   else rm -f "$ORCH_FILE" "$FALLBACK_FILE"; fi
@@ -788,6 +812,12 @@ notify_owner() {
 # Parallel lane finished (done or stopped): stop its session, free its slot, stack and disk (scripts/cook2-lane-close.sh).
 # The runner's own cwd (the lane worktree) may be removed: nothing relative runs after this.
 LANE_CLOSED="" NO_LANE_CLOSE=""
+# A trial that finished on its candidate branch (jev-runner exit 21): report it, never `close_lane done`, never a dev done.
+trial_complete() {
+  notify "wfcoc TRIAL $TARGET hoàn tất trên nhánh ứng viên origin/${WFC_TRIAL_BASE:-?} (không phải done trên dev: không ghi dấu done, không đóng luồng). Xem .cook2/$TARGET/trial/complete.json"
+  rm -rf "$LOCK"; exit 0
+}
+
 close_lane() { # $1 done|stopped
   [ -n "${COOK2_LANE_OF:-}" ] || return 0
   LANE_CLOSED=1
@@ -811,6 +841,15 @@ close_lane() { # $1 done|stopped
 ORPHAN=""
 wt_orphaned() { command -v python3 >/dev/null 2>&1 || return 1; ! python3 -c 'import os,sys; a=os.stat("."); b=os.stat(sys.argv[1]); sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$WT" 2>/dev/null; }
 on_exit() {
+  if [ -n "${JEV_OWNED:-}" ]; then
+    # Supervised jobs outlive a model turn/runner crash. An explicit stop drains
+    # only this target; never invoke legacy stopped-lane cleanup over live jobs.
+    if [ -n "$NO_LANE_CLOSE" ]; then
+      python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --stop >> "$DIR/runner.log" 2>&1 || true
+    fi
+    rm -rf "$LOCK"
+    return
+  fi
   if [ -n "$ORPHAN" ] || wt_orphaned; then close_session "runner mồ côi"; return; fi
   # Whatever ends a lane (giving up after failures, lost session, deadline) closes it too, so no blocked session, stack and
   # worktree stay behind. NOT on a signal (the owner, cook2-account.sh pause or restart-runner.sh stopped it: no-close).
@@ -824,6 +863,13 @@ on_exit() {
 }
 trap on_exit EXIT
 trap 'NO_LANE_CLOSE=1; touch "$DIR/no-close" 2>/dev/null; exit 143' TERM INT
+
+# Check before any legacy reap/cleanup/start. A restarted owner adopts durable
+# supervised jobs rather than opening a competing task coordinator.
+JEV_OWNED=""
+. "$SRC/scripts/wfcoc/jev-runner.sh"
+jev_runner_probe; _jrc=$?
+case "$_jrc" in 10) jev_runner_loop ;; 0) ;; *) JEV_OWNED=1; jev_runner_loop ;; esac
 
 # Single coordinator: every background session left in this worktree (any account) is stopped and removed; refuse if one is
 # still working (never cut a lane whose session works, nor the owner's chat).
@@ -934,6 +980,24 @@ IDLE_CHECK=0 FIN_CHECK=0 FIN="" TICK_CHECK=0 TICK_REWAKES=0 TICK_LASTDIG="" TICK
 while :; do
   sleep "$POLL"
   if wt_orphaned; then ORPHAN=1; log "worktree $WT đã bị xóa hoặc tạo lại: runner này mồ côi, thoát mà không đụng luồng mới"; exit 0; fi
+  # A bootstrap/planning turn may have registered a controller manifest. Transfer
+  # ownership only after its session and legacy helpers are idle; ordinary wfcoc
+  # without an active scoped registration follows the original path unchanged.
+  if [ "$(session_field "$SHORT" status)" != busy ] && ! helper_running; then
+    jev_runner_probe; _jrc=$?
+    case "$_jrc" in
+      10)
+        if cook2_is_task "$TARGET"; then
+          case "$SHORT" in oc-*)
+            python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" \
+              --attach-oc "$WT/$DIR/oc/$SHORT.jsonl" >> "$DIR/runner.log" 2>&1 || true ;;
+          esac
+        fi
+        close_session "Jev controller takeover"; SHORT="" SESSION=""; jev_runner_loop; start_leader || exit 1; continue ;;
+      0) ;;
+      *) JEV_OWNED=1; jev_runner_loop; start_leader || exit 1; continue ;;
+    esac
+  fi
   # Every ~5 minutes: one session per worktree (an old entry revived by a chat, a session left by a failed start).
   if [ -n "$SHORT" ] && [ $(( $(date +%s) - REAP_CHECK )) -ge 300 ]; then
     REAP_CHECK=$(date +%s)

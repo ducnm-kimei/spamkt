@@ -7,12 +7,14 @@ import time
 import uuid
 
 import router
+from . import availability, ledger
 from .artifacts import read_json, write_json
 from .client import Client, JevError
-from .routing import eligible, policy_hash
+from .routing import eligible, ordinary_routes, policy_hash
 from .state import Store
 
-SUPPORTED_SCOPES = {"model", "code_model"}
+SUPPORTED_SCOPES = {"model", "code_model", "phase", "leader", "planning_return"}
+REASONS = {"abstain": "abstained", "unavailable": "Jev unavailable or invalid", "invalid": "Jev unavailable or invalid"}
 
 
 def settings(directory):
@@ -23,12 +25,25 @@ def settings(directory):
     mode = os.environ.get("WFC_JEV_MODE", cfg.get("mode", "off"))
     scopes = cfg.get("scopes", [])
     if (cfg.get("schema_version") != 1 or mode not in ("off", "shadow", "active")
-            or not isinstance(scopes, list) or not set(scopes) <= SUPPORTED_SCOPES):
+            or not isinstance(scopes, list) or not set(scopes) <= SUPPORTED_SCOPES
+            or cfg.get('coordinator_profile') not in (None, 'go_flash', 'go_glm53', 'openai_sol')):
         raise ValueError("invalid Jev config or scope not implemented yet")
     return {**cfg, "mode": mode}
 
 
-def resolve_run(policy, opts, client_factory=None):
+def resolve_run(policy, opts, client_factory=None, clock=None):
+    """The route for one role. When Jev is enabled, routes a failed invocation reported exhausted (provider + model, unexpired)
+    are skipped in favour of the route's own next policy candidate; never-downgrade floors and user pins are untouched, a cached
+    assessment is reused (no new paid request) and nothing outside the policy's ordinary routes is ever added."""
+    result = _resolve_run(policy, opts, client_factory, clock)
+    directory = opts.get("state_dir") or os.environ.get("WFC_JEV_STATE_DIR")
+    if (not directory or result.get("never_downgrade") or os.environ.get("WFC_PROVIDER") or os.environ.get("WFC_MODEL")
+            or settings(directory)["mode"] == "off"):
+        return result
+    return availability.apply(result, directory, (clock or time.time)(), ordinary_routes(policy))
+
+
+def _resolve_run(policy, opts, client_factory=None, clock=None):
     base_opts = {k: v for k, v in opts.items() if k != "assessment"}
     baseline = router.resolve(policy, base_opts, jev_mode="off")
     directory = opts.get("state_dir") or os.environ.get("WFC_JEV_STATE_DIR")
@@ -62,19 +77,25 @@ def resolve_run(policy, opts, client_factory=None):
                             "policy": policy_hash(policy), "mode": mode, "choices": sorted(choices),
                             "suitability": suitability})
     path = Path(directory) / "assessments" / (identity + ".json")
+    now = (clock or time.time)()
     with Store(Path(directory) / "assessment-locks" / identity)._lock():
         cached = path.exists()
         if not cached and opts.get("no_assess"):
             return baseline
-        request_id = uuid.uuid4().hex
-        try:
-            if cached:
-                record = read_json(path)
-                if (record.get("scope_hash") != scope_hash or record.get("policy_hash") != policy_hash(policy)
-                        or record.get("task_id") != task or record.get("stage") != role
-                        or record.get("mode") != mode or record.get("profile_id") not in choices):
-                    raise ValueError("invalid cached assessment")
-            else:
+        miss = None if cached else ledger.negative(directory, identity, now)
+        if miss:
+            # Recent failure/abstention: keep the old route without another paid request.
+            return {**baseline, "jev": {"status": "fallback", "reason": REASONS[miss["failure_class"]],
+                                        "cache_hit": True, "request_id": miss["request_id"]}}
+        if cached:
+            record = read_json(path)
+            if (record.get("scope_hash") != scope_hash or record.get("policy_hash") != policy_hash(policy)
+                    or record.get("task_id") != task or record.get("stage") != role
+                    or record.get("mode") != mode or record.get("profile_id") not in choices):
+                raise ValueError("invalid cached assessment")
+        else:
+            request_id, response, failure = uuid.uuid4().hex, {}, None
+            try:
                 client = client_factory() if client_factory else Client(model=os.environ.get("WFC_JEV_MODEL", "jev-latest"))
                 response = client.choose({"task": brief, "stage": role, "complexity": opts.get("complexity"),
                                           "risk": opts.get("risk"), "area": opts.get("area")},
@@ -82,25 +103,24 @@ def resolve_run(policy, opts, client_factory=None):
                                          "Assess this task's actual scope, novelty, dependencies and reasoning needs. "
                                          "Choose a sufficient permitted model; minimize accepted-work cost including rework. "
                                          "Do not always choose the cheapest model. Abstain if evidence is insufficient.")
-                write_json(Path(directory) / "requests" / (request_id + ".json"),
-                           {"schema_version": 1, "task_id": task, "stage": role,
-                            "scope_hash": scope_hash, "mode": mode, "response": response,
-                            "created_at": time.time()})
-                if response["choice"] == "ABSTAIN":
-                    return {**baseline, "jev": {"status": "fallback", "reason": "abstained", "request_id": request_id}}
-                if response["choice"] not in choices:
-                    raise JevError("profile is not eligible")
-                record = {"schema_version": 1, "task_id": task, "stage": role, "mode": mode,
-                          "policy_hash": policy_hash(policy), "scope_hash": scope_hash,
-                          "profile_id": response["choice"], "request_id": request_id,
-                          "suitability": suitability}
-                write_json(path, record)
-        except JevError:
-            write_json(Path(directory) / "requests" / (request_id + ".json"),
-                       {"schema_version": 1, "task_id": task, "stage": role, "mode": mode,
-                        "scope_hash": scope_hash, "failure_class": "unavailable", "usage": None,
-                        "created_at": time.time()})
-            return {**baseline, "jev": {"status": "fallback", "reason": "Jev unavailable or invalid"}}
+                failure = None if response.get("choice") in choices else (
+                    "abstain" if response.get("choice") == "ABSTAIN" else "invalid")
+            except JevError:
+                failure = "unavailable"
+            ledger.record_request(directory, "model_assessment", request_id, now, task_id=task, stage=role,
+                                  scope_hash=scope_hash, mode=mode, choice=response.get("choice"),
+                                  model=response.get("model"), usage=response.get("usage"),
+                                  failure_class=failure, response=response or None)
+            if failure:
+                # A failure is cached only as a negative entry, never as a usable assessment.
+                ledger.remember_negative(directory, identity, failure, request_id, now)
+                return {**baseline, "jev": {"status": "fallback", "reason": REASONS[failure],
+                                            "cache_hit": False, "request_id": request_id}}
+            record = {"schema_version": 1, "task_id": task, "stage": role, "mode": mode,
+                      "policy_hash": policy_hash(policy), "scope_hash": scope_hash,
+                      "profile_id": response["choice"], "request_id": request_id,
+                      "suitability": suitability}
+            write_json(path, record)
     result = baseline
     if mode == "active":
         result = router.resolve(policy, {**opts, "assessment": str(path), "scope_hash": scope_hash}, jev_mode=mode)

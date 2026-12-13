@@ -13,10 +13,16 @@
 # Policy (scripts/wfcoc/policy.json): UI paths always DeepSeek Flash; low/medium logic DeepSeek Flash; high logic
 # Sonnet; from the 2nd fix round Opus with no fallback. A provider out of usage/rate limited moves to the router's
 # fallback unless it never downgrades; then exit 3 and the coordinator asks the owner. Exit codes are phase.sh's,
-# plus 3 for "quota and this role never downgrades".
+# plus 3 for "quota and this role never downgrades" and 70 for "the durable failure report could not be written, nothing switched"
+# (phase.sh itself uses 4 for a failed verify). A failed run is classified from TRUSTED evidence only (scripts/wfcoc/jev/availability.py):
+# claude's own result file (claude-<code>-<n>.json) or the wrapper's out-of-band failure record (COOK2_OC_FAILURE_FILE); never the
+# phase log, which holds model prose. Only quota switches model. transient (rate limit, 5xx, network), timeout (rc 124: the tree may
+# be half written, reconcile first) and everything else return phase.sh's own code. Every failure is reported to the durable Jev
+# state (when enabled) BEFORE any switch; facts that already say every ordinary candidate is out of usage start nothing (exit 1).
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PY=${PYTHON:-python3}
+export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1   # no foreign bytecode or cwd-module imports in trusted helpers
 WFC_PLAN=${WFC_PLAN:-0}
 WFC_PRINT_BASE=${WFC_PRINT_BASE:-0}
 args=()
@@ -38,6 +44,12 @@ case "$BASE" in
   ""|dev) BASE=origin/dev ;;
   main) BASE=origin/main ;;
 esac
+# Candidate-branch trial (WFC_TRIAL_BASE is exported by the trial runner from the validated grant): the explicit feature base is
+# inherited instead of origin/dev, and no other base is accepted. Unset = production, unchanged.
+if [ -n "${WFC_TRIAL_BASE:-}" ]; then
+  case "$BASE" in origin/dev) BASE=origin/$WFC_TRIAL_BASE ;; esac
+  [ "$BASE" = "origin/$WFC_TRIAL_BASE" ] || { echo "phase-wfcoc: a trial phase branches only from origin/$WFC_TRIAL_BASE, not $BASE" >&2; exit 2; }
+fi
 SPRINT=${COOK2_SPRINT:-}
 if [ -z "$SPRINT" ]; then
   if [ -d ".cook2/$TASK" ]; then
@@ -64,9 +76,9 @@ CX=${CX:-medium}
 RISK=${WFC_RISK:-${COOK3_RISK:-R1}}
 FIX=${WFC_FIX_ROUND:-$(cat "$W/fix-rounds-$CODE" 2>/dev/null || echo 0)}
 
-AREA=logic
-PROMPT_FILE="$W/prompt-$CODE.md"
-if [ -r "$PROMPT_FILE" ]; then
+AREA=${WFC_JEV_AREA:-logic}
+PROMPT_FILE=${WFC_JEV_APPROVED_PROMPT:-$W/prompt-$CODE.md}
+if [ -z "${WFC_JEV_AREA:-}" ] && [ -r "$PROMPT_FILE" ]; then
   PATHS=()
   while IFS= read -r p; do PATHS+=("$p"); done < <(grep -oE '(apps|packages|db)/[A-Za-z0-9_./-]+|[A-Za-z0-9_./-]+\.(tsx?|jsx?|css|scss|sass|sql)' "$PROMPT_FILE" | sort -u)
   if [ "${#PATHS[@]}" -gt 0 ]; then
@@ -89,6 +101,12 @@ RES=$("$PY" "$HERE/jev-cli.py" resolve "${RARGS[@]}") || exit $?
 ORDER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); [print(x["provider"],x["backend"],x["model"]) for x in [r]+r.get("fallback",[])]') || exit $?
 if [ "${WFC_PLAN:-0}" = 1 ]; then printf '%s\n' "$ORDER"; exit 0; fi
 NEVER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("never_downgrade") else 0)')
+read -r UNAVAIL SKIPPED < <(printf '%s' "$RES" | "$PY" -c 'import json,sys
+a = json.load(sys.stdin).get("availability") or {}
+print(1 if a.get("all_unavailable") else 0, ",".join("%s/%s" % (x["provider"], x["model"]) for x in a.get("skipped", [])) or "-")')
+PINNED=0; [ -z "${WFC_PROVIDER:-}${WFC_MODEL:-}" ] || PINNED=1
+JEV_DIR=${WFC_JEV_STATE_DIR:-$W/jev}
+unset COOK2_OC_FAILURE_FILE   # only the file made below for this attempt is trusted
 
 fields() { # $1 provider $2 model -> "effort budget timeout"
   printf '%s' "$RES" | "$PY" -c '
@@ -100,10 +118,21 @@ eff = pick.get("effort"); bud = pick.get("max_budget_usd"); tmo = pick.get("time
 print(eff if eff else "-", bud if bud is not None else "-", tmo if tmo else "-")' "$1" "$2"
 }
 
-quota_in_log() { # $1 file $2 line count before this run: only the current run's output
-  [ -r "$1" ] || return 1
-  tail -n +"$(( ${2:-0} + 1 ))" "$1" | grep -v '^[[:space:]]*$' | tail -n 8 \
-    | grep -qiE 'usage limit|rate limit|insufficient quota|out of .*usage|hit your .*limit|try again at|quota exceeded|quota exhausted|429 Too Many Requests|API Error: 429|resource_exhausted'
+CLASS=execution; REASON=-; HSTATUS=-
+classify_attempt() { # $1 backend $2 rc $3 claude result file (may be empty) $4 failure record file (may be empty)
+  local words
+  # phase.sh's own rc 4 is a failed verify after the writer finished: never evidence about the provider
+  if [ "$2" != 4 ] && words=$("$PY" -I "$HERE/jev/availability.py" classify --backend "$1" --rc "$2" ${3:+--stdout-file "$3"} ${4:+--failure-file "$4"} 2>/dev/null) \
+      && read -r CLASS REASON HSTATUS <<< "$words" && [ -n "$CLASS" ]; then return 0; fi
+  REASON=-; HSTATUS=-
+  case "$2" in 0) CLASS=success ;; 124) CLASS=timeout ;; *) CLASS=execution ;; esac
+}
+report_failure() { # $1 blocked: the durable fact first, before any switch; fails closed when Jev is enabled
+  local reconcile=0; [ "$CLASS" != timeout ] || reconcile=1
+  "$PY" -I "$HERE/jev/availability.py" record --state-dir "$JEV_DIR" --run-id "$RUN_ID" --attempt "$attempt" \
+    --provider "$provider" --backend "$backend" --model "$model" --role code --class "$CLASS" \
+    --reason "$([ "$REASON" = - ] || echo "$REASON")" --http-status "$([ "$HSTATUS" = - ] || echo "$HSTATUS")" \
+    --never-downgrade "$NEVER" --pinned "$PINNED" --blocked "$1" --reconcile "$reconcile" >/dev/null 2>&1
 }
 
 run_phase() { # $1 provider $2 backend $3 model -> rc (phase.sh env set here)
@@ -116,20 +145,31 @@ run_phase() { # $1 provider $2 backend $3 model -> rc (phase.sh env set here)
     [ "$budget" != "-" ] && envs+=(COOK3_BUDGET_USD="$budget")
     env "${envs[@]}" bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   else
-    COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider" \
+    COOK2_OC_FAILURE_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider" \
       COOK3_COMPLEXITY="$CX" COOK3_RISK="$RISK" COOK3_FIX_ROUND="$FIX" COOK3_TIMEOUT="$tmo" \
       bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   fi
 }
 
-first=1
+if [ "$UNAVAIL" = 1 ]; then   # facts already say every ordinary candidate is out of usage: start nothing, never re-pay an exhausted model
+  echo "wfcoc code: every candidate reported out of usage (skipped: $SKIPPED); retry after the reported expiry" >&2
+  exit 1
+fi
+[ "$SKIPPED" = - ] || echo "wfcoc code: skipped $SKIPPED (reported out of usage)" >&2
+RUN_ID=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
+TOTAL=$(printf '%s\n' "$ORDER" | grep -c .)
+FAIL_LOG=""
+trap '[ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"' EXIT
+first=1; attempt=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   read -r provider backend model <<< "$line"
+  attempt=$((attempt + 1))
   [ "$first" = 1 ] && echo "wfcoc code: $provider/$backend/$model (complexity $CX, area $AREA, fix $FIX)" >&2
   [ "$first" = 1 ] || echo "wfcoc code fallback: -> $provider/$backend/$model" >&2
-  if [ "$backend" = claude ]; then log="$W/claude-$CODE.log"; else log="$W/opencode-$CODE.log"; fi
-  if [ -f "$log" ]; then LOG_START=$(wc -l < "$log"); else LOG_START=0; fi
+  [ -z "$FAIL_LOG" ] || rm -f "$FAIL_LOG"
+  FAIL_LOG=$(mktemp "${TMPDIR:-/tmp}/wfcoc-failure.XXXXXX") || exit 2
+  before=$(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | LC_ALL=C sort)
   if [ "$first" != 1 ]; then
     # the earlier model may have written part of the phase before hitting its limit: continue the tree, never start over
     [ -n "${COOK2_RESUME:-}" ] || export COOK2_RESUME="A previous model hit a usage limit; continue from the current working tree, do not start over."
@@ -138,14 +178,27 @@ while IFS= read -r line; do
   run_phase "$provider" "$backend" "$model"; rc=$?
   [ "$rc" -eq 0 ] && exit 0
   [ "$rc" -eq 75 ] && exit 75                       # another phase.sh of this task is alive: wait for it
-  if quota_in_log "$log" "$LOG_START"; then
-    if [ "$NEVER" = 1 ]; then
-      echo "wfcoc code: $provider/$model out of usage and this phase never downgrades; owner needed (log $log)" >&2
-      exit 3
-    fi
-    first=0
-    continue
+  result=""
+  if [ "$backend" = claude ]; then   # claude's own raw result of THIS attempt: the newest claude-<code>-<n>.json that did not exist before
+    result=$(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | LC_ALL=C sort) | sort -V | tail -n 1)
   fi
+  classify_attempt "$backend" "$rc" "$result" "$([ "$backend" = opencode ] && echo "$FAIL_LOG")"
+  blocked=0; [ "$CLASS" = quota ] && { [ "$NEVER" = 1 ] || [ "$attempt" -ge "$TOTAL" ]; } && blocked=1
+  if ! report_failure "$blocked"; then
+    echo "wfcoc code: cannot record the $CLASS failure of $provider/$model durably; not switching" >&2
+    exit 70
+  fi
+  case "$CLASS" in
+    quota)
+      if [ "$NEVER" = 1 ]; then
+        echo "wfcoc code: $provider/$model out of usage and this phase never downgrades; owner needed" >&2
+        exit 3
+      fi
+      first=0
+      continue ;;
+    transient) echo "wfcoc code: $provider/$model transient provider error (${REASON}): not exhaustion, no fallback; retry later" >&2 ;;
+    timeout) echo "wfcoc code: $provider/$model hit the time limit; the tree may be half written: reconcile before any retry, no fallback" >&2 ;;
+  esac
   exit "$rc"
 done <<< "$ORDER"
 echo "wfcoc code: every candidate is out of usage/rate limited" >&2

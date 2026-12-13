@@ -47,6 +47,115 @@ t_base_main_normalized() { [ "$(base S9-01 S9-01a b main)" = "origin/main" ]; }
 t_base_empty_is_origin_dev() { [ "$(base S9-01 S9-01a b)" = "origin/dev" ]; }
 t_base_pr_branch_kept() { [ "$(base S9-01 S9-01a b origin/cook2/S15-15e-contact-sweep)" = "origin/cook2/S15-15e-contact-sweep" ]; }
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# Model-recovery stage 1 (13/12/2026): the code writer must not read model prose in the phase log as a provider failure, must
+# not treat a time limit as exhaustion, and must report every failed invocation to the durable Jev state (existing Store events)
+# BEFORE the next candidate starts. A private copy of the wrapper runs against a fake phase.sh (no git, no verify, no model).
+F="$T/fake"; mkdir -p "$F/scripts/wfcoc" "$F/scripts/workflow-stable"
+cp "$WRAP" "$F/scripts/wfcoc/phase-wfcoc.sh"
+for f in router.py policy.json jev-cli.py jev; do ln -s "$SRC/scripts/wfcoc/$f" "$F/scripts/wfcoc/$f"; done
+cat > "$F/scripts/workflow-stable/phase.sh" <<'SH'
+#!/usr/bin/env bash
+W=.cook2/S9/S9-01
+if [ "${COOK2_IMPLEMENTER:-}" = claude ]; then log=$W/claude-$2.log; model=${COOK3_MODEL:-}; else log=$W/opencode-$2.log; model=${COOK2_OC_MODEL:-}; fi
+seen=0; [ -z "${WFC_JEV_STATE_DIR:-}" ] || seen=$(python3 -I -c 'import json,sys
+try: print(len(json.load(open(sys.argv[1]+"/state.json"))["events"]))
+except Exception: print(0)' "$WFC_JEV_STATE_DIR")
+n=$(( $(grep -c '^phase ' "$MARK" 2>/dev/null || echo 0) + 1 ))
+printf 'phase n=%s impl=%s model=%s resume=%s seen=%s\n' "$n" "${COOK2_IMPLEMENTER:-}" "$model" "${COOK2_RESUME_KIND:-none}" "$seen" >> "$MARK"
+if [ "$n" = 1 ]; then mode=${FAKE_P1:-ok}; else mode=${FAKE_P2:-ok}; fi
+case "$mode" in
+  # trusted evidence only: the wrapper's out-of-band record (opencode) or claude's own result file (claude); log prose is not
+  quota) echo "opencode error: You have hit your usage limit" >> "$log"; echo "Claude usage limit reached" >> "$log"
+         if [ "${COOK2_IMPLEMENTER:-}" = claude ]; then echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude usage limit reached"}' > "$W/claude-$2-$n.json"
+         else echo '{"provider":"x","kind":"quota","http_status":429}' > "$COOK2_OC_FAILURE_FILE"; fi; exit 1 ;;
+  spoof) echo "opencode error: You have hit your usage limit" >> "$log"; echo "429 Too Many Requests" >> "$log"; exit 1 ;;
+  prose_fail) printf '%s\n' "model: tightened the limiter" "the rate limit test and the usage limit test both failed; 429 Too Many Requests case" "verify: 3 tests failed" >> "$log"; exit 1 ;;
+  transient) echo "opencode error: 503 Service Unavailable: upstream overloaded" >> "$log"; echo "API Error: 503 Service Unavailable" >> "$log"
+             echo '{"provider":"x","kind":"transient","http_status":503}' > "$COOK2_OC_FAILURE_FILE"; exit 1 ;;
+  timeout_prose) printf '%s\n' "working on the usage limit and rate limit handling, 429 Too Many Requests" >> "$log"; exit 124 ;;
+esac
+exit 0
+SH
+chmod +x "$F/scripts/workflow-stable/phase.sh"
+MARK="$T/phase.mark"; export MARK
+mkjev() { rm -rf "$1"; mkdir -p "$1"; printf '{"schema_version":1,"mode":"%s","scopes":["model","code_model"]}\n' "${2:-active}" > "$1/config.json"; }
+ev_has() { python3 -I -c 'import json,sys
+s=json.load(open(sys.argv[1]+"/state.json")); p=[e["payload"] for e in s["events"].values()]
+sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2" 2>/dev/null; }
+run_phase() { rm -f "$MARK" .cook2/S9/S9-01/*.log .cook2/S9/S9-01/claude-*.json; COOK2_SPRINT=S9 bash "$F/scripts/wfcoc/phase-wfcoc.sh" S9-01 S9-01a b >/dev/null 2>&1; }
+calls() { grep -c '^phase ' "$MARK" 2>/dev/null || echo 0; }
+
+t_rec_phase_structured_quota_still_falls_back() {   # GUARD: a real quota stops the model; the next candidate continues the tree
+  FAKE_P1=quota run_phase; local rc=$?
+  [ $rc -eq 0 ] && [ "$(calls)" = 2 ] && grep -q 'n=1 impl=opencode model=deepseek-v4.1-flash' "$MARK" \
+    && grep -q 'n=2 impl=claude model=sonnet resume=continue' "$MARK"
+}
+t_rec_phase_logic_failure_with_limit_prose_does_not_switch() {   # verify/test failure of a rate-limiter task, last log lines mention limits
+  FAKE_P1=prose_fail run_phase; local rc=$?
+  [ $rc -eq 1 ] && [ "$(calls)" = 1 ]
+}
+t_rec_phase_timeout_with_limit_prose_does_not_switch() {   # a time limit never proves the provider unavailable
+  FAKE_P1=timeout_prose run_phase; local rc=$?
+  [ $rc -eq 124 ] && [ "$(calls)" = 1 ]
+}
+t_rec_phase_transient_5xx_does_not_switch_and_is_reported() {
+  mkjev "$T/pj1"
+  WFC_JEV_STATE_DIR="$T/pj1" FAKE_P1=transient run_phase; local rc=$?
+  [ $rc -eq 1 ] && [ "$(calls)" -le 2 ] && ! grep -q 'impl=claude' "$MARK" \
+    && ev_has "$T/pj1" 'any(x.get("failure_class") == "transient" and x.get("provider") == "opencode-go" and x.get("role") == "code" for x in p)'
+}
+t_rec_phase_enabled_quota_event_recorded_before_switch() {
+  mkjev "$T/pj2"
+  WFC_JEV_STATE_DIR="$T/pj2" FAKE_P1=quota run_phase; local rc=$?
+  [ $rc -eq 0 ] && grep -q 'n=2 impl=claude .* seen=1$' "$MARK" \
+    && ev_has "$T/pj2" 'len(p) == 1 and p[0].get("failure_class") == "quota" and p[0].get("provider") == "opencode-go" and p[0].get("model") == "deepseek-v4.1-flash" and p[0].get("role") == "code" and p[0].get("attempt") == 1' \
+    && ! grep -qE 'You have hit|Claude usage limit' "$T/pj2/state.json"
+}
+t_rec_phase_disabled_writes_no_state() {   # GUARD
+  mkjev "$T/pj3" off
+  WFC_JEV_STATE_DIR="$T/pj3" FAKE_P1=quota run_phase; local rc=$?
+  [ $rc -eq 0 ] && [ ! -e "$T/pj3/state.json" ]
+}
+t_rec_phase_opus_floor_quota_stops_and_is_reported() {   # fix round 2 = Opus, never downgrade: owner needed, no other model
+  mkjev "$T/pj4"; echo 2 > .cook2/S9/S9-01/fix-rounds-S9-01a
+  WFC_JEV_STATE_DIR="$T/pj4" FAKE_P1=quota run_phase; local rc=$?
+  rm -f .cook2/S9/S9-01/fix-rounds-S9-01a
+  [ $rc -eq 3 ] && [ "$(calls)" = 1 ] && grep -q 'impl=claude model=opus' "$MARK" \
+    && ev_has "$T/pj4" 'any(x.get("failure_class") == "quota" and x.get("model") == "opus" and x.get("never_downgrade") is True for x in p)'
+}
+t_rec_phase_user_pin_quota_stops_and_is_reported() {
+  mkjev "$T/pj5"
+  WFC_PROVIDER=claude WFC_MODEL=sonnet WFC_JEV_STATE_DIR="$T/pj5" FAKE_P1=quota run_phase; local rc=$?
+  [ $rc -eq 1 ] && [ "$(calls)" = 1 ] && ev_has "$T/pj5" 'any(x.get("failure_class") == "quota" and x.get("model") == "sonnet" for x in p)'
+}
+
+t_rec_phase_log_prose_without_a_record_is_not_quota() {   # "opencode error: ... usage limit" printed by the model is spoofable
+  mkjev "$T/pj6"
+  WFC_JEV_STATE_DIR="$T/pj6" FAKE_P1=spoof run_phase; local rc=$?
+  [ $rc -eq 1 ] && [ "$(calls)" = 1 ] && ev_has "$T/pj6" 'len(p) == 1 and p[0].get("failure_class") == "execution"'
+}
+t_rec_phase_report_failure_blocks_the_switch() {   # fail closed
+  mkjev "$T/pj7"; mkdir "$T/pj7/state.json"
+  WFC_JEV_STATE_DIR="$T/pj7" FAKE_P1=quota run_phase; local rc=$?
+  [ $rc -eq 70 ] && [ "$(calls)" = 1 ]
+}
+t_rec_phase_exhausted_primary_is_skipped() {
+  mkjev "$T/pj8"
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
+a.record(sys.argv[2], "pre", 1, {"provider":"opencode-go","backend":"opencode","model":"deepseek-v4.1-flash","role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/pj8" || return 1
+  WFC_JEV_STATE_DIR="$T/pj8" run_phase; local rc=$?
+  [ $rc -eq 0 ] && [ "$(calls)" = 1 ] && grep -q 'n=1 impl=claude model=sonnet' "$MARK"
+}
+t_rec_phase_all_unavailable_starts_nothing() {
+  mkjev "$T/pj9"
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
+for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet")),1):
+    a.record(sys.argv[2], "pre", i, {"provider":p,"backend":b,"model":m,"role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/pj9" || return 1
+  WFC_JEV_STATE_DIR="$T/pj9" run_phase; local rc=$?
+  [ $rc -eq 1 ] && [ ! -e "$MARK" ]
+}
+
 check t_ui_medium_deepseek
 check t_logic_high_sonnet
 check t_second_fix_round_opus
@@ -56,5 +165,18 @@ check t_base_dev_normalized
 check t_base_main_normalized
 check t_base_empty_is_origin_dev
 check t_base_pr_branch_kept
+
+check t_rec_phase_structured_quota_still_falls_back
+check t_rec_phase_logic_failure_with_limit_prose_does_not_switch
+check t_rec_phase_timeout_with_limit_prose_does_not_switch
+check t_rec_phase_transient_5xx_does_not_switch_and_is_reported
+check t_rec_phase_enabled_quota_event_recorded_before_switch
+check t_rec_phase_disabled_writes_no_state
+check t_rec_phase_opus_floor_quota_stops_and_is_reported
+check t_rec_phase_user_pin_quota_stops_and_is_reported
+check t_rec_phase_log_prose_without_a_record_is_not_quota
+check t_rec_phase_report_failure_blocks_the_switch
+check t_rec_phase_exhausted_primary_is_skipped
+check t_rec_phase_all_unavailable_starts_nothing
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

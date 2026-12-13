@@ -94,12 +94,16 @@ def main():
     p.add_argument("--started-at", type=float, required=True)
     p.add_argument("--attempt", type=int, required=True)
     p.add_argument("--exit-code", type=int, required=True)
-    p.add_argument("--quota", choices=("0", "1"), required=True)
+    p.add_argument("--quota", choices=("0", "1"), default="0")
+    p.add_argument("--failure-class", choices=("success", "quota", "transient", "timeout", "execution"))
     p.add_argument("--native-usage-log")
     args = p.parse_args()
     with open(args.log, encoding="utf-8", errors="replace") as stream:
         output = "".join(line for n, line in enumerate(stream) if n >= args.start_line)
-    failure = "quota" if args.quota == "1" else "success" if args.exit_code == 0 else "execution"
+    # The caller's classification (trusted evidence, see availability.py) wins; --quota stays for older callers. A time limit is
+    # its own class: it never proves exhaustion and its side effects are ambiguous.
+    failure = (args.failure_class or ("quota" if args.quota == "1" else "success" if args.exit_code == 0
+                                      else "timeout" if args.exit_code == 124 else "execution"))
     native_output = None
     if args.native_usage_log:
         with open(args.native_usage_log, encoding="utf-8") as stream:

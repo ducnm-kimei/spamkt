@@ -49,3 +49,15 @@ def selected(policy, opts, baseline, mode=None):
     if profile is None:
         raise ValueError("profile is not an eligible route for this stage")
     return record["profile_id"], profile
+
+
+def ordinary_routes(policy):
+    """(provider, model) of every ordinary route the policy itself names: enabled non-reserve Jev profiles plus the static role
+    defaults and fallbacks. A disabled or reserve-only profile is never in this set, so an availability skip cannot reach it."""
+    routes = {(p["provider"], p["model"]) for p in policy.get("jev_profiles", {}).values()
+              if p.get("enabled") and not p.get("reserve_only")}
+    for role in policy.get("roles", {}).values():
+        for entry in ([role] if "default" in role else list(role.values())):
+            routes.add(tuple(entry["default"]))
+            routes.update(tuple(f) for f in entry.get("fallback", []))
+    return routes

@@ -12,6 +12,7 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 T=${1:?usage: mark-done.sh <task> <gate sha>}; SHA=${2:?usage: mark-done.sh <task> <gate sha>}
 [[ "$T" =~ ^S[0-9]+-[0-9]+[a-z]?$ ]] || { echo "mark-done: bad task id '$T'" >&2; exit 2; }
+cook2_trial_forbid "mark-done.sh (done mark on dev)" "$T"
 main=$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
 mkdir -p "$main/.cook2/done"
 [ -s "$main/.cook2/done/$T" ] || echo "$SHA $(date -u +%FT%TZ)" > "$main/.cook2/done/$T"

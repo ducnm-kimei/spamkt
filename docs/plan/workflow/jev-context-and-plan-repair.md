@@ -1,6 +1,6 @@
 # Jev phase context, task wake-up and plan repair
 
-Status: settled implementation contract, not enabled behavior. Reference: `3006c985909f98189d3464620c742f6ea4064727`, 2026-12-12. This completes the context/lifecycle boundary in [final plan v1.2](jev-wfcoc-final-plan.md); use it with the [model catalog](jev-model-catalog.md) and [experiments](jev-wfcoc-token-experiment.md).
+Status: settled implementation contract; scoped runtime/lifecycle/content-repair code now exists in the uncommitted `feat/jev-controller-runtime` working tree, default off. Reference for the historical findings below: `3006c985909f98189d3464620c742f6ea4064727`, 2026-12-12. This completes the context/lifecycle boundary in [final plan v1.2](jev-wfcoc-final-plan.md); use it with the [model catalog](jev-model-catalog.md) and [experiments](jev-wfcoc-token-experiment.md). Current commands/capability boundaries: [runtime README](../../../scripts/wfcoc/jev/README.md). Bounded native OpenAI canaries passed actual SID resume/memory/disposal and two typed-case/park episodes; full live merge/task/sprint qualification remains unrun. The final paragraph records research-time status, not current implementation status.
 
 ## 1. Decision
 

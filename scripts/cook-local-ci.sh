@@ -57,6 +57,18 @@
 set -uo pipefail
 REF=${1:?usage: cook-local-ci.sh <PR number | git ref>}
 BASE_BRANCH=dev
+# Candidate-branch trial (scripts/workflow-stable/trial-gate.sh only): the comparison branch and an ISOLATED result directory under
+# <main>/.cook/trial-ci/. Unset = production, byte for byte: base dev, results in <main>/.cook/local-ci (the shared cache).
+# Both or neither: a feature base without the isolated directory would write feature-based evidence into the production cache,
+# and an isolated directory without the feature base would record dev-based evidence as a trial result.
+if [ -n "${COOK_CI_BASE_BRANCH:-}${COOK_CI_OUT:-}" ] && { [ -z "${COOK_CI_BASE_BRANCH:-}" ] || [ -z "${COOK_CI_OUT:-}" ]; }; then
+  echo "FAIL: COOK_CI_BASE_BRANCH and COOK_CI_OUT are set together (trial) or not at all"; exit 2
+fi
+if [ -n "${COOK_CI_BASE_BRANCH:-}" ]; then
+  [[ "$COOK_CI_BASE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$COOK_CI_BASE_BRANCH" != *..* && "$COOK_CI_BASE_BRANCH" != dev \
+     && "$COOK_CI_BASE_BRANCH" != main && "$COOK_CI_BASE_BRANCH" != cook2/* ]] || { echo "FAIL: COOK_CI_BASE_BRANCH is not a trial feature branch"; exit 2; }
+  BASE_BRANCH=$COOK_CI_BASE_BRANCH
+fi
 ROOT=$(git rev-parse --show-toplevel) || exit 2
 ROOT=$(git -C "$ROOT" worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') # main checkout
 cd "$ROOT" || exit 2
@@ -68,7 +80,13 @@ else
   SHA=$(git rev-parse --verify "$REF^{commit}") || exit 2
 fi
 SHORT=${SHA:0:7}
-OUT="$ROOT/.cook/local-ci"; mkdir -p "$OUT"
+OUT="$ROOT/.cook/local-ci"
+if [ -n "${COOK_CI_OUT:-}" ]; then
+  case "$COOK_CI_OUT" in "$ROOT"/.cook/trial-ci/*) ;; *) echo "FAIL: COOK_CI_OUT must be a directory below $ROOT/.cook/trial-ci/"; exit 2 ;; esac
+  case "$COOK_CI_OUT" in *..*) echo "FAIL: COOK_CI_OUT must not contain '..'"; exit 2 ;; esac
+  OUT=$COOK_CI_OUT
+fi
+mkdir -p "$OUT"
 LOG="$OUT/$SHA.log"
 
 # <json> [mode]: ok=true and, with a mode, a run that covered at least that mode. Results written before the

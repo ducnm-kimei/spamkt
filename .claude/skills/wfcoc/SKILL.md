@@ -7,8 +7,10 @@ description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek 
 
 > **Jev foundation (off mặc định):** receipt/state/context và đánh giá model task đã có trong `scripts/wfcoc/jev/`.
 > `make wfcoc-jev-test`, `wfcoc-jev-config`, `wfcoc-jev-status`; đọc `scripts/wfcoc/jev/README.md` và phụ lục mục 8.
-> Chỉ scope `model`/`code_model`; callback tự động và giữ/resume task session chưa triển khai. Không tự bật mode hoặc
-> bỏ luật handoff hiện tại. Router vẫn kiểm mọi lựa chọn và giữ model bắt buộc.
+> Có scope `model`/`code_model`, `planning_return`, `leader`, `phase`; runner chỉ takeover target
+> đã register, `flow=wfcoc`, mode active và đúng scope. Vòng đời native SID và sửa plan nguyên tử
+> đã nối; đọc README để biết ranh giới đã test thật/fixture. Không tự bật mode. Router giữ model bắt buộc.
+> Full merge/task/sprint E2E chưa được chứng minh; quyền publish demo không cấp quyền merge.
 
 wfcoc là biến thể của `workflow-stable`: **cùng** runner/leader/lane/cổng/merge, nhưng **khác ai làm vai nào và model nào**. Tài liệu chuẩn: `docs/plan/workflow/wfcoc.md`. Luật chung (bất biến, tenant-data, zalo-channel, definition-of-done, engineering-rules, `workflow-stable/SKILL.md`) vẫn thắng; skill này chỉ ghi phần khác.
 

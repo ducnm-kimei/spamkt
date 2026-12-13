@@ -1,0 +1,41 @@
+# Sourced runner callbacks; dormant without registered, explicitly active scopes.
+jev_runner_probe() {
+  # A registered trial without its Jev state is still the controller's (never the legacy coordinator's).
+  [ -f "$WT/.cook2/$TARGET/jev/state.json" ] || [ -f "$WT/.cook2/$TARGET/trial/config.json" ] \
+    || grep -qs '"mode": *"trial"' "$WT/.cook2/$TARGET/jev/publication-registration.json" || return 0
+  python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --probe > "$DIR/jev-status.json"
+}
+
+# The runner keeps its claim while Jev is halted (escalated case, vanished native worker): tell the owner ONCE per halt identity,
+# never per tick. The marker lives in the runner directory, so a restarted runner does not repeat it either.
+jev_attention() {
+  local line sig marker="$DIR/last-jev-attention"
+  line=$(python3 -I -c 'import json,sys
+a = json.load(open(sys.argv[1])).get("attention") or {}
+if a.get("id") and a.get("detail"): print(a["id"] + "\t" + " ".join(str(a["detail"]).split())[:400])' "$DIR/jev-status.json" 2>/dev/null) || return 0
+  [ -n "$line" ] || return 0
+  sig=${line%%$'\t'*}
+  [ "$(cat "$marker" 2>/dev/null)" = "$sig" ] && return 0
+  printf '%s' "$sig" > "$marker"
+  local text="cook2 $TARGET cần bạn: ${line#*$'\t'}. Xem .cook2/$TARGET/runner/runner.log và OWNER-REPORT.md"
+  if declare -F notify >/dev/null; then notify "$text"; else log "NOTIFY: $text"; fi
+}
+
+jev_runner_loop() {
+  local rc
+  JEV_OWNED=1
+  while :; do
+    python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --wait 10 > "$DIR/jev-status.json" 2>> "$DIR/runner.log"
+    rc=$?
+    jev_attention
+    case "$rc" in
+      0) JEV_OWNED=""; return 0 ;; # rollback drained, or initial planning batch needs its leader
+      20) close_lane done; exit 0 ;;
+      21) trial_complete ;; # a trial finished on its candidate branch: never close_lane done / a dev done
+      10) ;; # controller_wait is NOT legacy stopped; keep runner, claim and stack
+      *) log "Jev callback needs reconciliation (exit $rc); keeping ownership, no legacy duplicate" ;;
+    esac
+    sleep "$POLL"
+    wt_orphaned && { ORPHAN=1; exit 0; }
+  done
+}
