@@ -90,7 +90,7 @@ def _evidence_reference(root, directory, evidence, kind, text):
         return None
 
 
-def packet_case(root, directory, case, budget=EXCERPT_BUDGETS[0]):
+def packet_case(root, directory, case, budget=EXCERPT_BUDGETS[0], *, jobs=None):
     """Decision-focused copy of ``case`` for the coordinator packet (the durable case is never changed).
 
     Only a reviewed-publication receipt (spec/review/security markdown, risk JSON) is projected: its verbose prose is
@@ -106,12 +106,20 @@ def packet_case(root, directory, case, budget=EXCERPT_BUDGETS[0]):
     field = REVIEWED.get(kind) if isinstance(kind, str) else None
     if not field or not isinstance(receipt.get(field), str):
         return case
+    job_id = case.get('job_id')
+    job = (jobs or {}).get(job_id, {}) if isinstance(job_id, str) else {}
+    if (job.get('kind') != kind or evidence.get('job_id') != job_id
+            or not job.get('run_id') or evidence.get('run_id') != job['run_id']):
+        return case
     text = receipt[field]
     size = len(text.encode())
     if size <= budget:
         excerpt = text
     else:
-        trailer = [line for line in text.splitlines() if line.split(': ', 1)[0] in TRAILER_KEYS and ': ' in line]
+        lines = text.splitlines()
+        separators = [i for i, line in enumerate(lines) if line == '---']
+        final_block = lines[separators[-1] + 1:] if separators else []
+        trailer = [line for line in final_block if line.split(': ', 1)[0] in TRAILER_KEYS and ': ' in line]
         tail = '\n…\n' + '\n'.join(trailer) if trailer else '\n…'
         excerpt = _utf8_prefix(text, budget - len(tail.encode())) + tail
         if len(excerpt.encode()) > budget:
@@ -401,7 +409,7 @@ def wake(root, directory, wait=0):
         return {'goal': 'Resolve this task case only. Do not write product code or publish anything.',
                 'plan': {'target': target, 'plan_revision': view['manifest']['plan_revision'],
                          'phases': [{'id': p['id'], 'acceptance': p['acceptance']} for p in view['manifest']['phases']]},
-                'current_facts': {'case': packet_case(root, directory, case, budget), 'state_revision': view['revision'],
+                'current_facts': {'case': packet_case(root, directory, case, budget, jobs=view['jobs']), 'state_revision': view['revision'],
                                   'head_sha': head_sha, 'branch': branch,
                                   'state_reference': str((directory/'state.json').relative_to(root)),
                                   'active_plan': view.get('active_plan')},

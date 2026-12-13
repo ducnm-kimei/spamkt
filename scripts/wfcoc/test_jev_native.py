@@ -497,25 +497,30 @@ print(json.dumps({'type':'text','sessionID':sid,'part':{'text':'ok'}}))
                  'receipt': {'outcome': 'failed', 'reason': 'y'*500, 'review_markdown': 'not reviewer evidence'}}}
         self.assertEqual(packet_case(worktree, directory, other), other)        # not a reviewed-publication receipt
         self.assertIsNone(packet_case(worktree, directory, None))
-        projected = packet_case(worktree, directory, case)
+        jobs = controller.read()['jobs']
+        projected = packet_case(worktree, directory, case, jobs=jobs)
         self.assertEqual(case, controller.read()['case'])                       # never mutates its input
         self.assertIsNotNone(projected['evidence']['receipt']['review_markdown_projection']['reference'])
+        for field, value in (('kind', 'security'), ('job_id', 'DEMO-01a:security'), ('run_id', '0'*32)):
+            mismatched = json.loads(json.dumps(case))
+            mismatched['evidence']['receipt']['evidence'][field] = value
+            self.assertEqual(packet_case(worktree, directory, mismatched, jobs=jobs), mismatched)
         # A run id that is not a plain identifier never becomes a path, even if the target exists.
         escaped = json.loads(json.dumps(case))
         escaped['evidence']['receipt']['evidence']['run_id'] = '../../../../' + str(evidence_file.parent.relative_to(worktree))
-        self.assertIsNone(packet_case(worktree, directory, escaped)['evidence']['receipt']['review_markdown_projection']['reference'])
+        self.assertEqual(packet_case(worktree, directory, escaped, jobs=jobs), escaped)
         # A missing, altered or symlinked artifact is not referenced (the hash-checked durable state stays the source).
         evidence_file.write_text('tampered\n')
-        self.assertIsNone(packet_case(worktree, directory, case)['evidence']['receipt']['review_markdown_projection']['reference'])
+        self.assertIsNone(packet_case(worktree, directory, case, jobs=jobs)['evidence']['receipt']['review_markdown_projection']['reference'])
         evidence_file.unlink()
         target = self.root/'outside.md'
         target.write_text(receipt['review_markdown'] + '\n')
         evidence_file.symlink_to(target)
-        self.assertIsNone(packet_case(worktree, directory, case)['evidence']['receipt']['review_markdown_projection']['reference'])
+        self.assertIsNone(packet_case(worktree, directory, case, jobs=jobs)['evidence']['receipt']['review_markdown_projection']['reference'])
         # Short reviewer prose is forwarded whole, still with exact provenance.
         short = json.loads(json.dumps(case))
         short['evidence']['receipt']['review_markdown'] = '[code-review a1b2c3d]\nngắn'
-        view = packet_case(worktree, directory, short)['evidence']['receipt']['review_markdown_projection']
+        view = packet_case(worktree, directory, short, jobs=jobs)['evidence']['receipt']['review_markdown_projection']
         self.assertEqual((view['excerpt'], view['truncated']), ('[code-review a1b2c3d]\nngắn', False))
 
     def test_oversized_non_review_case_still_fails_closed_before_any_native_turn(self):
