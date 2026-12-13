@@ -1,9 +1,34 @@
 # Sourced runner callbacks; dormant without registered, explicitly active scopes.
+
+# The controller (and the jobs it supervises, which strip it again for every helper) is the only process that gets the
+# TypeSafe key: it is passed per command, never exported to this runner or to a model session.
+jev_key_file() {
+  local file="${TYPESAFE_API_KEY_FILE:-}"
+  [ -n "$file" ] || [ -n "${TYPESAFE_API_KEY:-}" ] || [ ! -r "$HOME/.config/spamkt/jev.env" ] || file="$HOME/.config/spamkt/jev.env"
+  printf '%s' "$file"
+}
+jev_controller() { TYPESAFE_API_KEY_FILE="$(jev_key_file)" python3 "$SRC/scripts/wfcoc/jev-runner.py" "$@"; }
+
+# Active Jev without a usable key would silently run on the deterministic fallback: stop and say so instead.
+jev_require_key() {
+  grep -qs '"mode": *"active"' "$WT/.cook2/$TARGET/jev/config.json" || return 0
+  TYPESAFE_API_KEY_FILE="$(jev_key_file)" python3 -I -c 'import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from jev.client import configured_key
+try:
+    configured_key()
+except ValueError as exc:
+    sys.exit("cook2: Jev is active but has no usable key (%s); set TYPESAFE_API_KEY_FILE or create "
+             "~/.config/spamkt/jev.env (mode 0600)" % exc)' "$SRC/scripts/wfcoc"
+}
+
 jev_runner_probe() {
   # A registered trial without its Jev state is still the controller's (never the legacy coordinator's).
   [ -f "$WT/.cook2/$TARGET/jev/state.json" ] || [ -f "$WT/.cook2/$TARGET/trial/config.json" ] \
     || grep -qs '"mode": *"trial"' "$WT/.cook2/$TARGET/jev/publication-registration.json" || return 0
-  python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --probe > "$DIR/jev-status.json"
+  jev_require_key || exit 1
+  jev_controller --root "$WT" --target "$TARGET" --probe > "$DIR/jev-status.json"
 }
 
 # The runner keeps its claim while Jev is halted (escalated case, vanished native worker): tell the owner ONCE per halt identity,
@@ -25,7 +50,7 @@ jev_runner_loop() {
   local rc
   JEV_OWNED=1
   while :; do
-    python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --wait 10 > "$DIR/jev-status.json" 2>> "$DIR/runner.log"
+    jev_controller --root "$WT" --target "$TARGET" --wait 10 > "$DIR/jev-status.json" 2>> "$DIR/runner.log"
     rc=$?
     jev_attention
     case "$rc" in

@@ -94,7 +94,7 @@ def _resolve_run(policy, opts, client_factory=None, clock=None):
                     or record.get("mode") != mode or record.get("profile_id") not in choices):
                 raise ValueError("invalid cached assessment")
         else:
-            request_id, response, failure = uuid.uuid4().hex, {}, None
+            request_id, response, failure, detail = uuid.uuid4().hex, {}, None, None
             try:
                 client = client_factory() if client_factory else Client(model=os.environ.get("WFC_JEV_MODEL", "jev-latest"))
                 response = client.choose({"task": brief, "stage": role, "complexity": opts.get("complexity"),
@@ -105,12 +105,12 @@ def _resolve_run(policy, opts, client_factory=None, clock=None):
                                          "Do not always choose the cheapest model. Abstain if evidence is insufficient.")
                 failure = None if response.get("choice") in choices else (
                     "abstain" if response.get("choice") == "ABSTAIN" else "invalid")
-            except JevError:
-                failure = "unavailable"
+            except JevError as exc:
+                failure, detail = "unavailable", str(exc)  # static client messages; never key or response content
             ledger.record_request(directory, "model_assessment", request_id, now, task_id=task, stage=role,
                                   scope_hash=scope_hash, mode=mode, choice=response.get("choice"),
                                   model=response.get("model"), usage=response.get("usage"),
-                                  failure_class=failure, response=response or None)
+                                  failure_class=failure, reason=detail, response=response or None)
             if failure:
                 # A failure is cached only as a negative entry, never as a usable assessment.
                 ledger.remember_negative(directory, identity, failure, request_id, now)
