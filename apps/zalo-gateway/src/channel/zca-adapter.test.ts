@@ -170,6 +170,7 @@ function setup(
     getOwnId: vi.fn(() => 'adapter-self'),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({})),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
@@ -484,6 +485,74 @@ describe('zca adapter sends', () => {
     await s.channel.start(account);
     await expect(s.channel.send(command())).resolves.toMatchObject({ error: 'not_connected' });
     expect(s.ingress.sendStarted).not.toHaveBeenCalled();
+  });
+});
+
+describe('zca adapter findUser (S11-01a)', () => {
+  const PHONE = '+84901234567';
+  const scope = { tenantId: TENANT, channelAccountId: ACCOUNT };
+  const look = async (s: ReturnType<typeof setup>, phone = PHONE) => {
+    const result = s.channel.findUser(phone);
+    await s.advance(10_000);
+    return result;
+  };
+  const apiError = () =>
+    Object.assign(new Error(`no account for ${PHONE}`), { name: 'ZcaApiError' });
+
+  it('maps a found user, scoped to the account', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.findUser.mockResolvedValueOnce({ uid: 'u-1', globalId: 'G-1' });
+    await expect(look(s)).resolves.toEqual({
+      status: 'found',
+      ...scope,
+      uid: 'u-1',
+      globalId: 'G-1',
+    });
+    expect(s.api.findUser).toHaveBeenCalledExactlyOnceWith('84901234567');
+  });
+
+  it('keeps a found user whose globalId is malformed, with a null globalId', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.findUser.mockResolvedValueOnce({ uid: 'u-1', globalId: 'bad id' });
+    await expect(look(s)).resolves.toMatchObject({ status: 'found', uid: 'u-1', globalId: null });
+  });
+
+  it('maps an empty answer to not_found', async () => {
+    const s = setup();
+    await s.connect();
+    await expect(look(s)).resolves.toEqual({ status: 'not_found', ...scope });
+  });
+
+  it('maps a Zalo API error to blocked and any other failure to failed, without text', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.findUser.mockRejectedValueOnce(apiError());
+    const blocked = await look(s);
+    expect(blocked).toEqual({ status: 'blocked', ...scope });
+    s.api.findUser.mockRejectedValueOnce(new TypeError(`fetch failed ${PHONE}`));
+    const failed = await look(s);
+    expect(failed).toEqual({ status: 'failed', ...scope });
+    expect(JSON.stringify([blocked, failed])).not.toContain('901234567');
+  });
+
+  it('is not_connected before the session is confirmed and after a close, never calling the SDK', async () => {
+    const s = setup();
+    await s.channel.start(account);
+    await expect(look(s)).resolves.toEqual({ status: 'not_connected', ...scope });
+    await s.connect();
+    s.listener.emit('closed', 1006);
+    await flush();
+    await expect(look(s)).resolves.toEqual({ status: 'not_connected', ...scope });
+    expect(s.api.findUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses a phone that is not VN E.164 as failed, never calling the SDK', async () => {
+    const s = setup();
+    await s.connect();
+    await expect(look(s, '0901234567')).resolves.toEqual({ status: 'failed', ...scope });
+    expect(s.api.findUser).not.toHaveBeenCalled();
   });
 });
 

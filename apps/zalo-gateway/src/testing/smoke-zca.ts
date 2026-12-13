@@ -24,6 +24,9 @@
 //   synthetic numbers only) as `{ changed_profiles: { [uid]: { userId: uid, ...entry } } }`; no file
 //   or no entry: `{ changed_profiles: {} }` (a stranger Zalo does not show). A file with
 //   `"__fail": true` makes every call throw `fake_failure`.
+// • `findUser(phone)` reads `lookup-<digits>.json` (the local digits, no `+`): an identity payload
+//   (`{ uid, globalId? }`) is returned as is, `{ "refused": true }` throws a `ZcaApiError` (Zalo's
+//   API error), a missing file answers `{}` (nobody has that phone).
 import { EventEmitter } from 'node:events';
 import {
   appendFileSync,
@@ -204,6 +207,24 @@ export function smokeUserInfo(dir: string, uid: string): unknown {
   return { changed_profiles: { [uid]: { ...entry, userId: uid } } };
 }
 
+/** The fake `findUser` answer of `dir`/lookup-<phoneNumber>.json (see the header). */
+export function smokeFindUser(dir: string, phoneNumber: string): unknown {
+  const digits = phoneNumber.replace(/\D/g, '');
+  let file: unknown;
+  try {
+    file = JSON.parse(readFileSync(join(dir, `lookup-${digits}.json`), 'utf8'));
+  } catch {
+    return {}; // no file (or unreadable): nobody has this phone
+  }
+  if (typeof file !== 'object' || file === null || Array.isArray(file)) return {};
+  if ((file as { refused?: unknown }).refused === true) {
+    const error = new Error('fake_lookup_refused');
+    error.name = 'ZcaApiError'; // by name only, as the port reads it (never the SDK class)
+    throw error;
+  }
+  return file;
+}
+
 /** The SDK factory for runChild's `sdk` override, over one account's control directory. */
 export function smokeSdk(dir: string, report: SmokeReport = () => undefined): ZcaSdkFactory {
   mkdirSync(dir, { recursive: true });
@@ -224,6 +245,7 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         return { message: { msgId } };
       },
       getUserInfo: async (uid) => smokeUserInfo(dir, uid),
+      findUser: async (phone) => smokeFindUser(dir, phone),
       getAllFriends: async (count = 200, page = 1) =>
         SMOKE_FRIENDS.slice((page - 1) * count, page * count),
       getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),

@@ -36,6 +36,7 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     getOwnId: vi.fn(() => 'port-self'),
     sendMessage: vi.fn(async () => ({ message: { msgId: 7_000_000_001 } })),
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({})),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
@@ -622,6 +623,71 @@ describe('ZcaPort getUserInfo (S15-09)', () => {
     expect(err).toBeInstanceOf(ZcaPortError);
     expect((err as ZcaPortError).code).toBe('profile_failed');
     expect(String((err as Error).message)).not.toContain('0912345678');
+  });
+});
+
+describe('ZcaPort findUser (S11-01a)', () => {
+  const PHONE = '+84901234567';
+  const connected = async () => {
+    const s = await started();
+    s.listener.emit('connected');
+    return s;
+  };
+  const apiError = () => {
+    const err = new Error(`no account for ${PHONE} / 84901234567`);
+    err.name = 'ZcaApiError';
+    return err;
+  };
+
+  it('looks the local digits up once and returns uid and globalId', async () => {
+    const { port, api } = await connected();
+    vi.mocked(api.findUser).mockResolvedValueOnce({ uid: '1', globalId: 'G' });
+    expect(await port.findUser(PHONE)).toEqual({ uid: '1', globalId: 'G' });
+    expect(api.findUser).toHaveBeenCalledOnce();
+    expect(api.findUser).toHaveBeenCalledWith('84901234567');
+  });
+
+  it('keeps a found uid without a usable globalId as null globalId', async () => {
+    const { port, api } = await connected();
+    vi.mocked(api.findUser).mockResolvedValueOnce({ uid: '1', globalId: '' });
+    expect(await port.findUser(PHONE)).toEqual({ uid: '1', globalId: null });
+    vi.mocked(api.findUser).mockResolvedValueOnce({ uid: '2' });
+    expect(await port.findUser(PHONE)).toEqual({ uid: '2', globalId: null });
+  });
+
+  it('answers null for an empty uid or an empty answer', async () => {
+    const { port, api } = await connected();
+    for (const answer of [{ uid: '' }, {}, null, { uid: 5 }]) {
+      vi.mocked(api.findUser).mockResolvedValueOnce(answer);
+      expect(await port.findUser(PHONE)).toBeNull();
+    }
+  });
+
+  it('maps a ZcaApiError to lookup_refused without the SDK text or the phone', async () => {
+    const { port, api } = await connected();
+    vi.mocked(api.findUser).mockRejectedValueOnce(apiError());
+    const err = await port.findUser(PHONE).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ZcaPortError);
+    expect((err as ZcaPortError).code).toBe('lookup_refused');
+    expect(String((err as Error).message)).not.toMatch(/\d{6}/);
+  });
+
+  it('maps any other failure to lookup_failed', async () => {
+    const { port, api } = await connected();
+    vi.mocked(api.findUser).mockRejectedValueOnce(new TypeError(`fetch failed ${PHONE}`));
+    expect(await codeOf(port.findUser(PHONE))).toBe('lookup_failed');
+  });
+
+  it('is not_connected before login, before connect and after a close, never calling the SDK', async () => {
+    const fresh = setup();
+    expect(await codeOf(fresh.port.findUser(PHONE))).toBe('not_connected');
+    const { port, listener, api } = await started();
+    expect(await codeOf(port.findUser(PHONE))).toBe('not_connected');
+    listener.emit('connected');
+    listener.emit('closed', 1006);
+    expect(await codeOf(port.findUser(PHONE))).toBe('not_connected');
+    expect(api.findUser).not.toHaveBeenCalled();
+    expect(fresh.api.findUser).not.toHaveBeenCalled();
   });
 });
 

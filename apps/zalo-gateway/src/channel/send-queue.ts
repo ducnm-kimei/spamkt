@@ -8,6 +8,7 @@ import {
   sendResultSchema,
   type AccountScope,
   type MessagingChannel,
+  type PhoneLookupResult,
   type SendCommand,
   type SendErrorCode,
   type SendResult,
@@ -93,8 +94,13 @@ export class AccountScopeError extends Error {
 }
 
 /** `send` here is the queued one; the channel's own `send` stays inside this module. */
-export interface QueuedChannel<U> extends MessagingChannel {
-  /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
+export interface QueuedChannel<
+  U extends PhoneLookupResult = PhoneLookupResult,
+> extends MessagingChannel {
+  /**
+   * Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. The
+   * channel's own `findUser` is this lookup with a refusal turned into a result (never a throw).
+   */
   lookup(phone: string): Promise<U>;
   /**
    * Rate-limited `getProfile(uid)` on the same serial lane: its own hourly window (`profiles`) and
@@ -172,7 +178,7 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 };
 
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
-export function createQueuedChannel<U>(
+export function createQueuedChannel<U extends PhoneLookupResult>(
   create: () => MessagingChannel & UserLookup<U> & ProfileSource,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
@@ -450,6 +456,30 @@ export function createQueuedChannel<U>(
       });
     });
 
+  // Lookup refusals as results (nothing reached Zalo except a timeout); the scope is the bound one.
+  const REFUSAL: Record<
+    LookupRejectedError['code'],
+    Exclude<PhoneLookupResult['status'], 'found'>
+  > = {
+    rate_limited: 'rate_limited',
+    quota_unavailable: 'rate_limited',
+    closed: 'not_connected',
+    not_connected: 'not_connected',
+    stalled: 'failed',
+    timeout: 'failed',
+    failed: 'failed',
+  };
+  const findUser = async (phone: string): Promise<PhoneLookupResult> => {
+    try {
+      return await lookup(phone);
+    } catch (err) {
+      const scope = account ?? binding;
+      if (!(err instanceof LookupRejectedError) || !scope) throw err; // never started: no scope
+      const { tenantId, channelAccountId } = scope;
+      return { status: REFUSAL[err.code], tenantId, channelAccountId };
+    }
+  };
+
   return {
     kind: inner.kind,
     start: async (scope) => {
@@ -488,6 +518,7 @@ export function createQueuedChannel<U>(
     downloadMedia: (ref, opts) => inner.downloadMedia(ref, opts),
     status: () => inner.status(),
     send,
+    findUser,
     lookup,
     profile,
     quota: () => windows.snapshot(),

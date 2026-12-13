@@ -143,4 +143,25 @@ describe('smokeSdk', () => {
     writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ __fail: true }));
     await expect(api.getUserInfo('91')).rejects.toThrow('fake_failure');
   });
+
+  it('answers findUser from lookup-<digits>.json (S11-01a): found, refused, missing', async () => {
+    const dir = fresh();
+    const api = await smokeSdk(dir)(SDK_OPTIONS).login(OWN);
+    // No file: nobody has this phone.
+    await expect(api.findUser('84901234567')).resolves.toEqual({});
+    writeFileSync(
+      join(dir, 'lookup-84901234567.json'),
+      JSON.stringify({ uid: '9100', globalId: 'G9100' }),
+    );
+    await expect(api.findUser('84901234567')).resolves.toEqual({ uid: '9100', globalId: 'G9100' });
+    writeFileSync(join(dir, 'lookup-84901234568.json'), JSON.stringify({ refused: true }));
+    const refused = await api.findUser('84901234568').catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).name).toBe('ZcaApiError');
+    expect((refused as Error).message).not.toContain('84901234568');
+    writeFileSync(join(dir, 'lookup-84901234569.json'), '[1]');
+    await expect(api.findUser('84901234569')).resolves.toEqual({});
+    writeFileSync(join(dir, 'lookup-84901234570.json'), 'not json');
+    await expect(api.findUser('84901234570')).resolves.toEqual({});
+  });
 });

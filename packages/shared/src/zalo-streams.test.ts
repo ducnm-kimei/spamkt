@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { zaloGlobalIdSchema } from './messaging.ts';
 import {
   zaloCoreAttemptsKey,
   ZALO_CORE_DEAD_LETTER_STREAM,
@@ -118,6 +119,12 @@ describe('profile request/reply contract', () => {
       { status: 'found', phone: null, globalId: 'bad id' },
     ])
       expect(zaloProfileReplySchema.safeParse(value).success).toBe(false);
+  });
+  it('shares the globalId validator with the phone lookup contract', () => {
+    for (const globalId of ['G_1-x', 'a'.repeat(128)])
+      expect(zaloGlobalIdSchema.safeParse(globalId).success).toBe(true);
+    for (const globalId of ['', 'bad id', 'a'.repeat(129), null])
+      expect(zaloGlobalIdSchema.safeParse(globalId).success).toBe(false);
   });
 });
 

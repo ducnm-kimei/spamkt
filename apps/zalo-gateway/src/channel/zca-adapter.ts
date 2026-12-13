@@ -15,15 +15,20 @@
 // • Contacts (S15-15c) and one group's history (S15-15d) share one job slot (`busy`); the history
 //   goes through the Ingress like `old_messages` (raw first, delivery `history`, no push).
 import {
+  lookupPhoneSchema,
+  phoneLookupResultSchema,
   sendCommandSchema,
   sessionStatusSchema,
   toUtcInstant,
+  zaloGlobalIdSchema,
   type AccountScope,
   type InboundEventListener,
   type MediaDownload,
   type MediaDownloadOptions,
   type MediaRef,
   type MessagingChannel,
+  type PhoneLookupResult,
+  type PhoneLookupStatus,
   type SendCommand,
   type SendResult,
   type SessionStatus,
@@ -93,7 +98,7 @@ export interface ZcaChannelOptions {
   mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
 }
 
-export type ZcaChannel = QueuedChannel<never> & {
+export type ZcaChannel = QueuedChannel<PhoneLookupResult> & {
   contacts(): Promise<ContactSnapshot>;
   pullGroupHistory(groupId: string): Promise<number>;
 };
@@ -132,7 +137,7 @@ export function createZcaChannel(
   };
 }
 
-class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
+class ZcaAdapter implements MessagingChannel, UserLookup<PhoneLookupResult>, ProfileSource {
   readonly kind = 'zalo_personal' as const;
   readonly #o: ZcaChannelOptions;
   readonly #deps: SendQueueDeps;
@@ -227,7 +232,37 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   status(): SessionStatus | null {
     return this.#final ?? this.#lifecycle?.current() ?? null;
   }
-  findUser = () => Promise.reject(new ZcaPortError('unsupported'));
+  /** zca `findUser`, only on a live session; runs inside the queue's lookup lane. Never throws once started. */
+  async findUser(phone: string): Promise<PhoneLookupResult> {
+    const account = this.#account;
+    if (!account) throw new ZcaPortError('not_connected');
+    const scope = { tenantId: account.tenantId, channelAccountId: account.channelAccountId };
+    const result = (status: Exclude<PhoneLookupStatus, 'found'>) =>
+      phoneLookupResultSchema.parse({ status, ...scope });
+    if (!lookupPhoneSchema.safeParse(phone).success) return result('failed');
+    if (!this.#live()) return result('not_connected');
+    try {
+      const found = await this.#port.findUser(phone);
+      return found
+        ? phoneLookupResultSchema.parse({
+            status: 'found',
+            ...scope,
+            uid: found.uid,
+            // a malformed globalId only costs the cross-account match, never the found user
+            globalId: zaloGlobalIdSchema.safeParse(found.globalId).success ? found.globalId : null,
+          })
+        : result('not_found');
+    } catch (err) {
+      const code = err instanceof ZcaPortError ? err.code : null;
+      return result(
+        code === 'not_connected'
+          ? 'not_connected'
+          : code === 'lookup_refused'
+            ? 'blocked'
+            : 'failed',
+      );
+    }
+  }
   /** zca `getUserInfo` (S15-09), only on a live session; runs inside the queue's profile lane. */
   async getProfile(uid: string): Promise<ZaloProfile | null> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
