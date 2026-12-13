@@ -60,6 +60,16 @@ def prepare(root, directory, task, bundle):
             'plan_ref': {'path': str(file.relative_to(root)), 'sha256': digest(file.read_bytes())}}
 
 
+PLAN_REPAIRS = 2      # draft check -> revise rounds inside the plan job before the independent plan_check
+
+
+def check_request(brief, prepared, plan_sha256):
+    return ('Independently check this task plan and all referenced prompts against the commissioned brief/current '
+            'source, CLAUDE.md and required tests/review/gates. Return {"verdict":"approve|reject","findings":[],'
+            '"plan_sha256":"' + plan_sha256 + '"}; findings lists only problems that must change (no nits).\n'
+            + json.dumps({'brief': brief, 'plan': prepared}))
+
+
 DECISION_FLOOR = 50   # below this confidence (or with no invariant-safe option) a question still escalates
 
 
@@ -160,26 +170,49 @@ def execute(executor, state, job, run, env):
                                                      'sha256': digest((run/'brainstorm.json').read_bytes())}}
     if kind == 'plan':
         analysis = state['jobs'][task['id']+':brainstorm']['receipt']['analysis_ref']
-        result = model(executor, 'plan',
-            'Produce a complete executable task plan under the existing workflow contract. '
+        request = ('Produce a complete executable task plan under the existing workflow contract. '
             'Read scripts/wfcoc/jev/manifest.py. Return {"manifest":{...},"contents":{"plan.md":"full plan",'
             '"prompt-'+task['id']+'a.md":"full operative instructions"}}. Phase prompt paths name those '
             'content keys, sha256 is SHA-256 of exact UTF-8 text. No code edits. Requirements hash must be '
             +task['brief']['sha256']+'. execution_authorized=false; plan_revision=1; kind=task; target='+task['id']
             +'. Include tests, source anchors, required skills, acceptance, dependencies, risk floors. The brainstorm '
-            'decided_questions are settled decisions: follow the chosen answers and record owner follow-ups in plan.md.\n'
-            +json.dumps({'commission': task, 'brief': brief, 'brainstorm': read_json(reference(executor.root, analysis))}),
-            run, env, task['complexity'], task['risk'], assessment)
-        return {'outcome': 'success', **prepare(executor.root, executor.directory, task, result)}
+            'decided_questions are settled decisions: follow the chosen answers and record owner follow-ups in plan.md. '
+            'Per-PR verification is the light verify.sh only (gen, fmt, lint, plus migrate on schema changes); heavy '
+            'tests, make up, smoke and E2E belong to the task/sprint gates, never to a phase acceptance.\n'
+            +json.dumps({'commission': task, 'brief': brief, 'brainstorm': read_json(reference(executor.root, analysis))}))
+        result = model(executor, 'plan', request, run, env, task['complexity'], task['risk'], assessment)
+        prepared = prepare(executor.root, executor.directory, task, result)
+        # Plan repair loop (owner decision 14/12/2026, like the legacy plan review -> fix): a draft check finds what the
+        # independent plan_check would reject and the planner revises, at most PLAN_REPAIRS times. plan_check stays the
+        # independent final word; a plan still rejected here goes to it unchanged and escalates there.
+        for round_ in range(1, PLAN_REPAIRS + 1):
+            try:
+                check = model(executor, 'review', check_request(brief, read_json(reference(executor.root,
+                              prepared['plan_ref'])), prepared['plan_sha256']), run, env, task['complexity'], task['risk'],
+                              name='draft-check%d' % round_)
+            except (ValueError, KeyError, TypeError):
+                break
+            findings = check.get('findings') if isinstance(check.get('findings'), list) else None
+            if check.get('verdict') == 'approve' and findings == []:
+                break
+            write_json(run/('draft-findings%d.json' % round_), {'verdict': check.get('verdict'), 'findings': findings})
+            try:   # a broken revision keeps the last valid plan: plan_check still decides on it
+                revised = model(executor, 'plan', request + '\nRevise your previous plan so that every finding below is '
+                                'resolved (keep everything else). Previous plan and findings:\n' + json.dumps(
+                                    {'previous': result, 'findings': findings}, ensure_ascii=False),
+                                run, env, task['complexity'], task['risk'], assessment, name='replan%d' % round_)
+                prepared, result = prepare(executor.root, executor.directory, task, revised), revised
+            except (ValueError, KeyError, TypeError):
+                break
+        # The last revision is not draft-checked again: the independent plan_check is its check.
+        return {'outcome': 'success', **prepared}
     planned = state['jobs'][task['id']+':plan']['receipt']
     prepared = read_json(reference(executor.root, planned['plan_ref']))
     if policy_hash(prepared) != planned['plan_sha256']:
         raise ValueError('prepared plan content hash mismatch')
     if kind == 'plan_check':
-        result = model(executor, 'review', 'Independently check this task plan and all referenced prompts '
-            'against the commissioned brief/current source, CLAUDE.md and required tests/review/gates. '
-            'Return {"verdict":"approve|reject","findings":[],"plan_sha256":"'+planned['plan_sha256']+'"}.\n'
-            +json.dumps({'brief': brief, 'plan': prepared}), run, env, task['complexity'], task['risk'])
+        result = model(executor, 'review', check_request(brief, prepared, planned['plan_sha256']), run, env,
+                       task['complexity'], task['risk'])
         if result.get('verdict') != 'approve' or result.get('findings') != [] or result.get('plan_sha256') != planned['plan_sha256']:
             raise ValueError('independent plan content check rejected candidate')
         return {'outcome': 'success', **result}
