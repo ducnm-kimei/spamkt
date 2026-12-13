@@ -139,7 +139,10 @@ def main():
         elif args.command == "register":
             emit(controller.register(read_json(args.manifest)))
         elif args.command == "authorize":
-            emit(controller.authorize(args.plan_hash))
+            view = controller.authorize(args.plan_hash)
+            if view['manifest']['kind'] == 'task':   # the leader's authorization of a stand-alone task plan (14/12/2026)
+                production.record_approved(controller.root, view['manifest']['target'], view['manifest_hash'])
+            emit(view)
         elif args.command == "patch":
             from jev.repair import publish
             from jev.semantic import check_patch

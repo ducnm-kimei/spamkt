@@ -291,7 +291,8 @@ class Runner:
         reason = next((c.get('reason') for c in view.get('cases', []) if c.get('id') == case_id), None) or detail
         config = self.directory/'config.json'
         cfg = read_json(config) if config.exists() else {'schema_version': 1, 'scopes': []}
-        if not (cfg.get('handed_back') or {}).get('at'):
+        prior = cfg.get('handed_back') or {}
+        if not prior.get('at') or prior.get('case_id') != case_id or cfg.get('mode') != 'off':
             write_json(config, {**cfg, 'mode': 'off', 'handed_back': {'case_id': case_id, 'at': time.time(),
                                                                        'reason': reason, 'detail': detail}})
         if any(j['status'] in ('starting', 'running') for j in view['jobs'].values()):

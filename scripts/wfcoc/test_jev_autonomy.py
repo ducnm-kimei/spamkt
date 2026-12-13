@@ -114,6 +114,14 @@ class AutoGrant(Base):
         self.assertIsNone(production.ensure_auto_grant(self.root, self.directory, self.register()))
         self.assertIsNone(production.registered(self.directory))
 
+    def test_concurrent_lanes_never_lose_an_approval(self):
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); from jev import production; "
+                  "[production.record_approved(sys.argv[2], 'S9-%02d' % int(sys.argv[3]), '%064x' % i) for i in range(40)]")
+        procs = [subprocess.Popen([sys.executable, "-c", script, str(HERE), str(self.root), str(n)]) for n in range(4)]
+        self.assertEqual([p.wait() for p in procs], [0] * 4)
+        data = json.loads(production.approved_file(self.root).read_text())
+        self.assertEqual({k: len(v) for k, v in data.items()}, {"S9-%02d" % n: 40 for n in range(4)})
+
     def test_a_manifest_not_recorded_by_trusted_code_gets_no_grant(self):
         state = self.register()
         forged = {**state, "manifest_hash": "e" * 64}   # e.g. .cook2 state edited by hand or by a model
@@ -299,6 +307,12 @@ class Commission(Base):
         done = self.cli("commission", "--tasks", "S9-02", "--footprint", "S9-02=apps/api/db/")
         self.assertIn("S9-02 needs S9-01", done.stderr)
         self.assertFalse((self.sprint / "state.json").exists())
+
+    def test_a_commissioned_sprint_cannot_be_commissioned_again(self):
+        self.assertEqual(self.cli("commission", "--footprint", "S9-01=a/", "--footprint", "S9-02=b/").returncode, 0)
+        again = self.cli("commission", "--tasks", "S9-01", "--footprint", "S9-01=a/")
+        self.assertIn("already commissioned", again.stderr)
+        self.assertFalse((self.sprint / "hold-sprint-gate").exists())
 
     def test_authorization_waits_for_every_plan_check(self):
         self.cli("commission", "--tasks", "S9-01", "--footprint", "S9-01=apps/zalo-gateway/")

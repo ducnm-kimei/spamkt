@@ -65,7 +65,7 @@ def commission(root, sprint, tasks, footprint, max_lanes):
     if any(rows[t]['status'] != 'todo' for t in chosen):
         raise ValueError('only todo tasks can be commissioned: ' + ', '.join(t for t in chosen if rows[t]['status'] != 'todo'))
     blocked = ['%s needs %s' % (t, d) for t in chosen for d in rows[t]['depends']
-               if d in rows and d not in chosen and rows[d]['status'] != 'done']
+               if d in rows and d not in chosen and not rows[d]['status'].startswith('done')]
     if blocked:
         raise ValueError('a commissioned task depends on an open task of this sprint that is not commissioned: '
                          + '; '.join(blocked))
@@ -91,6 +91,8 @@ def commission(root, sprint, tasks, footprint, max_lanes):
                                      % (time.strftime('%Y-%m-%d'), sprint, ', '.join(chosen)),
                 'requirements_hash': digest(source.read_bytes()), 'tasks': entries}
     hold = directory / HOLD   # written BEFORE registration: a crash in between must never leave the gate unheld
+    if (directory / 'state.json').exists():
+        raise ValueError('sprint %s is already commissioned to Jev' % sprint)
     if set(chosen) != set(open_tasks):
         hold.write_text('partial commission: %s of %s\n' % (', '.join(chosen), ', '.join(open_tasks)))
     view = Controller(root, directory).register(manifest)

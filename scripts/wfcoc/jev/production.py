@@ -221,8 +221,10 @@ def repository_of(root):
 
 
 def approved_file(root):
-    """Approved manifest hashes live in the repository's git common dir (read-only to the sandboxed writer, never part of a
-    worktree or a commit). None outside a git checkout."""
+    """Approved manifest hashes live in the repository's git common dir: never part of a worktree, a commit or the .cook2
+    state a model edits. This makes forging approval deliberate rather than a side effect of editing state; it is NOT a
+    boundary against a same-uid process (cf. jobs.py) - the merge gate taken from origin/dev stays the real one.
+    None outside a git checkout."""
     out = subprocess.run(['git', '-C', str(root), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
                          capture_output=True, text=True, env=scrubbed_env())
     return Path(out.stdout.strip()) / 'spamkt-jev' / 'approved.json' if out.returncode == 0 and out.stdout.strip() else None
@@ -232,14 +234,18 @@ def record_approved(root, target, manifest_hash):
     """Trusted registration (lane inheritance from an authorized sprint, an independently checked plan repair) records the
     exact manifest hash outside the worktree; an automatic grant is only ever issued for a recorded hash, so editing
     .cook2 state cannot mint publication rights."""
+    import fcntl
     file = approved_file(root)
     if file is None:
         return
-    data = read_json(file) if file.exists() else {}
-    hashes = data.setdefault(target, [])
-    if manifest_hash not in hashes:
-        hashes.append(manifest_hash)
-        write_json(file, data)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with open(file.parent/'approved.lock', 'a') as lock:   # lanes spawn concurrently: serialize read-modify-write
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = read_json(file) if file.exists() else {}
+        hashes = data.setdefault(target, [])
+        if manifest_hash not in hashes:
+            hashes.append(manifest_hash)
+            write_json(file, data)
 
 
 def approved(root, target, manifest_hash):
