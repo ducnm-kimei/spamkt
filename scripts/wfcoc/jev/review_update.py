@@ -153,19 +153,26 @@ def ship(executor, state, phase, run, grant_file, update):
         raise Conflict('review update remote differs from the exact previous PR head')
     if head == old['head_sha'] and not facts['dirty']:
         raise Conflict('review update requires changed code and a new reviewed head')
-    intent = history.intent('update', run.name, case_id=update['case_id'], pr=old['pr'],
-                            from_head=old['head_sha'], paths=paths, **bound)
     if facts['dirty']:
-        tools.git('add', '--', *paths)
+        dirty, staged = pub._status(tools)
+        if staged or not dirty or not set(dirty) <= set(paths):
+            raise Conflict('review update worktree changed before staging')
+        tools.git('--literal-pathspecs', 'add', '-A', '--', *dirty)
         tools.git('commit', '-q', '-m', 'fix: address accepted review findings for ' + phase['id'])
     final = pub.inspect_worktree(tools, grant, phase, write)
     head = final['head']
-    if (final['dirty'] or final['paths'] != paths or head == old['head_sha']
+    if (final['dirty'] or not set(final['paths']) <= set(paths) or head == old['head_sha']
             or not tools.is_ancestor(old['head_sha'], head)):
         raise Conflict('review update commit evidence is ambiguous; reconcile')
-    history.append(id=intent, stage='prepared', effect='update', head_sha=head, paths=paths)
+    paths = final['paths']
     # Re-read the exact old PR immediately before push; a concurrent remote change is never forced away.
+    _, _, current_binding = authority(executor.root, executor.directory, state, phase, old, grant_file)
+    if current_binding != bound:
+        raise Conflict('review update authorization changed before push')
     pub.verify_pr(tools, grant, phase['branch'], old['pr'], old['head_sha'], old['changed_files'])
+    intent = history.intent('update', run.name, case_id=update['case_id'], pr=old['pr'],
+                             from_head=old['head_sha'], paths=paths, **bound)
+    history.append(id=intent, stage='prepared', effect='update', head_sha=head, paths=paths)
     code, _ = tools.run(['git', 'push', '-q', 'origin', head + ':refs/heads/' + phase['branch']], check=False)
     if pub._remote_head(tools, phase['branch']) != head:
         history.settle(intent, 'update', False, helper_exit=code, run_id=run.name)

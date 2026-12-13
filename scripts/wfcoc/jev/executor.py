@@ -136,8 +136,10 @@ class Executor:
                                phase['branch'], base], env, run / 'helper.log')
             if self.git('branch', '--show-current') != phase['branch']:
                 raise ValueError('writer returned on a different branch')
-            self.changed(phase, baseline, base)       # this attempt's own delta: nothing outside the approved footprint
+            delta = self.changed(phase, baseline, base)  # this attempt's own delta must also be in scope
             changed = self.footprint(phase, base)     # the cumulative phase footprint against the approved base
+            if update:
+                changed = sorted(set(changed) | set(delta))  # repair may remove a path from the PR diff
             if not any(line.startswith('VERIFY: pass after ') for line in output.splitlines()):
                 raise ValueError('writer returned without light verification evidence')
             context = read_json(run / 'context.json')

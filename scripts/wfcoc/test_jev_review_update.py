@@ -10,8 +10,8 @@ from test_jev_trial import TrialBase, NOTE
 
 
 class ReviewUpdate(TrialBase):
-    def findings(self, kind='review'):
-        w = self.tworld()
+    def findings(self, kind='review', **kwargs):
+        w = self.tworld(**kwargs)
         grant = self.tgrant(w)
         production.register(w.root, w.directory, grant, w.controller.read())
         w.claude_script(**{kind: 'findings'})
@@ -26,7 +26,7 @@ class ReviewUpdate(TrialBase):
             'reviewed_sha': w.head(), 'findings': [{'path': NOTE, 'finding': 'The note is incorrect.',
                 'verification': NOTE + ':1 inspected on this SHA; regression must assert corrected text.'}]})
 
-    def write_fix(self, w, grant):
+    def write_fix(self, w, grant, fix=lambda w: w.write(NOTE, 'corrected note\n')):
         action = w.controller.choose()
         self.assertEqual(action['job_id'], w.phase_id + ':write')
         executor = Executor(w.root, w.directory, grant)
@@ -39,7 +39,7 @@ class ReviewUpdate(TrialBase):
             context = pin_context(w.root, w.directory, action['job_id'], action['run_id'])
             with open(context) as stream:
                 self.assertIn('The note is incorrect.', stream.read())
-            w.write(NOTE, 'corrected note\n')
+            fix(w)
             return 'VERIFY: pass after writer\n'
 
         with patch.object(executor, 'call', side_effect=writer):
@@ -145,6 +145,16 @@ class ReviewUpdate(TrialBase):
         run = w.directory / 'jobs' / action['run_id']
         run.mkdir(parents=True)
         return Executor(w.root, w.directory, grant), w.controller.read(), run, action
+
+    def test_repair_can_remove_an_added_path_from_the_pr_diff(self):
+        replacement = 'docs/qa/replacement.md'
+        w, _, grant = self.findings(allowed=(NOTE, replacement))
+        self.accept(w)
+        self.write_fix(w, grant, lambda w: (w.root / NOTE).rename(w.root / replacement))
+        executor, state, run, _ = self.ship_fix(w, grant)
+        receipt = production.ship(executor, state, w.phase, run, grant)
+        self.assertEqual(receipt['changed_files'], [replacement])
+        self.assertEqual(receipt['pr'], 1)
 
     def test_push_response_loss_adopts_only_exact_prepared_head_without_second_push(self):
         w, _, grant = self.findings()
