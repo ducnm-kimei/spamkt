@@ -118,7 +118,7 @@ class TwoTurnsInOneRun(unittest.TestCase):
 class PlanRepair(unittest.TestCase):
     """The plan job revises a draft the check rejects (at most PLAN_REPAIRS rounds) before the independent plan_check."""
 
-    def run_plan(self, checks):
+    def run_plan(self, checks, fail_prepare_at=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ex = FakeExecutor(root)
@@ -140,6 +140,8 @@ class PlanRepair(unittest.TestCase):
             plans = []
 
             def fake_prepare(root_, directory, task_, bundle):
+                if fail_prepare_at is not None and len(plans) + 1 == fail_prepare_at:
+                    raise ValueError('task plan exceeds commissioned footprint')
                 plans.append(bundle['plan'])
                 (root / 'p.json').write_text('{}')
                 return {'plan_sha256': 'h%d' % bundle['plan'], 'plan_ref': {'path': 'p.json',
@@ -161,6 +163,11 @@ class PlanRepair(unittest.TestCase):
         self.assertEqual([c[1] for c in calls], ['semantic', 'draft-check1'])
         out, calls, plans = self.run_plan([{'verdict': 'reject', 'findings': ['a']}] * planning.PLAN_REPAIRS)
         self.assertEqual(len(plans), planning.PLAN_REPAIRS + 1, 'the last revision goes to plan_check unchecked here')
+
+    def test_a_broken_revision_keeps_the_last_valid_plan(self):
+        out, calls, plans = self.run_plan([{'verdict': 'reject', 'findings': ['a']}], fail_prepare_at=2)
+        self.assertEqual((out['plan_sha256'], len(plans)), ('h1', 1))
+        self.assertEqual([c[1] for c in calls], ['semantic', 'draft-check1', 'replan1'])
 
 
 if __name__ == '__main__':

@@ -186,17 +186,25 @@ def execute(executor, state, job, run, env):
         # independent plan_check would reject and the planner revises, at most PLAN_REPAIRS times. plan_check stays the
         # independent final word; a plan still rejected here goes to it unchanged and escalates there.
         for round_ in range(1, PLAN_REPAIRS + 1):
-            check = model(executor, 'review', check_request(brief, read_json(reference(executor.root, prepared['plan_ref'])),
-                          prepared['plan_sha256']), run, env, task['complexity'], task['risk'], name='draft-check%d' % round_)
+            try:
+                check = model(executor, 'review', check_request(brief, read_json(reference(executor.root,
+                              prepared['plan_ref'])), prepared['plan_sha256']), run, env, task['complexity'], task['risk'],
+                              name='draft-check%d' % round_)
+            except (ValueError, KeyError, TypeError):
+                break
             findings = check.get('findings') if isinstance(check.get('findings'), list) else None
             if check.get('verdict') == 'approve' and findings == []:
                 break
             write_json(run/('draft-findings%d.json' % round_), {'verdict': check.get('verdict'), 'findings': findings})
-            result = model(executor, 'plan', request + '\nRevise your previous plan so that every finding below is '
-                           'resolved (keep everything else). Previous plan and findings:\n' + json.dumps(
-                               {'previous': result, 'findings': findings}, ensure_ascii=False),
-                           run, env, task['complexity'], task['risk'], assessment, name='replan%d' % round_)
-            prepared = prepare(executor.root, executor.directory, task, result)
+            try:   # a broken revision keeps the last valid plan: plan_check still decides on it
+                revised = model(executor, 'plan', request + '\nRevise your previous plan so that every finding below is '
+                                'resolved (keep everything else). Previous plan and findings:\n' + json.dumps(
+                                    {'previous': result, 'findings': findings}, ensure_ascii=False),
+                                run, env, task['complexity'], task['risk'], assessment, name='replan%d' % round_)
+                prepared, result = prepare(executor.root, executor.directory, task, revised), revised
+            except (ValueError, KeyError, TypeError):
+                break
+        # The last revision is not draft-checked again: the independent plan_check is its check.
         return {'outcome': 'success', **prepared}
     planned = state['jobs'][task['id']+':plan']['receipt']
     prepared = read_json(reference(executor.root, planned['plan_ref']))
