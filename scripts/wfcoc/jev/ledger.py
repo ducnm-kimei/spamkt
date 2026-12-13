@@ -8,6 +8,7 @@ from .routing import policy_hash
 from .state import Conflict
 
 MAX_ATTEMPTS = 3  # fixed launch budget per job; retry never resets it
+REVIEW_FINDINGS = 'findings require verification/decision on real code'
 NEGATIVE_TTL = 900  # seconds an unavailable/abstained model assessment suppresses paid retries
 DIRECTIVES = ("retry", "resume", "defer", "escalate")
 OPEN = ("open", "deferred")
@@ -119,6 +120,11 @@ def resolve(state, case_id, directive, trigger, now):
     if directive == "retry":
         if not job or job["status"] != "needs_decision":
             raise Conflict("retry applies only to a job that is waiting on this decision")
+        receipt = job.get('receipt') or {}
+        if (job.get('kind') in ('spec', 'review', 'security') and receipt.get('outcome') == 'success'
+                and receipt.get('verdict') == 'findings'
+                and head['reason'] == REVIEW_FINDINGS):
+            raise Conflict('review findings require a fix and a new reviewed head; retry cannot change the code')
         if job["attempts"] >= MAX_ATTEMPTS:
             raise Conflict("attempt budget exhausted; escalate")
         # Only the failed job returns to pending: skips/floors set by earlier receipts are untouched.

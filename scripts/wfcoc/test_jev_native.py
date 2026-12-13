@@ -488,6 +488,15 @@ print(json.dumps({'type':'text','sessionID':sid,'part':{'text':'ok'}}))
         self.assertEqual(controller.read()['case']['evidence']['receipt'], receipt)
         self.assertEqual(evidence_file.read_text(), text + '\n')
 
+    def test_retry_does_not_recheck_a_published_head_with_confirmed_findings(self):
+        from jev.state import Conflict
+        _, directory, controller, _ = self.native_fixture(self.OK_CLI)
+        receipt, _ = self.review_findings_case(controller, directory)
+        state = controller.read()
+        with self.assertRaisesRegex(Conflict, 'new reviewed head'):
+            controller.resolve_case(state['case']['id'], 'retry', state['revision'])
+        self.assertEqual(controller.read()['jobs']['DEMO-01a:review']['receipt'], receipt)
+
     def test_case_projection_keeps_other_cases_and_only_references_verified_job_evidence(self):
         from jev.coordinator import packet_case
         worktree, directory, controller, _ = self.native_fixture(self.OK_CLI)
