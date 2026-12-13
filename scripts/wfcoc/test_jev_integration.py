@@ -321,6 +321,10 @@ class CallbackSeams(unittest.TestCase):
         shutil.copy2(source/'scripts/cook2-lib.sh', wt/'scripts/cook2-lib.sh')
         shutil.copy2(source/'scripts/smoke-zalo.sh', wt/'scripts/smoke-zalo.sh')
         shutil.copy2(source/'.gitignore', wt/'.gitignore')
+        # Like cook2-runner.sh: the copied helper files are excluded (never footprint contamination of the phase).
+        exclude = repo/'.git/info/exclude'
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text('/scripts/\n/.gitignore\n')
         prompt = wt/'.cook2/DEMO-01/jev/revisions/r2/prompt-DEMO-01a.md'
         prompt.parent.mkdir(parents=True)
         prompt.write_text('Approved immutable prompt. Create demo.txt only.')

@@ -57,9 +57,16 @@ def protected(path):
 
 # --- grant -----------------------------------------------------------------------------------------------
 
+# Trusted helpers must not execute bytecode found beside the (writer-reachable) sources: an empty, unusable cache prefix makes every
+# helper compile from the protected source; nothing is hidden or deleted (review B2).
+PYTHON_TRUSTED = {'PYTHONPYCACHEPREFIX': os.devnull, 'PYTHONDONTWRITEBYTECODE': '1'}
+
+
 def scrubbed_env():
-    return {k: v for k, v in os.environ.items()
-            if not k.startswith(('GIT_', 'COOK2_', 'COOK3_', 'COOK_', 'WFC_')) and k not in ('BASH_ENV', 'ENV')}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(('GIT_', 'COOK2_', 'COOK3_', 'COOK_', 'WFC_')) and k not in ('BASH_ENV', 'ENV')}
+    env.update(PYTHON_TRUSTED)
+    return env
 
 
 def action_of(file):
@@ -201,7 +208,7 @@ def helper_env(target, root, model=False):
     allowed = SAFE_ENV + (tuple(x for x in SSH_ENV if x not in ('GH_TOKEN', 'GITHUB_TOKEN')) if model else SSH_ENV)
     env = {k: v for k, v in os.environ.items() if k in allowed or k.startswith('LC_')
            or (model and k.startswith(('ANTHROPIC_', 'CLAUDE_')))}
-    env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=Path(root).name.lower(), GIT_TERMINAL_PROMPT='0')
+    env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=Path(root).name.lower(), GIT_TERMINAL_PROMPT='0', **PYTHON_TRUSTED)
     return env
 
 
@@ -880,6 +887,21 @@ def _record_trial_merge(executor, grant, phase, receipt, head):
 
 def has_trial(state):
     return any((j.get('receipt') or {}).get('publication_mode') == TRIAL for j in state['jobs'].values())
+
+
+def trial_registered(directory, state=None):
+    """True when the target of this Jev state directory is a candidate-branch trial: its sticky trial config, a trial publication
+    registration, or any trial receipt. Mode/scope settings never matter: an inactive trial is still a trial."""
+    directory = Path(directory)
+    if (directory.parent / 'trial' / trial.CONFIG).exists():
+        return True
+    try:
+        value = json.loads((directory / REGISTRATION).read_text())
+    except (OSError, ValueError):
+        value = None
+    if isinstance(value, dict) and value.get('mode') == TRIAL:
+        return True
+    return bool(state and isinstance(state.get('jobs'), dict) and has_trial(state))
 
 
 def gate_guard(executor, state):

@@ -27,7 +27,7 @@ case "$BRANCH" in dev|main) cook2_die "refusing to ship from $BRANCH" ;; esac
 PR_BASE=${COOK2_PR_BASE:-$COOK2_BASE}
 # Candidate-branch trial (validated context from the Jev executor): the PR targets, and every grade/size is measured against, the
 # feature branch; the classifier comes from the pinned tooling commit. Without a trial context CMP_BASE=dev and GATE_SRC=origin/dev.
-cook2_trial_init
+cook2_trial_init "$TASK"
 if [ -n "$COOK2_TRIAL" ]; then
   [ "$PR_BASE" = "$COOK2_CMP_BASE" ] || cook2_die "trial PR base must be the trial feature branch $COOK2_CMP_BASE, not $PR_BASE"
 fi

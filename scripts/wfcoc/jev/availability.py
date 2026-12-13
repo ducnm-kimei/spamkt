@@ -268,6 +268,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Run by dispatch.sh as `python3 -I` (which also ignores PYTHONPYCACHEPREFIX): the package imported below must not come from
+    # bytecode kept beside the sources, which a sandboxed writer could have planted (review B2).
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = "/dev/null"
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # scripts/wfcoc: `router`, package `jev`
     from jev import availability as _module
     try:

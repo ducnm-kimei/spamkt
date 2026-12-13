@@ -9,6 +9,9 @@ import subprocess
 import tempfile
 import time
 
+import sys
+sys.dont_write_bytecode = True   # trusted helper (review B2): never trust or write bytecode kept beside writer-reachable sources;
+sys.pycache_prefix = '/dev/null'  # /dev/null cannot hold a cache, so every module is compiled from the (protected) source
 from jev.artifacts import write_json
 from jev.context import digest
 from jev.controller import Controller

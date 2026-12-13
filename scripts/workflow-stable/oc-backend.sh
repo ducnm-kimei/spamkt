@@ -70,6 +70,17 @@ oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it coul
       || { log "opencode: models.json has no OpenCode models"; return 1; }
   fi
   if [ -n "${COOK2_OC_REVIEW_MODEL:-}" ]; then rmodel=$COOK2_OC_REVIEW_MODEL; fmodel=$COOK2_OC_REVIEW_MODEL; fprov=$rprov; fi
+  # Coordinator-only owner pin. Never export it as COOK2_OC_MODEL/PROVIDER: those override writers/reviewers too.
+  local orch_model=${COOK2_OC_ORCH_MODEL:-} orch_provider=${COOK2_OC_ORCH_PROVIDER:-}
+  if [ -z "$orch_model$orch_provider" ] && [ -f ".cook2/$TARGET/oc-orchestrator-model" ]; then
+    orch_model=$(sed -n 1p ".cook2/$TARGET/oc-orchestrator-model")
+    orch_provider=$(sed -n 2p ".cook2/$TARGET/oc-orchestrator-model")
+  fi
+  if [ -n "$orch_model$orch_provider" ]; then
+    [[ "$orch_model" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ && "$orch_provider" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+      || { log "opencode: coordinator pin requires both model and provider identifiers"; return 2; }
+    prov=$orch_provider; model=$orch_model
+  fi
   d="$DIR/oc"; mkdir -p "$d"
   oc_sweep                                            # the sessions that ended before this one are deleted from OpenCode
   SHORT="oc-$(date +%s)"

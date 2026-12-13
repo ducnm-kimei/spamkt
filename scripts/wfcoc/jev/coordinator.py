@@ -1,6 +1,7 @@
 """On-demand native task wake through the real oc-backend and job supervisor."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -8,7 +9,7 @@ import time
 from .artifacts import write_json
 from .controller import Controller
 from .executor import Executor
-from .jobs import Supervisor
+from .jobs import Supervisor, safe_env
 from .sessions import SessionRegistry
 from .engine import settings
 
@@ -25,8 +26,17 @@ def data_identity(provider):
     return digest(json.dumps({'directory': str(path), 'account': account}, sort_keys=True).encode())
 
 
-def native_route(root, cfg):
+def native_route(root, cfg, target=None):
     """Explicit task-local coordinator route; never select reserve or an unrelated session."""
+    model, provider = os.environ.get('COOK2_OC_ORCH_MODEL', ''), os.environ.get('COOK2_OC_ORCH_PROVIDER', '')
+    marker = Path(root)/'.cook2'/target/'oc-orchestrator-model' if target else None
+    if not model and not provider and marker and marker.exists():
+        lines = marker.read_text().splitlines()
+        model, provider = (lines + ['', ''])[:2]
+    if model or provider:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]*', model) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', provider):
+            raise ValueError('coordinator pin requires both model and provider identifiers')
+        return provider, model
     profile = cfg.get('coordinator_profile')
     if profile:
         from .artifacts import read_json
@@ -120,10 +130,8 @@ def apply_directive(root, directory, native):
     return result
 
 
-def reconcile(root, directory, run_id):
-    """Passive native accounting also works during rollback and after failed turns."""
-    root, directory = Path(root).resolve(), Path(directory).resolve()
-    run = directory/'coordinator-jobs'/run_id
+def native_events(run):
+    """Top-level JSON objects of this run's native CLI stdout (its own event stream)."""
     short_file = run/'native-short'
     logs = [run/'oc'/(short_file.read_text().strip()+'.jsonl')] if short_file.exists() else list((run/'oc').glob('oc-*.jsonl'))
     events = []
@@ -135,6 +143,90 @@ def reconcile(root, directory, run_id):
                 continue
             if isinstance(event, dict):
                 events.append(event)
+    return events
+
+
+def native_error(events):
+    """(class, reason, http_status) of the last top-level ``{"type":"error"}`` event, else None.
+
+    Same trusted channel and field reading as opencode.sh ``error_event``: only the CLI's own error event counts. Model prose
+    (``text`` events), tool output and any JSON quoted inside them are nested under other event types and never evidence."""
+    from .availability import classify_message
+    last = None
+    for event in events:
+        if event.get('type') != 'error':
+            continue
+        error = event.get('error') if isinstance(event.get('error'), dict) else {}
+        data = error.get('data') if isinstance(error.get('data'), dict) else {}
+        parts = [x for x in (data.get('message'), error.get('message'), error.get('name')) if isinstance(x, str)]
+        if isinstance(data.get('responseBody'), str):
+            parts.append(data['responseBody'][:2000])
+        status = next((v for src in (data, error) for key in ('statusCode', 'status')
+                       for v in (src.get(key),) if type(v) is int), None)
+        cls, reason = classify_message(status, ' '.join(parts))
+        last = (cls, reason, status)
+    return last
+
+
+def report_native(directory, run_id, receipt, events, provider, model):
+    """Report one finished native turn to Jev through ``availability.record`` (idempotent per wake id).
+
+    Returns 'none' (nothing to report), 'recorded', 'exists' (duplicate reconcile), 'disabled' or 'unrecorded'.
+    Evidence is the supervised receipt (time limit) and the CLI's own structured error event only. Unknown failures
+    are informational (``acked``): they never wake a paid turn, and no route is changed or downgraded (the fact carries
+    ``never_downgrade`` so a quota stays pending for a decision instead of being switched around)."""
+    from .availability import record
+    from .state import Conflict
+    outcome = receipt.get('outcome')
+    if outcome in ('stopped', 'cancelled'):
+        return 'none'                       # a deliberate stop is not a model fact
+    if outcome == 'timed_out':
+        fact = {'failure_class': 'timeout', 'reason': 'time_limit', 'reconcile_required': True}
+    else:
+        found = native_error(events)
+        if found:
+            fact = {'failure_class': found[0], 'reason': found[1], 'http_status': found[2]}
+        elif outcome in ('failed', 'spawn_failed'):
+            fact = {'failure_class': 'execution', 'reason': 'exit_nonzero' if outcome == 'failed' else 'error'}
+        else:
+            return 'none'
+    fact.update(provider=provider, backend='opencode', model=model, role='coordinator', never_downgrade=True)
+    try:
+        return record(directory, run_id, 1, fact)
+    except (OSError, ValueError, Conflict):   # accounting must not turn a finished turn into a crash
+        return 'unrecorded'
+
+
+def report_completed(root, directory, run_id, supervisor_status=None):
+    """Report a COMPLETED native run's own failure fact (idempotent per wake id); None when it is not terminal.
+
+    Used by both ``wake`` and the passive ``reconcile`` (rollback), so there is one protocol and one fact per run.
+    Only a ``completed`` supervisor state counts: running, submitted and ``reconciliation_required`` (unknown outcome)
+    are never turned into a fabricated failure. The route is the run's own persisted intent (provider, model are the last
+    two argv). Missing/unreadable evidence or intent is ``unrecorded`` (nothing guessed; a later pass records it)."""
+    root, directory = Path(root), Path(directory)
+    run = directory/'coordinator-jobs'/run_id
+    status = supervisor_status
+    if status is None:
+        from .jobs import Supervisor
+        status = Supervisor(root, directory/'coordinator-jobs').status(run_id)
+    if status.get('state') != 'completed':
+        return None
+    try:
+        argv = json.loads((run/'intent.json').read_text())['spec']['argv']
+        events = native_events(run)
+        provider, model = argv[-2:]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 'unrecorded'
+    return report_native(directory, run_id, status['receipt'], events, provider, model)
+
+
+def _reconcile(root, directory, run_id, supervisor_status=None):
+    root, directory = Path(root).resolve(), Path(directory).resolve()
+    run = directory/'coordinator-jobs'/run_id
+    # Report first: a malformed log or mixed session must not hide a completed failure.
+    availability = report_completed(root, directory, run_id, supervisor_status)
+    events = native_events(run)
     sids = {e.get('sessionID') for e in events if e.get('sessionID')}
     if len(sids) > 1:
         raise ValueError('native turn mixed scoped session IDs')
@@ -142,7 +234,12 @@ def reconcile(root, directory, run_id):
     registry = SessionRegistry(directory/'sessions', target)
     if sids and registry.active_episode():
         registry.record_turn(run_id, sids.pop(), events)
-    return registry
+    return registry, availability
+
+
+def reconcile(root, directory, run_id):
+    """Passive native accounting also works during rollback and after failed turns (returns the registry)."""
+    return _reconcile(root, directory, run_id)[0]
 
 
 def wake(root, directory, wait=0):
@@ -164,7 +261,7 @@ def wake(root, directory, wait=0):
     # Keep retention in the path oc_sweep knows, even when state-dir is nested.
     registry = SessionRegistry(root / '.cook2' / target / 'jev/sessions', target)
     version = subprocess.check_output(['opencode', '--version'], text=True).strip()
-    provider, model = native_route(root, cfg)
+    provider, model = native_route(root, cfg, target=target)
     compat = {'backend': 'opencode', 'provider': provider, 'model': model, 'version': version,
               'data_dir_identity': data_identity(provider)}
     packet = {'goal': 'Resolve this task case only. Do not write product code or publish anything.',
@@ -198,8 +295,9 @@ def wake(root, directory, wait=0):
                                     str(root), str(run), target, str(run/'packet.txt'), decision['sid'] or '',
                                     provider, model],
                           str(root), timeout=180,
-                          env={k: v for k, v in os.environ.items() if not k.startswith(('COOK2_', 'COOK3_', 'WFC_'))
-                               and k not in ('TYPESAFE_API_KEY', 'TYPESAFE_API_KEY_FILE')})
+                          # Persisted where a writer can read it: nonsecret allow-list only. The native launch
+                          # (oc_start) resolves its own key file and the account login under HOME/XDG itself.
+                          env=safe_env(os.environ, native=True), native=True)
         (run/'packet.txt').write_text(decision['packet'])
         status = supervisor.start(run_id)
     elif status['state'] == 'submitted':
@@ -208,11 +306,12 @@ def wake(root, directory, wait=0):
         status = supervisor.start(run_id)
     if status['state'] == 'running' and wait:
         status = supervisor.wait(run_id, wait)
+    availability = None
     if status['state'] == 'completed':
-        registry = reconcile(root, directory, run_id)
+        registry, availability = _reconcile(root, directory, run_id, status)
         if status['receipt']['outcome'] == 'succeeded' and not registry.retained_ids():
             raise ValueError('native wake did not return a scoped session')
         cleanup(registry)
     return {'status': status['state'], 'outcome': status.get('receipt', {}).get('outcome'),
-            'wake_id': run_id, 'action': decision['action'],
+            'wake_id': run_id, 'action': decision['action'], 'availability': availability,
             'session_ids': registry.retained_ids(), 'usage': registry.usage(), 'evidence': str(run)}

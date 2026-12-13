@@ -9,6 +9,7 @@
 #
 set -uo pipefail
 unset COOK2_FULL_OC   # set by oc-backend.sh for the OpenCode orchestrator only: never inherited by a runner or Claude session it starts
+export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1   # trusted helpers never read/write bytecode beside writer-reachable sources (Jev review B2)
 TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check [<target>]}
 
 if [ "$TARGET" = "--check" ]; then
@@ -201,7 +202,7 @@ if [ "$ORCH" = opencode ]; then IMPL=opencode; [ -n "${COOK2_ORCH:-}" ] && IMPL_
 # WFC_FLOW=0 clears it (and the OpenCode markers it set) so the target returns to workflow-stable.
 if [ "${WFC_FLOW:-}" = 0 ]; then
   if [ "$(cat ".cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; then
-    rm -f ".cook2/$TARGET/orchestrator" ".cook2/$TARGET/implementer" ".cook2/$TARGET/oc-model" ".cook2/$TARGET/fallback"
+    rm -f ".cook2/$TARGET/orchestrator" ".cook2/$TARGET/implementer" ".cook2/$TARGET/oc-model" ".cook2/$TARGET/fallback" ".cook2/$TARGET/oc-orchestrator-model"
   fi
   rm -f ".cook2/$TARGET/flow"; WFC_FLOW=""
 fi
@@ -662,6 +663,11 @@ if [ -n "$IMPL_WRITE" ]; then
 fi
 if [ -n "$ORCH_WRITE" ]; then
   if [ "$ORCH" = opencode ]; then
+    if [ -n "${COOK2_OC_ORCH_MODEL:-}${COOK2_OC_ORCH_PROVIDER:-}" ]; then
+      [[ "${COOK2_OC_ORCH_MODEL:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ && "${COOK2_OC_ORCH_PROVIDER:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+        || { echo "cook2-runner: coordinator pin requires both model and provider identifiers" >&2; rm -rf "$LOCK"; exit 2; }
+      printf '%s\n%s\n' "$COOK2_OC_ORCH_MODEL" "$COOK2_OC_ORCH_PROVIDER" > ".cook2/$TARGET/oc-orchestrator-model"
+    fi
     printf '%s\n' opencode > "$ORCH_FILE"
     if [ -n "${COOK2_FALLBACK_UNTIL:-}" ]; then printf '%s %s\n' "$COOK2_FALLBACK_UNTIL" "${COOK2_FALLBACK_PREV:-claude}" > "$FALLBACK_FILE"; else rm -f "$FALLBACK_FILE"; fi
   else rm -f "$ORCH_FILE" "$FALLBACK_FILE"; fi

@@ -4,7 +4,8 @@ import argparse
 import json
 from pathlib import Path
 import sys
-
+sys.dont_write_bytecode = True   # trusted helper (review B2): never trust or write bytecode kept beside writer-reachable sources;
+sys.pycache_prefix = '/dev/null'  # /dev/null cannot hold a cache, so every module is compiled from the (protected) source
 from jev.callbacks import Runner, inherit
 from jev.controller import Controller
 from jev.engine import settings
@@ -34,7 +35,7 @@ def main():
             return 0
         state = Controller(args.root, directory).read()
         job = state.get('jobs', {}).get(args.spawn_context+':spawn', {})
-        if (state['manifest']['target'] != args.target or 'leader' not in settings(directory)['scopes']
+        if (state.get('manifest', {}).get('target') != args.target or 'leader' not in settings(directory)['scopes']
                 or job.get('status') not in ('starting', 'running')):
             return 0
         print(str(directory.resolve())+'\t'+job['run_id'])

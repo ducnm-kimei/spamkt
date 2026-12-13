@@ -1,6 +1,8 @@
 # Sourced runner callbacks; dormant without registered, explicitly active scopes.
 jev_runner_probe() {
-  [ -f "$WT/.cook2/$TARGET/jev/state.json" ] || return 0
+  # A registered trial without its Jev state is still the controller's (never the legacy coordinator's).
+  [ -f "$WT/.cook2/$TARGET/jev/state.json" ] || [ -f "$WT/.cook2/$TARGET/trial/config.json" ] \
+    || grep -qs '"mode": *"trial"' "$WT/.cook2/$TARGET/jev/publication-registration.json" || return 0
   python3 "$SRC/scripts/wfcoc/jev-runner.py" --root "$WT" --target "$TARGET" --probe > "$DIR/jev-status.json"
 }
 

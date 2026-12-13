@@ -22,8 +22,8 @@
 #
 # SANDBOX (OpenCode has none of its own, and runs with --auto): the run goes through bubblewrap, like Codex's
 # `workspace-write`:
-#   - the whole filesystem is read-only; only the working directory (the worktree) is writable, with .cook2 and
-#     .claude read-only inside it; the worktree's git dir and the shared object store lie outside it, so git READS work
+#   - the whole filesystem is read-only; only the working directory (the worktree) is writable, with .cook2, .claude, .github and
+#     scripts/ (all workflow control: see below; only non-control scripts/ entries stay writable) read-only inside it; the worktree's git dir and the shared object store lie outside it, so git READS work
 #     (status, diff, log, show) and git WRITES fail (phase.sh and ship.sh commit and push outside the sandbox). Never make the git
 #     dir or objects writable here: a run could forge a blob of origin/dev:scripts/cook-merge-check.sh that merge-pr.sh then runs
 #     outside the sandbox, or repoint commondir so git executes a config command (security review of PR #1263);
@@ -178,8 +178,25 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   bw+=(--ro-bind "$oc_binary" "$oc_binary")
   [ -d "$HOME/.config/opencode" ] && bw+=(--ro-bind "$HOME/.config/opencode" "$HOME/.config/opencode")
   bw+=(--bind "$datadir" "$HOME/.local/share/opencode")
-  # .git is a FILE in a worktree (gitdir: …): bind whatever exists, so it cannot be repointed to a planted git dir.
-  for d in .cook2 .claude .git; do [ -e "$workdir/$d" ] && bw+=(--ro-bind "$workdir/$d" "$workdir/$d"); done
+  # .git is a FILE in a worktree (gitdir: …): bind whatever exists, so it cannot be repointed to a planted git dir. .github is the CI/
+  # policy config (PROTECTED in jev/production.py). A bind mount cannot be renamed, unlinked or replaced from inside the sandbox.
+  for d in .cook2 .claude .git .github; do [ -e "$workdir/$d" ] && bw+=(--ro-bind "$workdir/$d" "$workdir/$d"); done
+  # Trusted, UNSANDBOXED code runs what lives under scripts/: common.sh sources cook2-lib.sh, the runner/merge launchers are
+  # scripts/cook*.sh and merge-pr.sh, the Jev/wfcoc router and helpers are scripts/wfcoc and scripts/workflow-stable (and their
+  # ignored __pycache__, Jev review B2). All of it is declared workflow control (PROTECTED), so a path check at publication would
+  # come too late: the writer could not be allowed to change any of it. The directory scripts/ itself is therefore read-only: no
+  # edit, no new file, no rename or replacement of a parent or of a symlink such as cook2-helpers. Writer tradeoff: only entries
+  # of scripts/ that are NOT workflow control (smoke-zalo.sh, e2e-*/, ui-shots/ …) are bound writable again one by one, so existing
+  # application/dev scripts stay editable; a NEW file directly in scripts/ needs the owner (new files inside those subdirectories are fine).
+  [ -L "$workdir/scripts" ] && refuse "$workdir/scripts is a symlink: refusing a sandbox whose trusted helpers could be repointed"
+  [ -L "$workdir/.github" ] && refuse "$workdir/.github is a symlink: refusing a sandbox whose CI policy could be repointed"
+  if [ -d "$workdir/scripts" ]; then
+    bw+=(--ro-bind "$workdir/scripts" "$workdir/scripts")
+    while IFS= read -r -d '' __oc_e; do
+      case "${__oc_e##*/}" in cook*|merge-pr.sh|wfcoc|workflow-stable) continue ;; esac   # keep in step with PROTECTED (production.py)
+      [ -L "$__oc_e" ] || bw+=(--bind "$__oc_e" "$__oc_e")
+    done < <(find "$workdir/scripts" -mindepth 1 -maxdepth 1 -print0)
+  fi
   [ -S /var/run/docker.sock ] && bw+=(--ro-bind /dev/null "$(readlink -f /var/run/docker.sock)")
   [ -d "/run/user/$(id -u)" ] && bw+=(--tmpfs "/run/user/$(id -u)")
   bw+=(--chdir "$workdir")

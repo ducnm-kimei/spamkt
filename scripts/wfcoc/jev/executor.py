@@ -123,7 +123,8 @@ class Executor:
                                phase['branch'], base], env, run / 'helper.log')
             if self.git('branch', '--show-current') != phase['branch']:
                 raise ValueError('writer returned on a different branch')
-            changed = self.changed(phase, baseline, base)
+            self.changed(phase, baseline, base)       # this attempt's own delta: nothing outside the approved footprint
+            changed = self.footprint(phase, base)     # the cumulative phase footprint against the approved base
             if not any(line.startswith('VERIFY: pass after ') for line in output.splitlines()):
                 raise ValueError('writer returned without light verification evidence')
             context = read_json(run / 'context.json')
@@ -176,6 +177,18 @@ class Executor:
         outside = sorted(p for p in paths if not in_scope(p, phase['allowed_paths']))
         if outside:
             raise ValueError('writer changed paths outside the approved footprint: ' + ', '.join(outside))
+        return sorted(paths)
+
+    def footprint(self, phase, base):
+        """The cumulative phase footprint after an accepted attempt: everything now differing from the approved base.
+        A retry retains earlier in-scope edits that its own delta (`changed`) does not show, yet publication inspects the whole
+        branch diff, so the receipt must qualify the same set. Every path of it must lie within the approved footprint: a
+        pre-existing out-of-scope change (contamination the attempt merely left alone) is refused here, never receipted."""
+        from .manifest import in_scope
+        paths = set(self.snapshot(base))
+        outside = sorted(p for p in paths if not in_scope(p, phase['allowed_paths']))
+        if outside:
+            raise ValueError('phase footprint contains paths outside the approved footprint: ' + ', '.join(outside))
         return sorted(paths)
 
     def call(self, argv, env, log=None):

@@ -38,7 +38,7 @@ if [[ "$TASK" =~ ^(S[0-9]+)(-|$) ]] && [ -e "$_pm/.cook2/prep/${BASH_REMATCH[1]}
 fi
 # Candidate-branch trial (S11-01/S11-02): validated context set by the Jev executor. The merge goes into the feature branch ONLY,
 # through the same gate; the gate scripts come from the pinned tooling commit (never the PR, never an unpinned ref).
-cook2_trial_init
+cook2_trial_init "$TASK"
 GATE=${COOK2_GATE:-}
 [ -n "$GATE" ] || cook2_die "COOK2_GATE required: \"--auto R1\", \"--auto R2\" or --owner"
 REVIEWED=${COOK2_REVIEWED:-}

@@ -10,9 +10,10 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
-from jev.jobs import Conflict, Supervisor
+from jev.jobs import Conflict, Supervisor, safe_env
 
 RUN = "0123456789abcdef0123456789abcdef"
 FIXTURE = textwrap.dedent("""
@@ -209,6 +210,89 @@ class Execution(Harness):
         self.assertNotIn("receipt", self.sup.status(RUN))
 
 
+ENV_FIXTURE = textwrap.dedent("""
+    import json, os, sys
+    json.dump(dict(os.environ), open(sys.argv[1], "w"))
+""")
+CREDENTIALS = {"GH_TOKEN": "FAKE_SENTINEL_GH", "OPENAI_API_KEY": "FAKE_SENTINEL_OPENAI", "ANTHROPIC_API_KEY": "FAKE_SENTINEL_ANTHROPIC",
+               "ANY_FUTURE_SECRET": "FAKE_SENTINEL_FUTURE", "HTTPS_PROXY": "http://user:FAKE_SENTINEL_PROXY@proxy.invalid:3128",
+               "OPENCODE_CONFIG_CONTENT": "{\"apiKey\": \"FAKE_SENTINEL_CONFIG\"}"}
+SAFE = {"PATH": "/usr/bin:/bin", "HOME": "/tmp/fake-home", "XDG_DATA_HOME": "/tmp/fake-home/.local/share", "LANG": "C.UTF-8",
+        "NO_PROXY": "localhost"}
+
+
+class EnvironmentBoundary(Harness):
+    """B3: the spec is persisted where a same-user sandboxed writer can read it, so only nonsecret env may enter it."""
+
+    def run_env(self, mode_env, run_id=RUN):
+        out = self.root.parent / ("seen-" + run_id)
+        env_fixture = self.root.parent / "env_fixture.py"
+        env_fixture.write_text(ENV_FIXTURE)
+        argv = [sys.executable, "-I", str(env_fixture), str(out)]
+        return out, argv
+
+    def test_submit_persists_only_an_allow_list_of_nonsecret_environment(self):
+        out, argv = self.run_env(None)
+        intent = self.sup.submit(RUN, argv, self.root, timeout=30, env={**SAFE, **CREDENTIALS})
+        persisted = (self.state / RUN / "intent.json").read_text()
+        for name, value in CREDENTIALS.items():
+            self.assertNotIn(value, persisted, name + " was persisted")
+            self.assertNotIn(name, intent["spec"]["env"])
+        self.assertEqual(intent["spec"]["env"], SAFE)
+        self.sup.start(RUN)
+        self.assertEqual(self.sup.wait(RUN, timeout=20)["receipt"]["outcome"], "succeeded")
+        seen = json.loads(out.read_text())
+        self.assertEqual(seen, SAFE)
+        # idempotent: the same unsafe request is the same job; a different safe value is a conflict
+        self.assertEqual(self.sup.submit(RUN, argv, self.root, timeout=30, env={**SAFE, **CREDENTIALS}), intent)
+        with self.assertRaises(Conflict):
+            self.sup.submit(RUN, argv, self.root, timeout=30, env={**SAFE, "LANG": "C"})
+
+    def test_worker_does_not_forward_secrets_from_a_legacy_intent(self):
+        out, argv = self.run_env(None, "b" * 32)
+        run_id = "b" * 32
+        self.sup.submit(run_id, argv, self.root, timeout=30, env=SAFE)
+        path = self.state / run_id / "intent.json"
+        intent = json.loads(path.read_text())
+        intent["spec"]["env"] = {**SAFE, **CREDENTIALS}       # an intent written before the allow-list existed
+        path.write_text(json.dumps(intent))
+        self.sup.start(run_id)
+        self.assertEqual(self.sup.wait(run_id, timeout=20)["receipt"]["outcome"], "succeeded")
+        self.assertEqual(json.loads(out.read_text()), SAFE)
+
+    def test_native_launch_locations_are_a_closed_opt_in_set_never_a_prefix_rule(self):
+        locations = {"COOK2_OC_ENV": "/srv/trusted/launch.env", "COOK2_OC_AUTH": "/srv/trusted/auth.json",
+                     "COOK2_OC_BIN": "/opt/oc/bin/opencode"}
+        extras = {"COOK2_OC_ENV_PASS": "FAKE_SENTINEL_ENVPASS", "COOK2_ANY": "FAKE_SENTINEL_COOK2", "WFC_ANY": "FAKE_SENTINEL_WFC",
+                  "COOK2_OC_KEY_ENV": "FAKE_SENTINEL_KEYENV"}
+        every = {**SAFE, **locations, **extras, **CREDENTIALS}
+        out, argv = self.run_env(None, "e" * 32)
+        generic = self.sup.submit("e" * 32, argv, self.root, timeout=30, env=every)
+        self.assertEqual(generic["spec"]["env"], SAFE)                  # a generic job never carries the native locations
+        self.assertNotIn("native", generic["spec"])
+        out, argv = self.run_env(None, "f" * 32)
+        native = self.sup.submit("f" * 32, argv, self.root, timeout=30, env=every, native=True)
+        self.assertEqual(native["spec"]["env"], {**SAFE, **locations})
+        for value in (*extras.values(), *CREDENTIALS.values()):
+            self.assertNotIn(value, (self.state / ("f" * 32) / "intent.json").read_text())
+        self.assertEqual(safe_env({"COOK2_OC_BIN": "a\nb"}, native=True), {})   # multi-line value is not a location
+        # a legacy/forged intent cannot widen the set: the worker re-applies the same closed constant
+        path = self.state / ("f" * 32) / "intent.json"
+        intent = json.loads(path.read_text())
+        intent["spec"]["env"] = {**SAFE, **locations, **extras, **CREDENTIALS}
+        path.write_text(json.dumps(intent))
+        self.sup.start("f" * 32)
+        self.assertEqual(self.sup.wait("f" * 32, timeout=20)["receipt"]["outcome"], "succeeded")
+        self.assertEqual(json.loads(out.read_text()), {**SAFE, **locations})
+
+    def test_env_none_still_inherits_and_types_are_validated(self):
+        out, argv = self.run_env(None, "c" * 32)
+        self.sup.submit("c" * 32, argv, self.root, timeout=30)
+        self.assertIsNone(json.loads((self.state / ("c" * 32) / "intent.json").read_text())["spec"]["env"])
+        with self.assertRaises(ValueError):
+            self.sup.submit("d" * 32, argv, self.root, timeout=30, env={"A": 1})
+
+
 class Stopping(Harness):
     def test_stop_terminates_own_group_and_spares_unrelated_processes(self):
         decoy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
@@ -259,6 +343,144 @@ class Stopping(Harness):
         self.sup.resume()
         self.sup.start(other)
         self.assertEqual(self.sup.wait(other, timeout=20)["state"], "completed")
+
+
+# Native topology (oc-backend.sh oc_start): the wake script waits on a CLI that `perl setpgrp` moved into its OWN process
+# group, still inside the worker's session. "block" waits for it; "exit" returns 0 and leaves it behind.
+NATIVE_FIXTURE = textwrap.dedent("""
+    import os, socket, subprocess, sys, time
+    sock, mode, ready = sys.argv[1:4]
+    sleeper = ("import os,signal,sys,time\\n"
+               "if sys.argv[2] == 'ignore': signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
+               "open(sys.argv[1] + '.tmp', 'w').write(f'{os.getpid()} {os.getpgid(0)}')\\n"
+               "os.rename(sys.argv[1] + '.tmp', sys.argv[1])\\n"
+               "time.sleep(600)")
+    kid = subprocess.Popen(["perl", "-e", "setpgrp(0, 0); exec @ARGV", sys.executable, "-c", sleeper, ready,
+                            "ignore" if mode.endswith("ignore") else "plain"])
+    while not os.path.exists(ready):
+        time.sleep(0.02)
+    s = socket.socket(socket.AF_UNIX); s.connect(sock)
+    s.sendall(f"{os.getpid()} {kid.pid} {os.getpgid(0)} {open(ready).read().split()[1]}\\n".encode())
+    if mode.startswith("exit"):
+        sys.exit(0)
+    kid.wait()
+""")
+
+
+def identity(pid):
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+def kill_exact(pid, start):
+    """SIGKILL one process only if it is still the exact recorded process (pid + start time)."""
+    try:
+        if identity(pid) == start:
+            os.kill(pid, signal.SIGKILL)
+    except (FileNotFoundError, ProcessLookupError, IndexError):
+        pass
+
+
+class SessionCleanup(Harness):
+    """B6: a terminal receipt must mean no member of the job's session is left, in any process group."""
+
+    def setUp(self):
+        super().setUp()
+        self.native = self.fixture.parent / "native_fixture.py"
+        self.native.write_text(NATIVE_FIXTURE)
+        self.ready = str(self.fixture.parent / "ready")
+
+    def native_argv(self, mode):
+        return [sys.executable, "-I", str(self.native), self.sock_path, mode, self.ready]
+
+    def accept_native(self):
+        conn, _ = self.server.accept()
+        conn.settimeout(20)
+        self.addCleanup(conn.close)
+        parent, child, parent_group, child_group = (int(x) for x in conn.makefile().readline().split())
+        for pid in (parent, child):       # exact-identity cleanup even when the assertions below fail
+            start = identity(pid)
+            self.addCleanup(kill_exact, pid, start)
+        self.assertNotEqual(parent_group, child_group, "fixture must reproduce the separate-process-group topology")
+        return parent, child
+
+    def decoys(self):
+        same_session = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        other_session = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
+                                         start_new_session=True)
+        for decoy in (same_session, other_session):
+            self.addCleanup(decoy.wait)
+            self.addCleanup(decoy.kill)
+        return same_session, other_session
+
+    def assert_decoys_alive(self, decoys):
+        for decoy in decoys:
+            self.assertIsNone(decoy.poll())
+
+    def test_timeout_leaves_no_descendant_in_a_separate_process_group(self):
+        decoys = self.decoys()
+        self.sup.submit(RUN, self.native_argv("block"), self.root, timeout=1.5, grace=0.5)
+        self.sup.start(RUN)
+        parent, child = self.accept_native()
+        receipt = self.sup.wait(RUN, timeout=20)["receipt"]
+        self.assertEqual(receipt["outcome"], "timed_out")
+        self.assertFalse(alive(parent))
+        self.assertFalse(alive(child), "the separate-group descendant outlived the timed_out receipt")
+        self.assert_decoys_alive(decoys)
+
+    def test_explicit_stop_leaves_no_descendant_in_a_separate_process_group(self):
+        decoys = self.decoys()
+        self.sup.submit(RUN, self.native_argv("block"), self.root, timeout=60, grace=0.5)
+        self.sup.start(RUN)
+        parent, child = self.accept_native()
+        self.sup.stop(RUN, grace=0.5)
+        receipt = self.sup.wait(RUN, timeout=20)["receipt"]
+        self.assertEqual(receipt["outcome"], "stopped")
+        self.assertFalse(alive(parent))
+        self.assertFalse(alive(child), "the separate-group descendant outlived the stopped receipt")
+        self.assert_decoys_alive(decoys)
+
+    def test_normal_completion_leaves_no_stray_in_a_separate_process_group(self):
+        decoys = self.decoys()
+        self.sup.submit(RUN, self.native_argv("exit"), self.root, timeout=30, grace=0.5)
+        self.sup.start(RUN)
+        _, child = self.accept_native()
+        receipt = self.sup.wait(RUN, timeout=20)["receipt"]
+        self.assertEqual((receipt["outcome"], receipt["exit_code"]), ("succeeded", 0))
+        self.assertFalse(alive(child), "a stray outlived the succeeded receipt")
+        self.assert_decoys_alive(decoys)
+
+    def test_descendant_ignoring_sigterm_is_killed_before_the_receipt(self):
+        self.sup.submit(RUN, self.native_argv("block-ignore"), self.root, timeout=1.5, grace=0.5)
+        self.sup.start(RUN)
+        _, child = self.accept_native()
+        self.assertEqual(self.sup.wait(RUN, timeout=20)["receipt"]["outcome"], "timed_out")
+        self.assertFalse(alive(child))
+
+    def test_receipt_is_withheld_when_cleanup_cannot_be_proven(self):
+        # A worker whose member signalling is a no-op cannot prove the session empty: no terminal receipt, so the
+        # run stays reconciliation_required (child_alive) and is never claimed finished or executed again.
+        self.sup.submit(RUN, self.native_argv("block"), self.root, timeout=1, grace=0.3)
+        ready, write = os.pipe()
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import jev.jobs as j;"
+                "j._signal_verified = lambda *a: False; j.CLEANUP_SETTLE = 0.5; j._worker(sys.argv[2], int(sys.argv[3]))")
+        subprocess.run([sys.executable, "-c", code, str(Path(__file__).parent), str(self.state / RUN), str(write)],
+                       pass_fds=[write], start_new_session=True, check=True, timeout=30,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(write)
+        self.addCleanup(os.close, ready)
+        _, child = self.accept_native()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and self.sup.status(RUN)["state"] == "running":
+            time.sleep(0.05)
+        status = self.sup.status(RUN)
+        self.assertEqual(status["state"], "reconciliation_required", "a terminal receipt was written without proof of cleanup")
+        self.assertTrue(status["child_alive"])
+        self.assertTrue(alive(child))
+        self.assertFalse((self.state / RUN / "receipt.json").exists())
+        self.assertEqual(self.sup.start(RUN)["state"], "reconciliation_required")
+        self.assertEqual(self.sup.stop(RUN, grace=0.5)["child_alive"], False)   # the owner-approved reconcile path reaps
+        self.assertFalse(alive(child))
+        self.assertFalse((self.state / RUN / "receipt.json").exists())
 
 
 if __name__ == "__main__":

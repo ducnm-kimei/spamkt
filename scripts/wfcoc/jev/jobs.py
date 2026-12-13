@@ -2,9 +2,18 @@
 
 Trust boundary: ``submit`` must be called only by trusted runtime code with a fixed
 helper argv/cwd chosen by the workflow itself. Never build argv, cwd or env from model
-output. There is no shell; argv is executed directly. Do not put secrets in ``env``:
-the spec is persisted (mode 0600) in ``intent.json``. Child stdout/stderr go to private
+output. There is no shell; argv is executed directly. Child stdout/stderr go to private
 logs in the run directory and are never copied into receipts or model context.
+
+The spec is persisted in ``intent.json`` inside the worktree, where a same-user sandboxed
+writer can read it (mode 0600 and a read-only mount do not separate same-user processes).
+So ``env`` is reduced to ``safe_env``: an explicit allow-list of nonsecret process/locale/
+account-location variables. Everything else (tokens, API keys, any unknown name, a proxy URL
+with credentials, inline config content) is dropped before persisting AND again when the
+worker launches the job, so an intent written earlier cannot forward it either. A job that
+needs authentication resolves it itself in its own trusted launch (its login files or key
+file under the account's HOME/XDG location), never through this spec. ``env=None`` keeps
+inheriting the worker's own environment, which is never written to disk.
 
 Layout per run (``<directory>/<run_id>/``): ``intent.json`` (immutable spec, written
 before any spawn), ``worker.json`` (self-registered worker/child PID + Linux start
@@ -30,6 +39,44 @@ import time
 
 RUN_ID = re.compile(r"[0-9a-f]{32}")
 BOOT = "/proc/sys/kernel/random/boot_id"
+CLEANUP_SETTLE = 5.0     # seconds SIGKILL is retried before cleanup is declared unproven
+
+
+# Nonsecret variables a job may carry in its persisted spec. HOME/XDG_* only locate the account's existing
+# login/config files; they hold no credential themselves.
+SAFE_ENV = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"})
+PROXY_ENV = frozenset(name for name in SAFE_ENV if name.lower().endswith("_proxy") and name.lower() != "no_proxy")
+
+
+# Closed extra set for the native coordinator launch only (``submit(..., native=True)``): the *locations* the trusted launch
+# (oc-backend.sh ``oc_start``/``oc_dump``) reads from the runner: its key file, its masking auth file and its CLI executable.
+# They are paths, not credentials; the key file's content is read by the launch itself and never enters the spec. Not a
+# prefix rule: no other COOK2_*/WFC_* name, no COOK2_OC_ENV_PASS, no inline config or key value is ever allowed.
+NATIVE_LAUNCH_ENV = frozenset({"COOK2_OC_ENV", "COOK2_OC_AUTH", "COOK2_OC_BIN"})
+
+
+def safe_env(env, native=False):
+    """The allow-listed, nonsecret subset of ``env`` (None stays None). Never raises on content."""
+    if env is None:
+        return None
+    safe = {}
+    for name, value in env.items():
+        if "\0" in value:
+            continue
+        if name in NATIVE_LAUNCH_ENV:
+            if native and value and "\n" not in value and "\r" not in value:
+                safe[name] = value
+            continue
+        if not (name in SAFE_ENV or name.startswith("LC_")):
+            continue
+        if name in PROXY_ENV and "@" in value.split("://", 1)[-1].split("/", 1)[0]:
+            continue                       # user:password@host would be a credential
+        safe[name] = value
+    return safe
 
 
 class Conflict(ValueError):
@@ -104,13 +151,29 @@ def _wait_pid(pid, timeout):
         os.close(fd)
 
 
-def _terminate_members(reg, grace):
+def _terminate_members(reg, grace, settle=None):
+    """Reap every verified member of the worker's session, in every process group.
+
+    SIGTERM to all, wait up to ``grace`` for ALL of them, then SIGKILL until none is left or ``settle`` passes.
+    Returns True only when no member remains, i.e. cleanup is proven; False means a member could not be reaped and
+    the caller must not claim the job finished."""
     members = _members(reg)
     for pid, start in members:
         _signal_verified(pid, start, signal.SIGTERM)
-    if members and not _wait_pid(members[0][0], grace) or _members(reg):
-        for pid, start in _members(reg):
+    settle = CLEANUP_SETTLE if settle is None else settle
+    deadline = time.monotonic() + (grace if members else 0)
+    while _members(reg) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    deadline = time.monotonic() + settle
+    while True:
+        left = _members(reg)
+        if not left:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        for pid, start in left:
             _signal_verified(pid, start, signal.SIGKILL)
+        time.sleep(0.02)
 
 
 def _fsync_dir(directory):
@@ -186,7 +249,7 @@ class Supervisor:
             raise ValueError("run_id must be 32 lowercase hex characters")
         return self.directory / run_id
 
-    def submit(self, run_id, argv, cwd, timeout, grace=5.0, env=None):
+    def submit(self, run_id, argv, cwd, timeout, grace=5.0, env=None, native=False):
         run = self._run(run_id)
         if (not isinstance(argv, list) or not argv or not os.path.isabs(argv[0] if isinstance(argv[0], str) else "")
                 or any(not isinstance(a, str) or "\0" in a for a in argv)):
@@ -198,7 +261,9 @@ class Supervisor:
                 not isinstance(k, str) or not isinstance(v, str) for k, v in env.items())):
             raise ValueError("env must map strings to strings")
         spec = {"argv": argv, "cwd": _safe_cwd(self.root, cwd), "timeout": timeout,
-                "grace": grace, "env": env}
+                "grace": grace, "env": safe_env(env, native is True)}
+        if native is True:
+            spec["native"] = True        # only then may the closed NATIVE_LAUNCH_ENV locations be carried (and re-applied below)
         digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
         intent = {"schema_version": 1, "run_id": run_id, "root": self.root,
                   "spec": spec, "spec_sha256": digest}
@@ -370,7 +435,7 @@ def _worker(run, ready_fd):
     try:
         cwd = _safe_cwd(intent["root"], spec["cwd"])
         child = subprocess.Popen(spec["argv"], cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
-                                 stderr=err, env=spec["env"], process_group=0)
+                                 stderr=err, env=safe_env(spec["env"], spec.get("native") is True), process_group=0)
     except (OSError, ValueError):
         return finish("spawn_failed")
     finally:
@@ -401,6 +466,11 @@ def _worker(run, ready_fd):
             _killpg(child.pid, signal.SIGKILL)
     _killpg(child.pid, signal.SIGKILL)       # no stray members of a finished job's group
     code = child.wait()
+    # A job may start members in other process groups of this session (native CLI: `setpgrp`). They are verified by
+    # session + recorded start identity and reaped before any terminal receipt; if that cannot be proven the run
+    # stays reconciliation_required (child_alive) and is never reported finished or executed again.
+    if not _terminate_members(reg, 0 if outcome is None else spec["grace"]):
+        return
     finish(outcome or ("succeeded" if code == 0 else "failed"), code)
 
 

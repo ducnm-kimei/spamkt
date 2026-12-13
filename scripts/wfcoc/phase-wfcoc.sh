@@ -22,6 +22,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PY=${PYTHON:-python3}
+export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1   # trusted helpers never read/write bytecode beside writer-reachable sources (Jev review B2)
 WFC_PLAN=${WFC_PLAN:-0}
 WFC_PRINT_BASE=${WFC_PRINT_BASE:-0}
 args=()

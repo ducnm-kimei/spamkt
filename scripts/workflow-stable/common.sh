@@ -56,14 +56,24 @@ if [ "$COMPOSE_PROJECT_NAME" = "spamkt" ] && [ -z "${COOK2_ALLOW_MAIN_STACK:-}" 
   exit 1
 fi
 export COOK2_ROOT COOK2_HELPERS COOK2_SPRINT COOK2_BASE COMPOSE_PROJECT_NAME
+export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1   # trusted helpers never read/write bytecode beside writer-reachable sources (Jev review B2)
 
 # Validated trial context (S11-01/S11-02 on a feature branch). Only the fixed Jev executor sets COOK2_TRIAL_GRANT/BASE/TOOLING; they
 # are re-validated here against the owner-private grant, the registered workflow and live git (scripts/wfcoc/jev-trial.py context),
 # so a partial or forged set refuses instead of falling back to dev. Without COOK2_TRIAL_GRANT nothing changes.
 # Sets COOK2_TRIAL=1, COOK2_CMP_BASE=<feature branch>, COOK2_GATE_SRC=<tooling sha>, COOK2_TRIAL_CONTEXT=<json>.
+# $1 (optional, but every publishing helper passes it): the ACTUAL target argv of the helper (ship.sh/finish.sh <task>). It is checked
+# on its own, independent of the enclosing COOK2_SPRINT (a legacy sprint coordinator exports COOK2_SPRINT=S11 and then calls
+# `ship.sh S11-01`), and a validated trial context is bound to exactly its own target, never to another task.
 cook2_trial_init() {
-  local any="${COOK2_TRIAL_GRANT:-}${COOK2_TRIAL_BASE:-}${COOK2_TRIAL_TOOLING:-}"
-  [ -n "$any" ] || return 0
+  local target=${1:-} any="${COOK2_TRIAL_GRANT:-}${COOK2_TRIAL_BASE:-}${COOK2_TRIAL_TOOLING:-}"
+  if [ -z "$any" ]; then
+    # A registered trial reaching a dev publication helper WITHOUT the executor's validated context is the legacy coordinator
+    # falling through (Jev off/inactive/rolled back): refuse instead of defaulting to dev.
+    [ -z "$target" ] || cook2_trial_forbid "$(basename "$0") (dev publication)" "$target"
+    cook2_trial_forbid "$(basename "$0") (dev publication)"
+    return 0
+  fi
   [ -n "${COOK2_TRIAL_GRANT:-}" ] && [ -n "${COOK2_TRIAL_BASE:-}" ] && [ -n "${COOK2_TRIAL_TOOLING:-}" ] \
     || cook2_die "trial context is partial (needs COOK2_TRIAL_GRANT, COOK2_TRIAL_BASE and COOK2_TRIAL_TOOLING): refusing"
   [[ "$COOK2_TRIAL_TOOLING" =~ ^[0-9a-f]{40}$ ]] || cook2_die "trial tooling must be a full commit sha"
@@ -71,6 +81,8 @@ cook2_trial_init() {
     && [[ "$COOK2_TRIAL_BASE" != dev && "$COOK2_TRIAL_BASE" != main && "$COOK2_TRIAL_BASE" != cook2/* ]] \
     || cook2_die "trial base '$COOK2_TRIAL_BASE' is not a feature branch (never dev, main or a phase branch)"
   [ -n "$COOK2_SPRINT" ] || cook2_die "trial context needs COOK2_SPRINT"
+  [ -z "$target" ] || [ "$target" = "$COOK2_SPRINT" ] \
+    || cook2_die "trial context is bound to $COOK2_SPRINT; $(basename "$0") was asked for $target: refusing (a trial context never publishes another task)"
   COOK2_TRIAL_CONTEXT=$(python3 "$COOK2_ROOT/scripts/wfcoc/jev-trial.py" context --root "$COOK2_ROOT" --target "$COOK2_SPRINT" \
     --grant "$COOK2_TRIAL_GRANT" --base "$COOK2_TRIAL_BASE" --tooling "$COOK2_TRIAL_TOOLING") \
     || cook2_die "trial context refused (grant, target, base, tooling or accepted tip); nothing was changed"
@@ -81,6 +93,29 @@ cook2_trial_init() {
 cook2_die() {
   echo "cook2: $*" >&2
   exit 1
+}
+
+# True when <target> (default: this run's) is a registered candidate-branch trial, seen in this worktree or in the target's cook2
+# control worktree: the sticky <target>/trial/config.json or a trial publication registration. Independent of every COOK2_TRIAL_*
+# variable and of the Jev mode, so a legacy fallback cannot make a trial look like an ordinary target.
+cook2_trial_registered() {
+  local t=${1:-$COOK2_SPRINT} lower main d
+  [ -n "$t" ] || return 1
+  lower=$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')
+  main=$(git worktree list --porcelain 2>/dev/null | awk 'NR==1{sub(/^worktree /,"");print}')
+  for d in "$COOK2_ROOT" "${main:+$(dirname "$main")/$(basename "$main")-cook2-$lower}"; do
+    [ -n "$d" ] || continue
+    [ -f "$d/.cook2/$t/trial/config.json" ] && return 0
+    grep -qs '"mode": *"trial"' "$d/.cook2/$t/jev/publication-registration.json" && return 0
+  done
+  return 1
+}
+# Refuse, for a registered trial, a helper that publishes to or marks done on dev. $1 what, $2 target (default COOK2_SPRINT).
+cook2_trial_forbid() {
+  if cook2_trial_registered "${2:-}"; then
+    cook2_die "$1 refused: ${2:-$COOK2_SPRINT} is a registered candidate-branch trial; it never publishes to dev or marks dev done (use the validated trial path, or revoke the trial deliberately)"
+  fi
+  return 0
 }
 
 cook2_now() { date -u +%FT%TZ; }

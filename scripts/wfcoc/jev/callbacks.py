@@ -140,12 +140,21 @@ class Runner:
         self.runtime = runtime
 
     def step(self, wait=0, probe=False):
+        from . import production
         cfg = settings(self.directory)
         if not (self.directory/'state.json').exists():
+            if production.trial_registered(self.directory):
+                return self._trial_halt('trial_unregistered')
             return {'ownership': 'legacy', 'status': 'unregistered'}
         controller = self.runtime.controller if self.runtime else Controller(self.root, self.directory)
         view = controller.read()
-        if view.get('manifest', {}).get('target') != self.target:
+        if not view.get('manifest'):
+            # Durable availability facts (model-only/shadow Jev) share the Store but register no workflow: that is
+            # not controller ownership. A registered manifest for another target still fails closed below.
+            if production.trial_registered(self.directory):
+                return self._trial_halt('trial_unregistered')
+            return {'ownership': 'legacy', 'status': 'unregistered'}
+        if view['manifest'].get('target') != self.target:
             raise ValueError('callback target differs from registered workflow')
         if self.directory.resolve() != self.root/'.cook2'/self.target/'jev':
             raise ValueError('callback state must belong to exact target worktree')
@@ -170,12 +179,19 @@ class Runner:
             if native_status and native_status['state'] == 'completed':
                 from .coordinator import reconcile
                 reconcile(self.root, self.directory, native['wake_id'])
+            if production.trial_registered(self.directory, view):
+                # A trial never hands over to the production coordinator (it would publish to dev and mark dev done):
+                # inactive/off/removed scope or drained stays a controller-owned stop until the owner reactivates it.
+                return self._trial_halt('trial_inactive', view)
             return {'ownership': 'legacy', 'status': cfg['mode']}
         if active and not paused and view['manifest']['kind'] == 'sprint' and view.get('case'):
             # A genuine exception returns to the same leader only after honoring
             # stop/rollback. Deliver the targeted case before its CAS directive.
             controller.choose()
             return {'ownership': 'legacy', 'status': 'needs_leader_decision', 'case_id': view['case']['id']}
+        if (active and not planning and not view['manifest']['execution_authorized'] and not inflight and not paused
+                and production.trial_registered(self.directory, view)):
+            return self._trial_halt('trial_awaiting_authorization', view)  # the plan-ready leader turn is not for a trial
         if active and not planning and not view['manifest']['execution_authorized'] and not inflight and not paused:
             # Existing aggregate plan-ready leader turn, not a new per-transition approval.
             return {'ownership': 'legacy', 'status': 'planning_barrier',
@@ -223,6 +239,13 @@ class Runner:
         if result['status'] == 'done':
             self._done(controller)
         return {'ownership': 'controller', **result, **self._trial_marker(controller)}
+
+    def _trial_halt(self, status, view=None):
+        """Controller-owned stop of a registered trial: the runner keeps its claim and idles (exit 10), never `legacy`.
+        A trial that already completed on its candidate branch reports completion (exit 21), never a dev `done`."""
+        from . import trial
+        done = bool(view and view.get('status') == 'done' and (trial.directory(self.root, self.target)/trial.COMPLETE).exists())
+        return {'ownership': 'controller', 'status': 'done' if done else status, 'trial': True}
 
     def _poll_leader(self, controller):
         helper = self.root/'scripts/workflow-stable/leader-tick.sh'

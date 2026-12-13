@@ -40,6 +40,7 @@ if [ "${1:-}" = "--status" ]; then
 fi
 T=${1:?usage: task-gate.sh <task> | --status [<task>…]}
 [[ "$T" =~ ^S[0-9]+-[0-9A-Za-z]+$ ]] || { echo "task-gate: task must look like S3-07, got '$T'" >&2; exit 2; }
+cook2_trial_forbid "task-gate.sh (it marks the task done on dev; a trial uses trial-gate.sh)" "$T"
 if [ -n "$COOK2_SPRINT" ]; then W=$(cook2_dir "$T"); else W=.cook2/${T%%-*}/$T; fi
 mkdir -p "$W" "$main/.cook"
 # ONE RUN PER TASK GATE AT A TIME, machine-wide (owner rule 11/12/2026; S15-03 ran two task gates on the same sha at once,
