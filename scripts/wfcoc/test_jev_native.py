@@ -399,6 +399,136 @@ print(json.dumps({'type':'text','sessionID':sid,'part':{'text':'ok'}}))
         self.assertEqual(coordinator.report_completed(worktree, directory, run_id), 'exists')
         self.assertEqual(len(facts()), 1)
 
+    # --- packet size: a durable review-findings receipt must not make the coordinator packet exceed 9 KiB -------------
+    OK_CLI = ('#!/usr/bin/env python3\nimport json,sys\n'
+              'if sys.argv[1:2] != ["run"]:\n print("fixture-1") if "--version" in sys.argv else None\n sys.exit(0)\n'
+              'sid="ses_coordinator123"\n'
+              'print(json.dumps({"type":"step_start","sessionID":sid,"part":{"id":"initial"}}))\n'
+              'print(json.dumps({"type":"text","sessionID":sid,"part":{"text":"ok"}}))\n')
+    HEAD, BASE = 'a1b2c3d'+'4'*33, 'b'*40
+
+    @classmethod
+    def review_markdown(cls):
+        """Genuine-shaped Vietnamese reviewer markdown with findings, case > 8 KB like the S11-01 trial (PR #1864)."""
+        body = ['[code-review %s]' % cls.HEAD[:7], '', '## Tóm tắt', 'Diff thêm demo.txt nhưng còn phát hiện cần xử lý.', '']
+        for n in range(1, 19):
+            body += ['### Phát hiện %d (%s): demo.txt dòng %d' % (n, 'nghiêm trọng' if n == 1 else 'trung bình', n * 3),
+                     'Nội dung kiểm thử chưa bao phủ trường hợp biên của thao tác %d; cần thêm test đỏ trước rồi sửa. '
+                     'Ảnh hưởng: hành vi lệch tiêu chí nghiệm thu "demo exists" khi tệp rỗng hoặc bị ghi đè. '
+                     'Đề xuất: kiểm tra tồn tại và nội dung trước khi báo xong.' % n, '']
+        body += ['---', 'Reviewer: code-reviewer', 'Reviewed-SHA: ' + cls.HEAD, 'Verdict: findings', 'Findings: 18',
+                 'Files-Checked:', '- demo.txt', 'Kết luận: có phát hiện']
+        return '\n'.join(body)
+
+    def review_findings_case(self, controller, directory):
+        """Drive the real controller to an S11-01-shaped review case: a trial ship, then a durable 'findings' receipt."""
+        from jev.context import digest
+        chosen = controller.choose()
+        controller.complete(chosen['job_id'], chosen['run_id'], {'outcome': 'success', 'head_sha': self.HEAD, 'verified_light': True})
+        chosen = controller.choose()
+        controller.complete(chosen['job_id'], chosen['run_id'], {
+            'outcome': 'success', 'pr': 1864, 'head_sha': self.HEAD, 'risk': 'R1', 'changed_files': ['demo.txt'],
+            'publication_mode': 'trial', 'branch': 'cook2/DEMO-01a', 'repository': 'fixture/trial',
+            'base_branch': 'wfcoc-jev-trial-s11-01', 'trial_base_sha': self.BASE})
+        run_id = 'e'*32
+        with controller.store._lock():                      # two reviews are ready; start this one without a Jev choice
+            state = controller.store._read()
+            state['jobs']['DEMO-01a:review'].update(status='starting', run_id=run_id, attempts=1)
+            controller.store._write(state)
+        text = self.review_markdown()
+        run = directory/'jobs'/run_id
+        run.mkdir(parents=True)
+        (run/'evidence-review.md').write_text(text + '\n')   # exactly what production.review writes
+        evidence = {'job_id': 'DEMO-01a:review', 'run_id': run_id, 'phase': 'DEMO-01a', 'kind': 'review', 'pr': 1864,
+                    'head_sha': self.HEAD, 'files': ['demo.txt'], 'markdown_sha256': digest(text.encode()),
+                    'reviewer_type': 'code-reviewer', 'agent_definition_sha256': 'c'*64, 'prompt_sha256': 'd'*64,
+                    'dispatch': {'role': 'review', 'risk': 'R1', 'provider': 'anthropic', 'backend': 'claude',
+                                 'model': 'claude-sonnet-5-5', 'resolved_models': ['claude-sonnet-5-5-20261001'],
+                                 'attempts': 1, 'run_id': 'f'*32}}
+        receipt = {'outcome': 'success', 'publication_mode': 'trial', 'evidence': evidence, 'model_role': 'review',
+                   'reviewed_sha': self.HEAD, 'review_markdown': text, 'files_checked': ['demo.txt'],
+                   'verdict': 'findings', 'findings': ['reviewer reported findings; see review_markdown']}
+        controller.complete('DEMO-01a:review', run_id, receipt)
+        controller.choose()                                  # delivers the head case
+        return receipt, run/'evidence-review.md'
+
+    def test_review_findings_case_wakes_with_a_bounded_decision_projection_and_exact_provenance(self):
+        from jev.context import digest
+        from jev.sessions import MAX_PACKET_BYTES
+        worktree, directory, controller, binary_dir = self.native_fixture(self.OK_CLI)
+        receipt, evidence_file = self.review_findings_case(controller, directory)
+        durable = controller.read()['case']
+        self.assertGreater(len(json.dumps(durable, ensure_ascii=False).encode()), 8000)   # S11-01 scale
+        with patch.dict(os.environ, {'PATH': str(binary_dir)+os.pathsep+os.environ['PATH']}):
+            result = wake(worktree, directory, wait=10)                                    # was: SessionError > 9 KiB
+        self.assertEqual(result['outcome'], 'succeeded', result)
+        raw = next((directory/'coordinator-jobs').glob('*/packet.txt')).read_bytes()
+        self.assertLessEqual(len(raw), MAX_PACKET_BYTES)
+        sent = json.loads(raw)['current_facts']['case']
+        got = sent['evidence']['receipt']
+        # Decision facts and exact provenance travel unchanged; only the verbose prose is projected.
+        self.assertEqual((sent['id'], sent['reason'], sent['job_id'], sent['plan_revision'], sent['fingerprint']),
+                         (durable['id'], durable['reason'], durable['job_id'], durable['plan_revision'], durable['fingerprint']))
+        self.assertEqual(got['evidence'], receipt['evidence'])
+        for key in ('verdict', 'findings', 'files_checked', 'reviewed_sha', 'publication_mode', 'outcome', 'model_role'):
+            self.assertEqual(got[key], receipt[key], key)
+        self.assertNotIn('review_markdown', got)
+        view = got['review_markdown_projection']
+        text = receipt['review_markdown']
+        self.assertEqual((view['sha256'], view['bytes'], view['truncated']), (digest(text.encode()), len(text.encode()), True))
+        self.assertEqual(view['reference'], {'path': str(evidence_file.relative_to(worktree)),
+                                             'sha256': digest(evidence_file.read_bytes())})
+        excerpt = view['excerpt']
+        self.assertTrue(excerpt.startswith('[code-review a1b2c3d]\n'))
+        self.assertIn('Phát hiện 1 (nghiêm trọng)', excerpt)                 # the leading (most severe) finding survives
+        for line in ('Verdict: findings', 'Findings: 18', 'Kết luận: có phát hiện', 'Reviewed-SHA: ' + self.HEAD):
+            self.assertIn(line, excerpt.splitlines())                          # the decision trailer survives truncation
+        self.assertTrue(text.startswith(excerpt.split('\n…\n')[0]))            # the head is a verbatim prefix
+        # The durable receipt and the gate evidence are untouched.
+        self.assertEqual(controller.read()['case']['evidence']['receipt'], receipt)
+        self.assertEqual(evidence_file.read_text(), text + '\n')
+
+    def test_case_projection_keeps_other_cases_and_only_references_verified_job_evidence(self):
+        from jev.coordinator import packet_case
+        worktree, directory, controller, _ = self.native_fixture(self.OK_CLI)
+        receipt, evidence_file = self.review_findings_case(controller, directory)
+        case = controller.read()['case']
+        other = {'id': '1'*32, 'reason': 'x'*12000, 'evidence': {'job_id': 'DEMO-01a:write',
+                 'receipt': {'outcome': 'failed', 'reason': 'y'*500, 'review_markdown': 'not reviewer evidence'}}}
+        self.assertEqual(packet_case(worktree, directory, other), other)        # not a reviewed-publication receipt
+        self.assertIsNone(packet_case(worktree, directory, None))
+        projected = packet_case(worktree, directory, case)
+        self.assertEqual(case, controller.read()['case'])                       # never mutates its input
+        self.assertIsNotNone(projected['evidence']['receipt']['review_markdown_projection']['reference'])
+        # A run id that is not a plain identifier never becomes a path, even if the target exists.
+        escaped = json.loads(json.dumps(case))
+        escaped['evidence']['receipt']['evidence']['run_id'] = '../../../../' + str(evidence_file.parent.relative_to(worktree))
+        self.assertIsNone(packet_case(worktree, directory, escaped)['evidence']['receipt']['review_markdown_projection']['reference'])
+        # A missing, altered or symlinked artifact is not referenced (the hash-checked durable state stays the source).
+        evidence_file.write_text('tampered\n')
+        self.assertIsNone(packet_case(worktree, directory, case)['evidence']['receipt']['review_markdown_projection']['reference'])
+        evidence_file.unlink()
+        target = self.root/'outside.md'
+        target.write_text(receipt['review_markdown'] + '\n')
+        evidence_file.symlink_to(target)
+        self.assertIsNone(packet_case(worktree, directory, case)['evidence']['receipt']['review_markdown_projection']['reference'])
+        # Short reviewer prose is forwarded whole, still with exact provenance.
+        short = json.loads(json.dumps(case))
+        short['evidence']['receipt']['review_markdown'] = '[code-review a1b2c3d]\nngắn'
+        view = packet_case(worktree, directory, short)['evidence']['receipt']['review_markdown_projection']
+        self.assertEqual((view['excerpt'], view['truncated']), ('[code-review a1b2c3d]\nngắn', False))
+
+    def test_oversized_non_review_case_still_fails_closed_before_any_native_turn(self):
+        worktree, directory, controller, binary_dir = self.native_fixture(self.OK_CLI)
+        chosen = controller.choose()
+        controller.complete(chosen['job_id'], chosen['run_id'], {'outcome': 'failed', 'reason': 'gap ' + 'z'*10000})
+        controller.choose()
+        from jev.sessions import SessionError
+        with patch.dict(os.environ, {'PATH': str(binary_dir)+os.pathsep+os.environ['PATH']}):
+            with self.assertRaisesRegex(SessionError, 'exceeds 9 KiB'):
+                wake(worktree, directory, wait=1)
+        self.assertEqual(list((directory/'coordinator-jobs').glob('*/intent.json')), [])
+
     def test_timeout_and_deliberate_stop_are_distinguished(self):
         from jev.coordinator import report_native
         directory = self.root/'report-state'

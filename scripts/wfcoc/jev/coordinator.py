@@ -10,7 +10,7 @@ from .artifacts import write_json
 from .controller import Controller
 from .executor import Executor
 from .jobs import Supervisor, safe_env
-from .sessions import SessionRegistry
+from .sessions import MAX_PACKET_BYTES, SessionRegistry
 from .engine import settings
 
 
@@ -47,6 +47,83 @@ def native_route(root, cfg, target=None):
         return selected['provider'], selected['model']
     return subprocess.check_output(['python3', str(Path(root)/'scripts/workflow-stable/model.py'),
                                     'oc', 'orchestrator'], text=True).split()
+
+
+REVIEWED = {'spec': 'review_markdown', 'review': 'review_markdown', 'security': 'review_markdown', 'risk': 'risk_json'}
+EXCERPT_BUDGETS = (2048, 1024, 512, 0)   # bytes of reviewer prose per packet, largest first that fits
+PACKET_ENVELOPE = 512                    # room for the registry's own packet fields (task/case id, mode, last_consumed)
+TRAILER_KEYS = ('Reviewer', 'Reviewed-SHA', 'Verdict', 'Findings', 'Kết luận')
+RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
+
+
+def _utf8_prefix(text, budget):
+    """Longest prefix of ``text`` within ``budget`` UTF-8 bytes, cut at a line end when one is available."""
+    data = text.encode()
+    if len(data) <= budget:
+        return text
+    cut = data[:max(budget, 0)].decode('utf-8', 'ignore')
+    return cut[:cut.rfind('\n')] if '\n' in cut else cut
+
+
+def _evidence_reference(root, directory, evidence, kind, text):
+    """``{path, sha256}`` of the job's own evidence file, only when it is exactly the durable receipt text.
+
+    The path is built from fixed parts and a plain run identifier (never a path from the receipt), must stay a regular
+    non-symlink file under the state directory, and must hash to ``text + "\\n"`` (what ``production.review`` writes)."""
+    from .context import digest
+    run_id = evidence.get('run_id')
+    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id) or digest(text.encode()) != evidence.get('markdown_sha256'):
+        return None
+    try:
+        path = directory
+        for part in ('jobs', run_id, 'evidence-%s.md' % kind):
+            path = path/part
+            if path.is_symlink():
+                return None
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            return None
+        data = path.read_bytes()
+        if data != (text + '\n').encode():
+            return None
+        return {'path': str(path.relative_to(root)), 'sha256': digest(data)}
+    except (OSError, ValueError):
+        return None
+
+
+def packet_case(root, directory, case, budget=EXCERPT_BUDGETS[0]):
+    """Decision-focused copy of ``case`` for the coordinator packet (the durable case is never changed).
+
+    Only a reviewed-publication receipt (spec/review/security markdown, risk JSON) is projected: its verbose prose is
+    replaced by a bounded excerpt (verbatim head, then the reviewer's decision trailer) with the exact byte length,
+    SHA-256 and, when verified, the job evidence artifact. Every other field, including the evidence provenance, is
+    forwarded unchanged. Any other case is returned as is, so an oversized one still fails closed at the registry."""
+    import copy
+    from .context import digest
+    holder = case.get('evidence') if isinstance(case, dict) else None
+    receipt = holder.get('receipt') if isinstance(holder, dict) else None
+    evidence = receipt.get('evidence') if isinstance(receipt, dict) else None
+    kind = evidence.get('kind') if isinstance(evidence, dict) else None
+    field = REVIEWED.get(kind) if isinstance(kind, str) else None
+    if not field or not isinstance(receipt.get(field), str):
+        return case
+    text = receipt[field]
+    size = len(text.encode())
+    if size <= budget:
+        excerpt = text
+    else:
+        trailer = [line for line in text.splitlines() if line.split(': ', 1)[0] in TRAILER_KEYS and ': ' in line]
+        tail = '\n…\n' + '\n'.join(trailer) if trailer else '\n…'
+        excerpt = _utf8_prefix(text, budget - len(tail.encode())) + tail
+        if len(excerpt.encode()) > budget:
+            excerpt = _utf8_prefix(text, budget)
+    projected = copy.deepcopy(case)
+    out = projected['evidence']['receipt']
+    del out[field]
+    out[field + '_projection'] = {
+        'excerpt': excerpt, 'truncated': size > budget, 'bytes': size, 'sha256': digest(text.encode()),
+        'reference': _evidence_reference(Path(root), Path(directory), evidence, kind, text),
+        'durable_source': 'state_reference: cases[id=%s].evidence.receipt.%s' % (case.get('id'), field)}
+    return projected
 
 
 def cleanup(registry):
@@ -317,20 +394,28 @@ def wake(root, directory, wait=0):
     provider, model = native_route(root, cfg, target=target)
     compat = {'backend': 'opencode', 'provider': provider, 'model': model, 'version': version,
               'data_dir_identity': data_identity(provider)}
-    packet = {'goal': 'Resolve this task case only. Do not write product code or publish anything.',
-              'plan': {'target': target, 'plan_revision': view['manifest']['plan_revision'],
-                       'phases': [{'id': p['id'], 'acceptance': p['acceptance']} for p in view['manifest']['phases']]},
-              'current_facts': {'case': case, 'state_revision': view['revision'],
-                                'head_sha': Executor(root, directory).git('rev-parse', 'HEAD'),
-                                'branch': Executor(root, directory).git('branch', '--show-current'),
-                                'state_reference': str((directory/'state.json').relative_to(root)),
-                                'active_plan': view.get('active_plan')},
-              'delta': ['Return ONLY JSON {"case_id":"'+case['id']+'", "plan_revision":'+str(case['plan_revision'])
-                        +', "directive":"retry|resume|defer|escalate|patch", "trigger":null, "candidate":null}. '
-                        'Use retry only for a diagnosed recoverable in-scope failure; do not invent PASS. '
-                        'Use patch with a full versioned candidate (schema_version,target,base_plan_revision,base_head_sha,'
-                        'reason,manifest,contents) only when the approved instructions require repair. '
-                        'No new business decisions, scope expansion or bypassing a publication boundary.']}
+    head_sha = Executor(root, directory).git('rev-parse', 'HEAD')
+    branch = Executor(root, directory).git('branch', '--show-current')
+
+    def context(budget):
+        return {'goal': 'Resolve this task case only. Do not write product code or publish anything.',
+                'plan': {'target': target, 'plan_revision': view['manifest']['plan_revision'],
+                         'phases': [{'id': p['id'], 'acceptance': p['acceptance']} for p in view['manifest']['phases']]},
+                'current_facts': {'case': packet_case(root, directory, case, budget), 'state_revision': view['revision'],
+                                  'head_sha': head_sha, 'branch': branch,
+                                  'state_reference': str((directory/'state.json').relative_to(root)),
+                                  'active_plan': view.get('active_plan')},
+                'delta': ['Return ONLY JSON {"case_id":"'+case['id']+'", "plan_revision":'+str(case['plan_revision'])
+                          +', "directive":"retry|resume|defer|escalate|patch", "trigger":null, "candidate":null}. '
+                          'Use retry only for a diagnosed recoverable in-scope failure; do not invent PASS. '
+                          'Use patch with a full versioned candidate (schema_version,target,base_plan_revision,base_head_sha,'
+                          'reason,manifest,contents) only when the approved instructions require repair. '
+                          'No new business decisions, scope expansion or bypassing a publication boundary.']}
+    # Largest reviewer excerpt whose packet fits; the registry still enforces the 9 KiB cap and fails closed.
+    for budget in EXCERPT_BUDGETS:
+        packet = context(budget)
+        if len(json.dumps(packet, ensure_ascii=False, sort_keys=True).encode()) + PACKET_ENVELOPE <= MAX_PACKET_BYTES:
+            break
     # Probe only this retained SID. A missing local session is reseeded on demand;
     # duplicate wake claims still reconcile the original supervised run.
     def exists(sid):
