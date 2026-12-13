@@ -115,5 +115,53 @@ class TwoTurnsInOneRun(unittest.TestCase):
             self.assertTrue((run / 'semantic.log').exists() and (run / 'decide.log').exists())
 
 
+class PlanRepair(unittest.TestCase):
+    """The plan job revises a draft the check rejects (at most PLAN_REPAIRS rounds) before the independent plan_check."""
+
+    def run_plan(self, checks):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ex = FakeExecutor(root)
+            ex.assess = lambda *a: ({}, 'logic')
+            (ex.directory / 'config.json').write_text('{}')
+            (root / 'brief.md').write_text('brief')
+            (root / 'b.json').write_text(json.dumps({'analysis': 'a'}))
+            run = root / 'run'
+            run.mkdir()
+            task = {'id': 'S9-01', 'complexity': 'high', 'risk': 'R3', 'footprint': ['apps/'],
+                    'brief': {'path': 'brief.md', 'sha256': 'x'}}
+            state = {'manifest': {'tasks': [task]}, 'jobs': {'S9-01:brainstorm': {'receipt': {
+                'analysis_ref': {'path': 'b.json', 'sha256': planning.digest((root / 'b.json').read_bytes())}}}}}
+            calls, checks = [], list(checks)
+
+            def fake_model(executor, role, prompt, run_, env, *a, name='semantic', **k):
+                calls.append((role, name))
+                return checks.pop(0) if role == 'review' else {'plan': len(calls)}
+            plans = []
+
+            def fake_prepare(root_, directory, task_, bundle):
+                plans.append(bundle['plan'])
+                (root / 'p.json').write_text('{}')
+                return {'plan_sha256': 'h%d' % bundle['plan'], 'plan_ref': {'path': 'p.json',
+                        'sha256': planning.digest(b'{}')}}
+            with patch.object(planning, 'model', fake_model), patch.object(planning, 'prepare', fake_prepare), \
+                    patch.object(planning, 'reference', lambda r, ref: root / ref['path']):
+                out = planning.execute(ex, state, {'task': 'S9-01', 'kind': 'plan'}, run, {})
+            return out, calls, plans
+
+    def test_a_rejected_draft_is_revised_then_handed_to_plan_check(self):
+        out, calls, plans = self.run_plan([{'verdict': 'reject', 'findings': ['smoke per PR']},
+                                           {'verdict': 'approve', 'findings': []}])
+        self.assertEqual([c[1] for c in calls], ['semantic', 'draft-check1', 'replan1', 'draft-check2'])
+        self.assertEqual(out['plan_sha256'], 'h%d' % plans[-1])
+        self.assertEqual(len(plans), 2)
+
+    def test_an_approved_draft_costs_one_check_and_repairs_are_bounded(self):
+        _, calls, _ = self.run_plan([{'verdict': 'approve', 'findings': []}])
+        self.assertEqual([c[1] for c in calls], ['semantic', 'draft-check1'])
+        out, calls, plans = self.run_plan([{'verdict': 'reject', 'findings': ['a']}] * planning.PLAN_REPAIRS)
+        self.assertEqual(len(plans), planning.PLAN_REPAIRS + 1, 'the last revision goes to plan_check unchecked here')
+
+
 if __name__ == '__main__':
     unittest.main()
