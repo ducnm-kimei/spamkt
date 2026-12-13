@@ -142,12 +142,16 @@ class Controller:
         return {**response, "request_id": request_id}
 
     def resolve_case(self, case_id, directive, expected_revision, trigger=None):
-        """Coordinator directive (retry|resume|defer|escalate) for the delivered head case, CAS on revision."""
+        """CAS directive for the delivered case; fix carries a verified, bounded findings decision."""
         with self.store._lock():
             state = self.store._read()
             if "manifest" not in state or state["revision"] != expected_revision:
                 raise Conflict("stale or unregistered case decision")
-            ledger.resolve(state, case_id, directive, trigger, self.clock())
+            if directive == 'fix':
+                from .review_update import accept
+                accept(self, state, case_id, trigger, self.clock())
+            else:
+                ledger.resolve(state, case_id, directive, trigger, self.clock())
             resolved = next(c for c in state['cases'] if c['id'] == case_id)
             event_id = resolved.get('evidence', {}).get('event_id')
             if event_id and directive != 'defer':
@@ -242,7 +246,7 @@ class Controller:
                     return "risk assessment does not authorize merge"
             else:
                 if receipt.get("verdict") != "clean" or receipt.get("findings") != []:
-                    return "findings require verification/decision on real code"
+                    return ledger.REVIEW_FINDINGS
                 if not set(shipped["changed_files"]) <= set(receipt.get("files_checked", [])):
                     return "review did not cover actual changed files"
                 if kind == "spec" and not set(phase["acceptance"]) <= set(receipt.get("checked_acceptance", [])):

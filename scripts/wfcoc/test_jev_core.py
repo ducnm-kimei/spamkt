@@ -116,6 +116,19 @@ class PhaseContext(unittest.TestCase):
             render(self.root, self.contract, self.facts)
         self.assertEqual((self.root / "prompt.md").read_text(), prompt)
 
+    def test_review_repair_references_the_approved_prompt_without_crowding_out_findings(self):
+        prompt = 'Mandatory acceptance criterion\n' * 250
+        (self.root / 'prompt.md').write_text(prompt)
+        self.contract['prompt']['sha256'] = digest(prompt.encode())
+        facts = {**self.facts, 'accepted_review_findings': {'reviewed_sha': self.facts['head_sha'],
+                 'findings': [{'path': 'adapter.ts', 'finding': 'Validate the upstream result.',
+                               'verification': 'Expected a scoped failure. ' * 80}]}}
+        self.assertLessEqual(render(self.root, self.contract, self.facts)['bytes'], 9216)
+        result = render(self.root, self.contract, facts)
+        self.assertLessEqual(result['bytes'], 9216)
+        self.assertIn(self.contract['prompt']['sha256'], result['text'])
+        self.assertIn('Validate the upstream result.', result['text'])
+
     def test_symlink_and_path_escape_are_not_context_inputs(self):
         for path in ("../prompt.md", "/etc/passwd", "link.md"):
             (self.root / "link.md").unlink(missing_ok=True)

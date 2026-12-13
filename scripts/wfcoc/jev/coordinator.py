@@ -414,8 +414,14 @@ def wake(root, directory, wait=0):
                                   'state_reference': str((directory/'state.json').relative_to(root)),
                                   'active_plan': view.get('active_plan')},
                 'delta': ['Return ONLY JSON {"case_id":"'+case['id']+'", "plan_revision":'+str(case['plan_revision'])
-                          +', "directive":"retry|resume|defer|escalate|patch", "trigger":null, "candidate":null}. '
+                          +', "directive":"retry|resume|defer|escalate|fix|patch", "trigger":null, "candidate":null}. '
                           'Use retry only for a diagnosed recoverable in-scope failure; do not invent PASS. '
+                          'Do not retry a completed review with findings on unchanged code. '
+                          'For an authorized trial PR only, verify findings on the exact code first, then use fix with '
+                          'trigger {"reviewed_sha":"<full SHA>","findings":[{"path":"<approved file>",'
+                          '"finding":"<accepted defect>","verification":"<file:line, root cause, regression expected>"}]}. '
+                          'This routes accepted findings to the writer and invalidates all downstream gates; '
+                          'escalate if scope, authorization, ancestry or the finding is unclear. '
                           'Use patch with a full versioned candidate (schema_version,target,base_plan_revision,base_head_sha,'
                           'reason,manifest,contents) only when the approved instructions require repair. '
                           'No new business decisions, scope expansion or bypassing a publication boundary.']}

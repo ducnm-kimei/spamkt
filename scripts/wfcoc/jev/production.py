@@ -450,6 +450,10 @@ def _remote_head(tools, branch):
 # --- ship --------------------------------------------------------------------------------------------------
 
 def ship(executor, state, phase, run, grant_file):
+    from .review_update import current, ship as update_ship
+    update = current(state, phase)
+    if update:
+        return update_ship(executor, state, phase, run, grant_file, update)
     grant = load_grant(executor.root, grant_file, state)
     entry = entry_for(grant, phase, 'ship')
     if RANK[phase['risk']] > RANK[entry['max_gate']]:

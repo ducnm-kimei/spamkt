@@ -106,6 +106,10 @@ class Executor:
             from .planning import execute
             return execute(self, state, job, run, env)
         if kind == 'write':
+            from .review_update import current, before_writer
+            update = current(state, phase)
+            if update:
+                before_writer(self.root, self.directory, state, phase, update, self.publication_file)
             reference(self.root, phase['prompt'])
             for item in phase.get('inputs', []):
                 reference(self.root, item)
@@ -132,8 +136,10 @@ class Executor:
                                phase['branch'], base], env, run / 'helper.log')
             if self.git('branch', '--show-current') != phase['branch']:
                 raise ValueError('writer returned on a different branch')
-            self.changed(phase, baseline, base)       # this attempt's own delta: nothing outside the approved footprint
+            delta = self.changed(phase, baseline, base)  # this attempt's own delta must also be in scope
             changed = self.footprint(phase, base)     # the cumulative phase footprint against the approved base
+            if update:
+                changed = sorted(set(changed) | set(delta))  # repair may remove a path from the PR diff
             if not any(line.startswith('VERIFY: pass after ') for line in output.splitlines()):
                 raise ValueError('writer returned without light verification evidence')
             context = read_json(run / 'context.json')
@@ -238,12 +244,17 @@ def pin_context(root, directory, job_id, run_id):
     manifest = state['manifest']
     if executor.git('branch', '--show-current') != phase['branch']:
         raise ValueError('context must be pinned on the actual phase branch')
+    from .review_update import current, before_writer
+    update = current(state, phase)
+    if update:
+        before_writer(executor.root, executor.directory, state, phase, update, executor.publication_file)
     context = render(root, {'schema_version': 1, 'task_id': manifest['target'], 'phase_id': phase['id'],
                            'plan_revision': manifest['plan_revision'], 'semantic_approval': manifest['semantic_approval'],
                            'prompt': phase['prompt'], 'inputs': phase.get('inputs', [])},
                      {'plan_revision': manifest['plan_revision'], 'branch': phase['branch'],
                        'head_sha': executor.git('rev-parse', 'HEAD'), 'base_ref': executor.phase_base(state, phase),
-                       'model_profile': os.environ.get('WFC_JEV_PROFILE')})
+                        'model_profile': os.environ.get('WFC_JEV_PROFILE'),
+                        **({'accepted_review_findings': update['decision']} if update else {})})
     run = Path(directory) / 'jobs' / run_id
     path = run / ('context-' + context['sha256'] + '.md')
     try:

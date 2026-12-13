@@ -52,6 +52,9 @@ def emit(value):
         print('' if r.stdout.strip() == 'null' else r.stdout, end='')
     else: print(json.dumps(value))
 def full(pr):
+    if pr['state'] == 'OPEN':
+        pr['headRefOid'] = git('rev-parse', 'refs/heads/' + pr['head'])
+        save(s)
     files = pr.get('files')
     if pr['state'] == 'OPEN':
         mb = git('merge-base', 'refs/heads/' + pr['base'], pr['headRefOid'], check=False)

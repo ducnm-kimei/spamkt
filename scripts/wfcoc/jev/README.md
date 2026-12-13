@@ -134,6 +134,28 @@ normal SLOT; new/uncommissioned semantics return to the existing leader session.
 
 `case --case-id ID --directive retry|resume|defer|escalate --revision N`
 accepts bounded CAS directives; defer additionally needs `--trigger-file FILE`.
+An accepted post-publish finding on an authorized **trial** PR can use
+`case --case-id ID --directive fix --revision N --trigger-file FILE`. The file is
+`{"reviewed_sha":"<full SHA>","findings":[{"path":"<approved file>","finding":"<accepted defect>","verification":"<file:line, root cause and expected regression>"}]}`.
+The coordinator must inspect the actual code before accepting a finding. Unknown
+scope or business decisions must escalate. Native directives carry the same object
+in `trigger`, with `candidate: null`. Review prose never directly launches a writer.
+Acceptance requires the current registered owner-private trial grant, its settled
+publication intent, one exact open PR, an unchanged trial base and a clean local
+checkout matching the remote PR SHA. The decision and prior jobs/receipts are
+archived atomically. At most two fixes per task are permitted; existing per-job
+attempt counters carry over. All phase jobs and the task gate are invalidated.
+The writer receives only verified accepted findings alongside the approved prompt,
+with the normal context byte limit and existing model routing. Authority and exact
+head are checked again before writer launch and after checkout. Publication requires
+new code descending from the previous PR head, commits only approved paths and
+pushes normally to that same branch/PR, with no PR creation or forced update.
+An append-only publication intent and prepared exact commit precede the push.
+A lost response is adopted only at that exact prepared/pushed head; an unresolved
+intent is never repeated. Spec, review, risk, security, finish and the trial task
+gate must run again on their respective new exact heads. Plain `retry` still cannot
+rerun a findings review on unchanged code. Ambiguous authorization/ancestry/effects
+require reconciliation or escalation.
 `patch --candidate FILE --revision N` runs an independent semantic content check
 and atomically publishes a content-addressed revision; it no longer accepts a
 graph-only `--manifest`. Candidate keys: `schema_version`, `target`,

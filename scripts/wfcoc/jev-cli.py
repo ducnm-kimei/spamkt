@@ -65,7 +65,7 @@ def main():
             command.add_argument("--wait", type=float, default=0)
         if name == "case":
             command.add_argument("--case-id", required=True)
-            command.add_argument("--directive", choices=("retry", "resume", "defer", "escalate"), required=True)
+            command.add_argument("--directive", choices=("retry", "resume", "defer", "escalate", "fix"), required=True)
             command.add_argument("--trigger-file")
     event = commands.add_parser("event")
     event.add_argument("--state-dir", required=True)
