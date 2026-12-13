@@ -8,9 +8,12 @@ never proof.
 
 Two grant actions, never mixed in one receipt:
   production  base `dev`; ship, review and finish (merge through finish.sh and the trusted merge gate).
-  trial       base = one exact feature-base branch+SHA; ship and review only. The fixed finish helper and merge gate
-              require base `dev`, so finish is a typed boundary (`trial_finish_unsupported`): nothing merges, and a
-              trial receipt can never satisfy a real finish, task gate, sprint gate or dependency.
+  trial       base = one feature-base branch, registered at an exact commit and advanced ONLY by merges recorded in the
+              trial ledger (jev/trial.py); trusted tooling = the pinned candidate commit `tooling_sha`, never a task PR.
+              Ship, the same independent R3 evidence and finish run through the same helpers (finish.sh and the merge
+              gate take a validated trial context instead of `dev`); a grant without the `finish` effect keeps the typed
+              boundary `trial_finish_unsupported`. A trial receipt can never satisfy a real finish, task or sprint gate
+              or dependency: the task gate of a trial is the separate trial-gate.sh and is reported in `trial` mode.
 """
 import json
 import os
@@ -22,16 +25,18 @@ import sys
 import time
 import uuid
 
-from .artifacts import write_json
+from .artifacts import read_json, write_json
 from .context import digest, reference
 from .manifest import in_scope, relative
+from . import trial
 
 PRODUCTION, TRIAL = 'production', 'trial'
 ACTIONS = {'production_publish_reviewed_dev_merge': PRODUCTION, 'trial_publish_reviewed_feature_base': TRIAL}
 RANK = {'R0': 0, 'R1': 1, 'R2': 2, 'R3': 3}
 GRANT_KEYS = {'schema_version', 'action', 'target', 'manifest_hash', 'repository', 'base_branch', 'phases'}
+TRIAL_KEYS = {'base_sha', 'tooling_sha'}
 ENTRY_KEYS = {'branch', 'base', 'allowed_paths', 'effects', 'max_gate'}
-EFFECTS = {PRODUCTION: {'ship', 'finish'}, TRIAL: {'ship'}}
+EFFECTS = {PRODUCTION: {'ship', 'finish'}, TRIAL: {'ship', 'finish'}}
 # Trusted helper/gate/hook/policy code is never published (or overlaid) by a phase.
 PROTECTED = ('scripts/workflow-stable/', 'scripts/wfcoc/', 'scripts/cook', 'scripts/merge-pr.sh',
              '.github/', '.claude/', '.cook2/', '.git/')
@@ -88,41 +93,56 @@ def private_file(root, file):
     return path
 
 
-def load_grant(root, file, state):
-    doc = json.loads(private_file(root, file).read_text())
+def grant_shape(root, file):
+    """Everything about a grant that does not need the workflow state (runner bootstrap uses it before a worktree exists)."""
+    path = private_file(root, file)
+    doc = json.loads(path.read_text())
     mode = ACTIONS.get(doc.get('action')) if isinstance(doc, dict) else None
-    keys = GRANT_KEYS | ({'base_sha'} if mode == TRIAL else set())
-    manifest = state['manifest']
-    if (mode is None or set(doc) != keys or doc['schema_version'] != 2 or doc['target'] != manifest['target']
-            or doc['manifest_hash'] != state['manifest_hash'] or not isinstance(doc['repository'], str)
-            or not REPO.fullmatch(doc['repository']) or not isinstance(doc['phases'], dict) or not doc['phases']):
+    keys = GRANT_KEYS | (TRIAL_KEYS if mode == TRIAL else set())
+    if (mode is None or set(doc) != keys or doc['schema_version'] != 2 or not isinstance(doc['target'], str)
+            or not isinstance(doc['repository'], str) or not REPO.fullmatch(doc['repository'])
+            or not isinstance(doc['phases'], dict) or not doc['phases']):
         raise ValueError('publication grant does not bind the exact target/manifest/repository')
     base = doc['base_branch']
     if mode == PRODUCTION:
         valid = base == 'dev'
-    else:  # a trial base is one exact feature-base commit, never dev/main or a workflow phase branch
-        valid = (isinstance(base, str) and BRANCH.fullmatch(base) and '..' not in base
-                 and base not in ('dev', 'main') and not base.startswith('cook2/')
-                 and isinstance(doc['base_sha'], str) and SHA.fullmatch(doc['base_sha']))
+    else:  # a trial base is a feature branch at one exact commit, never dev/main or a workflow phase branch
+        valid = (trial.valid_branch(base) and isinstance(doc['base_sha'], str) and bool(SHA.fullmatch(doc['base_sha']))
+                 and isinstance(doc['tooling_sha'], str) and bool(SHA.fullmatch(doc['tooling_sha'])))
     if not valid:
         raise ValueError('publication grant base is not the allowed %s base' % mode)
+    return {**doc, 'mode': mode, 'base_ref': 'origin/' + base, 'grant_file': str(path),
+            # production trusts the dev tip; a trial trusts exactly the pinned tooling commit
+            'trusted_ref': doc['tooling_sha'] if mode == TRIAL else 'origin/dev',
+            'grant_sha256': digest(json.dumps(doc, sort_keys=True).encode())}
+
+
+def load_grant(root, file, state):
+    grant = grant_shape(root, file)
+    mode, manifest = grant['mode'], state['manifest']
+    if grant['target'] != manifest['target'] or grant['manifest_hash'] != state['manifest_hash']:
+        raise ValueError('publication grant does not bind the exact target/manifest/repository')
     known = {p['id']: p for p in manifest.get('phases', [])}
-    for pid, entry in doc['phases'].items():
+    for pid, entry in grant['phases'].items():
         phase = known.get(pid)
+        # A trial inherits the explicit feature base: a plan that never named one (default origin/dev) is not re-planned.
+        declared = phase.get('base', 'origin/dev') if phase else None
+        base_ok = (entry.get('base') == grant['base_ref'] and declared in ('origin/dev', grant['base_ref'])
+                   if mode == TRIAL and isinstance(entry, dict) else
+                   isinstance(entry, dict) and entry.get('base') == declared)
         if (phase is None or not isinstance(entry, dict) or set(entry) != ENTRY_KEYS
-                or entry['branch'] != phase['branch'] or entry['base'] != phase.get('base', 'origin/dev')
+                or entry['branch'] != phase['branch'] or not base_ok
                 or not isinstance(entry['allowed_paths'], list)
                 or sorted(entry['allowed_paths']) != sorted(phase['allowed_paths'])
                 or not isinstance(entry['effects'], list) or not entry['effects']
                 or len(set(entry['effects'])) != len(entry['effects']) or not set(entry['effects']) <= EFFECTS[mode]
-                or entry['max_gate'] not in RANK):
+                or entry['max_gate'] not in RANK or (mode == TRIAL and entry['max_gate'] != 'R3')):
             raise ValueError('publication grant phase %s does not bind the approved branch/base/scope/effects' % pid)
         for p in entry['allowed_paths']:
             relative(p)
             if protected(p):
                 raise ValueError('publication grant scope reaches protected workflow/gate code: ' + p)
-    return {**doc, 'mode': mode, 'base_ref': 'origin/' + base,
-            'grant_sha256': digest(json.dumps(doc, sort_keys=True).encode())}
+    return grant
 
 
 def entry_for(grant, phase, effect):
@@ -158,17 +178,20 @@ def revoke(directory):
     return {'revoked': existed}
 
 
-def template(state, repository, mode=PRODUCTION, base_branch=None, base_sha=None):
+def template(state, repository, mode=PRODUCTION, base_branch=None, base_sha=None, tooling_sha=None):
     manifest = state['manifest']
     doc = {'schema_version': 2, 'target': manifest['target'], 'manifest_hash': state['manifest_hash'],
            'repository': repository,
-           'phases': {p['id']: {'branch': p['branch'], 'base': p.get('base', 'origin/dev'),
+           'phases': {p['id']: {'branch': p['branch'],
+                                'base': ('origin/' + base_branch) if mode == TRIAL else p.get('base', 'origin/dev'),
                                 'allowed_paths': p['allowed_paths'],
-                                'effects': ['ship', 'finish'] if mode == PRODUCTION else ['ship'],
-                                'max_gate': p['risk']} for p in manifest.get('phases', [])}}
+                                'effects': ['ship', 'finish'],
+                                'max_gate': 'R3' if mode == TRIAL else p['risk']}  # a trial always runs the R3 gate
+                       for p in manifest.get('phases', [])}}
     if mode == PRODUCTION:
         return {**doc, 'action': 'production_publish_reviewed_dev_merge', 'base_branch': 'dev'}
-    return {**doc, 'action': 'trial_publish_reviewed_feature_base', 'base_branch': base_branch, 'base_sha': base_sha}
+    return {**doc, 'action': 'trial_publish_reviewed_feature_base', 'base_branch': base_branch, 'base_sha': base_sha,
+            'tooling_sha': tooling_sha}
 
 
 # --- environment, tools, ledger --------------------------------------------------------------------------
@@ -269,6 +292,14 @@ def binding(grant, state, phase):
             'grant_sha256': grant['grant_sha256']}
 
 
+def trial_env(grant):
+    """The validated trial context handed to the fixed helpers (they re-validate it against the grant and git)."""
+    if grant['mode'] != TRIAL:
+        return {}
+    return {'COOK2_TRIAL_GRANT': grant['grant_file'], 'COOK2_TRIAL_BASE': grant['base_branch'],
+            'COOK2_TRIAL_TOOLING': grant['tooling_sha']}
+
+
 # --- worktree preflight ----------------------------------------------------------------------------------
 
 def _staging_roots(tools):
@@ -304,12 +335,16 @@ def _committed(tools, base, head):
     return out
 
 
-def _base_sha(tools, grant):
-    """Fetch the grant base and return its tip; a trial base must still be exactly the registered commit."""
+def _base_sha(tools, grant, ledger_root=None):
+    """Fetch the grant base and return its tip. A trial base is the registered commit advanced only by recorded merges."""
     tools.git('fetch', '-q', 'origin', grant['base_branch'])
     tip = tools.git('rev-parse', grant['base_ref'])
-    if grant['mode'] == TRIAL and tip != grant['base_sha']:
-        raise ValueError('trial base %s moved from the registered commit' % grant['base_branch'])
+    if grant['mode'] == TRIAL:
+        expected = trial.accepted_tip(tools, grant, ledger_root)
+        if tip != expected:
+            raise ValueError('trial base %s moved: tip %s is neither the registered commit nor a recorded authorized trial '
+                             'merge (expected %s)' % (grant['base_branch'], tip[:7], expected[:7]))
+        trial.check_tooling(tools, grant, tip)
     return tip
 
 
@@ -380,16 +415,17 @@ def verify_pr(tools, grant, branch, number, head, paths, merged=False):
 def classify(tools, grant, run):
     """Independent risk grading with the classifier taken from the base ref (never from the PR branch)."""
     script = run / ('trusted-pr-risk-%s.py' % uuid.uuid4().hex[:8])
-    script.write_text(tools.git('show', grant['base_ref'] + ':.github/scripts/pr_risk.py'))
+    script.write_text(tools.git('show', grant['trusted_ref'] + ':.github/scripts/pr_risk.py'))
     out = json.loads(tools.run([sys.executable, str(script), grant['base_ref']])[1])
     if out.get('level') not in RANK:
         raise ValueError('independent risk classifier returned no level')
     return out
 
 
-def effective_gate(floor, classified, needs_owner):
-    """The approved phase risk is a floor; classifier and needs-owner can only raise it."""
-    return 'R3' if needs_owner else max(floor, classified, key=RANK.get)
+def effective_gate(floor, classified, needs_owner, mode=PRODUCTION):
+    """The approved phase risk is a floor; classifier and needs-owner can only raise it. A trial always takes the full
+    R3 evidence (spec, review, risk, security) of production: its point is to prove that path."""
+    return 'R3' if needs_owner or mode == TRIAL else max(floor, classified, key=RANK.get)
 
 
 def _remote_head(tools, branch):
@@ -428,7 +464,7 @@ def ship(executor, state, phase, run, grant_file):
         verify_pr(tools, grant, branch, listed[0]['number'], head, paths)
         for row in pending:
             ledger.settle(row['id'], 'ship', True, adopted=listed[0]['number'], run_id=run.name)
-        return _ship_receipt(tools, grant, entry, phase, run, listed[0]['number'], head, paths, True)
+        return _ship_receipt(tools, grant, entry, phase, run, listed[0]['number'], head, paths, True, facts['base'])
     if pending:
         return ambiguous('a ship intent is unresolved and no exact PR is visible: the unknown create may still land, '
                          'so it is never repeated; reconcile against GitHub')
@@ -443,7 +479,7 @@ def ship(executor, state, phase, run, grant_file):
     helper = {**env, 'COOK2_REFS': target, 'COOK2_PLANNER': 'Jev approved plan r%d' % state['manifest']['plan_revision'],
               'COOK2_VERIFIED': '- Writer light verification passed (Jev receipt).', 'COOK2_RISKS': 'Revert the PR.'}
     if grant['mode'] == TRIAL:
-        helper['COOK2_PR_BASE'] = grant['base_branch']  # fixed by this module from the registered trial base
+        helper.update(trial_env(grant), COOK2_PR_BASE=grant['base_branch'])  # fixed from the registered trial base
     code = tools.helper(argv, helper, run / 'ship.log')
     final = inspect_worktree(tools, grant, phase, {'changed_files': paths})
     listed = tools.gh_json('pr', 'list', '--head', branch, '--state', 'all', '--json', 'number')
@@ -454,16 +490,16 @@ def ship(executor, state, phase, run, grant_file):
                          % code)
     verify_pr(tools, grant, branch, listed[0]['number'], final['head'], paths)
     ledger.settle(intent, 'ship', True, helper_exit=code, pr=listed[0]['number'], run_id=run.name)
-    return _ship_receipt(tools, grant, entry, phase, run, listed[0]['number'], final['head'], paths, False)
+    return _ship_receipt(tools, grant, entry, phase, run, listed[0]['number'], final['head'], paths, False, facts['base'])
 
 
-def _ship_receipt(tools, grant, entry, phase, run, number, head, paths, adopted):
+def _ship_receipt(tools, grant, entry, phase, run, number, head, paths, adopted, base_tip):
     facts = verify_pr(tools, grant, phase['branch'], number, head, paths)
     graded = classify(tools, grant, run)
     owner = graded.get('owner_only') is True
     if grant['mode'] == PRODUCTION:  # the PR labels come from the same dev classifier; trial labels are dev-relative
         owner = owner or any(x['name'] == 'needs-owner' for x in facts['labels'])
-    risk = effective_gate(phase['risk'], graded['level'], owner)
+    risk = effective_gate(phase['risk'], graded['level'], owner, grant['mode'])
     if RANK[risk] > RANK[entry['max_gate']]:
         raise ValueError('effective gate %s exceeds the grant gate ceiling %s' % (risk, entry['max_gate']))
     write_json(run / 'risk.json', {'classifier': graded, 'effective': risk})
@@ -472,7 +508,7 @@ def _ship_receipt(tools, grant, entry, phase, run, number, head, paths, adopted)
                'publication_mode': grant['mode'], 'repository': grant['repository'], 'branch': phase['branch'],
                'base_branch': grant['base_branch'], 'adopted': adopted}
     if grant['mode'] == TRIAL:
-        receipt['trial_base_sha'] = grant['base_sha']
+        receipt['trial_base_sha'] = base_tip  # the accepted tip this PR starts from (moves only by recorded merges)
     return receipt
 
 
@@ -507,7 +543,7 @@ def reviewer_for(kind, paths):
 
 def _agent_definition(tools, grant, agent):
     try:
-        text = tools.git('show', grant['base_ref'] + ':.claude/agents/%s.md' % agent)
+        text = tools.git('show', grant['trusted_ref'] + ':.claude/agents/%s.md' % agent)
     except ValueError:
         return ''
     return text.split('\n---\n', 1)[1].strip() if text.startswith('---') and '\n---\n' in text else text
@@ -589,9 +625,9 @@ def parse_risk(text, pr):
 
 def trusted_policy(tools, grant):
     """Policy of the trusted base ref; the local file the dispatcher reads must be byte-identical to it."""
-    trusted = tools.run(['git', 'show', grant['base_ref'] + ':scripts/wfcoc/policy.json'], raw=True)[1]
+    trusted = tools.run(['git', 'show', grant['trusted_ref'] + ':scripts/wfcoc/policy.json'], raw=True)[1]
     if (tools.root / 'scripts/wfcoc/policy.json').read_text() != trusted:
-        raise ValueError('local dispatch policy differs from the trusted %s policy' % grant['base_ref'])
+        raise ValueError('local dispatch policy differs from the trusted %s policy' % grant['trusted_ref'])
     return json.loads(trusted)
 
 
@@ -679,15 +715,16 @@ def review(executor, state, phase, kind, run, job_id, run_id, grant_file):
     return {**base, 'verdict': 'clean', 'findings': []}
 
 
-# --- finish (production only) ----------------------------------------------------------------------------
+# --- finish (production, and a trial whose grant carries the finish effect) -------------------------------
 
-def bound_text(receipt, kind, shipped, phase_id):
-    """Reviewer text of a job receipt, only if it is production evidence bound to this exact PR/head/files."""
+def bound_text(receipt, kind, shipped, phase_id, mode=PRODUCTION):
+    """Reviewer text of a job receipt, only if it is evidence of THIS mode bound to this exact PR/head/files (a production
+    finish never accepts trial evidence and a trial finish never accepts production evidence)."""
     ev = receipt.get('evidence') if isinstance(receipt, dict) else None
-    if (not isinstance(ev, dict) or receipt.get('publication_mode') != PRODUCTION or ev.get('kind') != kind
+    if (not isinstance(ev, dict) or receipt.get('publication_mode') != mode or ev.get('kind') != kind
             or ev.get('phase') != phase_id or ev.get('pr') != shipped['pr'] or ev.get('head_sha') != shipped['head_sha']
             or ev.get('files') != sorted(shipped['changed_files']) or receipt.get('reviewed_sha') != shipped['head_sha']):
-        raise ValueError('%s evidence is not production evidence bound to this PR/head/files' % kind)
+        raise ValueError('%s evidence is not %s evidence bound to this PR/head/files' % (kind, mode))
     text = receipt.get('risk_json' if kind == 'risk' else 'review_markdown')
     if not isinstance(text, str) or digest(text.encode()) != ev.get('markdown_sha256'):
         raise ValueError('%s evidence text does not match its recorded hash' % kind)
@@ -731,33 +768,41 @@ def _post_once(tools, ledger, run, pr, name, body):
     ledger.settle(intent, 'comment', True, run_id=run.name)
 
 
-def _merged_receipt(tools, grant, shipped, gate, code, adopted):
+def _merged_receipt(tools, grant, shipped, gate, code, adopted, from_tip=None):
     facts = verify_pr(tools, grant, shipped['branch'], shipped['pr'], shipped['head_sha'], shipped['changed_files'], merged=True)
     commit = (facts.get('mergeCommit') or {}).get('oid', '')
-    tools.git('fetch', '-q', 'origin', 'dev')
-    if not SHA.fullmatch(commit) or not tools.is_ancestor(commit, 'origin/dev'):
-        raise ValueError('GitHub merge commit is missing or not on origin/dev')
-    return {'outcome': 'success', 'merged': True, 'reviewed_sha': shipped['head_sha'], 'pr': shipped['pr'],
-            'merge_commit': commit, 'merged_at': facts['mergedAt'], 'base': facts['baseRefName'],
-            'changed_files': sorted(shipped['changed_files']), 'gate': '--auto ' + gate, 'helper_exit': code,
-            'publication_mode': PRODUCTION, 'repository': grant['repository'], 'adopted': adopted}
+    tools.git('fetch', '-q', 'origin', grant['base_branch'])
+    if not SHA.fullmatch(commit) or not tools.is_ancestor(commit, grant['base_ref']):
+        raise ValueError('GitHub merge commit is missing or not on %s' % grant['base_ref'])
+    receipt = {'outcome': 'success', 'merged': True, 'reviewed_sha': shipped['head_sha'], 'pr': shipped['pr'],
+               'merge_commit': commit, 'merged_at': facts['mergedAt'], 'base': facts['baseRefName'],
+               'changed_files': sorted(shipped['changed_files']), 'gate': '--auto ' + gate, 'helper_exit': code,
+               'publication_mode': grant['mode'], 'repository': grant['repository'], 'adopted': adopted}
+    if grant['mode'] == TRIAL:
+        # The squash commit must be a plain child of the tip this finish started from: only then does it extend the
+        # accepted chain. Anything else (another merge raced in) is left unrecorded and the base stays unaccepted.
+        if not from_tip or tools.git('rev-list', '--parents', '-n', '1', commit).split() != [commit, from_tip]:
+            raise ValueError('trial merge %s is not a plain child of the tip the finish started from' % commit[:7])
+        receipt['trial_merge'] = {'parent': from_tip, 'merge_commit': commit, 'branch': grant['base_branch'],
+                                  'tooling_sha': grant['tooling_sha']}
+    return receipt
 
 
 def finish(executor, state, phase, run, grant_file):
     grant = load_grant(executor.root, grant_file, state)
-    if grant['mode'] == TRIAL:
-        # finish.sh and cook-merge-check.sh hard-require base dev and take their gate scripts from origin/dev: a
-        # feature-base PR cannot pass or merge through them, and nothing here bypasses that.
+    mode = grant['mode']
+    if mode == TRIAL and 'finish' not in (grant['phases'].get(phase['id']) or {}).get('effects', []):
+        # A ship-only trial grant keeps the typed boundary: nothing merges and no receipt satisfies a real finish.
         return {'outcome': 'blocked', 'boundary': 'trial_finish_unsupported', 'publication_mode': TRIAL,
-                'reason': 'trial mode ships and reviews only: the fixed finish helper and merge gate require base dev, '
-                          'so no merge/finish was attempted and no trial receipt satisfies a real finish or gate'}
+                'reason': 'this trial grant carries no finish effect: no merge/finish was attempted and no trial receipt '
+                          'satisfies a real finish or gate'}
     entry = entry_for(grant, phase, 'finish')
     jobs = state['jobs']
     shipped = jobs[phase['id'] + ':ship'].get('receipt') or {}
-    if shipped.get('publication_mode') != PRODUCTION:
-        raise ValueError('finish requires a production ship receipt')
+    if shipped.get('publication_mode') != mode:
+        raise ValueError('finish requires a %s ship receipt' % mode)
     target = state['manifest']['target']
-    env = helper_env(target, executor.root)
+    env = {**helper_env(target, executor.root), **trial_env(grant)}
     tools, ledger = Tools(executor.root, env), Ledger(executor.directory, phase['id'])
     head, pr = shipped['head_sha'], shipped['pr']
     check_repository(tools, grant)
@@ -766,7 +811,8 @@ def finish(executor, state, phase, run, grant_file):
         prior = ledger.bound('finish', **mine)  # only OUR recorded intent for this exact PR/head/files/grant adopts
         if not prior:
             raise ValueError('PR was merged outside this workflow (or by another authorization); not adopted')
-        receipt = _merged_receipt(tools, grant, shipped, prior[-1]['gate'], None, True)
+        receipt = _merged_receipt(tools, grant, shipped, prior[-1]['gate'], None, True, prior[-1].get('from_tip'))
+        _record_trial_merge(executor, grant, phase, receipt, head)
         for row in ledger.unresolved('finish'):
             ledger.settle(row['id'], 'finish', True, merge_commit=receipt['merge_commit'], run_id=run.name)
         return receipt
@@ -781,7 +827,7 @@ def finish(executor, state, phase, run, grant_file):
     graded = classify(tools, grant, run)
     labels = [x['name'] for x in tools.gh_json('pr', 'view', str(pr), '--json', 'labels')['labels']]
     owner = graded.get('owner_only') is True or 'needs-owner' in labels
-    gate = effective_gate(max(phase['risk'], shipped['risk'], key=RANK.get), graded['level'], owner)
+    gate = effective_gate(max(phase['risk'], shipped['risk'], key=RANK.get), graded['level'], owner, mode)
     if RANK[gate] > RANK[entry['max_gate']]:
         raise ValueError('effective gate %s exceeds the grant gate ceiling %s' % (gate, entry['max_gate']))
     required = ['spec', 'review'] + (['risk'] if RANK[gate] >= 2 else []) + (['security'] if gate == 'R3' else [])
@@ -791,7 +837,7 @@ def finish(executor, state, phase, run, grant_file):
         job = jobs[phase['id'] + ':' + kind]
         if job['status'] != 'done':
             raise ValueError('%s evidence required by gate %s is missing (job %s)' % (kind, gate, job['status']))
-        texts[kind] = bound_text(job.get('receipt'), kind, shipped, phase['id'])
+        texts[kind] = bound_text(job.get('receipt'), kind, shipped, phase['id'], mode)
         got = job['receipt']
         if kind == 'risk' and got.get('decision') != 'approve':
             raise ValueError('risk assessment does not approve this merge')
@@ -805,7 +851,8 @@ def finish(executor, state, phase, run, grant_file):
         posted.append(('review', texts['review']))
     for name, body in posted:
         _post_once(tools, ledger, run, pr, name, body)
-    intent = ledger.intent('finish', run.name, gate=gate, **mine)
+    from_tip = now['base']  # in a trial this is the accepted tip (inspect_worktree proved it); the merge must extend it
+    intent = ledger.intent('finish', run.name, gate=gate, from_tip=from_tip, **mine)
     code = tools.helper(['bash', 'scripts/workflow-stable/finish.sh', target, phase['id'], str(pr),
                          texts['security'] if gate == 'R3' else texts['review']],
                         {**env, 'COOK2_GATE': '--auto ' + gate, 'COOK2_REVIEWED': head}, run / 'finish.log')
@@ -815,11 +862,20 @@ def finish(executor, state, phase, run, grant_file):
         ledger.settle(intent, 'finish', False, helper_exit=code, run_id=run.name)
         raise ValueError('finish helper exit %d but GitHub reports the PR %s; helper output is not merge proof'
                          % (code, live))
-    receipt = _merged_receipt(tools, grant, shipped, gate, code, False)
+    receipt = _merged_receipt(tools, grant, shipped, gate, code, False, from_tip)
+    _record_trial_merge(executor, grant, phase, receipt, head)
     receipt['detached_to_base'] = (not tools.git('branch', '--show-current')
-                                   and tools.git('rev-parse', 'HEAD') == tools.git('rev-parse', 'origin/dev'))
+                                   and tools.git('rev-parse', 'HEAD') == tools.git('rev-parse', grant['base_ref']))
     ledger.settle(intent, 'finish', True, merge_commit=receipt['merge_commit'], run_id=run.name)
     return receipt
+
+
+def _record_trial_merge(executor, grant, phase, receipt, head):
+    """The authorized-merge ledger: written only after GitHub and git independently confirmed the squash commit."""
+    if grant['mode'] == TRIAL:
+        merge = receipt['trial_merge']
+        trial.record_merge(executor.root, grant, phase['id'], receipt['pr'], head, merge['parent'], merge['merge_commit'],
+                           receipt['changed_files'])
 
 
 def has_trial(state):
@@ -855,3 +911,36 @@ def gate_head(executor, state, sha, expected=None):
         if job['kind'] == 'finish' and (job.get('receipt') or {}).get('publication_mode') == PRODUCTION \
                 and not tools.is_ancestor(commit, sha):
             raise ValueError('gate ran on %s which does not contain reviewed merge %s' % (sha[:7], str(commit)[:7]))
+
+
+def trial_gate(executor, state, run, env):
+    """The task gate of a trial: trial-gate.sh (task tier, tooling pinned to the candidate commit) on the exact accepted
+    feature head. It is validated BEFORE and AFTER the helper, reported in `trial` mode, and never marks anything done:
+    no `.cook2/done`, claim, docs row, red mark or production CI cache is touched by it."""
+    grant = load_grant(executor.root, executor.publication_file, state)
+    if grant['mode'] != TRIAL:
+        raise ValueError('the trial gate needs a registered trial grant')
+    target = state['manifest']['target']
+    jobs = [j for j in state['jobs'].values() if j['kind'] == 'finish']
+    receipts = [j.get('receipt') or {} for j in jobs]
+    if (not jobs or any(j['status'] != 'done' for j in jobs)
+            or any(r.get('publication_mode') != TRIAL or r.get('merged') is not True or not SHA.fullmatch(str(r.get('merge_commit')))
+                   for r in receipts)
+            or any((j.get('receipt') or {}).get('publication_mode') == PRODUCTION for j in state['jobs'].values())):
+        raise ValueError('the trial gate needs every phase finished by a trial merge (and no production receipt)')
+    both = {**env, **trial_env(grant)}
+    tools = Tools(executor.root, {**helper_env(target, executor.root), **trial_env(grant)})
+    tip = _base_sha(tools, grant)  # strict: the exact accepted feature head
+    recorded = {row['merge_commit'] for row in trial.rows(executor.root, target)}
+    for r in receipts:
+        if r['merge_commit'] not in recorded or not tools.is_ancestor(r['merge_commit'], tip):
+            raise ValueError('trial merge %s is not a recorded authorized merge contained in the feature head' % r['merge_commit'][:7])
+    executor.call(['bash', 'scripts/workflow-stable/trial-gate.sh', target], both, run / 'gate.log')
+    summary = read_json(trial.directory(executor.root, target) / trial.GATE)
+    if (summary.get('ok') is not True or summary.get('mode') != 'trial' or summary.get('task') != target
+            or summary.get('sha') != tip or summary.get('tooling_sha') != grant['tooling_sha']
+            or summary.get('base_branch') != grant['base_branch'] or _base_sha(tools, grant) != tip):
+        raise ValueError('the trial gate helper did not produce a green exact-feature-head summary')
+    return {'outcome': 'success', 'gate_passed': True, 'head_sha': tip, 'gate_log_sha256': digest((run / 'gate.log').read_bytes()),
+            'publication_mode': TRIAL, 'gate_mode': 'trial', 'feature_base': grant['base_branch'],
+            'tooling_sha': grant['tooling_sha'], 'merges': sorted(recorded)}

@@ -98,6 +98,9 @@ elif cmd == ['pr', 'edit']:
     save(s)
 elif cmd == ['pr', 'comment']:
     pr = find(args[2]); pr['comments'].append(open(opt('--body-file')).read()); save(s)
+    if inj.get('advance_base'):  # unrecorded work lands on the PR's base branch while the helper runs (a race on GitHub's side)
+        base = 'refs/heads/' + pr['base']; tip = git('rev-parse', base)
+        git('update-ref', base, git('commit-tree', tip + '^{tree}', '-p', tip, '-m', 'unrecorded movement'))
 elif cmd == ['pr', 'merge']:
     pr = find(args[2]); mode = inj.get('merge')
     if mode == 'hang_before': time.sleep(3600)
@@ -165,6 +168,18 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 're
 '''
 
 
+CI_STUB = r'''#!/usr/bin/env bash
+# fixture stand-in for scripts/cook-local-ci.sh (Docker): same arguments, same result file contract
+set -euo pipefail
+ROOT=$(git rev-parse --show-toplevel); ROOT=$(git -C "$ROOT" worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}')
+SHA=$(git rev-parse --verify "$1^{commit}")
+OUT=${COOK_CI_OUT:-$ROOT/.cook/local-ci}; mkdir -p "$OUT"
+printf '%s|%s|%s|%s\n' "${COOK_CI_TIER:-}" "${COOK_CI_BASE_BRANCH:-dev}" "$SHA" "$(printf '%s' "${COOK_CI_FILES:-}" | tr '\n' ',')" >> "$OUT/ci-calls.log"
+[ -e "$ROOT/.cook/ci-fail" ] && { printf '{"sha":"%s","ok":false,"mode":"task","steps":{},"at":"x"}\n' "$SHA" > "$OUT/$SHA.json"; exit 1; }
+printf '{"sha":"%s","ok":true,"mode":"%s","steps":{},"at":"x"}\n' "$SHA" "${COOK_CI_TIER:-fast}" > "$OUT/$SHA.json"
+'''
+
+
 def sh(*argv, cwd=None, env=None, check=True):
     r = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True)
     if check and r.returncode:
@@ -190,7 +205,9 @@ class First:
 
 class World:
     def __init__(self, tmp, allowed=('docs/qa/prod-note.md',), risk='R1', acceptance=('note exists',), pin_base=False,
-                 trial=False):
+                 trial=False, target=TARGET, trial_history=()):
+        self.target, self.phase_id = target, target + 'a'
+        self.branch = 'cook2/' + self.phase_id
         self.tmp = Path(os.path.realpath(tmp))
         self.allowed, self.risk, self.acceptance = list(allowed), risk, list(acceptance)
         self.bin = self.tmp / 'bin'
@@ -212,6 +229,7 @@ class World:
         sh('git', 'init', '-q', '--bare', str(self.bare), env=self.env)
         sh('git', 'init', '-q', '-b', 'dev', str(self.main), env=self.env)
         self._seed()
+        self.tooling_sha = sh('git', 'rev-parse', 'HEAD', cwd=self.main, env=self.env)
         sh('git', 'remote', 'add', 'origin', str(self.bare), cwd=self.main, env=self.env)
         sh('git', 'push', '-q', 'origin', 'dev', cwd=self.main, env=self.env)
         self.trial = trial
@@ -221,26 +239,30 @@ class World:
             (self.main / 'docs/qa/trial-base.md').write_text('feature base\n')
             sh('git', 'add', '-A', cwd=self.main, env=self.env)
             sh('git', 'commit', '-q', '-m', 'feature base', cwd=self.main, env=self.env)
+            for name in trial_history:  # merges of an earlier trial task: the feature base the next task starts from
+                (self.main / name).write_text('earlier trial merge\n')
+                sh('git', 'add', '-A', cwd=self.main, env=self.env)
+                sh('git', 'commit', '-q', '-m', 'earlier trial merge (#0)', cwd=self.main, env=self.env)
             sh('git', 'push', '-q', 'origin', self.trial_branch, cwd=self.main, env=self.env)
             sh('git', 'switch', '-q', 'dev', cwd=self.main, env=self.env)
         sh('git', 'fetch', '-q', 'origin', cwd=self.main, env=self.env)
         self.base_ref = 'origin/' + (self.trial_branch if trial else 'dev')
-        self.root = self.tmp / 'spamkt-cook2-jevp-01'
-        sh('git', 'worktree', 'add', '-q', '-b', BRANCH, str(self.root), self.base_ref, cwd=self.main, env=self.env)
-        self.directory = self.root / '.cook2' / TARGET / 'jev'
+        self.root = self.tmp / ('spamkt-cook2-' + target.lower())
+        sh('git', 'worktree', 'add', '-q', '-b', self.branch, str(self.root), self.base_ref, cwd=self.main, env=self.env)
+        self.directory = self.root / '.cook2' / target / 'jev'
         (self.bin / 'gh-state.json').write_text(json.dumps(
             {'repo': SLUG, 'bare': str(self.bare), 'prs': [], 'inject': {}, 'next': 1}))
-        prompt = self.root / '.cook2' / TARGET / 'prompt.md'
+        prompt = self.root / '.cook2' / target / 'prompt.md'
         prompt.parent.mkdir(parents=True)
         prompt.write_text('Approved instruction: write the production note only.')
         self.prompt_text = prompt.read_text()
         self.base_sha = self.git('rev-parse', self.base_ref)
-        self.phase = {'id': PHASE, 'branch': BRANCH, 'base': self.base_sha if pin_base else self.base_ref,
-                      'prompt': {'path': '.cook2/%s/prompt.md' % TARGET, 'sha256': digest(prompt.read_bytes())},
+        self.phase = {'id': self.phase_id, 'branch': self.branch, 'base': self.base_sha if pin_base else self.base_ref,
+                      'prompt': {'path': '.cook2/%s/prompt.md' % target, 'sha256': digest(prompt.read_bytes())},
                       'allowed_paths': self.allowed, 'acceptance': self.acceptance,
                       'title': 'docs: add production note', 'complexity': 'low', 'risk': risk}
         self.controller = Controller(self.root, self.directory, client=First())
-        self.controller.register({'schema_version': 1, 'kind': 'task', 'target': TARGET, 'plan_revision': 1,
+        self.controller.register({'schema_version': 1, 'kind': 'task', 'target': target, 'plan_revision': 1,
                                   'execution_authorized': True, 'semantic_approval': 'checked-plan',
                                   'requirements_hash': 'a' * 64, 'phases': [self.phase]})
         write_json(self.directory / 'config.json', {'schema_version': 1, 'mode': 'active', 'scopes': ['phase']})
@@ -263,6 +285,9 @@ class World:
                 'if [ -e .cook2/stale-gate ]; then sha=$(git rev-parse origin/dev~1); else sha=$(git rev-parse origin/dev); fi\n'
                 'printf \'{"ok": true, "sha": "%s"}\' "$sha" > ".cook2/$t/task-gate.json"\n')
         (self.main / 'scripts/workflow-stable/task-gate.sh').write_text(stub)
+        # Stand-in for the Docker-backed local CI (the only part of the gate chain that needs Docker): it honours the
+        # same COOK_CI_* contract and records what it was asked, so tests can prove WHICH commit/base/dir it ran for.
+        (self.main / 'scripts/cook-local-ci.sh').write_text(CI_STUB)
         for rel, text in {'.gitignore': '.cook2/\n__pycache__/\n', 'docs/other.md': 'unrelated\n', 'docs/qa/keep.md': 'k\n',
                           'apps/web/app.ts': 'export {}\n', 'apps/zalo-gateway/src/queue.ts': 'export const q = 1\n',
                           'apps/api/db/schema.sql': 'select 1;\n'}.items():
@@ -288,7 +313,7 @@ class World:
         return self.git('rev-parse', 'HEAD')
 
     def remote_branch(self):
-        out = self.git('ls-remote', '--heads', 'origin', BRANCH)
+        out = self.git('ls-remote', '--heads', 'origin', self.branch)
         return out.split()[0] if out else None
 
     def remote_dev(self):
@@ -296,7 +321,7 @@ class World:
 
     def mark_write_done(self, changed=None):
         """Simulate the (already tested) supervised writer's accepted receipt; no publication yet."""
-        job = PHASE + ':write'
+        job = self.phase_id + ':write'
         with self.controller.store._lock():
             state = self.controller.store._read()
             state['jobs'][job].update(status='done', attempts=1, run_id='f' * 32, receipt={
@@ -307,13 +332,14 @@ class World:
     # --- grant -------------------------------------------------------
     def grant(self, name='grant.json', phase=None, mode=0o600, **top):
         state = self.controller.read()
-        doc = {'schema_version': 2, 'action': 'production_publish_reviewed_dev_merge', 'target': TARGET,
+        doc = {'schema_version': 2, 'action': 'production_publish_reviewed_dev_merge', 'target': self.target,
                'manifest_hash': state['manifest_hash'], 'repository': SLUG, 'base_branch': 'dev',
-               'phases': {PHASE: phase or grant_phase(allowed_paths=self.allowed)}}
+               'phases': {self.phase_id: phase or grant_phase(branch=self.branch, allowed_paths=self.allowed)}}
         if self.trial:
             doc.update(action='trial_publish_reviewed_feature_base', base_branch=self.trial_branch,
-                       base_sha=self.base_sha,
-                       phases={PHASE: phase or grant_phase(trial=True, allowed_paths=self.allowed)})
+                       base_sha=self.base_sha, tooling_sha=self.tooling_sha,
+                       phases={self.phase_id: phase or grant_phase(trial=True, branch=self.branch,
+                                                                  allowed_paths=self.allowed)})
         doc.update(top)
         path = self.private / name
         path.write_text(json.dumps(doc))
@@ -335,7 +361,7 @@ class World:
         raise AssertionError('no boundary reached: %s' % last)
 
     def job(self, kind):
-        return self.controller.read()['jobs'][PHASE + ':' + kind]
+        return self.controller.read()['jobs'][self.phase_id + ':' + kind]
 
     def calls(self, name):
         file = self.bin / (name + '-calls.jsonl')
@@ -363,7 +389,7 @@ class World:
     # --- durable ledger (owner-facing evidence of intents) -------------
     @property
     def ledger(self):
-        return self.directory / 'publication' / (PHASE + '.jsonl')
+        return self.directory / 'publication' / (self.phase_id + '.jsonl')
 
     def ledger_rows(self):
         return [json.loads(x) for x in self.ledger.read_text().splitlines()]
@@ -378,7 +404,7 @@ class World:
 
     def external_pr(self):
         """What GitHub would show after an in-flight request lands (or someone else opens a PR) for the pushed head."""
-        sh('gh', 'pr', 'create', '--base', 'dev', '--head', BRANCH, '--title', 'x', '--body-file', '/dev/null',
+        sh('gh', 'pr', 'create', '--base', 'dev', '--head', self.branch, '--title', 'x', '--body-file', '/dev/null',
            cwd=self.root, env=self.env)
 
     def force_state(self, **statuses):
@@ -386,7 +412,7 @@ class World:
         with self.controller.store._lock():
             state = self.controller.store._read()
             for kind, (status, receipt) in statuses.items():
-                job = state['jobs'][kind if ':' in kind else PHASE + ':' + kind]
+                job = state['jobs'][kind if ':' in kind else self.phase_id + ':' + kind]
                 job.update(status=status, attempts=max(job['attempts'], 1), run_id=job.get('run_id') or 'c' * 32)
                 if receipt is not None:
                     job['receipt'] = receipt
@@ -394,17 +420,17 @@ class World:
 
     def ship_manually(self, risk=None, changed=None):
         """A trusted human runs the real ship.sh; used so review/finish tests do not depend on the publisher."""
-        env = {**self.env, 'COOK2_SPRINT': TARGET}
-        sh('bash', 'scripts/workflow-stable/ship.sh', TARGET, PHASE, 'docs: add production note', 'summary',
+        env = {**self.env, 'COOK2_SPRINT': self.target}
+        sh('bash', 'scripts/workflow-stable/ship.sh', self.target, self.phase_id, 'docs: add production note', 'summary',
            'review', 'n/a', '0', cwd=self.root, env=env)
         pr = self.gh_state()['prs'][-1]
         receipt = {'outcome': 'success', 'pr': pr['number'], 'url': 'https://github.com/%s/pull/%d' % (SLUG, pr['number']),
                    'head_sha': self.head(), 'risk': risk or self.risk, 'changed_files': sorted(changed or self.allowed),
-                   'publication_mode': 'production', 'repository': SLUG, 'branch': BRANCH, 'base_branch': 'dev',
+                   'publication_mode': 'production', 'repository': SLUG, 'branch': self.branch, 'base_branch': 'dev',
                    'classified_risk': risk or self.risk, 'needs_owner': False}
         with self.controller.store._lock():
             state = self.controller.store._read()
-            state['jobs'][PHASE + ':ship'].update(status='starting', run_id='e' * 32, attempts=1)
+            state['jobs'][self.phase_id + ':ship'].update(status='starting', run_id='e' * 32, attempts=1)
             self.controller.store._write(state)
-        self.controller.complete(PHASE + ':ship', 'e' * 32, receipt)
+        self.controller.complete(self.phase_id + ':ship', 'e' * 32, receipt)
         return receipt

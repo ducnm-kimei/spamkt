@@ -498,17 +498,17 @@ wfoc: ## Short for Claude + OpenCode in the background (make workflow-stable-oc)
 # wfcoc (scripts/wfcoc/, docs/plan/workflow/wfcoc.md): a cheap DeepSeek-Flash OpenCode coordinator dispatches every role
 # through scripts/wfcoc/router.py (deterministic model policy + cross-provider fallback). The target records
 # .cook2/<target>/flow=wfcoc; WFC_FLOW=0 returns that target to workflow-stable.
-wfcoc: ## Run the wfcoc flow: DeepSeek-Flash coordinator + routed models (Sonnet/GLM/Opus/DeepSeek); T=S6|S6-11, MERGE=owner
+wfcoc: ## Run the wfcoc flow: DeepSeek-Flash coordinator + routed models (Sonnet/GLM/Opus/DeepSeek); T=S6|S6-11, MERGE=owner; candidate-branch trial of S11-01/S11-02: TRIAL_GRANT=<abs private grant>
 	@test -n "$(T)" || (echo "usage: make wfcoc T=S6|S6-11 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T)
-	@$(COOK2_AWAKE); exec "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
+	@$(COOK2_AWAKE); exec "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto)
 
 wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make wfcoc-bg T=S6 [MERGE=owner]" && exit 1)
 	@scripts/cook2-runner.sh --check $(T) >/dev/null
 	@mkdir -p .cook2
 	@$(COOK2_AWAKE); \
-	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
+	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "wfcoc $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
 wfcoc-status: ## Same view as cook2-status (T=S6)

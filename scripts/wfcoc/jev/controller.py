@@ -252,25 +252,35 @@ class Controller:
         elif kind in ("task_gate", "sprint_gate"):
             if receipt.get("gate_passed") is not True:
                 return "gate outcome not confirmed"
-            if any((j.get("receipt") or {}).get("publication_mode") == "trial" for j in state["jobs"].values()):
-                return "a trial receipt can never satisfy a real task/sprint gate"
+            modes = [(j.get("receipt") or {}).get("publication_mode") for j in state["jobs"].values()]
+            if "trial" in modes:
+                # Only the trial task gate (trial-gate.sh, reported in trial mode) completes a trial, and only a trial.
+                if (kind != "task_gate" or receipt.get("publication_mode") != "trial" or receipt.get("gate_mode") != "trial"
+                        or "production" in modes):
+                    return "a trial receipt can never satisfy a real task/sprint gate"
+            elif receipt.get("publication_mode") == "trial" or receipt.get("gate_mode"):
+                return "a trial gate receipt needs trial finish receipts"
         return None
 
     @staticmethod
     def _publication_error(job, kind, receipt, shipped):
         """Reviewed-publication receipts must be bound to the exact job/run/PR/head/files; trial never finishes."""
         mode, shipped_mode = receipt.get("publication_mode"), shipped.get("publication_mode")
-        if mode == "trial" and kind == "finish":
-            return "a trial receipt can never complete a real finish"
         if shipped_mode not in ("production", "trial") and mode not in ("production", "trial"):
             return None  # legacy / demo flow
         if mode != shipped_mode:
             return "evidence publication mode differs from the shipped PR"
         if kind == "finish":
+            trial = mode == "trial"
+            merge = receipt.get("trial_merge")
             if (receipt.get("pr") != shipped.get("pr") or not SHA.fullmatch(str(receipt.get("merge_commit")))
                     or receipt.get("changed_files") != sorted(shipped.get("changed_files", []))
-                    or receipt.get("base") != "dev" or receipt.get("repository") != shipped.get("repository")):
-                return "merge evidence is not bound to the shipped PR/files/dev base"
+                    or receipt.get("base") != (shipped.get("base_branch") if trial else "dev")
+                    or receipt.get("repository") != shipped.get("repository")
+                    or (trial and (receipt.get("base") in ("dev", "main") or not isinstance(merge, dict)
+                                   or merge.get("merge_commit") != receipt.get("merge_commit")
+                                   or not SHA.fullmatch(str(merge.get("parent")))))):
+                return "merge evidence is not bound to the shipped PR/files/%s base" % ("trial" if trial else "dev")
             return None
         ev = receipt.get("evidence")
         if (not isinstance(ev, dict) or ev.get("job_id") != job["id"] or ev.get("run_id") != job.get("run_id")

@@ -13,6 +13,7 @@ jev_runner_loop() {
     case "$rc" in
       0) JEV_OWNED=""; return 0 ;; # rollback drained, or initial planning batch needs its leader
       20) close_lane done; exit 0 ;;
+      21) trial_complete ;; # a trial finished on its candidate branch: never close_lane done / a dev done
       10) ;; # controller_wait is NOT legacy stopped; keep runner, claim and stack
       *) log "Jev callback needs reconciliation (exit $rc); keeping ownership, no legacy duplicate" ;;
     esac

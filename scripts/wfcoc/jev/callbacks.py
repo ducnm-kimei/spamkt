@@ -183,7 +183,7 @@ class Runner:
                     if view['manifest']['kind'] == 'sprint' else view['manifest_hash']}
         if probe:
             return {'ownership': 'controller', 'status':
-                    'done' if active and not paused and view['status'] == 'done' else 'owned'}
+                    'done' if active and not paused and view['status'] == 'done' else 'owned', **self._trial_marker(controller)}
         runtime = self.runtime or Runtime(self.root, self.directory, controller=controller)
         if paused:
             return {'ownership': 'controller', 'status': 'paused'}
@@ -222,7 +222,7 @@ class Runner:
             return {'ownership': 'controller', 'status': 'waiting_task_decision', 'native': native}
         if result['status'] == 'done':
             self._done(controller)
-        return {'ownership': 'controller', **result}
+        return {'ownership': 'controller', **result, **self._trial_marker(controller)}
 
     def _poll_leader(self, controller):
         helper = self.root/'scripts/workflow-stable/leader-tick.sh'
@@ -245,9 +245,21 @@ class Runner:
         if file.exists():
             ingest_leader(controller, file.read_text().splitlines())
 
+    def _trial_marker(self, controller):
+        """{'trial': True} for a trial target: the runner then reports trial completion, never `close_lane done`."""
+        from . import production
+        view = controller.read()
+        registered = production.registered(self.directory)
+        trial = production.has_trial(view) or bool(registered and production.action_of(registered) == production.TRIAL)
+        return {'trial': True} if trial else {}
+
     def _done(self, controller):
         view = controller.read()
         origin = view.get('parent_origin')
+        if not origin and self._trial_marker(controller):
+            from . import trial
+            gate = view['jobs'][self.target+':task_gate'].get('receipt') or {}
+            trial.mark_complete(self.root, self.target, gate.get('head_sha'))
         if origin:
             from . import production
             registered = production.registered(self.directory)

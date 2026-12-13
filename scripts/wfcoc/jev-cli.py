@@ -48,6 +48,7 @@ def main():
             command.add_argument('--mode', choices=('production', 'trial'), default='production')
             command.add_argument('--base-branch')
             command.add_argument('--base-sha')
+            command.add_argument('--tooling-sha')
         if name == 'tick':
             command.add_argument('--publication-file')
         if name == 'register':
@@ -114,10 +115,11 @@ def main():
                                 'live_merge_e2e_qualified': False,
                                 # An external owner-private grant is required for any effect; default is deny.
                                 # production = reviewed dev merge via finish.sh; trial = ship+review on one exact
-                                # feature base, finish is a typed boundary and never completes real work.
+                                # feature base; a trial grant listing the finish effect squashes into that feature base only
+                                # (make wfcoc TRIAL_GRANT=...), a ship-only trial grant keeps finish a typed boundary.
                                 'publication_mode': 'external_grant_required',
                                 'publication_registered_mode': registered_mode,
-                                'publication_trial_finish': 'unsupported_boundary'}})
+                                'publication_trial_finish': 'supported_with_registered_trial_grant'}})
     elif args.command in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake",
                           "publication-register", "publication-revoke", "publication-template"):
         controller = Controller(args.root, args.state_dir)
@@ -128,7 +130,10 @@ def main():
         elif args.command == "publication-template":
             if args.mode == 'trial' and not (args.base_branch and args.base_sha):
                 raise ValueError('a trial template needs --base-branch and --base-sha')
-            emit(production.template(controller.read(), args.repository, args.mode, args.base_branch, args.base_sha))
+            if args.mode == 'trial' and not args.tooling_sha:
+                raise ValueError('a trial template needs --tooling-sha (the pinned candidate tooling commit C)')
+            emit(production.template(controller.read(), args.repository, args.mode, args.base_branch, args.base_sha,
+                                     args.tooling_sha))
         elif args.command == "register":
             emit(controller.register(read_json(args.manifest)))
         elif args.command == "authorize":

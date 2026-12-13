@@ -5,7 +5,7 @@
 #
 # - Stages only source/doc paths (never `git add -A` of the root), commits with "<title>" + COOK2_TRAILER.
 # - Pushes the current branch (-u), never force.
-# - Grades the diff with .github/scripts/pr_risk.py taken from origin/dev (the PR's own copy is never
+# - Grades the diff with .github/scripts/pr_risk.py taken from origin/dev (in a trial: the pinned tooling commit) (the PR's own copy is never
 #   trusted) and adds risk:R<n>; R3 also gets needs-owner (owner decision 02/11/2026: sensitive areas
 #   are merged by the owner).
 # - Writes <W>/pr-<code>.md from the project PR template sections and opens the PR against the base
@@ -25,6 +25,12 @@ BRANCH=$(git branch --show-current)
 [ -n "$BRANCH" ] || cook2_die "detached HEAD: switch to the phase branch first"
 case "$BRANCH" in dev|main) cook2_die "refusing to ship from $BRANCH" ;; esac
 PR_BASE=${COOK2_PR_BASE:-$COOK2_BASE}
+# Candidate-branch trial (validated context from the Jev executor): the PR targets, and every grade/size is measured against, the
+# feature branch; the classifier comes from the pinned tooling commit. Without a trial context CMP_BASE=dev and GATE_SRC=origin/dev.
+cook2_trial_init
+if [ -n "$COOK2_TRIAL" ]; then
+  [ "$PR_BASE" = "$COOK2_CMP_BASE" ] || cook2_die "trial PR base must be the trial feature branch $COOK2_CMP_BASE, not $PR_BASE"
+fi
 TRAILER=${COOK2_TRAILER:-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>}
 
 paths=()
@@ -40,8 +46,8 @@ git push -q -u origin "$BRANCH" || cook2_die "push failed (never forced)"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-git show "origin/$COOK2_BASE:.github/scripts/pr_risk.py" > "$tmp/pr_risk.py" 2>/dev/null
-level=$(python3 "$tmp/pr_risk.py" "origin/$COOK2_BASE" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["level"])' 2>/dev/null)
+git show "$COOK2_GATE_SRC:.github/scripts/pr_risk.py" > "$tmp/pr_risk.py" 2>/dev/null
+level=$(python3 "$tmp/pr_risk.py" "origin/$COOK2_CMP_BASE" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["level"])' 2>/dev/null)
 level=${level:-?}
 labels="cook2-trial"
 [ "$level" != "?" ] && labels="$labels,risk:$level"
@@ -49,8 +55,8 @@ labels="cook2-trial"
 [ -n "${COOK2_PARENT_PR:-}" ] && labels="$labels,stacked"
 [ -n "$EXTRA" ] && labels="$labels,$EXTRA"
 
-stat=$(git diff --shortstat "origin/$COOK2_BASE...HEAD")
-files=$(git diff --name-only "origin/$COOK2_BASE...HEAD" | wc -l | tr -d ' ')
+stat=$(git diff --shortstat "origin/$COOK2_CMP_BASE...HEAD")
+files=$(git diff --name-only "origin/$COOK2_CMP_BASE...HEAD" | wc -l | tr -d ' ')
 BODY="$W/pr-$CODE.md"
 mkdir -p "$W"
 {

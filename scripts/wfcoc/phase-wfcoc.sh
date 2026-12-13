@@ -43,6 +43,12 @@ case "$BASE" in
   ""|dev) BASE=origin/dev ;;
   main) BASE=origin/main ;;
 esac
+# Candidate-branch trial (WFC_TRIAL_BASE is exported by the trial runner from the validated grant): the explicit feature base is
+# inherited instead of origin/dev, and no other base is accepted. Unset = production, unchanged.
+if [ -n "${WFC_TRIAL_BASE:-}" ]; then
+  case "$BASE" in origin/dev) BASE=origin/$WFC_TRIAL_BASE ;; esac
+  [ "$BASE" = "origin/$WFC_TRIAL_BASE" ] || { echo "phase-wfcoc: a trial phase branches only from origin/$WFC_TRIAL_BASE, not $BASE" >&2; exit 2; }
+fi
 SPRINT=${COOK2_SPRINT:-}
 if [ -z "$SPRINT" ]; then
   if [ -d ".cook2/$TASK" ]; then

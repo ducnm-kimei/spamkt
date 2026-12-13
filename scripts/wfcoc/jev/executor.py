@@ -51,6 +51,14 @@ class Executor:
         """production | trial | demo | None; an unreadable/unknown grant fails the job instead of falling back."""
         return production.action_of(self.publication_file) if self.publication_file else None
 
+    def phase_base(self, state, phase):
+        """Base ref a phase branches from and is diffed against. A trial inherits the explicit feature base from its
+        validated grant (a plan that never named a base is not re-planned); everything else keeps the approved base."""
+        declared = phase.get('base', 'origin/dev')
+        if self.grant_mode() != production.TRIAL:
+            return declared
+        return production.load_grant(self.root, self.publication_file, state)['base_ref']
+
     def preflight(self):
         # Existing workflow helpers change branches and run Docker. Never execute
         # them in the shared main checkout, or inherit its Compose project.
@@ -92,7 +100,8 @@ class Executor:
             reference(self.root, phase['prompt'])
             for item in phase.get('inputs', []):
                 reference(self.root, item)
-            baseline = self.snapshot(phase)
+            base = self.phase_base(state, phase)
+            baseline = self.snapshot(base)
             write_json(run / 'baseline.json', baseline)
             # phase.sh invokes the renderer AFTER checkout, immediately before
             # the fresh writer. Neither approved prompt nor live context is overwritten.
@@ -111,10 +120,10 @@ class Executor:
                     env.update(WFC_JEV_ASSESSMENT=selected['assessment'], WFC_JEV_SCOPE_HASH=record['scope_hash'],
                                WFC_JEV_PROFILE=record['profile_id'])
             output = self.call(['bash', 'scripts/wfcoc/phase-wfcoc.sh', target, phase['id'],
-                               phase['branch'], phase.get('base', 'origin/dev')], env, run / 'helper.log')
+                               phase['branch'], base], env, run / 'helper.log')
             if self.git('branch', '--show-current') != phase['branch']:
                 raise ValueError('writer returned on a different branch')
-            changed = self.changed(phase, baseline)
+            changed = self.changed(phase, baseline, base)
             if not any(line.startswith('VERIFY: pass after ') for line in output.splitlines()):
                 raise ValueError('writer returned without light verification evidence')
             context = read_json(run / 'context.json')
@@ -138,6 +147,10 @@ class Executor:
             return {'outcome': 'blocked', 'reason': 'publication authorization required: ' + kind +
                     ' invokes commit/push/PR or merge; no publication was attempted'}
         if kind in ('task_gate', 'sprint_gate'):
+            if mode == production.TRIAL:
+                if kind != 'task_gate':
+                    raise ValueError('a trial runs only the trial task gate; there is no trial sprint gate')
+                return production.trial_gate(self, state, run, env)
             from .context import digest
             pinned = production.gate_guard(self, state)  # trial/mixed veto BEFORE the helper marks anything done
             self.call(['bash', 'scripts/workflow-stable/' + kind.replace('_', '-') + '.sh', target], env, run/'gate.log')
@@ -150,15 +163,15 @@ class Executor:
                     'gate_log_sha256': digest((run/'gate.log').read_bytes())}
         raise ValueError('production job kind not wired: ' + kind + '; semantic check required')
 
-    def snapshot(self, phase):
+    def snapshot(self, base):
         from .context import digest
-        paths = set(self.git('diff', '--name-only', phase.get('base', 'origin/dev')).splitlines())
+        paths = set(self.git('diff', '--name-only', base).splitlines())
         paths.update(self.git('ls-files', '--others', '--exclude-standard').splitlines())
         return {p: digest((self.root / p).read_bytes()) if (self.root / p).is_file() else None for p in paths}
 
-    def changed(self, phase, baseline):
+    def changed(self, phase, baseline, base):
         from .manifest import in_scope
-        current = self.snapshot(phase)
+        current = self.snapshot(base)
         paths = {p for p in current.keys() | baseline.keys() if current.get(p) != baseline.get(p)}
         outside = sorted(p for p in paths if not in_scope(p, phase['allowed_paths']))
         if outside:
@@ -196,7 +209,7 @@ def pin_context(root, directory, job_id, run_id):
                            'plan_revision': manifest['plan_revision'], 'semantic_approval': manifest['semantic_approval'],
                            'prompt': phase['prompt'], 'inputs': phase.get('inputs', [])},
                      {'plan_revision': manifest['plan_revision'], 'branch': phase['branch'],
-                       'head_sha': executor.git('rev-parse', 'HEAD'), 'base_ref': phase.get('base', 'origin/dev'),
+                       'head_sha': executor.git('rev-parse', 'HEAD'), 'base_ref': executor.phase_base(state, phase),
                        'model_profile': os.environ.get('WFC_JEV_PROFILE')})
     run = Path(directory) / 'jobs' / run_id
     path = run / ('context-' + context['sha256'] + '.md')

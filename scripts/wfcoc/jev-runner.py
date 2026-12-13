@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mechanical runner bridge. Exit 10 owns the lane; 20 verified done; 0 legacy."""
+"""Mechanical runner bridge. Exit 10 owns the lane; 20 verified done; 21 trial complete (not dev done); 0 legacy."""
 import argparse
 import json
 from pathlib import Path
@@ -55,7 +55,9 @@ def main():
     print(json.dumps(result))
     if result['ownership'] == 'legacy':
         return 0
-    return 20 if result['status'] == 'done' else 10
+    if result['status'] == 'done':
+        return 21 if result.get('trial') else 20  # 21: a trial finished on its candidate branch, never a dev `done`
+    return 10
 
 
 if __name__ == '__main__':

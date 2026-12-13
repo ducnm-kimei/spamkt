@@ -23,8 +23,14 @@ HOSTILE = {'COOK2_GATE': '--owner', 'COOK2_NO_MERGE': '1', 'COOK2_PR_BASE': 'mai
            'COOK2_BASE': 'main', 'COOK2_TRAILER': 'x'}
 
 
+# A trial only ever runs the two named S11 tasks (scripts/wfcoc/jev/trial.py TARGETS), so its fixtures use one of them.
+TTARGET, TPHASE = 'S11-01', 'S11-01a'
+
+
 class Base(unittest.TestCase):
     def world(self, **kw):
+        if kw.get('trial'):
+            kw.setdefault('target', TTARGET)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         w = World(tmp.name, **kw)
@@ -56,7 +62,7 @@ class Base(unittest.TestCase):
         raise AssertionError('limit reached')
 
     def ship_done(self, w, rt):
-        return self.until(w, rt, lambda s: s['jobs'][PHASE + ':ship']['status'] in ('done', 'needs_decision'))
+        return self.until(w, rt, lambda s: s['jobs'][w.phase_id + ':ship']['status'] in ('done', 'needs_decision'))
 
     def receipt(self, w, kind):
         return w.job(kind).get('receipt', {})
@@ -64,7 +70,7 @@ class Base(unittest.TestCase):
     def retry(self, w, rt, kind):
         case = w.controller.read()['case']
         w.controller.resolve_case(case['id'], 'retry', w.controller.read()['revision'])
-        return self.until(w, rt, lambda s: s['jobs'][PHASE + ':' + kind]['status'] in ('done', 'needs_decision'))
+        return self.until(w, rt, lambda s: s['jobs'][w.phase_id + ':' + kind]['status'] in ('done', 'needs_decision'))
 
     def prepare(self, w):
         w.write('docs/qa/prod-note.md')
@@ -78,7 +84,7 @@ class ProductionShip(Base):
         base = self.prepare(w)
         rt = self.runtime(w, w.grant())
         state = self.ship_done(w, rt)
-        job = state['jobs'][PHASE + ':ship']
+        job = state['jobs'][w.phase_id + ':ship']
         self.assertEqual(job['status'], 'done', job.get('receipt'))
         receipt = job['receipt']
         head = w.head()
@@ -100,7 +106,7 @@ class ProductionShip(Base):
                                      'GIT_SSH_COMMAND': 'false', 'GIT_CONFIG_COUNT': '1',
                                      'GIT_CONFIG_KEY_0': 'core.hooksPath', 'GIT_CONFIG_VALUE_0': str(w.tmp)}):
             rt = self.runtime(w, w.grant())
-            job = self.ship_done(w, rt)['jobs'][PHASE + ':ship']
+            job = self.ship_done(w, rt)['jobs'][w.phase_id + ':ship']
         self.assertEqual(job['status'], 'done', job.get('receipt'))
         self.assertFalse((w.tmp / 'pwned').exists())
 
@@ -688,7 +694,7 @@ class ProductionGate(Base):
         self.assertNotEqual(state.get('status'), 'done')
 
     def test_trial_state_never_reaches_the_task_gate_helper(self):
-        w = self.world(trial=True)
+        w = self.world(trial=True, target=TARGET)
         self.prepare(w)
         w.ship_manually(changed=['docs/qa/prod-note.md'])
         with w.controller.store._lock():
@@ -707,7 +713,7 @@ class ProductionGate(Base):
         self.assertNotEqual(state.get('status'), 'done')
 
     def test_controller_rejects_a_task_gate_completion_while_any_trial_receipt_exists(self):
-        w = self.world(trial=True)
+        w = self.world(trial=True, target=TARGET)
         self.prepare(w)
         w.ship_manually(changed=['docs/qa/prod-note.md'])
         with w.controller.store._lock():
@@ -724,7 +730,7 @@ class ProductionGate(Base):
 
     def test_a_trial_lane_cannot_report_task_done_to_a_production_parent(self):
         from jev.callbacks import Runner
-        w = self.world(trial=True)
+        w = self.world(trial=True, target=TARGET)
         self.prepare(w)
         w.ship_manually(changed=['docs/qa/prod-note.md'])
         with w.controller.store._lock():
@@ -753,21 +759,21 @@ class ProductionTrial(Base):
         dev = w.remote_dev()
         base = self.prepare(w)
         rt = self.runtime(w, w.grant())
-        job = self.ship_done(w, rt)['jobs'][PHASE + ':ship']
+        job = self.ship_done(w, rt)['jobs'][TPHASE + ':ship']
         self.assertEqual(job['status'], 'done', job.get('receipt'))
         receipt = job['receipt']
         self.assertNotEqual(w.head(), base)
         self.assertEqual((receipt['publication_mode'], receipt['base_branch'], receipt['trial_base_sha']),
                          ('trial', w.trial_branch, w.base_sha))
         pr = w.gh_state()['prs'][0]
-        self.assertEqual((pr['base'], pr['head']), (w.trial_branch, BRANCH), 'PR targets the feature base, not dev')
+        self.assertEqual((pr['base'], pr['head']), (w.trial_branch, w.branch), 'PR targets the feature base, not dev')
         self.assertEqual((w.remote_dev(), len(w.gh_calls('pr', 'merge'))), (dev, 0))
         self.assertEqual(receipt['changed_files'], ['docs/qa/prod-note.md'], 'feature-base content is not in the PR')
 
     def test_trial_reviews_are_genuine_bound_to_the_trial_pr_and_see_only_the_pr_diff(self):
         w = self.world(trial=True)
         rt = self.runtime(w, w.grant())
-        self.trial_flow(w, rt, lambda s: all(s['jobs'][PHASE + ':' + k]['status'] in ('done', 'needs_decision')
+        self.trial_flow(w, rt, lambda s: all(s['jobs'][TPHASE + ':' + k]['status'] in ('done', 'needs_decision')
                                              for k in ('spec', 'review')))
         for kind in ('spec', 'review'):
             receipt = self.receipt(w, kind)
@@ -781,13 +787,13 @@ class ProductionTrial(Base):
         w = self.world(trial=True)
         dev = w.remote_dev()
         rt = self.runtime(w, w.grant())
-        self.trial_flow(w, rt, lambda s: s['jobs'][PHASE + ':finish']['status'] == 'needs_decision')
+        self.trial_flow(w, rt, lambda s: s['jobs'][TPHASE + ':finish']['status'] == 'needs_decision')
         receipt = self.receipt(w, 'finish')
         self.assertEqual((receipt['outcome'], receipt['boundary']), ('blocked', 'trial_finish_unsupported'))
         self.assertEqual((w.gh_state()['prs'][0]['state'], len(w.gh_calls('pr', 'merge'))), ('OPEN', 0))
         self.assertEqual(w.remote_dev(), dev)
         jobs = w.controller.read()['jobs']
-        self.assertEqual((jobs[PHASE + ':finish']['status'], jobs[TARGET + ':task_gate']['status']),
+        self.assertEqual((jobs[TPHASE + ':finish']['status'], jobs[TTARGET + ':task_gate']['status']),
                          ('needs_decision', 'pending'))
 
     def test_runner_callback_stops_at_the_trial_boundary_without_waking_the_paid_coordinator(self):
@@ -796,8 +802,8 @@ class ProductionTrial(Base):
         self.prepare(w)
         cli = ProductionCli.cli
         self.assertEqual(cli(self, w, 'publication-register', '--grant-file', str(w.grant())).returncode, 0)
-        (w.root / '.cook2' / TARGET / 'flow').write_text('wfcoc')
-        runner = Runner(w.root, TARGET, directory=w.directory)
+        (w.root / '.cook2' / TTARGET / 'flow').write_text('wfcoc')
+        runner = Runner(w.root, TTARGET, directory=w.directory)
         with patch('jev.coordinator.wake', side_effect=AssertionError('coordinator must not be woken')):
             for _ in range(60):
                 result = runner.step(wait=10)
@@ -811,14 +817,14 @@ class ProductionTrial(Base):
         cases = {'dev_base': dict(base_branch='dev'), 'main_base': dict(base_branch='main'),
                  'phase_branch_as_base': dict(base_branch='cook2/JEVP-01a'),
                  'short_sha': dict(base_sha='abc'), 'production_action': dict(action='production_publish_reviewed_dev_merge'),
-                 'finish_effect': dict(phases={PHASE: grant_phase(trial=True, effects=['ship', 'finish'])}),
-                 'dev_phase_base': dict(phases={PHASE: grant_phase(trial=True, base='origin/dev')})}
+                 'production_finish_in_trial': dict(phases={TPHASE: grant_phase(trial=True, branch='cook2/' + TPHASE, effects=['ship', 'finish', 'merge'])}),
+                 'dev_phase_base': dict(phases={TPHASE: grant_phase(trial=True, branch='cook2/' + TPHASE, base='origin/dev')})}
         for name, patch_ in cases.items():
             with self.subTest(name):
                 w = self.world(trial=True)
                 base = self.prepare(w)
                 rt = self.runtime(w, w.grant(**patch_))
-                self.assertEqual(self.ship_done(w, rt)['jobs'][PHASE + ':ship']['status'], 'needs_decision')
+                self.assertEqual(self.ship_done(w, rt)['jobs'][TPHASE + ':ship']['status'], 'needs_decision')
                 self.assertEqual((w.remote_branch(), w.head(), len(w.gh_calls('pr', 'create'))), (None, base, 0))
 
     def test_moved_trial_base_or_wrong_registered_sha_is_refused_before_any_effect(self):
@@ -834,7 +840,7 @@ class ProductionTrial(Base):
                     sh('git', 'commit', '-q', '-m', 'later', cwd=w.main, env=w.env)
                     sh('git', 'push', '-q', 'origin', w.trial_branch, cwd=w.main, env=w.env)
                 rt = self.runtime(w, grant)
-                self.assertEqual(self.ship_done(w, rt)['jobs'][PHASE + ':ship']['status'], 'needs_decision')
+                self.assertEqual(self.ship_done(w, rt)['jobs'][TPHASE + ':ship']['status'], 'needs_decision')
                 self.assertEqual((w.remote_branch(), w.head(), len(w.gh_calls('pr', 'create'))), (None, base, 0))
 
     def test_a_trial_receipt_can_never_complete_a_real_finish_or_gate(self):
@@ -845,14 +851,14 @@ class ProductionTrial(Base):
         w.ship_manually(changed=['docs/qa/prod-note.md'])
         with w.controller.store._lock():
             state = w.controller.store._read()
-            ship = state['jobs'][PHASE + ':ship']
+            ship = state['jobs'][TPHASE + ':ship']
             ship['receipt'].update(publication_mode='trial', base_branch=w.trial_branch, trial_base_sha=w.base_sha)
-            state['jobs'][PHASE + ':finish'].update(status='starting', run_id='d' * 32, attempts=1)
+            state['jobs'][TPHASE + ':finish'].update(status='starting', run_id='d' * 32, attempts=1)
             w.controller.store._write(state)
         forged = {'outcome': 'success', 'merged': True, 'reviewed_sha': ship['receipt']['head_sha'],
                   'publication_mode': 'trial', 'pr': 1, 'merge_commit': 'a' * 40,
                   'changed_files': ['docs/qa/prod-note.md'], 'base': 'dev', 'repository': SLUG}
-        w.controller.complete(PHASE + ':finish', 'd' * 32, forged)
+        w.controller.complete(TPHASE + ':finish', 'd' * 32, forged)
         self.assertEqual(w.job('finish')['status'], 'needs_decision')
         state = w.controller.read()
         with self.assertRaises(ValueError):
@@ -879,12 +885,17 @@ class ProductionTrial(Base):
         self.assertEqual(json.loads(good.stdout)['mode'], 'trial')
         status = json.loads(cli(self, w, 'status').stdout)['capabilities']
         self.assertEqual((status['publication_registered_mode'], status['publication_trial_finish'],
-                          status['live_merge_e2e_qualified']), ('trial', 'unsupported_boundary', False))
+                          status['live_merge_e2e_qualified']), ('trial', 'supported_with_registered_trial_grant', False))
         template = cli(self, w, 'publication-template', '--repository', SLUG, '--mode', 'trial')
         self.assertEqual(template.returncode, 2, 'a trial template needs the exact base branch and sha')
+        template = cli(self, w, 'publication-template', '--repository', SLUG, '--mode', 'trial',
+                       '--base-branch', w.trial_branch, '--base-sha', w.base_sha)
+        self.assertEqual(template.returncode, 2, 'a trial template also pins the candidate tooling commit')
         template = json.loads(cli(self, w, 'publication-template', '--repository', SLUG, '--mode', 'trial',
-                                  '--base-branch', w.trial_branch, '--base-sha', w.base_sha).stdout)
-        self.assertEqual((template['base_sha'], template['phases'][PHASE]['effects']), (w.base_sha, ['ship']))
+                                  '--base-branch', w.trial_branch, '--base-sha', w.base_sha,
+                                  '--tooling-sha', w.tooling_sha).stdout)
+        self.assertEqual((template['base_sha'], template['tooling_sha'], template['phases'][TPHASE]['effects']),
+                         (w.base_sha, w.tooling_sha, ['ship', 'finish']))
 
 
 class ProductionCli(Base):

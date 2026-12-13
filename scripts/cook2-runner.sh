@@ -79,9 +79,18 @@ MAIN=$(git -C "$SRC" worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"")
 LOWER=$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]')
 WT="$(dirname "$MAIN")/$(basename "$MAIN")-cook2-$LOWER"
 PROJECT="$(basename "$MAIN" | tr '[:upper:]' '[:lower:]')-cook2-$LOWER"
+# Candidate-branch trial (make wfcoc T=S11-01|S11-02 TRIAL_GRANT=<owner-private trial grant>; scripts/wfcoc/trial-runner.sh): the checkout
+# base comes from the validated grant (the feature branch), a reused worktree must be clean, idle, detached and behind it. COOK2_BASE,
+# lanes and non-wfcoc runs are refused. Without a grant or a sticky trial config TRIAL_REF stays empty and everything below is unchanged.
+TRIAL_GRANT="" TRIAL_REF=""
+if [ -n "${WFC_TRIAL_GRANT:-}" ] || [ -f "$WT/.cook2/$TARGET/trial/config.json" ]; then
+  [ -r "$SRC/scripts/wfcoc/trial-runner.sh" ] || { echo "cook2-runner: a trial needs $SRC/scripts/wfcoc/trial-runner.sh" >&2; exit 2; }
+  . "$SRC/scripts/wfcoc/trial-runner.sh"
+  trial_runner_start || { echo "cook2-runner: the trial was refused; nothing was changed" >&2; exit 2; }
+fi
 if [ ! -d "$WT" ]; then
   git -C "$MAIN" fetch -q origin || { echo "cook2-runner: git fetch failed" >&2; exit 1; }
-  git -C "$MAIN" worktree add -q --detach "$WT" origin/dev || { echo "cook2-runner: cannot create $WT" >&2; exit 1; }
+  git -C "$MAIN" worktree add -q --detach "$WT" "${TRIAL_REF:-origin/dev}" || { echo "cook2-runner: cannot create $WT" >&2; exit 1; }
   echo "control worktree: $WT"
   # A lane closed by cook2-lane-close.sh left its state in the main checkout: continue from it.
   if [ -d "$MAIN/.cook2/lanes/$TARGET-state" ]; then
@@ -125,6 +134,10 @@ fi
 grep -qx "COMPOSE_PROJECT_NAME=$PROJECT" "$WT/.env" || { echo "cook2-runner: $WT/.env has another COMPOSE_PROJECT_NAME; fix it by hand" >&2; exit 1; }
 export COMPOSE_PROJECT_NAME=$PROJECT
 cd "$WT" || exit 1
+if [ -n "$TRIAL_GRANT" ]; then   # the full grant must bind the existing plan (an archived planned state was restored above)
+  trial_runner_register || { echo "cook2-runner: the trial grant does not bind this target's registered plan (see jev-trial.py register); nothing was started" >&2; exit 2; }
+  echo "TRIAL: $TARGET on feature base origin/$WFC_TRIAL_BASE (candidate tooling pinned); nothing here marks dev done"
+fi
 DIR=".cook2/$TARGET/runner"
 mkdir -p "$DIR"
 # A lane: the marker tells cook2-lanes.sh reap / sprint-board.sh --heal that this worktree belongs to a lane of that sprint
@@ -793,6 +806,12 @@ notify_owner() {
 # Parallel lane finished (done or stopped): stop its session, free its slot, stack and disk (scripts/cook2-lane-close.sh).
 # The runner's own cwd (the lane worktree) may be removed: nothing relative runs after this.
 LANE_CLOSED="" NO_LANE_CLOSE=""
+# A trial that finished on its candidate branch (jev-runner exit 21): report it, never `close_lane done`, never a dev done.
+trial_complete() {
+  notify "wfcoc TRIAL $TARGET hoàn tất trên nhánh ứng viên origin/${WFC_TRIAL_BASE:-?} (không phải done trên dev: không ghi dấu done, không đóng luồng). Xem .cook2/$TARGET/trial/complete.json"
+  rm -rf "$LOCK"; exit 0
+}
+
 close_lane() { # $1 done|stopped
   [ -n "${COOK2_LANE_OF:-}" ] || return 0
   LANE_CLOSED=1
