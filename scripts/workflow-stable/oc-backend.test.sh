@@ -124,6 +124,7 @@ L='timestamp=2026-12-13T06:09:03.843Z level=ERROR run=a18a613d message="stream e
 case "${FAKE_QMODE:-}" in
   quota) [ "$pl" = 1 ] && echo "$L" >&2 ;;
   other) echo "${L/small=false/small=true}" >&2; echo "${L/providerID=$p/providerID=other}" >&2 ;;
+  submodel) echo "${L/modelID=$mo/modelID=glm-5.3}" >&2 ;;
   stdout) echo "$L"; echo '{"type":"text","sessionID":"ses_q12345678","part":{"text":"'"${L//\"/\\\"}"'"}}' ;;
 esac
 wait
@@ -163,4 +164,21 @@ check "provider already held (a phase hit the quota first): the leader opens on 
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; ORCH=opencode; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
 check "outside the wfcoc flow the leader is not moved (ocfull stays OpenCode-only)" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
 rm -f "$T/hold/opencode-go"; ORCH=opencode IMPL=opencode
+
+# A sprint leader is resumed with leader_continue (never through start_session): the route must be refreshed there too (review of #1861).
+eval "$(sed -n '/^leader_plan() /,/^}/p;/^leader_continue() /,/^}/p' "$SRC/scripts/cook2-runner.sh")"
+claude() { echo "claude $*" >> "$T/claude.log"; }; lock_release() { :; }
+WFC_FLOW=1; ORCH=claude; SHORT=abc123; SESSION=""; : > "$T/claude.log"; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"
+leader_continue "go" >/dev/null 2>&1; lrc=$?
+check "resuming the sprint leader after the hold goes back to OpenCode (fresh session), and the lingering Claude session is stopped" \
+  '[ "$lrc" = 1 ] && [ "$ORCH" = opencode ] && [ -z "$SHORT" ] && grep -q "^claude stop abc123" "$T/claude.log" && grep -q "^claude rm abc123" "$T/claude.log"'
+# an expired leader marker does not override a provider hold that is still running (extended by a later run)
+ORCH=claude; echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh
+check "expired leader marker but the provider is still held: stay on Claude, no wasted OpenCode start" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
+rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; SHORT=""; WFC_FLOW=""
+# quota is per provider: a sub-agent of the same provider on another model hits the same empty quota
+export COOK2_OC_BIN="$T/fake-quota"
+FAKE_QMODE=submodel oc_start "P"; qs=$SHORT
+check "a main-agent quota line of ANOTHER model of the same provider also ends the session" 'q_wait_idle "$qs" && oc_quota_hit "$qs"'
+export COOK2_OC_BIN=$OLD_BIN; rm -f "$T/hold"/*
 [ "$fails" = 0 ] && echo "oc-backend.test.sh: all ok" || { echo "oc-backend.test.sh: $fails failed"; exit 1; }

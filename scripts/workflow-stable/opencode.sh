@@ -261,7 +261,7 @@ def error_event(line):
 
 # OpenCode Go weekly quota (13/12/2026, 1.19.6): the CLI prints NO error event on stdout or stderr and stays alive; its only trace is its
 # own log line on stderr, present with --print-logs --log-level ERROR. Accepted only from the stderr file, anchored on the whole line, for
-# THIS run's provider/model and the main agent (small=false); a title/summary agent's error or another provider's line is noise. Model
+# THIS run's provider (quota is per provider) and a non-small agent (small=false); a title/summary agent's error or another provider's line is noise. Model
 # text and tool output travel on stdout as JSON events, so they can never form such a line.
 ROUTE = os.environ.get("OC_ERR_ROUTE", "")
 LOGLINE = re.compile(r'^timestamp=\S+ level=ERROR (?:run=\S+ )?message="stream error" providerID=(\S+) modelID=(\S+) '
@@ -269,7 +269,7 @@ LOGLINE = re.compile(r'^timestamp=\S+ level=ERROR (?:run=\S+ )?message="stream e
 
 def log_event(line):
     m = LOGLINE.match(line.strip()) if len(line) <= 65536 else None
-    if not m or not ROUTE or m.group(3) != "false" or m.group(1) + "/" + m.group(2) != ROUTE: return None
+    if not m or not ROUTE or m.group(3) != "false" or m.group(1) != ROUTE.split("/", 1)[0]: return None   # quota is per provider
     kind = kind_of(m.group(4), None)
     return (kind, None) if kind == "quota" else None   # only the verified terminal case: a retried 429/5xx also logs a stream error
 

@@ -99,7 +99,7 @@ print(json.dumps(c))
 PY
   ) || { log "opencode: cannot build the orchestrator config"; return 1; }
   # OpenCode Go's weekly quota prints no JSON error event and keeps the CLI alive; its only trace is its own log line on stderr, which
-  # needs --print-logs (1.x, verified on 1.19.6). oc_quota_check reads it, anchored on this run's provider/model.
+  # needs --print-logs (1.x, verified on 1.19.6). oc_quota_check reads it, anchored on this run's provider.
   local log_args=()
   [ "$("${COOK2_OC_BIN:-opencode}" --version 2>/dev/null | grep -oE '^[0-9]+' | head -1)" != 1 ] || log_args=(--print-logs --log-level ERROR)
   printf '%s' "$prompt" > "$d/$SHORT.prompt"
@@ -125,7 +125,7 @@ oc_alive() { local p; p=$(cat "$DIR/oc/$1.pid" 2>/dev/null); [ -n "$p" ] && kill
 oc_hold_dir() { printf '%s\n' "${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}"; }   # the hold files opencode.sh writes and skips by (read per call)
 
 # A live session that hit its provider's quota. Evidence: OpenCode's own log line on stderr (message="stream error", main agent, THIS run's
-# providerID/modelID, anchored on the whole line); model text and tool output travel on stdout as JSON, so they cannot form it. On a hit:
+# providerID, anchored on the whole line); model text and tool output travel on stdout as JSON, so they cannot form it. On a hit:
 # the marker $d/<short>.quota ("<provider> <kind>", no message/URL), the provider hold (until the reported reset, else 300 min, at most 24 h;
 # opencode.sh skips a held provider, so phases and reviews go to their next route too) and the run's own process group ends (TERM, KILL).
 oc_quota_check() { # $1 short id
@@ -135,7 +135,7 @@ oc_quota_check() { # $1 short id
   [ -s "$d/$1.err" ] && [ -s "$d/$1.identity.json" ] || return 1
   hold=$(python3 -I - "$d/$1.err" "$d/$1.identity.json" <<'PY'
 import json, re, sys
-try: idt = json.load(open(sys.argv[2])); route = "%s/%s" % (idt["provider"], idt["model"])
+try: provider = json.load(open(sys.argv[2]))["provider"]
 except (OSError, ValueError, KeyError): sys.exit(1)
 LOG = re.compile(r'^timestamp=\S+ level=ERROR (?:run=\S+ )?message="stream error" providerID=(\S+) modelID=(\S+) '
                  r'(?:session\.id=\S+ )?small=(true|false) agent=\S+ mode=\S+ error\.error="(.*)"$')
@@ -145,7 +145,7 @@ try: lines = open(sys.argv[1], errors="replace").read().split("\n")
 except OSError: sys.exit(1)
 for line in lines[:-1] if lines and lines[-1] else lines:   # complete lines only
     m = LOG.match(line.strip()) if len(line) <= 65536 else None
-    if not m or m.group(3) != "false" or m.group(1) + "/" + m.group(2) != route: continue
+    if not m or m.group(3) != "false" or m.group(1) != provider: continue   # quota is per provider (sub-agents use other models)
     msg = m.group(4)
     if RATE.search(msg) or not QUOTA.search(msg): continue
     r = re.search(r"resets? in\s+(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?", msg)
@@ -290,9 +290,9 @@ orch_quota_refresh() {
   local until prov
   until=$(cat "$LEADER_CLAUDE_FILE" 2>/dev/null)
   if [[ "$until" =~ ^[0-9]+$ ]]; then
-    if [ "$(date +%s)" -ge "$until" ]; then rm -f "$LEADER_CLAUDE_FILE"; ORCH=opencode; log "quota OpenCode đã reset: leader quay lại OpenCode"
-    else ORCH=claude; fi
-    return 0
+    if [ "$(date +%s)" -lt "$until" ]; then ORCH=claude; return 0; fi
+    rm -f "$LEADER_CLAUDE_FILE"; ORCH=opencode; log "hold OpenCode đã hết: leader quay lại OpenCode"
+    # fall through: a hold extended by a later run still applies
   fi
   [ "$ORCH" = opencode ] || return 0
   prov=$(oc_orch_provider)

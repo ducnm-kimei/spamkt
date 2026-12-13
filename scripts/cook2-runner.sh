@@ -587,7 +587,13 @@ leader_compact() { # $1 session uuid
 # Continue the ONE leader conversation with prompt $1. 0 = continued; 1 = nothing to continue or the resume failed (the caller
 # then opens exactly one fresh session, after launch_claude removed every other one).
 leader_continue() { # $1 prompt
-  local uuid plan why old_sig
+  local uuid plan why old_sig was=$ORCH
+  # a sprint leader is only ever resumed here, so the route (OpenCode quota hold, Claude limit fallback) is refreshed here too
+  orch_refresh
+  if [ "$was" = claude ] && [ "$ORCH" = opencode ]; then   # the parked Claude leader must not live on beside the new OpenCode one
+    case "$SHORT" in ''|oc-*|saved) ;; *) claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release ;; esac
+    SHORT=""
+  fi
   uuid=${SESSION:-$(cat "$DIR/leader-session" 2>/dev/null)}
   read -r plan why <<<"$(leader_plan "$uuid")"
   case "$plan" in resume|compact) ;; *) log "leader: không tiếp tục được phiên cũ (${why:-$plan}), mở phiên mới"; return 1 ;; esac
