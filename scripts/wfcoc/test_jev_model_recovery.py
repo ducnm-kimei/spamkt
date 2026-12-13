@@ -139,14 +139,16 @@ class AvailabilityRoute(unittest.TestCase):
         self.report("opencode-go", "glm-5.3")
         route = self.resolve(bare)
         self.assertEqual((route["provider"], route["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-        self.assertEqual([(f["provider"], f["model"]) for f in route["fallback"]], [("claude", "sonnet")])
+        self.assertEqual([(f["provider"], f["model"]) for f in route["fallback"]],
+                         [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
 
     def test_same_route_skips_but_the_other_model_stays_eligible(self):
         self.report("claude", "sonnet")   # exhausted: sonnet. glm-5.3 and flash are different routes
         bare = {k: v for k, v in self.opts.items() if k != "task_brief"}
         route = self.resolve(bare)
         self.assertEqual((route["provider"], route["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-        self.assertEqual(route["fallback"], [], "an exhausted fallback is dropped, never reordered ahead")
+        self.assertEqual([(f["provider"], f["model"]) for f in route["fallback"]],
+                         [("openai", "gpt-6.1-sol")], "an exhausted fallback is dropped, never reordered ahead")
         self.assertEqual(self.resolve({**bare, "complexity": "high"})["provider"], "opencode-go")   # sonnet primary skipped, glm kept
 
     def test_explicit_expiry_extends_a_stated_window(self):
@@ -168,6 +170,7 @@ class AvailabilityRoute(unittest.TestCase):
         self.resolve()
         self.report("opencode-go", "glm-5.3")
         self.report("claude", "sonnet")
+        self.report("openai", "gpt-6.1-sol")
         route = self.resolve()
         self.assertEqual((route["provider"], route["model"]), ("opencode-go", "glm-5.3"))   # route unchanged, nothing invented
         self.assertTrue(route["availability"]["all_unavailable"])
@@ -189,11 +192,12 @@ class AvailabilityRoute(unittest.TestCase):
     def test_reserve_and_disabled_profiles_are_never_selected_even_when_ordinary_routes_are_exhausted(self):
         self.resolve()
         for provider, model in (("opencode-go", "glm-5.3"), ("opencode-go", "deepseek-v4.1-flash"),
-                                ("claude", "sonnet"), ("claude", "opus")):
+                                ("claude", "sonnet"), ("claude", "opus"), ("openai", "gpt-6.1-sol")):
             self.report(provider, model)
         result = self.resolve()
         routes = [(result["provider"], result["model"])] + [(f["provider"], f["model"]) for f in result["fallback"]]
-        self.assertFalse([r for r in routes if r[0] in ("openai", "xingchi") or r[1] == "gpt-6.1-sol"], routes)
+        self.assertTrue(result["availability"]["all_unavailable"])
+        self.assertFalse([r for r in routes if r[0] == "xingchi" or r[1] == "haiku"], routes)
         self.assertEqual(len(self.calls), 1)   # still no new paid request
 
 

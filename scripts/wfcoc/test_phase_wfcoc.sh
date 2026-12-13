@@ -150,7 +150,7 @@ a.record(sys.argv[2], "pre", 1, {"provider":"opencode-go","backend":"opencode","
 t_rec_phase_all_unavailable_starts_nothing() {
   mkjev "$T/pj9"
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from jev import availability as a
-for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet")),1):
+for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6.1-sol")),1):
     a.record(sys.argv[2], "pre", i, {"provider":p,"backend":b,"model":m,"role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/pj9" || return 1
   WFC_JEV_STATE_DIR="$T/pj9" run_phase; local rc=$?
   [ $rc -eq 1 ] && [ ! -e "$MARK" ]
