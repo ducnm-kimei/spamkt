@@ -374,6 +374,7 @@ class ModelRule(unittest.TestCase):
 
     def test_policy_files_are_gate_files(self):
         for f in ("scripts/workflow-stable/models.json", "scripts/workflow-stable/model.py",
+                  "scripts/workflow-stable/trial-gate.sh",
                   "scripts/wfcoc/policy.json", "scripts/wfcoc/router.py",
                   "scripts/wfcoc/jev/engine.py", "scripts/wfcoc/jev-cli.py",
                   "scripts/wfcoc/jev-trial.py", "scripts/wfcoc/jev-runner.py",

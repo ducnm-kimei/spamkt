@@ -30,6 +30,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # explicit trusted siblings when real gates export PYTHONSAFEPATH=1
 COMPLEXITIES = ("low", "medium", "high")
 RISKS = ("R0", "R1", "R2", "R3")
 EFFORTS = ("low", "medium", "high")

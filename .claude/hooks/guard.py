@@ -55,7 +55,7 @@ OWNER_MERGE_SCRIPTS = ("merge-pr.sh", "cook-stack-merge.sh")
 SESSION_CWD = ["."]  # the session's own cwd (payload): a `cd` inside the command does not leave the session
 GATE_FILES = re.compile(
     r"^(scripts/cook-merge-check\.sh|scripts/cook-local-ci\.sh|scripts/merge-pr\.sh|scripts/cook-stack-merge\.sh"
-    r"|scripts/workflow-stable/finish\.sh|scripts/workflow-stable/task-gate\.sh|scripts/workflow-stable/sprint-gate\.sh|scripts/workflow-stable/common\.sh|\.github/scripts/pr_risk\.py|scripts/workflow-stable/models\.json|scripts/workflow-stable/model\.py|scripts/wfcoc/|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
+    r"|scripts/workflow-stable/finish\.sh|scripts/workflow-stable/task-gate\.sh|scripts/workflow-stable/trial-gate\.sh|scripts/workflow-stable/sprint-gate\.sh|scripts/workflow-stable/common\.sh|\.github/scripts/pr_risk\.py|scripts/workflow-stable/models\.json|scripts/workflow-stable/model\.py|scripts/wfcoc/|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
 )
 PROTECTED_BRANCHES = ("main", "dev")
 SHARED_PROJECT = "spamkt"
