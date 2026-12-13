@@ -10,6 +10,8 @@ Trial nhánh ứng viên (opt-in, chỉ `S11-01` rồi `S11-02` tuần tự, tas
 
 Chọn model riêng cho coordinator: `make wfcoc T=<task> ORCH_MODEL=gpt-6.1-sol ORCH_PROVIDER=openai` (hoặc `wfcoc-bg`). Phải truyền đủ cặp; lựa chọn lưu tại `.cook2/<target>/oc-orchestrator-model` và áp dụng cả lượt native wake của đúng target. Không đổi model writer/reviewer hay bật reserve. Trial đã đăng ký vẫn giữ quyền quản lý ở controller khi Jev off/shadow hoặc mất scope; từ chối `WFC_FLOW=0` trước khi thay marker và chặn các helper production publish/đánh dấu done cho trial.
 
+Native wake của Jev kết thúc lỗi hoặc hết thời gian sẽ ghi nguyên nhân, escalate case và báo một lần theo identity; không gọi trả phí lặp lại. Worker biến mất với kết quả chưa rõ thì báo cần reconcile, không tự coi là thất bại hay chạy lại. Đây là đường native wake qua Supervisor, không phải cơ chế đổi model khi coordinator wfcoc legacy bị quota.
+
 Canary gọi thật, tách khỏi CI: `python3 scripts/wfcoc/jev-demo.py --live --root "$PWD"` tạo worktree demo riêng dưới `/tmp/opencode`, giữ log/receipt; job giới hạn 300 giây. `--wake-case <worktree-demo> --native-canary` thử tối đa hai lượt native, ghi rõ case tổng hợp và lượt model thật. Kết quả timeout không được tính là E2E xanh. Cấu hình chưa tự truyền sang lane đang chạy. Key `TYPESAFE_API_KEY` hoặc `TYPESAFE_API_KEY_FILE` ở ngoài brief/artifact. OpenAI SOL, xingchi reserve và Haiku mở rộng vẫn khóa chờ tích hợp/đánh giá.
 
 ## Lệnh phát triển hiện có

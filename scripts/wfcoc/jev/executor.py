@@ -164,9 +164,20 @@ class Executor:
                     'gate_log_sha256': digest((run/'gate.log').read_bytes())}
         raise ValueError('production job kind not wired: ' + kind + '; semantic check required')
 
+    def fork_point(self, base):
+        """The commit this phase forked from `base`, same merge-base `production.inspect_worktree` publishes against.
+
+        `base` is usually a MOVING remote ref (origin/dev): phase.sh fetches mid-attempt and another lane can land on it,
+        so a diff against the tip would blame the writer for work that is not on the phase branch. A pinned SHA base
+        resolves to itself; a HEAD with no common ancestor falls back to the ref (nothing to pin to)."""
+        try:
+            return self.git('merge-base', 'HEAD', base)
+        except ValueError:
+            return base
+
     def snapshot(self, base):
         from .context import digest
-        paths = set(self.git('diff', '--name-only', base).splitlines())
+        paths = set(self.git('diff', '--name-only', self.fork_point(base)).splitlines())
         paths.update(self.git('ls-files', '--others', '--exclude-standard').splitlines())
         return {p: digest((self.root / p).read_bytes()) if (self.root / p).is_file() else None for p in paths}
 

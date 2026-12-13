@@ -130,6 +130,59 @@ def apply_directive(root, directory, native):
     return result
 
 
+TURN_OK = ('succeeded', 'stopped', 'cancelled')   # a deliberate stop/cancel is not a failure; success is applied, not halted
+
+
+def halt_failed_wake(root, directory, native):
+    """A completed native turn that failed or timed out is TERMINAL for its episode: record why and escalate the delivered case.
+
+    Without this the same case/revision keeps returning the same consumed wake id (``decide_wake`` is idempotent per
+    case/revision), the finished failure reconciles again, no directive is ever applied and the runner idles forever with
+    nobody told. Escalation halts automation (``Controller.choose``) exactly as the existing ``escalate`` directive does: it
+    never starts another turn (no paid retry), changes no route/model and never downgrades below policy. The cause comes from
+    the supervised receipt and the CLI's own structured error fact only, never from model prose. Idempotent per wake id: the
+    durable ``terminal.json`` is written once, a repeated or crash-resumed call escalates the case at most once."""
+    from .artifacts import read_json
+    from .state import Conflict, Store
+    root, directory = Path(root).resolve(), Path(directory).resolve()
+    run = directory/'coordinator-jobs'/native['wake_id']
+    controller = Controller(root, directory)
+    view = controller.read()
+    case = view.get('case')
+    record_file = run/'terminal.json'
+    if record_file.exists():
+        record = read_json(record_file)
+    else:
+        packet = json.loads((run/'packet.txt').read_text())
+        if not case or case['id'] != packet['case_id'] or case['plan_revision'] != packet['revision']:
+            raise ValueError('terminal native failure no longer belongs to the current case/revision')
+        fact = (Store(directory).read().get('events', {}).get('model-availability:%s:1' % native['wake_id']) or {}).get('payload', {})
+        record = {'schema_version': 1, 'wake_id': native['wake_id'], 'case_id': case['id'], 'plan_revision': case['plan_revision'],
+                  'outcome': native['outcome'], 'failure_class': fact.get('failure_class') or
+                  {'timed_out': 'timeout'}.get(native['outcome'], 'execution'),
+                  'reason': fact.get('reason'), 'http_status': fact.get('http_status')}
+        write_json(record_file, record)
+    if case and case['id'] == record['case_id'] and case['plan_revision'] == record['plan_revision']:
+        try:
+            controller.resolve_case(case['id'], 'escalate', view['revision'])
+        except Conflict:
+            pass   # raced with another resolver: the next read decides, never a second wake
+    return record
+
+
+def halt_record(directory, case_id):
+    """The terminal-failure record of the native turn that escalated ``case_id``, else None."""
+    from .artifacts import read_json
+    for file in sorted((Path(directory)/'coordinator-jobs').glob('*/terminal.json')):
+        try:
+            record = read_json(file)
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get('case_id') == case_id:
+            return record
+    return None
+
+
 def native_events(run):
     """Top-level JSON objects of this run's native CLI stdout (its own event stream)."""
     short_file = run/'native-short'

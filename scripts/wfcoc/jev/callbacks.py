@@ -231,14 +231,38 @@ class Runner:
             if (case['reason'].startswith('publication authorization required:')
                     or case.get('evidence', {}).get('receipt', {}).get('boundary') == 'trial_finish_unsupported'):
                 return {'ownership': 'controller', **result}
-            from .coordinator import wake, apply_directive
+            from .coordinator import wake, apply_directive, halt_failed_wake, TURN_OK
             native = wake(self.root, self.directory, wait)
             if native.get('outcome') == 'succeeded':
                 apply_directive(self.root, self.directory, native)
+            elif native.get('status') == 'completed' and native.get('outcome') not in TURN_OK:
+                halt_failed_wake(self.root, self.directory, native)   # terminal: escalate, never the same wake again
+                return self._halted(controller)
+            elif native.get('status') == 'reconciliation_required':
+                # Unknown outcome of a vanished worker: never executed again automatically, never guessed to be a failure.
+                return {'ownership': 'controller', 'status': 'native_reconciliation_required', 'native': native,
+                        'attention': {'id': 'native-reconcile:' + native['wake_id'],
+                                      'detail': 'native coordinator turn %s has an unknown outcome (its worker vanished); '
+                                                'it is not relaunched: reconcile it, then resolve the case' % native['wake_id']}}
             return {'ownership': 'controller', 'status': 'waiting_task_decision', 'native': native}
+        if result['status'] == 'escalated':
+            return self._halted(controller)
         if result['status'] == 'done':
             self._done(controller)
         return {'ownership': 'controller', **result, **self._trial_marker(controller)}
+
+    def _halted(self, controller):
+        """Controller-owned halt of an escalated case: the runner keeps its claim and idles, but the owner is told (once)."""
+        from .coordinator import halt_record
+        view = controller.read()
+        case_id = view.get('escalated')
+        found = halt_record(self.directory, case_id) if case_id else None
+        detail = ('Jev escalated case %s: automation is halted and nothing is retried' % case_id if not found else
+                  'Jev escalated case %s: the native coordinator turn %s ended %s (%s%s); automation is halted and nothing '
+                  'is retried' % (case_id, found['wake_id'], found['outcome'], found['failure_class'],
+                                  ', ' + found['reason'] if found.get('reason') else ''))
+        return {'ownership': 'controller', 'status': 'escalated', 'case_id': case_id,
+                'attention': {'id': 'escalated:%s' % case_id, 'detail': detail}}
 
     def _trial_halt(self, status, view=None):
         """Controller-owned stop of a registered trial: the runner keeps its claim and idles (exit 10), never `legacy`.

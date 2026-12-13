@@ -859,10 +859,19 @@ def finish(executor, state, phase, run, grant_file):
     for name, body in posted:
         _post_once(tools, ledger, run, pr, name, body)
     from_tip = now['base']  # in a trial this is the accepted tip (inspect_worktree proved it); the merge must extend it
+    argv = ['bash', 'scripts/workflow-stable/finish.sh', target, phase['id'], str(pr),
+            texts['security'] if gate == 'R3' else texts['review']]
+    helper = {**env, 'COOK2_GATE': '--auto ' + gate, 'COOK2_REVIEWED': head}
+    # Provable pre-effect refusal: finish.sh's own COOK2_NO_MERGE mode runs every refusal it has (PREP barrier, trial context,
+    # review post, thread resolve, the trusted merge gate) and exits before the merge step, so a refusal here cannot have
+    # requested a merge and records NO intent (the retry is an ordinary retry). It proves nothing about the real run: that
+    # one still records its intent first, and any failure after it stays unresolved (time and remote reads never settle it).
+    refused = tools.helper(argv, {**helper, 'COOK2_NO_MERGE': '1'}, run / 'finish-preflight.log')
+    if refused:
+        raise ValueError('finish.sh refused before any merge request (preflight exit %d, COOK2_NO_MERGE; see '
+                         'finish-preflight.log); nothing was merged and no merge intent was recorded' % refused)
     intent = ledger.intent('finish', run.name, gate=gate, from_tip=from_tip, **mine)
-    code = tools.helper(['bash', 'scripts/workflow-stable/finish.sh', target, phase['id'], str(pr),
-                         texts['security'] if gate == 'R3' else texts['review']],
-                        {**env, 'COOK2_GATE': '--auto ' + gate, 'COOK2_REVIEWED': head}, run / 'finish.log')
+    code = tools.helper(argv, helper, run / 'finish.log')
     live = tools.gh_json('pr', 'view', str(pr), '--json', 'state')['state']
     if live != 'MERGED':
         # An OPEN read after the helper does not prove the merge request never happened: stays unresolved.
