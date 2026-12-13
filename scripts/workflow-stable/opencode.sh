@@ -74,7 +74,11 @@ if [ "${1:-}" = --check ]; then
   auth=${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json}
   cp=${COOK2_OC_PROVIDER:-$(python3 "$(dirname "${BASH_SOURCE[0]}")/model.py" oc sonnet 2>/dev/null | awk '{print $1}')}
   case "${cp:-xingchi}" in
-    openai|xingchi)
+    openai)
+      if python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1])).get("openai") or {}; sys.exit(0 if e.get("type")=="oauth" else 1)' "$HOME/.local/share/opencode-workflow-stable/auth.json" 2>/dev/null; then
+        echo "ok      openai OAuth in isolated OpenCode data"
+      elif [ -r "$envf" ] && grep -qE '^(export )?THIRDPARTY_API_KEY=.+' "$envf"; then echo "ok      API key in $envf"; else echo "MISSING openai OAuth in isolated OpenCode data or API key in $envf"; ok=0; fi ;;
+    xingchi)
       if [ -r "$envf" ] && grep -qE '^(export )?THIRDPARTY_API_KEY=.+' "$envf"; then echo "ok      API key in $envf"; else echo "MISSING THIRDPARTY_API_KEY in $envf"; ok=0; fi ;;
     *)
       if python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1])).get(sys.argv[2]) or {}; sys.exit(0 if e.get("type")=="api" and e.get("key") else 1)' "$auth" "$cp" 2>/dev/null; then echo "ok      $cp login in $auth"
@@ -106,7 +110,17 @@ model=${COOK2_OC_MODEL:-}
 key_env=${COOK2_OC_KEY_ENV:-THIRDPARTY_API_KEY}
 [ -n "$model" ] || refuse "COOK2_OC_MODEL is empty (phase.sh sets it)"
 [[ "$key_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || refuse "COOK2_OC_KEY_ENV '$key_env' is not a variable name"
-[ -n "${!key_env:-}" ] || refuse "$key_env is empty"
+oauth_openai=0
+if [ "$provider" = openai ] && [ -z "${!key_env:-}" ]; then
+  oauth_file="$HOME/.local/share/opencode/auth.json"
+  [ "${COOK2_OC_NOSANDBOX:-}" = 1 ] || oauth_file="$HOME/.local/share/opencode-workflow-stable/auth.json"
+  if python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1])).get("openai") or {}; sys.exit(0 if e.get("type")=="oauth" else 1)' "$oauth_file" 2>/dev/null; then
+    oauth_openai=1
+  else
+    refuse "openai has no API key or OAuth login in the OpenCode data used by this run"
+  fi
+fi
+[ "$oauth_openai" = 1 ] || [ -n "${!key_env:-}" ] || refuse "$key_env is empty"
 # The xingchi key (THIRDPARTY_API_KEY) is never handed to another provider: a provider other than openai/xingchi needs its own key
 # variable (phase.sh fills OC_PROVIDER_KEY from the owner's OpenCode login of that provider).
 for p in "${order[@]}"; do
@@ -138,7 +152,8 @@ fi
 workdir=$PWD
 
 # Variables kept for the run; the caller's COOK2_OC_ENV_PASS adds names (runner, tests; never the model).
-keep=" PATH HOME LANG TERM USER TMPDIR HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE $key_env "
+keep=" PATH HOME LANG TERM USER TMPDIR HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE "
+[ "$oauth_openai" = 1 ] || keep+="$key_env "
 for n in ${COOK2_OC_ENV_PASS:-}; do
   [[ "$n" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || refuse "COOK2_OC_ENV_PASS: '$n' is not a variable name"
   keep+="$n "
@@ -156,8 +171,12 @@ clean_env() {
   [ -n "$sandboxed" ] && export TMPDIR=/tmp
   # The sandbox has its own data dir, so a key the owner stored in OpenCode itself is not there: point the provider of this
   # attempt at the key variable (phase.sh fills it from the owner's login). openai is an OAuth login, never a key: xingchi then.
-  local __oc_p=$provider; [ "$__oc_p" = openai ] && __oc_p=xingchi
-  export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"{env:$key_env}\"}}}}"
+  if [ "$oauth_openai" = 1 ]; then
+    unset OPENCODE_CONFIG_CONTENT
+  else
+    local __oc_p=$provider; [ "$__oc_p" = openai ] && __oc_p=xingchi
+    export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"{env:$key_env}\"}}}}"
+  fi
   return 0
 }
 pre=()   # the sandbox command in front of opencode, empty without it
@@ -334,7 +353,7 @@ else: failure_file(m, *sys.argv[2:])
 PY
 
 summarize() { # $1: exit status of the OpenCode run (or of the signal)
-  OC_FALLBACK="${OC_FALLBACK:-}" OC_KEY="${!key_env}" OC_PREV_TOKENS="${prev_tokens:-0}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
+  OC_FALLBACK="${OC_FALLBACK:-}" OC_KEY="${!key_env:-}" OC_PREV_TOKENS="${prev_tokens:-0}" python3 -I - "$out" "$err" "$provider" "$model" "$1" <<'PY'
 import hashlib, json, math, os, sys
 out, err, provider, model, oc_rc = sys.argv[1:6]
 key = os.environ.get("OC_KEY", "")

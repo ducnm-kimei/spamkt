@@ -160,6 +160,8 @@ run_opencode() { # $1 provider $2 model $3 timeout
   echo "wfcoc run: opencode/$provider/$model timeout=${tmo}s" >> "$LOGF"
   (
     unset TYPESAFE_API_KEY
+    # A prior Go or xingchi route must never lend its key to the OAuth-only OpenAI route.
+    if [ "$provider" = openai ] && [ -z "$key" ]; then unset COOK2_OC_KEY_ENV OC_PROVIDER_KEY THIRDPARTY_API_KEY; fi
     export COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider"
     unset COOK2_OC_USAGE_JSON COOK2_OC_USAGE_FILE COOK2_OC_FAILURE_FILE
     [ -z "$USAGE_LOG" ] || export COOK2_OC_USAGE_FILE="$USAGE_LOG"

@@ -256,6 +256,26 @@ sys.exit(0 if r[0]["usage"]["input_tokens"] == 5 and r[0]["usage"]["output_token
     && ev_has "$T/js12" 'any(x.get("failure_class") == "quota" and x.get("provider") == "opencode-go" and x.get("role") == "code" for x in p)'
 }
 
+t_openai_oauth_fallback_runs_without_unrelated_api_key() {
+  rm -f "$MARK"; mkdir -p "$T/oauthbin" "$T/oauthhome/.local/share/opencode"
+  printf '{"openai":{"type":"oauth","refresh":"fixture"}}' > "$T/oauthhome/.local/share/opencode/auth.json"
+  cat > "$T/oauthbin/opencode" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }
+printf '%s\n' "$*" >> "$MARK"
+[ -z "${OC_PROVIDER_KEY:-}" ] && [ -z "${THIRDPARTY_API_KEY:-}" ] && [ -z "${OPENCODE_CONFIG_CONTENT:-}" ] || exit 8
+echo '{"type":"step_finish","sessionID":"ses_oauth12345678","part":{"tokens":{"total":1}}}'
+SH
+  chmod +x "$T/oauthbin/opencode"
+  PATH="$T/oauthbin:$PATH" HOME="$T/oauthhome" COOK2_OC_NOSANDBOX=1 COOK2_OC_ENV_PASS=MARK WFC_OC_AUTH="$T/oauthhome/.local/share/opencode/auth.json" \
+    COOK2_OC_KEY_ENV=OC_PROVIDER_KEY OC_PROVIDER_KEY=fixture-go-key THIRDPARTY_API_KEY=fixture-xingchi-key \
+    WFC_PROVIDER=openai WFC_MODEL=gpt-6.1-sol env -u WFC_OPENCODE_SH \
+    "$DISPATCH" code --complexity low --area logic --prompt x --log "$T/oauth.log" >/dev/null 2>&1
+  local rc=$?
+  if [ "$rc" -ne 0 ] || ! grep -q 'openai/gpt-6.1-sol' "$MARK" 2>/dev/null; then printf 'oauth fixture rc=%s mark=%s\n' "$rc" "$(test -e "$MARK" && echo yes || echo no)" >&2; tail -n 8 "$T/oauth.log" >&2; [ ! -e "$MARK" ] || tail -n 2 "$MARK" >&2; fi
+  [ "$rc" -eq 0 ] && grep -q 'openai/gpt-6.1-sol' "$MARK"
+}
+
 check t_dry
 check t_claude_ok
 check t_fallback
@@ -284,5 +304,6 @@ check t_rec_report_failure_blocks_the_switch_when_enabled
 check t_rec_all_unavailable_reported_route_is_not_reattempted
 check t_rec_exhausted_primary_is_skipped_without_trying_it
 check t_rec_alive_terminal_error_with_the_real_wrapper
+check t_openai_oauth_fallback_runs_without_unrelated_api_key
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }
