@@ -83,5 +83,27 @@ class Decide(unittest.TestCase):
         self.assertEqual((self.root / '.cook2/S9/OWNER-REPORT.md').read_text().count('Chọn (80%): a'), 1)
 
 
+class TwoTurnsInOneRun(unittest.TestCase):
+    """The decision turn runs in the brainstorm job's run directory: its logs must never collide (create-only)."""
+
+    def test_brainstorm_and_decision_turns_use_separate_create_only_files(self):
+        from jev import semantic
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            logs = []
+
+            class Ex:
+                def call(self, argv, env, log):
+                    with log.open('x') as stream:   # the executor's real create-only contract
+                        stream.write('')
+                    logs.append(log.name)
+                    out = argv[argv.index('--log') + 1]
+                    Path(out).write_text(json.dumps({'type': 'result', 'result': '{"ok": true}'}) + '\n')
+            semantic.model(Ex(), 'brainstorm', 'x', run, {})
+            semantic.model(Ex(), 'brainstorm', 'y', run, {}, name='decide')
+            self.assertEqual(logs, ['dispatch.log', 'decide-dispatch.log'])
+            self.assertTrue((run / 'semantic.log').exists() and (run / 'decide.log').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
