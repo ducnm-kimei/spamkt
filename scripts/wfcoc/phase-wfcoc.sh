@@ -20,6 +20,7 @@
 # be half written, reconcile first) and everything else return phase.sh's own code. Every failure is reported to the durable Jev
 # state (when enabled) BEFORE any switch; facts that already say every ordinary candidate is out of usage start nothing (exit 1).
 set -uo pipefail
+export COOK2_OC_HOLD_PINNED=1   # a pinned OpenCode run that hits an empty quota still holds the provider (the wfcoc leader reads it)
 HERE=$(cd "$(dirname "$0")" && pwd)
 PY=${PYTHON:-python3}
 export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1   # no foreign bytecode or cwd-module imports in trusted helpers
