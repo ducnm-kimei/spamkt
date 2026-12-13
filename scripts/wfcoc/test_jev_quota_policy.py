@@ -34,6 +34,24 @@ class QuotaPolicy(unittest.TestCase):
                 bind_preflight(directory, directory, 'S1:plan_check', 'r2', 'review',
                                [{'provider': 'openai', 'model': 'gpt-6.1-sol'}], 100)
 
+    def test_later_timeout_or_execution_failure_overrides_an_earlier_quota(self):
+        for later in ('timeout', 'execution', 'transient'):
+            with self.subTest(later=later), tempfile.TemporaryDirectory() as tmp:
+                store = Store(tmp)
+                base = {'job_id': 'S1:write', 'job_run_id': 'r1', 'provider': 'claude', 'model': 'sonnet'}
+                store.event('quota', {**base, 'failure_class': 'quota', 'observed_at': 100})
+                store.event('later', {**base, 'failure_class': later, 'observed_at': 101})
+                self.assertIsNone(failure(tmp, 'S1:write', 'r1'))
+
+    def test_a_lower_ship_receipt_cannot_lower_the_approved_r3_floor(self):
+        state = {'manifest': {'phases': [{'id': 'p', 'complexity': 'high', 'risk': 'R3'}]},
+                 'jobs': {'p:ship': {'receipt': {'risk': 'R0'}}}}
+        job = {'phase': 'p', 'attempts': 1, 'status': 'needs_decision'}
+        offered = candidates(router.load(), state, job, 'review')
+        self.assertNotIn('claude_sonnet55', offered)
+        self.assertNotIn('go_glm53', offered)
+        self.assertIn('openai_sol_r3', offered)
+
 
 if __name__ == '__main__':
     unittest.main()

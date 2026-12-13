@@ -40,11 +40,12 @@ def failure(directory, job_id, run_id):
     events = Store(directory).read().get('events', {})
     matches = [(key, e['payload']) for key, e in events.items()
                if isinstance(e.get('payload'), dict)
-               and e['payload'].get('job_id') == job_id and e['payload'].get('job_run_id') == run_id
-               and e['payload'].get('failure_class') == 'quota']
+               and e['payload'].get('job_id') == job_id and e['payload'].get('job_run_id') == run_id]
     if not matches:
         return None
     key, fact = max(matches, key=lambda item: item[1]['observed_at'])
+    if any(p.get('failure_class') != 'quota' and p['observed_at'] >= fact['observed_at'] for _, p in matches):
+        return None
     return {'outcome': 'quota', 'reason': REASON, 'event_id': key, 'availability': fact}
 
 
@@ -146,7 +147,9 @@ def role_facts(state, job):
     phase = next((p for p in state['manifest'].get('phases', []) if p['id'] == job.get('phase')), None)
     facts = task or phase or {}
     shipped = state['jobs'].get(job.get('phase', '') + ':ship', {}).get('receipt') or {}
-    return facts.get('complexity', 'high'), shipped.get('risk', facts.get('risk', 'R3'))
+    approved = facts.get('risk', 'R3')
+    risk = max(approved, shipped.get('risk', approved), key=lambda value: int(value[1]))
+    return facts.get('complexity', 'high'), risk
 
 
 def candidates(policy, state, job, role):
