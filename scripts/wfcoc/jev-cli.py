@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 sys.dont_write_bytecode = True   # trusted helper (review B2): never trust or write bytecode kept beside writer-reachable sources;
 sys.pycache_prefix = '/dev/null'  # /dev/null cannot hold a cache, so every module is compiled from the (protected) source
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # trusted siblings, never the worktree cwd
 import router
 from jev.artifacts import read_json, write_json
 from jev.context import render

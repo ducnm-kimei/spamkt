@@ -60,6 +60,7 @@
 # Exit: 0 finished, 1 failed (the error is in the log), 78 refused (cannot start, unsupported option),
 #       124 time limit (phase.sh's perl alarm, reported as 142 -> 124 there), 130/143 stopped by hand (INT/TERM).
 set -uo pipefail
+export PYTHONSAFEPATH=1  # host-side parser imports must not resolve writer-controlled cwd modules
 
 refuse() { echo "opencode.sh: $*" >&2; exit 78; }
 
@@ -170,7 +171,16 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   mkdir -p "$datadir" || refuse "cannot create $datadir"
   bw=(bwrap --die-with-parent --unshare-ipc --unshare-pid --unshare-uts
       --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs "$HOME"
-      --bind "$workdir" "$workdir")
+      --ro-bind "$workdir" "$workdir")
+  # Host verification invokes this checkout's Makefile and Compose config after the writer returns.
+  # Keep the top-level directory read-only too: otherwise a new implicit Compose override
+  # or GNUmakefile could replace a protected existing recipe without editing that file.
+  while IFS= read -r -d '' __oc_root; do
+    case "${__oc_root##*/}" in
+      .git|.cook2|.claude|.github|scripts|Makefile|makefile|GNUmakefile|compose*.yaml|compose*.yml|docker-compose*.yaml|docker-compose*.yml) continue ;;
+    esac
+    [ -L "$__oc_root" ] || bw+=(--bind "$__oc_root" "$__oc_root")
+  done < <(find "$workdir" -mindepth 1 -maxdepth 1 -print0)
   [ -d "$HOME/.nvm" ] && bw+=(--ro-bind "$HOME/.nvm" "$HOME/.nvm")
   [ -d "$HOME/.opencode" ] && bw+=(--ro-bind "$HOME/.opencode" "$HOME/.opencode")
   # HOME is hidden above. A .local/bin symlink may resolve to .local/lib;

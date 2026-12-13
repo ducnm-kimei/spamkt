@@ -9,7 +9,7 @@
 #
 set -uo pipefail
 unset COOK2_FULL_OC   # set by oc-backend.sh for the OpenCode orchestrator only: never inherited by a runner or Claude session it starts
-export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1   # trusted helpers never read/write bytecode beside writer-reachable sources (Jev review B2)
+export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1   # no foreign bytecode or cwd-module imports in trusted helpers
 TARGET=${1:?usage: scripts/cook2-runner.sh <sprint|task-id> [auto|owner] | --check [<target>]}
 
 if [ "$TARGET" = "--check" ]; then

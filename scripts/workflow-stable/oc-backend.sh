@@ -24,6 +24,7 @@
 #     process has ended, an implementer (phase.sh) session once the target has moved to another phase. Their state lives in
 #     .cook2/<target>/, never in the OpenCode session. COOK2_OC_KEEP_SESSIONS=1 keeps them.
 
+export PYTHONSAFEPATH=1  # host-side parser imports must not resolve writer-controlled cwd modules
 OC_MAX_CALLS=${COOK2_OC_MAX_CALLS:-100}        # OpenCode's model-call (step) limit per session (owner 04/12/2026)
 OC_HANDOFF_CALLS=${COOK2_OC_HANDOFF_CALLS:-80} # the session summarises and hands off from here
 OC_SPENT_CALLS=${COOK2_OC_SPENT_CALLS:-$((OC_MAX_CALLS - 5))}   # ended at or past this: it ran out of calls

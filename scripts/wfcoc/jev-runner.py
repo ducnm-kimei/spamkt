@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 sys.dont_write_bytecode = True   # trusted helper (review B2): never trust or write bytecode kept beside writer-reachable sources;
 sys.pycache_prefix = '/dev/null'  # /dev/null cannot hold a cache, so every module is compiled from the (protected) source
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # trusted siblings, never the worktree cwd
 from jev.callbacks import Runner, inherit
 from jev.controller import Controller
 from jev.engine import settings

@@ -59,7 +59,7 @@ def protected(path):
 
 # Trusted helpers must not execute bytecode found beside the (writer-reachable) sources: an empty, unusable cache prefix makes every
 # helper compile from the protected source; nothing is hidden or deleted (review B2).
-PYTHON_TRUSTED = {'PYTHONPYCACHEPREFIX': os.devnull, 'PYTHONDONTWRITEBYTECODE': '1'}
+PYTHON_TRUSTED = {'PYTHONPYCACHEPREFIX': os.devnull, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONSAFEPATH': '1'}
 
 
 def scrubbed_env():

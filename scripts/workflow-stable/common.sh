@@ -56,7 +56,7 @@ if [ "$COMPOSE_PROJECT_NAME" = "spamkt" ] && [ -z "${COOK2_ALLOW_MAIN_STACK:-}" 
   exit 1
 fi
 export COOK2_ROOT COOK2_HELPERS COOK2_SPRINT COOK2_BASE COMPOSE_PROJECT_NAME
-export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1   # trusted helpers never read/write bytecode beside writer-reachable sources (Jev review B2)
+export PYTHONPYCACHEPREFIX=/dev/null PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1   # no foreign bytecode or cwd-module imports in trusted helpers
 
 # Validated trial context (S11-01/S11-02 on a feature branch). Only the fixed Jev executor sets COOK2_TRIAL_GRANT/BASE/TOOLING; they
 # are re-validated here against the owner-private grant, the registered workflow and live git (scripts/wfcoc/jev-trial.py context),
