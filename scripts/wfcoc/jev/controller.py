@@ -70,10 +70,15 @@ class Controller:
             m = state["manifest"]
             if m["kind"] == "task" and not m["execution_authorized"]:
                 return {"status": "planning_barrier", "manifest_hash": state["manifest_hash"]}
-            if any(j["status"] in ("starting", "running") for j in state["jobs"].values()):
+            inflight = [j for j in state['jobs'].values() if j['status'] in ('starting', 'running')]
+            parallel = m['kind'] == 'sprint' and all(
+                j['kind'] in ('brainstorm', 'plan', 'plan_check') for j in inflight)
+            if inflight and (not parallel or len(inflight) >= min(3, m.get('max_lanes', 3))):
                 return {"status": "running"}
             # External jobs complete only through complete_task(); they are never model actions.
             ready = [n for n in self._view(state)["ready"] if state["jobs"][n]["kind"] not in EXTERNAL]
+            if inflight:
+                ready = [n for n in ready if state['jobs'][n]['kind'] in ('brainstorm', 'plan', 'plan_check')]
             exhausted = next((n for n in ready if state['jobs'][n]['attempts'] >= ledger.MAX_ATTEMPTS), None)
             if exhausted:
                 state['jobs'][exhausted]['status'] = 'needs_decision'

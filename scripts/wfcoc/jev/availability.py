@@ -20,6 +20,7 @@ actionable ones (never-downgrade/pinned/last-candidate quota, timeout needing re
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -165,6 +166,9 @@ def record(state_dir, run_id, attempt, fact, now=None):
     payload = {"kind": "model_availability", "failure_class": cls, "provider": fact["provider"], "backend": fact["backend"],
                "model": fact["model"], "role": fact["role"], "attempt": attempt, "observed_at": now,
                "never_downgrade": bool(fact.get("never_downgrade")), "pinned": bool(fact.get("pinned"))}
+    job_id, job_run = os.environ.get('WFC_JEV_JOB_ID'), os.environ.get('WFC_JEV_JOB_RUN')
+    if job_id and job_run and RUN_ID.fullmatch(job_run):
+        payload.update(job_id=job_id, job_run_id=job_run)
     if reason:
         payload["reason"] = reason
     if status is not None:
@@ -195,8 +199,13 @@ def record(state_dir, run_id, attempt, fact, now=None):
 def unavailable(state_dir, now):
     """{(provider, model): expires_at} of every unexpired quota fact. Malformed or foreign events are ignored."""
     from .state import Store
+    return unavailable_facts(Store(state_dir).read(), now)
+
+
+def unavailable_facts(state, now):
+    """Same projection for callers already holding the Store lock; never reacquire flock."""
     result = {}
-    for event in Store(state_dir).read()["events"].values():
+    for event in state.get('events', {}).values():
         p = event.get("payload") if isinstance(event, dict) else None
         if not isinstance(p, dict) or p.get("kind") != "model_availability" or p.get("failure_class") != "quota":
             continue

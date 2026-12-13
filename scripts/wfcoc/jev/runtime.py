@@ -104,9 +104,17 @@ class Runtime:
         if (self.directory / "jobs/draining").exists():
             return {"status": "paused"}
         # Reconcile a durable intent before making any new workflow decision.
+        parallel = state['manifest']['kind'] == 'sprint' and any(
+            j['kind'] in ('brainstorm', 'plan', 'plan_check') and j['status'] != 'done'
+            for j in state['jobs'].values())
+        progress = None
         for job in state["jobs"].values():
             if job["status"] in ("starting", "running"):
-                return self._launch(state, job, wait)
+                result = self._launch(state, job, 0 if parallel else wait)
+                if not parallel:
+                    return result
+                progress = result
+        state = self.controller.read()
         # PREP is a real runner constraint, not model judgment. Planning can run;
         # execution/gates cannot. Reconcile in-flight effects before this barrier.
         lane = self.directory.parent/'lane-of'
@@ -147,7 +155,13 @@ class Runtime:
         decision = self.controller.choose()
         if decision["status"] == "launch":
             state = self.controller.read()
-            return self._launch(state, state["jobs"][decision["job_id"]], wait)
+            return self._launch(state, state["jobs"][decision["job_id"]], 0 if parallel else wait)
+        if parallel and decision['status'] == 'running' and wait:
+            active = next((j for j in state['jobs'].values() if j['status'] in ('starting', 'running')), None)
+            if active:
+                return self._launch(state, active, wait)
+        if progress and decision['status'] == 'waiting':
+            return progress
         return decision
 
     def stop(self):
