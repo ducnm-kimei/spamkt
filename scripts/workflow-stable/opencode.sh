@@ -177,7 +177,7 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   # or GNUmakefile could replace a protected existing recipe without editing that file.
   while IFS= read -r -d '' __oc_root; do
     case "${__oc_root##*/}" in
-      .git|.cook2|.claude|.github|scripts|Makefile|makefile|GNUmakefile|compose*.yaml|compose*.yml|docker-compose*.yaml|docker-compose*.yml) continue ;;
+      .git|.cook2|.claude|.github|.env|.env.*|scripts|Makefile|makefile|GNUmakefile|compose*.yaml|compose*.yml|docker-compose*.yaml|docker-compose*.yml) continue ;;
     esac
     [ -L "$__oc_root" ] || bw+=(--bind "$__oc_root" "$__oc_root")
   done < <(find "$workdir" -mindepth 1 -maxdepth 1 -print0)

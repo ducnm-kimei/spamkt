@@ -22,8 +22,10 @@ class WriterLaunchIsolation(unittest.TestCase):
         wt, env = self.fixture(base, 'wt')
         (wt / 'Makefile').write_text('gen:\n\t@true\n')
         (wt / 'compose.yaml').write_text('services: {}\n')
+        (wt / '.env').write_text('COMPOSE_PROJECT_NAME=isolated-fixture\n')
         attacks = [('MAKEFILE', 'echo "# planted" >> Makefile'),
                    ('COMPOSE', 'echo "# planted" >> compose.yaml'),
+                   ('ENV', 'echo "COMPOSE_FILE=apps/x/planted.yaml" >> .env'),
                    ('OVERRIDE', 'echo "services: {}" > compose.override.yaml'),
                    ('RENAME', 'mv Makefile Makefile.old && echo "gen:" > Makefile')]
         out = self.sandbox(base, wt, env, attacks + [('APP', 'echo "export {}" > apps/x/app.ts')])
