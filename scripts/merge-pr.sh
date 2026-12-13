@@ -27,7 +27,15 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 for f in cook-local-ci.sh cook-merge-check.sh; do
   git show "origin/dev:scripts/$f" > "$tmp/$f" || { echo "merge-pr: cannot read $f from origin/dev" >&2; exit 1; }
 done
+# Trial flags belong to finish.sh after its owner-grant check (cook2_trial_init); a caller here could otherwise
+# judge a PR against a feature base and retarget it to dev before the merge (security review of #1847).
+for a in "$@"; do
+  case "$a" in --base|--base=*|--tooling|--tooling=*|--base-tip|--base-tip=*)
+    echo "merge-pr: $a is reserved for finish.sh (owner-granted trial); not accepted here" >&2; exit 2 ;;
+  esac
+done
 head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || { echo "merge-pr: cannot read PR #$PR" >&2; exit 1; }
+base0=$(gh pr view "$PR" --json baseRefName --jq .baseRefName) || { echo "merge-pr: cannot read PR #$PR" >&2; exit 1; }
 # No local CI per PR (owner decision 10/11/2026): the full suite runs once per task on dev
 # (scripts/workflow-stable/task-gate.sh). COOK_CI_PER_PR=1 restores it.
 if [ -n "${COOK_CI_PER_PR:-}" ]; then
@@ -41,6 +49,9 @@ printf '%s\n' "$check" | tail -12
 if [ "$rc" -ne 0 ] || ! printf '%s\n' "$check" | grep -qE "^OK #$PR "; then
   echo "merge-pr: merge check did not print OK, not merging" >&2; exit 1
 fi
+# The base the gate judged must still be the base being merged into (a retarget during the check is refused).
+[ "$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>/dev/null)" = "$base0" ] \
+  || { echo "merge-pr: PR #$PR base changed during the check, not merging" >&2; exit 1; }
 # gh also tries to switch the local checkout off the deleted branch, which fails when this worktree is on the
 # PR branch and dev is checked out elsewhere: the PR state on GitHub is what counts.
 gh pr merge "$PR" --squash --delete-branch --match-head-commit "$head" \

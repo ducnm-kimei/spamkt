@@ -166,11 +166,14 @@ PY
   return 0
 }
 oc_quota_hit() { [ -s "$DIR/oc/$1.quota" ]; } # $1 short id
+# Only wfcoc ends a quota-hit session (the runner then switches its route, cook2-runner.sh); every other OpenCode flow
+# (ocfull, wfoc leader fallback) keeps the old behavior: the session is left alone and no extra failure is counted.
+oc_quota_watch() { [ "${WFC_FLOW:-}" = 1 ] || return 0; oc_quota_check "$1" >/dev/null 2>&1; return 0; }
 
 oc_field() { # $1 short id, $2 field
   case "$2" in
-    status) oc_quota_check "$1" >/dev/null 2>&1; if oc_alive "$1"; then echo busy; else echo idle; fi ;;
-    state)  oc_quota_check "$1" >/dev/null 2>&1; if oc_alive "$1"; then echo working; else echo done; fi ;;   # a finished turn is read from its output, like a Claude turn
+    status) oc_quota_watch "$1"; if oc_alive "$1"; then echo busy; else echo idle; fi ;;
+    state)  oc_quota_watch "$1"; if oc_alive "$1"; then echo working; else echo done; fi ;;   # a finished turn is read from its output, like a Claude turn
     sessionId) python3 -I - "$DIR/oc/$1.jsonl" <<'PY'
 import json, sys
 sid = ""

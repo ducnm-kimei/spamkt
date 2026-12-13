@@ -41,7 +41,7 @@ HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@
 
 .PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
-.PHONY: customer-web-test
+.PHONY: customer-web-test wfcoc-jev-default
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
@@ -269,7 +269,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	python3 -m unittest discover -s scripts/wfcoc -p 'test_[!j]*.py'
 	@# Jev's own suite (~18 min, owner decision 14/12/2026) runs only when this branch changes scripts/wfcoc or the runner,
 	@# or with JEV_TESTS=1; an unknown base (no origin/dev, shallow clone) runs it too.
-	@if [ -z "$(JEV_TESTS)" ] && git diff --quiet "$$(git merge-base origin/dev HEAD 2>/dev/null || echo origin/dev)" -- scripts/wfcoc scripts/workflow-stable scripts/cook2-runner.sh scripts/cook2-lib.sh scripts/cook-merge-check.sh .claude/hooks 2>/dev/null; then \
+	@if [ -z "$(JEV_TESTS)" ] && git diff --quiet "$$(git merge-base origin/dev HEAD 2>/dev/null || echo origin/dev)" -- scripts/wfcoc scripts/workflow-stable scripts/cook2-runner.sh scripts/cook2-lib.sh scripts/cook2-lanes.sh scripts/cook2-progress.sh scripts/cook-merge-check.sh scripts/cook-local-ci.sh .github/scripts/pr_risk.py .claude/hooks Makefile 2>/dev/null; then \
 	  echo 'wfcoc-jev-test: skipped (no change to scripts/wfcoc or the runner against origin/dev; JEV_TESTS=1 forces it)'; \
 	else $(MAKE) --no-print-directory wfcoc-jev-test; fi
 	bash scripts/workflow-stable/phase.test.sh
@@ -533,8 +533,9 @@ wfcoc-jev-config: ## Configure target-local Jev: MODE=off|shadow|active [SCOPES=
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
 	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
 
-wfcoc-jev-default: ## Jev for every new wfcoc target of this checkout (copied into a target without its own config; trials excluded): MODE=active|off [SCOPES=...]
-	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/jev-default" --mode "$(or $(MODE),active)" --scopes "$(or $(SCOPES),model,code_model,planning_return,leader,phase)" $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
+wfcoc-jev-default: ## Jev for every new wfcoc target of this checkout (copied into a target without its own config; trials excluded): MODE=active|off (required) [SCOPES=...]
+	@test -n "$(MODE)" || (echo "usage: make wfcoc-jev-default MODE=active|off" && exit 1)
+	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/jev-default" --mode "$(MODE)" --scopes "$(or $(SCOPES),model,code_model,planning_return,leader,phase)" $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
 	@cat .cook2/jev-default/config.json
 
 wfcoc-jev-status: ## Show target-local Jev capabilities/configuration; does not call an external model

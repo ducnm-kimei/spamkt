@@ -134,6 +134,10 @@ mkdir -p "$T/hold"; export COOK2_OC_HOLD_DIR="$T/hold" FAKE_QPID="$T/qpid" FAKE_
 q_gone() { local i p n; for i in 1 2 3 4 5 6; do n=0; for p in $(cat "$FAKE_QPID" 2>/dev/null); do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done; [ "$n" = 0 ] && return 0; sleep 0.5; done; return 1; }
 q_wait_idle() { local i; for i in $(seq 1 40); do [ "$(oc_field "$1" status)" = idle ] && return 0; sleep 0.3; done; return 1; }
 OLD_BIN=$COOK2_OC_BIN; export COOK2_OC_BIN="$T/fake-quota"
+FAKE_QMODE=quota WFC_FLOW="" oc_start "P"; qs=$SHORT; WFC_FLOW=""
+check "outside wfcoc a quota-hit session is left alone (ocfull/wfoc keep the old behavior)" \
+  'sleep 1; [ "$(oc_field "$qs" status)" = busy ] && ! oc_quota_hit "$qs" && [ ! -e "$T/hold/opencode-go" ]'
+oc_close "$qs" 2>/dev/null; q_gone; WFC_FLOW=1
 FAKE_QMODE=quota oc_start "P"; qs=$SHORT
 check "quota while alive: the session is ended promptly by the runner side (not left busy), marker names the provider" \
   'q_wait_idle "$qs" && oc_quota_hit "$qs" && grep -q "^opencode-go " "$DIR/oc/$qs.quota"'
@@ -178,7 +182,7 @@ check "expired leader marker but the provider is still held: stay on Claude, no 
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; SHORT=""; WFC_FLOW=""
 # quota is per provider: a sub-agent of the same provider on another model hits the same empty quota
 export COOK2_OC_BIN="$T/fake-quota"
-FAKE_QMODE=submodel oc_start "P"; qs=$SHORT
+WFC_FLOW=1; FAKE_QMODE=submodel oc_start "P"; qs=$SHORT
 check "a main-agent quota line of ANOTHER model of the same provider also ends the session" 'q_wait_idle "$qs" && oc_quota_hit "$qs"'
-export COOK2_OC_BIN=$OLD_BIN; rm -f "$T/hold"/*
+export COOK2_OC_BIN=$OLD_BIN; rm -f "$T/hold"/*; WFC_FLOW=""
 [ "$fails" = 0 ] && echo "oc-backend.test.sh: all ok" || { echo "oc-backend.test.sh: $fails failed"; exit 1; }
