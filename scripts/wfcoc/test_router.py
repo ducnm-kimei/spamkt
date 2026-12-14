@@ -104,11 +104,12 @@ class ReviewPolicy(unittest.TestCase):
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
             self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3"])
 
-    def test_r3_review_is_sonnet_with_opus_fallback(self):
+    def test_r3_review_falls_back_opus_then_sol_then_glm(self):
         rc, o = resolve("--role", "review", "--risk", "R3")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "opus")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]],
+                         [("claude", "opus"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3")])
 
     def test_pinned_reviewers_stay_opus_never_downgraded(self):
         rc, o = resolve("--role", "review_pinned")

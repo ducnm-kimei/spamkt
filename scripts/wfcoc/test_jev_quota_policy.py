@@ -48,8 +48,9 @@ class QuotaPolicy(unittest.TestCase):
                  'jobs': {'p:ship': {'receipt': {'risk': 'R0'}}}}
         job = {'phase': 'p', 'attempts': 1, 'status': 'needs_decision'}
         offered = candidates(router.load(), state, job, 'review')
-        # R3 = Sonnet with Opus behind it; the R0 routes (GLM, SOL) must not appear.
-        self.assertEqual(set(offered), {'claude_sonnet55', 'claude_opus55'})
+        # R3 = Sonnet with Opus, SOL and GLM behind it; the floor still cannot be lowered to R0.
+        self.assertEqual(set(offered), {'claude_sonnet55', 'claude_opus55', 'openai_sol', 'go_glm53'})
+        self.assertIn('claude_opus55', offered)
 
 
 if __name__ == '__main__':
