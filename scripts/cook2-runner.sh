@@ -386,6 +386,92 @@ leader_turn_parks() { # $1 state -> 0: park
   case "${SHORT:-}" in ""|oc-*) return 1 ;; esac
   [ "$1" = done ]
 }
+
+# ONE NATIVE LEADER SESSION FOR THE WHOLE SPRINT (OpenCode, owner 14/12/2026). The leader used to be forced fresh on every
+# wake: leader_plan answered "fresh orchestrator opencode" and oc_sweep deleted the previous native session. The runner now
+# records exactly ONE native SID in $DIR/leader-native.json (provider/model/version/account identity plus the cumulative unique
+# calls and context of that session) and resumes it by id -- never --continue/--last, which could pick another task's session.
+# It renews (a fresh session from state.json / sprint-report.md) only when the retained session is gone, incompatible with the
+# current route/account, past COOK2_OC_LEADER_MAX_CALLS (default COOK2_OC_MAX_CALLS, 100) or past COOK2_OC_LEADER_CTX
+# (default COOK2_LEADER_COMPACT_CTX, 120000) context tokens, or when the session reached its budget handoff point (the one
+# rotation that must not resume a nearly exhausted conversation). Task coordinators keep their own registry under
+# .cook2/<task>/jev/sessions: the two identities are separate and neither resumes the other.
+LEADER_NATIVE="$DIR/leader-native.json"
+LEADER_NATIVE_MAX_CALLS=${COOK2_OC_LEADER_MAX_CALLS:-$OC_MAX_CALLS}
+LEADER_NATIVE_CONTEXT=${COOK2_OC_LEADER_CTX:-${COOK2_LEADER_COMPACT_CTX:-120000}}
+[[ "$LEADER_NATIVE_MAX_CALLS" =~ ^[0-9]+$ ]] && [ "$LEADER_NATIVE_MAX_CALLS" -gt 0 ] || LEADER_NATIVE_MAX_CALLS=$OC_MAX_CALLS
+[[ "$LEADER_NATIVE_CONTEXT" =~ ^[0-9]+$ ]] && [ "$LEADER_NATIVE_CONTEXT" -gt 0 ] || LEADER_NATIVE_CONTEXT=120000
+leader_native() { COOK2_OC_BIN="${COOK2_OC_BIN:-}" python3 "$SRC/scripts/wfcoc/jev-session.py" "$@"; }   # trusted bridge, no model calls
+leader_native_account() { # $1 short id of a finished leader run: add its calls/context once (idempotent)
+  case "${1:-}" in oc-*) ;; *) return 0 ;; esac
+  is_leader || return 0
+  [ -e "$DIR/oc/$1.accounted" ] && return 0
+  [ -s "$DIR/oc/$1.jsonl" ] || return 0
+  local sid; sid=$(oc_field "$1" sessionId)
+  [ -n "$sid" ] || return 0
+  if ! leader_native leader-retained --file "$LEADER_NATIVE" --target "$TARGET" --sid "$sid" >/dev/null 2>&1; then
+    : > "$DIR/oc/$1.accounted"   # not the retained leader session (a pre-upgrade run): nothing to add
+    return 0
+  fi
+  leader_native leader-account --file "$LEADER_NATIVE" --target "$TARGET" --turn "$1" --sid "$sid" \
+    --events "$DIR/oc/$1.jsonl" >/dev/null 2>&1 && : > "$DIR/oc/$1.accounted"
+  return 0
+}
+leader_native_account_all() { # before a wake decision: every finished run of this leader is accounted (killed turns included)
+  local f short
+  for f in "$DIR"/oc/oc-*.jsonl; do
+    [ -e "$f" ] || continue
+    short=$(basename "$f" .jsonl)
+    oc_alive "$short" && continue
+    leader_native_account "$short"
+  done
+}
+leader_native_plan() { # -> "resume <sid>" | "fresh <reason>"
+  [ "${COOK2_LEADER_RESUME:-on}" = off ] && { echo "fresh off"; return 0; }
+  local route provider model version
+  route=$(oc_orch_route) || { echo "fresh route"; return 0; }
+  read -r provider model <<<"$route"
+  version=$("${COOK2_OC_BIN:-opencode}" --version 2>/dev/null | tr -d '\r\n')
+  [ -n "$provider" ] && [ -n "$model" ] && [ -n "$version" ] || { echo "fresh route"; return 0; }
+  leader_native leader-plan --file "$LEADER_NATIVE" --target "$TARGET" --provider "$provider" --model "$model" \
+    --version "$version" --max-calls "$LEADER_NATIVE_MAX_CALLS" --context-limit "$LEADER_NATIVE_CONTEXT" \
+    2>/dev/null || echo "fresh registry"
+}
+leader_native_bind() { # $1 native sid, $2 short id: its .identity.json holds the trusted provider/model of that run
+  local version
+  version=$("${COOK2_OC_BIN:-opencode}" --version 2>/dev/null | tr -d '\r\n')
+  [ -n "$version" ] || return 1
+  leader_native leader-bind --file "$LEADER_NATIVE" --target "$TARGET" --sid "$1" \
+    --identity "$DIR/oc/$2.identity.json" --version "$version" >/dev/null 2>&1
+}
+leader_native_forget() { [ -e "$LEADER_NATIVE" ] && leader_native leader-forget --file "$LEADER_NATIVE" --target "$TARGET" >/dev/null 2>&1; return 0; }
+leader_native_calls() { # cumulative model calls of the retained session (0 when unbound/unreadable)
+  local usage
+  usage=$(leader_native leader-usage --file "$LEADER_NATIVE" --target "$TARGET" 2>/dev/null) || { echo 0; return 0; }
+  python3 -I -c 'import json,sys; print(int(json.loads(sys.argv[1]).get("calls") or 0))' "$usage" 2>/dev/null || echo 0
+}
+leader_native_continue() { # $1 prompt -> 0 resumed the retained native session, 1 renew (the caller opens ONE fresh session)
+  local plan why sid
+  leader_native_account_all
+  read -r plan why <<<"$(leader_native_plan)"
+  if [ "$plan" != resume ] || [ -z "$why" ]; then
+    leader_native_forget                      # released: oc_sweep may now delete the old identity
+    log "leader: mở phiên OpenCode mới (${why:-fresh})"
+    return 1
+  fi
+  sid=$why
+  case "${SHORT:-}" in oc-*) oc_close "$SHORT" ;; esac   # never two turns of the same leader beside each other
+  if oc_start "$(leader_prompt "$1")$(oc_budget_note)" "$sid"; then
+    SESSION=$sid LEADER_IDLE_POLLS=0 STARTED=$(date +%s)
+    # an adopted leader resumed after a rules change: the hint handed over the diff, so the new rules are now known
+    [ -n "${RULES_HINT:-}" ] && { rules_mark; RULES_HINT=""; }
+    log "leader: tiếp tục phiên OpenCode $sid → $SHORT"
+    return 0
+  fi
+  log "leader: không mở tiếp được phiên OpenCode $sid; mở phiên mới"
+  SESSION="" SHORT="" leader_native_forget
+  return 1
+}
 # Hash of the rules a leader session loaded (SKILL.md + CLAUDE.md), with the commit they came from (leader-rules-rev): a restart that
 # pulled new rules from origin/dev resumes the same session and hands it the diff since that commit, instead of a fresh session.
 # python3 hashlib, not sha1sum (absent on macOS); prints nothing if it cannot hash, and callers treat that as "rules unknown".
@@ -393,7 +479,15 @@ rules_hash() { cat "$WT/.claude/skills/workflow-stable/SKILL.md" "$WT/CLAUDE.md"
 rules_mark() { rules_hash > "$DIR/leader-rules"; git -C "$WT" rev-parse HEAD > "$DIR/leader-rules-rev" 2>/dev/null || rm -f "$DIR/leader-rules-rev"; }
 remember_leader_session() { # $1 = session id this one was resumed from (optional)
   is_leader && [ -n "${SESSION:-}" ] || return 0
-  case "${SHORT:-}" in ""|oc-*) return 0 ;; esac
+  case "${SHORT:-}" in
+    oc-*)
+      # A fresh OpenCode leader turn: record its native SID (and the rules it just loaded) for every later wake.
+      if leader_native_bind "$SESSION" "$SHORT"; then rules_mark; else log "leader: không ghi được phiên OpenCode $SESSION"; fi
+      return 0 ;;
+    ""|saved) return 0 ;;
+  esac
+  # A Claude leader is a different identity: never resume an older OpenCode conversation after it.
+  leader_native_forget
   mkdir -p "$DIR" || return 0
   # A resumed session carries the rules of the conversation it continues: keep the hash taken when they were loaded (a hash taken
   # now would hide rules that a refresh from origin/dev brought in since). Same for the same session id seen again.
@@ -601,6 +695,11 @@ leader_continue() { # $1 prompt
   if [ "$was" = claude ] && [ "$ORCH" = opencode ]; then   # the parked Claude leader must not live on beside the new OpenCode one
     case "$SHORT" in ''|oc-*|saved) ;; *) claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release ;; esac
     SHORT=""
+    leader_native_forget   # a conversation led by Claude in between is not the OpenCode one
+  fi
+  if [ "$ORCH" = opencode ]; then
+    leader_native_continue "$1" || return 1
+    return 0
   fi
   uuid=${SESSION:-$(cat "$DIR/leader-session" 2>/dev/null)}
   read -r plan why <<<"$(leader_plan "$uuid")"
@@ -759,7 +858,7 @@ stack_stop() { docker compose stop >/dev/null 2>&1 || true; }
 record_usage() { [ -n "$SESSION" ] && python3 scripts/cook2-usage.py "$PROJDIR" "$SESSION" "$(state_field task)" "$(state_field phase)" "$1" "$DIR/usage-seen-$SESSION" >> ".cook2/$TARGET/usage.md" 2>/dev/null; }
 close_session() { # $1 why
   [ -n "$SHORT" ] || return 0
-  case "$SHORT" in oc-*) oc_close "$SHORT"; return 0 ;; esac
+  case "$SHORT" in oc-*) is_leader && leader_native_account "$SHORT"; oc_close "$SHORT"; return 0 ;; esac
   record_usage "$1"
   claude stop "$SHORT" >/dev/null 2>&1 || true
   # and off the list: a stopped entry comes back to life when the owner messages it (one session per worktree, reap_sessions)
@@ -782,7 +881,7 @@ leader_hold() { # $1 why (told to the owner); 1 for a non-leader (the caller not
 
 # Close the current session and start a new one from state.json.
 rotate() { # $1 why, $2 "keep" to leave helpers running (limit, network)
-  local sig
+  local sig budget_head=${BUDGET_ROTATION:-}
   sig="$(state_field task)|$(state_field phase)|$(state_field step)"
   # A summary written during the session that just ended: the next one starts from it.
   [ -s ".cook2/$TARGET/handoff-notes.md" ] && [ "$(python3 -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' ".cook2/$TARGET/handoff-notes.md" 2>/dev/null || echo 0)" -ge "$STARTED" ] && NOTES_HINT=$1
@@ -807,7 +906,10 @@ rotate() { # $1 why, $2 "keep" to leave helpers running (limit, network)
     SHORT="" SESSION=""
     notify "cook2 $TARGET cần bạn: mở phiên mới $same_count lần mà vẫn ở $sig. Runner dừng, xem .cook2/$TARGET/runner/runner.log"; exit 1
   fi
-  # The leader never rotates to a fresh session: the same conversation goes on (limit, network error, a session that died).
+  # The leader never rotates to a fresh session for an ordinary end: the same conversation goes on (network error, a session that
+  # died). A budget handoff is the one exception: the session reached its configured call budget, so it renews from the handoff
+  # notes instead of being resumed for a turn that would hit the hard limit.
+  [ -n "$budget_head" ] && is_leader && leader_native_forget
   if is_leader && leader_continue "$(leader_prompt "Phiên vừa dừng ($1): chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped.")"; then
     log "đổi phiên ($1): tiếp tục phiên leader"; return 0
   fi
@@ -911,28 +1013,48 @@ if [ -z "$(lock_holder_short)" ]; then
 fi
 # A restarted leader runner continues the saved leader conversation (leader_continue), whatever changed meanwhile: sessions left
 # in the worktree were removed above; new rules from origin/dev are handed over as a diff since the commit the session loaded them
-# from, so the leader reads only what changed. A fresh session only when there is nothing to continue or the resume failed.
+# from, so the leader reads only what changed. An OpenCode leader continues its one retained native SID (no leader-session file).
+# A fresh session only when there is nothing to continue or the resume failed.
 start_leader() {
   local prev rev hint="" refresh=""
   prev=$(cat "$DIR/leader-session" 2>/dev/null)
-  if is_leader && [ -n "$prev" ]; then
+  if is_leader; then
     orch_refresh
-    if [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ] || [ -z "$(rules_hash)" ]; then
-      refresh=1; rev=$(cat "$DIR/leader-rules-rev" 2>/dev/null)
-      if [ -n "$rev" ] && git -C "$WT" cat-file -e "$rev^{commit}" 2>/dev/null; then
-        hint=" Luật đã đổi từ lúc phiên này nạp (commit ${rev:0:9}): chạy git diff $rev HEAD -- CLAUDE.md .claude/skills/workflow-stable/ và áp dụng đúng phần thay đổi, không đọc lại cả file."
-      else
-        hint=" Luật có thể đã đổi từ lúc phiên này nạp: đọc lại .claude/skills/workflow-stable/SKILL.md và ref/leader.md (chỉ hai file này)."
+    if [ "$ORCH" = opencode ]; then
+      # The OpenCode leader has no Claude leader-session file: its ONE retained native SID is what a restart continues.
+      if [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ] || [ -z "$(rules_hash)" ]; then
+        refresh=1; rev=$(cat "$DIR/leader-rules-rev" 2>/dev/null)
+        if [ -n "$rev" ] && git -C "$WT" cat-file -e "$rev^{commit}" 2>/dev/null; then
+          hint=" Luật đã đổi từ lúc phiên này nạp (commit ${rev:0:9}): chạy git diff $rev HEAD -- CLAUDE.md .claude/skills/workflow-stable/ và áp dụng đúng phần thay đổi, không đọc lại cả file."
+        else
+          hint=" Luật có thể đã đổi từ lúc phiên này nạp: đọc lại .claude/skills/workflow-stable/SKILL.md và ref/leader.md (chỉ hai file này)."
+        fi
       fi
+      RULES_HINT=$hint
+      TICK_WOKE=$(date +%s)   # the park that follows is not news for the owner
+      if leader_continue "$(leader_prompt "Runner vừa khởi động lại.$hint Chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped.")"; then
+        log "runner khởi động lại: tiếp tục phiên leader OpenCode${refresh:+ (kèm thay đổi luật)}"
+        return 0
+      fi
+      RULES_HINT="" SESSION="" SHORT=""
+    elif [ -n "$prev" ]; then
+      if [ "$(cat "$DIR/leader-rules" 2>/dev/null)" != "$(rules_hash)" ] || [ -z "$(rules_hash)" ]; then
+        refresh=1; rev=$(cat "$DIR/leader-rules-rev" 2>/dev/null)
+        if [ -n "$rev" ] && git -C "$WT" cat-file -e "$rev^{commit}" 2>/dev/null; then
+          hint=" Luật đã đổi từ lúc phiên này nạp (commit ${rev:0:9}): chạy git diff $rev HEAD -- CLAUDE.md .claude/skills/workflow-stable/ và áp dụng đúng phần thay đổi, không đọc lại cả file."
+        else
+          hint=" Luật có thể đã đổi từ lúc phiên này nạp: đọc lại .claude/skills/workflow-stable/SKILL.md và ref/leader.md (chỉ hai file này)."
+        fi
+      fi
+      SESSION=$prev SHORT=""
+      TICK_WOKE=$(date +%s)   # the park that follows is not news for the owner
+      if leader_continue "$(leader_prompt "Runner vừa khởi động lại.$hint Chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped.")"; then
+        [ -n "$refresh" ] && rules_mark
+        log "runner khởi động lại: tiếp tục phiên leader $prev${refresh:+ (kèm thay đổi luật)}"
+        return 0
+      fi
+      SESSION="" SHORT=""
     fi
-    SESSION=$prev SHORT=""
-    TICK_WOKE=$(date +%s)   # the park that follows is not news for the owner
-    if leader_continue "$(leader_prompt "Runner vừa khởi động lại.$hint Chạy scripts/workflow-stable/leader-tick.sh $TARGET --show, xử lý từng dòng, rồi --ack và kết thúc bằng COOK_RESULT: stopped.")"; then
-      [ -n "$refresh" ] && rules_mark
-      log "runner khởi động lại: tiếp tục phiên leader $prev${refresh:+ (kèm thay đổi luật)}"
-      return 0
-    fi
-    SESSION="" SHORT=""
   fi
   start_session
 }
@@ -1082,6 +1204,7 @@ while :; do
     if bash "$SRC/scripts/workflow-stable/finished.sh" "$FIN_KIND" "$TARGET" 2>/dev/null; then FIN=1; else FIN=""; fi
   fi
   if [ -n "$FIN" ] && [ "$(session_field "$SHORT" status)" != busy ]; then
+    is_leader && leader_native_forget   # the sprint is done: release its native session so oc_sweep can delete it
     if [ -n "${COOK2_LANE_OF:-}" ]; then notify "Luồng phụ $TARGET xong (cổng task xanh hoặc dòng done); đóng để nhả chỗ."; close_lane done; exit 0; fi
     notify "$FLOW $TARGET đã xong ($FIN_KIND: dòng done trên origin / cổng xanh); runner thoát, không mở lại."; exit 0
   fi
@@ -1100,8 +1223,13 @@ while :; do
   [ -n "$parked" ] && [ -z "$SHORT" ] && continue
 
   status=$(session_field "$SHORT" status); state=$(session_field "$SHORT" state)
+  # The identity of a new session is recorded before any HANDOFF/budget path can rotate it away: a retained leader must exist
+  # before the first stop is processed, or a very short first turn would be renewed instead of continued.
+  if [ -z "$SESSION" ]; then SESSION=$(session_field "$SHORT" sessionId); remember_leader_session "${RESUMED_FROM:-}"; fi
   case "$SHORT" in oc-*)
-    _calls=$(oc_calls "$SHORT"); printf '%s/%s\n' "$_calls" "$OC_MAX_CALLS" > "$DIR/oc-calls"
+    [ "$status" = idle ] && leader_native_account "$SHORT"   # cumulative calls/context of the retained leader session
+    if is_leader; then _calls=$(leader_native_calls); else _calls=$(oc_calls "$SHORT"); fi
+    printf '%s/%s\n' "$_calls" "$OC_MAX_CALLS" > "$DIR/oc-calls"
     # OpenCode ended the session at its call limit without handing off: a new session in place (same lane, same step), not a
     # result, even if it printed COOK_RESULT: stopped. Not when it finished (COOK_RESULT: done) or waits for the owner
     # (needs_owner/blocked in state.json or in the lane's claim).
@@ -1130,7 +1258,6 @@ while :; do
     continue
   fi
   empty=0
-  if [ -z "$SESSION" ]; then SESSION=$(session_field "$SHORT" sessionId); remember_leader_session "${RESUMED_FROM:-}"; fi
   if [ "$status" = busy ]; then
     if [ -n "$parked" ]; then log "phiên $SHORT chạy lại sau khi dừng"; unpark; STARTED=$(date +%s); fi
     # A long productive stretch resets the "consecutive" failure counters.

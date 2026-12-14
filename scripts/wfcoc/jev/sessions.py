@@ -5,7 +5,7 @@ writes (temp + fsync + ``os.replace``) like ``jev.state.Store``. On a *requested
 task wake only* it decides whether the backend resumes an explicitly recorded
 native session or reseeds a compact coordinator from durable state.
 
-Intended oc-backend integration (not wired yet):
+Integration (wired in ``coordinator.py`` / ``oc-backend.sh``):
 
 1. A task-decision case needs judgment ->
    ``d = SessionRegistry(dir, task).decide_wake(case_id, revision, compat, ctx,
@@ -26,6 +26,12 @@ Intended oc-backend integration (not wired yet):
 Statuses: ``idle``, ``waiting_task_decision`` (wake claimed), ``awake`` (turn
 recorded), ``asleep`` (parked), ``disposed``; never the legacy lane ``stopped``.
 Only hashes and numbers are stored, never packet prose, model text or step IDs.
+
+``coordinator.py`` wires this registry into the real ``oc-backend`` seam:
+``decide_wake`` supplies the explicit ``--session`` args, ``record_turn`` runs after
+each supervised turn, and ``oc_sweep`` skips ``all_retained_ids``. The sprint leader
+uses a separate registry (``jev.leader.LeaderRegistry``); the two identities never
+resume each other.
 """
 from contextlib import contextmanager
 import fcntl
@@ -53,29 +59,74 @@ class Conflict(SessionError):
     """Valid input that the current lifecycle state does not permit."""
 
 
-def _ident(value, what):
+def validate_ident(value, what):
     if not isinstance(value, str) or not _ID.fullmatch(value):
         raise SessionError("invalid " + what)
     return value
 
 
-def _sid(value):
+def validate_sid(value):
     if not isinstance(value, str) or not _SID.fullmatch(value):
         raise SessionError("invalid native session id")
     return value
 
 
-def _hash(*parts):
-    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:32]
-
-
-def _compat(compat):
+def validate_compat(compat):
     if not isinstance(compat, dict) or set(compat) != set(COMPAT_KEYS):
         raise SessionError("compat needs exactly " + ", ".join(COMPAT_KEYS))
     for key in COMPAT_KEYS:
         if not isinstance(compat[key], str) or not compat[key].strip() or len(compat[key]) > 200:
             raise SessionError("invalid compat " + key)
     return {k: compat[k] for k in COMPAT_KEYS}
+
+
+def data_identity(provider):
+    """Hash of the account/data directory a native session belongs to (no credential is stored)."""
+    from .context import digest
+    path = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'opencode'
+    # Compare credential/account provenance without persisting credentials. A changed
+    # login is incompatible and reseeds only on the next genuine wake.
+    try:
+        account = json.loads((path / 'auth.json').read_text()).get(provider)
+    except (OSError, ValueError):
+        account = None
+    return digest(json.dumps({'directory': str(path), 'account': account}, sort_keys=True).encode())
+
+
+def account_session(session, turn_id, events):
+    """Count unique step ids and per-step token totals; no prose and no raw step id is stored."""
+    anon = 0
+    for event in events:
+        if not isinstance(event, dict) or event.get("type") not in ("step_start", "step_finish"):
+            continue
+        part = event.get("part") if isinstance(event.get("part"), dict) else {}
+        pid = part.get("id")
+        if event["type"] == "step_start":
+            if isinstance(pid, str) and pid:
+                session["steps"][_hash(session["sid"], "s", pid)] = 1
+            else:
+                anon += 1
+        elif isinstance(pid, str) and pid and isinstance(part.get("tokens"), dict):
+            tokens = sum(v for v in part["tokens"].values() if type(v) is int and v >= 0)
+            session["finish"][_hash(session["sid"], "f", pid)] = tokens
+    tkey = _hash(session["sid"], "t", turn_id)
+    session["anon"][tkey] = max(session["anon"].get(tkey, 0), anon)
+
+
+def session_calls(session):
+    return len(session.get("steps", {})) + sum(session.get("anon", {}).values())
+
+
+# Back-compat aliases for the task-coordinator code below (one implementation for both identities).
+_ident = validate_ident
+_sid = validate_sid
+_compat = validate_compat
+_account = account_session
+_calls = session_calls
+
+
+def _hash(*parts):
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:32]
 
 
 def _scan_secrets(value, path="context"):
@@ -368,29 +419,6 @@ class SessionRegistry:
             state = self._read()
             state['pending_delete'] = [r for r in state.get('pending_delete', []) if r['sid'] != sid]
             self._write(state)
-
-
-def _calls(session):
-    return len(session.get("steps", {})) + sum(session.get("anon", {}).values())
-
-
-def _account(session, turn_id, events):
-    anon = 0
-    for event in events:
-        if not isinstance(event, dict) or event.get("type") not in ("step_start", "step_finish"):
-            continue
-        part = event.get("part") if isinstance(event.get("part"), dict) else {}
-        pid = part.get("id")
-        if event["type"] == "step_start":
-            if isinstance(pid, str) and pid:
-                session["steps"][_hash(session["sid"], "s", pid)] = 1
-            else:
-                anon += 1
-        elif isinstance(pid, str) and pid and isinstance(part.get("tokens"), dict):
-            tokens = sum(v for v in part["tokens"].values() if type(v) is int and v >= 0)
-            session["finish"][_hash(session["sid"], "f", pid)] = tokens
-    tkey = _hash(session["sid"], "t", turn_id)
-    session["anon"][tkey] = max(session["anon"].get(tkey, 0), anon)
 
 
 def _retained(state):

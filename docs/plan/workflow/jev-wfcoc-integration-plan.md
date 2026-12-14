@@ -192,7 +192,7 @@ Add a dedicated controller-wait state, separate from `COOK_RESULT: stopped`, `ne
 
 Integrate with `helper_running`, idle detection, `cleanup_leftovers`, `oc_close`, lane reap, stop/resume and gate-waiting slot exemptions. Parent/child propagation must explicitly carry mode, scopes, policy revision and model-route decisions, without credentials. Never migrate a busy legacy model-owned helper into the new ownership model midway through execution.
 
-Retain/resume only the task's explicit compatible native session ID, protect it from `oc_sweep`, and track its cumulative calls across process turns. The installed OpenCode CLI supports `--session`; current `oc_start` does not use it. Do not advertise native reuse until backend seam tests and a bounded live capability canary pass. Legacy non-Jev per-phase handoff remains unchanged.
+Retain/resume only the task's explicit compatible native session ID, protect it from `oc_sweep`, and track its cumulative calls across process turns. `oc_start` now accepts an explicit SID (`--session`) and the task coordinator registry is wired into the real seam; the sprint leader has its own retained SID registry. Do not advertise native reuse of a task coordinator until backend seam tests and a bounded live capability canary pass. Legacy non-Jev per-phase handoff remains unchanged.
 
 ## 6. Pipeline execution and evidence
 

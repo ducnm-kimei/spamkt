@@ -128,7 +128,7 @@ Use [jev-context-and-plan-repair.md](jev-context-and-plan-repair.md) as the impl
 - Resume the explicit retained task session with a compact case/delta packet. It diagnoses or commissions a bounded plan/prompt patch; it does not redo the entire brainstorm/planning or write product code by default.
 - Validate candidate patches against scope, policy, tests and current revision, then atomically update graph/prompts/context hashes. Completed phase history and repair budgets cannot be rewritten/reset. Park the coordinator and return the next-action decision to Jev.
 
-Native resume is implementation work: installed OpenCode 1.19.6 advertises `--session`, but current `oc_start` always starts fresh and `oc_sweep` deletes finished sessions. Add scoped retention/resume and cumulative call accounting. A new CLI process on a rare wake may continue the same native session; an always-running process is unnecessary. If a native session is lost/incompatible/over budget, restore from durable state on demand. Ordinary wfcoc keeps its current per-phase rotation policy.
+Native resume is implemented: `oc_start` accepts an explicit `--session`, and the sprint leader keeps one native SID in `.cook2/<sprint>/runner/leader-native.json` while the task coordinator keeps its own scoped registry; `oc_sweep` protects both and the leader renews only when the session is missing, incompatible or past the configured call/context budget. Ordinary wfcoc lanes keep their current per-phase rotation policy.
 
 ## 6. Availability, fallback and reserve
 

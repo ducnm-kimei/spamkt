@@ -51,13 +51,37 @@ oc_budget_note() { # appended to every OpenCode prompt: the numbers the session 
 
 oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 2>&1; }
 
-oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it could not start
+# Main model route of an OpenCode leader/session: the coordinator pin first (owner 09/12/2026), then an owner override
+# (COOK2_OC_MODEL / .cook2/<target>/oc-model), else models.json "orchestrator". One implementation for oc_start and the leader
+# session registry, so a route change is what renews the retained native leader session. Prints "provider model".
+oc_orch_route() {
+  local om op orch_model=${COOK2_OC_ORCH_MODEL:-} orch_provider=${COOK2_OC_ORCH_PROVIDER:-}
+  if [ -z "$orch_model$orch_provider" ] && [ -f ".cook2/$TARGET/oc-orchestrator-model" ]; then
+    orch_model=$(sed -n 1p ".cook2/$TARGET/oc-orchestrator-model")
+    orch_provider=$(sed -n 2p ".cook2/$TARGET/oc-orchestrator-model")
+  fi
+  if [ -n "$orch_model$orch_provider" ]; then
+    [[ "$orch_model" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ && "$orch_provider" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+      || { log "opencode: coordinator pin requires both model and provider identifiers"; return 2; }
+    printf '%s %s\n' "$orch_provider" "$orch_model"
+    return 0
+  fi
+  om=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$TARGET/oc-model" 2>/dev/null)}
+  op=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
+  if [ -n "$om" ]; then
+    printf '%s %s\n' "${op:-xingchi}" "$om"   # a pin without a provider (one-line oc-model of before 09/12/2026): xingchi, as before
+    return 0
+  fi
+  python3 "$SRC/scripts/workflow-stable/model.py" oc orchestrator
+}
+
+oc_start() { # $1 prompt, $2 explicit native session id to resume (optional) -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it could not start
   local native_sid=${2:-} native_args=()
   if [ -n "$native_sid" ]; then
     [[ "$native_sid" =~ ^ses_[A-Za-z0-9]{6,64}$ ]] || { log "opencode: invalid explicit native SID"; return 2; }
     native_args=(--session "$native_sid")
   fi
-  local prompt=$1 envf prov model rprov rmodel fprov fmodel pprov pmodel cfg d mp="$SRC/scripts/workflow-stable/model.py"
+  local prompt=$1 envf prov model rprov rmodel fprov fmodel pprov pmodel cfg d route mp="$SRC/scripts/workflow-stable/model.py"
   envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
   # an owner override: the environment, else the one the runner recorded (.cook2/<T>/oc-model: model, provider)
   local om=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$TARGET/oc-model" 2>/dev/null)} op=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
@@ -72,16 +96,8 @@ oc_start() { # $1 prompt -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it coul
   fi
   if [ -n "${COOK2_OC_REVIEW_MODEL:-}" ]; then rmodel=$COOK2_OC_REVIEW_MODEL; fmodel=$COOK2_OC_REVIEW_MODEL; fprov=$rprov; fi
   # Coordinator-only owner pin. Never export it as COOK2_OC_MODEL/PROVIDER: those override writers/reviewers too.
-  local orch_model=${COOK2_OC_ORCH_MODEL:-} orch_provider=${COOK2_OC_ORCH_PROVIDER:-}
-  if [ -z "$orch_model$orch_provider" ] && [ -f ".cook2/$TARGET/oc-orchestrator-model" ]; then
-    orch_model=$(sed -n 1p ".cook2/$TARGET/oc-orchestrator-model")
-    orch_provider=$(sed -n 2p ".cook2/$TARGET/oc-orchestrator-model")
-  fi
-  if [ -n "$orch_model$orch_provider" ]; then
-    [[ "$orch_model" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*$ && "$orch_provider" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
-      || { log "opencode: coordinator pin requires both model and provider identifiers"; return 2; }
-    prov=$orch_provider; model=$orch_model
-  fi
+  route=$(oc_orch_route) || return $?
+  read -r prov model <<<"$route"
   d="$DIR/oc"; mkdir -p "$d"
   oc_sweep                                            # the sessions that ended before this one are deleted from OpenCode
   SHORT="oc-$(date +%s)"
@@ -238,6 +254,12 @@ oc_session_delete() { # $1 OpenCode session id; best effort, never blocks the ru
     local retained_rc=$?
     [ "$retained_rc" = 1 ] || return 0
   fi
+  # The sprint leader keeps ONE explicit native session in its own registry: never sweep it while it is retained.
+  local leader_reg="$PWD/.cook2/$TARGET/runner/leader-native.json"
+  if [ -f "$leader_reg" ]; then
+    python3 "$SRC/scripts/wfcoc/jev-session.py" leader-retained --file "$leader_reg" --target "$TARGET" --sid "$1"
+    [ "$?" = 1 ] || return 0
+  fi
   timeout 30 "${COOK2_OC_BIN:-opencode}" session delete "$1" </dev/null >/dev/null 2>&1 || true
 }
 
@@ -285,6 +307,7 @@ oc_provider_held() { local until; until=$(cat "$(oc_hold_dir)/$1" 2>/dev/null); 
 orch_quota_switch() { # $1 provider, $2 epoch the hold ends
   mkdir -p ".cook2/$TARGET" && printf '%s\n' "$2" > "$LEADER_CLAUDE_FILE"
   ORCH=claude
+  declare -F leader_native_forget >/dev/null 2>&1 && leader_native_forget   # a different leader identity now
   log "leader chạy Claude tới $(date -d "@$2" '+%H:%M %d/%m' 2>/dev/null || echo "$2") vì $1 hết quota"
   notify "OpenCode ($1) hết quota: leader $TARGET chuyển sang Claude ngay, không chờ; tự quay lại OpenCode khi quota reset."
 }
@@ -310,6 +333,7 @@ orch_refresh() {
   read -r until prev < "$FALLBACK_FILE"
   [ "$(date +%s)" -ge "${until:-0}" ] || return 0
   rm -f "$ORCH_FILE" "$FALLBACK_FILE"; ORCH=claude; unset COOK2_ORCH
+  declare -F leader_native_forget >/dev/null 2>&1 && leader_native_forget   # Claude leads again: retarget the next wake
   if [ "${prev:-claude}" != opencode ]; then rm -f "$IMPL_FILE" "$OC_MODEL_FILE"; IMPL=claude; unset COOK2_IMPLEMENTER; fi
   log "limit Claude đã reset: quay lại Claude (orchestrator=claude, implementer=$IMPL)"
   notify "Limit Claude đã reset: $TARGET quay lại Claude."

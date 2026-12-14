@@ -10,20 +10,8 @@ from .artifacts import write_json
 from .controller import Controller
 from .executor import Executor
 from .jobs import Supervisor, safe_env
-from .sessions import MAX_PACKET_BYTES, SessionRegistry
+from .sessions import MAX_PACKET_BYTES, SessionRegistry, data_identity
 from .engine import settings
-
-
-def data_identity(provider):
-    from .context import digest
-    path = Path(os.environ.get('XDG_DATA_HOME', str(Path.home()/'.local/share')))/'opencode'
-    # Compare credential/account provenance without persisting credentials. A changed
-    # login is incompatible and reseeds only on the next genuine wake.
-    try:
-        account = json.loads((path/'auth.json').read_text()).get(provider)
-    except (OSError, ValueError):
-        account = None
-    return digest(json.dumps({'directory': str(path), 'account': account}, sort_keys=True).encode())
 
 
 def native_route(root, cfg, target=None):
