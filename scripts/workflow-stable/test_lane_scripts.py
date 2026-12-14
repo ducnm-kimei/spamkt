@@ -4,6 +4,7 @@ A fake `claude` and a fake `docker` on PATH, a sandbox HOME; no Docker, no netwo
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -170,6 +171,8 @@ class RememberRulesHash(unittest.TestCase):
         script = f"""set -u
 WT={wt}; DIR={d}; TARGET=S9; COOK2_LANE_OF=''; SHORT=s1
 cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+leader_native_forget() {{ :; }}
+leader_native_bind() {{ return 1; }}
 {funcs}
 SESSION=A; remember_leader_session; cat $DIR/leader-rules
 echo v2 >> $WT/CLAUDE.md
@@ -423,6 +426,8 @@ prep_hint() {{ :; }}
 dump_output() {{ echo "parked"; }}
 claude() {{ echo "claude $*" >> {calls}; }}
 leader_compact() {{ echo "compact $1" >> {calls}; SESSION=compacted-$1; }}
+leader_native_forget() {{ echo "native_forget" >> {calls}; }}
+leader_native_continue() {{ echo "native_continue" >> {calls}; return 1; }}
 launch_claude() {{ echo "launch resume='${{2:-}}' prompt='$1'" >> {calls}; {"SHORT=new1; SESSION=${2:-fresh}; return 0" if launch_ok else '[ -z "${2:-}" ] || return 1; SHORT=new1; SESSION=fresh'}; }}
 close_session() {{ echo "close $1" >> {calls}; }}
 lock_release() {{ echo "lock_release" >> {calls}; }}
@@ -474,11 +479,128 @@ echo "final SESSION=$SESSION sig=${{RESUME_SIG:+set}}" >> {calls}
         self.assertIn("start_session", self.run_case(resume_env="off"))
 
 
+class OpenCodeLeaderRetention(unittest.TestCase):
+    """The OpenCode leader keeps ONE explicit native SID across normal wakes (never --continue/--last) and renews only when the
+    retained session is missing, incompatible with the current route, or past the configured call/context budget."""
+
+    SID = "ses_Leader123abc"
+    VERSION = "1.19.6"
+
+    def harness(self, *, bound=True, export_rc=0, calls=0, context=0, model="deepseek-v4.1-flash",
+                resume_env=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        wt = os.path.join(tmp.name, "wt")
+        runner = os.path.join(wt, ".cook2", "S9", "runner")
+        os.makedirs(runner)
+        bindir = os.path.join(tmp.name, "bin")
+        os.makedirs(bindir)
+        fake = os.path.join(bindir, "opencode")
+        write_exec(fake, "#!/bin/sh\n"
+                         '[ "$1" = --version ] && { echo ' + self.VERSION + '; exit 0; }\n'
+                         '[ "$1" = export ] && exit "${FAKE_EXPORT_RC:-0}"\n'
+                         "exit 0\n")
+        identity = os.path.join(tmp.name, "identity.json")
+        with open(identity, "w") as f:
+            json.dump({"provider": "opencode-go", "model": "deepseek-v4.1-flash"}, f)
+        regfile = os.path.join(runner, "leader-native.json")
+        if bound:
+            bind = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "wfcoc", "jev-session.py"),
+                                   "leader-bind", "--file", regfile, "--target", "S9", "--sid", self.SID,
+                                   "--identity", identity, "--version", self.VERSION],
+                                  capture_output=True, text=True)
+            self.assertEqual(bind.returncode, 0, bind.stderr)
+            if calls or context:
+                events = os.path.join(tmp.name, "events.jsonl")
+                with open(events, "w") as f:
+                    for i in range(calls or (1 if context else 0)):
+                        f.write(json.dumps({"type": "step_start", "sessionID": self.SID,
+                                            "part": {"id": "seed%d" % i}}) + "\n")
+                        f.write(json.dumps({"type": "step_finish", "sessionID": self.SID, "part": {
+                            "id": "fseed%d" % i, "tokens": {"input": context, "output": 1,
+                                                            "cache": {"read": 0, "write": 0}}}}) + "\n")
+                account = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "wfcoc", "jev-session.py"),
+                                          "leader-account", "--file", regfile, "--target", "S9", "--turn", "seed",
+                                          "--sid", self.SID, "--events", events],
+                                         capture_output=True, text=True)
+                self.assertEqual(account.returncode, 0, account.stderr)
+        calls_file = os.path.join(tmp.name, "calls")
+        funcs = "\n".join(_extract(n) for n in (
+            "is_leader", "leader_native", "leader_native_plan", "leader_native_forget",
+            "leader_native_continue", "leader_continue"))
+        script = f"""set -u
+SRC='{ROOT}'; DIR='{runner}'; TARGET=S9; MERGE_MODE=auto; COOK2_LANE_OF=''; ORCH=opencode
+SESSION=''; SHORT=''; LEADER_IDLE_POLLS=0; RESUME_SIG=''; RULES_HINT=''
+LEADER_NATIVE="$DIR/leader-native.json"; LEADER_NATIVE_MAX_CALLS=5; LEADER_NATIVE_CONTEXT=120000
+OC_MAX_CALLS=100; COOK2_OC_BIN='{fake}'; CALLS='{calls_file}'
+cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
+oc_orch_route() {{ echo "opencode-go {model}"; }}
+oc_budget_note() {{ :; }}
+oc_start() {{ echo "oc_start sid=${{2:-none}}" >> "$CALLS"; SHORT=oc-new; SESSION=${{2:-}}; return 0; }}
+oc_close() {{ echo "oc_close $1" >> "$CALLS"; }}
+oc_alive() {{ return 1; }}
+leader_native_account_all() {{ :; }}
+log() {{ echo "log: $*" >> "$CALLS"; }}
+leader_prompt() {{ echo "P $1"; }}
+rules_mark() {{ echo "rules_mark" >> "$CALLS"; }}
+orch_refresh() {{ :; }}
+{funcs}
+leader_continue "wake-text"; echo "rc=$?" >> "$CALLS"
+python3 '{ROOT}/scripts/wfcoc/jev-session.py' leader-usage --file "$LEADER_NATIVE" --target S9 >> "$CALLS"
+"""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("COOK2_") and k != "FAKE_EXPORT_RC"}
+        env["FAKE_EXPORT_RC"] = str(export_rc)
+        if resume_env:
+            env["COOK2_LEADER_RESUME"] = resume_env
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(calls_file) as f:
+            return f.read()
+
+    def test_a_normal_wake_resumes_the_retained_native_session(self):
+        out = self.harness()
+        self.assertIn("oc_start sid=" + self.SID, out)
+        self.assertIn("rc=0", out)
+        self.assertIn('"sid": "' + self.SID + '"', out)       # still retained for the next wake
+        self.assertNotIn("--continue", out)
+        self.assertNotIn("--last", out)
+
+    def test_no_retained_session_opens_fresh(self):
+        out = self.harness(bound=False)
+        self.assertIn("rc=1", out)
+        self.assertNotIn("oc_start sid=", out)
+
+    def test_a_missing_native_session_renews_and_releases_the_binding(self):
+        out = self.harness(export_rc=1)
+        self.assertIn("rc=1", out)
+        self.assertIn('"sid": null', out)
+
+    def test_call_budget_renews_and_releases_the_binding(self):
+        out = self.harness(calls=5)
+        self.assertIn("rc=1", out)
+        self.assertIn('"sid": null', out)
+
+    def test_context_budget_renews(self):
+        out = self.harness(context=130000)
+        self.assertIn("rc=1", out)
+        self.assertIn('"sid": null', out)
+
+    def test_a_changed_route_renews(self):
+        out = self.harness(model="glm-5.3")                   # the retained session ran another model
+        self.assertIn("rc=1", out)
+        self.assertIn('"sid": null', out)
+
+    def test_the_owner_opt_out_still_opens_fresh(self):
+        out = self.harness(resume_env="off")
+        self.assertIn("rc=1", out)
+        self.assertNotIn("oc_start sid=" + self.SID, out)
+
+
 class StartLeader(unittest.TestCase):
     """start_leader on a runner restart: the saved leader conversation goes on (new rules handed over as a diff); fresh only when there
     is nothing to continue."""
 
-    def harness(self, *, prev, rules_changed=False, with_rev=True, resume_ok=True, lane=""):
+    def harness(self, *, prev, rules_changed=False, with_rev=True, resume_ok=True, lane="", orch="claude"):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         wt = os.path.join(tmp.name, "wt")
@@ -495,11 +617,13 @@ class StartLeader(unittest.TestCase):
         calls = os.path.join(tmp.name, "calls")
         funcs = "\n".join(_extract(n) for n in ("is_leader", "rules_hash", "rules_mark", "remember_leader_session", "leader_prompt", "start_leader"))
         script = f"""set -u
-WT={wt}; DIR={d}; TARGET=S9; MERGE_MODE=auto; COOK2_LANE_OF={lane!r}; SESSION=""; SHORT=""; ORCH=claude; TICK_WOKE=0
+WT={wt}; DIR={d}; TARGET=S9; MERGE_MODE=auto; COOK2_LANE_OF={lane!r}; SESSION=""; SHORT=""; ORCH={orch}; TICK_WOKE=0
 log() {{ echo "log: $*" >> {calls}; }}
 cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
 orch_refresh() {{ :; }}
 prep_hint() {{ :; }}
+leader_native_forget() {{ echo "native_forget" >> {calls}; }}
+leader_native_bind() {{ return 1; }}
 leader_continue() {{ echo "continue SESSION=$SESSION prompt=$1" >> {calls}; {"SESSION=$SESSION; SHORT=s1; return 0" if resume_ok else "return 1"}; }}
 start_session() {{ echo "start_session" >> {calls}; SESSION=fresh; SHORT=s2; remember_leader_session; }}
 {funcs}
@@ -543,6 +667,12 @@ echo "final SESSION=$SESSION woke=$TICK_WOKE" >> {calls}
         self.assertIn("start_session", out)
         self.assertNotIn("continue", out)
 
+    def test_an_opencode_restart_continues_the_retained_native_session(self):
+        # No Claude leader-session file exists for an OpenCode leader: its retained native SID is the one to continue.
+        out, _ = self.harness(prev=None, orch="opencode")
+        self.assertIn("continue SESSION=", out)
+        self.assertNotIn("start_session", out)
+
     def test_failed_continue_opens_exactly_one_fresh_session(self):
         out, _ = self.harness(prev="prev111", resume_ok=False)
         self.assertEqual(out.count("continue SESSION"), 1)
@@ -559,17 +689,18 @@ class RotateKeepsTheLeader(unittest.TestCase):
     """rotate (a session that died, a limit, a network error, a stall): the leader continues its conversation; a lane opens its next
     session from the short sprint report."""
 
-    def run_case(self, *, target="S9", lane="", cont_ok=True):
+    def run_case(self, *, target="S9", lane="", cont_ok=True, budget=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         calls = os.path.join(tmp.name, "calls")
         script = f"""set -u
-cd {tmp.name}; TARGET={target}; COOK2_LANE_OF={lane!r}; MERGE_MODE=auto; STARTED=0; BUDGET_ROTATION=""; budget_count=0; same_sig=""; same_count=0
+cd {tmp.name}; TARGET={target}; COOK2_LANE_OF={lane!r}; MERGE_MODE=auto; STARTED=0; OC_MAX_ROTATIONS=12; BUDGET_ROTATION={"1" if budget else '""'}; budget_count=0; same_sig=""; same_count=0
 HANDOFF={tmp.name}/handoff; SHORT=s1; SESSION=u1; NOTES_HINT=""
 cook2_is_sprint() {{ [[ "$1" =~ ^S[0-9]+$ ]]; }}
 state_field() {{ echo x; }}
 log() {{ echo "log: $*" >> {calls}; }}
 prep_hint() {{ :; }}
+leader_native_forget() {{ echo "native_forget" >> {calls}; }}
 close_session() {{ echo "close $1" >> {calls}; }}
 cleanup_leftovers() {{ :; }}
 unpark() {{ :; }}
@@ -590,6 +721,12 @@ rotate "phiên kết thúc bất thường"
         out = self.run_case()
         self.assertIn("continue", out)
         self.assertNotIn("start_session", out)
+        self.assertNotIn("native_forget", out)
+
+    def test_a_budget_handoff_renews_the_leader_instead_of_resuming_a_spent_session(self):
+        out = self.run_case(budget=True, cont_ok=False)
+        self.assertIn("native_forget", out)
+        self.assertEqual(out.count("start_session"), 1)
 
     def test_leader_falls_back_to_one_fresh_session(self):
         out = self.run_case(cont_ok=False)

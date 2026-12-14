@@ -92,8 +92,10 @@ class ModelEngine(unittest.TestCase):
         self.configure("active")
         result = resolve_run(self.policy, {**self.opts, "fix_round": "2"}, self.client)
         self.assertEqual(result["model"], "opus")
+        # Owner decision 14/12/2026 (#1875): R3 review runs Sonnet, with Opus behind it; never a cheaper model.
         result = resolve_run(self.policy, {**self.opts, "role": "review", "risk": "R3"}, self.client)
-        self.assertEqual(result["model"], "opus")
+        self.assertEqual(result["model"], "sonnet")
+        self.assertEqual([(f["provider"], f["model"]) for f in result["fallback"]], [("claude", "opus")])
         self.assertEqual(self.calls, [])
 
     def test_plan_mode_reuses_existing_assessment_but_never_spends_to_create_one(self):

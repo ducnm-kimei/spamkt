@@ -32,6 +32,7 @@ sleep 3
 check "a finished run is idle/done and its session id is read from the events" '[ "$(oc_field "$SHORT" status)" = idle ] && [ "$(oc_field "$SHORT" state)" = done ] && [ "$(oc_field "$SHORT" sessionId)" = ses_testsession1 ]'
 check "the last assistant text ends with the COOK_RESULT line" 'oc_dump "$SHORT" | grep -q "^COOK_RESULT: stopped$"'
 check "the orchestrator model of models.json, the key and the full-OpenCode marker reach the run (no model or implementer env, --pure); the prompt is the last argument" 'grep -q -- "-m opencode-go/deepseek-v4.1-flash" "$T/args" && grep -q "PROMPT-TEXT" "$T/args" && grep -q "key=k-test model= full=1 impl=\$" "$T/args" && grep -q -- "--pure" "$T/args"'
+check "the leader-session route registry resolves the same default model oc_start runs" '[ "$(oc_orch_route)" = "opencode-go deepseek-v4.1-flash" ]'
 check "the orchestrator config denies merge and force push; ws-reviewer and ws-planner are on the opus tier, ws-reviewer-fast on the sonnet tier" \
   'python3 -c "
 import json,sys; c=json.load(open(sys.argv[1])); b=c[\"permission\"][\"bash\"]; a=c[\"agent\"]
@@ -43,12 +44,17 @@ printf '{"opencode-go":{"type":"api","key":"go-secret-9"}}' > "$T/auth.json"; ex
 echo '{"type":"error","error":{"data":{"message":"leak go-secret-9 here"}}}' >> "$DIR/oc/$SHORT.jsonl"
 check "oc_dump masks the OpenCode Go key of the owner's login too" '! oc_dump "$SHORT" | grep -q go-secret-9 && oc_dump "$SHORT" | grep -q "leak \*\*\* here"'
 echo gpt-6.1-sol > .cook2/S9/oc-model; oc_start "P1"; sleep 1
-check "a legacy one-line oc-model runs on xingchi, as before" 'grep -q -- "-m xingchi/gpt-6.1-sol" "$T/args"'
+check "a legacy one-line oc-model runs on xingchi, as before" 'grep -q -- "-m xingchi/gpt-6.1-sol" "$T/args" && [ "$(oc_orch_route)" = "xingchi gpt-6.1-sol" ]'
 rm -f .cook2/S9/oc-model
 COOK2_OC_MODEL=pinned-x COOK2_OC_PROVIDER=prov-y oc_start "P2"; sleep 1
 check "an owner override pins every role to one model of its provider" \
-  'grep -q -- "-m prov-y/pinned-x" "$T/args" && python3 -c "
+  'grep -q -- "-m prov-y/pinned-x" "$T/args" && [ "$(COOK2_OC_MODEL=pinned-x COOK2_OC_PROVIDER=prov-y oc_orch_route)" = "prov-y pinned-x" ] && python3 -c "
 import json,sys; a=json.load(open(sys.argv[1]))[\"agent\"]; assert a[\"ws-reviewer\"][\"model\"]==a[\"ws-reviewer-fast\"][\"model\"]==a[\"ws-planner\"][\"model\"]==\"prov-y/pinned-x\"" "$T/cfg"'
+printf 'orchestrator-model\nprov-z\n' > .cook2/S9/oc-orchestrator-model
+oc_start "P3"; sleep 1
+check "a coordinator pin is the same route in oc_start and the leader-session registry" \
+  'grep -q -- "-m prov-z/orchestrator-model" "$T/args" && [ "$(oc_orch_route)" = "prov-z orchestrator-model" ]'
+rm -f .cook2/S9/oc-orchestrator-model
 echo '{"type":"error","error":{"data":{"message":"boom k-test leaked"}}}' >> "$DIR/oc/$SHORT.jsonl"
 check "oc_dump masks the API key" '! oc_dump "$SHORT" | grep -q "k-test" && oc_dump "$SHORT" | grep -q "boom \*\*\* leaked"'
 FAKE_SLEEP=30 oc_start "x"; s2=$SHORT; sleep 1; oc_close "$s2"; sleep 1
