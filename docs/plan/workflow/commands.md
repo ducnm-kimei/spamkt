@@ -15,7 +15,7 @@ khi request lớn hoặc có các lượt đang chạy. Hoàn tất request thì
 chi phí Go thực báo; thiếu số liệu kết quả hoặc process chết thì giữ cận trên để không chi quá mức.
 
 Chạm ngưỡng trả receipt `kind=reserve`, được wfcoc xử lý như hết phần quota dành cho worker để
-chuyển route/hỏi chọn model. Nó **không** ghi hold toàn provider: leader vẫn dùng được 10% dự phòng.
+chuyển route/hỏi chọn model. Trạng thái chặn worker được kiểm tra lại sau một phút. Nó **không** ghi hold toàn provider: leader vẫn dùng được 10% dự phòng.
 Số liệu giữ chỗ nằm ngoài worktree tại `~/.cache/workflow-stable/go-reserve/`, tách theo chu kỳ tuần, không lưu key/prompt/nội dung trả lời. Chốt này kiểm soát traffic do wrapper điều
 phối; công cụ bên ngoài workflow dùng cùng tài khoản vẫn có thể tiêu allowance.
 

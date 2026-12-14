@@ -75,6 +75,24 @@ class Reserve(unittest.TestCase):
             'output': {'price': .6}}}, 'go': {'monthly_usage': {'go': 100}}}
         with self.assertRaises(ValueError): request_bound(model)
 
+    def test_meter_increase_does_not_remove_unconfirmed_worker_cost(self):
+        budget = Budget(self.file)
+        key = budget.reserve({**self.meter, 'percent': 80}, 4)
+        budget.finish(key, 4)
+        with self.assertRaises(Reserved):
+            budget.reserve({**self.meter, 'percent': 85}, 3)
+
+    def test_charge_finishing_after_reset_survives_first_new_meter(self):
+        from datetime import datetime, timezone
+        boundary = datetime(2026, 12, 21, tzinfo=timezone.utc).timestamp()
+        now = [boundary - 10]
+        budget = Budget(self.file, clock=lambda: now[0])
+        key = budget.reserve({**self.meter, 'percent': 85}, 4)
+        now[0] = boundary + 1
+        budget.finish(key, 4)
+        with self.assertRaises(Reserved):
+            budget.reserve({**self.meter, 'percent': 85, 'resetsAt': '2026-12-28T00:00:00Z'}, 1)
+
     def test_invalid_or_unavailable_meter_never_admits_worker(self):
         for value in [None, {}, {'percent': float('nan')}, {**self.meter, 'percent': -1}]:
             with self.assertRaises(ValueError): Budget(self.file).reserve(value, 1)

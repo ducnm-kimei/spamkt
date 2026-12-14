@@ -27,6 +27,7 @@ import sys
 import time
 
 HOLD_S = 300 * 60
+RESERVE_RECHECK_S = 60
 MAX_HOLD_S = 24 * 3600
 CLASSES = ("quota", "transient", "timeout", "execution")
 REASONS = ("usage_limit", "rate_limited", "server_error", "network", "time_limit", "no_route", "exit_nonzero", "error", "leader_reserve")
@@ -176,8 +177,9 @@ def record(state_dir, run_id, attempt, fact, now=None):
     if status is not None:
         payload["http_status"] = status
     if cls == "quota":
-        payload["expires_at"] = now + HOLD_S
-        payload["expiry_source"] = "default_hold"   # no trusted source here exposes the provider's own reset time
+        reserve = reason == "leader_reserve"
+        payload["expires_at"] = now + (RESERVE_RECHECK_S if reserve else HOLD_S)
+        payload["expiry_source"] = "reserve_recheck" if reserve else "default_hold"
     reconcile = bool(fact.get("reconcile_required")) or cls == "timeout"
     if reconcile:
         payload["reconcile_required"] = True

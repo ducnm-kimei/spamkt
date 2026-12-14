@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import time
 import uuid
 
 
@@ -37,7 +38,8 @@ def request_bound(model):
 
 
 class Budget:
-    def __init__(self, file):
+    def __init__(self, file, clock=time.time):
+        self.clock = clock
         self.file = Path(file)
         self.file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 
@@ -88,15 +90,19 @@ class Budget:
             if previous != reset_at:
                 if previous is not None and previous > reset_at:
                     raise ValueError('stale Go quota window')
-                carried = sum(state.get('pending', {}).values())
+                next_week = previous is not None and reset_at - previous <= 7 * 24 * 3600
+                carried = (sum(state.get('pending', {}).values()) + state.get('after_reset', 0)
+                           if next_week else 0)
                 state.clear()
                 # Charge a cross-window unfinished request once at its bound. Never retain an orphan forever.
-                state.update(reset=reset, upper=min(100, percent + 1) + carried, spent=carried, pending={})
+                state.update(reset=reset, meter_upper=0, spent=carried, pending={})
             # The API reports integer percentages. Charge a one-point safety margin, and keep local costs
             # when usage metering lags a completed stream. Reservations for crashed streams remain charged.
-            upper = max(min(100, percent + 1), state['upper'])
-            state['upper'] = upper
-            if meter.get('status') != 'ok' or upper + sum(state['pending'].values()) + bound > 90:
+            # A newer meter can include leader spend while our own completed worker charges are still
+            # unreported. Count both until the reset, even if the meter already includes some charges.
+            state['meter_upper'] = max(min(100, percent + 1), state.get('meter_upper', state.get('upper', 0)))
+            committed = state['meter_upper'] + state['spent']
+            if meter.get('status') != 'ok' or committed + sum(state['pending'].values()) + bound > 90:
                 raise Reserved('WFC_LEADER_RESERVE: Go weekly capacity is reserved for the leader')
             key = uuid.uuid4().hex
             state['pending'][key] = bound
@@ -109,7 +115,9 @@ class Budget:
             if bound is None: return
             amount = bound if actual is None else number(actual)
             state['spent'] += amount
-            state['upper'] += amount
+            reset_at = datetime.fromisoformat(state['reset'].replace('Z', '+00:00')).timestamp()
+            if self.clock() >= reset_at:
+                state['after_reset'] = state.get('after_reset', 0) + amount
             if amount > bound:
-                state['upper'] = 100  # metadata was not a valid upper bound: deny further workers this week
+                state['meter_upper'] = 100  # metadata underestimated the charge: stop worker admission
         self._change(apply)
