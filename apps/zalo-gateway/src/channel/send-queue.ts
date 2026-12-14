@@ -4,10 +4,14 @@
 // leaves this module. Pure: clocks, sleep and RNG are injected. Not wired into main.ts yet.
 import {
   accountScopeSchema,
+  phoneLookupRequestSchema,
+  phoneLookupResultSchema,
   sendCommandSchema,
   sendResultSchema,
   type AccountScope,
   type MessagingChannel,
+  type PhoneLookupRequest,
+  type PhoneLookupResult,
   type SendCommand,
   type SendErrorCode,
   type SendResult,
@@ -46,11 +50,6 @@ export interface SendQueueDeps extends SendClock {
   random: () => number;
 }
 
-/** The provider's lookup by phone (zca `findUser`); the only part of the channel a lookup sees. */
-export interface UserLookup<U> {
-  findUser(phone: string): Promise<U>;
-}
-
 /**
  * The provider's profile by Zalo uid (zca `getUserInfo`, S15-09); null: no profile for that uid.
  * The answer carries the full phone (invariant 7): it only goes back to the caller.
@@ -64,8 +63,8 @@ export type LookupError =
   'rate_limited' | 'quota_unavailable' | 'closed' | 'not_connected' | 'stalled';
 
 /**
- * Thrown by `lookup` and `profile` when they did not get an answer; `failed` means `findUser` or
- * `getProfile` threw. Code only: the SDK's error may carry the full phone number (invariant 7), so
+ * Thrown by `profile` when it did not get an answer; `failed` means `getProfile` threw.
+ * Code only: the SDK's error may carry the full phone number (invariant 7), so
  * it never leaves this module.
  */
 export class LookupRejectedError extends Error {
@@ -93,9 +92,7 @@ export class AccountScopeError extends Error {
 }
 
 /** `send` here is the queued one; the channel's own `send` stays inside this module. */
-export interface QueuedChannel<U> extends MessagingChannel {
-  /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
-  lookup(phone: string): Promise<U>;
+export interface QueuedChannel extends MessagingChannel {
   /**
    * Rate-limited `getProfile(uid)` on the same serial lane: its own hourly window (`profiles`) and
    * lane, after lookups and before reminders; waits while a staff send is queued.
@@ -172,11 +169,11 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 };
 
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
-export function createQueuedChannel<U>(
-  create: () => MessagingChannel & UserLookup<U> & ProfileSource,
+export function createQueuedChannel(
+  create: () => MessagingChannel & ProfileSource,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
-): QueuedChannel<U> {
+): QueuedChannel {
   const limits = resolveSendLimits(options.limits);
   // A throwing RNG reads as NaN, which the windows turn into the longest jitter (conservative).
   const random = () => {
@@ -421,19 +418,37 @@ export function createQueuedChannel<U>(
     });
   };
 
-  const lookup = (phone: string): Promise<U> =>
-    new Promise<U>((resolve, reject) => {
+  const lookup = async (raw: PhoneLookupRequest): Promise<PhoneLookupResult> => {
+    // Invalid phones are validation rejections, before reservation, windows or provider access.
+    const request = phoneLookupRequestSchema.parse(raw);
+    if ((binding || account) && !sameScope(request, (binding || account)!)) {
+      throw new Error('lookup request is for another account');
+    }
+    const failure = (
+      reason: Extract<PhoneLookupResult, { status: 'failed' }>['reason'],
+    ): PhoneLookupResult => ({ ...request, status: 'failed', reason });
+    return new Promise<PhoneLookupResult>((resolve) => {
       enqueue('lookup', {
-        call: () => inner.findUser(phone),
-        finish: (o) =>
-          o === 'timeout'
-            ? reject(new LookupRejectedError('timeout'))
-            : 'ok' in o
-              ? resolve(o.ok as U)
-              : reject(new LookupRejectedError('failed')),
-        refuse: (e) => reject(new LookupRejectedError(e)),
+        call: () => inner.lookup(request),
+        finish: (o) => {
+          if (o === 'timeout') return resolve(failure('timeout'));
+          if ('err' in o) return resolve(failure('provider_error'));
+          const parsed = phoneLookupResultSchema.safeParse(o.ok);
+          resolve(
+            parsed.success && sameScope(parsed.data, request) && parsed.data.phone === request.phone
+              ? parsed.data
+              : failure('malformed_result'),
+          );
+        },
+        refuse: (e) =>
+          resolve(
+            e === 'quota_unavailable'
+              ? failure('quota_unavailable')
+              : { ...request, status: e === 'rate_limited' ? 'rate_limited' : 'not_connected' },
+          ),
       });
     });
+  };
 
   const profile = (uid: string): Promise<ZaloProfile | null> =>
     new Promise<ZaloProfile | null>((resolve, reject) => {

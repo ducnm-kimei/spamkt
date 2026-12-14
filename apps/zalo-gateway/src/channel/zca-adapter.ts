@@ -15,6 +15,7 @@
 // • Contacts (S15-15c) and one group's history (S15-15d) share one job slot (`busy`); the history
 //   goes through the Ingress like `old_messages` (raw first, delivery `history`, no push).
 import {
+  phoneLookupRequestSchema,
   sendCommandSchema,
   sessionStatusSchema,
   toUtcInstant,
@@ -24,6 +25,8 @@ import {
   type MediaDownloadOptions,
   type MediaRef,
   type MessagingChannel,
+  type PhoneLookupRequest,
+  type PhoneLookupResult,
   type SendCommand,
   type SendResult,
   type SessionStatus,
@@ -48,7 +51,6 @@ import {
   type SendQueueDeps,
   type ProfileSource,
   type SendQueueOptions,
-  type UserLookup,
 } from './send-queue.js';
 import {
   THREAD,
@@ -93,7 +95,7 @@ export interface ZcaChannelOptions {
   mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
 }
 
-export type ZcaChannel = QueuedChannel<never> & {
+export type ZcaChannel = QueuedChannel & {
   contacts(): Promise<ContactSnapshot>;
   pullGroupHistory(groupId: string): Promise<number>;
 };
@@ -132,7 +134,7 @@ export function createZcaChannel(
   };
 }
 
-class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
+class ZcaAdapter implements MessagingChannel, ProfileSource {
   readonly kind = 'zalo_personal' as const;
   readonly #o: ZcaChannelOptions;
   readonly #deps: SendQueueDeps;
@@ -227,7 +229,19 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never>, ProfileSource {
   status(): SessionStatus | null {
     return this.#final ?? this.#lifecycle?.current() ?? null;
   }
-  findUser = () => Promise.reject(new ZcaPortError('unsupported'));
+  /** Private raw adapter: the public channel exposes this only through its lookup lane. */
+  async lookup(raw: PhoneLookupRequest): Promise<PhoneLookupResult> {
+    const request = phoneLookupRequestSchema.parse(raw);
+    if (!this.#live()) return { ...request, status: 'not_connected' };
+    // The queue already checked scope; keep the SDK boundary bound to this adapter too.
+    if (
+      request.tenantId !== this.#account?.tenantId ||
+      request.channelAccountId !== this.#account.channelAccountId
+    ) {
+      throw new Error('lookup request is for another account');
+    }
+    return { ...request, ...(await this.#port.findUser(request.phone.slice(1))) };
+  }
   /** zca `getUserInfo` (S15-09), only on a live session; runs inside the queue's profile lane. */
   async getProfile(uid: string): Promise<ZaloProfile | null> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
