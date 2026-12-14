@@ -28,6 +28,7 @@ class QuotaUI(unittest.TestCase):
             self.posts.append((path, body))
             return None
         if path == '/session/status': return {}
+        if path == '/experimental/tool/ids': return ['bash', 'question']
         if path.startswith('/session/') and '/message' not in path:
             return {'id': 'ses_leader123456', 'directory': str(self.root)}
         if '/message?' in path:
@@ -46,7 +47,8 @@ class QuotaUI(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
         path, body = self.posts[0]
         self.assertIn('ses_leader123456', path)
-        self.form = quota_ui.read_json(self.controller.directory/'model-question.json')['form']
+        self.assertEqual(body['tools'], {'bash': False, 'question': True})
+        self.form = self.controller.read()['case']['native_model_question']['form']
         self.message_id = body['messageID']
 
     def test_existing_leader_form_answer_resumes_exact_job_once(self):
@@ -76,15 +78,34 @@ class QuotaUI(unittest.TestCase):
             self.assertEqual(runner.step()['status'], 'quota_model_choice')
             self.assertEqual(len(self.posts), 1)
 
-    def test_commissioned_task_asks_its_existing_parent_leader(self):
+    def test_quota_created_during_tick_is_handled_before_task_coordinator(self):
+        from types import SimpleNamespace
+        from jev.callbacks import Runner
+        write_json(self.controller.directory/'config.json', {
+            'schema_version': 1, 'mode': 'active', 'scopes': ['planning_return', 'leader', 'phase']})
+        (self.controller.directory.parent/'flow').write_text('wfcoc')
+        (self.controller.directory/'state.json').unlink()
+        self.controller.register(self.sprint([self.task('B1', footprint=['apps/b/'])]))
+        def tick(_):
+            job = self.controller.choose()
+            self.controller.complete(job['job_id'], job['run_id'], {'outcome': 'quota', 'availability': {
+                'provider': 'claude', 'model': 'sonnet', 'role': 'brainstorm', 'expires_at': 9999999999}})
+            return {'status': 'needs_task_decision'}
+        runner = Runner(self.root, 'S9', runtime=SimpleNamespace(controller=self.controller, tick=tick))
+        native_step = quota_ui.step
+        with patch('jev.quota_ui.step', side_effect=lambda controller: native_step(controller, self.api)):
+            with patch('jev.coordinator.wake', side_effect=AssertionError('task coordinator must not wake')):
+                self.assertEqual(runner.step()['status'], 'quota_model_choice')
+        self.assertEqual(len(self.posts), 1)
+
+    def test_unrelated_parent_does_not_get_a_model_question(self):
         with self.controller.store._lock():
             state = self.controller.store._read()
             state['parent_origin'] = {'parent_directory': str(self.root/'.cook2/S10/jev'), 'parent_target': 'S10'}
             self.controller.store._write(state)
-        registry = quota_ui.read_json(self.controller.directory.parent/'runner/leader-native.json')
-        registry['target'] = 'S10'
-        write_json(self.root/'.cook2/S10/runner/leader-native.json', registry)
-        self.start()
+        with self.assertRaisesRegex(ValueError, 'not the task sprint'):
+            quota_ui.step(self.controller, self.api)
+        self.assertEqual(self.posts, [])
 
     def test_rescue_profiles_cannot_be_selected_by_normal_jev_routing(self):
         import router

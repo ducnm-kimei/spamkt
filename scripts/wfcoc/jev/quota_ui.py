@@ -5,13 +5,22 @@ import os
 from pathlib import Path
 import time
 from urllib.parse import urlencode, urlparse
-from urllib.request import Request, urlopen
-import uuid
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+import hashlib
+import subprocess
 
-from .artifacts import read_json, write_json
+from .artifacts import read_json
+from . import ledger, production
+from .manifest import ID
+from .state import Store
 from .quota import REASON, model_question, provider_hold
 from .availability import unavailable_facts
 from .state import Conflict
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, url):
+        return None
 
 
 class OpenCode:
@@ -19,8 +28,10 @@ class OpenCode:
         self.root = str(root)
         self.url = os.environ.get('COOK2_OC_SERVER_URL', 'http://127.0.0.1:4096').rstrip('/')
         parsed = urlparse(self.url)
-        if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', '::1'):
+        if (parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', '::1')
+                or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment):
             raise ValueError('model question requires a local OpenCode server')
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def __call__(self, method, path, body=None):
         separator = '&' if '?' in path else '?'
@@ -31,11 +42,44 @@ class OpenCode:
         request = Request(self.url + path + separator + urlencode({'directory': self.root}),
                           data=None if body is None else json.dumps(body).encode(), method=method,
                           headers=headers)
-        with urlopen(request, timeout=5) as response:
+        with self.opener.open(request, timeout=5) as response:
             raw = response.read(4_000_001)
         if len(raw) > 4_000_000:
             raise ValueError('oversized OpenCode question response')
         return json.loads(raw) if raw else None
+
+
+def parent_directory(controller, state):
+    task = state['manifest']['target']
+    origin = state['parent_origin']
+    target = origin['parent_target']
+    if not ID.fullmatch(target) or not task.startswith(target + '-'):
+        raise ValueError('quota question parent is not the task sprint')
+    main_entry = subprocess.check_output(
+        ['git', 'worktree', 'list', '--porcelain'], cwd=controller.root,
+        env=production.scrubbed_env(), text=True, timeout=5).splitlines()[0]
+    main = Path(main_entry.removeprefix('worktree ')).resolve()
+    expected = main.with_name(main.name + '-cook2-' + target.lower()) / '.cook2' / target / 'jev'
+    if Path(origin['parent_directory']).resolve() != expected:
+        raise ValueError('quota question parent does not match the sprint worktree')
+    parent = Store(expected).read()
+    spawn = parent.get('jobs', {}).get(task + ':spawn', {})
+    if (parent.get('manifest', {}).get('target') != target or not parent['manifest']['execution_authorized']
+            or spawn.get('run_id') != origin.get('spawn_run_id') or not spawn.get('run_id')
+            or spawn.get('status') not in ('starting', 'running', 'done')):
+        raise ValueError('quota question parent has no authorized spawn of this task')
+    return expected, target
+
+
+def save_question(controller, case_id, record, previous=None):
+    with controller.store._lock():
+        current = controller.store._read()
+        case = ledger.active(current)
+        if not case or case['id'] != case_id or case.get('native_model_question') != previous:
+            raise Conflict('quota question changed before admission')
+        case['native_model_question'] = record
+        ledger.sync(current)
+        controller.store._write(current)
 
 
 def step(controller, api=None):
@@ -46,12 +90,8 @@ def step(controller, api=None):
         return None
     target = state['manifest']['target']
     leader_directory = controller.directory
-    origin = state.get('parent_origin')
-    if origin:
-        leader_directory = Path(origin['parent_directory']).resolve()
-        target = origin['parent_target']
-        if leader_directory != leader_directory.parents[2]/'.cook2'/target/'jev':
-            raise ValueError('invalid commissioned parent leader directory')
+    if state.get('parent_origin'):
+        leader_directory, target = parent_directory(controller, state)
     leader_root = leader_directory.parents[2]
     api = api or OpenCode(leader_root)
     registry = read_json(leader_directory.parent/'runner'/'leader-native.json')
@@ -62,15 +102,17 @@ def step(controller, api=None):
     native = api('GET', '/session/' + sid)
     if Path(native['directory']).resolve() != leader_root.resolve() or native['id'] != sid:
         raise ValueError('OpenCode leader belongs to another worktree')
-    marker = controller.directory/'model-question.json'
-    record = read_json(marker) if marker.exists() else {}
-    if record.get('case_id') != case['id']:
+    previous = case.get('native_model_question')
+    record = previous or {}
+    if not record or record.get('refresh'):
         busy = api('GET', '/session/status').get(sid, {}).get('type', 'idle')
         if busy != 'idle':
             return {'ownership': 'controller', 'status': 'quota_leader_busy', 'case_id': case['id']}
         proposal = controller.recommend_models(case['id'])
         form = model_question(proposal)
-        record = {'case_id': case['id'], 'sid': sid, 'message_id': 'msg_' + uuid.uuid4().hex,
+        serial = record.get('serial', 0) + 1
+        identity = hashlib.sha256(f"{case['id']}:{serial}".encode()).hexdigest()[:30]
+        record = {'sid': sid, 'serial': serial, 'message_id': 'msg_' + identity,
                   'form': form, 'created_at': time.time()}
         # Persist before admission: a transport failure must not create another paid turn on every runner tick.
         compat = session['compat']
@@ -81,9 +123,13 @@ def step(controller, api=None):
             if not routes:
                 raise ValueError('no available OpenCode model can open the native leader question')
             compat = routes[0]
-        write_json(marker, record)
+        tool_ids = api('GET', '/experimental/tool/ids')
+        if 'question' not in tool_ids:
+            raise ValueError('the local OpenCode server does not expose the native question tool')
+        save_question(controller, case['id'], record, previous)
         api('POST', '/session/' + sid + '/prompt_async', {
             'messageID': record['message_id'],
+            'tools': {tool_id: tool_id == 'question' for tool_id in tool_ids},
             'model': {'providerID': compat['provider'], 'modelID': compat['model']},
             'system': 'Quota recovery UI only. Call question exactly once with the supplied JSON. '
                       'Do not run other tools, select an option, or print the options as chat. '
@@ -117,8 +163,15 @@ def step(controller, api=None):
             if profile not in {o['label'] for o in record['form']['questions'][0]['options']}:
                 raise ValueError('native quota answer is not one of the offered model options')
             current = controller.read()
-            controller.resolve_case(record['case_id'], 'select_model', current['revision'], {'profile': profile})
-            return {'ownership': 'controller', 'status': 'quota_model_selected', 'case_id': record['case_id']}
+            try:
+                controller.resolve_case(case['id'], 'select_model', current['revision'], {'profile': profile})
+            except Conflict:
+                refreshed = controller.recommend_models(case['id'])
+                if model_question(refreshed) == record['form']:
+                    raise
+                save_question(controller, case['id'], {**record, 'refresh': True}, record)
+                return {'ownership': 'controller', 'status': 'quota_model_refresh', 'case_id': case['id']}
+            return {'ownership': 'controller', 'status': 'quota_model_selected', 'case_id': case['id']}
         if pending:
             continue
         if info.get('time', {}).get('completed'):

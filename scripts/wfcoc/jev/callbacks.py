@@ -195,17 +195,9 @@ class Runner:
                 and (view['manifest']['kind'] == 'sprint' or view['case']['reason'] == REASON)):
             # A genuine exception returns to the same leader only after honoring
             # stop/rollback. Deliver the targeted case before its CAS directive.
-            controller.choose()
             if view['case']['reason'] == REASON:
-                if probe:
-                    return {'ownership': 'controller', 'status': 'quota_model_choice', 'case_id': view['case']['id']}
-                from .quota_ui import step
-                try:
-                    return step(controller)
-                except (OSError, ValueError, KeyError, TypeError) as exc:
-                    return {'ownership': 'controller', 'status': 'quota_question_error',
-                            'attention': {'id': 'quota-question:' + view['case']['id'],
-                                          'detail': 'Không mở/nhận được bảng chọn model: ' + str(exc)}}
+                return self._quota_question(controller, view['case'], probe)
+            controller.choose()
             return {'ownership': 'legacy', 'status': 'needs_leader_decision', 'case_id': view['case']['id']}
         if (active and not planning and not view['manifest']['execution_authorized'] and not inflight and not paused
                 and production.trial_registered(self.directory, view)):
@@ -264,6 +256,8 @@ class Runner:
         result = runtime.tick(wait)
         if result['status'] == 'needs_task_decision':
             case = controller.read()['case']
+            if case and case['reason'] == REASON:
+                return self._quota_question(controller, case)
             # Owner-level boundaries (no grant; trial finish) have nothing the paid coordinator could repair.
             if (case['reason'].startswith('publication authorization required:')
                     or case.get('evidence', {}).get('receipt', {}).get('boundary') == 'trial_finish_unsupported'):
@@ -287,6 +281,18 @@ class Runner:
         if result['status'] == 'done':
             self._done(controller)
         return {'ownership': 'controller', **result, **self._trial_marker(controller)}
+
+    def _quota_question(self, controller, case, probe=False):
+        if probe:
+            return {'ownership': 'controller', 'status': 'quota_model_choice', 'case_id': case['id']}
+        controller.choose()
+        from .quota_ui import step
+        try:
+            return step(controller) or {'ownership': 'controller', 'status': 'owned'}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {'ownership': 'controller', 'status': 'quota_question_error',
+                    'attention': {'id': 'quota-question:' + case['id'],
+                                  'detail': 'Không mở/nhận được bảng chọn model: ' + str(exc)}}
 
     def _handback(self, controller, detail):
         """Production escalation of a TASK returns it to the legacy leader (owner decision 14/12/2026, CLAUDE.md auto rule:
