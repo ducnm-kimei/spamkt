@@ -155,6 +155,31 @@ run_claude() { # $1 model $2 effort $3 budget $4 timeout
   return "$rc"
 }
 
+run_codex() { # $1 model $2 timeout: native JSONL is kept apart from human/tool prose
+  local model=$1 tmo=$2 rc sandbox=workspace-write
+  [[ "$tmo" =~ ^[0-9]+$ ]] || tmo=2700
+  [ "$REVIEW" != 1 ] || sandbox=read-only
+  CL_OUT=$(mktemp "${TMPDIR:-/tmp}/wfcoc-codex.XXXXXX") || return 2
+  printf '%s' "$PROMPT" | env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE \
+    perl -e "alarm $tmo; exec @ARGV" "$PY" -I "$HERE/codex-worker.py" "$model" "$sandbox" > "$CL_OUT" 2>> "$LOGF"
+  rc=$?; [ "$rc" -eq 142 ] && rc=124
+  cat "$CL_OUT" >> "$LOGF"
+  if [ "$rc" = 0 ]; then
+    "$PY" -I - "$CL_OUT" >> "$LOGF" <<'PYCODEX'
+import json, sys
+messages = []
+for line in open(sys.argv[1]):
+    try: event = json.loads(line)
+    except ValueError: continue
+    item = event.get('item', {})
+    if event.get('type') == 'item.completed' and item.get('type') == 'agent_message':
+        messages.append(item.get('text', ''))
+print(json.dumps({'type': 'result', 'is_error': False, 'result': messages[-1] if messages else ''}))
+PYCODEX
+  fi
+  return "$rc"
+}
+
 run_opencode() { # $1 provider $2 model $3 timeout
   local provider=$1 model=$2 tmo=$3 rc key
   [[ "$tmo" =~ ^[0-9]+$ ]] || tmo=2700
@@ -264,6 +289,8 @@ while IFS= read -r line; do
   prepare_prompt "$backend"
   if [ "$backend" = claude ]; then
     run_claude "$model" "$effort" "$budget" "$tmo"; rc=$?
+  elif [ "$backend" = codex ]; then
+    run_codex "$model" "$tmo"; rc=$?
   else
     run_opencode "$provider" "$model" "$tmo"; rc=$?
   fi

@@ -3,7 +3,8 @@
   "providers": {
     "claude": "claude",
     "opencode-go": "opencode",
-    "openai": "opencode"
+    "openai": "opencode",
+    "codex": "codex"
   },
   "jev_profiles": {
     "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},

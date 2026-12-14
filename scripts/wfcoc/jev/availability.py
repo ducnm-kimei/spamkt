@@ -128,6 +128,14 @@ def classify_attempt(backend, rc, stdout_file=None, failure_file=None):
     try:
         if backend == "claude" and stdout_file:
             found = claude_failure(Path(stdout_file).read_text(errors="replace"))
+        elif backend == "codex" and stdout_file:
+            for event in _objects(Path(stdout_file).read_text(errors="replace")):
+                if event.get('type') == 'turn.failed' and isinstance(event.get('error'), dict):
+                    error = event['error']
+                    status = error.get('http_status')
+                    status = status if type(status) is int else None
+                    cls, reason = classify_message(status, error.get('message'))
+                    found = {'failure_class': cls, 'reason': reason, 'http_status': status}
         elif backend == "opencode" and failure_file:
             found = opencode_failure(failure_file)
     except (OSError, ValueError):
@@ -250,7 +258,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     c = sub.add_parser("classify")
-    c.add_argument("--backend", choices=("claude", "opencode"), required=True)
+    c.add_argument("--backend", choices=("claude", "opencode", "codex"), required=True)
     c.add_argument("--rc", type=int, required=True)
     c.add_argument("--stdout-file")
     c.add_argument("--failure-file")
