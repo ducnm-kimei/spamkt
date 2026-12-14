@@ -145,6 +145,13 @@ run_phase() { # $1 provider $2 backend $3 model -> rc (phase.sh env set here)
     [ "$effort" != "-" ] && envs+=(COOK3_EFFORT="$effort")
     [ "$budget" != "-" ] && envs+=(COOK3_BUDGET_USD="$budget")
     env "${envs[@]}" bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
+  elif [ "$backend" = codex ]; then
+    if [ -z "$CODEX_HELPER" ]; then
+      CODEX_HELPER=$(mktemp "${TMPDIR:-/tmp}/wfcoc-codex-worker.XXXXXX") || return 2
+      cp "$HERE/codex-worker.py" "$CODEX_HELPER" || return 2
+    fi
+    WFC_CODEX_HELPER="$CODEX_HELPER" WFC_CODEX_RESULT_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=codex COOK3_MODEL="$model" COOK3_TIMEOUT="$tmo" \
+      bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   else
     COOK2_OC_FAILURE_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider" \
       COOK3_COMPLEXITY="$CX" COOK3_RISK="$RISK" COOK3_FIX_ROUND="$FIX" COOK3_TIMEOUT="$tmo" \
@@ -164,7 +171,8 @@ fi
 RUN_ID=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
 TOTAL=$(printf '%s\n' "$ORDER" | grep -c .)
 FAIL_LOG=""
-trap '[ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"' EXIT
+CODEX_HELPER=""
+trap '[ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"; [ -z "$CODEX_HELPER" ] || rm -f "$CODEX_HELPER"' EXIT
 first=1; attempt=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
@@ -187,6 +195,7 @@ while IFS= read -r line; do
   if [ "$backend" = claude ]; then   # claude's own raw result of THIS attempt: the newest claude-<code>-<n>.json that did not exist before
     result=$(LC_ALL=C comm -13 <(printf '%s\n' "$before") <(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | LC_ALL=C sort) | sort -V | tail -n 1)
   fi
+  [ "$backend" != codex ] || result="$FAIL_LOG"
   classify_attempt "$backend" "$rc" "$result" "$([ "$backend" = opencode ] && echo "$FAIL_LOG")"
   blocked=0; [ "$CLASS" = quota ] && { [ "$NEVER" = 1 ] || [ "$attempt" -ge "$TOTAL" ]; } && blocked=1
   if ! report_failure "$blocked"; then

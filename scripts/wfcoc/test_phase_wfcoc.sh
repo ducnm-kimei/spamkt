@@ -53,11 +53,19 @@ t_base_pr_branch_kept() { [ "$(base S9-01 S9-01a b origin/cook2/S15-15e-contact-
 # BEFORE the next candidate starts. A private copy of the wrapper runs against a fake phase.sh (no git, no verify, no model).
 F="$T/fake"; mkdir -p "$F/scripts/wfcoc" "$F/scripts/workflow-stable"
 cp "$WRAP" "$F/scripts/wfcoc/phase-wfcoc.sh"
-for f in router.py policy.json jev-cli.py jev; do ln -s "$SRC/scripts/wfcoc/$f" "$F/scripts/wfcoc/$f"; done
+for f in router.py policy.json jev-cli.py codex-worker.py jev; do ln -s "$SRC/scripts/wfcoc/$f" "$F/scripts/wfcoc/$f"; done
 cat > "$F/scripts/workflow-stable/phase.sh" <<'SH'
 #!/usr/bin/env bash
 W=.cook2/S9/S9-01
-if [ "${COOK2_IMPLEMENTER:-}" = claude ]; then log=$W/claude-$2.log; model=${COOK3_MODEL:-}; else log=$W/opencode-$2.log; model=${COOK2_OC_MODEL:-}; fi
+case "${COOK2_IMPLEMENTER:-}" in
+  claude|codex) log=$W/${COOK2_IMPLEMENTER}-$2.log; model=${COOK3_MODEL:-} ;;
+  *) log=$W/opencode-$2.log; model=${COOK2_OC_MODEL:-} ;;
+esac
+if [ "${COOK2_IMPLEMENTER:-}" = codex ] && [ "${FAKE_P1:-ok}" = quota ]; then
+  echo '{"type":"turn.failed","error":{"message":"Codex usage limit reached","http_status":429}}' > "$WFC_CODEX_RESULT_FILE"
+  echo "phase impl=codex model=$model" >> "$MARK"
+  exit 1
+fi
 seen=0; [ -z "${WFC_JEV_STATE_DIR:-}" ] || seen=$(python3 -I -c 'import json,sys
 try: print(len(json.load(open(sys.argv[1]+"/state.json"))["events"]))
 except Exception: print(0)' "$WFC_JEV_STATE_DIR")
@@ -155,6 +163,15 @@ for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("c
   WFC_JEV_STATE_DIR="$T/pj9" run_phase; local rc=$?
   [ $rc -eq 1 ] && [ ! -e "$MARK" ]
 }
+
+t_rec_phase_codex_route_has_typed_quota() {
+  mkjev "$T/p-codex"
+  WFC_PROVIDER=codex WFC_MODEL=gpt-6.2-sol WFC_JEV_STATE_DIR="$T/p-codex" FAKE_P1=quota run_phase
+  local rc=$?
+  [ "$rc" -eq 1 ] && grep -q 'impl=codex model=gpt-6.2-sol' "$MARK" \
+    && ev_has "$T/p-codex" 'any(e["backend"] == "codex" and e["reason"] == "usage_limit" for e in p)'
+}
+check t_rec_phase_codex_route_has_typed_quota
 
 check t_ui_medium_deepseek
 check t_logic_high_sonnet
