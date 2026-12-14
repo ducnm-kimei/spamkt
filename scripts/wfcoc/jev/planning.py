@@ -68,9 +68,35 @@ def check_request(root, brief, prepared, plan_sha256):
     # The reviewer runs in a throwaway worktree at HEAD, where .cook2 does not exist: send the hash-checked text itself.
     contents = {name: reference(root, ref).read_text() for name, ref in prepared.get('artifacts', {}).items()}
     return ('Independently check this task plan and all referenced prompts against the commissioned brief/current '
-            'source, CLAUDE.md and required tests/review/gates. Return {"verdict":"approve|reject","findings":[],'
+            'source, CLAUDE.md and required tests/review/gates. Reject any plan that assumes a controller job/step '
+            'the current workflow does not provide (for example a task-scoped test-red checkpoint job) or an input '
+            'the commission does not supply and the planner does not request as a blocking input. '
+            'Return {"verdict":"approve|reject","findings":[],'
             '"plan_sha256":"' + plan_sha256 + '"}; findings lists only problems that must change (no nits).\n'
             + json.dumps({'brief': brief, 'plan': prepared, 'contents': contents}, ensure_ascii=False))
+
+
+def plan_request(task, brief, brainstorm):
+    """The guidance the planner model receives. Keep it to jobs the controller actually runs: naming a job that
+    does not exist (a test-red checkpoint) or an automatic evidence-collection step once made S11-01's plan_check
+    reject an otherwise sound plan (owner decision 14/12/2026, A-ii)."""
+    return ('Produce a complete executable task plan under the existing workflow contract. '
+            'Read scripts/wfcoc/jev/manifest.py. Return {"manifest":{...},"contents":{"plan.md":"full plan",'
+            '"prompt-'+task['id']+'a.md":"full operative instructions"}}. Phase prompt paths name those '
+            'content keys, sha256 is SHA-256 of exact UTF-8 text. No code edits. Requirements hash must be '
+            +task['brief']['sha256']+'. execution_authorized=false; plan_revision=1; kind=task; target='+task['id']
+            +'. Include tests, source anchors, required skills, acceptance, dependencies, risk floors. The brainstorm '
+            'decided_questions are settled decisions: follow the chosen answers and record owner follow-ups in plan.md. '
+            'Per-PR verification is the light verify.sh only (gen, fmt, lint, plus migrate on schema changes); heavy '
+            'tests, make up, smoke and E2E belong to the task/sprint gates, never to a phase acceptance. '
+            'The controller runs only its existing jobs (brainstorm, plan, plan_check, spawn, phase, ship, finish): '
+            'never invent a new controller job or step. There is no task-scoped test-red checkpoint job; test-first '
+            'RED evidence is a task-gate/manual obligation (or a leader-run scratch worktree), never something a '
+            'controller step will produce before a phase. Any external evidence a phase needs (for example offline '
+            'inspection of an installed dependency) must already be supplied through the commission/brief as a '
+            'referenced input with path and sha256; if it is missing, list it in plan.md as a blocking input request '
+            'instead of assuming an automatic collection step.\n'
+            +json.dumps({'commission': task, 'brief': brief, 'brainstorm': brainstorm}))
 
 
 DECISION_FLOOR = 50   # below this confidence (or with no invariant-safe option) a question still escalates
@@ -173,16 +199,7 @@ def execute(executor, state, job, run, env):
                                                      'sha256': digest((run/'brainstorm.json').read_bytes())}}
     if kind == 'plan':
         analysis = state['jobs'][task['id']+':brainstorm']['receipt']['analysis_ref']
-        request = ('Produce a complete executable task plan under the existing workflow contract. '
-            'Read scripts/wfcoc/jev/manifest.py. Return {"manifest":{...},"contents":{"plan.md":"full plan",'
-            '"prompt-'+task['id']+'a.md":"full operative instructions"}}. Phase prompt paths name those '
-            'content keys, sha256 is SHA-256 of exact UTF-8 text. No code edits. Requirements hash must be '
-            +task['brief']['sha256']+'. execution_authorized=false; plan_revision=1; kind=task; target='+task['id']
-            +'. Include tests, source anchors, required skills, acceptance, dependencies, risk floors. The brainstorm '
-            'decided_questions are settled decisions: follow the chosen answers and record owner follow-ups in plan.md. '
-            'Per-PR verification is the light verify.sh only (gen, fmt, lint, plus migrate on schema changes); heavy '
-            'tests, make up, smoke and E2E belong to the task/sprint gates, never to a phase acceptance.\n'
-            +json.dumps({'commission': task, 'brief': brief, 'brainstorm': read_json(reference(executor.root, analysis))}))
+        request = plan_request(task, brief, read_json(reference(executor.root, analysis)))
         result = model(executor, 'plan', request, run, env, task['complexity'], task['risk'], assessment)
         prepared = prepare(executor.root, executor.directory, task, result)
         # Plan repair loop (owner decision 14/12/2026, like the legacy plan review -> fix): a draft check finds what the
