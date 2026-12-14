@@ -55,7 +55,7 @@ IMPL=${COOK2_IMPLEMENTER:-$(cat ".cook2/$COOK2_SPRINT/implementer" 2>/dev/null)}
 # a target of the retired cook4 flow (flow = 4) keeps the API-key implementer, now OpenCode
 [ -z "$IMPL" ] && [ "$(cat ".cook2/$COOK2_SPRINT/flow" 2>/dev/null)" = 4 ] && IMPL=opencode
 IMPL=${IMPL:-claude}
-case "$IMPL" in claude|opencode) ;; *) cook2_die "COOK2_IMPLEMENTER must be claude or opencode, got '$IMPL'" ;; esac
+case "$IMPL" in claude|opencode|codex) ;; *) cook2_die "COOK2_IMPLEMENTER must be claude, opencode or codex, got '$IMPL'" ;; esac
 CLOG="$W/$IMPL-$CODE.log"
 echo "implementer: $IMPL"
 
@@ -211,7 +211,24 @@ run_opencode() {
   [ "$rc" -eq 124 ] && echo "opencode: TIME LIMIT ${t}s reached"
   cook2_metric "$TASK" "- $CODE opencode ${2:-exec}: $started → $(cook2_now), exit $rc, model ${provider:+$provider/}$model, tokens ${tokens:-n/a}"
 }
-run_impl() { if [ "$IMPL" = opencode ]; then run_opencode "$@"; else run_claude "$@"; fi; }
+run_codex() {
+  local text t=${COOK3_TIMEOUT:-2700}
+  [[ "$t" =~ ^[0-9]+$ ]] || cook2_die "invalid Codex time limit"
+  text=$(impl_text "$1")
+  local output=${WFC_CODEX_RESULT_FILE:?missing Codex attempt file}
+  printf '%s' "$text" | perl -e "alarm $t; exec @ARGV" python3 -I "$COOK2_ROOT/scripts/wfcoc/codex-worker.py" \
+    "${COOK3_MODEL:?missing Codex model}" workspace-write > "$output" 2>> "$CLOG"
+  rc=$?
+  [ "$rc" -ne 142 ] || rc=124
+  cat "$output" >> "$CLOG"
+}
+run_impl() {
+  case "$IMPL" in
+    opencode) run_opencode "$@" ;;
+    codex) run_codex "$@" ;;
+    claude) run_claude "$@" ;;
+  esac
+}
 tree_sig() { { git status --porcelain; git diff; git ls-files -o --exclude-standard -z | xargs -0 cksum 2>/dev/null; } | cksum; }
 
 if [ -n "${COOK2_SKIP_CODEX:-}" ]; then

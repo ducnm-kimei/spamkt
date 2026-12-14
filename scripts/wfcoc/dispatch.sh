@@ -161,8 +161,7 @@ run_codex() { # $1 model $2 timeout: native JSONL is kept apart from human/tool 
   [ "$REVIEW" != 1 ] || sandbox=read-only
   CL_OUT=$(mktemp "${TMPDIR:-/tmp}/wfcoc-codex.XXXXXX") || return 2
   printf '%s' "$PROMPT" | env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE \
-    perl -e "alarm $tmo; exec @ARGV" "${WFC_CODEX_BIN:-codex}" exec --json --model "$model" \
-    --sandbox "$sandbox" - > "$CL_OUT" 2>> "$LOGF"
+    perl -e "alarm $tmo; exec @ARGV" "$PY" -I "$HERE/codex-worker.py" "$model" "$sandbox" > "$CL_OUT" 2>> "$LOGF"
   rc=$?; [ "$rc" -eq 142 ] && rc=124
   cat "$CL_OUT" >> "$LOGF"
   if [ "$rc" = 0 ]; then
@@ -175,7 +174,7 @@ for line in open(sys.argv[1]):
     item = event.get('item', {})
     if event.get('type') == 'item.completed' and item.get('type') == 'agent_message':
         messages.append(item.get('text', ''))
-print(json.dumps({'type': 'result', 'is_error': False, 'result': '\n'.join(messages)}))
+print(json.dumps({'type': 'result', 'is_error': False, 'result': messages[-1] if messages else ''}))
 PYCODEX
   fi
   return "$rc"

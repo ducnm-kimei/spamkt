@@ -58,9 +58,12 @@ def bind_preflight(source, directory, job_id, run_id, role, skipped, now):
     route = min(skipped, key=lambda r: gone[(r['provider'], r['model'])])
     matches = [(key, e['payload']) for key, e in state['events'].items() if isinstance(e.get('payload'), dict)
                and e['payload'].get('failure_class') == 'quota'
-               and (e['payload'].get('provider'), e['payload'].get('model')) == (route['provider'], route['model'])]
+               and e['payload'].get('provider') == route['provider']
+               and (e['payload'].get('model') == route['model'] or (
+                   route['provider'] == 'opencode-go' and e['payload'].get('reason') == 'leader_reserve'))]
     source_id, fact = max(matches, key=lambda item: item[1].get('observed_at', 0))
-    payload = {**fact, 'job_id': job_id, 'job_run_id': run_id, 'role': role,
+    payload = {**fact, 'source_model': fact['model'], 'model': route['model'],
+               'job_id': job_id, 'job_run_id': run_id, 'role': role,
                'source_event': source_id, 'source_observed_at': fact['observed_at'], 'observed_at': now,
                'expires_at': gone[(route['provider'], route['model'])]}
     Store(directory).event('model-availability:%s:preflight:%s' % (run_id, role), payload)

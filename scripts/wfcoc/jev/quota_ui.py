@@ -116,7 +116,7 @@ def step(controller, api=None):
                   'form': form, 'created_at': time.time()}
         # Persist before admission: a transport failure must not create another paid turn on every runner tick.
         compat = session['compat']
-        gone = unavailable_facts(state, controller.clock())
+        gone = unavailable_facts(state, controller.clock(), purpose='leader')
         if ((compat['provider'], compat['model']) in gone
                 or provider_hold(compat['provider'], controller.clock())):
             routes = [r for r in proposal['options'].values() if r['available'] and r['backend'] == 'opencode']
