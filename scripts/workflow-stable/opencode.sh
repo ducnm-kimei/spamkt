@@ -189,6 +189,7 @@ clean_env() {
 pre=()   # the sandbox command in front of opencode, empty without it
 sandboxed=""
 go_reserve_auth=""
+go_reserve_url=""
 
 if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   command -v bwrap >/dev/null 2>&1 || refuse "bubblewrap (bwrap) is not installed: OpenCode has no sandbox of its own (COOK2_OC_NOSANDBOX=1 to run without, owner only)"
