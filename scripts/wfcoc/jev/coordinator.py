@@ -460,6 +460,14 @@ def wake(root, directory, wait=0):
     supervisor = Supervisor(root, directory/'coordinator-jobs')
     run = directory/'coordinator-jobs'/run_id
     status = supervisor.status(run_id)
+    if status['state'] in ('absent', 'submitted'):
+        intended = (decision['compat']['provider'], decision['compat']['model'])
+        # A staged wake is immutable. A fresh quota snapshot can defer or hand back before a model is called.
+        current, retry_at = available_native_route(root, primary, controller.read(), controller.clock())
+        if retry_at:
+            return {'status': 'waiting_quota', 'retry_at': retry_at}
+        if intended != current:
+            return {'status': 'native_route_changed', 'wake_id': run_id}
     if status['state'] == 'absent':
         provider, model = decision['compat']['provider'], decision['compat']['model']
         # Intent is committed before spawning. Duplicate wake claims reconcile the

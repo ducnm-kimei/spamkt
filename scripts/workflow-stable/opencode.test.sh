@@ -294,4 +294,17 @@ aout=$(cd "$T/alive" && PATH="$T/bin7:$PATH" FAKE_MODE=hang FAKE_LOG="$T/alive.l
 check "time limit while the CLI lives: exit 124 within the bound, no fallback, no failure record" '[ "$arc" = 124 ] && [ $(( $(date +%s) - a0 )) -lt 15 ] && [ "$(wc -l < "$T/alive.log")" = 1 ] && [ ! -s "$T/alive.fail" ]'
 check "time limit while the CLI lives: the whole process tree (CLI and tool child) is reaped" 'fixture_gone'
 reap_fixture
+: > "$T/alive.log"; : > "$T/alive.fail"
+(cd "$T/alive" && PATH="$T/bin7:$PATH" FAKE_LOG="$T/alive.log" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" \
+  COOK2_OC_HOLD_PINNED=1 COOK2_OC_FAILURE_FILE="$T/alive.fail" COOK2_OC_MODEL=gpt-6.1-sol COOK2_OC_PROVIDER=xingchi \
+  COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-alive-test-key COOK2_OC_ENV_PASS=FAKE_LOG WFC_LAST_ROUTE_UNTIL=1 \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" >/dev/null 2>&1); arc=$?
+check "an expired earlier-route hold prevents a pinned Xingchi model call" '[ "$arc" = 75 ] && [ ! -s "$T/alive.log" ]'
+printf '%s\n' "$(( $(date +%s) + 300 ))" > "$T/hold/xingchi.quota"
+(cd "$T/alive" && PATH="$T/bin7:$PATH" FAKE_LOG="$T/alive.log" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" \
+  COOK2_OC_HOLD_PINNED=1 COOK2_OC_FAILURE_FILE="$T/alive.fail" COOK2_OC_MODEL=gpt-6.1-sol COOK2_OC_PROVIDER=xingchi \
+  COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=k-alive-test-key COOK2_OC_ENV_PASS=FAKE_LOG \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" >/dev/null 2>&1); arc=$?
+check "a pinned Xingchi route with a current quota hold reports quota without starting OpenCode" \
+  '[ "$arc" = 1 ] && [ ! -s "$T/alive.log" ] && grep -q "quota" "$T/alive.fail"'
 [ "$fails" = 0 ] && echo "opencode.test.sh: all ok" || { echo "opencode.test.sh: $fails failed"; echo "$out" | tail -15; exit 1; }

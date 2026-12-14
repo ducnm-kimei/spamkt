@@ -46,6 +46,8 @@ def resolve_run(policy, opts, client_factory=None, clock=None):
             result.update(router.descriptor(policy, route['provider'], route['model'],
                           router.budget_complexity(opts['role'], opts), int(opts.get('fix_round') or 0)))
             result.update(fallback=[], leader_selected=True)
+            if 'last_resort_until' in route:
+                result['last_resort_until'] = route['last_resort_until']
     if result is None:
         result = _resolve_run(policy, opts, client_factory, clock)
     if not directory or settings(directory)['mode'] == 'off':

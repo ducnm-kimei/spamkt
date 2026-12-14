@@ -512,6 +512,21 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   # a signal during the switch: report the failed attempt as it was and stop, like a signal during a run
   if [ -n "$pend" ]; then trap '' ALRM TERM INT; prev_tokens=$before_tokens; summarize "${pend#* }"; exit "${pend% *}"; fi
   provider=${order[$i]}
+  if [ "${COOK2_OC_HOLD_PINNED:-}" = 1 ] && [ "$provider" = xingchi ]; then
+    if [[ "${WFC_LAST_ROUTE_UNTIL:-}" =~ ^[0-9]+$ ]] && [ "$(date +%s)" -ge "$WFC_LAST_ROUTE_UNTIL" ]; then
+      echo "opencode: earlier route's quota hold expired; no model call" >&2
+      exit 75
+    fi
+    until_s=$(cat "$hold_dir/$provider.quota" 2>/dev/null)
+    if [[ "$until_s" =~ ^[0-9]+$ ]] && [ "$until_s" -gt "$(date +%s)" ]; then
+      if [ -n "${COOK2_OC_FAILURE_FILE:-}" ]; then
+        python3 -I -c "$OC_ERR_PY" reset
+        python3 -I -c "$OC_ERR_PY" record "$provider" quota -
+      fi
+      echo "opencode: $provider quota hold is still active; no model call" >&2
+      exit 1
+    fi
+  fi
   if [ "$provider" = opencode-go ] && [ -z "$go_reserve_pid" ]; then
     go_reserve_ready=$(mktemp "${TMPDIR:-/tmp}/go-reserve.XXXXXX") || refuse "cannot create Go reserve ready file"
     python3 -I "$(dirname "$0")/go-reserve-proxy.py" --key-env "$key_env" --parent "$$" --ready-file "$go_reserve_ready" &

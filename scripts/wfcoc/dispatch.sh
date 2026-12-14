@@ -68,6 +68,11 @@ read -r UNAVAIL SKIPPED < <(printf '%s' "$RES" | "$PY" -c 'import json,sys
 a = json.load(sys.stdin).get("availability") or {}
 print(1 if a.get("all_unavailable") else 0, ",".join("%s/%s" % (x["provider"], x["model"]) for x in a.get("skipped", [])) or "-")')
 PINNED=0; [ -z "${WFC_PROVIDER:-}${WFC_MODEL:-}" ] || PINNED=1
+unset WFC_LAST_ROUTE_UNTIL
+if [ "$PINNED" = 0 ]; then
+  WFC_LAST_ROUTE_UNTIL=$(printf '%s' "$RES" | "$PY" -I "$HERE/jev/availability.py" fallback-deadline) || exit 2
+  export WFC_LAST_ROUTE_UNTIL
+fi
 case "$ROLE" in review|review_pinned) REVIEW=1 ;; *) REVIEW=0 ;; esac
 
 if [ -z "$DRY" ]; then
@@ -275,6 +280,10 @@ TOTAL=$(printf '%s\n' "$ORDER" | grep -c .)
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   read -r provider backend model <<< "$line"
+  if [ "$provider" = xingchi ] && [ "${WFC_LAST_ROUTE_UNTIL:-0}" -ne 0 ] && [ "$(date +%s)" -ge "$WFC_LAST_ROUTE_UNTIL" ]; then
+    echo "wfcoc: an earlier model's quota hold expired; resolve the route before retrying" | tee -a "$LOGF" >&2
+    exit 75
+  fi
   read -r effort budget tmo < <(fields "$provider" "$model")
   [ "$first" = 1 ] || echo "wfcoc fallback: -> $provider/$backend/$model" >> "$LOGF"
   RUN_START=$(wc -l < "$LOGF" 2>/dev/null || echo 0)

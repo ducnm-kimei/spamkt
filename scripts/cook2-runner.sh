@@ -1315,6 +1315,8 @@ while :; do
 
   # The wfcoc leader tries Claude after the primary OpenCode provider and the final OpenCode route after Claude.
   wait=$(limit_wait "$out")
+  if [ "${WFC_FLOW:-}" = 1 ] && [ "$ORCH" = claude ] \
+    && { [ -z "$SESSION" ] || ! claude_quota_seen "$PROJDIR/$SESSION.jsonl" "$STARTED"; }; then wait=""; fi
   if [ "${WFC_FLOW:-}" = 1 ] && [ "$ORCH" = opencode ] && case "$SHORT" in oc-*) oc_quota_hit "$SHORT" ;; *) false ;; esac; then
     qprov=$(cut -d' ' -f1 "$DIR/oc/$SHORT.quota"); qprov=${qprov:-$(oc_orch_provider)}
     quntil=$(cat "$(oc_hold_dir)/$qprov" 2>/dev/null); [[ "$quntil" =~ ^[0-9]+$ ]] || quntil=$(( $(date +%s) + 18000 ))

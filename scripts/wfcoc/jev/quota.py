@@ -190,13 +190,13 @@ def _dispatch_policy(controller):
     return router.load(root/'scripts/wfcoc/policy.json') if (root/'.git').is_file() else router.load()
 
 
-def _last_resort_ready(policy, options, state, now, fact):
+def _last_resort_until(policy, options, state, now, fact):
     gone = unavailable_facts(state, now)
     failed = (fact.get('provider'), fact.get('model'))
     gone[failed] = max(gone.get(failed, 0), fact.get('expires_at', 0))
-    return all(gone.get((r['provider'], r['model']), 0) > now
-               or (r['backend'] == 'opencode' and provider_hold(r['provider'], now, quota_only=True))
-               for name, r in options.items() if not policy['jev_profiles'][name].get('fallback_only'))
+    return min((max(gone.get((r['provider'], r['model']), 0),
+                    provider_hold(r['provider'], now, quota_only=True) if r['backend'] == 'opencode' else 0)
+                for name, r in options.items() if not policy['jev_profiles'][name].get('fallback_only')), default=0)
 
 
 def recommend(controller, case_id):
@@ -219,7 +219,7 @@ def recommend(controller, case_id):
         gone[(fact['provider'], fact['model'])] = fact['expires_at']
     options = {name: {**route, 'available': (route['provider'], route['model']) not in gone,
                       'retry_at': gone.get((route['provider'], route['model']))} for name, route in choices.items()}
-    if not _last_resort_ready(policy, choices, state, controller.clock(), fact):
+    if _last_resort_until(policy, choices, state, controller.clock(), fact) <= controller.clock():
         options = {name: route for name, route in options.items()
                    if not policy['jev_profiles'][name].get('fallback_only')}
     eligibility_hash = policy_hash(options)
@@ -276,7 +276,7 @@ def resolve(controller, state, case_id, directive, trigger, now):
         options = candidates(policy, state, job, fact['role'])
         if proposal.get('policy_hash') != policy_hash(policy) or profile not in options or profile not in proposal.get('options', {}):
             raise Conflict('leader must select a proposed model under the current policy')
-        if policy['jev_profiles'][profile].get('fallback_only') and not _last_resort_ready(policy, options, state, now, fact):
+        if policy['jev_profiles'][profile].get('fallback_only') and _last_resort_until(policy, options, state, now, fact) <= now:
             raise Conflict('final fallback requires current quota evidence for every earlier model')
         route = options[profile]
         until = unavailable_facts(state, now).get((route['provider'], route['model']), 0)
@@ -317,8 +317,11 @@ def selected(policy, directory, job_id, role, now=None):
         raise ValueError('selected model is no longer permitted for this role')
     if policy['jev_profiles'][profile].get('fallback_only'):
         fact = case.get('evidence', {}).get('receipt', {}).get('availability', {})
-        if not _last_resort_ready(policy, options, state, time.time() if now is None else now, fact):
+        now = time.time() if now is None else now
+        until = _last_resort_until(policy, options, state, now, fact)
+        if until <= now:
             return None
+        route['last_resort_until'] = until
     return route
 
 
