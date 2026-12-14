@@ -122,6 +122,37 @@ class Classification(unittest.TestCase):
                              "execution")
 
 
+class LeaderReserve(unittest.TestCase):
+    def test_reserved_go_capacity_blocks_every_go_worker_model_but_not_leader(self):
+        state = {'events': {'reserve': {'payload': {'kind': 'model_availability', 'failure_class': 'quota',
+            'provider': 'opencode-go', 'model': 'glm-5.3', 'observed_at': 100, 'expires_at': 200,
+            'reason': 'leader_reserve'}}}}
+        workers = availability.unavailable_facts(state, 110)
+        self.assertIn(('opencode-go', 'glm-5.3'), workers)
+        self.assertIn(('opencode-go', 'deepseek-v4.1-flash'), workers)
+        self.assertEqual(availability.unavailable_facts(state, 110, purpose='leader'), {})
+
+    def test_preflight_can_bind_a_shared_reserve_fact_to_the_other_go_model(self):
+        from jev import quota
+        from jev.state import Store
+        with tempfile.TemporaryDirectory() as directory:
+            Store(directory).event('glm-reserve', {'kind': 'model_availability', 'failure_class': 'quota',
+                'provider': 'opencode-go', 'backend': 'opencode', 'model': 'glm-5.3', 'role': 'brainstorm',
+                'observed_at': 100, 'expires_at': 200, 'reason': 'leader_reserve'})
+            quota.bind_preflight(directory, directory, 'job1', 'run1', 'brainstorm',
+                [{'provider': 'opencode-go', 'model': 'deepseek-v4.1-flash'}], 110)
+            fact = quota.failure(directory, 'job1', 'run1')['availability']
+            self.assertEqual(fact['model'], 'deepseek-v4.1-flash')
+            self.assertEqual(fact['source_model'], 'glm-5.3')
+
+    def test_reserved_receipt_is_typed_separately_from_provider_exhaustion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory)/'failure'
+            file.write_text(json.dumps({'kind': 'reserve', 'http_status': 429}))
+            result = availability.classify_attempt('opencode', 1, failure_file=str(file))
+            self.assertEqual(result['reason'], 'leader_reserve')
+
+
 class Recording(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
