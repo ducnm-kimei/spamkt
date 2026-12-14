@@ -98,7 +98,7 @@ class QuotaLeader(unittest.TestCase):
             (holds/(provider+'.quota')).write_text('9999999999')
         proposal = self.controller.recommend_models(state['case']['id'])
         available = {name for name, route in proposal['options'].items() if route['available']}
-        self.assertEqual(available, {'xingchi_sol_reserve'})
+        self.assertEqual(available, {'xingchi_sol_reserve', 'codex_sol61', 'codex_sol62', 'codex_astra'})
         current = self.controller.read()
         (holds/'openai.quota').unlink()
         with self.assertRaisesRegex(Conflict, 'fallback'):

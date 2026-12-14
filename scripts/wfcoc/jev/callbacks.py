@@ -161,6 +161,16 @@ class Runner:
             raise ValueError('callback target differs from registered workflow')
         if self.directory.resolve() != self.root/'.cook2'/self.target/'jev':
             raise ValueError('callback state must belong to exact target worktree')
+        if not probe and (self.directory.parent/'runner/native-question.json').exists():
+            from .quota_ui import step
+            try:
+                native_question = step(controller)
+                if native_question:
+                    return native_question
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                return {'ownership': 'controller', 'status': 'quota_question_error',
+                        'attention': {'id': 'quota-cleanup:' + self.target, 'detail': str(exc)}}
+            view = controller.read()
         planning = any(j['kind'] in ('brainstorm', 'plan', 'plan_check') and j['status'] != 'done'
                        for j in view['jobs'].values())
         scope = 'phase' if view['manifest']['kind'] == 'task' else ('planning_return' if planning else 'leader')
@@ -190,9 +200,13 @@ class Runner:
                 # inactive/off/removed scope or drained stays a controller-owned stop until the owner reactivates it.
                 return self._trial_halt('trial_inactive', view)
             return {'ownership': 'legacy', 'status': cfg['mode']}
-        if active and not paused and view['manifest']['kind'] == 'sprint' and view.get('case'):
+        from .quota import REASON
+        if (active and not paused and view.get('case')
+                and (view['manifest']['kind'] == 'sprint' or view['case']['reason'] == REASON)):
             # A genuine exception returns to the same leader only after honoring
             # stop/rollback. Deliver the targeted case before its CAS directive.
+            if view['case']['reason'] == REASON:
+                return self._quota_question(controller, view['case'], probe)
             controller.choose()
             return {'ownership': 'legacy', 'status': 'needs_leader_decision', 'case_id': view['case']['id']}
         if (active and not planning and not view['manifest']['execution_authorized'] and not inflight and not paused
@@ -252,6 +266,8 @@ class Runner:
         result = runtime.tick(wait)
         if result['status'] == 'needs_task_decision':
             case = controller.read()['case']
+            if case and case['reason'] == REASON:
+                return self._quota_question(controller, case)
             # Owner-level boundaries (no grant; trial finish) have nothing the paid coordinator could repair.
             if (case['reason'].startswith('publication authorization required:')
                     or case.get('evidence', {}).get('receipt', {}).get('boundary') == 'trial_finish_unsupported'):
@@ -279,6 +295,18 @@ class Runner:
         if result['status'] == 'done':
             self._done(controller)
         return {'ownership': 'controller', **result, **self._trial_marker(controller)}
+
+    def _quota_question(self, controller, case, probe=False):
+        if probe:
+            return {'ownership': 'controller', 'status': 'quota_model_choice', 'case_id': case['id']}
+        controller.choose()
+        from .quota_ui import step
+        try:
+            return step(controller) or {'ownership': 'controller', 'status': 'owned'}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {'ownership': 'controller', 'status': 'quota_question_error',
+                    'attention': {'id': 'quota-question:' + case['id'],
+                                  'detail': 'Không mở/nhận được bảng chọn model: ' + str(exc)}}
 
     def _handback(self, controller, detail):
         """Production escalation of a TASK returns it to the legacy leader (owner decision 14/12/2026, CLAUDE.md auto rule:
