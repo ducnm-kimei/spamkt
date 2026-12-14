@@ -10,6 +10,7 @@ from jev.artifacts import write_json
 from jev.executor import Executor, pin_context
 from jev.jobs import RUN_ID
 from jev.manifest import ID
+from jev.quota import QuotaExhausted
 
 
 def main():
@@ -26,6 +27,8 @@ def main():
         return
     try:
         receipt = Executor(args.root, args.state_dir, publication_file=args.publication_file).execute(args.job_id, args.run_id)
+    except QuotaExhausted as exc:
+        receipt = exc.receipt
     except (OSError, ValueError, KeyError) as exc:
         receipt = {'outcome': 'failed', 'reason': str(exc)}
     path = Path(args.state_dir) / 'jobs' / args.run_id / 'result.json'

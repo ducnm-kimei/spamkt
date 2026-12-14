@@ -153,6 +153,10 @@ run_phase() { # $1 provider $2 backend $3 model -> rc (phase.sh env set here)
 }
 
 if [ "$UNAVAIL" = 1 ]; then   # facts already say every ordinary candidate is out of usage: start nothing, never re-pay an exhausted model
+  if [ -n "${WFC_JEV_JOB_RUN:-}" ]; then
+    echo "wfcoc code: selected route is exhausted ($SKIPPED); returned to leader without starting a model" >&2
+    exit 3
+  fi
   echo "wfcoc code: every candidate reported out of usage (skipped: $SKIPPED); retry after the reported expiry" >&2
   exit 1
 fi
@@ -191,6 +195,10 @@ while IFS= read -r line; do
   fi
   case "$CLASS" in
     quota)
+      if [ -n "${WFC_JEV_JOB_RUN:-}" ]; then
+        echo "wfcoc code: quota returned to leader for a Jev model recommendation" >&2
+        exit 3
+      fi
       if [ "$NEVER" = 1 ]; then
         echo "wfcoc code: $provider/$model out of usage and this phase never downgrades; owner needed" >&2
         exit 3

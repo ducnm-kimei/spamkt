@@ -121,6 +121,8 @@ def resolve(state, case_id, directive, trigger, now):
         if not job or job["status"] != "needs_decision":
             raise Conflict("retry applies only to a job that is waiting on this decision")
         receipt = job.get('receipt') or {}
+        if receipt.get('outcome') == 'quota':
+            raise Conflict('quota requires select_model or wait_quota from the leader')
         if (job.get('kind') in ('spec', 'review', 'security') and receipt.get('outcome') == 'success'
                 and receipt.get('verdict') == 'findings'
                 and head['reason'] == REVIEW_FINDINGS):

@@ -130,9 +130,10 @@ classify_attempt() { # $1 backend $2 rc -> CLASS REASON HSTATUS from trusted evi
   case "$2" in 0) CLASS=success ;; 124) CLASS=timeout ;; *) CLASS=execution ;; esac   # the helper itself failed: no evidence, no switch
 }
 report_failure() { # $1 blocked (no further candidate): the durable fact first, before any switch; fails closed when Jev is enabled
-  [ -n "$JEV_STATE" ] || return 0
+  local failure_state="${WFC_JEV_WORKFLOW_STATE_DIR:-$JEV_STATE}"
+  [ -n "$failure_state" ] || return 0
   local reconcile=0; [ "$CLASS" != timeout ] || reconcile=1
-  "$PY" -I "$HERE/jev/availability.py" record --state-dir "$JEV_STATE" --run-id "$RUN_ID" --attempt "$receipt_attempt" \
+  "$PY" -I "$HERE/jev/availability.py" record --state-dir "$failure_state" --run-id "$RUN_ID" --attempt "$receipt_attempt" \
     --provider "$provider" --backend "$backend" --model "$model" --role "$ROLE" --class "$CLASS" \
     --reason "$([ "$REASON" = - ] || echo "$REASON")" --http-status "$([ "$HSTATUS" = - ] || echo "$HSTATUS")" \
     --never-downgrade "$NEVER" --pinned "$PINNED" --blocked "$1" --reconcile "$reconcile" >/dev/null 2>> "$LOGF"
@@ -224,6 +225,10 @@ fi
 
 : > "$LOGF"
 if [ "$UNAVAIL" = 1 ]; then   # facts already say every ordinary candidate is out of usage: start nothing, never re-pay an exhausted model
+  if [ -n "${WFC_JEV_JOB_RUN:-}" ]; then
+    echo "wfcoc: selected route is exhausted ($SKIPPED); returned to leader without starting a model" >&2
+    exit 3
+  fi
   echo "wfcoc: every candidate is reported out of usage (skipped: $SKIPPED); nothing started (log $LOGF)" >> "$LOGF"
   echo "wfcoc: every candidate reported out of usage (skipped: $SKIPPED); retry after the reported expiry (log $LOGF)" >&2
   exit 1
@@ -282,6 +287,10 @@ while IFS= read -r line; do
   case "$CLASS" in
     quota)
       echo "wfcoc: $provider/$model is out of usage" >> "$LOGF"
+      if [ -n "${WFC_JEV_JOB_RUN:-}" ]; then
+        echo "wfcoc: quota returned to leader for a Jev model recommendation" >&2
+        exit 3
+      fi
       if [ "$NEVER" = 1 ]; then
         echo "wfcoc: never_downgrade for this role; owner must act (log $LOGF)" >> "$LOGF"
         echo "wfcoc: $provider/$model out of usage and this role never downgrades; owner needed (log $LOGF)" >&2

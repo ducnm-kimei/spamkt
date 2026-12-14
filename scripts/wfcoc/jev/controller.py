@@ -61,6 +61,10 @@ class Controller:
                 return {"status": "unregistered"}
             now = self.clock()
             changed = ledger.wake(state, now)
+            for job in state['jobs'].values():
+                if job['status'] == 'waiting_quota' and job['retry_at'] <= now:
+                    job.update(status='pending')
+                    changed = True
             if ledger.deliver(state, now) or changed:
                 self.store._write(state)
             head = ledger.active(state)
@@ -88,6 +92,9 @@ class Controller:
                 self.store._write(state)
                 return {'status': state['status'], 'case': copy.deepcopy(ledger.active(state))}
             if not ready:
+                waits = [j for j in state['jobs'].values() if j['status'] == 'waiting_quota']
+                if waits and not inflight:
+                    return {'status': 'waiting_quota', 'retry_at': min(j['retry_at'] for j in waits)}
                 if all(j["status"] in ("done", "skipped") for j in state["jobs"].values()):
                     return {"status": "done"}
                 return {"status": "waiting"}
@@ -152,7 +159,10 @@ class Controller:
             state = self.store._read()
             if "manifest" not in state or state["revision"] != expected_revision:
                 raise Conflict("stale or unregistered case decision")
-            if directive == 'fix':
+            if directive in ('select_model', 'wait_quota'):
+                from .quota import resolve
+                resolve(self, state, case_id, directive, trigger, self.clock())
+            elif directive == 'fix':
                 from .review_update import accept
                 accept(self, state, case_id, trigger, self.clock())
             else:
@@ -164,6 +174,10 @@ class Controller:
             self.store._write(state)
             self._park_resolved(state)
             return self._view(state)
+
+    def recommend_models(self, case_id):
+        from .quota import recommend
+        return recommend(self, case_id)
 
     def _park_resolved(self, state):
         """Reconcile a resolved episode after a crash between state and registry writes."""
@@ -190,7 +204,12 @@ class Controller:
                 return self._view(state)
             state["receipts"][run_id] = copy.deepcopy(receipt)
             error = self._validate_receipt(state, job, receipt)
-            if error:
+            if receipt.get('outcome') == 'quota' and isinstance(receipt.get('availability'), dict):
+                job.update(status='needs_decision', receipt=receipt,
+                           quota_attempts=job.get('quota_attempts', 0) + 1, attempts=max(0, job['attempts'] - 1))
+                ledger.open_case(state, 'model quota requires leader selection',
+                                 {'job_id': job_id, 'receipt': receipt}, self.clock())
+            elif error:
                 job.update(status="needs_decision", receipt=receipt)
                 ledger.open_case(state, error, {"job_id": job_id, "receipt": receipt}, self.clock())
             else:

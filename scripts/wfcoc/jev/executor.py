@@ -99,13 +99,17 @@ class Executor:
         env = {k: v for k, v in production.scrubbed_env().items() if not k.startswith(('COOK2_', 'COOK3_', 'WFC_'))
                and k not in ('TYPESAFE_API_KEY', 'TYPESAFE_API_KEY_FILE')}
         env.update(COOK2_SPRINT=target, COMPOSE_PROJECT_NAME=production.compose_project(target, self.root),
-                   WFC_JEV_STATE_DIR=str(self.directory))
+                   WFC_JEV_STATE_DIR=str(self.directory), WFC_JEV_WORKFLOW_STATE_DIR=str(self.directory),
+                   WFC_JEV_JOB_ID=job_id, WFC_JEV_JOB_RUN=run_id)
         run = self.directory / 'jobs' / run_id
         kind = job['kind']
         if kind in ('brainstorm', 'plan', 'plan_check', 'spawn'):
             from .planning import execute
             return execute(self, state, job, run, env)
         if kind == 'write':
+            if job.get('quota_attempts'):
+                env.update(COOK2_RESUME_KIND='continue', COOK2_RESUME=
+                           'Continue the current working tree after a quota interruption; preserve existing work.')
             from .review_update import current, before_writer
             update = current(state, phase)
             if update:
@@ -132,8 +136,16 @@ class Executor:
                     record = read_json(selected['assessment'])
                     env.update(WFC_JEV_ASSESSMENT=selected['assessment'], WFC_JEV_SCOPE_HASH=record['scope_hash'],
                                WFC_JEV_PROFILE=record['profile_id'])
-            output = self.call(['bash', 'scripts/wfcoc/phase-wfcoc.sh', target, phase['id'],
-                               phase['branch'], base], env, run / 'helper.log')
+            from .quota import QuotaExhausted
+            try:
+                output = self.call(['bash', 'scripts/wfcoc/phase-wfcoc.sh', target, phase['id'],
+                                   phase['branch'], base], env, run / 'helper.log')
+            except QuotaExhausted as exc:
+                if update:
+                    from .review_update import quota_checkpoint
+                    exc.receipt['writer_checkpoint'] = quota_checkpoint(
+                        self.root, self.directory, state, phase, update, job_id, run_id, self.publication_file)
+                raise
             if self.git('branch', '--show-current') != phase['branch']:
                 raise ValueError('writer returned on a different branch')
             delta = self.changed(phase, baseline, base)  # this attempt's own delta must also be in scope
@@ -227,6 +239,10 @@ class Executor:
             result = subprocess.run(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL)
             output = ''
         if result.returncode:
+            from .quota import QuotaExhausted, failure
+            receipt = failure(self.directory, env.get('WFC_JEV_JOB_ID'), env.get('WFC_JEV_JOB_RUN')) if env.get('WFC_JEV_JOB_RUN') else None
+            if receipt:
+                raise QuotaExhausted(receipt)
             raise ValueError('registered helper failed with exit ' + str(result.returncode))
         return output
 

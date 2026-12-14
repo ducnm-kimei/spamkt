@@ -8,6 +8,7 @@ from .context import reference, digest, MAX_BYTES
 from .manifest import validate, in_scope
 from .routing import policy_hash
 from .semantic import model
+from .quota import QuotaExhausted
 
 
 def prepare(root, directory, task, bundle):
@@ -189,7 +190,9 @@ def execute(executor, state, job, run, env):
             try:
                 check = model(executor, 'review', check_request(brief, read_json(reference(executor.root,
                               prepared['plan_ref'])), prepared['plan_sha256']), run, env, task['complexity'], task['risk'],
-                              name='draft-check%d' % round_)
+                               name='draft-check%d' % round_)
+            except QuotaExhausted:
+                raise
             except (ValueError, KeyError, TypeError):
                 break
             findings = check.get('findings') if isinstance(check.get('findings'), list) else None
@@ -202,6 +205,8 @@ def execute(executor, state, job, run, env):
                                     {'previous': result, 'findings': findings}, ensure_ascii=False),
                                 run, env, task['complexity'], task['risk'], assessment, name='replan%d' % round_)
                 prepared, result = prepare(executor.root, executor.directory, task, revised), revised
+            except QuotaExhausted:
+                raise
             except (ValueError, KeyError, TypeError):
                 break
         # The last revision is not draft-checked again: the independent plan_check is its check.

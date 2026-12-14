@@ -747,12 +747,20 @@ def trusted_policy(tools, grant):
     return json.loads(trusted)
 
 
-def check_dispatch(policy, role, risk, directory):
+def check_dispatch(policy, role, risk, directory, recovery=None):
     """The dispatcher's own native execution receipts must show the role floor was honoured."""
     roles = policy['roles']
     entry = roles['review_pinned'] if role == 'review_pinned' else roles['review'][risk]
     allowed = [tuple(entry['default'])] + [tuple(x) for x in entry.get('fallback') or []]
     pinned = bool(entry.get('never_downgrade'))
+    if recovery:
+        replacement = (recovery['provider'], recovery['model'])
+        equivalents = [policy['jev_profiles'][name] for name in policy.get('quota_equivalents', {}).get('opus', [])
+                       if name in policy['jev_profiles'] and policy['jev_profiles'][name].get('enabled')
+                       and not policy['jev_profiles'][name].get('reserve_only')]
+        if replacement not in allowed and (not pinned or replacement not in [(p['provider'], p['model']) for p in equivalents]):
+            raise ValueError('leader model selection does not meet the current role floor')
+        allowed = [replacement]
     attempts = sorted((json.loads(f.read_text()) for f in Path(directory).glob('*.json')), key=lambda a: a['attempt'])
     if not attempts or len({a['run_id'] for a in attempts}) != 1:
         raise ValueError('dispatcher left no consistent execution receipts')
@@ -777,7 +785,9 @@ def review(executor, state, phase, kind, run, job_id, run_id, grant_file):
     target = state['manifest']['target']
     # Same durable-fact channel the legacy reviewer had, so provider-availability reports reach this workflow.
     tools = Tools(executor.root, {**helper_env(target, executor.root, model=True),
-                                  'WFC_JEV_STATE_DIR': str(executor.directory)})
+                                  'WFC_JEV_STATE_DIR': str(executor.directory),
+                                  'WFC_JEV_WORKFLOW_STATE_DIR': str(executor.directory),
+                                  'WFC_JEV_JOB_ID': job_id, 'WFC_JEV_JOB_RUN': run_id})
     _base_sha(tools, grant)
     policy = trusted_policy(tools, grant)
     verify_pr(tools, grant, phase['branch'], pr, sha, paths)
@@ -796,6 +806,10 @@ def review(executor, state, phase, kind, run, job_id, run_id, grant_file):
                          '--prompt-file', str(prompt), '--log', str(log), '--receipts', str(receipts)],
                         tools.env, run / 'dispatch.log')
     if code:
+        from .quota import QuotaExhausted, failure
+        quota = failure(executor.directory, job_id, run_id)
+        if quota:
+            raise QuotaExhausted(quota)
         raise ValueError('dispatcher exited %d; model exit is not an acceptance' % code)
     results = []
     for line in log.read_text().splitlines():
@@ -808,7 +822,9 @@ def review(executor, state, phase, kind, run, job_id, run_id, grant_file):
     if len(results) != 1 or not isinstance(results[0], str):
         raise ValueError('review requires exactly one successful native model result')
     text = results[0].strip()
-    dispatch = check_dispatch(policy, role, risk, receipts)
+    from .quota import selected
+    recovery = selected(policy, executor.directory, job_id, role)
+    dispatch = check_dispatch(policy, role, risk, receipts, recovery)
     evidence = {'job_id': job_id, 'run_id': run_id, 'phase': phase['id'], 'kind': kind, 'pr': pr, 'head_sha': sha,
                 'files': sorted(paths), 'markdown_sha256': digest(text.encode()), 'reviewer_type': agent,
                 'agent_definition_sha256': digest(definition.encode()), 'prompt_sha256': digest(prompt.read_bytes()),
@@ -862,7 +878,9 @@ def _revalidate(executor, policy, job, kind, text, shipped, phase, gate):
     stored = ev.get('dispatch') or {}
     if ev.get('reviewer_type') != agent or stored.get('role') != role:
         raise ValueError('%s evidence came from the wrong reviewer type/dispatcher role (need %s via %s)' % (kind, agent, role))
-    fresh = check_dispatch(policy, role, gate, Path(executor.directory) / 'jobs' / str(job['run_id']) / 'model-receipts')
+    from .quota import selected
+    recovery = selected(policy, executor.directory, job['id'], role)
+    fresh = check_dispatch(policy, role, gate, Path(executor.directory) / 'jobs' / str(job['run_id']) / 'model-receipts', recovery)
     if {k: v for k, v in fresh.items() if k != 'risk'} != {k: v for k, v in stored.items() if k != 'risk'}:
         raise ValueError('%s evidence does not match the immutable dispatcher receipts' % kind)
     if kind == 'risk':

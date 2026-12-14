@@ -3,6 +3,17 @@ import json
 
 
 def model(executor, role, instructions, run, env, complexity='low', risk='R1', assessment=None, name='semantic'):
+    checkpoint = None
+    if env.get('WFC_JEV_JOB_ID') and env.get('WFC_JEV_JOB_RUN'):
+        from .artifacts import read_json, write_json
+        from .routing import policy_hash
+        state = executor.controller.read()
+        identity = policy_hash({'job': env['WFC_JEV_JOB_ID'], 'role': role, 'instructions': instructions,
+                                'complexity': complexity, 'risk': risk, 'manifest': state['manifest_hash'],
+                                'head': executor.git('rev-parse', 'HEAD')})
+        checkpoint = executor.directory/'semantic-checkpoints'/identity
+        if checkpoint.exists():
+            return read_json(checkpoint)
     prompt, log = run/(name+'-prompt.md'), run/(name+'.log')
     prompt.write_text(instructions+'\nReturn ONLY the requested JSON, without Markdown fences. '
                       'Do not spawn subagents, commit/push, publish, merge, change controller files, '
@@ -40,6 +51,8 @@ def model(executor, role, instructions, run, env, complexity='low', risk='R1', a
     result = json.loads(outputs[0])
     if not isinstance(result, dict):
         raise ValueError('semantic result must be an object')
+    if checkpoint:
+        write_json(checkpoint, result)
     return result
 
 

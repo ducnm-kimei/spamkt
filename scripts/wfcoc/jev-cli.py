@@ -35,10 +35,13 @@ def main():
     configure.add_argument("--scopes", default="model,code_model")
     configure.add_argument("--profiles", default="go_flash,go_glm53,claude_sonnet55,claude_opus55")
     configure.add_argument('--coordinator-profile', choices=('go_flash', 'go_glm53', 'openai_sol'))
-    status = commands.add_parser("status")
-    status.add_argument("--state-dir", required=True)
-    status.add_argument("--root", default=".")
-    for name in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake",
+    for name in ('status', 'board', 'recommend-models'):
+        status = commands.add_parser(name)
+        status.add_argument('--state-dir', required=True)
+        status.add_argument('--root', default='.')
+        if name == 'recommend-models':
+            status.add_argument('--case-id', required=True)
+    for name in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake", "reopen-quota",
                  "publication-register", "publication-revoke", "publication-template"):
         command = commands.add_parser(name)
         command.add_argument("--root", required=True)
@@ -57,15 +60,17 @@ def main():
             command.add_argument("--manifest", required=True)
         if name == 'patch':
             command.add_argument('--candidate', required=True)
-        if name in ("patch", "case"):
+        if name in ("patch", "case", 'reopen-quota'):
             command.add_argument("--revision", type=int, required=True)
+        if name == 'reopen-quota':
+            command.add_argument('--case-id', required=True)
         if name == "authorize":
             command.add_argument("--plan-hash", required=True)
         if name in ("tick", "wake"):
             command.add_argument("--wait", type=float, default=0)
         if name == "case":
             command.add_argument("--case-id", required=True)
-            command.add_argument("--directive", choices=("retry", "resume", "defer", "escalate", "fix"), required=True)
+            command.add_argument("--directive", choices=("retry", "resume", "defer", "escalate", "fix", "select_model", "wait_quota"), required=True)
             command.add_argument("--trigger-file")
     event = commands.add_parser("event")
     event.add_argument("--state-dir", required=True)
@@ -92,6 +97,11 @@ def main():
             value['coordinator_profile'] = args.coordinator_profile
         write_json(Path(args.state_dir) / "config.json", value)
         emit(value)
+    elif args.command == 'recommend-models':
+        emit(Controller(args.root, args.state_dir).recommend_models(args.case_id))
+    elif args.command == 'board':
+        from jev.quota import board
+        print(board(Controller(args.root, args.state_dir).read()))
     elif args.command == "status":
         state = Store(args.state_dir).read()
         cfg = settings(args.state_dir)
@@ -122,10 +132,13 @@ def main():
                                 'publication_mode': 'external_grant_required',
                                 'publication_registered_mode': registered_mode,
                                 'publication_trial_finish': 'supported_with_registered_trial_grant'}})
-    elif args.command in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake",
+    elif args.command in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake", 'reopen-quota',
                           "publication-register", "publication-revoke", "publication-template"):
         controller = Controller(args.root, args.state_dir)
-        if args.command == "publication-register":
+        if args.command == 'reopen-quota':
+            from jev.quota import reopen
+            emit(reopen(controller, args.case_id, args.revision))
+        elif args.command == "publication-register":
             emit(production.register(args.root, args.state_dir, args.grant_file, controller.read()))
         elif args.command == "publication-revoke":
             emit(production.revoke(args.state_dir))

@@ -35,12 +35,39 @@ def resolve_run(policy, opts, client_factory=None, clock=None):
     """The route for one role. When Jev is enabled, routes a failed invocation reported exhausted (provider + model, unexpired)
     are skipped in favour of the route's own next policy candidate; never-downgrade floors and user pins are untouched, a cached
     assessment is reused (no new paid request) and nothing outside the policy's ordinary routes is ever added."""
-    result = _resolve_run(policy, opts, client_factory, clock)
-    directory = opts.get("state_dir") or os.environ.get("WFC_JEV_STATE_DIR")
-    if (not directory or result.get("never_downgrade") or os.environ.get("WFC_PROVIDER") or os.environ.get("WFC_MODEL")
-            or settings(directory)["mode"] == "off"):
+    directory = os.environ.get('WFC_JEV_WORKFLOW_STATE_DIR') or opts.get('state_dir') or os.environ.get('WFC_JEV_STATE_DIR')
+    job_id = os.environ.get('WFC_JEV_JOB_ID')
+    result = None
+    if directory and job_id and settings(directory)['mode'] == 'active':
+        from .quota import selected
+        route = selected(policy, directory, job_id, opts['role'])
+        if route:
+            result = router.resolve(policy, opts, jev_mode='off')
+            result.update(router.descriptor(policy, route['provider'], route['model'],
+                          router.budget_complexity(opts['role'], opts), int(opts.get('fix_round') or 0)))
+            result.update(fallback=[], leader_selected=True)
+    if result is None:
+        result = _resolve_run(policy, opts, client_factory, clock)
+    if not directory or settings(directory)['mode'] == 'off':
         return result
-    return availability.apply(result, directory, (clock or time.time)(), ordinary_routes(policy))
+    now = (clock or time.time)()
+    owned = bool(job_id and os.environ.get('WFC_JEV_JOB_RUN'))
+    gone = availability.unavailable(directory, now) if owned else {}
+    key = (result['provider'], result['model'])
+    if owned and key in gone:
+        # An owned job never silently switches off a known exhausted primary, even when a fallback is available.
+        result = {**result, 'fallback': [], 'availability': {'all_unavailable': True,
+            'leader_selection_required': True, 'skipped': [
+            {'provider': key[0], 'model': key[1], 'expires_at': gone[key]}]}}
+    elif result.get('never_downgrade') or result.get('leader_selected') or os.environ.get('WFC_PROVIDER') or os.environ.get('WFC_MODEL'):
+        return result
+    else:
+        result = availability.apply(result, directory, now, ordinary_routes(policy))
+    if result.get('availability', {}).get('all_unavailable') and owned and not opts.get('no_assess'):
+        from .quota import bind_preflight
+        bind_preflight(directory, os.environ.get('WFC_JEV_WORKFLOW_STATE_DIR') or directory,
+                       job_id, os.environ['WFC_JEV_JOB_RUN'], opts['role'], result['availability']['skipped'], now)
+    return result
 
 
 def _resolve_run(policy, opts, client_factory=None, clock=None):

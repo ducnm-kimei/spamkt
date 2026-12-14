@@ -139,6 +139,81 @@ class ReviewUpdate(TrialBase):
                 executor.execute(action['job_id'], action['run_id'])
             writer.assert_not_called()
 
+    def interrupted_fix(self):
+        from jev.quota import QuotaExhausted
+        w, _, grant = self.findings()
+        self.accept(w)
+        first = w.controller.choose()
+        (w.directory/'jobs'/first['run_id']).mkdir(parents=True)
+        executor = Executor(w.root, w.directory, grant)
+
+        def interrupted(argv, env, log):
+            pin_context(w.root, w.directory, first['job_id'], first['run_id'])
+            w.write(NOTE, 'partial repair before quota\n')
+            raise QuotaExhausted({'outcome': 'quota', 'availability': {
+                'provider': 'claude', 'model': 'sonnet', 'role': 'code', 'observed_at': 100,
+                'expires_at': 200, 'job_id': first['job_id'], 'job_run_id': first['run_id']}})
+
+        with patch.object(executor, 'call', side_effect=interrupted), self.assertRaises(QuotaExhausted) as failed:
+            executor.execute(first['job_id'], first['run_id'])
+        w.controller.complete(first['job_id'], first['run_id'], failed.exception.receipt)
+        w.controller.clock = lambda: 100
+        w.controller.choose()
+        state = w.controller.read()
+        w.controller.resolve_case(state['case']['id'], 'wait_quota', state['revision'])
+        w.controller.clock = lambda: 201
+        resumed = w.controller.choose()
+        (w.directory/'jobs'/resumed['run_id']).mkdir(parents=True)
+        return w, grant, executor, resumed
+
+    def test_quota_interrupted_repair_resumes_the_exact_partial_tree_without_spending_a_fix_round(self):
+        w, _, executor, resumed = self.interrupted_fix()
+
+        def continued(argv, env, log):
+            self.assertEqual(env['COOK2_RESUME_KIND'], 'continue')
+            self.assertEqual(env['WFC_FIX_ROUND'], '1')
+            pin_context(w.root, w.directory, resumed['job_id'], resumed['run_id'])
+            self.assertEqual((w.root/NOTE).read_text(), 'partial repair before quota\n')
+            w.write(NOTE, 'completed repair\n')
+            return 'VERIFY: pass after writer\n'
+
+        with patch.object(executor, 'call', side_effect=continued):
+            receipt = executor.execute(resumed['job_id'], resumed['run_id'])
+        state = w.controller.complete(resumed['job_id'], resumed['run_id'], receipt)
+        self.assertEqual(state['jobs'][resumed['job_id']]['status'], 'done')
+        self.assertEqual(state['jobs'][resumed['job_id']]['attempts'], 2)
+        self.assertEqual(len(state['review_updates']), 1)
+        self.assertEqual(state['jobs'][w.phase_id+':finish']['status'], 'pending')
+
+    def test_interrupted_repair_still_rejects_contamination_or_changed_authority_at_both_boundaries(self):
+        for bad in ('partial_changed', 'out_of_scope', 'staged', 'remote_moved', 'revoked', 'missing_checkpoint'):
+            with self.subTest(bad=bad):
+                w, grant, executor, action = self.interrupted_fix()
+                if bad == 'partial_changed':
+                    w.write(NOTE, 'unrelated change after quota\n')
+                elif bad == 'out_of_scope':
+                    w.write('docs/other.md', 'outside footprint\n')
+                elif bad == 'staged':
+                    w.git('add', NOTE)
+                elif bad == 'remote_moved':
+                    sha = w.git('commit-tree', w.head()+'^{tree}', '-p', w.head(), '-m', 'external')
+                    w.git('push', '-q', 'origin', sha+':refs/heads/'+w.branch)
+                elif bad == 'revoked':
+                    grant.unlink()
+                else:
+                    with w.controller.store._lock():
+                        data = w.controller.store._read()
+                        previous = data['jobs'][action['job_id']]['quota_resume_from']
+                        data['receipts'][previous].pop('writer_checkpoint')
+                        w.controller.store._write(data)
+                with patch.object(executor, 'call') as writer:
+                    with self.assertRaises((ValueError, OSError, Conflict)):
+                        executor.execute(action['job_id'], action['run_id'])
+                    writer.assert_not_called()
+                with self.assertRaises((ValueError, OSError, Conflict)):
+                    pin_context(w.root, w.directory, action['job_id'], action['run_id'])
+                self.assertEqual(w.job('finish')['status'], 'pending')
+
     def ship_fix(self, w, grant):
         action = w.controller.choose()
         self.assertEqual(action['job_id'], w.phase_id + ':ship')
