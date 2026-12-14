@@ -758,7 +758,10 @@ def check_dispatch(policy, role, risk, directory, recovery=None):
         equivalents = [policy['jev_profiles'][name] for name in policy.get('quota_equivalents', {}).get('opus', [])
                        if name in policy['jev_profiles'] and policy['jev_profiles'][name].get('enabled')
                        and not policy['jev_profiles'][name].get('reserve_only')]
-        if replacement not in allowed and (not pinned or replacement not in [(p['provider'], p['model']) for p in equivalents]):
+        from .quota import rescue_candidates
+        rescue_route = rescue_candidates(policy, role).get(recovery.get('rescue_profile'))
+        rescue = [(rescue_route['provider'], rescue_route['model'])] if rescue_route else []
+        if replacement not in allowed + rescue and (not pinned or replacement not in [(p['provider'], p['model']) for p in equivalents]):
             raise ValueError('leader model selection does not meet the current role floor')
         allowed = [replacement]
     attempts = sorted((json.loads(f.read_text()) for f in Path(directory).glob('*.json')), key=lambda a: a['attempt'])

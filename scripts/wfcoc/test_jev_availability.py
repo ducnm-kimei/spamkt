@@ -83,6 +83,43 @@ class Classification(unittest.TestCase):
             self.assertEqual(availability.classify_attempt("opencode", 0, failure_file=str(file))["failure_class"], "success")
             self.assertEqual(availability.classify_attempt("opencode", 124, failure_file=str(file))["failure_class"], "timeout")
 
+    def test_codex_dispatch_runs_exact_model_and_emits_native_result(self):
+        import os
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake = root/'codex'
+            fake.write_text('#!/usr/bin/env python3\nimport sys,json\n'
+                'assert sys.argv[1:4] == ["exec", "--json", "--model"]\n'
+                'assert sys.argv[4] == "gpt-6.2-sol"\n'
+                'assert sys.stdin.read() == "quota recovery"\n'
+                'print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"done"}}))\n')
+            fake.chmod(0o700)
+            env = {**os.environ, 'WFC_PROVIDER': 'codex', 'WFC_MODEL': 'gpt-6.2-sol',
+                   'WFC_CODEX_BIN': str(fake)}
+            result = subprocess.run(['bash', str(Path(__file__).parent/'dispatch.sh'),
+                'brainstorm', '--complexity', 'low', '--prompt', 'quota recovery', '--log', str(root/'log')],
+                cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('"result": "done"', (root/'log').read_text())
+
+    def test_codex_turn_failed_event_is_typed_quota_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "events.jsonl"
+            file.write_text(json.dumps({"type": "turn.failed", "error": {
+                "message": "You have hit your usage limit", "http_status": 429}}) + "\n")
+            got = availability.classify_attempt("codex", 1, stdout_file=str(file))
+            self.assertEqual((got["failure_class"], got["reason"], got["http_status"]),
+                             ("quota", "usage_limit", 429))
+
+    def test_codex_model_or_tool_prose_is_not_quota_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "events.jsonl"
+            file.write_text(json.dumps({"type": "item.completed", "item": {
+                "type": "agent_message", "text": "usage limit reached"}}) + "\n")
+            self.assertEqual(availability.classify_attempt("codex", 1, stdout_file=str(file))["failure_class"],
+                             "execution")
+
 
 class Recording(unittest.TestCase):
     def setUp(self):

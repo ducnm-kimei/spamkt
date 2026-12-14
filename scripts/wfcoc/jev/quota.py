@@ -171,13 +171,47 @@ def candidates(policy, state, job, role):
     result = {}
     for name, profile in policy['jev_profiles'].items():
         route = (profile['provider'], profile['model'])
-        if not profile.get('enabled') or profile.get('reserve_only') or profile['provider'] not in policy['providers']:
+        if not profile.get('enabled') or profile.get('reserve_only') or profile.get('rescue_only') or profile['provider'] not in policy['providers']:
             continue
         if (route in allowed or (name in equivalents and role in profile.get('roles', []))) and not any(
                 (r['provider'], r['model']) == route for r in result.values()):
             result[name] = {'provider': profile['provider'], 'model': profile['model'],
                             'backend': policy['providers'][profile['provider']]}
     return result
+
+
+def rescue_candidates(policy, role, state=None, job=None):
+    result = {}
+    floor = role == 'review_pinned'
+    if role == 'code' and job is not None:
+        _, risk = role_facts(state, job)
+        fix_round = max(0, job['attempts'] - int(job['status'] in ('starting', 'running', 'done')))
+        floor = fix_round >= policy['code_escalate_opus_from_fix_round'] or (
+            policy.get('code_risk_opus_at') and int(risk[1]) >= int(policy['code_risk_opus_at'][1]))
+    for name in policy.get('quota_rescue_profiles', {}).get(role, []):
+        if floor and name not in policy.get('quota_equivalents', {}).get('opus', []):
+            continue
+        profile = policy['jev_profiles'].get(name, {})
+        if (profile.get('enabled') and role in profile.get('roles', []) + profile.get('quota_rescue_roles', [])
+                and profile.get('provider') in policy['providers']):
+            result[name] = {'provider': profile['provider'], 'model': profile['model'],
+                            'backend': policy['providers'][profile['provider']]}
+    return result
+
+
+def eligible(policy, state, job, role, gone, now):
+    choices = candidates(policy, state, job, role)
+    for route in choices.values():
+        until = provider_hold(route['provider'], now) if route['backend'] == 'opencode' else 0
+        if until:
+            gone[(route['provider'], route['model'])] = max(until, gone.get((route['provider'], route['model']), 0))
+    if choices and all((r['provider'], r['model']) in gone for r in choices.values()):
+        choices.update(rescue_candidates(policy, role, state, job))
+    for route in choices.values():
+        until = provider_hold(route['provider'], now) if route['backend'] == 'opencode' else 0
+        if until:
+            gone[(route['provider'], route['model'])] = max(until, gone.get((route['provider'], route['model']), 0))
+    return choices
 
 
 def recommend(controller, case_id):
@@ -190,15 +224,10 @@ def recommend(controller, case_id):
     policy = router.load()
     job = state['jobs'][case['job_id']]
     fact = job['receipt']['availability']
-    choices = candidates(policy, state, job, fact['role'])
     gone = unavailable(controller.directory, controller.clock())
-    for route in choices.values():
-        until = provider_hold(route['provider'], controller.clock()) if route['backend'] == 'opencode' else 0
-        if until:
-            gone[(route['provider'], route['model'])] = max(until, gone.get((route['provider'], route['model']), 0))
-    # The receipt is sufficient even in an older state without the availability event.
     if fact.get('expires_at', 0) > controller.clock():
         gone[(fact['provider'], fact['model'])] = fact['expires_at']
+    choices = eligible(policy, state, job, fact['role'], gone, controller.clock())
     options = {name: {**route, 'available': (route['provider'], route['model']) not in gone,
                       'retry_at': gone.get((route['provider'], route['model']))} for name, route in choices.items()}
     eligibility_hash = policy_hash(options)
@@ -207,7 +236,8 @@ def recommend(controller, case_id):
         return case['model_proposal']
     criteria = {name: 'Continue the exact failed job using this allowed model: ' + str(route)
                 for name, route in options.items() if route['available']}
-    criteria['WAIT'] = 'Wait until the failed model quota resets; preserve all approved artifacts.'
+    if not criteria:
+        criteria['WAIT'] = 'Every owner-approved model is unavailable; wait until quota resets.'
     request_id = uuid.uuid4().hex
     try:
         decision = controller.client.choose({'target': state['manifest']['target'], 'job_id': job['id'],
@@ -233,6 +263,25 @@ def recommend(controller, case_id):
     return proposal
 
 
+def model_question(proposal):
+    """Native OpenCode question payload; labels are exact profile IDs, never chat instructions."""
+    recommendation = proposal.get('recommendation', {})
+    preferred = recommendation.get('choice')
+    available = [(name, route) for name, route in proposal['options'].items() if route['available']]
+    available.sort(key=lambda item: item[0] != preferred)
+    options = []
+    for name, route in available:
+        description = '%s: %s/%s' % (route['backend'], route['provider'], route['model'])
+        if name == preferred:
+            description = 'Jev đề xuất — ' + description
+        options.append({'label': name, 'description': description})
+    if not options:
+        raise Conflict('no available model to display; refresh the rescue pool before asking')
+    return {'questions': [{'header': 'Model quota', 'question':
+        'Model cho %s đã hết quota. Chọn model để Jev tiếp tục công việc đang dở.' % proposal['role'],
+        'multiple': False, 'custom': False, 'options': options}]}
+
+
 def resolve(controller, state, case_id, directive, trigger, now):
     import router
     head = ledger.active(state)
@@ -254,6 +303,9 @@ def resolve(controller, state, case_id, directive, trigger, now):
             raise Conflict('model selection requires exactly {profile}')
         profile = trigger['profile']
         options = candidates(policy, state, job, fact['role'])
+        # A form already offered by this case remains selectable if an ordinary quota resets while the owner reads it.
+        # The proposal/policy and the chosen route's current availability are still checked below.
+        options.update(rescue_candidates(policy, fact['role'], state, job))
         if proposal.get('policy_hash') != policy_hash(policy) or profile not in options or profile not in proposal.get('options', {}):
             raise Conflict('leader must select a proposed model under the current policy')
         route = options[profile]
@@ -288,7 +340,11 @@ def selected(policy, directory, job_id, role):
     if (case.get('status') != 'resolved' or case.get('job_id') != job_id
             or case.get('resolution', {}).get('directive') != 'select_model'):
         raise ValueError('model selection lacks a resolved leader quota case')
-    route = candidates(policy, state, job, role).get(selection['profile'])
+    routes = candidates(policy, state, job, role)
+    rescue = rescue_candidates(policy, role, state, job)
+    route = routes.get(selection['profile']) or rescue.get(selection['profile'])
+    if route and selection['profile'] not in routes:
+        route = {**route, 'rescue_profile': selection['profile']}
     if not route:
         raise ValueError('selected model is no longer permitted for this role')
     return route

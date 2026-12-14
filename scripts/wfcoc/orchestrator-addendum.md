@@ -64,3 +64,27 @@ không đổi `models.json`.
    độ phức tạp, phụ thuộc lấy từ `docs/plan/tasks/<S>.md`), tới lượt plan-ready thì đọc plan Jev soạn và
    `jev-commission.py authorize --target <S>`. Runner nhắc đúng lúc (`jev_leader_hint`). Jev escalate thì task trả về
    luồng thường kèm `.cook2/<task>/handoff-notes.md`; commission một phần thì cổng sprint bị giữ.
+
+
+### Hết quota và bảng chọn model
+
+Khi route theo policy đều hết quota, Jev mở rộng danh sách bằng `quota_rescue_profiles` trong
+`scripts/wfcoc/policy.json`, tính đề xuất rồi yêu cầu công cụ `question` trong **session OpenCode leader
+đã lưu**. Task được sprint giao sẽ hỏi leader của sprint qua `parent_origin`, không tạo leader mới.
+Runner giữ quyền điều phối trong lúc chờ chọn. Chỉ kết quả `metadata.answers` của đúng công cụ,
+đúng lượt và đúng form mới được dùng để chọn model; nội dung chat không phải lựa chọn.
+
+Chọn một option xong, Jev kiểm lại policy/quota và đưa đúng job bị hết quota về `pending`; tick kế tiếp
+chạy job đó với model đã chọn, giữ kế hoạch đã duyệt. Model dự phòng không được Jev tự chọn trong
+đường định tuyến thường. Khi còn model khả dụng, đề xuất không có lựa chọn chờ quota.
+
+Server OpenCode mặc định là `http://127.0.0.1:4096`; có thể đặt `COOK2_OC_SERVER_URL` bằng URL loopback.
+Server phải nhìn thấy cùng session và worktree với leader. Có mật khẩu thì dùng
+`OPENCODE_SERVER_PASSWORD` và `OPENCODE_SERVER_USERNAME`. Lỗi server, form bị đóng, model mở form hết
+quota hoặc không có model nào khả dụng đều được báo qua `jev-attention.md`; case được giữ lại,
+không tự mở session mới và không tự diễn giải chat để chạy tiếp.
+
+Kiểm chứng riêng form bằng OpenCode đã cài: `python3 scripts/wfcoc/test_quota_native.py`.
+Lệnh dựng server và model giả cục bộ, dùng thư mục dữ liệu riêng, không gọi model trả phí và không
+đụng runner S11. Xem payload form để chẩn đoán bằng `jev-cli.py recommend-models --question`;
+in payload riêng không làm form xuất hiện.

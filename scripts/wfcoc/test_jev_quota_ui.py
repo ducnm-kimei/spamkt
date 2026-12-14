@@ -1,0 +1,117 @@
+"""A native question result, bound to this leader turn, resumes only the exhausted job."""
+import unittest
+from unittest.mock import patch
+import test_jev_sprint as fixtures
+from jev.artifacts import write_json
+from jev import quota_ui
+
+
+class QuotaUI(unittest.TestCase):
+    task = fixtures.SprintController.task
+    sprint = fixtures.SprintController.sprint
+
+    def setUp(self):
+        fixtures.SprintController.setUp(self)
+        self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))
+        self.job = self.controller.choose()
+        self.controller.complete(self.job['job_id'], self.job['run_id'], {'outcome': 'quota', 'availability': {
+            'provider': 'claude', 'model': 'sonnet', 'role': 'brainstorm', 'expires_at': 9999999999}})
+        self.controller.choose()
+        write_json(self.controller.directory.parent/'runner'/'leader-native.json', {
+            'target': 'S9', 'session': {'sid': 'ses_leader123456', 'compat': {
+                'provider': 'opencode-go', 'model': 'deepseek-v4.1-flash'}}})
+        self.posts = []
+        self.messages = []
+
+    def api(self, method, path, body=None):
+        if method == 'POST':
+            self.posts.append((path, body))
+            return None
+        if path == '/session/status': return {}
+        if path.startswith('/session/') and '/message' not in path:
+            return {'id': 'ses_leader123456', 'directory': str(self.root)}
+        if '/message?' in path:
+            result = []
+            for message in self.messages:
+                if message['info'].get('role') == 'assistant':
+                    message = {**message, 'parts': [{'type': 'tool', 'tool': 'question', 'state': {
+                        'status': 'completed', 'input': self.form, 'metadata': {'answers': self.answer}}}]}
+                result.append(message)
+            return result
+        raise AssertionError(path)
+
+    def start(self):
+        result = quota_ui.step(self.controller, self.api)
+        self.assertEqual(result['status'], 'quota_model_choice')
+        self.assertEqual(len(self.posts), 1)
+        path, body = self.posts[0]
+        self.assertIn('ses_leader123456', path)
+        self.form = quota_ui.read_json(self.controller.directory/'model-question.json')['form']
+        self.message_id = body['messageID']
+
+    def test_existing_leader_form_answer_resumes_exact_job_once(self):
+        self.start()
+        quota_ui.step(self.controller, self.api)
+        self.assertEqual(len(self.posts), 1, 'a pending form must not create another leader turn')
+        self.messages = [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant'}}]
+        self.answer = [['openai_sol']]
+        result = quota_ui.step(self.controller, self.api)
+        self.assertEqual(result['status'], 'quota_model_selected')
+        state = self.controller.read()
+        self.assertIsNone(state['case'])
+        self.assertEqual(state['jobs'][self.job['job_id']]['model_selection']['profile'], 'openai_sol')
+        self.assertEqual(len(self.posts), 1)
+
+    def test_runner_keeps_quota_case_owned_and_invokes_native_form(self):
+        from types import SimpleNamespace
+        from jev.callbacks import Runner
+        write_json(self.controller.directory/'config.json', {
+            'schema_version': 1, 'mode': 'active', 'scopes': ['planning_return', 'leader']})
+        (self.controller.directory.parent/'flow').write_text('wfcoc')
+        runner = Runner(self.root, 'S9', runtime=SimpleNamespace(controller=self.controller))
+        native_step = quota_ui.step
+        with patch('jev.quota_ui.step', side_effect=lambda controller: native_step(controller, self.api)):
+            self.assertEqual(runner.step(probe=True)['ownership'], 'controller')
+            self.assertEqual(len(self.posts), 0, 'a probe must never submit a paid leader turn')
+            self.assertEqual(runner.step()['status'], 'quota_model_choice')
+            self.assertEqual(len(self.posts), 1)
+
+    def test_commissioned_task_asks_its_existing_parent_leader(self):
+        with self.controller.store._lock():
+            state = self.controller.store._read()
+            state['parent_origin'] = {'parent_directory': str(self.root/'.cook2/S10/jev'), 'parent_target': 'S10'}
+            self.controller.store._write(state)
+        registry = quota_ui.read_json(self.controller.directory.parent/'runner/leader-native.json')
+        registry['target'] = 'S10'
+        write_json(self.root/'.cook2/S10/runner/leader-native.json', registry)
+        self.start()
+
+    def test_rescue_profiles_cannot_be_selected_by_normal_jev_routing(self):
+        import router
+        from jev.routing import eligible, ordinary_routes
+        policy = router.load()
+        self.assertNotIn('codex_sol62', eligible(policy, 'code', 'medium'))
+        self.assertNotIn(('codex', 'gpt-6.2-sol'), ordinary_routes(policy))
+
+    def test_chat_text_is_never_a_model_selection(self):
+        self.start()
+        self.messages = [{'info': {'id': 'msg_chat', 'parentID': self.message_id, 'role': 'user'},
+                          'parts': [{'type': 'text', 'text': 'openai_sol'}]}]
+        self.assertEqual(quota_ui.step(self.controller, self.api)['status'], 'quota_model_choice')
+        self.assertIsNotNone(self.controller.read()['case'])
+
+    def test_multiple_or_unknown_answers_preserve_case(self):
+        self.start()
+        self.messages = [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant'}}]
+        for answer in [[['openai_sol', 'go_glm53']], [['invented']], [[]]]:
+            self.answer = answer
+            with self.assertRaises(ValueError): quota_ui.step(self.controller, self.api)
+            self.assertIsNotNone(self.controller.read()['case'])
+
+    def test_changed_form_cannot_authorize_selection(self):
+        self.start()
+        self.messages = [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant'}}]
+        self.answer = [['openai_sol']]
+        self.form = {'questions': []}
+        with self.assertRaises(ValueError): quota_ui.step(self.controller, self.api)
+        self.assertIsNotNone(self.controller.read()['case'])

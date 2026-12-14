@@ -22,6 +22,19 @@ class QuotaLeader(unittest.TestCase):
         holds = patch.dict(os.environ, {'COOK2_OC_HOLD_DIR': str(self.root/'empty-holds')})
         holds.start()
         self.addCleanup(holds.stop)
+    def test_model_question_is_single_choice_and_only_offers_available_models(self):
+        proposal = {'role': 'plan', 'options': {
+            'empty': {'available': False, 'provider': 'claude', 'model': 'opus'},
+            'sol': {'available': True, 'provider': 'openai', 'model': 'sol', 'backend': 'opencode'},
+            'glm': {'available': True, 'provider': 'go', 'model': 'glm', 'backend': 'opencode'}},
+            'recommendation': {'choice': 'glm', 'probabilities': {'glm': .8, 'sol': .2}}}
+        question = quota.model_question(proposal)['questions'][0]
+        self.assertFalse(question['multiple'])
+        self.assertFalse(question['custom'])
+        self.assertEqual([o['label'] for o in question['options']], ['glm', 'sol'])
+        self.assertIn('Jev đề xuất', question['options'][0]['description'])
+        self.assertNotIn('WAIT', [o['label'] for o in question['options']])
+
     def test_quota_is_typed_and_recommendations_are_case_bound(self):
         self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))
         first = self.controller.choose()
@@ -63,7 +76,7 @@ class QuotaLeader(unittest.TestCase):
             def choose(self, state, options, instructions):
                 calls.append(options)
                 self_options = set(options)
-                assert self_options == {'openai_sol', 'WAIT'}, self_options
+                assert self_options == {'openai_sol'}, self_options
                 return {'source': 'jev', 'choice': 'openai_sol', 'confidence': .9,
                         'probabilities': {'openai_sol': .9, 'WAIT': .08, 'ABSTAIN': .02}, 'usage': None}
 
@@ -80,6 +93,54 @@ class QuotaLeader(unittest.TestCase):
         self.assertFalse(first['options']['go_glm53']['available'])
         raw = json.loads((self.controller.directory/'state.json').read_text())
         self.assertEqual(raw['case']['model_proposal'], first, 'the leader reading raw state must see the same proposal')
+
+    def test_owner_rescue_profiles_are_offered_only_after_every_policy_route_is_exhausted(self):
+        import router
+        from jev.state import Store
+        self.controller.clock = lambda: 100
+        self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))
+        job = self.controller.choose()
+        state = self.controller.complete(job['job_id'], job['run_id'], {'outcome': 'quota', 'availability': {
+            'provider': 'claude', 'model': 'sonnet', 'role': 'brainstorm', 'expires_at': 200}})
+        self.controller.choose()
+        policy = router.load()
+        policy['providers']['codex'] = 'codex'
+        policy['jev_profiles']['codex_sol62'] = {'provider': 'codex', 'model': 'gpt-6.2-sol',
+            'roles': ['brainstorm'], 'enabled': True, 'fallback': []}
+        policy['quota_rescue_profiles'] = {'brainstorm': ['codex_sol62']}
+        for index, route in enumerate(quota.candidates(policy, state, state['jobs'][job['job_id']], 'brainstorm').values()):
+            Store(self.controller.directory).event('exhausted:%s:%s' % (index, route['model']), {
+                'kind': 'model_availability', 'failure_class': 'quota', 'provider': route['provider'],
+                'backend': route['backend'], 'model': route['model'], 'role': 'brainstorm',
+                'observed_at': 90, 'expires_at': 200})
+        with patch('router.load', return_value=policy):
+            proposal = self.controller.recommend_models(state['case']['id'])
+        self.assertIn('codex_sol62', proposal['options'])
+        self.assertTrue(proposal['options']['codex_sol62']['available'])
+        self.assertEqual(proposal['options']['codex_sol62']['backend'], 'codex')
+        self.controller.clock = lambda: 201  # an ordinary quota reset does not invalidate an already offered rescue option
+        with patch('router.load', return_value=policy):
+            current = self.controller.read()
+            resumed = self.controller.resolve_case(current['case']['id'], 'select_model', current['revision'],
+                                                   {'profile': 'codex_sol62'})
+            self.assertEqual(resumed['jobs'][job['job_id']]['status'], 'pending')
+            self.assertEqual(quota.selected(policy, self.controller.directory, job['job_id'], 'brainstorm')['backend'], 'codex')
+
+    def test_rescue_profiles_are_hidden_while_any_policy_route_is_available(self):
+        import router
+        self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))
+        job = self.controller.choose()
+        state = self.controller.complete(job['job_id'], job['run_id'], {'outcome': 'quota', 'availability': {
+            'provider': 'claude', 'model': 'sonnet', 'role': 'brainstorm', 'expires_at': 9999999999}})
+        self.controller.choose()
+        policy = router.load()
+        policy['providers']['codex'] = 'codex'
+        policy['jev_profiles']['codex_sol62'] = {'provider': 'codex', 'model': 'gpt-6.2-sol',
+            'roles': ['brainstorm'], 'enabled': True, 'fallback': []}
+        policy['quota_rescue_profiles'] = {'brainstorm': ['codex_sol62']}
+        with patch('router.load', return_value=policy):
+            proposal = self.controller.recommend_models(state['case']['id'])
+        self.assertNotIn('codex_sol62', proposal['options'])
 
     def test_wait_resumes_only_failed_job_after_deadline(self):
         self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))

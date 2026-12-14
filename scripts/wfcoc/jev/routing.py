@@ -14,7 +14,7 @@ def eligible(policy, role, complexity, fix_round=0):
         return {}
     result = {}
     for name, profile in policy.get("jev_profiles", {}).items():
-        if not profile.get("enabled") or profile.get("reserve_only") or role not in profile["roles"]:
+        if not profile.get("enabled") or profile.get("reserve_only") or profile.get("rescue_only") or role not in profile["roles"]:
             continue
         if role == "code" and profile["model"] == "haiku":
             continue
@@ -55,7 +55,7 @@ def ordinary_routes(policy):
     """(provider, model) of every ordinary route the policy itself names: enabled non-reserve Jev profiles plus the static role
     defaults and fallbacks. A disabled or reserve-only profile is never in this set, so an availability skip cannot reach it."""
     routes = {(p["provider"], p["model"]) for p in policy.get("jev_profiles", {}).values()
-              if p.get("enabled") and not p.get("reserve_only")}
+              if p.get("enabled") and not p.get("reserve_only") and not p.get("rescue_only")}
     for role in policy.get("roles", {}).values():
         for entry in ([role] if "default" in role else list(role.values())):
             routes.add(tuple(entry["default"]))

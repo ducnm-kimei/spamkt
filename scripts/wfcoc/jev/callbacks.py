@@ -190,10 +190,22 @@ class Runner:
                 # inactive/off/removed scope or drained stays a controller-owned stop until the owner reactivates it.
                 return self._trial_halt('trial_inactive', view)
             return {'ownership': 'legacy', 'status': cfg['mode']}
-        if active and not paused and view['manifest']['kind'] == 'sprint' and view.get('case'):
+        from .quota import REASON
+        if (active and not paused and view.get('case')
+                and (view['manifest']['kind'] == 'sprint' or view['case']['reason'] == REASON)):
             # A genuine exception returns to the same leader only after honoring
             # stop/rollback. Deliver the targeted case before its CAS directive.
             controller.choose()
+            if view['case']['reason'] == REASON:
+                if probe:
+                    return {'ownership': 'controller', 'status': 'quota_model_choice', 'case_id': view['case']['id']}
+                from .quota_ui import step
+                try:
+                    return step(controller)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    return {'ownership': 'controller', 'status': 'quota_question_error',
+                            'attention': {'id': 'quota-question:' + view['case']['id'],
+                                          'detail': 'Không mở/nhận được bảng chọn model: ' + str(exc)}}
             return {'ownership': 'legacy', 'status': 'needs_leader_decision', 'case_id': view['case']['id']}
         if (active and not planning and not view['manifest']['execution_authorized'] and not inflight and not paused
                 and production.trial_registered(self.directory, view)):

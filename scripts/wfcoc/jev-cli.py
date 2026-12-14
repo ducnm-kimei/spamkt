@@ -41,6 +41,7 @@ def main():
         status.add_argument('--root', default='.')
         if name == 'recommend-models':
             status.add_argument('--case-id', required=True)
+            status.add_argument('--question', action='store_true', help='Emit a native OpenCode single-choice form')
     for name in ("register", "authorize", "tick", "case", "patch", "stop", "resume", "wake", "reopen-quota",
                  "publication-register", "publication-revoke", "publication-template"):
         command = commands.add_parser(name)
@@ -98,7 +99,12 @@ def main():
         write_json(Path(args.state_dir) / "config.json", value)
         emit(value)
     elif args.command == 'recommend-models':
-        emit(Controller(args.root, args.state_dir).recommend_models(args.case_id))
+        proposal = Controller(args.root, args.state_dir).recommend_models(args.case_id)
+        if args.question:
+            from jev.quota import model_question
+            emit(model_question(proposal))
+        else:
+            emit(proposal)
     elif args.command == 'board':
         from jev.quota import board
         print(board(Controller(args.root, args.state_dir).read()))
