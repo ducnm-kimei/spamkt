@@ -1,8 +1,8 @@
 // QR credentials require credentials_saved before listener startup; credentials_refused ends a mismatched login.
 // Supervisor ↔ session child messages (ADR 0001): credentials only in their own types, every scope
 // at every depth must be the child's own account (invariant 1; a nested scope therefore equals the
-// envelope's), errors never carry the rejected message. A send, profile lookup and quota reservation are
-// request/reply pairs correlated by `requestId` (PendingRequests). A child never calls the
+// envelope's), errors never carry the rejected message. A send, profile/phone lookup and quota
+// reservation are request/reply pairs correlated by `requestId` (PendingRequests). A child never calls the
 // provider before the supervisor acknowledged its reservation as `recorded` (durably stored, h1);
 // past the ±MAX_QUOTA_SKEW_MS check the supervisor records it at max(at, its now) (reservationTime).
 // A send whose result does not come in time is an ambiguous outcome: never retried (the queue
@@ -11,6 +11,8 @@ import { randomUUID } from 'node:crypto';
 import {
   accountScopeSchema,
   externalIdSchema,
+  phoneLookupRequestSchema,
+  phoneLookupResultSchema,
   sendCommandSchema,
   sendResultSchema,
   sessionStatusSchema,
@@ -36,6 +38,8 @@ const scope = { tenantId: scopeId, channelAccountId: scopeId };
 export type IpcScope = { readonly tenantId: string; readonly channelAccountId: string };
 /** A request's correlation id: a UUID, lowercased like a scope. */
 const requestId = scopeId;
+/** The supervisor's authenticated-session generation a phone lookup is bound to (S11-01b). */
+const generation = z.int().positive();
 
 /**
  * Base64 of a QR PNG (zca-js QRCodeGenerated `image`): never logged or persisted. The spike did not
@@ -115,6 +119,15 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     requestId,
     uid: externalIdSchema,
   }),
+  z.strictObject({
+    type: z.literal('lookup_request'),
+    ...scope,
+    requestId,
+    phone: phoneLookupRequestSchema.shape.phone,
+    generation,
+    /** Epoch ms: past it the child answers `timeout` without a quota slot or provider call. */
+    notAfter: z.int().positive(),
+  }),
   z.strictObject({ type: z.literal('contacts_sync'), ...scope, requestId }),
   z.strictObject({ type: z.literal('group_history'), ...scope, requestId, groupId: contactId }),
   // `recorded`: stored durably, the call may start; `unavailable`: not stored, it must not start.
@@ -182,6 +195,13 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     requestId,
     reply: zaloProfileReplySchema,
+  }),
+  z.strictObject({
+    type: z.literal('lookup_result'),
+    ...scope,
+    requestId,
+    generation,
+    result: phoneLookupResultSchema,
   }),
   z.strictObject({
     type: z.literal('contacts_result'),
@@ -294,13 +314,21 @@ export const reservationTime = (request: QuotaRequest, now: number): number | nu
 export type AwaitedReply =
   | { readonly type: 'send_result'; readonly externalMessageId: string }
   | { readonly type: 'profile_result' }
+  | { readonly type: 'lookup_result'; readonly generation: number; readonly phone: string }
   | { readonly type: 'contacts_result' }
   | { readonly type: 'group_history_result' }
   | { readonly type: 'quota_ack'; readonly kind: QuotaKind };
 type Reply =
   | Extract<
       ChildMessage,
-      { type: 'send_result' | 'profile_result' | 'contacts_result' | 'group_history_result' }
+      {
+        type:
+          | 'send_result'
+          | 'profile_result'
+          | 'lookup_result'
+          | 'contacts_result'
+          | 'group_history_result';
+      }
     >
   | Extract<SupervisorMessage, { type: 'quota_ack' }>;
 
@@ -315,7 +343,9 @@ const replyKey = (r: AwaitedReply) =>
     ? `send_result:${r.externalMessageId.toLowerCase()}`
     : r.type === 'quota_ack'
       ? `quota_ack:${r.kind}`
-      : r.type;
+      : r.type === 'lookup_result'
+        ? `lookup_result:${r.generation}:${r.phone}` // in memory only, never logged
+        : r.type;
 
 /** The timers a wait runs on: setTimeout by default (the lifecycle's Scheduler fits). */
 export interface IpcTimers {
@@ -397,7 +427,9 @@ export class PendingRequests {
         ? { type: reply.type, externalMessageId: reply.result.externalMessageId }
         : reply.type === 'quota_ack'
           ? { type: reply.type, kind: reply.kind }
-          : { type: reply.type };
+          : reply.type === 'lookup_result'
+            ? { type: reply.type, generation: reply.generation, phone: reply.result.phone }
+            : { type: reply.type };
     const key = replyKey(awaited);
     if (this.#open.get(reply.requestId) === key) {
       this.#open.delete(reply.requestId);

@@ -659,6 +659,116 @@ describe('session worker profiles', () => {
   );
 });
 
+describe('session worker phone lookups (S11-01b)', () => {
+  const PHONE = '+84912345678';
+  const lookup = (s: ReturnType<typeof setup>, notAfter = s.deps.wall() + 10_000) =>
+    s.worker.handle({
+      type: 'lookup_request',
+      ...SCOPE,
+      requestId: REQ_1,
+      phone: PHONE,
+      generation: 7,
+      notAfter,
+    });
+  const answer = (result: object) => ({
+    type: 'lookup_result',
+    ...SCOPE,
+    requestId: REQ_1,
+    generation: 7,
+    result: { ...SCOPE, phone: PHONE, ...result },
+  });
+
+  it('answers a found user through the lookup quota lane, with the request binding', async () => {
+    const s = setup();
+    await s.connect();
+    lookup(s);
+    await until(() => s.of('quota_request').length === 1);
+    expect(s.of('quota_request')[0]?.kind).toBe('lookup');
+    expect(s.api.findUser).not.toHaveBeenCalled();
+    s.ack();
+    await until(() => s.of('lookup_result').length === 1);
+    expect(s.of('lookup_result')).toEqual([
+      answer({ status: 'found', uid: 'lookup-user', globalId: null }),
+    ]);
+    expect(s.api.findUser).toHaveBeenCalledExactlyOnceWith('84912345678');
+    expect(s.store.input()).toEqual([]);
+    expect(s.codes.join('')).not.toContain('912345678');
+  });
+
+  it.each([
+    ['not_connected', { status: 'not_connected' }],
+    ['quota storage', { status: 'failed', reason: 'quota_unavailable' }],
+    ['provider throw', { status: 'failed', reason: 'provider_error' }],
+  ])('answers %s without SDK error text', async (kind, result) => {
+    const s = setup();
+    if (kind !== 'not_connected') await s.connect();
+    s.api.findUser.mockRejectedValue(new Error(`${PHONE} PRIVATE-GLOBAL`));
+    lookup(s);
+    if (kind !== 'not_connected') {
+      await until(() => s.of('quota_request').length === 1);
+      s.ack(kind === 'quota storage' ? 'unavailable' : 'recorded');
+    }
+    await until(() => s.of('lookup_result').length === 1);
+    expect(s.of('lookup_result')).toEqual([answer(result)]);
+    expect(JSON.stringify(s.of('lookup_result'))).not.toContain('PRIVATE-GLOBAL');
+  });
+
+  it('refuses an expired request before any quota or SDK call', async () => {
+    const s = setup();
+    await s.connect();
+    lookup(s, s.deps.wall());
+    await until(() => s.of('lookup_result').length === 1);
+    expect(s.of('lookup_result')).toEqual([answer({ status: 'failed', reason: 'timeout' })]);
+    expect(s.of('quota_request')).toEqual([]);
+    expect(s.api.findUser).not.toHaveBeenCalled();
+  });
+
+  it('serves a supervisor lookup end to end through the real child', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      pid: 4242,
+      send: (message: unknown, callback: (err: Error | null) => void) => {
+        s.worker.handle(message);
+        callback(null);
+        return true;
+      },
+      kill: () => true,
+    });
+    const s = setup({ onPost: (message) => child.emit('message', message) });
+    const supervisor = new Supervisor({
+      accounts: [{ ...SCOPE, kind: 'zalo_personal' }],
+      fork: () => child,
+      credentials: { load: async () => CREDS, save: async () => undefined },
+      quota: {
+        load: async () => ({ ok: true, snapshot: null, terminal: null }),
+        reserve: async () => ({ outcome: 'recorded', overCeiling: false }) as const,
+        markTerminal: async () => undefined,
+      },
+      log: createGatewayLogger('silent'),
+      now: s.deps.now,
+      wallNow: s.deps.wall,
+      scheduler: s.scheduler,
+    });
+    supervisor.start();
+    await s.connect(false);
+    const session = supervisor.session(ACCOUNT)!;
+    const request = { ...SCOPE, phone: PHONE };
+    const reply = supervisor.lookup(request, session.generation, s.deps.wall() + 10_000);
+    await s.advance(5_000);
+    await expect(reply).resolves.toEqual({
+      ...request,
+      status: 'found',
+      uid: 'lookup-user',
+      globalId: null,
+    });
+    const stop = supervisor.stop();
+    child.connected = false;
+    child.emit('disconnect');
+    child.emit('exit', CHILD_EXIT.stopped);
+    await stop;
+  });
+});
+
 describe('session worker contacts (S15-15c)', () => {
   it('answers contacts_sync before the session runs with not_connected, no SDK call', async () => {
     const s = setup();

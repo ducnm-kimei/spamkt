@@ -10,7 +10,9 @@
 // raw/message entries) and over IPC to the supervisor; the final one before the writer closes.
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  phoneLookupResultSchema,
   sessionStatusSchema,
+  type PhoneLookupResult,
   type SendCommand,
   type SendResult,
   type SessionStatus,
@@ -119,6 +121,7 @@ export class SessionWorker {
     if (m.type === 'start') void this.#start(m);
     else if (m.type === 'send') this.#send(m.requestId, m.command);
     else if (m.type === 'profile_request') void this.#profile(m.requestId, m.uid);
+    else if (m.type === 'lookup_request') void this.#lookup(m);
     else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
     else if (m.type === 'group_history') void this.#groupHistory(m.requestId, m.groupId);
     else if (m.type === 'quota_ack') {
@@ -307,6 +310,29 @@ export class SessionWorker {
     await this.#post({ type: 'profile_result', ...this.#d.scope, requestId, reply }).catch(
       () => undefined,
     );
+  }
+
+  /** S11-01b: the queued `findUser`; only typed outcomes leave, never SDK error text. */
+  async #lookup(m: Extract<ipc.SupervisorMessage, { type: 'lookup_request' }>): Promise<void> {
+    const { tenantId, channelAccountId, phone, requestId, generation, notAfter } = m;
+    const request = { tenantId, channelAccountId, phone };
+    let result: PhoneLookupResult = { ...request, status: 'not_connected' };
+    try {
+      if (this.#time.wall() >= notAfter) {
+        result = { ...request, status: 'failed', reason: 'timeout' };
+      } else if (this.#phase === 'running' && this.#channel) {
+        const parsed = phoneLookupResultSchema.safeParse(
+          await this.#channel.lookup(request, notAfter),
+        );
+        result = parsed.success
+          ? parsed.data
+          : { ...request, status: 'failed', reason: 'malformed_result' };
+      }
+    } catch {
+      result = { ...request, status: 'failed', reason: 'provider_error' };
+    }
+    const reply = { type: 'lookup_result', ...this.#d.scope, requestId, generation } as const;
+    await this.#post({ ...reply, result }).catch(() => undefined);
   }
 
   async #contacts(requestId: string): Promise<void> {

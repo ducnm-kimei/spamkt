@@ -1696,6 +1696,23 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
   });
 });
 
+describe('lookup deadline (S11-01b)', () => {
+  it('drops a lookup still queued at notAfter without a quota slot or provider call', async () => {
+    const { channel, fake, advance, deps } = await setup();
+    const first = channel.send(command());
+    await advance(1);
+    const late = channel.lookup(lookupRequest(), deps.wall() + 1);
+    const inTime = channel.lookup(lookupRequest(), deps.wall() + 60_000);
+    await advance(GAP);
+    await expect(first).resolves.toMatchObject({ status: 'sent' });
+    await expect(late).resolves.toMatchObject({ status: 'failed', reason: 'timeout' });
+    await advance(GAP);
+    await expect(inTime).resolves.toMatchObject({ status: 'found' });
+    expect(fake.lookups).toBe(1);
+    expect(channel.quota().lookups).toHaveLength(1);
+  });
+});
+
 describe('profile lookups (S15-09): getUserInfo on its own lane and window', () => {
   const rejection = async (p: Promise<unknown>) => {
     const err = await p.then(

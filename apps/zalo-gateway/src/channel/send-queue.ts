@@ -93,6 +93,8 @@ export class AccountScopeError extends Error {
 
 /** `send` here is the queued one; the channel's own `send` stays inside this module. */
 export interface QueuedChannel extends MessagingChannel {
+  /** `notAfter` (epoch ms): still queued then, it fails `timeout` without a quota slot or call. */
+  lookup(request: PhoneLookupRequest, notAfter?: number): Promise<PhoneLookupResult>;
   /**
    * Rate-limited `getProfile(uid)` on the same serial lane: its own hourly window (`profiles`) and
    * lane, after lookups and before reminders; waits while a staff send is queued.
@@ -133,6 +135,8 @@ const LANE_KIND: Record<Lane, QuotaKind> = {
 /** `finish` and `refuse` settle a promise, so a second call is a no-op. */
 type Item = {
   enqueuedAt: number;
+  /** Epoch ms after which the caller no longer waits (lookups). */
+  notAfter?: number | undefined;
   call: () => unknown;
   finish: (outcome: Outcome) => void;
   refuse: (error: LookupError) => void;
@@ -342,6 +346,8 @@ export function createQueuedChannel(
     const kind = LANE_KIND[ready];
     const item = lanes.get(ready)!.shift()!;
     current = item;
+    // The caller gave up: no quota slot or provider call for an answer nobody takes.
+    if (item.notAfter !== undefined && deps.wall() >= item.notAfter) return item.finish('timeout');
     // Checked before the reservation (no slot spent on a dead session) and right before the call.
     if (closed || !connected()) return item.refuse(closed ? 'closed' : 'not_connected');
     const reserve = options.quota?.reserve;
@@ -418,7 +424,7 @@ export function createQueuedChannel(
     });
   };
 
-  const lookup = async (raw: PhoneLookupRequest): Promise<PhoneLookupResult> => {
+  const lookup = async (raw: PhoneLookupRequest, notAfter?: number): Promise<PhoneLookupResult> => {
     // Invalid phones are validation rejections, before reservation, windows or provider access.
     const request = phoneLookupRequestSchema.parse(raw);
     if ((binding || account) && !sameScope(request, (binding || account)!)) {
@@ -429,6 +435,7 @@ export function createQueuedChannel(
     ): PhoneLookupResult => ({ ...request, status: 'failed', reason });
     return new Promise<PhoneLookupResult>((resolve) => {
       enqueue('lookup', {
+        notAfter,
         call: () => inner.lookup(request),
         finish: (o) => {
           if (o === 'timeout') return resolve(failure('timeout'));
