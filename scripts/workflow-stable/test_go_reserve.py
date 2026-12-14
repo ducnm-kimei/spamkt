@@ -53,6 +53,28 @@ class Reserve(unittest.TestCase):
         with self.assertRaises(Reserved): budget.reserve({**self.meter, 'percent': 95}, 1)
         with self.assertRaises(Reserved): budget.reserve(self.meter, 1)
 
+    def test_equivalent_iso_reset_formats_preserve_charges(self):
+        budget = Budget(self.file)
+        meter = {**self.meter, 'percent': 85}
+        key = budget.reserve(meter, 4)
+        budget.finish(key, 4)
+        with self.assertRaises(Reserved):
+            budget.reserve({**meter, 'resetsAt': '2026-12-21T00:00:00.000Z'}, 4)
+
+    def test_orphaned_requests_are_not_carried_through_every_future_week(self):
+        budget = Budget(self.file)
+        budget.reserve({**self.meter, 'percent': 0}, 89)
+        with self.assertRaises(Reserved):
+            budget.reserve({**self.meter, 'percent': 0, 'resetsAt': '2026-12-28T00:00:00Z'}, 1)
+        self.assertIsInstance(budget.reserve({**self.meter, 'percent': 0,
+                             'resetsAt': '2027-01-04T00:00:00Z'}, 1), str)
+
+    def test_unrecognised_tier_pricing_is_not_treated_as_the_base_price(self):
+        model = {'limit': {'context': 1000000, 'output': 100000}, 'cost': {'text': {
+            'input': {'price': .1, 'context_tiers': [{'over': 272000, 'price': .2}]},
+            'output': {'price': .6}}}, 'go': {'monthly_usage': {'go': 100}}}
+        with self.assertRaises(ValueError): request_bound(model)
+
     def test_invalid_or_unavailable_meter_never_admits_worker(self):
         for value in [None, {}, {'percent': float('nan')}, {**self.meter, 'percent': -1}]:
             with self.assertRaises(ValueError): Budget(self.file).reserve(value, 1)
@@ -88,6 +110,16 @@ class ProxyBoundary(unittest.TestCase):
                         urlopen(request, timeout=2)
                     self.assertEqual(caught.exception.code, 429)
                     self.assertIn(b'WFC_LEADER_RESERVE', caught.exception.read())
+                    inference.assert_not_called()
+                    upstream.get = lambda path: (_ for _ in ()).throw(TimeoutError())
+                    with self.assertRaises(HTTPError) as telemetry:
+                        urlopen(request, timeout=2)
+                    self.assertEqual(telemetry.exception.code, 503)
+                    message = json.loads(telemetry.exception.read())['error']['message']
+                    import sys
+                    sys.path.insert(0, str(Path(__file__).parents[1]/'wfcoc'))
+                    from jev.availability import classify_message
+                    self.assertEqual(classify_message(503, message), ('transient', 'server_error'))
                     inference.assert_not_called()
             finally:
                 server.shutdown()

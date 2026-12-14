@@ -1,5 +1,5 @@
 """Account-wide Go worker reservations. No prompt, token or API credential is persisted."""
-from datetime import datetime
+from datetime import datetime, timezone
 import fcntl
 import json
 import math
@@ -23,11 +23,15 @@ def request_bound(model):
     """Weekly percentage upper bound, using the full context/output limits and the least generous eligible plan."""
     limits, cost = model['limit'], model['cost']
     text = cost['text']
+    if (set(cost) - {'text', 'multipliers'} or set(text) - {'input', 'output'}
+            or set(text['input']) - {'price', 'cache'} or set(text['output']) - {'price'}):
+        raise ValueError('Go pricing schema has no validated request upper bound')
     multiplier = math.prod(max(1, number(m['factor'])) for m in cost.get('multipliers', []))
     monthly = min(number(v) for v in model['go']['monthly_usage'].values())
     if not monthly:
         raise ValueError('Go model has no monthly allowance')
-    bound = (number(limits['context']) * number(text['input']['price'])
+    input_price = max([number(text['input']['price'])] + [number(v) for v in text['input'].get('cache', {}).values()])
+    bound = (number(limits['context']) * input_price
              + number(limits['output']) * number(text['output']['price'])) / 1_000_000
     return bound * multiplier / monthly * 200  # the weekly limit is half the monthly allowance
 
@@ -73,16 +77,21 @@ class Budget:
         reset = meter.get('resetsAt')
         if percent > 100 or not isinstance(reset, str) or not reset:
             raise ValueError('invalid Go weekly quota')
-        reset_at = datetime.fromisoformat(reset.replace('Z', '+00:00')).timestamp()
+        reset_date = datetime.fromisoformat(reset.replace('Z', '+00:00'))
+        if reset_date.tzinfo is None: raise ValueError('Go quota reset must include timezone')
+        reset_at = reset_date.timestamp()
+        reset = reset_date.astimezone(timezone.utc).isoformat()
         bound = number(bound)
         if not bound: raise ValueError('missing request quota bound')
         def apply(state):
-            if state.get('reset') != reset:
-                if state.get('reset') and datetime.fromisoformat(state['reset'].replace('Z', '+00:00')).timestamp() > reset_at:
+            previous = datetime.fromisoformat(state['reset'].replace('Z', '+00:00')).timestamp() if state.get('reset') else None
+            if previous != reset_at:
+                if previous is not None and previous > reset_at:
                     raise ValueError('stale Go quota window')
-                pending = state.get('pending', {})  # requests already in flight may be billed in the new week
+                carried = sum(state.get('pending', {}).values())
                 state.clear()
-                state.update(reset=reset, upper=min(100, percent + 1), spent=0, pending=pending)
+                # Charge a cross-window unfinished request once at its bound. Never retain an orphan forever.
+                state.update(reset=reset, upper=min(100, percent + 1) + carried, spent=carried, pending={})
             # The API reports integer percentages. Charge a one-point safety margin, and keep local costs
             # when usage metering lags a completed stream. Reservations for crashed streams remain charged.
             upper = max(min(100, percent + 1), state['upper'])

@@ -111,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reject(429, str(error))
         except (OSError, ValueError, KeyError, TypeError):
             if lease is None:
-                self.reject(503, 'Go quota telemetry unavailable; worker request was not sent')
+                self.reject(503, 'Go usage telemetry unavailable; worker request was not sent')
             # After admission a stream may have consumed its budget. Keep the bound when usage is missing.
         finally:
             if lease is not None:
