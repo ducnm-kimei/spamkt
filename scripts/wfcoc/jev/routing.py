@@ -14,7 +14,8 @@ def eligible(policy, role, complexity, fix_round=0):
         return {}
     result = {}
     for name, profile in policy.get("jev_profiles", {}).items():
-        if not profile.get("enabled") or profile.get("reserve_only") or profile.get("rescue_only") or role not in profile["roles"]:
+        if (not profile.get("enabled") or profile.get("reserve_only") or profile.get("fallback_only") or profile.get("rescue_only")
+                or role not in profile["roles"]):
             continue
         if role == "code" and profile["model"] == "haiku":
             continue

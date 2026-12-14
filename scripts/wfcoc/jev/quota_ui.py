@@ -82,14 +82,13 @@ def save_question(controller, case_id, record, previous=None):
         controller.store._write(current)
 
 
-def question_model(session, state, now):
+def question_model(session, state, now, policy=None):
     """The leader's form is a coordinator turn and can spend its Go reserve."""
-    import router
-    policy = router.load()
+    if policy is None:
+        import router
+        policy = router.load()
     current = session['compat']
     routes = [(current['provider'], current['model']), *map(tuple, policy['roles']['orchestrate']['fallback'])]
-    routes.extend((profile['provider'], profile['model']) for profile in policy['jev_profiles'].values()
-                  if profile.get('rescue_only') and profile.get('enabled'))
     gone = unavailable_facts(state, now, purpose='leader')
     for provider, model in dict.fromkeys(routes):
         if (((provider, model) == routes[0] or policy['providers'].get(provider) == 'opencode')
@@ -132,7 +131,8 @@ def step(controller, api=None):
         record = {'sid': sid, 'serial': serial, 'message_id': 'msg_' + identity,
                   'form': form, 'created_at': time.time()}
         # Persist before admission: a transport failure must not create another paid turn on every runner tick.
-        model = question_model(session, state, controller.clock())
+        from .quota import _dispatch_policy
+        model = question_model(session, state, controller.clock(), _dispatch_policy(controller))
         tool_ids = api('GET', '/experimental/tool/ids')
         if 'question' not in tool_ids:
             raise ValueError('the local OpenCode server does not expose the native question tool')
@@ -174,7 +174,8 @@ def step(controller, api=None):
                 raise ValueError('native quota answer is not one of the offered model options')
             current = controller.read()
             try:
-                controller.resolve_case(case['id'], 'select_model', current['revision'], {'profile': profile})
+                controller.resolve_case(case['id'], 'wait_quota' if profile == 'WAIT' else 'select_model',
+                                        current['revision'], None if profile == 'WAIT' else {'profile': profile})
             except Conflict:
                 refreshed = controller.recommend_models(case['id'])
                 if model_question(refreshed) == record['form']:

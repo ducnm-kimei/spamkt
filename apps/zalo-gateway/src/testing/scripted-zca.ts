@@ -166,6 +166,7 @@ export function scriptedSdk(stateFile: string, script: ScriptedContacts = {}): Z
         getOwnId: () => state.selfUid,
         sendMessage: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
         getUserInfo: () => Promise.reject(new Error('SCRIPTED_INBOUND_ONLY')),
+        findUser: () => Promise.reject(new Error('SCRIPTED_LOOKUP_NOT_CONFIGURED')),
         getAllFriends: async (_count, page = 1) =>
           answer('getAllFriends', script.friends?.[page - 1] ?? []),
         getAllGroups: async () =>

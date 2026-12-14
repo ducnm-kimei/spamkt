@@ -145,6 +145,15 @@ class QuotaUI(unittest.TestCase):
         self.assertEqual(quota_ui.step(self.controller, self.api)['status'], 'quota_model_choice')
         self.assertIsNotNone(self.controller.read()['case'])
 
+    def test_wait_is_a_native_option_and_preserves_the_failed_job(self):
+        self.start()
+        self.assertIn('WAIT', {o['label'] for o in self.form['questions'][0]['options']})
+        self.messages = [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant'}}]
+        self.answer = [['WAIT']]
+        result = quota_ui.step(self.controller, self.api)
+        self.assertEqual(result['status'], 'quota_model_selected')
+        self.assertEqual(self.controller.read()['jobs'][self.job['job_id']]['status'], 'waiting_quota')
+
     def test_multiple_or_unknown_answers_preserve_case(self):
         self.start()
         self.messages = [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant'}}]

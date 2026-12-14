@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import type {
   AccountScope,
   MessagingChannel,
+  PhoneLookupRequest,
+  PhoneLookupResult,
   SendCommand,
   SendResult,
   SessionStatus,
@@ -46,6 +48,19 @@ const START = Date.UTC(2026, 9, 20, 2, 0, 0);
 const tenantId = '0190a6b2-0000-7000-8000-000000000001';
 const channelAccountId = '0190a6b2-0000-7000-8000-000000000002';
 const account: AccountScope = { tenantId, channelAccountId, kind: 'zalo_personal' };
+const lookupRequest = (phone = '0912345678'): PhoneLookupRequest => ({
+  tenantId,
+  channelAccountId,
+  phone,
+});
+const foundFor = (phone = '+84912345678'): PhoneLookupResult => ({
+  tenantId,
+  channelAccountId,
+  phone,
+  status: 'found',
+  uid: `uid-${phone}`,
+  globalId: null,
+});
 
 type Priority = SendCommand['priority'];
 
@@ -154,6 +169,10 @@ class FakeChannel implements MessagingChannel {
     this.lookups++;
     this.findUserArgs.push(args);
     return this.lookupBehaviour(args[0]);
+  }
+  async lookup(request: PhoneLookupRequest): Promise<PhoneLookupResult> {
+    const uid = await this.findUser(request.phone);
+    return { ...request, status: 'found', uid, globalId: null };
   }
   getProfile(uid: string): Promise<ZaloProfile | null> {
     this.profileArgs.push(uid);
@@ -273,6 +292,119 @@ const sentFor = (c: SendCommand): SendResult => ({
 });
 
 describe('rolling limits', () => {
+  it.each(['bad', '', '0901', '+999123456789'])(
+    'validates %j before quota or provider work',
+    async (phone) => {
+      const reserve = vi.fn();
+      const { channel, fake } = await setup({ quota: { reserve } });
+      await expect(channel.lookup(lookupRequest(phone))).rejects.toThrow();
+      expect(reserve).not.toHaveBeenCalled();
+      expect(channel.quota().lookups).toEqual([]);
+      expect(fake.lookups).toBe(0);
+    },
+  );
+
+  it.each(['tenantId', 'channelAccountId'] as const)(
+    'rejects a foreign %s before reserving',
+    async (key) => {
+      const reserve = vi.fn();
+      const { channel, fake } = await setup({ quota: { reserve } });
+      await expect(channel.lookup({ ...lookupRequest(), [key]: randomUUID() })).rejects.toThrow(
+        /another account/,
+      );
+      expect(reserve).not.toHaveBeenCalled();
+      expect(fake.lookups).toBe(0);
+    },
+  );
+
+  it.each(['not_found', 'blocked', 'rate_limited', 'not_connected'] as const)(
+    'preserves %s as a typed outcome without retrying',
+    async (status) => {
+      const { channel, fake, advance } = await setup();
+      const result: PhoneLookupResult = { ...lookupRequest('+84912345678'), status };
+      fake.lookup = vi.fn(async () => result);
+      const found = channel.lookup(lookupRequest());
+      await advance(1);
+      await expect(found).resolves.toEqual(result);
+      expect(fake.lookup).toHaveBeenCalledTimes(1);
+      expect(channel.quota().lookups).toEqual([START]);
+    },
+  );
+
+  it.each([
+    { tenantId: randomUUID() },
+    { channelAccountId: randomUUID() },
+    { phone: '+16502530000' },
+    { uid: '' },
+    { status: 'garbage' },
+  ])('does not forward a malformed or mismatched provider result %j', async (override) => {
+    const { channel, fake, advance } = await setup();
+    fake.lookup = async () => ({ ...foundFor(), ...override }) as PhoneLookupResult;
+    const found = channel.lookup(lookupRequest());
+    await advance(1);
+    await expect(found).resolves.toEqual({
+      ...lookupRequest('+84912345678'),
+      status: 'failed',
+      reason: 'malformed_result',
+    });
+  });
+
+  it('reserves lookup quota before provider I/O and restores the durable reservation on restart', async () => {
+    const persisted: number[] = [];
+    const reserve = vi.fn((lists: readonly string[], at: number) => {
+      expect(lists).toEqual(['lookups']);
+      persisted.push(at);
+    });
+    const first = await setup({ quota: { reserve } });
+    const lookup = first.fake.lookup.bind(first.fake);
+    first.fake.lookup = (request) => {
+      expect(persisted).toHaveLength(first.fake.lookups + 1);
+      return lookup(request);
+    };
+    const pending = Array.from({ length: 30 }, () => first.channel.lookup(lookupRequest()));
+    await first.advance(30 * GAP);
+    expect((await Promise.all(pending)).every((r) => r.status === 'found')).toBe(true);
+    expect(persisted).toHaveLength(30);
+    await first.channel.close();
+    const restarted = await setup({
+      quota: { initial: { sends: [], bulk: [], lookups: persisted } },
+    });
+    const refused = restarted.channel.lookup(lookupRequest());
+    await restarted.advance(1);
+    await expect(refused).resolves.toMatchObject({ status: 'rate_limited' });
+    expect(restarted.fake.lookups).toBe(0);
+  });
+
+  it('maps reservation-storage failure to quota_unavailable with no provider call', async () => {
+    const reserve = () => Promise.reject(new Error('storage secret 0912345678'));
+    const { channel, fake, advance } = await setup({ quota: { reserve } });
+    const found = channel.lookup(lookupRequest());
+    await advance(1);
+    await expect(found).resolves.toEqual({
+      ...lookupRequest('+84912345678'),
+      status: 'failed',
+      reason: 'quota_unavailable',
+    });
+    expect(fake.lookups).toBe(0);
+    expect(channel.quota().lookups).toEqual([]);
+  });
+
+  it('ignores a late lookup success after timeout and keeps later lookups disconnected', async () => {
+    const { channel, fake, advance } = await setup();
+    const late = Promise.withResolvers<string>();
+    fake.lookupBehaviour = () => late.promise;
+    const found = channel.lookup(lookupRequest());
+    await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
+    await expect(found).resolves.toMatchObject({ status: 'failed', reason: 'timeout' });
+    late.resolve('late-uid');
+    await advance(1);
+    await expect(channel.lookup(lookupRequest())).resolves.toMatchObject({
+      status: 'not_connected',
+    });
+    expect(fake.lookups).toBe(1);
+    expect(channel.stalled()).toBe(true);
+  });
+
   it('holds the 21st send of a re-imposed hour ceiling until the first slot expires', async () => {
     const limits = { sendsPerHour: 20, maxWaitMs: 2 * HOUR };
     const { channel, fake, advance } = await setup({ limits });
@@ -310,17 +442,17 @@ describe('rolling limits', () => {
 
   it('allows 30 lookups an hour, rejects the 31st, and the lookup cannot send', async () => {
     const { channel, fake, advance } = await setup();
-    const found = Array.from({ length: 31 }, (_, i) => channel.lookup(`09${i}`));
+    const found = Array.from({ length: 31 }, () => channel.lookup(lookupRequest()));
     const all = Promise.allSettled(found);
     await advance(HOUR / 2);
     const settled = await all;
     expect(fake.lookups).toBe(30);
-    expect(settled[0]).toEqual({ status: 'fulfilled', value: 'uid-090' });
+    expect(settled[0]).toEqual({ status: 'fulfilled', value: foundFor() });
     const last = settled[30];
-    expect(last?.status === 'rejected' && last.reason).toBeInstanceOf(LookupRejectedError);
-    expect(last?.status === 'rejected' && (last.reason as LookupRejectedError).code).toBe(
-      'rate_limited',
-    );
+    expect(last).toEqual({
+      status: 'fulfilled',
+      value: { ...lookupRequest('+84912345678'), status: 'rate_limited' },
+    });
   });
 
   it('gives a lookup only findUser(phone): no task, no channel, no send', async () => {
@@ -330,16 +462,16 @@ describe('rolling limits', () => {
       void channel.lookup((c: MessagingChannel) => c.send(command()));
     };
     expect(typeOnly).toBeTypeOf('function');
-    const found = channel.lookup('0901');
+    const found = channel.lookup(lookupRequest());
     await advance(1);
-    await expect(found).resolves.toBe('uid-0901');
-    expect(fake.findUserArgs).toEqual([['0901']]);
+    await expect(found).resolves.toEqual(foundFor());
+    expect(fake.findUserArgs).toEqual([['+84912345678']]);
     expect(fake.sendStarts).toHaveLength(0);
   });
 
   it('shares the gap between lookups and sends', async () => {
     const { channel, fake, advance } = await setup();
-    const look = channel.lookup('0901');
+    const look = channel.lookup(lookupRequest());
     const sent = channel.send(command());
     await advance(GAP - 1);
     expect(fake.sendStarts).toHaveLength(0);
@@ -469,7 +601,9 @@ describe('failures are never retried here', () => {
     expect(channel.stalled()).toBe(true);
     expect(onStall).toHaveBeenCalledTimes(1);
     await expect(channel.send(command())).resolves.toMatchObject({ error: 'not_connected' });
-    await expect(channel.lookup('0901')).rejects.toMatchObject({ code: 'stalled' });
+    await expect(channel.lookup(lookupRequest())).resolves.toMatchObject({
+      status: 'not_connected',
+    });
     await advance(10 * 60_000);
     expect(fake.sendStarts).toHaveLength(1);
     expect(fake.lookups).toBe(0);
@@ -489,8 +623,8 @@ describe('failures are never retried here', () => {
     const onStall = vi.fn();
     const { channel, fake, advance } = await setup({ onStall });
     fake.lookupBehaviour = () => new Promise<string>(() => undefined);
-    const found = channel.lookup('0901');
-    const rejected = expect(found).rejects.toMatchObject({ code: 'timeout' });
+    const found = channel.lookup(lookupRequest());
+    const rejected = expect(found).resolves.toMatchObject({ status: 'failed', reason: 'timeout' });
     const sent = channel.send(command());
     await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
     await rejected;
@@ -553,7 +687,9 @@ describe('guards', () => {
       error: 'not_connected',
       retryable: true,
     });
-    await expect(channel.lookup('0901')).rejects.toMatchObject({ code: 'not_connected' });
+    await expect(channel.lookup(lookupRequest())).resolves.toMatchObject({
+      status: 'not_connected',
+    });
     fake.startBehaviour = () => Promise.resolve();
     await channel.start(account);
     await expect(channel.send(other)).rejects.toThrow(/another account/);
@@ -615,11 +751,11 @@ describe('guards', () => {
     let release!: () => void;
     const reserve = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
     const { channel, fake, advance } = await setup({ quota: { reserve } });
-    const found = channel.lookup('0901').catch((e: unknown) => e);
+    const found = channel.lookup(lookupRequest());
     await advance(1);
     channel.close();
     release();
-    expect(await found).toMatchObject({ code: 'closed' });
+    expect(await found).toMatchObject({ status: 'not_connected' });
     expect(fake.lookups).toBe(0);
   });
 
@@ -627,14 +763,13 @@ describe('guards', () => {
     const { channel, fake, advance } = await setup();
     const first = channel.send(command());
     const waiting = channel.send(command());
-    const look = channel.lookup('0901').catch((e: unknown) => e);
+    const look = channel.lookup(lookupRequest());
     await advance(1);
     channel.close();
     await expect(first).resolves.toMatchObject({ status: 'sent' });
     await expect(waiting).resolves.toMatchObject({ error: 'not_connected', retryable: true });
     const closed = await look;
-    expect(closed).toBeInstanceOf(LookupRejectedError);
-    expect(closed).toMatchObject({ code: 'closed' });
+    expect(closed).toMatchObject({ status: 'not_connected' });
     await expect(channel.send(command())).resolves.toMatchObject({ error: 'not_connected' });
     await advance(HOUR);
     expect(fake.sendStarts).toHaveLength(1);
@@ -704,14 +839,14 @@ describe('restored snapshots and mixed kinds', () => {
     const { channel, fake, advance } = await setup({
       quota: { initial: { sends: [], bulk: [], lookups } },
     });
-    const found = channel.lookup('0901');
+    const found = channel.lookup(lookupRequest());
     const sent = channel.send(command());
     await advance(1);
     await expect(sent).resolves.toMatchObject({ status: 'sent' });
     expect(starts(fake)).toEqual([0]);
     expect(fake.lookups).toBe(0);
     await advance(30_000);
-    await expect(found).resolves.toBe('uid-0901');
+    await expect(found).resolves.toEqual(foundFor());
   });
 });
 
@@ -742,14 +877,14 @@ describe('review round 2: exception safety, scope and result checks', () => {
     const reserve = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
     const { channel, fake, advance } = await setup({ quota: { reserve } });
     const sent = channel.send(command());
-    const found = channel.lookup('0901').catch((e: unknown) => e);
+    const found = channel.lookup(lookupRequest());
     await advance(1);
     fake.connected = false;
     release();
     await expect(sent).resolves.toMatchObject({ error: 'not_connected', retryable: true });
     await advance(1);
     release();
-    expect(await found).toMatchObject({ code: 'not_connected' });
+    expect(await found).toMatchObject({ status: 'not_connected' });
     expect(fake.sendStarts).toHaveLength(0);
     expect(fake.lookups).toBe(0);
     expect(channel.quota()).toEqual({ sends: [], bulk: [], lookups: [], profiles: [] });
@@ -918,7 +1053,7 @@ describe("owner's fix round (20/10)", () => {
   describe('lookups have their own lane after staff sends (3a)', () => {
     it('never pushes a staff reply back behind a burst of lookups', async () => {
       const { channel, fake, advance } = await setup();
-      const found = Array.from({ length: 8 }, (_, i) => channel.lookup(`090${i}`));
+      const found = Array.from({ length: 8 }, () => channel.lookup(lookupRequest()));
       const reply = channel.send(command('manual', 'reply'));
       await advance(GAP);
       // Only the lookup already running went first; the reply took the next gap.
@@ -938,14 +1073,14 @@ describe("owner's fix round (20/10)", () => {
         limits: { sendsPerHour: 20 },
       });
       const reply = channel.send(command('manual', 'reply'));
-      const found = channel.lookup('0901');
+      const found = channel.lookup(lookupRequest());
       await advance(2_999);
       expect(fake.lookups).toBe(0);
       await advance(1);
       await expect(reply).resolves.toMatchObject({ status: 'sent' });
       expect(starts(fake)).toEqual([3_000]);
       await advance(5_000);
-      await expect(found).resolves.toBe('uid-0901');
+      await expect(found).resolves.toEqual(foundFor());
     });
 
     it('still goes ahead of reminder and campaign sends', async () => {
@@ -954,9 +1089,9 @@ describe("owner's fix round (20/10)", () => {
         channel.send(command('campaign', 'c0')),
         channel.send(command('campaign', 'c1')),
       ];
-      const found = channel.lookup('0901');
+      const found = channel.lookup(lookupRequest());
       await advance(GAP);
-      await expect(found).resolves.toBe('uid-0901');
+      await expect(found).resolves.toEqual(foundFor());
       expect(text(fake)).toEqual(['c0']);
       await advance(HOUR);
       await Promise.all(sent);
@@ -964,17 +1099,19 @@ describe("owner's fix round (20/10)", () => {
     });
   });
 
-  it('rejects a failed lookup with a code-only error, never the SDK error (invariant 7)', async () => {
+  it('returns a sanitized failed lookup, never the SDK error (invariant 7)', async () => {
     const { channel, fake, advance } = await setup();
     fake.lookupBehaviour = (phone) => Promise.reject(new Error(`no user for ${phone}`));
-    const found = channel.lookup('0912345678').catch((e: unknown) => e);
+    const found = channel.lookup(lookupRequest());
     await advance(1);
     const error = await found;
-    expect(error).toBeInstanceOf(LookupRejectedError);
-    expect(error).toMatchObject({ code: 'failed' });
-    expect(JSON.stringify(error)).not.toContain('0912345678');
-    expect(String(error)).not.toContain('0912345678');
-    expect((error as Error).cause).toBeUndefined();
+    expect(error).toEqual({
+      ...lookupRequest('+84912345678'),
+      status: 'failed',
+      reason: 'provider_error',
+    });
+    expect(error).not.toHaveProperty('cause');
+    expect(error).not.toHaveProperty('message');
   });
 
   it('settles a send retryable when the reservation hangs, and keeps the lane running', async () => {
@@ -982,13 +1119,13 @@ describe("owner's fix round (20/10)", () => {
     const reserve = vi.fn(() => (hang ? new Promise<void>(() => undefined) : undefined));
     const { channel, fake, advance } = await setup({ quota: { reserve } });
     const first = channel.send(command());
-    const found = channel.lookup('0901').catch((e: unknown) => e);
+    const found = channel.lookup(lookupRequest());
     await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
     await expect(first).resolves.toMatchObject({ error: 'temporary', retryable: true });
     expect(channel.stalled()).toBe(false);
     hang = false;
     await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
-    expect(await found).toMatchObject({ code: 'quota_unavailable' });
+    expect(await found).toMatchObject({ status: 'failed', reason: 'quota_unavailable' });
     const next = channel.send(command());
     await advance(1);
     await expect(next).resolves.toMatchObject({ status: 'sent' });
@@ -1074,11 +1211,11 @@ describe("owner's fix round (20/10)", () => {
     const timeout = DEFAULT_SEND_LIMITS.sendTimeoutMs;
     expect(release).toHaveBeenLastCalledWith(['sends'], START + timeout);
     fake.connected = true;
-    const found = channel.lookup('0901').catch((e: unknown) => e);
+    const found = channel.lookup(lookupRequest());
     await advance(1);
     channel.close();
     finish();
-    expect(await found).toMatchObject({ code: 'closed' });
+    expect(await found).toMatchObject({ status: 'not_connected' });
     await advance(1);
     expect(release).toHaveBeenLastCalledWith(['lookups'], START + 1 + timeout);
     expect(release).toHaveBeenCalledTimes(2);
@@ -1157,10 +1294,10 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
       const { channel, fake, advance } = await setup();
       // More campaign sends than fit, one gap apart, into maxWaitMs.
       const bulk = Array.from({ length: 40 }, (_, i) => channel.send(command('campaign', `c${i}`)));
-      const found = channel.lookup('0901').catch((e: unknown) => e);
+      const found = channel.lookup(lookupRequest());
       await advance(HOUR);
       const results = await Promise.all(bulk);
-      expect(await found).toBe('uid-0901');
+      expect(await found).toEqual(foundFor());
       expect(results.at(-1)).toMatchObject({ error: 'rate_limited', retryable: true });
       expect(starts(fake).at(-1)).toBeLessThanOrEqual(DEFAULT_SEND_LIMITS.maxWaitMs);
     });
@@ -1238,7 +1375,7 @@ describe("owner's final fix round 3(a)/5(a) (20/10)", () => {
       channel.send(command('reminder')),
       channel.send(command('manual')),
     ];
-    const found = channel.lookup('0901');
+    const found = channel.lookup(lookupRequest());
     await advance(HOUR);
     await Promise.all([...sent, found]);
     expect(reserve.mock.calls.map(([lists]) => lists as unknown)).toEqual([
@@ -1335,19 +1472,23 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
   it('passes its results through, serially and spaced, and maps its failures unchanged', async () => {
     const time = fakeTime();
     class LookupFake extends SharedFakeChannel {
-      findUser = (phone: string) => Promise.resolve(`uid-${phone}`);
       getProfile = () => Promise.resolve(null);
     }
     const shared = new LookupFake({ echo: 'none' });
     const channel = createQueuedChannel(() => shared, time.deps);
     await channel.start(account);
     shared.failNextSend('blocked');
-    const sent = [channel.send(command()), channel.send(command()), channel.lookup('0901')];
+    shared.lookupNext(foundFor());
+    const sent = [
+      channel.send(command()),
+      channel.send(command()),
+      channel.lookup(lookupRequest()),
+    ];
     await time.advance(HOUR);
     const [blocked, ok, found] = await Promise.all(sent);
     expect(blocked).toMatchObject({ status: 'failed', error: 'blocked', retryable: false });
     expect(ok).toMatchObject({ status: 'sent', externalEventId: 'fake-msg-1' });
-    expect(found).toBe('uid-0901');
+    expect(found).toEqual(foundFor());
     expect(shared.sent).toHaveLength(2);
     // A16: no send window, so the snapshot keeps the newest send only.
     expect(channel.quota().sends).toEqual([START + DEFAULT_SEND_LIMITS.minGapMs]);
@@ -1421,7 +1562,9 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
         error: 'not_connected',
         retryable: true,
       });
-      await expect(channel.lookup('0901')).rejects.toMatchObject({ code: 'closed' });
+      await expect(channel.lookup(lookupRequest())).resolves.toMatchObject({
+        status: 'not_connected',
+      });
       expect(fake.sendStarts).toHaveLength(0);
     });
 
@@ -1455,15 +1598,20 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
       let fail!: () => void;
       fake.lookupBehaviour = () =>
         new Promise<string>((_, reject) => (fail = () => reject(new Error('late'))));
-      const found = channel.lookup('0901');
-      const rejected = expect(found).rejects.toMatchObject({ code: 'timeout' });
+      const found = channel.lookup(lookupRequest());
+      const rejected = expect(found).resolves.toMatchObject({
+        status: 'failed',
+        reason: 'timeout',
+      });
       await advance(DEFAULT_SEND_LIMITS.sendTimeoutMs);
       await rejected;
       fail();
       await advance(HOUR);
       expect(channel.stalled()).toBe(true);
       const results = [channel.send(command('manual')), channel.send(command('campaign'))];
-      await expect(channel.lookup('0902')).rejects.toMatchObject({ code: 'stalled' });
+      await expect(channel.lookup(lookupRequest())).resolves.toMatchObject({
+        status: 'not_connected',
+      });
       await advance(HOUR);
       await expect(Promise.all(results)).resolves.toMatchObject([
         { error: 'not_connected', retryable: true },
@@ -1498,7 +1646,7 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
     deps.sleep = (ms, signal) =>
       ms === DEFAULT_SEND_LIMITS.sendTimeoutMs ? sleep(ms, signal) : sleep(ms);
     // One queued lookup makes the pump sleep those 50 s on a sleep a wake cannot cut short.
-    const late = channel.lookup('0901');
+    const late = channel.lookup(lookupRequest());
     await advance(1);
     expect(fake.lookups).toBe(0);
     const staff = channel.send(command('manual', 'staff'));
@@ -1507,7 +1655,7 @@ describe('S0-10g2: startup and provider stalls are terminally safe (#66)', () =>
     expect(texts(fake)).toEqual(['staff']);
     expect(fake.lookups).toBe(0);
     await advance(60_000);
-    await expect(late).resolves.toBe('uid-0901');
+    await expect(late).resolves.toEqual(foundFor());
     expect(fake.lookups).toBe(1);
   });
 
@@ -1604,10 +1752,14 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     };
     const first = channel.send(command());
     await advance(1);
-    const rest = [channel.send(command('reminder')), channel.profile('u1'), channel.lookup('0901')];
+    const rest = [
+      channel.send(command('reminder')),
+      channel.profile('u1'),
+      channel.lookup(lookupRequest()),
+    ];
     await advance(4 * GAP);
     await Promise.all([first, ...rest]);
-    expect(order).toEqual(['send:manual', 'lookup:0901', 'profile:u1', 'send:reminder']);
+    expect(order).toEqual(['send:manual', 'lookup:+84912345678', 'profile:u1', 'send:reminder']);
   });
 
   it('allows 20 an hour and refuses the 21st rate_limited without calling the SDK', async () => {
@@ -1633,9 +1785,9 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
       quota: { initial: { sends: [], bulk: [], lookups: [], profiles } },
     });
     const refused = rejection(channel.profile('u1'));
-    const found = channel.lookup('0901');
+    const found = channel.lookup(lookupRequest());
     await advance(GAP);
-    await expect(found).resolves.toBe('uid-0901');
+    await expect(found).resolves.toEqual(foundFor());
     expect((await refused).code).toBe('rate_limited');
     expect(fake.profileArgs).toEqual([]);
   });

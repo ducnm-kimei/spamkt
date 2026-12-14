@@ -167,8 +167,27 @@ check "orch_quota_switch: the leader runs on Claude until the hold ends, the Ope
   '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ] && [ "$IMPL" = opencode ]'
 ORCH=opencode; orch_refresh
 check "a new session before the hold ends still starts on Claude (leader opens already out of quota: no wasted start)" '[ "$ORCH" = claude ]'
+printf '%s\n' '{"type":"assistant","timestamp":"2026-12-14T12:00:00Z","message":{"model":"claude-sonnet","content":[{"type":"text","text":"You have hit your usage limit; resets 8pm"}]}}' > "$T/claude.jsonl"
+check "Claude model prose is not a quota signal" '! claude_quota_seen "$T/claude.jsonl" 0'
+printf '%s\n' '{"type":"assistant","timestamp":"2026-12-14T12:00:01Z","isApiErrorMessage":true,"error":"rate_limit","message":{"model":"<synthetic>","content":[{"type":"text","text":"You have hit your weekly usage limit; resets 8pm"}]}}' >> "$T/claude.jsonl"
+check "only a current native Claude quota error unlocks the next route" \
+  'claude_quota_seen "$T/claude.jsonl" 0 && ! claude_quota_seen "$T/claude.jsonl" 9999999999'
+check "when Go and Claude are limited, the leader tries OpenAI before Xingchi" \
+  'orch_quota_final "$(( $(date +%s) + 1800 ))" && orch_refresh && [ "$ORCH" = opencode ] && [ "$(oc_orch_route)" = "openai gpt-6.1-sol" ]'
+cp "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go.quota"
+cp "$LEADER_CLAUDE_FILE" "$T/hold/openai"
+check "a generic OpenAI hold does not qualify the final backup" '! oc_orch_route'
+cp "$T/hold/openai" "$T/hold/openai.quota"
+check "the leader uses Xingchi after all earlier routes are exhausted" '[ "$(oc_orch_route)" = "xingchi gpt-6.1-sol" ]'
+cp "$T/hold/openai" "$T/hold/xingchi"
+check "restart with every route held cannot select the exhausted final backup" 'orch_refresh && ! oc_orch_route'
+rm -f "$T/hold/openai" "$T/hold/openai.quota" "$T/hold/opencode-go.quota" "$T/hold/xingchi"
+echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_QUOTA_FILE"; orch_refresh
+check "if Claude resets first, the leader returns to Claude while primary OpenCode is held" '[ "$ORCH" = claude ]'
+orch_quota_final "$(( $(date +%s) + 1800 ))"
 echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; ORCH=claude; orch_refresh
 check "after the hold the leader goes back to OpenCode and the marker is dropped" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
+rm -f "$LEADER_CLAUDE_QUOTA_FILE"
 echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; ORCH=opencode; orch_refresh
 check "provider already held (a phase hit the quota first): the leader opens on Claude without trying OpenCode" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; ORCH=opencode; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh

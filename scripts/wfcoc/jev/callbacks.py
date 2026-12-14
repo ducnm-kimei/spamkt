@@ -266,6 +266,10 @@ class Runner:
             native = wake(self.root, self.directory, wait)
             if native.get('outcome') == 'succeeded':
                 apply_directive(self.root, self.directory, native)
+            elif native.get('status') == 'native_route_changed':
+                detail = 'A staged coordinator wake lost quota eligibility before starting. Resolve the task case with the current routes.'
+                return {'ownership': 'controller', 'status': 'native_route_changed', 'native': native,
+                        'attention': {'id': 'native-route:' + native['wake_id'], 'detail': detail}}
             elif native.get('status') == 'completed' and native.get('outcome') not in TURN_OK:
                 halt_failed_wake(self.root, self.directory, native)   # terminal: escalate, never the same wake again
                 return self._halted(controller)

@@ -88,14 +88,15 @@ class ModelEngine(unittest.TestCase):
         self.assertEqual(len(failures), 1, "failed/unknown-usage API attempts must remain visible")
         self.assertEqual(json.loads(failures[0].read_text())["failure_class"], "unavailable")
 
-    def test_compulsory_opus_and_review_never_ask_for_a_cheaper_model(self):
+    def test_compulsory_opus_and_review_uses_policy_chain_without_jev(self):
         self.configure("active")
         result = resolve_run(self.policy, {**self.opts, "fix_round": "2"}, self.client)
         self.assertEqual(result["model"], "opus")
-        # Owner decision 14/12/2026 (#1875): R3 review runs Sonnet, with Opus behind it; never a cheaper model.
+        # Owner decision 14/12/2026: R3 review runs Sonnet with Opus, then SOL, then GLM behind it.
         result = resolve_run(self.policy, {**self.opts, "role": "review", "risk": "R3"}, self.client)
         self.assertEqual(result["model"], "sonnet")
-        self.assertEqual([(f["provider"], f["model"]) for f in result["fallback"]], [("claude", "opus")])
+        self.assertEqual([(f["provider"], f["model"]) for f in result["fallback"]],
+                         [("claude", "opus"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
         self.assertEqual(self.calls, [])
 
     def test_plan_mode_reuses_existing_assessment_but_never_spends_to_create_one(self):

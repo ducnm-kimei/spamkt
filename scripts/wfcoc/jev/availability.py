@@ -273,6 +273,7 @@ def apply(result, directory, now, ordinary=None):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("fallback-deadline")
     c = sub.add_parser("classify")
     c.add_argument("--backend", choices=("claude", "opencode", "codex"), required=True)
     c.add_argument("--rc", type=int, required=True)
@@ -287,6 +288,12 @@ def main(argv=None):
     for key in ("never-downgrade", "pinned", "blocked", "reconcile"):
         r.add_argument("--" + key, choices=("0", "1"), default="0")
     args = p.parse_args(argv)
+    if args.command == "fallback-deadline":
+        result = json.load(sys.stdin)
+        deadlines = [result.get("last_resort_until", time.time() + HOLD_S)]
+        deadlines.extend(item["expires_at"] for item in (result.get("availability") or {}).get("skipped", []))
+        print(int(min(deadlines)))
+        return 0
     if args.command == "classify":
         got = classify_attempt(args.backend, args.rc, args.stdout_file, args.failure_file)
         print(got["failure_class"], got["reason"] or "-", got["http_status"] if got["http_status"] is not None else "-")

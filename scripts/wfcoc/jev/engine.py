@@ -40,12 +40,14 @@ def resolve_run(policy, opts, client_factory=None, clock=None):
     result = None
     if directory and job_id and settings(directory)['mode'] == 'active':
         from .quota import selected
-        route = selected(policy, directory, job_id, opts['role'])
+        route = selected(policy, directory, job_id, opts['role'], now=(clock or time.time)())
         if route:
             result = router.resolve(policy, opts, jev_mode='off')
             result.update(router.descriptor(policy, route['provider'], route['model'],
                           router.budget_complexity(opts['role'], opts), int(opts.get('fix_round') or 0)))
             result.update(fallback=[], leader_selected=True)
+            if 'last_resort_until' in route:
+                result['last_resort_until'] = route['last_resort_until']
     if result is None:
         result = _resolve_run(policy, opts, client_factory, clock)
     if not directory or settings(directory)['mode'] == 'off':

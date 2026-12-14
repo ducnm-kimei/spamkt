@@ -22,6 +22,7 @@
 //   the login info: secrets stay inside the process and pass only through validated IPC, never logged.
 //   Errors and every other event carry stable codes only (no SDK text or payload; invariant 7).
 import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zca-js';
+import { z } from 'zod';
 import { externalIdSchema, type SendCommand } from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
 import type { SentIds } from './origin.js';
@@ -56,6 +57,8 @@ export interface ZcaApi {
   ): Promise<{ message: { msgId: number | string } | null }>;
   /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
   getUserInfo(userId: string): Promise<unknown>;
+  /** Pinned 2.2.0: Promise<UserBasic>, runtime checked here before projecting uid/globalId. */
+  findUser(phoneNumber: string): Promise<unknown>;
   getAllFriends(count?: number, page?: number): Promise<unknown>;
   getAllGroups(): Promise<unknown>;
   getGroupInfo(groupId: string | string[]): Promise<unknown>;
@@ -71,6 +74,19 @@ export interface ZcaClient {
   loginQR(options: { language: string }, callback: (event: QrEvent) => unknown): Promise<ZcaApi>;
 }
 export type ZcaSdkFactory = (options: typeof SDK_OPTIONS) => ZcaClient;
+
+// UserBasic fields from the commissioned offline 2.2.0 evidence (S11-01 B1).
+const lookupIdentitySchema = z.object({
+  uid: z.string().trim().min(1).max(128),
+  globalId: z.preprocess(
+    (value) => (value == null || (typeof value === 'string' && value.trim() === '') ? null : value),
+    z.string().trim().min(1).max(128).nullable(),
+  ),
+});
+type PortLookupResult =
+  | ({ status: 'found' } & z.infer<typeof lookupIdentitySchema>)
+  | { status: 'not_connected' }
+  | { status: 'failed'; reason: 'provider_error' | 'malformed_result' };
 
 /** The real SDK. zca-js's typed EventEmitter is narrower than ZcaListener's string events. */
 export const zcaSdk: ZcaSdkFactory = (options) => new Zalo(options) as unknown as ZcaClient;
@@ -285,6 +301,20 @@ export class ZcaPort {
       return await api.getUserInfo(uid);
     } catch {
       throw new ZcaPortError('profile_failed');
+    }
+  }
+
+  /** Called only from the queued adapter; no provider-code semantics have been established. */
+  async findUser(digits: string): Promise<PortLookupResult> {
+    if (!this.#open || this.#stopped || !this.#api) return { status: 'not_connected' };
+    try {
+      const parsed = lookupIdentitySchema.safeParse(await this.#api.findUser(digits));
+      return parsed.success
+        ? { status: 'found', ...parsed.data }
+        : { status: 'failed', reason: 'malformed_result' };
+    } catch {
+      // Allowlist deliberately empty, including 216. Never forward SDK error text or objects.
+      return { status: 'failed', reason: 'provider_error' };
     }
   }
 

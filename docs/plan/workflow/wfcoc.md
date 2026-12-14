@@ -26,7 +26,7 @@ Vì phiên OpenCode không gọi trực tiếp được agent Claude, các vai C
 | Code logic high | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
 | Code vòng sửa ≥ 2 | `claude/opus` | — | ✔ |
 | Review R0–R2 | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
-| Review R3 | `claude/sonnet` | `claude/opus` | |
+| Review R3 | `claude/sonnet` | `claude/opus`, rồi `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
 | Reviewer ghim tenant/zalo/security | `claude/opus` | — | ✔ |
 
 Quy tắc phụ:
@@ -58,7 +58,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 2. Leader xử lý sự kiện `leader-tick` như `workflow-stable`; khi mở một task:
    - **Brainstorm/plan:** leader viết prompt rồi gọi `dispatch.sh brainstorm|plan --prompt-file … --artifacts .cook2/<sprint>/<task>`. Router chọn Sonnet/Opus/GLM; model ghi file ra `.wfcoc/out-*` (Claude cũng vậy cho đồng nhất), dispatch chép vào `.cook2`. Leader đọc file thật.
    - **Code:** leader gọi `phase-wfcoc.sh <task> <code> <branch>`. Router chọn DeepSeek/Sonnet/Opus theo độ phức tạp + vùng + vòng sửa và chạy `phase.sh` với env tương ứng.
-   - **Review:** leader gọi `dispatch.sh review --risk R… --prompt-file …`; R0–R3 Sonnet (R3 dự phòng Opus). Reviewer ghim chạy `dispatch.sh review_pinned`, luôn Opus, ngữ cảnh riêng.
+   - **Review:** leader gọi `dispatch.sh review --risk R… --prompt-file …`; R0–R3 Sonnet (R3: Opus, rồi SOL, rồi GLM). Reviewer ghim chạy `dispatch.sh review_pinned`, luôn Opus, ngữ cảnh riêng.
 3. Cổng task/cổng sprint, `finish.sh`/`merge-pr.sh`, `COOK_RESULT`, handoff, ngân sách 100 lượt OpenCode: **không đổi**.
 
 ## 5. Chuyển provider / hết hạn mức

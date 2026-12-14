@@ -170,6 +170,7 @@ function setup(
     getOwnId: vi.fn(() => 'adapter-self'),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({ uid: CUSTOMER, globalId: 'G-customer' })),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
@@ -237,6 +238,90 @@ function setup(
 }
 
 let unhandled: unknown[] = [];
+describe('queued phone lookup over the pinned SDK boundary', () => {
+  const request = { tenantId: TENANT, channelAccountId: ACCOUNT, phone: '0912345678' };
+  it.each([
+    [{ uid: CUSTOMER, globalId: 'G-customer', display_name: SECRET_TEXT }, 'G-customer'],
+    [{ uid: CUSTOMER }, null],
+    [{ uid: CUSTOMER, globalId: '' }, null],
+    [{ uid: CUSTOMER, globalId: null }, null],
+  ])('returns only the bound identity from %j', async (raw, globalId) => {
+    const s = setup();
+    await s.connect();
+    s.api.findUser.mockResolvedValue(raw);
+    await expect(s.channel.lookup(request)).resolves.toEqual({
+      ...request,
+      phone: '+84912345678',
+      status: 'found',
+      uid: CUSTOMER,
+      globalId,
+    });
+    expect(s.api.findUser).toHaveBeenCalledWith('84912345678');
+    await s.channel.close();
+  });
+
+  it.each([
+    null,
+    {},
+    { uid: '' },
+    { uid: ' ' },
+    { uid: 7 },
+    { userId: CUSTOMER },
+    { uid: CUSTOMER, globalId: {} },
+  ])('rejects malformed SDK success %j', async (raw) => {
+    const s = setup();
+    await s.connect();
+    s.api.findUser.mockResolvedValue(raw);
+    await expect(s.channel.lookup(request)).resolves.toEqual({
+      ...request,
+      phone: '+84912345678',
+      status: 'failed',
+      reason: 'malformed_result',
+    });
+    await s.channel.close();
+  });
+
+  it.each([216, 429, 999, null])(
+    'does not infer semantics from provider code %j or text',
+    async (code) => {
+      const s = setup();
+      await s.connect();
+      s.api.findUser.mockRejectedValue(
+        Object.assign(new Error(`blocked not found ${SECRET_TEXT}`), { code }),
+      );
+      await expect(s.channel.lookup(request)).resolves.toEqual({
+        ...request,
+        phone: '+84912345678',
+        status: 'failed',
+        reason: 'provider_error',
+      });
+      expect(s.api.findUser).toHaveBeenCalledTimes(1);
+      expect(s.errors).toEqual([]);
+      await s.channel.close();
+    },
+  );
+
+  it('strips only plus for a non-VN number and refuses invalid input before quota or SDK', async () => {
+    const s = setup();
+    await s.connect();
+    await expect(s.channel.lookup({ ...request, phone: 'invalid' })).rejects.toThrow();
+    expect(s.channel.quota().lookups).toEqual([]);
+    expect(s.api.findUser).not.toHaveBeenCalled();
+    await expect(s.channel.lookup({ ...request, phone: '+16502530000' })).resolves.toMatchObject({
+      status: 'found',
+      phone: '+16502530000',
+    });
+    expect(s.api.findUser).toHaveBeenCalledWith('16502530000');
+    await s.channel.close();
+  });
+
+  it('returns not_connected without SDK work on a disconnected session', async () => {
+    const s = setup();
+    await expect(s.channel.lookup(request)).resolves.toMatchObject({ status: 'not_connected' });
+    expect(s.api.findUser).not.toHaveBeenCalled();
+    await s.channel.close();
+  });
+});
 const onUnhandled = (err: unknown) => unhandled.push(err);
 beforeEach(() => {
   unhandled = [];

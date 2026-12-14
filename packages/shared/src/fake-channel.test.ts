@@ -6,6 +6,7 @@ import type {
   InboundEvent,
   InboundMessage,
   MessagingChannel,
+  PhoneLookupResult,
   SendCommand,
   SessionState,
 } from '@spamkt/shared';
@@ -31,6 +32,54 @@ const scopeA: AccountScope = {
   kind: 'zalo_personal',
 };
 const scopeB: AccountScope = { ...scopeA, channelAccountId: ACCOUNT_B };
+
+describe('FakeChannel phone lookup', () => {
+  const request = { tenantId: TENANT, channelAccountId: ACCOUNT_A, phone: '0912345678' };
+  const binding = { ...request, phone: '+84912345678' };
+  const outcomes: PhoneLookupResult[] = [
+    { ...binding, status: 'found', uid: 'u1', globalId: 'g1' },
+    { ...binding, status: 'found', uid: 'u1', globalId: null },
+    { ...binding, status: 'not_found' },
+    { ...binding, status: 'blocked' },
+    { ...binding, status: 'rate_limited' },
+    { ...binding, status: 'not_connected' },
+    { ...binding, status: 'failed', reason: 'provider_error' },
+    { ...binding, status: 'failed', reason: 'malformed_result' },
+    { ...binding, status: 'failed', reason: 'quota_unavailable' },
+    { ...binding, status: 'failed', reason: 'timeout' },
+  ];
+  it.each(outcomes)('produces the complete tuple for $status', async (result) => {
+    const { channel } = await started();
+    channel.lookupNext(result);
+    await expect(channel.lookup(request)).resolves.toEqual(result);
+    expect(channel.lookedUp).toEqual([binding]);
+  });
+
+  it('validates before consuming a fixture and rejects foreign scope or phone bindings', async () => {
+    const { channel } = await started();
+    channel.lookupNext(outcomes[0]!);
+    await expect(channel.lookup({ ...request, phone: 'bad' })).rejects.toThrow();
+    await expect(channel.lookup({ ...request, tenantId: OTHER_TENANT })).rejects.toThrow();
+    expect(channel.lookedUp).toEqual([]);
+    await expect(channel.lookup(request)).resolves.toEqual(outcomes[0]);
+    channel.lookupNext({
+      ...binding,
+      status: 'found',
+      uid: 'u2',
+      globalId: null,
+      phone: '+16502530000',
+    });
+    await expect(channel.lookup(request)).rejects.toThrow(/binding/);
+  });
+
+  it('returns not_connected before start and after stop', async () => {
+    const channel = new FakeChannel();
+    await expect(channel.lookup(request)).resolves.toEqual({ ...binding, status: 'not_connected' });
+    await channel.start(scopeA);
+    await channel.stop();
+    await expect(channel.lookup(request)).resolves.toEqual({ ...binding, status: 'not_connected' });
+  });
+});
 
 type Common = Omit<InboundMessage, 'direction' | 'origin' | 'externalMessageId'>;
 

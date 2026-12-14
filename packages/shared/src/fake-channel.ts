@@ -10,6 +10,8 @@ import {
   inboundMessageSchema,
   mediaDownloadOptionsSchema,
   mediaRefSchema,
+  phoneLookupRequestSchema,
+  phoneLookupResultSchema,
   sendCommandSchema,
   sendResultSchema,
   sessionStateSchema,
@@ -23,6 +25,8 @@ import {
   type MediaDownloadOptions,
   type MediaRef,
   type MessagingChannel,
+  type PhoneLookupRequest,
+  type PhoneLookupResult,
   type SendCommand,
   type SendErrorCode,
   type SendResult,
@@ -58,6 +62,7 @@ export class FakeChannel implements MessagingChannel {
   readonly kind: ChannelKind;
   /** Validated commands that reached `send` for the current account, including failed ones. */
   readonly sent: SendCommand[] = [];
+  readonly lookedUp: PhoneLookupRequest[] = [];
   /** Errors of isolated listeners (current account); they never change the call's outcome. */
   readonly listenerErrors: unknown[] = [];
 
@@ -66,6 +71,7 @@ export class FakeChannel implements MessagingChannel {
   private readonly now: () => Date;
   // Per-account state, all cleared by stop().
   private readonly failures: SendErrorCode[] = [];
+  private readonly lookupResults: PhoneLookupResult[] = [];
   private omitMsgIds = 0;
   private readonly media = new Map<string, MediaDownload>();
   /** Successful sends, by their provider msgId and by their cliMsgId. */
@@ -106,6 +112,8 @@ export class FakeChannel implements MessagingChannel {
     this.heldEchoes = [];
     this.sent.length = 0;
     this.failures.length = 0;
+    this.lookupResults.length = 0;
+    this.lookedUp.length = 0;
     this.omitMsgIds = 0;
     this.media.clear();
     this.delivered.clear();
@@ -182,6 +190,25 @@ export class FakeChannel implements MessagingChannel {
     }
     const ids = { externalEventId: omitted ? null : externalEventId, cliMsgId };
     return sendResultSchema.parse({ status: 'sent', ...base, ...ids, sentAt });
+  }
+
+  /** Explicit fixtures cover outcomes, never claim verified provider numeric-code semantics. */
+  lookupNext(...results: PhoneLookupResult[]): void {
+    this.lookupResults.push(...results.map((result) => phoneLookupResultSchema.parse(result)));
+  }
+
+  async lookup(raw: PhoneLookupRequest): Promise<PhoneLookupResult> {
+    const request = phoneLookupRequestSchema.parse(raw);
+    if (this.account) this.assertScope(request);
+    if (!this.account || this.current?.state !== 'connected') {
+      return { ...request, status: 'not_connected' };
+    }
+    this.lookedUp.push(request);
+    const result = this.lookupResults.shift() ?? { ...request, status: 'not_found' as const };
+    if (!sameScope(result, request) || result.phone !== request.phone) {
+      throw new Error('FakeChannel: lookup result binding mismatch');
+    }
+    return phoneLookupResultSchema.parse(result);
   }
 
   /** Delivers echoes held by `echo: 'after_result'`, oldest first. */

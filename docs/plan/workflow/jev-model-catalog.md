@@ -57,9 +57,9 @@ Interpret the owner's “low” as **lowest routing priority**, not an inferred 
 
 The reserve route is eligible only when all of these are true:
 
-- The operation is code writing, not brainstorm/planning/review.
-- Every configured ordinary code route permitted for this operation has confirmed quota exhaustion in its applicable account/model scope, with current reset/expiry evidence.
-- The code-role model floor allows SOL. A compulsory-Opus repair does not automatically acquire permission to downgrade because its quota is exhausted.
+- Xingchi SOL is the final fallback for WFCoc coordination, brainstorming, planning, writing and review.
+- Every earlier route permitted for the operation has confirmed quota exhaustion in its applicable account/model scope, with current reset or expiry evidence.
+- A compulsory-Opus repair keeps Opus. An Opus-pinned review can use a listed equivalent only by an explicit leader selection after the earlier eligible routes are exhausted.
 - The reserve provider/model is configured, qualified and has its own capacity/budget available.
 
 Transient rate limiting, a network error, a test failure, a quality failure, a missing credential or “Jev thinks SOL is cheaper” is not evidence that all ordinary token budgets are exhausted. Unknown availability is not exhausted availability. Disabled/unconfigured routes must be reported explicitly rather than forged as quota failures.

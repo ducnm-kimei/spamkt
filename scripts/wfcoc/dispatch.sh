@@ -68,6 +68,11 @@ read -r UNAVAIL SKIPPED < <(printf '%s' "$RES" | "$PY" -c 'import json,sys
 a = json.load(sys.stdin).get("availability") or {}
 print(1 if a.get("all_unavailable") else 0, ",".join("%s/%s" % (x["provider"], x["model"]) for x in a.get("skipped", [])) or "-")')
 PINNED=0; [ -z "${WFC_PROVIDER:-}${WFC_MODEL:-}" ] || PINNED=1
+unset WFC_LAST_ROUTE_UNTIL
+if [ "$PINNED" = 0 ]; then
+  WFC_LAST_ROUTE_UNTIL=$(printf '%s' "$RES" | "$PY" -I "$HERE/jev/availability.py" fallback-deadline) || exit 2
+  export WFC_LAST_ROUTE_UNTIL
+fi
 case "$ROLE" in review|review_pinned) REVIEW=1 ;; *) REVIEW=0 ;; esac
 
 if [ -z "$DRY" ]; then
@@ -181,11 +186,16 @@ PYCODEX
 }
 
 run_opencode() { # $1 provider $2 model $3 timeout
-  local provider=$1 model=$2 tmo=$3 rc key
+  local provider=$1 model=$2 tmo=$3 rc key envf
   [[ "$tmo" =~ ^[0-9]+$ ]] || tmo=2700
   key=$(oc_auth_key "$provider")
   echo "wfcoc run: opencode/$provider/$model timeout=${tmo}s" >> "$LOGF"
   (
+    if [ "$provider" = xingchi ] && [ -z "$key" ]; then
+      envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
+      if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
+      unset COOK2_OC_KEY_ENV OC_PROVIDER_KEY
+    fi
     unset TYPESAFE_API_KEY
     # A prior Go or xingchi route must never lend its key to the OAuth-only OpenAI route.
     if [ "$provider" = openai ] && [ -z "$key" ]; then unset COOK2_OC_KEY_ENV OC_PROVIDER_KEY THIRDPARTY_API_KEY; fi
@@ -270,6 +280,10 @@ TOTAL=$(printf '%s\n' "$ORDER" | grep -c .)
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   read -r provider backend model <<< "$line"
+  if [ "$provider" = xingchi ] && [ "${WFC_LAST_ROUTE_UNTIL:-0}" -ne 0 ] && [ "$(date +%s)" -ge "$WFC_LAST_ROUTE_UNTIL" ]; then
+    echo "wfcoc: an earlier model's quota hold expired; resolve the route before retrying" | tee -a "$LOGF" >&2
+    exit 75
+  fi
   read -r effort budget tmo < <(fields "$provider" "$model")
   [ "$first" = 1 ] || echo "wfcoc fallback: -> $provider/$backend/$model" >> "$LOGF"
   RUN_START=$(wc -l < "$LOGF" 2>/dev/null || echo 0)

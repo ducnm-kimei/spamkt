@@ -350,7 +350,7 @@ start_session() { # no args
   NOTES_HINT=""
   prompt="$prompt${JEV_LEADER_HINT:-}"   # Jev commission/authorization turn (scripts/wfcoc/jev-runner.sh jev_leader_hint)
   prompt="$prompt$FILL_HINT$(prep_hint)${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
-  orch_refresh
+  orch_quota_wait
   if [ "$ORCH" = opencode ]; then
     local orch_prompt
     orch_prompt=$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md")
@@ -691,7 +691,7 @@ leader_compact() { # $1 session uuid
 leader_continue() { # $1 prompt
   local uuid plan why old_sig was=$ORCH
   # a sprint leader is only ever resumed here, so the route (OpenCode quota hold, Claude limit fallback) is refreshed here too
-  orch_refresh
+  orch_quota_wait
   if [ "$was" = claude ] && [ "$ORCH" = opencode ]; then   # the parked Claude leader must not live on beside the new OpenCode one
     case "$SHORT" in ''|oc-*|saved) ;; *) claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release ;; esac
     SHORT=""
@@ -1313,17 +1313,31 @@ while :; do
     parked=$tail_sig parked_at=$(date +%s); continue
   fi
 
-  # wfcoc: the OpenCode leader / task session ran out of its provider's quota (oc_quota_check ended it). The quota is shared by every model
-  # of the provider, so there is nothing to wait for and no other OpenCode model to try: the leader goes to Claude NOW and returns to
-  # OpenCode when the hold ends. A full-OpenCode (non-wfcoc) target keeps the old behavior.
+  # The wfcoc leader tries Claude after the primary OpenCode provider and the final OpenCode route after Claude.
+  wait=$(limit_wait "$out")
+  if [ "${WFC_FLOW:-}" = 1 ] && [ "$ORCH" = claude ] \
+    && { [ -z "$SESSION" ] || ! claude_quota_seen "$PROJDIR/$SESSION.jsonl" "$STARTED"; }; then wait=""; fi
   if [ "${WFC_FLOW:-}" = 1 ] && [ "$ORCH" = opencode ] && case "$SHORT" in oc-*) oc_quota_hit "$SHORT" ;; *) false ;; esac; then
     qprov=$(cut -d' ' -f1 "$DIR/oc/$SHORT.quota"); qprov=${qprov:-$(oc_orch_provider)}
     quntil=$(cat "$(oc_hold_dir)/$qprov" 2>/dev/null); [[ "$quntil" =~ ^[0-9]+$ ]] || quntil=$(( $(date +%s) + 18000 ))
-    orch_quota_switch "$qprov" "$quntil"
-    fails=0 net_fails=0
-    rotate "hết quota OpenCode, leader chuyển Claude" keep; continue
+    fails=0 net_fails=0 same_count=0
+    if [ -s "$LEADER_CLAUDE_QUOTA_FILE" ] && [ "$qprov" != "$(oc_orch_provider)" ]; then
+      rotate "hết quota $qprov, xét route leader tiếp theo" keep; continue
+    else
+      orch_quota_switch "$qprov" "$quntil"
+      rotate "hết quota OpenCode, leader chuyển Claude" keep; continue
+    fi
   fi
-  wait=$(limit_wait "$out")
+  if [ "$ORCH" = claude ] && [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ] \
+    && [ -n "$SESSION" ] && claude_quota_seen "$PROJDIR/$SESSION.jsonl" "$STARTED"; then
+    wait=${wait:--1}
+    [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
+    if orch_quota_final "$(( $(date +%s) + wait + BUFFER ))"; then
+      fails=0 net_fails=0 same_count=0
+      notify "Leader $TARGET hết quota Claude, xét các route OpenCode còn lại theo policy."
+      rotate "hết quota Claude, xét route leader tiếp theo" keep; continue
+    fi
+  fi
   if [ -n "$wait" ] && [ "$ORCH" != opencode ] && ! { [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ]; } && [ "${COOK2_LIMIT_FALLBACK:-$(cat "$MAIN/.cook2/limit-fallback" 2>/dev/null || echo off)}" = on ] && oc_check; then
     # Claude is out of tokens: do not sleep until the reset, run the WHOLE flow on OpenCode until then (oc-backend.sh).
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
@@ -1338,7 +1352,7 @@ while :; do
   if [ -n "$wait" ]; then
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     resume_at=$(python3 -c 'import sys,datetime as d; print((d.datetime.now()+d.timedelta(seconds=int(sys.argv[1]))).strftime("%H:%M %d/%m"))' "$((wait + BUFFER))")
-    notify "Hết limit Claude. Tự chạy lại lúc $resume_at"
+    notify "Hết quota model. Tự chạy lại lúc $resume_at"
     close_session "limit"; SHORT="" SESSION=""
     stack_stop
     sleep $((wait + BUFFER))

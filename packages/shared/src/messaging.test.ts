@@ -12,6 +12,8 @@ import {
   inboundRecallSchema,
   mediaDownloadOptionsSchema,
   mediaRefSchema,
+  phoneLookupRequestSchema,
+  phoneLookupResultSchema,
   toUtcInstant,
   sendCommandSchema,
   sendResultSchema,
@@ -26,6 +28,50 @@ const TENANT = '0192f0a0-0000-7000-8000-000000000001';
 const ACCOUNT_A = '0192f0a0-0000-7000-8000-00000000000a';
 const MSG_ID = '0192f0a0-0000-7000-8000-0000000000f1';
 const RECEIVED = '2026-10-19T03:00:01.000Z';
+const lookupScope = { tenantId: TENANT, channelAccountId: ACCOUNT_A };
+
+describe('phone lookup contracts', () => {
+  it.each([
+    ['0912345678', '+84912345678'],
+    ['+1 (650) 253-0000', '+16502530000'],
+    ['+442079460958', '+442079460958'],
+  ])('normalizes %s to %s with VN only as the default region', (phone, canonical) => {
+    expect(phoneLookupRequestSchema.parse({ ...lookupScope, phone }).phone).toBe(canonical);
+  });
+
+  it.each(['', '0901', 'not a phone', '+999123456789'])('rejects invalid phone %j', (phone) => {
+    expect(phoneLookupRequestSchema.safeParse({ ...lookupScope, phone }).success).toBe(false);
+  });
+
+  it.each([
+    { uid: 'u1', globalId: 'g1' },
+    { uid: 'u1', globalId: null },
+  ])('accepts a fully bound success: %j', (identity) => {
+    const result = { ...lookupScope, phone: '+16502530000', status: 'found', ...identity };
+    expect(phoneLookupResultSchema.parse(result)).toEqual(result);
+  });
+
+  it.each([
+    { uid: '' },
+    { uid: ' ' },
+    { uid: 123 },
+    { globalId: undefined },
+    { phone: '0912345678' },
+    { tenantId: undefined },
+    { channelAccountId: undefined },
+  ])('rejects a malformed success binding %j', (override) => {
+    expect(
+      phoneLookupResultSchema.safeParse({
+        ...lookupScope,
+        phone: '+84912345678',
+        status: 'found',
+        uid: 'u1',
+        globalId: null,
+        ...override,
+      }).success,
+    ).toBe(false);
+  });
+});
 const scopeA: AccountScope = {
   tenantId: TENANT,
   channelAccountId: ACCOUNT_A,
