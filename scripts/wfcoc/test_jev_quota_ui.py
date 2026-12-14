@@ -114,6 +114,30 @@ class QuotaUI(unittest.TestCase):
         self.assertNotIn('codex_sol62', eligible(policy, 'code', 'medium'))
         self.assertNotIn(('codex', 'gpt-6.2-sol'), ordinary_routes(policy))
 
+    def test_leader_can_use_go_reserve_when_workers_are_blocked(self):
+        from jev.state import Store
+        now = self.controller.clock()
+        Store(self.controller.directory).event('shared-go-reserve', {'kind': 'model_availability',
+            'failure_class': 'quota', 'provider': 'opencode-go', 'model': 'deepseek-v4.1-flash',
+            'reason': 'leader_reserve', 'observed_at': now, 'expires_at': now + 60})
+        self.start()
+        self.assertEqual(self.posts[0][1]['model']['providerID'], 'opencode-go')
+        self.assertNotIn('go_glm53', {option['label'] for option in self.form['questions'][0]['options']})
+
+    def test_form_can_reopen_when_an_option_runs_out_after_admission(self):
+        from jev.state import Store
+        self.start()
+        now = self.controller.clock()
+        Store(self.controller.directory).event('option-quota', {'kind': 'model_availability',
+            'failure_class': 'quota', 'provider': 'openai', 'model': 'gpt-6.1-sol',
+            'observed_at': now, 'expires_at': now + 3600})
+        self.messages = [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant'}}]
+        self.answer = [['openai_sol']]
+        self.assertEqual(quota_ui.step(self.controller, self.api)['status'], 'quota_model_refresh')
+        self.assertEqual(quota_ui.step(self.controller, self.api)['status'], 'quota_model_choice')
+        self.assertEqual(len(self.posts), 2)
+        self.assertNotEqual(self.message_id, self.posts[-1][1]['messageID'])
+
     def test_chat_text_is_never_a_model_selection(self):
         self.start()
         self.messages = [{'info': {'id': 'msg_chat', 'parentID': self.message_id, 'role': 'user'},

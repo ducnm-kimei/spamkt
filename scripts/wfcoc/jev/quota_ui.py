@@ -82,6 +82,23 @@ def save_question(controller, case_id, record, previous=None):
         controller.store._write(current)
 
 
+def question_model(session, state, now):
+    """The leader's form is a coordinator turn and can spend its Go reserve."""
+    import router
+    policy = router.load()
+    current = session['compat']
+    routes = [(current['provider'], current['model']), *map(tuple, policy['roles']['orchestrate']['fallback'])]
+    routes.extend((profile['provider'], profile['model']) for profile in policy['jev_profiles'].values()
+                  if profile.get('rescue_only') and profile.get('enabled'))
+    gone = unavailable_facts(state, now, purpose='leader')
+    for provider, model in dict.fromkeys(routes):
+        if (((provider, model) == routes[0] or policy['providers'].get(provider) == 'opencode')
+                and (provider, model) not in gone
+                and not provider_hold(provider, now)):
+            return {'providerID': provider, 'modelID': model}
+    raise ValueError('no OpenCode coordinator route can open the native leader question')
+
+
 def step(controller, api=None):
     """One nonblocking poll. No new session, chat parser, model selection by the coordinator, or automatic resubmission."""
     state = controller.read()
@@ -115,14 +132,7 @@ def step(controller, api=None):
         record = {'sid': sid, 'serial': serial, 'message_id': 'msg_' + identity,
                   'form': form, 'created_at': time.time()}
         # Persist before admission: a transport failure must not create another paid turn on every runner tick.
-        compat = session['compat']
-        gone = unavailable_facts(state, controller.clock(), purpose='leader')
-        if ((compat['provider'], compat['model']) in gone
-                or provider_hold(compat['provider'], controller.clock())):
-            routes = [r for r in proposal['options'].values() if r['available'] and r['backend'] == 'opencode']
-            if not routes:
-                raise ValueError('no available OpenCode model can open the native leader question')
-            compat = routes[0]
+        model = question_model(session, state, controller.clock())
         tool_ids = api('GET', '/experimental/tool/ids')
         if 'question' not in tool_ids:
             raise ValueError('the local OpenCode server does not expose the native question tool')
@@ -130,7 +140,7 @@ def step(controller, api=None):
         api('POST', '/session/' + sid + '/prompt_async', {
             'messageID': record['message_id'],
             'tools': {tool_id: tool_id == 'question' for tool_id in tool_ids},
-            'model': {'providerID': compat['provider'], 'modelID': compat['model']},
+            'model': model,
             'system': 'Quota recovery UI only. Call question exactly once with the supplied JSON. '
                       'Do not run other tools, select an option, or print the options as chat. '
                       'After the user answers, stop. Jev applies the native answer itself.',
