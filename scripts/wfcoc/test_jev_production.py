@@ -384,7 +384,7 @@ class ProductionReview(Base):
         for allowed, risk, expected, pinned in (
                 (['apps/zalo-gateway/src/'], 'R2', 'zalo-reviewer', True),
                 (['apps/api/db/'], 'R2', 'tenant-reviewer', True),
-                (['docs/qa/prod-note.md'], 'R3', 'code-reviewer', True),
+                (['docs/qa/prod-note.md'], 'R3', 'code-reviewer', False),
                 (['docs/qa/prod-note.md'], 'R1', 'code-reviewer', False)):
             with self.subTest(allowed=allowed, risk=risk):
                 w = self.setup_shipped(allowed=allowed, risk=risk, acceptance=['it works'])
@@ -536,6 +536,11 @@ class ProductionFinish(Base):
                          {'spec': 'done', 'review': 'done', 'risk': 'skipped', 'security': 'skipped'})
         self.assertIn('sonnet', next(c for c in w.calls('claude') if c['kind'] == 'review')['model'])
         sh('gh', 'pr', 'edit', '1', '--add-label', 'needs-owner', cwd=w.root, env=w.env)  # same SHA, now R3
+        # Sonnet now meets the R3 floor (owner 14/12/2026), so the recorded review is rewritten to a model below it.
+        run = w.job('review')['run_id']
+        for receipt in (w.directory / 'jobs' / run / 'model-receipts').glob('*.json'):
+            receipt.write_text(json.dumps({**json.loads(receipt.read_text()), 'model': 'haiku',
+                                           'resolved_models': ['claude-haiku']}))
         w.force_state(risk=('pending', None), security=('pending', None))  # fresh pinned security + risk evidence
         self.finish_state(w, rt)
         self.assertEqual(w.job('security')['status'], 'done', w.job('security').get('receipt'))

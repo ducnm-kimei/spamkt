@@ -64,11 +64,13 @@ def prepare(root, directory, task, bundle):
 PLAN_REPAIRS = 2      # draft check -> revise rounds inside the plan job before the independent plan_check
 
 
-def check_request(brief, prepared, plan_sha256):
+def check_request(root, brief, prepared, plan_sha256):
+    # The reviewer runs in a throwaway worktree at HEAD, where .cook2 does not exist: send the hash-checked text itself.
+    contents = {name: reference(root, ref).read_text() for name, ref in prepared.get('artifacts', {}).items()}
     return ('Independently check this task plan and all referenced prompts against the commissioned brief/current '
             'source, CLAUDE.md and required tests/review/gates. Return {"verdict":"approve|reject","findings":[],'
             '"plan_sha256":"' + plan_sha256 + '"}; findings lists only problems that must change (no nits).\n'
-            + json.dumps({'brief': brief, 'plan': prepared}))
+            + json.dumps({'brief': brief, 'plan': prepared, 'contents': contents}, ensure_ascii=False))
 
 
 DECISION_FLOOR = 50   # below this confidence (or with no invariant-safe option) a question still escalates
@@ -188,7 +190,7 @@ def execute(executor, state, job, run, env):
         # independent final word; a plan still rejected here goes to it unchanged and escalates there.
         for round_ in range(1, PLAN_REPAIRS + 1):
             try:
-                check = model(executor, 'review', check_request(brief, read_json(reference(executor.root,
+                check = model(executor, 'review', check_request(executor.root, brief, read_json(reference(executor.root,
                               prepared['plan_ref'])), prepared['plan_sha256']), run, env, task['complexity'], task['risk'],
                                name='draft-check%d' % round_)
             except QuotaExhausted:
@@ -216,7 +218,7 @@ def execute(executor, state, job, run, env):
     if policy_hash(prepared) != planned['plan_sha256']:
         raise ValueError('prepared plan content hash mismatch')
     if kind == 'plan_check':
-        result = model(executor, 'review', check_request(brief, prepared, planned['plan_sha256']), run, env,
+        result = model(executor, 'review', check_request(executor.root, brief, prepared, planned['plan_sha256']), run, env,
                        task['complexity'], task['risk'])
         if result.get('verdict') != 'approve' or result.get('findings') != [] or result.get('plan_sha256') != planned['plan_sha256']:
             raise ValueError('independent plan content check rejected candidate')

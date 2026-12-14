@@ -40,6 +40,18 @@ check "git add and commit fail (phase.sh and ship.sh commit outside)" 'grep -q A
 check "the object store is not writable (no forged blobs, no removed packs)" 'grep -q OBJECTS_DENIED <<<"$out" && grep -q "PACK_KEPT" <<<"$out"'
 check "refs, config and hooks are not writable" 'grep -q REF_DENIED <<<"$out" && grep -q CONFIG_DENIED <<<"$out" && grep -q HOOK_DENIED <<<"$out"'
 check "commondir cannot be repointed" 'grep -q COMMONDIR_DENIED <<<"$out" && [ "$(cat "$(git -C "$T/wt" rev-parse --absolute-git-dir)/commondir")" = "../.." ]'
+# The final answer alone goes to COOK2_OC_RESULT_FILE (wfcoc turns it into a typed result line); narration before a tool is not it.
+mkdir "$T/binr"; cat > "$T/binr/opencode" <<'F'
+#!/usr/bin/env bash
+[ "${1:-}" = --version ] && exit 0
+echo '{"type":"text","sessionID":"ses_r","part":{"text":"let me read"}}'
+echo '{"type":"tool_use","sessionID":"ses_r","part":{"tool":"read","state":{"status":"completed"}}}'
+echo '{"type":"text","sessionID":"ses_r","part":{"text":"{\"ok\": true}"}}'
+echo '{"type":"step_finish","sessionID":"ses_r","part":{"tokens":{"input":1,"output":1}}}'
+F
+chmod +x "$T/binr/opencode"; : > "$T/result.txt"
+PATH="$T/binr:$PATH" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=p COOK2_OC_KEY_ENV=OC_TEST_KEY OC_TEST_KEY=sk-zzqq COOK2_OC_ENV_PASS="OC_TEST_KEY" COOK2_OC_RESULT_FILE="$T/result.txt" bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" >/dev/null 2>&1
+check "the final answer alone is written to the result file" '[ "$(cat "$T/result.txt")" = "{\"ok\": true}" ]'
 # Provider fallback (owner 06/12/2026): openai out of usage -> held, same run retried on xingchi in the session it opened.
 mkdir "$T/bin2" "$T/bin3"; cat > "$T/bin2/opencode" <<'F'
 #!/usr/bin/env bash

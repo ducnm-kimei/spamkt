@@ -11,7 +11,7 @@ không đổi `models.json`.
    `plan.md`, `prompt-<phase>.md`) và chạy:
    `scripts/wfcoc/dispatch.sh brainstorm|plan --complexity <low|medium|high> --prompt-file <file> --artifacts <thư mục task> --log .cook2/<target>/wfcoc-<role>.log`
    `<thư mục task>` là `.cook2/<task>` trong worktree task, hoặc `.cook2/<sprint>/<task>` trong worktree leader. Dispatch
-   chọn Claude Sonnet (brainstorm high → Opus) hoặc GLM 5.3 theo policy, tự chuyển provider khi hết hạn mức; model ghi
+   chọn Claude Sonnet (brainstorm high → Opus) theo policy (dự phòng SOL, rồi GLM 5.3), tự chuyển provider khi hết hạn mức; model ghi
    ra `.wfcoc/out-*` rồi dispatch chỉ chép `brainstorm.md`, `plan.md`, `prompt-*.md` vào `<thư mục task>`. Đọc **file thật**,
    không tin bản tóm tắt ở log.
 
@@ -26,7 +26,7 @@ không đổi `models.json`.
 3. **Review — KHÔNG giao `ws-reviewer` cho review thường.** Viết prompt review (brief từ `.claude/agents/code-reviewer.md`,
    số PR, SHA, diff) ra file và chạy:
    `scripts/wfcoc/dispatch.sh review --risk <R0..R3> --prompt-file <file> --log .cook2/<target>/wfcoc-review.log`
-   Review R0–R2 dùng Sonnet (dự phòng GLM 5.3), R3 dùng Opus, không hạ. Reviewer chỉ đọc: dispatch chạy nó trong một
+   Review R0–R2 dùng Sonnet (dự phòng SOL, rồi GLM 5.3), R3 dùng Sonnet (dự phòng Opus). Reviewer chỉ đọc: dispatch chạy nó trong một
    **worktree tạm tách biệt** ở HEAD, nên mọi sửa/commit ở đó bị vứt, không đụng cây thật. Nội dung review nằm ở log;
    dùng đúng luồng `finish.sh`/`merge-pr.sh` với nội dung đó.
 
@@ -36,7 +36,7 @@ không đổi `models.json`.
    Người review không bao giờ là người viết code hay chính bạn.
 
 5. **Exit 3 = chủ dự án phải quyết.** `dispatch.sh`/`phase-wfcoc.sh` trả 3 khi provider hết hạn mức ở vai
-   không được hạ cấp (R3, reviewer ghim, Opus sau 2 vòng sửa). Ghi câu hỏi vào `OWNER-REPORT.md`/claim `needs_owner`,
+   không được hạ cấp (reviewer ghim, Opus sau 2 vòng sửa). Ghi câu hỏi vào `OWNER-REPORT.md`/claim `needs_owner`,
    báo chủ dự án, `COOK_RESULT: stopped`. Không tự chọn model yếu hơn để chạy tiếp.
 
 6. **Ngân sách & bàn giao:** giữ nguyên mục "Ngân sách lượt gọi" ở trên (100 lượt/phiên OpenCode, bàn giao từ ~80).

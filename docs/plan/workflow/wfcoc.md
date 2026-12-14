@@ -18,15 +18,15 @@ Vì phiên OpenCode không gọi trực tiếp được agent Claude, các vai C
 | Vai | Mặc định | Dự phòng | Không hạ cấp |
 | --- | --- | --- | --- |
 | Điều phối (leader) | `opencode-go/deepseek-v4.1-flash` | Claude Sonnet | Flash/GLM chung quota |
-| Brainstorm low/medium | `claude/sonnet` | `opencode-go/glm-5.3` | |
-| Brainstorm high | `claude/opus` | `opencode-go/glm-5.3` | |
-| Planning (mọi bậc) | `claude/sonnet` | `opencode-go/glm-5.3` | |
+| Brainstorm low/medium | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
+| Brainstorm high | `claude/opus` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
+| Planning (mọi bậc) | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
 | Code UI | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` | |
 | Code logic low/medium | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` | |
-| Code logic high | `claude/sonnet` | `opencode-go/glm-5.3` | |
+| Code logic high | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
 | Code vòng sửa ≥ 2 | `claude/opus` | — | ✔ |
-| Review R0–R2 | `claude/sonnet` | `opencode-go/glm-5.3` | |
-| Review R3 | `claude/opus` | — | ✔ |
+| Review R0–R2 | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
+| Review R3 | `claude/sonnet` | `claude/opus` | |
 | Reviewer ghim tenant/zalo/security | `claude/opus` | — | ✔ |
 
 Quy tắc phụ:
@@ -35,7 +35,7 @@ Quy tắc phụ:
 - **Rủi ro code:** chủ dự án chốt 12/12/2026: **không** nâng Opus theo R3; Opus chỉ từ vòng sửa thứ 2 (`code_escalate_opus_from_fix_round: 2`). `--risk` vẫn được truyền (review dùng; phase nhạy cảm ghi nhận) nhưng không đổi model code. Đây là khác biệt có chủ đích so với `models.json` (`opus_when_risk_at_least`).
 - **Ngân sách Claude** theo độ phức tạp (low $4/30' effort low; medium $10/45' medium; high $25/45' high). Vòng sửa: ngân sách × 0.5, effort tối đa `medium`. OpenCode không đặt USD (tính theo gói OpenCode Go).
 - **Override** (chủ dự án): `WFC_PROVIDER`, `WFC_MODEL`, `WFC_EFFORT`, `WFC_BUDGET_USD`, `WFC_TIMEOUT` — ghim một lượt, bỏ dự phòng. `fable` bị từ chối.
-- `never_downgrade` (Opus escalation, R3, reviewer ghim): hết hạn mức thì **dừng, hỏi chủ dự án**, không tự chọn model yếu hơn.
+- `never_downgrade` (Opus escalation, reviewer ghim): hết hạn mức thì **dừng, hỏi chủ dự án**, không tự chọn model yếu hơn.
 
 Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên chạy không sửa).
 
@@ -58,7 +58,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 2. Leader xử lý sự kiện `leader-tick` như `workflow-stable`; khi mở một task:
    - **Brainstorm/plan:** leader viết prompt rồi gọi `dispatch.sh brainstorm|plan --prompt-file … --artifacts .cook2/<sprint>/<task>`. Router chọn Sonnet/Opus/GLM; model ghi file ra `.wfcoc/out-*` (Claude cũng vậy cho đồng nhất), dispatch chép vào `.cook2`. Leader đọc file thật.
    - **Code:** leader gọi `phase-wfcoc.sh <task> <code> <branch>`. Router chọn DeepSeek/Sonnet/Opus theo độ phức tạp + vùng + vòng sửa và chạy `phase.sh` với env tương ứng.
-   - **Review:** leader gọi `dispatch.sh review --risk R… --prompt-file …`; R0–R2 Sonnet, R3 Opus. Reviewer ghim chạy `dispatch.sh review_pinned`, luôn Opus, ngữ cảnh riêng.
+   - **Review:** leader gọi `dispatch.sh review --risk R… --prompt-file …`; R0–R3 Sonnet (R3 dự phòng Opus). Reviewer ghim chạy `dispatch.sh review_pinned`, luôn Opus, ngữ cảnh riêng.
 3. Cổng task/cổng sprint, `finish.sh`/`merge-pr.sh`, `COOK_RESULT`, handoff, ngân sách 100 lượt OpenCode: **không đổi**.
 
 ## 5. Chuyển provider / hết hạn mức
@@ -76,8 +76,8 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 
 `make wfcoc-test` (và đã thêm vào `make hooks-test`):
 
-- `test_router.py`: 20 test — orchestrator DeepSeek, brainstorm/plan Sonnet/Opus, code UI/low/medium DeepSeek, code high Sonnet, code R3 **không** nâng Opus, vòng sửa 2 → Opus không hạ, review R0–R2 Sonnet, R3 + reviewer ghim Opus, phát hiện vùng (kể cả biên `apps/webhook`), override, từ chối input sai.
-- `test_dispatch.sh`: 11 test — dry-run thứ tự, Claude thành công, quota → fallback OpenCode, R3 không hạ (exit 3), orchestrator OpenCode, thiếu prompt (exit 2), lỗi thật không thử lại, artifact OpenCode chỉ chép file cho phép, dọn `.wfcoc` khi lỗi, reviewer chạy worktree tạm (sửa không đụng cây thật), tự tạo thư mục log.
+- `test_router.py`: 21 test — orchestrator DeepSeek, brainstorm/plan Sonnet/Opus, code UI/low/medium DeepSeek, code high Sonnet, code R3 **không** nâng Opus, vòng sửa 2 → Opus không hạ, review R0–R3 Sonnet, reviewer ghim Opus, phát hiện vùng (kể cả biên `apps/webhook`), override, từ chối input sai.
+- `test_dispatch.sh`: 11 test — dry-run thứ tự, Claude thành công, quota → fallback OpenCode, reviewer ghim không hạ (exit 3), orchestrator OpenCode, thiếu prompt (exit 2), lỗi thật không thử lại, artifact OpenCode chỉ chép file cho phép, dọn `.wfcoc` khi lỗi, reviewer chạy worktree tạm (sửa không đụng cây thật), tự tạo thư mục log.
 - `test_phase_wfcoc.sh`: 9 test — UI medium → DeepSeek, logic high → Sonnet, vòng sửa 2 → Opus, R3 giữ chính sách, override độ phức tạp, base `dev`/`main`/trống → `origin/...`, nhánh PR `origin/cook2/...` giữ nguyên.
 
 ## 7. Giới hạn đã biết (chưa chạy end-to-end)
@@ -85,7 +85,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 - **Chưa chạy thật** với OpenCode Go + Claude login + Docker trong môi trường soạn thay đổi này; chỉ test host với fake CLI. Trước khi dùng cho sprint thật: chạy một task nhỏ (`make wfcoc T=S9-xx`) và đọc log `wfcoc-*.log`.
 - **Vòng tự sửa trong cùng một `phase.sh`:** `phase-wfcoc.sh` ghim `COOK3_MODEL`/`COOK2_OC_MODEL` theo router, nên các vòng `COOK2_AUTO_FIX` bên trong `phase.sh` **giữ nguyên** model đã chọn (kể cả Claude; không còn tự lên Opus giữa các vòng như `workflow-stable`). Opus áp dụng ở lần gọi kế tiếp khi `fix-rounds-<phase>` ≥ 2 (R3 **không** nâng Opus, theo chủ dự án). Ghi rõ để không hiểu nhầm.
 - **Model điều phối** do `oc-backend.sh` lấy từ `models.json` (`model.py oc orchestrator` = DeepSeek Flash), **không** qua `router.py`; mục `orchestrate` trong `policy.json` chỉ là tham chiếu, runner không dùng. Khi DeepSeek hết hạn mức, runner xử lý như `workflow-stable-ocfull` (giữ provider/phiên, không tự đổi sang GLM cho phiên điều phối).
-- **Phiên điều phối OpenCode không sandbox** (cần git/gh/docker) — cùng rủi ro đã chấp nhận ở `workflow-stable-ocfull`. Danh sách deny trong `opencode-orchestrator.json` chỉ chặn **sửa** file, không chặn ghi qua bash; giảm nhẹ: R3/reviewer ghim vẫn Claude Opus độc lập, merge qua cùng cổng, `COOK2_FULL_OC=1` nên PR do phiên này merge gắn `owner-spot-check`.
+- **Phiên điều phối OpenCode không sandbox** (cần git/gh/docker) — cùng rủi ro đã chấp nhận ở `workflow-stable-ocfull`. Danh sách deny trong `opencode-orchestrator.json` chỉ chặn **sửa** file, không chặn ghi qua bash; giảm nhẹ: reviewer ghim vẫn Claude Opus độc lập, merge qua cùng cổng, `COOK2_FULL_OC=1` nên PR do phiên này merge gắn `owner-spot-check`.
 - **Artifact brainstorm/plan** phải đi qua `.wfcoc/out-*` → thư mục task (OpenCode không ghi `.cook2` trong bubblewrap); dispatch chỉ chép `brainstorm.md`, `plan.md`, `prompt-*.md` (từ chối symlink, không đè file điều khiển). Leader phải đọc file đã chép, không tin log.
 - **Prompt truyền qua argv** cho `claude -p`/`opencode.sh`; diff review rất lớn có thể vượt giới hạn đối số của hệ điều hành (nhất là macOS). Chia nhỏ hoặc dùng prompt file khi gặp.
 - Đổi target về `workflow-stable`: `WFC_FLOW=0 make wf T=<target>` (xoá `flow`, `orchestrator`, `implementer`, `oc-model` do wfcoc đặt và ép Claude). `rm .cook2/<target>/flow` một mình **không đủ** vì còn marker OpenCode; `WFC_FLOW=0` không kèm `make wf` chỉ sạch cho lần chạy sau, phiên hiện tại vẫn mở OpenCode từ marker cũ.

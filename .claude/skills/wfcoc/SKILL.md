@@ -1,6 +1,6 @@
 ---
 name: wfcoc
-description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek Flash (OpenCode) nhưng mỗi vai do router tất định scripts/wfcoc/router.py chọn model và backend, tự chuyển provider khi hết hạn mức. Brainstorm/lập kế hoạch/review dùng Claude Sonnet hoặc GLM 5.3 (Opus cho brainstorm phức tạp, review R3, reviewer ghim); code dùng DeepSeek Flash cho giao diện và logic low/medium, Sonnet cho logic high, Opus chỉ từ vòng sửa thứ 2. Dùng khi user gõ /wfcoc <sprint|task-id>, `make wfcoc T=...`, hoặc runner scripts/cook2-runner.sh chạy với WFC_FLOW=1.
+description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek Flash (OpenCode) nhưng mỗi vai do router tất định scripts/wfcoc/router.py chọn model và backend, tự chuyển provider khi hết hạn mức. Brainstorm/lập kế hoạch/review dùng Claude Sonnet hoặc SOL, rồi GLM 5.3 (Opus cho brainstorm phức tạp, reviewer ghim); code dùng DeepSeek Flash cho giao diện và logic low/medium, Sonnet cho logic high, Opus chỉ từ vòng sửa thứ 2. Dùng khi user gõ /wfcoc <sprint|task-id>, `make wfcoc T=...`, hoặc runner scripts/cook2-runner.sh chạy với WFC_FLOW=1.
 ---
 
 # wfcoc: điều phối rẻ, model theo vai
@@ -35,15 +35,15 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 | Vai | Mặc định | Dự phòng khi hết hạn mức |
 | --- | --- | --- |
 | Điều phối / leader | `opencode-go/deepseek-v4.1-flash` | Claude Sonnet (Flash và GLM chung quota `opencode-go`) |
-| Brainstorm low/medium | `claude/sonnet` | `opencode-go/glm-5.3` |
-| Brainstorm high | `claude/opus` | `opencode-go/glm-5.3` |
-| Planning | `claude/sonnet` | `opencode-go/glm-5.3` |
+| Brainstorm low/medium | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
+| Brainstorm high | `claude/opus` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
+| Planning | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
 | Code UI (mọi độ phức tạp) | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` |
 | Code logic low/medium | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` |
-| Code logic high | `claude/sonnet` | `opencode-go/glm-5.3` |
+| Code logic high | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
 | Code từ vòng sửa thứ 2 | `claude/opus`, **không hạ** | — (owner quyết) |
-| Review R0–R2 | `claude/sonnet` | `opencode-go/glm-5.3` |
-| Review R3 | `claude/opus`, **không hạ** | — (owner quyết) |
+| Review R0–R2 | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
+| Review R3 | `claude/sonnet` | `claude/opus` |
 | Reviewer ghim tenant/zalo/security | `claude/opus`, **không hạ** | — (owner quyết) |
 
 - Vùng file: có bất kỳ đường dẫn logic (`apps/api/`, `apps/zalo-gateway/`, `db/migrations/`, `.sql`, …) → `logic` (an toàn, không hạ model); chỉ UI (`apps/web/`, `packages/ui/`, `.tsx`, `.css`, …) → `ui`; không rõ → `logic`. Khớp theo biên thư mục (`apps/web` không khớp `apps/webhook`).

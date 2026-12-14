@@ -26,6 +26,7 @@ cat > "$WFC_OPENCODE_SH" <<'SH'
 printf 'opencode %s\n' "$*" >> "$MARK"
 # the wrapper's out-of-band failure record (COOK2_OC_FAILURE_FILE) is the only trusted evidence; its human log lines are not
 if [ "${FAKE_OC:-0}" = quota ]; then echo "opencode error: usage limit" >&2; [ -z "${COOK2_OC_FAILURE_FILE:-}" ] || echo '{"provider":"x","kind":"quota","http_status":429}' >> "$COOK2_OC_FAILURE_FILE"; exit 1; fi
+if [ "${FAKE_OC:-0}" = answer ]; then echo '{"verdict":"approve"}'; [ -z "${COOK2_OC_RESULT_FILE:-}" ] || printf '{"verdict":"approve"}' > "$COOK2_OC_RESULT_FILE"; exit 0; fi
 if [ "${FAKE_OC:-0}" = write ]; then mkdir -p "$WFC_OUT"; echo "plan" > "$WFC_OUT/plan.md"; echo "{}" > "$WFC_OUT/state.json"; fi
 exit "${FAKE_OC_RC:-0}"
 SH
@@ -51,8 +52,18 @@ t_fallback() {
 }
 t_never_downgrade() {
   rm -f "$MARK"
-  FAKE_CLAUDE=quota "$DISPATCH" review --risk R3 --prompt x --log "$T/log3" >/dev/null 2>&1
+  FAKE_CLAUDE=quota "$DISPATCH" review_pinned --prompt x --log "$T/log3" >/dev/null 2>&1
   [ $? -eq 3 ] && grep -q '^claude ' "$MARK" && grep -q -- '--model opus' "$MARK" && ! grep -q '^opencode' "$MARK"
+}
+t_opencode_answer_is_a_native_result() {   # the Jev parsers read only {"type":"result"} lines
+  FAKE_OC=answer "$DISPATCH" orchestrate --prompt x --log "$T/log-answer" >/dev/null 2>&1 || return 1
+  python3 -c 'import json,sys
+r=[]
+for l in open(sys.argv[1]):
+    try: o=json.loads(l)
+    except ValueError: continue
+    if isinstance(o,dict) and o.get("type")=="result": r.append((o.get("is_error"),o.get("result")))
+sys.exit(r != [(False, chr(123)+chr(34)+"verdict"+chr(34)+":"+chr(34)+"approve"+chr(34)+chr(125))])' "$T/log-answer"
 }
 t_orchestrate() {
   rm -f "$MARK"
@@ -179,7 +190,7 @@ t_rec_disabled_writes_no_state() {   # GUARD: default off = no durable side effe
 }
 t_rec_enabled_never_downgrade_reported_without_switch() {
   rm -f "$MARK"; mkjev "$T/js8"
-  FAKE_C=quota_json disp review --risk R3 --prompt x --log "$T/rlog8" --jev-state "$T/js8" >/dev/null 2>&1; local rc=$?
+  FAKE_C=quota_json disp review_pinned --prompt x --log "$T/rlog8" --jev-state "$T/js8" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 3 ] && no_oc && ev_has "$T/js8" 'any(x.get("failure_class") == "quota" and x.get("model") == "opus" and x.get("never_downgrade") is True for x in p)'
 }
 t_rec_enabled_user_pin_reported_without_switch() {
@@ -280,6 +291,7 @@ check t_dry
 check t_claude_ok
 check t_fallback
 check t_never_downgrade
+check t_opencode_answer_is_a_native_result
 check t_orchestrate
 check t_missing_prompt
 check t_real_failure_not_retried
