@@ -36,6 +36,7 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     getOwnId: vi.fn(() => 'port-self'),
     sendMessage: vi.fn(async () => ({ message: { msgId: 7_000_000_001 } })),
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({ uid: 'u1', globalId: 'g1' })),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
@@ -120,6 +121,43 @@ const codeOf = async (p: Promise<unknown> | (() => unknown)) => {
   }
   throw new Error('expected a ZcaPortError');
 };
+
+describe('ZcaPort findUser', () => {
+  it.each(['84912345678', '16502530000'])(
+    'forwards country-code digits %s unchanged',
+    async (digits) => {
+      const { port, listener, api } = await started();
+      listener.emit('connected');
+      await expect(port.findUser(digits)).resolves.toEqual({
+        status: 'found',
+        uid: 'u1',
+        globalId: 'g1',
+      });
+      expect(api.findUser).toHaveBeenCalledWith(digits);
+      port.stop();
+    },
+  );
+
+  it.each([216, 429, null])('sanitizes SDK error %j without interpreting text', async (code) => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    vi.mocked(api.findUser).mockRejectedValue(
+      Object.assign(new Error('not found blocked 0912345678'), { code }),
+    );
+    await expect(port.findUser('84912345678')).resolves.toEqual({
+      status: 'failed',
+      reason: 'provider_error',
+    });
+    port.stop();
+  });
+
+  it('refuses a closed socket locally without SDK access', async () => {
+    const { port, api } = await started();
+    await expect(port.findUser('84912345678')).resolves.toEqual({ status: 'not_connected' });
+    expect(api.findUser).not.toHaveBeenCalled();
+    port.stop();
+  });
+});
 
 describe('ZcaPort login', () => {
   it('builds the SDK with selfListen on, logging and update checks off', () => {
