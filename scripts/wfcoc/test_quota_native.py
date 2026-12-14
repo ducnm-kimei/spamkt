@@ -76,7 +76,8 @@ def main():
        assert state['case'] is None
        assert state['jobs'][test.job['job_id']]['model_selection']['profile']=='codex_sol62'
        assert selected(router.load(), test.controller.directory, test.job['job_id'], 'brainstorm')['backend'] == 'codex'
-       assert api('GET','/session/'+sid).get('permission',[]) == native.get('permission',[]), 'native form changed the retained leader permissions'
+       observed = api('GET','/session/'+sid).get('permission',[])
+       assert observed == native.get('permission',[]), ('native form changed the retained leader permissions', observed, native.get('permission',[]))
        print('PASS: native option reply resumed exactly the exhausted job with the selected Codex rescue model',flush=True)
       except Exception:
        # Fixture server contains no real API credentials.

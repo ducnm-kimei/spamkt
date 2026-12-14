@@ -27,7 +27,7 @@ class QuotaUI(unittest.TestCase):
         if method == 'PATCH':
             return None
         if path == '/question':
-            return []
+            return getattr(self, 'pending_questions', [])
         if method == 'POST':
             self.posts.append((path, body))
             return None
@@ -51,7 +51,8 @@ class QuotaUI(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
         path, body = self.posts[0]
         self.assertIn('ses_leader123456', path)
-        self.assertEqual(body['tools'], {'bash': False, 'question': True})
+        self.assertEqual(body['agent'], 'plan')
+        self.assertNotIn('tools', body, 'legacy tools overrides change permissions of the retained leader')
         self.form = self.controller.read()['case']['native_model_question']['form']
         self.message_id = body['messageID']
 
@@ -174,10 +175,17 @@ class QuotaUI(unittest.TestCase):
 
     def test_resolved_case_releases_native_question_and_permissions(self):
         self.start()
+        self.messages = [{'info': {'id': 'msg_response', 'parentID': self.message_id, 'role': 'assistant'}}]
+        self.answer = [['WAIT']]
+        self.pending_questions = [
+            {'id': 'que_ours', 'sessionID': 'ses_leader123456', 'tool': {'messageID': 'msg_response'}},
+            {'id': 'que_owner', 'sessionID': 'ses_leader123456', 'tool': {'messageID': 'msg_other'}}]
         state = self.controller.read()
         self.controller.resolve_case(state['case']['id'], 'wait_quota', state['revision'])
         self.assertIsNone(quota_ui.step(self.controller, self.api))
         self.assertFalse((self.controller.directory.parent/'runner/native-question.json').exists())
+        rejected = [path for path, _ in self.posts if path.endswith('/reject')]
+        self.assertEqual(rejected, ['/question/que_ours/reject'])
 
     def test_multiple_or_unknown_answers_preserve_case(self):
         self.start()

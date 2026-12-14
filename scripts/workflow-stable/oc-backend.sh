@@ -90,6 +90,10 @@ oc_start() {
     rc=75
   else
     oc_start_unlocked "$@"; rc=$?
+    if [ "$rc" = 0 ]; then
+      python3 -I -c 'import sys,json; sys.path.insert(0,sys.argv[1]); from jev.jobs import _proc,_boot; pid=int(open(sys.argv[2]).read()); p=_proc(pid); json.dump({"pid":pid,"start":p["start"],"boot":_boot()} if p else None,open(sys.argv[3],"w"))' \
+        "$SRC/scripts/wfcoc" "$DIR/oc/$SHORT.pid" "$DIR/native-question-cli.json" || rc=1
+    fi
   fi
   flock -u "$native_lock_fd"
   exec {native_lock_fd}>&-
@@ -150,7 +154,7 @@ PY
     export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_FULL_OC=1 COOK2_SPRINT="${COOK2_SPRINT:-}"
     unset TYPESAFE_API_KEY TYPESAFE_API_KEY_FILE
     exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json "${log_args[@]}" --auto -m "$prov/$model" \
-      --dir "$PWD" --title "cook2-$TARGET" "${native_args[@]}" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
+      --agent build --dir "$PWD" --title "cook2-$TARGET" "${native_args[@]}" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
   ) &
   echo $! > "$d/$SHORT.pid"
   SESSION=""

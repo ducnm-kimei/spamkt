@@ -115,10 +115,13 @@ def lease_active(file):
 
 def release_question(api, lease):
     # Only this recorded tool turn may be rejected. Other questions in the shared SID belong to the owner.
+    messages = api('GET', '/session/' + lease['sid'] + '/message?limit=30')
+    own = {m['info']['id'] for m in messages if m.get('info', {}).get('role') == 'assistant'
+           and m['info'].get('parentID') == lease['message_id']}
     for question in api('GET', '/question'):
-        if question.get('sessionID') == lease['sid'] and (question.get('tool') or {}).get('messageID') == lease['message_id']:
+        if question.get('sessionID') == lease['sid'] and (question.get('tool') or {}).get('messageID') in own:
             api('POST', '/question/' + question['id'] + '/reject', {})
-    api('PATCH', '/session/' + lease['sid'], {'permission': lease['permission']})
+    return api('GET', '/session/status').get(lease['sid'], {}).get('type', 'idle') == 'idle'
 
 
 def step(controller, api=None):
@@ -136,7 +139,8 @@ def step(controller, api=None):
         if lease_file.exists():
             lease = read_json(lease_file)
             if not lease_active(lease_file):
-                release_question(api, lease)
+                if not release_question(api, lease):
+                    return {'ownership': 'controller', 'status': 'quota_question_closing'}
                 lease_file.unlink()
             elif lease['directory'] != str(controller.directory):
                 return {'ownership': 'controller', 'status': 'quota_leader_busy'}
@@ -168,16 +172,21 @@ def _step(controller, api, lease_file):
         raise ValueError('OpenCode leader belongs to another worktree')
     previous = case.get('native_model_question')
     record = previous or {}
+    if record.get('rejected'):
+        raise Conflict('native question admission was rejected three times; correct the server configuration')
     if record and record['sid'] != sid:
-        if lease_file.exists():
-            release_question(api, read_json(lease_file))
-            lease_file.unlink()
-        save_question(controller, case['id'], {**record, 'refresh': True, 'sid': sid}, record)
-        return {'ownership': 'controller', 'status': 'quota_model_refresh', 'case_id': case['id']}
+        raise Conflict('leader changed while question admission or answer is pending; reconcile the recorded turn')
     if record.get('retry_at', 0) > time.time():
         return {'ownership': 'controller', 'status': 'quota_question_backoff', 'case_id': case['id']}
     if not record or record.get('refresh'):
         busy = api('GET', '/session/status').get(sid, {}).get('type', 'idle')
+        starting_file = leader_directory.parent/'runner/native-question-cli.json'
+        if starting_file.exists():
+            from .jobs import _proc, _boot
+            starting = read_json(starting_file)
+            proc = _proc(starting['pid']) if starting else None
+            if proc and proc['start'] == starting['start'] and starting['boot'] == _boot():
+                return {'ownership': 'controller', 'status': 'quota_leader_busy', 'case_id': case['id']}
         helper = Path(__file__).resolve().parents[2]/'cook2-lib.sh'
         cli_live = subprocess.run(['bash', '-c', '. "$1"; cook2_oc_live "$2" "$3"', 'quota-ui',
                                    str(helper), str(leader_root), target], capture_output=True, text=True, timeout=10)
@@ -200,16 +209,17 @@ def _step(controller, api, lease_file):
         try:
             api('POST', '/session/' + sid + '/prompt_async', {
                 'messageID': record['message_id'],
-                'tools': {tool_id: tool_id == 'question' for tool_id in tool_ids},
+                'agent': 'plan',
                 'model': model,
                 'system': 'Quota recovery UI only. Call question exactly once with the supplied JSON. '
                       'Do not run other tools, select an option, or print the options as chat. '
                       'After the user answers, stop. Jev applies the native answer itself.',
                 'parts': [{'type': 'text', 'text': 'Open this native question form:\n' + json.dumps(form, ensure_ascii=False)}]})
         except HTTPError as exc:
-            if exc.code in (400, 401, 403, 404, 405, 409, 422) and serial < 3:
+            if exc.code in (400, 401, 403, 404, 405, 409, 422):
                 lease_file.unlink()
-                save_question(controller, case['id'], {**record, 'refresh': True, 'retry_at': time.time() + 30 * serial}, record)
+                save_question(controller, case['id'], {**record, 'refresh': serial < 3, 'rejected': serial >= 3,
+                              'retry_at': time.time() + 30 * serial}, record)
             raise
     if record['sid'] != sid:
         raise Conflict('leader changed while the native quota form was pending')
@@ -226,8 +236,8 @@ def _step(controller, api, lease_file):
             if tool.get('input') != record['form']:
                 raise ValueError('leader question does not match the exact quota form')
             if tool.get('status') == 'error':
-                release_question(api, read_json(lease_file))
-                lease_file.unlink()
+                if release_question(api, read_json(lease_file)):
+                    lease_file.unlink()
                 raise ValueError('native quota question failed or was dismissed; case preserved')
             if tool.get('status') != 'completed':
                 pending = True
@@ -243,8 +253,6 @@ def _step(controller, api, lease_file):
             if api('GET', '/session/status').get(sid, {}).get('type', 'idle') != 'idle':
                 return {'ownership': 'controller', 'status': 'quota_model_choice', 'case_id': case['id']}
             current = controller.read()
-            # Restore permissions before making the job runnable again.
-            api('PATCH', '/session/' + sid, {'permission': record['permission']})
             try:
                 controller.resolve_case(case['id'], 'wait_quota' if profile == 'WAIT' else 'select_model',
                                         current['revision'], None if profile == 'WAIT' else {'profile': profile})

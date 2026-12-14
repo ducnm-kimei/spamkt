@@ -76,7 +76,8 @@ Runner giữ quyền điều phối trong lúc chờ chọn. Chỉ kết quả `
 
 Chọn một option xong, Jev kiểm lại policy/quota và đưa đúng job bị hết quota về `pending`; tick kế tiếp
 chạy job đó với model đã chọn, giữ kế hoạch đã duyệt. Model dự phòng không được Jev tự chọn trong
-đường định tuyến thường. Khi còn model khả dụng, đề xuất không có lựa chọn chờ quota.
+đường định tuyến thường. Form luôn có lựa chọn `WAIT` để chờ quota reset và giữ nguyên công việc.
+Lượt mở form dùng agent chỉ đọc của OpenCode, giữ nguyên quyền công cụ của session leader.
 
 Server OpenCode mặc định là `http://127.0.0.1:4096`; có thể đặt `COOK2_OC_SERVER_URL` bằng URL loopback.
 Server phải nhìn thấy cùng session và worktree với leader. Có mật khẩu thì dùng

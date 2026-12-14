@@ -451,7 +451,7 @@ leader_native_calls() { # cumulative model calls of the retained session (0 when
   python3 -I -c 'import json,sys; print(int(json.loads(sys.argv[1]).get("calls") or 0))' "$usage" 2>/dev/null || echo 0
 }
 leader_native_continue() { # $1 prompt -> 0 resumed the retained native session, 1 renew (the caller opens ONE fresh session)
-  local plan why sid
+  local plan why sid native_rc
   leader_native_account_all
   read -r plan why <<<"$(leader_native_plan)"
   if [ "$plan" != resume ] || [ -z "$why" ]; then
@@ -467,6 +467,9 @@ leader_native_continue() { # $1 prompt -> 0 resumed the retained native session,
     [ -n "${RULES_HINT:-}" ] && { rules_mark; RULES_HINT=""; }
     log "leader: tiếp tục phiên OpenCode $sid → $SHORT"
     return 0
+  else
+    native_rc=$?
+    [ "$native_rc" != 75 ] || return 0
   fi
   log "leader: không mở tiếp được phiên OpenCode $sid; mở phiên mới"
   SESSION="" SHORT="" leader_native_forget

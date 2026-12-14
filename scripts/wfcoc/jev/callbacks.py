@@ -164,7 +164,9 @@ class Runner:
         if not probe and (self.directory.parent/'runner/native-question.json').exists():
             from .quota_ui import step
             try:
-                step(controller)
+                native_question = step(controller)
+                if native_question:
+                    return native_question
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 return {'ownership': 'controller', 'status': 'quota_question_error',
                         'attention': {'id': 'quota-cleanup:' + self.target, 'detail': str(exc)}}
