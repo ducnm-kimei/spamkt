@@ -76,7 +76,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 
 `make wfcoc-test` (và đã thêm vào `make hooks-test`):
 
-- `test_router.py`: 20 test — orchestrator DeepSeek, brainstorm/plan Sonnet/Opus, code UI/low/medium DeepSeek, code high Sonnet, code R3 **không** nâng Opus, vòng sửa 2 → Opus không hạ, review R0–R3 Sonnet, reviewer ghim Opus, phát hiện vùng (kể cả biên `apps/webhook`), override, từ chối input sai.
+- `test_router.py`: 21 test — orchestrator DeepSeek, brainstorm/plan Sonnet/Opus, code UI/low/medium DeepSeek, code high Sonnet, code R3 **không** nâng Opus, vòng sửa 2 → Opus không hạ, review R0–R3 Sonnet, reviewer ghim Opus, phát hiện vùng (kể cả biên `apps/webhook`), override, từ chối input sai.
 - `test_dispatch.sh`: 11 test — dry-run thứ tự, Claude thành công, quota → fallback OpenCode, reviewer ghim không hạ (exit 3), orchestrator OpenCode, thiếu prompt (exit 2), lỗi thật không thử lại, artifact OpenCode chỉ chép file cho phép, dọn `.wfcoc` khi lỗi, reviewer chạy worktree tạm (sửa không đụng cây thật), tự tạo thư mục log.
 - `test_phase_wfcoc.sh`: 9 test — UI medium → DeepSeek, logic high → Sonnet, vòng sửa 2 → Opus, R3 giữ chính sách, override độ phức tạp, base `dev`/`main`/trống → `origin/...`, nhánh PR `origin/cook2/...` giữ nguyên.
 

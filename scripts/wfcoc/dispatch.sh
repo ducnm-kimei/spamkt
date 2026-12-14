@@ -15,7 +15,7 @@
 # line). Every attempt is classified from TRUSTED evidence only (scripts/wfcoc/jev/availability.py): claude's own final result
 # object on stdout, or the wrapper's out-of-band failure record (COOK2_OC_FAILURE_FILE); never the shared log, which holds model
 # prose. Classes: success (exit 0, always), quota (exhaustion), transient (rate limit, 5xx, network), timeout (rc 124), execution
-# (everything else). Only quota moves to the next candidate, unless the router said never_downgrade (R3 reviews, pinned reviewers,
+# (everything else). Only quota moves to the next candidate, unless the router said never_downgrade (pinned reviewers,
 # the Opus escalation after 2 fix rounds): then exit 3 and the coordinator asks the owner. Every failure is first reported to the
 # durable Jev state (a Store event, only when Jev is enabled; exit 70 when that report cannot be written: nothing switches on a
 # fact that was not recorded). transient, timeout (ambiguous side effects: reconcile first) and execution are returned as is.

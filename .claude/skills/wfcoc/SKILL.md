@@ -1,6 +1,6 @@
 ---
 name: wfcoc
-description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek Flash (OpenCode) nhưng mỗi vai do router tất định scripts/wfcoc/router.py chọn model và backend, tự chuyển provider khi hết hạn mức. Brainstorm/lập kế hoạch/review dùng Claude Sonnet hoặc GLM 5.3 (Opus cho brainstorm phức tạp, reviewer ghim); code dùng DeepSeek Flash cho giao diện và logic low/medium, Sonnet cho logic high, Opus chỉ từ vòng sửa thứ 2. Dùng khi user gõ /wfcoc <sprint|task-id>, `make wfcoc T=...`, hoặc runner scripts/cook2-runner.sh chạy với WFC_FLOW=1.
+description: Luồng wfcoc của spamkt - phiên điều phối chạy DeepSeek Flash (OpenCode) nhưng mỗi vai do router tất định scripts/wfcoc/router.py chọn model và backend, tự chuyển provider khi hết hạn mức. Brainstorm/lập kế hoạch/review dùng Claude Sonnet hoặc SOL, rồi GLM 5.3 (Opus cho brainstorm phức tạp, reviewer ghim); code dùng DeepSeek Flash cho giao diện và logic low/medium, Sonnet cho logic high, Opus chỉ từ vòng sửa thứ 2. Dùng khi user gõ /wfcoc <sprint|task-id>, `make wfcoc T=...`, hoặc runner scripts/cook2-runner.sh chạy với WFC_FLOW=1.
 ---
 
 # wfcoc: điều phối rẻ, model theo vai

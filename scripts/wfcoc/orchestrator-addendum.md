@@ -36,7 +36,7 @@ không đổi `models.json`.
    Người review không bao giờ là người viết code hay chính bạn.
 
 5. **Exit 3 = chủ dự án phải quyết.** `dispatch.sh`/`phase-wfcoc.sh` trả 3 khi provider hết hạn mức ở vai
-   không được hạ cấp (R3, reviewer ghim, Opus sau 2 vòng sửa). Ghi câu hỏi vào `OWNER-REPORT.md`/claim `needs_owner`,
+   không được hạ cấp (reviewer ghim, Opus sau 2 vòng sửa). Ghi câu hỏi vào `OWNER-REPORT.md`/claim `needs_owner`,
    báo chủ dự án, `COOK_RESULT: stopped`. Không tự chọn model yếu hơn để chạy tiếp.
 
 6. **Ngân sách & bàn giao:** giữ nguyên mục "Ngân sách lượt gọi" ở trên (100 lượt/phiên OpenCode, bàn giao từ ~80).
