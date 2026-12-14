@@ -63,6 +63,8 @@ def main():
     args = [bin_path, 'exec', '--json', '--model', model, '--ignore-user-config', '--ephemeral',
             '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
             '-c', 'mcp_servers={}', '-c', 'default_permissions="workflow"',
+            '-c', 'shell_environment_policy.inherit="none"',
+            '-c', 'shell_environment_policy.set={PATH="/usr/bin:/bin", LANG="C.UTF-8"}',
             '-c', 'permissions.workflow.network.enabled=false',
             '-c', filesystem(Path.cwd().resolve(), mode == 'workspace-write'), '-']
     os.execvp(bin_path, args)
