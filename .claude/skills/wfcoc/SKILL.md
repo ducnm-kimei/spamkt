@@ -43,7 +43,7 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 | Code logic high | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
 | Code từ vòng sửa thứ 2 | `claude/opus`, **không hạ** | — (owner quyết) |
 | Review R0–R2 | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
-| Review R3 | `claude/sonnet` | `claude/opus` |
+| Review R3 | `claude/sonnet` | `claude/opus`, rồi `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` |
 | Reviewer ghim tenant/zalo/security | `claude/opus`, **không hạ** | — (owner quyết) |
 
 - Vùng file: có bất kỳ đường dẫn logic (`apps/api/`, `apps/zalo-gateway/`, `db/migrations/`, `.sql`, …) → `logic` (an toàn, không hạ model); chỉ UI (`apps/web/`, `packages/ui/`, `.tsx`, `.css`, …) → `ui`; không rõ → `logic`. Khớp theo biên thư mục (`apps/web` không khớp `apps/webhook`).

@@ -49,7 +49,7 @@
       "R0": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
       "R1": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
       "R2": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "R3": {"default": ["claude", "sonnet"], "fallback": [["claude", "opus"]]}
+      "R3": {"default": ["claude", "sonnet"], "fallback": [["claude", "opus"], ["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]}
     },
     "review_pinned": {
       "default": ["claude", "opus"],
