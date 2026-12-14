@@ -239,6 +239,35 @@ describe('LookupServer', () => {
     expect(LOOKUP_MAX_INFLIGHT).toBe(16);
   });
 
+  it('gives a freed slot to a waiting account, not to the first listed one again', async () => {
+    const s = await setup(5);
+    const busy = s.accounts.slice(0, 4);
+    const waiting = s.accounts[4]!;
+    const release = new Map<string, () => void>(); // one held lookup per account
+    s.supervisor.lookup.mockImplementation((r) => {
+      const gate = Promise.withResolvers<void>();
+      release.set(r.channelAccountId, () => gate.resolve());
+      return gate.promise.then(() => found(r));
+    });
+    const ask = async (account: string, i: number) => {
+      const c = s.command({ channelAccountId: account, phone: `+8491234560${i}` });
+      s.replyKey(c);
+      await s.push(c, account);
+    };
+    for (const account of busy)
+      for (let i = 0; i <= LOOKUP_MAX_INFLIGHT_PER_ACCOUNT; i++) await ask(account, i);
+    await eventually(async () =>
+      expect(s.supervisor.lookup).toHaveBeenCalledTimes(LOOKUP_MAX_INFLIGHT),
+    );
+    await ask(waiting, 0);
+    release.get(busy[0]!)!();
+    await eventually(async () =>
+      expect(s.supervisor.lookup).toHaveBeenCalledTimes(LOOKUP_MAX_INFLIGHT + 1),
+    );
+    expect(s.supervisor.lookup.mock.calls.at(-1)![0].channelAccountId).toBe(waiting);
+    await expect(redis.llen(zaloLookupCommandKey(busy[0]!))).resolves.toBe(1);
+  });
+
   it('notes a reply Redis refused and keeps serving', async () => {
     const s = await setup();
     const set = vi.spyOn(redis, 'set').mockRejectedValueOnce(new Error(PHONE));

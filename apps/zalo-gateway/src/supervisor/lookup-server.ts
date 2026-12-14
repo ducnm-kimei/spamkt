@@ -80,7 +80,9 @@ export class LookupServer {
     const keys = [...new Set(valid)].slice(0, MAX_ACCOUNTS).map(zaloLookupCommandKey);
     for (const key of this.#keys)
       if (!keys.includes(key)) this.invalidate(key.slice(ZALO_LOOKUP_COMMAND_PREFIX.length));
-    this.#keys = keys;
+    // A new listing keeps the current turn order (#rotate); new accounts join at the end.
+    const kept = this.#keys.filter((key) => keys.includes(key));
+    this.#keys = [...kept, ...keys.filter((key) => !kept.includes(key))];
     this.#wake?.();
   }
 
@@ -122,7 +124,10 @@ export class LookupServer {
         const popped = await this.client.brpop(...keys, this.#blockSeconds);
         if (this.#failures > 0) this.#note('LOOKUP_COMMAND_RESUMED');
         this.#failures = 0;
-        if (popped && !this.#closed) this.#accept(...popped);
+        if (popped && !this.#closed) {
+          this.#rotate(popped[0]);
+          this.#accept(...popped);
+        }
       } catch {
         if (this.#closed) return;
         if (this.#failures === 0) this.#note('LOOKUP_COMMAND_FAILED');
@@ -130,6 +135,12 @@ export class LookupServer {
         await sleep(delay, undefined, { signal: this.#abort.signal }).catch(() => undefined);
       }
     }
+  }
+
+  /** BRPOP serves the first non-empty key, so a served account goes to the back of the line. */
+  #rotate(key: string): void {
+    const at = this.#keys.indexOf(key);
+    if (at >= 0) this.#keys.push(...this.#keys.splice(at, 1));
   }
 
   #accept(key: string, raw: string): void {
