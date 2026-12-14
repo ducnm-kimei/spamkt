@@ -53,7 +53,7 @@ t_base_pr_branch_kept() { [ "$(base S9-01 S9-01a b origin/cook2/S15-15e-contact-
 # BEFORE the next candidate starts. A private copy of the wrapper runs against a fake phase.sh (no git, no verify, no model).
 F="$T/fake"; mkdir -p "$F/scripts/wfcoc" "$F/scripts/workflow-stable"
 cp "$WRAP" "$F/scripts/wfcoc/phase-wfcoc.sh"
-for f in router.py policy.json jev-cli.py jev; do ln -s "$SRC/scripts/wfcoc/$f" "$F/scripts/wfcoc/$f"; done
+for f in router.py policy.json jev-cli.py codex-worker.py jev; do ln -s "$SRC/scripts/wfcoc/$f" "$F/scripts/wfcoc/$f"; done
 cat > "$F/scripts/workflow-stable/phase.sh" <<'SH'
 #!/usr/bin/env bash
 W=.cook2/S9/S9-01
