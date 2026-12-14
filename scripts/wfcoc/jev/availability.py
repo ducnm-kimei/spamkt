@@ -137,7 +137,11 @@ def classify_attempt(backend, rc, stdout_file=None, failure_file=None):
                     error = event['error']
                     status = error.get('http_status')
                     status = status if type(status) is int else None
-                    cls, reason = classify_message(status, error.get('message'))
+                    message = error.get('message')
+                    if isinstance(message, str) and re.search(r'\bspend[ _-]limit\b', message, re.I):
+                        cls, reason = "quota", "usage_limit"
+                    else:
+                        cls, reason = classify_message(status, message)
                     found = {'failure_class': cls, 'reason': reason, 'http_status': status}
         elif backend == "opencode" and failure_file:
             found = opencode_failure(failure_file)

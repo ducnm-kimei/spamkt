@@ -146,7 +146,11 @@ run_phase() { # $1 provider $2 backend $3 model -> rc (phase.sh env set here)
     [ "$budget" != "-" ] && envs+=(COOK3_BUDGET_USD="$budget")
     env "${envs[@]}" bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   elif [ "$backend" = codex ]; then
-    WFC_CODEX_RESULT_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=codex COOK3_MODEL="$model" COOK3_TIMEOUT="$tmo" \
+    if [ -z "$CODEX_HELPER" ]; then
+      CODEX_HELPER=$(mktemp "${TMPDIR:-/tmp}/wfcoc-codex-worker.XXXXXX") || return 2
+      cp "$HERE/codex-worker.py" "$CODEX_HELPER" || return 2
+    fi
+    WFC_CODEX_HELPER="$CODEX_HELPER" WFC_CODEX_RESULT_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=codex COOK3_MODEL="$model" COOK3_TIMEOUT="$tmo" \
       bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   else
     COOK2_OC_FAILURE_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider" \
@@ -167,7 +171,8 @@ fi
 RUN_ID=$("$PY" -c 'import uuid; print(uuid.uuid4().hex)') || exit 2
 TOTAL=$(printf '%s\n' "$ORDER" | grep -c .)
 FAIL_LOG=""
-trap '[ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"' EXIT
+CODEX_HELPER=""
+trap '[ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"; [ -z "$CODEX_HELPER" ] || rm -f "$CODEX_HELPER"' EXIT
 first=1; attempt=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue

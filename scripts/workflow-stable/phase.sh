@@ -216,7 +216,7 @@ run_codex() {
   [[ "$t" =~ ^[0-9]+$ ]] || cook2_die "invalid Codex time limit"
   text=$(impl_text "$1")
   local output=${WFC_CODEX_RESULT_FILE:?missing Codex attempt file}
-  printf '%s' "$text" | perl -e "alarm $t; exec @ARGV" python3 -I "$COOK2_ROOT/scripts/wfcoc/codex-worker.py" \
+  printf '%s' "$text" | perl -e "alarm $t; exec @ARGV" python3 -I "${WFC_CODEX_HELPER:?missing pinned Codex helper}" \
     "${COOK3_MODEL:?missing Codex model}" workspace-write > "$output" 2>> "$CLOG"
   rc=$?
   [ "$rc" -ne 142 ] || rc=124
