@@ -176,14 +176,19 @@ clean_env() {
     unset OPENCODE_CONFIG_CONTENT
   else
     local __oc_p=$provider; [ "$__oc_p" = openai ] && __oc_p=xingchi
-    local __oc_base=""
+    local __oc_base="" __oc_key="{env:$key_env}"
+    if [ "$provider" = opencode-go ]; then
+      unset "$key_env"   # only the trusted host proxy holds the real Go key
+      __oc_key="go-reserve-local"
+    fi
     [ "$provider" != opencode-go ] || __oc_base=",\"baseURL\":\"$go_reserve_url\""
-    export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"{env:$key_env}\"$__oc_base}}}}"
+    export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"$__oc_key\"$__oc_base}}}}"
   fi
   return 0
 }
 pre=()   # the sandbox command in front of opencode, empty without it
 sandboxed=""
+go_reserve_auth=""
 
 if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   command -v bwrap >/dev/null 2>&1 || refuse "bubblewrap (bwrap) is not installed: OpenCode has no sandbox of its own (COOK2_OC_NOSANDBOX=1 to run without, owner only)"
@@ -208,8 +213,15 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
   # HOME is hidden above. A .local/bin symlink may resolve to .local/lib;
   # expose only that executable, not the owner's whole bin/lib or home tree.
   bw+=(--ro-bind "$oc_binary" "$oc_binary")
-  [ -d "$HOME/.config/opencode" ] && bw+=(--ro-bind "$HOME/.config/opencode" "$HOME/.config/opencode")
+  if [ "$provider" != opencode-go ] && [ -d "$HOME/.config/opencode" ]; then
+    bw+=(--ro-bind "$HOME/.config/opencode" "$HOME/.config/opencode")
+  fi
   bw+=(--bind "$datadir" "$HOME/.local/share/opencode")
+  if [ "$provider" = opencode-go ]; then
+    go_reserve_auth=$(mktemp "${TMPDIR:-/tmp}/go-reserve-auth.XXXXXX") || refuse "cannot create isolated Go auth"
+    printf '{}\n' > "$go_reserve_auth"
+    bw+=(--ro-bind "$go_reserve_auth" "$HOME/.local/share/opencode/auth.json")
+  fi
   # .git is a FILE in a worktree (gitdir: …): bind whatever exists, so it cannot be repointed to a planted git dir. .github is the CI/
   # policy config (PROTECTED in jev/production.py). A bind mount cannot be renamed, unlinked or replaced from inside the sandbox.
   for d in .cook2 .claude .git .github; do [ -e "$workdir/$d" ] && bw+=(--ro-bind "$workdir/$d" "$workdir/$d"); done
@@ -242,7 +254,7 @@ fi
 
 out=$(mktemp "${TMPDIR:-/tmp}/oc-out.XXXXXX") && err=$(mktemp "${TMPDIR:-/tmp}/oc-err.XXXXXX") && verdict=$(mktemp "${TMPDIR:-/tmp}/oc-verdict.XXXXXX") || refuse "cannot create temporary files in ${TMPDIR:-/tmp}"
 go_reserve_pid=""; go_reserve_url=""; go_reserve_ready=""
-trap '[ -z "$go_reserve_pid" ] || kill "$go_reserve_pid" 2>/dev/null; [ -z "$go_reserve_ready" ] || rm -f "$go_reserve_ready"; rm -f "$out" "$err" "$verdict"; [ -z "${watcher:-}" ] || kill "$watcher" 2>/dev/null' EXIT
+trap '[ -z "$go_reserve_auth" ] || rm -f "$go_reserve_auth"; [ -z "$go_reserve_pid" ] || kill "$go_reserve_pid" 2>/dev/null; [ -z "$go_reserve_ready" ] || rm -f "$go_reserve_ready"; rm -f "$out" "$err" "$verdict"; [ -z "${watcher:-}" ] || kill "$watcher" 2>/dev/null' EXIT
 child=""; watcher=""; vsig=""
 
 # Structured terminal-error detection. Modes: watch OUT ERR VERDICT PPID (signals PPID with USR1 once a conclusive error is seen),

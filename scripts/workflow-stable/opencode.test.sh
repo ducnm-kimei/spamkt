@@ -130,6 +130,7 @@ mkdir "$T/bin5"; cat > "$T/bin5/opencode" <<'F'
 #!/usr/bin/env bash
 [ "${1:-}" = --version ] && exit 0   # opencode.sh reads the version once (1.x vs 2.x); empty = 2.x
 case " $* " in *" openai/"*) echo '{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: openai/m"}}'; exit 1 ;; esac
+case " $* " in *" opencode-go/"*) [ -z "${OC_PROVIDER_KEY:-}" ] || exit 97 ;; esac
 echo "config=$OPENCODE_CONFIG_CONTENT"
 echo '{"type":"step_finish","sessionID":"ses_nrt12345678","part":{"tokens":{"total":1}}}'
 F
@@ -144,7 +145,20 @@ xk=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2
 check "opencode-go with only the xingchi key is refused (78), opencode never starts" '[ "$xkrc" = 78 ] && grep -q "never sent to it" <<<"$xk" && ! grep -q "config=" <<<"$xk"'
 gk=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=opencode-go COOK2_OC_KEY_ENV=OC_PROVIDER_KEY OC_PROVIDER_KEY=k-go-key \
   bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); gkrc=$?
-check "opencode-go with its own key variable: the key is configured for opencode-go, never printed" '[ "$gkrc" = 0 ] && grep -qF "\"opencode-go\":{\"options\":{\"apiKey\":\"{env:OC_PROVIDER_KEY}\"" <<<"$gk" && ! grep -q k-go-key <<<"$gk"'
+check "opencode-go uses the local proxy credential, never passes the real Go key to the model" '[ "$gkrc" = 0 ] && grep -qF "\"apiKey\":\"go-reserve-local\"" <<<"$gk" && ! grep -q k-go-key <<<"$gk"'
+# A Go worker retains its native session store while the auth cache/global secret config are hidden.
+mkdir "$T/bin-go-protected"
+cat > "$T/bin-go-protected/opencode" <<'F'
+#!/usr/bin/env bash
+[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }
+[ -z "${OC_PROVIDER_KEY:-}" ] || exit 97
+python3 -c 'import json,pathlib; assert json.loads((pathlib.Path.home()/".local/share/opencode/auth.json").read_text()) == {}; assert not (pathlib.Path.home()/".config/opencode").exists()' || exit 96
+echo '{"type":"step_finish","sessionID":"ses_gobudget12345","part":{"tokens":{"total":1}}}'
+F
+chmod +x "$T/bin-go-protected/opencode"
+protected_go=$(PATH="$T/bin-go-protected:$PATH" COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=opencode-go COOK2_OC_KEY_ENV=OC_PROVIDER_KEY OC_PROVIDER_KEY=k-go-protected \
+  bash "$HERE/opencode.sh" exec --sandbox workspace-write "synthetic" 2>&1); protected_go_rc=$?
+check "Go sandbox exposes neither the real key nor cached credentials/global secret config" '[ "$protected_go_rc" = 0 ] && ! grep -q k-go-protected <<<"$protected_go"'
 # Real installations can resolve under HOME/.local/lib while HOME is a tmpfs.
 # Only the executable may be exposed, not its private sibling or all of HOME.
 HCLI=$(mktemp -d "$HOME/.ws-oc-cli-test.XXXXXX")

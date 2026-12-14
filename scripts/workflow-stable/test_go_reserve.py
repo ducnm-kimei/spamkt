@@ -104,7 +104,7 @@ class WrapperBoundary(unittest.TestCase):
             binary = root/'opencode'
             binary.write_text('#!/usr/bin/env bash\n'
                 'if [ "$1" = --version ]; then echo 1.19.6; exit 0; fi\n'
-                'python3 -c \'import json,os; json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])\' || exit 99\n'
+                'python3 -c \'import json,os; json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]); assert "fixture-only" not in os.environ.values()\' || exit 99\n'
                 'echo \'{"type":"error","error":{"message":"WFC_LEADER_RESERVE: leader budget","status":429}}\'\n'
                 'exit 1\n')
             binary.chmod(0o700)
@@ -118,6 +118,7 @@ class WrapperBoundary(unittest.TestCase):
             result = subprocess.run(['bash', str(wrapper), 'exec', '--sandbox', 'workspace-write', 'synthetic'],
                 env=env, cwd=root, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertNotIn('AssertionError', result.stdout + result.stderr, 'worker inherited the real Go key')
             failure = json.loads((root/'failure').read_text())
             self.assertEqual(failure['kind'], 'reserve')
             self.assertFalse((root/'holds/opencode-go').exists(), 'the leader must still be able to use Go')
