@@ -32,11 +32,13 @@ class Executor:
         from .engine import resolve_run
         directory = Path(directory) if directory else self.directory
         brief = directory/'task-brief.json'
-        area = router.area_of(router.load(), paths)
+        # The dispatcher runs from self.root, which may be on a different revision from this executor.
+        policy = router.load(self.root/'scripts/wfcoc/policy.json')
+        area = router.area_of(policy, paths)
         opts = router.parse(['--role', role, '--task', target, '--complexity', complexity, '--risk', risk,
                              '--area', area, '--fix-round', str(fix_round), '--state-dir', str(directory),
                              '--task-brief', str(brief)])
-        result = resolve_run(router.load(), opts)
+        result = resolve_run(policy, opts)
         return result, area
 
     def git(self, *args):

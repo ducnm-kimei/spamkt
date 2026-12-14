@@ -183,14 +183,19 @@ def candidates(policy, state, job, role):
     return result
 
 
-def recommend(controller, case_id):
+def _dispatch_policy(controller):
     import router
+    root = controller.root
+    return router.load(root/'scripts/wfcoc/policy.json') if (root/'.git').is_file() else router.load()
+
+
+def recommend(controller, case_id):
     upgrade_legacy(controller, case_id)
     state = controller.read()
     case = state.get('case')
     if not case or case['id'] != case_id or case['reason'] != REASON:
         raise Conflict('model recommendation requires the active quota case')
-    policy = router.load()
+    policy = _dispatch_policy(controller)
     job = state['jobs'][case['job_id']]
     fact = job['receipt']['availability']
     choices = candidates(policy, state, job, fact['role'])
@@ -204,6 +209,10 @@ def recommend(controller, case_id):
         gone[(fact['provider'], fact['model'])] = fact['expires_at']
     options = {name: {**route, 'available': (route['provider'], route['model']) not in gone,
                       'retry_at': gone.get((route['provider'], route['model']))} for name, route in choices.items()}
+    if any(route['available'] and not policy['jev_profiles'][name].get('fallback_only')
+           for name, route in options.items()):
+        options = {name: route for name, route in options.items()
+                   if not policy['jev_profiles'][name].get('fallback_only')}
     eligibility_hash = policy_hash(options)
     if (case.get('model_proposal', {}).get('policy_hash') == policy_hash(policy)
             and case['model_proposal'].get('eligibility_hash') == eligibility_hash):
@@ -237,7 +246,6 @@ def recommend(controller, case_id):
 
 
 def resolve(controller, state, case_id, directive, trigger, now):
-    import router
     head = ledger.active(state)
     if not head or head['id'] != case_id or not head['delivered'] or head['reason'] != REASON:
         raise Conflict('only the delivered quota case accepts a model decision')
@@ -252,7 +260,7 @@ def resolve(controller, state, case_id, directive, trigger, now):
         job.pop('model_selection', None)
     else:
         proposal = head.get('model_proposal', {})
-        policy = router.load()
+        policy = _dispatch_policy(controller)
         if not isinstance(trigger, dict) or set(trigger) != {'profile'}:
             raise Conflict('model selection requires exactly {profile}')
         profile = trigger['profile']

@@ -7,7 +7,7 @@ SRC=$ROOT
 log() { :; }
 source "$ROOT/scripts/workflow-stable/oc-backend.sh"
 export COOK2_OC_READONLY=1
-export COOK2_OC_PROVIDER="$PROVIDER" COOK2_OC_MODEL="$MODEL"
+export COOK2_OC_ORCH_PROVIDER="$PROVIDER" COOK2_OC_ORCH_MODEL="$MODEL"
 oc_start "$(<"$PACKET")" "$SID" || exit $?
 PID=$(<"$DIR/oc/$SHORT.pid")
 wait "$PID"

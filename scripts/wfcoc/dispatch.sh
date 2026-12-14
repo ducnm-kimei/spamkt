@@ -181,11 +181,16 @@ PYCODEX
 }
 
 run_opencode() { # $1 provider $2 model $3 timeout
-  local provider=$1 model=$2 tmo=$3 rc key
+  local provider=$1 model=$2 tmo=$3 rc key envf
   [[ "$tmo" =~ ^[0-9]+$ ]] || tmo=2700
   key=$(oc_auth_key "$provider")
   echo "wfcoc run: opencode/$provider/$model timeout=${tmo}s" >> "$LOGF"
   (
+    if [ "$provider" = xingchi ] && [ -z "$key" ]; then
+      envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
+      if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
+      unset COOK2_OC_KEY_ENV OC_PROVIDER_KEY
+    fi
     unset TYPESAFE_API_KEY
     # A prior Go or xingchi route must never lend its key to the OAuth-only OpenAI route.
     if [ "$provider" = openai ] && [ -z "$key" ]; then unset COOK2_OC_KEY_ENV OC_PROVIDER_KEY THIRDPARTY_API_KEY; fi

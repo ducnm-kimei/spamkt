@@ -55,6 +55,11 @@ oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 
 # (COOK2_OC_MODEL / .cook2/<target>/oc-model), else models.json "orchestrator". One implementation for oc_start and the leader
 # session registry, so a route change is what renews the retained native leader session. Prints "provider model".
 oc_orch_route() {
+  if orch_quota_final_active; then orch_quota_final_route; return $?; fi
+  oc_orch_primary_route
+}
+
+oc_orch_primary_route() {
   local om op orch_model=${COOK2_OC_ORCH_MODEL:-} orch_provider=${COOK2_OC_ORCH_PROVIDER:-}
   if [ -z "$orch_model$orch_provider" ] && [ -f ".cook2/$TARGET/oc-orchestrator-model" ]; then
     orch_model=$(sed -n 1p ".cook2/$TARGET/oc-orchestrator-model")
@@ -293,17 +298,48 @@ oc_sweep() { # delete the finished OpenCode sessions of this target (see the hea
 
 # wfcoc flow only (WFC_FLOW=1): the leader / task coordinator is an OpenCode session, and OpenCode Go's quota is shared by every model of
 # the provider (Flash and GLM), so waiting or trying the other model is pointless. When the provider is out of quota the leader runs on
-# Claude until the hold ends (.cook2/<T>/leader-claude-until, epoch), then returns to OpenCode. Writers/reviewers are not touched: Jev and
-# dispatch.sh route them, and they skip the held provider through the same hold file. Never moves a full-OpenCode (ocfull) target.
+# Claude until the hold ends (.cook2/<T>/leader-claude-until, epoch). If Claude also runs out, the policy's final OpenCode
+# route takes over until either earlier route resets. Jev and dispatch.sh route writers/reviewers independently.
 LEADER_CLAUDE_FILE=".cook2/$TARGET/leader-claude-until"
-oc_orch_provider() { # provider of the OpenCode leader (the owner's coordinator pin first, as oc_start reads it)
-  local p=${COOK2_OC_ORCH_PROVIDER:-}
-  [ -n "$p" ] || p=$(sed -n 2p ".cook2/$TARGET/oc-orchestrator-model" 2>/dev/null)
-  [ -n "$p" ] || p=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
-  [ -n "$p" ] || p=$(python3 "$SRC/scripts/workflow-stable/model.py" oc orchestrator 2>/dev/null | awk '{print $1}')
-  printf '%s\n' "$p"
+LEADER_CLAUDE_QUOTA_FILE=".cook2/$TARGET/leader-claude-quota-until"
+oc_orch_provider() { # primary provider, ignoring temporary quota routing
+  local route
+  route=$(oc_orch_primary_route) || return $?
+  printf '%s\n' "${route%% *}"
 }
 oc_provider_held() { local until; until=$(cat "$(oc_hold_dir)/$1" 2>/dev/null); [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ]; }
+orch_quota_final_route() {
+  python3 -I -c 'import json,sys; print(*json.load(open(sys.argv[1]))["roles"]["orchestrate"]["fallback"][-1])' \
+    "$SRC/scripts/wfcoc/policy.json"
+}
+orch_quota_final_active() {
+  [ "${WFC_FLOW:-}" = 1 ] || return 1
+  local oc claude now final
+  oc=$(cat "$LEADER_CLAUDE_FILE" 2>/dev/null)
+  claude=$(cat "$LEADER_CLAUDE_QUOTA_FILE" 2>/dev/null)
+  now=$(date +%s)
+  [[ "$oc" =~ ^[0-9]+$ && "$claude" =~ ^[0-9]+$ ]] && [ "$oc" -gt "$now" ] && [ "$claude" -gt "$now" ] || return 1
+  final=$(orch_quota_final_route) || return 1
+  [ "${final%% *}" != "$(oc_orch_provider)" ]
+}
+orch_quota_final() { # $1 Claude reset epoch
+  [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ] || return 1
+  printf '%s\n' "$1" > "$LEADER_CLAUDE_QUOTA_FILE" || return 1
+  orch_quota_final_active || return 1
+  ORCH=opencode
+  declare -F leader_native_forget >/dev/null 2>&1 && leader_native_forget
+  notify "OpenCode và Claude hết quota: leader $TARGET chuyển sang $(orch_quota_final_route)."
+}
+orch_quota_next_wait() { # $1 final provider reset epoch; seconds until the first route returns
+  local now reset until=$1 f
+  now=$(date +%s)
+  for f in "$LEADER_CLAUDE_FILE" "$LEADER_CLAUDE_QUOTA_FILE"; do
+    reset=$(cat "$f" 2>/dev/null)
+    [[ "$reset" =~ ^[0-9]+$ ]] || return 0
+    [ "$reset" -ge "$until" ] || until=$reset
+  done
+  [ "$until" -le "$now" ] || printf '%s\n' "$((until - now))"
+}
 orch_quota_switch() { # $1 provider, $2 epoch the hold ends
   mkdir -p ".cook2/$TARGET" && printf '%s\n' "$2" > "$LEADER_CLAUDE_FILE"
   ORCH=claude
@@ -313,6 +349,7 @@ orch_quota_switch() { # $1 provider, $2 epoch the hold ends
 }
 orch_quota_refresh() {
   [ "${WFC_FLOW:-}" = 1 ] || return 0
+  if orch_quota_final_active; then ORCH=opencode; return 0; fi
   local until prov
   until=$(cat "$LEADER_CLAUDE_FILE" 2>/dev/null)
   if [[ "$until" =~ ^[0-9]+$ ]]; then
@@ -322,7 +359,10 @@ orch_quota_refresh() {
   fi
   [ "$ORCH" = opencode ] || return 0
   prov=$(oc_orch_provider)
-  if [ -n "$prov" ] && oc_provider_held "$prov"; then orch_quota_switch "$prov" "$(cat "$(oc_hold_dir)/$prov")"; fi
+  if [ -n "$prov" ] && oc_provider_held "$prov"; then
+    orch_quota_switch "$prov" "$(cat "$(oc_hold_dir)/$prov")"
+    if orch_quota_final_active; then ORCH=opencode; fi
+  fi
 }
 
 # Back to Claude once the Claude limit of a fallback has reset (checked whenever a session starts).

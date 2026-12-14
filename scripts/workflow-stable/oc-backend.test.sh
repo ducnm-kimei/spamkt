@@ -167,8 +167,14 @@ check "orch_quota_switch: the leader runs on Claude until the hold ends, the Ope
   '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ] && [ "$IMPL" = opencode ]'
 ORCH=opencode; orch_refresh
 check "a new session before the hold ends still starts on Claude (leader opens already out of quota: no wasted start)" '[ "$ORCH" = claude ]'
+check "when both OpenCode and Claude are limited, the same target switches to Xingchi" \
+  'orch_quota_final "$(( $(date +%s) + 1800 ))" && orch_refresh && [ "$ORCH" = opencode ] && [ "$(oc_orch_route)" = "xingchi gpt-6.1-sol" ]'
+echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_QUOTA_FILE"; orch_refresh
+check "if Claude resets first, the leader returns to Claude while primary OpenCode is held" '[ "$ORCH" = claude ]'
+orch_quota_final "$(( $(date +%s) + 1800 ))"
 echo "$(( $(date +%s) - 5 ))" > "$LEADER_CLAUDE_FILE"; ORCH=claude; orch_refresh
 check "after the hold the leader goes back to OpenCode and the marker is dropped" '[ "$ORCH" = opencode ] && [ ! -e "$LEADER_CLAUDE_FILE" ]'
+rm -f "$LEADER_CLAUDE_QUOTA_FILE"
 echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; ORCH=opencode; orch_refresh
 check "provider already held (a phase hit the quota first): the leader opens on Claude without trying OpenCode" '[ "$ORCH" = claude ] && [ -s "$LEADER_CLAUDE_FILE" ]'
 rm -f "$LEADER_CLAUDE_FILE" "$T/hold/opencode-go"; ORCH=opencode; WFC_FLOW=""; echo "$(( $(date +%s) + 3600 ))" > "$T/hold/opencode-go"; orch_refresh

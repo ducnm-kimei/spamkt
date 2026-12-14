@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from jev.coordinator import native_route
+from jev.coordinator import available_native_route, native_route
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -66,6 +66,17 @@ wait "$(<"$DIR/oc/$SHORT.pid")"
             marker.write_text('gpt-6.1-sol\nopenai\n')
             with patch.dict(os.environ, {}, clear=True):
                 self.assertEqual(native_route(root, {}, target='S11-01'), ('openai', 'gpt-6.1-sol'))
+
+    def test_native_wake_uses_xingchi_after_the_other_opencode_routes(self):
+        primary = ('opencode-go', 'deepseek-v4.1-flash')
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'COOK2_OC_HOLD_DIR': tmp}):
+            self.assertEqual(available_native_route(REPO, primary, {}, 100), (primary, 0))
+            (Path(tmp)/'opencode-go').write_text('300')
+            self.assertEqual(available_native_route(REPO, primary, {}, 100), (('openai', 'gpt-6.1-sol'), 0))
+            (Path(tmp)/'openai').write_text('400')
+            self.assertEqual(available_native_route(REPO, primary, {}, 100), (('xingchi', 'gpt-6.1-sol'), 0))
+            (Path(tmp)/'xingchi').write_text('200')
+            self.assertEqual(available_native_route(REPO, primary, {}, 100), (primary, 200))
 
 
 if __name__ == '__main__':

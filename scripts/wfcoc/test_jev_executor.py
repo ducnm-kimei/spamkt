@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from jev.context import digest
 from jev.controller import Controller
@@ -35,6 +36,22 @@ class ExecutorBoundary(unittest.TestCase):
                                   'phases': [self.phase]})
         (self.directory / 'config.json').write_text(json.dumps(
             {'schema_version': 1, 'mode': 'active', 'scopes': ['phase']}))
+
+    def test_assessment_uses_the_policy_of_the_worktree_running_dispatch(self):
+        from jev.routing import policy_hash
+
+        policy = json.loads((HERE/'policy.json').read_text())
+        policy['roles']['plan']['low']['default'] = ['claude', 'opus']
+        path = self.root/'scripts/wfcoc/policy.json'
+        path.parent.mkdir(parents=True)
+        write_json(path, policy)
+        write_json(self.directory/'config.json', {'schema_version': 1, 'mode': 'active', 'scopes': ['model']})
+        write_json(self.directory/'task-brief.json', {'task_id': 'DEMO-01'})
+        with patch('jev.engine.Client') as client:
+            client.return_value.choose.return_value = {'source': 'jev', 'choice': 'claude_sonnet55'}
+            result, _ = Executor(self.root, self.directory).assess('plan', 'DEMO-01', 'low', 'R1', ['demo.txt'])
+        assessment = json.loads(Path(result['jev']['assessment']).read_text())
+        self.assertEqual(assessment['policy_hash'], policy_hash(policy))
 
     def test_default_worker_returns_typed_preflight_failure_instead_of_missing_program(self):
         runtime = Runtime(self.root, self.directory)

@@ -15,7 +15,7 @@ from .engine import settings
 
 
 def native_route(root, cfg, target=None):
-    """Explicit task-local coordinator route; never select reserve or an unrelated session."""
+    """Resolve the primary route of the task-local coordinator."""
     model, provider = os.environ.get('COOK2_OC_ORCH_MODEL', ''), os.environ.get('COOK2_OC_ORCH_PROVIDER', '')
     marker = Path(root)/'.cook2'/target/'oc-orchestrator-model' if target else None
     if not model and not provider and marker and marker.exists():
@@ -35,6 +35,27 @@ def native_route(root, cfg, target=None):
         return selected['provider'], selected['model']
     return subprocess.check_output(['python3', str(Path(root)/'scripts/workflow-stable/model.py'),
                                     'oc', 'orchestrator'], text=True).split()
+
+
+def available_native_route(root, primary, state, now):
+    from .availability import unavailable_facts
+    from .quota import provider_hold
+
+    quota = unavailable_facts(state, now, purpose='leader')
+    primary = tuple(primary)
+    primary_until = max(quota.get(primary, 0), provider_hold(primary[0], now))
+    if primary_until <= now:
+        return primary, 0
+    policy = json.loads((Path(root)/'scripts/wfcoc/policy.json').read_text())
+    retry_at = primary_until
+    for provider, model in policy['roles']['orchestrate']['fallback']:
+        if policy['providers'][provider] != 'opencode' or (provider, model) == primary:
+            continue
+        until = max(quota.get((provider, model), 0), provider_hold(provider, now))
+        if until <= now:
+            return (provider, model), 0
+        retry_at = min(retry_at, until)
+    return primary, retry_at
 
 
 REVIEWED = {'spec': 'review_markdown', 'review': 'review_markdown', 'security': 'review_markdown', 'risk': 'risk_json'}
@@ -386,8 +407,11 @@ def wake(root, directory, wait=0):
     target = view['manifest']['target']
     # Keep retention in the path oc_sweep knows, even when state-dir is nested.
     registry = SessionRegistry(root / '.cook2' / target / 'jev/sessions', target)
+    primary = native_route(root, cfg, target=target)
+    (provider, model), retry_at = available_native_route(root, primary, view, controller.clock())
+    if retry_at and not registry.active_episode():
+        return {'status': 'waiting_quota', 'retry_at': retry_at}
     version = subprocess.check_output(['opencode', '--version'], text=True).strip()
-    provider, model = native_route(root, cfg, target=target)
     compat = {'backend': 'opencode', 'provider': provider, 'model': model, 'version': version,
               'data_dir_identity': data_identity(provider)}
     head_sha = Executor(root, directory).git('rev-parse', 'HEAD')
@@ -429,6 +453,7 @@ def wake(root, directory, wait=0):
     run = directory/'coordinator-jobs'/run_id
     status = supervisor.status(run_id)
     if status['state'] == 'absent':
+        provider, model = decision['compat']['provider'], decision['compat']['model']
         # Intent is committed before spawning. Duplicate wake claims reconcile the
         # same run; a dead worker's ambiguous effects never launch a second turn.
         supervisor.submit(run_id, ['/bin/bash', str(root/'scripts/wfcoc/jev-wake.sh'),
