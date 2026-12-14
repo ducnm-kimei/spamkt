@@ -95,6 +95,7 @@ cleanup() {
   [ -z "${USAGE_LOG:-}" ] || rm -f "$USAGE_LOG"
   [ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"
   [ -z "${CL_OUT:-}" ] || rm -f "$CL_OUT"
+  [ -z "${ANSWER:-}" ] || rm -f "$ANSWER"
   if [ -n "${OUT:-}" ]; then rm -rf "$OUT"; fi
   if [ -n "${REVIEW_WT:-}" ]; then
     git -C "$ORIG_PWD" worktree remove --force "$REVIEW_WT" >/dev/null 2>&1
@@ -167,6 +168,7 @@ run_opencode() { # $1 provider $2 model $3 timeout
     unset COOK2_OC_USAGE_JSON COOK2_OC_USAGE_FILE COOK2_OC_FAILURE_FILE
     [ -z "$USAGE_LOG" ] || export COOK2_OC_USAGE_FILE="$USAGE_LOG"
     [ -z "$FAIL_LOG" ] || export COOK2_OC_FAILURE_FILE="$FAIL_LOG"
+    export COOK2_OC_RESULT_FILE="$ANSWER"
     [ -n "$OUT" ] && export WFC_OUT="$OUT" COOK2_OC_ENV_PASS="WFC_OUT ${COOK2_OC_ENV_PASS:-}"
     if [ -n "$key" ]; then export OC_PROVIDER_KEY="$key" COOK2_OC_KEY_ENV=OC_PROVIDER_KEY; fi
     perl -e "alarm $tmo; exec @ARGV" "${WFC_OPENCODE_SH:-$HERE/../workflow-stable/opencode.sh}" \
@@ -256,6 +258,9 @@ while IFS= read -r line; do
     USAGE_LOG=$(mktemp "${TMPDIR:-/tmp}/wfcoc-usage.XXXXXX") || exit 2
   fi
   [ "$backend" != opencode ] || FAIL_LOG=$(mktemp "${TMPDIR:-/tmp}/wfcoc-failure.XXXXXX") || exit 2
+  [ -z "${ANSWER:-}" ] || rm -f "$ANSWER"
+  ANSWER=""
+  [ "$backend" != opencode ] || ANSWER=$(mktemp "${TMPDIR:-/tmp}/wfcoc-answer.XXXXXX") || exit 2
   prepare_prompt "$backend"
   if [ "$backend" = claude ]; then
     run_claude "$model" "$effort" "$budget" "$tmo"; rc=$?
@@ -275,6 +280,9 @@ while IFS= read -r line; do
   fi
   if [ "$CLASS" = success ]; then   # exit 0 is success whatever the log says; a telemetry failure never repeats work
     commit_artifacts
+    # OpenCode prints prose; the Jev parsers read one typed result line, the same shape `claude -p` emits.
+    [ -z "$ANSWER" ] || [ ! -s "$ANSWER" ] || "$PY" -I -c 'import json,sys
+print(json.dumps({"type": "result", "is_error": False, "result": open(sys.argv[1]).read()}))' "$ANSWER" >> "$LOGF"
     echo "wfcoc: ran $provider/$model, log $LOGF"
     exit 0
   fi

@@ -49,6 +49,7 @@
 # the run's OWN session/process group (created with setsid for it) gets TERM, KILL after COOK2_OC_KILL_GRACE, so no tool child is
 # orphaned; the partial session id, token usage and worktree are kept and summarized as before. Kinds: quota, rate, no-route,
 # transient (5xx/overloaded/network). quota/rate/no-route fall back to the next provider; transient never does (it is not exhaustion).
+# COOK2_OC_RESULT_FILE (a file the caller created) receives the final answer of a good run: the text after the last tool call.
 # When COOK2_OC_FAILURE_FILE names a regular file (created by the caller, never visible to the model) the wrapper truncates it at
 # the start and appends one {"provider","kind","http_status"} line per classified failed attempt (emptied again when the run finishes
 # well): the only channel the dispatcher trusts. COOK2_OC_ERROR_GRACE (3 s) is the wait for a CLI to exit by itself after its error. The real Go error bytes are not known; an unstructured error is simply not classified (no switch, error text kept).
@@ -363,7 +364,7 @@ def red(s):
 def say(s, cut=None):
     s = red(s)                      # mask the key on the whole text first, cut afterwards
     print(s[:cut] if cut else s)
-sid = ""; steps = 0; errors = []
+sid = ""; steps = 0; errors = []; answer = []   # text since the last tool call
 tokens = int(os.environ.get("OC_PREV_TOKENS") or 0)   # earlier attempts of this run (provider fallback)
 for line in open(out, errors="replace"):
     line = line.strip()
@@ -383,7 +384,9 @@ for line in open(out, errors="replace"):
         txt = red(p.get("text")).strip()
         if txt:
             say(txt)
+            answer.append(txt)
     elif t == "tool_use":
+        answer = []
         st = p.get("state") if isinstance(p.get("state"), dict) else {}
         say("tool %s: %s" % (p.get("tool"), st.get("status")))
         if st.get("status") == "error":
@@ -444,6 +447,13 @@ if not ok:
     if not errors and not etxt:
         say("opencode error: run ended without a finished step (exit %s)" % oc_rc)
     sys.exit(1)
+if os.environ.get("COOK2_OC_RESULT_FILE") and answer:
+    try:
+        fd = os.open(os.environ["COOK2_OC_RESULT_FILE"], os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+        with os.fdopen(fd, "w") as stream:
+            stream.write("\n".join(answer))
+    except OSError:
+        pass   # the caller then reports a missing result; the run itself stays good
 PY
 }
 

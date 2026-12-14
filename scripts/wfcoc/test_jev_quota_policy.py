@@ -10,11 +10,11 @@ from jev.state import Store
 
 
 class QuotaPolicy(unittest.TestCase):
-    def test_r3_offers_sol_as_an_explicit_equivalent_but_code_fix_floor_remains_opus(self):
+    def test_pinned_review_offers_sol_as_an_explicit_equivalent_but_code_fix_floor_remains_opus(self):
         state = {'manifest': {'phases': [{'id': 'p', 'complexity': 'high', 'risk': 'R3'}]}, 'jobs': {}}
         job = {'phase': 'p', 'attempts': 2, 'status': 'needs_decision'}
         policy = router.load()
-        offered = candidates(policy, state, job, 'review')
+        offered = candidates(policy, state, job, 'review_pinned')
         self.assertEqual(offered['openai_sol_r3']['model'], 'gpt-6.1-sol')
         self.assertEqual(offered['openai_astra']['model'], 'gpt-6.3-astra')
         self.assertEqual(set(candidates(policy, state, job, 'code')), {'claude_opus55'})
@@ -48,9 +48,8 @@ class QuotaPolicy(unittest.TestCase):
                  'jobs': {'p:ship': {'receipt': {'risk': 'R0'}}}}
         job = {'phase': 'p', 'attempts': 1, 'status': 'needs_decision'}
         offered = candidates(router.load(), state, job, 'review')
-        self.assertNotIn('claude_sonnet55', offered)
-        self.assertNotIn('go_glm53', offered)
-        self.assertIn('openai_sol_r3', offered)
+        # R3 = Sonnet with Opus behind it; the R0 routes (GLM, SOL) must not appear.
+        self.assertEqual(set(offered), {'claude_sonnet55', 'claude_opus55'})
 
 
 if __name__ == '__main__':

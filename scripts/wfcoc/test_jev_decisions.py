@@ -115,6 +115,18 @@ class TwoTurnsInOneRun(unittest.TestCase):
             self.assertTrue((run / 'semantic.log').exists() and (run / 'decide.log').exists())
 
 
+class CheckRequest(unittest.TestCase):
+    """The plan reviewer runs in a throwaway worktree without .cook2, so plan and prompt text travel inside the request."""
+
+    def test_the_request_carries_the_artifact_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'plan.md').write_text('THE-PLAN-TEXT')
+            prepared = {'manifest': {}, 'artifacts': {'plan.md': {
+                'path': 'plan.md', 'sha256': planning.digest(b'THE-PLAN-TEXT')}}}
+            self.assertIn('THE-PLAN-TEXT', planning.check_request(root, {}, prepared, 'h'))
+
+
 class PlanRepair(unittest.TestCase):
     """The plan job revises a draft the check rejects (at most PLAN_REPAIRS rounds) before the independent plan_check."""
 

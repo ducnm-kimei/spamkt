@@ -128,6 +128,8 @@ class QuotaLeader(unittest.TestCase):
     def test_r3_replacement_requires_a_catalogued_equivalent_and_preserves_the_floor(self):
         import router
         policy = router.load()
+        # The equivalents apply to a never-downgrade floor; R3 is no longer one by default, so this fixture pins it.
+        policy['roles']['review']['R3'] = {'default': ['claude', 'opus'], 'fallback': [], 'never_downgrade': True}
         task = self.task('A1', footprint=['apps/a/'])
         task['risk'] = 'R3'
         self.controller.register(self.sprint([task]))
@@ -168,19 +170,19 @@ class QuotaLeader(unittest.TestCase):
         policy = router.load()
         directory = self.root/'receipts'
         directory.mkdir()
-        receipt = {'run_id': 'r1', 'attempt': 1, 'role': 'review', 'provider': 'openai', 'backend': 'opencode',
+        receipt = {'run_id': 'r1', 'attempt': 1, 'role': 'review_pinned', 'provider': 'openai', 'backend': 'opencode',
                    'model': 'gpt-6.3-astra', 'exit_code': 0, 'failure_class': 'success', 'resolved_models': []}
         (directory/'1.json').write_text(json.dumps(receipt))
         with self.assertRaisesRegex(ValueError, 'floor'):
-            check_dispatch(policy, 'review', 'R3', directory)
+            check_dispatch(policy, 'review_pinned', 'R3', directory)
         recovery = {'provider': 'openai', 'model': 'gpt-6.3-astra'}
-        self.assertEqual(check_dispatch(policy, 'review', 'R3', directory, recovery)['model'], 'gpt-6.3-astra')
+        self.assertEqual(check_dispatch(policy, 'review_pinned', 'R3', directory, recovery)['model'], 'gpt-6.3-astra')
         with self.assertRaisesRegex(ValueError, 'floor'):
-            check_dispatch(policy, 'review', 'R3', directory, {'provider': 'claude', 'model': 'sonnet'})
+            check_dispatch(policy, 'review_pinned', 'R3', directory, {'provider': 'claude', 'model': 'sonnet'})
         # A removed equivalent is not grandfathered at finish.
         policy['quota_equivalents']['opus'].remove('openai_astra')
         with self.assertRaisesRegex(ValueError, 'floor'):
-            check_dispatch(policy, 'review', 'R3', directory, recovery)
+            check_dispatch(policy, 'review_pinned', 'R3', directory, recovery)
 
     def test_quota_accounting_cannot_lower_an_escalated_code_fix_floor(self):
         import router

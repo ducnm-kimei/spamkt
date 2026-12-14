@@ -14,11 +14,11 @@ usage:
 
 roles: orchestrate | brainstorm | plan | code | review | review_pinned.
 - orchestrate                                DeepSeek Flash (OpenCode), Claude Sonnet fallback (Flash and GLM share one quota).
-- brainstorm/plan   need --complexity        Sonnet (Opus for a high brainstorm), GLM fallback.
+- brainstorm/plan   need --complexity        Sonnet (Opus for a high brainstorm), SOL then GLM fallback.
 - code              need --complexity, --area [--risk]; UI always DeepSeek Flash regardless of complexity; low/medium
                     logic DeepSeek Flash, high logic Sonnet; from WFC code_escalate_opus_from_fix_round (2) -> Opus,
                     no fallback (owner 12/12/2026: Opus only after 2 fix rounds; code_risk_opus_at is null = no R3 rule).
-- review            need --risk              Sonnet for R0-R2, Opus for R3; pinned reviewers always Opus, never downgraded.
+- review            need --risk              Sonnet for R0-R3 (Opus backs up R3); pinned reviewers always Opus, never downgraded.
 
 Overrides (owner only): WFC_PROVIDER, WFC_MODEL, WFC_EFFORT, WFC_BUDGET_USD, WFC_TIMEOUT pin the primary run and drop
 the fallbacks. WFC_POLICY_FILE points at another policy (tests). Exit 2 on any bad input: never silently picks

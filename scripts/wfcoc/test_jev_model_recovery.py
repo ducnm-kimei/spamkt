@@ -149,7 +149,7 @@ class AvailabilityRoute(unittest.TestCase):
         self.assertEqual((route["provider"], route["model"]), ("opencode-go", "deepseek-v4.1-flash"))
         self.assertEqual([(f["provider"], f["model"]) for f in route["fallback"]],
                          [("openai", "gpt-6.1-sol")], "an exhausted fallback is dropped, never reordered ahead")
-        self.assertEqual(self.resolve({**bare, "complexity": "high"})["provider"], "opencode-go")   # sonnet primary skipped, glm kept
+        self.assertEqual(self.resolve({**bare, "complexity": "high"})["provider"], "openai")   # SOL is next after Sonnet   # sonnet primary skipped, glm kept
 
     def test_explicit_expiry_extends_a_stated_window(self):
         self.resolve()

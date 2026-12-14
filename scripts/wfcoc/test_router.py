@@ -35,24 +35,24 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
         self.assertEqual((o["provider"], o["backend"], o["model"]), ("opencode-go", "opencode", "deepseek-v4.1-flash"))
         self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
 
-    def test_brainstorm_sonnet_by_default_glm_fallback(self):
+    def test_brainstorm_sonnet_by_default_sol_fallback(self):
         for cx in ("low", "medium"):
             rc, o = resolve("--role", "brainstorm", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("opencode-go", "glm-5.3"), ("openai", "gpt-6.1-sol")])
+            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3")])
 
     def test_brainstorm_high_uses_opus(self):
         rc, o = resolve("--role", "brainstorm", "--complexity", "high")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("claude", "opus"))
 
-    def test_plan_sonnet_with_glm_fallback(self):
+    def test_plan_sonnet_with_sol_fallback(self):
         for cx in ("low", "medium", "high"):
             rc, o = resolve("--role", "plan", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3", "gpt-6.1-sol"])
+            self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3"])
 
 
 class CodePolicy(unittest.TestCase):
@@ -71,11 +71,11 @@ class CodePolicy(unittest.TestCase):
             self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
             self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
 
-    def test_high_logic_is_sonnet_with_glm_fallback(self):
+    def test_high_logic_is_sonnet_with_sol_fallback(self):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "logic")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("opencode-go", "glm-5.3"), ("openai", "gpt-6.1-sol")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3")])
 
     def test_second_fix_round_escalates_to_opus_and_never_downgrades(self):
         rc, o = resolve("--role", "code", "--complexity", "low", "--area", "ui", "--fix-round", "2")
@@ -97,20 +97,25 @@ class CodePolicy(unittest.TestCase):
 
 
 class ReviewPolicy(unittest.TestCase):
-    def test_low_risk_reviews_use_sonnet_with_glm_fallback(self):
+    def test_low_risk_reviews_use_sonnet_with_sol_fallback(self):
         for risk in ("R0", "R1", "R2"):
             rc, o = resolve("--role", "review", "--risk", risk)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([f["model"] for f in o["fallback"]], ["glm-5.3", "gpt-6.1-sol"])
+            self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3"])
 
-    def test_r3_and_pinned_reviewers_stay_opus_never_downgraded(self):
-        for args in (["--role", "review", "--risk", "R3"], ["--role", "review_pinned"]):
-            rc, o = resolve(*args)
-            self.assertEqual(rc, 0)
-            self.assertEqual((o["provider"], o["model"]), ("claude", "opus"))
-            self.assertTrue(o["never_downgrade"])
-            self.assertEqual(o["fallback"], [])
+    def test_r3_review_is_sonnet_with_opus_fallback(self):
+        rc, o = resolve("--role", "review", "--risk", "R3")
+        self.assertEqual(rc, 0)
+        self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "opus")])
+
+    def test_pinned_reviewers_stay_opus_never_downgraded(self):
+        rc, o = resolve("--role", "review_pinned")
+        self.assertEqual(rc, 0)
+        self.assertEqual((o["provider"], o["model"]), ("claude", "opus"))
+        self.assertTrue(o["never_downgrade"])
+        self.assertEqual(o["fallback"], [])
 
     def test_review_without_risk_is_refused(self):
         self.assertEqual(resolve("--role", "review")[0], 2)
