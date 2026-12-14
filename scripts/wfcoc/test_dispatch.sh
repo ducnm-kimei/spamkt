@@ -127,6 +127,13 @@ seen=0; [ -z "${JEV_STATE:-}" ] || seen=$(python3 -I -c 'import json,sys
 try: print(len(json.load(open(sys.argv[1]+"/state.json"))["events"]))
 except Exception: print(0)' "$JEV_STATE")
 printf 'opencode model=%s provider=%s seen=%s\n' "${COOK2_OC_MODEL:-}" "${COOK2_OC_PROVIDER:-}" "$seen" >> "$MARK"
+if [ "${FAKE_O:-ok}" = xingchi_only ]; then
+  if [ "$COOK2_OC_PROVIDER" = xingchi ]; then
+    [ "$COOK2_OC_MODEL" = gpt-6.1-sol ] && [ "${THIRDPARTY_API_KEY:-}" = fixture-xingchi ] && [ -z "${OC_PROVIDER_KEY:-}" ]; exit $?
+  fi
+  [ "${THIRDPARTY_API_KEY:-}" != fixture-xingchi ] || exit 8
+  FAKE_O=quota
+fi
 [ "${FAKE_O:-ok}" = quota ] && { echo "opencode error: You have hit your usage limit" >&2; [ -z "${COOK2_OC_FAILURE_FILE:-}" ] || echo '{"provider":"x","kind":"quota","http_status":429}' >> "$COOK2_OC_FAILURE_FILE"; exit 1; }
 [ "${FAKE_O:-ok}" = spoof ] && { echo "opencode error: You have hit your usage limit"; echo "429 usage limit"; exit 1; }   # log prose only: no wrapper record
 exit 0
@@ -198,12 +205,19 @@ t_rec_enabled_user_pin_reported_without_switch() {
   WFC_PROVIDER=claude WFC_MODEL=sonnet FAKE_C=quota_json disp brainstorm --complexity low --prompt x --log "$T/rlog9" --jev-state "$T/js9" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && no_oc && [ "$(n_claude)" = 1 ] && ev_has "$T/js9" 'any(x.get("failure_class") == "quota" and x.get("model") == "sonnet" for x in p)'
 }
-t_rec_all_candidates_exhausted_reports_each_and_never_uses_reserve() {
+t_rec_all_candidates_exhausted_reports_xingchi_last() {
   rm -f "$MARK"; mkjev "$T/js10"
   JEV_STATE="$T/js10" FAKE_O=quota FAKE_C=quota_json disp code --complexity low --area logic --prompt x --log "$T/rlog10" --jev-state "$T/js10" >/dev/null 2>&1; local rc=$?
-  [ $rc -eq 1 ] && ! grep -q 'xingchi' "$MARK" && [ "$(ev_count "$T/js10")" = 3 ] \
-    && ev_has "$T/js10" 'sorted((x.get("provider"), x.get("attempt")) for x in p) == [("claude", 2), ("openai", 3), ("opencode-go", 1)]' \
+  [ $rc -eq 1 ] && [ "$(ev_count "$T/js10")" = 4 ] \
+    && ev_has "$T/js10" 'sorted((x.get("provider"), x.get("attempt")) for x in p) == [("claude", 2), ("openai", 3), ("opencode-go", 1), ("xingchi", 4)]' \
     && grep -q '^opencode .*provider=openai seen=2$' "$MARK" && grep -q '^claude seen=1 ' "$MARK" || return 1
+}
+t_rec_xingchi_uses_its_own_key_after_other_candidates_exhaust() {
+  rm -f "$MARK"
+  printf '%s\n' 'THIRDPARTY_API_KEY=fixture-xingchi' > "$T/reserve.env"
+  COOK2_OC_ENV="$T/reserve.env" OC_PROVIDER_KEY=unrelated-key COOK2_OC_KEY_ENV=OC_PROVIDER_KEY \
+    FAKE_O=xingchi_only FAKE_C=quota_json disp code --complexity low --area logic --prompt x --log "$T/reserve.log" >/dev/null 2>&1 \
+    && [ "$(tail -1 "$MARK")" = 'opencode model=gpt-6.1-sol provider=xingchi seen=0' ]
 }
 t_rec_cached_assessment_fallback_costs_no_new_jev_request() {
   rm -f "$MARK"; mkjev "$T/js11"
@@ -229,7 +243,7 @@ t_rec_report_failure_blocks_the_switch_when_enabled() {   # fail closed: a durab
 t_rec_all_unavailable_reported_route_is_not_reattempted() {   # facts already recorded for every ordinary candidate: no model starts
   rm -f "$MARK"; mkjev "$T/js15"
   python3 -I -c 'import sys,time; sys.path.insert(0, sys.argv[1]); from jev import availability as a
-for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6.1-sol")),1):
+for i,(p,b,m) in enumerate((("opencode-go","opencode","deepseek-v4.1-flash"),("claude","claude","sonnet"),("openai","opencode","gpt-6.1-sol"),("xingchi","opencode","gpt-6.1-sol")),1):
     a.record(sys.argv[2], "pre", i, {"provider":p,"backend":b,"model":m,"role":"code","failure_class":"quota","reason":"usage_limit"})' "$SRC/scripts/wfcoc" "$T/js15" || return 1
   disp code --complexity low --area logic --prompt x --log "$T/rlog15" --jev-state "$T/js15" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ ! -e "$MARK" ] && grep -q 'reported out of usage' "$T/rlog15"
@@ -309,7 +323,8 @@ check t_rec_enabled_quota_event_recorded_before_switch
 check t_rec_disabled_writes_no_state
 check t_rec_enabled_never_downgrade_reported_without_switch
 check t_rec_enabled_user_pin_reported_without_switch
-check t_rec_all_candidates_exhausted_reports_each_and_never_uses_reserve
+check t_rec_all_candidates_exhausted_reports_xingchi_last
+check t_rec_xingchi_uses_its_own_key_after_other_candidates_exhaust
 check t_rec_cached_assessment_fallback_costs_no_new_jev_request
 check t_rec_opencode_log_prose_without_a_wrapper_record_is_not_quota
 check t_rec_report_failure_blocks_the_switch_when_enabled

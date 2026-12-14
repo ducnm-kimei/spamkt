@@ -96,7 +96,7 @@ class ModelEngine(unittest.TestCase):
         result = resolve_run(self.policy, {**self.opts, "role": "review", "risk": "R3"}, self.client)
         self.assertEqual(result["model"], "sonnet")
         self.assertEqual([(f["provider"], f["model"]) for f in result["fallback"]],
-                         [("claude", "opus"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3")])
+                         [("claude", "opus"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
         self.assertEqual(self.calls, [])
 
     def test_plan_mode_reuses_existing_assessment_but_never_spends_to_create_one(self):

@@ -332,7 +332,7 @@ class SessionRegistry:
         sid = wake["sid"]
         return {"action": wake["action"], "sid": sid, "args": ["--session", sid] if sid else [],
                 "reason": wake["reason"], "wake_id": _hash(self.task_id, case_id, str(revision)),
-                "duplicate": duplicate, "packet": packet}
+                "duplicate": duplicate, "packet": packet, "compat": dict(wake["compat"])}
 
     def record_turn(self, turn_id, sid, events):
         """Account one CLI turn of the active wake (idempotent; re-read output may grow).

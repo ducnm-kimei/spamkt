@@ -106,6 +106,11 @@ read -r UNAVAIL SKIPPED < <(printf '%s' "$RES" | "$PY" -c 'import json,sys
 a = json.load(sys.stdin).get("availability") or {}
 print(1 if a.get("all_unavailable") else 0, ",".join("%s/%s" % (x["provider"], x["model"]) for x in a.get("skipped", [])) or "-")')
 PINNED=0; [ -z "${WFC_PROVIDER:-}${WFC_MODEL:-}" ] || PINNED=1
+unset WFC_LAST_ROUTE_UNTIL
+if [ "$PINNED" = 0 ]; then
+  WFC_LAST_ROUTE_UNTIL=$(printf '%s' "$RES" | "$PY" -I "$HERE/jev/availability.py" fallback-deadline) || exit 2
+  export WFC_LAST_ROUTE_UNTIL
+fi
 JEV_DIR=${WFC_JEV_STATE_DIR:-$W/jev}
 unset COOK2_OC_FAILURE_FILE   # only the file made below for this attempt is trusted
 
@@ -177,6 +182,10 @@ first=1; attempt=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   read -r provider backend model <<< "$line"
+  if [ "$provider" = xingchi ] && [ "${WFC_LAST_ROUTE_UNTIL:-0}" -ne 0 ] && [ "$(date +%s)" -ge "$WFC_LAST_ROUTE_UNTIL" ]; then
+    echo "wfcoc code: an earlier model's quota hold expired; resolve the route before retrying" >&2
+    exit 75
+  fi
   attempt=$((attempt + 1))
   [ "$first" = 1 ] && echo "wfcoc code: $provider/$backend/$model (complexity $CX, area $AREA, fix $FIX)" >&2
   [ "$first" = 1 ] || echo "wfcoc code fallback: -> $provider/$backend/$model" >&2

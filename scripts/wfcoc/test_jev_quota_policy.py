@@ -49,7 +49,7 @@ class QuotaPolicy(unittest.TestCase):
         job = {'phase': 'p', 'attempts': 1, 'status': 'needs_decision'}
         offered = candidates(router.load(), state, job, 'review')
         # R3 = Sonnet with Opus, SOL and GLM behind it; the floor still cannot be lowered to R0.
-        self.assertEqual(set(offered), {'claude_sonnet55', 'claude_opus55', 'openai_sol', 'go_glm53'})
+        self.assertEqual(set(offered), {'claude_sonnet55', 'claude_opus55', 'openai_sol', 'go_glm53', 'xingchi_sol_reserve'})
         self.assertIn('claude_opus55', offered)
 
 

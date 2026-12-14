@@ -4,20 +4,21 @@
     "claude": "claude",
     "opencode-go": "opencode",
     "openai": "opencode",
+    "xingchi": "opencode",
     "codex": "codex"
   },
   "jev_profiles": {
-    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
-    "go_glm53": {"provider": "opencode-go", "model": "glm-5.3", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
-    "openai_sol": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"], ["claude", "sonnet"]]},
+    "go_flash": {"provider": "opencode-go", "model": "deepseek-v4.1-flash", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+    "go_glm53": {"provider": "opencode-go", "model": "glm-5.3", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+    "openai_sol": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["opencode-go", "glm-5.3"], ["claude", "sonnet"], ["xingchi", "gpt-6.1-sol"]]},
     "openai_astra": {"provider": "openai", "model": "gpt-6.3-astra", "roles": ["review", "review_pinned"], "enabled": true, "fallback": []},
     "openai_sol_r3": {"provider": "openai", "model": "gpt-6.1-sol", "roles": ["review", "review_pinned"], "enabled": true, "fallback": []},
-    "xingchi_sol_reserve": {"provider": "xingchi", "model": "gpt-6.1-sol", "roles": ["code"], "enabled": false, "reserve_only": true, "readiness": "confirmed exhaustion ledger and isolated provider path required"},
+    "xingchi_sol_reserve": {"provider": "xingchi", "model": "gpt-6.1-sol", "roles": ["orchestrate", "brainstorm", "plan", "code", "review", "review_pinned"], "enabled": true, "fallback_only": true},
     "claude_haiku55": {"provider": "claude", "model": "haiku", "roles": ["brainstorm", "plan"], "enabled": false, "readiness": "narrow non-code qualification required"},
-    "claude_sonnet55": {"provider": "claude", "model": "sonnet", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-    "claude_opus55": {"provider": "claude", "model": "opus", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]}
+    "claude_sonnet55": {"provider": "claude", "model": "sonnet", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+    "claude_opus55": {"provider": "claude", "model": "opus", "roles": ["brainstorm", "plan", "code"], "enabled": true, "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
   },
-  "quota_equivalents": {"opus": ["claude_opus55", "openai_astra", "openai_sol_r3"]},
+  "quota_equivalents": {"opus": ["claude_opus55", "openai_astra", "openai_sol_r3", "xingchi_sol_reserve"]},
   "code_escalate_opus_from_fix_round": 2,
   "code_risk_opus_at": null,
   "area_globs": {
@@ -27,29 +28,29 @@
   "roles": {
     "orchestrate": {
       "default": ["opencode-go", "deepseek-v4.1-flash"],
-      "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]
+      "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]
     },
     "brainstorm": {
-      "low": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "medium": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "high": {"default": ["claude", "opus"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]}
+      "low": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "medium": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "high": {"default": ["claude", "opus"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "plan": {
-      "low": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "medium": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]}
+      "low": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "medium": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "code": {
-      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
-      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
-      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"]]},
-      "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]}
+      "ui": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+      "low": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+      "medium": {"default": ["opencode-go", "deepseek-v4.1-flash"], "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]},
+      "high": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "review": {
-      "R0": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "R1": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "R2": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]},
-      "R3": {"default": ["claude", "sonnet"], "fallback": [["claude", "opus"], ["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"]]}
+      "R0": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "R1": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "R2": {"default": ["claude", "sonnet"], "fallback": [["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]},
+      "R3": {"default": ["claude", "sonnet"], "fallback": [["claude", "opus"], ["openai", "gpt-6.1-sol"], ["opencode-go", "glm-5.3"], ["xingchi", "gpt-6.1-sol"]]}
     },
     "review_pinned": {
       "default": ["claude", "opus"],

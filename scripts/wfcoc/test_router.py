@@ -33,14 +33,14 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
         rc, o = resolve("--role", "orchestrate")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["backend"], o["model"]), ("opencode-go", "opencode", "deepseek-v4.1-flash"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
 
     def test_brainstorm_sonnet_by_default_sol_fallback(self):
         for cx in ("low", "medium"):
             rc, o = resolve("--role", "brainstorm", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3")])
+            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
 
     def test_brainstorm_high_uses_opus(self):
         rc, o = resolve("--role", "brainstorm", "--complexity", "high")
@@ -52,7 +52,7 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
             rc, o = resolve("--role", "plan", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3"])
+            self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3", "gpt-6.1-sol"])
 
 
 class CodePolicy(unittest.TestCase):
@@ -62,20 +62,20 @@ class CodePolicy(unittest.TestCase):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "ui")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
 
     def test_low_and_medium_logic_are_deepseek_with_sonnet_fallback(self):
         for cx in ("low", "medium"):
             rc, o = resolve("--role", "code", "--complexity", cx, "--area", "logic")
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("opencode-go", "deepseek-v4.1-flash"))
-            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol")])
+            self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
 
     def test_high_logic_is_sonnet_with_sol_fallback(self):
         rc, o = resolve("--role", "code", "--complexity", "high", "--area", "logic")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3")])
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
 
     def test_second_fix_round_escalates_to_opus_and_never_downgrades(self):
         rc, o = resolve("--role", "code", "--complexity", "low", "--area", "ui", "--fix-round", "2")
@@ -102,14 +102,14 @@ class ReviewPolicy(unittest.TestCase):
             rc, o = resolve("--role", "review", "--risk", risk)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
-            self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3"])
+            self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3", "gpt-6.1-sol"])
 
     def test_r3_review_falls_back_opus_then_sol_then_glm(self):
         rc, o = resolve("--role", "review", "--risk", "R3")
         self.assertEqual(rc, 0)
         self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
         self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]],
-                         [("claude", "opus"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3")])
+                         [("claude", "opus"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
 
     def test_pinned_reviewers_stay_opus_never_downgraded(self):
         rc, o = resolve("--role", "review_pinned")
@@ -141,13 +141,27 @@ class AreaDetection(unittest.TestCase):
 
 
 class Output(unittest.TestCase):
+    def test_ordinary_routes_end_with_xingchi_sol(self):
+        roles = [("orchestrate",), ("code", "--complexity", "high", "--area", "ui")]
+        roles += [(role, "--complexity", cx) for role in ("brainstorm", "plan", "code")
+                  for cx in ("low", "medium", "high")]
+        roles += [("review", "--risk", risk) for risk in ("R0", "R1", "R2", "R3")]
+        for role, *args in roles:
+            with self.subTest(role=role, args=args):
+                rc, route = resolve("--role", role, *args)
+                self.assertEqual(rc, 0)
+                last = route["fallback"][-1]
+                self.assertEqual((last["provider"], last["backend"], last["model"]),
+                                 ("xingchi", "opencode", "gpt-6.1-sol"))
+
     def test_order_prints_primary_then_fallbacks(self):
         r = run("order", "--role", "code", "--complexity", "low", "--area", "logic")
         self.assertEqual(r.returncode, 0)
         lines = [ln.split() for ln in r.stdout.splitlines() if ln.strip()]
         self.assertEqual(lines, [["opencode-go", "opencode", "deepseek-v4.1-flash"],
                                  ["claude", "claude", "sonnet"],
-                                 ["openai", "opencode", "gpt-6.1-sol"]])
+                                 ["openai", "opencode", "gpt-6.1-sol"],
+                                 ["xingchi", "opencode", "gpt-6.1-sol"]])
 
     def test_overrides_win(self):
         rc, o = resolve("--role", "brainstorm", "--complexity", "low",

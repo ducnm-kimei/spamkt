@@ -3,6 +3,7 @@ import copy
 from datetime import datetime
 import os
 from pathlib import Path
+import time
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -16,10 +17,10 @@ from .state import Conflict, Store
 REASON = 'model quota requires leader selection'
 
 
-def provider_hold(provider, now):
+def provider_hold(provider, now, *, quota_only=False):
     """Honor the same numeric provider hold as opencode.sh; never propose a route its wrapper will skip."""
     directory = Path(os.environ.get('COOK2_OC_HOLD_DIR', str(Path.home()/'.cache/workflow-stable/oc-hold')))
-    file = directory/provider
+    file = directory/(provider + '.quota' if quota_only else provider)
     try:
         if file.stat().st_size > 64:
             return 0
@@ -170,7 +171,7 @@ def candidates(policy, state, job, role):
             policy.get('code_risk_opus_at') and int(risk[1]) >= int(policy['code_risk_opus_at'][1]))):
         entry = {'default': ['claude', 'opus'], 'never_downgrade': True}
     allowed = {tuple(entry['default']), *(tuple(r) for r in entry.get('fallback', []))}
-    equivalents = policy.get('quota_equivalents', {}).get('opus', []) if entry.get('never_downgrade') else []
+    equivalents = policy.get('quota_equivalents', {}).get('opus', []) if entry.get('never_downgrade') and role != 'code' else []
     result = {}
     for name, profile in policy['jev_profiles'].items():
         route = (profile['provider'], profile['model'])
@@ -183,14 +184,28 @@ def candidates(policy, state, job, role):
     return result
 
 
-def recommend(controller, case_id):
+def _dispatch_policy(controller):
     import router
+    root = controller.root
+    return router.load(root/'scripts/wfcoc/policy.json') if (root/'.git').is_file() else router.load()
+
+
+def _last_resort_until(policy, options, state, now, fact):
+    gone = unavailable_facts(state, now)
+    failed = (fact.get('provider'), fact.get('model'))
+    gone[failed] = max(gone.get(failed, 0), fact.get('expires_at', 0))
+    return min((max(gone.get((r['provider'], r['model']), 0),
+                    provider_hold(r['provider'], now, quota_only=True) if r['backend'] == 'opencode' else 0)
+                for name, r in options.items() if not policy['jev_profiles'][name].get('fallback_only')), default=0)
+
+
+def recommend(controller, case_id):
     upgrade_legacy(controller, case_id)
     state = controller.read()
     case = state.get('case')
     if not case or case['id'] != case_id or case['reason'] != REASON:
         raise Conflict('model recommendation requires the active quota case')
-    policy = router.load()
+    policy = _dispatch_policy(controller)
     job = state['jobs'][case['job_id']]
     fact = job['receipt']['availability']
     choices = candidates(policy, state, job, fact['role'])
@@ -204,6 +219,9 @@ def recommend(controller, case_id):
         gone[(fact['provider'], fact['model'])] = fact['expires_at']
     options = {name: {**route, 'available': (route['provider'], route['model']) not in gone,
                       'retry_at': gone.get((route['provider'], route['model']))} for name, route in choices.items()}
+    if _last_resort_until(policy, choices, state, controller.clock(), fact) <= controller.clock():
+        options = {name: route for name, route in options.items()
+                   if not policy['jev_profiles'][name].get('fallback_only')}
     eligibility_hash = policy_hash(options)
     if (case.get('model_proposal', {}).get('policy_hash') == policy_hash(policy)
             and case['model_proposal'].get('eligibility_hash') == eligibility_hash):
@@ -237,7 +255,6 @@ def recommend(controller, case_id):
 
 
 def resolve(controller, state, case_id, directive, trigger, now):
-    import router
     head = ledger.active(state)
     if not head or head['id'] != case_id or not head['delivered'] or head['reason'] != REASON:
         raise Conflict('only the delivered quota case accepts a model decision')
@@ -252,13 +269,15 @@ def resolve(controller, state, case_id, directive, trigger, now):
         job.pop('model_selection', None)
     else:
         proposal = head.get('model_proposal', {})
-        policy = router.load()
+        policy = _dispatch_policy(controller)
         if not isinstance(trigger, dict) or set(trigger) != {'profile'}:
             raise Conflict('model selection requires exactly {profile}')
         profile = trigger['profile']
         options = candidates(policy, state, job, fact['role'])
         if proposal.get('policy_hash') != policy_hash(policy) or profile not in options or profile not in proposal.get('options', {}):
             raise Conflict('leader must select a proposed model under the current policy')
+        if policy['jev_profiles'][profile].get('fallback_only') and _last_resort_until(policy, options, state, now, fact) <= now:
+            raise Conflict('final fallback requires current quota evidence for every earlier model')
         route = options[profile]
         until = unavailable_facts(state, now).get((route['provider'], route['model']), 0)
         if route['backend'] == 'opencode':
@@ -278,7 +297,7 @@ def resolve(controller, state, case_id, directive, trigger, now):
     ledger.sync(state)
 
 
-def selected(policy, directory, job_id, role):
+def selected(policy, directory, job_id, role, now=None):
     state = Store(directory).read()
     job = state.get('jobs', {}).get(job_id, {})
     selection = job.get('model_selection') or {}
@@ -291,9 +310,18 @@ def selected(policy, directory, job_id, role):
     if (case.get('status') != 'resolved' or case.get('job_id') != job_id
             or case.get('resolution', {}).get('directive') != 'select_model'):
         raise ValueError('model selection lacks a resolved leader quota case')
-    route = candidates(policy, state, job, role).get(selection['profile'])
+    profile = selection['profile']
+    options = candidates(policy, state, job, role)
+    route = options.get(profile)
     if not route:
         raise ValueError('selected model is no longer permitted for this role')
+    if policy['jev_profiles'][profile].get('fallback_only'):
+        fact = case.get('evidence', {}).get('receipt', {}).get('availability', {})
+        now = time.time() if now is None else now
+        until = _last_resort_until(policy, options, state, now, fact)
+        if until <= now:
+            return None
+        route['last_resort_until'] = until
     return route
 
 

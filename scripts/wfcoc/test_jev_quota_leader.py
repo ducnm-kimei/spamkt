@@ -77,9 +77,41 @@ class QuotaLeader(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(len(calls), 1, 'unchanged case must not pay Jev again')
         self.assertEqual(first['recommendation']['probabilities']['openai_sol'], .9)
+        self.assertNotIn('xingchi_sol_reserve', first['options'])
         self.assertFalse(first['options']['go_glm53']['available'])
         raw = json.loads((self.controller.directory/'state.json').read_text())
         self.assertEqual(raw['case']['model_proposal'], first, 'the leader reading raw state must see the same proposal')
+
+    def test_the_leader_can_select_xingchi_when_ordinary_models_are_exhausted(self):
+        self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))
+        j = self.controller.choose()
+        state = self.controller.complete(j['job_id'], j['run_id'], {'outcome': 'quota', 'availability': {
+            'provider': 'claude', 'model': 'sonnet', 'role': 'brainstorm', 'expires_at': 9999999999}})
+        self.controller.choose()
+        holds = self.root/'empty-holds'
+        holds.mkdir()
+        for provider in ('openai', 'opencode-go'):
+            (holds/provider).write_text('9999999999')
+        generic = self.controller.recommend_models(state['case']['id'])
+        self.assertNotIn('xingchi_sol_reserve', generic['options'])
+        for provider in ('openai', 'opencode-go'):
+            (holds/(provider+'.quota')).write_text('9999999999')
+        proposal = self.controller.recommend_models(state['case']['id'])
+        available = {name for name, route in proposal['options'].items() if route['available']}
+        self.assertEqual(available, {'xingchi_sol_reserve'})
+        current = self.controller.read()
+        (holds/'openai.quota').unlink()
+        with self.assertRaisesRegex(Conflict, 'fallback'):
+            self.controller.resolve_case(current['case']['id'], 'select_model', current['revision'],
+                                         {'profile': 'xingchi_sol_reserve'})
+        (holds/'openai.quota').write_text('9999999999')
+        result = self.controller.resolve_case(current['case']['id'], 'select_model', current['revision'],
+                                              {'profile': 'xingchi_sol_reserve'})
+        selection = result['jobs'][j['job_id']]['model_selection']
+        self.assertEqual(selection['profile'], 'xingchi_sol_reserve')
+        import router
+        (holds/'openai.quota').unlink()
+        self.assertIsNone(quota.selected(router.load(), self.controller.directory, j['job_id'], 'brainstorm'))
 
     def test_wait_resumes_only_failed_job_after_deadline(self):
         self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))

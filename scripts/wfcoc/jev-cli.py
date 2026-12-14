@@ -90,7 +90,8 @@ def main():
             raise ValueError('supported scopes: '+', '.join(sorted(SUPPORTED_SCOPES)))
         if not profiles or not set(profiles) <= set(policy["jev_profiles"]):
             raise ValueError("unknown or empty model profile list")
-        if any(not policy["jev_profiles"][name].get("enabled") for name in profiles):
+        if any(not policy["jev_profiles"][name].get("enabled") or policy["jev_profiles"][name].get("fallback_only")
+               for name in profiles):
             raise ValueError("profile provider/qualification is not ready in policy.json")
         value = {"schema_version": 1, "mode": args.mode, "scopes": scopes, "profiles": profiles}
         if args.coordinator_profile:
