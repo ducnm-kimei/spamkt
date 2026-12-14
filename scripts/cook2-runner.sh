@@ -350,7 +350,7 @@ start_session() { # no args
   NOTES_HINT=""
   prompt="$prompt${JEV_LEADER_HINT:-}"   # Jev commission/authorization turn (scripts/wfcoc/jev-runner.sh jev_leader_hint)
   prompt="$prompt$FILL_HINT$(prep_hint)${WAKE_HINT:+ $WAKE_HINT}"; WAKE_HINT=""
-  orch_refresh
+  orch_quota_wait
   if [ "$ORCH" = opencode ]; then
     local orch_prompt
     orch_prompt=$(cat "$SRC/scripts/workflow-stable/opencode-orchestrator.md")
@@ -691,7 +691,7 @@ leader_compact() { # $1 session uuid
 leader_continue() { # $1 prompt
   local uuid plan why old_sig was=$ORCH
   # a sprint leader is only ever resumed here, so the route (OpenCode quota hold, Claude limit fallback) is refreshed here too
-  orch_refresh
+  orch_quota_wait
   if [ "$was" = claude ] && [ "$ORCH" = opencode ]; then   # the parked Claude leader must not live on beside the new OpenCode one
     case "$SHORT" in ''|oc-*|saved) ;; *) claude stop "$SHORT" >/dev/null 2>&1; claude rm "$SHORT" >/dev/null 2>&1; lock_release ;; esac
     SHORT=""
@@ -1318,24 +1318,22 @@ while :; do
   if [ "${WFC_FLOW:-}" = 1 ] && [ "$ORCH" = opencode ] && case "$SHORT" in oc-*) oc_quota_hit "$SHORT" ;; *) false ;; esac; then
     qprov=$(cut -d' ' -f1 "$DIR/oc/$SHORT.quota"); qprov=${qprov:-$(oc_orch_provider)}
     quntil=$(cat "$(oc_hold_dir)/$qprov" 2>/dev/null); [[ "$quntil" =~ ^[0-9]+$ ]] || quntil=$(( $(date +%s) + 18000 ))
-    fails=0 net_fails=0
-    if [ -s "$LEADER_CLAUDE_QUOTA_FILE" ] && [ "$qprov" = "$(orch_quota_final_route | cut -d' ' -f1)" ] \
-      && [ "$qprov" != "$(oc_orch_provider)" ]; then
-      wait=$(orch_quota_next_wait "$quntil")
-      if [ -z "$wait" ]; then rotate "quota leader, một route ưu tiên đã reset" keep; continue; fi
+    fails=0 net_fails=0 same_count=0
+    if [ -s "$LEADER_CLAUDE_QUOTA_FILE" ] && [ "$qprov" != "$(oc_orch_provider)" ]; then
+      rotate "hết quota $qprov, xét route leader tiếp theo" keep; continue
     else
       orch_quota_switch "$qprov" "$quntil"
       rotate "hết quota OpenCode, leader chuyển Claude" keep; continue
     fi
   fi
-  if [ -n "$wait" ] && [ "$ORCH" = claude ] && [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ]; then
+  if [ "$ORCH" = claude ] && [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ] \
+    && [ -n "$SESSION" ] && claude_quota_seen "$PROJDIR/$SESSION.jsonl" "$STARTED"; then
+    wait=${wait:--1}
     [ "$wait" -lt 0 ] && wait=$FALLBACK_WAIT
     if orch_quota_final "$(( $(date +%s) + wait + BUFFER ))"; then
-      fails=0 net_fails=0
-      qprov=$(orch_quota_final_route | cut -d' ' -f1)
-      if ! oc_provider_held "$qprov"; then rotate "hết quota Claude, leader chuyển route dự phòng cuối" keep; continue; fi
-      wait=$(orch_quota_next_wait "$(cat "$(oc_hold_dir)/$qprov")")
-      if [ -z "$wait" ]; then rotate "quota leader, một route ưu tiên đã reset" keep; continue; fi
+      fails=0 net_fails=0 same_count=0
+      notify "Leader $TARGET hết quota Claude, xét các route OpenCode còn lại theo policy."
+      rotate "hết quota Claude, xét route leader tiếp theo" keep; continue
     fi
   fi
   if [ -n "$wait" ] && [ "$ORCH" != opencode ] && ! { [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ]; } && [ "${COOK2_LIMIT_FALLBACK:-$(cat "$MAIN/.cook2/limit-fallback" 2>/dev/null || echo off)}" = on ] && oc_check; then

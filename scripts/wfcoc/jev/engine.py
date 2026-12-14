@@ -40,7 +40,7 @@ def resolve_run(policy, opts, client_factory=None, clock=None):
     result = None
     if directory and job_id and settings(directory)['mode'] == 'active':
         from .quota import selected
-        route = selected(policy, directory, job_id, opts['role'])
+        route = selected(policy, directory, job_id, opts['role'], now=(clock or time.time)())
         if route:
             result = router.resolve(policy, opts, jev_mode='off')
             result.update(router.descriptor(policy, route['provider'], route['model'],

@@ -92,14 +92,26 @@ class QuotaLeader(unittest.TestCase):
         holds.mkdir()
         for provider in ('openai', 'opencode-go'):
             (holds/provider).write_text('9999999999')
+        generic = self.controller.recommend_models(state['case']['id'])
+        self.assertNotIn('xingchi_sol_reserve', generic['options'])
+        for provider in ('openai', 'opencode-go'):
+            (holds/(provider+'.quota')).write_text('9999999999')
         proposal = self.controller.recommend_models(state['case']['id'])
         available = {name for name, route in proposal['options'].items() if route['available']}
         self.assertEqual(available, {'xingchi_sol_reserve'})
         current = self.controller.read()
+        (holds/'openai.quota').unlink()
+        with self.assertRaisesRegex(Conflict, 'fallback'):
+            self.controller.resolve_case(current['case']['id'], 'select_model', current['revision'],
+                                         {'profile': 'xingchi_sol_reserve'})
+        (holds/'openai.quota').write_text('9999999999')
         result = self.controller.resolve_case(current['case']['id'], 'select_model', current['revision'],
                                               {'profile': 'xingchi_sol_reserve'})
         selection = result['jobs'][j['job_id']]['model_selection']
         self.assertEqual(selection['profile'], 'xingchi_sol_reserve')
+        import router
+        (holds/'openai.quota').unlink()
+        self.assertIsNone(quota.selected(router.load(), self.controller.directory, j['job_id'], 'brainstorm'))
 
     def test_wait_resumes_only_failed_job_after_deadline(self):
         self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))
@@ -204,12 +216,12 @@ class QuotaLeader(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'floor'):
             check_dispatch(policy, 'review_pinned', 'R3', directory, recovery)
 
-    def test_quota_accounting_keeps_opus_and_only_its_last_resort_for_escalated_code(self):
+    def test_quota_accounting_cannot_lower_an_escalated_code_fix_floor(self):
         import router
         state = {'manifest': {'phases': [{'id': 'p', 'complexity': 'high', 'risk': 'R3'}]}, 'jobs': {}}
         # Third code attempt (fix_round=2) hit quota; its quota attempt is excluded from the repair budget.
         job = {'phase': 'p', 'attempts': 2, 'status': 'needs_decision'}
-        self.assertEqual(set(quota.candidates(router.load(), state, job, 'code')), {'claude_opus55', 'xingchi_sol_reserve'})
+        self.assertEqual(set(quota.candidates(router.load(), state, job, 'code')), {'claude_opus55'})
 
     def test_only_matching_run_availability_can_type_a_failure_and_board_shows_the_case(self):
         from jev.availability import record

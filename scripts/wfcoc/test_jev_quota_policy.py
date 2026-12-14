@@ -10,14 +10,14 @@ from jev.state import Store
 
 
 class QuotaPolicy(unittest.TestCase):
-    def test_pinned_review_offers_sol_as_an_explicit_equivalent_and_escalated_code_exposes_the_last_resort(self):
+    def test_pinned_review_offers_sol_as_an_explicit_equivalent_but_code_fix_floor_remains_opus(self):
         state = {'manifest': {'phases': [{'id': 'p', 'complexity': 'high', 'risk': 'R3'}]}, 'jobs': {}}
         job = {'phase': 'p', 'attempts': 2, 'status': 'needs_decision'}
         policy = router.load()
         offered = candidates(policy, state, job, 'review_pinned')
         self.assertEqual(offered['openai_sol_r3']['model'], 'gpt-6.1-sol')
         self.assertEqual(offered['openai_astra']['model'], 'gpt-6.3-astra')
-        self.assertEqual(set(candidates(policy, state, job, 'code')), {'claude_opus55', 'xingchi_sol_reserve'})
+        self.assertEqual(set(candidates(policy, state, job, 'code')), {'claude_opus55'})
 
     def test_preflight_links_only_real_exhaustion_without_resetting_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:

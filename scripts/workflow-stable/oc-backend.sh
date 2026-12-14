@@ -55,7 +55,7 @@ oc_check() { bash "$SRC/scripts/workflow-stable/opencode.sh" --check >/dev/null 
 # (COOK2_OC_MODEL / .cook2/<target>/oc-model), else models.json "orchestrator". One implementation for oc_start and the leader
 # session registry, so a route change is what renews the retained native leader session. Prints "provider model".
 oc_orch_route() {
-  if orch_quota_final_active; then orch_quota_final_route; return $?; fi
+  if orch_quota_final_active; then orch_quota_fallback_route; return $?; fi
   oc_orch_primary_route
 }
 
@@ -178,7 +178,9 @@ sys.exit(1)
 PY
   ) || return 1
   printf '%s quota\n' "${hold% *}" > "$d/$1.quota"
-  hdir=$(oc_hold_dir); mkdir -p "$hdir" && echo $(( $(date +%s) + ${hold#* } )) > "$hdir/${hold% *}"
+  hdir=$(oc_hold_dir)
+  local until=$(( $(date +%s) + ${hold#* } ))
+  mkdir -p "$hdir" && printf '%s\n' "$until" > "$hdir/${hold% *}" && printf '%s\n' "$until" > "$hdir/${hold% *}.quota"
   pid=$(cat "$d/$1.pid" 2>/dev/null)
   if [ -n "$pid" ]; then   # oc_start made the run its own process group leader (setpgrp)
     kill -TERM -- "-$pid" 2>/dev/null; sleep 1; kill -KILL -- "-$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null
@@ -308,19 +310,50 @@ oc_orch_provider() { # primary provider, ignoring temporary quota routing
   printf '%s\n' "${route%% *}"
 }
 oc_provider_held() { local until; until=$(cat "$(oc_hold_dir)/$1" 2>/dev/null); [[ "$until" =~ ^[0-9]+$ ]] && [ "$until" -gt "$(date +%s)" ]; }
-orch_quota_final_route() {
-  python3 -I -c 'import json,sys; print(*json.load(open(sys.argv[1]))["roles"]["orchestrate"]["fallback"][-1])' \
-    "$SRC/scripts/wfcoc/policy.json"
+claude_quota_seen() { # $1 native transcript, $2 turn start epoch
+  python3 -I -c '
+import datetime, json, re, sys
+last = {}
+try:
+    with open(sys.argv[1], errors="replace") as f:
+        for line in f:
+            try: event = json.loads(line)
+            except ValueError: continue
+            if isinstance(event, dict) and event.get("type") == "assistant": last = event
+    msg = last.get("message") or {}
+    at = datetime.datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00")).timestamp()
+    text = " ".join(b.get("text", "") for b in msg.get("content", []) if isinstance(b, dict) and b.get("type") == "text")
+    quota = re.search(r"usage[ _-]?limit|weekly limit|credit balance|out of [a-z ]{0,20}usage|hit your [^.|]{0,40}limit", text, re.I)
+    sys.exit(not (at >= int(sys.argv[2]) and last.get("isApiErrorMessage") is True and last.get("error") == "rate_limit"
+                  and msg.get("model") == "<synthetic>" and quota and not re.search(r"rate[ _-]?limit|too many requests", text, re.I)))
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    sys.exit(1)
+' "$1" "$2"
+}
+orch_quota_fallback_route() {
+  local primary provider model last_only confirmed=0
+  primary=$(oc_orch_provider) || return 1
+  if oc_provider_held "$primary.quota"; then confirmed=1; fi
+  while read -r provider model last_only; do
+    [ "$provider" != "$primary" ] || continue
+    [ "$last_only" = 0 ] || [ "$confirmed" = 1 ] || continue
+    if ! oc_provider_held "$provider"; then printf '%s %s\n' "$provider" "$model"; return 0; fi
+    if ! oc_provider_held "$provider.quota"; then confirmed=0; fi
+  done < <(python3 -I -c 'import json,sys
+policy = json.load(open(sys.argv[1]))
+last = {(p["provider"], p["model"]) for p in policy["jev_profiles"].values() if p.get("fallback_only")}
+for p, m in policy["roles"]["orchestrate"]["fallback"]:
+    if policy["providers"][p] == "opencode": print(p, m, int((p, m) in last))
+' "$SRC/scripts/wfcoc/policy.json")
+  return 1
 }
 orch_quota_final_active() {
   [ "${WFC_FLOW:-}" = 1 ] || return 1
-  local oc claude now final
+  local oc claude now
   oc=$(cat "$LEADER_CLAUDE_FILE" 2>/dev/null)
   claude=$(cat "$LEADER_CLAUDE_QUOTA_FILE" 2>/dev/null)
   now=$(date +%s)
-  [[ "$oc" =~ ^[0-9]+$ && "$claude" =~ ^[0-9]+$ ]] && [ "$oc" -gt "$now" ] && [ "$claude" -gt "$now" ] || return 1
-  final=$(orch_quota_final_route) || return 1
-  [ "${final%% *}" != "$(oc_orch_provider)" ]
+  [[ "$oc" =~ ^[0-9]+$ && "$claude" =~ ^[0-9]+$ ]] && [ "$oc" -gt "$now" ] && [ "$claude" -gt "$now" ]
 }
 orch_quota_final() { # $1 Claude reset epoch
   [ "${WFC_FLOW:-}" = 1 ] && [ -s "$LEADER_CLAUDE_FILE" ] || return 1
@@ -328,17 +361,18 @@ orch_quota_final() { # $1 Claude reset epoch
   orch_quota_final_active || return 1
   ORCH=opencode
   declare -F leader_native_forget >/dev/null 2>&1 && leader_native_forget
-  notify "OpenCode và Claude hết quota: leader $TARGET chuyển sang $(orch_quota_final_route)."
+  return 0
 }
-orch_quota_next_wait() { # $1 final provider reset epoch; seconds until the first route returns
-  local now reset until=$1 f
-  now=$(date +%s)
-  for f in "$LEADER_CLAUDE_FILE" "$LEADER_CLAUDE_QUOTA_FILE"; do
-    reset=$(cat "$f" 2>/dev/null)
-    [[ "$reset" =~ ^[0-9]+$ ]] || return 0
-    [ "$reset" -ge "$until" ] || until=$reset
+orch_quota_wait() { # Avoid calling a held provider, including after a runner restart.
+  local notified=""
+  while orch_quota_final_active && ! orch_quota_fallback_route >/dev/null; do
+    if [ -z "$notified" ]; then
+      notify "Leader $TARGET đang chờ một route model khả dụng trở lại."
+      notified=1
+    fi
+    sleep 30
   done
-  [ "$until" -le "$now" ] || printf '%s\n' "$((until - now))"
+  orch_refresh
 }
 orch_quota_switch() { # $1 provider, $2 epoch the hold ends
   mkdir -p ".cook2/$TARGET" && printf '%s\n' "$2" > "$LEADER_CLAUDE_FILE"

@@ -42,19 +42,27 @@ def available_native_route(root, primary, state, now):
     from .quota import provider_hold
 
     quota = unavailable_facts(state, now, purpose='leader')
+    def confirmed(route):
+        return max(quota.get(route, 0), provider_hold(route[0], now, quota_only=True)) > now
+
     primary = tuple(primary)
     primary_until = max(quota.get(primary, 0), provider_hold(primary[0], now))
     if primary_until <= now:
         return primary, 0
     policy = json.loads((Path(root)/'scripts/wfcoc/policy.json').read_text())
+    reserve = {(p['provider'], p['model']) for p in policy['jev_profiles'].values() if p.get('fallback_only')}
+    ordinary_exhausted = confirmed(primary)
     retry_at = primary_until
     for provider, model in policy['roles']['orchestrate']['fallback']:
         if policy['providers'][provider] != 'opencode' or (provider, model) == primary:
+            continue
+        if (provider, model) in reserve and not ordinary_exhausted:
             continue
         until = max(quota.get((provider, model), 0), provider_hold(provider, now))
         if until <= now:
             return (provider, model), 0
         retry_at = min(retry_at, until)
+        ordinary_exhausted = ordinary_exhausted and confirmed((provider, model))
     return primary, retry_at
 
 

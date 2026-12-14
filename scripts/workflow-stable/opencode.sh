@@ -566,7 +566,8 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   fi
   # wfcoc (COOK2_OC_HOLD_PINNED=1) holds an empty quota even with no next provider: its leader and later runs read the hold
   if [ -n "${COOK2_OC_HOLD_PINNED:-}" ] && [ "$kind" = quota ] && [ $((i + 1)) -ge "${#order[@]}" ] && [[ "$hold_min" =~ ^[0-9]+$ ]]; then
-    mkdir -p "$hold_dir" && echo $(($(date +%s) + hold_min * 60)) > "$hold_dir/$provider"
+    until_s=$(($(date +%s) + hold_min * 60))
+    mkdir -p "$hold_dir" && printf '%s\n' "$until_s" > "$hold_dir/$provider" && printf '%s\n' "$until_s" > "$hold_dir/$provider.quota"
   fi
   case "$kind" in quota|rate|no-route|reserve) [ $((i + 1)) -lt "${#order[@]}" ] || kind="" ;; *) kind="" ;; esac   # only these fall back
   if [ -z "$kind" ]; then
@@ -584,7 +585,11 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   prev_tokens=$(tail -n 1 <<<"$summary" | tr -dc '0-9'); prev_tokens=${prev_tokens:-0}
   [ "$kind" = quota ] && mins=$hold_min || mins=${COOK2_OC_RATE_HOLD_MIN:-10}
   [[ "$mins" =~ ^[0-9]+$ ]] || mins=10
-  [ "$kind" = reserve ] || { mkdir -p "$hold_dir" && echo $(($(date +%s) + mins * 60)) > "$hold_dir/$provider"; }
+  if [ "$kind" != reserve ] && mkdir -p "$hold_dir"; then
+    until_s=$(($(date +%s) + mins * 60))
+    printf '%s\n' "$until_s" > "$hold_dir/$provider"
+    if [ "$kind" = quota ]; then printf '%s\n' "$until_s" > "$hold_dir/$provider.quota"; fi
+  fi
   # keep the work of the failed attempt: the next provider continues the session it opened
   sid=$(grep -oE '"sessionID":"ses_[A-Za-z0-9]{8,}"' "$out" | tail -1 | cut -d'"' -f4)
   [ -n "$sid" ] && { session=$sid; last=0; }
