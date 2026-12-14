@@ -24,6 +24,10 @@ class QuotaUI(unittest.TestCase):
         self.messages = []
 
     def api(self, method, path, body=None):
+        if method == 'PATCH':
+            return None
+        if path == '/question':
+            return []
         if method == 'POST':
             self.posts.append((path, body))
             return None
@@ -153,6 +157,27 @@ class QuotaUI(unittest.TestCase):
         result = quota_ui.step(self.controller, self.api)
         self.assertEqual(result['status'], 'quota_model_selected')
         self.assertEqual(self.controller.read()['jobs'][self.job['job_id']]['status'], 'waiting_quota')
+
+    def test_rejected_admission_can_retry_after_backoff(self):
+        from urllib.error import HTTPError
+        self.api('PATCH', '/session/ses_leader123456')
+        def rejected(method, path, body=None):
+            if path.endswith('/prompt_async'):
+                raise HTTPError('http://localhost', 409, 'busy', {}, None)
+            return self.api(method, path, body)
+        with self.assertRaises(HTTPError):
+            quota_ui.step(self.controller, rejected)
+        record = self.controller.read()['case']['native_model_question']
+        self.assertTrue(record['refresh'])
+        with patch('jev.quota_ui.time.time', return_value=record['retry_at'] + 1):
+            self.assertEqual(quota_ui.step(self.controller, self.api)['status'], 'quota_model_choice')
+
+    def test_resolved_case_releases_native_question_and_permissions(self):
+        self.start()
+        state = self.controller.read()
+        self.controller.resolve_case(state['case']['id'], 'wait_quota', state['revision'])
+        self.assertIsNone(quota_ui.step(self.controller, self.api))
+        self.assertFalse((self.controller.directory.parent/'runner/native-question.json').exists())
 
     def test_multiple_or_unknown_answers_preserve_case(self):
         self.start()

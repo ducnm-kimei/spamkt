@@ -8,8 +8,10 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import hashlib
 import subprocess
+import fcntl
+from urllib.error import HTTPError
 
-from .artifacts import read_json
+from .artifacts import read_json, write_json
 from . import ledger, production
 from .manifest import ID
 from .state import Store
@@ -98,7 +100,54 @@ def question_model(session, state, now, policy=None):
     raise ValueError('no OpenCode coordinator route can open the native leader question')
 
 
+def lease_active(file):
+    try:
+        lease = read_json(Path(file))
+        state = Store(lease['directory']).read()
+        case = ledger.active(state)
+        config = Path(lease['directory'])/'config.json'
+        return bool(case and case['id'] == lease['case_id']
+                    and (not config.exists() or read_json(config).get('mode') == 'active')
+                    and not (Path(lease['directory'])/'jobs/draining').exists())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def release_question(api, lease):
+    # Only this recorded tool turn may be rejected. Other questions in the shared SID belong to the owner.
+    for question in api('GET', '/question'):
+        if question.get('sessionID') == lease['sid'] and (question.get('tool') or {}).get('messageID') == lease['message_id']:
+            api('POST', '/question/' + question['id'] + '/reject', {})
+    api('PATCH', '/session/' + lease['sid'], {'permission': lease['permission']})
+
+
 def step(controller, api=None):
+    state = controller.read()
+    target = state['manifest']['target']
+    directory = controller.directory
+    if state.get('parent_origin'):
+        directory, target = parent_directory(controller, state)
+    lease_file = directory.parent/'runner/native-question.json'
+    lease_file.parent.mkdir(parents=True, exist_ok=True)
+    api = api or OpenCode(directory.parents[2])
+    # Admission, completion and cleanup share the sprint lock across all its lanes.
+    with (lease_file.parent/'native-question.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if lease_file.exists():
+            lease = read_json(lease_file)
+            if not lease_active(lease_file):
+                release_question(api, lease)
+                lease_file.unlink()
+            elif lease['directory'] != str(controller.directory):
+                return {'ownership': 'controller', 'status': 'quota_leader_busy'}
+        config = controller.directory/'config.json'
+        if ((config.exists() and read_json(config).get('mode') != 'active')
+                or (controller.directory/'jobs/draining').exists()):
+            return None
+        return _step(controller, api, lease_file)
+
+
+def _step(controller, api, lease_file):
     """One nonblocking poll. No new session, chat parser, model selection by the coordinator, or automatic resubmission."""
     state = controller.read()
     case = state.get('case') or {}
@@ -109,7 +158,6 @@ def step(controller, api=None):
     if state.get('parent_origin'):
         leader_directory, target = parent_directory(controller, state)
     leader_root = leader_directory.parents[2]
-    api = api or OpenCode(leader_root)
     registry = read_json(leader_directory.parent/'runner'/'leader-native.json')
     session = registry.get('session') or {}
     sid = session.get('sid', '')
@@ -120,16 +168,27 @@ def step(controller, api=None):
         raise ValueError('OpenCode leader belongs to another worktree')
     previous = case.get('native_model_question')
     record = previous or {}
+    if record and record['sid'] != sid:
+        if lease_file.exists():
+            release_question(api, read_json(lease_file))
+            lease_file.unlink()
+        save_question(controller, case['id'], {**record, 'refresh': True, 'sid': sid}, record)
+        return {'ownership': 'controller', 'status': 'quota_model_refresh', 'case_id': case['id']}
+    if record.get('retry_at', 0) > time.time():
+        return {'ownership': 'controller', 'status': 'quota_question_backoff', 'case_id': case['id']}
     if not record or record.get('refresh'):
         busy = api('GET', '/session/status').get(sid, {}).get('type', 'idle')
-        if busy != 'idle':
+        helper = Path(__file__).resolve().parents[2]/'cook2-lib.sh'
+        cli_live = subprocess.run(['bash', '-c', '. "$1"; cook2_oc_live "$2" "$3"', 'quota-ui',
+                                   str(helper), str(leader_root), target], capture_output=True, text=True, timeout=10)
+        if busy != 'idle' or cli_live.stdout.strip():
             return {'ownership': 'controller', 'status': 'quota_leader_busy', 'case_id': case['id']}
         proposal = controller.recommend_models(case['id'])
         form = model_question(proposal)
         serial = record.get('serial', 0) + 1
         identity = hashlib.sha256(f"{case['id']}:{serial}".encode()).hexdigest()[:30]
         record = {'sid': sid, 'serial': serial, 'message_id': 'msg_' + identity,
-                  'form': form, 'created_at': time.time()}
+                  'form': form, 'created_at': time.time(), 'permission': native.get('permission', [])}
         # Persist before admission: a transport failure must not create another paid turn on every runner tick.
         from .quota import _dispatch_policy
         model = question_model(session, state, controller.clock(), _dispatch_policy(controller))
@@ -137,14 +196,21 @@ def step(controller, api=None):
         if 'question' not in tool_ids:
             raise ValueError('the local OpenCode server does not expose the native question tool')
         save_question(controller, case['id'], record, previous)
-        api('POST', '/session/' + sid + '/prompt_async', {
-            'messageID': record['message_id'],
-            'tools': {tool_id: tool_id == 'question' for tool_id in tool_ids},
-            'model': model,
-            'system': 'Quota recovery UI only. Call question exactly once with the supplied JSON. '
+        write_json(lease_file, {**record, 'directory': str(controller.directory), 'case_id': case['id']})
+        try:
+            api('POST', '/session/' + sid + '/prompt_async', {
+                'messageID': record['message_id'],
+                'tools': {tool_id: tool_id == 'question' for tool_id in tool_ids},
+                'model': model,
+                'system': 'Quota recovery UI only. Call question exactly once with the supplied JSON. '
                       'Do not run other tools, select an option, or print the options as chat. '
                       'After the user answers, stop. Jev applies the native answer itself.',
-            'parts': [{'type': 'text', 'text': 'Open this native question form:\n' + json.dumps(form, ensure_ascii=False)}]})
+                'parts': [{'type': 'text', 'text': 'Open this native question form:\n' + json.dumps(form, ensure_ascii=False)}]})
+        except HTTPError as exc:
+            if exc.code in (400, 401, 403, 404, 405, 409, 422) and serial < 3:
+                lease_file.unlink()
+                save_question(controller, case['id'], {**record, 'refresh': True, 'retry_at': time.time() + 30 * serial}, record)
+            raise
     if record['sid'] != sid:
         raise Conflict('leader changed while the native quota form was pending')
     pending = False
@@ -160,6 +226,8 @@ def step(controller, api=None):
             if tool.get('input') != record['form']:
                 raise ValueError('leader question does not match the exact quota form')
             if tool.get('status') == 'error':
+                release_question(api, read_json(lease_file))
+                lease_file.unlink()
                 raise ValueError('native quota question failed or was dismissed; case preserved')
             if tool.get('status') != 'completed':
                 pending = True
@@ -172,7 +240,11 @@ def step(controller, api=None):
             profile = answers[0][0]
             if profile not in {o['label'] for o in record['form']['questions'][0]['options']}:
                 raise ValueError('native quota answer is not one of the offered model options')
+            if api('GET', '/session/status').get(sid, {}).get('type', 'idle') != 'idle':
+                return {'ownership': 'controller', 'status': 'quota_model_choice', 'case_id': case['id']}
             current = controller.read()
+            # Restore permissions before making the job runnable again.
+            api('PATCH', '/session/' + sid, {'permission': record['permission']})
             try:
                 controller.resolve_case(case['id'], 'wait_quota' if profile == 'WAIT' else 'select_model',
                                         current['revision'], None if profile == 'WAIT' else {'profile': profile})
@@ -181,7 +253,9 @@ def step(controller, api=None):
                 if model_question(refreshed) == record['form']:
                     raise
                 save_question(controller, case['id'], {**record, 'refresh': True}, record)
+                lease_file.unlink(missing_ok=True)
                 return {'ownership': 'controller', 'status': 'quota_model_refresh', 'case_id': case['id']}
+            lease_file.unlink(missing_ok=True)
             return {'ownership': 'controller', 'status': 'quota_model_selected', 'case_id': case['id']}
         if pending:
             continue

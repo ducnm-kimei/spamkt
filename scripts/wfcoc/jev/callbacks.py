@@ -161,6 +161,14 @@ class Runner:
             raise ValueError('callback target differs from registered workflow')
         if self.directory.resolve() != self.root/'.cook2'/self.target/'jev':
             raise ValueError('callback state must belong to exact target worktree')
+        if not probe and (self.directory.parent/'runner/native-question.json').exists():
+            from .quota_ui import step
+            try:
+                step(controller)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                return {'ownership': 'controller', 'status': 'quota_question_error',
+                        'attention': {'id': 'quota-cleanup:' + self.target, 'detail': str(exc)}}
+            view = controller.read()
         planning = any(j['kind'] in ('brainstorm', 'plan', 'plan_check') and j['status'] != 'done'
                        for j in view['jobs'].values())
         scope = 'phase' if view['manifest']['kind'] == 'task' else ('planning_return' if planning else 'leader')

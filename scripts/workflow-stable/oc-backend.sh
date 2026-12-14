@@ -80,7 +80,23 @@ oc_orch_primary_route() {
   python3 "$SRC/scripts/workflow-stable/model.py" oc orchestrator
 }
 
-oc_start() { # $1 prompt, $2 explicit native session id to resume (optional) -> SHORT=oc-<epoch>, SESSION=""; returns 1 when it could not start
+oc_start() {
+  local native_lock_fd rc
+  mkdir -p "$DIR" || return 1
+  exec {native_lock_fd}>>"$DIR/native-question.lock" || return 1
+  flock -x "$native_lock_fd" || { exec {native_lock_fd}>&-; return 1; }
+  if [ -f "$DIR/native-question.json" ]; then
+    log "OpenCode: leader đang có câu hỏi native chờ trả lời"
+    rc=75
+  else
+    oc_start_unlocked "$@"; rc=$?
+  fi
+  flock -u "$native_lock_fd"
+  exec {native_lock_fd}>&-
+  return "$rc"
+}
+
+oc_start_unlocked() { # $1 prompt, $2 explicit native session id to resume (optional)
   local native_sid=${2:-} native_args=()
   if [ -n "$native_sid" ]; then
     [[ "$native_sid" =~ ^ses_[A-Za-z0-9]{6,64}$ ]] || { log "opencode: invalid explicit native SID"; return 2; }
