@@ -1,6 +1,9 @@
 """Bounded accepted-findings repair of one already authorized, unmerged trial PR."""
 import copy
 import json
+import stat
+
+from .context import digest
 
 from . import ledger, production as pub
 from .manifest import in_scope, jobs
@@ -42,7 +45,7 @@ def authority(root, directory, state, phase, shipped, grant_file=None):
     return grant, tools, bound
 
 
-def before_writer(root, directory, state, phase, update, grant_file=None):
+def writer_authority(root, directory, state, phase, update, grant_file=None):
     shipped = update['shipped']
     grant, tools, bound = authority(root, directory, state, phase, shipped, grant_file)
     if bound != update['binding']:
@@ -50,7 +53,44 @@ def before_writer(root, directory, state, phase, update, grant_file=None):
     pub.verify_pr(tools, grant, phase['branch'], shipped['pr'], shipped['head_sha'], shipped['changed_files'])
     if (tools.git('branch', '--show-current') != phase['branch']
             or tools.git('rev-parse', 'HEAD') != shipped['head_sha']
-            or pub._remote_head(tools, phase['branch']) != shipped['head_sha'] or pub._status(tools)[0]):
+            or pub._remote_head(tools, phase['branch']) != shipped['head_sha']):
+        raise Conflict('review update requires the exact published PR head')
+    return grant, tools, bound
+
+
+def writer_tree(tools, grant, phase):
+    """Validate the entire scope/index/symlink boundary before hashing any interrupted file."""
+    base = tools.git('merge-base', 'HEAD', grant['base_ref'])
+    paths = sorted({p for *_, p in pub._committed(tools, base, 'HEAD')} | set(pub._status(tools)[0]))
+    facts = pub.inspect_worktree(tools, grant, phase, {'changed_files': paths})
+    return {'base': facts['base'], 'head': facts['head'], 'files': {
+        p: {'sha256': digest((tools.root/p).read_bytes()), 'mode': stat.S_IMODE((tools.root/p).stat().st_mode)}
+        if (tools.root/p).is_file() else None for p in facts['paths']}}
+
+
+def quota_checkpoint(root, directory, state, phase, update, job_id, run_id, grant_file=None):
+    """Called only after a native, run-bound quota failure; never accept an arbitrary dirty tree as a retry."""
+    grant, tools, bound = writer_authority(root, directory, state, phase, update, grant_file)
+    return {'job_id': job_id, 'run_id': run_id, 'case_id': update['case_id'], 'binding': bound,
+            'plan_revision': state['manifest']['plan_revision'], 'tree': writer_tree(tools, grant, phase)}
+
+
+def before_writer(root, directory, state, phase, update, grant_file=None):
+    grant, tools, bound = writer_authority(root, directory, state, phase, update, grant_file)
+    job = state['jobs'][phase['id']+':write']
+    prior = job.get('quota_resume_from')
+    if prior:
+        receipt = state['receipts'].get(prior, {})
+        availability = receipt.get('availability') or {}
+        checkpoint = receipt.get('writer_checkpoint')
+        expected = {'job_id': job['id'], 'run_id': prior, 'case_id': update['case_id'], 'binding': bound,
+                    'plan_revision': state['manifest']['plan_revision']}
+        if (not job.get('quota_attempts') or receipt.get('outcome') != 'quota' or not isinstance(checkpoint, dict)
+                or availability.get('job_id') != job['id'] or availability.get('job_run_id') != prior
+                or any(checkpoint.get(k) != v for k, v in expected.items())
+                or checkpoint.get('tree') != writer_tree(tools, grant, phase)):
+            raise Conflict('interrupted review repair no longer matches its exact quota checkpoint')
+    elif pub._status(tools)[0]:
         raise Conflict('review update requires a clean checkout at the exact published PR head')
     return grant, tools, bound
 

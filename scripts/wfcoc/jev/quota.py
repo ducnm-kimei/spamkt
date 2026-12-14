@@ -268,6 +268,7 @@ def resolve(controller, state, case_id, directive, trigger, now):
             'policy_hash': policy_hash(policy), 'case_id': case_id, 'plan_revision': state['manifest']['plan_revision']})
     head.update(status='resolved', resolution={'directive': directive, 'selection': copy.deepcopy(trigger),
                                                'at': now, 'state_revision': state['revision']})
+    job['quota_resume_from'] = job['run_id']
     if job['receipt'].get('event_id') in state['events']:
         state['events'][job['receipt']['event_id']]['status'] = 'acked'
     job.pop('receipt', None)

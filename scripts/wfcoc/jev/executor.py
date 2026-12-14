@@ -136,8 +136,16 @@ class Executor:
                     record = read_json(selected['assessment'])
                     env.update(WFC_JEV_ASSESSMENT=selected['assessment'], WFC_JEV_SCOPE_HASH=record['scope_hash'],
                                WFC_JEV_PROFILE=record['profile_id'])
-            output = self.call(['bash', 'scripts/wfcoc/phase-wfcoc.sh', target, phase['id'],
-                               phase['branch'], base], env, run / 'helper.log')
+            from .quota import QuotaExhausted
+            try:
+                output = self.call(['bash', 'scripts/wfcoc/phase-wfcoc.sh', target, phase['id'],
+                                   phase['branch'], base], env, run / 'helper.log')
+            except QuotaExhausted as exc:
+                if update:
+                    from .review_update import quota_checkpoint
+                    exc.receipt['writer_checkpoint'] = quota_checkpoint(
+                        self.root, self.directory, state, phase, update, job_id, run_id, self.publication_file)
+                raise
             if self.git('branch', '--show-current') != phase['branch']:
                 raise ValueError('writer returned on a different branch')
             delta = self.changed(phase, baseline, base)  # this attempt's own delta must also be in scope
