@@ -91,18 +91,19 @@ class Budget:
                 if previous is not None and previous > reset_at:
                     raise ValueError('stale Go quota window')
                 next_week = previous is not None and reset_at - previous <= 7 * 24 * 3600
-                carried = (sum(state.get('pending', {}).values()) + state.get('after_reset', 0)
-                           if next_week else 0)
+                carried = state.get('after_reset', 0) if next_week else 0
+                crossing = state.get('pending', {}) if next_week else {}
                 state.clear()
-                # Charge a cross-window unfinished request once at its bound. Never retain an orphan forever.
-                state.update(reset=reset, meter_upper=0, spent=carried, pending={})
+                # Carry requests for one window and keep their IDs so completion can release unused budget.
+                state.update(reset=reset, meter_upper=0, spent=carried, pending={}, crossing=crossing)
             # The API reports integer percentages. Charge a one-point safety margin, and keep local costs
             # when usage metering lags a completed stream. Reservations for crashed streams remain charged.
             # A newer meter can include leader spend while our own completed worker charges are still
             # unreported. Count both until the reset, even if the meter already includes some charges.
             state['meter_upper'] = max(min(100, percent + 1), state.get('meter_upper', state.get('upper', 0)))
             committed = state['meter_upper'] + state['spent']
-            if meter.get('status') != 'ok' or committed + sum(state['pending'].values()) + bound > 90:
+            reserved = sum(state['pending'].values()) + sum(state.get('crossing', {}).values())
+            if meter.get('status') != 'ok' or committed + reserved + bound > 90:
                 raise Reserved('WFC_LEADER_RESERVE: Go weekly capacity is reserved for the leader')
             key = uuid.uuid4().hex
             state['pending'][key] = bound
@@ -112,6 +113,8 @@ class Budget:
     def finish(self, key, actual=None):
         def apply(state):
             bound = state.get('pending', {}).pop(key, None)
+            if bound is None:
+                bound = state.get('crossing', {}).pop(key, None)
             if bound is None: return
             amount = bound if actual is None else number(actual)
             state['spent'] += amount

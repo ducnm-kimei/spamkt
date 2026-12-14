@@ -93,6 +93,15 @@ class Reserve(unittest.TestCase):
         with self.assertRaises(Reserved):
             budget.reserve({**self.meter, 'percent': 85, 'resetsAt': '2026-12-28T00:00:00Z'}, 1)
 
+    def test_crossing_request_can_release_unused_allowance_after_new_meter(self):
+        budget = Budget(self.file)
+        key = budget.reserve({**self.meter, 'percent': 85}, 4)
+        new_week = {**self.meter, 'percent': 85, 'resetsAt': '2026-12-28T00:00:00Z'}
+        with self.assertRaises(Reserved):
+            budget.reserve(new_week, 1)
+        budget.finish(key, .2)
+        self.assertIsInstance(budget.reserve(new_week, 1), str)
+
     def test_invalid_or_unavailable_meter_never_admits_worker(self):
         for value in [None, {}, {'percent': float('nan')}, {**self.meter, 'percent': -1}]:
             with self.assertRaises(ValueError): Budget(self.file).reserve(value, 1)
