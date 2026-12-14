@@ -1,5 +1,27 @@
 # Lệnh phát triển và luật luồng tự động (chi tiết)
 
+### Dự phòng quota tuần cho leader OpenCode Go
+
+Các worker chạy qua `scripts/workflow-stable/opencode.sh` (code, brainstorm và các vai task khác)
+giữ **ít nhất 10% allowance tuần** của Go cho leader. Flash và GLM dùng chung allowance nên chốt đặt
+ở tài khoản, không tách theo model. Leader chạy qua `oc-backend.sh` sử dụng trực tiếp Go và được dùng
+phần dự phòng; không có giới hạn 90% áp lên leader.
+
+Trước **mỗi request** worker, proxy loopback đọc `/inference/go/v1/usage` và metadata model,
+giữ chỗ theo cận trên chi phí context + output + hệ số giá. Khóa quỹ Go dùng chung trên máy, kể cả nhiều API key, giữa các
+worktree/job ngăn nhiều job cùng tiêu một phần allowance. Số liệu phần trăm nguyên được cộng thêm
+một điểm an toàn; thiếu số liệu thì không gửi request worker. Có thể chuyển model sớm hơn 90%
+khi request lớn hoặc có các lượt đang chạy. Hoàn tất request thì thu hồi phần giữ chỗ thừa theo
+chi phí Go thực báo; thiếu số liệu kết quả hoặc process chết thì giữ cận trên để không chi quá mức.
+
+Chạm ngưỡng trả receipt `kind=reserve`, được wfcoc xử lý như hết phần quota dành cho worker để
+chuyển route/hỏi chọn model. Nó **không** ghi hold toàn provider: leader vẫn dùng được 10% dự phòng.
+Số liệu giữ chỗ nằm ngoài worktree tại `~/.cache/workflow-stable/go-reserve/`, tách theo chu kỳ tuần, không lưu key/prompt/nội dung trả lời. Chốt này kiểm soát traffic do wrapper điều
+phối; công cụ bên ngoài workflow dùng cùng tài khoản vẫn có thể tiêu allowance.
+
+Kiểm riêng: `PYTHONPATH=scripts/workflow-stable python3 -m unittest test_go_reserve` và
+`bash scripts/workflow-stable/opencode.test.sh` (model/API giả, không gọi inference thật).
+
 ## Jev cho wfcoc — nền tảng, mặc định tắt
 
 `make wfcoc-jev-test`: kiểm state/context/API/routing và các seam runner/helper bằng model/CLI/gate giả, không gọi trả phí. `make wfcoc-jev-config T=<task> MODE=off|shadow|active [SCOPES=model,code_model,planning_return,leader,phase] [PROFILES=...] [COORDINATOR=openai_sol|go_flash|go_glm53]` ghi cấu hình **trong worktree đang gọi**; scope mặc định vẫn chỉ model/code_model. `make wfcoc-jev-status T=<task>` xem năng lực/cấu hình, không gọi API. Các test này dùng host Python theo ngoại lệ helper của `make wfcoc-test`.

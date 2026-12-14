@@ -29,7 +29,7 @@ import time
 HOLD_S = 300 * 60
 MAX_HOLD_S = 24 * 3600
 CLASSES = ("quota", "transient", "timeout", "execution")
-REASONS = ("usage_limit", "rate_limited", "server_error", "network", "time_limit", "no_route", "exit_nonzero", "error")
+REASONS = ("usage_limit", "rate_limited", "server_error", "network", "time_limit", "no_route", "exit_nonzero", "error", "leader_reserve")
 IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # Matched only against the message of an error result (never against model prose or success results).
@@ -107,6 +107,8 @@ def opencode_failure(path):
     status = record.get("http_status")
     status = status if type(status) is int else None
     kind = record["kind"]
+    if kind == "reserve":
+        return {"failure_class": "quota", "reason": "leader_reserve", "http_status": status}
     if kind == "quota":
         return {"failure_class": "quota", "reason": "usage_limit", "http_status": status}
     if kind == "rate":
@@ -202,7 +204,7 @@ def unavailable(state_dir, now):
     return unavailable_facts(Store(state_dir).read(), now)
 
 
-def unavailable_facts(state, now):
+def unavailable_facts(state, now, purpose="worker"):
     """Same projection for callers already holding the Store lock; never reacquire flock."""
     result = {}
     for event in state.get('events', {}).values():
@@ -213,13 +215,21 @@ def unavailable_facts(state, now):
         if (not isinstance(provider, str) or not isinstance(model, str) or type(seen) not in (int, float)
                 or not math.isfinite(seen)):
             continue
+        if purpose == 'leader' and p.get('reason') == 'leader_reserve':
+            continue
         until = p.get("expires_at")
         if type(until) not in (int, float) or not math.isfinite(until):
             until = seen + HOLD_S
         until = min(max(until, seen), seen + MAX_HOLD_S)
         if until > now:
-            key = (provider, model)
-            result[key] = max(result.get(key, 0), until)
+            models = {model}
+            if provider == 'opencode-go' and p.get('reason') == 'leader_reserve':
+                import router
+                from .routing import ordinary_routes
+                models.update(m for p, m in ordinary_routes(router.load()) if p == provider)
+            for candidate in models:
+                key = (provider, candidate)
+                result[key] = max(result.get(key, 0), until)
     return result
 
 

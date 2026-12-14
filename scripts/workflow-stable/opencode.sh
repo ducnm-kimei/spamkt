@@ -176,7 +176,9 @@ clean_env() {
     unset OPENCODE_CONFIG_CONTENT
   else
     local __oc_p=$provider; [ "$__oc_p" = openai ] && __oc_p=xingchi
-    export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"{env:$key_env}\"}}}}"
+    local __oc_base=""
+    [ "$provider" != opencode-go ] || __oc_base=",\"baseURL\":\"$go_reserve_url\""
+    export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"{env:$key_env}\"$__oc_base}}}}"
   fi
   return 0
 }
@@ -239,7 +241,8 @@ if [ "${COOK2_OC_NOSANDBOX:-}" != 1 ]; then
 fi
 
 out=$(mktemp "${TMPDIR:-/tmp}/oc-out.XXXXXX") && err=$(mktemp "${TMPDIR:-/tmp}/oc-err.XXXXXX") && verdict=$(mktemp "${TMPDIR:-/tmp}/oc-verdict.XXXXXX") || refuse "cannot create temporary files in ${TMPDIR:-/tmp}"
-trap 'rm -f "$out" "$err" "$verdict"; [ -z "${watcher:-}" ] || kill "$watcher" 2>/dev/null' EXIT
+go_reserve_pid=""; go_reserve_url=""; go_reserve_ready=""
+trap '[ -z "$go_reserve_pid" ] || kill "$go_reserve_pid" 2>/dev/null; [ -z "$go_reserve_ready" ] || rm -f "$go_reserve_ready"; rm -f "$out" "$err" "$verdict"; [ -z "${watcher:-}" ] || kill "$watcher" 2>/dev/null' EXIT
 child=""; watcher=""; vsig=""
 
 # Structured terminal-error detection. Modes: watch OUT ERR VERDICT PPID (signals PPID with USR1 once a conclusive error is seen),
@@ -254,6 +257,7 @@ TRANSIENT = re.compile(r"overloaded|service unavailable|bad gateway|gateway time
                        r"ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network error", re.I)
 
 def kind_of(msg, status):
+    if "WFC_LEADER_RESERVE:" in msg: return "reserve"
     if RATE.search(msg): return "rate"
     if QUOTA.search(msg): return "quota"
     if status == 429 or R429.search(msg): return "rate"
@@ -291,7 +295,7 @@ def log_event(line):
     m = LOGLINE.match(line.strip()) if len(line) <= 65536 else None
     if not m or not ROUTE or m.group(3) != "false" or m.group(1) != ROUTE.split("/", 1)[0]: return None   # quota is per provider
     kind = kind_of(m.group(4), None)
-    return (kind, None) if kind == "quota" else None   # only the verified terminal case: a retried 429/5xx also logs a stream error
+    return (kind, None) if kind in ("quota", "reserve") else None   # only the verified terminal case: a retried 429/5xx also logs a stream error
 
 class Tail:
     def __init__(self, path): self.path, self.off, self.buf = path, 0, b""
@@ -495,6 +499,18 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   # a signal during the switch: report the failed attempt as it was and stop, like a signal during a run
   if [ -n "$pend" ]; then trap '' ALRM TERM INT; prev_tokens=$before_tokens; summarize "${pend#* }"; exit "${pend% *}"; fi
   provider=${order[$i]}
+  if [ "$provider" = opencode-go ] && [ -z "$go_reserve_pid" ]; then
+    go_reserve_ready=$(mktemp "${TMPDIR:-/tmp}/go-reserve.XXXXXX") || refuse "cannot create Go reserve ready file"
+    python3 -I "$(dirname "$0")/go-reserve-proxy.py" --key-env "$key_env" --parent "$$" --ready-file "$go_reserve_ready" &
+    go_reserve_pid=$!
+    for __go_try in $(seq 1 50); do
+      [ ! -s "$go_reserve_ready" ] || break
+      kill -0 "$go_reserve_pid" 2>/dev/null || refuse "Go reserve proxy did not start"
+      sleep .1
+    done
+    go_reserve_url=$(cat "$go_reserve_ready")
+    [[ "$go_reserve_url" =~ ^http://127\.0\.0\.1:[0-9]+/[0-9a-f]{32}$ ]] || refuse "invalid Go reserve proxy endpoint"
+  fi
   : > "$out"; : > "$err"
   # where the run happens: --dir <worktree> on 1.x, --standalone on 2.x (see run_where above)
   run=(run "${run_where[@]}" --format json --auto -m "$provider/$model")
@@ -539,7 +555,7 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   if [ -n "${COOK2_OC_HOLD_PINNED:-}" ] && [ "$kind" = quota ] && [ $((i + 1)) -ge "${#order[@]}" ] && [[ "$hold_min" =~ ^[0-9]+$ ]]; then
     mkdir -p "$hold_dir" && echo $(($(date +%s) + hold_min * 60)) > "$hold_dir/$provider"
   fi
-  case "$kind" in quota|rate|no-route) [ $((i + 1)) -lt "${#order[@]}" ] || kind="" ;; *) kind="" ;; esac   # only these fall back
+  case "$kind" in quota|rate|no-route|reserve) [ $((i + 1)) -lt "${#order[@]}" ] || kind="" ;; *) kind="" ;; esac   # only these fall back
   if [ -z "$kind" ]; then
     trap '' ALRM TERM INT   # the run is over: a late signal must not print the summary twice
     summarize "$oc_rc"; rc=$?
@@ -555,7 +571,7 @@ for ((i = 0; i < ${#order[@]}; i++)); do
   prev_tokens=$(tail -n 1 <<<"$summary" | tr -dc '0-9'); prev_tokens=${prev_tokens:-0}
   [ "$kind" = quota ] && mins=$hold_min || mins=${COOK2_OC_RATE_HOLD_MIN:-10}
   [[ "$mins" =~ ^[0-9]+$ ]] || mins=10
-  mkdir -p "$hold_dir" && echo $(($(date +%s) + mins * 60)) > "$hold_dir/$provider"
+  [ "$kind" = reserve ] || { mkdir -p "$hold_dir" && echo $(($(date +%s) + mins * 60)) > "$hold_dir/$provider"; }
   # keep the work of the failed attempt: the next provider continues the session it opened
   sid=$(grep -oE '"sessionID":"ses_[A-Za-z0-9]{8,}"' "$out" | tail -1 | cut -d'"' -f4)
   [ -n "$sid" ] && { session=$sid; last=0; }
