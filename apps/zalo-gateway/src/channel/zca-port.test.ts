@@ -40,9 +40,9 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
-    getGroupChatHistory: vi.fn<ZcaApi['getGroupChatHistory']>(async () => ({
+    getCloudMessage: vi.fn<ZcaApi['getCloudMessage']>(async () => ({
       groupMsgs: [],
-      more: 0,
+      hasMore: 0,
     })),
     getStickersDetail: vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => []),
   };
@@ -737,8 +737,8 @@ describe.each([
   },
   {
     method: 'groupHistory',
-    sdkMethod: 'getGroupChatHistory',
-    args: ['g1', 20],
+    sdkMethod: 'getCloudMessage',
+    args: ['g1', undefined, { isOld: false }],
     code: 'group_history_failed',
     run: (port: ZcaPort) => port.groupHistory('g1', 20),
   },
@@ -764,9 +764,9 @@ describe.each([
   it('returns the raw answer and passes the SDK arguments in their documented order', async () => {
     const { port, listener, api } = await started();
     listener.emit('connected');
-    const raw = { answer: [] };
+    const raw = { groupMsgs: [] }; // also a valid (empty) group history page
     vi.mocked(api[sdkMethod]).mockResolvedValueOnce(raw);
-    expect(await run(port)).toBe(raw);
+    expect(await run(port)).toEqual(raw);
     expect(api[sdkMethod]).toHaveBeenCalledWith(...args);
   });
 
@@ -913,5 +913,38 @@ describe('QR account identity', () => {
     await s.port.loginSaved(CREDS);
     expect(s.events).toEqual([]);
     expect(s.api.getOwnId).not.toHaveBeenCalled();
+  });
+});
+
+describe('ZcaPort groupHistory paging (zca-js 2.4.0 getCloudMessage)', () => {
+  it('follows lastMsgId/isOld until hasMore ends and merges the pages', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    vi.mocked(api.getCloudMessage)
+      .mockResolvedValueOnce({
+        groupMsgs: [{ n: 1 }, { n: 2 }],
+        hasMore: 1,
+        isOld: 0,
+        lastMsgId: 'm2',
+      })
+      .mockResolvedValueOnce({ groupMsgs: [{ n: 3 }], hasMore: 0, isOld: 1, lastMsgId: 'm3' });
+    expect(await port.groupHistory('g1', 200)).toEqual({
+      groupMsgs: [{ n: 1 }, { n: 2 }, { n: 3 }],
+    });
+    expect(api.getCloudMessage).toHaveBeenNthCalledWith(1, 'g1', undefined, { isOld: false });
+    expect(api.getCloudMessage).toHaveBeenNthCalledWith(2, 'g1', 'm2', { isOld: false });
+  });
+
+  it('stops at the requested count and never loops on a repeated cursor', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    const page = { groupMsgs: [{ n: 1 }, { n: 2 }], hasMore: 1, isOld: 1, lastMsgId: 'same' };
+    vi.mocked(api.getCloudMessage).mockResolvedValue(page);
+    const got = (await port.groupHistory('g1', 200)) as { groupMsgs: unknown[] };
+    expect(got.groupMsgs).toHaveLength(4); // page 2 repeats the cursor 'same': stop
+    expect(api.getCloudMessage).toHaveBeenCalledTimes(2);
+    vi.mocked(api.getCloudMessage).mockClear();
+    await port.groupHistory('g1', 2);
+    expect(api.getCloudMessage).toHaveBeenCalledTimes(1);
   });
 });

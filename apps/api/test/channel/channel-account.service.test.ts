@@ -221,6 +221,24 @@ describe('ChannelAccountService', () => {
       expect.objectContaining({ after: { branchId: a.branchId, channelType: 'zalo_personal' } }),
     ]);
   });
+  it('requests a phone sync only for a connected account, with one command and one audit', async () => {
+    const a = await fixture();
+    const row = await connect(a);
+    const before = await records(a, row.id);
+    await fails(service().syncMessages(a, all(a), row.id), 409, 'CHANNEL_SYNC_NOT_CONNECTED');
+    expect(await records(a, row.id)).toEqual(before);
+    await withTenant(a.tenantId, (tx) =>
+      tx.execute(sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${row.id}`),
+    );
+    await service().syncMessages(a, all(a), row.id);
+    const r = await records(a, row.id);
+    expect(
+      r.commands.filter((c) => (c.payload as { command: string }).command === 'sync_messages'),
+    ).toHaveLength(1);
+    expect(r.audits.filter((c) => c.action === 'channel.sync_requested')).toEqual([
+      expect.objectContaining({ after: { branchId: a.branchId, channelType: 'zalo_personal' } }),
+    ]);
+  });
   it('rescans disconnected accounts without confirmation and resumes stopped accounts', async () => {
     const a = await fixture();
     const row = await connect(a);
@@ -313,6 +331,7 @@ describe('ChannelAccountService', () => {
     const row = await connect(b);
     const before = await records(b, row.id);
     await fails(service().rescan(a, all(a), row.id, {}), 404, 'NOT_FOUND');
+    await fails(service().syncMessages(a, all(a), row.id), 404, 'NOT_FOUND');
     await fails(service().remove(a, all(a), row.id), 404, 'NOT_FOUND');
     await fails(service().qr(a, all(a), row.id), 404, 'NOT_FOUND');
     expect(await records(b, row.id)).toEqual(before);
