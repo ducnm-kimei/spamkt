@@ -1,11 +1,14 @@
 // S6-13b: pure segment draft helpers. Client checks only help; the server still answers 400.
 import { describe, expect, it } from 'vitest';
 import {
+  addPicked,
   defaultSegmentBranch,
   draftErrors,
   draftFromSegment,
   emptySegmentDraft,
   filterFromDraft,
+  filterVersionOf,
+  removePicked,
   segmentCreateBody,
   segmentPatchBody,
   toggleValue,
@@ -109,7 +112,8 @@ describe('segment draft', () => {
     const bad = draftFromSegment(segment({ filter: { phone: 'x' } }));
     expect(bad.editable).toBe(false);
     expect(bad.draft).toEqual({ ...emptySegmentDraft(uid(2)), name: 'Khách VIP' });
-    expect(draftFromSegment(segment({ filterVersion: 2 })).editable).toBe(false);
+    expect(draftFromSegment(segment({ filterVersion: 3 })).editable).toBe(false);
+    expect(draftFromSegment(segment({ filterVersion: 2 })).editable).toBe(true);
   });
 
   it('builds the smallest patch', () => {
@@ -142,5 +146,89 @@ describe('segment draft', () => {
     expect(defaultSegmentBranch({ tenantWide: true, branches: b })).toBeNull();
     expect(defaultSegmentBranch({ tenantWide: false, branches: b })).toBe(uid(2));
     expect(defaultSegmentBranch({ tenantWide: false, branches: [] })).toBeNull();
+  });
+});
+
+const cid = (n: number) => `0190b2c0-0000-7000-8000-${String(n).padStart(12, '0')}`;
+const many = (count: number) => Array.from({ length: count }, (_, i) => cid(i + 1));
+
+describe('segment draft v2 customers', () => {
+  const a = cid(1);
+  const b = cid(2);
+  const c = cid(3);
+
+  it('sets onlyIncluded when including customers without conditions', () => {
+    const f = filterFromDraft(draft({ includeIds: [a] }));
+    expect(f).toEqual({ includeCustomerIds: [a], onlyIncluded: true });
+    expect(filterVersionOf(f)).toBe(2);
+  });
+
+  it('keeps conditions with include and never flags exclude-only', () => {
+    const withTiers = filterFromDraft(draft({ tiers: ['vip'], includeIds: [a] }));
+    expect(withTiers).toEqual({ tiers: ['vip'], includeCustomerIds: [a] });
+    expect('onlyIncluded' in withTiers).toBe(false);
+    expect(filterVersionOf(withTiers)).toBe(2);
+    const excluded = filterFromDraft(draft({ excludeIds: [b] }));
+    expect(excluded).toEqual({ excludeCustomerIds: [b] });
+    expect('onlyIncluded' in excluded).toBe(false);
+    expect(filterVersionOf(excluded)).toBe(2);
+  });
+
+  it('omits empty lists and stays version 1', () => {
+    const f = filterFromDraft(draft({ includeIds: [], excludeIds: [] }));
+    expect(f).toEqual({});
+    expect(filterVersionOf(f)).toBe(1);
+  });
+
+  it('moves picked ids between lists, ignores duplicates and caps at 200', () => {
+    const base = draft({ includeIds: [a], excludeIds: [b] });
+    expect(addPicked(base, 'exclude', a)).toMatchObject({
+      includeIds: [],
+      excludeIds: [b, a],
+    });
+    expect(addPicked(base, 'include', a)).toBe(base);
+    expect(removePicked(base, 'include', a)).toMatchObject({
+      includeIds: [],
+      excludeIds: [b],
+    });
+    const capped = draft({ includeIds: many(199) });
+    const full = addPicked(capped, 'include', cid(500));
+    expect(full.includeIds).toHaveLength(200);
+    expect(addPicked(full, 'include', cid(501))).toBe(full);
+  });
+
+  it('round-trips a v2 filter regardless of id order', () => {
+    const s = segment({
+      filterVersion: 2,
+      filter: { tiers: ['vip'], includeCustomerIds: [b, a], excludeCustomerIds: [c] },
+    });
+    const { draft: d, editable } = draftFromSegment(s);
+    expect(editable).toBe(true);
+    expect(d.includeIds).toEqual([b, a]);
+    expect(segmentPatchBody(s, d, editable)).toBeNull();
+    expect(segmentPatchBody(s, { ...d, includeIds: [a, b] }, editable)).toBeNull();
+  });
+
+  it('patches with version 2 when adding, and version 1 when clearing lists', () => {
+    const s = segment({
+      filterVersion: 2,
+      filter: { tiers: ['vip'], includeCustomerIds: [a], excludeCustomerIds: [b] },
+    });
+    const { draft: d } = draftFromSegment(s);
+    expect(segmentPatchBody(s, addPicked(d, 'include', c), true)).toEqual({
+      version: 3,
+      filterVersion: 2,
+      filter: { tiers: ['vip'], includeCustomerIds: [a, c], excludeCustomerIds: [b] },
+    });
+    expect(segmentPatchBody(s, { ...d, includeIds: [], excludeIds: [] }, true)).toEqual({
+      version: 3,
+      filterVersion: 1,
+      filter: { tiers: ['vip'] },
+    });
+  });
+
+  it('flags overlapping lists and more than 200 ids', () => {
+    expect(draftErrors(draft({ includeIds: [a], excludeIds: [a] }))).toContain('filter');
+    expect(draftErrors(draft({ includeIds: many(201) }))).toContain('filter');
   });
 });

@@ -54,6 +54,14 @@ describe('previewBody', () => {
     });
     expect('segmentId' in body).toBe(false);
   });
+  it('sends a v2 draft filter with its version', () => {
+    const filter = { includeCustomerIds: [uid(70)], onlyIncluded: true };
+    expect(previewBody(uid(10), { filter, filterVersion: 2 })).toEqual({
+      channelAccountId: uid(10),
+      filterVersion: 2,
+      filter,
+    });
+  });
 });
 
 describe('exclusionRows', () => {
