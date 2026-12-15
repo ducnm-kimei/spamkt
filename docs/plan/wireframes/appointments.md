@@ -1,6 +1,8 @@
 # Wireframe: trang Lịch hẹn (nhân viên)
 
-Brief: §8, §9 · Story: US-BKG-08, -09, -10, -11, -13, -14, -15, -16, -17 · Vai trò: Chủ sở hữu, Quản lý, Sale, KTV, Bác sỹ (mục hiện theo quyền, server vẫn kiểm) · Cập nhật: 2026-11-14 (Q-37, Q-39, Q-40, Q-43 chốt)
+Brief: §8, §9 · Story: US-BKG-04, -08, -09, -10, -11, -13, -14, -15, -16, -17, -22 · Vai trò: Chủ sở hữu, Quản lý, Sale, KTV, Bác sỹ (mục hiện theo quyền, server vẫn kiểm) · Cập nhật: 2026-11-14 (Q-37, Q-39, Q-40, Q-43 chốt)
+
+**Đề xuất S18-01, chờ chủ dự án duyệt.**
 
 **Chuẩn hình ảnh:** `docs/design/demo/src/pages/Appointments.tsx` (`Appointments`), `Booking.tsx` (`AppointmentForm`). Khung app theo `app-shell.md`; bên dưới chỉ vẽ **vùng nội dung**. Lấy từ demo: tiêu đề + nút "Tạo lịch hẹn", `Tabs` Theo ngày / Theo tuần / Chờ duyệt, chọn ngày với mũi tên, thẻ lịch có `Badge` trạng thái, hộp thoại chi tiết có lịch sử, form trong `Modal`, lưới nút giờ. **Không** lấy: bảng `transitions` của demo (có cạnh hủy/từ chối thêm; chỉ dùng đúng bảng brief §8, Q-37 (a)), kiểm quyền theo `state.role` phía client (quyền do server quyết định), danh sách khách tải hết, chọn cơ sở cố định theo role, giờ cứng `09:00…16:00` (giờ từ API khả dụng US-BKG-04), "Sửa lịch" cho KTV.
 
@@ -35,17 +37,18 @@ Brief: §8, §9 · Story: US-BKG-08, -09, -10, -11, -13, -14, -15, -16, -17 · V
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ [<]  Tuần 10/11 - 16/11/2026  [>]                                          │
-│ ┌────┬────────┬────────┬────────┬────────┬────────┬────────┬────────┐       │
-│ │    │ T2 10  │ T3 11  │ T4 12  │ T5 13  │ T6 14  │ T7 15  │ CN 16  │       │
-│ │ Số │   3    │   5    │   2    │   4    │   6    │   8    │   0    │       │
-│ │ 09h│ Lan:Ngọc│        │ Hà:Mai │        │        │ Lan:Ngọc│       │       │
-│ └────┴────────┴────────┴────────┴────────┴────────┴────────┴────────┘       │
+│ [<]  Tuần 10/11 - 16/11/2026  [>]        [Theo nhân viên] [Danh sách]     │
+│ ┌────────────┬──────┬──────┬──────┬──────┬──────┬──────┬──────┐            │
+│ │ Nhân viên  │ T2 10│ T3 11│ T4 12│ T5 13│ T6 14│ T7 15│ CN 16│            │
+│ │ Nguyễn Lan │09 Ngọc│     │      │      │      │09 Mai│      │            │
+│ │ (sticky)   │+2 lịch│    │      │      │      │+1 lịch│     │            │
+│ │ Trần Hà    │      │14 Hà │      │      │      │      │      │            │
+│ └────────────┴──────┴──────┴──────┴──────┴──────┴──────┴──────┘            │
 │ [7] Bấm một ngày: mở "Theo ngày" của ngày đó.                              │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-7. Mỗi ô: giờ, viết tắt người làm, tên khách ngắn; tối đa 3 lịch mỗi ô rồi "+N lịch". Hàng "Số" là tổng lịch của ngày trong phạm vi người xem.
+7. Hai chế độ xem: "Theo nhân viên" (cột nhân viên sticky bên trái + 7 ô ngày gọn, mỗi ô tối đa 3 chip rồi "+N lịch"; người phạm vi `own` chỉ thấy hàng của mình) và "Danh sách" (danh sách phẳng nhóm theo ngày). Bấm một ngày vẫn mở "Theo ngày" của ngày đó. "Số" là tổng lịch của ngày trong phạm vi người xem.
 
 ## Chờ duyệt (PC)
 
@@ -114,7 +117,7 @@ Brief: §8, §9 · Story: US-BKG-08, -09, -10, -11, -13, -14, -15, -16, -17 · V
 └──────────────────────────────────────────┘   └──────────────────────────────────────────┘
 ```
 
-14. Đề xuất: chỉ giờ trống từ API khả dụng; lưu riêng với giờ gốc; tin Zalo kèm link xác nhận gửi theo US-BKG-12. Từ chối: lý do chọn trong danh sách (câu gửi khách theo mã lý do), ghi chú nội bộ không gửi khách; chỗ nhả ngay. Cả hai chỉ từ lịch `pending` (Đề xuất giờ khác chỉ đi tới Đã xác nhận/Đã hủy).
+14. Đề xuất: chỉ giờ trống từ API khả dụng; lưu riêng với giờ gốc; tin Zalo kèm link xác nhận gửi theo US-BKG-12. Khi `startMode = exact`, hộp thoại đề xuất có thêm cùng ô `Giờ cụ thể` và chịu cùng cổng lỗi như form tạo/sửa. Từ chối: lý do chọn trong danh sách (câu gửi khách theo mã lý do), ghi chú nội bộ không gửi khách; chỗ nhả ngay. Cả hai chỉ từ lịch `pending` (Đề xuất giờ khác chỉ đi tới Đã xác nhận/Đã hủy).
 
 ## Form tạo/sửa (`AppointmentForm`)
 
@@ -132,7 +135,33 @@ Brief: §8, §9 · Story: US-BKG-08, -09, -10, -11, -13, -14, -15, -16, -17 · V
 └──────────────────────────────────────────────────────┘
 ```
 
-15. Khác demo: khách tìm trong phạm vi `appointment.create` của người tạo; giờ chỉ là khung trống của API khả dụng (khung kín `disabled`, có nhãn đọc màn hình); ô "Xác nhận luôn" chỉ hiện với `appointment.approve` phủ cơ sở (Q-39 (b)); khi tích, người làm và tài nguyên bắt buộc. Người chỉ có `appointment.create` (Sale) luôn tạo `pending`; nút lưu ghi "Gửi chờ duyệt". Sửa lịch: không đổi được khách và cơ sở (US-BKG-17); gửi kèm `version`. `SLOT_TAKEN` → báo lỗi, **giữ nguyên dữ liệu đã nhập**, chỉ tải lại lưới giờ. Thiếu quyền → 403 toast "Bạn không có quyền thực hiện thao tác này".
+15. Khác demo: khách tìm trong phạm vi `appointment.create` của người tạo; giờ gợi ý là khung trống của API khả dụng (khung kín `disabled`, có nhãn đọc màn hình); ô "Xác nhận luôn" chỉ hiện với `appointment.approve` phủ cơ sở (Q-39 (b)); khi tích, người làm và tài nguyên bắt buộc. Người chỉ có `appointment.create` (Sale) luôn tạo `pending`; nút lưu ghi "Gửi chờ duyệt". Sửa lịch: không đổi được khách và cơ sở (US-BKG-17); gửi kèm `version`.
+16. Biến thể "Giờ cụ thể" chỉ hiện khi `startMode = exact`: thêm `Giờ cụ thể [09:17]` (ô `time` 24h) dưới lưới gợi ý; giờ gợi ý vẫn theo bước cơ sở. Chế độ `step` ẩn ô này và mốc lệch bước không chọn được. Mọi kiểm tra ở server: `START_NOT_ON_STEP` (422), `SLOT_UNAVAILABLE`, `SLOT_TAKEN` hiện thông báo inline tại ô giờ, **giữ nguyên dữ liệu đã nhập**; `SLOT_TAKEN` chỉ tải lại lưới giờ. Thiếu quyền → 403 toast "Bạn không có quyền thực hiện thao tác này".
+
+```
+Biến thể "Giờ cụ thể" (khi startMode = exact):
+┌──────────────────────────────────────────────────────┐
+│ Ngày [15/11/2026 📅]   [09:00][09:15][ 09:30 ]       │
+│ Giờ cụ thể [09:17]  (24h)                            │
+│ ⚠ Giờ này không nằm trên bước đặt lịch.              │
+└──────────────────────────────────────────────────────┘
+```
+
+### Trùng lịch: "Vẫn đặt"
+
+```
+┌──────────────────────────────────────────────────────┐
+│ Trùng lịch                                           │
+│ ⚠ Trùng với lịch của KTV Lan 09:00–10:00 (Phòng 1)   │
+│ Lý do [ Chọn lý do ▾ ] (customer_request, …)         │
+│ (•) customer_request ( ) parallel_service ( ) other  │
+│ Lịch này sẽ chồng lên lịch khác.                     │
+│                          [Quay lại] [Vẫn đặt]        │
+└──────────────────────────────────────────────────────┘
+```
+
+17. Chỉ hiện khi `overlapPolicy = staff_override`, API báo trùng lịch và người dùng có `appointment.create`/`appointment.approve`/`appointment.update` trong phạm vi (không thêm quyền mới). Cảnh báo chỉ nêu người làm/phòng/giờ bị trùng, không tên/SĐT khách ngoài phạm vi. Lý do chọn mã cố định (ví dụ `customer_request`, `parallel_service`, `other`; danh sách cuối do S18-02 chốt), không nhập tay; chưa chọn lý do thì nút "Vẫn đặt" tắt.
+18. Policy `block`: `SLOT_TAKEN` chỉ báo "Giờ này đã có người đặt". Hộp thoại này dùng chung cho tạo/sửa, duyệt và xác nhận đề xuất giờ; audit `appointment.overlap_override` (mã lý do + id lịch bị trùng, không PII). Lịch đã override mang nhãn "Đặt trùng" ở danh sách ngày/tuần và chi tiết, lấy từ phản hồi server. Trang công khai không bao giờ có hộp thoại này.
 
 ## Mobile 390 px (<= 40 cột)
 
@@ -155,7 +184,20 @@ Brief: §8, §9 · Story: US-BKG-08, -09, -10, -11, -13, -14, -15, -16, -17 · V
 └──────────────────────────────────────┘
 ```
 
-Theo ngày thành danh sách dọc theo giờ (không cột người làm; thêm tên người làm trong thẻ); Theo tuần thành dải ngày cuộn ngang, bấm ngày mở danh sách ngày. Chi tiết, Duyệt, Đề xuất, Từ chối, Form là bottom sheet (khung `app-shell.md`); nút chính cuối sheet, vùng chạm >= 44 px. Mục "Lịch" ở thanh dưới có số chờ duyệt.
+Theo ngày thành danh sách dọc theo giờ (không cột người làm; thêm tên người làm trong thẻ). Theo tuần dùng bộ chọn ngày (dãy chip `[T2 10]…[CN 16]`) và agenda dọc cho ngày đang chọn, không dùng dải ngang cuộn. Chi tiết, Duyệt, Đề xuất, Từ chối, Form là bottom sheet (khung `app-shell.md`); nút chính cuối sheet, vùng chạm >= 44 px. Mục "Lịch" ở thanh dưới có số chờ duyệt.
+
+```
+┌──────────────────────────────────────┐
+│ [<] Tuần 10–16/11 [>]                │
+│ [T2 10][T3 11][T4 12][T5]…           │
+│ (chip đã chọn tô đậm)                │
+│ ── Thứ Ba, 11/11 ──                  │
+│ 09:00 KTV Lan · Chị Ngọc             │
+│       Chăm sóc da  [Đã xác nhận]     │
+│ 14:00 KTV Hà · Chị Mai               │
+│       Peel da      [Đặt trùng]     │
+└──────────────────────────────────────┘
+```
 
 ## Người chỉ `own` (KTV, Bác sỹ)
 
@@ -163,10 +205,10 @@ Một cột của mình; không tab "Chờ duyệt", không nút "Tạo lịch h
 
 ## Trạng thái rỗng, tải, lỗi
 
-- Tải: khung xương theo bố cục tab; thao tác ghi tắt nút và hiện vòng quay.
-- Rỗng: "Không có lịch nào trong ngày này." (Theo ngày/tuần); "Chưa có yêu cầu nào chờ duyệt." (Chờ duyệt).
-- Lỗi tải: thông báo + "Thử lại", giữ ngày/tab đang chọn.
-- `SLOT_TAKEN` (giữ dữ liệu form), `VERSION_CONFLICT` (tải lại bản mới, hỏi áp lại thay đổi), `INVALID_TRANSITION` (tải lại trạng thái), mất quyền giữa chừng → 404/403 và đóng hộp thoại.
+- Tải: khung xương theo bố cục tab (Theo tuần/Danh sách: khung xương hàng tuần hoặc hàng danh sách); thao tác ghi tắt nút và hiện vòng quay.
+- Rỗng: "Không có lịch nào trong ngày này." (Theo ngày/tuần); "Tuần này chưa có lịch." (Theo tuần/Danh sách); "Chưa có yêu cầu nào chờ duyệt." (Chờ duyệt).
+- Lỗi tải: thông báo + "Thử lại", giữ ngày/tab đang chọn. Mất quyền `appointment.view` (403) khi đang xem tuần/danh sách → về màn hình 403 chung, không hiện dữ liệu cũ.
+- `SLOT_TAKEN` (giữ dữ liệu form), `START_NOT_ON_STEP`/`SLOT_UNAVAILABLE` (inline, giữ dữ liệu), `VERSION_CONFLICT` (tải lại bản mới, hỏi áp lại thay đổi), `INVALID_TRANSITION` (tải lại trạng thái), mất quyền giữa chừng → 404/403 và đóng hộp thoại.
 - Realtime: danh sách và số chờ duyệt cập nhật khi có sự kiện; người ngoài phạm vi không nhận (bất biến 2).
 
 ## Biến thể theo quyền

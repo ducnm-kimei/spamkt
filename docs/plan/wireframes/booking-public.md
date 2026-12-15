@@ -1,6 +1,8 @@
 # Wireframe: trang đặt lịch công khai
 
-Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò: Khách (không đăng nhập) · Cập nhật: 2026-11-14 (Q-37, Q-38, Q-42…Q-44 chốt)
+Brief: §8 bước 2, 3, 5 · Story: US-BKG-04, US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò: Khách (không đăng nhập) · Cập nhật: 2026-11-14 (Q-37, Q-38, Q-42…Q-44 chốt)
+
+**Đề xuất S18-01, chờ chủ dự án duyệt.**
 
 **Chuẩn hình ảnh:** `docs/design/demo/src/pages/Booking.tsx` (`PublicBooking`), `index.css` (`.booking-page`, `.booking-brand`, `.steps`, `.service-options`, `.slots`, `.success-mark`). Trang **không** nằm trong khung app (`app-shell.md`): không sidebar, không menu, không chuông. Lấy từ demo: thẻ giữa trang, badge "ĐẶT LỊCH TRỰC TUYẾN", tiêu đề serif, ba bước, thẻ dịch vụ dạng radio, lưới nút giờ, dải giữ chỗ đếm ngược, trang cảm ơn. **Không** lấy: "LAVENDER" và câu chữ viết cứng (thay bằng tên/logo tenant; màu thương hiệu tenant theo Q-32, khi chưa chốt dùng token brand), chân "Dữ liệu mô phỏng", link "← Trở về ứng dụng", nút "Xem lịch trong ứng dụng demo", ô nhập SĐT trống (khách đã có hồ sơ, điền sẵn theo Q-42 (1a)), link chung `/book/<cơ sở>` (Q-38 (a), chốt 14/11: để sau), các cạnh hủy/từ chối thêm của demo (Q-37 (a)).
 
@@ -41,13 +43,16 @@ Brief: §8 bước 2, 3, 5 · Story: US-BKG-06, US-BKG-07, US-BKG-10 · Vai trò
 │ [6] [09:00][09:15][ 09:30 ][10:45]   │
 │     [13:00][░░░░░][ 14:30 ][16:00]   │
 │ Khung giờ đã kín được làm mờ.        │
+│ [16] Giờ khác: [09:17] [Kiểm tra giờ]│
 │ [7] ⟳ Đang tải khung giờ…            │
 │              [Quay lại] [Tiếp tục →] │
 └──────────────────────────────────────┘
 ```
 
-6. Khung giờ từ API khả dụng (US-BKG-04), bước 15 phút, chỉ giờ còn trống ở trạng thái bấm được; khung kín là nút `disabled` có nhãn đọc màn hình "đã kín". Ngày chọn được trong [hôm nay + đặt trước tối thiểu, hôm nay + đặt trước tối đa] của cơ sở. Chuyên viên: chỉ tên hiển thị của người có kỹ năng.
+6. Khung giờ từ API khả dụng (US-BKG-04), bước của cơ sở (mặc định 15 phút), chỉ giờ còn trống ở trạng thái bấm được; khung kín là nút `disabled` có nhãn đọc màn hình "đã kín". Ngày chọn được trong [hôm nay + đặt trước tối thiểu, hôm nay + đặt trước tối đa] của cơ sở. Chuyên viên: chỉ tên hiển thị của người có kỹ năng.
 7. Bấm giờ → gọi giữ chỗ; thành công thì sang bước 3; 409 `SLOT_TAKEN` → toast "Giờ này vừa có người đặt, chọn giờ khác" và tải lại lưới; 429 → "Bạn thao tác quá nhanh, thử lại sau ít phút".
+16. Chỉ khi `startMode = exact`: dưới lưới gợi ý hiện ô `Giờ khác: [09:17] [Kiểm tra giờ]` (nhập 24h, mọi phút tròn trong giờ mở cửa), đi cùng luồng giữ chỗ như bấm một khung giờ. API danh sách khung giờ không liệt kê từng phút; server vẫn kiểm đủ luật. `SLOT_UNAVAILABLE` → "Giờ này không đặt được, chọn giờ khác"; `START_NOT_ON_STEP` (chỉ ở chế độ `step`) → "Giờ này không nằm trên bước đặt lịch". Chế độ `step` giữ nguyên lưới gợi ý, không có ô giờ khác.
+17. Trang công khai luôn chống trùng: không có `overlapPolicy` ghi đè, không bao giờ hiện hộp thoại xác nhận đặt chồng; trùng lịch chỉ trả `SLOT_TAKEN`.
 
 ## Bước 3: Thông tin + giữ chỗ
 
