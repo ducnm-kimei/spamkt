@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { assert, describe, expect, it, vi } from 'vitest';
 import { ONBOARDING_STORAGE_KEY } from '../lib/push/onboarding';
 import {
+  BOOKING_EXACT_FIXTURE_TOKEN,
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
   INBOX_FIXTURE_CONVERSATION_ID,
@@ -271,7 +272,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(556); // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b).
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a).
+    expect(shots).toHaveLength(560);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -520,6 +522,23 @@ describe('ui-shots planner', () => {
     expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
   });
 
+  it('plans the exact-time public booking fixture on the product side only', () => {
+    expect(routes.find((route) => route.id === 'dat-lich-gio-chinh-xac')).toMatchObject({
+      productPath: `/dat-lich/${BOOKING_EXACT_FIXTURE_TOKEN}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'booking',
+      steps: [
+        { side: 'product', selector: 'input[type="radio"]' },
+        { side: 'product', role: 'button', name: '^Tiếp tục' },
+      ],
+      note: 'không có trong demo; dữ liệu giả',
+    });
+    const shots = planShots(parseArgs(['--routes', 'dat-lich-gio-chinh-xac'], {}));
+    expect(shots).toHaveLength(4);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+  });
+
   it('settles delayed UI results after every step even when network idle already resolved', async () => {
     const runner = await readFile(
       new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
@@ -658,6 +677,7 @@ describe('ui-shots planner', () => {
           'dat-lich-thong-tin',
           'dat-lich-cam-on',
           'dat-lich-de-xuat',
+          'dat-lich-gio-chinh-xac',
           'lich-hen-ngay',
           'lich-hen-tuan',
           'lich-hen-cho-duyet',

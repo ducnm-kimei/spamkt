@@ -20,6 +20,15 @@ export function inDateRange(date: string, min: string, max: string) {
   return date >= min && date <= max;
 }
 
+export const isClockTime = (time: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+
+// Booking times use Vietnam time (Asia/Ho_Chi_Minh, fixed UTC+7, no DST), never the browser zone.
+export function localToIso(date: string, time: string) {
+  const [y, m, d] = date.split('-').map(Number);
+  const [h, min] = time.split(':').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d!, h!, min!) - 7 * 3_600_000).toISOString();
+}
+
 export function messageKeyFor(error: unknown) {
   if (!(error instanceof ApiError)) return 'network';
   switch (error.code) {
@@ -33,6 +42,8 @@ export function messageKeyFor(error: unknown) {
       return 'alreadyOpen';
     case codes.SLOT_TAKEN:
       return 'slotTaken';
+    case codes.START_NOT_ON_STEP:
+      return 'startNotAllowed';
     case codes.HOLD_EXPIRED:
       return 'holdExpired';
     case codes.INVALID_PHONE:

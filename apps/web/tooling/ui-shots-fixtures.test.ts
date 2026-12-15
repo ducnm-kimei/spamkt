@@ -13,6 +13,7 @@ import {
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  BOOKING_EXACT_FIXTURE_TOKEN,
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
   INBOX_FIXTURE_CONVERSATION_ID,
@@ -183,6 +184,21 @@ describe('ui-shots booking fixture', () => {
     const slots = publicSlotsResponseSchema.parse(result?.body);
     expect(slots).toEqual(result?.body);
     expect(slots.slots).toHaveLength(6);
+  });
+
+  it('returns exact-start slots for the exact fixture token and step slots otherwise', () => {
+    expect(BOOKING_EXACT_FIXTURE_TOKEN).toMatch(/^[C]{43}$/);
+    const exactResult = bookingFixture(
+      `/api/public/booking/${BOOKING_EXACT_FIXTURE_TOKEN}/slots`,
+      'GET',
+    );
+    expect(exactResult?.status).toBe(200);
+    const exact = publicSlotsResponseSchema.parse(exactResult?.body);
+    expect(exact).toEqual(exactResult?.body);
+    expect(exact.startMode).toBe('exact');
+    expect(exact.exactStartAllowed).toBe(true);
+    const step = publicSlotsResponseSchema.parse(bookingFixture(slotsPath, 'GET')?.body);
+    expect(step.startMode).toBe('step');
   });
 
   it('returns a schema-valid proposal for a separate stable token', () => {

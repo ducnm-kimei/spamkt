@@ -3,6 +3,7 @@ export const INBOX_FIXTURE_CONVERSATION_ID = '0199f000-0000-7000-8000-00000000c0
 export const INBOX_FIXTURE_CUSTOMER_ID = '0199f000-0000-7000-8000-00000000d001';
 export const BOOKING_FIXTURE_TOKEN = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 export const BOOKING_PROPOSAL_FIXTURE_TOKEN = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+export const BOOKING_EXACT_FIXTURE_TOKEN = 'C'.repeat(43);
 const instant = '2026-11-03T08:00:00.000Z';
 /** @param {string} suffix */
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
@@ -252,11 +253,18 @@ const bookingSlots = {
 /** @param {string} path @param {string} method @param {number} [now] */
 export function bookingFixture(path, method, now = Date.now()) {
   const url = new URL(path, 'http://ui-shots.local');
-  const base = `/api/public/booking/${BOOKING_FIXTURE_TOKEN}`;
+  const exact = url.pathname.startsWith(`/api/public/booking/${BOOKING_EXACT_FIXTURE_TOKEN}`);
+  const base = `/api/public/booking/${exact ? BOOKING_EXACT_FIXTURE_TOKEN : BOOKING_FIXTURE_TOKEN}`;
   const firstSlot = bookingSlots.slots[0];
   if (method === 'GET') {
     if (url.pathname === base) return { status: 200, body: bookingView };
-    if (url.pathname === `${base}/slots`) return { status: 200, body: bookingSlots };
+    if (url.pathname === `${base}/slots`)
+      return {
+        status: 200,
+        body: exact
+          ? { ...bookingSlots, startMode: 'exact', exactStartAllowed: true }
+          : bookingSlots,
+      };
     if (url.pathname === `/api/public/booking/${BOOKING_PROPOSAL_FIXTURE_TOKEN}`)
       return {
         status: 200,
