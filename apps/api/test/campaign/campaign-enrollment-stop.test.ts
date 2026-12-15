@@ -43,7 +43,10 @@ afterAll(async () => {
   await w?.close();
 });
 
-async function campaign(trigger: Trigger = 'new_customer', options: { filter?: unknown } = {}) {
+async function campaign(
+  trigger: Trigger = 'new_customer',
+  options: { filter?: unknown; version?: number } = {},
+) {
   const id = uuidv7();
   const kind = trigger === 'reactivation' ? 'reactivation' : 'drip';
   const segment = trigger === 'segment_entry' ? w.segA : null;
@@ -80,7 +83,7 @@ async function campaign(trigger: Trigger = 'new_customer', options: { filter?: u
       iso(NOW + 100 * DAY),
       w.actors.owner.userId,
       filter === null ? null : JSON.stringify(filter),
-      filter === null ? null : 1,
+      filter === null ? null : (options.version ?? 1),
       JSON.stringify(RULES),
     ],
   );
@@ -408,6 +411,33 @@ async function assertStop(
   expect(snapshot.messages).toEqual([]);
 }
 
+async function assertStillActive(path: Path, row: Awaited<ReturnType<typeof enrollment>>) {
+  if (path === 'feed')
+    await withTenant(w.tenant, (tx) =>
+      feedStepOne(tx, {
+        campaignId: row.campaignId,
+        recipientId: row.nextId,
+        rules: RULES,
+        now: NOW,
+      }),
+    );
+  else {
+    await w.exec(
+      `UPDATE campaign_recipients SET status = 'queued', queued_at = $2::timestamptz WHERE id = $1`,
+      [row.nextId, iso(NOW)],
+    );
+    await withTenant(w.tenant, (tx) =>
+      prepareCampaignSend(tx, {
+        recipientId: row.nextId,
+        accountId: w.accA,
+        now: NOW,
+        checkOnly: true,
+      }),
+    );
+  }
+  expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
+}
+
 async function processPath(path: Path, row: Awaited<ReturnType<typeof enrollment>>) {
   if (path === 'send') {
     await w.exec(
@@ -571,32 +601,22 @@ it.each([
     const person = await customer({ tier: config.tier });
     const row = await enrollment(c, person, { trigger });
     if (reason !== null) await assertStop(path, row, reason);
-    else {
-      if (path === 'feed')
-        await withTenant(w.tenant, (tx) =>
-          feedStepOne(tx, {
-            campaignId: row.campaignId,
-            recipientId: row.nextId,
-            rules: RULES,
-            now: NOW,
-          }),
-        );
-      else {
-        await w.exec(
-          `UPDATE campaign_recipients SET status = 'queued', queued_at = $2::timestamptz WHERE id = $1`,
-          [row.nextId, iso(NOW)],
-        );
-        await withTenant(w.tenant, (tx) =>
-          prepareCampaignSend(tx, {
-            recipientId: row.nextId,
-            accountId: w.accA,
-            now: NOW,
-            checkOnly: true,
-          }),
-        );
-      }
-      expect((await states(row)).enrollment).toEqual({ status: 'active', reason: null });
-    }
+    else await assertStillActive(path, row);
+  }
+});
+
+it('v2 snapshot: lists decide left_segment at feed and send', async () => {
+  for (const path of ['feed', 'send'] as const) {
+    const a = await customer({ tier: 'new' });
+    const b = await customer({ tier: 'vip' });
+    const c = await campaign('segment_entry', {
+      filter: { tiers: ['vip'], includeCustomerIds: [a.id], excludeCustomerIds: [b.id] },
+      version: 2,
+    });
+    const rowA = await enrollment(c, a, { trigger: 'segment_entry' });
+    const rowB = await enrollment(c, b, { trigger: 'segment_entry' });
+    await assertStillActive(path, rowA);
+    await assertStop(path, rowB, 'left_segment');
   }
 });
 

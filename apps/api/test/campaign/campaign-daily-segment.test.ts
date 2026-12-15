@@ -42,7 +42,7 @@ beforeEach(async () => {
   ]);
 });
 
-async function campaign(delayDays = 0) {
+async function campaign(delayDays = 0, snapshot?: { filter: object; version: number }) {
   const id = uuidv7();
   await w.exec(
     `INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind,
@@ -50,7 +50,7 @@ async function campaign(delayDays = 0) {
       filter_snapshot, filter_version, rules_snapshot, approved_by, approved_at,
       edited_since_approval)
     VALUES ($1, $2, $3, $4, 'drip', 'Vào nhóm', 'running', $5,
-      '{"type":"segment_entry"}'::jsonb, $6::jsonb, $7, $8, $9, $10::jsonb, 1,
+      '{"type":"segment_entry"}'::jsonb, $6::jsonb, $7, $8, $9, $10::jsonb, $11,
       '{}'::jsonb, $9, $7, false)`,
     [
       id,
@@ -65,7 +65,8 @@ async function campaign(delayDays = 0) {
       iso(NOW - DAY),
       iso(NOW + 30 * DAY),
       w.actors.owner.userId,
-      JSON.stringify({ tagIdsAny: [tag] }),
+      JSON.stringify(snapshot?.filter ?? { tagIdsAny: [tag] }),
+      snapshot?.version ?? 1,
     ],
   );
   return id;
@@ -441,4 +442,42 @@ it('leaves tagged tenant B customers untouched and cannot scan tenant A from ten
         ).rows,
     ),
   ).toEqual([]);
+});
+
+// S18-06b: a v2 snapshot is parsed with its stored version, so the lists apply to the baseline
+// and to every later entry.
+it('v2 snapshot: an excluded customer never enters, later tag matches still do', async () => {
+  const m = await person();
+  const ex = await person(w.accA, false);
+  const n = await person(w.accA, false);
+  const id = await campaign(0, {
+    filter: { tagIdsAny: [tag], excludeCustomerIds: [ex] },
+    version: 2,
+  });
+  await tick(id);
+  expect((await enrollments(id)).map((r) => r.customer)).toEqual([m]);
+  await addTag(ex);
+  await addTag(n);
+  await tick(id, NOW + 3_600_000);
+  const rows = await enrollments(id);
+  expect(rows.map((r) => r.customer).sort()).toEqual([m, n].sort());
+  expect(rows.find((r) => r.customer === m)).toMatchObject({
+    status: 'excluded',
+    reason: 'baseline',
+  });
+  expect(rows.find((r) => r.customer === n)).toMatchObject({ status: 'active' });
+  expect(rows.some((r) => r.customer === ex)).toBe(false);
+});
+
+it('v2 snapshot: an included customer is part of the baseline', async () => {
+  const i = await person(w.accA, false);
+  const id = await campaign(0, {
+    filter: { tagIdsAny: [tag], includeCustomerIds: [i] },
+    version: 2,
+  });
+  const m = await person();
+  await tick(id);
+  const rows = await enrollments(id);
+  expect(rows.map((r) => r.customer).sort()).toEqual([m, i].sort());
+  for (const row of rows) expect(row).toMatchObject({ status: 'excluded', reason: 'baseline' });
 });

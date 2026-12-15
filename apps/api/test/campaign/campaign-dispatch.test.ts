@@ -87,13 +87,16 @@ const freshDay = () => {
 type Day = ReturnType<typeof freshDay>;
 
 /** A customer created on `day`, optionally merged, with a user thread on account A or B. */
-async function customer(day: Day, opts: { thread?: 'A' | 'B'; merged?: string } = {}) {
+async function customer(
+  day: Day,
+  opts: { thread?: 'A' | 'B'; merged?: string; source?: string } = {},
+) {
   const id = uuidv7();
   const conversation = uuidv7();
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
         full_name, merged_into_id, merged_at)
-      VALUES (${id}, ${w.tenant}, 'manual', ${day.at}::timestamptz, 'Khach ' || ${id},
+      VALUES (${id}, ${w.tenant}, ${opts.source ?? 'manual'}, ${day.at}::timestamptz, 'Khach ' || ${id},
         ${opts.merged ?? null}::uuid, CASE WHEN ${opts.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
     if (opts.thread !== undefined) {
       const [branch, account] = opts.thread === 'A' ? [w.A, w.accA] : [w.B, w.accB];
@@ -107,15 +110,15 @@ async function customer(day: Day, opts: { thread?: 'A' | 'B'; merged?: string } 
 }
 
 const past = () => new Date(Date.now() - 60_000).toISOString();
-/** A branch-A campaign forced to scheduled with `filter` and `startsAt` (version unchanged). */
-async function scheduled(filter: object, startsAt = past()): Promise<Campaign> {
+/** A branch-A campaign forced to scheduled with `filter` and `startsAt` (filter version `version`, default 1). */
+async function scheduled(filter: object, startsAt = past(), version = 1): Promise<Campaign> {
   const c = await w.create('ma');
   await w.exec(
     `UPDATE campaigns SET status = 'scheduled', starts_at = $2::timestamptz,
-       filter_snapshot = $3::jsonb, filter_version = 1, rules_snapshot = '{}'::jsonb,
+       filter_snapshot = $3::jsonb, filter_version = $5, rules_snapshot = '{}'::jsonb,
        approved_by = $4, approved_at = now()
      WHERE id = $1`,
-    [c.id, startsAt, JSON.stringify(filter), w.actors.owner.userId],
+    [c.id, startsAt, JSON.stringify(filter), w.actors.owner.userId, version],
   );
   return c;
 }
@@ -420,4 +423,66 @@ it('starts then pauses tenant_suspended when the tenant is suspended', async () 
   // Nothing more on a second run.
   expect(await run(foreign.id, w.otherTenant)).toBeNull();
   expect((await state(foreign.id, w.otherTenant)).status).toBe('auto_paused');
+});
+
+// S18-06b: the snapshot is parsed with its stored version; v2 lists are honoured, a snapshot that
+// does not parse fails the whole dispatch transaction (campaign stays scheduled, nothing sent).
+it('v2 snapshot: include adds other-day customers, exclude drops, zalo_sync and merged stay out', async () => {
+  const day = freshDay();
+  const other = freshDay();
+  const c1 = await customer(day, { thread: 'A' });
+  const c2 = await customer(day, { thread: 'A' });
+  const c3 = await customer(day, { thread: 'A' });
+  const e = await customer(day, { thread: 'A' });
+  const m = await customer(other, { merged: c1.id });
+  const x = await customer(other, { thread: 'A' });
+  const z = await customer(other, { thread: 'A', source: 'zalo_sync' });
+  const c = await scheduled(
+    { ...day.filter, includeCustomerIds: [x.id, z.id, m.id], excludeCustomerIds: [e.id] },
+    past(),
+    2,
+  );
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
+  const s = await state(c.id);
+  expect(s.status).toBe('running');
+  expect(sorted(s.recipients)).toEqual(sorted([c1, c2, c3, x].map(pendingOf)));
+  const ids = s.recipients.map((r) => r.customer);
+  for (const gone of [e.id, z.id, m.id]) expect(ids).not.toContain(gone);
+});
+
+it('v2 snapshot onlyIncluded: exactly the listed customers', async () => {
+  const day = freshDay();
+  const x = await customer(day, { thread: 'A' });
+  const e = await customer(freshDay(), { thread: 'A' });
+  await customer(day, { thread: 'A' });
+  const c = await scheduled({ onlyIncluded: true, includeCustomerIds: [x.id, e.id] }, past(), 2);
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
+  const s = await state(c.id);
+  expect(s.status).toBe('running');
+  expect(sorted(s.recipients)).toEqual(sorted([x, e].map(pendingOf)));
+});
+
+it('v2 snapshot {onlyIncluded:true} without ids: running with zero recipients', async () => {
+  const day = freshDay();
+  await customer(day, { thread: 'A' });
+  const c = await scheduled({ onlyIncluded: true }, past(), 2);
+  expect(await run(c.id, w.tenant, NIGHT)).toBe(UNTIL_MORNING);
+  const s = await state(c.id);
+  expect(s.status).toBe('running');
+  expect(s.recipients).toEqual([]);
+});
+
+it.each([
+  ['an unsupported version', { createdFrom: '2013-01-01' }, 3],
+  ['a v2 snapshot with onlyIncluded and conditions', { onlyIncluded: true, tiers: ['vip'] }, 2],
+])('rejects %s: stays scheduled with no recipients', async (_label, filter, version) => {
+  const day = freshDay();
+  await customer(day, { thread: 'A' });
+  const c = await scheduled(filter, past(), version);
+  await expect(run(c.id, w.tenant, NIGHT)).rejects.toThrow(
+    'campaign filter snapshot is not parseable',
+  );
+  const s = await state(c.id);
+  expect(s.status).toBe('scheduled');
+  expect(s.recipients).toEqual([]);
 });
