@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { OVERLAP_OVERRIDE_REASON_CODES, type OverlapOverrideReasonCode } from '@spamkt/shared';
 import { z } from 'zod';
+import { overlapOverrideFields, overridePaired } from './appointment-overlap.js';
 const id = z.uuid().transform((value) => value.toLowerCase());
 const fields = {
   startsAt: z.iso.datetime({ offset: true }),
@@ -7,18 +9,24 @@ const fields = {
   resourceId: id.optional(),
   internalNote: z.string().max(1000).nullable().optional(),
 };
-export const createAppointmentSchema = z.strictObject({
-  ...fields,
-  customerId: id,
-  branchId: id,
-  serviceId: id,
-  status: z.enum(['pending', 'confirmed']).default('pending'),
-});
-export const updateAppointmentSchema = z.strictObject({
-  ...fields,
-  startsAt: fields.startsAt.optional(),
-  version: z.number().int().positive().max(2147483646),
-});
+export const createAppointmentSchema = z
+  .strictObject({
+    ...fields,
+    customerId: id,
+    branchId: id,
+    serviceId: id,
+    status: z.enum(['pending', 'confirmed']).default('pending'),
+    ...overlapOverrideFields,
+  })
+  .refine(overridePaired);
+export const updateAppointmentSchema = z
+  .strictObject({
+    ...fields,
+    startsAt: fields.startsAt.optional(),
+    version: z.number().int().positive().max(2147483646),
+    ...overlapOverrideFields,
+  })
+  .refine(overridePaired);
 export const idempotencySchema = z.string().min(8).max(64);
 export type CreateAppointment = z.output<typeof createAppointmentSchema>;
 export type UpdateAppointment = z.output<typeof updateAppointmentSchema>;
@@ -33,6 +41,9 @@ export class CreateAppointmentDto {
     string | null;
   @ApiPropertyOptional({ enum: ['pending', 'confirmed'], default: 'pending' }) status?:
     'pending' | 'confirmed';
+  @ApiPropertyOptional({ type: Boolean, enum: [true] }) overrideOverlap?: true;
+  @ApiPropertyOptional({ enum: OVERLAP_OVERRIDE_REASON_CODES })
+  overrideReasonCode?: OverlapOverrideReasonCode;
 }
 export class UpdateAppointmentDto {
   @ApiProperty({ minimum: 1 }) version!: number;
@@ -41,6 +52,9 @@ export class UpdateAppointmentDto {
   @ApiPropertyOptional({ format: 'uuid' }) resourceId?: string;
   @ApiPropertyOptional({ type: String, nullable: true, maxLength: 1000 }) internalNote?:
     string | null;
+  @ApiPropertyOptional({ type: Boolean, enum: [true] }) overrideOverlap?: true;
+  @ApiPropertyOptional({ enum: OVERLAP_OVERRIDE_REASON_CODES })
+  overrideReasonCode?: OverlapOverrideReasonCode;
 }
 export class AppointmentWriteResultDto {
   @ApiProperty({ format: 'uuid' }) id!: string;

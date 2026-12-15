@@ -23,6 +23,7 @@ import {
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   INVENTORY_SETTINGS_FIELDS,
+  OVERLAP_OVERRIDE_REASON_CODES,
   REMINDER_KINDS,
   SEGMENT_FILTER_FIELDS,
   SLA_MINUTES_MAX,
@@ -591,6 +592,12 @@ export const AUDIT_ACTIONS = Object.freeze({
       .min(1)
       .max(4)
       .refine(distinct),
+  }),
+  // S18-02b: staff booked over another appointment; ids and codes only (no note, name or phone).
+  'appointment.overlap_override': define('appointment', BY_USER, REQUIRED, {
+    route: z.enum(['create', 'update', 'confirm']),
+    reasonCode: z.enum(OVERLAP_OVERRIDE_REASON_CODES),
+    conflictAppointmentIds: uuids,
   }),
   'appointment.acknowledged': define('appointment', BY_USER, REQUIRED),
   'appointment_reminder.queued': define('appointment', [systemActor], REQUIRED, {

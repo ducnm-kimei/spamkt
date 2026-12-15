@@ -57,6 +57,7 @@ describe('audit action catalogue', () => {
     expect([...AUDIT_ACTION_NAMES].sort()).toEqual([
       'appointment.acknowledged',
       'appointment.created', // S4-07b
+      'appointment.overlap_override', // S18-02b
       'appointment.status_changed', // S4-08a
       'appointment.updated',
       'appointment_reminder.queued',
@@ -475,6 +476,30 @@ describe('sanitizeAuditEntry', () => {
     for (const fields of [[], ['name', 'name'], ['unknown'], [SENTINELS.message]])
       rejection({ ...entry, after: { action: 'update', fields } });
     rejection({ ...entry, after: { ...entry.after, name: SENTINELS.message } });
+    rejection({ ...entry, actor: { kind: 'system' } });
+  });
+
+  it('accepts only ids and codes for appointment.overlap_override (S18-02b)', () => {
+    const after = {
+      route: 'create',
+      reasonCode: 'customer_request',
+      conflictAppointmentIds: [uuidv7()],
+    };
+    const entry = {
+      action: 'appointment.overlap_override',
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'appointment', after });
+    rejection({ ...entry, after: { ...after, route: 'x' } });
+    rejection({ ...entry, after: { ...after, reasonCode: SENTINELS.message } });
+    rejection({ ...entry, after: { ...after, customerName: 'Private customer' } });
+    rejection({
+      ...entry,
+      after: { ...after, conflictAppointmentIds: Array.from({ length: 201 }, () => uuidv7()) },
+    });
+    rejection({ ...entry, after: { ...after, conflictAppointmentIds: ['not-a-uuid'] } });
     rejection({ ...entry, actor: { kind: 'system' } });
   });
 

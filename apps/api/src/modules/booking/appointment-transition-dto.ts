@@ -1,16 +1,25 @@
-import { clinicalNoteCreateSchema, CLINICAL_TEXT_MAX } from '@spamkt/shared';
+import {
+  clinicalNoteCreateSchema,
+  CLINICAL_TEXT_MAX,
+  OVERLAP_OVERRIDE_REASON_CODES,
+  type OverlapOverrideReasonCode,
+} from '@spamkt/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { z } from 'zod';
+import { overlapOverrideFields, overridePaired } from './appointment-overlap.js';
 import { AppointmentWriteResultDto } from './appointment-write-dto.js';
 export const REJECT_REASON_CODES = ['customer_request', 'unavailable', 'other'] as const;
 export const TRANSITION_REASON_CODES = [...REJECT_REASON_CODES, 'proposal_expired'] as const;
 const version = z.number().int().positive().max(2147483646);
 const id = z.uuid().transform((value) => value.toLowerCase());
-export const confirmTransitionSchema = z.strictObject({
-  version,
-  performerUserId: id.optional(),
-  resourceId: id.optional(),
-});
+export const confirmTransitionSchema = z
+  .strictObject({
+    version,
+    performerUserId: id.optional(),
+    resourceId: id.optional(),
+    ...overlapOverrideFields,
+  })
+  .refine(overridePaired);
 export const rejectTransitionSchema = z.strictObject({
   version,
   reasonCode: z.enum(REJECT_REASON_CODES),
@@ -20,6 +29,9 @@ export class ConfirmAppointmentDto {
   @ApiProperty({ minimum: 1, maximum: 2147483646 }) version!: number;
   @ApiPropertyOptional({ format: 'uuid' }) performerUserId?: string;
   @ApiPropertyOptional({ format: 'uuid' }) resourceId?: string;
+  @ApiPropertyOptional({ type: Boolean, enum: [true] }) overrideOverlap?: true;
+  @ApiPropertyOptional({ enum: OVERLAP_OVERRIDE_REASON_CODES })
+  overrideReasonCode?: OverlapOverrideReasonCode;
 }
 export class RejectAppointmentDto {
   @ApiProperty({ minimum: 1, maximum: 2147483646 }) version!: number;
