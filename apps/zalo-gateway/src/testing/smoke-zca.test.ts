@@ -143,4 +143,41 @@ describe('smokeSdk', () => {
     writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ __fail: true }));
     await expect(api.getUserInfo('91')).rejects.toThrow('fake_failure');
   });
+
+  it('answers findUser from lookups.json (S11-01c): identity, code, malformed, unscripted', async () => {
+    const dir = fresh();
+    const api = await smokeSdk(dir)(SDK_OPTIONS).login(OWN);
+    const unscripted = 'SCRIPTED_LOOKUP_NOT_CONFIGURED';
+    await expect(api.findUser('16502530000')).rejects.toThrow(unscripted); // no file
+    writeFileSync(
+      join(dir, 'lookups.json'),
+      JSON.stringify({
+        '16502530000': { uid: 'uid-1', globalId: 'global-1' },
+        '84912345678': { uid: 'uid-2' },
+        '84900000001': { __code: 216 },
+        '84900000002': { __malformed: true },
+      }),
+    );
+    const found = {
+      avatar: '',
+      cover: '',
+      status: '',
+      gender: 0,
+      dob: 0,
+      sdob: '',
+      bizPkg: {},
+      zalo_name: 'Smoke Lookup',
+      display_name: 'Smoke Lookup',
+    };
+    await expect(api.findUser('16502530000')).resolves.toEqual({
+      ...found,
+      uid: 'uid-1',
+      globalId: 'global-1',
+    });
+    // No globalId scripted: the field is absent, not null.
+    await expect(api.findUser('84912345678')).resolves.toStrictEqual({ ...found, uid: 'uid-2' });
+    await expect(api.findUser('84900000001')).rejects.toMatchObject({ code: 216 });
+    await expect(api.findUser('84900000002')).resolves.toStrictEqual({});
+    await expect(api.findUser('84900000009')).rejects.toThrow(unscripted); // no entry
+  });
 });

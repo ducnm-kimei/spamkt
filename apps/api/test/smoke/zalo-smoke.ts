@@ -17,6 +17,10 @@
 //   9 profile   (S15-09e) the fake SDK's `profiles.json` gives the inbound uid a synthetic phone,
 //               so within 10 s the uid's customer holds a `phone` identity (read through withTenant;
 //               the phone is never printed). Runs only when the driver wrote that file (smoke mode).
+//  10 lookup    (S11-01c) the core's phone-lookup client for the run's account: the fake SDK's
+//               `lookups.json` scripts a synthetic non-+84 number, which must come back `found` with
+//               the scripted uid and globalId within the client's deadline (else exit 19). Smoke mode
+//               only; the number and ids are never printed, and the file is removed.
 // then (best effort) DELETE /channel-accounts/:id. Exit code: 0 passed, else SMOKE_EXIT[step]; the
 // failing step and a stable reason go to stderr. Printed: step names, ids, HTTP statuses and error
 // codes only; never the password, tokens, cookies or message text.
@@ -56,7 +60,7 @@
 // (tenantId, host, accountId, conversationId, customerId, customerUid, owner, manager, saleA) is left
 // for the S6 campaign spec, which removes the account. Any setup failure exits 60.
 import { createECDH, createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
@@ -65,10 +69,12 @@ import {
   PLAN_FEATURE_INVENTORY,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createProvisionedTenant, createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { requestPhoneLookup } from '../../src/modules/channel/phone-lookup.client.js';
 import { CUSTOMER_EXPORT_HEADERS } from '../../src/modules/customer/customer-export.job.js';
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { writeXlsx } from '../../src/platform/xlsx/write.js';
@@ -99,6 +105,7 @@ export const SMOKE_EXIT = Object.freeze({
   reply: 16,
   sent: 17,
   profile: 18,
+  lookup: 19,
 });
 type Step =
   | keyof typeof SMOKE_EXIT
@@ -1175,7 +1182,37 @@ async function setupS8(
   writeHandoff('s8-setup', data);
 }
 
-/** Resolves `true` after all eight steps, `false` after an e2e setup alone. */
+/** 10 lookup: the core client asks the gateway for a synthetic number on the run's account. */
+async function checkLookup(dir: string, account: { tenantId: string; channelAccountId: string }) {
+  const phone = '+16502530000';
+  const expected = { uid: 'smoke-lookup-uid', globalId: 'smoke-lookup-global' };
+  const file = join(dir, 'lookups.json');
+  writeFileSync(`${file}.tmp`, JSON.stringify({ [phone.slice(1)]: expected }));
+  renameSync(`${file}.tmp`, file);
+  const redis = new Redis({
+    host: env('REDIS_HOST', 'redis'),
+    port: Number(env('REDIS_PORT', '6379')),
+    db: Number(env('REDIS_DB', '0')),
+    ...(process.env.REDIS_PASSWORD ? { password: process.env.REDIS_PASSWORD } : {}),
+    lazyConnect: true,
+  });
+  redis.on('error', () => undefined);
+  try {
+    const { result } = await requestPhoneLookup(redis, { ...account, phone });
+    if (result.status !== 'found')
+      throw new StepError(
+        'lookup',
+        result.status === 'failed' ? `failed ${result.reason}` : result.status,
+      );
+    if (result.uid !== expected.uid || result.globalId !== expected.globalId)
+      throw new StepError('lookup', 'unexpected identity');
+  } finally {
+    redis.disconnect();
+    rmSync(file, { force: true });
+  }
+}
+
+/** Resolves `true` after all the smoke steps, `false` after an e2e setup alone. */
 async function run(): Promise<boolean> {
   readSettings();
   if (MODE === 'e2e-advance-s7') {
@@ -1364,6 +1401,10 @@ async function run(): Promise<boolean> {
       );
       say('profile');
     }
+
+    // 10 lookup.
+    await checkLookup(dir, { tenantId: tenant.tenantId, channelAccountId: accountId });
+    say('lookup');
   } finally {
     // Best effort: a removed account is no longer run by the gateway on the next smoke.
     if (!keep)

@@ -10,6 +10,7 @@ import { ChannelHealthController } from './channel-health.controller.js';
 import { ChannelHealthService } from './channel-health.service.js';
 import { ChannelAccountService } from './channel-account.service.js';
 import { ChannelQrReader, CHANNEL_REDIS_OPTIONS } from './channel-qr.js';
+import { PhoneLookupClient } from './phone-lookup.client.js';
 
 export const CHANNEL_REDIS = Symbol('CHANNEL_REDIS');
 
@@ -42,7 +43,14 @@ export const CHANNEL_REDIS = Symbol('CHANNEL_REDIS');
       useFactory: (audit: AuditWriter, config: ApiConfig, reader: ChannelQrReader) =>
         new ChannelAccountService(audit, config, reader),
     },
+    // S11-01c: for server code that chose the account itself; no route exposes it.
+    {
+      provide: PhoneLookupClient,
+      inject: [CHANNEL_REDIS],
+      useFactory: (redis: Redis) => new PhoneLookupClient(redis),
+    },
   ],
+  exports: [PhoneLookupClient],
 })
 export class ChannelModule implements OnApplicationShutdown {
   constructor(@Inject(CHANNEL_REDIS) private readonly redis: Redis) {}
