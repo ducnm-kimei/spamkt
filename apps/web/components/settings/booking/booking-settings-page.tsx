@@ -9,6 +9,7 @@ import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/acces
 import { useSetupChecklist } from '@/lib/booking/checklist';
 import { BranchServicesPanel } from './branch-services-panel';
 import { HoursPanel } from './hours-panel';
+import { OverlapPolicyCard } from './overlap-policy-card';
 import { PublicToggleCard } from './public-toggle-card';
 import { ResourceCountsCard } from './resource-counts-card';
 import { ResourcesPanel } from './resources-panel';
@@ -137,7 +138,10 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
           <summary className="min-h-11 cursor-pointer rounded-control py-3 text-sm font-medium text-ink focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand">
             {t('steps.advanced')}
           </summary>
-          <TemplatesCard />
+          <div className="flex min-w-0 flex-col gap-4">
+            <TemplatesCard />
+            <OverlapPolicyCard />
+          </div>
         </details>
       ) : null}
     </section>

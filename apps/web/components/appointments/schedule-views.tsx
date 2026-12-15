@@ -4,7 +4,13 @@ import Link from 'next/link';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
-import { localDate, groupByPerformer, weekCells, type Appointment } from '@/lib/appointments/model';
+import {
+  localDate,
+  groupByPerformer,
+  overlappingIds,
+  weekCells,
+  type Appointment,
+} from '@/lib/appointments/model';
 
 const formatTime = (value: string) =>
   new Intl.DateTimeFormat('vi-VN', {
@@ -23,8 +29,9 @@ const formatDay = (value: string) =>
 function AppointmentCard({
   item,
   pending = false,
+  overlap = false,
   detailQuery = '',
-}: Readonly<{ item: Appointment; pending?: boolean; detailQuery?: string }>) {
+}: Readonly<{ item: Appointment; pending?: boolean; overlap?: boolean; detailQuery?: string }>) {
   const t = useTranslations('appointments');
   return (
     <Link
@@ -35,17 +42,20 @@ function AppointmentCard({
         <span className="font-semibold">
           {formatTime(item.startsAt)}–{formatTime(item.endsAt)}
         </span>
-        <Badge
-          tone={
-            item.status === 'pending'
-              ? 'warning'
-              : item.status === 'confirmed'
-                ? 'success'
-                : 'neutral'
-          }
-        >
-          {t(`status.${item.status}`)}
-        </Badge>
+        <span className="flex flex-wrap items-center gap-1">
+          {overlap ? <Badge tone="warning">{t('overlapBadge')}</Badge> : null}
+          <Badge
+            tone={
+              item.status === 'pending'
+                ? 'warning'
+                : item.status === 'confirmed'
+                  ? 'success'
+                  : 'neutral'
+            }
+          >
+            {t(`status.${item.status}`)}
+          </Badge>
+        </span>
       </div>
       <p className="mt-2 font-medium text-ink">{item.customer.name}</p>
       <p className="text-sm text-ink-muted">
@@ -72,6 +82,7 @@ export function DaySchedule({
   if (items.length === 0)
     return <EmptyState as="h2" title={t('empty.day')} description={t('empty.day')} />;
   const columns = groupByPerformer(items);
+  const overlapping = overlappingIds(items);
   return (
     <>
       <div className="grid gap-3 lg:grid-cols-[repeat(auto-fit,minmax(220px,1fr))]">
@@ -90,7 +101,12 @@ export function DaySchedule({
             </h2>
             <div className="flex flex-col gap-2">
               {column.items.map((item) => (
-                <AppointmentCard key={item.id} item={item} detailQuery={detailQuery} />
+                <AppointmentCard
+                  key={item.id}
+                  item={item}
+                  overlap={overlapping.has(item.id)}
+                  detailQuery={detailQuery}
+                />
               ))}
             </div>
           </section>
@@ -100,7 +116,12 @@ export function DaySchedule({
         {items
           .toSorted((a, b) => a.startsAt.localeCompare(b.startsAt))
           .map((item) => (
-            <AppointmentCard key={item.id} item={item} detailQuery={detailQuery} />
+            <AppointmentCard
+              key={item.id}
+              item={item}
+              overlap={overlapping.has(item.id)}
+              detailQuery={detailQuery}
+            />
           ))}
       </div>
     </>

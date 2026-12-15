@@ -476,3 +476,145 @@ it('does not search without appointment.create', async () => {
   await new Promise((resolve) => setTimeout(resolve, 400));
   expect(calls.some(({ path }) => path === '/customers')).toBe(false);
 });
+
+const busyStart = `${date}T16:00:00+07:00`;
+const busyName = '16:00, đã kín, có thể đặt trùng';
+const busySlot = { ...slot, startsAt: busyStart, free: false };
+const overridable = (allowed: boolean) => (call: Call) =>
+  call.path.endsWith('/availability')
+    ? json({ slots: [slot, busySlot], overlapOverrideAllowed: allowed })
+    : read(call);
+async function fillBusy() {
+  change('Cơ sở', branchId);
+  await screen.findByRole('option', { name: 'Peel da' });
+  change('Dịch vụ', serviceId);
+  change('Tìm khách', 'Ngọc');
+  fireEvent.click(await screen.findByRole('button', { name: /Ngọc.*09xx xxx 123/ }));
+  fireEvent.click(await screen.findByRole('button', { name: busyName }));
+}
+const overlapDialog = () => screen.findByRole('dialog', { name: 'Đặt trùng lịch?' });
+const pickReason = (dialog: HTMLElement, value: string) =>
+  fireEvent.change(within(dialog).getByLabelText('Lý do đặt trùng'), { target: { value } });
+const confirmed = { ...detail, status: 'confirmed' as const, performerUserId: performerId };
+
+it('keeps a busy slot disabled when the override flag is false', async () => {
+  mockApi(overridable(false));
+  show(sale);
+  change('Cơ sở', branchId);
+  await screen.findByRole('option', { name: 'Peel da' });
+  change('Dịch vụ', serviceId);
+  const busy = await screen.findByRole('button', { name: '16:00, đã kín' });
+  expect(busy.hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByText(/Giờ đã kín vẫn chọn được/)).toBeNull();
+});
+
+it('lets staff pick a busy slot when the override flag is true and explains it', async () => {
+  mockApi(overridable(true));
+  show(sale);
+  await fillBusy();
+  const busy = screen.getByRole('button', { name: busyName });
+  expect(busy.hasAttribute('disabled')).toBe(false);
+  expect(busy.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByText('Giờ đã kín vẫn chọn được; sẽ hỏi xác nhận trước khi lưu.')).toBeTruthy();
+});
+
+it('asks for a reason before saving a busy slot and sends the override fields', async () => {
+  let attempts = 0;
+  const calls = mockApi((call) =>
+    call.method === 'POST'
+      ? ++attempts === 1
+        ? problem(409, 'SLOT_TAKEN')
+        : json({})
+      : overridable(true)(call),
+  );
+  const fetchMock = vi.mocked(fetch);
+  show(sale);
+  await fillBusy();
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  let dialog = await overlapDialog();
+  expect(calls.some(({ method }) => method === 'POST')).toBe(false);
+  const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Vẫn đặt' });
+  expect(confirm.disabled).toBe(true);
+  pickReason(dialog, 'customer_request');
+  expect(confirm.disabled).toBe(false);
+  fireEvent.click(confirm);
+  await screen.findByText('Giờ này vừa có người đặt, chọn giờ khác');
+  expect(calls.find(({ method }) => method === 'POST')?.body).toEqual({
+    branchId,
+    serviceId,
+    customerId,
+    startsAt: busyStart,
+    status: 'pending',
+    overrideOverlap: true,
+    overrideReasonCode: 'customer_request',
+  });
+  fireEvent.click(await screen.findByRole('button', { name: busyName }));
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  dialog = await overlapDialog();
+  pickReason(dialog, 'customer_request');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn đặt' }));
+  await waitFor(() => expect(attempts).toBe(2));
+  const keys = fetchMock.mock.calls
+    .map(([request]) => request as Request)
+    .filter(({ method }) => method === 'POST')
+    .map(({ headers }) => headers.get('Idempotency-Key'));
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
+
+it('cancelling the override dialog sends nothing and keeps the slot', async () => {
+  const calls = mockApi(overridable(true));
+  show(sale);
+  await fillBusy();
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  const dialog = await overlapDialog();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Đặt trùng lịch?' })).toBeNull());
+  expect(calls.some(({ method }) => method === 'POST')).toBe(false);
+  expect(screen.getByRole('button', { name: busyName }).getAttribute('aria-pressed')).toBe('true');
+});
+
+it('saves a free slot without the override dialog even when overrides are allowed', async () => {
+  const close = vi.fn();
+  const calls = mockApi((call) => (call.method === 'POST' ? json({}) : overridable(true)(call)));
+  show(sale, close);
+  await fill();
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('dialog', { name: 'Đặt trùng lịch?' })).toBeNull();
+  expect(calls.find(({ method }) => method === 'POST')?.body).not.toHaveProperty('overrideOverlap');
+});
+
+it('moves an appointment onto a busy slot after confirming with a reason', async () => {
+  const close = vi.fn();
+  const calls = mockApi((call) => (call.method === 'PATCH' ? json({}) : overridable(true)(call)));
+  renderScreen(<AppointmentForm me={me} date={date} appointment={confirmed} onClose={close} />);
+  fireEvent.click(await screen.findByRole('button', { name: busyName }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  const dialog = await overlapDialog();
+  expect(calls.some(({ method }) => method === 'PATCH')).toBe(false);
+  pickReason(dialog, 'parallel_service');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Vẫn đặt' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(calls.find(({ method }) => method === 'PATCH')?.body).toEqual({
+    version: 2,
+    startsAt: busyStart,
+    overrideOverlap: true,
+    overrideReasonCode: 'parallel_service',
+  });
+});
+
+it('saves a note-only edit without the override dialog', async () => {
+  const close = vi.fn();
+  const calls = mockApi((call) => (call.method === 'PATCH' ? json({}) : overridable(true)(call)));
+  renderScreen(<AppointmentForm me={me} date={date} appointment={confirmed} onClose={close} />);
+  await screen.findByRole('button', { name: busyName });
+  change('Ghi chú nội bộ', 'Chỉ sửa ghi chú');
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('dialog', { name: 'Đặt trùng lịch?' })).toBeNull();
+  expect(calls.find(({ method }) => method === 'PATCH')?.body).toEqual({
+    version: 2,
+    internalNote: 'Chỉ sửa ghi chú',
+  });
+});

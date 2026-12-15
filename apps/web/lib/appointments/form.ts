@@ -48,4 +48,9 @@ export function buildUpdateBody(draft: EditFields, original: EditBaseline): Upda
   };
 }
 
+export const withOverride = <T extends object>(
+  body: T,
+  code?: NonNullable<CreateBody['overrideReasonCode']>,
+) => (code ? { ...body, overrideOverlap: true as const, overrideReasonCode: code } : body);
+
 export const formErrorKey = appointmentErrorKey;
