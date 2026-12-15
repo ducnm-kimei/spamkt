@@ -39,7 +39,10 @@ export class AppointmentTransitionController {
     409,
     'INVALID_TRANSITION, INVALID_STATE, VERSION_CONFLICT, SLOT_TAKEN or PERFORMER_OFF_SHIFT.',
   )
-  @ApiProblemResponse(422, 'Invalid body, RESOURCE_REQUIRED or PERFORMER_NOT_QUALIFIED.')
+  @ApiProblemResponse(
+    422,
+    'Invalid body, RESOURCE_REQUIRED, PERFORMER_NOT_QUALIFIED or START_NOT_ON_STEP.',
+  )
   confirm(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     return guarded(this.service.confirm(actorOf(req), id, body, auditContextOf(req)));
   }
@@ -57,7 +60,7 @@ export class AppointmentTransitionController {
     409,
     'INVALID_TRANSITION, VERSION_CONFLICT, SLOT_TAKEN or PERFORMER_OFF_SHIFT.',
   )
-  @ApiProblemResponse(422, 'Invalid body or proposal time.')
+  @ApiProblemResponse(422, 'Invalid body, proposal time or START_NOT_ON_STEP.')
   propose(@Req() req: Request, @Param('id') id: string, @Body() body: unknown) {
     // Same origin rule as booking links: TenantMiddleware accepted this Host and SameOriginGuard
     // checked it; the protocol follows the TRUST_PROXY policy, never a forwarded host.

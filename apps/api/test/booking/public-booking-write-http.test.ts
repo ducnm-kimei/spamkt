@@ -5,7 +5,14 @@ import { v5 as uuidv5 } from 'uuid';
 import { sanitizeAuditEntry } from '../../src/modules/audit/audit-entry.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { send } from '../support/http.js';
-import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import {
+  fixture,
+  json,
+  withTenant,
+  setStartMode,
+  sql,
+  uuid,
+} from './appointments-write.fixture.js';
 
 let f: Awaited<ReturnType<typeof fixture>>;
 let port: number;
@@ -286,5 +293,70 @@ it('rejects proposal links and preserves generic invalid/disabled responses', as
   for (const r of [invalid, wrongPurpose]) {
     expect(r.headers['cache-control']).toBe('no-store');
     expect(r.headers['referrer-policy']).toBe('no-referrer');
+  }
+});
+
+// S18-03b: the public hold and the hold-to-request conversion obey the tenant start rule.
+const HOURS = 3_600_000;
+const holdAt = (hours: number, extraMs: number) => ({
+  serviceId: f.service,
+  startsAt: new Date(Date.parse(f.body.startsAt) + hours * HOURS + extraMs).toISOString(),
+});
+const holdCount = () =>
+  withTenant(f.tenant, async (tx) =>
+    Number(
+      (await tx.execute<{ n: string }>(sql`SELECT count(*)::text AS n FROM appointment_holds`))
+        .rows[0]!.n,
+    ),
+  );
+it('S18-03b: public hold in step mode refuses an off-step start with 422 and no hold row', async () => {
+  await setStartMode(f.tenant, 'step');
+  const before = await holdCount();
+  const reply = await post(await link(), 'hold', holdAt(240, 17 * 60_000));
+  expect(reply.status, reply.text).toBe(422);
+  expect(json(reply.text).code).toBe('START_NOT_ON_STEP');
+  expect(await holdCount()).toBe(before);
+});
+it('S18-03b: public hold in exact mode accepts off-minute starts, refuses seconds, keeps SLOT_TAKEN for the past', async () => {
+  await setStartMode(f.tenant, 'exact');
+  try {
+    const ok = await post(await link(), 'hold', holdAt(264, 17 * 60_000));
+    expect(ok.status, ok.text).toBe(200);
+    const sec = await post(await link(), 'hold', holdAt(288, 17 * 60_000 + 30_000));
+    expect(sec.status, sec.text).toBe(422);
+    expect(json(sec.text).code).toBe('START_NOT_ON_STEP');
+    const past = new Date(Math.floor((Date.now() - 2 * HOURS) / 60_000) * 60_000).toISOString();
+    const late = await post(await link(), 'hold', { serviceId: f.service, startsAt: past });
+    expect(late.status, late.text).toBe(409);
+    expect(json(late.text).code).toBe('SLOT_TAKEN');
+  } finally {
+    await setStartMode(f.tenant, 'step');
+  }
+});
+it('S18-03b: converting an off-step hold after the mode flips to step is refused and the hold survives', async () => {
+  await setStartMode(f.tenant, 'exact');
+  try {
+    const token = await link();
+    const held = await post(token, 'hold', holdAt(312, 17 * 60_000));
+    expect(held.status, held.text).toBe(200);
+    await setStartMode(f.tenant, 'step');
+    const refused = await post(token, 'requests', requestBody());
+    expect(refused.status, refused.text).toBe(422);
+    expect(json(refused.text).code).toBe('START_NOT_ON_STEP');
+    const active = await withTenant(
+      f.tenant,
+      async (tx) =>
+        (
+          await tx.execute(
+            sql`SELECT id FROM appointment_holds WHERE booking_link_id IS NOT NULL AND released_at IS NULL AND starts_at=${new Date(Date.parse(holdAt(312, 17 * 60_000).startsAt))}`,
+          )
+        ).rows,
+    );
+    expect(active).toHaveLength(1);
+    await setStartMode(f.tenant, 'exact');
+    const created = await post(token, 'requests', requestBody(), 'booking-key-retry-002');
+    expect(created.status, created.text).toBe(201);
+  } finally {
+    await setStartMode(f.tenant, 'step');
   }
 });

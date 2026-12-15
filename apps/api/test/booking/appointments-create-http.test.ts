@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
-import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import {
+  fixture,
+  json,
+  withTenant,
+  sql,
+  uuid,
+  setStartMode,
+} from './appointments-write.fixture.js';
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeAll(async () => {
   f = await fixture();
@@ -239,5 +246,79 @@ it('leaves a zalo_sync customer unchanged when the request is denied (S15-22b)',
     const reply = await create(actor, body);
     expect(reply.status, reply.text).toBe(status);
     expect(await sourceOf(id)).toBe('zalo_sync');
+  }
+});
+
+// S18-03b: the tenant start rule gates every create; the gate runs after permission/scope checks.
+const MIN = 60_000;
+const HOUR = 3_600_000;
+const shifted = (hours: number, extraMs = 0) =>
+  new Date(Date.parse(f.body.startsAt) + hours * HOUR + extraMs).toISOString();
+const createdAudits = () =>
+  withTenant(f.tenant, async (tx) =>
+    Number(
+      (
+        await tx.execute<{ n: string }>(
+          sql`SELECT count(*)::text AS n FROM audit_logs WHERE action='appointment.created'`,
+        )
+      ).rows[0]!.n,
+    ),
+  );
+it('S18-03b step mode: refuses a start off the step or with seconds, writing no row and no audit', async () => {
+  await setStartMode(f.tenant, 'step');
+  for (const startsAt of [shifted(30, 17 * MIN), shifted(30, 17 * MIN + 30_000)]) {
+    const beforeRows = await rows();
+    const beforeAudits = await createdAudits();
+    const reply = await create('owner', { ...f.body, startsAt });
+    expect(reply.status, reply.text).toBe(422);
+    expect(json(reply.text).code).toBe('START_NOT_ON_STEP');
+    expect(await rows()).toEqual(beforeRows);
+    expect(await createdAudits()).toBe(beforeAudits);
+  }
+  const onStep = await create('owner', { ...f.body, startsAt: shifted(31, 15 * MIN) });
+  expect(onStep.status, onStep.text).toBe(200);
+});
+it('S18-03b exact mode: accepts an off-step minute, refuses seconds/ms, and still yields SLOT_TAKEN past closing', async () => {
+  await setStartMode(f.tenant, 'exact');
+  try {
+    const off = await create('owner', { ...f.body, startsAt: shifted(48, 17 * MIN) });
+    expect(off.status, off.text).toBe(200);
+    for (const [hours, extra] of [
+      [72, 17 * MIN + 30_000],
+      [96, 17 * MIN + 1],
+    ] as const) {
+      const reply = await create('owner', { ...f.body, startsAt: shifted(hours, extra) });
+      expect(reply.status, reply.text).toBe(422);
+      expect(json(reply.text).code).toBe('START_NOT_ON_STEP');
+    }
+    // 22:50 VN + 30 min service + 5 min cleanup runs past the 23:00 close.
+    const late = await create('owner', { ...f.body, startsAt: shifted(120 + 10, 50 * MIN) });
+    expect(late.status, late.text).toBe(409);
+    expect(json(late.text).code).toBe('SLOT_TAKEN');
+  } finally {
+    await setStartMode(f.tenant, 'step');
+  }
+});
+it('S18-03b: the start gate runs after permission and scope checks (403/404 unchanged)', async () => {
+  await setStartMode(f.tenant, 'step');
+  const startsAt = shifted(30, 17 * MIN);
+  for (const [actor, body, status] of [
+    ['staff', { ...f.body, startsAt }, 403],
+    ['sale', { ...f.body, startsAt, branchId: f.other }, 404],
+    ['foreign', { ...f.body, startsAt }, 404],
+  ] as const) {
+    const reply = await create(actor, body);
+    expect(reply.status, `${actor} ${reply.text}`).toBe(status);
+  }
+});
+it("S18-03b: another tenant's exact mode does not relax this tenant's step rule", async () => {
+  await setStartMode(f.tenant, 'step');
+  await setStartMode(f.foreignTenant, 'exact');
+  try {
+    const reply = await create('owner', { ...f.body, startsAt: shifted(30, 17 * MIN) });
+    expect(reply.status, reply.text).toBe(422);
+    expect(json(reply.text).code).toBe('START_NOT_ON_STEP');
+  } finally {
+    await setStartMode(f.foreignTenant, 'step');
   }
 });

@@ -133,6 +133,7 @@ export class PublicBookingController {
   @ApiProblemResponse(403, 'BOOKING_DISABLED')
   @ApiProblemResponse(404, 'BOOKING_LINK_INVALID')
   @ApiProblemResponse(409, 'SLOT_TAKEN')
+  @ApiProblemResponse(422, 'START_NOT_ON_STEP')
   hold(
     @Req() req: Request,
     @Param('token') token: string,
@@ -168,7 +169,7 @@ export class PublicBookingController {
   @ApiProblemResponse(403, 'BOOKING_DISABLED')
   @ApiProblemResponse(404, 'BOOKING_LINK_INVALID')
   @ApiProblemResponse(409, 'BOOKING_ALREADY_OPEN')
-  @ApiProblemResponse(422, 'INVALID_PHONE')
+  @ApiProblemResponse(422, 'INVALID_PHONE or START_NOT_ON_STEP')
   request(
     @Req() req: Request,
     @Param('token') token: string,
@@ -209,6 +210,7 @@ export class PublicBookingController {
   @ApiProblemResponse(403, 'BOOKING_DISABLED')
   @ApiProblemResponse(404, 'BOOKING_LINK_INVALID')
   @ApiProblemResponse(409, 'SLOT_TAKEN')
+  @ApiProblemResponse(422, 'START_NOT_ON_STEP')
   confirm(
     @Req() req: Request,
     @Param('token') token: string,

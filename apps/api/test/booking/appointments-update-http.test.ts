@@ -1,6 +1,14 @@
 import { v5 as uuidv5 } from 'uuid';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import {
+  fixture,
+  insertAppointmentAt,
+  json,
+  withTenant,
+  setStartMode,
+  sql,
+  uuid,
+} from './appointments-write.fixture.js';
 let f: Awaited<ReturnType<typeof fixture>>;
 let id: string;
 beforeAll(async () => {
@@ -191,4 +199,59 @@ it('moves confirmed time, performer and resource and audits only those codes', a
       ).rows,
   );
   expect(audit).toEqual([{ after: { fieldCodes: ['starts_at', 'performer', 'resource'] } }]);
+});
+
+// S18-03b: moving a confirmed appointment re-runs the start gate, even for a stored off-step start.
+const OFF = 17 * 60_000;
+const rowOf = (target: string) =>
+  withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute(
+          sql`SELECT version,starts_at,performer_user_id::text AS performer,internal_note FROM appointments WHERE id=${target}`,
+        )
+      ).rows,
+  );
+it('S18-03b step mode: moving to an off-step start is refused and the row is unchanged', async () => {
+  await setStartMode(f.tenant, 'step');
+  const before = await rowOf(id);
+  const reply = await patch('owner', {
+    version: 1,
+    startsAt: new Date(Date.parse(f.body.startsAt) + OFF).toISOString(),
+  });
+  expect(reply.status, reply.text).toBe(422);
+  expect(json(reply.text).code).toBe('START_NOT_ON_STEP');
+  expect(await rowOf(id)).toEqual(before);
+});
+it('S18-03b step mode: a stored off-step start is rechecked when the performer changes, but plain notes still pass', async () => {
+  await setStartMode(f.tenant, 'step');
+  const stored = await insertAppointmentAt(
+    f,
+    Date.parse(f.body.startsAt) + 20 * 3_600_000 + OFF,
+    'confirmed',
+  );
+  const before = await rowOf(stored);
+  const moved = await patch(
+    'owner',
+    { version: 1, performerUserId: f.actors.staff.userId },
+    stored,
+  );
+  expect(moved.status, moved.text).toBe(422);
+  expect(json(moved.text).code).toBe('START_NOT_ON_STEP');
+  expect(await rowOf(stored)).toEqual(before);
+  const note = await patch('owner', { version: 1, internalNote: 'only a note' }, stored);
+  expect(note.status, note.text).toBe(200);
+});
+it('S18-03b exact mode: moving to an off-step start is accepted', async () => {
+  await setStartMode(f.tenant, 'exact');
+  try {
+    const reply = await patch('owner', {
+      version: 1,
+      startsAt: new Date(Date.parse(f.body.startsAt) + OFF).toISOString(),
+    });
+    expect(reply.status, reply.text).toBe(200);
+  } finally {
+    await setStartMode(f.tenant, 'step');
+  }
 });

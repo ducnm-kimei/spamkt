@@ -6,6 +6,7 @@ import { loadAvailabilityInput } from './availability.repository.js';
 import { applyTransition, loadForTransition } from './appointment-transition.repository.js';
 import { fail } from './appointment-write.repository.js';
 import { lockFrame, releaseBookingHold } from './hold.repository.js';
+import { assertStartAllowed } from './start-mode.js';
 
 /** Caller resolves a proposal capability in the same withTenant transaction. */
 export async function confirmProposal(tx: Tx, audit: AuditWriter, linkId: string) {
@@ -46,6 +47,7 @@ export async function confirmProposal(tx: Tx, audit: AuditWriter, linkId: string
     excludeAppointmentId: row.id,
   };
   const candidates = await loadAvailabilityInput(tx, params);
+  await assertStartAllowed(tx, candidates, startsAt);
   await lockFrame(tx, {
     ...params,
     resourceCandidateIds: candidates.resources.map((r) => r.id),

@@ -404,6 +404,32 @@ describe('appointments HTTP', () => {
       );
     }
   });
+  it('returns the same staff slots in step and exact start modes, all on the 15-minute grid (S18-03b)', async () => {
+    const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
+    const path = `/appointments/availability?branchId=${branchA}&serviceId=${serviceA}&date=${date}`;
+    const setMode = (mode: 'step' | 'exact') =>
+      withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('startMode', ${mode}::text))`,
+        ),
+      );
+    const starts = async () => {
+      const reply = await call('manager', path);
+      expect(reply.status, reply.text).toBe(200);
+      return (json(reply.text).slots as { startsAt: string }[]).map((slot) => slot.startsAt);
+    };
+    try {
+      await setMode('step');
+      const step = await starts();
+      await setMode('exact');
+      const exact = await starts();
+      expect(step.length).toBeGreaterThan(0);
+      expect(exact).toEqual(step);
+      for (const startsAt of step) expect(Date.parse(startsAt) % (15 * 60_000)).toBe(0);
+    } finally {
+      await setMode('step');
+    }
+  });
   it('explains an empty day and lists eligible performers to staff only', async () => {
     const day = (offset: number) =>
       new Date(Date.now() + offset * 86400_000).toISOString().slice(0, 10);

@@ -11885,7 +11885,7 @@
                 }
               }
             },
-            "description": "Invalid body, key or confirmed allocation."
+            "description": "Invalid body, key or confirmed allocation, or START_NOT_ON_STEP (start not on the branch step, or has seconds)."
           },
           "503": {
             "content": {
@@ -12452,7 +12452,7 @@
                 }
               }
             },
-            "description": "Invalid body or allocation."
+            "description": "Invalid body or allocation, or START_NOT_ON_STEP (start not on the branch step, or has seconds)."
           },
           "503": {
             "content": {
@@ -13097,7 +13097,7 @@
                 }
               }
             },
-            "description": "Invalid body, RESOURCE_REQUIRED or PERFORMER_NOT_QUALIFIED."
+            "description": "Invalid body, RESOURCE_REQUIRED, PERFORMER_NOT_QUALIFIED or START_NOT_ON_STEP."
           },
           "503": {
             "content": {
@@ -13363,7 +13363,7 @@
                 }
               }
             },
-            "description": "Invalid body or proposal time."
+            "description": "Invalid body, proposal time or START_NOT_ON_STEP."
           },
           "503": {
             "content": {
@@ -46844,6 +46844,16 @@
             },
             "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
           },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "START_NOT_ON_STEP"
+          },
           "429": {
             "content": {
               "application/problem+json": {
@@ -46963,6 +46973,16 @@
               }
             },
             "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "START_NOT_ON_STEP"
           },
           "429": {
             "content": {
@@ -47155,7 +47175,7 @@
                 }
               }
             },
-            "description": "INVALID_PHONE"
+            "description": "INVALID_PHONE or START_NOT_ON_STEP"
           },
           "429": {
             "content": {

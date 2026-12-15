@@ -206,3 +206,60 @@ it('does not let another tenant see or reserve this tenant hold', async () => {
   );
   expect(visible).toBe(0);
 });
+
+const setMode = (tenantId: string, mode: 'step' | 'exact') =>
+  withTenant(tenantId, (tx) =>
+    tx.execute(
+      sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('startMode', ${mode}::text))`,
+    ),
+  );
+
+// S18-03b: the start gate runs before any frame lock or hold write.
+it('S18-03b: 20 concurrent exact-mode holds at an off-step minute still serialize to one winner', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => setup(tx, tenantId));
+  await setMode(tenantId, 'exact');
+  const results = await Promise.allSettled(
+    Array.from({ length: 20 }, (_, i) =>
+      service.createHold(tenantId, {
+        ownerId: f.owners[i]!,
+        branchId: i % 2 ? f.other : f.branch,
+        serviceId: f.svc,
+        startsAt: f.start + 17 * 60_000,
+        performerUserId: f.user,
+      }),
+    ),
+  );
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  expect(
+    results.filter(
+      (r) => r.status === 'rejected' && (r.reason as { code?: string }).code === 'SLOT_UNAVAILABLE',
+    ),
+  ).toHaveLength(19);
+});
+it('S18-03b: 20 concurrent step-mode holds at the same off-step minute all fail with START_NOT_ON_STEP', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => setup(tx, tenantId));
+  await setMode(tenantId, 'step');
+  const results = await Promise.allSettled(
+    Array.from({ length: 20 }, (_, i) =>
+      service.createHold(tenantId, {
+        ownerId: f.owners[i]!,
+        branchId: i % 2 ? f.other : f.branch,
+        serviceId: f.svc,
+        startsAt: f.start + 17 * 60_000,
+        performerUserId: f.user,
+      }),
+    ),
+  );
+  expect(
+    results.filter(
+      (r) =>
+        r.status === 'rejected' && (r.reason as { code?: string }).code === 'START_NOT_ON_STEP',
+    ),
+  ).toHaveLength(20);
+  const holds = await withTenant(tenantId, (tx) =>
+    tx.execute(sql`SELECT id FROM appointment_holds`),
+  );
+  expect(holds.rows).toHaveLength(0);
+});
