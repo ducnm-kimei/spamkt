@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BookingSettingsPage } from '../components/settings/booking/booking-settings-page';
 import { ME_QUERY_KEY } from '../lib/auth/use-me';
 import {
@@ -20,9 +20,13 @@ vi.mock('@/lib/realtime/realtime-provider', () => ({
   useRealtimeEvent: () => undefined,
 }));
 beforeAll(polyfillDialog);
+beforeEach(() => {
+  window.history.replaceState(null, '', '/');
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
 });
 
 const NONE = { all: false, branchIds: [], assigned: false, own: false };

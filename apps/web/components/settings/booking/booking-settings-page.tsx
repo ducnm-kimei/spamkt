@@ -1,5 +1,5 @@
 'use client';
-import { useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
 import { SettingsFrame } from '@/components/settings/settings-frame';
@@ -7,6 +7,7 @@ import { Notice } from '@/components/ui/notice';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
 import { bookingBranches, bookingScope, isBookingAll } from '@/lib/booking/access';
 import { useSetupChecklist } from '@/lib/booking/checklist';
+import { STEP_IDS, stepFromHash, stepStatus, type StepId } from '@/lib/booking/step-status';
 import { BranchServicesPanel } from './branch-services-panel';
 import { HoursPanel } from './hours-panel';
 import { OverlapPolicyCard } from './overlap-policy-card';
@@ -37,7 +38,12 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
   const t = useTranslations('settings.booking');
   const isAll = isBookingAll(me);
   const branches = bookingBranches(me);
+  const available = useMemo(
+    () => STEP_IDS.filter((id) => isAll || id !== 'booking-setup-enable'),
+    [isAll],
+  );
   const [selectedBranchId, setSelectedBranchId] = useState(() => branches[0]?.id ?? '');
+  const [openStep, setOpenStep] = useState<StepId | null>('booking-setup-hours');
   const branchId = branches.some((branch) => branch.id === selectedBranchId)
     ? selectedBranchId
     : (branches[0]?.id ?? '');
@@ -45,6 +51,27 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
   const titleId = useId();
   const checklist = useSetupChecklist(branchId);
   const missing = checklist.isSuccess ? checklist.data.items : [];
+  const statusItems = checklist.isSuccess ? checklist.data.items : undefined;
+
+  useEffect(() => {
+    const apply = () => {
+      const id = stepFromHash(window.location.hash, available);
+      if (id) {
+        setOpenStep(id);
+        requestAnimationFrame(() => document.getElementById(id)?.focus());
+      }
+    };
+    apply();
+    window.addEventListener('hashchange', apply);
+    return () => window.removeEventListener('hashchange', apply);
+  }, [available]);
+
+  const toggle = (id: StepId) => {
+    setOpenStep((current) => (current === id ? null : id));
+    if (window.location.hash && stepFromHash(window.location.hash, available)) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  };
 
   if (branches.length === 0) return <Notice>{t('noBranch')}</Notice>;
   return (
@@ -78,6 +105,9 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         title={t('steps.hours.title')}
         description={t('steps.hours.description')}
         id="booking-setup-hours"
+        open={openStep === 'booking-setup-hours'}
+        onToggle={() => toggle('booking-setup-hours')}
+        status={stepStatus('booking-setup-hours', statusItems)}
       >
         <HoursPanel key={`hours-${branchId}`} branchId={branchId} showTitle={false} />
       </SetupStep>
@@ -86,6 +116,9 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         title={t('steps.services.title')}
         description={t('steps.services.description')}
         id="booking-setup-services"
+        open={openStep === 'booking-setup-services'}
+        onToggle={() => toggle('booking-setup-services')}
+        status={stepStatus('booking-setup-services', statusItems)}
       >
         {isAll ? <ServicesPanel /> : null}
         <BranchServicesPanel key={branchId} branchId={branchId} />
@@ -95,6 +128,9 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         title={t('steps.resources.title')}
         description={t('steps.resources.description')}
         id="booking-setup-resources"
+        open={openStep === 'booking-setup-resources'}
+        onToggle={() => toggle('booking-setup-resources')}
+        status={stepStatus('booking-setup-resources', statusItems)}
       >
         <ResourceCountsCard key={`counts-${branchId}`} branchId={branchId} showTitle={false} />
         <details key={`resource-details-${branchId}`} className="min-w-0">
@@ -109,6 +145,9 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         title={t('steps.skills.title')}
         description={t('steps.skills.description')}
         id="booking-setup-skills"
+        open={openStep === 'booking-setup-skills'}
+        onToggle={() => toggle('booking-setup-skills')}
+        status={stepStatus('booking-setup-skills', statusItems)}
       >
         <SkillsPanel key={`skills-${branchId}`} branchId={branchId} showTitle={false} />
       </SetupStep>
@@ -118,6 +157,9 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
           title={t('steps.enable.title')}
           description={t('steps.enable.description')}
           id="booking-setup-enable"
+          open={openStep === 'booking-setup-enable'}
+          onToggle={() => toggle('booking-setup-enable')}
+          status={stepStatus('booking-setup-enable', statusItems)}
         >
           <PublicToggleCard
             showTitle={false}

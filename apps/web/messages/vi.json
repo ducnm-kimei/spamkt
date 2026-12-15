@@ -1737,6 +1737,7 @@
         },
         "advanced": "Nâng cao: tin nhắn tự động"
       },
+      "stepStatus": { "missing": "Còn thiếu", "done": "Đã xong" },
       "checklist": {
         "title": "Còn thiếu để nhận lịch",
         "description": "Hoàn tất các mục sau để cơ sở có giờ trống.",

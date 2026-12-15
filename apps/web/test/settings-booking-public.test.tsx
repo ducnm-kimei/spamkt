@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BookingSettingsPage } from '../components/settings/booking/booking-settings-page';
 import type { components } from '../lib/api/schema';
 import { useTenantBooking } from '../lib/booking/tenant-booking';
@@ -21,9 +21,13 @@ vi.mock('@/lib/realtime/realtime-provider', () => ({
   useRealtimeEvent: () => undefined,
 }));
 beforeAll(polyfillDialog);
+beforeEach(() => {
+  window.history.replaceState(null, '', '#booking-setup-enable');
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
 });
 
 const all = { all: true, branchIds: [], assigned: false, own: false };
