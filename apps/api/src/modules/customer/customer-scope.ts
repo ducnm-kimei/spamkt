@@ -16,7 +16,9 @@ import { type ScopedResource, scopePredicate, verifiedScope } from '../rbac/scop
  * a Zalo account listed for one of them (channel_account_branches; group threads never count).
  * Read on every query, no cache: removing an account link applies to the next query. The
  * subqueries are not correlated, so each runs once (hashed SubPlan) whatever the page size. The
- * explicit tenant condition only keeps them on the tenant's indexes; RLS still applies.
+ * account list is an InitPlan array so the planner cannot make channel_account_branches the inner
+ * side of a nested loop when statistics are stale (S11-10). The explicit tenant condition only
+ * keeps them on the tenant's indexes; RLS still applies.
  */
 export function customerInBranches(customerId: SQLWrapper, branchIds: readonly string[]): SQL {
   if (branchIds.length === 0) return sql`false`;
@@ -35,8 +37,9 @@ export function customerInBranches(customerId: SQLWrapper, branchIds: readonly s
     UNION
     SELECT cv.customer_id FROM conversations cv
      WHERE cv.tenant_id = current_setting('app.tenant_id')::uuid AND cv.thread_type = 'user'
-       AND cv.channel_account_id IN (SELECT cab.channel_account_id FROM channel_account_branches cab
-         WHERE cab.tenant_id = current_setting('app.tenant_id')::uuid AND cab.branch_id IN (${ids}))
+       AND cv.channel_account_id = ANY (ARRAY(SELECT cab.channel_account_id
+         FROM channel_account_branches cab
+         WHERE cab.tenant_id = current_setting('app.tenant_id')::uuid AND cab.branch_id IN (${ids})))
   )) IS TRUE`;
 }
 

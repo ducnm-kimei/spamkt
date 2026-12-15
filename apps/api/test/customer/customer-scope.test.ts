@@ -126,6 +126,17 @@ beforeAll(async () => {
   });
 });
 afterAll(closeDatabase);
+/** One entry per EXPLAIN node reading `relation`: whether it sits under an InitPlan. */
+function readsOf(plan: unknown, relation: string, underInit = false): boolean[] {
+  if (Array.isArray(plan)) return plan.flatMap((p) => readsOf(p, relation, underInit));
+  if (plan === null || typeof plan !== 'object') return [];
+  const node = plan as Record<string, unknown>;
+  const init = underInit || node['Parent Relationship'] === 'InitPlan';
+  return [
+    ...(node['Relation Name'] === relation ? [init] : []),
+    ...Object.values(node).flatMap((v) => readsOf(v, relation, init)),
+  ];
+}
 describe('customer scope', () => {
   it('keeps every shared enum identical to the database enum', () => {
     for (const key of [
@@ -187,6 +198,22 @@ describe('customer scope', () => {
   });
   it('the inbox full-phone flag uses this very customer scope (S3-10b)', () => {
     expect(CUSTOMER_PHONE_RESOURCE).toBe(CUSTOMER_RESOURCE);
+  });
+  it('reads the branch account list as an InitPlan, never as a join side (S11-10)', async () => {
+    const where = customerScopeWhere(access(scope({ branchIds: [B] })));
+    const plan = await withTenant(tenant, async (tx) => {
+      const query = tx
+        .select({ id: schema.customers.id })
+        .from(schema.customers)
+        .where(and(notMerged, where));
+      const { rows } = await tx.execute<{ 'QUERY PLAN': unknown }>(
+        sql`EXPLAIN (FORMAT JSON) ${query.getSQL()}`,
+      );
+      return rows[0]!['QUERY PLAN'];
+    });
+    const reads = readsOf(plan, 'channel_account_branches');
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(Boolean), JSON.stringify(plan)).toBe(true);
   });
 });
 
