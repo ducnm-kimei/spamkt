@@ -54,16 +54,26 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
   const statusItems = checklist.isSuccess ? checklist.data.items : undefined;
 
   useEffect(() => {
+    let frame = 0;
     const apply = () => {
       const id = stepFromHash(window.location.hash, available);
       if (id) {
         setOpenStep(id);
-        requestAnimationFrame(() => document.getElementById(id)?.focus());
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => {
+          const section = document.getElementById(id);
+          const active = document.activeElement;
+          if (!section || (active !== section && section.contains(active))) return;
+          section.focus();
+        });
       }
     };
     apply();
     window.addEventListener('hashchange', apply);
-    return () => window.removeEventListener('hashchange', apply);
+    return () => {
+      window.removeEventListener('hashchange', apply);
+      cancelAnimationFrame(frame);
+    };
   }, [available]);
 
   const toggle = (id: StepId) => {
