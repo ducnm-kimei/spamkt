@@ -97,6 +97,15 @@ describe('S11-02c customer sessions', () => {
         RETURNING revoked_at,revoke_reason`,
         )
       ).rows;
+      expect(
+        (
+          await exec(
+            w,
+            sql`SELECT revoked_at > now()-interval '5 minutes'
+              AND revoked_at <= now() AS recent FROM customer_sessions`,
+          )
+        ).rows,
+      ).toEqual([{ recent: true }]);
       for (const assignment of [
         sql`revoked_at=now()+interval '1 second',revoke_reason='staff'`,
         sql`revoked_at=NULL,revoke_reason=NULL`,
@@ -132,34 +141,39 @@ describe('S11-02c customer sessions', () => {
     expect(await sqlState(exec(w, sql`UPDATE customer_sessions SET ${assignment}`))).toBe('23514');
   });
 
-  it('rejects backdated revocation so a fresh session cannot bypass retention', async () => {
+  it.each([0, 40])('stamps first revocation at DB now for a %i-day-old session', async (age) => {
     const w = await world();
     const id = uuidv7();
-    await add(w, session(w, { id: sql`${id}` }));
-    expect(
-      await sqlState(
-        exec(
-          w,
-          sql`UPDATE customer_sessions SET revoked_at=now()-interval '31 days',
-            revoke_reason='logout',updated_at=now() WHERE id=${id}`,
-        ),
+    await asOwnerTenant(w.tenantId, (c) =>
+      c.query(
+        `INSERT INTO customer_sessions
+          (id,tenant_id,customer_account_id,token_digest,created_at,expires_at)
+          VALUES ($1,$2,$3,$4,now()-$5::int*interval '1 day',
+            now()-$5::int*interval '1 day'+interval '90 days')`,
+        [id, w.tenantId, w.accountId, randomBytes(32), age],
       ),
-    ).toBe('23514');
-    expect(
-      (await exec(w, sql`SELECT revoked_at,revoke_reason FROM customer_sessions WHERE id=${id}`))
-        .rows,
-    ).toEqual([{ revoked_at: null, revoke_reason: null }]);
-    expect(await sqlState(exec(w, sql`DELETE FROM customer_sessions WHERE id=${id}`))).toBe(
-      '42501',
     );
     const first = (
       await exec(
         w,
-        sql`UPDATE customer_sessions SET revoked_at=now(),revoke_reason='logout'
+        sql`UPDATE customer_sessions SET revoked_at=${age === 40 ? sql`created_at` : sql`now()-interval '31 days'`},
+          revoke_reason='logout',updated_at=now()
           WHERE id=${id} RETURNING revoked_at,revoke_reason`,
       )
     ).rows;
     expect(first).toEqual([{ revoked_at: expect.any(Date), revoke_reason: 'logout' }]);
+    expect(
+      (
+        await exec(
+          w,
+          sql`SELECT revoked_at > now()-interval '5 minutes'
+            AND revoked_at <= now() AS recent FROM customer_sessions WHERE id=${id}`,
+        )
+      ).rows,
+    ).toEqual([{ recent: true }]);
+    expect(await sqlState(exec(w, sql`DELETE FROM customer_sessions WHERE id=${id}`))).toBe(
+      '42501',
+    );
     expect(
       (
         await exec(

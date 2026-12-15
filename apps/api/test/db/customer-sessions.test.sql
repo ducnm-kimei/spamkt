@@ -71,18 +71,25 @@ BEGIN
   RAISE EXCEPTION 'live index: %',got; END IF;
  SELECT string_agg(tgname,',' ORDER BY tgname COLLATE "C") INTO got FROM pg_trigger
   WHERE tgrelid='public.customer_sessions'::regclass AND NOT tgisinternal;
- IF got IS DISTINCT FROM 'delete_guard,keys_final,no_truncate,revocation_final' OR EXISTS
+ IF got IS DISTINCT FROM 'delete_guard,keys_final,no_truncate,revocation_final,revocation_stamp' OR EXISTS
   (SELECT FROM pg_trigger WHERE tgrelid='public.customer_sessions'::regclass AND NOT tgisinternal AND tgenabled<>'O') THEN
   RAISE EXCEPTION 'triggers: %',got; END IF;
  FOR r IN SELECT * FROM (VALUES
   ('keys_final','CREATE TRIGGER keys_final BEFORE UPDATE ON public.customer_sessions FOR EACH ROW EXECUTE FUNCTION refuse_column_change(''id'', ''tenant_id'', ''customer_account_id'', ''token_digest'', ''expires_at'', ''created_at'')'),
   ('revocation_final','CREATE TRIGGER revocation_final BEFORE UPDATE OF revoked_at, revoke_reason ON public.customer_sessions FOR EACH ROW EXECUTE FUNCTION keep_once_set(''revoked_at'', ''revoke_reason'')'),
+  ('revocation_stamp','CREATE TRIGGER revocation_stamp BEFORE UPDATE OF revoked_at, revoke_reason ON public.customer_sessions FOR EACH ROW EXECUTE FUNCTION customer_sessions_revoked_at()'),
   ('delete_guard','CREATE TRIGGER delete_guard BEFORE DELETE ON public.customer_sessions FOR EACH ROW EXECUTE FUNCTION refuse_recent_delete(''revoked_at'', ''expires_at'')'),
   ('no_truncate','CREATE TRIGGER no_truncate BEFORE TRUNCATE ON public.customer_sessions FOR EACH STATEMENT EXECUTE FUNCTION refuse_truncate()')
  ) AS v(name,def) LOOP
   SELECT pg_get_triggerdef(oid) INTO got FROM pg_trigger WHERE tgrelid='public.customer_sessions'::regclass AND tgname=r.name;
   IF got IS DISTINCT FROM r.def THEN RAISE EXCEPTION '% trigger: %',r.name,got; END IF;
  END LOOP;
+ IF NOT EXISTS (SELECT FROM pg_proc WHERE oid='public.customer_sessions_revoked_at()'::regprocedure
+  AND pg_get_userbyid(proowner)='spa_migrator' AND NOT prosecdef AND proconfig=ARRAY['search_path=pg_catalog']
+  AND prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')) OR
+  EXISTS (SELECT FROM pg_proc p,aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x
+   WHERE p.oid='public.customer_sessions_revoked_at()'::regprocedure AND x.grantee<>p.proowner) THEN
+  RAISE EXCEPTION 'customer_sessions_revoked_at function security differs'; END IF;
  PERFORM set_config('app.tenant_id',a::text,true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Sessions','s-'||replace(a::text,'-',''));
  INSERT INTO customers (id,tenant_id,source) VALUES (cu,a,'customer_app');
