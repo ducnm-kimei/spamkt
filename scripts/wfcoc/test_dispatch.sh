@@ -301,6 +301,56 @@ SH
   [ "$rc" -eq 0 ] && grep -q 'openai/gpt-6.1-sol' "$MARK"
 }
 
+t_jev_key_file_reaches_resolve_not_the_model() {
+  # The stored Jev key (the runner's default file) is passed to jev-cli resolve only, never exported to the model process.
+  local fake="$T/keytree" home="$T/keyhome" seen="$T/key-seen" modelseen="$T/key-model"
+  rm -rf "$fake" "$home" "$seen" "$modelseen"; mkdir -p "$fake/scripts/wfcoc" "$home/.config/spamkt"
+  cp "$SRC/scripts/wfcoc/dispatch.sh" "$fake/scripts/wfcoc/dispatch.sh"
+  printf 'export TYPESAFE_API_KEY="fixture-not-a-key"\n' > "$home/.config/spamkt/jev.env"
+  chmod 600 "$home/.config/spamkt/jev.env"
+  cat > "$fake/scripts/wfcoc/jev-cli.py" <<'PY'
+import json, os
+open(os.environ['KEY_SEEN'], 'w').write(os.environ.get('TYPESAFE_API_KEY_FILE', ''))
+print(json.dumps({"provider": "claude", "model": "sonnet", "backend": "claude", "effort": "low",
+                  "max_budget_usd": 1, "timeout_s": 30, "fallback": [], "never_downgrade": False,
+                  "availability": {"all_unavailable": False, "skipped": []}}))
+PY
+  cat > "$T/key-claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${TYPESAFE_API_KEY:-}" "${TYPESAFE_API_KEY_FILE:-}" > "$KEY_MODEL_SEEN"
+exit 0
+SH
+  chmod +x "$T/key-claude"
+  HOME="$home" KEY_SEEN="$seen" KEY_MODEL_SEEN="$modelseen" WFC_PROVIDER=claude WFC_MODEL=sonnet \
+    WFC_CLAUDE_BIN="$T/key-claude" WFC_OPENCODE_SH="$T/fake-opencode.sh" WFC_OC_AUTH="$T/none.json" \
+    "$fake/scripts/wfcoc/dispatch.sh" brainstorm --complexity low --prompt x --log "$T/key.log" >/dev/null 2>&1 || return 1
+  [ "$(cat "$seen" 2>/dev/null)" = "$home/.config/spamkt/jev.env" ] && [ "$(cat "$modelseen" 2>/dev/null)" = "|" ]
+}
+t_jev_key_file_override_is_passed_and_hidden_from_the_model() {
+  # An explicit TYPESAFE_API_KEY_FILE reaches resolve (not a stale env key); the model still gets neither value.
+  local fake="$T/keytree2" seen="$T/key-seen2" modelseen="$T/key-model2" kf="$T/custom-jev.env"
+  rm -rf "$fake" "$seen" "$modelseen"; mkdir -p "$fake/scripts/wfcoc" "$T/keyhome2"
+  cp "$SRC/scripts/wfcoc/dispatch.sh" "$fake/scripts/wfcoc/dispatch.sh"
+  printf 'export TYPESAFE_API_KEY="fixture-not-a-key"\n' > "$kf"; chmod 600 "$kf"
+  cat > "$fake/scripts/wfcoc/jev-cli.py" <<'PY'
+import json, os
+open(os.environ['KEY_SEEN'], 'w').write(os.environ.get('TYPESAFE_API_KEY_FILE', ''))
+print(json.dumps({"provider": "claude", "model": "sonnet", "backend": "claude", "effort": "low",
+                  "max_budget_usd": 1, "timeout_s": 30, "fallback": [], "never_downgrade": False,
+                  "availability": {"all_unavailable": False, "skipped": []}}))
+PY
+  cat > "$T/key-claude2" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${TYPESAFE_API_KEY:-}" "${TYPESAFE_API_KEY_FILE:-}" > "$KEY_MODEL_SEEN"
+exit 0
+SH
+  chmod +x "$T/key-claude2"
+  HOME="$T/keyhome2" TYPESAFE_API_KEY_FILE="$kf" KEY_SEEN="$seen" KEY_MODEL_SEEN="$modelseen" \
+    WFC_PROVIDER=claude WFC_MODEL=sonnet WFC_CLAUDE_BIN="$T/key-claude2" WFC_OPENCODE_SH="$T/fake-opencode.sh" \
+    WFC_OC_AUTH="$T/none.json" "$fake/scripts/wfcoc/dispatch.sh" brainstorm --complexity low --prompt x --log "$T/key2.log" >/dev/null 2>&1 || return 1
+  [ "$(cat "$seen" 2>/dev/null)" = "$kf" ] && [ "$(cat "$modelseen" 2>/dev/null)" = "|" ]
+}
+
 check t_dry
 check t_claude_ok
 check t_fallback
@@ -332,5 +382,7 @@ check t_rec_all_unavailable_reported_route_is_not_reattempted
 check t_rec_exhausted_primary_is_skipped_without_trying_it
 check t_rec_alive_terminal_error_with_the_real_wrapper
 check t_openai_oauth_fallback_runs_without_unrelated_api_key
+check t_jev_key_file_reaches_resolve_not_the_model
+check t_jev_key_file_override_is_passed_and_hidden_from_the_model
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

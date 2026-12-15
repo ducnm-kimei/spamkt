@@ -3,8 +3,13 @@
 # The controller (and the jobs it supervises, which strip it again for every helper) is the only process that gets the
 # TypeSafe key: it is passed per command, never exported to this runner or to a model session.
 jev_key_file() {
-  local file="${TYPESAFE_API_KEY_FILE:-}"
-  [ -n "$file" ] || [ -n "${TYPESAFE_API_KEY:-}" ] || [ ! -r "$HOME/.config/spamkt/jev.env" ] || file="$HOME/.config/spamkt/jev.env"
+  local file="${TYPESAFE_API_KEY_FILE:-}" cand
+  if [ -z "$file" ] && [ -z "${TYPESAFE_API_KEY:-}" ]; then
+    for cand in "${WT:-}/.env.jev" "${SRC:-}/.env.jev"; do
+      [ -n "${cand%/.env.jev}" ] && [ -s "$cand" ] && { file=$cand; break; }
+    done
+    [ -n "$file" ] || [ ! -s "$HOME/.config/spamkt/jev.env" ] || file="$HOME/.config/spamkt/jev.env"
+  fi
   printf '%s' "$file"
 }
 jev_controller() { TYPESAFE_API_KEY_FILE="$(jev_key_file)" python3 "$SRC/scripts/wfcoc/jev-runner.py" "$@"; }
