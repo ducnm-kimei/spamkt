@@ -71,12 +71,13 @@ export function buildSegmentParts(filter: SegmentFilter, startIndex = 1): Segmen
       }
     }
   }
-  const include = filter.includeCustomerIds
-    ? `c.id = ANY(${add(filter.includeCustomerIds)}::uuid[])`
-    : null;
-  const exclude = filter.excludeCustomerIds
-    ? `c.id = ANY(${add(filter.excludeCustomerIds)}::uuid[])`
-    : null;
+  // A listed id may belong to a profile merged after the list was saved: such a row keeps its id
+  // with merged_into_id = survivor, and the base guard drops it. Resolve each listed id to its
+  // surviving profile (COALESCE(merged_into_id, id), the repo's customer-lineage convention).
+  const listed = (ids: string[]) =>
+    `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = c.tenant_id AND m.id = ANY(${add(ids)}::uuid[]))`;
+  const include = filter.includeCustomerIds ? listed(filter.includeCustomerIds) : null;
+  const exclude = filter.excludeCustomerIds ? listed(filter.excludeCustomerIds) : null;
   return {
     guard: 'c.merged_into_id IS NULL',
     cond: onlyIncluded ? 'FALSE' : parts.join(' AND '),

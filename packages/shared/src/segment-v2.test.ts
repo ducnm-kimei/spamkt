@@ -19,6 +19,10 @@ const ids = (prefix: string, n: number) =>
 const p = parseSegmentFilter;
 const invalid = { ok: false, code: 'INVALID_FILTER' };
 const GUARD = "c.source <> 'zalo_sync'";
+// A listed id resolves to the surviving profile when that customer was merged after the list was
+// saved (the merged row keeps its id with merged_into_id = survivor).
+const listed = (n: number) =>
+  `c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = c.tenant_id AND m.id = ANY($${n}::uuid[]))`;
 
 function where(version: number, raw: unknown, startIndex = 1) {
   const r = p(version, raw);
@@ -118,30 +122,51 @@ describe('buildSegmentWhere v2', () => {
 
   it('adds AND NOT exclude after the conditions', () => {
     expect(where(2, { tiers: ['vip'], excludeCustomerIds: [U1] })).toEqual({
-      sql: `c.merged_into_id IS NULL AND c.tier = ANY($1::text[]) AND ${GUARD} AND NOT (c.id = ANY($2::uuid[]))`,
+      sql: `c.merged_into_id IS NULL AND c.tier = ANY($1::text[]) AND ${GUARD} AND NOT (${listed(2)})`,
       params: [['vip'], [U1]],
     });
   });
 
   it('ORs the include branch, which keeps its own zalo_sync guard', () => {
     expect(where(2, { tiers: ['vip'], includeCustomerIds: [U1] })).toEqual({
-      sql: `c.merged_into_id IS NULL AND ((c.tier = ANY($1::text[]) AND ${GUARD}) OR (c.id = ANY($2::uuid[]) AND ${GUARD}))`,
+      sql: `c.merged_into_id IS NULL AND ((c.tier = ANY($1::text[]) AND ${GUARD}) OR (${listed(2)} AND ${GUARD}))`,
       params: [['vip'], [U1]],
     });
     expect(where(2, { sources: ['zalo_sync'], includeCustomerIds: [U1] })).toEqual({
-      sql: `c.merged_into_id IS NULL AND ((c.source = ANY($1::text[])) OR (c.id = ANY($2::uuid[]) AND ${GUARD}))`,
+      sql: `c.merged_into_id IS NULL AND ((c.source = ANY($1::text[])) OR (${listed(2)} AND ${GUARD}))`,
       params: [['zalo_sync'], [U1]],
     });
   });
 
   it('onlyIncluded matches nothing but the listed ids', () => {
     expect(where(2, { onlyIncluded: true, includeCustomerIds: [U1] })).toEqual({
-      sql: `c.merged_into_id IS NULL AND ((FALSE) OR (c.id = ANY($1::uuid[]) AND ${GUARD}))`,
+      sql: `c.merged_into_id IS NULL AND ((FALSE) OR (${listed(1)} AND ${GUARD}))`,
       params: [[U1]],
     });
     expect(where(2, { onlyIncluded: true })).toEqual({
       sql: 'c.merged_into_id IS NULL AND FALSE',
       params: [],
+    });
+  });
+
+  it('resolves merged ids to the surviving profile in the exclude list', () => {
+    const { exclude } = buildSegmentParts({ excludeCustomerIds: [U1] });
+    expect(exclude).toBe(
+      'c.id IN (SELECT COALESCE(m.merged_into_id, m.id) FROM customers m WHERE m.tenant_id = c.tenant_id AND m.id = ANY($1::uuid[]))',
+    );
+  });
+
+  it('resolves merged ids to the surviving profile in the include list', () => {
+    const { include } = buildSegmentParts({ tiers: ['vip'], includeCustomerIds: [U1] });
+    expect(include).toBe(listed(2));
+    expect(include).toContain('COALESCE(m.merged_into_id, m.id)');
+    expect(include).toContain('m.tenant_id = c.tenant_id');
+  });
+
+  it('onlyIncluded with merged include ids maps to the survivor behind the zalo_sync guard', () => {
+    expect(where(2, { onlyIncluded: true, includeCustomerIds: [U1, U2] })).toEqual({
+      sql: `c.merged_into_id IS NULL AND ((FALSE) OR (${listed(1)} AND ${GUARD}))`,
+      params: [[U1, U2]],
     });
   });
 
@@ -165,7 +190,7 @@ describe('buildSegmentWhere v2', () => {
       guard: 'c.merged_into_id IS NULL',
       cond: `c.tier = ANY($1::text[]) AND ${GUARD}`,
       include: null,
-      exclude: 'c.id = ANY($2::uuid[])',
+      exclude: listed(2),
       params: [['vip'], [U1]],
     });
   });
