@@ -934,3 +934,40 @@ it('shows a busy message and disables submit when an exact time matches a busy s
     false,
   );
 });
+
+it.each([false, true])(
+  'keeps a note-only exact edit clean when the current time is busy (override %s)',
+  async (overrideAllowed) => {
+    const existingBusySlot = { ...slot, free: false };
+    const targetBusySlot = {
+      ...slot,
+      startsAt: `${date}T16:00:00+07:00`,
+      performers: slot.performers.map((person) => ({ ...person, free: false })),
+    };
+    mockApi((call) => {
+      if (call.method === 'PATCH') return json({});
+      if (call.path.endsWith('/availability'))
+        return json({
+          slots: [existingBusySlot, targetBusySlot],
+          ...exactFlag,
+          overlapOverrideAllowed: overrideAllowed,
+        });
+      return read(call);
+    });
+    renderScreen(<AppointmentForm me={me} date={date} appointment={confirmed} onClose={vi.fn()} />);
+    await screen.findByLabelText('Giờ cụ thể');
+    const input = exactField();
+    expect(input.value).toBe('14:30');
+    expect(screen.queryByText('Giờ này đã kín, chọn giờ khác.')).toBeNull();
+    expect(input.getAttribute('aria-invalid')).not.toBe('true');
+    change('Ghi chú nội bộ', 'Chỉ sửa ghi chú');
+    expect(screen.getByRole('button', { name: 'Lưu lịch hẹn' }).hasAttribute('disabled')).toBe(
+      false,
+    );
+    expect(screen.queryByText('Giờ này đã kín, chọn giờ khác.')).toBeNull();
+    expect(input.getAttribute('aria-invalid')).not.toBe('true');
+    change('Giờ cụ thể', '16:00');
+    expect(await screen.findByText('Giờ này đã kín, chọn giờ khác.')).toBeTruthy();
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+  },
+);

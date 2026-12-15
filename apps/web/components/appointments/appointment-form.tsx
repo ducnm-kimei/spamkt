@@ -188,7 +188,8 @@ export function AppointmentForm({
     !grid.isFetching &&
     !grid.isError &&
     !timeReady &&
-    !needsOverride;
+    !needsOverride &&
+    (!original || moving);
   const exactBusyId = `${formId}-exact-busy`;
   const pending = save.isPending || reloading;
   const resourceValid =
