@@ -134,6 +134,11 @@ async function fixture() {
         'event','{"type":"new_customer"}','[{"delayDays":0,"template":"Synthetic template"}]',${u1})`);
     const envelope = Buffer.alloc(40, 0xab);
     for (const id of [k, m, child]) {
+      await tx.execute(sql`INSERT INTO customer_verification_codes
+        (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,
+         code_digest,digest_key_version,expires_at,resend_after)
+        VALUES (${uuidv7()},${tenantId},${envelope},${randomBytes(32)},1,'register','counter',
+          ${u1},${id},${randomBytes(32)},1,now()+interval '10 minutes',now())`);
       // Reuse m's existing conversation so its move count remains independently asserted.
       const conversationId = id === m ? mergedConversationId : uuidv7();
       if (id !== m)
