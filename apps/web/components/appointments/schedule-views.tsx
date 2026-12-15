@@ -1,16 +1,20 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { DayPicker, dayLongLabel } from '@/components/shifts/day-picker';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
   localDate,
   groupByPerformer,
   overlappingIds,
+  todayInVietnam,
   weekCells,
   type Appointment,
 } from '@/lib/appointments/model';
+import { mondayOf, pickWeekDay, weekDates, type WeekPick } from '@/lib/shifts/grid';
 
 const formatTime = (value: string) =>
   new Intl.DateTimeFormat('vi-VN', {
@@ -26,6 +30,12 @@ const formatDay = (value: string) =>
     month: '2-digit',
   }).format(new Date(`${value}T12:00:00+07:00`));
 
+const detailHref = (id: string, detailQuery = '') =>
+  `/lich-hen?${new URLSearchParams({
+    ...Object.fromEntries(new URLSearchParams(detailQuery)),
+    id,
+  }).toString()}`;
+
 function AppointmentCard({
   item,
   pending = false,
@@ -35,7 +45,7 @@ function AppointmentCard({
   const t = useTranslations('appointments');
   return (
     <Link
-      href={`/lich-hen?${new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(detailQuery)), id: item.id }).toString()}`}
+      href={detailHref(item.id, detailQuery)}
       className="block rounded-card border border-line bg-surface-raised p-3 text-ink hover:border-brand focus-visible:outline-2 focus-visible:outline-brand"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -131,6 +141,7 @@ export function DaySchedule({
 export function WeekSchedule({
   items,
   date,
+  detailQuery,
   onSelectDay,
 }: Readonly<{
   items: Appointment[];
@@ -139,48 +150,135 @@ export function WeekSchedule({
   onSelectDay: (date: string) => void;
 }>) {
   const t = useTranslations('appointments');
-  const monday = new Date(`${date}T12:00:00Z`);
-  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
-  const days = Array.from({ length: 7 }, (_, index) => {
-    const day = new Date(monday);
-    day.setUTCDate(day.getUTCDate() + index);
-    return day.toISOString().slice(0, 10);
+  const [pick, setPick] = useState<WeekPick | null>(null);
+  const days = weekDates(mondayOf(date));
+  const selectedDay = pickWeekDay(days, pick, date);
+  const rows = groupByPerformer(items).toSorted((a, b) => {
+    if (a.id === null) return b.id === null ? 0 : 1;
+    if (b.id === null) return -1;
+    return a.name.localeCompare(b.name, 'vi');
   });
-  const cells = weekCells(items);
+  const dayCounts = weekCells(items);
+  const dayItems = items
+    .filter((i) => localDate(i.startsAt) === selectedDay)
+    .toSorted((a, b) => a.startsAt.localeCompare(b.startsAt));
   return (
-    <div className="overflow-x-auto">
-      <div className="grid min-w-[840px] grid-cols-7 gap-2">
-        {days.map((day) => {
-          const cell = cells.get(day);
-          return (
-            <button
-              key={day}
-              type="button"
-              onClick={() => onSelectDay(day)}
-              className="min-h-40 rounded-card border border-line bg-surface p-2 text-left hover:bg-surface-raised focus-visible:outline-2 focus-visible:outline-brand"
-            >
-              <span className="block border-b border-line pb-2 text-sm font-semibold">
-                {formatDay(day)}
-              </span>
-              <span className="block py-1 text-xs text-ink-muted">
-                {t('week.count', { count: cell?.count ?? 0 })}
-              </span>
-              {cell?.items.map((item) => (
-                <span key={item.id} className="block truncate text-xs">
-                  {formatTime(item.startsAt)} · {item.performerName ?? t('unassigned')}:{' '}
-                  {item.customer.name}
-                </span>
+    <>
+      <div className="hidden max-h-[70dvh] overflow-auto border-l border-t border-line lg:block">
+        <table className="w-full table-fixed border-separate border-spacing-0 text-ink">
+          <caption className="sr-only">{t('week.tableLabel')}</caption>
+          <thead>
+            <tr>
+              <th
+                scope="col"
+                className="sticky left-0 top-0 z-30 w-36 border-b border-r border-line bg-surface px-1.5 py-1 text-left text-xs"
+              >
+                {t('week.person')}
+              </th>
+              {days.map((day) => (
+                <th
+                  key={day}
+                  scope="col"
+                  className="sticky top-0 z-20 border-b border-r border-line bg-surface px-1.5 py-1 text-left text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectDay(day)}
+                    aria-label={t('week.openDay', { day: formatDay(day) })}
+                    className="min-h-8 w-full text-left font-semibold underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-brand"
+                  >
+                    {formatDay(day)}
+                  </button>
+                </th>
               ))}
-              {cell && cell.more > 0 ? (
-                <span className="text-xs font-semibold text-brand">
-                  {t('week.more', { count: cell.more })}
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((column) => {
+              const name =
+                column.id === null
+                  ? t('unassigned')
+                  : (column.items[0]?.performerName ?? t('staff'));
+              const cells = weekCells(column.items);
+              return (
+                <tr key={column.id ?? 'unassigned'}>
+                  <th
+                    scope="row"
+                    title={name}
+                    className="sticky left-0 z-10 truncate border-b border-r border-line bg-surface px-1.5 py-1 text-left text-xs"
+                  >
+                    {name}
+                  </th>
+                  {days.map((day) => {
+                    const cell = cells.get(day);
+                    return (
+                      <td
+                        key={day}
+                        className="border-b border-r border-line px-1.5 py-1 align-top text-xs"
+                      >
+                        {cell ? (
+                          <ul className="flex flex-col gap-1">
+                            {cell.items.map((item) => (
+                              <li key={item.id}>
+                                <Link
+                                  href={detailHref(item.id, detailQuery)}
+                                  title={item.serviceName}
+                                  className="block truncate rounded-control px-1 py-0.5 hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-brand"
+                                >
+                                  {formatTime(item.startsAt)} {item.customer.name}
+                                </Link>
+                              </li>
+                            ))}
+                            {cell.more > 0 ? (
+                              <li>
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectDay(day)}
+                                  aria-label={t('week.moreAria', {
+                                    count: cell.count,
+                                    day: formatDay(day),
+                                  })}
+                                  className="min-h-8 font-semibold text-brand focus-visible:outline-2 focus-visible:outline-brand"
+                                >
+                                  {t('week.more', { count: cell.more })}
+                                </button>
+                              </li>
+                            ) : null}
+                          </ul>
+                        ) : null}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
-    </div>
+      <div className="flex flex-col gap-3 lg:hidden">
+        <DayPicker
+          days={days}
+          counts={new Map(days.map((d) => [d, dayCounts.get(d)?.count ?? 0]))}
+          value={selectedDay}
+          today={todayInVietnam()}
+          onChange={(day) => setPick({ anchor: date, day })}
+        />
+        <section aria-label={dayLongLabel(selectedDay)}>
+          <h2 aria-live="polite" className="mb-2 text-sm font-semibold">
+            {dayLongLabel(selectedDay)}
+          </h2>
+          {dayItems.length === 0 ? (
+            <p className="text-sm text-ink-muted">{t('empty.day')}</p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {dayItems.map((item) => (
+                <AppointmentCard key={item.id} item={item} detailQuery={detailQuery} />
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </>
   );
 }
 

@@ -317,7 +317,11 @@
     },
     "week": {
       "count": "{count} lịch",
-      "more": "+{count} lịch"
+      "more": "+{count} lịch",
+      "tableLabel": "Lịch hẹn theo tuần",
+      "person": "Nhân viên",
+      "openDay": "Xem ngày {day}",
+      "moreAria": "Xem tất cả {count} lịch ngày {day}"
     },
     "status": {
       "pending": "Chờ duyệt",
