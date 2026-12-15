@@ -74,6 +74,7 @@ function setup({
       return json({
         publicEnabled: false,
         consentTextVersion: null,
+        overlapPolicy: 'block',
         reminders: { reminder_24h: true, reminder_2h: true },
         messageTemplates: {
           received: { text: 'Tin mặc định', isDefault: true },

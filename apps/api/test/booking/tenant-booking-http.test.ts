@@ -252,3 +252,42 @@ it.each(['Xin\u0000chào', '\ud800'])(
     expect(json((await call('owner', 'GET')).text)).toEqual(settings);
   },
 );
+
+it('overlapPolicy defaults to block, audits the key only, is a no-op when unchanged, and is isolated', async () => {
+  const policy = async (key: Key) => json((await call(key, 'GET')).text).overlapPolicy;
+  expect(await policy('owner')).toBe('block');
+  const before = await audits();
+
+  expect(codeOf(await call('manager', 'PATCH', { overlapPolicy: 'staff_override' }))).toBe(
+    '403 PERMISSION_DENIED',
+  );
+  expect((await call('manager', 'GET')).status).toBe(200);
+  expect(await policy('manager')).toBe('block');
+  for (const key of ['sale', 'technician'] as const) {
+    expect(codeOf(await call(key, 'GET'))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await call(key, 'PATCH', { overlapPolicy: 'staff_override' }))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+  }
+  for (const value of ['allow', true, null]) {
+    expect(codeOf(await call('owner', 'PATCH', { overlapPolicy: value }))).toBe('400 BAD_REQUEST');
+  }
+  expect(await audits()).toEqual(before);
+
+  expect((await call('owner', 'PATCH', { overlapPolicy: 'staff_override' })).status).toBe(200);
+  expect(await policy('owner')).toBe('staff_override');
+  const changed = await audits();
+  expect(changed).toHaveLength(before.length + 1);
+  expect(changed.at(-1)?.after).toEqual({ settingKeys: ['booking_overlap_policy'] });
+  expect(JSON.stringify(changed.at(-1))).not.toContain('staff_override');
+
+  expect((await call('owner', 'PATCH', { overlapPolicy: 'staff_override' })).status).toBe(200);
+  expect(await audits()).toHaveLength(before.length + 1);
+  expect(await policy('other')).toBe('block');
+  expect((await call('other', 'PATCH', { overlapPolicy: 'block' })).status).toBe(200);
+  expect(await policy('owner')).toBe('staff_override');
+
+  expect((await call('owner', 'PATCH', { overlapPolicy: 'block' })).status).toBe(200);
+  expect(await policy('owner')).toBe('block');
+  expect(await audits()).toHaveLength(before.length + 2);
+});

@@ -8,6 +8,17 @@ import type { ShiftSegment, TimeOffWindow, WeeklyScheduleSegment } from './shift
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 
+/** S18-02a: tenant policy for staff-created appointments that overlap existing ones. */
+export const OVERLAP_POLICIES = ['block', 'staff_override'] as const;
+export type OverlapPolicy = (typeof OVERLAP_POLICIES)[number];
+export const OVERLAP_OVERRIDE_REASON_CODES = [
+  'customer_request',
+  'parallel_service',
+  'staff_arrangement',
+  'other',
+] as const;
+export type OverlapOverrideReasonCode = (typeof OVERLAP_OVERRIDE_REASON_CODES)[number];
+
 export interface OpeningHoursRow {
   /** ISO weekday, 1 = Monday ... 7 = Sunday. */
   weekday: number;
@@ -61,6 +72,8 @@ export interface AvailabilityInput {
   appointments: readonly AvailabilityAppointment[];
   holds: readonly AvailabilityHold[];
   excludeAppointmentId?: string;
+  /** Staff-only: appointments no longer occupy performers/resources; active holds still do. */
+  ignoreOverlap?: boolean;
 }
 export interface Slot {
   startsAt: number;
@@ -120,11 +133,48 @@ function openingIntervals(input: AvailabilityInput, zone: string): TimeInterval[
 }
 
 function occupyingFrames(input: AvailabilityInput): Frame[] {
+  const fromHolds = input.holds.filter((h) => isHoldActive(h, input.now));
+  if (input.ignoreOverlap === true) return fromHolds;
   const fromAppointments = input.appointments.filter(
     (a) => isOccupyingStatus(a.status) && a.id !== input.excludeAppointmentId,
   );
-  const fromHolds = input.holds.filter((h) => isHoldActive(h, input.now));
   return [...fromAppointments, ...fromHolds];
+}
+
+/** Ids of occupying appointments that a staff override of `target` would overlap (max 200). */
+export function overlapConflictIds(
+  input: AvailabilityInput,
+  target: {
+    startsAt: number;
+    blockedUntil: number;
+    performerUserId: string | null;
+    resourceId: string | null;
+  },
+): string[] {
+  const overlapping = input.appointments.filter(
+    (a) =>
+      isOccupyingStatus(a.status) &&
+      a.id !== input.excludeAppointmentId &&
+      overlaps(a, target.startsAt, target.blockedUntil),
+  );
+  const ids = new Set<string>();
+  if (target.performerUserId !== null) {
+    for (const a of overlapping) if (a.performerUserId === target.performerUserId) ids.add(a.id);
+  }
+  const resource = input.resources.find((r) => r.id === target.resourceId);
+  if (resource !== undefined) {
+    const onResource = overlapping.filter((a) => a.resourceId === resource.id);
+    const holdCount = input.holds.filter(
+      (h) =>
+        h.resourceId === resource.id &&
+        isHoldActive(h, input.now) &&
+        overlaps(h, target.startsAt, target.blockedUntil),
+    ).length;
+    if (onResource.length + holdCount >= resource.capacity) {
+      for (const a of onResource) ids.add(a.id);
+    }
+  }
+  return [...ids].sort(byText).slice(0, 200);
 }
 
 function effectivePresence(

@@ -133,6 +133,9 @@
       },
       "AppointmentAvailabilityDto": {
         "properties": {
+          "overlapOverrideAllowed": {
+            "type": "boolean"
+          },
           "performers": {
             "items": {
               "$ref": "#/components/schemas/AppointmentAvailabilityStaffDto"
@@ -161,7 +164,7 @@
             "type": "array"
           }
         },
-        "required": ["slots", "reason", "performers"],
+        "required": ["slots", "reason", "performers", "overlapOverrideAllowed"],
         "type": "object"
       },
       "AppointmentAvailabilityPerformerDto": {
@@ -1096,6 +1099,10 @@
           "messageTemplates": {
             "$ref": "#/components/schemas/TemplatePatchDto"
           },
+          "overlapPolicy": {
+            "enum": ["block", "staff_override"],
+            "type": "string"
+          },
           "publicEnabled": {
             "type": "boolean"
           },
@@ -1267,6 +1274,10 @@
           "messageTemplates": {
             "$ref": "#/components/schemas/BookingTemplatesDto"
           },
+          "overlapPolicy": {
+            "enum": ["block", "staff_override"],
+            "type": "string"
+          },
           "publicEnabled": {
             "type": "boolean"
           },
@@ -1274,7 +1285,13 @@
             "$ref": "#/components/schemas/BookingReminderSettingsDto"
           }
         },
-        "required": ["publicEnabled", "messageTemplates", "reminders", "consentTextVersion"],
+        "required": [
+          "publicEnabled",
+          "messageTemplates",
+          "reminders",
+          "consentTextVersion",
+          "overlapPolicy"
+        ],
         "type": "object"
       },
       "BookingTemplateDto": {

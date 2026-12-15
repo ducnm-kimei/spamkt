@@ -1463,7 +1463,7 @@ Unique `(tenant_id, token_digest)`; index `(tenant_id, customer_id, branch_id, p
 - `booking.messageTemplates`: object bốn khóa `received`, `confirmed`, `proposed`, `rejected` (đã nhận yêu cầu, xác nhận, đề xuất, từ chối), mỗi mẫu ≤ 1000 ký tự; biến cho phép `{ten_khach}`, `{dich_vu}`, `{gio_hen}`, `{co_so}`, `{link}`, `{ly_do}` (biến khác bị từ chối); thiếu khóa = mẫu mặc định của nền tảng (Q-41 (1a)). Mẫu không chứa SĐT.
 - `booking.consentTextVersion`: nhãn phiên bản văn bản ô đồng ý của trang công khai, khớp `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$` như `clinical.consentTextVersion` (Q-42 (4)); nhãn, không phải nội dung; thiếu/sai = chưa cấu hình, trang công khai không nhận yêu cầu.
 - `booking.startMode`: `step` hoặc `exact`, thiếu = `step`; PATCH `/api/tenant/booking` cần phạm vi `all`, audit `tenant.settings_changed` (`settingKeys` có `booking_start_mode`); chỉ ghi mã khóa, không ghi giá trị (S18, dự kiến).
-- `booking.overlapPolicy`: `block` hoặc `staff_override`, thiếu = `block`; trang công khai luôn chống trùng; PATCH `/api/tenant/booking` cần phạm vi `all`, audit `tenant.settings_changed` (`settingKeys` có `booking_overlap_policy`); chỉ ghi mã khóa, không ghi giá trị (S18, dự kiến).
+- `booking.overlapPolicy`: `block` hoặc `staff_override`, thiếu = `block`; trang công khai luôn chống trùng; PATCH `/api/tenant/booking` cần phạm vi `all`, audit `tenant.settings_changed` (`settingKeys` có `booking_overlap_policy`); chỉ ghi mã khóa, không ghi giá trị (S18-02a).
 
 ### Mô hình chiếm chỗ (quyết định 36)
 

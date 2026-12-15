@@ -59,6 +59,10 @@ export class TenantBookingService {
         after.consentTextVersion = body.consentTextVersion;
         after.settingKeys.push('booking_consent_text_version');
       }
+      if (body.overlapPolicy !== undefined && body.overlapPolicy !== was.overlapPolicy) {
+        booking.overlapPolicy = body.overlapPolicy;
+        after.settingKeys.push('booking_overlap_policy');
+      }
       const reminders = { ...shared.bookingSettingsObject(booking.reminders) };
       for (const kind of shared.REMINDER_KINDS) {
         const enabled = body.reminders?.[kind];

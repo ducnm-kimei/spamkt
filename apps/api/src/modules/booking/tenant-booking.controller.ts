@@ -30,6 +30,7 @@ class BookingSettingsDto {
   @ApiProperty({ type: BookingTemplatesDto }) messageTemplates!: BookingTemplatesDto;
   @ApiProperty({ type: BookingReminderSettingsDto }) reminders!: BookingReminderSettingsDto;
   @ApiProperty({ type: String, nullable: true }) consentTextVersion!: string | null;
+  @ApiProperty({ enum: shared.OVERLAP_POLICIES }) overlapPolicy!: shared.OverlapPolicy;
 }
 class TemplatePatchDto {
   @ApiProperty({ required: false, type: String, nullable: true, maxLength: 1000 }) received?:
@@ -60,6 +61,8 @@ class BookingPatchDto {
     pattern: shared.CONSENT_TEXT_VERSION_PATTERN.source,
   })
   consentTextVersion?: string | null;
+  @ApiProperty({ required: false, enum: shared.OVERLAP_POLICIES })
+  overlapPolicy?: shared.OverlapPolicy;
 }
 @ApiTags('booking')
 @Controller('tenant/booking')
