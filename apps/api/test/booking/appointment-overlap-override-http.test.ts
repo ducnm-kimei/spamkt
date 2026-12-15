@@ -208,6 +208,53 @@ it('room-only overlap: another performer in the same room needs the override', a
   });
 });
 
+it('unpinned performer: override picks the free qualified performer, not the busy one', async () => {
+  await setPolicy('staff_override');
+  const a = await confirmedAt(30);
+  const reply = await create('owner', {
+    ...f.body,
+    startsAt: slot(30),
+    status: 'confirmed',
+    performerUserId: undefined,
+    ...flag,
+  });
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text).performerUserId).toBe(f.actors.sale.userId);
+  const audits = await overrideAudits(json(reply.text).id as string);
+  expect(audits).toHaveLength(1);
+  expect(audits[0]!.after).toEqual({
+    route: 'create',
+    reasonCode: 'customer_request',
+    conflictAppointmentIds: [a],
+  });
+});
+
+it('unpinned resource: override picks a free room, not the full one', async () => {
+  await setPolicy('staff_override');
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(
+      sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind,capacity) VALUES (${uuid()},${f.tenant},${f.branch},'Room 3','room',1)`,
+    ),
+  );
+  const a = await confirmedAt(31);
+  const reply = await create('owner', {
+    ...f.body,
+    startsAt: slot(31),
+    status: 'confirmed',
+    resourceId: undefined,
+    ...flag,
+  });
+  expect(reply.status, reply.text).toBe(200);
+  expect(json(reply.text).resourceId).not.toBe(f.body.resourceId);
+  const audits = await overrideAudits(json(reply.text).id as string);
+  expect(audits).toHaveLength(1);
+  expect(audits[0]!.after).toEqual({
+    route: 'create',
+    reasonCode: 'customer_request',
+    conflictAppointmentIds: [a],
+  });
+});
+
 it('capacity 2 room with another performer is no overlap; an active hold is never overridden', async () => {
   await setPolicy('staff_override');
   const room = uuid();

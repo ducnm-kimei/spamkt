@@ -105,13 +105,33 @@ export async function frameFor(
   if (taken(frame) && overlap?.requested && overlap.policy === 'staff_override') {
     const relaxed = evaluateSlot({ ...base, ignoreOverlap: true }, startsAt);
     if (relaxed && !taken(relaxed)) {
-      frame = relaxed;
-      overlapIds = overlapConflictIds(base, {
+      // Relaxed suggestions ignore appointments: for unpinned fields prefer a candidate that is
+      // actually free in the strict input, and fall back to the relaxed suggestion otherwise.
+      const target = (performerUserId: string | null, resourceId: string | null) => ({
         startsAt,
         blockedUntil,
-        performerUserId: b.performerUserId ?? relaxed.suggestedPerformerId,
-        resourceId: b.resourceId ?? relaxed.suggestedResourceId,
+        performerUserId,
+        resourceId,
       });
+      const performerUserId =
+        b.performerUserId ??
+        relaxed.freePerformerIds.find(
+          (id) => overlapConflictIds(base, target(id, null)).length === 0,
+        ) ??
+        relaxed.suggestedPerformerId;
+      const resourceId =
+        b.resourceId ??
+        (service.resourceKind === null
+          ? relaxed.suggestedResourceId
+          : (relaxed.freeResourceIds.find(
+              (id) => overlapConflictIds(base, target(null, id)).length === 0,
+            ) ?? relaxed.suggestedResourceId));
+      frame = {
+        ...relaxed,
+        suggestedPerformerId: performerUserId,
+        suggestedResourceId: resourceId,
+      };
+      overlapIds = overlapConflictIds(base, target(performerUserId, resourceId));
     }
   }
   if (!frame || taken(frame)) throw fail(409, 'SLOT_TAKEN');
