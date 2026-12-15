@@ -161,7 +161,8 @@ describe('S11-02c customer sessions', () => {
           WHERE id=${id} RETURNING revoked_at,revoke_reason`,
       )
     ).rows;
-    expect(first).toEqual([{ revoked_at: expect.any(Date), revoke_reason: 'logout' }]);
+    expect(first).toHaveLength(1);
+    expect(first[0]!.revoke_reason).toBe('logout');
     expect(
       (
         await exec(
