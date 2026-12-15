@@ -14,17 +14,21 @@ import { useCampaignErrorText } from '@/lib/campaign/errors';
 import { branchNameOf } from '@/lib/campaign/model';
 import { segmentScopes, type Segment } from '@/lib/campaign/segment';
 import {
+  addPicked,
   defaultSegmentBranch,
   draftErrors,
   draftFromSegment,
   emptySegmentDraft,
   filterFromDraft,
+  filterVersionOf,
+  removePicked,
   segmentCreateBody,
   segmentPatchBody,
   type DraftError,
   type SegmentDraft,
 } from '@/lib/campaign/segment-draft';
 import { useCreateSegment, usePatchSegment, useSegment } from '@/lib/campaign/segment-queries';
+import { SegmentCustomerPicker } from './segment-customer-picker';
 import { SEGMENT_SELECT, SegmentFilterFields } from './segment-filter-fields';
 import { SegmentPreview } from './segment-preview';
 
@@ -74,9 +78,14 @@ function SegmentForm({ me, segment }: Readonly<{ me: Me; segment: Segment | null
       : { draft: emptySegmentDraft(defaultSegmentBranch(scopes)), editable: true },
   );
   const [draft, setDraft] = useState<SegmentDraft>(initial.draft);
+  const [savedIds] = useState(() => ({
+    include: initial.draft.includeIds,
+    exclude: initial.draft.excludeIds,
+  }));
   const [errors, setErrors] = useState<DraftError[]>([]);
   const pending = create.isPending || patch.isPending;
   const failure = create.error ?? patch.error;
+  const filter = filterFromDraft(draft);
   const onChange = (next: Partial<SegmentDraft>) => setDraft((d) => ({ ...d, ...next }));
   const done = () => router.replace(LIST);
 
@@ -156,11 +165,45 @@ function SegmentForm({ me, segment }: Readonly<{ me: Me; segment: Segment | null
             onChange={onChange}
             showTags={can(me, 'customer.view')}
           />
+          {can(me, 'customer.view') ? (
+            <>
+              <SegmentCustomerPicker
+                kind="include"
+                ids={draft.includeIds}
+                savedIds={savedIds.include}
+                otherIds={draft.excludeIds}
+                onlyIncluded={filter.onlyIncluded === true}
+                onAdd={(id) => setDraft((d) => addPicked(d, 'include', id))}
+                onRemove={(id) => setDraft((d) => removePicked(d, 'include', id))}
+              />
+              <SegmentCustomerPicker
+                kind="exclude"
+                ids={draft.excludeIds}
+                savedIds={savedIds.exclude}
+                otherIds={draft.includeIds}
+                onlyIncluded={filter.onlyIncluded === true}
+                onAdd={(id) => setDraft((d) => addPicked(d, 'exclude', id))}
+                onRemove={(id) => setDraft((d) => removePicked(d, 'exclude', id))}
+              />
+            </>
+          ) : (
+            <>
+              <Notice>{t('segment.picker.noViewPermission')}</Notice>
+              {draft.includeIds.length > 0 || draft.excludeIds.length > 0 ? (
+                <p className="text-sm text-ink-muted">
+                  {t('segment.picker.manualCount', {
+                    include: draft.includeIds.length,
+                    exclude: draft.excludeIds.length,
+                  })}
+                </p>
+              ) : null}
+            </>
+          )}
           {draftErrors(draft).every((e) => e === 'name') ? (
             <SegmentPreview
               me={me}
               branchId={draft.branchId}
-              source={{ filter: filterFromDraft(draft) }}
+              source={{ filter, filterVersion: filterVersionOf(filter) }}
             />
           ) : (
             <p className="text-sm text-ink-muted">{t('segment.preview.fixFilter')}</p>

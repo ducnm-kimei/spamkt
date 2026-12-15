@@ -25,17 +25,18 @@ export function accountOptions(
     .sort((a, b) => a.branchName.localeCompare(b.branchName) || a.label.localeCompare(b.label));
 }
 
-export type PreviewSource = { segmentId: string } | { filter: Record<string, unknown> };
+export type PreviewSource =
+  { segmentId: string } | { filter: Record<string, unknown>; filterVersion?: 1 | 2 };
 
 export type PreviewBody =
   | { channelAccountId: string; segmentId: string }
-  | { channelAccountId: string; filterVersion: 1; filter: Record<string, unknown> };
+  | { channelAccountId: string; filterVersion: 1 | 2; filter: Record<string, unknown> };
 
 /** Exactly one of segmentId or (filterVersion + filter), as the server requires. */
 export function previewBody(channelAccountId: string, source: PreviewSource): PreviewBody {
   return 'segmentId' in source
     ? { channelAccountId, segmentId: source.segmentId }
-    : { channelAccountId, filterVersion: 1, filter: source.filter };
+    : { channelAccountId, filterVersion: source.filterVersion ?? 1, filter: source.filter };
 }
 
 export type ExclusionRow = SegmentPreviewDto['exclusions'][number];

@@ -48,9 +48,49 @@ export function useCreateSegment() {
   const session = useAuthSession();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: Pick<CreateBody, 'name' | 'branchId' | 'filter'>) =>
-      unwrap(session.api().POST(SEGMENTS_PATH, { body: { ...body, filterVersion: 1 } })),
+    mutationFn: ({
+      filterVersion,
+      ...body
+    }: Pick<CreateBody, 'name' | 'branchId' | 'filter'> & { filterVersion?: 1 | 2 }) =>
+      unwrap(
+        session.api().POST(SEGMENTS_PATH, {
+          body: { ...body, filterVersion: filterVersion ?? 1 },
+        }),
+      ),
     onSettled: () => client.invalidateQueries({ queryKey: SEGMENTS_KEY }),
+  });
+}
+
+export function useCustomerSearch(q: string, enabled: boolean) {
+  const session = useAuthSession();
+  const length = Array.from(q).length;
+  return useQuery({
+    queryKey: ['customers', 'segment-search', q],
+    enabled: enabled && length >= 2 && length <= 100,
+    retry: false,
+    queryFn: ({ signal }) =>
+      unwrap(
+        session.api().GET('/customers', {
+          params: { query: { q, limit: 10 } },
+          signal,
+        }),
+      ),
+  });
+}
+
+export function useCustomerLookup(ids: readonly string[], enabled: boolean) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: ['customers', 'lookup', [...ids].sort()],
+    enabled: enabled && ids.length > 0,
+    retry: false,
+    queryFn: ({ signal }) =>
+      unwrap(
+        session.api().POST('/customers/lookup', {
+          body: { ids: [...ids] },
+          signal,
+        }),
+      ),
   });
 }
 

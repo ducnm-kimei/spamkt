@@ -2,16 +2,18 @@
 import {
   changedFilterFields,
   type CUSTOMER_GENDERS,
+  CUSTOMER_LOOKUP_MAX,
   type CUSTOMER_STAGES,
   type CUSTOMER_TIERS,
+  hasSegmentConditions,
+  parseSegmentFilter,
   type SEGMENT_SOURCES,
-  segmentFilterV1Schema,
-  type SegmentFilterV1,
+  type SegmentFilter,
 } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
 import type { Segment, segmentScopes } from './segment';
 
-type KeptSale = Extract<NonNullable<SegmentFilterV1['sale']>, { kind: 'sale' }>;
+type KeptSale = Extract<NonNullable<SegmentFilter['sale']>, { kind: 'sale' }>;
 
 export interface SegmentDraft {
   name: string;
@@ -31,6 +33,8 @@ export interface SegmentDraft {
   appointment: 'any' | 'never' | 'completed_between';
   apptFrom: string;
   apptTo: string;
+  includeIds: string[];
+  excludeIds: string[];
 }
 
 export type DraftError = 'name' | 'createdRange' | 'apptRange' | 'filter';
@@ -53,6 +57,8 @@ export function emptySegmentDraft(branchId: string | null): SegmentDraft {
     appointment: 'any',
     apptFrom: '',
     apptTo: '',
+    includeIds: [],
+    excludeIds: [],
   };
 }
 
@@ -71,8 +77,8 @@ export function toggleValue<T>(list: readonly T[], value: T, order: readonly T[]
   return next.sort((a, b) => rank(a) - rank(b));
 }
 
-export function filterFromDraft(d: SegmentDraft): SegmentFilterV1 {
-  const f: SegmentFilterV1 = {};
+export function filterFromDraft(d: SegmentDraft): SegmentFilter {
+  const f: SegmentFilter = {};
   if (d.tagIdsAny.length > 0) f.tagIdsAny = d.tagIdsAny;
   if (d.tagIdsNone.length > 0) f.tagIdsNone = d.tagIdsNone;
   if (d.tiers.length > 0) f.tiers = d.tiers;
@@ -89,14 +95,45 @@ export function filterFromDraft(d: SegmentDraft): SegmentFilterV1 {
   if (d.appointment === 'completed_between') {
     f.appointment = { kind: 'completed_between', from: d.apptFrom, to: d.apptTo };
   }
+  if (d.includeIds.length) f.includeCustomerIds = d.includeIds;
+  if (d.excludeIds.length) f.excludeCustomerIds = d.excludeIds;
+  if (d.includeIds.length && !hasSegmentConditions(f)) f.onlyIncluded = true;
   return f;
+}
+
+export const filterVersionOf = (f: SegmentFilter): 1 | 2 =>
+  f.includeCustomerIds || f.excludeCustomerIds || f.onlyIncluded ? 2 : 1;
+
+export type PickKind = 'include' | 'exclude';
+
+export function addPicked(d: SegmentDraft, kind: PickKind, id: string): SegmentDraft {
+  if (kind === 'include') {
+    if (d.includeIds.includes(id) || d.includeIds.length >= CUSTOMER_LOOKUP_MAX) return d;
+    return {
+      ...d,
+      includeIds: [...d.includeIds, id],
+      excludeIds: d.excludeIds.filter((v) => v !== id),
+    };
+  }
+  if (d.excludeIds.includes(id) || d.excludeIds.length >= CUSTOMER_LOOKUP_MAX) return d;
+  return {
+    ...d,
+    includeIds: d.includeIds.filter((v) => v !== id),
+    excludeIds: [...d.excludeIds, id],
+  };
+}
+
+export function removePicked(d: SegmentDraft, kind: PickKind, id: string): SegmentDraft {
+  return kind === 'include'
+    ? { ...d, includeIds: d.includeIds.filter((v) => v !== id) }
+    : { ...d, excludeIds: d.excludeIds.filter((v) => v !== id) };
 }
 
 export function draftFromSegment(s: Segment): { draft: SegmentDraft; editable: boolean } {
   const base = { ...emptySegmentDraft(s.branchId), name: s.name };
-  const parsed = s.filterVersion === 1 ? segmentFilterV1Schema.safeParse(s.filter) : null;
-  if (!parsed?.success) return { draft: base, editable: false };
-  const f = parsed.data;
+  const parsed = parseSegmentFilter(s.filterVersion, s.filter);
+  if (!parsed.ok) return { draft: base, editable: false };
+  const f = parsed.filter;
   const draft: SegmentDraft = {
     ...base,
     tagIdsAny: f.tagIdsAny ?? [],
@@ -108,6 +145,8 @@ export function draftFromSegment(s: Segment): { draft: SegmentDraft; editable: b
     birthMonths: f.birthMonths ?? [],
     createdFrom: f.createdFrom ?? '',
     createdTo: f.createdTo ?? '',
+    includeIds: f.includeCustomerIds ?? [],
+    excludeIds: f.excludeCustomerIds ?? [],
   };
   const { sale, appointment } = f;
   if (sale !== undefined && sale.kind === 'sale') {
@@ -140,18 +179,20 @@ export function draftErrors(d: SegmentDraft): DraftError[] {
     errors.push('apptRange');
   }
   const ranges = errors.includes('createdRange') || errors.includes('apptRange');
-  if (!ranges && !segmentFilterV1Schema.safeParse(filterFromDraft(d)).success) {
-    errors.push('filter');
+  if (!ranges) {
+    const f = filterFromDraft(d);
+    if (!parseSegmentFilter(filterVersionOf(f), f).ok) errors.push('filter');
   }
   return errors;
 }
 
 export function segmentCreateBody(d: SegmentDraft) {
+  const filter = filterFromDraft(d);
   return {
     name: d.name.trim(),
     branchId: d.branchId,
-    filterVersion: 1 as const,
-    filter: filterFromDraft(d),
+    filterVersion: filterVersionOf(filter),
+    filter,
   };
 }
 
@@ -165,9 +206,17 @@ export function segmentPatchBody(
   if (name !== s.name) body.name = name;
   if (editable) {
     const next = filterFromDraft(d);
-    if (changedFilterFields(s.filter as SegmentFilterV1, next).length > 0) {
-      body.filterVersion = 1;
-      body.filter = next;
+    const old = parseSegmentFilter(s.filterVersion, s.filter);
+    if (old.ok) {
+      const sorted = (f: SegmentFilter): SegmentFilter => ({
+        ...f,
+        includeCustomerIds: f.includeCustomerIds && [...f.includeCustomerIds].sort(),
+        excludeCustomerIds: f.excludeCustomerIds && [...f.excludeCustomerIds].sort(),
+      });
+      if (changedFilterFields(sorted(old.filter), sorted(next)).length > 0) {
+        body.filterVersion = filterVersionOf(next);
+        body.filter = next;
+      }
     }
   }
   return Object.keys(body).length === 1 ? null : body;
