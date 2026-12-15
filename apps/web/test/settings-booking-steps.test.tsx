@@ -92,6 +92,7 @@ function setup({
     publicEnabled,
     consentTextVersion: 'v3',
     overlapPolicy: 'block',
+    startMode: 'step',
     reminders: { reminder_24h: true, reminder_2h: true },
     messageTemplates: {
       received: template,

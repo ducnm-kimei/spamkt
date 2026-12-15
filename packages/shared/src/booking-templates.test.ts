@@ -293,4 +293,37 @@ describe('booking templates', () => {
     ])
       expect(tenantBookingPatchSchema.safeParse(body).success).toBe(false);
   });
+  it('defaults startMode to step and keeps exact only when exactly stored', () => {
+    for (const settings of [
+      undefined,
+      {},
+      { booking: null },
+      { booking: { startMode: 'weird' } },
+      { booking: { startMode: true } },
+      { booking: { startMode: null } },
+      { booking: { startMode: 'EXACT' } },
+      { booking: { startMode: 'step' } },
+    ]) {
+      expect(effectiveBookingSettings(settings).startMode).toBe('step');
+    }
+    expect(effectiveBookingSettings({ booking: { startMode: 'exact' } }).startMode).toBe('exact');
+  });
+  it('patch schema accepts only the two start modes, strictly', () => {
+    for (const startMode of ['step', 'exact'])
+      expect(tenantBookingPatchSchema.parse({ startMode })).toEqual({ startMode });
+    expect(tenantBookingPatchSchema.parse({ startMode: 'exact', overlapPolicy: 'block' })).toEqual({
+      startMode: 'exact',
+      overlapPolicy: 'block',
+    });
+    for (const body of [
+      { startMode: 'any' },
+      { startMode: true },
+      { startMode: null },
+      { startMode: '' },
+      { startMode: 'Exact' },
+      {},
+      { startMode: 'step', unknown: 1 },
+    ])
+      expect(tenantBookingPatchSchema.safeParse(body).success).toBe(false);
+  });
 });

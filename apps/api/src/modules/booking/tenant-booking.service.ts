@@ -63,6 +63,10 @@ export class TenantBookingService {
         booking.overlapPolicy = body.overlapPolicy;
         after.settingKeys.push('booking_overlap_policy');
       }
+      if (body.startMode !== undefined && body.startMode !== was.startMode) {
+        booking.startMode = body.startMode;
+        after.settingKeys.push('booking_start_mode');
+      }
       const reminders = { ...shared.bookingSettingsObject(booking.reminders) };
       for (const kind of shared.REMINDER_KINDS) {
         const enabled = body.reminders?.[kind];

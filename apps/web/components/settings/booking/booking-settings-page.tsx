@@ -11,6 +11,7 @@ import { STEP_IDS, stepFromHash, stepStatus, type StepId } from '@/lib/booking/s
 import { BranchServicesPanel } from './branch-services-panel';
 import { HoursPanel } from './hours-panel';
 import { OverlapPolicyCard } from './overlap-policy-card';
+import { StartModeCard } from './start-mode-card';
 import { PublicToggleCard } from './public-toggle-card';
 import { ResourceCountsCard } from './resource-counts-card';
 import { ResourcesPanel } from './resources-panel';
@@ -193,6 +194,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
           <div className="flex min-w-0 flex-col gap-4">
             <TemplatesCard />
             <OverlapPolicyCard />
+            <StartModeCard />
           </div>
         </details>
       ) : null}

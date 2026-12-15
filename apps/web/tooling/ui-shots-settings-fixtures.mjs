@@ -24,6 +24,7 @@ const tenantBooking = {
     rejected: { isDefault: false, text: 'Rất tiếc, spa chưa thể nhận lịch hẹn này.' },
   },
   publicEnabled: true,
+  startMode: 'step',
 };
 
 /** @param {string} branchId */
