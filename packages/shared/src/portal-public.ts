@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { START_MODES } from './booking-availability.ts';
 
 export const portalPublicHomeSchema = z.strictObject({
   spa: z.strictObject({
@@ -101,4 +102,7 @@ export const portalPublicSlotsQuerySchema = z.object({
 });
 export const portalPublicSlotsSchema = z.strictObject({
   slots: z.array(z.strictObject({ startsAt: z.iso.datetime(), endsAt: z.iso.datetime() })),
+  startMode: z.enum(START_MODES),
+  exactStartAllowed: z.boolean(),
+  slotStepMinutes: z.int().positive(),
 });

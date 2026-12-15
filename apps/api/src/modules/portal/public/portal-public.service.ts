@@ -17,6 +17,7 @@ import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { BrandingStorage } from '../../../platform/storage/branding-storage.js';
 import { loadAvailabilityInput } from '../../booking/availability.repository.js';
+import { loadStartMode } from '../../booking/tenant-booking.repository.js';
 import {
   DEFAULT_SCALARS,
   findSettings,
@@ -203,13 +204,20 @@ export class PortalPublicService {
       );
       if (!service) throw notFound();
       const settings = (await findSettings(tx, branch.id, false)) ?? DEFAULT_SCALARS;
+      const startMode = await loadStartMode(tx);
+      const meta = {
+        startMode,
+        exactStartAllowed: startMode === 'exact',
+        slotStepMinutes: settings.slotStepMinutes,
+      };
       const now = await repo.clock(tx);
       const today = utcMsToLocal(now).date;
       const minDate = utcMsToLocal(now + settings.minLeadMinutes * 60000).date;
       const maxDate = new Date(Date.parse(today) + settings.maxAdvanceDays * 86400000)
         .toISOString()
         .slice(0, 10);
-      if (date < minDate || date > maxDate) return portalPublicSlotsSchema.parse({ slots: [] });
+      if (date < minDate || date > maxDate)
+        return portalPublicSlotsSchema.parse({ slots: [], ...meta });
       return portalPublicSlotsSchema.parse({
         slots: computeAvailableSlots(
           await loadAvailabilityInput(tx, { branchId: branch.id, serviceId: service.id, date }),
@@ -217,6 +225,7 @@ export class PortalPublicService {
           startsAt: new Date(s.startsAt).toISOString(),
           endsAt: new Date(s.endsAt).toISOString(),
         })),
+        ...meta,
       });
     });
   }

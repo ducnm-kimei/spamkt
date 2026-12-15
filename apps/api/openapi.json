@@ -133,6 +133,9 @@
       },
       "AppointmentAvailabilityDto": {
         "properties": {
+          "exactStartAllowed": {
+            "type": "boolean"
+          },
           "overlapOverrideAllowed": {
             "type": "boolean"
           },
@@ -157,14 +160,30 @@
             "nullable": true,
             "type": "string"
           },
+          "slotStepMinutes": {
+            "minimum": 1,
+            "type": "number"
+          },
           "slots": {
             "items": {
               "$ref": "#/components/schemas/AppointmentAvailabilitySlotDto"
             },
             "type": "array"
+          },
+          "startMode": {
+            "enum": ["step", "exact"],
+            "type": "string"
           }
         },
-        "required": ["slots", "reason", "performers", "overlapOverrideAllowed"],
+        "required": [
+          "slots",
+          "reason",
+          "performers",
+          "overlapOverrideAllowed",
+          "startMode",
+          "exactStartAllowed",
+          "slotStepMinutes"
+        ],
         "type": "object"
       },
       "AppointmentAvailabilityPerformerDto": {
@@ -46278,6 +46297,15 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "exactStartAllowed": {
+                      "type": "boolean"
+                    },
+                    "slotStepMinutes": {
+                      "exclusiveMinimum": true,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "slots": {
                       "items": {
                         "additionalProperties": false,
@@ -46297,9 +46325,13 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "startMode": {
+                      "enum": ["step", "exact"],
+                      "type": "string"
                     }
                   },
-                  "required": ["slots"],
+                  "required": ["slots", "startMode", "exactStartAllowed", "slotStepMinutes"],
                   "type": "object"
                 }
               }
@@ -47266,6 +47298,15 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "exactStartAllowed": {
+                      "type": "boolean"
+                    },
+                    "slotStepMinutes": {
+                      "exclusiveMinimum": true,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "slots": {
                       "items": {
                         "additionalProperties": false,
@@ -47285,9 +47326,13 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "startMode": {
+                      "enum": ["step", "exact"],
+                      "type": "string"
                     }
                   },
-                  "required": ["slots"],
+                  "required": ["slots", "startMode", "exactStartAllowed", "slotStepMinutes"],
                   "type": "object"
                 }
               }

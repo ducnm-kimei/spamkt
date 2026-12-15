@@ -127,7 +127,12 @@ const proposalView = {
   proposedStartsAt: null,
   confirmBefore: null,
 } as const;
-const slots = { slots: { startsAt: null, endsAt: null } } as const;
+const slots = {
+  slots: { startsAt: null, endsAt: null },
+  startMode: null,
+  exactStartAllowed: null,
+  slotStepMinutes: null,
+} as const;
 // Hold and request responses currently expose no UUID at all.
 const hold = { startsAt: null, endsAt: null, expiresAt: null } as const;
 const request = { status: null, startsAt: null, serviceName: null } as const;
@@ -292,7 +297,12 @@ it('sweeps all five public routes for uniform invalid links and allowlisted succ
   );
   expect(available.slots).toContainEqual(expect.objectContaining({ startsAt: f.body.startsAt }));
   const empty = { ...slotsRoute, suffix: `${slotQuery}2099-01-01` };
-  expect(success(await call(empty, replacement), 200, slots)).toEqual({ slots: [] });
+  expect(success(await call(empty, replacement), 200, slots)).toEqual({
+    slots: [],
+    startMode: 'step',
+    exactStartAllowed: false,
+    slotStepMinutes: 15,
+  });
   publicHoldResponseSchema.parse(success(await call(holdRoute, replacement), 200, hold));
   publicBookingRequestResponseSchema.parse(
     success(await call(requestRoute, replacement), 201, request),

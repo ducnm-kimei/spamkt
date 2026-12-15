@@ -40,9 +40,11 @@ const booking: Extract<View, { kind: 'booking' }> = {
   ],
 };
 
+const meta = { startMode: 'step', exactStartAllowed: false, slotStepMinutes: 15 };
+
 function show({
   view = () => json(booking),
-  slots = () => json({ slots: [{ startsAt, endsAt }] }),
+  slots = () => json({ slots: [{ startsAt, endsAt }], ...meta }),
   hold = () =>
     new Response(
       JSON.stringify({
@@ -170,7 +172,7 @@ it('holds the selected slot and sends the performer filter and raw start time', 
 it('shows a toast and reloads slots when the hold loses a race', async () => {
   let loads = 0;
   show({
-    slots: () => json({ slots: ++loads === 1 ? [{ startsAt, endsAt }] : [] }),
+    slots: () => json({ slots: ++loads === 1 ? [{ startsAt, endsAt }] : [], ...meta }),
     hold: () => problem(409, 'SLOT_TAKEN'),
   });
   await chooseTime();
@@ -276,7 +278,7 @@ it('thanks the customer without exposing any details when a request is already o
 it('disables submitting a taken slot and lets the customer choose another time', async () => {
   let loads = 0;
   show({
-    slots: () => json({ slots: ++loads === 1 ? [{ startsAt, endsAt }] : [] }),
+    slots: () => json({ slots: ++loads === 1 ? [{ startsAt, endsAt }] : [], ...meta }),
     submit: () => problem(409, 'SLOT_TAKEN'),
   });
   await confirm();

@@ -6,6 +6,8 @@ import {
   NO_SLOT_REASONS,
   type NoSlotReason,
   REMINDER_KINDS,
+  START_MODES,
+  type StartMode,
 } from '@spamkt/shared';
 import { cutOf, nameOf } from '../chat/content-mask.js';
 import { APPOINTMENT_ACTIONS } from './appointment-actions.js';
@@ -85,6 +87,9 @@ export class AppointmentAvailabilityDto {
   @ApiProperty({ type: [AppointmentAvailabilityStaffDto] })
   performers!: AppointmentAvailabilityStaffDto[];
   @ApiProperty() overlapOverrideAllowed!: boolean;
+  @ApiProperty({ enum: START_MODES }) startMode!: StartMode;
+  @ApiProperty() exactStartAllowed!: boolean;
+  @ApiProperty({ type: Number, minimum: 1 }) slotStepMinutes!: number;
 }
 export const appointmentAvailabilityQuerySchema = z.strictObject({
   branchId: z.uuid(),

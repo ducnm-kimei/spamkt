@@ -4740,6 +4740,7 @@
       },
       "error": {
         "offShift": "Người này không có ca vào giờ đó",
+        "offStep": "Giờ này không khớp bước đặt lịch của cơ sở",
         "slotTaken": "Khung giờ đã có lịch",
         "invalidState": "Lịch đã đổi trạng thái",
         "conflict": "Lịch vừa được người khác sửa, đã tải lại",

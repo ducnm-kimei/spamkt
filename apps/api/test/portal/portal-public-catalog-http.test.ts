@@ -39,6 +39,13 @@ const update = async (patch: Record<string, unknown>, actor: 'owner' | 'ownerB' 
 };
 const slotsPath = (branch: string, service: string, day = date) =>
   `slots?branch=${branch}&service=${service}&date=${day}`;
+const empty = { slots: [], startMode: 'step', exactStartAllowed: false, slotStepMinutes: 15 };
+const setStartMode = (tenant: string, mode: 'step' | 'exact') =>
+  withTenant(tenant, (tx) =>
+    tx.execute(
+      sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('startMode', ${mode}::text))`,
+    ),
+  );
 const holds = () =>
   withTenant(
     f.ta,
@@ -203,8 +210,32 @@ it('computes only slot times, ignores tenant and performer hints, and creates no
   );
   expect(body(await read(slotsPath(f.branchA.toUpperCase(), f.svc.toUpperCase())))).toEqual(slots);
   expect(await holds()).toBe(before);
-  expect(body(await read(slotsPath(f.branchA, f.svc, closure)))).toEqual({ slots: [] });
+  expect(body(await read(slotsPath(f.branchA, f.svc, closure)))).toEqual(empty);
   expect(body(await read(slotsPath(f.branchA, f.svc, closure)))).not.toHaveProperty('reason');
+});
+
+it('returns only startMode, exactStartAllowed and slotStepMinutes beside the slots, isolated per tenant (S18-03c)', async () => {
+  const path = slotsPath(f.branchA, f.svc);
+  const top = (value: unknown) => Object.keys(value as object).sort();
+  const keys = ['exactStartAllowed', 'slotStepMinutes', 'slots', 'startMode'];
+  const stepBody = body(await read(path));
+  expect(top(stepBody)).toEqual(keys);
+  expect(stepBody).toMatchObject({ startMode: 'step', exactStartAllowed: false });
+  expect(top(body(await read(slotsPath(f.branchA, f.svc, closure))))).toEqual(keys);
+  try {
+    await setStartMode(f.tb, 'exact');
+    expect(body(await read(path))).toMatchObject({ startMode: 'step', exactStartAllowed: false });
+    await setStartMode(f.ta, 'exact');
+    expect(body(await read(path))).toMatchObject({
+      startMode: 'exact',
+      exactStartAllowed: true,
+      slotStepMinutes: 15,
+    });
+    expect(body(await read(path)) as { slots: unknown }).toHaveProperty('slots');
+  } finally {
+    await setStartMode(f.ta, 'step');
+    await setStartMode(f.tb, 'step');
+  }
 });
 
 it('checks publication before date bounds and distinguishes bad dates from unavailable IDs', async () => {
@@ -223,7 +254,7 @@ it('checks publication before date bounds and distinguishes bad dates from unava
   expect(bad.status).toBe(400);
   expect(JSON.parse(bad.text).code).toBe('BAD_REQUEST');
   for (const day of ['2000-01-01', '2099-01-01'])
-    expect(body(await read(slotsPath(f.branchA, f.svc, day)))).toEqual({ slots: [] });
+    expect(body(await read(slotsPath(f.branchA, f.svc, day)))).toEqual(empty);
   const foreign = await read(slotsPath(f.branchA, f.svc), 'ownerB');
   expect(foreign.status).toBe(404);
   expect(JSON.parse(foreign.text).code).toBe('NOT_FOUND');
@@ -235,7 +266,7 @@ it('enforces branch lead and advance bounds and shift availability on the next r
     SET min_lead_minutes=4320 WHERE branch_id=${f.branchA}`),
   );
   try {
-    expect(body(await read(slotsPath(f.branchA, f.svc)))).toEqual({ slots: [] });
+    expect(body(await read(slotsPath(f.branchA, f.svc)))).toEqual(empty);
   } finally {
     await withTenant(f.ta, (tx) =>
       tx.execute(sql`UPDATE branch_booking_settings
@@ -247,7 +278,7 @@ it('enforces branch lead and advance bounds and shift availability on the next r
     SET max_advance_days=1 WHERE branch_id=${f.branchA}`),
   );
   try {
-    expect(body(await read(slotsPath(f.branchA, f.svc)))).toEqual({ slots: [] });
+    expect(body(await read(slotsPath(f.branchA, f.svc)))).toEqual(empty);
   } finally {
     await withTenant(f.ta, (tx) =>
       tx.execute(sql`UPDATE branch_booking_settings
@@ -255,7 +286,7 @@ it('enforces branch lead and advance bounds and shift availability on the next r
     );
   }
   await withTenant(f.ta, (tx) => tx.execute(sql`DELETE FROM shifts WHERE branch_id=${f.branchA}`));
-  expect(body(await read(slotsPath(f.branchA, f.svc)))).toEqual({ slots: [] });
+  expect(body(await read(slotsPath(f.branchA, f.svc)))).toEqual(empty);
 });
 
 it('observes staff unpublication on the next request', async () => {

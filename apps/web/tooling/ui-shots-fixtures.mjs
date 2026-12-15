@@ -244,6 +244,9 @@ const bookingSlots = {
     startsAt: `2099-01-01T${starts}:00.000Z`,
     endsAt: `2099-01-01T${ends}:00.000Z`,
   })),
+  startMode: 'step',
+  exactStartAllowed: false,
+  slotStepMinutes: 15,
 };
 
 /** @param {string} path @param {string} method @param {number} [now] */

@@ -122,13 +122,19 @@ export class PublicBookingService {
   }
 
   slots(tenantId: string, token: string, query: unknown): Promise<PublicSlotsResponse> {
-    return this.resolve(tenantId, token, async (tx, { link }) => {
+    return this.resolve(tenantId, token, async (tx, { link, settings }) => {
       if (link.kind !== 'booking') throw invalid();
       const parsed = publicSlotsQuerySchema.safeParse(query);
       if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
       const { service, date, performer } = parsed.data;
-      const bounds = this.dateBounds(await repo.branchInfo(tx, link.branchId));
-      if (date < bounds.minDate || date > bounds.maxDate) return { slots: [] };
+      const info = await repo.branchInfo(tx, link.branchId);
+      const bounds = this.dateBounds(info);
+      const meta = {
+        startMode: settings.startMode,
+        exactStartAllowed: settings.startMode === 'exact',
+        slotStepMinutes: info.slotStepMinutes,
+      };
+      if (date < bounds.minDate || date > bounds.maxDate) return { slots: [], ...meta };
       const offered = (await listBookableBranchServices(tx, link.branchId)).some(
         (s) => s.enabled && s.id === service.toLowerCase(),
       );
@@ -144,6 +150,7 @@ export class PublicBookingService {
           startsAt: new Date(s.startsAt).toISOString(),
           endsAt: new Date(s.endsAt).toISOString(),
         })),
+        ...meta,
       });
     });
   }

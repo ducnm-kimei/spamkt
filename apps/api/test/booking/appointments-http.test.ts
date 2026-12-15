@@ -404,6 +404,49 @@ describe('appointments HTTP', () => {
       );
     }
   });
+  it('returns startMode, exactStartAllowed and slotStepMinutes to owner and manager (S18-03c)', async () => {
+    const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
+    const path = `/appointments/availability?branchId=${branchA}&serviceId=${serviceA}&date=${date}`;
+    const setMode = (mode: 'step' | 'exact') =>
+      withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('startMode', ${mode}::text))`,
+        ),
+      );
+    const setStep = (minutes: number) =>
+      withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE branch_booking_settings SET slot_step_minutes=${minutes} WHERE branch_id=${branchA}`,
+        ),
+      );
+    const read = async (actor: 'owner' | 'manager') => {
+      const reply = await call(actor, path);
+      expect(reply.status, reply.text).toBe(200);
+      return json(reply.text);
+    };
+    try {
+      for (const actor of ['owner', 'manager'] as const)
+        expect(await read(actor)).toMatchObject({
+          startMode: 'step',
+          exactStartAllowed: false,
+          slotStepMinutes: 15,
+        });
+      await setMode('exact');
+      for (const actor of ['owner', 'manager'] as const)
+        expect(await read(actor)).toMatchObject({
+          startMode: 'exact',
+          exactStartAllowed: true,
+          slotStepMinutes: 15,
+        });
+      await setStep(30);
+      expect((await read('owner')).slotStepMinutes).toBe(30);
+      const denied = await call('manager', path.replace(branchA, branchB));
+      expect(codeOf(denied).startsWith('404'), denied.text).toBe(true);
+    } finally {
+      await setMode('step');
+      await setStep(15);
+    }
+  });
   it('returns the same staff slots in step and exact start modes, all on the 15-minute grid (S18-03b)', async () => {
     const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
     const path = `/appointments/availability?branchId=${branchA}&serviceId=${serviceA}&date=${date}`;
@@ -460,6 +503,9 @@ describe('appointments HTTP', () => {
         reason: 'no_shift',
         performers: eligible,
         overlapOverrideAllowed: false,
+        startMode: 'step',
+        exactStartAllowed: false,
+        slotStepMinutes: 15,
       });
     } finally {
       await setShifts(false);
@@ -476,6 +522,9 @@ describe('appointments HTTP', () => {
         reason: 'no_resource',
         performers: eligible,
         overlapOverrideAllowed: false,
+        startMode: 'step',
+        exactStartAllowed: false,
+        slotStepMinutes: 15,
       });
     } finally {
       await setResourceKind(null);

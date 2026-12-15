@@ -178,6 +178,7 @@ export interface components {
       performerAckAt: string;
     };
     AppointmentAvailabilityDto: {
+      exactStartAllowed: boolean;
       overlapOverrideAllowed: boolean;
       performers: components['schemas']['AppointmentAvailabilityStaffDto'][];
       /** @enum {string|null} */
@@ -192,7 +193,10 @@ export interface components {
         | 'no_shift'
         | 'fully_booked'
         | null;
+      slotStepMinutes: number;
       slots: components['schemas']['AppointmentAvailabilitySlotDto'][];
+      /** @enum {string} */
+      startMode: 'step' | 'exact';
     };
     AppointmentAvailabilityPerformerDto: {
       free: boolean;
@@ -4690,12 +4694,16 @@ export interface operations {
         };
         content: {
           'application/json': {
+            exactStartAllowed: boolean;
+            slotStepMinutes: number;
             slots: {
               /** Format: date-time */
               endsAt: string;
               /** Format: date-time */
               startsAt: string;
             }[];
+            /** @enum {string} */
+            startMode: 'step' | 'exact';
           };
         };
       };
