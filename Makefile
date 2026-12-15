@@ -267,11 +267,8 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	python3 -m unittest discover -s .github/scripts/test -p 'test_*.py'
 	python3 -m unittest discover -s scripts/workflow-stable -p 'test_*.py'
 	python3 -m unittest discover -s scripts/wfcoc -p 'test_[!j]*.py'
-	@# Jev's own suite (~18 min, owner decision 14/12/2026) runs only when this branch changes scripts/wfcoc or the runner,
-	@# or with JEV_TESTS=1; an unknown base (no origin/dev, shallow clone) runs it too.
-	@if [ -z "$(JEV_TESTS)" ] && git diff --quiet "$$(git merge-base origin/dev HEAD 2>/dev/null || echo origin/dev)" -- scripts/wfcoc scripts/workflow-stable scripts/cook2-runner.sh scripts/cook2-lib.sh scripts/cook2-lanes.sh scripts/cook2-progress.sh scripts/cook-merge-check.sh scripts/cook-local-ci.sh .github/scripts/pr_risk.py .claude/hooks Makefile 2>/dev/null; then \
-	  echo 'wfcoc-jev-test: skipped (no change to scripts/wfcoc or the runner against origin/dev; JEV_TESTS=1 forces it)'; \
-	else $(MAKE) --no-print-directory wfcoc-jev-test; fi
+	@# Jev's suite (~18 min) is not part of hooks-test (owner decision 15/12/2026: no task runs Jev tests);
+	@# run `make wfcoc-jev-test` explicitly when it is needed.
 	bash scripts/workflow-stable/phase.test.sh
 	bash scripts/workflow-stable/oc-backend.test.sh
 	bash scripts/workflow-stable/leader-tick.test.sh
