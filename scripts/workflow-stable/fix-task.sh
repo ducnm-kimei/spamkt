@@ -33,8 +33,42 @@ case "${1:-}" in
     t=${2:-}; is_task "$t" || usage
     rm -f "$WAITS/$t"
     LANES="$COOK2_HELPERS/../cook2-lanes.sh"
-    p=$(cat "$(cook2_wt "$t")/.cook2/$t/runner/lock/pid" 2>/dev/null)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then echo "fix-task: lane $t is running: it runs its gate itself"; exit 0; fi
+    wt=$(cook2_wt "$t"); st="$wt/.cook2/$t/state.json"
+    p=$(cat "$wt/.cook2/$t/runner/lock/pid" 2>/dev/null)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+      step=$(python3 -I -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("step") or "")
+except Exception: print("")' "$st" 2>/dev/null)
+      case "$step" in
+        needs_owner|blocked)
+          # A single-task runner parks at needs_owner/blocked instead of closing its lane; the task gate never reruns
+          # by itself. Restore the step before that wait and restart the runner, so the gate actually runs again.
+          python3 -I - "$st" <<'PYSTATE' || { echo "fix-task: cannot update $st" >&2; exit 1; }
+import datetime as dt, json, os, sys
+p = sys.argv[1]
+try:
+    with open(p, encoding="utf-8") as fh:
+        s = json.load(fh)
+    if not isinstance(s, dict):
+        s = {}
+except (OSError, ValueError):
+    s = {}
+prev = s.get("step_before_owner")
+if not prev or prev in ("needs_owner", "blocked"):
+    prev = "merged"
+s["step"] = prev
+s.pop("step_before_owner", None)
+s.pop("task_gate_red", None)
+s["updated_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+with open(p + ".tmp", "w", encoding="utf-8") as fh:
+    json.dump(s, fh, ensure_ascii=False)
+os.replace(p + ".tmp", p)
+PYSTATE
+          "$COOK2_HELPERS/restart-runner.sh" "$t" --when-idle 2>&1 | tail -1
+          exit "${PIPESTATUS[0]}" ;;
+        *) echo "fix-task: lane $t is running: it runs its gate itself"; exit 0 ;;
+      esac
+    fi
     bash "$COOK2_HELPERS/finished.sh" task "$t" >/dev/null 2>&1 && { echo "fix-task: $t is already done"; exit 0; }
     "$LANES" release "$t" >/dev/null 2>&1
     "$LANES" spawn "$t" "${t%%-*}" "${3:-auto}" 2>&1 | tail -1; exit "${PIPESTATUS[0]}" ;;
