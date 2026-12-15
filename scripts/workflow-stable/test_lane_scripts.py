@@ -1125,10 +1125,17 @@ class FixTaskScript(unittest.TestCase):
     def test_rerun_resumes_a_parked_runner_instead_of_skipping_it(self):
         r, calls, state, wait = self.rerun_case(step="needs_owner", alive=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(calls, ["restart-runner S9-04"])
+        self.assertEqual(calls, ["restart-runner S9-04 --when-idle"])
         self.assertEqual(state["step"], "merged")
         self.assertNotIn("step_before_owner", state)
         self.assertNotIn("task_gate_red", state)
+        self.assertFalse(wait)
+
+    def test_rerun_blocked_without_before_owner_resumes_as_merged(self):
+        r, calls, state, wait = self.rerun_case(step="blocked", step_before=None, alive=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, ["restart-runner S9-04 --when-idle"])
+        self.assertEqual(state["step"], "merged")
         self.assertFalse(wait)
 
     def test_rerun_skips_an_actively_running_lane(self):
@@ -1148,7 +1155,7 @@ class FixTaskScript(unittest.TestCase):
     def test_rerun_failure_to_restart_lets_the_leader_wake(self):
         r, calls, state, wait = self.rerun_case(step="needs_owner", alive=True, restart_rc=7)
         self.assertEqual(r.returncode, 7, r.stderr)
-        self.assertEqual(calls, ["restart-runner S9-04"])
+        self.assertEqual(calls, ["restart-runner S9-04 --when-idle"])
         self.assertFalse(wait)
 
     def test_join_and_list(self):

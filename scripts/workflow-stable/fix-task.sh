@@ -43,11 +43,14 @@ except Exception: print("")' "$st" 2>/dev/null)
         needs_owner|blocked)
           # A single-task runner parks at needs_owner/blocked instead of closing its lane; the task gate never reruns
           # by itself. Restore the step before that wait and restart the runner, so the gate actually runs again.
-          python3 -I - "$st" <<'PYSTATE'
-import datetime as dt, json, sys
+          python3 -I - "$st" <<'PYSTATE' || { echo "fix-task: cannot update $st" >&2; exit 1; }
+import datetime as dt, json, os, sys
 p = sys.argv[1]
 try:
-    s = json.load(open(p))
+    with open(p, encoding="utf-8") as fh:
+        s = json.load(fh)
+    if not isinstance(s, dict):
+        s = {}
 except (OSError, ValueError):
     s = {}
 prev = s.get("step_before_owner")
@@ -57,9 +60,11 @@ s["step"] = prev
 s.pop("step_before_owner", None)
 s.pop("task_gate_red", None)
 s["updated_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-json.dump(s, open(p, "w"), ensure_ascii=False)
+with open(p + ".tmp", "w", encoding="utf-8") as fh:
+    json.dump(s, fh, ensure_ascii=False)
+os.replace(p + ".tmp", p)
 PYSTATE
-          "$COOK2_HELPERS/restart-runner.sh" "$t" 2>&1 | tail -1
+          "$COOK2_HELPERS/restart-runner.sh" "$t" --when-idle 2>&1 | tail -1
           exit "${PIPESTATUS[0]}" ;;
         *) echo "fix-task: lane $t is running: it runs its gate itself"; exit 0 ;;
       esac
