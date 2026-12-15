@@ -11,6 +11,9 @@ check() { if "$1"; then printf 'ok      %s\n' "$1"; else printf 'FAIL    %s\n' "
 
 MARK="$T/mark"; export MARK
 WFC_CLAUDE_BIN="$T/fake-claude"; WFC_OPENCODE_SH="$T/fake-opencode.sh"; WFC_OC_AUTH="$T/none.json"
+# The assertions below are written against the repo scripts/wfcoc/policy.json; an ambient override (the runner exports
+# WFC_POLICY_FILE for its own sessions) must not leak in. test_router.py strips WFC_* for the same reason.
+unset WFC_POLICY_FILE
 export WFC_CLAUDE_BIN WFC_OPENCODE_SH WFC_OC_AUTH
 
 cat > "$WFC_CLAUDE_BIN" <<'SH'
@@ -54,6 +57,17 @@ t_never_downgrade() {
   rm -f "$MARK"
   FAKE_CLAUDE=quota "$DISPATCH" review_pinned --prompt x --log "$T/log3" >/dev/null 2>&1
   [ $? -eq 3 ] && grep -q '^claude ' "$MARK" && grep -q -- '--model opus' "$MARK" && ! grep -q '^opencode' "$MARK"
+}
+t_ambient_policy_file_ignored() {   # an exported WFC_POLICY_FILE (the runner does) must not change what these tests assert
+  [ -z "${WFC_DISPATCH_NESTED:-}" ] || return 0   # the nested run below: skip, avoids recursion
+  python3 - "$SRC/scripts/wfcoc/policy.json" "$T/hostile-policy.json" <<'PYX' || return 1
+import json, sys
+p = json.load(open(sys.argv[1]))
+p["roles"]["review_pinned"]["default"] = ["claude", "sonnet"]
+json.dump(p, open(sys.argv[2], "w"))
+PYX
+  WFC_DISPATCH_NESTED=1 WFC_POLICY_FILE="$T/hostile-policy.json" bash "$SRC/scripts/wfcoc/test_dispatch.sh" >"$T/nested.out" 2>&1 \
+    && ! grep -q '^FAIL' "$T/nested.out"
 }
 t_opencode_answer_is_a_native_result() {   # the Jev parsers read only {"type":"result"} lines
   FAKE_OC=answer "$DISPATCH" orchestrate --prompt x --log "$T/log-answer" >/dev/null 2>&1 || return 1
@@ -384,5 +398,6 @@ check t_rec_alive_terminal_error_with_the_real_wrapper
 check t_openai_oauth_fallback_runs_without_unrelated_api_key
 check t_jev_key_file_reaches_resolve_not_the_model
 check t_jev_key_file_override_is_passed_and_hidden_from_the_model
+check t_ambient_policy_file_ignored
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }
