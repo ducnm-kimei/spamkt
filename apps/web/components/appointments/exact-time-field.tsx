@@ -7,7 +7,14 @@ import { Input } from '@/components/ui/input';
 export function ExactTimeField({
   value,
   onChange,
-}: Readonly<{ value: string; onChange: (value: string) => void }>) {
+  errorId,
+  invalid = false,
+}: Readonly<{
+  value: string;
+  onChange: (value: string) => void;
+  errorId?: string;
+  invalid?: boolean;
+}>) {
   const id = useId();
   const hintId = `${id}-hint`;
   const t = useTranslations('appointments.form.exactTime');
@@ -22,7 +29,8 @@ export function ExactTimeField({
         step={60}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        aria-describedby={hintId}
+        aria-describedby={errorId ? `${hintId} ${errorId}` : hintId}
+        aria-invalid={invalid || undefined}
       />
       <p id={hintId} className="text-sm text-ink-muted">
         {t('hint')}

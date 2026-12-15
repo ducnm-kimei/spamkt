@@ -181,6 +181,15 @@ export function AppointmentForm({
     !grid.isFetching &&
     !grid.isError;
   const needsOverride = overlapSlot && (!original || moving);
+  const exactBusy =
+    exact &&
+    Boolean(startsAt) &&
+    grid.isSuccess &&
+    !grid.isFetching &&
+    !grid.isError &&
+    !timeReady &&
+    !needsOverride;
+  const exactBusyId = `${formId}-exact-busy`;
   const pending = save.isPending || reloading;
   const resourceValid =
     !resourceKind ||
@@ -560,7 +569,14 @@ export function AppointmentForm({
                           setStartsAt(parseExactStart(day, text) ?? '');
                           setError(null);
                         }}
+                        errorId={exactBusy ? exactBusyId : undefined}
+                        invalid={exactBusy}
                       />
+                    ) : null}
+                    {exactBusy ? (
+                      <p id={exactBusyId} role="status" className="text-sm text-danger">
+                        {t('exactTime.busy')}
+                      </p>
                     ) : null}
                     {overlapAllowed && slots.some(({ free }) => !free) ? (
                       <p className="text-sm text-ink-muted">{t('overlap.hint')}</p>

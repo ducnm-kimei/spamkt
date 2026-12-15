@@ -84,13 +84,31 @@ export function AppointmentDecisionDialog({
   const selectedSlot = availability.data?.slots.find(
     (slot) => new Date(slot.startsAt).valueOf() === new Date(selectedSlotTime).valueOf(),
   );
-  const exact = mode === 'propose' && availability.data?.exactStartAllowed === true;
+  const exactStartAllowed = availability.data?.exactStartAllowed === true;
+  const exact = mode === 'propose' && exactStartAllowed;
   const offGrid = exact && Boolean(startsAt) && !selectedSlot;
+  const offGridConfirm =
+    mode === 'confirm' && exactStartAllowed && Boolean(availability.data) && !selectedSlot;
+  const confirmPerformers = offGridConfirm
+    ? (availability.data?.performers ?? []).map((person) => ({ ...person, free: true }))
+    : (selectedSlot?.performers ?? []);
+  const exactBusyId = `${formId}-exact-busy`;
+  const exactBusy =
+    exact &&
+    Boolean(startsAt) &&
+    Boolean(availability.data) &&
+    !availability.isFetching &&
+    !availability.isError &&
+    Boolean(
+      selectedSlot &&
+      (!selectedSlot.free ||
+        (Boolean(performer) &&
+          !selectedSlot.performers.some((person) => person.userId === performer && person.free))),
+    );
   const canSubmit =
     mode === 'confirm'
-      ? Boolean(
-          selectedSlot?.performers.some((person) => person.userId === performer && person.free),
-        ) && !availability.isFetching
+      ? !availability.isFetching &&
+        confirmPerformers.some((person) => person.userId === performer && person.free)
       : mode === 'propose'
         ? !availability.isFetching &&
           Boolean(performer) &&
@@ -201,7 +219,7 @@ export function AppointmentDecisionDialog({
           {mode === 'confirm' ? (
             <fieldset className="grid gap-2 text-sm">
               <legend>{t('performer')}</legend>
-              {(selectedSlot?.performers ?? []).map((person) => (
+              {confirmPerformers.map((person) => (
                 <label key={person.userId} className="flex min-h-11 items-center gap-2">
                   <input
                     type="radio"
@@ -222,7 +240,11 @@ export function AppointmentDecisionDialog({
                   {t('errors.performerNotQualified')}
                 </p>
               ) : null}
-              {availability.data && !selectedSlot ? <p role="status">{t('noSlot')}</p> : null}
+              {availability.data &&
+              !selectedSlot &&
+              (!exactStartAllowed || confirmPerformers.length === 0) ? (
+                <p role="status">{t('noSlot')}</p>
+              ) : null}
               {!performer ? (
                 <p role="alert" className="text-danger">
                   {t('performerRequired')}
@@ -335,7 +357,14 @@ export function AppointmentDecisionDialog({
                     setTimeText(text);
                     setStartsAt(parseExactStart(availabilityDate, text) ?? '');
                   }}
+                  errorId={exactBusy ? exactBusyId : undefined}
+                  invalid={exactBusy}
                 />
+              ) : null}
+              {exactBusy ? (
+                <p id={exactBusyId} role="status" className="text-sm text-danger">
+                  {t('exactTimeBusy')}
+                </p>
               ) : null}
               {availability.data &&
               performer &&

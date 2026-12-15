@@ -793,6 +793,7 @@ it('opens the override dialog for a typed busy grid time but not for an off-grid
   show(sale, close);
   await fillExact();
   change('Giờ cụ thể', '16:00');
+  expect(screen.queryByText('Giờ này đã kín, chọn giờ khác.')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
   const dialog = await overlapDialog();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
@@ -911,4 +912,25 @@ it('links the exact time field to its hint and does not submit while not ready',
   fireEvent.submit(input.closest('form')!);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(calls.some(({ method }) => method === 'POST')).toBe(false);
+});
+
+it('shows a busy message and disables submit when an exact time matches a busy slot', async () => {
+  mockApi((call) => {
+    if (call.method === 'POST') return json({});
+    return exactRead(call);
+  });
+  show(sale);
+  await fillExact();
+  change('Giờ cụ thể', '16:00');
+  const message = await screen.findByText('Giờ này đã kín, chọn giờ khác.');
+  expect(message.getAttribute('role')).toBe('status');
+  const input = exactField();
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  expect((input.getAttribute('aria-describedby') ?? '').split(' ')).toContain(message.id);
+  expect(screen.getByRole('button', { name: 'Gửi chờ duyệt' }).hasAttribute('disabled')).toBe(true);
+  change('Giờ cụ thể', '09:17');
+  expect(screen.queryByText('Giờ này đã kín, chọn giờ khác.')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Gửi chờ duyệt' }).hasAttribute('disabled')).toBe(
+    false,
+  );
 });
