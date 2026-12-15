@@ -8356,7 +8356,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid body, key or confirmed allocation. */
+      /** @description Invalid body, key or confirmed allocation, or START_NOT_ON_STEP (start not on the branch step, or has seconds). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -8716,7 +8716,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid body or allocation. */
+      /** @description Invalid body or allocation, or START_NOT_ON_STEP (start not on the branch step, or has seconds). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -9163,7 +9163,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid body, RESOURCE_REQUIRED or PERFORMER_NOT_QUALIFIED. */
+      /** @description Invalid body, RESOURCE_REQUIRED, PERFORMER_NOT_QUALIFIED or START_NOT_ON_STEP. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -9347,7 +9347,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Invalid body or proposal time. */
+      /** @description Invalid body, proposal time or START_NOT_ON_STEP. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -29372,6 +29372,15 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
+      /** @description START_NOT_ON_STEP */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
       /** @description RATE_LIMITED */
       429: {
         headers: {
@@ -29449,6 +29458,15 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description START_NOT_ON_STEP */
+      422: {
         headers: {
           [name: string]: unknown;
         };
@@ -29565,7 +29583,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description INVALID_PHONE */
+      /** @description INVALID_PHONE or START_NOT_ON_STEP */
       422: {
         headers: {
           [name: string]: unknown;

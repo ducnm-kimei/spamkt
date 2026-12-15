@@ -4,6 +4,7 @@ import {
   computeAvailableSlots,
   evaluateSlot,
   explainNoSlots,
+  isStartAllowed,
   maskPhonesInText,
   type Slot,
 } from '@spamkt/shared';
@@ -15,7 +16,7 @@ import {
   loadEligiblePerformers,
   type AvailabilityParams,
 } from './availability.repository.js';
-import { loadOverlapPolicy } from './tenant-booking.repository.js';
+import { loadOverlapPolicy, loadStartMode } from './tenant-booking.repository.js';
 
 export { loadAvailabilityInput } from './availability.repository.js';
 
@@ -33,12 +34,16 @@ export class AvailabilityService {
 
   async getStaffAvailability(tx: Tx, params: AvailabilityParams, slots: readonly Slot[]) {
     const input = await loadAvailabilityInput(tx, params);
+    const startMode = await loadStartMode(tx);
     const candidates = computeAvailableSlots({
       ...input,
       minLeadMinutes: 0,
       appointments: [],
       holds: [],
-    });
+      // The generated grid always satisfies the rule: no change, no per-slot query (S18-03b).
+    }).filter((slot) =>
+      isStartAllowed(startMode, input.slotStepMinutes, slot.startsAt, input.timeZone),
+    );
     const freeStarts = new Set(slots.map(({ startsAt }) => startsAt));
     const preferredPerformerId = input.preferredPerformerId;
     // The loader skips performers when the required resource is missing; staff still see them.

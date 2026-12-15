@@ -14,6 +14,7 @@ import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { loadAvailabilityInput } from './availability.repository.js';
 import { lockFrame } from './hold.repository.js';
+import { assertStartAllowed } from './start-mode.js';
 import type { OverlapRequest } from './appointment-overlap.js';
 import type { CreateAppointment } from './appointment-write-dto.js';
 import { promoteZaloSyncSource } from '../customer/customer-source.js';
@@ -68,6 +69,7 @@ export async function frameFor(
     ...(excludeAppointmentId ? { excludeAppointmentId } : {}),
   };
   const candidates = await loadAvailabilityInput(tx, params);
+  await assertStartAllowed(tx, candidates, startsAt);
   const overrideAllowed = overlap?.requested === true && overlap.policy === 'staff_override';
   const resourceRequired = confirmed && candidates.service.resourceKind !== null && !b.resourceId;
   // S18-02d: an allowed staff override may leave the room unpinned; the relaxed selection below

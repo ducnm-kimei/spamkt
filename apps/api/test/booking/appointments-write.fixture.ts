@@ -9,6 +9,13 @@ import { send } from '../support/http.js';
 import { config, signedIn, json } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 export { json, withTenant, sql, uuid };
+/** S18-03b: set the tenant start mode (callers restore `step` in `finally`). */
+export const setStartMode = (tenant: string, mode: 'step' | 'exact') =>
+  withTenant(tenant, (tx) =>
+    tx.execute(
+      sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('startMode', ${mode}::text))`,
+    ),
+  );
 export async function fixture() {
   const tenant = await createTestTenant();
   const foreignTenant = await createTestTenant();
@@ -161,4 +168,21 @@ export async function fixture() {
       await closeDatabase();
     },
   };
+}
+
+/** S18-03b: insert an appointment straight into the DB at an arbitrary (maybe off-step) start. */
+export async function insertAppointmentAt(
+  f: Awaited<ReturnType<typeof fixture>>,
+  startsAtMs: number,
+  status: 'pending' | 'confirmed',
+) {
+  const id = uuid();
+  const ends = new Date(startsAtMs + 30 * 60_000);
+  const blocked = new Date(startsAtMs + 35 * 60_000);
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`INSERT INTO appointments
+      (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,resource_id,starts_at,ends_at,blocked_until,status,source,created_by)
+      VALUES (${id},${f.tenant},${f.customer},${f.branch},${f.service},${f.actors.staff.userId},${f.resource},${new Date(startsAtMs)},${ends},${blocked},${status},'staff',${f.actors.owner.userId})`),
+  );
+  return id;
 }

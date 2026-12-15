@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { APPOINTMENT_STATUSES } from '@spamkt/shared';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
-import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import {
+  fixture,
+  insertAppointmentAt,
+  json,
+  withTenant,
+  setStartMode,
+  sql,
+  uuid,
+} from './appointments-write.fixture.js';
 let f: Awaited<ReturnType<typeof fixture>>;
 let id: string;
 beforeAll(async () => {
@@ -294,3 +302,35 @@ it.each(['performer', 'resource'])(
     }
   },
 );
+
+// S18-03b: confirming rechecks the stored start against the tenant start rule.
+const statusOf = (target: string) =>
+  withTenant(
+    f.tenant,
+    async (tx) =>
+      (
+        await tx.execute<{ status: string }>(
+          sql`SELECT status FROM appointments WHERE id=${target}`,
+        )
+      ).rows[0]!.status,
+  );
+it('S18-03b: confirm of a stored off-step start is refused in step mode and allowed in exact mode', async () => {
+  const stored = await insertAppointmentAt(
+    f,
+    Date.parse(f.body.startsAt) + 10 * 3_600_000 + 17 * 60_000,
+    'pending',
+  );
+  await setStartMode(f.tenant, 'step');
+  const refused = await f.call('owner', 'POST', `/appointments/${stored}/confirm`, { version: 1 });
+  expect(refused.status, refused.text).toBe(422);
+  expect(json(refused.text).code).toBe('START_NOT_ON_STEP');
+  expect(await statusOf(stored)).toBe('pending');
+  await setStartMode(f.tenant, 'exact');
+  try {
+    const ok = await f.call('owner', 'POST', `/appointments/${stored}/confirm`, { version: 1 });
+    expect(ok.status, ok.text).toBe(200);
+    expect(await statusOf(stored)).toBe('confirmed');
+  } finally {
+    await setStartMode(f.tenant, 'step');
+  }
+});

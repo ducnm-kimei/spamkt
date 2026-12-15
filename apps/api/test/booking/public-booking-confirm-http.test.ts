@@ -9,7 +9,14 @@ import { config, openSession } from '../support/session-http.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 import { send } from '../support/http.js';
-import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import {
+  fixture,
+  json,
+  withTenant,
+  setStartMode,
+  sql,
+  uuid,
+} from './appointments-write.fixture.js';
 
 let f: Awaited<ReturnType<typeof fixture>>;
 // Nest apps share the process-wide DB pool; close auxiliary apps only after all tests.
@@ -362,4 +369,34 @@ it('does not log any bearer token, digest encoding or full fixture phone', async
   for (const line of f.logs) expect(scanner.scanLine(line)).toEqual([]);
   const lines = f.logs.join('');
   for (const secret of secrets) expect(lines.includes(secret)).toBe(false);
+});
+
+// S18-03b: the customer's confirmation rechecks the proposed start against the tenant start rule.
+it('S18-03b: confirming an off-step proposal is refused in step mode and succeeds again in exact mode', async () => {
+  await setStartMode(f.tenant, 'exact');
+  try {
+    const startsAt = new Date(Date.parse(f.body.startsAt) + 40 * 86400000).toISOString();
+    const created = await f.call('owner', 'POST', '/appointments', { ...f.body, startsAt });
+    expect(created.status, created.text).toBe(200);
+    id = json(created.text).id as string;
+    const proposed = await f.call('owner', 'POST', `/appointments/${id}/propose`, {
+      version: 1,
+      startsAt: new Date(Date.parse(startsAt) + 3600000 + 17 * 60_000).toISOString(),
+    });
+    expect(proposed.status, proposed.text).toBe(200);
+    token = remember(json(proposed.text).proposalLink as string);
+    await setStartMode(f.tenant, 'step');
+    const refused = await confirm();
+    expect(refused.status, refused.text).toBe(422);
+    expect(json(refused.text).code).toBe('START_NOT_ON_STEP');
+    const mid = await state();
+    expect(mid.row).toMatchObject({ status: 'proposed' });
+    expect(mid.link).toMatchObject({ revoked_at: null });
+    await setStartMode(f.tenant, 'exact');
+    const ok = await confirm();
+    expect(ok.status, ok.text).toBe(200);
+    expect((await state()).row).toMatchObject({ status: 'confirmed' });
+  } finally {
+    await setStartMode(f.tenant, 'step');
+  }
 });

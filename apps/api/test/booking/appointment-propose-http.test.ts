@@ -2,7 +2,14 @@ import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { APPOINTMENT_STATUSES } from '@spamkt/shared';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
-import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import {
+  fixture,
+  json,
+  withTenant,
+  setStartMode,
+  sql,
+  uuid,
+} from './appointments-write.fixture.js';
 let f: Awaited<ReturnType<typeof fixture>>;
 let id: string;
 let conversation: string;
@@ -281,4 +288,31 @@ it('rolls back proposal fields, hold and link when transition audit fails', asyn
     spy.mockRestore();
   }
   expect(await state()).toEqual(before);
+});
+
+// S18-03b: a proposed start obeys the tenant start rule.
+it('S18-03b: refuses an off-step or seconds proposal in step mode, without writes', async () => {
+  await setStartMode(f.tenant, 'step');
+  for (const extra of [17 * 60_000, 17 * 60_000 + 30_000]) {
+    const before = await state();
+    const startsAt = new Date(Date.parse(next()) + extra).toISOString();
+    const r = await propose('owner', { version: 1, startsAt });
+    expect(r.status, r.text).toBe(422);
+    expect(json(r.text).code).toBe('START_NOT_ON_STEP');
+    expect(await state()).toEqual(before);
+  }
+});
+it('S18-03b: exact mode accepts an off-minute proposal but still refuses seconds', async () => {
+  await setStartMode(f.tenant, 'exact');
+  try {
+    const sec = new Date(Date.parse(next()) + 17 * 60_000 + 30_000).toISOString();
+    const refused = await propose('owner', { version: 1, startsAt: sec });
+    expect(refused.status, refused.text).toBe(422);
+    expect(json(refused.text).code).toBe('START_NOT_ON_STEP');
+    const off = new Date(Date.parse(next()) + 17 * 60_000).toISOString();
+    const ok = await propose('owner', { version: 1, startsAt: off });
+    expect(ok.status, ok.text).toBe(200);
+  } finally {
+    await setStartMode(f.tenant, 'step');
+  }
 });

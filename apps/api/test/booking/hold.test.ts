@@ -591,3 +591,62 @@ it('leaves a zalo_sync customer unchanged when the conversion is rejected (S15-2
   ).rejects.toMatchObject({ status: 409, code: 'HOLD_SERVICE_MISMATCH' });
   expect(await sourceOf(tenantId, f.customerId)).toBe('zalo_sync');
 });
+
+const setMode = (tenantId: string, mode: 'step' | 'exact') =>
+  withTenant(tenantId, (tx) =>
+    tx.execute(
+      sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('startMode', ${mode}::text))`,
+    ),
+  );
+
+// S18-03b: the service gates createHold, holdProposal and convertHoldToAppointment.
+it('S18-03b: holdProposal refuses an off-step start in step mode and accepts it in exact mode', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId);
+    return { ...base, appointmentId: await pendingAppointment(tx, base) };
+  });
+  const params = {
+    ownerId: f.linkId,
+    appointmentId: f.appointmentId,
+    branchId: f.branchId,
+    serviceId: f.serviceId,
+    startsAt: f.startsAt + 2 * 3_600_000 + 17 * 60_000,
+    performerUserId: f.userId,
+  };
+  await setMode(tenantId, 'step');
+  await expect(service.holdProposal(tenantId, params)).rejects.toMatchObject({
+    status: 422,
+    code: 'START_NOT_ON_STEP',
+  });
+  await setMode(tenantId, 'exact');
+  const proposal = await service.holdProposal(tenantId, params);
+  expect(proposal.startsAt).toBe(params.startsAt);
+});
+it('S18-03b: converting an off-step hold after the mode flips to step is refused and leaves the hold', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => fixture(tx, tenantId));
+  await setMode(tenantId, 'exact');
+  const created = await service.createHold(tenantId, {
+    ownerId: f.linkId,
+    branchId: f.branchId,
+    serviceId: f.serviceId,
+    startsAt: f.startsAt + 17 * 60_000,
+    performerUserId: f.userId,
+  });
+  await setMode(tenantId, 'step');
+  await expect(service.convertHoldToAppointment(tenantId, conversion(f))).rejects.toMatchObject({
+    status: 422,
+    code: 'START_NOT_ON_STEP',
+  });
+  await withTenant(tenantId, async (tx) => {
+    expect(
+      (
+        await tx.execute(
+          sql`SELECT id::text FROM appointment_holds WHERE id=${created.id} AND released_at IS NULL`,
+        )
+      ).rows,
+    ).toHaveLength(1);
+    expect((await tx.execute(sql`SELECT id FROM appointments`)).rows).toHaveLength(0);
+  });
+});

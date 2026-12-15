@@ -7,6 +7,7 @@ import { AppException } from '../../platform/errors/problem.filter.js';
 import { loadAvailabilityInput } from './availability.repository.js';
 import { lockFrame, releaseBookingHold } from './hold.repository.js';
 import { enqueueHoldCleanup } from './hold-cleanup.job.js';
+import { assertStartAllowed } from './start-mode.js';
 
 import { AuditWriter } from '../audit/audit-writer.js';
 import { promoteZaloSyncSource } from '../customer/customer-source.js';
@@ -85,6 +86,7 @@ export class HoldService {
           serviceId: params.serviceId,
           date: dateFor(params.startsAt),
         });
+        await assertStartAllowed(tx, candidatesInput, params.startsAt);
         const eligiblePerformers = candidatesInput.performers.map((performer) => performer.userId);
         const eligiblePerformer = params.performerUserId;
         if (
@@ -248,6 +250,7 @@ export class HoldService {
         date: dateFor(frameStart),
         preferredPerformerId: holdData.performerUserId as string,
       });
+      await assertStartAllowed(tx, available, frameStart);
       const frame = evaluateSlot({ ...available, now, minLeadMinutes: 0 }, frameStart);
       if (!frame) throw fail(409, 'SLOT_UNAVAILABLE');
       const heldDuration = new Date(holdData.endsAt as string).getTime() - frameStart;
@@ -319,6 +322,7 @@ export class HoldService {
         date: dateFor(params.startsAt),
         ...(params.performerUserId ? { preferredPerformerId: params.performerUserId } : {}),
       });
+      await assertStartAllowed(tx, eligible, params.startsAt);
       const performerUserId = params.performerUserId;
       const eligiblePerformers = eligible.performers.map((performer) => performer.userId);
       if (
