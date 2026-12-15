@@ -222,11 +222,12 @@ export function Composer({
   const count = codePoints(text);
   const over = count > SEND_MESSAGE_TEXT_MAX;
   const textValid = text.trim() === '' ? image !== null : canSubmit(text);
-  const blocked = busy || locked || (isNote ? !canSubmit(text) : !textValid || imageError !== null);
+  // An invalid pick clears `image` and only shows an alert; it must not block typing/sending text.
+  const blocked = busy || locked || (isNote ? !canSubmit(text) : !textValid);
 
   const submit = async () => {
     if (noting || busyRef.current || locked) return;
-    if (noting ? !canSubmit(text) : !textValid || imageError !== null) return;
+    if (noting ? !canSubmit(text) : !textValid) return;
     busyRef.current = true;
     setBusy(true);
     const posting = onSend(text, image ?? undefined);

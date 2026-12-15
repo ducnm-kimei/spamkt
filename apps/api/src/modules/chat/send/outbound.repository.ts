@@ -202,8 +202,28 @@ async function findSendConversation(
   return found.rows[0];
 }
 
-const imageReplayMatch: ReplayMatch = (row) =>
-  row.message.contentKind === 'photo' && row.rawText === null;
+type ImageFingerprint = Pick<
+  OutboundImageAttachment,
+  'mimeType' | 'sizeBytes' | 'width' | 'height'
+>;
+/** Same image = same metadata stored on the attachment (uploads with one key must not replay a
+ * different picture silently); text compares its whole body. */
+const imageReplayMatch =
+  (expected: ImageFingerprint): ReplayMatch =>
+  (row) => {
+    const attachment = row.attachmentRows[0];
+    return (
+      row.message.contentKind === 'photo' &&
+      row.rawText === null &&
+      attachment !== undefined &&
+      attachment.kind === 'photo' &&
+      attachment.status === 'stored' &&
+      attachment.mimeType === expected.mimeType &&
+      attachment.sizeBytes === expected.sizeBytes &&
+      attachment.width === expected.width &&
+      attachment.height === expected.height
+    );
+  };
 
 /** Preflight of an image upload: returns an existing replay (no new object needed) or verifies
  * that the caller may queue a new image now, before any object is stored. */
@@ -214,19 +234,15 @@ export async function preflightOutboundImage(
     readonly userId: string;
     readonly conversationId: string;
     readonly externalMessageId: string;
+    readonly fingerprint: ImageFingerprint;
   },
 ): Promise<{ readonly replay: OutboundRow } | { readonly proceed: true }> {
   if (!isUuid(input.conversationId)) throw scopedNotFound();
   const conversationId = input.conversationId.toLowerCase();
+  const matches = imageReplayMatch(input.fingerprint);
   const conversation = await findSendConversation(tx, access, conversationId);
   if (conversation === undefined) {
-    const own = await ownReplay(
-      tx,
-      conversationId,
-      input.userId,
-      input.externalMessageId,
-      imageReplayMatch,
-    );
+    const own = await ownReplay(tx, conversationId, input.userId, input.externalMessageId, matches);
     if (own !== undefined) return { replay: own };
     throw scopedNotFound();
   }
@@ -237,7 +253,7 @@ export async function preflightOutboundImage(
     conversationId,
     input.userId,
     input.externalMessageId,
-    imageReplayMatch,
+    matches,
   );
   if (check.kind === 'replay') return { replay: check.row };
   if (check.kind === 'conflict') throw conflict('IDEMPOTENCY_KEY_REUSED');
@@ -263,7 +279,9 @@ async function queueOutbound(
   if (!isUuid(input.conversationId)) throw scopedNotFound();
   const conversationId = input.conversationId.toLowerCase();
   const matches: ReplayMatch =
-    payload.kind === 'text' ? (row) => row.rawText === payload.text : imageReplayMatch;
+    payload.kind === 'text'
+      ? (row) => row.rawText === payload.text
+      : imageReplayMatch(payload.attachment);
   const conversation = await findSendConversation(tx, access, conversationId);
   if (conversation === undefined) {
     // The caller's own retry of a message it already queued (e.g. the loser of the queue race,

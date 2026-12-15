@@ -112,12 +112,24 @@ export class OutboundService {
     bytes: Uint8Array,
   ): Promise<InboxMessage> {
     const key = clientMessageId(rawClientId);
+    if (!validReplyImageBytes(bytes.byteLength))
+      throw new AppException(400, CHAT_IMAGE_ERROR_CODES.IMAGE_INVALID);
+    const mimeType = replyImageType(bytes);
+    if (mimeType === null) throw new AppException(415, CHAT_IMAGE_ERROR_CODES.IMAGE_UNSUPPORTED);
+    const dimensions = await replyImageDimensions(bytes, mimeType);
+    if (dimensions === null) throw new AppException(400, CHAT_IMAGE_ERROR_CODES.IMAGE_INVALID);
+    const fingerprint = {
+      mimeType,
+      sizeBytes: bytes.byteLength,
+      width: dimensions.width,
+      height: dimensions.height,
+    };
     const preflight = () =>
       this.inTenant(actor, (tx, send, effective) =>
         preflightOutboundImage(
           tx,
           { userId: actor.userId, send: send.scope!, queueReach: queueReachOf(effective) },
-          { userId: actor.userId, conversationId, externalMessageId: key },
+          { userId: actor.userId, conversationId, externalMessageId: key, fingerprint },
         ),
       );
     const before = await preflight().catch((error: unknown) => {
@@ -125,12 +137,6 @@ export class OutboundService {
       return preflight();
     });
     if ('replay' in before) return this.viewOf(actor, before.replay);
-    if (!validReplyImageBytes(bytes.byteLength))
-      throw new AppException(400, CHAT_IMAGE_ERROR_CODES.IMAGE_INVALID);
-    const mimeType = replyImageType(bytes);
-    if (mimeType === null) throw new AppException(415, CHAT_IMAGE_ERROR_CODES.IMAGE_UNSUPPORTED);
-    const dimensions = await replyImageDimensions(bytes, mimeType);
-    if (dimensions === null) throw new AppException(400, CHAT_IMAGE_ERROR_CODES.IMAGE_INVALID);
     if (this.storage === null) throw new AppException(503, API_ERROR_CODES.SERVICE_UNAVAILABLE);
     const messageId = uuidv7();
     const attachmentId = uuidv7();
@@ -154,10 +160,7 @@ export class OutboundService {
         attachment: {
           id: attachmentId,
           storageKey,
-          mimeType,
-          sizeBytes: bytes.byteLength,
-          width: dimensions.width,
-          height: dimensions.height,
+          ...fingerprint,
         },
       };
       const attempt = () =>
@@ -175,6 +178,10 @@ export class OutboundService {
       });
       if (!result.replayed) keep = true;
       return await this.viewOf(actor, result.row);
+    } catch (error) {
+      // An unknown DB failure may have committed: an orphan object is cheaper than a broken image.
+      if (!(error instanceof AppException)) keep = true;
+      throw error;
     } finally {
       if (!keep) await this.cleanupImage(actor.tenantId, storageKey);
     }

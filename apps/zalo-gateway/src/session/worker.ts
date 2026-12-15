@@ -54,6 +54,8 @@ export type WorkerStore = {
   deadPinMaxMs: number;
   /** One staged outbound image (zaloSendMediaKey), or null when absent/expired. */
   readMedia(key: string): Promise<Uint8Array | null>;
+  /** Removes one staged image after the adapter verified its bytes. */
+  deleteMedia(key: string): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -261,6 +263,8 @@ export class SessionWorker {
         scheduler: this.#scheduler,
         readMedia: (key) =>
           this.#store === null ? Promise.resolve(null) : this.#store.readMedia(key),
+        deleteMedia: (key) =>
+          this.#store === null ? Promise.resolve() : this.#store.deleteMedia(key),
       },
       this.#time,
       {

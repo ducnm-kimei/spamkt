@@ -49,6 +49,7 @@ export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerSto
         ? null
         : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     },
+    deleteMedia: async (key) => void (await redis.del(key)),
     close: async () => void (await redis.quit().catch(() => redis.disconnect())),
   };
 }

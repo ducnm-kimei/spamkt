@@ -300,7 +300,7 @@ export function createSendHandlers(deps: {
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     try {
       await conn().set(
-        zaloSendMediaKey(row.channelAccountId, row.externalMessageId),
+        zaloSendMediaKey(tenantId, row.channelAccountId, row.externalMessageId),
         Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
         'EX',
         ZALO_SEND_MEDIA_TTL_S,

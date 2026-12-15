@@ -12,7 +12,7 @@ import {
   type InfiniteData,
   type QueryClient,
 } from '@tanstack/react-query';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, unwrap } from '@/lib/api/client';
@@ -70,7 +70,24 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
   // (a second click must not post).
   const temps = useRef(new Map<string, InboxMessage>());
   const files = useRef(new Map<string, File>());
+  const previews = useRef(new Map<string, string>());
   const inFlight = useRef(new Set<string>());
+
+  /** Blob URLs of temporary bubbles are revoked once replaced by the server copy or on unmount. */
+  const revokePreview = useCallback((key: string) => {
+    const url = previews.current.get(key);
+    if (url === undefined) return;
+    previews.current.delete(key);
+    if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+  }, []);
+  useEffect(
+    () => () => {
+      for (const url of previews.current.values())
+        if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+      previews.current.clear();
+    },
+    [],
+  );
 
   const mark = useCallback((key: string, value: PendingSend | null) => {
     setSends((old) => {
@@ -160,6 +177,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
         putMessage(client, conversationId, message);
         temps.current.delete(key);
         files.current.delete(key);
+        revokePreview(key);
         mark(key, null);
         return true;
       } catch (error) {
@@ -170,7 +188,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
         void client.invalidateQueries({ queryKey: LIST_KEY });
       }
     },
-    [client, session, conversationId, mark, failed],
+    [client, session, conversationId, mark, failed, revokePreview],
   );
 
   /** A new message: a new key, shown at once as a temporary message, then POSTed. */
@@ -202,6 +220,7 @@ export function useSendMessage(conversationId: string, me: Me | undefined) {
     (file: File): Promise<boolean> => {
       const key = crypto.randomUUID();
       const preview = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+      if (preview !== null) previews.current.set(key, preview);
       temps.current.set(key, {
         id: key,
         sentAt: new Date().toISOString(),

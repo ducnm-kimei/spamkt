@@ -141,10 +141,14 @@ export const ZALO_SEND_COMMAND_TTL_S = 300;
 /** An outbound image's staged bytes outlive the command's accept wait and the provider call. */
 export const ZALO_SEND_MEDIA_TTL_S = 300;
 /** Redis key of the bytes of one image send (core stages them before the command is pushed). */
-export const zaloSendMediaKey = (channelAccountId: string, externalMessageId: string): string => {
+export const zaloSendMediaKey = (
+  tenantId: string,
+  channelAccountId: string,
+  externalMessageId: string,
+): string => {
   const external = z.uuid().safeParse(externalMessageId);
   if (!external.success) throw new TypeError('invalid external message id');
-  return `zalo:send:media:${accountId(channelAccountId)}:${external.data.toLowerCase()}`;
+  return `zalo:send:media:${accountId(tenantId)}:${accountId(channelAccountId)}:${external.data.toLowerCase()}`;
 };
 /** How long the core waits for a reply before it tries to fence the attempt. */
 export const ZALO_SEND_ACCEPT_MS = 15_000;

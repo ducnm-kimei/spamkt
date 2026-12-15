@@ -140,6 +140,7 @@ function setup(
     ingress?: Partial<ZcaIngress>;
     fetchMedia?: MediaFetch;
     readMedia?: (key: string) => Promise<Uint8Array | null>;
+    deleteMedia?: (key: string) => Promise<void>;
   } = {},
 ) {
   const time = fakeTime();
@@ -205,6 +206,7 @@ function setup(
       scheduler: time.scheduler,
       fetchMedia: o.fetchMedia,
       readMedia: o.readMedia,
+      deleteMedia: o.deleteMedia,
     },
     time.deps,
   );
@@ -574,10 +576,14 @@ describe('zca adapter sends', () => {
     expect(s.ingress.sendStarted).not.toHaveBeenCalled();
   });
 
-  it('sends a staged image after verifying size and sha256, then reports its provider id', async () => {
+  it('sends a staged image after verifying size and sha256, deletes the staged key and reports its provider id', async () => {
     const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 1, 2, 3);
-    const key = zaloSendMediaKey(ACCOUNT, SEND_1);
-    const s = setup({ readMedia: async (k) => (k === key ? bytes : null) });
+    const key = zaloSendMediaKey(TENANT, ACCOUNT, SEND_1);
+    const deleted: string[] = [];
+    const s = setup({
+      readMedia: async (k) => (k === key ? bytes : null),
+      deleteMedia: async (k) => void deleted.push(k),
+    });
     await s.connect();
     s.api.sendMessage.mockResolvedValueOnce({
       message: { msgId: 1 },
@@ -612,6 +618,7 @@ describe('zca adapter sends', () => {
       0,
     );
     expect(s.ingress.sendStarted).toHaveBeenCalledOnce();
+    expect(deleted).toEqual([key]);
   });
 
   it('refuses an image whose staged bytes are missing or do not match before sendStarted', async () => {

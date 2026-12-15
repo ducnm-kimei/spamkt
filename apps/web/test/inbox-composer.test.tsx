@@ -605,9 +605,11 @@ describe('Composer: errors and [Gửi lại]', () => {
 describe('Composer: image sending', () => {
   const NativeRequest = Request;
   const NativeURL = URL;
-  const createObjectURL = vi.fn(() => 'blob:image-preview');
+  let previews = 0;
+  const createObjectURL = vi.fn(() => `blob:image-preview-${++previews}`);
   const revokeObjectURL = vi.fn();
   beforeEach(() => {
+    previews = 0;
     vi.stubGlobal('File', NodeFile);
     vi.stubGlobal(
       'Request',
@@ -670,6 +672,7 @@ describe('Composer: image sending', () => {
     expect(log.getAllByAltText('Ảnh khách gửi')).toHaveLength(1);
     expect(screen.queryByText('anh.png')).toBeNull();
     expect(imageSends(calls)).toHaveLength(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:image-preview-2');
   });
 
   it('sends the image first, then the typed text as a second message', async () => {
@@ -711,6 +714,24 @@ describe('Composer: image sending', () => {
     expect(screen.queryByAltText('Ảnh sẽ gửi')).toBeNull();
     expect(sendButton().disabled).toBe(true);
     expect(imageSends(calls)).toHaveLength(0);
+  });
+
+  it('still sends typed text after refusing an invalid image', async () => {
+    const calls = mockApi(routes());
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    fireEvent.change(picker(), {
+      target: { files: [new File(['x'], 'logo.svg', { type: 'image/svg+xml' })] },
+    });
+    await screen.findByRole('alert');
+    await userEvent.type(box, 'Chỉ gửi chữ{Enter}');
+    await waitFor(() => expect(sends(calls)).toHaveLength(1));
+    expect(sends(calls)[0]?.body).toEqual({
+      externalMessageId: uid(50),
+      text: 'Chỉ gửi chữ',
+    });
+    expect(imageSends(calls)).toHaveLength(0);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
   it('a network failure keeps the image and [Gửi lại] posts the same key and file', async () => {

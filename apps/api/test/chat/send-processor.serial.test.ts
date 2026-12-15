@@ -479,7 +479,7 @@ async function sendImage(f: Fixture, storeObject = true) {
       audit,
     ),
   );
-  keys.add(zaloSendMediaKey(f.accountId, externalMessageId));
+  keys.add(zaloSendMediaKey(f.tenantId, f.accountId, externalMessageId));
   for (let attempt = 0; attempt < 10; attempt += 1) {
     keys.add(zaloSendClaimKey(f.accountId, externalMessageId, attempt));
     keys.add(zaloSendReplyKey(f.accountId, externalMessageId, attempt));
@@ -502,11 +502,13 @@ describe('send processor: outbound image staging', () => {
         sizeBytes: PNG_1X1.byteLength,
         sha256: createHash('sha256').update(PNG_1X1).digest('hex'),
       });
-      const staged = await redis.getBuffer(zaloSendMediaKey(f.accountId, m.externalMessageId));
-      expect(staged === null ? null : new Uint8Array(staged)).toEqual(new Uint8Array(PNG_1X1));
-      expect(await redis.ttl(zaloSendMediaKey(f.accountId, m.externalMessageId))).toBeGreaterThan(
-        0,
+      const staged = await redis.getBuffer(
+        zaloSendMediaKey(f.tenantId, f.accountId, m.externalMessageId),
       );
+      expect(staged === null ? null : new Uint8Array(staged)).toEqual(new Uint8Array(PNG_1X1));
+      expect(
+        await redis.ttl(zaloSendMediaKey(f.tenantId, f.accountId, m.externalMessageId)),
+      ).toBeGreaterThan(0);
     } finally {
       await mediaStorage.deleteObject(f.tenantId, m.storageKey).catch(() => undefined);
     }
@@ -525,7 +527,9 @@ describe('send processor: outbound image staging', () => {
       }),
     );
     expect(gw.commands).toHaveLength(0);
-    expect(await redis.getBuffer(zaloSendMediaKey(f.accountId, m.externalMessageId))).toBeNull();
+    expect(
+      await redis.getBuffer(zaloSendMediaKey(f.tenantId, f.accountId, m.externalMessageId)),
+    ).toBeNull();
   });
 });
 

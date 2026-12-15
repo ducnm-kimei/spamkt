@@ -98,8 +98,10 @@ export interface ZcaChannelOptions {
   correlatorHoldMs?: number; // the EchoCorrelator's holdMs behind `ingress`
   fetchMedia?: MediaFetch; // default globalThis.fetch (tests inject a fake: no network)
   mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
-  /** Reads one staged outbound image from Redis by zaloSendMediaKey(account, externalMessageId). */
+  /** Reads one staged outbound image from Redis by zaloSendMediaKey(tenant, account, message). */
   readMedia?: (key: string) => Promise<Uint8Array | null>;
+  /** Drops the staged image once its bytes have been verified; retries stage it again. */
+  deleteMedia?: (key: string) => Promise<void>;
 }
 
 export type ZcaChannel = QueuedChannel & {
@@ -334,7 +336,11 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
     if (content.type === 'image') {
       if (!(SEND_IMAGE_MIME_TYPES as readonly string[]).includes(content.mimeType))
         return failed(command, 'invalid_command', false);
-      const key = zaloSendMediaKey(command.channelAccountId, command.externalMessageId);
+      const key = zaloSendMediaKey(
+        command.tenantId,
+        command.channelAccountId,
+        command.externalMessageId,
+      );
       let bytes: Uint8Array | null;
       try {
         bytes = this.#o.readMedia ? await this.#o.readMedia(key) : null;
@@ -350,6 +356,11 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
         return failed(command, 'temporary', true); // nothing reached the provider; core re-stages
       const digest = createHash('sha256').update(bytes).digest('hex');
       if (digest !== content.sha256) return failed(command, 'temporary', true);
+      try {
+        await this.#o.deleteMedia?.(key);
+      } catch {
+        // Best effort: the key still expires at TTL.
+      }
       image = { bytes, mimeType: content.mimeType };
     }
     const send = identity(command);

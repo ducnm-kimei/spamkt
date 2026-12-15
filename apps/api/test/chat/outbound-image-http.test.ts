@@ -24,7 +24,7 @@ import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { send } from '../support/http.js';
-import { PNG_1X1 } from '../support/images.js';
+import { GIF_1X1, PNG_1X1 } from '../support/images.js';
 import { mediaStorageFixture } from '../support/media-storage.js';
 import {
   codeOf,
@@ -380,7 +380,7 @@ describe('POST /conversations/:id/images', () => {
     expect((found.Contents ?? []).map((o) => o.Key)).toEqual([rows.attachments[0]!.storageKey]);
   });
 
-  it('rejects a reused key on another conversation or sender with 409 and stores no object', async () => {
+  it('rejects a reused key on another conversation, sender or image with 409 and stores no object', async () => {
     const ownerKey = key();
     const first = await image(`/conversations/${c.c1}/images`, actors.owner, PNG_1X1, {
       'x-client-message-id': ownerKey,
@@ -394,7 +394,12 @@ describe('POST /conversations/:id/images', () => {
       'x-client-message-id': ownerKey,
     });
     expect(code(otherSender)).toBe(`409 ${CHAT_SEND_ERROR_CODES.IDEMPOTENCY_KEY_REUSED}`);
+    const otherImage = await image(`/conversations/${c.c1}/images`, actors.owner, GIF_1X1, {
+      'x-client-message-id': ownerKey,
+    });
+    expect(code(otherImage)).toBe(`409 ${CHAT_SEND_ERROR_CODES.IDEMPOTENCY_KEY_REUSED}`);
     expect((await rowCounts(ta, ownerKey)).messages).toHaveLength(1);
+    expect((await rowCounts(ta, ownerKey)).attachments).toHaveLength(1);
   });
 
   it('enforces the four permission/scope cases and malformed ids', async () => {

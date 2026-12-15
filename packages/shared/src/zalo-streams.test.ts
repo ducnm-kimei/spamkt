@@ -195,8 +195,8 @@ describe('send command contract', () => {
       `zalo:send:claim:${id}:${msg}:0`,
     );
     expect(zaloSendReplyKey(id, msg, ZALO_SEND_MAX_ATTEMPT)).toBe(`zalo:send:reply:${id}:${msg}:9`);
-    expect(zaloSendMediaKey(id.toUpperCase(), msg.toUpperCase())).toBe(
-      `zalo:send:media:${id}:${msg}`,
+    expect(zaloSendMediaKey(id.toUpperCase(), id.toUpperCase(), msg.toUpperCase())).toBe(
+      `zalo:send:media:${id}:${id}:${msg}`,
     );
     expect(parseZaloSendCommandKey(zaloSendCommandKey(id))).toBe(id);
   });
@@ -206,8 +206,9 @@ describe('send command contract', () => {
       expect(() => build(bad, msg, 0)).toThrow(TypeError);
       expect(() => build(id, bad, 0)).toThrow(TypeError);
     }
-    expect(() => zaloSendMediaKey(bad, msg)).toThrow(TypeError);
-    expect(() => zaloSendMediaKey(id, bad)).toThrow(TypeError);
+    expect(() => zaloSendMediaKey(bad, id, msg)).toThrow(TypeError);
+    expect(() => zaloSendMediaKey(id, bad, msg)).toThrow(TypeError);
+    expect(() => zaloSendMediaKey(id, id, bad)).toThrow(TypeError);
   });
   it.each([-1, 10, 1.5, Number.NaN])('refuses attempt %d', (attempt) => {
     for (const build of [zaloSendClaimKey, zaloSendReplyKey])
@@ -217,7 +218,7 @@ describe('send command contract', () => {
     `zalo:send:cmd:${id.toUpperCase()}`,
     `zalo:events:${id}`,
     `zalo:send:claim:${id}`,
-    `zalo:send:media:${id}:${msg}`,
+    `zalo:send:media:${id}:${id}:${msg}`,
     'zalo:send:cmd:',
     `zalo:send:cmd:${id}:x`,
   ])('ignores non-command keys (%s)', (key) => {

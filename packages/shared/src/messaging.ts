@@ -332,8 +332,8 @@ export const sendContentSchema = z.discriminatedUnion('type', [
       .refine((t) => nonBlank(t) && [...t].length <= SEND_TEXT_MAX, 'blank or too long')
       .refine((t) => !t.includes('\u0000') && isWellFormedText(t), 'NUL or lone surrogate'),
   }),
-  // One stored image staged in Redis under zaloSendMediaKey(account, externalMessageId); the core
-  // verifies size and sha256 against the staged bytes before the provider call.
+  // One stored image staged in Redis under zaloSendMediaKey(tenant, account, externalMessageId);
+  // the core verifies size and sha256 against the staged bytes before the provider call.
   z.strictObject({
     type: z.literal('image'),
     mimeType: z.enum(SEND_IMAGE_MIME_TYPES),
