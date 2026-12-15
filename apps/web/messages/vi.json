@@ -1929,7 +1929,32 @@
         "doctorOnly": "Chỉ bác sỹ",
         "save": "Lưu",
         "empty": "Chưa có nhân viên nào ở cơ sở này.",
-        "loading": "Đang tải kỹ năng"
+        "loading": "Đang tải kỹ năng",
+        "filters": {
+          "search": "Tìm nhân viên hoặc dịch vụ",
+          "searchPlaceholder": "Tìm nhân viên hoặc dịch vụ…",
+          "status": "Trạng thái",
+          "doctor": "Lọc theo bác sỹ",
+          "clear": "Xóa bộ lọc"
+        },
+        "statusFilter": {
+          "all": "Tất cả",
+          "missing": "Chưa có kỹ năng",
+          "active": "Đang hoạt động"
+        },
+        "doctorFilter": {
+          "all": "Tất cả",
+          "doctor": "Bác sỹ",
+          "nonDoctor": "Không phải bác sỹ"
+        },
+        "count": "{count, plural, =1 {# nhân viên} other {# nhân viên}}",
+        "serviceCount": "{selected}/{total} dịch vụ",
+        "noMatch": {
+          "title": "Không có nhân viên phù hợp",
+          "description": "Thử từ khóa khác hoặc xóa bộ lọc."
+        },
+        "statusActive": "Đang hoạt động",
+        "statusInactive": "Tạm ngưng"
       },
       "branchServices": {
         "title": "Dịch vụ tại cơ sở",
