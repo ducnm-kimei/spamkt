@@ -1072,6 +1072,85 @@ class FixTaskScript(unittest.TestCase):
         self.assertIn("## S9-15: sửa cổng task đỏ (4 test kênh)", text)
         self.assertIn("**Lỗi:** channel-page.test.tsx đỏ", text)
 
+    def rerun_case(self, step="merged", step_before="merged", alive=True, restart_rc=0):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = os.path.join(tmp.name, "spamkt")
+        os.makedirs(os.path.join(repo, "scripts"))
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["cp", "-R", os.path.join(ROOT, "scripts/workflow-stable"), os.path.join(repo, "scripts/")], check=True)
+        subprocess.run(["cp", os.path.join(ROOT, "scripts/cook2-lib.sh"), os.path.join(repo, "scripts/")], check=True)
+        calls = os.path.join(tmp.name, "calls")
+        helpers = os.path.join(repo, "scripts", "workflow-stable")
+        write_exec(os.path.join(helpers, "finished.sh"), "#!/usr/bin/env bash\nexit 1\n")
+        write_exec(os.path.join(helpers, "restart-runner.sh"),
+                   f'#!/usr/bin/env bash\necho "restart-runner $*" >> {calls}\necho "restart-runner $*"\nexit {restart_rc}\n')
+        write_exec(os.path.join(repo, "scripts", "cook2-lanes.sh"),
+                   f'#!/usr/bin/env bash\necho "lanes $*" >> {calls}\nexit 0\n')
+        wait = os.path.join(repo, ".cook2", "waits", "S9-04")
+        os.makedirs(os.path.dirname(wait))
+        with open(wait, "w") as f:
+            f.write("S9-16\n")
+        wt = os.path.join(tmp.name, "spamkt-cook2-s9-04")
+        d = os.path.join(wt, ".cook2", "S9-04")
+        os.makedirs(os.path.join(d, "runner", "lock"))
+        st = {"step": step, "updated_at": "old"}
+        if step_before is not None:
+            st["step_before_owner"] = step_before
+        if step == "needs_owner":
+            st["task_gate_red"] = {"sha": "x"}
+        with open(os.path.join(d, "state.json"), "w") as f:
+            json.dump(st, f)
+        if alive:
+            proc = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.terminate)
+            pid = str(proc.pid)
+        else:
+            pid = "99999999"
+        with open(os.path.join(d, "runner", "lock", "pid"), "w") as f:
+            f.write(pid)
+        env = dict(os.environ, COMPOSE_PROJECT_NAME="t", COOK2_SPRINT="S9")
+        r = subprocess.run(["bash", "scripts/workflow-stable/fix-task.sh", "rerun", "S9-04", "auto"],
+                           cwd=repo, capture_output=True, text=True, env=env)
+        if os.path.exists(calls):
+            with open(calls) as f:
+                got = f.read().split("\n")[:-1]
+        else:
+            got = []
+        with open(os.path.join(d, "state.json")) as f:
+            state = json.load(f)
+        return r, got, state, os.path.exists(wait)
+
+    def test_rerun_resumes_a_parked_runner_instead_of_skipping_it(self):
+        r, calls, state, wait = self.rerun_case(step="needs_owner", alive=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, ["restart-runner S9-04"])
+        self.assertEqual(state["step"], "merged")
+        self.assertNotIn("step_before_owner", state)
+        self.assertNotIn("task_gate_red", state)
+        self.assertFalse(wait)
+
+    def test_rerun_skips_an_actively_running_lane(self):
+        r, calls, state, wait = self.rerun_case(step="merged", alive=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("lane S9-04 is running: it runs its gate itself", r.stdout)
+        self.assertEqual(calls, [])
+        self.assertEqual(state["step"], "merged")
+        self.assertFalse(wait)
+
+    def test_rerun_spawns_when_the_runner_is_dead(self):
+        r, calls, state, wait = self.rerun_case(step="merged", alive=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, ["lanes release S9-04", "lanes spawn S9-04 S9 auto"])
+        self.assertFalse(wait)
+
+    def test_rerun_failure_to_restart_lets_the_leader_wake(self):
+        r, calls, state, wait = self.rerun_case(step="needs_owner", alive=True, restart_rc=7)
+        self.assertEqual(r.returncode, 7, r.stderr)
+        self.assertEqual(calls, ["restart-runner S9-04"])
+        self.assertFalse(wait)
+
     def test_join_and_list(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
