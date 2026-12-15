@@ -317,6 +317,63 @@ describe('profile IPC', () => {
   });
 });
 
+describe('phone lookup IPC (S11-01b)', () => {
+  const PHONE = '+84912345678';
+  const request = {
+    type: 'lookup_request',
+    ...SCOPE,
+    requestId: REQ,
+    phone: PHONE,
+    generation: 3,
+    notAfter: NOW + 10_000,
+  };
+  const found = { ...SCOPE, phone: PHONE, status: 'found', uid: 'u1', globalId: null };
+  const result = {
+    type: 'lookup_result',
+    ...SCOPE,
+    requestId: REQ,
+    generation: 3,
+    result: found,
+  };
+
+  it('validates both directions, including the nested scope', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(result, SCOPE)).toEqual(result);
+    for (const bad of [{ phone: '123' }, { generation: 0 }, { notAfter: -1 }, { extra: 1 }]) {
+      expect(
+        ipcError(() => parseSupervisorMessage({ ...request, ...bad }, SCOPE), [PHONE]).code,
+      ).toBe('IPC_INVALID');
+    }
+    const foreign = { ...result, result: { ...found, channelAccountId: B } };
+    expect(ipcError(() => parseChildMessage(foreign, SCOPE), [PHONE]).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    expect(
+      ipcError(() => parseChildMessage({ ...result, result: { ...found, uid: '' } }, SCOPE)).code,
+    ).toBe('IPC_INVALID');
+    // SDK error text riding on a result is stripped, never forwarded.
+    const noisy = { ...result, result: { ...found, status: 'not_found', message: 'SECRET' } };
+    expect(JSON.stringify(parseChildMessage(noisy, SCOPE))).not.toContain('SECRET');
+  });
+
+  it.each([
+    ['another generation', { generation: 4 }],
+    ['another phone', { result: { ...found, phone: '+84912345679' } }],
+    ['another request id', { requestId: T }],
+  ])('leaves the request open for a reply with %s', async (_name, over) => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'lookup_result', generation: 3, phone: PHONE }, 10_000, REQ);
+    const forged = parseChildMessage({ ...result, ...over }, SCOPE);
+    if (forged.type !== 'lookup_result') throw new Error('expected lookup_result');
+    expect(ipcError(() => pending.settle(forged), [PHONE]).code).toBe('IPC_UNCORRELATED');
+    const real = parseChildMessage(result, SCOPE);
+    if (real.type !== 'lookup_result') throw new Error('expected lookup_result');
+    expect(pending.settle(real)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(result);
+    expect(ipcError(() => pending.settle(real), [PHONE]).code).toBe('IPC_UNCORRELATED');
+  });
+});
+
 describe('contacts IPC (S15-15c)', () => {
   const request = { type: 'contacts_sync', ...SCOPE, requestId: REQ };
   const snapshot = {

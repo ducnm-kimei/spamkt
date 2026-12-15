@@ -6,6 +6,7 @@ import { QrStore } from './qr-store.js';
 import { CommandSubscriber } from './commands.js';
 import { SendCommandServer } from './send-server.js';
 import { ProfileServer } from './profile-server.js';
+import { LookupServer } from './lookup-server.js';
 import { redisStatusStream, type StatusStream } from './status-stream.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -97,6 +98,7 @@ export function createSupervisor(
   let redis: Redis | undefined, qr: QrStore | undefined, commands: CommandSubscriber | undefined;
   let sendServer: SendCommandServer | undefined;
   let profileServer: ProfileServer | undefined;
+  let lookupServer: LookupServer | undefined;
   let statuses: StatusStream | undefined; // the supervisor's own statuses for the core (S2-21a)
   let running: string[] = []; // the last listing's running accounts, for a send server built later
   const contactSync = db
@@ -148,6 +150,10 @@ export function createSupervisor(
       contactSync?.onStopped(s);
       return o.onStopped?.(s);
     },
+    onInvalidated: (s) => {
+      lookupServer?.invalidate(s.channelAccountId);
+      o.onInvalidated?.(s);
+    },
     log,
   });
   if (!db) return supervisor; // env-account (dev) mode: no Redis command path, so no send server
@@ -176,6 +182,7 @@ export function createSupervisor(
         running = served.filter((a) => a.desiredState === 'running').map((a) => a.channelAccountId);
         sendServer?.setAccounts(running);
         profileServer?.setAccounts(running);
+        lookupServer?.setAccounts(running);
       } catch {
         log.warn(GATEWAY_LOG.reconcile, { code: 'ACCOUNTS_LIST_FAILED' });
         throw new Error('ACCOUNTS_LIST_FAILED');
@@ -210,14 +217,19 @@ export function createSupervisor(
       profileServer = new ProfileServer(redis, supervisor, log);
       profileServer.setAccounts(running);
       await profileServer.start();
+      lookupServer = new LookupServer(redis, supervisor, log);
+      lookupServer.setAccounts(running);
+      await lookupServer.start();
     } catch {
       log.warn(GATEWAY_LOG.reconcile, { code: 'COMMAND_FAILED' });
       await commands?.close();
       await sendServer?.close();
       await profileServer?.close();
+      await lookupServer?.close();
       commands = undefined;
       sendServer = undefined;
       profileServer = undefined;
+      lookupServer = undefined;
       qr = undefined;
       statuses = undefined;
       redis?.disconnect();
@@ -241,7 +253,7 @@ export function createSupervisor(
         await connecting;
         await commands?.close();
         await sendServer?.close(); // no new send reaches a child once the supervisor stops
-        await profileServer?.close();
+        await Promise.all([profileServer?.close(), lookupServer?.close()]);
         const result = await supervisor.stop();
         redis?.disconnect();
         await pending;

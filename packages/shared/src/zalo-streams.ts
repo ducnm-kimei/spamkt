@@ -6,7 +6,12 @@
 // S2-11 publishes commands through the outbox; QR readers check the account in withTenant
 // and compare the stored tenantId before serving the expiring Redis value.
 import { z } from 'zod';
-import { externalIdSchema, sendCommandSchema, utcTimestampSchema } from './messaging.ts';
+import {
+  externalIdSchema,
+  phoneLookupRequestSchema,
+  sendCommandSchema,
+  utcTimestampSchema,
+} from './messaging.ts';
 /** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
@@ -185,3 +190,23 @@ export const zaloProfileReplySchema = z.discriminatedUnion('status', [
 ]);
 export type ZaloProfileRequest = z.infer<typeof zaloProfileRequestSchema>;
 export type ZaloProfileReply = z.infer<typeof zaloProfileReplySchema>;
+
+// Phone lookups (S11-01): the profile transport. Keys carry ids only, never a phone. The reply is a
+// PhoneLookupResult (phoneLookupResultSchema); the core checks its whole tuple against its request.
+export const ZALO_LOOKUP_COMMAND_PREFIX = 'zalo:lookup:cmd:';
+export const zaloLookupCommandKey = (channelAccountId: string): string =>
+  ZALO_LOOKUP_COMMAND_PREFIX + accountId(channelAccountId);
+export const zaloLookupReplyKey = (channelAccountId: string, requestId: string): string =>
+  `zalo:lookup:reply:${accountId(channelAccountId)}:${accountId(requestId)}`;
+export const ZALO_LOOKUP_COMMAND_TTL_S = 30;
+export const ZALO_LOOKUP_REPLY_TTL_S = 120;
+/** The overall deadline of one request; a later `notAfter` is cut to it. */
+export const ZALO_LOOKUP_WAIT_MS = 10_000;
+export const ZALO_LOOKUP_MAX_COMMAND_BYTES = 1_024;
+export const zaloLookupRequestSchema = z.strictObject({
+  version: z.literal(1),
+  requestId: z.uuid(),
+  ...phoneLookupRequestSchema.shape,
+  notAfter: z.int().positive(),
+});
+export type ZaloLookupRequest = z.infer<typeof zaloLookupRequestSchema>;

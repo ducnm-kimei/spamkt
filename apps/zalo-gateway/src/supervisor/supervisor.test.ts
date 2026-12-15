@@ -169,6 +169,183 @@ const quotaRequest = (requestId: string, at: number, scope = A) => ({
   at,
 });
 
+describe('Supervisor lookup()', () => {
+  const PHONE = '+84912345678';
+  const request = { ...A, phone: PHONE };
+  const found = (uid = 'PRIVATE-UID') => ({ ...request, status: 'found', uid, globalId: null });
+  const connected = (child: FakeChild, scope = A) => status(child, scope, 'connected', 'probe');
+  const reply = (
+    child: FakeChild,
+    sent: { requestId: string; generation: number },
+    result: object = found(),
+    over: object = {},
+  ) =>
+    child.emit('message', {
+      type: 'lookup_result',
+      ...A,
+      requestId: sent.requestId,
+      generation: sent.generation,
+      result,
+      ...over,
+    });
+  const live = async () => {
+    const onInvalidated = vi.fn();
+    const s = setup({ onInvalidated });
+    const { a, b } = await started(s);
+    connected(a);
+    connected(b, B);
+    const session = s.supervisor.session(A.channelAccountId)!;
+    const ask = (notAfter = s.wall() + 10_000, generation = session.generation) =>
+      s.supervisor.lookup(request, generation, notAfter);
+    return { ...s, a, b, session, ask, onInvalidated };
+  };
+
+  it('has a session only while the account is connected, per account and tenant', async () => {
+    const s = setup();
+    const { a } = await started(s);
+    expect(s.supervisor.session(A.channelAccountId)).toBeNull();
+    await expect(s.supervisor.lookup(request, 1, s.wall() + 10_000)).resolves.toEqual({
+      ...request,
+      status: 'not_connected',
+    });
+    connected(a);
+    const first = s.supervisor.session(A.channelAccountId.toUpperCase())!;
+    expect(first.tenantId).toBe(TENANT);
+    connected(a); // a probe heartbeat keeps the session
+    expect(s.supervisor.session(A.channelAccountId)).toEqual(first);
+    expect(s.supervisor.session(B.channelAccountId)).toBeNull();
+    expect(a.of('lookup_request')).toEqual([]);
+  });
+
+  it('binds the request to the account child and takes its reply', async () => {
+    const s = await live();
+    const pending = s.ask();
+    const [sent] = s.a.of('lookup_request');
+    expect(sent).toMatchObject({ ...A, phone: PHONE, generation: s.session.generation });
+    expect(s.b.of('lookup_request')).toEqual([]);
+    reply(s.a, sent!);
+    await expect(pending).resolves.toEqual(found());
+    for (const secret of ['PRIVATE-UID', '+84']) expect(s.lines.join('')).not.toContain(secret);
+  });
+
+  it('ignores forged, mismatched, duplicate and late replies', async () => {
+    const s = await live();
+    let answered = 0;
+    const pending = s.ask().then((result) => (answered++, result));
+    const [sent] = s.a.of('lookup_request');
+    reply(s.a, { ...sent!, requestId: REQ_1 });
+    reply(s.a, { ...sent!, generation: sent!.generation + 1 });
+    reply(s.a, sent!, { ...found(), phone: '+84912345679' });
+    reply(s.a, sent!, { ...found(), status: 'found', uid: '' });
+    reply(s.b, sent!); // another account's child sends this otherwise valid reply
+    await flush();
+    expect(answered).toBe(0);
+    reply(s.a, sent!);
+    reply(s.a, sent!, found('second')); // duplicate
+    await expect(pending).resolves.toEqual(found());
+    expect(answered).toBe(1);
+    expect(s.logs().filter((l) => l.msg === GATEWAY_LOG.ipcRejected).length).toBeGreaterThan(3);
+  });
+
+  it('refuses an expired request and times out at notAfter, at most 10 s', async () => {
+    const s = await live();
+    await expect(s.ask(s.wall())).resolves.toMatchObject({ status: 'failed', reason: 'timeout' });
+    expect(s.a.of('lookup_request')).toEqual([]);
+    let done = false;
+    const pending = s.ask(s.wall() + 60_000).then((result) => ((done = true), result));
+    await s.advance(9_999);
+    expect(done).toBe(false);
+    await s.advance(1);
+    await expect(pending).resolves.toEqual({ ...request, status: 'failed', reason: 'timeout' });
+    reply(s.a, s.a.of('lookup_request')[0]!); // late: nothing left to settle
+  });
+
+  it('a post that never left answers not_connected', async () => {
+    const s = await live();
+    s.a.throwSend = true;
+    await expect(s.ask()).resolves.toEqual({ ...request, status: 'not_connected' });
+  });
+
+  it.each([
+    ['a disconnect', (s: Awaited<ReturnType<typeof live>>) => s.a.closeIpc()],
+    ['an exit', (s: Awaited<ReturnType<typeof live>>) => s.a.exit(1)],
+    [
+      'a session drop',
+      (s: Awaited<ReturnType<typeof live>>) => status(s.a, A, 'disconnected', 'closed'),
+    ],
+    [
+      'an identity change',
+      (s: Awaited<ReturnType<typeof live>>) => {
+        s.a.emit('message', { type: 'credentials', ...A, credentials: CREDS, ...IDENTITY });
+        const next = { ...IDENTITY, selfUid: 'another-self' };
+        s.a.emit('message', { type: 'credentials', ...A, credentials: CREDS, ...next });
+      },
+    ],
+    ['account removal', (s: Awaited<ReturnType<typeof live>>) => void s.supervisor.reconcile([])],
+    ['shutdown', (s: Awaited<ReturnType<typeof live>>) => void s.supervisor.stop()],
+  ])('retires the session and its pending lookup on %s', async (name, event) => {
+    const s = await live();
+    const other = s.supervisor.session(B.channelAccountId)!;
+    const otherPending = s.supervisor.lookup(
+      { ...B, phone: PHONE },
+      other.generation,
+      s.wall() + 10_000,
+    );
+    s.onInvalidated.mockClear();
+    const pending = s.ask();
+    const [sent] = s.a.of('lookup_request');
+    event(s);
+    await expect(pending).resolves.toEqual({ ...request, status: 'not_connected' });
+    expect(s.onInvalidated).toHaveBeenCalledWith(A);
+    expect(s.supervisor.session(A.channelAccountId)?.generation).not.toBe(s.session.generation);
+    await expect(s.ask()).resolves.toMatchObject({ status: 'not_connected' });
+    reply(s.a, sent!); // the retired child's answer goes nowhere
+    if (name !== 'account removal' && name !== 'shutdown') {
+      expect(s.supervisor.session(B.channelAccountId)).toEqual(other);
+      const [b] = s.b.of('lookup_request');
+      const result = { ...B, phone: PHONE, status: 'not_found' };
+      s.b.emit('message', {
+        type: 'lookup_result',
+        ...B,
+        requestId: b!.requestId,
+        generation: b!.generation,
+        result,
+      });
+      await expect(otherPending).resolves.toEqual(result);
+    }
+  });
+
+  it('a replacement child gets a new generation and never takes the old one', async () => {
+    const s = await live();
+    s.a.exit(1);
+    await s.advance(RESTART_BASE_MS);
+    const next = s.childOf(A.channelAccountId)[1]!;
+    connected(next);
+    const session = s.supervisor.session(A.channelAccountId)!;
+    expect(session.generation).toBeGreaterThan(s.session.generation);
+    await expect(s.ask()).resolves.toEqual({ ...request, status: 'not_connected' });
+    expect(next.of('lookup_request')).toEqual([]);
+  });
+
+  it('pending lookups leave the staff send capacity of the pending table', async () => {
+    const s = await live();
+    const pending = Array.from({ length: 4 }, () => s.ask());
+    void s.supervisor.send({
+      ...A,
+      externalMessageId: REQ_2,
+      origin: 'staff',
+      priority: 'manual',
+      threadType: 'user',
+      threadId: '123',
+      content: { type: 'text', text: 'Chào chị' },
+      quoteMsgId: null,
+    });
+    expect(s.a.of('send')).toHaveLength(1);
+    s.a.exit(1);
+    await Promise.all(pending);
+  });
+});
+
 describe('Supervisor profile()', () => {
   it('routes a profile to the current account child and clears its wait on reply', async () => {
     const s = setup(),

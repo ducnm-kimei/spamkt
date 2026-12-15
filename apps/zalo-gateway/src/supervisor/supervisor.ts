@@ -4,6 +4,8 @@
 // account only, 10 s doubling to 5 min, at most 10 crashes a rolling hour. Persisted: a takeover,
 // another terminal end, a scope fault, an exhausted budget; account_mismatch and config/key/state
 // faults stay in memory (the quota store does not accept account_mismatch).
+// session()/lookup() (S11-01b): a phone lookup is bound to one authenticated-session generation,
+// retired on stop, disconnect, child replacement and identity change.
 // view() and send() serve the dev server (S0-10i1; the core, j1): the last status and the current QR
 // (in memory only, cleared on scan/decline/expiry/connect/exit), sends to the current child only.
 // S2-21a: an end the account stream does not show yet (no streamed final status from the child: a
@@ -12,11 +14,14 @@
 // instant after every status seen for the account (the core keeps only a later `at`).
 import {
   sessionStatusSchema,
+  type PhoneLookupRequest,
+  type PhoneLookupResult,
   type SendCommand,
   type SendResult,
   type SessionState,
   type SessionStatus,
   type ZaloProfileReply,
+  ZALO_LOOKUP_WAIT_MS,
   ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
@@ -98,6 +103,8 @@ export interface SupervisorDeps {
   onLateResult?: (account: GatewayAccount, requestId: string, result: SendResult) => void;
   onConnected?: (scope: ipc.IpcScope) => unknown;
   onStopped?: (scope: ipc.IpcScope) => unknown;
+  /** The account's authenticated session was retired (synchronous: caches drop its data). */
+  onInvalidated?: (scope: ipc.IpcScope) => void;
 }
 
 /** Verdicts from low to high, whatever their order of arrival: the highest wins; none restarts. */
@@ -121,6 +128,7 @@ class Run {
   startedAt = 0; // monotonic
   readonly sends = new Set<string>(); // its open send requests: dropped (`unknown`) at its end
   readonly profiles = new Set<string>(); // profile/contact reads: dropped, no data kept, at its exit
+  readonly lookups = new Set<string>(); // phone lookups: dropped when the session is retired
 }
 class Slot {
   forceQr = false;
@@ -138,6 +146,8 @@ class Slot {
   streamed: SessionState | null = null; // the last state the account stream got, as far as known
   lastAt = 0; // epoch ms of the latest status seen or written: ours come strictly after it
   qr: Qr | null = null;
+  auth = 0; // the authenticated-session generation, unique across accounts and slots
+  selfUid: string | null = null; // the last login identity seen
   pending!: ipc.PendingRequests; // its own send requests: one stuck account never fills another's
   readonly inflight = new Map<string, Promise<SendResult>>(); // by requestId: a repeat joins it
   scope!: ipc.IpcScope;
@@ -155,6 +165,7 @@ export class Supervisor {
   readonly #wall: () => number;
   #reconciling = Promise.resolve();
   #listed = new Map<string, ListedAccount>();
+  #generation = 0;
   readonly #rescans = new Map<string, Promise<void>>();
   #stopping: Promise<{ timedOut: boolean }> | null = null;
 
@@ -268,6 +279,7 @@ export class Supervisor {
   }
   async #rest(slot: Slot): Promise<boolean> {
     slot.draining = true;
+    this.#invalidate(slot);
     slot.wake?.();
     this.#scheduler.clearTimeout(slot.timer);
     slot.timer = null;
@@ -403,6 +415,83 @@ export class Supervisor {
     }
   }
 
+  /** The account's live authenticated session, which a lookup and its cache bind to. */
+  session(accountId: string): { tenantId: string; generation: number } | null {
+    const slot = this.#slots.get(accountId.toLowerCase());
+    const run = slot?.run;
+    if (
+      !slot ||
+      !run ||
+      run.code !== undefined ||
+      run.verdict ||
+      slot.draining ||
+      this.#stopping ||
+      !run.child.connected ||
+      slot.session?.state !== 'connected'
+    )
+      return null;
+    return { tenantId: slot.account.tenantId.toLowerCase(), generation: slot.auth };
+  }
+
+  /**
+   * S11-01b: asks the current child, within `notAfter` and at most ZALO_LOOKUP_WAIT_MS; never
+   * rejects. A session retired before the answer gives `not_connected`, whatever the child says.
+   */
+  async lookup(
+    request: PhoneLookupRequest,
+    generation: number,
+    notAfter: number,
+  ): Promise<PhoneLookupResult> {
+    const gone: PhoneLookupResult = { ...request, status: 'not_connected' };
+    const failure = (reason: 'timeout' | 'provider_error'): PhoneLookupResult => ({
+      ...request,
+      status: 'failed',
+      reason,
+    });
+    const slot = this.#slots.get(request.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    const live = this.session(request.channelAccountId);
+    if (
+      !slot ||
+      !run ||
+      live?.generation !== generation ||
+      live.tenantId !== request.tenantId.toLowerCase()
+    )
+      return gone;
+    const now = this.#wall();
+    const left = Math.min(notAfter - now, ZALO_LOOKUP_WAIT_MS);
+    if (left <= 0) return failure('timeout');
+    let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
+    try {
+      const { phone } = request;
+      wait = slot.pending.wait({ type: 'lookup_result', generation, phone }, left);
+      const id = wait.id;
+      const raw = { type: 'lookup_request', ...slot.scope, requestId: id, phone, generation };
+      const message = ipc.parseSupervisorMessage({ ...raw, notAfter: now + left }, slot.scope);
+      run.lookups.add(id);
+      try {
+        run.child.send(message, (error) => void (error && slot.pending.drop(id)));
+      } catch {
+        slot.pending.forget(id);
+      }
+      const reply = await wait.reply;
+      if (slot.auth !== generation || reply.type !== 'lookup_result') return gone;
+      // The reply's scope is the child's own (checked); echo the caller's binding.
+      const { tenantId, channelAccountId } = request;
+      return { ...reply.result, tenantId, channelAccountId, phone };
+    } catch (err) {
+      const code = err instanceof ipc.IpcError ? err.code : null;
+      if (slot.auth !== generation || code === 'IPC_DROPPED') return gone;
+      if (code === 'IPC_TOO_MANY_PENDING') return { ...request, status: 'rate_limited' };
+      return failure(code === 'IPC_TIMEOUT' ? 'timeout' : 'provider_error');
+    } finally {
+      if (wait) {
+        slot.pending.forget(wait.id);
+        run.lookups.delete(wait.id);
+      }
+    }
+  }
+
   async contacts(scope: ipc.IpcScope): Promise<ipc.ContactsResult> {
     const slot = this.#slots.get(scope.channelAccountId.toLowerCase());
     const run = slot?.run;
@@ -495,6 +584,7 @@ export class Supervisor {
   stop(): Promise<{ timedOut: boolean }> {
     return (this.#stopping ??= (async () => {
       const slots = [...this.#slots.values()];
+      for (const slot of slots) this.#invalidate(slot);
       for (const slot of slots) this.#clearQr(slot);
       const exits = slots.map((slot) => {
         this.#scheduler.clearTimeout(slot.timer);
@@ -568,6 +658,7 @@ export class Supervisor {
     const run = Object.assign(new Run(), { child, gen: ++slot.gen, startedAt: this.#now() });
     slot.run = run;
     slot.state = 'running';
+    this.#invalidate(slot);
     child.on('message', (raw: unknown) => this.#onMessage(slot, run, raw));
     child.on('exit', (code: number | null) => this.#onExit(slot, run, code));
     child.on('disconnect', () => this.#onDisconnect(slot, run));
@@ -596,6 +687,7 @@ export class Supervisor {
     }
     if (m.type === 'quota_request') return this.#queue(slot, () => this.#reserve(slot, run, m));
     if (m.type === 'credentials') {
+      if (this.#identityChanged(slot, m.selfUid)) this.#invalidate(slot);
       return this.#queue(
         slot,
         async () => {
@@ -646,6 +738,7 @@ export class Supervisor {
     if (
       m.type === 'send_result' ||
       m.type === 'profile_result' ||
+      m.type === 'lookup_result' ||
       m.type === 'contacts_result' ||
       m.type === 'group_history_result'
     ) {
@@ -664,7 +757,11 @@ export class Supervisor {
     // replaced what the stream showed, so the next end is written again (the core dedups it).
     slot.streamed = m.streamed ? state : null;
     const was = slot.session?.state;
-    if (!gone) slot.session = { state, reason }; // a gone child's status: its verdict only
+    if (!gone) {
+      slot.session = { state, reason }; // a gone child's status: its verdict only
+      const changed = this.#identityChanged(slot, m.status.selfUid);
+      if (changed || (state === 'connected') !== (was === 'connected')) this.#invalidate(slot);
+    }
     if (state === 'connected') this.#clearQr(slot);
     // Probe heartbeats repeat `connected`: only a transition to it is a (re)connection.
     if (state === 'connected' && was !== 'connected' && !gone && !slot.draining && !this.#stopping)
@@ -672,6 +769,25 @@ export class Supervisor {
     if (reason) run.reasons.add(reason);
     if (reason === 'account_mismatch') this.#raise(slot, run, 'account_mismatch');
     if (state === 'taken_over') this.#raise(slot, run, 'taken_over');
+  }
+
+  /** Records the login identity; true when it replaced a different one. */
+  #identityChanged(slot: Slot, selfUid: string | null | undefined): boolean {
+    if (!selfUid) return false;
+    const changed = slot.selfUid !== null && slot.selfUid !== selfUid;
+    slot.selfUid = selfUid;
+    return changed;
+  }
+
+  /** Retires the authenticated session: its pending lookups fail and its cached ones are dropped. */
+  #invalidate(slot: Slot): void {
+    slot.auth = ++this.#generation;
+    for (const id of slot.run?.lookups ?? []) slot.pending.drop(id);
+    try {
+      this.#d.onInvalidated?.({ ...slot.scope });
+    } catch {
+      slot.log.warn(GATEWAY_LOG.sessionError, { code: 'LOOKUP_HOOK_FAILED' });
+    }
   }
 
   #hook(slot: Slot, name: 'onConnected' | 'onStopped'): void {
@@ -719,6 +835,7 @@ export class Supervisor {
   /** Usually right before a normal `exit`: no warning; SIGKILL only if no exit ever follows. */
   #onDisconnect(slot: Slot, run: Run): void {
     run.ipcClosed = true;
+    if (slot.run === run) this.#invalidate(slot);
     for (const id of run.profiles) slot.pending.drop(id);
     if (run.code !== undefined) return this.#finish(slot, run);
     run.timer ??= this.#scheduler.setTimeout(() => this.#signal(run, 'SIGKILL'), STOP_KILL_MS);
@@ -727,6 +844,7 @@ export class Supervisor {
   #onExit(slot: Slot, run: Run, code: number | null): void {
     if (run.code !== undefined) return;
     run.code = code;
+    if (slot.run === run) this.#invalidate(slot);
     for (const id of run.profiles) slot.pending.drop(id);
     if (run.timer !== null) this.#scheduler.clearTimeout(run.timer);
     run.timer = null;
@@ -762,7 +880,9 @@ export class Supervisor {
 
   /** Raises `run`'s verdict; raised after its end, it still applies (restart cancelled, persisted). */
   #raise(slot: Slot, run: Run, v: Verdict): void {
-    if (!raise(run, v) || !run.finished) return;
+    if (!raise(run, v)) return;
+    if (slot.run === run) this.#invalidate(slot); // before the child is retired
+    if (!run.finished) return;
     this.#scheduler.clearTimeout(slot.timer); // a pending restart is cancelled
     slot.timer = null;
     this.#ended(slot, kindOf(v), `LATE_${v.toUpperCase()}`, markOf(v), true, v);
