@@ -2,11 +2,14 @@
 // One attachment of a message (S2-17c; brainstorm D10; US-INB-03). Only the `url`/`thumbnailUrl`
 // the API signed (≤ 5 minutes, never a Zalo CDN link) is used; no URL is ever built here. A file not
 // stored yet keeps its box; a failed one, or a signed link that expired (the element's onError),
-// offers a reload of the page that holds it.
+// offers a reload of the page that holds it. A stored image opens a full-size preview dialog when
+// clicked (the bubble keeps a bounded thumbnail).
 import type { InboxAttachment } from '@spamkt/shared';
 import { useState } from 'react';
 import { useFormatter, useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
+import { Dialog } from '@/components/ui/dialog';
+import { cn } from '@/lib/utils';
 
 const MAX_WIDTH = 240;
 const MB = 1024 * 1024;
@@ -19,6 +22,7 @@ export function AttachmentView({
   const t = useTranslations('inbox.attachment');
   const format = useFormatter();
   const [broken, setBroken] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const { kind, status, url, width, height } = attachment;
   const visual = kind === 'photo' || kind === 'sticker' || kind === 'video';
   const maxWidth = sticker ? 128 : MAX_WIDTH;
@@ -62,15 +66,45 @@ export function AttachmentView({
   if (kind === 'photo' || kind === 'sticker') {
     const bare = sticker || kind === 'sticker';
     return (
-      <img
-        loading="lazy"
-        alt={t(bare ? 'sticker' : 'photo')}
-        src={attachment.thumbnailUrl ?? url}
-        width={box?.width}
-        style={box}
-        onError={onError}
-        className={bare ? 'block h-auto max-w-32' : 'block h-auto max-w-60 rounded-md'}
-      />
+      <>
+        <button
+          type="button"
+          aria-label={t('viewPhoto')}
+          onClick={() => setPreviewOpen(true)}
+          className={cn(
+            'block cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
+            bare ? 'rounded-none' : 'rounded-md',
+          )}
+        >
+          <img
+            loading="lazy"
+            alt={t(bare ? 'sticker' : 'photo')}
+            src={attachment.thumbnailUrl ?? url}
+            width={box?.width}
+            style={box}
+            onError={onError}
+            className={bare ? 'block h-auto max-w-32' : 'block h-auto max-w-60 rounded-md'}
+          />
+        </button>
+        {previewOpen ? (
+          <Dialog
+            open
+            onOpenChange={setPreviewOpen}
+            title={t('previewTitle')}
+            className="max-w-3xl"
+          >
+            <img
+              src={url}
+              alt={t(bare ? 'sticker' : 'photo')}
+              onError={() => {
+                setPreviewOpen(false);
+                setBroken(true);
+              }}
+              className="mx-auto max-h-[75vh] w-auto max-w-full rounded-md object-contain"
+            />
+          </Dialog>
+        ) : null}
+      </>
     );
   }
   if (kind === 'video') {
