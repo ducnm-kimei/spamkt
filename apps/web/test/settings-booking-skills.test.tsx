@@ -4,6 +4,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BookingSettingsPage } from '../components/settings/booking/booking-settings-page';
 import type { components } from '../lib/api/schema';
 import {
+  EMPTY_SKILLS_FILTER,
+  isSkillsFilterActive,
+  matchesStaff,
+  splitMatches,
+  type SkillsFilter,
+} from '../lib/booking/skills';
+import {
   json,
   managerMe,
   mockApi,
@@ -310,4 +317,205 @@ describe('nextSkillDraft', () => {
       expect(draft.serviceIds).toEqual([uid(40), uid(41), uid(40)]);
     },
   );
+});
+
+describe('staff skills filtering helpers', () => {
+  const activeServices = services.map((s) => s.service);
+  const filterWith = (patch: Partial<SkillsFilter>): SkillsFilter => ({
+    ...EMPTY_SKILLS_FILTER,
+    ...patch,
+  });
+  const names = (items: Staff[], filter: SkillsFilter) =>
+    items.filter((p) => matchesStaff(p, activeServices, filter)).map((p) => p.displayName);
+  const inactive: Staff = {
+    ...staff[1]!,
+    userId: uid(53),
+    displayName: 'Nhân viên Bốn',
+    status: 'inactive',
+  };
+
+  it('matches display names case-insensitively and treats empty or whitespace as all', () => {
+    expect(names(staff, filterWith({ query: 'nhân viên một' }))).toEqual(['Nhân viên Một']);
+    expect(names(staff, filterWith({ query: 'NHÂN VIÊN HAI' }))).toEqual(['Nhân viên Hai']);
+    expect(names(staff, filterWith({ query: '' }))).toEqual(staff.map((p) => p.displayName));
+    expect(names(staff, filterWith({ query: '   ' }))).toEqual(staff.map((p) => p.displayName));
+  });
+
+  it('matches assigned service names and never unassigned services', () => {
+    expect(names(staff, filterWith({ query: 'Dịch vụ 2' }))).toEqual(['Nhân viên Một']);
+    expect(names(staff, filterWith({ query: 'dịch vụ 1' }))).toEqual([
+      'Nhân viên Một',
+      'Nhân viên Hai',
+    ]);
+  });
+
+  it('filters by missing or active status, treating null as active', () => {
+    const items = [...staff, inactive];
+    expect(names(items, filterWith({ status: 'missing' }))).toEqual(['Nhân viên Ba']);
+    expect(names(items, filterWith({ status: 'active' }))).toEqual([
+      'Nhân viên Một',
+      'Nhân viên Hai',
+      'Nhân viên Ba',
+    ]);
+  });
+
+  it('filters by doctor flag and combines filters with AND', () => {
+    expect(names(staff, filterWith({ doctor: 'doctor' }))).toEqual(['Nhân viên Một']);
+    expect(names(staff, filterWith({ doctor: 'nonDoctor' }))).toEqual([
+      'Nhân viên Hai',
+      'Nhân viên Ba',
+    ]);
+    expect(
+      names(
+        [...staff, inactive],
+        filterWith({ query: 'Dịch vụ 1', status: 'active', doctor: 'nonDoctor' }),
+      ),
+    ).toEqual(['Nhân viên Hai']);
+  });
+
+  it('reports whether any filter is active', () => {
+    expect(isSkillsFilterActive(EMPTY_SKILLS_FILTER)).toBe(false);
+    expect(isSkillsFilterActive(filterWith({ query: '   ' }))).toBe(false);
+    expect(isSkillsFilterActive(filterWith({ query: 'Hai' }))).toBe(true);
+    expect(isSkillsFilterActive(filterWith({ status: 'missing' }))).toBe(true);
+    expect(isSkillsFilterActive(filterWith({ doctor: 'doctor' }))).toBe(true);
+  });
+});
+
+describe('splitMatches', () => {
+  it('splits non-overlapping matches from the original text and joins back to the input', () => {
+    const pieces = splitMatches('Dịch vụ 1', 'vụ');
+    expect(pieces).toEqual([
+      { text: 'Dịch ', match: false },
+      { text: 'vụ', match: true },
+      { text: ' 1', match: false },
+    ]);
+    expect(pieces.map((piece) => piece.text).join('')).toBe('Dịch vụ 1');
+    expect(pieces.filter((piece) => piece.match)).toHaveLength(1);
+    expect(splitMatches('Dịch vụ 1', 'VỤ')).toEqual(pieces);
+  });
+
+  it('returns one non-match piece for an empty query or an unmatched unaccented query', () => {
+    expect(splitMatches('Dịch vụ 1', '')).toEqual([{ text: 'Dịch vụ 1', match: false }]);
+    expect(splitMatches('Dịch vụ 1', '   ')).toEqual([{ text: 'Dịch vụ 1', match: false }]);
+    expect(splitMatches('Dịch vụ 1', 'dich vu')).toEqual([{ text: 'Dịch vụ 1', match: false }]);
+  });
+});
+
+describe('staff skills grid and filters', () => {
+  const panel = () => screen.findByRole('region', { name: 'Ai làm được dịch vụ nào' });
+  const searchbox = (region: HTMLElement) =>
+    within(region).getByRole<HTMLInputElement>('searchbox', {
+      name: 'Tìm nhân viên hoặc dịch vụ',
+    });
+
+  it('filters staff by search text and announces the visible count', async () => {
+    setup();
+    const region = await panel();
+    fireEvent.change(searchbox(region), { target: { value: 'Hai' } });
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(region).getAllByRole('heading', { level: 3 })).toHaveLength(1);
+    expect(within(region).getByRole('heading', { name: 'Nhân viên Hai', level: 3 })).toBeTruthy();
+    expect(within(region).getByRole('status').textContent).toBe('1 nhân viên');
+  });
+
+  it('filters by service name while keeping heading and checkbox names intact', async () => {
+    setup();
+    const region = await panel();
+    fireEvent.change(searchbox(region), { target: { value: 'Dịch vụ 2' } });
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1);
+    const card = within(region)
+      .getByRole('heading', { name: 'Nhân viên Một', level: 3 })
+      .closest('li')!;
+    expect(within(card).getByText('Dịch vụ 2', { selector: 'mark' })).toBeTruthy();
+    expect(within(card).getByRole('heading', { name: 'Nhân viên Một', level: 3 })).toBeTruthy();
+    expect(within(card).getByRole('checkbox', { name: 'Dịch vụ 2' })).toBeTruthy();
+  });
+
+  it('filters by missing and active status', async () => {
+    setup();
+    const region = await panel();
+    const status = within(region).getByLabelText('Trạng thái');
+    fireEvent.change(status, { target: { value: 'missing' } });
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(region).getByRole('heading', { name: 'Nhân viên Ba', level: 3 })).toBeTruthy();
+    fireEvent.change(status, { target: { value: 'active' } });
+    expect(within(region).getAllByRole('listitem')).toHaveLength(3);
+  });
+
+  it('filters by doctor flag', async () => {
+    setup();
+    const region = await panel();
+    fireEvent.change(within(region).getByLabelText('Lọc theo bác sỹ'), {
+      target: { value: 'doctor' },
+    });
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(region).getByRole('heading', { name: 'Nhân viên Một', level: 3 })).toBeTruthy();
+  });
+
+  it('shows a no-match empty state and clears filters with focus on the search box', async () => {
+    setup();
+    const region = await panel();
+    expect(within(region).queryByRole('button', { name: 'Xóa bộ lọc' })).toBeNull();
+    const search = searchbox(region);
+    fireEvent.change(search, { target: { value: 'zzz' } });
+    expect(within(region).queryAllByRole('listitem')).toHaveLength(0);
+    expect(
+      within(region).getByRole('heading', { name: 'Không có nhân viên phù hợp', level: 3 }),
+    ).toBeTruthy();
+    expect(within(region).getByRole('status').textContent).toBe('0 nhân viên');
+    fireEvent.click(within(region).getByRole('button', { name: 'Xóa bộ lọc' }));
+    expect(within(region).getAllByRole('listitem')).toHaveLength(3);
+    expect(search.value).toBe('');
+    expect(document.activeElement).toBe(search);
+    expect(within(region).queryByRole('button', { name: 'Xóa bộ lọc' })).toBeNull();
+  });
+
+  it('keeps a hidden draft while filtered and saves it after clearing', async () => {
+    const calls = setup();
+    const hai = await row(staff[1]!.displayName);
+    fireEvent.click(hai.getByRole('checkbox', { name: 'Bác sỹ' }));
+    expect(hai.getByRole<HTMLInputElement>('checkbox', { name: 'Bác sỹ' }).checked).toBe(true);
+    const region = await panel();
+    fireEvent.change(searchbox(region), { target: { value: 'Một' } });
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1);
+    fireEvent.click(within(region).getByRole('button', { name: 'Xóa bộ lọc' }));
+    const haiAgain = await row(staff[1]!.displayName);
+    expect(haiAgain.getByRole<HTMLInputElement>('checkbox', { name: 'Bác sỹ' }).checked).toBe(true);
+    await save(haiAgain, calls);
+    expect(puts(calls)).toHaveLength(1);
+    expect(puts(calls)[0]?.body).toMatchObject({ isDoctor: true });
+  });
+
+  it('shows skill counts and status badges outside the heading', async () => {
+    setup();
+    const one = await row(staff[0]!.displayName);
+    expect(one.getByText('2/2 dịch vụ')).toBeTruthy();
+    const oneHeading = one.getByRole('heading', { name: 'Nhân viên Một', level: 3 });
+    const doctorBadge = one.getByText('Bác sỹ', { selector: 'span' });
+    expect(oneHeading.contains(doctorBadge)).toBe(false);
+    fireEvent.click(one.getByRole('checkbox', { name: 'Dịch vụ 1' }));
+    expect(one.getByText('1/2 dịch vụ')).toBeTruthy();
+    const three = await row(staff[2]!.displayName);
+    const threeHeading = three.getByRole('heading', { name: 'Nhân viên Ba', level: 3 });
+    const activeBadge = three.getByText('Đang hoạt động', { selector: 'span' });
+    expect(threeHeading.contains(activeBadge)).toBe(false);
+  });
+
+  it('filters locally without refetching and saves one PUT for the filtered staff', async () => {
+    const calls = setup();
+    await row(staff[1]!.displayName);
+    const gets = () => calls.filter((c) => c.method === 'GET' && c.path === path()).length;
+    const before = gets();
+    const region = await panel();
+    fireEvent.change(searchbox(region), { target: { value: 'Hai' } });
+    expect(gets()).toBe(before);
+    await save(await row(staff[1]!.displayName), calls);
+    expect(puts(calls)).toHaveLength(1);
+    expect(puts(calls)[0]?.body).toEqual({
+      isDoctor: false,
+      status: 'active',
+      serviceIds: [uid(40)],
+    });
+  });
 });

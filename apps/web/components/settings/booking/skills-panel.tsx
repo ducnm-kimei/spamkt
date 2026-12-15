@@ -1,9 +1,10 @@
 'use client';
 
 import { staffSkillsPutSchema } from '@spamkt/shared';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -15,13 +16,17 @@ import type { components } from '@/lib/api/schema';
 import { bookingErrorKey } from '@/lib/booking/access';
 import { useBranchServices } from '@/lib/booking/branch-services';
 import {
+  EMPTY_SKILLS_FILTER,
+  matchesStaff,
   nextSkillDraft,
   usePutStaffSkills,
   useStaffSkills,
   type SkillDraft,
+  type SkillsFilter,
+  type Staff,
 } from '@/lib/booking/skills';
+import { HighlightedText, SkillsFilterBar } from './skills-filter';
 
-type Staff = components['schemas']['StaffSkillsEntryDto'];
 type Service = components['schemas']['BookingServiceDto'];
 
 export function SkillsPanel({
@@ -33,6 +38,11 @@ export function SkillsPanel({
   const staff = useStaffSkills(branchId);
   const services = useBranchServices(branchId);
   const [revision, setRevision] = useState(0);
+  const [filter, setFilter] = useState<SkillsFilter>(EMPTY_SKILLS_FILTER);
+  const activeServices = useMemo(
+    () => (services.data ?? []).map((s) => s.service).filter((s) => s.status === 'active'),
+    [services.data],
+  );
   const reload = async () => {
     const results = await Promise.all([staff.refetch(), services.refetch()]);
     if (results.every((result) => result.isSuccess)) setRevision((n) => n + 1);
@@ -65,26 +75,67 @@ export function SkillsPanel({
         ) : staff.data.length === 0 ? (
           <p className="py-6 text-sm text-ink-muted">{t('empty')}</p>
         ) : (
-          <ul className="flex min-w-0 flex-col gap-3">
-            {staff.data.map((person) => (
-              <li
-                key={`${revision}-${person.userId}`}
-                className="min-w-0 rounded-control border border-line p-3"
-              >
-                <SkillForm
-                  branchId={branchId}
-                  person={person}
-                  services={services.data
-                    .map((s) => s.service)
-                    .filter((s) => s.status === 'active')}
-                  reload={reload}
-                />
-              </li>
-            ))}
-          </ul>
+          <StaffGrid
+            branchId={branchId}
+            staff={staff.data}
+            services={activeServices}
+            filter={filter}
+            onFilterChange={setFilter}
+            revision={revision}
+            reload={reload}
+          />
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function StaffGrid({
+  branchId,
+  staff,
+  services,
+  filter,
+  onFilterChange,
+  revision,
+  reload,
+}: Readonly<{
+  branchId: string;
+  staff: Staff[];
+  services: Service[];
+  filter: SkillsFilter;
+  onFilterChange: (filter: SkillsFilter) => void;
+  revision: number;
+  reload: () => Promise<void>;
+}>) {
+  const t = useTranslations('settings.booking.skills');
+  const shown = new Set(
+    staff.filter((person) => matchesStaff(person, services, filter)).map((person) => person.userId),
+  );
+  const query = filter.query.trim();
+  return (
+    <>
+      <SkillsFilterBar filter={filter} onChange={onFilterChange} count={shown.size} />
+      <ul className="grid min-w-0 grid-cols-1 items-start gap-3 lg:grid-cols-2">
+        {staff.map((person) => (
+          <li
+            key={`${revision}-${person.userId}`}
+            hidden={!shown.has(person.userId)}
+            className="@container min-w-0 rounded-control border border-line p-3"
+          >
+            <SkillForm
+              branchId={branchId}
+              person={person}
+              services={services}
+              query={query}
+              reload={reload}
+            />
+          </li>
+        ))}
+      </ul>
+      {shown.size === 0 ? (
+        <EmptyState as="h3" title={t('noMatch.title')} description={t('noMatch.description')} />
+      ) : null}
+    </>
   );
 }
 
@@ -92,11 +143,13 @@ function SkillForm({
   branchId,
   person,
   services,
+  query,
   reload,
 }: Readonly<{
   branchId: string;
   person: Staff;
   services: Service[];
+  query: string;
   reload: () => Promise<void>;
 }>) {
   const t = useTranslations('settings.booking.skills');
@@ -147,6 +200,7 @@ function SkillForm({
     'aria-invalid': invalid,
     'aria-describedby': invalid ? `${id}-error` : undefined,
   };
+  const selected = services.filter((s) => draft.serviceIds.includes(s.id)).length;
   return (
     <form
       ref={form}
@@ -156,9 +210,20 @@ function SkillForm({
       onSubmit={(event) => void submit(event)}
     >
       <fieldset disabled={mutation.isPending} className="flex min-w-0 flex-col gap-3">
-        <h3 id={`${id}-name`} className="min-w-0 font-medium break-words">
-          {person.displayName}
-        </h3>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 id={`${id}-name`} className="min-w-0 font-medium break-words">
+            <HighlightedText text={person.displayName} query={query} />
+          </h3>
+          {draft.isDoctor ? <Badge tone="brand">{t('doctor')}</Badge> : null}
+          <Badge tone={draft.status === 'active' ? 'success' : 'neutral'}>
+            {t(draft.status === 'active' ? 'statusActive' : 'statusInactive')}
+          </Badge>
+          {services.length > 0 ? (
+            <span className="text-sm text-ink-muted">
+              {t('serviceCount', { selected, total: services.length })}
+            </span>
+          ) : null}
+        </div>
         <div className="flex flex-wrap items-center gap-3">
           <label htmlFor={`${id}-doctor`} className="flex min-h-11 items-center gap-2">
             <input
@@ -192,51 +257,55 @@ function SkillForm({
           {services.length === 0 ? (
             <EmptyState as="h4" title={t('services')} description={booking('services.empty')} />
           ) : null}
-          {services.map((service) => {
-            const disabled = service.requiresDoctor && !draft.isDoctor;
-            const controlId = `${id}-${service.id}`;
-            return (
-              <div key={service.id} className="flex min-w-0 flex-wrap items-center gap-x-3">
-                <label
-                  htmlFor={controlId}
-                  className="flex min-h-11 min-w-0 items-center gap-2 break-words"
-                >
-                  <input
-                    id={controlId}
-                    type="checkbox"
-                    className="size-5 shrink-0 accent-brand"
-                    checked={draft.serviceIds.includes(service.id)}
-                    disabled={disabled}
-                    {...invalidProps}
-                    aria-describedby={
-                      disabled ? `${controlId}-hint` : invalidProps['aria-describedby']
-                    }
-                    onChange={(event) =>
-                      update({
-                        serviceIds: event.target.checked
-                          ? [...draft.serviceIds, service.id]
-                          : draft.serviceIds.filter((s) => s !== service.id),
-                      })
-                    }
-                  />
-                  {service.name}
-                </label>
-                {disabled ? (
-                  <span id={`${controlId}-hint`} className="text-sm text-ink-muted">
-                    {t('doctorOnly')}
-                  </span>
-                ) : null}
-              </div>
-            );
-          })}
+          <div className="grid min-w-0 grid-cols-1 gap-x-3 @sm:grid-cols-2">
+            {services.map((service) => {
+              const disabled = service.requiresDoctor && !draft.isDoctor;
+              const controlId = `${id}-${service.id}`;
+              return (
+                <div key={service.id} className="flex min-w-0 flex-wrap items-center gap-x-3">
+                  <label
+                    htmlFor={controlId}
+                    className="flex min-h-11 min-w-0 items-center gap-2 break-words"
+                  >
+                    <input
+                      id={controlId}
+                      type="checkbox"
+                      className="size-5 shrink-0 accent-brand"
+                      checked={draft.serviceIds.includes(service.id)}
+                      disabled={disabled}
+                      {...invalidProps}
+                      aria-describedby={
+                        disabled ? `${controlId}-hint` : invalidProps['aria-describedby']
+                      }
+                      onChange={(event) =>
+                        update({
+                          serviceIds: event.target.checked
+                            ? [...draft.serviceIds, service.id]
+                            : draft.serviceIds.filter((s) => s !== service.id),
+                        })
+                      }
+                    />
+                    <HighlightedText text={service.name} query={query} />
+                  </label>
+                  {disabled ? (
+                    <span id={`${controlId}-hint`} className="text-sm text-ink-muted">
+                      {t('doctorOnly')}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         </fieldset>
-        <Button
-          type="submit"
-          className="self-start"
-          aria-describedby={invalid || errorKey ? `${id}-error` : undefined}
-        >
-          {t('save')}
-        </Button>
+        <div className="sticky bottom-(--app-bottom-offset) z-10 -mx-3 -mb-3 border-t border-line bg-surface-raised px-3 py-2">
+          <Button
+            type="submit"
+            className="self-start"
+            aria-describedby={invalid || errorKey ? `${id}-error` : undefined}
+          >
+            {t('save')}
+          </Button>
+        </div>
       </fieldset>
       {invalid || errorKey ? (
         <Notice tone="danger" live>
