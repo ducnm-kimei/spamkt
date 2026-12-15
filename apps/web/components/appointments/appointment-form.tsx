@@ -1,5 +1,6 @@
 'use client';
 
+import type { OverlapOverrideReasonCode } from '@spamkt/shared';
 import { LoaderCircle } from 'lucide-react';
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
@@ -14,6 +15,7 @@ import {
   buildUpdateBody,
   canConfirmNow,
   formErrorKey,
+  withOverride,
 } from '@/lib/appointments/form';
 import { localDate } from '@/lib/appointments/model';
 import {
@@ -26,6 +28,7 @@ import {
 } from '@/lib/appointments/queries';
 import { can, type Me } from '@/lib/auth/use-me';
 import { CustomerPicker } from './customer-picker';
+import { OverlapOverrideDialog } from './overlap-override-dialog';
 
 const hour = new Intl.DateTimeFormat('vi-VN', {
   timeZone: 'Asia/Ho_Chi_Minh',
@@ -84,6 +87,7 @@ export function AppointmentForm({
   const [latest, setLatest] = useState<AppointmentDetail>();
   const [reloading, setReloading] = useState(false);
   const [reloadFailed, setReloadFailed] = useState(false);
+  const [asking, setAsking] = useState(false);
 
   const createScope = me.permissions['appointment.create'];
   const approveScope = me.permissions['appointment.approve'];
@@ -157,6 +161,14 @@ export function AppointmentForm({
   };
   const update = original ? buildUpdateBody(fields, original) : null;
   const moving = Boolean(update?.startsAt || update?.performerUserId || update?.resourceId);
+  const overlapAllowed = grid.data?.overlapOverrideAllowed === true;
+  const overlapSlot =
+    overlapAllowed &&
+    Boolean(selectedSlot) &&
+    !selectedSlot?.free &&
+    !grid.isFetching &&
+    !grid.isError;
+  const needsOverride = overlapSlot && (!original || moving);
   const pending = save.isPending || reloading;
   const resourceValid =
     !resourceKind ||
@@ -170,13 +182,14 @@ export function AppointmentForm({
     error !== 'versionConflict' &&
     (original
       ? (!canSchedule || Boolean(startsAt)) &&
-        (!moving || (canSchedule && slotReady && services.isSuccess && resourceValid))
+        (!moving ||
+          (canSchedule && (slotReady || overlapSlot) && services.isSuccess && resourceValid))
       : Boolean(
           can(me, 'customer.view') &&
           customer &&
           branchId &&
           selectedService?.enabled &&
-          slotReady &&
+          (slotReady || overlapSlot) &&
           (!confirming || (canConfirmNow(fields, Boolean(resourceKind)) && resourceValid)),
         ));
 
@@ -214,24 +227,21 @@ export function AppointmentForm({
     setLatest(undefined);
     setError(null);
   };
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!ready) return;
-    if (update && Object.keys(update).length === 1) {
-      onClose();
-      return;
-    }
+  const send = async (override?: OverlapOverrideReasonCode) => {
     setError(null);
     try {
       await save.mutateAsync(
         original && update
-          ? { id: original.id, body: update }
+          ? { id: original.id, body: withOverride(update, override) }
           : {
               key,
-              body: buildCreateBody(
-                { ...fields, resourceId: confirming ? resourceId : '' },
-                showConfirm,
-                checked,
+              body: withOverride(
+                buildCreateBody(
+                  { ...fields, resourceId: confirming ? resourceId : '' },
+                  showConfirm,
+                  checked,
+                ),
+                override,
               ),
             },
       );
@@ -246,6 +256,19 @@ export function AppointmentForm({
       }
       if (code === 'versionConflict' && original) await loadLatest(original.id);
     }
+  };
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!ready) return;
+    if (update && Object.keys(update).length === 1) {
+      onClose();
+      return;
+    }
+    if (needsOverride) {
+      setAsking(true);
+      return;
+    }
+    await send();
   };
   const loadError = (retry: () => void) => (
     <Notice tone="danger" live>
@@ -263,291 +286,320 @@ export function AppointmentForm({
     ) : null;
 
   return (
-    <Dialog
-      open
-      title={t(original ? 'editTitle' : 'createTitle')}
-      onOpenChange={(open) => !open && close()}
-      className="max-w-xl"
-      dismissOnBackdrop={false}
-      footer={
-        <>
-          <Button variant="outline" disabled={pending} onClick={close}>
-            {detail('cancel')}
-          </Button>
-          <Button type="submit" form={formId} disabled={!ready}>
-            {pending ? (
-              <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" />
-            ) : null}
-            {t(original || showConfirm ? 'save' : 'sendPending')}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id={formId}
-        onSubmit={(event) => void submit(event)}
-        aria-busy={pending}
-        className="grid gap-3"
+    <>
+      <Dialog
+        open
+        title={t(original ? 'editTitle' : 'createTitle')}
+        onOpenChange={(open) => !open && close()}
+        className="max-w-xl"
+        dismissOnBackdrop={false}
+        footer={
+          <>
+            <Button variant="outline" disabled={pending} onClick={close}>
+              {detail('cancel')}
+            </Button>
+            <Button type="submit" form={formId} disabled={!ready}>
+              {pending ? (
+                <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" />
+              ) : null}
+              {t(original || showConfirm ? 'save' : 'sendPending')}
+            </Button>
+          </>
+        }
       >
-        <fieldset disabled={pending || error === 'versionConflict'} className="grid min-w-0 gap-3">
-          {original ? (
-            <Field label={t('customer')}>
-              <Input readOnly value={original.customer.name ?? t('guest')} />
-            </Field>
-          ) : (
-            <CustomerPicker me={me} value={customer} onChange={setCustomer} />
-          )}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={t('branch')}>
-              {original ? (
-                <Input
-                  readOnly
-                  value={me.branches.find(({ id }) => id === branchId)?.name ?? t('unknownBranch')}
-                />
-              ) : (
-                <select
-                  className={control}
-                  value={branchId}
-                  onChange={(event) => {
-                    setBranch(event.target.value);
-                    setService('');
-                    setPerformer('');
-                    setResource('');
-                    setStartsAt('');
-                    setChecked(false);
-                    setError(null);
-                  }}
-                >
-                  <option value="">{t(branches.length ? 'chooseBranch' : 'noBranches')}</option>
-                  {branches.map(({ id, name }) => (
-                    <option key={id} value={id}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </Field>
-            <Field label={t('service')}>
-              {original ? (
-                <Input readOnly value={original.serviceName} />
-              ) : (
-                <select
-                  className={control}
-                  value={serviceId}
-                  disabled={!branchId || services.isPending}
-                  onChange={(event) => {
-                    setService(event.target.value);
-                    setPerformer('');
-                    setResource('');
-                    setStartsAt('');
-                    setError(null);
-                  }}
-                >
-                  <option value="">
-                    {t(
-                      branchId && services.isFetching
-                        ? 'loadingServices'
-                        : services.isSuccess && !offered.length
-                          ? 'noServices'
-                          : 'chooseService',
-                    )}
-                  </option>
-                  {offered.map(({ service: item }) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </Field>
-          </div>
-          {services.isError ? loadError(() => void services.refetch()) : null}
-          {canSchedule ? (
-            <>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="grid gap-1">
-                  <Field label={detail('performer')}>
-                    <select
-                      className={control}
-                      value={performerUserId}
-                      disabled={!availability.data}
-                      aria-invalid={error === 'performerNotQualified'}
-                      aria-describedby={
-                        error === 'performerNotQualified'
-                          ? `${formId}-performerNotQualified`
-                          : undefined
-                      }
-                      onChange={(event) => {
-                        setPerformer(event.target.value);
-                        setStartsAt('');
-                        setError(null);
-                      }}
-                    >
-                      <option value="" disabled={Boolean(original?.performerUserId)}>
-                        {t('anyPerformer')}
-                      </option>
-                      {performerUserId && !performers.has(performerUserId) ? (
-                        <option value={performerUserId} disabled>
-                          {original?.performerUserId === performerUserId
-                            ? (original.performerName ?? t('unavailablePerformer'))
-                            : t('unavailablePerformer')}
-                        </option>
-                      ) : null}
-                      {[...performers.values()].map(({ userId, name }) => (
-                        <option key={userId} value={userId}>
-                          {name}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                  {inlineError('performerNotQualified')}
-                </div>
-                <Field label={t('date')}>
+        <form
+          id={formId}
+          onSubmit={(event) => void submit(event)}
+          aria-busy={pending}
+          className="grid gap-3"
+        >
+          <fieldset
+            disabled={pending || error === 'versionConflict'}
+            className="grid min-w-0 gap-3"
+          >
+            {original ? (
+              <Field label={t('customer')}>
+                <Input readOnly value={original.customer.name ?? t('guest')} />
+              </Field>
+            ) : (
+              <CustomerPicker me={me} value={customer} onChange={setCustomer} />
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label={t('branch')}>
+                {original ? (
                   <Input
-                    type="date"
-                    value={day}
-                    onChange={(event) => {
-                      setDay(event.target.value);
-                      setStartsAt('');
-                      setError(null);
-                    }}
+                    readOnly
+                    value={
+                      me.branches.find(({ id }) => id === branchId)?.name ?? t('unknownBranch')
+                    }
                   />
-                </Field>
-              </div>
-              {showResource ? (
-                <Field label={detail('resource')}>
+                ) : (
                   <select
                     className={control}
-                    value={resourceId}
-                    disabled={!resourceOptions}
-                    aria-invalid={error === 'resourceInUse'}
-                    aria-describedby={
-                      error === 'resourceInUse' ? `${formId}-resourceInUse` : undefined
-                    }
+                    value={branchId}
                     onChange={(event) => {
-                      setResource(event.target.value);
+                      setBranch(event.target.value);
+                      setService('');
+                      setPerformer('');
+                      setResource('');
+                      setStartsAt('');
+                      setChecked(false);
                       setError(null);
                     }}
                   >
-                    <option value="" disabled={Boolean(original?.resourceId)}>
-                      {t(canListResources ? 'chooseResource' : 'noResourcePermission')}
-                    </option>
-                    {resourceId && !resourceOptions?.some(({ id }) => id === resourceId) ? (
-                      <option value={resourceId} disabled>
-                        {t(
-                          resourceId === original?.resourceId && !resourceOptions
-                            ? 'currentResource'
-                            : 'unavailableResource',
-                        )}
-                      </option>
-                    ) : null}
-                    {resourceOptions?.map(({ id, name }) => (
+                    <option value="">{t(branches.length ? 'chooseBranch' : 'noBranches')}</option>
+                    {branches.map(({ id, name }) => (
                       <option key={id} value={id}>
                         {name}
                       </option>
                     ))}
                   </select>
-                </Field>
-              ) : null}
-              {inlineError('resourceInUse')}
-              {showResource && canListResources && resources.isError
-                ? loadError(() => void resources.refetch())
-                : null}
-              {branchId && serviceId && day ? (
-                <fieldset className="grid gap-1">
-                  <legend className="text-sm font-medium">{t('time')}</legend>
-                  {grid.isFetching ? (
-                    <p role="status" className="text-sm text-ink-muted">
-                      {detail('loadingAvailability')}
-                    </p>
-                  ) : null}
-                  {grid.isError ? loadError(() => void grid.refetch()) : null}
-                  {grid !== availability && availability.isError
-                    ? loadError(() => void availability.refetch())
-                    : null}
-                  {!grid.isFetching && grid.isSuccess && !slots.some(({ free }) => free) ? (
-                    <p role="status" className="text-sm text-ink-muted">
-                      {!grid.data.reason
-                        ? detail('noSlot')
-                        : performerUserId &&
-                            (grid.data.reason === 'no_performer' ||
-                              grid.data.reason === 'no_shift' ||
-                              grid.data.reason === 'fully_booked')
-                          ? t(`noSlotReasonPerformer.${grid.data.reason}`)
-                          : t(`noSlotReason.${grid.data.reason}`)}
-                    </p>
-                  ) : null}
-                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
-                    {slots.map((slot) => {
-                      const label = hour.format(new Date(slot.startsAt));
-                      const selected = slot === selectedSlot && slot.free;
-                      return (
-                        <Button
-                          key={slot.startsAt}
-                          className="px-1"
-                          variant={selected ? 'default' : 'outline'}
-                          disabled={!slot.free || grid.isFetching || grid.isError}
-                          aria-pressed={selected}
-                          aria-label={slot.free ? undefined : t('busyTime', { time: label })}
-                          onClick={() => {
-                            setStartsAt(slot.startsAt);
-                            setError(null);
-                          }}
-                        >
-                          {label}
-                        </Button>
-                      );
-                    })}
+                )}
+              </Field>
+              <Field label={t('service')}>
+                {original ? (
+                  <Input readOnly value={original.serviceName} />
+                ) : (
+                  <select
+                    className={control}
+                    value={serviceId}
+                    disabled={!branchId || services.isPending}
+                    onChange={(event) => {
+                      setService(event.target.value);
+                      setPerformer('');
+                      setResource('');
+                      setStartsAt('');
+                      setError(null);
+                    }}
+                  >
+                    <option value="">
+                      {t(
+                        branchId && services.isFetching
+                          ? 'loadingServices'
+                          : services.isSuccess && !offered.length
+                            ? 'noServices'
+                            : 'chooseService',
+                      )}
+                    </option>
+                    {offered.map(({ service: item }) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+            </div>
+            {services.isError ? loadError(() => void services.refetch()) : null}
+            {canSchedule ? (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1">
+                    <Field label={detail('performer')}>
+                      <select
+                        className={control}
+                        value={performerUserId}
+                        disabled={!availability.data}
+                        aria-invalid={error === 'performerNotQualified'}
+                        aria-describedby={
+                          error === 'performerNotQualified'
+                            ? `${formId}-performerNotQualified`
+                            : undefined
+                        }
+                        onChange={(event) => {
+                          setPerformer(event.target.value);
+                          setStartsAt('');
+                          setError(null);
+                        }}
+                      >
+                        <option value="" disabled={Boolean(original?.performerUserId)}>
+                          {t('anyPerformer')}
+                        </option>
+                        {performerUserId && !performers.has(performerUserId) ? (
+                          <option value={performerUserId} disabled>
+                            {original?.performerUserId === performerUserId
+                              ? (original.performerName ?? t('unavailablePerformer'))
+                              : t('unavailablePerformer')}
+                          </option>
+                        ) : null}
+                        {[...performers.values()].map(({ userId, name }) => (
+                          <option key={userId} value={userId}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    {inlineError('performerNotQualified')}
                   </div>
-                </fieldset>
-              ) : null}
-            </>
-          ) : (
-            <p className="text-sm text-ink-muted">{t('pendingNoteOnly')}</p>
-          )}
-          <Field label={detail('internalNote')}>
-            <textarea
-              className={control}
-              rows={3}
-              maxLength={1000}
-              value={internalNote}
-              onChange={(event) => setNote(event.target.value)}
-            />
-          </Field>
-          {showConfirm ? (
-            <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-              <input
-                type="checkbox"
-                className="size-5 accent-brand"
-                checked={confirming}
-                onChange={(event) => setChecked(event.target.checked)}
+                  <Field label={t('date')}>
+                    <Input
+                      type="date"
+                      value={day}
+                      onChange={(event) => {
+                        setDay(event.target.value);
+                        setStartsAt('');
+                        setError(null);
+                      }}
+                    />
+                  </Field>
+                </div>
+                {showResource ? (
+                  <Field label={detail('resource')}>
+                    <select
+                      className={control}
+                      value={resourceId}
+                      disabled={!resourceOptions}
+                      aria-invalid={error === 'resourceInUse'}
+                      aria-describedby={
+                        error === 'resourceInUse' ? `${formId}-resourceInUse` : undefined
+                      }
+                      onChange={(event) => {
+                        setResource(event.target.value);
+                        setError(null);
+                      }}
+                    >
+                      <option value="" disabled={Boolean(original?.resourceId)}>
+                        {t(canListResources ? 'chooseResource' : 'noResourcePermission')}
+                      </option>
+                      {resourceId && !resourceOptions?.some(({ id }) => id === resourceId) ? (
+                        <option value={resourceId} disabled>
+                          {t(
+                            resourceId === original?.resourceId && !resourceOptions
+                              ? 'currentResource'
+                              : 'unavailableResource',
+                          )}
+                        </option>
+                      ) : null}
+                      {resourceOptions?.map(({ id, name }) => (
+                        <option key={id} value={id}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                ) : null}
+                {inlineError('resourceInUse')}
+                {showResource && canListResources && resources.isError
+                  ? loadError(() => void resources.refetch())
+                  : null}
+                {branchId && serviceId && day ? (
+                  <fieldset className="grid gap-1">
+                    <legend className="text-sm font-medium">{t('time')}</legend>
+                    {grid.isFetching ? (
+                      <p role="status" className="text-sm text-ink-muted">
+                        {detail('loadingAvailability')}
+                      </p>
+                    ) : null}
+                    {grid.isError ? loadError(() => void grid.refetch()) : null}
+                    {grid !== availability && availability.isError
+                      ? loadError(() => void availability.refetch())
+                      : null}
+                    {!grid.isFetching && grid.isSuccess && !slots.some(({ free }) => free) ? (
+                      <p role="status" className="text-sm text-ink-muted">
+                        {!grid.data.reason
+                          ? detail('noSlot')
+                          : performerUserId &&
+                              (grid.data.reason === 'no_performer' ||
+                                grid.data.reason === 'no_shift' ||
+                                grid.data.reason === 'fully_booked')
+                            ? t(`noSlotReasonPerformer.${grid.data.reason}`)
+                            : t(`noSlotReason.${grid.data.reason}`)}
+                      </p>
+                    ) : null}
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                      {slots.map((slot) => {
+                        const label = hour.format(new Date(slot.startsAt));
+                        const selected = slot === selectedSlot && (slot.free || overlapAllowed);
+                        return (
+                          <Button
+                            key={slot.startsAt}
+                            className="px-1"
+                            variant={selected ? 'default' : 'outline'}
+                            disabled={
+                              (!slot.free && !overlapAllowed) || grid.isFetching || grid.isError
+                            }
+                            aria-pressed={selected}
+                            aria-label={
+                              slot.free
+                                ? undefined
+                                : t(overlapAllowed ? 'overlap.busyTime' : 'busyTime', {
+                                    time: label,
+                                  })
+                            }
+                            onClick={() => {
+                              setStartsAt(slot.startsAt);
+                              setError(null);
+                            }}
+                          >
+                            {label}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    {overlapAllowed && slots.some(({ free }) => !free) ? (
+                      <p className="text-sm text-ink-muted">{t('overlap.hint')}</p>
+                    ) : null}
+                  </fieldset>
+                ) : null}
+              </>
+            ) : (
+              <p className="text-sm text-ink-muted">{t('pendingNoteOnly')}</p>
+            )}
+            <Field label={detail('internalNote')}>
+              <textarea
+                className={control}
+                rows={3}
+                maxLength={1000}
+                value={internalNote}
+                onChange={(event) => setNote(event.target.value)}
               />
-              {t('confirmNow')}
-            </label>
+            </Field>
+            {showConfirm ? (
+              <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  className="size-5 accent-brand"
+                  checked={confirming}
+                  onChange={(event) => setChecked(event.target.checked)}
+                />
+                {t('confirmNow')}
+              </label>
+            ) : null}
+            {confirming && !performerUserId ? (
+              <p role="status" className="text-sm text-ink-muted">
+                {detail('performerRequired')}
+              </p>
+            ) : null}
+            {confirming && resourceKind && canListResources && !resourceValid ? (
+              <p role="status" className="text-sm text-ink-muted">
+                {t('resourceRequired')}
+              </p>
+            ) : null}
+          </fieldset>
+          {error && error !== 'performerNotQualified' && error !== 'resourceInUse' ? (
+            <Notice tone="danger" live>
+              {detail(`errors.${error}`)}
+            </Notice>
           ) : null}
-          {confirming && !performerUserId ? (
-            <p role="status" className="text-sm text-ink-muted">
-              {detail('performerRequired')}
-            </p>
+          {latest ? (
+            <Button variant="outline" onClick={applyLatest}>
+              {t('reapply')}
+            </Button>
           ) : null}
-          {confirming && resourceKind && canListResources && !resourceValid ? (
-            <p role="status" className="text-sm text-ink-muted">
-              {t('resourceRequired')}
-            </p>
-          ) : null}
-        </fieldset>
-        {error && error !== 'performerNotQualified' && error !== 'resourceInUse' ? (
-          <Notice tone="danger" live>
-            {detail(`errors.${error}`)}
-          </Notice>
-        ) : null}
-        {latest ? (
-          <Button variant="outline" onClick={applyLatest}>
-            {t('reapply')}
-          </Button>
-        ) : null}
-        {reloadFailed && original ? loadError(() => void loadLatest(original.id)) : null}
-      </form>
-    </Dialog>
+          {reloadFailed && original ? loadError(() => void loadLatest(original.id)) : null}
+        </form>
+      </Dialog>
+      {asking ? (
+        <OverlapOverrideDialog
+          time={hour.format(new Date(startsAt))}
+          pending={save.isPending}
+          onConfirm={(code) => {
+            setAsking(false);
+            void send(code);
+          }}
+          onClose={() => setAsking(false)}
+        />
+      ) : null}
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { isOccupyingStatus } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
 
 export type AppointmentTab = 'ngay' | 'tuan' | 'cho-duyet';
@@ -111,4 +112,36 @@ export function weekCells<T extends { startsAt: string }>(items: readonly T[]) {
       ];
     }),
   );
+}
+
+/** Ids of occupying appointments of one performer whose [start, blockedUntil) windows overlap. */
+export function overlappingIds(
+  items: readonly Pick<
+    Appointment,
+    'id' | 'status' | 'performerUserId' | 'startsAt' | 'blockedUntil'
+  >[],
+): Set<string> {
+  const byPerformer = new Map<string, { id: string; start: number; end: number }[]>();
+  for (const item of items) {
+    if (!isOccupyingStatus(item.status) || item.performerUserId === null) continue;
+    const list = byPerformer.get(item.performerUserId) ?? [];
+    list.push({
+      id: item.id,
+      start: Date.parse(item.startsAt),
+      end: Date.parse(item.blockedUntil),
+    });
+    byPerformer.set(item.performerUserId, list);
+  }
+  const result = new Set<string>();
+  for (const list of byPerformer.values()) {
+    for (const [index, a] of list.entries()) {
+      for (const b of list.slice(index + 1)) {
+        if (a.start < b.end && b.start < a.end) {
+          result.add(a.id);
+          result.add(b.id);
+        }
+      }
+    }
+  }
+  return result;
 }

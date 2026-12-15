@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   dayRange,
   groupByPerformer,
+  overlappingIds,
   parseDate,
   parseTab,
   weekCells,
@@ -87,5 +88,48 @@ describe('appointment grouping', () => {
       items: [{ id: '1' }, { id: '2' }, { id: '3' }],
       more: 2,
     });
+  });
+});
+
+describe('overlappingIds', () => {
+  const at = (
+    id: string,
+    performerUserId: string | null,
+    start: string,
+    end: string,
+    status = 'confirmed',
+  ) => ({
+    id,
+    performerUserId,
+    status: status as 'confirmed',
+    startsAt: `2026-11-15T${start}:00Z`,
+    blockedUntil: `2026-11-15T${end}:00Z`,
+  });
+
+  it('returns both ids when two appointments of one performer overlap', () => {
+    expect(
+      overlappingIds([at('a', 'p', '02:00', '03:00'), at('b', 'p', '02:30', '03:30')]),
+    ).toEqual(new Set(['a', 'b']));
+  });
+
+  it('handles unsorted input and marks only the overlapping ones', () => {
+    const ids = overlappingIds([
+      at('late', 'p', '08:00', '09:00'),
+      at('b', 'p', '02:30', '03:30'),
+      at('a', 'p', '02:00', '03:00'),
+    ]);
+    expect(ids).toEqual(new Set(['a', 'b']));
+  });
+
+  it.each([
+    ['adjacent windows', [at('a', 'p', '02:00', '03:00'), at('b', 'p', '03:00', '04:00')]],
+    ['different performers', [at('a', 'p', '02:00', '03:00'), at('b', 'q', '02:30', '03:30')]],
+    ['cancelled', [at('a', 'p', '02:00', '03:00'), at('b', 'p', '02:30', '03:30', 'cancelled')]],
+    ['rejected', [at('a', 'p', '02:00', '03:00'), at('b', 'p', '02:30', '03:30', 'rejected')]],
+    ['proposed', [at('a', 'p', '02:00', '03:00'), at('b', 'p', '02:30', '03:30', 'proposed')]],
+    ['no performer', [at('a', null, '02:00', '03:00'), at('b', null, '02:30', '03:30')]],
+    ['empty input', []],
+  ])('returns nothing for %s', (_name, items) => {
+    expect(overlappingIds(items).size).toBe(0);
   });
 });

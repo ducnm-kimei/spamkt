@@ -158,6 +158,58 @@ describe('appointments page shell', () => {
       screen.getByText('Tuần này có hơn 500 lịch, chỉ hiển thị một phần, hãy chọn xem theo ngày'),
     ).toBeTruthy();
   });
+  describe('overlap badge on the day view', () => {
+    const base = {
+      branchId: 'b',
+      serviceId: 's',
+      serviceName: 'Peel da',
+      status: 'confirmed' as const,
+      version: 1,
+      customer: { id: null, name: 'Khách' },
+      performerUserId: 'p1',
+      performerName: 'Lan',
+      customerNotNotified: false,
+      contactPhoneE164: null,
+      customerNote: null,
+      internalNote: null,
+      resourceId: null,
+      contactName: null,
+    };
+    const item = (id: string, start: string, end: string, performerUserId = 'p1') => ({
+      ...base,
+      id,
+      performerUserId,
+      startsAt: `2026-11-15T${start}:00Z`,
+      endsAt: `2026-11-15T${end}:00Z`,
+      blockedUntil: `2026-11-15T${end}:00Z`,
+    });
+
+    it('badges both overlapping cards of one performer (desktop column and mobile list)', () => {
+      mocks.search = 'tab=ngay&date=2026-11-15';
+      mocks.query.data = {
+        truncated: false,
+        items: [item('a', '02:00', '03:00'), item('b', '02:30', '03:30')],
+      };
+      show(makeMe('owner'));
+      // Each card renders in the performer column and in the mobile list, so two cards give four.
+      expect(screen.getAllByText('Đặt trùng')).toHaveLength(4);
+    });
+
+    it('shows no badge when the cards do not overlap', () => {
+      mocks.search = 'tab=ngay&date=2026-11-15';
+      mocks.query.data = {
+        truncated: false,
+        items: [
+          item('a', '02:00', '03:00'),
+          item('b', '03:00', '04:00'),
+          item('c', '02:30', '03:30', 'p2'),
+        ],
+      };
+      show(makeMe('owner'));
+      expect(screen.queryByText('Đặt trùng')).toBeNull();
+    });
+  });
+
   it.each(['owner', 'manager'] as const)('%s can see pending and create controls', (role) => {
     show(makeMe(role));
     expect(screen.getByRole('tab', { name: 'Chờ duyệt (2)' })).toBeTruthy();
