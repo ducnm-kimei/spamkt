@@ -33,6 +33,7 @@ Merge, push, force push, commit, `gh`, `docker`, `make`, `codex.test.sh`; `--dan
 - **So sánh mảng từ DB:** không `ORDER BY` khóa ngẫu nhiên (uuid); sắp theo cột xác định hoặc so không phụ thuộc thứ tự.
 - **Fixture DB:** copy mẫu từ test cùng thư mục (khóa ngoại như `branch_performers`), không tự suy schema.
 - **Job idempotent:** nêu khóa gồm những gì; trạng thái đổi qua lại (A→B→A) có tạo lại được job không.
+- **File sinh OpenAPI:** đổi `apps/api/openapi.json` thì giữ cả hai `schema.d.ts` (web, customer-web) đã sinh lại; không hoàn nguyên file sinh để "gọn phạm vi" (xem `agent-workflow.md` §2c).
 
 ## Báo cáo cuối (≤ 20 dòng)
 Mỗi lệnh đã chạy: `lệnh → kết quả`. Lệnh chưa chạy: "chưa chạy, vì …". File đổi + số dòng viết tay. Lần đỏ của test viết trước. Điểm lệch so với prompt và lý do.
