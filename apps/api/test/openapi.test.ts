@@ -337,6 +337,7 @@ describe('OpenAPI generation', () => {
       '/customers/imports/template',
       '/customers/imports/{id}',
       '/customers/imports/{id}/confirm',
+      '/customers/lookup', // S18-07a
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
       '/customers/{id}/clinical', // S3-12e
@@ -1740,6 +1741,22 @@ it('documents the duplicate list (S3-11f)', async () => {
     ['id', 'name', 'phone', 'version'].sort(),
   );
   expect(JSON.stringify(doc.paths['/customers/duplicates'])).not.toMatch(/bidx/i);
+});
+
+it('documents the batch customer lookup (S18-07a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/lookup'] ?? {})).toEqual(['post']);
+  const op = doc.paths['/customers/lookup']?.post;
+  expect(op?.operationId).toBe('lookupCustomers');
+  expect(op).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(op?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403']),
+  );
+  expect(Object.keys(schemaOf(doc, 'CustomerLookupItemDto')?.properties ?? {}).sort()).toEqual([
+    'id',
+    'name',
+    'phone',
+  ]);
 });
 
 it('omits primaryBranch and primaryBranchId from customer contracts (S15-07a, ADR 0003 M19)', async () => {

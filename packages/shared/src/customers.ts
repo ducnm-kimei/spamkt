@@ -79,6 +79,25 @@ export const customerListSchema = z.strictObject({
 });
 export type CustomerList = z.infer<typeof customerListSchema>;
 
+/** S18-07a: the segment editor resolves up to 200 saved customer ids in one request. */
+export const CUSTOMER_LOOKUP_MAX = 200;
+export const customerLookupBodySchema = z.strictObject({
+  ids: z
+    .array(uuid)
+    .min(1)
+    .max(CUSTOMER_LOOKUP_MAX)
+    .refine((a) => new Set(a).size === a.length, 'duplicate values'),
+});
+export const customerLookupItemSchema = customerListItemSchema.pick({
+  id: true,
+  name: true,
+  phone: true,
+});
+export const customerLookupSchema = z.strictObject({
+  items: z.array(customerLookupItemSchema).max(CUSTOMER_LOOKUP_MAX),
+});
+export type CustomerLookup = z.infer<typeof customerLookupSchema>;
+
 /** S7-15a: closed XLSX export columns; phone is always masked in the export. */
 export const CUSTOMER_EXPORT_FIELDS = [
   'name',

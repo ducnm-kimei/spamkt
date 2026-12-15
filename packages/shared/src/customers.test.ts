@@ -4,11 +4,15 @@ import {
   CUSTOMER_DUPLICATES_MAX,
   CUSTOMER_ERROR_CODES,
   CUSTOMER_EXPORT_FIELDS,
+  CUSTOMER_LOOKUP_MAX,
   CUSTOMER_PHONE_MAX,
   customerDuplicateListSchema,
   customerDuplicateSchema,
   customerDuplicateSideSchema,
   customerDuplicatesQuerySchema,
+  customerLookupBodySchema,
+  customerLookupItemSchema,
+  customerLookupSchema,
   customerPhoneBodySchema,
   createCustomerBodySchema,
   customerDetailSchema,
@@ -412,5 +416,41 @@ describe('customer exports omit primary_branch (S15-07b)', () => {
       customerExportRequestSchema.safeParse({ fields: ['name', 'phone', 'primary_branch'] })
         .success,
     ).toBe(false);
+  });
+});
+
+// S18-07a: the segment editor resolves up to 200 saved customer ids in one request.
+describe('customer lookup contracts (S18-07a)', () => {
+  const uuidAt = (n: number) => `019a0000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => uuidAt(i + 1));
+  it('body: 1-200 distinct ids, lower-cased', () => {
+    expect(CUSTOMER_LOOKUP_MAX).toBe(200);
+    expect(customerLookupBodySchema.parse({ ids: [id] })).toEqual({ ids: [id] });
+    expect(customerLookupBodySchema.parse({ ids: [id.toUpperCase()] })).toEqual({ ids: [id] });
+    expect(customerLookupBodySchema.parse({ ids: ids(200) }).ids).toHaveLength(200);
+  });
+  it.each([
+    ['201 distinct', { ids: ids(201) }],
+    ['empty', { ids: [] }],
+    ['same uuid twice', { ids: [id, id] }],
+    ['same uuid upper/lower', { ids: [id, id.toUpperCase()] }],
+    ['non-uuid', { ids: ['x'] }],
+    ['extra key', { ids: [id], x: 1 }],
+    ['missing ids', {}],
+  ])('body rejects %s', (_, body) => {
+    expect(customerLookupBodySchema.safeParse(body).success).toBe(false);
+  });
+  it('response: id, name and masked phone only', () => {
+    const item = { id, name: 'Lan', phone: '09xx xxx 678' };
+    expect(customerLookupSchema.parse({ items: [item] })).toEqual({ items: [item] });
+    expect(customerLookupItemSchema.parse({ ...item, phone: null })).toEqual({
+      ...item,
+      phone: null,
+    });
+    expect(
+      customerLookupSchema.safeParse({ items: [{ ...item, phone: '0987654321' }] }).success,
+    ).toBe(false);
+    expect(customerLookupItemSchema.safeParse({ ...item, extra: 1 }).success).toBe(false);
+    expect(customerLookupSchema.safeParse({ items: Array(201).fill(item) }).success).toBe(false);
   });
 });
