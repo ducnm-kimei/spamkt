@@ -25,6 +25,11 @@ export const problem = (status: number, code: string, headers: Record<string, st
     { status, headers: { 'Content-Type': 'application/json', ...headers } },
   );
 
+/**
+ * `headers`, `rawBody` and `bytes` are non-enumerable: readable by property access, invisible to
+ * `toEqual`/`toStrictEqual`/`Object.keys`, and lost by object spread, `JSON.stringify` and
+ * `structuredClone`.
+ */
 export interface Call {
   method: string;
   path: string;
