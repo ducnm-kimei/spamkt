@@ -1,12 +1,13 @@
 // S6-07b: POST /segments/preview over real HTTP: roles, scope, tenant, safety exclusions, sample, cost.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { maskPhone } from '@spamkt/shared';
+import { maskPhone, type SegmentFilter } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import * as previewRepo from '../../src/modules/campaign/segment-preview.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
@@ -26,6 +27,9 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 type Key = 'owner' | 'manager' | 'none' | 'revoked' | 'noView' | 'assigned' | 'foreign' | 'noPlan';
 type Preview = {
   total: number;
+  includedAdded: number;
+  excludedRemoved: number;
+  remaining: number;
   afterExclusions: number;
   exclusions: { reason: string; count: number }[];
   notEvaluated: string[];
@@ -63,12 +67,15 @@ type World = ReturnType<typeof nextDay>;
 const ago = (hours: number, minutes = 0) =>
   new Date(Date.now() - (hours * 60 + minutes) * 60_000).toISOString();
 
-async function customer(w: World, extra: { merged?: string; phone?: string } = {}) {
+async function customer(
+  w: World,
+  extra: { merged?: string; phone?: string; source?: string } = {},
+) {
   const id = uuidv7();
   await withTenant(tenant, async (tx) => {
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
         full_name, merged_into_id, merged_at)
-      VALUES (${id}, ${tenant}, 'manual', ${w.at}::timestamptz, 'Khach ' || ${id},
+      VALUES (${id}, ${tenant}, ${extra.source ?? 'manual'}, ${w.at}::timestamptz, 'Khach ' || ${id},
         ${extra.merged ?? null}::uuid, CASE WHEN ${extra.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
     if (extra.phone !== undefined)
       await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value,
@@ -382,10 +389,10 @@ describe('segments preview: cost', () => {
         SELECT gen_random_uuid(), ${tenant}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk ' || g
         FROM generate_series(1, ${n}) g`),
     );
-  const statements = async (w: World) => {
+  const statements = async (w: World, extra: Record<string, unknown> = {}) => {
     let status = 0;
     const n = await countStatements(/./, async () => {
-      status = (await preview('owner', w)).r.status;
+      status = (await preview('owner', w, extra)).r.status;
     });
     expect(status).toBe(200);
     return n;
@@ -399,6 +406,21 @@ describe('segments preview: cost', () => {
     expect(await statements(big)).toBe(await statements(small));
   });
 
+  it('runs the same number of statements for a v2 direct preview at 50 and 2000 customers', async () => {
+    const v2 = async (w: World) => {
+      const [a, b] = [await customer(w), await customer(w)];
+      return {
+        filterVersion: 2,
+        filter: { ...w.filter, includeCustomerIds: [a], excludeCustomerIds: [b] },
+      };
+    };
+    const small = nextDay();
+    await seed(small, 50);
+    const big = nextDay();
+    await seed(big, 2000);
+    expect(await statements(big, await v2(big))).toBe(await statements(small, await v2(small)));
+  });
+
   it('answers 20000 customers within 2 seconds, without per-customer statements', async () => {
     const base = nextDay();
     await seed(base, 50);
@@ -409,5 +431,125 @@ describe('segments preview: cost', () => {
     const n = await statements(w);
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(n).toBe(baseline);
+  });
+});
+
+// S18-06c (Q-86 (a)): v2 id lists, the four counts and the id visibility check.
+describe('segments preview: filter v2 lists', () => {
+  const assign = (customerId: string, key: Key) =>
+    withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+        VALUES (${tenant}, ${customerId}, ${actors[key].userId}, 'sale')`),
+    );
+  // W: the segment day with m1, m2, m3, mx. O: another day with x, z (friend list) and g (merged into m1).
+  async function worlds() {
+    const [W, O] = [nextDay(), nextDay()];
+    const [m1, m2, m3, mx] = [
+      await customer(W),
+      await customer(W),
+      await customer(W),
+      await customer(W),
+    ];
+    const x = await customer(O);
+    const z = await customer(O, { source: 'zalo_sync' });
+    const g = await customer(O, { merged: m1 });
+    return { W, O, m1, m2, m3, mx, x, z, g };
+  }
+  const v2 = (filter: Record<string, unknown>) => ({ filterVersion: 2, filter });
+  const numbers = (b: Preview) => [b.total, b.includedAdded, b.excludedRemoved, b.remaining];
+  const saveSegment = async (filter: Record<string, unknown>) => {
+    const id = uuidv7();
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO segments (id, tenant_id, branch_id, name, filter, filter_version, created_by)
+        VALUES (${id}, ${tenant}, NULL, ${`V2 ${id}`}, ${JSON.stringify(filter)}::jsonb, 2,
+          ${actors.owner.userId})`),
+    );
+    return id;
+  };
+  const sums = (b: Preview) => b.exclusions.reduce((n, e) => n + e.count, 0);
+
+  it('counts the four numbers for a direct filter and keeps the ids of matchingCustomerIds', async () => {
+    const t = await worlds();
+    for (const c of [t.m1, t.m2, t.m3, t.mx, t.x, t.z]) await thread(c, { status: 'done' });
+    const filter = { ...t.W.filter, includeCustomerIds: [t.x, t.z], excludeCustomerIds: [t.mx] };
+    const { body } = await preview('owner', t.W, v2(filter));
+    expect(numbers(body!)).toEqual([4, 2, 2, 4]);
+    expect(body!.remaining).toBe(body!.total + body!.includedAdded - body!.excludedRemoved);
+    expect(body!.afterExclusions + sums(body!)).toBe(body!.remaining);
+    const expected = await withTenant(tenant, (tx) =>
+      previewRepo.matchingCustomerIds(tx, filter as SegmentFilter),
+    );
+    expect(body!.sample!.map((r) => r.id).sort()).toEqual(expected.sort());
+    expect(expected.sort()).toEqual([t.m1, t.m2, t.m3, t.x].sort());
+  });
+
+  it('previews a saved v2 segment by id, for the owner and a scoped user, without re-checking ids', async () => {
+    const t = await worlds();
+    const segmentId = await saveSegment({
+      ...t.W.filter,
+      includeCustomerIds: [t.x, t.z, t.g],
+      excludeCustomerIds: [t.mx],
+    });
+    for (const key of ['owner', 'assigned'] as const) {
+      const r = await call(key, { channelAccountId: accountA, segmentId });
+      expect(r.status, r.text).toBe(200);
+      expect(numbers(json(r.text) as unknown as Preview)).toEqual([4, 2, 2, 4]);
+    }
+  });
+
+  it('onlyIncluded matches nothing but the listed customers', async () => {
+    const t = await worlds();
+    const { body } = await preview(
+      'owner',
+      t.W,
+      v2({ onlyIncluded: true, includeCustomerIds: [t.x, t.m1] }),
+    );
+    expect(numbers(body!)).toEqual([0, 2, 0, 2]);
+  });
+
+  it('counts an exclude list, a v2 filter without lists and a plain v1 filter', async () => {
+    const t = await worlds();
+    const excl = await preview('owner', t.W, v2({ ...t.W.filter, excludeCustomerIds: [t.mx] }));
+    expect(numbers(excl.body!)).toEqual([4, 0, 1, 3]);
+    expect(numbers((await preview('owner', t.W, v2({ ...t.W.filter }))).body!)).toEqual([
+      4, 0, 0, 4,
+    ]);
+    expect(numbers((await preview('owner', t.W)).body!)).toEqual([4, 0, 0, 4]);
+  });
+
+  it('still applies the safety exclusions to a listed customer (opted out)', async () => {
+    const t = await worlds();
+    await thread(t.x, { status: 'done' });
+    await optOut(t.x);
+    const { body } = await preview('owner', t.W, v2({ ...t.W.filter, includeCustomerIds: [t.x] }));
+    expect(count(body!, 'opted_out')).toBe(1);
+    expect(body!.afterExclusions + sums(body!)).toBe(body!.remaining);
+  });
+
+  it('answers 404 for a listed id that is merged, unknown, foreign or outside customer.view', async () => {
+    const t = await worlds();
+    const foreign = uuidv7();
+    await withTenant(otherTenant, (tx) =>
+      tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${foreign}, ${otherTenant}, 'manual', 'Foreign')`),
+    );
+    for (const id of [t.g, uuidv7(), foreign])
+      for (const list of ['includeCustomerIds', 'excludeCustomerIds'])
+        expect(
+          codeOf((await preview('owner', t.W, v2({ ...t.W.filter, [list]: [id] }))).r),
+          `${list} ${id}`,
+        ).toBe('404 NOT_FOUND');
+    await assign(t.m1, 'assigned');
+    const mine = await preview('assigned', t.W, v2({ ...t.W.filter, includeCustomerIds: [t.m1] }));
+    expect(mine.r.status, mine.r.text).toBe(200);
+    expect(
+      codeOf((await preview('assigned', t.W, v2({ ...t.W.filter, includeCustomerIds: [t.x] }))).r),
+    ).toBe('404 NOT_FOUND');
+    expect(
+      codeOf((await preview('noView', t.W, v2({ ...t.W.filter, excludeCustomerIds: [t.m1] }))).r),
+    ).toBe('404 NOT_FOUND');
+    const plain = await preview('noView', t.W, v2({ ...t.W.filter }));
+    expect(plain.r.status).toBe(200);
+    expect(plain.body!.sample).toBeNull();
   });
 });

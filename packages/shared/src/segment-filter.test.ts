@@ -176,7 +176,7 @@ describe('segment API schemas (S6-07a)', () => {
     expect(segmentCreateSchema.parse({ ...base, name: '  VIP  ' }).name).toBe('VIP');
   });
   it.each([
-    { filterVersion: 2 },
+    { filterVersion: 3 },
     { name: '' },
     { name: '   ' },
     { name: 'x'.repeat(121) },
@@ -229,7 +229,7 @@ describe('segmentPreviewBodySchema', () => {
   });
   it('rejects a missing account, a bad version and extra keys', () => {
     expect(ok({ segmentId: U1 })).toBe(false);
-    expect(ok({ channelAccountId: acc, filterVersion: 2, filter: {} })).toBe(false);
+    expect(ok({ channelAccountId: acc, filterVersion: 3, filter: {} })).toBe(false);
     expect(ok({ channelAccountId: acc, segmentId: U1, extra: 1 })).toBe(false);
     expect(ok({ channelAccountId: 'x', segmentId: U1 })).toBe(false);
   });

@@ -1,6 +1,11 @@
 // S6-07b; CLAUDE.md invariants 1, 2, 7. Read-only counts for a segment preview inside the caller's
 // withTenant: a fixed number of statements however many customers match, no message content out.
-import { buildSegmentWhere, maskPhone, type SegmentFilter } from '@spamkt/shared';
+import {
+  buildSegmentParts,
+  buildSegmentWhere,
+  maskPhone,
+  type SegmentFilter,
+} from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { nameOf } from '../chat/content-mask.js';
@@ -24,6 +29,50 @@ export async function matchingCustomerIds(tx: Tx, filter: SegmentFilter): Promis
     sql`SELECT c.id::text AS id FROM customers c WHERE ${whereFragment(buildSegmentWhere(filter, 1))}`,
   );
   return rows.map((r) => r.id);
+}
+
+export type PreviewRow = {
+  id: string;
+  matched: boolean;
+  included: boolean;
+  excluded: boolean;
+  synced: boolean;
+};
+
+/** Q1 for a filter with listed ids: one statement, the flags per candidate (matched by conditions or
+ * listed as included), so the service can count what the lists added and removed. */
+export async function previewRows(tx: Tx, filter: SegmentFilter): Promise<PreviewRow[]> {
+  const p = buildSegmentParts(filter, 1);
+  const f = (s: string | null) =>
+    s === null ? sql`false` : whereFragment({ sql: s, params: p.params });
+  const { rows } = await tx.execute<PreviewRow>(sql`
+    SELECT c.id::text AS id, (${f(p.cond)}) AS matched, (${f(p.include)}) AS included,
+      (${f(p.exclude)}) AS excluded, (c.source = 'zalo_sync') AS synced
+    FROM customers c
+    WHERE ${f(p.guard)} AND ((${f(p.cond)}) OR (${f(p.include)}))`);
+  return rows;
+}
+
+/** Pure: ids kept after the lists, and the counts the preview reports (D5: a listed friend-list
+ * customer is never added, so it counts as added and removed at once). */
+export function tallyPreviewRows(rows: readonly PreviewRow[]): {
+  ids: string[];
+  total: number;
+  includedAdded: number;
+  excludedRemoved: number;
+} {
+  const ids: string[] = [];
+  let total = 0;
+  let includedAdded = 0;
+  let excludedRemoved = 0;
+  for (const r of rows) {
+    const reachable = r.matched || (r.included && !r.synced);
+    if (r.matched) total += 1;
+    if (!r.matched && r.included) includedAdded += 1;
+    if ((reachable && r.excluded) || (!r.matched && r.included && r.synced)) excludedRemoved += 1;
+    if (reachable && !r.excluded) ids.push(r.id);
+  }
+  return { ids, total, includedAdded, excludedRemoved };
 }
 
 export type ContactFacts = {

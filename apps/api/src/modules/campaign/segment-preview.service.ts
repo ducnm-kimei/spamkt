@@ -14,6 +14,7 @@ import {
   requireCampaignEnabled,
   segmentScopeWhere,
 } from './campaign-scope.js';
+import { requireListedCustomersVisible } from './segment-customers.js';
 import * as previewRepo from './segment-preview.repository.js';
 import * as segRepo from './segment.repository.js';
 
@@ -35,7 +36,7 @@ export class SegmentPreviewService {
       const account = rows[0];
       if (account === undefined || !campaignBranchCovered(p, account.branchId))
         throw scopedNotFound();
-      let filter: shared.SegmentFilterV1;
+      let filter: shared.SegmentFilter;
       if (b.segmentId !== undefined) {
         const seg = await segRepo.findSegment(
           tx,
@@ -52,12 +53,28 @@ export class SegmentPreviewService {
       } else {
         const f = shared.parseSegmentFilter(b.filterVersion!, b.filter);
         if (!f.ok) throw badRequest();
+        await requireListedCustomersVisible(tx, p, actor.userId, f.filter);
         filter = f.filter;
       }
 
-      const ids = await previewRepo.matchingCustomerIds(tx, filter);
+      const manual =
+        filter.includeCustomerIds !== undefined ||
+        filter.excludeCustomerIds !== undefined ||
+        filter.onlyIncluded === true;
+      let ids: string[];
+      let total: number;
+      let includedAdded = 0;
+      let excludedRemoved = 0;
+      if (manual) {
+        ({ ids, total, includedAdded, excludedRemoved } = previewRepo.tallyPreviewRows(
+          await previewRepo.previewRows(tx, filter),
+        ));
+      } else {
+        ids = await previewRepo.matchingCustomerIds(tx, filter);
+        total = ids.length;
+      }
       const counts = new Map<string, number>();
-      const remaining: string[] = [];
+      const kept: string[] = [];
       if (ids.length > 0) {
         const rules = shared.effectiveCampaignSettings(
           await previewRepo.tenantCampaignSettings(tx),
@@ -77,7 +94,7 @@ export class SegmentPreviewService {
             queuedAtTimes: [],
           });
           if (d.action === 'skip') counts.set(d.reason, (counts.get(d.reason) ?? 0) + 1);
-          else remaining.push(f.id);
+          else kept.push(f.id);
         }
       }
       let sample: shared.SegmentPreviewDto['sample'] = null;
@@ -85,13 +102,16 @@ export class SegmentPreviewService {
         sample = await previewRepo.sampleCustomers(
           tx,
           customerAccessOf(p, actor.userId),
-          remaining,
+          kept,
           shared.SEGMENT_PREVIEW_SAMPLE_MAX,
         );
       }
       return {
-        total: ids.length,
-        afterExclusions: remaining.length,
+        total,
+        includedAdded,
+        excludedRemoved,
+        remaining: ids.length,
+        afterExclusions: kept.length,
         exclusions: shared.SEGMENT_PREVIEW_REASONS.map((reason) => ({
           reason,
           count: counts.get(reason) ?? 0,
