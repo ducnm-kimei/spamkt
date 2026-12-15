@@ -379,6 +379,10 @@
           "other": "Lý do khác"
         }
       },
+      "exactTime": {
+        "label": "Giờ cụ thể",
+        "hint": "Nhập giờ bất kỳ, ví dụ 09:17. Hệ thống kiểm tra giờ trống khi lưu."
+      },
       "confirmNow": "Xác nhận luôn",
       "save": "Lưu lịch hẹn",
       "sendPending": "Gửi chờ duyệt",
@@ -460,6 +464,7 @@
       },
       "errors": {
         "slotTaken": "Giờ này vừa có người đặt, chọn giờ khác",
+        "startNotOnStep": "Giờ này không khớp bước đặt lịch của cơ sở. Chọn giờ khác.",
         "versionConflict": "Lịch vừa được người khác cập nhật",
         "invalidTransition": "Lịch vừa thay đổi trạng thái. Đang tải lại…",
         "performerNotQualified": "Người làm chưa đủ điều kiện cho dịch vụ này",

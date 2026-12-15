@@ -20,6 +20,7 @@ describe('appointment detail model', () => {
   });
   it.each([
     ['SLOT_TAKEN', 'slotTaken'],
+    ['START_NOT_ON_STEP', 'startNotOnStep'],
     ['VERSION_CONFLICT', 'versionConflict'],
     ['INVALID_TRANSITION', 'invalidTransition'],
     ['PERFORMER_NOT_QUALIFIED', 'performerNotQualified'],

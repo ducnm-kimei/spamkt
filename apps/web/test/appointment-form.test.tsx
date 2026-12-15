@@ -618,3 +618,297 @@ it('saves a note-only edit without the override dialog', async () => {
     internalNote: 'Chỉ sửa ghi chú',
   });
 });
+
+const exactFlag = {
+  exactStartAllowed: true,
+  startMode: 'exact' as const,
+  slotStepMinutes: 15,
+};
+const exactRead = (call: Call) =>
+  call.path.endsWith('/availability')
+    ? json({
+        slots: [slot, { ...slot, startsAt: `${date}T16:00:00+07:00`, free: false }],
+        ...exactFlag,
+      })
+    : read(call);
+async function fillExact() {
+  change('Cơ sở', branchId);
+  await screen.findByRole('option', { name: 'Peel da' });
+  change('Dịch vụ', serviceId);
+  change('Tìm khách', 'Ngọc');
+  fireEvent.click(await screen.findByRole('button', { name: /Ngọc.*09xx xxx 123/ }));
+  await screen.findByLabelText('Giờ cụ thể');
+}
+const exactField = () => screen.getByLabelText<HTMLInputElement>('Giờ cụ thể');
+
+it.each([
+  ['missing', {}],
+  ['false', { exactStartAllowed: false, startMode: 'step', slotStepMinutes: 15 }],
+] as const)(
+  'keeps the slot grid without an exact time field when the flag is %s',
+  async (_name, flag) => {
+    const calls = mockApi((call) => {
+      if (call.method === 'POST') return json({});
+      if (call.path.endsWith('/availability'))
+        return json({
+          slots: [slot, { ...slot, startsAt: `${date}T16:00:00+07:00`, free: false }],
+          ...flag,
+        });
+      return read(call);
+    });
+    show(sale);
+    await fill();
+    expect(screen.queryByLabelText('Giờ cụ thể')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+    await waitFor(() =>
+      expect(calls.find(({ method }) => method === 'POST')?.body.startsAt).toBe(startsAt),
+    );
+  },
+);
+
+it('posts an off-grid exact start time without opening the override dialog', async () => {
+  const close = vi.fn();
+  const calls = mockApi((call) => {
+    if (call.method === 'POST') return json({});
+    return exactRead(call);
+  });
+  show(sale, close);
+  await fillExact();
+  change('Giờ cụ thể', '09:17');
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('dialog', { name: 'Đặt trùng lịch?' })).toBeNull();
+  expect(calls.find(({ method }) => method === 'POST')?.body.startsAt).toBe(
+    '2026-11-15T02:17:00.000Z',
+  );
+});
+
+it('reuses the slot grid selection when the typed exact time matches a slot', async () => {
+  mockApi((call) => {
+    if (call.method === 'POST') return json({});
+    return exactRead(call);
+  });
+  show(sale);
+  await fillExact();
+  change('Giờ cụ thể', '14:30');
+  expect(screen.getByRole('button', { name: 'Gửi chờ duyệt' }).hasAttribute('disabled')).toBe(
+    false,
+  );
+  expect(screen.getByRole('button', { name: '14:30' }).getAttribute('aria-pressed')).toBe('true');
+});
+
+it('disables submit and sends nothing when the exact time field is cleared', async () => {
+  const calls = mockApi((call) => {
+    if (call.method === 'POST') return json({});
+    return exactRead(call);
+  });
+  show(sale);
+  await fillExact();
+  change('Giờ cụ thể', '09:17');
+  change('Giờ cụ thể', '');
+  const submit = screen.getByRole('button', { name: 'Gửi chờ duyệt' });
+  expect(submit.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(submit);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(calls.some(({ method }) => method === 'POST')).toBe(false);
+});
+
+it('mirrors a clicked slot in the exact field and clears it when the branch changes', async () => {
+  mockApi(exactRead);
+  show(sale);
+  await fillExact();
+  fireEvent.click(screen.getByRole('button', { name: '14:30' }));
+  expect(exactField().value).toBe('14:30');
+  change('Cơ sở', uid(3));
+  await screen.findByRole('option', { name: 'Peel da' });
+  change('Dịch vụ', serviceId);
+  expect(await screen.findByLabelText('Giờ cụ thể')).toHaveProperty('value', '');
+});
+
+it('clears the exact time, refetches availability and keeps the idempotency key after SLOT_TAKEN', async () => {
+  let attempts = 0;
+  const calls = mockApi((call) => {
+    if (call.method === 'POST') return ++attempts === 1 ? problem(409, 'SLOT_TAKEN') : json({});
+    return exactRead(call);
+  });
+  const fetchMock = vi.mocked(fetch);
+  show(sale);
+  await fillExact();
+  change('Giờ cụ thể', '09:17');
+  const before = calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await screen.findByText('Giờ này vừa có người đặt, chọn giờ khác');
+  await waitFor(() =>
+    expect(calls.slice(before).map(({ path }) => path)).toEqual([
+      '/appointments',
+      '/appointments/availability',
+    ]),
+  );
+  expect(exactField().value).toBe('');
+  expect(screen.getByRole('button', { name: 'Gửi chờ duyệt' }).hasAttribute('disabled')).toBe(true);
+  change('Giờ cụ thể', '09:17');
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await waitFor(() => expect(attempts).toBe(2));
+  const keys = fetchMock.mock.calls
+    .map(([request]) => request as Request)
+    .filter(({ method }) => method === 'POST')
+    .map(({ headers }) => headers.get('Idempotency-Key'));
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
+
+it('shows START_NOT_ON_STEP, clears the exact time, refetches availability and keeps the note', async () => {
+  const calls = mockApi((call) => {
+    if (call.method === 'POST') return problem(422, 'START_NOT_ON_STEP');
+    return exactRead(call);
+  });
+  show(sale);
+  await fillExact();
+  change('Ghi chú nội bộ', 'Giữ ghi chú');
+  change('Giờ cụ thể', '09:17');
+  const before = calls.filter(({ path }) => path.endsWith('/availability')).length;
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await screen.findByText('Giờ này không khớp bước đặt lịch của cơ sở. Chọn giờ khác.');
+  expect(exactField().value).toBe('');
+  expect(screen.getByLabelText('Ghi chú nội bộ')).toHaveProperty('value', 'Giữ ghi chú');
+  await waitFor(() =>
+    expect(calls.filter(({ path }) => path.endsWith('/availability')).length).toBeGreaterThan(
+      before,
+    ),
+  );
+});
+
+it('opens the override dialog for a typed busy grid time but not for an off-grid time', async () => {
+  const close = vi.fn();
+  const calls = mockApi((call) => {
+    if (call.method === 'POST') return json({});
+    if (call.path.endsWith('/availability'))
+      return json({
+        slots: [slot, busySlot],
+        ...exactFlag,
+        overlapOverrideAllowed: true,
+      });
+    return read(call);
+  });
+  show(sale, close);
+  await fillExact();
+  change('Giờ cụ thể', '16:00');
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  const dialog = await overlapDialog();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Đặt trùng lịch?' })).toBeNull());
+  change('Giờ cụ thể', '09:17');
+  fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('dialog', { name: 'Đặt trùng lịch?' })).toBeNull();
+  expect(calls.find(({ method }) => method === 'POST')?.body).toMatchObject({
+    startsAt: '2026-11-15T02:17:00.000Z',
+  });
+  expect(calls.find(({ method }) => method === 'POST')?.body).not.toHaveProperty('overrideOverlap');
+});
+
+it('prefills the exact field on an edit and patches an off-grid time with the availability exclusion', async () => {
+  const close = vi.fn();
+  const calls = mockApi((call) => {
+    if (call.method === 'PATCH') return json({});
+    return exactRead(call);
+  });
+  renderScreen(<AppointmentForm me={me} date={date} appointment={confirmed} onClose={close} />);
+  await screen.findByLabelText('Giờ cụ thể');
+  expect(exactField().value).toBe('14:30');
+  change('Giờ cụ thể', '09:17');
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(calls.find(({ method }) => method === 'PATCH')?.body).toEqual({
+    version: 2,
+    startsAt: '2026-11-15T02:17:00.000Z',
+  });
+  expect(
+    calls
+      .filter(({ path }) => path.endsWith('/availability'))
+      .every(({ search }) => new URLSearchParams(search).get('excludeAppointmentId') === detail.id),
+  ).toBe(true);
+});
+
+it('updates the exact field when reapplying the latest appointment time after a conflict', async () => {
+  let writes = 0;
+  const latest = {
+    ...confirmed,
+    version: 3,
+    startsAt: `${date}T10:00:00+07:00`,
+    internalNote: 'Từ server',
+  };
+  mockApi((call) => {
+    if (call.method === 'PATCH')
+      return ++writes === 1 ? problem(409, 'VERSION_CONFLICT') : json({});
+    if (call.path === `/appointments/${detail.id}`) return json(latest);
+    return exactRead(call);
+  });
+  renderScreen(<AppointmentForm me={me} date={date} appointment={confirmed} onClose={vi.fn()} />);
+  await screen.findByLabelText('Giờ cụ thể');
+  change('Ghi chú nội bộ', 'Giữ thay đổi');
+  fireEvent.click(screen.getByRole('button', { name: 'Lưu lịch hẹn' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Áp lại thay đổi?' }));
+  expect(exactField().value).toBe('10:00');
+});
+
+it.each([
+  [403, 'PERMISSION_DENIED', 'Bạn không có quyền thực hiện thao tác này'],
+  [404, 'NOT_FOUND', 'Lịch hẹn không còn tồn tại hoặc bạn không có quyền xem.'],
+] as const)(
+  'shows a toast and loses access once on %s with the exact mock',
+  async (status, code, message) => {
+    const close = vi.fn();
+    const accessLost = vi.fn();
+    mockApi((call) => {
+      if (call.method === 'POST') return problem(status, code);
+      return exactRead(call);
+    });
+    renderScreen(
+      <AppointmentForm me={sale} date={date} onClose={close} onAccessLost={accessLost} />,
+    );
+    await fillExact();
+    change('Giờ cụ thể', '09:17');
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi chờ duyệt' }));
+    expect(
+      await within(screen.getByRole('region', { name: 'Thông báo' })).findByText(message),
+    ).toBeTruthy();
+    expect(accessLost).toHaveBeenCalledOnce();
+  },
+);
+
+it('hides branches, availability and the exact field for a sale scoped to another branch', async () => {
+  const calls = mockApi(read);
+  const otherBranchSale: Me = {
+    ...sale,
+    permissions: {
+      ...sale.permissions,
+      'appointment.create': { ...all, all: false, branchIds: [uid(99)], assigned: false },
+    },
+  };
+  show(otherBranchSale);
+  expect(screen.queryByRole('option', { name: 'Cơ sở Q1' })).toBeNull();
+  expect(screen.getByText('Không có cơ sở để tạo lịch')).toBeTruthy();
+  expect(screen.queryByLabelText('Giờ cụ thể')).toBeNull();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(calls.some(({ path }) => path.endsWith('/availability'))).toBe(false);
+});
+
+it('links the exact time field to its hint and does not submit while not ready', async () => {
+  const calls = mockApi((call) => {
+    if (call.method === 'POST') return json({});
+    return exactRead(call);
+  });
+  show(sale);
+  await fillExact();
+  const input = exactField();
+  expect(input.getAttribute('type')).toBe('time');
+  const hintId = input.getAttribute('aria-describedby');
+  expect(hintId).toBeTruthy();
+  expect(document.getElementById(hintId!)?.textContent).toBe(
+    'Nhập giờ bất kỳ, ví dụ 09:17. Hệ thống kiểm tra giờ trống khi lưu.',
+  );
+  fireEvent.submit(input.closest('form')!);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(calls.some(({ method }) => method === 'POST')).toBe(false);
+});

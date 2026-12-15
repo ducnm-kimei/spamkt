@@ -15,7 +15,9 @@ import { unwrap } from '@/lib/api/client';
 import { appointmentErrorKey } from '@/lib/appointments/detail';
 import { useToast } from '@/components/ui/toast';
 import { Notice } from '@/components/ui/notice';
+import { formatHHmm, parseExactStart, sameInstant } from '@/lib/appointments/exact-time';
 import { localDate } from '@/lib/appointments/model';
+import { ExactTimeField } from './exact-time-field';
 
 export function AppointmentDecisionDialog({
   mode,
@@ -35,6 +37,7 @@ export function AppointmentDecisionDialog({
   const [performer, setPerformer] = useState('');
   const [date, setDate] = useState(() => localDate(appointment.startsAt));
   const [startsAt, setStartsAt] = useState('');
+  const [timeText, setTimeText] = useState('');
   const [resourceId, setResourceId] = useState(appointment.resourceId ?? '');
   const [reason, setReason] = useState<'customer_request' | 'unavailable' | 'other'>('unavailable');
   const [note, setNote] = useState('');
@@ -81,17 +84,21 @@ export function AppointmentDecisionDialog({
   const selectedSlot = availability.data?.slots.find(
     (slot) => new Date(slot.startsAt).valueOf() === new Date(selectedSlotTime).valueOf(),
   );
+  const exact = mode === 'propose' && availability.data?.exactStartAllowed === true;
+  const offGrid = exact && Boolean(startsAt) && !selectedSlot;
   const canSubmit =
     mode === 'confirm'
       ? Boolean(
           selectedSlot?.performers.some((person) => person.userId === performer && person.free),
         ) && !availability.isFetching
       : mode === 'propose'
-        ? Boolean(
-            !availability.isFetching &&
-            selectedSlot?.free &&
-            selectedSlot.performers.some((person) => person.userId === performer && person.free),
-          )
+        ? !availability.isFetching &&
+          Boolean(performer) &&
+          (offGrid ||
+            Boolean(
+              selectedSlot?.free &&
+              selectedSlot.performers.some((person) => person.userId === performer && person.free),
+            ))
         : true;
   const close = () => {
     if (!mutation.isPending) onClose();
@@ -117,10 +124,14 @@ export function AppointmentDecisionDialog({
         if (key === 'forbidden') toast({ title: t('errors.forbidden'), kind: 'error' });
         if (key === 'notFound' || key === 'forbidden') close();
         if (
-          (key === 'slotTaken' || key === 'versionConflict') &&
+          (key === 'slotTaken' || key === 'versionConflict' || key === 'startNotOnStep') &&
           (mode === 'confirm' || mode === 'propose')
         )
           void availability.refetch();
+        if (mode === 'propose' && (key === 'slotTaken' || key === 'startNotOnStep')) {
+          setStartsAt('');
+          setTimeText('');
+        }
       },
     });
   };
@@ -261,6 +272,7 @@ export function AppointmentDecisionDialog({
                   onChange={(event) => {
                     setDate(event.target.value);
                     setStartsAt('');
+                    setTimeText('');
                   }}
                 />
               </label>
@@ -271,6 +283,7 @@ export function AppointmentDecisionDialog({
                   onChange={(event) => {
                     setPerformer(event.target.value);
                     setStartsAt('');
+                    setTimeText('');
                   }}
                   className="h-11 rounded-control border border-line bg-surface-raised px-2"
                 >
@@ -300,9 +313,12 @@ export function AppointmentDecisionDialog({
                   <Button
                     key={slot.startsAt}
                     type="button"
-                    variant={selectedSlotTime === slot.startsAt ? 'default' : 'outline'}
-                    aria-pressed={selectedSlotTime === slot.startsAt}
-                    onClick={() => setStartsAt(slot.startsAt)}
+                    variant={sameInstant(selectedSlotTime, slot.startsAt) ? 'default' : 'outline'}
+                    aria-pressed={sameInstant(selectedSlotTime, slot.startsAt)}
+                    onClick={() => {
+                      setStartsAt(slot.startsAt);
+                      setTimeText(formatHHmm(slot.startsAt));
+                    }}
                   >
                     {new Intl.DateTimeFormat('vi-VN', {
                       timeZone: 'Asia/Ho_Chi_Minh',
@@ -312,6 +328,15 @@ export function AppointmentDecisionDialog({
                   </Button>
                 ))}
               </div>
+              {exact ? (
+                <ExactTimeField
+                  value={timeText}
+                  onChange={(text) => {
+                    setTimeText(text);
+                    setStartsAt(parseExactStart(availabilityDate, text) ?? '');
+                  }}
+                />
+              ) : null}
               {availability.data &&
               performer &&
               !availability.data.slots.some(

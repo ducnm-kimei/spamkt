@@ -17,6 +17,7 @@ import {
   formErrorKey,
   withOverride,
 } from '@/lib/appointments/form';
+import { formatHHmm, parseExactStart } from '@/lib/appointments/exact-time';
 import { localDate } from '@/lib/appointments/model';
 import {
   useAppointmentAvailability,
@@ -28,6 +29,7 @@ import {
 } from '@/lib/appointments/queries';
 import { can, type Me } from '@/lib/auth/use-me';
 import { CustomerPicker } from './customer-picker';
+import { ExactTimeField } from './exact-time-field';
 import { OverlapOverrideDialog } from './overlap-override-dialog';
 
 const hour = new Intl.DateTimeFormat('vi-VN', {
@@ -79,6 +81,7 @@ export function AppointmentForm({
   const [service, setService] = useState('');
   const [day, setDay] = useState(() => (original ? localDate(original.startsAt) : date));
   const [startsAt, setStartsAt] = useState(original?.startsAt ?? '');
+  const [timeText, setTimeText] = useState(() => (original ? formatHHmm(original.startsAt) : ''));
   const [performerUserId, setPerformer] = useState(original?.performerUserId ?? '');
   const [resourceId, setResource] = useState(original?.resourceId ?? '');
   const [internalNote, setNote] = useState(original?.internalNote ?? '');
@@ -88,6 +91,12 @@ export function AppointmentForm({
   const [reloading, setReloading] = useState(false);
   const [reloadFailed, setReloadFailed] = useState(false);
   const [asking, setAsking] = useState(false);
+
+  const pickTime = (iso: string) => {
+    setStartsAt(iso);
+    setTimeText(iso ? formatHHmm(iso) : '');
+  };
+  const clearTime = () => pickTime('');
 
   const createScope = me.permissions['appointment.create'];
   const approveScope = me.permissions['appointment.approve'];
@@ -150,6 +159,9 @@ export function AppointmentForm({
     (!performerUserId ||
       selectedSlot.performers.some((person) => person.userId === performerUserId && person.free)),
   );
+  const exact = grid.data?.exactStartAllowed === true;
+  const offGrid = exact && Boolean(startsAt) && !selectedSlot;
+  const timeReady = slotReady || (offGrid && grid.isSuccess && !grid.isFetching && !grid.isError);
   const fields = {
     branchId,
     serviceId,
@@ -183,13 +195,13 @@ export function AppointmentForm({
     (original
       ? (!canSchedule || Boolean(startsAt)) &&
         (!moving ||
-          (canSchedule && (slotReady || overlapSlot) && services.isSuccess && resourceValid))
+          (canSchedule && (timeReady || overlapSlot) && services.isSuccess && resourceValid))
       : Boolean(
           can(me, 'customer.view') &&
           customer &&
           branchId &&
           selectedService?.enabled &&
-          (slotReady || overlapSlot) &&
+          (timeReady || overlapSlot) &&
           (!confirming || (canConfirmNow(fields, Boolean(resourceKind)) && resourceValid)),
         ));
 
@@ -219,7 +231,7 @@ export function AppointmentForm({
     if (!latest || !update) return;
     const nextTime = update.startsAt ?? latest.startsAt;
     setDay(localDate(nextTime));
-    setStartsAt(nextTime);
+    pickTime(nextTime);
     setPerformer(update.performerUserId ?? latest.performerUserId ?? '');
     setResource(update.resourceId ?? latest.resourceId ?? '');
     if (!('internalNote' in update)) setNote(latest.internalNote ?? '');
@@ -251,7 +263,11 @@ export function AppointmentForm({
       setError(code);
       leaveIfInaccessible(code);
       if (code === 'slotTaken') {
-        setStartsAt('');
+        clearTime();
+        void grid.refetch();
+      }
+      if (code === 'startNotOnStep') {
+        clearTime();
         void grid.refetch();
       }
       if (code === 'versionConflict' && original) await loadLatest(original.id);
@@ -342,7 +358,7 @@ export function AppointmentForm({
                       setService('');
                       setPerformer('');
                       setResource('');
-                      setStartsAt('');
+                      clearTime();
                       setChecked(false);
                       setError(null);
                     }}
@@ -368,7 +384,7 @@ export function AppointmentForm({
                       setService(event.target.value);
                       setPerformer('');
                       setResource('');
-                      setStartsAt('');
+                      clearTime();
                       setError(null);
                     }}
                   >
@@ -408,7 +424,7 @@ export function AppointmentForm({
                         }
                         onChange={(event) => {
                           setPerformer(event.target.value);
-                          setStartsAt('');
+                          clearTime();
                           setError(null);
                         }}
                       >
@@ -437,7 +453,7 @@ export function AppointmentForm({
                       value={day}
                       onChange={(event) => {
                         setDay(event.target.value);
-                        setStartsAt('');
+                        clearTime();
                         setError(null);
                       }}
                     />
@@ -527,7 +543,7 @@ export function AppointmentForm({
                                   })
                             }
                             onClick={() => {
-                              setStartsAt(slot.startsAt);
+                              pickTime(slot.startsAt);
                               setError(null);
                             }}
                           >
@@ -536,6 +552,16 @@ export function AppointmentForm({
                         );
                       })}
                     </div>
+                    {exact ? (
+                      <ExactTimeField
+                        value={timeText}
+                        onChange={(text) => {
+                          setTimeText(text);
+                          setStartsAt(parseExactStart(day, text) ?? '');
+                          setError(null);
+                        }}
+                      />
+                    ) : null}
                     {overlapAllowed && slots.some(({ free }) => !free) ? (
                       <p className="text-sm text-ink-muted">{t('overlap.hint')}</p>
                     ) : null}

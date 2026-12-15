@@ -346,3 +346,67 @@ describe('appointment decisions', () => {
     },
   );
 });
+
+describe('appointment propose exact time', () => {
+  const exactAvailability = {
+    slots: [slot, { ...slot, free: false, startsAt: '2026-11-15T09:00:00Z' }],
+    exactStartAllowed: true,
+    startMode: 'exact',
+    slotStepMinutes: 15,
+  };
+
+  it('sends an off-grid proposed time and stays disabled before a performer is chosen', async () => {
+    const close = vi.fn();
+    const calls = mockApi((call) => json(call.method === 'POST' ? {} : exactAvailability));
+    renderScreen(
+      <AppointmentDecisionDialog mode="propose" appointment={appointment} onClose={close} />,
+    );
+    const input = await screen.findByLabelText('Giờ cụ thể');
+    fireEvent.change(input, { target: { value: '09:17' } });
+    expect(screen.getByRole('button', { name: 'Gửi đề xuất' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Người làm' }), {
+      target: { value: uid(4) },
+    });
+    expect(screen.getByRole('button', { name: 'Gửi đề xuất' }).hasAttribute('disabled')).toBe(
+      false,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi đề xuất' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(calls.find((call) => call.method === 'POST')?.body).toEqual({
+      version: 2,
+      startsAt: '2026-11-15T02:17:00.000Z',
+    });
+  });
+
+  it('shows START_NOT_ON_STEP, clears the field and refetches availability', async () => {
+    const calls = mockApi((call) =>
+      call.method === 'POST' ? problem(422, 'START_NOT_ON_STEP') : json(exactAvailability),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="propose" appointment={appointment} onClose={vi.fn()} />,
+    );
+    const input = await screen.findByLabelText('Giờ cụ thể');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Người làm' }), {
+      target: { value: uid(4) },
+    });
+    fireEvent.change(input, { target: { value: '09:17' } });
+    const before = calls.filter((call) => call.path.endsWith('/availability')).length;
+    fireEvent.click(screen.getByRole('button', { name: 'Gửi đề xuất' }));
+    await screen.findByText('Giờ này không khớp bước đặt lịch của cơ sở. Chọn giờ khác.');
+    expect(input).toHaveProperty('value', '');
+    await waitFor(() =>
+      expect(calls.filter((call) => call.path.endsWith('/availability')).length).toBeGreaterThan(
+        before,
+      ),
+    );
+  });
+
+  it('hides the exact time field when the flag is missing', async () => {
+    mockApi(() => json({ slots: [slot] }));
+    renderScreen(
+      <AppointmentDecisionDialog mode="propose" appointment={appointment} onClose={vi.fn()} />,
+    );
+    await screen.findByRole('option', { name: 'Lan' });
+    expect(screen.queryByLabelText('Giờ cụ thể')).toBeNull();
+  });
+});
