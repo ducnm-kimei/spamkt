@@ -6,6 +6,10 @@ import {
   SEGMENT_FILTER_FIELDS,
   changedFilterFields,
   parseSegmentFilter,
+  segmentCreateSchema,
+  segmentFilterCustomerIds,
+  segmentPatchSchema,
+  segmentPreviewBodySchema,
 } from './segment-filter.ts';
 import { buildSegmentParts, buildSegmentWhere } from './segment-sql.ts';
 
@@ -198,5 +202,47 @@ describe('buildSegmentWhere v2', () => {
   it('throws for onlyIncluded with conditions and for unknown keys at the builder', () => {
     expect(() => buildSegmentWhere({ onlyIncluded: true, tiers: ['vip'] })).toThrow(RangeError);
     expect(() => buildSegmentWhere({ phone: 'x' } as unknown as SegmentFilter)).toThrow(RangeError);
+  });
+});
+
+describe('S18-06c: v2 write schemas and segmentFilterCustomerIds', () => {
+  const acc = '0190a000-0000-7000-8000-0000000000aa';
+  const filter = { tiers: ['vip'], includeCustomerIds: [U1] };
+  const create = (filterVersion: unknown) =>
+    segmentCreateSchema.safeParse({ name: 'S', branchId: null, filterVersion, filter }).success;
+
+  it('create accepts filterVersion 1 and 2, rejects 3 and 0', () => {
+    expect(create(1)).toBe(true);
+    expect(create(2)).toBe(true);
+    expect(create(3)).toBe(false);
+    expect(create(0)).toBe(false);
+  });
+  it('patch accepts filterVersion 2 with a filter, rejects 3', () => {
+    expect(segmentPatchSchema.safeParse({ version: 1, filterVersion: 2, filter }).success).toBe(
+      true,
+    );
+    expect(segmentPatchSchema.safeParse({ version: 1, filterVersion: 3, filter }).success).toBe(
+      false,
+    );
+  });
+  it('preview body accepts filterVersion 2, rejects 3', () => {
+    const ok = (filterVersion: number) =>
+      segmentPreviewBodySchema.safeParse({ channelAccountId: acc, filterVersion, filter }).success;
+    expect(ok(2)).toBe(true);
+    expect(ok(3)).toBe(false);
+  });
+  it('lists include ids then exclude ids; empty for v1 and for no lists', () => {
+    const f = {
+      tiers: ['vip'],
+      includeCustomerIds: [U1],
+      excludeCustomerIds: [U2],
+    } as SegmentFilter;
+    expect(segmentFilterCustomerIds(f)).toEqual([U1, U2]);
+    expect(segmentFilterCustomerIds({ tiers: ['vip'] } as SegmentFilter)).toEqual([]);
+    expect(
+      segmentFilterCustomerIds({ tiers: ['vip'], excludeCustomerIds: [U2] } as SegmentFilter),
+    ).toEqual([U2]);
+    const v1 = p(1, { tiers: ['vip'] });
+    expect(v1.ok && segmentFilterCustomerIds(v1.filter)).toEqual([]);
   });
 });

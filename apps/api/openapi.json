@@ -4472,7 +4472,7 @@
             "type": "object"
           },
           "filterVersion": {
-            "enum": [1],
+            "enum": [1, 2],
             "type": "integer"
           },
           "name": {
@@ -7232,7 +7232,7 @@
             "type": "object"
           },
           "filterVersion": {
-            "enum": [1],
+            "enum": [1, 2],
             "type": "integer"
           },
           "name": {
@@ -9466,7 +9466,7 @@
             "type": "object"
           },
           "filterVersion": {
-            "enum": [1],
+            "enum": [1, 2],
             "type": "integer"
           },
           "segmentId": {
@@ -9495,11 +9495,17 @@
           "afterExclusions": {
             "type": "integer"
           },
+          "excludedRemoved": {
+            "type": "integer"
+          },
           "exclusions": {
             "items": {
               "$ref": "#/components/schemas/SegmentPreviewExclusionDto"
             },
             "type": "array"
+          },
+          "includedAdded": {
+            "type": "integer"
           },
           "notEvaluated": {
             "items": {
@@ -9507,6 +9513,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "remaining": {
+            "type": "integer"
           },
           "sample": {
             "items": {
@@ -9519,7 +9528,16 @@
             "type": "integer"
           }
         },
-        "required": ["total", "afterExclusions", "exclusions", "notEvaluated", "sample"],
+        "required": [
+          "total",
+          "includedAdded",
+          "excludedRemoved",
+          "remaining",
+          "afterExclusions",
+          "exclusions",
+          "notEvaluated",
+          "sample"
+        ],
         "type": "object"
       },
       "SegmentPreviewSampleDto": {

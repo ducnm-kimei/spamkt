@@ -14,6 +14,7 @@ import {
   requireCampaignEnabled,
   segmentScopeWhere,
 } from './campaign-scope.js';
+import { requireListedCustomersVisible } from './segment-customers.js';
 import * as repo from './segment.repository.js';
 
 type Actor = { tenantId: string; userId: string };
@@ -23,7 +24,7 @@ const C = shared.SEGMENT_ERROR_CODES;
 const fail = (status: number, code: string) => new AppException(status, code);
 const badRequest = () => fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
 
-function validFilter(version: number, raw: unknown): shared.SegmentFilterV1 {
+function validFilter(version: number, raw: unknown): shared.SegmentFilter {
   const parsed = shared.parseSegmentFilter(version, raw);
   if (!parsed.ok) throw badRequest();
   return parsed.filter;
@@ -104,6 +105,7 @@ export class SegmentService {
       const b = parsed.data;
       if (b.branchId !== null && !(await repo.branchActive(tx, b.branchId))) throw scopedNotFound();
       const filter = validFilter(b.filterVersion, b.filter);
+      await requireListedCustomersVisible(tx, p, actor.userId, filter);
       const row = await repo.insertSegment(tx, actor.userId, { ...b, filter });
       await this.record(tx, actor, row, 'created', ['name', ...(Object.keys(filter) as Code[])], c);
       return row;
@@ -120,6 +122,7 @@ export class SegmentService {
       if (b.version !== current.version) throw fail(409, C.VERSION_CONFLICT);
       const oldFilter = validFilter(current.filterVersion, current.filter);
       const filter = b.filter === undefined ? oldFilter : validFilter(b.filterVersion!, b.filter);
+      if (b.filter !== undefined) await requireListedCustomersVisible(tx, p, actor.userId, filter);
       const codes: Code[] = [
         ...(b.name !== undefined && b.name !== current.name ? (['name'] as const) : []),
         ...(b.status !== undefined && b.status !== current.status ? (['status'] as const) : []),

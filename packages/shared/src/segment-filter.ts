@@ -156,6 +156,12 @@ export function parseSegmentFilter(version: number, raw: unknown): ParsedSegment
   return parsed.success ? { ok: true, filter: parsed.data } : { ok: false, code: 'INVALID_FILTER' };
 }
 
+/** Every customer id a filter lists: include first, then exclude (empty for v1). */
+export const segmentFilterCustomerIds = (f: SegmentFilter): string[] => [
+  ...(f.includeCustomerIds ?? []),
+  ...(f.excludeCustomerIds ?? []),
+];
+
 /** Field codes whose values differ, in SEGMENT_FILTER_FIELDS order; never the values. */
 export function changedFilterFields(a: SegmentFilter, b: SegmentFilter): string[] {
   return SEGMENT_FILTER_FIELDS.filter((f) => JSON.stringify(a[f]) !== JSON.stringify(b[f]));
@@ -179,7 +185,7 @@ const filterBody = z.record(z.string(), z.unknown());
 export const segmentCreateSchema = z.strictObject({
   name: segmentName,
   branchId: z.uuid().nullable(),
-  filterVersion: z.literal(1), // S18-06c opens 2
+  filterVersion: z.literal(SEGMENT_FILTER_VERSIONS),
   filter: filterBody,
 });
 export type SegmentCreateBody = z.infer<typeof segmentCreateSchema>;
@@ -188,7 +194,7 @@ export const segmentPatchSchema = z
   .strictObject({
     version: z.number().int().min(1).max(2147483647),
     name: segmentName.optional(),
-    filterVersion: z.literal(1).optional(), // S18-06c opens 2
+    filterVersion: z.literal(SEGMENT_FILTER_VERSIONS).optional(),
     filter: filterBody.optional(),
     status: z.enum(SEGMENT_API_STATUSES).optional(),
   })
@@ -222,7 +228,7 @@ export const segmentPreviewBodySchema = z
   .strictObject({
     channelAccountId: z.uuid(),
     segmentId: z.uuid().optional(),
-    filterVersion: z.literal(1).optional(), // S18-06c opens 2
+    filterVersion: z.literal(SEGMENT_FILTER_VERSIONS).optional(),
     filter: filterBody.optional(),
   })
   .refine(
@@ -242,6 +248,9 @@ export const SEGMENT_PREVIEW_REASONS = [
 ] as const;
 export interface SegmentPreviewDto {
   total: number;
+  includedAdded: number;
+  excludedRemoved: number;
+  remaining: number;
   afterExclusions: number;
   exclusions: { reason: (typeof SEGMENT_PREVIEW_REASONS)[number]; count: number }[];
   notEvaluated: 'frequency_cap'[];

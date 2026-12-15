@@ -38,13 +38,13 @@ const FILTER = { type: 'object', additionalProperties: true } as const;
 export class CreateSegmentBodyDto {
   @ApiProperty({ type: String, minLength: 1, maxLength: 120 }) name!: string;
   @ApiProperty({ type: String, format: 'uuid', nullable: true }) branchId!: string | null;
-  @ApiProperty({ type: 'integer', enum: [1] }) filterVersion!: 1;
+  @ApiProperty({ type: 'integer', enum: [1, 2] }) filterVersion!: 1 | 2;
   @ApiProperty(FILTER) filter!: Record<string, unknown>;
 }
 export class PatchSegmentBodyDto {
   @ApiProperty({ type: 'integer', minimum: 1, maximum: 2147483647 }) version!: number;
   @ApiProperty({ type: String, minLength: 1, maxLength: 120, required: false }) name?: string;
-  @ApiProperty({ type: 'integer', enum: [1], required: false }) filterVersion?: 1;
+  @ApiProperty({ type: 'integer', enum: [1, 2], required: false }) filterVersion?: 1 | 2;
   @ApiPropertyOptional(FILTER) filter?: Record<string, unknown>;
   @ApiProperty({ ...STATUS, required: false }) status?: 'active' | 'archived';
 }
@@ -66,7 +66,7 @@ export class SegmentListDto {
 export class SegmentPreviewBodyDto {
   @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
   @ApiPropertyOptional({ type: String, format: 'uuid' }) segmentId?: string;
-  @ApiPropertyOptional({ type: 'integer', enum: [1] }) filterVersion?: 1;
+  @ApiPropertyOptional({ type: 'integer', enum: [1, 2] }) filterVersion?: 1 | 2;
   @ApiPropertyOptional(FILTER) filter?: Record<string, unknown>;
 }
 export class SegmentPreviewExclusionDto {
@@ -80,6 +80,9 @@ export class SegmentPreviewSampleDto {
 }
 export class SegmentPreviewResponseDto {
   @ApiProperty({ type: 'integer' }) total!: number;
+  @ApiProperty({ type: 'integer' }) includedAdded!: number;
+  @ApiProperty({ type: 'integer' }) excludedRemoved!: number;
+  @ApiProperty({ type: 'integer' }) remaining!: number;
   @ApiProperty({ type: 'integer' }) afterExclusions!: number;
   @ApiProperty({ type: [SegmentPreviewExclusionDto] }) exclusions!: SegmentPreviewExclusionDto[];
   @ApiProperty({ type: [String], enum: ['frequency_cap'] }) notEvaluated!: 'frequency_cap'[];

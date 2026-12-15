@@ -1702,7 +1702,7 @@ export interface components {
         [key: string]: unknown;
       };
       /** @enum {integer} */
-      filterVersion: 1;
+      filterVersion: 1 | 2;
       name: string;
     };
     CreateShiftSwapDto: {
@@ -2719,7 +2719,7 @@ export interface components {
         [key: string]: unknown;
       };
       /** @enum {integer} */
-      filterVersion?: 1;
+      filterVersion?: 1 | 2;
       name?: string;
       /** @enum {string} */
       status?: 'active' | 'archived';
@@ -3514,7 +3514,7 @@ export interface components {
         [key: string]: unknown;
       };
       /** @enum {integer} */
-      filterVersion?: 1;
+      filterVersion?: 1 | 2;
       /** Format: uuid */
       segmentId?: string;
     };
@@ -3525,8 +3525,11 @@ export interface components {
     };
     SegmentPreviewResponseDto: {
       afterExclusions: number;
+      excludedRemoved: number;
       exclusions: components['schemas']['SegmentPreviewExclusionDto'][];
+      includedAdded: number;
       notEvaluated: 'frequency_cap'[];
+      remaining: number;
       sample: components['schemas']['SegmentPreviewSampleDto'][] | null;
       total: number;
     };

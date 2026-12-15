@@ -21,7 +21,7 @@ import {
 } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-type Key = 'owner' | 'manager' | 'none' | 'revoked' | 'foreign' | 'noPlan';
+type Key = 'owner' | 'manager' | 'none' | 'revoked' | 'noView' | 'assigned' | 'foreign' | 'noPlan';
 type Seg = {
   id: string;
   branchId: string | null;
@@ -109,7 +109,16 @@ beforeAll(async () => {
   ];
   await giveCampaignPlan(tenant);
   await giveCampaignPlan(otherTenant);
-  const keys: Key[] = ['owner', 'manager', 'none', 'revoked', 'foreign', 'noPlan'];
+  const keys: Key[] = [
+    'owner',
+    'manager',
+    'none',
+    'revoked',
+    'noView',
+    'assigned',
+    'foreign',
+    'noPlan',
+  ];
   const entries: [Key, SignedIn][] = [];
   for (const key of keys) {
     const t = key === 'foreign' ? otherTenant : key === 'noPlan' ? planless : tenant;
@@ -131,10 +140,24 @@ beforeAll(async () => {
       permissionKey: 'campaign.create',
       scope: 'branch',
     });
+    const custom = async (name: string, grants: [string, 'all' | 'assigned'][]) => {
+      const roleId = uuidv7();
+      await tx.insert(roles).values({ id: roleId, tenantId: tenant, name: `${name} ${roleId}` });
+      for (const [permissionKey, scope] of grants)
+        await tx.insert(rolePermissions).values({ tenantId: tenant, roleId, permissionKey, scope });
+      return roleId;
+    };
+    const noViewRole = await custom('NoView', [['campaign.create', 'all']]);
+    const assignedRole = await custom('Assigned', [
+      ['campaign.create', 'all'],
+      ['customer.view', 'assigned'],
+    ]);
     for (const [key, roleId, branchId] of [
       ['owner', ids.owner, null],
       ['manager', ids.manager, A],
       ['revoked', revokedRole, A],
+      ['noView', noViewRole, null],
+      ['assigned', assignedRole, null],
     ] as const)
       await tx
         .insert(userBranchRoles)
@@ -321,7 +344,7 @@ describe('segments HTTP: rules', () => {
 
   it('rejects bad bodies and filters with 400', async () => {
     for (const extra of [
-      { filterVersion: 2 },
+      { filterVersion: 3 },
       { name: '' },
       { filter: { phone: '+84901234567' } },
       { filter: { note: 'x' } },
@@ -381,5 +404,195 @@ describe('segments HTTP: rules', () => {
     const text = JSON.stringify(rows);
     expect(text).not.toContain('Tên bí mật');
     expect(text).not.toContain(label);
+  });
+});
+
+// S18-06c (Q-86 (a)): v2 filters list customer ids; every id must be visible to the writer.
+describe('segments HTTP: filter v2 customer id lists', () => {
+  const cust = async (t = tenant, o: { merged?: string } = {}) => {
+    const id = uuidv7();
+    await withTenant(t, (tx) =>
+      tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, merged_into_id, merged_at)
+        VALUES (${id}, ${t}, 'manual', 'Khach ' || ${id}, ${o.merged ?? null}::uuid,
+          CASE WHEN ${o.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`),
+    );
+    return id;
+  };
+  const assignTo = (customerId: string, userId: string) =>
+    withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
+        VALUES (${tenant}, ${customerId}, ${userId}, 'sale')`),
+    );
+  const segmentCount = () =>
+    withTenant(tenant, async (tx) => {
+      const { rows } = await tx.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM segments`,
+      );
+      return rows[0]!.n;
+    });
+  const rowOf = (id: string) =>
+    withTenant(tenant, async (tx) => {
+      const { rows } = await tx.execute<{ version: number; filter: unknown; fv: number }>(
+        sql`SELECT version, filter, filter_version AS fv FROM segments WHERE id = ${id}::uuid`,
+      );
+      return rows[0]!;
+    });
+  const v2 = (filter: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    body({ filterVersion: 2, filter, ...extra });
+  const post = (key: Key, b: unknown) => call(key, 'POST', '/segments', b);
+
+  it('owner creates a v2 segment; ids are stored lowercase and never audited', async () => {
+    const [a, b] = [await cust(), await cust()];
+    const r = await post(
+      'owner',
+      v2({
+        tiers: ['vip'],
+        includeCustomerIds: [a.toUpperCase()],
+        excludeCustomerIds: [b.toUpperCase()],
+      }),
+    );
+    expect(r.status, r.text).toBe(201);
+    const seg = json(r.text) as unknown as Seg;
+    expect(seg.filterVersion).toBe(2);
+    expect(seg.filter).toEqual({
+      tiers: ['vip'],
+      includeCustomerIds: [a],
+      excludeCustomerIds: [b],
+    });
+    const rows = await audits(seg.id);
+    expect(rows).toHaveLength(1);
+    const after = rows[0]!.after;
+    expect(Object.keys(after).sort()).toEqual(['branchId', 'change', 'fieldCodes']);
+    expect(after.fieldCodes).toEqual(
+      expect.arrayContaining(['name', 'tiers', 'includeCustomerIds', 'excludeCustomerIds']),
+    );
+    const text = JSON.stringify(after);
+    expect(text).not.toContain(a);
+    expect(text).not.toContain(b);
+  });
+
+  it('v1 create and patch are unchanged; a v1 body with id lists is 400', async () => {
+    const s = await create('owner', { branchId: A });
+    expect(s.filterVersion).toBe(1);
+    const renamed = await patch('owner', s, { name: `Nhóm ${uuidv7()}` });
+    expect(renamed.status, renamed.text).toBe(200);
+    const a = await cust();
+    expect(
+      codeOf(await post('owner', body({ filter: { tiers: ['vip'], includeCustomerIds: [a] } }))),
+    ).toBe('400 BAD_REQUEST');
+  });
+
+  it('answers 404 for an unknown, foreign-tenant or merged id, and writes nothing', async () => {
+    const survivor = await cust();
+    const merged = await cust(tenant, { merged: survivor });
+    const foreign = await cust(otherTenant);
+    const before = await segmentCount();
+    for (const id of [uuidv7(), foreign, merged])
+      for (const list of ['includeCustomerIds', 'excludeCustomerIds'])
+        expect(
+          codeOf(await post('owner', v2({ tiers: ['vip'], [list]: [id] }))),
+          `${list} ${id}`,
+        ).toBe('404 NOT_FOUND');
+    expect(await segmentCount()).toBe(before);
+  });
+
+  it('limits the ids to the writer customer.view scope', async () => {
+    const [mine, other] = [await cust(), await cust()];
+    await assignTo(mine, actors.assigned.userId);
+    const ok = await post('assigned', v2({ tiers: ['vip'], includeCustomerIds: [mine] }));
+    expect(ok.status, ok.text).toBe(201);
+    expect(
+      codeOf(await post('assigned', v2({ tiers: ['vip'], includeCustomerIds: [other] }))),
+    ).toBe('404 NOT_FOUND');
+    expect(
+      codeOf(await post('assigned', v2({ tiers: ['vip'], excludeCustomerIds: [mine, other] }))),
+    ).toBe('404 NOT_FOUND');
+    expect(codeOf(await post('noView', v2({ tiers: ['vip'], includeCustomerIds: [mine] })))).toBe(
+      '404 NOT_FOUND',
+    );
+  });
+
+  it('rejects malformed v2 filters with 400', async () => {
+    const [a, b] = [await cust(), await cust()];
+    const many = Array.from({ length: 201 }, () => uuidv7());
+    for (const bad of [
+      body({ filterVersion: 2, filter: { tiers: ['vip'], includeCustomerIds: many } }),
+      body({ filterVersion: 2, filter: { tiers: ['vip'], includeCustomerIds: [a, a] } }),
+      body({
+        filterVersion: 2,
+        filter: { tiers: ['vip'], includeCustomerIds: [a, b], excludeCustomerIds: [b] },
+      }),
+      body({
+        filterVersion: 2,
+        filter: { onlyIncluded: true, tiers: ['vip'], includeCustomerIds: [a] },
+      }),
+      body({ filterVersion: 2, filter: { includeCustomerIds: [a] } }),
+      body({ filterVersion: 3, filter: { tiers: ['vip'] } }),
+    ])
+      expect(codeOf(await post('owner', bad))).toBe('400 BAD_REQUEST');
+  });
+
+  it('PATCH v1 to v2 adding ids bumps the version; a foreign id is 404 and leaves the row', async () => {
+    const s = await create('owner', { branchId: A });
+    const [a, foreign] = [await cust(), await cust(otherTenant)];
+    const filter = { tiers: ['vip'], includeCustomerIds: [a] };
+    const done = await patch('owner', s, { filterVersion: 2, filter });
+    expect(done.status, done.text).toBe(200);
+    const next = json(done.text) as unknown as Seg;
+    expect(next.version).toBe(s.version + 1);
+    expect(next.filterVersion).toBe(2);
+    const before = await rowOf(s.id);
+    const bad = await patch('owner', next, {
+      filterVersion: 2,
+      filter: { tiers: ['vip'], includeCustomerIds: [a], excludeCustomerIds: [foreign] },
+    });
+    expect(codeOf(bad)).toBe('404 NOT_FOUND');
+    expect(await rowOf(s.id)).toEqual(before);
+  });
+
+  it('renaming a v2 segment skips the id check and audits only the name', async () => {
+    const a = await cust();
+    const s = json(
+      (await post('owner', v2({ tiers: ['vip'], includeCustomerIds: [a] }))).text,
+    ) as unknown as Seg;
+    // The listed customer disappears from view: a rename must still pass.
+    const survivor = await cust();
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`UPDATE customers SET merged_into_id = ${survivor}::uuid, merged_at = now()
+        WHERE id = ${a}::uuid`),
+    );
+    const renamed = await patch('owner', s, { name: `Nhóm ${uuidv7()}` });
+    expect(renamed.status, renamed.text).toBe(200);
+    const rows = await audits(s.id);
+    expect(rows.at(-1)?.after.fieldCodes).toEqual(['name']);
+  });
+
+  it('a v2 segment used by a scheduled campaign cannot be changed', async () => {
+    const a = await cust();
+    const s = json(
+      (await post('owner', v2({ tiers: ['vip'], includeCustomerIds: [a] }))).text,
+    ) as unknown as Seg;
+    await campaignOf(s, 'scheduled');
+    expect(codeOf(await patch('owner', s, { name: 'Mới' }))).toBe('409 SEGMENT_IN_USE');
+  });
+
+  it('accepts the largest payload (200 + 200 ids, 20 + 20 tags) within the 32 KB check', async () => {
+    const ids = Array.from({ length: 400 }, () => uuidv7());
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        SELECT u.id, ${tenant}::uuid, 'manual', 'Bulk ' || u.id
+        FROM unnest(${sql.param(ids)}::uuid[]) AS u(id)`),
+    );
+    const tags = () => Array.from({ length: 20 }, () => uuidv7());
+    const r = await post(
+      'owner',
+      v2({
+        tagIdsAny: tags(),
+        tagIdsNone: tags(),
+        includeCustomerIds: ids.slice(0, 200),
+        excludeCustomerIds: ids.slice(200),
+      }),
+    );
+    expect(r.status, r.text).toBe(201);
   });
 });
