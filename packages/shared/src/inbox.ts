@@ -192,6 +192,12 @@ export const CHAT_SEND_ERROR_CODES = {
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
   MESSAGE_NOT_RETRYABLE: 'MESSAGE_NOT_RETRYABLE',
 } as const;
+/** Problem codes of the outbound image upload (400/413/415). */
+export const CHAT_IMAGE_ERROR_CODES = {
+  IMAGE_INVALID: 'IMAGE_INVALID',
+  IMAGE_TOO_LARGE: 'IMAGE_TOO_LARGE',
+  IMAGE_UNSUPPORTED: 'IMAGE_UNSUPPORTED',
+} as const;
 /** A failed staff message with one of these errors may be retried by hand. */
 export const RETRYABLE_SEND_ERRORS = ['temporary', 'not_connected', 'rate_limited'] as const;
 /** Matches the gateway supervisor's MAX_SEND_ATTEMPT (attempts 0..9). */

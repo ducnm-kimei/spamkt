@@ -71,6 +71,8 @@ const until = async (cond: () => boolean) => {
 class FakeStore implements WorkerStore {
   readonly trimAgeMs = 259_200_000;
   readonly deadPinMaxMs = 604_800_000;
+  readonly media = new Map<string, Uint8Array>();
+  readMedia = async (key: string) => this.media.get(key) ?? null;
   readonly trim = {
     trim: vi.fn<TrimClient['trim']>(async () => ({ trimmed: 0, reason: 'ok', minId: null })),
   };

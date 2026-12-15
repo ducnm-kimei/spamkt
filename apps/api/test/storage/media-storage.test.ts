@@ -44,13 +44,19 @@ describe('media storage', () => {
     ])
       expect(() => storage.assertMediaKey(tenant, bad)).toThrow(MediaStorageError);
   });
-  it('writes the exact size and content type', async () => {
+  it('writes, reads and deletes the exact size and content type', async () => {
     const key = storage.mediaKey(tenant, '2026-12-31', message, attachment);
     try {
-      await storage.putObject(tenant, key, Uint8Array.of(0xff, 0xd8, 0xff), 'image/jpeg');
+      const bytes = Uint8Array.of(0xff, 0xd8, 0xff);
+      await storage.putObject(tenant, key, bytes, 'image/jpeg');
       const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
       expect(head.ContentLength).toBe(3);
       expect(head.ContentType).toBe('image/jpeg');
+      await expect(storage.getObject(tenant, key)).resolves.toEqual(bytes);
+      await storage.deleteObject(tenant, key);
+      await expect(storage.getObject(tenant, key)).rejects.toMatchObject({
+        code: 'storage_failed',
+      });
     } finally {
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     }

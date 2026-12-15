@@ -43,6 +43,12 @@ export async function openStore(env: Env, log: GatewayLogger): Promise<WorkerSto
     trim: redisTrimClient(redis),
     trimAgeMs: config.streamTrimAgeMs,
     deadPinMaxMs: config.deadPinMaxMs,
+    readMedia: async (key) => {
+      const value = await redis.getBuffer(key);
+      return value === null
+        ? null
+        : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    },
     close: async () => void (await redis.quit().catch(() => redis.disconnect())),
   };
 }

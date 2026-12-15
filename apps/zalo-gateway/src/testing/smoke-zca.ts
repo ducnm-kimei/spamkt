@@ -146,8 +146,9 @@ class SmokeListener extends EventEmitter implements ZcaListener {
   }
 
   /** The spa's own message as Zalo echoes it to a selfListen session. */
-  echo(msgId: string, text: string, threadId: string): void {
+  echo(msgId: string, content: string | { image: true }, threadId: string): void {
     const at = String(Date.now());
+    const image = typeof content !== 'string';
     const echo: RawZcaMessage = {
       type: USER_THREAD,
       threadId,
@@ -156,9 +157,9 @@ class SmokeListener extends EventEmitter implements ZcaListener {
         msgId,
         cliMsgId: at,
         uidFrom: SMOKE_SELF_UID,
-        msgType: 'webchat',
+        msgType: image ? 'chat.photo' : 'webchat',
         ts: at,
-        content: text,
+        content: image ? {} : content,
       },
     };
     setImmediate(() => this.#timer && this.emit('message', echo));
@@ -250,15 +251,20 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
     return {
       listener,
       getOwnId: () => SMOKE_SELF_UID,
-      sendMessage: async (text, threadId) => {
+      sendMessage: async (payload, threadId) => {
         const n = ++sent;
         const msgId = `${Date.now()}${String(n).padStart(4, '0')}`;
-        appendFileSync(join(dir, 'sent.jsonl'), `${JSON.stringify({ msgId, threadId })}\n`);
+        const image = typeof payload !== 'string';
+        appendFileSync(
+          join(dir, 'sent.jsonl'),
+          `${JSON.stringify({ msgId, threadId, ...(image ? { image: true } : {}) })}\n`,
+        );
+        const echo = image ? { image: true as const } : payload;
         if (n % 2 === 1) {
-          listener.echo(msgId, text, String(threadId)); // echo first (spike rule 3)
+          listener.echo(msgId, echo, String(threadId)); // echo first (spike rule 3)
           await new Promise((r) => setTimeout(r, SMOKE_ECHO_LEAD_MS));
-        } else setTimeout(() => listener.echo(msgId, text, String(threadId)), 0);
-        return { message: { msgId } };
+        } else setTimeout(() => listener.echo(msgId, echo, String(threadId)), 0);
+        return image ? { message: { msgId }, attachment: [{ msgId }] } : { message: { msgId } };
       },
       getUserInfo: async (uid) => smokeUserInfo(dir, uid),
       findUser: async (digits) => smokeFindUser(dir, digits),

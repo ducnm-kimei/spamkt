@@ -8,6 +8,7 @@ import { NOTIFICATION_SETTINGS_DEFAULTS } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { withTenant } from '../../src/platform/db/index.js';
+import { PNG_1X1 } from './images.js';
 import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
 import { addBranch, branchOf, PASSWORD } from './permission-world.js';
 
@@ -59,6 +60,8 @@ export interface RouteSpec {
   readonly body?: (c: BodyContext) => unknown;
   /** Body that points into the OTHER tenant (kind `none` routes taking ids in the body) -> 404. */
   readonly foreignBody?: (c: BodyContext & { foreign: TenantWorld }) => unknown;
+  /** Custom raw request headers/media type (e.g. the outbound image upload). */
+  readonly request?: () => { contentType?: string; headers?: Record<string, string> };
   /** Status of the permitted call when it is not the handler's success status (an intentional
    * exception, listed in the report with `note`). */
   readonly ok?: number;
@@ -251,6 +254,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'POST /conversations/:id/messages': {
     kind: 'conversation',
     body: () => ({ externalMessageId: uuidv7(), text: 'Da em nhan lich' }),
+  },
+  'POST /conversations/:id/images': {
+    kind: 'conversation',
+    body: () => PNG_1X1,
+    request: () => ({
+      contentType: 'image/png',
+      headers: { 'x-client-message-id': uuidv7() },
+    }),
   },
   'POST /messages/:id/retry': { kind: 'message' },
   // S3-06b: the fresh conversation sits in a fresh branch, so only chain-wide (`all`) holders of

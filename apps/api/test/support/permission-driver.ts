@@ -22,7 +22,7 @@ import {
   type Loc,
   type TenantWorld,
 } from './permission-world.js';
-import type { RouteSpec, TargetRef } from './permission-specs.js';
+import { ROUTE_SPECS, type RouteSpec, type TargetRef } from './permission-specs.js';
 import { type ControllerRoute, mountedRoutes } from './routes.js';
 import { codeOf, openSession, type Server } from './session-http.js';
 
@@ -78,8 +78,22 @@ export async function callRoute(
     .replace(':sessionId', target?.sessionId ?? uuidv7())
     .replace(':id', target?.id ?? uuidv7());
   const resolvedBody = await body;
+  const request = ROUTE_SPECS[row.route]?.request?.();
+  const contentType = request?.contentType ?? 'application/json';
+  const payload =
+    resolvedBody === undefined || resolvedBody === null
+      ? null
+      : contentType === 'application/json'
+        ? JSON.stringify(resolvedBody)
+        : Buffer.isBuffer(resolvedBody)
+          ? resolvedBody
+          : String(resolvedBody);
   const reply = await send(server.port, row.verb, `${host}:${server.port}`, path, {
-    body: resolvedBody === undefined ? null : JSON.stringify(resolvedBody),
+    body: payload,
+    headers: {
+      ...(request?.contentType === undefined ? {} : { 'content-type': request.contentType }),
+      ...request?.headers,
+    },
     lines: token === undefined ? [] : [['authorization', `Bearer ${token}`]],
   });
   return {

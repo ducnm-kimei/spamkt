@@ -12,6 +12,7 @@ import {
   mergeMessagePages,
   messageLabelOf,
   sendStateOf,
+  validateImageInput,
   withPendingSends,
   type MessagePage,
   type PendingSend,
@@ -87,6 +88,17 @@ describe('failureKey', () => {
     [null, 'generic'],
   ] as const)('%s ⇒ %s', (code, expected) => {
     expect(failureKey(code)).toBe(expected);
+  });
+});
+
+describe('validateImageInput', () => {
+  it.each([
+    [{ size: 0, type: 'image/png' }, 'invalid'],
+    [{ size: 25 * 1024 * 1024 + 1, type: 'image/png' }, 'tooLarge'],
+    [{ size: 10, type: 'image/svg+xml' }, 'unsupported'],
+    [{ size: 10, type: 'image/gif' }, null],
+  ] as const)('validates %j as %s', (file, expected) => {
+    expect(validateImageInput(file)).toBe(expected);
   });
 });
 

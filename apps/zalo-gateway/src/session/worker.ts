@@ -52,6 +52,8 @@ export type WorkerStore = {
   trim: TrimClient;
   trimAgeMs: number;
   deadPinMaxMs: number;
+  /** One staged outbound image (zaloSendMediaKey), or null when absent/expired. */
+  readMedia(key: string): Promise<Uint8Array | null>;
   close(): Promise<void>;
 };
 
@@ -257,6 +259,8 @@ export class SessionWorker {
         onError: (code) => this.#report(code),
         sdk: this.#d.sdk,
         scheduler: this.#scheduler,
+        readMedia: (key) =>
+          this.#store === null ? Promise.resolve(null) : this.#store.readMedia(key),
       },
       this.#time,
       {

@@ -645,6 +645,55 @@ describe('ZcaPort sendText', () => {
   });
 });
 
+describe('ZcaPort sendImage', () => {
+  const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
+
+  it('sends one attachment with its filename and answer attachment id first', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.sendMessage).mockResolvedValueOnce({
+      message: { msgId: 1 },
+      attachment: [{ msgId: 9912 }],
+    });
+    await expect(port.sendImage(bytes, 'image/png', 'uid-1', 'user')).resolves.toEqual({
+      externalEventId: '9912',
+      cliMsgId: null,
+    });
+    expect(api.sendMessage).toHaveBeenCalledWith(
+      {
+        msg: '',
+        attachments: [
+          {
+            data: Buffer.from(bytes),
+            filename: 'image.png',
+            metadata: { totalSize: bytes.byteLength },
+          },
+        ],
+      },
+      'uid-1',
+      0,
+    );
+  });
+
+  it('falls back to message.msgId and maps SDK failures to send_failed', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.sendMessage).mockResolvedValueOnce({ message: { msgId: 77 } });
+    await expect(port.sendImage(bytes, 'image/jpeg', 'g-1', 'group')).resolves.toEqual({
+      externalEventId: '77',
+      cliMsgId: null,
+    });
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error(SECRET));
+    expect(await codeOf(port.sendImage(bytes, 'image/webp', 'uid-1', 'user'))).toBe('send_failed');
+  });
+
+  it('refuses an unsupported format before calling the SDK', async () => {
+    const { port, api } = await started();
+    expect(await codeOf(port.sendImage(bytes, 'image/svg+xml' as never, 'uid-1', 'user'))).toBe(
+      'unsupported',
+    );
+    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('ZcaPort getUserInfo (S15-09)', () => {
   it('returns the raw answer for the uid', async () => {
     const { port, api } = await started();

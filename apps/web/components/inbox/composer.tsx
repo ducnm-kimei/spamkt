@@ -11,9 +11,21 @@
 // S3-17g (US-INB-13; brainstorm §3.7; invariant 6): "Tin mẫu" only inserts the server-rendered text
 // at the caret (a send stays `onSend`); `queueHint` and `queueNotice` are display flags from the
 // assignee list, set by the conversation view.
-import { CHAT_NOTE_ERROR_CODES, SEND_MESSAGE_TEXT_MAX } from '@spamkt/shared';
+import {
+  CHAT_NOTE_ERROR_CODES,
+  SEND_IMAGE_MIME_TYPES,
+  SEND_MESSAGE_TEXT_MAX,
+} from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { Eye, MessageSquareText, Send, StickyNote, TriangleAlert, X } from 'lucide-react';
+import {
+  Eye,
+  ImagePlus,
+  MessageSquareText,
+  Send,
+  StickyNote,
+  TriangleAlert,
+  X,
+} from 'lucide-react';
 import { useParams } from 'next/navigation';
 import {
   useEffect,
@@ -37,7 +49,9 @@ import {
   COUNTER_FROM,
   insertMention,
   mentionIdsIn,
+  validateImageInput,
   type ComposerState,
+  type ImageInputError,
 } from '@/lib/inbox/model';
 import { INBOX_KEYS, useChannelStatus } from '@/lib/inbox/queries';
 import { useMentionable } from '@/lib/inbox/notes';
@@ -89,8 +103,8 @@ export function Composer({
   state: ComposerState;
   /** Opened from the "Chưa phân công" tab (wireframe note 17). */
   fromQueue: boolean;
-  /** Shows the bubble at once; settles when the POST is over. */
-  onSend: (text: string) => Promise<unknown>;
+  /** Shows the bubble(s) at once; settles when the POST(s) are over. The image, when present, goes first. */
+  onSend: (text: string, image?: File) => Promise<unknown>;
   /** The open conversation (the @ suggestions are asked for it). */
   conversationId: string;
   /** Saves an internal note; rejects with the ApiError, so the composer keeps the text. */
@@ -110,9 +124,13 @@ export function Composer({
   // Two drafts, one per mode: a note's text can never reach the send route (invariant 6, 7).
   const [replyText, setReplyText] = useState('');
   const [noteText, setNoteText] = useState('');
+  const [image, setImage] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<ImageInputError | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const imagePickerRef = useRef<HTMLInputElement>(null);
   const fieldId = useId();
   const counterId = useId();
   const degraded = useAccountDegraded();
@@ -166,6 +184,20 @@ export function Composer({
     el.style.height = 'auto';
     if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight}px`;
   }, [text]);
+  // Local preview of the picked image; revoked when replaced or removed.
+  useEffect(() => {
+    if (!image) {
+      setImagePreview(null);
+      return;
+    }
+    if (typeof URL.createObjectURL !== 'function') {
+      setImagePreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(image);
+    setImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [image]);
   // Puts the caret after an inserted `@Tên ` once the new text is in the field.
   useEffect(() => {
     if (pendingCaret.current === null) return;
@@ -189,14 +221,18 @@ export function Composer({
   const isNote = noting;
   const count = codePoints(text);
   const over = count > SEND_MESSAGE_TEXT_MAX;
-  const blocked = busy || locked || !canSubmit(text);
+  const textValid = text.trim() === '' ? image !== null : canSubmit(text);
+  const blocked = busy || locked || (isNote ? !canSubmit(text) : !textValid || imageError !== null);
 
   const submit = async () => {
-    if (noting || busyRef.current || locked || !canSubmit(text)) return;
+    if (noting || busyRef.current || locked) return;
+    if (noting ? !canSubmit(text) : !textValid || imageError !== null) return;
     busyRef.current = true;
     setBusy(true);
-    const posting = onSend(text);
+    const posting = onSend(text, image ?? undefined);
     setText('');
+    setImage(null);
+    setImageError(null);
     await posting;
     busyRef.current = false;
     setBusy(false);
@@ -287,6 +323,14 @@ export function Composer({
     setNoteError(null);
     if (!activeMentionQuery(value, selectionStart)) setDismissedAt(null);
   };
+  const onPickImage = (event: ChangeEvent<HTMLInputElement>) => {
+    const next = event.target.files?.[0];
+    event.target.value = '';
+    if (!next) return;
+    const reason = validateImageInput(next);
+    setImageError(reason);
+    setImage(reason === null ? next : null);
+  };
 
   return (
     <>
@@ -352,6 +396,35 @@ export function Composer({
             onPick={pick}
           />
         ) : null}
+        {!isNote && image ? (
+          <div className="flex items-center gap-2">
+            {imagePreview ? (
+              <img
+                src={imagePreview}
+                alt={t('imagePreview')}
+                className="max-h-20 max-w-20 rounded-md"
+              />
+            ) : null}
+            <span className="min-w-0 flex-1 truncate text-xs text-ink-muted">{image.name}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setImage(null);
+                setImageError(null);
+              }}
+            >
+              {t('removeImage')}
+            </Button>
+          </div>
+        ) : null}
+        {!isNote && imageError ? (
+          <p role="alert" className="text-sm text-ink">
+            <TriangleAlert aria-hidden="true" className="mr-1 inline-block size-4" />{' '}
+            {t(`imageErrors.${imageError}`)}
+          </p>
+        ) : null}
         <div
           className={cn(
             'flex items-end gap-2 rounded-control border border-line p-1 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-brand',
@@ -380,6 +453,28 @@ export function Composer({
             onKeyDown={onKeyDown}
             className="max-h-36 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           />
+          {!isNote ? (
+            <>
+              <input
+                ref={imagePickerRef}
+                type="file"
+                className="hidden"
+                accept={SEND_IMAGE_MIME_TYPES.join(',')}
+                aria-label={t('image')}
+                onChange={onPickImage}
+              />
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={t('image')}
+                disabled={busy || locked}
+                onClick={() => imagePickerRef.current?.click()}
+              >
+                <ImagePlus aria-hidden="true" className="size-5" />
+              </Button>
+            </>
+          ) : null}
           <Button
             type="submit"
             size="icon"

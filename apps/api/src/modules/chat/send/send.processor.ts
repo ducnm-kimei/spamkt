@@ -10,7 +10,17 @@
 // account -> failed channel_removed; past the retry window or CLAIM_SAFE_MS -> unknown (a late push
 // is worse than an unknown the echo reconciles). Nothing runs past SETTLE_MAX_MS: unknown. A job
 // never throws (attempts: 1 would leave its row `queued` for good). No logging.
-import { sendCommandSchema, type SendPriority, ZALO_SEND_MAX_ATTEMPT } from '@spamkt/shared';
+import {
+  MAX_SEND_IMAGE_BYTES,
+  SEND_IMAGE_MIME_TYPES,
+  sendCommandSchema,
+  sendResultSchema,
+  type SendPriority,
+  ZALO_SEND_MAX_ATTEMPT,
+  ZALO_SEND_MEDIA_TTL_S,
+  zaloSendMediaKey,
+} from '@spamkt/shared';
+import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
 import type { Tx } from '../../../platform/db/index.js';
@@ -46,7 +56,13 @@ import * as result from './send-result.js';
 type Text =
   'channelAccountId' | 'origin' | 'text' | 'externalMessageId' | 'threadType' | 'threadId';
 type Row = result.SendTarget &
-  Record<Text, string> & { sendStatus: string | null } & {
+  Omit<Record<Text, string>, 'text'> & {
+    text: string | null;
+    contentKind: string;
+    attachmentStorageKey: string | null;
+    attachmentMimeType: string | null;
+    attachmentSizeBytes: number | null;
+    sendStatus: string | null;
     sendError: string | null;
     sendAttempts: number;
     account: Omit<LockedAccount, 'statusChangedAt' | 'statusOrderAt'> & {
@@ -82,6 +98,9 @@ async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
   const { rows } = await tx.execute<Row>(sql`SELECT m.id::text AS "id", m.sent_at::text AS "sentAt",
       m.conversation_id::text AS "conversationId", m.channel_account_id::text AS "channelAccountId",
       m.origin, m.text, m.external_message_id::text AS "externalMessageId",
+      m.content_kind AS "contentKind",
+      att.storage_key AS "attachmentStorageKey", att.mime_type AS "attachmentMimeType",
+      att.size_bytes::int AS "attachmentSizeBytes",
       m.send_status AS "sendStatus", m.send_error AS "sendError", m.send_attempts AS "sendAttempts",
       c.thread_type AS "threadType", c.thread_id AS "threadId", json_build_object('id', a.id,
         'tenantId', a.tenant_id, 'branchId', a.branch_id, 'kind', a.kind, 'lifecycle', a.lifecycle,
@@ -92,6 +111,8 @@ async function load(tx: Tx, messageId: string): Promise<Row | undefined> {
     FROM messages m
     JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
     JOIN channel_accounts a ON a.tenant_id = m.tenant_id AND a.id = m.channel_account_id
+    LEFT JOIN attachments att ON att.tenant_id = m.tenant_id AND att.message_id = m.id
+      AND att.message_sent_at = m.sent_at AND att.position = 0 AND att.status = 'stored'
     WHERE m.id = ${messageId}::uuid`);
   return rows[0] && { ...rows[0], sendAttempts: Number(rows[0].sendAttempts) };
 }
@@ -106,6 +127,8 @@ export function createSendHandlers(deps: {
   now?: () => number;
   /** The clock of the campaign rules (send window), apart from the send timing clock `now`. */
   campaignNow?: () => number;
+  /** Reads one stored media object for an outbound image (absent: images fail invalid_command). */
+  loadMedia?: (tenantId: string, storageKey: string) => Promise<Uint8Array>;
 }): { handlers: JobHandlers; close(): Promise<void> } {
   const { limits = CORE_SEND_LIMITS, now = Date.now } = deps;
   const campaignNow = deps.campaignNow ?? now;
@@ -242,6 +265,55 @@ export function createSendHandlers(deps: {
     if (failed !== null) await freeCampaignQuota(failed);
   }
 
+  type PreparedContent =
+    | { readonly ok: true; readonly content: unknown }
+    | { readonly ok: false; readonly code: 'temporary' | 'invalid_command' };
+
+  /** Builds the send content of one row. An image's stored bytes are staged in Redis for the
+   * gateway under zaloSendMediaKey (the command carries only mime/size/sha256). A staging failure
+   * is a pre-push failure: retryable on a fresh attempt, unknown while settling a claimed one. */
+  async function contentFor(row: Row, tenantId: string): Promise<PreparedContent> {
+    if (row.contentKind !== 'photo') {
+      return { ok: true, content: { type: 'text', text: row.text } };
+    }
+    const mime = SEND_IMAGE_MIME_TYPES.find((m) => m === row.attachmentMimeType);
+    const size = row.attachmentSizeBytes;
+    const key = row.attachmentStorageKey;
+    if (
+      mime === undefined ||
+      key === null ||
+      size === null ||
+      !Number.isSafeInteger(size) ||
+      size <= 0 ||
+      size > MAX_SEND_IMAGE_BYTES ||
+      deps.loadMedia === undefined
+    )
+      return { ok: false, code: 'invalid_command' };
+    let bytes: Uint8Array;
+    try {
+      bytes = await deps.loadMedia(tenantId, key);
+    } catch {
+      return { ok: false, code: 'temporary' };
+    }
+    if (bytes.byteLength !== size || bytes.byteLength > MAX_SEND_IMAGE_BYTES)
+      return { ok: false, code: 'invalid_command' };
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    try {
+      await conn().set(
+        zaloSendMediaKey(row.channelAccountId, row.externalMessageId),
+        Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        'EX',
+        ZALO_SEND_MEDIA_TTL_S,
+      );
+    } catch {
+      return { ok: false, code: 'temporary' };
+    }
+    return {
+      ok: true,
+      content: { type: 'image', mimeType: mime, sizeBytes: size, sha256 },
+    };
+  }
+
   const runner: JobRunner = {
     async run(data, ctx): Promise<void> {
       const { channelAccountId: account, addedAt = now() } = ctx;
@@ -338,25 +410,50 @@ export function createSendHandlers(deps: {
         return ready.scope === 'bulk' ? ctx.delay(ready.waitMs) : ctx.rateLimit(ready.waitMs);
 
       const { row, attempt, member, settle } = ready;
-      const command = sendCommandSchema.safeParse({
-        tenantId: ctx.tenantId,
-        channelAccountId: account,
-        externalMessageId: row.externalMessageId,
-        // Gateway only knows staff/campaign; the send lane follows priority.
-        origin: row.origin === 'system' ? 'staff' : row.origin,
-        priority,
-        threadType: row.threadType,
-        threadId: row.threadId,
-        content: { type: 'text', text: row.text },
-        quoteMsgId: null,
-      });
       // A rejection comes before this run's push: not sent, unless an earlier run pushed this
       // attempt (settle), where it proves nothing: settle again later, never a new attempt.
       const fallback = settle ? undefined : notAccepted();
-      const outcome = command.success
-        ? await sendThroughGateway(conn(), command.data, attempt, deps.timing).catch(() => fallback)
-        : undefined;
-      if (command.success && outcome === undefined) return ctx.delay(result.SEND_RETRY_BASE_MS);
+      let prepared: PreparedContent;
+      try {
+        prepared = await contentFor(row, ctx.tenantId);
+      } catch {
+        prepared = { ok: false, code: 'temporary' };
+      }
+      let outcome: result.SendOutcome | undefined;
+      if (!prepared.ok) {
+        outcome = settle
+          ? { kind: 'no_result' }
+          : {
+              kind: 'result',
+              result: sendResultSchema.parse({
+                status: 'failed',
+                tenantId: ctx.tenantId,
+                channelAccountId: account,
+                externalMessageId: row.externalMessageId,
+                error: prepared.code,
+                retryable: prepared.code === 'temporary',
+              }),
+            };
+      } else {
+        const command = sendCommandSchema.safeParse({
+          tenantId: ctx.tenantId,
+          channelAccountId: account,
+          externalMessageId: row.externalMessageId,
+          // Gateway only knows staff/campaign; the send lane follows priority.
+          origin: row.origin === 'system' ? 'staff' : row.origin,
+          priority,
+          threadType: row.threadType,
+          threadId: row.threadId,
+          content: prepared.content,
+          quoteMsgId: null,
+        });
+        if (command.success) {
+          outcome = await sendThroughGateway(conn(), command.data, attempt, deps.timing).catch(
+            () => fallback,
+          );
+          if (outcome === undefined) return ctx.delay(result.SEND_RETRY_BASE_MS);
+        }
+      }
       const decision: result.SendDecision = outcome
         ? result.decideSendOutcome(outcome, { attemptsMade: attempt + 1, addedAt, now: now() })
         : { action: 'failed', code: 'invalid_command' };

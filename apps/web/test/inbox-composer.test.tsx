@@ -2,6 +2,7 @@
 // S2-17d: the composer, the optimistic send, [Gửi lại] and "Xong" (US-INB-06, -08; brainstorm D9,
 // D11). The API is a scripted fetch; every send goes through POST /conversations/{id}/messages or
 // /messages/{id}/retry only. jsdom lays nothing out: the stubs below give the virtual list a size.
+import { File as NodeFile } from 'node:buffer';
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -222,6 +223,7 @@ function routes(
     detail?: () => Response;
     messages?: () => Response;
     send?: (c: Call) => Response | Promise<Response>;
+    image?: (c: Call) => Response | Promise<Response>;
     retry?: (c: Call) => Response | Promise<Response>;
   } = {},
 ) {
@@ -230,6 +232,8 @@ function routes(
     if (c.path === `/conversations/${ID}`) return options.detail?.() ?? json(detailOf());
     if (c.path === `/conversations/${ID}/messages` && c.method === 'POST')
       return options.send?.(c) ?? accepted(c);
+    if (c.path === `/conversations/${ID}/images` && c.method === 'POST')
+      return options.image?.(c) ?? acceptedImage(c);
     if (c.path === `/conversations/${ID}/messages`)
       return options.messages?.() ?? json(pageOf([msg(1)]));
     if (/^\/messages\/[^/]+\/retry$/.test(c.path) && c.method === 'POST')
@@ -243,8 +247,37 @@ function routes(
     return undefined;
   };
 }
+const imageAttachment = (n: number, over: Record<string, unknown> = {}) => ({
+  id: uid(n),
+  kind: 'photo',
+  status: 'stored',
+  mimeType: 'image/png',
+  sizeBytes: 8,
+  width: 1,
+  height: 1,
+  fileName: null,
+  url: `https://media.spa.localhost/tenants/t/a${n}.png?sig=1`,
+  thumbnailUrl: null,
+  errorCode: null,
+  ...over,
+});
+/** The server's copy of a POSTed image: same client key, a stored photo attachment. */
+const acceptedImage = (c: Call, over: Record<string, unknown> = {}) =>
+  json(
+    staff(45, {
+      contentKind: 'photo',
+      text: null,
+      sendStatus: 'queued',
+      externalMessageId: c.headers['x-client-message-id'] ?? uid(50),
+      attachments: [imageAttachment(90)],
+      ...over,
+    }),
+    202,
+  );
 const sends = (calls: Call[]) =>
   calls.filter((c) => c.method === 'POST' && c.path === `/conversations/${ID}/messages`);
+const imageSends = (calls: Call[]) =>
+  calls.filter((c) => c.method === 'POST' && c.path === `/conversations/${ID}/images`);
 const retries = (calls: Call[]) => calls.filter((c) => c.path.endsWith('/retry'));
 const pageReads = (calls: Call[]) =>
   calls.filter((c) => c.method === 'GET' && c.path === `/conversations/${ID}/messages`);
@@ -566,6 +599,144 @@ describe('Composer: errors and [Gửi lại]', () => {
     expect(body?.externalMessageId).not.toBe(uid(22));
     expect(body?.text).toBe('Tin chưa rõ');
     expect(retries(calls)).toHaveLength(0);
+  });
+});
+
+describe('Composer: image sending', () => {
+  const NativeRequest = Request;
+  const NativeURL = URL;
+  const createObjectURL = vi.fn(() => 'blob:image-preview');
+  const revokeObjectURL = vi.fn();
+  beforeEach(() => {
+    vi.stubGlobal('File', NodeFile);
+    vi.stubGlobal(
+      'Request',
+      class extends NativeRequest {
+        constructor(input: RequestInfo | URL, init?: RequestInit) {
+          super(
+            typeof input === 'string' ? new NativeURL(input, window.location.origin) : input,
+            init,
+          );
+        }
+      },
+    );
+    vi.stubGlobal(
+      'URL',
+      class extends NativeURL {
+        static override createObjectURL = createObjectURL;
+        static override revokeObjectURL = revokeObjectURL;
+      },
+    );
+    createObjectURL.mockClear();
+    revokeObjectURL.mockClear();
+  });
+  const png = () =>
+    new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])], 'anh.png', {
+      type: 'image/png',
+    });
+  const picker = () => {
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    return input;
+  };
+
+  it('sends one image as raw bytes with the client key, previews it, and replaces it with the server copy', async () => {
+    const pending = deferred();
+    const calls = mockApi(routes({ image: () => pending.promise }));
+    renderScreen(<ConversationView id={ID} />);
+    await field();
+    const file = png();
+    fireEvent.change(picker(), { target: { files: [file] } });
+    expect(screen.getByAltText('Ảnh sẽ gửi')).toBeTruthy();
+    expect(screen.getByText('anh.png')).toBeTruthy();
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(imageSends(calls)).toHaveLength(1));
+    const call = imageSends(calls)[0]!;
+    expect(call.headers['x-client-message-id']).toBe(uid(50));
+    expect(call.headers['content-type']).toBe('image/png');
+    expect(call.bytes).toEqual(new Uint8Array(await file.arrayBuffer()));
+    expect(sends(calls)).toHaveLength(0);
+    const log = await messageLog();
+    const bubble = (await log.findByAltText('Ảnh khách gửi')).closest(
+      '[data-slot="message"]',
+    ) as HTMLElement;
+    expect(within(bubble).getByText('Đang gửi')).toBeTruthy();
+
+    await act(async () => {
+      pending.release(acceptedImage(call, { sendStatus: 'sent' }));
+    });
+    await waitFor(() => expect(log.queryByText('Đang gửi')).toBeNull());
+    expect(log.getByText('Đã gửi')).toBeTruthy();
+    expect(log.getAllByAltText('Ảnh khách gửi')).toHaveLength(1);
+    expect(screen.queryByText('anh.png')).toBeNull();
+    expect(imageSends(calls)).toHaveLength(1);
+  });
+
+  it('sends the image first, then the typed text as a second message', async () => {
+    const calls = mockApi(routes());
+    renderScreen(<ConversationView id={ID} />);
+    const box = await field();
+    fireEvent.change(picker(), { target: { files: [png()] } });
+    await userEvent.type(box, 'Kèm chú thích{Enter}');
+    await waitFor(() => expect(imageSends(calls)).toHaveLength(1));
+    await waitFor(() => expect(sends(calls)).toHaveLength(1));
+    const posts = calls.filter(
+      (c) =>
+        c.method === 'POST' &&
+        (c.path === `/conversations/${ID}/images` || c.path === `/conversations/${ID}/messages`),
+    );
+    expect(posts.map((c) => c.path)).toEqual([
+      `/conversations/${ID}/images`,
+      `/conversations/${ID}/messages`,
+    ]);
+    expect(imageSends(calls)[0]?.headers['x-client-message-id']).toBe(uid(50));
+    expect(sends(calls)[0]?.body).toEqual({ externalMessageId: uid(51), text: 'Kèm chú thích' });
+  });
+
+  it('refuses an unsupported image locally and allows removing a picked image', async () => {
+    const calls = mockApi(routes());
+    renderScreen(<ConversationView id={ID} />);
+    await field();
+    fireEvent.change(picker(), {
+      target: { files: [new File(['x'], 'logo.svg', { type: 'image/svg+xml' })] },
+    });
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('Chỉ gửi được ảnh JPG, PNG, GIF hoặc WebP.'),
+    );
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.change(picker(), { target: { files: [png()] } });
+    await screen.findByAltText('Ảnh sẽ gửi');
+    fireEvent.click(screen.getByRole('button', { name: 'Bỏ ảnh' }));
+    expect(screen.queryByAltText('Ảnh sẽ gửi')).toBeNull();
+    expect(sendButton().disabled).toBe(true);
+    expect(imageSends(calls)).toHaveLength(0);
+  });
+
+  it('a network failure keeps the image and [Gửi lại] posts the same key and file', async () => {
+    let fail = true;
+    const calls = mockApi(
+      routes({
+        image: (c) => (fail ? Promise.reject(new TypeError('Failed to fetch')) : acceptedImage(c)),
+      }),
+    );
+    renderScreen(<ConversationView id={ID} />);
+    await field();
+    const file = png();
+    fireEvent.change(picker(), { target: { files: [file] } });
+    fireEvent.click(sendButton());
+    const log = await messageLog();
+    const bubble = (await log.findByAltText('Ảnh khách gửi')).closest(
+      '[data-slot="message"]',
+    ) as HTMLElement;
+    expect(await within(bubble).findByText('Lỗi')).toBeTruthy();
+    fail = false;
+    await userEvent.click(within(bubble).getByRole('button', { name: 'Gửi lại' }));
+    await waitFor(() => expect(imageSends(calls)).toHaveLength(2));
+    expect(imageSends(calls)[1]?.headers['x-client-message-id']).toBe(uid(50));
+    expect(imageSends(calls)[1]?.bytes).toEqual(imageSends(calls)[0]?.bytes);
+    await waitFor(() => expect(log.queryByText('Lỗi')).toBeNull());
+    expect(log.getAllByAltText('Ảnh khách gửi')).toHaveLength(1);
   });
 });
 

@@ -88,20 +88,23 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
   const [queueNotice, setQueueNotice] = useState<'lost' | null>(null);
   useEffect(() => setQueueNotice(null), [id]);
   const meId = me.data?.user.id;
-  const { send } = sender;
+  const { send, sendImage } = sender;
   const { refetch: refetchAssignees } = assignees;
   // A send made while the customer waits in the queue: read the assignees again afterwards.
+  // An image goes first, then its text as a second message (Zalo sends one content per message).
   const sendAndWatchQueue = useCallback(
-    async (text: string) => {
+    async (text: string, image?: File) => {
       const before = queueHint ? assigneeItems : undefined;
-      const sent = await send(text);
+      const sentImage = image ? await sendImage(image) : false;
+      const sentText = text.trim() ? await send(text) : false;
+      const sent = sentImage || sentText;
       if (sent && before && meId) {
         const after = (await refetchAssignees()).data?.items;
         if (after && queueOutcome(before, after, meId) === 'lost') setQueueNotice('lost');
       }
       return sent;
     },
-    [send, queueHint, assigneeItems, meId, refetchAssignees],
+    [send, sendImage, queueHint, assigneeItems, meId, refetchAssignees],
   );
   const retryingId = retry.isPending ? retry.variables : undefined;
   const { sends, retryLocal, resendAsNew } = sender;

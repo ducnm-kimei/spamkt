@@ -2859,6 +2859,14 @@
       "label": "Nhập tin nhắn",
       "placeholder": "Nhập tin nhắn… (Enter gửi, Shift+Enter xuống dòng)",
       "send": "Gửi",
+      "image": "Gửi ảnh",
+      "imagePreview": "Ảnh sẽ gửi",
+      "removeImage": "Bỏ ảnh",
+      "imageErrors": {
+        "tooLarge": "Ảnh quá lớn (tối đa 25 MB).",
+        "unsupported": "Chỉ gửi được ảnh JPG, PNG, GIF hoặc WebP.",
+        "invalid": "Ảnh không hợp lệ."
+      },
       "counter": "{count}/{max}",
       "tooLong": "Tin nhắn dài quá {max} ký tự",
       "readOnly": "Bạn chỉ có quyền xem hội thoại này",

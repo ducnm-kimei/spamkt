@@ -5,6 +5,7 @@
 // 10). A serial file: the relay claims the pending outbox rows of every tenant. Redis keys are
 // test-owned (random account ids): queues obliterated, limiter / command / claim / reply keys and
 // SEND_QUEUES_KEY members removed after each test; never KEYS or FLUSH.
+import { createHash } from 'node:crypto';
 import { Writable } from 'node:stream';
 import type { INestApplicationContext } from '@nestjs/common';
 import { createLogger } from '@spamkt/logger';
@@ -21,6 +22,7 @@ import {
   zaloEventsStreamKey,
   zaloSendClaimKey,
   zaloSendCommandKey,
+  zaloSendMediaKey,
   zaloSendReplyKey,
   type ZaloSendRequest,
   zaloSendRequestSchema,
@@ -45,6 +47,7 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { createIngestProcessor } from '../../src/modules/channel/inbound/ingest.js';
 import { createMessageHandler } from '../../src/modules/chat/inbound/message-ingest.js';
 import {
+  queueOutboundImage,
   queueOutboundMessage,
   retryFailedMessage,
   type SendAccess,
@@ -74,6 +77,8 @@ import {
   SEND_QUEUES_KEY,
   startWorker,
 } from '../../src/platform/queue/worker.module.js';
+import { PNG_1X1 } from '../support/images.js';
+import { mediaStorageFixture } from '../support/media-storage.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 import { createTestStreams } from '../support/zalo-stream.js';
 
@@ -98,6 +103,7 @@ const secrets: string[] = [];
 const tenants: string[] = [];
 
 const streams = createTestStreams(redis);
+const { storage: mediaStorage, client: s3Client } = mediaStorageFixture();
 const consumers: CoreStreamConsumer[] = [];
 const gateways: { stop(): Promise<void> }[] = [];
 const queues: Queue[] = [];
@@ -158,6 +164,7 @@ afterAll(async () => {
   if (entries.length) await redis.xdel(OUTBOX_DEAD_LETTER, ...entries);
   if (deadIds.length) await redis.hdel(OUTBOX_DEAD_INDEX, ...deadIds);
   await streams.cleanup();
+  s3Client.destroy();
   redis.disconnect();
   await closeOutboxRelay();
   await closeDatabase();
@@ -440,6 +447,87 @@ const removeAccount = (f: { tenantId: string; accountId: string }) =>
     tx.execute(sql`UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped',
       removed_at = now() WHERE id = ${f.accountId}`),
   );
+
+/** A queued staff image through the repository, with its stored object uploaded first. */
+async function sendImage(f: Fixture, storeObject = true) {
+  const externalMessageId = uuidv7();
+  const messageId = uuidv7();
+  const sentAt = new Date().toISOString();
+  const attachmentId = uuidv7();
+  const storageKey = mediaStorage.mediaKey(f.tenantId, sentAt, messageId, attachmentId);
+  if (storeObject) await mediaStorage.putObject(f.tenantId, storageKey, PNG_1X1, 'image/png');
+  await withTenant(f.tenantId, (tx) =>
+    queueOutboundImage(
+      tx,
+      sendAccess(f.userId),
+      {
+        tenantId: f.tenantId,
+        userId: f.userId,
+        conversationId: f.conversationId,
+        externalMessageId,
+        messageId,
+        sentAt,
+        attachment: {
+          id: attachmentId,
+          storageKey,
+          mimeType: 'image/png',
+          sizeBytes: PNG_1X1.byteLength,
+          width: 1,
+          height: 1,
+        },
+      },
+      audit,
+    ),
+  );
+  keys.add(zaloSendMediaKey(f.accountId, externalMessageId));
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    keys.add(zaloSendClaimKey(f.accountId, externalMessageId, attempt));
+    keys.add(zaloSendReplyKey(f.accountId, externalMessageId, attempt));
+  }
+  return { id: messageId, externalMessageId, storageKey };
+}
+
+describe('send processor: outbound image staging', () => {
+  it('stages the stored bytes in Redis, sends the image descriptor and settles sent', async () => {
+    const f = await fixture();
+    const gw = gateway(f, viaFake(f));
+    const m = await sendImage(f);
+    try {
+      await startSendWorker();
+      await eventually(async () => expect((await row(f, m.id)).status).toBe('sent'));
+      expect(gw.commands).toHaveLength(1);
+      expect(gw.commands[0]!.command.content).toEqual({
+        type: 'image',
+        mimeType: 'image/png',
+        sizeBytes: PNG_1X1.byteLength,
+        sha256: createHash('sha256').update(PNG_1X1).digest('hex'),
+      });
+      const staged = await redis.getBuffer(zaloSendMediaKey(f.accountId, m.externalMessageId));
+      expect(staged === null ? null : new Uint8Array(staged)).toEqual(new Uint8Array(PNG_1X1));
+      expect(await redis.ttl(zaloSendMediaKey(f.accountId, m.externalMessageId))).toBeGreaterThan(
+        0,
+      );
+    } finally {
+      await mediaStorage.deleteObject(f.tenantId, m.storageKey).catch(() => undefined);
+    }
+  });
+
+  it('retries without a provider call when the stored image cannot be read', async () => {
+    const f = await fixture();
+    const gw = gateway(f, viaFake(f));
+    const m = await sendImage(f, false);
+    await startSendWorker();
+    await eventually(async () =>
+      expect(await row(f, m.id)).toMatchObject({
+        status: 'queued',
+        error: 'temporary',
+        attempts: 1,
+      }),
+    );
+    expect(gw.commands).toHaveLength(0);
+    expect(await redis.getBuffer(zaloSendMediaKey(f.accountId, m.externalMessageId))).toBeNull();
+  });
+});
 
 describe('send processor: results', () => {
   it.each(['before_result', 'after_result'] as const)(
