@@ -100,8 +100,8 @@ function setup({
     return undefined;
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  renderScreen(<BookingSettingsPage />, client);
-  return { calls, client };
+  const view = renderScreen(<BookingSettingsPage />, client);
+  return { calls, client, view };
 }
 
 const headerButton = (title: string) => screen.getByRole('button', { name: title });
@@ -116,6 +116,29 @@ const expanded = () =>
         ?.querySelector('button')
         ?.getAttribute('aria-expanded') ?? null,
   );
+
+function stubFrames() {
+  const callbacks = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  const request = vi.fn((cb: FrameRequestCallback) => {
+    callbacks.set(++next, cb);
+    return next;
+  });
+  const cancel = vi.fn((id: number) => {
+    callbacks.delete(id);
+  });
+  vi.stubGlobal('requestAnimationFrame', request);
+  vi.stubGlobal('cancelAnimationFrame', cancel);
+  return {
+    request,
+    cancel,
+    run: () => {
+      const pending = [...callbacks.values()];
+      callbacks.clear();
+      pending.forEach((cb) => cb(0));
+    },
+  };
+}
 
 describe('booking setup accordion', () => {
   it('opens step one by default and keeps the other four closed', async () => {
@@ -165,6 +188,40 @@ describe('booking setup accordion', () => {
     expect(headerButton(stepTitles[0]).getAttribute('aria-expanded')).toBe('false');
     expect(panel('booking-setup-skills').hidden).toBe(false);
     await waitFor(() => expect(document.activeElement?.id).toBe('booking-setup-skills'));
+  });
+
+  it('does not steal focus already inside the opened step when the deferred frame runs', async () => {
+    window.history.replaceState(null, '', '#booking-setup-services');
+    const frames = stubFrames();
+    setup();
+    await rendered();
+    const inner = panel('booking-setup-services').querySelector<HTMLElement>(
+      'button, input, select, textarea',
+    );
+    expect(inner).not.toBeNull();
+    inner!.focus();
+    expect(document.activeElement).toBe(inner);
+    frames.run();
+    expect(document.activeElement).toBe(inner);
+  });
+
+  it('moves focus to the step section when nothing inside it has focus', async () => {
+    window.history.replaceState(null, '', '#booking-setup-services');
+    const frames = stubFrames();
+    setup();
+    await rendered();
+    frames.run();
+    expect(document.activeElement?.id).toBe('booking-setup-services');
+  });
+
+  it('cancels the pending frame when the page unmounts', async () => {
+    window.history.replaceState(null, '', '#booking-setup-services');
+    const frames = stubFrames();
+    const { view } = setup();
+    await rendered();
+    const last = frames.request.mock.results.at(-1)!.value as number;
+    view.unmount();
+    expect(frames.cancel).toHaveBeenCalledWith(last);
   });
 
   it('follows hashchange after mount', async () => {
