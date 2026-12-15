@@ -19,10 +19,12 @@ import {
   mobileEntries,
   mondayOf,
   parseRosterRole,
+  pickWeekDay,
   visibleAppointment,
   weekDates,
   type Performer,
   type RosterRole,
+  type WeekPick,
 } from '@/lib/shifts/grid';
 import {
   useBranchShifts,
@@ -31,6 +33,7 @@ import {
   viewBranches,
 } from '@/lib/shifts/queries';
 import { AssignShiftDialog, type AssignCell } from './assign-shift-dialog';
+import { DayPicker, dayLongLabel } from './day-picker';
 import { ScheduleMoveProvider } from './move-appointment-dialog';
 import { DayGrid, WeekGrid } from './schedule-grid';
 import { ScheduleList } from './schedule-list';
@@ -73,8 +76,11 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   const canAppointments = can(me, 'appointment.view');
   // Display only: the API enforces shift.manage; a 403 hides the actions until the page reloads.
   const [revoked, setRevoked] = useState(false);
+  const [pick, setPick] = useState<WeekPick | null>(null);
   const [assignCell, setAssignCell] = useState<AssignCell | null>(null);
   const canManage = can(me, 'shift.manage') && !revoked;
+  const weekDays = weekDates(monday);
+  const selectedDay = pickWeekDay(weekDays, pick, date);
 
   const shifts = useBranchShifts(branchId, range);
   const timeOff = useBranchTimeOff(branchId, range);
@@ -114,7 +120,8 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
   };
   const update = (next: Parameters<typeof href>[0]) =>
     router.replace(href(next), { scroll: false });
-  const shiftDate = (delta: number) => update({ date: dateAtOffset(date, delta) });
+  const shiftDate = (delta: number) =>
+    update({ date: dateAtOffset(tab === 'tuan' ? selectedDay : date, delta) });
   const titleDate = new Intl.DateTimeFormat('vi-VN', {
     timeZone: 'Asia/Ho_Chi_Minh',
     weekday: 'long',
@@ -151,19 +158,13 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
     offItems.length === 0 &&
     appts.length === 0 &&
     !(canManage && roster.length > 0);
-  const weekList = weekDates(monday).map((day) => ({
+  const weekList = weekDays.map((day) => ({
     day,
     people: mobileEntries(people, segments, offItems, appts, day, unassignedName).filter(
       (p) => tab !== 'nguoi' || p.userId === userId,
     ),
   }));
-  const dayLabel = (day: string) =>
-    new Intl.DateTimeFormat('vi-VN', {
-      timeZone: 'Asia/Ho_Chi_Minh',
-      weekday: 'long',
-      day: '2-digit',
-      month: '2-digit',
-    }).format(new Date(`${day}T12:00:00+07:00`));
+  const selectedList = weekList.find((d) => d.day === selectedDay)?.people ?? [];
 
   const body = () => {
     if (shifts.isPending) {
@@ -225,21 +226,45 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             onSelectDay={(day) => href({ tab: 'ngay', date: day })}
             onAssign={onAssign}
           />
-          <div className="flex flex-col gap-4 lg:hidden">
-            {weekList.map(({ day, people: list }) => (
-              <section key={day} aria-label={dayLabel(day)}>
-                <h2 className="mb-2 text-sm font-semibold text-ink">{dayLabel(day)}</h2>
-                <ScheduleList people={list} />
-              </section>
-            ))}
+          <div className="flex flex-col gap-3 lg:hidden">
+            <DayPicker
+              days={weekDays}
+              counts={
+                new Map(
+                  weekList.map(
+                    ({ day, people: list }) =>
+                      [
+                        day,
+                        list.reduce(
+                          (n, p) => n + p.entries.filter((e) => e.kind === 'appointment').length,
+                          0,
+                        ),
+                      ] as const,
+                  ),
+                )
+              }
+              value={selectedDay}
+              today={todayInVietnam()}
+              onChange={(day) => setPick({ anchor: date, day })}
+            />
+            <section aria-label={dayLongLabel(selectedDay)}>
+              <h2 aria-live="polite" className="mb-2 text-sm font-semibold text-ink">
+                {dayLongLabel(selectedDay)}
+              </h2>
+              {selectedList.every((p) => p.entries.length === 0) ? (
+                <p className="text-sm text-ink-muted">{t('empty.day')}</p>
+              ) : (
+                <ScheduleList people={selectedList} />
+              )}
+            </section>
           </div>
         </>
       );
     return (
       <div className="flex flex-col gap-4">
         {weekList.map(({ day, people: list }) => (
-          <section key={day} aria-label={dayLabel(day)}>
-            <h2 className="mb-2 text-sm font-semibold text-ink">{dayLabel(day)}</h2>
+          <section key={day} aria-label={dayLongLabel(day)}>
+            <h2 className="mb-2 text-sm font-semibold text-ink">{dayLongLabel(day)}</h2>
             <ScheduleList people={list} />
           </section>
         ))}

@@ -4661,6 +4661,19 @@
       }
     },
     "weekLabel": "Lịch làm việc theo tuần",
+    "dayPicker": {
+      "label": "Chọn ngày trong tuần",
+      "chip": "{weekday} {day}: {count} lịch",
+      "weekday": {
+        "mon": "T2",
+        "tue": "T3",
+        "wed": "T4",
+        "thu": "T5",
+        "fri": "T6",
+        "sat": "T7",
+        "sun": "CN"
+      }
+    },
     "assign": {
       "open": "Xếp ca",
       "title": "Xếp ca",

@@ -485,4 +485,74 @@ describe('schedule page', () => {
         .map((h) => h.textContent),
     ).toContain('Nhân viên');
   });
+
+  it('the week tab shows a day picker and one agenda for the selected day', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    show();
+    const group = await screen.findByRole('group', { name: 'Chọn ngày trong tuần' });
+    const chips = within(group).getAllByRole('button');
+    expect(chips).toHaveLength(7);
+    expect(chips[0]?.getAttribute('aria-pressed')).toBe('true');
+    const regions = screen.getAllByRole('region', { name: /\d\d\/11/ });
+    expect(regions).toHaveLength(1);
+    expect(regions[0]?.getAttribute('aria-label')).toMatch(/16\/11/);
+  });
+
+  it('selecting another day chip swaps the single agenda', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    show();
+    const group = await screen.findByRole('group', { name: 'Chọn ngày trong tuần' });
+    fireEvent.click(within(group).getByRole('button', { name: /18\/11/ }));
+    const regions = screen.getAllByRole('region', { name: /\d\d\/11/ });
+    expect(regions).toHaveLength(1);
+    expect(regions[0]?.getAttribute('aria-label')).toMatch(/18\/11/);
+    expect(screen.queryByRole('region', { name: /16\/11/ })).toBeNull();
+    expect(
+      within(group)
+        .getByRole('button', { name: /18\/11/ })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+  });
+
+  it('shows the day empty message in the agenda when the selected day has no shifts', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    show();
+    const group = await screen.findByRole('group', { name: 'Chọn ngày trong tuần' });
+    fireEvent.click(within(group).getByRole('button', { name: /17\/11/ }));
+    expect(await screen.findByText('Chưa có ca trong ngày này.')).toBeTruthy();
+    expect(screen.queryByText('Chưa có ca trong tuần này.')).toBeNull();
+  });
+
+  it('moves the week from the picked day with the next period button', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    show();
+    const group = await screen.findByRole('group', { name: 'Chọn ngày trong tuần' });
+    fireEvent.click(within(group).getByRole('button', { name: /18\/11/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Kỳ sau' }));
+    expect(mocks.replace).toHaveBeenCalledWith(expect.stringContaining('date=2026-11-25'), {
+      scroll: false,
+    });
+  });
+
+  it('shows the sole own-scope person in the agenda with seven chips', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    const own = { all: false, branchIds: [], assigned: false, own: true };
+    respond({ performers: [AN], shifts: [shift(AN.userId)] });
+    show({ ...makeMe(), permissions: { 'shift.view': own, 'appointment.view': own } });
+    const group = await screen.findByRole('group', { name: 'Chọn ngày trong tuần' });
+    expect(within(group).getAllByRole('button')).toHaveLength(7);
+    expect(screen.getAllByRole('heading', { name: 'An Nguyễn', level: 3 })).toHaveLength(1);
+  });
+
+  it('makes every header of the week table sticky', async () => {
+    mocks.search = `tab=tuan&date=${D}`;
+    show();
+    const table = await screen.findByRole('table', { name: 'Lịch làm việc theo tuần' });
+    const headers = [
+      ...within(table).getAllByRole('columnheader'),
+      ...within(table).getAllByRole('rowheader'),
+    ];
+    expect(headers.length).toBeGreaterThan(0);
+    for (const header of headers) expect(header.className).toContain('sticky');
+  });
 });

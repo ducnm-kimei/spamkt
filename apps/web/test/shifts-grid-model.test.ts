@@ -7,12 +7,15 @@ import {
   gridRows,
   mobileEntries,
   parseRosterRole,
+  pickWeekDay,
   placeAppointment,
   vnMinutes,
+  weekDates,
   weekMatrix,
   type Performer,
   type ShiftSegment,
   type TimeOffItem,
+  type WeekPick,
 } from '../lib/shifts/grid';
 
 const D = '2026-11-16';
@@ -156,6 +159,20 @@ describe('weekMatrix', () => {
   });
   it('empty roster gives no rows', () => {
     expect(weekMatrix([], [], D)).toEqual([]);
+  });
+});
+
+describe('pickWeekDay', () => {
+  const days = weekDates(D);
+
+  it.each<[string, WeekPick | null, string, string]>([
+    ['no pick, date in the week', null, '2026-11-18', '2026-11-18'],
+    ['pick with the same anchor', { anchor: D, day: '2026-11-18' }, D, '2026-11-18'],
+    ['pick from another week', { anchor: '2026-11-09', day: '2026-11-18' }, D, D],
+    ['pick outside the week', { anchor: D, day: '2026-11-30' }, D, D],
+    ['date outside the week, no pick', null, '2026-11-30', D],
+  ])('returns the expected day for %s', (_, pick, date, expected) => {
+    expect(pickWeekDay(days, pick, date)).toBe(expected);
   });
 });
 
