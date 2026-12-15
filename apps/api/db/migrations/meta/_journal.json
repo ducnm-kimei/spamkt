@@ -715,6 +715,13 @@
       "when": 1794240000022,
       "tag": "0101_s15_customers_source_promote",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1794240000023,
+      "tag": "0102_s11_customer_accounts",
+      "breakpoints": true
     }
   ]
 }

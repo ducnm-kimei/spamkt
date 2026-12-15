@@ -516,6 +516,31 @@ describe('migrations 0000-0003: tenant tables', () => {
       columns.map((c) => ({ col: `${table}.${c}`, privileges: 'INSERT' }));
     expect(rows).toEqual(
       [
+        // S11-02a, migration 0102: app accounts and credentials; keys and creation time stay fixed.
+        ...[
+          'id',
+          'tenant_id',
+          'phone_enc',
+          'phone_bidx',
+          'key_version',
+          'phone_verified_at',
+          'terms_accepted_at',
+          'terms_version',
+        ].map((c) => ({ col: `customer_accounts.${c}`, privileges: 'INSERT,SELECT' })),
+        { col: 'customer_accounts.customer_id', privileges: 'INSERT,SELECT,UPDATE' },
+        { col: 'customer_accounts.created_at', privileges: 'SELECT' },
+        { col: 'customer_accounts.updated_at', privileges: 'SELECT,UPDATE' },
+        { col: 'customer_credentials.tenant_id', privileges: 'INSERT,SELECT' },
+        { col: 'customer_credentials.customer_account_id', privileges: 'INSERT,SELECT' },
+        { col: 'customer_credentials.password_hash', privileges: 'INSERT,SELECT,UPDATE' },
+        ...['password_changed_at', 'created_at'].map((c) => ({
+          col: `customer_credentials.${c}`,
+          privileges: 'SELECT',
+        })),
+        ...['failed_count', 'locked_until', 'lockout_level', 'updated_at'].map((c) => ({
+          col: `customer_credentials.${c}`,
+          privileges: 'SELECT,UPDATE',
+        })),
         // S10-03, migration 0087: column-only publication grants; identity and creation time stay fixed.
         ...[
           'portal_settings.enabled',

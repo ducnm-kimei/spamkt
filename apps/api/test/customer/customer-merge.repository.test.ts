@@ -97,6 +97,11 @@ async function fixture() {
       VALUES (${uuidv7()},${tenantId},${m},'phone','+84900000001',decode(repeat('aa',32),'hex'))`);
     await tx.execute(sql`INSERT INTO customer_phone_claims (tenant_id,customer_id,value_bidx,created_by)
       VALUES (${tenantId},${m},decode(repeat('bb',32),'hex'),${u1})`);
+    // S11-02a: m's customer app account (synthetic ciphertext and blind index).
+    await tx.execute(sql`INSERT INTO customer_accounts (id,tenant_id,phone_enc,phone_bidx,key_version,
+        phone_verified_at,customer_id,terms_accepted_at,terms_version)
+      VALUES (${uuidv7()},${tenantId},decode(repeat('01',33),'hex'),decode(repeat('cc',32),'hex'),1,
+        now(),${m},now(),'v1')`);
     // Direct SQL is fixture-only; runtime writes remain in assignee-writes.ts.
     await tx.execute(sql`INSERT INTO customer_assignees (tenant_id,customer_id,user_id,kind,assigned_by)
       VALUES (${tenantId},${m},${u1},'sale',${u1}),(${tenantId},${m},${u2},'technician',${u1}),(${tenantId},${k},${u2},'doctor',${u1})`);
@@ -253,6 +258,7 @@ it('moves links, unions assignments and tags, preserves lineage and account iden
     for (const table of [
       'customer_identities',
       'customer_global_ids',
+      'customer_accounts',
       'conversations',
       'customer_assignees',
       'customer_tags',
@@ -261,6 +267,9 @@ it('moves links, unions assignments and tags, preserves lineage and account iden
         (await tx.execute(sql`SELECT 1 FROM ${sql.identifier(table)} WHERE customer_id=${a.m}`))
           .rows,
       ).toEqual([]);
+    expect((await tx.execute(sql`SELECT customer_id FROM customer_accounts`)).rows).toEqual([
+      { customer_id: a.k },
+    ]);
     expect(
       (await tx.execute(sql`SELECT customer_id FROM customer_phone_claims ORDER BY customer_id`))
         .rows,

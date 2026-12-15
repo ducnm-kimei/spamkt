@@ -127,6 +127,11 @@ const BLOCKERS: Record<string, (tx: Tx, w: World, id: string) => Promise<unknown
   second_identity: (tx, w, id) =>
     tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
       VALUES (${uuidv7()}, ${w.tenantId}, ${id}, 'phone', '+84900000001', decode(repeat('ab', 32), 'hex'))`),
+  app_account: (tx, w, id) =>
+    tx.execute(sql`INSERT INTO customer_accounts (id, tenant_id, phone_enc, phone_bidx, key_version,
+      phone_verified_at, customer_id, terms_accepted_at, terms_version)
+      VALUES (${uuidv7()}, ${w.tenantId}, decode(repeat('01', 33), 'hex'),
+        decode(repeat('cd', 32), 'hex'), 1, now(), ${id}, now(), 'v1')`),
   not_provisional: (tx, _w, id) =>
     tx.execute(sql`UPDATE customers SET provisional = false WHERE id = ${id}`),
 };
