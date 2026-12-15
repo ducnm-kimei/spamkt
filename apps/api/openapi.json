@@ -3504,6 +3504,14 @@
       },
       "ConfirmAppointmentDto": {
         "properties": {
+          "overrideOverlap": {
+            "enum": [true],
+            "type": "boolean"
+          },
+          "overrideReasonCode": {
+            "enum": ["customer_request", "parallel_service", "staff_arrangement", "other"],
+            "type": "string"
+          },
           "performerUserId": {
             "format": "uuid",
             "type": "string"
@@ -4110,6 +4118,14 @@
           "internalNote": {
             "maxLength": 1000,
             "nullable": true,
+            "type": "string"
+          },
+          "overrideOverlap": {
+            "enum": [true],
+            "type": "boolean"
+          },
+          "overrideReasonCode": {
+            "enum": ["customer_request", "parallel_service", "staff_arrangement", "other"],
             "type": "string"
           },
           "performerUserId": {
@@ -11136,6 +11152,14 @@
           "internalNote": {
             "maxLength": 1000,
             "nullable": true,
+            "type": "string"
+          },
+          "overrideOverlap": {
+            "enum": [true],
+            "type": "boolean"
+          },
+          "overrideReasonCode": {
+            "enum": ["customer_request", "parallel_service", "staff_arrangement", "other"],
             "type": "string"
           },
           "performerUserId": {

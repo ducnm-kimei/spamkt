@@ -16,6 +16,7 @@ import { resolveTransitionAccess, TRANSITION_POLICY } from './appointment-transi
 import { loadForTransition, applyTransition } from './appointment-transition.repository.js';
 import { fail, frameFor, resultOf } from './appointment-write.repository.js';
 import { enqueueProposalExpiry } from './appointment-jobs.repository.js';
+import { recordOverlapOverride, resolveOverlap } from './appointment-overlap.js';
 import { createProposal } from './appointment-proposal.repository.js';
 import { queueAppointmentNotice } from './appointment-notice.js';
 type Actor = { tenantId: string; userId: string };
@@ -71,6 +72,8 @@ export class AppointmentTransitionService {
       const to = TRANSITION_POLICY[route].to;
       if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
       if (route === 'confirm' && row.status === 'proposed') throw fail(409, 'INVALID_STATE');
+      const overlap =
+        route === 'confirm' ? await resolveOverlap(tx, 'overrideOverlap' in b ? b : {}) : undefined;
       const allocation =
         route === 'confirm'
           ? await frameFor(
@@ -89,25 +92,33 @@ export class AppointmentTransitionService {
               true,
               row.id,
               new Date(row.endsAt).getTime(),
+              overlap,
             )
           : undefined;
       const proposal =
         route === 'propose' && 'startsAt' in b
           ? await createProposal(tx, row, b.startsAt, actor.userId)
           : undefined;
-      const result = resultOf(
-        await applyTransition(tx, this.audit, {
-          row,
-          to,
-          version: b.version,
-          actor: { kind: 'user', id: actor.userId },
-          ...('reasonCode' in b
-            ? { reasonCode: b.reasonCode, ...(b.note !== undefined ? { reason: b.note } : {}) }
-            : {}),
-          ...(allocation ? { allocation } : {}),
-          ...(context ? { context } : {}),
-        }),
-      );
+      const saved = await applyTransition(tx, this.audit, {
+        row,
+        to,
+        version: b.version,
+        actor: { kind: 'user', id: actor.userId },
+        ...('reasonCode' in b
+          ? { reasonCode: b.reasonCode, ...(b.note !== undefined ? { reason: b.note } : {}) }
+          : {}),
+        ...(allocation ? { allocation } : {}),
+        ...(context ? { context } : {}),
+      });
+      await recordOverlapOverride(this.audit, tx, {
+        route: 'confirm',
+        userId: actor.userId,
+        appointmentId: saved.id,
+        reasonCode: 'overrideReasonCode' in b ? b.overrideReasonCode : undefined,
+        conflictIds: allocation?.overlapConflictIds ?? [],
+        ...(context ? { context } : {}),
+      });
+      const result = resultOf(saved);
       if (proposal && 'startsAt' in b) await enqueueProposalExpiry(tx, row.id, b.startsAt);
       // The raw token exists only here: the notice carries the one link just created.
       if (proposal)

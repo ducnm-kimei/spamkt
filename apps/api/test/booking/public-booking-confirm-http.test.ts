@@ -202,6 +202,43 @@ it.each([false, true])(
     expect(before.row!.status).toBe('proposed');
   },
 );
+it('customer proposal confirm never overrides a collision, even under staff_override (S18-02b)', async () => {
+  const policy = (value: string) =>
+    withTenant(f.tenant, (tx) =>
+      tx.execute(
+        sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('overlapPolicy', ${value}::text))`,
+      ),
+    );
+  await policy('staff_override');
+  try {
+    await withTenant(f.tenant, async (tx) => {
+      await tx.execute(
+        sql`UPDATE appointment_holds SET released_at=clock_timestamp() WHERE appointment_id=${id}`,
+      );
+      // Deliberately bypass staff availability checks to model a competing occupied slot.
+      await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,performer_user_id,resource_id,starts_at,ends_at,blocked_until,status,source,created_by)
+      VALUES (${uuid()},${f.tenant},${f.unassigned},${f.branch},${f.service},${f.actors.staff.userId},${f.resource},${new Date(proposedStart)},${new Date(Date.parse(proposedStart) + 1800000)},${new Date(Date.parse(proposedStart) + 2100000)},'confirmed','staff',${f.actors.owner.userId})`);
+    });
+    const before = await state();
+    const r = await confirm();
+    expect(r.status, r.text).toBe(409);
+    expect(json(r.text).code).toBe('SLOT_TAKEN');
+    expect(await state()).toEqual(before);
+    expect(before.row!.status).toBe('proposed');
+    const overrides = await withTenant(
+      f.tenant,
+      async (tx) =>
+        (
+          await tx.execute(
+            sql`SELECT id FROM audit_logs WHERE action='appointment.overlap_override'`,
+          )
+        ).rows,
+    );
+    expect(overrides).toHaveLength(0);
+  } finally {
+    await policy('block');
+  }
+});
 it('confirms using appointment allocation if the proposal hold was released', async () => {
   await withTenant(f.tenant, (tx) =>
     tx.execute(

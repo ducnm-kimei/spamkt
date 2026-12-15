@@ -219,6 +219,44 @@ it('maps expired holds to 409', async () => {
   expect(expired.status, expired.text).toBe(409);
   expect(json(expired.text).code).toBe('HOLD_EXPIRED');
 });
+it('public hold never overrides an occupied slot, even under staff_override (S18-02b)', async () => {
+  const startsAt = new Date(Date.parse(f.body.startsAt) + 96 * 3600000);
+  const policy = (value: string) =>
+    withTenant(f.tenant, (tx) =>
+      tx.execute(
+        sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || jsonb_build_object('overlapPolicy', ${value}::text))`,
+      ),
+    );
+  const holds = () =>
+    withTenant(
+      f.tenant,
+      async (tx) => (await tx.execute(sql`SELECT id FROM appointment_holds`)).rows,
+    );
+  const token = await link();
+  await policy('staff_override');
+  try {
+    // Deliberately bypass staff availability checks to model an occupied slot.
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,performer_user_id,resource_id,starts_at,ends_at,blocked_until,status,source,created_by)
+        VALUES (${uuid()},${f.tenant},${f.unassigned},${f.branch},${f.service},${f.actors.staff.userId},${f.resource},${startsAt},${new Date(startsAt.getTime() + 1800000)},${new Date(startsAt.getTime() + 2100000)},'confirmed','staff',${f.actors.owner.userId})`),
+    );
+    const before = await holds();
+    const body = { serviceId: f.service, startsAt: startsAt.toISOString() };
+    const plain = await post(token, 'hold', body);
+    expect(plain.status, plain.text).toBe(409);
+    expect(json(plain.text).code).toBe('SLOT_TAKEN');
+    const flagged = await post(token, 'hold', {
+      ...body,
+      overrideOverlap: true,
+      overrideReasonCode: 'customer_request',
+    });
+    expect(flagged.status, flagged.text).toBeGreaterThanOrEqual(400);
+    expect(flagged.status).toBeLessThan(500);
+    expect(await holds()).toEqual(before);
+  } finally {
+    await policy('block');
+  }
+});
 it('rejects anonymous staff creation audit', () => {
   expect(() =>
     sanitizeAuditEntry({

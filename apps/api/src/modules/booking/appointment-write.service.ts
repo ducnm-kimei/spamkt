@@ -20,6 +20,7 @@ import {
   updateAppointmentSchema,
   idempotencySchema,
 } from './appointment-write-dto.js';
+import { recordOverlapOverride, resolveOverlap } from './appointment-overlap.js';
 import * as repo from './appointment-write.repository.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
@@ -112,13 +113,29 @@ export class AppointmentWriteService {
         if (!same) throw repo.fail(422, 'IDEMPOTENCY_KEY_REUSED');
         return repo.resultOf(prior);
       }
-      const frame = await repo.frameFor(tx, b, b.status === 'confirmed');
+      const overlap = await resolveOverlap(tx, b);
+      const frame = await repo.frameFor(
+        tx,
+        b,
+        b.status === 'confirmed',
+        undefined,
+        undefined,
+        overlap,
+      );
       const row = await repo.insertAppointment(tx, actor.userId, key, b, frame);
       await this.audit.record(tx, {
         action: 'appointment.created',
         actor: { kind: 'user', id: actor.userId },
         objectId: row.id,
         after: { source: 'staff' },
+        ...(context ? { context } : {}),
+      });
+      await recordOverlapOverride(this.audit, tx, {
+        route: 'create',
+        userId: actor.userId,
+        appointmentId: row.id,
+        reasonCode: b.overrideReasonCode,
+        conflictIds: frame.overlapConflictIds,
         ...(context ? { context } : {}),
       });
       await repo.emitCreated(tx, row);
@@ -143,6 +160,7 @@ export class AppointmentWriteService {
         b.startsAt !== undefined || b.performerUserId !== undefined || b.resourceId !== undefined;
       if (!['pending', 'confirmed'].includes(cur.status) || (moving && cur.status !== 'confirmed'))
         throw repo.fail(409, 'INVALID_STATE');
+      const overlap = await resolveOverlap(tx, b);
       const next = { ...cur, ...b, startsAt: b.startsAt ?? new Date(cur.startsAt).toISOString() };
       const frame = moving
         ? await repo.frameFor(
@@ -156,6 +174,8 @@ export class AppointmentWriteService {
             },
             true,
             cur.id,
+            undefined,
+            overlap,
           )
         : undefined;
       const codes = [
@@ -205,6 +225,16 @@ export class AppointmentWriteService {
           ...(context ? { context } : {}),
         });
       }
+      await recordOverlapOverride(this.audit, tx, {
+        route: 'update',
+        userId: actor.userId,
+        appointmentId: cur.id,
+        reasonCode: b.overrideReasonCode,
+        conflictIds: codes.some((c) => c !== 'internal_note')
+          ? (frame?.overlapConflictIds ?? [])
+          : [],
+        ...(context ? { context } : {}),
+      });
       return repo.resultOf(row);
     });
   }

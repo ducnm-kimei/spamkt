@@ -4,11 +4,17 @@ import { queueAppointmentNotice } from './appointment-notice.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
-import { evaluateSlot, isPerformerOnShift, SHIFT_ERROR_CODES } from '@spamkt/shared';
+import {
+  evaluateSlot,
+  isPerformerOnShift,
+  overlapConflictIds,
+  SHIFT_ERROR_CODES,
+} from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { loadAvailabilityInput } from './availability.repository.js';
 import { lockFrame } from './hold.repository.js';
+import type { OverlapRequest } from './appointment-overlap.js';
 import type { CreateAppointment } from './appointment-write-dto.js';
 import { promoteZaloSyncSource } from '../customer/customer-source.js';
 export const fail = (status: number, code: string) => new AppException(status, code);
@@ -46,6 +52,7 @@ export async function frameFor(
   confirmed: boolean,
   excludeAppointmentId?: string,
   minimumBlockedUntil?: number,
+  overlap?: OverlapRequest,
 ) {
   const startsAt = new Date(b.startsAt).getTime();
   const date = new Intl.DateTimeFormat('en-CA', {
@@ -86,14 +93,53 @@ export async function frameFor(
   const blockedUntil = startsAt + (service.durationMinutes + service.cleanupMinutes) * 60000;
   if (b.performerUserId && !isPerformerOnShift(input, b.performerUserId, startsAt, blockedUntil))
     throw fail(409, SHIFT_ERROR_CODES.PERFORMER_OFF_SHIFT);
-  const frame = evaluateSlot({ ...input, service, minLeadMinutes: 0 }, startsAt);
-  if (!frame || (b.performerUserId && !frame.freePerformerIds.includes(b.performerUserId)))
-    throw fail(409, 'SLOT_TAKEN');
-  if (b.resourceId && !frame.freeResourceIds.includes(b.resourceId)) throw fail(409, 'SLOT_TAKEN');
+  const base = { ...input, service, minLeadMinutes: 0 };
+  const taken = (f: ReturnType<typeof evaluateSlot>) =>
+    !f ||
+    (b.performerUserId !== undefined && !f.freePerformerIds.includes(b.performerUserId)) ||
+    (b.resourceId !== undefined && !f.freeResourceIds.includes(b.resourceId));
+  let frame = evaluateSlot(base, startsAt);
+  let overlapIds: string[] = [];
+  // S18-02b: only an explicit staff request under policy `staff_override` may ignore appointments
+  // (active holds still block; shift and qualification checks above already passed).
+  if (taken(frame) && overlap?.requested && overlap.policy === 'staff_override') {
+    const relaxed = evaluateSlot({ ...base, ignoreOverlap: true }, startsAt);
+    if (relaxed && !taken(relaxed)) {
+      // Relaxed suggestions ignore appointments: for unpinned fields prefer a candidate that is
+      // actually free in the strict input, and fall back to the relaxed suggestion otherwise.
+      const target = (performerUserId: string | null, resourceId: string | null) => ({
+        startsAt,
+        blockedUntil,
+        performerUserId,
+        resourceId,
+      });
+      const performerUserId =
+        b.performerUserId ??
+        relaxed.freePerformerIds.find(
+          (id) => overlapConflictIds(base, target(id, null)).length === 0,
+        ) ??
+        relaxed.suggestedPerformerId;
+      const resourceId =
+        b.resourceId ??
+        (service.resourceKind === null
+          ? relaxed.suggestedResourceId
+          : (relaxed.freeResourceIds.find(
+              (id) => overlapConflictIds(base, target(null, id)).length === 0,
+            ) ?? relaxed.suggestedResourceId));
+      frame = {
+        ...relaxed,
+        suggestedPerformerId: performerUserId,
+        suggestedResourceId: resourceId,
+      };
+      overlapIds = overlapConflictIds(base, target(performerUserId, resourceId));
+    }
+  }
+  if (!frame || taken(frame)) throw fail(409, 'SLOT_TAKEN');
   return {
     ...frame,
     performerUserId: b.performerUserId ?? frame.suggestedPerformerId,
     resourceId: b.resourceId ?? frame.suggestedResourceId,
+    overlapConflictIds: overlapIds,
   };
 }
 export async function insertAppointment(

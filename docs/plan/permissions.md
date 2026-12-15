@@ -204,6 +204,7 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | `booking_link.revoked` | thu hồi link |
 | `appointment.created` | tạo lịch (nguồn `staff` hoặc `booking_link`) |
 | `appointment.updated` | sửa/dời lịch (mã trường đổi) |
+| `appointment.overlap_override` | nhân viên đặt trùng lịch (mã lý do, id lịch bị chồng) |
 | `appointment.acknowledged` | người làm bấm "Đã nhận" lịch (chỉ id) |
 | `appointment.status_changed` | mọi chuyển trạng thái |
 | `branch.booking_defaults_applied` | tạo cơ sở mới chép khung đặt lịch mặc định (S16-11b; chỉ id cơ sở) |
