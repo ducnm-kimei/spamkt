@@ -173,6 +173,44 @@ t_rec_phase_codex_route_has_typed_quota() {
 }
 check t_rec_phase_codex_route_has_typed_quota
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# Jev key propagation (15/12/2026): dispatch/phase pass the stored Jev key file to jev-cli resolve per call (like the runner
+# does for the controller) so model assessment works; the writer process must still receive neither the key nor its file.
+FKEY="$T/fakekey"; mkdir -p "$FKEY/scripts/wfcoc" "$FKEY/scripts/workflow-stable"
+cp "$WRAP" "$FKEY/scripts/wfcoc/phase-wfcoc.sh"
+for f in router.py policy.json codex-worker.py jev; do ln -s "$SRC/scripts/wfcoc/$f" "$FKEY/scripts/wfcoc/$f"; done
+cat > "$FKEY/scripts/wfcoc/jev-cli.py" <<'PY'
+import json, os
+open(os.environ['KEY_SEEN'], 'w').write(os.environ.get('TYPESAFE_API_KEY_FILE', ''))
+print(json.dumps({"provider": "opencode-go", "model": "deepseek-v4.1-flash", "backend": "opencode",
+                  "effort": None, "max_budget_usd": None, "timeout_s": 30, "fallback": [], "never_downgrade": False,
+                  "availability": {"all_unavailable": False, "skipped": []}}))
+PY
+cat > "$FKEY/scripts/workflow-stable/phase.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${TYPESAFE_API_KEY:-}" "${TYPESAFE_API_KEY_FILE:-}" > "$KEY_MODEL_SEEN"
+exit 0
+SH
+chmod +x "$FKEY/scripts/workflow-stable/phase.sh"
+
+t_jev_key_file_reaches_phase_resolve_not_the_writer() {
+  local home="$T/keyphasehome" seen="$T/keyphase-seen" modelseen="$T/keyphase-model"
+  rm -rf "$home" "$seen" "$modelseen"; mkdir -p "$home/.config/spamkt"
+  printf 'export TYPESAFE_API_KEY="fixture-not-a-key"\n' > "$home/.config/spamkt/jev.env"; chmod 600 "$home/.config/spamkt/jev.env"
+  HOME="$home" KEY_SEEN="$seen" KEY_MODEL_SEEN="$modelseen" WFC_PROVIDER=opencode-go WFC_MODEL=deepseek-v4.1-flash \
+    COOK2_SPRINT=S9 bash "$FKEY/scripts/wfcoc/phase-wfcoc.sh" S9-01 S9-01a b >/dev/null 2>&1 || return 1
+  [ "$(cat "$seen" 2>/dev/null)" = "$home/.config/spamkt/jev.env" ] && [ "$(cat "$modelseen" 2>/dev/null)" = "|" ]
+}
+t_jev_key_file_override_reaches_phase_and_is_hidden_from_the_writer() {
+  local kf="$T/phase-custom-jev.env" seen="$T/keyphase-seen2" modelseen="$T/keyphase-model2" home="$T/keyphasehome2"
+  rm -rf "$home" "$seen" "$modelseen"; mkdir -p "$home"
+  printf 'export TYPESAFE_API_KEY="fixture-not-a-key"\n' > "$kf"; chmod 600 "$kf"
+  HOME="$home" TYPESAFE_API_KEY_FILE="$kf" KEY_SEEN="$seen" KEY_MODEL_SEEN="$modelseen" \
+    WFC_PROVIDER=opencode-go WFC_MODEL=deepseek-v4.1-flash COOK2_SPRINT=S9 \
+    bash "$FKEY/scripts/wfcoc/phase-wfcoc.sh" S9-01 S9-01a b >/dev/null 2>&1 || return 1
+  [ "$(cat "$seen" 2>/dev/null)" = "$kf" ] && [ "$(cat "$modelseen" 2>/dev/null)" = "|" ]
+}
+
 check t_ui_medium_deepseek
 check t_logic_high_sonnet
 check t_second_fix_round_opus
@@ -195,5 +233,7 @@ check t_rec_phase_log_prose_without_a_record_is_not_quota
 check t_rec_phase_report_failure_blocks_the_switch
 check t_rec_phase_exhausted_primary_is_skipped
 check t_rec_phase_all_unavailable_starts_nothing
+check t_jev_key_file_reaches_phase_resolve_not_the_writer
+check t_jev_key_file_override_reaches_phase_and_is_hidden_from_the_writer
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

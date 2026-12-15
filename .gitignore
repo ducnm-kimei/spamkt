@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+.env.jev
 .claude/settings.local.json
 .claude/worktrees/
 node_modules/

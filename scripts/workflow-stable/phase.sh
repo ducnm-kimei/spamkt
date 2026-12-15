@@ -134,7 +134,7 @@ run_claude() {
   n=$(( $(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | wc -l) + 1 ))
   json="$W/claude-$CODE-$n.json"
   echo "== claude -p #$n ${2:-exec} ($started): model $m, effort $e, budget \$$b, timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
-  env -u TYPESAFE_API_KEY perl -e "alarm $t; exec @ARGV" claude -p "$text" --model "$m" --effort "$e" --max-budget-usd "$b" \
+  env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE perl -e "alarm $t; exec @ARGV" claude -p "$text" --model "$m" --effort "$e" --max-budget-usd "$b" \
     --permission-mode bypassPermissions --no-session-persistence --output-format json < /dev/null > "$json" 2>> "$CLOG"
   rc=$?
   [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
@@ -180,7 +180,7 @@ run_opencode() {
   echo "== opencode ${2:-exec} ($started): model ${provider:+$provider/}$model (tier $m), timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
   out=$(
     if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
-    unset TYPESAFE_API_KEY
+    unset TYPESAFE_API_KEY TYPESAFE_API_KEY_FILE
     export COOK2_OC_MODEL="$model"
     if [ -n "$provider" ]; then
       export COOK2_OC_PROVIDER="$provider"

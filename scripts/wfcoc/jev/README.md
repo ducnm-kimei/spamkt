@@ -47,8 +47,14 @@ An explicit shadow pilot uses `MODE=shadow`. The adapter reads `TYPESAFE_API_KEY
 from its environment; never put it in a brief/artifact. Claude worker launches
 remove it. The runner passes `TYPESAFE_API_KEY_FILE` (default
 `~/.config/spamkt/jev.env`, mode 0600) to the controller command only and refuses
-to start active Jev without a usable key; the reason of an `unavailable` answer is
-kept in `jev/requests/`. Config/status commands do not call the API.
+to start active Jev without a usable key; the same per-call file is passed by
+`dispatch.sh`/`phase-wfcoc.sh` to `jev-cli.py resolve` only (never exported to
+model subprocesses), so task model assessment works in the wfcoc leaders. A
+repo-local `.env.jev` (git-ignored by `.env.*`; mode 0600, same `export
+TYPESAFE_API_KEY="..."` line) takes precedence over the home file and is shared
+by the main checkout and its worktrees. The
+reason of an `unavailable` answer is kept in `jev/requests/`. Config/status
+commands do not call the API.
 
 Prepare `.cook2/S9-01/jev/task-brief.json` with bounded actual task facts:
 

@@ -61,7 +61,31 @@ done
 
 [ -z "$DRY" ] || RARGS+=(--no-assess true)
 case "$JEV_STATE" in ""|/*) ;; *) JEV_STATE=$PWD/$JEV_STATE ;; esac   # a review changes directory below
-RES=$("$PY" "$HERE/jev-cli.py" resolve "${RARGS[@]}") || exit $?
+# The stored Jev key reaches the trusted resolve helper only (same rule as the runner -> controller); the model
+# subprocesses below still receive neither TYPESAFE_API_KEY nor its file.
+jev_key_file() {
+  local file="${TYPESAFE_API_KEY_FILE:-}" root main
+  if [ -z "$file" ] && [ -z "${TYPESAFE_API_KEY:-}" ]; then
+    root=$(cd "$HERE/../.." 2>/dev/null && pwd) || root=""
+    [ -z "$root" ] || [ ! -s "$root/.env.jev" ] || file="$root/.env.jev"
+    if [ -z "$file" ] && [ -n "$root" ]; then
+      main=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || main=""
+      [ -z "$main" ] || main=${main%/.git}
+      [ -z "$main" ] || [ ! -s "$main/.env.jev" ] || file="$main/.env.jev"
+    fi
+    [ -n "$file" ] || [ ! -s "$HOME/.config/spamkt/jev.env" ] || file="$HOME/.config/spamkt/jev.env"
+  fi
+  printf '%s' "$file"
+}
+resolve_route() {
+  local keyfile; keyfile=$(jev_key_file)
+  if [ -n "$keyfile" ]; then
+    TYPESAFE_API_KEY_FILE="$keyfile" "$PY" "$HERE/jev-cli.py" resolve "$@"
+  else
+    "$PY" "$HERE/jev-cli.py" resolve "$@"
+  fi
+}
+RES=$(resolve_route "${RARGS[@]}") || exit $?
 ORDER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); [print(x["provider"],x["backend"],x["model"]) for x in [r]+r.get("fallback",[])]') || exit $?
 NEVER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("never_downgrade") else 0)')
 read -r UNAVAIL SKIPPED < <(printf '%s' "$RES" | "$PY" -c 'import json,sys
@@ -154,7 +178,7 @@ run_claude() { # $1 model $2 effort $3 budget $4 timeout
   echo "wfcoc run: claude/$model effort=$effort budget=$budget timeout=${tmo}s" >> "$LOGF"
   # stdout (claude's own json result object: the trusted evidence) is kept apart from stderr, then appended to the log for receipts
   CL_OUT=$(mktemp "${TMPDIR:-/tmp}/wfcoc-claude.XXXXXX") || return 2
-  env -u TYPESAFE_API_KEY perl -e "alarm $tmo; exec @ARGV" "${WFC_CLAUDE_BIN:-claude}" "${args[@]}" </dev/null > "$CL_OUT" 2>> "$LOGF"
+  env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE perl -e "alarm $tmo; exec @ARGV" "${WFC_CLAUDE_BIN:-claude}" "${args[@]}" </dev/null > "$CL_OUT" 2>> "$LOGF"
   rc=$?; [ "$rc" -eq 142 ] && rc=124
   cat "$CL_OUT" >> "$LOGF"
   return "$rc"
@@ -196,7 +220,7 @@ run_opencode() { # $1 provider $2 model $3 timeout
       if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
       unset COOK2_OC_KEY_ENV OC_PROVIDER_KEY
     fi
-    unset TYPESAFE_API_KEY
+    unset TYPESAFE_API_KEY TYPESAFE_API_KEY_FILE
     # A prior Go or xingchi route must never lend its key to the OAuth-only OpenAI route.
     if [ "$provider" = openai ] && [ -z "$key" ]; then unset COOK2_OC_KEY_ENV OC_PROVIDER_KEY THIRDPARTY_API_KEY; fi
     export COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider"

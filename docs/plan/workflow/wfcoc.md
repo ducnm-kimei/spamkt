@@ -58,7 +58,8 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 2. Leader xử lý sự kiện `leader-tick` như `workflow-stable`; khi mở một task:
    - **Brainstorm/plan:** leader viết prompt rồi gọi `dispatch.sh brainstorm|plan --prompt-file … --artifacts .cook2/<sprint>/<task>`. Router chọn Sonnet/Opus/GLM; model ghi file ra `.wfcoc/out-*` (Claude cũng vậy cho đồng nhất), dispatch chép vào `.cook2`. Leader đọc file thật.
    - **Code:** leader gọi `phase-wfcoc.sh <task> <code> <branch>`. Router chọn DeepSeek/Sonnet/Opus theo độ phức tạp + vùng + vòng sửa và chạy `phase.sh` với env tương ứng.
-   - **Review:** leader gọi `dispatch.sh review --risk R… --prompt-file …`; R0–R3 Sonnet (R3: Opus, rồi SOL, rồi GLM). Reviewer ghim chạy `dispatch.sh review_pinned`, luôn Opus, ngữ cảnh riêng.
+   - **Review:** leader gọi `dispatch.sh review --risk R… --prompt-file …`; R0–R3 Sonnet (R3: Opus, rồi SOL, rồi GLM). Reviewer ghim chạy `dispatch.sh review_pinned`, luôn Opus, ngữ cảnh riêng. Mỗi vòng tối đa 2 lượt: một reviewer chính theo vùng (zalo/tenant/generic — không gọi generic song song với reviewer ghim vùng) + `security-reviewer` khi cổng `--auto R3` cần; vòng sửa chỉ review delta `git diff <reviewed_sha>..HEAD` và bỏ reviewer vùng không liên quan (15/12/2026, tối ưu token).
+   - **Jev key:** `dispatch.sh` và `phase-wfcoc.sh` truyền `TYPESAFE_API_KEY_FILE` (ưu tiên `<repo>/.env.jev` đã gitignore, rồi `~/.config/spamkt/jev.env`; mode 0600) cho riêng `jev-cli.py resolve` như runner làm với controller; tiến trình model nhận `env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE`.
 3. Cổng task/cổng sprint, `finish.sh`/`merge-pr.sh`, `COOK_RESULT`, handoff, ngân sách 100 lượt OpenCode: **không đổi**.
 
 ## 5. Chuyển provider / hết hạn mức

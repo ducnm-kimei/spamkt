@@ -98,7 +98,31 @@ RARGS=(--role code --complexity "$CX" --area "$AREA" --risk "$RISK" --fix-round 
 JEV_BRIEF=${WFC_JEV_TASK_BRIEF:-$W/jev/task-brief.json}
 [ ! -r "$JEV_BRIEF" ] || RARGS+=(--task-brief "$JEV_BRIEF")
 [ "${WFC_PLAN:-0}" != 1 ] || RARGS+=(--no-assess true)
-RES=$("$PY" "$HERE/jev-cli.py" resolve "${RARGS[@]}") || exit $?
+# The stored Jev key reaches the trusted resolve helper only (same rule as the runner -> controller); phase.sh model
+# subprocesses below still receive neither TYPESAFE_API_KEY nor its file.
+jev_key_file() {
+  local file="${TYPESAFE_API_KEY_FILE:-}" root main
+  if [ -z "$file" ] && [ -z "${TYPESAFE_API_KEY:-}" ]; then
+    root=$(cd "$HERE/../.." 2>/dev/null && pwd) || root=""
+    [ -z "$root" ] || [ ! -s "$root/.env.jev" ] || file="$root/.env.jev"
+    if [ -z "$file" ] && [ -n "$root" ]; then
+      main=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || main=""
+      [ -z "$main" ] || main=${main%/.git}
+      [ -z "$main" ] || [ ! -s "$main/.env.jev" ] || file="$main/.env.jev"
+    fi
+    [ -n "$file" ] || [ ! -s "$HOME/.config/spamkt/jev.env" ] || file="$HOME/.config/spamkt/jev.env"
+  fi
+  printf '%s' "$file"
+}
+resolve_route() {
+  local keyfile; keyfile=$(jev_key_file)
+  if [ -n "$keyfile" ]; then
+    TYPESAFE_API_KEY_FILE="$keyfile" "$PY" "$HERE/jev-cli.py" resolve "$@"
+  else
+    "$PY" "$HERE/jev-cli.py" resolve "$@"
+  fi
+}
+RES=$(resolve_route "${RARGS[@]}") || exit $?
 ORDER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; r=json.load(sys.stdin); [print(x["provider"],x["backend"],x["model"]) for x in [r]+r.get("fallback",[])]') || exit $?
 if [ "${WFC_PLAN:-0}" = 1 ]; then printf '%s\n' "$ORDER"; exit 0; fi
 NEVER=$(printf '%s' "$RES" | "$PY" -c 'import json,sys; print(1 if json.load(sys.stdin).get("never_downgrade") else 0)')
@@ -149,16 +173,18 @@ run_phase() { # $1 provider $2 backend $3 model -> rc (phase.sh env set here)
                 COOK3_FIX_ROUND="$FIX" COOK3_TIMEOUT="$tmo")
     [ "$effort" != "-" ] && envs+=(COOK3_EFFORT="$effort")
     [ "$budget" != "-" ] && envs+=(COOK3_BUDGET_USD="$budget")
-    env "${envs[@]}" bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
+    env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE "${envs[@]}" bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   elif [ "$backend" = codex ]; then
     if [ -z "$CODEX_HELPER" ]; then
       CODEX_HELPER=$(mktemp "${TMPDIR:-/tmp}/wfcoc-codex-worker.XXXXXX") || return 2
       cp "$HERE/codex-worker.py" "$CODEX_HELPER" || return 2
     fi
-    WFC_CODEX_HELPER="$CODEX_HELPER" WFC_CODEX_RESULT_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=codex COOK3_MODEL="$model" COOK3_TIMEOUT="$tmo" \
+    env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE \
+      WFC_CODEX_HELPER="$CODEX_HELPER" WFC_CODEX_RESULT_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=codex COOK3_MODEL="$model" COOK3_TIMEOUT="$tmo" \
       bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   else
-    COOK2_OC_FAILURE_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider" \
+    env -u TYPESAFE_API_KEY -u TYPESAFE_API_KEY_FILE \
+      COOK2_OC_FAILURE_FILE="$FAIL_LOG" COOK2_IMPLEMENTER=opencode COOK2_OC_MODEL="$model" COOK2_OC_PROVIDER="$provider" \
       COOK3_COMPLEXITY="$CX" COOK3_RISK="$RISK" COOK3_FIX_ROUND="$FIX" COOK3_TIMEOUT="$tmo" \
       bash "$HERE/../workflow-stable/phase.sh" "$TASK" "$CODE" "$BRANCH" "$BASE"
   fi

@@ -23,17 +23,28 @@ không đổi `models.json`.
    vòng sửa thứ 2 → Opus**, không hạ cấp (chủ dự án chốt 12/12/2026; R3 không tự nâng Opus). Nó tự chuyển provider khi
    hết hạn mức, giữ nguyên nhánh/verify/vòng tự sửa của `phase.sh`.
 
-3. **Review — KHÔNG giao `ws-reviewer` cho review thường.** Viết prompt review (brief từ `.claude/agents/code-reviewer.md`,
-   số PR, SHA, diff) ra file và chạy:
+3. **Review — chọn MỘT reviewer chính theo vùng, không chạy trùng.** Viết prompt review (brief từ
+   `.claude/agents/code-reviewer.md`, số PR, SHA, diff) ra file và chạy:
    `scripts/wfcoc/dispatch.sh review --risk <R0..R3> --prompt-file <file> --log .cook2/<target>/wfcoc-review.log`
    Review R0–R2 dùng Sonnet (dự phòng SOL, rồi GLM 5.3), R3 dùng Sonnet (dự phòng Opus). Reviewer chỉ đọc: dispatch chạy nó trong một
    **worktree tạm tách biệt** ở HEAD, nên mọi sửa/commit ở đó bị vứt, không đụng cây thật. Nội dung review nằm ở log;
    dùng đúng luồng `finish.sh`/`merge-pr.sh` với nội dung đó.
+   **Chọn reviewer chính theo vùng diff** (giống §6.5 `workflow-stable`): `apps/zalo-gateway/`, module chat/channel/campaign,
+   hàng đợi gửi → dùng `zalo-reviewer` (mục 4); DB/migration/RLS/quyền/xác thực/API/realtime/push/dữ liệu nhạy cảm → dùng
+   `tenant-reviewer` (mục 4); còn lại (web thuần, công cụ) → `dispatch.sh review` (generic). Khi reviewer chính là
+   `tenant-reviewer`/`zalo-reviewer`, **không gọi thêm `dispatch.sh review` generic cho cùng PR/vòng** — báo cáo của
+   reviewer ghim đó thay thế review high §6.5, tránh hai bộ nhận xét trùng nhau.
 
-4. **Reviewer ghim (tenant / zalo / security) — luôn Opus, không bao giờ hạ.** Với PR R2/R3 hoặc thay đổi `owner_only`,
-   chạy **từng** reviewer ghim trong một ngữ cảnh riêng:
+4. **Reviewer ghim (tenant / zalo / security) — luôn Opus, không bao giờ hạ.** Mỗi vòng review tối đa **2 lượt**:
+   một reviewer chính theo vùng (mục 3: `tenant-reviewer`, `zalo-reviewer` hoặc generic) và `security-reviewer` khi PR
+   sẽ merge `--auto R3`/có `needs-owner` (cổng merge cần comment `[security-review <sha7>]` + `Kết luận: sạch` đúng SHA
+   đã review). Chạy từng reviewer ghim trong một ngữ cảnh riêng:
    `scripts/wfcoc/dispatch.sh review_pinned --prompt-file <file brief .claude/agents/<tenant|zalo|security>-reviewer.md> --log …`
    Người review không bao giờ là người viết code hay chính bạn.
+   **Vòng sửa lại chỉ review delta:** prompt gồm `git diff <reviewed_sha>..HEAD` (phần đã sửa) kèm báo cáo trước, không bắt
+   model đọc lại toàn bộ PR. Gọi lại reviewer đã nêu phát hiện cần sửa; `security-reviewer` vẫn phải chạy lại trên SHA mới
+   nếu PR merge `--auto R3`; bỏ qua reviewer vùng không liên quan khi delta không chạm vùng đó và báo cáo trước sạch.
+   Cập nhật `reviewed_sha` sau mỗi vòng.
 
 5. **Exit 3 = chủ dự án phải quyết.** `dispatch.sh`/`phase-wfcoc.sh` trả 3 khi provider hết hạn mức ở vai
    không được hạ cấp (reviewer ghim, Opus sau 2 vòng sửa). Ghi câu hỏi vào `OWNER-REPORT.md`/claim `needs_owner`,
