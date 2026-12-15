@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BookingSettingsPage } from '../components/settings/booking/booking-settings-page';
 import type { components } from '../lib/api/schema';
 import { resourcesKey } from '../lib/booking/resources';
@@ -21,9 +21,13 @@ vi.mock('@/lib/realtime/realtime-provider', () => ({
   useRealtimeEvent: () => undefined,
 }));
 beforeAll(polyfillDialog);
+beforeEach(() => {
+  window.history.replaceState(null, '', '#booking-setup-resources');
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
 });
 
 type Resource = components['schemas']['BookingResourceDto'];

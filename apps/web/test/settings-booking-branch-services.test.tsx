@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BookingSettingsPage } from '../components/settings/booking/booking-settings-page';
 import type { components } from '../lib/api/schema';
 import {
@@ -20,9 +20,13 @@ vi.mock('@/lib/realtime/realtime-provider', () => ({
   useRealtimeEvent: () => undefined,
 }));
 beforeAll(polyfillDialog);
+beforeEach(() => {
+  window.history.replaceState(null, '', '#booking-setup-services');
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, '', '/');
 });
 
 const scope = { all: false, branchIds: [uid(2)], assigned: false, own: false };
@@ -137,7 +141,10 @@ async function row(name = 'Chăm sóc da') {
   return within(heading.closest('li')!);
 }
 
-const puts = (calls: Call[]) => calls.filter((call) => call.method === 'PUT');
+const puts = (calls: Call[]) =>
+  calls
+    .filter((call) => call.method === 'PUT')
+    .map(({ method, path, search, body }) => ({ method, path, search, body }));
 const selectBranch = () => screen.findByRole('combobox', { name: 'Cơ sở đang cấu hình' });
 
 describe('branch booking services', () => {
