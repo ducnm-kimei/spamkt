@@ -127,7 +127,7 @@ BEGIN
  FOR r IN SELECT * FROM (VALUES
   ('{"filter": []}'::jsonb, '23514', 'segments_filter'),
   ('{"filter": "x"}', '23514', 'segments_filter'),
-  (jsonb_build_object('filter', jsonb_build_object('k', repeat('a', 8184))), '23514', 'segments_filter'),
+  (jsonb_build_object('filter', jsonb_build_object('k', repeat('a', 32760))), '23514', 'segments_filter'),
   ('{"name": ""}', '23514', 'segments_name'),
   (jsonb_build_object('name', repeat('n', 121)), '23514', 'segments_name'),
   ('{"filter_version": 0}', '23514', 'segments_filter_version'),
@@ -149,12 +149,19 @@ BEGIN
    END IF;
   END;
  END LOOP;
- -- Boundary: a filter of exactly 8192 bytes is valid ({"k": "<8183 a>"}).
+ -- Boundary (0105, S18-06a): a filter of exactly 32768 bytes is valid ({"k": "<32759 a>"}).
  INSERT INTO segments SELECT * FROM jsonb_populate_record(NULL::segments, seg_base
-  || jsonb_build_object('id', gen_random_uuid(), 'name', 'Max filter', 'filter', jsonb_build_object('k', repeat('a', 8183))));
- IF (SELECT octet_length(filter::text) FROM segments WHERE name = 'Max filter') <> 8192 THEN
-  RAISE EXCEPTION 'segments: boundary filter is not 8192 bytes';
+  || jsonb_build_object('id', gen_random_uuid(), 'name', 'Max filter', 'filter', jsonb_build_object('k', repeat('a', 32759))));
+ IF (SELECT octet_length(filter::text) FROM segments WHERE name = 'Max filter') <> 32768 THEN
+  RAISE EXCEPTION 'segments: boundary filter is not 32768 bytes';
  END IF;
+ -- A v2 filter at its largest (200 + 200 customer ids, 20 + 20 tag ids) fits.
+ INSERT INTO segments SELECT * FROM jsonb_populate_record(NULL::segments, seg_base
+  || jsonb_build_object('id', gen_random_uuid(), 'name', 'Max v2 filter', 'filter_version', 2, 'filter', jsonb_build_object(
+   'includeCustomerIds', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 200)),
+   'excludeCustomerIds', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 200)),
+   'tagIdsAny', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 20)),
+   'tagIdsNone', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 20)))));
  -- Same name: allowed on another branch and next to an archived one; two spa-wide segments clash.
  INSERT INTO segments SELECT * FROM jsonb_populate_record(NULL::segments, seg_base
   || jsonb_build_object('id', gen_random_uuid(), 'name', 'VIP', 'branch_id', other_branch));
@@ -208,7 +215,7 @@ BEGIN
   (draft || '{"status": "cancelled"}', '23514', 'campaigns_cancelled_at'),
   (sched || '{"filter_snapshot": []}', '23514', 'campaigns_filter_snapshot'),
   (sched || '{"filter_snapshot": "x"}', '23514', 'campaigns_filter_snapshot'),
-  (sched || jsonb_build_object('filter_snapshot', jsonb_build_object('k', repeat('a', 8184))), '23514', 'campaigns_filter_snapshot'),
+  (sched || jsonb_build_object('filter_snapshot', jsonb_build_object('k', repeat('a', 32760))), '23514', 'campaigns_filter_snapshot'),
   (draft || '{"filter_version": 1}', '23514', 'campaigns_filter_pair'),
   (sched || '{"filter_version": 0}', '23514', 'campaigns_filter_version'),
   (sched || '{"rules_snapshot": []}', '23514', 'campaigns_rules_snapshot'),
@@ -235,10 +242,15 @@ BEGIN
    END IF;
   END;
  END LOOP;
- -- Valid rows: scheduled with snapshots (filter of exactly 8192 bytes), cancelled draft without start,
+ -- Valid rows: scheduled with snapshots (filter of exactly 32768 bytes), cancelled draft without start,
  -- paused manual, auto-paused by the system, rejected with a reason, completed.
  FOR r IN SELECT * FROM (VALUES
-  (sched || jsonb_build_object('filter_snapshot', jsonb_build_object('k', repeat('a', 8183)))),
+  (sched || jsonb_build_object('filter_snapshot', jsonb_build_object('k', repeat('a', 32759)))),
+  (sched || jsonb_build_object('filter_snapshot', jsonb_build_object(
+   'includeCustomerIds', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 200)),
+   'excludeCustomerIds', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 200)),
+   'tagIdsAny', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 20)),
+   'tagIdsNone', (SELECT jsonb_agg(gen_random_uuid()::text) FROM generate_series(1, 20))))),
   (draft || jsonb_build_object('status', 'cancelled', 'cancelled_at', now())),
   (sched || jsonb_build_object('status', 'paused', 'pause_reason', 'manual', 'paused_at', now(), 'paused_by', marketer)),
   (sched || jsonb_build_object('status', 'auto_paused', 'pause_reason', 'channel_down', 'paused_at', now())),
@@ -247,8 +259,8 @@ BEGIN
  ) AS v(row_value) LOOP
   INSERT INTO campaigns SELECT * FROM jsonb_populate_record(NULL::campaigns, r.row_value || jsonb_build_object('id', gen_random_uuid()));
  END LOOP;
- IF (SELECT max(octet_length(filter_snapshot::text)) FROM campaigns WHERE tenant_id = tenant) <> 8192 THEN
-  RAISE EXCEPTION 'campaigns: boundary snapshot is not 8192 bytes';
+ IF (SELECT max(octet_length(filter_snapshot::text)) FROM campaigns WHERE tenant_id = tenant) <> 32768 THEN
+  RAISE EXCEPTION 'campaigns: boundary snapshot is not 32768 bytes';
  END IF;
 
   -- S7: text kinds and nullable configuration columns, without changing S6 identity/index rules.

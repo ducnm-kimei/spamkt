@@ -10,6 +10,7 @@ import {
   AUDIT_CHANGED,
   type AuditEntry,
   AuditError,
+  SEGMENT_CHANGED_FIELDS,
   sanitizeAuditEntry,
 } from '../../src/modules/audit/audit-entry.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
@@ -1161,6 +1162,29 @@ describe('segment audit action (S6-07a)', () => {
       { change: 'deleted' },
     ])
       rejection({ ...entry, after: { ...entry.after, ...extra } });
+  });
+
+  // S18-06a: filter v2 adds three field codes; name + status + 14 filter codes = 16.
+  it('accepts the v2 field codes and all 16 codes, rejecting a 17th and an id value', () => {
+    const entry = {
+      action: 'segment.changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { change: 'updated', branchId: null, fieldCodes: ['includeCustomerIds'] },
+    };
+    for (const code of ['includeCustomerIds', 'excludeCustomerIds', 'onlyIncluded']) {
+      const after = { ...entry.after, fieldCodes: [code] };
+      expect(sanitizeAuditEntry({ ...entry, after })).toMatchObject({ after });
+    }
+    const all = [...SEGMENT_CHANGED_FIELDS];
+    expect(all).toHaveLength(16);
+    expect(
+      sanitizeAuditEntry({ ...entry, after: { ...entry.after, fieldCodes: all } }),
+    ).toMatchObject({
+      after: { fieldCodes: all },
+    });
+    rejection({ ...entry, after: { ...entry.after, fieldCodes: [...all, 'extra'] } });
+    rejection({ ...entry, after: { ...entry.after, fieldCodes: [uuidv7()] } });
   });
 });
 

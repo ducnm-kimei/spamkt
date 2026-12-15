@@ -4732,7 +4732,7 @@ export const segments = pgTable(
     check('segments_name', sql`char_length(${t.name}) BETWEEN 1 AND 120`),
     check(
       'segments_filter',
-      sql`jsonb_typeof(${t.filter}) = 'object' AND octet_length(${t.filter}::text) <= 8192`,
+      sql`jsonb_typeof(${t.filter}) = 'object' AND octet_length(${t.filter}::text) <= 32768`,
     ),
     check('segments_filter_version', sql`${t.filterVersion} >= 1`),
     check('segments_status', sql`${t.status} IN (${inList(SEGMENT_STATUSES)})`),
@@ -4895,7 +4895,7 @@ export const campaigns = pgTable(
     ),
     check(
       'campaigns_filter_snapshot',
-      sql`jsonb_typeof(${t.filterSnapshot}) = 'object' AND octet_length(${t.filterSnapshot}::text) <= 8192`,
+      sql`jsonb_typeof(${t.filterSnapshot}) = 'object' AND octet_length(${t.filterSnapshot}::text) <= 32768`,
     ),
     check('campaigns_filter_version', sql`${t.filterVersion} >= 1`),
     check(

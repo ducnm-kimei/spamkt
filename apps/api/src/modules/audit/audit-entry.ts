@@ -489,7 +489,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   'segment.changed': define('segment', BY_USER, REQUIRED, {
     change: z.enum(['created', 'updated', 'archived', 'restored']),
     branchId: uuid.nullable(),
-    fieldCodes: z.array(z.enum(SEGMENT_CHANGED_FIELDS)).min(1).max(13).refine(distinct),
+    fieldCodes: z.array(z.enum(SEGMENT_CHANGED_FIELDS)).min(1).max(16).refine(distinct),
   }),
   'shift_template.changed': define('shift_template', BY_USER, REQUIRED, {
     branchId: uuid,
