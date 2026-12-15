@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import { useId, useState, type Dispatch, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import type { SegmentPreviewDto } from '@spamkt/shared';
+import { parseSegmentFilter, type SegmentPreviewDto } from '@spamkt/shared';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -100,6 +100,16 @@ export function WizardStepAudience({
         </select>
       </div>
     );
+  const parsed =
+    chosen === undefined ? null : parseSegmentFilter(chosen.filterVersion, chosen.filter);
+  const lists =
+    parsed?.ok === true
+      ? {
+          include: parsed.filter.includeCustomerIds?.length ?? 0,
+          exclude: parsed.filter.excludeCustomerIds?.length ?? 0,
+        }
+      : null;
+  const onlyIncluded = parsed?.ok === true && parsed.filter.onlyIncluded === true;
 
   return (
     <div className="flex flex-col gap-4">
@@ -131,6 +141,20 @@ export function WizardStepAudience({
       ) : null}
       {field}
       <FieldError id={`${id}-error`} show={invalid} text={t('wizard.errors.segment')} />
+      {chosen !== undefined && lists !== null && lists.include + lists.exclude > 0 ? (
+        <div className="flex flex-col gap-1 text-sm text-ink-muted">
+          <p>{t('wizard.manualCount', lists)}</p>
+          {onlyIncluded ? <p>{t('wizard.onlyIncluded')}</p> : null}
+          <Link
+            href={`/campaign/segment?sua=${chosen.id}`}
+            target="_blank"
+            rel="noopener"
+            className="self-start text-brand underline"
+          >
+            {t('wizard.editSegment')}
+          </Link>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {list.hasNextPage ? (
           <Button

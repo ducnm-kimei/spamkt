@@ -117,6 +117,94 @@ describe('segment preview', () => {
     else expect(screen.getByText(new RegExp(`Ví dụ khách:.*${expected}`))).toBeTruthy();
   });
 
+  it('shows how hand-picked and excluded customers changed the audience', async () => {
+    setup(() =>
+      json({
+        total: 128,
+        includedAdded: 12,
+        excludedRemoved: 3,
+        remaining: 137,
+        afterExclusions: 100,
+        exclusions: [{ reason: 'no_thread', count: 37 }],
+        notEvaluated: [],
+        sample: null,
+      }),
+    );
+    renderScreen(<SegmentPreview me={withChannel} branchId={uid(2)} source={{ filter: FILTER }} />);
+    await run();
+    expect(await screen.findByText('100 khách phù hợp sau loại trừ an toàn')).toBeTruthy();
+    expect(screen.getByText('Lọc ra 128')).toBeTruthy();
+    expect(screen.getByText('+12 khách chỉ định thêm')).toBeTruthy();
+    expect(screen.getByText('−3 khách loại trừ')).toBeTruthy();
+    expect(screen.getByText('Còn 137 trước loại trừ an toàn')).toBeTruthy();
+  });
+
+  it.each([
+    [
+      'zero lists',
+      {
+        total: 360,
+        includedAdded: 0,
+        excludedRemoved: 0,
+        remaining: 360,
+        afterExclusions: 312,
+        exclusions: [],
+        notEvaluated: [],
+        sample: null,
+      },
+    ],
+    ['a legacy DTO without the new fields', result()],
+  ])('hides the manual breakdown for %s', async (_label, dto) => {
+    setup(() => json(dto));
+    renderScreen(<SegmentPreview me={withChannel} branchId={uid(2)} source={{ filter: FILTER }} />);
+    await run();
+    await screen.findByText('312 khách phù hợp sau loại trừ an toàn');
+    expect(screen.queryByText(/khách chỉ định thêm/)).toBeNull();
+    expect(screen.queryByText(/khách loại trừ/)).toBeNull();
+    expect(screen.queryByText(/trước loại trừ an toàn/)).toBeNull();
+  });
+
+  it('shows only the include and remaining lines when nothing was excluded', async () => {
+    setup(() =>
+      json({
+        total: 50,
+        includedAdded: 5,
+        excludedRemoved: 0,
+        remaining: 55,
+        afterExclusions: 55,
+        exclusions: [],
+        notEvaluated: [],
+        sample: null,
+      }),
+    );
+    renderScreen(<SegmentPreview me={withChannel} branchId={uid(2)} source={{ filter: FILTER }} />);
+    await run();
+    expect(await screen.findByText('+5 khách chỉ định thêm')).toBeTruthy();
+    expect(screen.getByText('Còn 55 trước loại trừ an toàn')).toBeTruthy();
+    expect(screen.queryByText(/khách loại trừ/)).toBeNull();
+  });
+
+  it('never renders a phone number in the breakdown or sample', async () => {
+    setup(() =>
+      json({
+        total: 128,
+        includedAdded: 12,
+        excludedRemoved: 3,
+        remaining: 137,
+        afterExclusions: 100,
+        exclusions: [],
+        notEvaluated: [],
+        sample: [{ id: uid(70), name: 'Lan', phone: '0901234567' }],
+      }),
+    );
+    const view = renderScreen(
+      <SegmentPreview me={withChannel} branchId={uid(2)} source={{ filter: FILTER }} />,
+    );
+    await run();
+    expect(await screen.findByText('+12 khách chỉ định thêm')).toBeTruthy();
+    expect(view.container.textContent ?? '').not.toMatch(/\b0\d{9}\b/);
+  });
+
   it('never renders a sample phone', async () => {
     setup(() =>
       json(
