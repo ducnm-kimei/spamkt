@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { START_MODES } from './booking-availability.ts';
 
 export const PUBLIC_BOOKING_ERROR_CODES = {
   BOOKING_LINK_INVALID: 'BOOKING_LINK_INVALID',
@@ -8,6 +9,7 @@ export const PUBLIC_BOOKING_ERROR_CODES = {
   BOOKING_ALREADY_OPEN: 'BOOKING_ALREADY_OPEN',
   CONSENT_TEXT_CHANGED: 'CONSENT_TEXT_CHANGED',
   INVALID_PHONE: 'INVALID_PHONE',
+  START_NOT_ON_STEP: 'START_NOT_ON_STEP',
 } as const;
 export const publicBookingTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const publicSlotsQuerySchema = z.strictObject({
@@ -53,6 +55,9 @@ export const publicBookingViewSchema = z.discriminatedUnion('kind', [
 ]);
 export const publicSlotsResponseSchema = z.strictObject({
   slots: z.array(z.strictObject({ startsAt: z.iso.datetime(), endsAt: z.iso.datetime() })),
+  startMode: z.enum(START_MODES),
+  exactStartAllowed: z.boolean(),
+  slotStepMinutes: z.int().positive(),
 });
 export type PublicBookingView = z.infer<typeof publicBookingViewSchema>;
 export type PublicSlotsResponse = z.infer<typeof publicSlotsResponseSchema>;

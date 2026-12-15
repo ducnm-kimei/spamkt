@@ -12,7 +12,14 @@ export type MoveInput = {
   performerName: string;
 };
 export type MoveErrorKey =
-  'offShift' | 'slotTaken' | 'invalidState' | 'conflict' | 'forbidden' | 'gone' | 'generic';
+  | 'offShift'
+  | 'offStep'
+  | 'slotTaken'
+  | 'invalidState'
+  | 'conflict'
+  | 'forbidden'
+  | 'gone'
+  | 'generic';
 
 /** Which message a failed move shows (never the server detail: it may echo customer data). */
 export function moveErrorKey(error: unknown): MoveErrorKey {
@@ -21,6 +28,7 @@ export function moveErrorKey(error: unknown): MoveErrorKey {
   if (error.status === 404) return 'gone';
   const code: string = error.code;
   if (code === 'PERFORMER_OFF_SHIFT') return 'offShift';
+  if (code === 'START_NOT_ON_STEP') return 'offStep';
   if (code === 'SLOT_TAKEN') return 'slotTaken';
   if (code === 'INVALID_STATE') return 'invalidState';
   if (code === 'VERSION_CONFLICT') return 'conflict';

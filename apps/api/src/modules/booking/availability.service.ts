@@ -95,6 +95,9 @@ export class AvailabilityService {
         : explainNoSlots({ ...input, minLeadMinutes: 0 }),
       performers: performers.map(({ userId }) => ({ userId, name: nameById.get(userId) ?? '' })),
       overlapOverrideAllowed: (await loadOverlapPolicy(tx)) === 'staff_override',
+      startMode,
+      exactStartAllowed: startMode === 'exact',
+      slotStepMinutes: input.slotStepMinutes,
     };
   }
 }

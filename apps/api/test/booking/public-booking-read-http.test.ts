@@ -16,7 +16,14 @@ import { documentOf } from '../../src/platform/openapi/document.js';
 import { asOwnerTenant, setTenantStatus } from '../support/bare-tenant-fixture.js';
 import { config } from '../support/session-http.js';
 import { send, type Reply } from '../support/http.js';
-import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixture.js';
+import {
+  fixture,
+  json,
+  setStartMode,
+  withTenant,
+  sql,
+  uuid,
+} from './appointments-write.fixture.js';
 
 let f: Awaited<ReturnType<typeof fixture>>;
 let port: number;
@@ -26,6 +33,8 @@ let proposal: string;
 let appointment: string;
 let nullPriceService: string;
 const phone = '+84901234123';
+const meta = { startMode: 'step', exactStartAllowed: false, slotStepMinutes: 15 };
+const emptyText = JSON.stringify({ slots: [], ...meta });
 const digest = (token: string) =>
   createHash('sha256').update(Buffer.from(token, 'base64url')).digest();
 const read = (token: string, suffix = '', foreign = false) =>
@@ -247,17 +256,69 @@ it('uses the link branch, validates strict query keys and returns only public sl
   headers(r);
   const body = publicSlotsResponseSchema.parse(json(r.text));
   expect(body.slots.length).toBeGreaterThan(0);
-  allow(body, { slots: { startsAt: null, endsAt: null } });
+  allow(body, {
+    slots: { startsAt: null, endsAt: null },
+    startMode: null,
+    exactStartAllowed: null,
+    slotStepMinutes: null,
+  });
   expect(body.slots.some((s) => s.startsAt === f.body.startsAt)).toBe(true);
   expect((await read(booking, `${suffix}&performer=${f.actors.manager.userId}`)).text).toBe(
-    '{"slots":[]}',
+    emptyText,
   );
   for (const date of ['2000-01-01', '2099-01-01']) {
-    expect((await read(booking, `/slots?service=${f.service}&date=${date}`)).text).toBe(
-      '{"slots":[]}',
-    );
+    expect((await read(booking, `/slots?service=${f.service}&date=${date}`)).text).toBe(emptyText);
   }
   expect((await read(proposal, suffix)).status).toBe(404);
+});
+it('returns startMode, exactStartAllowed and slotStepMinutes with the slots and on early returns (S18-03c)', async () => {
+  const date = f.body.startsAt.slice(0, 10);
+  const path = `/slots?service=${f.service}&date=${date}`;
+  const read200 = async (suffix: string) => {
+    const r = await read(booking, suffix);
+    expect(r.status, r.text).toBe(200);
+    return publicSlotsResponseSchema.parse(json(r.text));
+  };
+  try {
+    const stepBody = await read200(path);
+    expect(stepBody).toMatchObject({ startMode: 'step', exactStartAllowed: false });
+    expect(stepBody.slotStepMinutes).toBe(15);
+    expect(stepBody.slots.length).toBeGreaterThan(0);
+
+    await setStartMode(f.tenant, 'exact');
+    const exactBody = await read200(path);
+    expect(exactBody).toMatchObject({
+      startMode: 'exact',
+      exactStartAllowed: true,
+      slotStepMinutes: 15,
+    });
+    // Exact mode never lists the 1,440 minute marks: the slots stay on the branch step.
+    expect(exactBody.slots).toEqual(stepBody.slots);
+
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`UPDATE branch_booking_settings SET slot_step_minutes=30
+        WHERE branch_id=${f.branch}`),
+    );
+    expect(await read200(path)).toMatchObject({
+      startMode: 'exact',
+      exactStartAllowed: true,
+      slotStepMinutes: 30,
+    });
+    // The early return (date outside the booking window) carries all three fields too.
+    const early = await read200(`/slots?service=${f.service}&date=2000-01-01`);
+    expect(early).toEqual({
+      slots: [],
+      startMode: 'exact',
+      exactStartAllowed: true,
+      slotStepMinutes: 30,
+    });
+  } finally {
+    await setStartMode(f.tenant, 'step');
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`UPDATE branch_booking_settings SET slot_step_minutes=15
+        WHERE branch_id=${f.branch}`),
+    );
+  }
 });
 it('publishes only slot times with shifts enabled and conceals out-of-shift performers', async () => {
   const date = f.body.startsAt.slice(0, 10);
@@ -296,11 +357,11 @@ it('publishes only slot times with shifts enabled and conceals out-of-shift perf
     );
     const busy = await read(booking, suffix);
     expect(busy.status, busy.text).toBe(200);
-    expect(json(busy.text)).toEqual({ slots: [] });
+    expect(json(busy.text)).toEqual({ slots: [], ...meta });
     await withTenant(f.tenant, (tx) => tx.execute(sql`DELETE FROM shifts WHERE id=${shiftId}`));
     const outside = await read(booking, suffix);
     expect(outside.status, outside.text).toBe(200);
-    expect(json(outside.text)).toEqual({ slots: [] });
+    expect(json(outside.text)).toEqual({ slots: [], ...meta });
     expect(outside.text).toBe(busy.text);
     expect(json(outside.text)).not.toHaveProperty('reason');
     expect(json(outside.text)).not.toHaveProperty('performers');
@@ -422,10 +483,10 @@ it('omits disabled branch services and enforces the branch minimum and maximum d
     expect(body.booking).toEqual({ minDate: dates.min, maxDate: dates.max });
     const slots = await read(booking, `/slots?service=${f.service}&date=${dates.today}`);
     expect(slots.status, slots.text).toBe(200);
-    expect(slots.text).toBe('{"slots":[]}');
+    expect(slots.text).toBe(emptyText);
     const afterMax = new Date(Date.parse(dates.max) + 86400000).toISOString().slice(0, 10);
     expect((await read(booking, `/slots?service=${f.service}&date=${afterMax}`)).text).toBe(
-      '{"slots":[]}',
+      emptyText,
     );
   } finally {
     await withTenant(f.tenant, async (tx) => {

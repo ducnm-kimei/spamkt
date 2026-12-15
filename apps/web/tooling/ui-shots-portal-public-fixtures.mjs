@@ -155,6 +155,9 @@ export function portalPublicFixture(variant, path, method) {
         { startsAt: '2026-12-10T02:00:00.000Z', endsAt: '2026-12-10T03:00:00.000Z' },
         { startsAt: '2026-12-10T04:00:00.000Z', endsAt: '2026-12-10T05:00:00.000Z' },
       ],
+      startMode: 'step',
+      exactStartAllowed: false,
+      slotStepMinutes: 15,
     });
   }
   const branchMatch = /^\/api\/portal\/public\/branches\/([^/]+)$/.exec(pathname);
