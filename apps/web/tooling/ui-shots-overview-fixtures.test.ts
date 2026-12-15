@@ -15,18 +15,20 @@ import {
 
 const paths = [
   '/api/dashboard',
+  '/api/appointments',
   '/api/reports/appointments',
   '/api/reports/response-times',
   '/api/reports/campaigns',
 ];
 
 describe('overview fixtures', () => {
-  it('lists exactly the four patterns', () => {
+  it('lists exactly the five patterns', () => {
     expect(OVERVIEW_FIXTURE_PATTERNS).toEqual([
       '**/api/dashboard',
       '**/api/reports/appointments**',
       '**/api/reports/response-times**',
       '**/api/reports/campaigns**',
+      '**/api/appointments**',
     ]);
   });
 
@@ -41,6 +43,35 @@ describe('overview fixtures', () => {
       bookings: 3,
       completed: 2,
     });
+  });
+
+  it('serves four overview appointments with three visible statuses and no phone', () => {
+    const res = overviewFixture('/api/appointments?from=ignored&to=ignored', 'GET');
+    expect(res.status).toBe(200);
+    const body = res.body as {
+      items: Array<Record<string, unknown>>;
+      truncated: boolean;
+    };
+    expect(body.truncated).toBe(false);
+    expect(body.items).toHaveLength(4);
+    expect(body.items.map((item) => item.status)).toEqual([
+      'confirmed',
+      'in_progress',
+      'checked_in',
+      'pending',
+    ]);
+    expect(body.items.map((item) => item.startsAt)).toEqual([
+      '2026-11-03T02:00:00.000Z',
+      '2026-11-03T02:30:00.000Z',
+      '2026-11-03T03:00:00.000Z',
+      '2026-11-03T01:00:00.000Z',
+    ]);
+    for (const item of body.items) {
+      expect(item.contactPhoneE164).toBeNull();
+      expect(item.contactName).toBeNull();
+      expect(item.customerNote).toBeNull();
+      expect(item.internalNote).toBeNull();
+    }
   });
 
   it('echoes the requested range of the appointments report', () => {

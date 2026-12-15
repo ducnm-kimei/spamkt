@@ -34,13 +34,21 @@ function renderPage(user: Me) {
   return { ...view, client, rerenderUser: (current: Me) => view.rerender(page(current)) };
 }
 const dash = (cards: Record<string, unknown>) => json({ date: '2026-11-23', cards });
+const api = (cards: Record<string, unknown>, appts: unknown = { items: [], truncated: false }) =>
+  mockApi(({ path }) =>
+    path === '/dashboard'
+      ? dash(cards)
+      : path === '/appointments'
+        ? json(appts)
+        : problem(404, 'NOT_FOUND'),
+  );
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
 it('shows only the cards the server sent', async () => {
-  mockApi(() => dash({ appointmentsToday: 3 }));
+  api({ appointmentsToday: 3 });
   renderPage(me({ 'appointment.view': ALL }));
   await screen.findByText('Lịch hôm nay');
   expect(screen.queryByText('Tin cần trả lời')).toBeNull();
@@ -54,11 +62,13 @@ it('shows the empty state for no cards, with no zero', async () => {
   expect(screen.queryByText('0')).toBeNull();
 });
 
-it('makes one request to /api/dashboard only', async () => {
-  const calls = mockApi(() => dash({ appointmentsToday: 1 }));
+it('fetches dashboard and today appointments once each', async () => {
+  const calls = api({ appointmentsToday: 1 });
   renderPage(me({ 'appointment.view': ALL }));
   await screen.findByText('Lịch hôm nay');
-  expect(calls.map((call) => call.path)).toEqual(['/dashboard']);
+  await screen.findByText(messages.dashboard.next.empty);
+  expect(calls.filter((call) => call.path === '/dashboard')).toHaveLength(1);
+  expect(calls.filter((call) => call.path === '/appointments')).toHaveLength(1);
 });
 
 it('shows inventory-only notices without an empty or all-done state or reader requests', async () => {
@@ -120,13 +130,13 @@ it('shows campaign bookings and completions with no extra request', async () => 
 });
 
 it('omits campaign bookings when the server omitted the key', async () => {
-  const calls = mockApi(({ path }) =>
-    path === '/dashboard' ? dash({ appointmentsToday: 1 }) : problem(404, 'NOT_FOUND'),
-  );
+  const calls = api({ appointmentsToday: 1 });
   renderPage(me({ 'appointment.view': ALL, 'campaign.create': ALL }));
   await screen.findByText('Lịch hôm nay');
+  await screen.findByText(messages.dashboard.next.empty);
   expect(screen.queryByText('Lịch từ campaign')).toBeNull();
-  expect(calls.map((call) => call.path)).toEqual(['/dashboard']);
+  expect(calls.filter((call) => call.path === '/dashboard')).toHaveLength(1);
+  expect(calls.filter((call) => call.path === '/appointments')).toHaveLength(1);
 });
 
 it('links cards that have a target and leaves the others plain', async () => {
@@ -149,20 +159,23 @@ it.each([
 });
 
 it('says the day is done when every count is 0', async () => {
-  mockApi(() => dash({ appointmentsToday: 0, zaloAlerts: 0 }));
+  api({ appointmentsToday: 0, zaloAlerts: 0 });
   renderPage(me({ 'appointment.view': ALL, 'channel.view': ALL }));
   await screen.findByText(messages.dashboard.allDone);
 });
 
 it('shows the error with a retry that asks again', async () => {
   let fail = true;
-  const calls = mockApi(() => (fail ? problem(500, 'internal') : dash({ appointmentsToday: 1 })));
+  const calls = mockApi(({ path }) => {
+    if (path === '/appointments') return json({ items: [], truncated: false });
+    return fail ? problem(500, 'internal') : dash({ appointmentsToday: 1 });
+  });
   renderPage(me({ 'appointment.view': ALL }));
   await screen.findByText(messages.dashboard.loadError);
   fail = false;
   fireEvent.click(screen.getByRole('button', { name: messages.dashboard.retry }));
   await screen.findByText('Lịch hôm nay');
-  expect(calls.length).toBe(2);
+  expect(calls.filter((call) => call.path === '/dashboard')).toHaveLength(2);
 });
 
 it('sizes the loading skeleton by the permissions in me', async () => {
@@ -175,12 +188,102 @@ it('sizes the loading skeleton by the permissions in me', async () => {
 
 it('drops a card whose permission was revoked after a refetch', async () => {
   let call = 0;
-  mockApi(() =>
-    dash(call++ === 0 ? { appointmentsToday: 1, zaloAlerts: 2 } : { appointmentsToday: 1 }),
+  mockApi(({ path }) =>
+    path === '/appointments'
+      ? json({ items: [], truncated: false })
+      : dash(call++ === 0 ? { appointmentsToday: 1, zaloAlerts: 2 } : { appointmentsToday: 1 }),
   );
   const { client } = renderPage(me({ 'appointment.view': ALL, 'channel.view': ALL }));
   await screen.findByText('Zalo cần xem');
   await client.invalidateQueries({ queryKey: ['dashboard'] });
   await waitFor(() => expect(screen.queryByText('Zalo cần xem')).toBeNull());
   expect(screen.getByText('Lịch hôm nay')).toBeTruthy();
+});
+
+it('shows the next appointments panel for appointment.view', async () => {
+  const calls = api({ appointmentsToday: 1 });
+  renderPage(me({ 'appointment.view': ALL }));
+  await screen.findByText(messages.dashboard.next.empty);
+  expect(screen.getByRole('region', { name: messages.dashboard.next.title })).toBeTruthy();
+  expect(calls.filter((call) => call.path === '/dashboard')).toHaveLength(1);
+  expect(calls.filter((call) => call.path === '/appointments')).toHaveLength(1);
+});
+
+it('hides the next panel and makes no appointment request without appointment.view', async () => {
+  const calls = api({
+    unansweredChats: { awaiting: 2, overdueSla: 0, slaMinutes: 15 },
+  });
+  renderPage(me({ 'chat.view': ALL }));
+  await screen.findByText('2 tin cần trả lời');
+  expect(screen.queryByRole('region', { name: messages.dashboard.next.title })).toBeNull();
+  expect(calls.filter((call) => call.path === '/appointments')).toHaveLength(0);
+  expect(screen.queryByText('0')).toBeNull();
+});
+
+it('drops the next panel and approval rows when appointment.view is revoked', async () => {
+  api({
+    appointmentsPending: 1,
+    affectedAppointments: { count: 2, capped: false },
+    timeOffPending: 1,
+  });
+  const { rerenderUser } = renderPage(
+    me({ 'appointment.view': ALL, 'appointment.approve': ALL, 'shift.manage': ALL }),
+  );
+  await screen.findByText('1 lịch chờ duyệt');
+  await screen.findByRole('region', { name: messages.dashboard.next.title });
+  rerenderUser(me({ 'appointment.approve': ALL, 'shift.manage': ALL }));
+  await screen.findByText('1 đơn nghỉ chờ duyệt');
+  await waitFor(() => expect(screen.queryByText('1 lịch chờ duyệt')).toBeNull());
+  expect(screen.queryByText('2 lịch cần xử lý')).toBeNull();
+  expect(screen.queryByRole('region', { name: messages.dashboard.next.title })).toBeNull();
+});
+
+it('omits the priority heading when there are no priority rows', async () => {
+  api({ appointmentsToday: 1 });
+  renderPage(me({ 'appointment.view': ALL }));
+  await screen.findByRole('region', { name: messages.dashboard.next.title });
+  expect(screen.queryByRole('region', { name: messages.dashboard.priority.title })).toBeNull();
+});
+
+it('shows five priority rows and hides the last two on phones', async () => {
+  api({
+    appointmentsPending: 1,
+    unacknowledged: 2,
+    affectedAppointments: { count: 3, capped: false },
+    unansweredChats: { awaiting: 4, overdueSla: 0, slaMinutes: 15 },
+    timeOffPending: 5,
+    zaloAlerts: 6,
+    autoPausedCampaigns: 7,
+  });
+  renderPage(
+    me({
+      'appointment.view': ALL,
+      'appointment.approve': ALL,
+      'chat.view': ALL,
+      'shift.manage': ALL,
+      'channel.view': ALL,
+      'campaign.create': ALL,
+    }),
+  );
+  const region = await screen.findByRole('region', {
+    name: messages.dashboard.priority.title,
+  });
+  const items = within(region).getAllByRole('listitem');
+  expect(items).toHaveLength(5);
+  expect(items[3]?.className).toContain('phone:hidden');
+  expect(items[4]?.className).toContain('phone:hidden');
+  expect(items[2]?.className).not.toContain('phone:hidden');
+});
+
+it('shows inventory priority rows without touching inventory notices or requesting appointments', async () => {
+  const calls = api({ inventory: { lowStock: 3, expiring: 2 } });
+  renderPage(me({ 'inventory.view': ALL }));
+  await screen.findByText('3 sản phẩm sắp hết hàng');
+  expect(screen.getByText('2 lô sắp hết hạn dùng')).toBeTruthy();
+  const region = screen.getByRole('region', { name: messages.dashboard.priority.title });
+  expect(within(region).getAllByRole('listitem')).toHaveLength(2);
+  expect(screen.getByText('3 sản phẩm dưới mức tồn tối thiểu')).toBeTruthy();
+  expect(screen.getByText('2 lô sắp hết hạn')).toBeTruthy();
+  expect(calls.filter((call) => call.path === '/dashboard')).toHaveLength(1);
+  expect(calls.filter((call) => call.path === '/appointments')).toHaveLength(0);
 });

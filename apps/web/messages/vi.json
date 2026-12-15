@@ -172,6 +172,26 @@
         "action": "Xem campaign",
         "completed": "{count} đã hoàn thành"
       }
+    },
+    "priority": {
+      "title": "Ưu tiên xử lý",
+      "rows": {
+        "appointmentsPending": "{count} lịch chờ duyệt",
+        "unacknowledged": "{count} lịch chưa nhận",
+        "affectedAppointments": "{count} lịch cần xử lý",
+        "unansweredChats": "{count} tin cần trả lời",
+        "timeOffPending": "{count} đơn nghỉ chờ duyệt",
+        "zaloAlerts": "{count} kênh Zalo cần xem",
+        "autoPausedCampaigns": "{count} chiến dịch tự tạm dừng",
+        "lowStock": "{count} sản phẩm sắp hết hàng",
+        "expiring": "{count} lô sắp hết hạn dùng"
+      }
+    },
+    "next": {
+      "title": "Lịch tiếp theo",
+      "empty": "Hôm nay chưa có lịch.",
+      "loadError": "Không tải được lịch tiếp theo.",
+      "viewAll": "Xem tất cả lịch hôm nay"
     }
   },
   "shell": {
