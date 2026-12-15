@@ -68,8 +68,11 @@ export async function frameFor(
     ...(excludeAppointmentId ? { excludeAppointmentId } : {}),
   };
   const candidates = await loadAvailabilityInput(tx, params);
-  if (confirmed && candidates.service.resourceKind !== null && !b.resourceId)
-    throw fail(422, 'RESOURCE_REQUIRED');
+  const overrideAllowed = overlap?.requested === true && overlap.policy === 'staff_override';
+  const resourceRequired = confirmed && candidates.service.resourceKind !== null && !b.resourceId;
+  // S18-02d: an allowed staff override may leave the room unpinned; the relaxed selection below
+  // picks one (and RESOURCE_REQUIRED is still raised if none can be chosen).
+  if (resourceRequired && !overrideAllowed) throw fail(422, 'RESOURCE_REQUIRED');
   if (confirmed && !candidates.performers.length) throw fail(422, 'PERFORMER_NOT_QUALIFIED');
   if (b.performerUserId && !candidates.performers.some((p) => p.userId === b.performerUserId))
     throw fail(confirmed ? 422 : 409, confirmed ? 'PERFORMER_NOT_QUALIFIED' : 'SLOT_TAKEN');
@@ -135,6 +138,7 @@ export async function frameFor(
     }
   }
   if (!frame || taken(frame)) throw fail(409, 'SLOT_TAKEN');
+  if (resourceRequired && !frame.suggestedResourceId) throw fail(422, 'RESOURCE_REQUIRED');
   return {
     ...frame,
     performerUserId: b.performerUserId ?? frame.suggestedPerformerId,
