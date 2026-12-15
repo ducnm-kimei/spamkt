@@ -316,6 +316,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/booking-link',
       '/conversations/{id}/booking-link/branches',
       '/conversations/{id}/done', // S2-13c
+      '/conversations/{id}/images',
       '/conversations/{id}/mentionable', // S3-07b
       '/conversations/{id}/messages',
       '/conversations/{id}/messages/{messageId}/recalled-content', // S3-09b

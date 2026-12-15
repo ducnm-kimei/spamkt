@@ -2,8 +2,10 @@
 // list and counter (CLAUDE.md invariant 2); the tabs here only pick which `queue` to ask for.
 import {
   INBOX_CONVERSATION_STATUSES,
+  MAX_SEND_IMAGE_BYTES,
   MENTION_MAX,
   RETRYABLE_SEND_ERRORS,
+  SEND_IMAGE_MIME_TYPES,
   SEND_MESSAGE_TEXT_MAX,
   UNREAD_COUNT_CAP,
   type ConversationListItem,
@@ -312,6 +314,17 @@ export const codePoints = (s: string): number => [...s].length;
 /** Not blank and at most SEND_MESSAGE_TEXT_MAX code points; the API checks the same again. */
 export const canSubmit = (text: string): boolean =>
   text.trim() !== '' && codePoints(text) <= SEND_MESSAGE_TEXT_MAX;
+
+export type ImageInputError = 'tooLarge' | 'unsupported' | 'invalid';
+/** Mirrors the API's outbound image rules (25 MiB, jpeg/png/gif/webp, non-empty). */
+export const validateImageInput = (file: { readonly size: number; readonly type: string }) =>
+  file.size === 0
+    ? ('invalid' as const)
+    : file.size > MAX_SEND_IMAGE_BYTES
+      ? ('tooLarge' as const)
+      : !(SEND_IMAGE_MIME_TYPES as readonly string[]).includes(file.type)
+        ? ('unsupported' as const)
+        : null;
 
 export type ComposerState = 'editable' | 'read_only' | 'removed';
 /** From the server's flags only (D3): no `chat.send` here ⇒ read only; account gone ⇒ locked. */

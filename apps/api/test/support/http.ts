@@ -15,7 +15,7 @@ export interface SendOptions {
   /** The body; GET/HEAD and null send none. A body-less POST/PUT/PATCH/DELETE declares
    * `Content-Length: 0` (unless `headers` names content-length), in both header modes: never
    * Transfer-Encoding, which Node would otherwise add when the headers are raw lines. */
-  readonly body?: string | null;
+  readonly body?: string | Buffer | null;
   /** Same-origin JSON headers (Origin http://<host>, Sec-Fetch-Site same-origin, Content-Type
    * application/json). Default: on for unsafe methods, off for GET/HEAD/OPTIONS (opt in). */
   readonly sameOrigin?: boolean;

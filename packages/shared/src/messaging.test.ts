@@ -550,9 +550,33 @@ describe('send commands and results', () => {
 
   it('sends the text exactly as written, without trimming', () => {
     const text = '   1. Bước một\n2. Bước hai\n';
-    expect(sendCommandSchema.parse(command({ content: { type: 'text', text } })).content.text).toBe(
+    expect(sendCommandSchema.parse(command({ content: { type: 'text', text } })).content).toEqual({
+      type: 'text',
       text,
-    );
+    });
+  });
+
+  it('accepts one image descriptor and rejects malformed MIME type, size or digest', () => {
+    const image = {
+      type: 'image' as const,
+      mimeType: 'image/png' as const,
+      sizeBytes: 1200,
+      sha256: 'a'.repeat(64),
+    };
+    expect(sendCommandSchema.parse(command({ content: image })).content).toEqual(image);
+    for (const content of [
+      { ...image, mimeType: 'image/svg+xml' },
+      { ...image, sizeBytes: 0 },
+      { ...image, sizeBytes: 25 * 1024 * 1024 + 1 },
+      { ...image, sha256: 'A'.repeat(64) },
+      { ...image, sha256: 'a'.repeat(63) },
+      { ...image, objectKey: 'tenants/x' },
+    ]) {
+      expect(
+        sendCommandSchema.safeParse(command({ content: content as SendCommand['content'] }))
+          .success,
+      ).toBe(false);
+    }
   });
 
   it('validates send results', () => {

@@ -1,7 +1,8 @@
 // The zca adapter inside its send queue, over a fake zca-js SDK and an in-memory Redis: no network,
 // no real Zalo (invariant 10). Checks transport wiring; the normalizer has its own tests.
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { SendCommand, SessionStatus } from '@spamkt/shared';
+import { type SendCommand, type SessionStatus, zaloSendMediaKey } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventStreamWriter, type StreamClient } from '../stream.js';
 import { CONTACTS_RESULT_MS } from '../supervisor/supervisor.js';
@@ -138,6 +139,8 @@ function setup(
     credentials?: typeof CREDS | null;
     ingress?: Partial<ZcaIngress>;
     fetchMedia?: MediaFetch;
+    readMedia?: (key: string) => Promise<Uint8Array | null>;
+    deleteMedia?: (key: string) => Promise<void>;
   } = {},
 ) {
   const time = fakeTime();
@@ -202,6 +205,8 @@ function setup(
       sdk: () => client,
       scheduler: time.scheduler,
       fetchMedia: o.fetchMedia,
+      readMedia: o.readMedia,
+      deleteMedia: o.deleteMedia,
     },
     time.deps,
   );
@@ -569,6 +574,79 @@ describe('zca adapter sends', () => {
     await s.channel.start(account);
     await expect(s.channel.send(command())).resolves.toMatchObject({ error: 'not_connected' });
     expect(s.ingress.sendStarted).not.toHaveBeenCalled();
+  });
+
+  it('sends a staged image after verifying size and sha256, deletes the staged key and reports its provider id', async () => {
+    const bytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 1, 2, 3);
+    const key = zaloSendMediaKey(TENANT, ACCOUNT, SEND_1);
+    const deleted: string[] = [];
+    const s = setup({
+      readMedia: async (k) => (k === key ? bytes : null),
+      deleteMedia: async (k) => void deleted.push(k),
+    });
+    await s.connect();
+    s.api.sendMessage.mockResolvedValueOnce({
+      message: { msgId: 1 },
+      attachment: [{ msgId: 9002 }],
+    });
+    const image: SendCommand = {
+      ...command(),
+      content: {
+        type: 'image',
+        mimeType: 'image/png',
+        sizeBytes: bytes.byteLength,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      },
+    };
+    await expect(s.channel.send(image)).resolves.toMatchObject({
+      status: 'sent',
+      externalEventId: '9002',
+      cliMsgId: null,
+    });
+    expect(s.api.sendMessage).toHaveBeenCalledWith(
+      {
+        msg: '',
+        attachments: [
+          {
+            data: Buffer.from(bytes),
+            filename: 'image.png',
+            metadata: { totalSize: bytes.byteLength },
+          },
+        ],
+      },
+      CUSTOMER,
+      0,
+    );
+    expect(s.ingress.sendStarted).toHaveBeenCalledOnce();
+    expect(deleted).toEqual([key]);
+  });
+
+  it('refuses an image whose staged bytes are missing or do not match before sendStarted', async () => {
+    const bytes = Uint8Array.of(1, 2, 3);
+    const s = setup({ readMedia: async () => null });
+    await s.connect();
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const base: SendCommand = {
+      ...command(),
+      content: { type: 'image', mimeType: 'image/png', sizeBytes: 3, sha256: digest },
+    };
+    await expect(s.channel.send(base)).resolves.toMatchObject({
+      status: 'failed',
+      error: 'temporary',
+      retryable: true,
+    });
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    expect(s.ingress.sendStarted).not.toHaveBeenCalled();
+
+    const mismatched = setup({ readMedia: async () => Uint8Array.of(9, 9, 9) });
+    await mismatched.connect();
+    await expect(mismatched.channel.send(base)).resolves.toMatchObject({
+      status: 'failed',
+      error: 'temporary',
+      retryable: true,
+    });
+    expect(mismatched.api.sendMessage).not.toHaveBeenCalled();
+    expect(mismatched.ingress.sendStarted).not.toHaveBeenCalled();
   });
 });
 

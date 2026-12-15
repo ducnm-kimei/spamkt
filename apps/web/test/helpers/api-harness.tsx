@@ -29,7 +29,11 @@ export interface Call {
   method: string;
   path: string;
   search: string;
+  headers: Record<string, string>;
   body: Record<string, unknown>;
+  /** Non-JSON request body (e.g. an image upload). */
+  rawBody?: string;
+  bytes?: Uint8Array;
 }
 
 /** Scripts fetch. `routes` returns a Response, or undefined for 204. */
@@ -40,12 +44,16 @@ export function mockApi(routes: (call: Call) => Response | Promise<Response> | u
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
-      const text = await request.text();
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const text = new TextDecoder().decode(bytes);
+      const jsonBody = (request.headers.get('content-type') ?? '').includes('application/json');
       const call: Call = {
         method: request.method,
         path: url.pathname.replace('/api', ''),
         search: url.search,
-        body: text ? (JSON.parse(text) as Record<string, unknown>) : {},
+        headers: Object.fromEntries(request.headers.entries()),
+        body: jsonBody && text ? (JSON.parse(text) as Record<string, unknown>) : {},
+        ...(jsonBody ? {} : { bytes, ...(text ? { rawBody: text } : {}) }),
       };
       calls.push(call);
       return (await routes(call)) ?? new Response(null, { status: 204 });

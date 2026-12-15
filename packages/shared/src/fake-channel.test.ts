@@ -387,7 +387,7 @@ describe('FakeChannel sends', () => {
     expect(messages(events)).toHaveLength(0);
     await channel.flushEchoes();
     expect(events.at(-1)).toMatchObject({ ...RAW_ECHO, text });
-    expect(channel.sent[0]?.content.text).toBe(text);
+    expect(channel.sent[0]?.content).toEqual({ type: 'text', text });
   });
 
   it('after_result: a held echo takes ts and receivedAt from the clock at flush time', async () => {

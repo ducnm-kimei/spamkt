@@ -23,7 +23,7 @@
 //   Errors and every other event carry stable codes only (no SDK text or payload; invariant 7).
 import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zca-js';
 import { z } from 'zod';
-import { externalIdSchema, type SendCommand } from '@spamkt/shared';
+import { externalIdSchema, type SendCommand, type SendImageMimeType } from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
 import type { SentIds } from './origin.js';
 import { credentialsSchema, type ZaloCredentials } from '../session/credentials-schema.js';
@@ -47,14 +47,25 @@ export interface ZcaListener {
   removeAllListeners(): unknown;
   requestOldMessages(threadType: ThreadType, lastMsgId?: string | null): void;
 }
+export interface ZcaImagePayload {
+  msg: string;
+  attachments: {
+    data: Buffer;
+    filename: string;
+    metadata: { totalSize: number };
+  }[];
+}
 export interface ZcaApi {
   readonly listener: ZcaListener;
   getOwnId(): string;
   sendMessage(
-    text: string,
+    text: string | ZcaImagePayload,
     threadId: string,
     type: ThreadType,
-  ): Promise<{ message: { msgId: number | string } | null }>;
+  ): Promise<{
+    message: { msgId: number | string } | null;
+    attachment?: readonly { msgId?: number | string }[] | null;
+  }>;
   /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
   getUserInfo(userId: string): Promise<unknown>;
   /** Pinned 2.2.0: Promise<UserBasic>, runtime checked here before projecting uid/globalId. */
@@ -292,6 +303,50 @@ export class ZcaPort {
     }
     const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
     // cliMsgId: zca-js 2.2.0 keeps its clientId to itself (see the header).
+    return { externalEventId: valid && String(id) !== '' ? String(id) : null, cliMsgId: null };
+  }
+
+  /**
+   * One image send (ported from workshopman-crm S14-14 zca-driver): zca-js 2.2.0 takes the image
+   * bytes as an attachment and answers `attachment[0].msgId` (or `message.msgId`). Only the four
+   * supported formats get a filename; the adapter validates format and bytes before calling.
+   */
+  async sendImage(
+    bytes: Uint8Array,
+    mimeType: SendImageMimeType,
+    threadId: string,
+    threadType: SendCommand['threadType'],
+  ): Promise<SentIds> {
+    const api = this.#ready();
+    const extensions: Record<SendImageMimeType, string> = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/gif': 'gif',
+      'image/webp': 'webp',
+    };
+    const ext = extensions[mimeType];
+    if (ext === undefined) throw new ZcaPortError('unsupported');
+    let id: unknown;
+    try {
+      const result = await api.sendMessage(
+        {
+          msg: '',
+          attachments: [
+            {
+              data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+              filename: `image.${ext}`,
+              metadata: { totalSize: bytes.byteLength },
+            },
+          ],
+        },
+        threadId,
+        THREAD[threadType],
+      );
+      id = result.attachment?.[0]?.msgId ?? result.message?.msgId;
+    } catch {
+      throw new ZcaPortError('send_failed');
+    }
+    const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
     return { externalEventId: valid && String(id) !== '' ? String(id) : null, cliMsgId: null };
   }
 

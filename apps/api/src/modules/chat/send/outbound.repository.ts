@@ -39,6 +39,7 @@ import {
 import { nextConversation, previewOf } from '../inbound/conversation-state.js';
 import { findByKey } from '../inbound/message.repository.js';
 import { applyConversation, lockConversationState } from '../inbound/thread.repository.js';
+import { listAttachments } from '../message-page.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
 
 const conflict = (code: keyof typeof CHAT_SEND_ERROR_CODES) =>
@@ -93,63 +94,104 @@ export async function loadMessage(tx: Tx, id: string, sentAt: string) {
   const sentBy = sentByName === null ? null : { id: sentByUserId!, name: sentByName };
   const recalled = Boolean(fields.recalled);
   const message: InboxMessage = { ...fields, recalled, sentBy, attachments: [] };
-  return { message, conversationId, sentByUserId, rawText };
+  const attachmentRows = await listAttachments(tx, [id]);
+  return { message, conversationId, sentByUserId, rawText, attachmentRows };
 }
 
 /** One message as the inbox shows it, plus what the idempotency check compares. */
 export type OutboundRow = NonNullable<Awaited<ReturnType<typeof loadMessage>>>;
 type InputKey = 'tenantId' | 'userId' | 'conversationId' | 'externalMessageId' | 'text';
 export type QueueOutboundInput = Readonly<Record<InputKey, string>>;
+export type OutboundImageAttachment = {
+  readonly id: string;
+  readonly storageKey: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly width: number | null;
+  readonly height: number | null;
+};
+export type QueueOutboundImageInput = {
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly conversationId: string;
+  readonly externalMessageId: string;
+  readonly messageId: string;
+  readonly sentAt: string;
+  readonly attachment: OutboundImageAttachment;
+};
+type OutboundPayload =
+  | { readonly kind: 'text'; readonly text: string }
+  | {
+      readonly kind: 'image';
+      readonly messageId: string;
+      readonly sentAt: string;
+      readonly attachment: OutboundImageAttachment;
+    };
 export type { SendAccess };
 
+type ReplayMatch = (row: OutboundRow) => boolean;
+type ReplayCheck = { kind: 'none' } | { kind: 'replay'; row: OutboundRow } | { kind: 'conflict' };
+
+/** Checks the idempotency key against an existing row: same conversation, sender and payload. */
+async function replayCheck(
+  tx: Tx,
+  accountId: string,
+  conversationId: string,
+  userId: string,
+  key: string,
+  matches: ReplayMatch,
+): Promise<ReplayCheck> {
+  const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
+  if (existing === null) return { kind: 'none' };
+  if ('placeholder' in existing) return { kind: 'conflict' };
+  const row = await loadMessage(tx, existing.messageId, existing.sentAt);
+  return row !== undefined &&
+    row.conversationId === conversationId &&
+    row.sentByUserId === userId &&
+    matches(row)
+    ? { kind: 'replay', row }
+    : { kind: 'conflict' };
+}
+
 /** The stored message of `key` when it is exactly the caller's own replay (same conversation,
- * sender and text); otherwise undefined (the caller answers 404: no key or message is revealed). */
+ * sender and payload); otherwise undefined (the caller answers 404: no key or message is revealed). */
 async function ownReplay(
   tx: Tx,
   conversationId: string,
   userId: string,
   key: string,
-  text: string,
+  matches: ReplayMatch,
 ): Promise<OutboundRow | undefined> {
   const { rows } = await tx.execute<{ accountId: string }>(sql`SELECT
       channel_account_id::text AS "accountId" FROM conversations WHERE id = ${conversationId}`);
   const accountId = rows[0]?.accountId;
   if (accountId === undefined) return undefined;
-  const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
-  if (existing === null || 'placeholder' in existing) return undefined;
-  const row = await loadMessage(tx, existing.messageId, existing.sentAt);
-  const same =
-    row !== undefined &&
-    row.conversationId === conversationId &&
-    row.sentByUserId === userId &&
-    row.rawText === text;
-  return same ? row : undefined;
+  const check = await replayCheck(tx, accountId, conversationId, userId, key, matches);
+  return check.kind === 'replay' ? check.row : undefined;
 }
 
-/** The staff message of `externalMessageId`, new (`queued` + one job) or replayed (no job). */
-export async function queueOutboundMessage(
+type SendConversation = {
+  accountId: string;
+  lifecycle: string;
+  customerId: string | null;
+  branchIds: string[];
+  threadType: string;
+  inQueue: boolean;
+};
+
+/** The scope is checked ONCE, here, without a lock (permissions.md §7.1 item 2d: a request that
+ * passed it and then loses the self-assignment race still sends). `conversations` unaliased: the
+ * scope predicates name its columns. The account row is deliberately NOT locked (ingest locks the
+ * account, then the conversation: a lock here would invert that order and delay raw ingest). A
+ * removal committing after this read is left to the relay, which refuses the job of a removed
+ * account. */
+async function findSendConversation(
   tx: Tx,
   access: SendAccess,
-  input: QueueOutboundInput,
-  audit: AuditWriter,
-): Promise<{ replayed: boolean; row: OutboundRow }> {
-  const { userId, externalMessageId: key, text } = input;
-  if (!isUuid(input.conversationId)) throw scopedNotFound();
-  const conversationId = input.conversationId.toLowerCase();
-  // The scope is checked ONCE, here, without a lock (permissions.md §7.1 item 2d: a request that
-  // passed it and then loses the self-assignment race still sends). `conversations` unaliased: the
-  // scope predicates name its columns. The account row is deliberately NOT locked (ingest locks the
-  // account, then the conversation: a lock here would invert that order and delay raw ingest). A
-  // removal committing after this read is left to the relay, which refuses the job of a removed
-  // account.
-  const found = await tx.execute<{
-    accountId: string;
-    lifecycle: string;
-    customerId: string | null;
-    branchIds: string[];
-    threadType: string;
-    inQueue: boolean;
-  }>(sql`SELECT conversations.channel_account_id::text AS "accountId", ca.lifecycle,
+  conversationId: string,
+): Promise<SendConversation | undefined> {
+  const found = await tx.execute<SendConversation>(sql`SELECT
+      conversations.channel_account_id::text AS "accountId", ca.lifecycle,
       conversations.customer_id::text AS "customerId",
       ${accountBranchIdsSql(conversations.channelAccountId)} AS "branchIds",
       conversations.thread_type AS "threadType",
@@ -157,11 +199,94 @@ export async function queueOutboundMessage(
     FROM conversations JOIN channel_accounts ca
       ON ca.tenant_id = conversations.tenant_id AND ca.id = conversations.channel_account_id
     WHERE ${eq(conversations.id, conversationId)} AND ${sendScopeWhere(access)}`);
-  const conversation = found.rows[0];
+  return found.rows[0];
+}
+
+type ImageFingerprint = Pick<
+  OutboundImageAttachment,
+  'mimeType' | 'sizeBytes' | 'width' | 'height'
+>;
+/** Same image = same metadata stored on the attachment (uploads with one key must not replay a
+ * different picture silently); text compares its whole body. */
+const imageReplayMatch =
+  (expected: ImageFingerprint): ReplayMatch =>
+  (row) => {
+    const attachment = row.attachmentRows[0];
+    return (
+      row.message.contentKind === 'photo' &&
+      row.rawText === null &&
+      attachment !== undefined &&
+      attachment.kind === 'photo' &&
+      attachment.status === 'stored' &&
+      attachment.mimeType === expected.mimeType &&
+      attachment.sizeBytes === expected.sizeBytes &&
+      attachment.width === expected.width &&
+      attachment.height === expected.height
+    );
+  };
+
+/** Preflight of an image upload: returns an existing replay (no new object needed) or verifies
+ * that the caller may queue a new image now, before any object is stored. */
+export async function preflightOutboundImage(
+  tx: Tx,
+  access: SendAccess,
+  input: {
+    readonly userId: string;
+    readonly conversationId: string;
+    readonly externalMessageId: string;
+    readonly fingerprint: ImageFingerprint;
+  },
+): Promise<{ readonly replay: OutboundRow } | { readonly proceed: true }> {
+  if (!isUuid(input.conversationId)) throw scopedNotFound();
+  const conversationId = input.conversationId.toLowerCase();
+  const matches = imageReplayMatch(input.fingerprint);
+  const conversation = await findSendConversation(tx, access, conversationId);
+  if (conversation === undefined) {
+    const own = await ownReplay(tx, conversationId, input.userId, input.externalMessageId, matches);
+    if (own !== undefined) return { replay: own };
+    throw scopedNotFound();
+  }
+  const accountId = conversation.accountId;
+  const check = await replayCheck(
+    tx,
+    accountId,
+    conversationId,
+    input.userId,
+    input.externalMessageId,
+    matches,
+  );
+  if (check.kind === 'replay') return { replay: check.row };
+  if (check.kind === 'conflict') throw conflict('IDEMPOTENCY_KEY_REUSED');
+  if (conversation.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
+  return { proceed: true };
+}
+
+/** The shared staff outbound write path: scope, first-reply assignment, idempotency and the queued
+ * row with its send job. Text and image differ only in the stored content and attachment row. */
+async function queueOutbound(
+  tx: Tx,
+  access: SendAccess,
+  input: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly conversationId: string;
+    readonly externalMessageId: string;
+  },
+  payload: OutboundPayload,
+  audit: AuditWriter,
+): Promise<{ replayed: boolean; row: OutboundRow }> {
+  const { userId, externalMessageId: key } = input;
+  if (!isUuid(input.conversationId)) throw scopedNotFound();
+  const conversationId = input.conversationId.toLowerCase();
+  const matches: ReplayMatch =
+    payload.kind === 'text'
+      ? (row) => row.rawText === payload.text
+      : imageReplayMatch(payload.attachment);
+  const conversation = await findSendConversation(tx, access, conversationId);
   if (conversation === undefined) {
     // The caller's own retry of a message it already queued (e.g. the loser of the queue race,
     // whose thread has since left the queue): replay it. Nothing else passes here.
-    const own = await ownReplay(tx, conversationId, userId, key, text);
+    const own = await ownReplay(tx, conversationId, userId, key, matches);
     if (own !== undefined) return { replayed: true, row: own };
     throw scopedNotFound();
   }
@@ -180,22 +305,9 @@ export async function queueOutboundMessage(
   const locked = candidate ? await lockCustomer(tx, customerId) : false;
   await tx.execute(sql`SELECT 1 FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
 
-  const existing = await findByKey(tx, accountId, 'external_message_id', key, null);
-  if (existing !== null) {
-    const row =
-      'placeholder' in existing
-        ? undefined
-        : await loadMessage(tx, existing.messageId, existing.sentAt);
-    // A replay is the same conversation, sender and text; anything else (or a placeholder key).
-    if (
-      row === undefined ||
-      row.conversationId !== conversationId ||
-      row.sentByUserId !== userId ||
-      row.rawText !== text
-    )
-      throw conflict('IDEMPOTENCY_KEY_REUSED');
-    return { replayed: true, row };
-  }
+  const check = await replayCheck(tx, accountId, conversationId, userId, key, matches);
+  if (check.kind === 'replay') return { replayed: true, row: check.row };
+  if (check.kind === 'conflict') throw conflict('IDEMPOTENCY_KEY_REUSED');
   if (conversation.lifecycle === 'removed') throw conflict('CHANNEL_ACCOUNT_REMOVED');
 
   const { id, sentAt } = await writeQueued(tx, {
@@ -203,6 +315,17 @@ export async function queueOutboundMessage(
     conversationId,
     accountId,
     origin: 'staff',
+    ...(payload.kind === 'text'
+      ? { text: payload.text }
+      : {
+          text: null,
+          contentKind: 'photo' as const,
+          msgType: 'chat.photo',
+          preview: null,
+          id: payload.messageId,
+          sentAt: payload.sentAt,
+          attachment: payload.attachment,
+        }),
   });
   // The first sender into the queue becomes the `sale`, in this transaction (one winner: the
   // customer lock; a loser's message is still queued above).
@@ -212,11 +335,65 @@ export async function queueOutboundMessage(
   return { replayed: false, row: row! };
 }
 
+/** The staff message of `externalMessageId`, new (`queued` + one job) or replayed (no job). */
+export async function queueOutboundMessage(
+  tx: Tx,
+  access: SendAccess,
+  input: QueueOutboundInput,
+  audit: AuditWriter,
+): Promise<{ replayed: boolean; row: OutboundRow }> {
+  return queueOutbound(tx, access, input, { kind: 'text', text: input.text }, audit);
+}
+
+/** The staff image of `externalMessageId`, new (`queued` + one stored attachment) or replayed. */
+export async function queueOutboundImage(
+  tx: Tx,
+  access: SendAccess,
+  input: QueueOutboundImageInput,
+  audit: AuditWriter,
+): Promise<{ replayed: boolean; row: OutboundRow }> {
+  return queueOutbound(
+    tx,
+    access,
+    input,
+    {
+      kind: 'image',
+      messageId: input.messageId,
+      sentAt: input.sentAt,
+      attachment: input.attachment,
+    },
+    audit,
+  );
+}
+
+/** True when an attachment row of this tenant/object exists (a commit that may still have won). */
+export async function attachmentObjectExists(
+  tx: Tx,
+  tenantId: string,
+  storageKey: string,
+): Promise<boolean> {
+  const { rows } = await tx.execute<{ found: boolean }>(sql`SELECT EXISTS (SELECT 1 FROM attachments
+    WHERE tenant_id = ${tenantId}::uuid AND storage_key = ${storageKey}) AS "found"`);
+  return rows[0]?.found === true;
+}
+
 /** Shared S2-14 write path. Caller holds the conversation lock and has checked replay. */
 async function writeQueued(
   tx: Tx,
-  input: Omit<QueueOutboundInput, 'userId'> & {
+  input: {
+    tenantId: string;
+    conversationId: string;
     accountId: string;
+    externalMessageId: string;
+    text: string | null;
+    /** Default: text/webchat. An image stores a photo row and its attachment in this transaction. */
+    contentKind?: 'text' | 'photo';
+    msgType?: string;
+    preview?: string | null;
+    /** Pre-generated for an image upload (its storage key was built from these ids). */
+    id?: string;
+    sentAt?: string;
+    attachment?: OutboundImageAttachment;
     origin: 'staff' | 'system' | 'campaign';
     userId: string | null;
     priority?: 'manual' | 'reminder';
@@ -234,23 +411,33 @@ async function writeQueued(
     origin,
     userId,
   } = input;
-  const id = uuidv7();
-  const sentAt = new Date().toISOString();
+  const id = input.id ?? uuidv7();
+  const sentAt = input.sentAt ?? new Date().toISOString();
+  const contentKind = input.contentKind ?? 'text';
+  const msgType = input.msgType ?? 'webchat';
+  const preview = input.preview === undefined ? previewOf(text) : input.preview;
   const claimed = input.claimed === true;
   // A claimed row: attempt 0 is taken (send_attempts 1, send_error the in-flight `unknown`).
   await tx.execute(sql`INSERT INTO messages (id, tenant_id, sent_at, conversation_id,
       channel_account_id, direction, origin, msg_type, content_kind, text, external_message_id,
       send_status, sent_by_user_id, received_at, send_attempts, send_error)
     VALUES (${id}, current_setting('app.tenant_id')::uuid, ${sentAt}, ${conversationId},
-      ${accountId}, 'outbound', ${origin}, 'webchat', 'text', ${text}, ${key}, 'queued', ${userId},
-      ${sentAt}, ${claimed ? 1 : 0}, ${claimed ? 'unknown' : null})`);
+      ${accountId}, 'outbound', ${origin}, ${msgType}, ${contentKind}, ${text}, ${key}, 'queued',
+      ${userId}, ${sentAt}, ${claimed ? 1 : 0}, ${claimed ? 'unknown' : null})`);
   // No ON CONFLICT: a concurrent duplicate is 23505, the whole transaction rolls back.
   await tx.execute(sql`INSERT INTO message_keys (id, tenant_id, channel_account_id, kind,
       conversation_id, key, message_id, message_sent_at)
     VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${accountId},
       'external_message_id', NULL, ${key}, ${id}, ${sentAt})`);
+  if (input.attachment !== undefined) {
+    const a = input.attachment;
+    await tx.execute(sql`INSERT INTO attachments (id, tenant_id, message_id, message_sent_at,
+        position, kind, status, storage_key, stored_at, mime_type, size_bytes, width, height)
+      VALUES (${a.id}, current_setting('app.tenant_id')::uuid, ${id}, ${sentAt}, 0, 'photo',
+        'stored', ${a.storageKey}, ${sentAt}, ${a.mimeType}, ${a.sizeBytes}, ${a.width},
+        ${a.height})`);
+  }
   const current = await lockConversationState(tx, conversationId);
-  const preview = previewOf(text);
   const msg = { id, sentAt, origin, direction: 'outbound', preview } as const;
   await applyConversation(tx, conversationId, nextConversation(current, msg));
   // S3-16b (US-INB-15; brainstorm §3.2): the reply counts at queue time, under the row lock.
@@ -269,7 +456,7 @@ async function writeQueued(
     sentAt,
     direction: 'outbound',
     origin,
-    contentKind: 'text',
+    contentKind,
   });
   if (claimed) return { id, sentAt };
   const account = await verifyAccount(tx, accountId, accountBelongsToTenant);

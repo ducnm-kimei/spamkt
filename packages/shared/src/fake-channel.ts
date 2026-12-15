@@ -278,6 +278,7 @@ export class FakeChannel implements MessagingChannel {
 
   private echoBase(account: AccountScope, { command, msgId, cliMsgId }: Delivered) {
     const now = this.now().toISOString();
+    const image = command.content.type === 'image';
     return {
       type: 'message',
       tenantId: account.tenantId,
@@ -288,11 +289,11 @@ export class FakeChannel implements MessagingChannel {
       threadId: command.threadId,
       senderUid: account.selfUid ?? null,
       senderName: null,
-      msgType: 'webchat',
+      msgType: image ? 'chat.photo' : 'webchat',
       ts: now,
       receivedAt: now,
       quoteMsgId: command.quoteMsgId,
-      text: command.content.text,
+      text: command.content.type === 'text' ? command.content.text : null,
       attachment: null,
     } as const;
   }

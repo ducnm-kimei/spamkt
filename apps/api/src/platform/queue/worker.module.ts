@@ -275,6 +275,8 @@ export class WorkerRuntime implements OnModuleDestroy {
     redis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
     this.redis = redis;
     const send = options.send;
+    const mediaStorage =
+      config.storage === undefined ? undefined : new MediaStorage(config.storage, config.nodeEnv);
     this.sendHandlers =
       send &&
       createSendHandlers({
@@ -283,6 +285,9 @@ export class WorkerRuntime implements OnModuleDestroy {
         connect: () => new Redis({ ...redisOptions(config.redis), ...SEND_REDIS_OPTIONS }),
         limits: resolveCoreSendLimits(send.limits),
         ...(send.timing && { timing: send.timing }),
+        ...(mediaStorage && {
+          loadMedia: (tenantId: string, key: string) => mediaStorage.getObject(tenantId, key),
+        }),
       });
     const owns = relayOwnership(accountOfTenant);
     const ownership =
@@ -408,7 +413,7 @@ export class WorkerRuntime implements OnModuleDestroy {
           queue: 'media',
           handlers: mediaDownloadHandlers({
             fetch: createSafeMediaFetch(),
-            storage: new MediaStorage(config.storage, config.nodeEnv),
+            storage: mediaStorage ?? new MediaStorage(config.storage, config.nodeEnv),
             logLevel: config.logLevel,
             destination: options.destination,
           }),

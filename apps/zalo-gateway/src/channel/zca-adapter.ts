@@ -15,10 +15,13 @@
 // • Contacts (S15-15c) and one group's history (S15-15d) share one job slot (`busy`); the history
 //   goes through the Ingress like `old_messages` (raw first, delivery `history`, no push).
 import {
+  MAX_SEND_IMAGE_BYTES,
   phoneLookupRequestSchema,
+  SEND_IMAGE_MIME_TYPES,
   sendCommandSchema,
   sessionStatusSchema,
   toUtcInstant,
+  zaloSendMediaKey,
   type AccountScope,
   type InboundEventListener,
   type MediaDownload,
@@ -28,9 +31,11 @@ import {
   type PhoneLookupRequest,
   type PhoneLookupResult,
   type SendCommand,
+  type SendImageMimeType,
   type SendResult,
   type SessionStatus,
 } from '@spamkt/shared';
+import { createHash } from 'node:crypto';
 import type { ZaloCredentials } from '../session/credentials-schema.js';
 import {
   SessionLifecycle,
@@ -93,6 +98,10 @@ export interface ZcaChannelOptions {
   correlatorHoldMs?: number; // the EchoCorrelator's holdMs behind `ingress`
   fetchMedia?: MediaFetch; // default globalThis.fetch (tests inject a fake: no network)
   mediaTimeoutMs?: number; // 1 .. 2^31-1 (setTimeout's range); default DEFAULT_MEDIA_TIMEOUT_MS
+  /** Reads one staged outbound image from Redis by zaloSendMediaKey(tenant, account, message). */
+  readMedia?: (key: string) => Promise<Uint8Array | null>;
+  /** Drops the staged image once its bytes have been verified; retries stage it again. */
+  deleteMedia?: (key: string) => Promise<void>;
 }
 
 export type ZcaChannel = QueuedChannel & {
@@ -322,13 +331,56 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
 
   async send(command: SendCommand): Promise<SendResult> {
     if (!this.#live()) return failed(command, 'not_connected', true);
+    const content = command.content;
+    let image: { bytes: Uint8Array; mimeType: SendImageMimeType } | undefined;
+    if (content.type === 'image') {
+      if (!(SEND_IMAGE_MIME_TYPES as readonly string[]).includes(content.mimeType))
+        return failed(command, 'invalid_command', false);
+      const key = zaloSendMediaKey(
+        command.tenantId,
+        command.channelAccountId,
+        command.externalMessageId,
+      );
+      let bytes: Uint8Array | null;
+      try {
+        bytes = this.#o.readMedia ? await this.#o.readMedia(key) : null;
+      } catch {
+        bytes = null;
+      }
+      if (
+        bytes === null ||
+        bytes.byteLength !== content.sizeBytes ||
+        bytes.byteLength === 0 ||
+        bytes.byteLength > MAX_SEND_IMAGE_BYTES
+      )
+        return failed(command, 'temporary', true); // nothing reached the provider; core re-stages
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      if (digest !== content.sha256) return failed(command, 'temporary', true);
+      try {
+        await this.#o.deleteMedia?.(key);
+      } catch {
+        // Best effort: the key still expires at TTL.
+      }
+      image = { bytes, mimeType: content.mimeType };
+    }
     const send = identity(command);
     const begun = await this.#begin(send);
     if (begun !== 'ok') return failed(command, begun, begun !== 'invalid_command');
     const at = this.#deps.wall();
     let ids: SentIds;
     try {
-      ids = await this.#port.sendText(command.content.text, command.threadId, command.threadType);
+      ids = image
+        ? await this.#port.sendImage(
+            image.bytes,
+            image.mimeType,
+            command.threadId,
+            command.threadType,
+          )
+        : await this.#port.sendText(
+            command.content.type === 'text' ? command.content.text : '',
+            command.threadId,
+            command.threadType,
+          );
     } catch (err) {
       this.#notice(this.#o.ingress.sendFailed(send));
       // Only `send_failed` comes from the SDK call itself; the others refuse before it.

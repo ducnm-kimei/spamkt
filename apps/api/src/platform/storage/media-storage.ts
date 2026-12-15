@@ -1,5 +1,6 @@
 import {
   CreateBucketCommand,
+  DeleteObjectCommand,
   HeadBucketCommand,
   GetObjectCommand,
   PutObjectCommand,
@@ -71,6 +72,34 @@ export class MediaStorage {
           ContentType: contentType,
         }),
       );
+    } catch {
+      throw new MediaStorageError('storage_failed');
+    }
+  }
+
+  /** Reads one stored media object (outbound image staging): bounded by the 50 MiB media cap. */
+  async getObject(tenantId: string, key: string): Promise<Uint8Array> {
+    this.assertMediaKey(tenantId, key);
+    try {
+      const out = await this.client().send(
+        new GetObjectCommand({ Bucket: this.config.bucket, Key: key }),
+      );
+      if (out.Body === undefined) throw new MediaStorageError('storage_failed');
+      if (out.ContentLength !== undefined && out.ContentLength > 50 * 1024 * 1024)
+        throw new MediaStorageError('storage_failed');
+      const bytes = await out.Body.transformToByteArray();
+      if (bytes.byteLength > 50 * 1024 * 1024) throw new MediaStorageError('storage_failed');
+      return bytes;
+    } catch (error) {
+      if (error instanceof MediaStorageError) throw error;
+      throw new MediaStorageError('storage_failed');
+    }
+  }
+
+  async deleteObject(tenantId: string, key: string): Promise<void> {
+    this.assertMediaKey(tenantId, key);
+    try {
+      await this.client().send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }));
     } catch {
       throw new MediaStorageError('storage_failed');
     }

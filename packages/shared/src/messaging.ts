@@ -309,6 +309,16 @@ export type InboundEvent = z.infer<typeof inboundEventSchema>;
 
 /** Longest outgoing text, in Unicode code points (not UTF-16 units). */
 export const SEND_TEXT_MAX = 4000;
+/** Outbound image formats accepted by the composer and sent through zca-js 2.2.0 (S14-14 CRM). */
+export const SEND_IMAGE_MIME_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+] as const;
+export type SendImageMimeType = (typeof SEND_IMAGE_MIME_TYPES)[number];
+/** Same 25 MiB cap as workshopman-crm's `channel.MaxMediaBytes` for one outbound image. */
+export const MAX_SEND_IMAGE_BYTES = 25 * 1024 * 1024;
 
 // Outgoing commands stay strict: an unknown key there is a caller bug, not provider drift.
 export const sendContentSchema = z.discriminatedUnion('type', [
@@ -321,6 +331,14 @@ export const sendContentSchema = z.discriminatedUnion('type', [
       .string()
       .refine((t) => nonBlank(t) && [...t].length <= SEND_TEXT_MAX, 'blank or too long')
       .refine((t) => !t.includes('\u0000') && isWellFormedText(t), 'NUL or lone surrogate'),
+  }),
+  // One stored image staged in Redis under zaloSendMediaKey(tenant, account, externalMessageId);
+  // the core verifies size and sha256 against the staged bytes before the provider call.
+  z.strictObject({
+    type: z.literal('image'),
+    mimeType: z.enum(SEND_IMAGE_MIME_TYPES),
+    sizeBytes: z.int().positive().max(MAX_SEND_IMAGE_BYTES),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
   }),
 ]);
 export type SendContent = z.infer<typeof sendContentSchema>;

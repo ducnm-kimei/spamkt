@@ -40,7 +40,6 @@ export const INBOX_MEDIA_STORAGE = Symbol('INBOX_MEDIA_STORAGE');
     RecalledController,
   ],
   providers: [
-    OutboundService,
     AssigneesService,
     NotesService,
     NotificationsService,
@@ -50,6 +49,12 @@ export const INBOX_MEDIA_STORAGE = Symbol('INBOX_MEDIA_STORAGE');
       inject: [API_CONFIG],
       useFactory: (config: ApiConfig) =>
         config.storage === undefined ? null : new MediaStorage(config.storage, config.nodeEnv),
+    },
+    {
+      provide: OutboundService,
+      inject: [AuditWriter, INBOX_MEDIA_STORAGE],
+      useFactory: (audit: AuditWriter, storage: MediaStorage | null) =>
+        new OutboundService(audit, storage),
     },
     {
       provide: InboxService,

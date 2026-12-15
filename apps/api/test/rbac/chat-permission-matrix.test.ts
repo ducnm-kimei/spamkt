@@ -46,6 +46,7 @@ import {
   type ChatWorld,
   freshCopy,
 } from '../support/chat-world.js';
+import { PNG_1X1 } from '../support/images.js';
 import { send } from '../support/http.js';
 import {
   callRoute,
@@ -151,6 +152,12 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
     check: 'reply',
     fresh: true,
     body: () => ({ externalMessageId: uuidv7(), text: 'Da em nhan lich' }),
+  },
+  'POST /conversations/:id/images': {
+    target: 'conversation',
+    check: 'reply',
+    fresh: true,
+    body: () => PNG_1X1,
   },
   'POST /messages/:id/retry': { target: 'message', check: 'send', fresh: true },
   'GET /conversations/:id/assignees': { target: 'conversation', check: 'read' },
