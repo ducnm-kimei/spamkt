@@ -52,6 +52,10 @@ export interface ZcaApi {
     threadId: string,
     type: ThreadType,
   ): Promise<{ message: { msgId: number | string } | null }>;
+  /** zca-js 2.2.0 sticker catalogue lookup; optional in test fakes that never send stickers. */
+  getStickersDetail?(
+    stickerId: number,
+  ): Promise<readonly { stickerWebpUrl?: unknown; stickerUrl?: unknown }[]>;
 }
 export interface QrEvent {
   type: LoginQRCallbackEventType;
@@ -112,7 +116,8 @@ export type ZcaPortErrorCode =
   | 'not_connected' // no open socket: zca-js would drop the request silently
   | 'stopped'
   | 'history_failed'
-  | 'send_failed';
+  | 'send_failed'
+  | 'sticker_failed';
 
 export class ZcaPortError extends Error {
   override readonly name = 'ZcaPortError';
@@ -259,6 +264,29 @@ export class ZcaPort {
     const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
     // cliMsgId: zca-js 2.2.0 keeps its clientId to itself (see the header).
     return { externalEventId: valid && String(id) !== '' ? String(id) : null, cliMsgId: null };
+  }
+
+  /**
+   * HTTPS image URL of one sticker (zca `getStickersDetail`): animated webp when available, else the
+   * still image; null when it has none. Throws ZcaPortError with a stable code on any failure.
+   */
+  async getStickerImageUrl(stickerId: number): Promise<string | null> {
+    if (!Number.isSafeInteger(stickerId) || stickerId <= 0) return null;
+    const api = this.#ready();
+    if (typeof api.getStickersDetail !== 'function') {
+      throw new ZcaPortError('sticker_failed');
+    }
+    let details: readonly { stickerWebpUrl?: unknown; stickerUrl?: unknown }[];
+    try {
+      details = await api.getStickersDetail(stickerId);
+    } catch {
+      throw new ZcaPortError('sticker_failed');
+    }
+    const first = Array.isArray(details) ? details[0] : undefined;
+    const url = [first?.stickerWebpUrl, first?.stickerUrl].find(
+      (u): u is string => typeof u === 'string' && u.length <= 2000 && u.startsWith('https://'),
+    );
+    return url ?? null;
   }
 
   /** Stops the socket, drops the data handlers and settles a pending login. Idempotent. */

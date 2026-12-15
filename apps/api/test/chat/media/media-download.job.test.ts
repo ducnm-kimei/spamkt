@@ -40,11 +40,11 @@ const response = (length = jpeg.length) => ({
     },
   }),
 });
-async function fixture(href = 'https://f1.zdn.vn/p.jpg') {
+async function fixture(href = 'https://f1.zdn.vn/p.jpg', msgType = 'chat.photo') {
   const f = await h.fixture();
   tenants.push(f.tenantId);
   const m = message(f, {
-    msgType: 'chat.photo',
+    msgType,
     attachment: { href, thumb: null, description: null, params: null },
   });
   await f.fake.inject(m);
@@ -181,6 +181,30 @@ describe('media download job', () => {
         (await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key! }))).ContentType,
       ).toBe(type);
   });
+  it('stores a resolved sticker image under its sticker attachment kind (WSM S14-14)', async () => {
+    const f = await fixture(
+      'https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=501&size=130',
+      'chat.sticker',
+    );
+    await run(f, runner(fetchBytes(await photo(), 'image/png')));
+    const row = (await snapshot(f))[0]!;
+    expect(row).toMatchObject({
+      status: 'stored',
+      mime_type: 'image/png',
+      thumbnail_key: `${row.storage_key}.thumb.webp`,
+    });
+    const kind = await withTenant(
+      f.tenantId,
+      async (tx) =>
+        (
+          await tx.execute<{ kind: string }>(
+            sql`SELECT kind FROM attachments WHERE message_id = ${f.messageId}`,
+          )
+        ).rows[0]?.kind,
+    );
+    expect(kind).toBe('sticker');
+  });
+
   it('stores a PDF without a thumbnail or failure log', async () => {
     const f = await fixture();
     const start = h.logs.length;

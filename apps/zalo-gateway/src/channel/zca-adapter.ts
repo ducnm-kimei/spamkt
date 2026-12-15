@@ -207,6 +207,9 @@ class ZcaAdapter implements MessagingChannel, UserLookup<never> {
     return this.#final ?? this.#lifecycle?.current() ?? null;
   }
   findUser = () => Promise.reject(new ZcaPortError('unsupported'));
+  resolveStickerImage(stickerId: number): Promise<string | null> {
+    return this.#port.getStickerImageUrl(stickerId);
+  }
   downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload> {
     const { fetchMedia = globalThis.fetch, mediaTimeoutMs: timeoutMs } = this.#o;
     const deps = { account: this.#account, fetch: fetchMedia, scheduler: this.#scheduler };

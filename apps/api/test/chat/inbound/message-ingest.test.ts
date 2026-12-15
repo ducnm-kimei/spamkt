@@ -535,6 +535,46 @@ describe('message ingest', () => {
       ),
     ).rejects.toMatchObject({ cause: { constraint: 'messages_link_url' } });
   });
+  it('queues a sticker with a resolved image URL as a downloadable sticker attachment', async () => {
+    const f = await fixture();
+    const STICKER_URL = 'https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=501&size=130';
+    const sticker = event(f, {
+      msgType: 'chat.sticker',
+      text: null,
+      attachment: {
+        href: STICKER_URL,
+        thumb: null,
+        description: null,
+        params: '{"id":501,"catId":12,"type":7}',
+      },
+    });
+    const outcomes = consume(f);
+    await f.fake.inject(sticker);
+    await drained(f, outcomes, 2);
+    const stored = await withTenant(f.tenantId, async (tx) => {
+      const attachments = await tx.execute<{
+        kind: string;
+        status: string;
+        source_url: string | null;
+      }>(sql`SELECT a.kind, a.status, a.source_url FROM attachments a
+        JOIN messages m ON m.tenant_id = a.tenant_id AND m.id = a.message_id
+        WHERE m.channel_account_id = ${f.channelAccountId}`);
+      const jobs = (
+        await tx.execute<{ payload: { type: string; data: { messageId: string } } }>(sql`
+          SELECT payload FROM outbox_events WHERE event_type = 'queue.job'
+            AND payload->>'type' = 'media.download'`)
+      ).rows;
+      const message = (
+        await tx.execute<{ id: string }>(sql`SELECT id FROM messages
+          WHERE channel_account_id = ${f.channelAccountId}`)
+      ).rows[0]!;
+      return { attachments: attachments.rows, jobs, messageId: message.id };
+    });
+    expect(stored.attachments).toEqual([
+      { kind: 'sticker', status: 'pending', source_url: STICKER_URL },
+    ]);
+    expect(stored.jobs.map((j) => j.payload.data.messageId)).toEqual([stored.messageId]);
+  });
 });
 
 // S3-15d2 (US-PUSH-03,05; brainstorm §3.7; invariants 1,4,10): producer under real RLS.

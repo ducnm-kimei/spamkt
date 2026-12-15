@@ -85,6 +85,8 @@ export class AccountScopeError extends Error {
 export interface QueuedChannel<U> extends MessagingChannel {
   /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
   lookup(phone: string): Promise<U>;
+  /** Provider sticker image lookup for inbound enrichment; channels without stickers omit it. */
+  resolveStickerImage?(stickerId: number): Promise<string | null>;
   quota(): QuotaSnapshot;
   /**
    * True once a provider call outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
@@ -155,8 +157,10 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 };
 
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
+type StickerLookup = { resolveStickerImage?(stickerId: number): Promise<string | null> };
+
 export function createQueuedChannel<U>(
-  create: () => MessagingChannel & UserLookup<U>,
+  create: () => MessagingChannel & UserLookup<U> & StickerLookup,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
 ): QueuedChannel<U> {
@@ -454,6 +458,9 @@ export function createQueuedChannel<U>(
     status: () => inner.status(),
     send,
     lookup,
+    ...(inner.resolveStickerImage
+      ? { resolveStickerImage: (id: number) => inner.resolveStickerImage!(id) }
+      : {}),
     quota: () => windows.snapshot(),
     stalled: () => stalled,
     close: () => {

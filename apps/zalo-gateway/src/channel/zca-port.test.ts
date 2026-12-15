@@ -35,6 +35,7 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     listener,
     getOwnId: vi.fn(() => 'port-self'),
     sendMessage: vi.fn(async () => ({ message: { msgId: 7_000_000_001 } })),
+    getStickersDetail: vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => []),
   };
   let qrCallback: ((event: QrEvent) => unknown) | undefined;
   const qrDone = Promise.withResolvers<ZcaApi>();
@@ -624,6 +625,63 @@ describe('zca-js import boundary inside the gateway', () => {
     );
     const importers = files.filter((f) => IMPORT.test(readFileSync(join(src, f), 'utf8')));
     expect(importers.map((f) => relative(src, join(src, f)))).toEqual(['channel/zca-port.ts']);
+  });
+});
+
+describe('ZcaPort sticker image lookup', () => {
+  const WEBP = 'https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=1&size=130';
+  const PNG = 'https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=2&size=130';
+
+  it('prefers the animated webp, then the still https image', async () => {
+    const s = await started();
+    vi.mocked(s.api.getStickersDetail!).mockResolvedValueOnce([
+      { stickerWebpUrl: WEBP, stickerUrl: PNG },
+    ]);
+    expect(await s.port.getStickerImageUrl(1)).toBe(WEBP);
+    vi.mocked(s.api.getStickersDetail!).mockResolvedValueOnce([
+      { stickerWebpUrl: null, stickerUrl: PNG },
+    ]);
+    expect(await s.port.getStickerImageUrl(2)).toBe(PNG);
+    expect(s.api.getStickersDetail).toHaveBeenNthCalledWith(1, 1);
+  });
+
+  it.each([
+    [[]],
+    [[{}]],
+    [[{ stickerUrl: 'http://zalo-api.zadn.vn/x' }]],
+    [[{ stickerWebpUrl: 'javascript:alert(1)', stickerUrl: 'not a url' }]],
+  ])('returns null without a usable https URL for %j', async (details) => {
+    const s = await started();
+    vi.mocked(s.api.getStickersDetail!).mockResolvedValueOnce(
+      details as { stickerWebpUrl?: unknown; stickerUrl?: unknown }[],
+    );
+    expect(await s.port.getStickerImageUrl(1)).toBeNull();
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])(
+    'refuses an invalid sticker id %s without calling Zalo',
+    async (id) => {
+      const s = await started();
+      expect(await s.port.getStickerImageUrl(id)).toBeNull();
+      expect(s.api.getStickersDetail).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports a stable code for an SDK failure or a missing method, never SDK text', async () => {
+    const s = await started();
+    vi.mocked(s.api.getStickersDetail!).mockRejectedValueOnce(new Error(SECRET));
+    expect(await codeOf(s.port.getStickerImageUrl(1))).toBe('sticker_failed');
+    const missing = await started();
+    delete missing.api.getStickersDetail;
+    expect(await codeOf(missing.port.getStickerImageUrl(1))).toBe('sticker_failed');
+  });
+
+  it('refuses before login or after stop', async () => {
+    const s = setup();
+    expect(await codeOf(s.port.getStickerImageUrl(1))).toBe('not_logged_in');
+    await s.port.loginSaved(CREDS);
+    s.port.stop();
+    expect(await codeOf(s.port.getStickerImageUrl(1))).toBe('stopped');
   });
 });
 

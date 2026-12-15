@@ -98,6 +98,12 @@ export interface IngressOptions {
   now?: () => Date; // receive time, read on arrival (enqueue)
   normalizeMessage?: typeof normalizeMessage; // tests inject throwing ones
   normalizeUndo?: typeof normalizeUndo;
+  /**
+   * Optional async enrichment of one ready event before its append (sticker image URL lookup).
+   * Runs off the ingest pump, inside the output window; undefined = not applicable, and a failed
+   * enrichment keeps the original event.
+   */
+  enrichMessage?: (message: InboundMessage) => Promise<InboundMessage> | undefined;
 }
 
 type Mode = 'message' | 'undo' | 'malformed' | 'raw_only';
@@ -216,7 +222,8 @@ export class Ingress {
   private readonly waiters = new Map<number, Waiter>(); // message/undo/auxiliary calls by seq
   private readonly barriers: (Waiter & { upTo: number })[] = [];
   private outputs = 0; // issued outputs not yet settled
-  private wake: (() => void) | null = null; // the pump, waiting for a window slot
+  private deferredWaiters = 0; // enriched outputs waiting for a window slot (counted as held commands)
+  private readonly wake: (() => void)[] = []; // producers waiting for a window slot
   private readonly stall: StallTimer;
 
   constructor(options: IngressOptions) {
@@ -242,6 +249,7 @@ export class Ingress {
       now: o.now ?? (() => new Date()),
       normalizeMessage: o.normalizeMessage ?? normalizeMessage,
       normalizeUndo: o.normalizeUndo ?? normalizeUndo,
+      enrichMessage: o.enrichMessage ?? ((): undefined => undefined),
     };
     if (this.o.stallTimeoutMs <= o.writer.maxStallMs) {
       throw new RangeError('Ingress: stallTimeoutMs must exceed writer.maxStallMs');
@@ -402,7 +410,7 @@ export class Ingress {
       if (this.failure) return reject(this.failure.error);
       let at: string;
       try {
-        const held = this.queue.length + this.barriers.length;
+        const held = this.queue.length + this.barriers.length + this.deferredWaiters;
         if (held >= this.o.maxCommands) throw new IngressError('ingest_overloaded');
         at = this.o.now().toISOString();
       } catch (err) {
@@ -514,7 +522,15 @@ export class Ingress {
 
   private async emit(ready: readonly Correlated<EntryContext>[]): Promise<void> {
     for (const { message, context } of ready) {
-      await this.output(context, () => this.o.writer.appendEvent(message, context.raw));
+      let enriching: Promise<InboundMessage> | undefined;
+      try {
+        enriching = this.o.enrichMessage(message);
+      } catch {
+        enriching = undefined;
+      }
+      if (enriching)
+        void this.deferredOutput(context, message, enriching).catch((err) => this.fail(err));
+      else await this.output(context, () => this.o.writer.appendEvent(message, context.raw));
     }
   }
 
@@ -524,11 +540,55 @@ export class Ingress {
     append: () => Promise<StreamEntryRef | RejectionRef>,
   ): Promise<void> {
     while (this.outputs >= this.o.outputWindow && !this.failure) {
-      await new Promise<void>((resolve) => (this.wake = resolve));
+      await new Promise<void>((resolve) => this.wake.push(resolve));
     }
     if (this.failure) return;
     const { written } = await this.admit(append);
     this.outputs++;
+    this.finishWhenWritten(ctx, written);
+  }
+
+  /** Enriches off the pump (window slot reserved, so memory and stall accounting stay bounded). */
+  private async deferredOutput(
+    ctx: EntryContext,
+    message: InboundMessage,
+    enriching: Promise<InboundMessage>,
+  ): Promise<void> {
+    this.deferredWaiters++;
+    try {
+      while (this.outputs >= this.o.outputWindow && !this.failure) {
+        await new Promise<void>((resolve) => this.wake.push(resolve));
+      }
+    } finally {
+      this.deferredWaiters--;
+    }
+    if (this.failure) return;
+    this.outputs++;
+    void (async () => {
+      let final = message;
+      try {
+        final = await enriching;
+      } catch {
+        // An enrichment failure only loses the optional field: the original event still goes in.
+      }
+      if (this.failure) {
+        this.settled();
+        return;
+      }
+      try {
+        const { written } = await this.admit(() => this.o.writer.appendEvent(final, ctx.raw));
+        this.finishWhenWritten(ctx, written);
+      } catch (err) {
+        this.settled();
+        this.fail(err);
+      }
+    })();
+  }
+
+  private finishWhenWritten(
+    ctx: EntryContext,
+    written: Promise<StreamEntryRef | RejectionRef>,
+  ): void {
     void written.then(
       (ref) => {
         this.settled();
@@ -558,9 +618,7 @@ export class Ingress {
 
   private settled(): void {
     this.outputs--;
-    const wake = this.wake;
-    this.wake = null;
-    wake?.();
+    for (const wake of this.wake.splice(0)) wake();
     this.idle();
   }
 
@@ -621,7 +679,7 @@ export class Ingress {
     this.waiters.clear();
     this.rejectionKeys.clear();
     for (const w of pending) w.reject(error);
-    this.wake?.();
+    for (const wake of this.wake.splice(0)) wake();
     this.call(() => this.o.onFatal(error), true);
   }
 

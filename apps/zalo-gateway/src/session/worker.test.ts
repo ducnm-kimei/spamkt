@@ -179,7 +179,12 @@ function fakeTime() {
   return { deps, scheduler, advance };
 }
 
-type Options = { store?: FakeStore; open?: () => Promise<WorkerStore>; shutdownTimeoutMs?: number };
+type Options = {
+  store?: FakeStore;
+  open?: () => Promise<WorkerStore>;
+  shutdownTimeoutMs?: number;
+  stickers?: NonNullable<ZcaApi['getStickersDetail']>;
+};
 function setup(o: Options = {}) {
   const time = fakeTime();
   /** `stuck`: the supervisor stops reading IPC; `breakWall`: the next wall-clock read throws. */
@@ -195,6 +200,8 @@ function setup(o: Options = {}) {
     listener,
     getOwnId: vi.fn<ZcaApi['getOwnId']>(() => LOGIN_UID),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
+    getStickersDetail:
+      o.stickers ?? vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => []),
   };
   let qr: ((e: QrEvent) => unknown) | undefined;
   const client: ZcaClient = {
@@ -339,6 +346,46 @@ describe('session worker start', () => {
     await until(() => store.input().length === 2);
     // The tail polls the group in real time (pollMs 250): acked once read and terminal.
     await vi.waitFor(() => expect(store.of('raw').every((e) => store.acked.has(e.id))).toBe(true));
+  });
+
+  it('resolves a sticker image URL into the stored event; a lookup failure still stores it', async () => {
+    const STICKER_URL = 'https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=21458&size=130';
+    const stickers = vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => [
+      { stickerWebpUrl: null, stickerUrl: STICKER_URL },
+    ]);
+    const s = setup({ stickers });
+    await s.connect();
+    const sticker = (msgId: string, id = 21458) => ({
+      type: 0,
+      threadId: CUSTOMER,
+      isSelf: false,
+      data: {
+        msgId,
+        cliMsgId: `c${msgId}`,
+        uidFrom: CUSTOMER,
+        msgType: 'chat.sticker',
+        ts: String(START),
+        content: { id, catId: 10302, type: 7 },
+      },
+    });
+    s.listener.emit('message', sticker('5501'));
+    await until(() => s.store.input().length === 1);
+    const first = JSON.parse(s.store.input()[0]!.fields.payload!) as Record<string, unknown>;
+    expect(first.attachment).toEqual({
+      href: STICKER_URL,
+      thumb: null,
+      description: null,
+      params: '{"id":21458,"catId":10302,"type":7}',
+    });
+    expect(stickers).toHaveBeenCalledWith(21458);
+    expect(s.store.of('raw')[0]!.fields.payload).not.toContain('zadn.vn'); // raw stays untouched
+
+    stickers.mockRejectedValueOnce(new Error(COOKIE));
+    s.listener.emit('message', sticker('5502', 21459));
+    await until(() => s.store.input().length === 2);
+    const second = JSON.parse(s.store.input()[1]!.fields.payload!) as Record<string, unknown>;
+    expect(second.attachment).toMatchObject({ href: null });
+    expect(s.codes).toContain('sticker_skipped');
   });
 
   it('confirms the connection only once the catch-up batch is durable', async () => {

@@ -4,7 +4,8 @@
 // • Hosts: suffixes observed in the spike (REPORT.md item 2: `*.zdn.vn`, `*.dlmd.me`) and in the
 //   S2-20 owner acceptance (B5: `share.file` from `*.dlfl.vn`), default port only; https, no
 //   credentials, no IP literal or localhost come from mediaRefSchema (and no IP literal ends in an
-//   allowlisted suffix). Conservative: only hosts seen serving real attachments are added.
+//   allowlisted suffix). Conservative: only hosts seen serving real attachments are added
+//   (`*.zadn.vn` serves sticker images resolved by the gateway, ported from workshopman-crm S14-14).
 //   Connection-level address vetting is supplied by the API fetcher, outside this shared reader.
 // • Redirects are refused, not followed (`redirect: 'manual'`, any 3xx or `redirected` fails):
 //   nothing observed redirects, and refusing leaves no second URL to validate.
@@ -27,7 +28,12 @@ import {
   type MediaDownloadOptions,
 } from './messaging.ts';
 
-export const ZALO_CDN_HOST_SUFFIXES: readonly string[] = ['zdn.vn', 'dlmd.me', 'dlfl.vn'];
+export const ZALO_CDN_HOST_SUFFIXES: readonly string[] = [
+  'zdn.vn',
+  'dlmd.me',
+  'dlfl.vn',
+  'zadn.vn',
+];
 /** A 21.9 MB video downloaded in the spike; 50 MiB at a slow 1 MB/s still fits. */
 export const DEFAULT_MEDIA_TIMEOUT_MS = 60_000;
 

@@ -1651,3 +1651,140 @@ describe('delivery flag', () => {
     expect(event).toMatchObject({ direction: 'outbound', delivery: 'live' });
   });
 });
+
+// Sticker image enrichment (ported from workshopman-crm S14-14): raw first, async lookup off the
+// pump, then the enriched event; a failed lookup still appends the original event.
+describe('async message enrichment', () => {
+  const stickerRaw = (msgId: string): RawZcaMessage => ({
+    ...raw(msgId),
+    data: {
+      ...raw(msgId).data,
+      msgType: 'chat.sticker',
+      content: { id: 21458, catId: 10302, type: 7 },
+    },
+  });
+  const payloadOf = (t: ReturnType<typeof setup>, msgId: string) =>
+    t.redis.entries
+      .filter((e) => e.fields.kind === 'event')
+      .map((e) => JSON.parse(e.fields.payload ?? '{}') as InboundMessage)
+      .find((e) => e.externalEventId === msgId)!;
+
+  it('keeps the raw untouched, does not block later messages, and barriers wait for it', async () => {
+    const gate = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const t = setup({
+      ingress: {
+        enrichMessage: (message) => {
+          if (message.msgType !== 'chat.sticker') return undefined;
+          seen.push(message.externalEventId);
+          return gate.promise.then(() => ({
+            ...message,
+            attachment: { ...message.attachment!, href: 'https://zalo-api.zadn.vn/s.png' },
+          }));
+        },
+      },
+    });
+    const sticker = track(t.ingress.message(stickerRaw('8001')));
+    await settle();
+    expect(t.redis.log).toEqual(['raw:message']); // raw durable before the lookup starts
+    expect(seen).toEqual(['8001']);
+    const text = track(t.ingress.message(raw('8002')));
+    await settle();
+    expect(t.redis.log).toEqual(['raw:message', 'raw:message', 'event:8002']);
+    expect(text.status).toBe('resolved');
+    const drain = track(t.ingress.drain());
+    await settle();
+    expect(drain.status).toBe('pending'); // the barrier covers the enriched event
+    gate.resolve();
+    await settle();
+    expect(t.redis.log).toEqual(['raw:message', 'raw:message', 'event:8002', 'event:8001']);
+    expect(sticker.status).toBe('resolved');
+    expect(drain.status).toBe('resolved');
+    expect(payloadOf(t, '8001').attachment).toEqual({
+      href: 'https://zalo-api.zadn.vn/s.png',
+      thumb: null,
+      description: null,
+      params: '{"id":21458,"catId":10302,"type":7}',
+    });
+    const storedRaw = t.redis.entries[0]!.fields.payload!;
+    expect(storedRaw).not.toContain('zadn.vn');
+  });
+
+  it('appends the original event when the enrichment rejects', async () => {
+    const t = setup({
+      ingress: {
+        enrichMessage: (message) =>
+          message.msgType === 'chat.sticker'
+            ? Promise.reject(new Error('lookup failed'))
+            : undefined,
+      },
+    });
+    await t.ingress.message(stickerRaw('8101'));
+    expect(t.redis.log).toEqual(['raw:message', 'event:8101']);
+    expect(t.outcomes()).toEqual(['event']);
+    expect(payloadOf(t, '8101').attachment).toEqual({
+      href: null,
+      thumb: null,
+      description: null,
+      params: '{"id":21458,"catId":10302,"type":7}',
+    });
+    expect(t.fatal).toEqual([]);
+  });
+
+  it('counts deferred enrichments against the command capacity', async () => {
+    const gate = Promise.withResolvers<void>();
+    const t = setup({
+      ingress: {
+        outputWindow: 1,
+        maxCommands: 1,
+        enrichMessage: (message) =>
+          message.msgType === 'chat.sticker' ? gate.promise.then(() => message) : undefined,
+      },
+    });
+    const first = track(t.ingress.message(stickerRaw('8301')));
+    await settle();
+    expect(t.redis.log).toEqual(['raw:message']);
+    const second = track(t.ingress.message(stickerRaw('8302')));
+    await settle();
+    expect(t.redis.log).toEqual(['raw:message', 'raw:message']);
+    const over = track(t.ingress.message(stickerRaw('8303')));
+    await settle();
+    expect(over.status).toBe('rejected');
+    expect((over.error as IngressError).code).toBe('ingest_overloaded');
+    expect([first.status, second.status]).toEqual(['rejected', 'rejected']);
+    gate.resolve();
+    await settle();
+    expect(t.redis.log).toEqual(['raw:message', 'raw:message']);
+  });
+
+  it('wakes every waiter when several enriched outputs share a full window', async () => {
+    const gates = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
+    let next = 0;
+    const t = setup({
+      ingress: {
+        outputWindow: 1,
+        enrichMessage: (message) =>
+          message.msgType === 'chat.sticker'
+            ? gates[next++]!.promise.then(() => message)
+            : undefined,
+      },
+    });
+    const ids = ['8201', '8202', '8203'];
+    const running = ids.map((id) => track(t.ingress.message(stickerRaw(id))));
+    await settle();
+    expect(t.redis.log).toEqual(['raw:message', 'raw:message', 'raw:message']);
+    for (const gate of gates) {
+      gate.resolve();
+      await settle(50);
+    }
+    await vi.waitFor(() => expect(running.every((r) => r.status === 'resolved')).toBe(true));
+    expect(t.redis.log.filter((line) => line.startsWith('event:')).sort()).toEqual(
+      ids.map((id) => `event:${id}`).sort(),
+    );
+    expect(t.fatal).toEqual([]);
+  });
+});
