@@ -1066,7 +1066,7 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 | US-BKG-01 danh mục dịch vụ | `services`, `branch_services` | `booking-settings.md` |
 | US-BKG-02 phòng/giường, giờ mở cửa | `resources`, `branch_opening_hours`, `branch_closures`, `branch_booking_settings` | `booking-settings.md` |
 | US-BKG-03 người làm làm được dịch vụ nào | `branch_performers`, `staff_skills` | `booking-settings.md` |
-| US-BKG-04 khung giờ còn trống | tính lúc đọc từ các bảng cấu hình + `appointments`, `appointment_holds` (mô hình chiếm chỗ) | `appointments.md`, `booking-public.md` |
+| US-BKG-04 khung giờ còn trống | tính lúc đọc từ các bảng cấu hình + `appointments`, `appointment_holds` (mô hình chiếm chỗ), `tenants.settings` `booking.startMode` (S18, dự kiến) | `appointments.md`, `booking-public.md` |
 | US-BKG-05 gửi link từ hội thoại | `booking_links`, `tenants.settings` `booking.publicEnabled` | `inbox.md` |
 | US-BKG-06 khách mở link | `booking_links`, `tenants.settings` `booking.consentTextVersion` | `booking-public.md` |
 | US-BKG-07 giữ chỗ, gửi yêu cầu | `appointment_holds`, `appointments` (`contact_*`, `consent_*`, `idempotency_key`, unique mỗi token một lịch mở) | `booking-public.md` |
@@ -1101,6 +1101,7 @@ Ingest S2-09 phải đặt `source_url=NULL`, tạo dòng `failed` kèm `error_c
 | US-BKG-19 nhắc lịch 24h/2h | `appointment_reminders` (15), `appointments` (14), `tenants.settings` (mẫu/cờ nhắc; dùng quyền settings hiện có) | `booking-settings.md`, `appointments.md` (kết quả nhắc) |
 | US-BKG-20 Đã nhận | `appointments.performer_ack_at`, `appointments.performer_ack_by` (15) | `my-day.md`, `appointments.md`, `dashboard.md` |
 | US-BKG-21 lịch bị ảnh hưởng | truy vấn `shifts`, `time_off_requests`, `branch_booking_settings.use_shifts` (15) + `appointments` (14); quyết định 41, không bảng trạng thái | `appointments.md` (Cần xử lý), `dashboard.md` |
+| US-BKG-22 trùng lịch | `tenants.settings` `booking.overlapPolicy`, audit `appointment.overlap_override` (S18, dự kiến) | `booking-settings.md`, `appointments.md` |
 
 ### Truy vết story S6 (US-CMP-01…16) → bảng / endpoint / wireframe
 
@@ -1108,7 +1109,8 @@ Endpoint và tên job là dự kiến cho S6-05…; số mục trong ngoặc là
 
 | Story | Bảng (mục) | Endpoint / job | Wireframe |
 | --- | --- | --- | --- |
-| US-CMP-01 segment động | `segments` (16), `customers`, `customer_tags`, `customer_assignees` (9), `appointments` (14) | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
+| US-CMP-01 segment động | `segments` (16), `customers`, `customer_tags`, `customer_assignees` (9), `appointments` (14); S18: v2 include/exclude `includeCustomerIds`/`excludeCustomerIds` (dự kiến) | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
+| US-CMP-31 khách chọn tay | `segments.filter` v2 `includeCustomerIds`/`excludeCustomerIds` (16), `campaigns.filter_snapshot` (S18, dự kiến) | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
 | US-CMP-02 danh sách và chi tiết | `campaigns`, `campaign_status_history`, `campaign_recipients` (16), `channel_accounts` (8) | `GET /api/campaigns`, `GET /api/campaigns/:id` | Danh sách, Chi tiết; `app-shell.md` (mục Campaign chăm sóc) |
 | US-CMP-03 tạo broadcast | `campaigns`, `segments`, `booking_links.campaign_id` (16), `channel_accounts` (8), `plans.features` (3) | `POST /api/campaigns`, `PATCH /api/campaigns/:id`, `POST /api/campaigns/:id/submit` | Tạo campaign |
 | US-CMP-04 duyệt | `campaigns.filter_snapshot`, `rules_snapshot`, `approved_by`, `rejection_reason`, `campaign_status_history` (16); quyết định 45 | `POST /api/campaigns/:id/approve`, `/:id/reject` | Chi tiết, máy trạng thái (16) |
@@ -1460,6 +1462,8 @@ Unique `(tenant_id, token_digest)`; index `(tenant_id, customer_id, branch_id, p
 - `booking.publicEnabled`: bool, mặc định **false** khi thiếu khóa (Q-44 (a)); chỉ Chủ sở hữu hoặc `booking.settings` phạm vi `all` bật/tắt; audit `tenant.settings_changed`. Chỉ chặn link `booking`; link xác nhận đề xuất vẫn dùng được khi tắt (US-BKG-06).
 - `booking.messageTemplates`: object bốn khóa `received`, `confirmed`, `proposed`, `rejected` (đã nhận yêu cầu, xác nhận, đề xuất, từ chối), mỗi mẫu ≤ 1000 ký tự; biến cho phép `{ten_khach}`, `{dich_vu}`, `{gio_hen}`, `{co_so}`, `{link}`, `{ly_do}` (biến khác bị từ chối); thiếu khóa = mẫu mặc định của nền tảng (Q-41 (1a)). Mẫu không chứa SĐT.
 - `booking.consentTextVersion`: nhãn phiên bản văn bản ô đồng ý của trang công khai, khớp `^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$` như `clinical.consentTextVersion` (Q-42 (4)); nhãn, không phải nội dung; thiếu/sai = chưa cấu hình, trang công khai không nhận yêu cầu.
+- `booking.startMode`: `step` hoặc `exact`, thiếu = `step`; PATCH `/api/tenant/booking` cần phạm vi `all`, audit `tenant.settings_changed` (`settingKeys` có `booking_start_mode`); chỉ ghi mã khóa, không ghi giá trị (S18, dự kiến).
+- `booking.overlapPolicy`: `block` hoặc `staff_override`, thiếu = `block`; trang công khai luôn chống trùng; PATCH `/api/tenant/booking` cần phạm vi `all`, audit `tenant.settings_changed` (`settingKeys` có `booking_overlap_policy`); chỉ ghi mã khóa, không ghi giá trị (S18, dự kiến).
 
 ### Mô hình chiếm chỗ (quyết định 36)
 
@@ -1709,7 +1713,7 @@ Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: S
 | `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)` |
 | `branch_id` | uuid null | | FK `(tenant_id, branch_id)` → `branches (tenant_id, id)`; **null = toàn spa** (cần `campaign.create` `all`) |
 | `name` | text not null | = | CHECK `char_length(name) BETWEEN 1 AND 120` |
-| `filter` | jsonb not null | = | bộ lọc theo schema zod có phiên bản (chỉ id/mã/khoảng ngày, không văn bản tự do, không SĐT); CHECK `jsonb_typeof(filter) = 'object'` và `octet_length(filter::text) <= 8192` |
+| `filter` | jsonb not null | = | bộ lọc theo schema zod có phiên bản (chỉ id/mã/khoảng ngày, không văn bản tự do, không SĐT); CHECK `jsonb_typeof(filter) = 'object'` và `octet_length(filter::text) <= 8192`; S18-06 (dự kiến, chưa có migration): v2 thêm `includeCustomerIds`/`excludeCustomerIds`, CHECK nâng 8192 → 32768 |
 | `filter_version` | smallint not null | = | CHECK `>= 1`; phiên bản schema của `filter` |
 | `status` | text not null default 'active' | = | CHECK `IN ('active','archived')` |
 | `archived_at` | timestamptz null | = | CHECK `(status = 'archived') = (archived_at IS NOT NULL)` |
@@ -1732,7 +1736,7 @@ Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: S
 | `template` | text null | = | CHECK `(kind = 'broadcast') = (template IS NOT NULL)`, `char_length(template) BETWEEN 1 AND 1000`; biến `{ten_khach}`, `{co_so}`, `{link_dat_lich}` (theo đề xuất (a) của Q-56); không log/audit nội dung |
 | `trigger` | jsonb null | = | zod `campaignTriggerSchema` phân biệt theo `type` (bảng dưới); CHECK `(kind = 'broadcast') = (trigger IS NULL)`; khi khác null phải là object, `octet_length(trigger::text) <= 4096` |
 | `steps` | jsonb null | = | mảng `{delayDays: integer 0..60, template: string 1..1000}`; CHECK `(kind = 'broadcast') = (steps IS NULL)`; khi khác null: mảng dài 1..5, `octet_length(steps::text) <= 16384`; `drip` ≥ 2 bước; `event`/`reactivation` đúng 1 bước với `delayDays = 0`; không log/audit nội dung mẫu |
-| `filter_snapshot` | jsonb null | = | bản chụp `segments.filter` lúc duyệt/lên lịch (quyết định 45); CHECK object và `octet_length(filter_snapshot::text) <= 8192` khi khác null |
+| `filter_snapshot` | jsonb null | = | bản chụp `segments.filter` lúc duyệt/lên lịch (quyết định 45); CHECK object và `octet_length(filter_snapshot::text) <= 8192` khi khác null; S18-06 (dự kiến, chưa có migration): v2 thêm `includeCustomerIds`/`excludeCustomerIds`, CHECK nâng 8192 → 32768 |
 | `filter_version` | smallint null | = | phiên bản của `filter_snapshot`; CHECK `(filter_snapshot IS NULL) = (filter_version IS NULL)` |
 | `rules_snapshot` | jsonb null | = | bản chụp `tenants.settings.campaign` lúc duyệt; CHECK object khi khác null |
 | `starts_at` | timestamptz null | = | broadcast: giờ bắt đầu ở tương lai và trong khung gửi (service, 422 `OUTSIDE_SEND_WINDOW`); campaign liên tục: gửi duyệt ghi mốc tạm để thỏa CHECK, duyệt lần đầu thay bằng giờ kích hoạt, duyệt lại giữ giờ bắt đầu đã duyệt; CHECK `starts_at IS NOT NULL OR status IN ('draft','cancelled')` |

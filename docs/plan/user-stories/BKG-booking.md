@@ -56,7 +56,9 @@ Quy ước chung:
 **Là** khách hoặc nhân viên đặt lịch, **tôi muốn** chỉ thấy khung giờ còn làm được, **để** không đặt trùng.
 
 **Tiêu chí nghiệm thu**
-- [ ] Khung giờ bắt đầu theo bước 15 phút trong giờ mở cửa; khung hợp lệ khi `[bắt đầu, bắt đầu + thời lượng + dọn phòng)` nằm trọn trong một khoảng mở cửa, không phải ngày đóng cửa, cách hiện tại ≥ đặt trước tối thiểu và ≤ đặt trước tối đa.
+- [ ] Khung giờ bắt đầu gợi ý theo bước của cơ sở (mặc định 15 phút); khi `startMode = exact` chấp nhận mọi phút nguyên, vẫn qua mọi luật giờ mở/ca/người làm/tài nguyên. Khung hợp lệ khi `[bắt đầu, bắt đầu + thời lượng + dọn phòng)` nằm trọn trong một khoảng mở cửa, không phải ngày đóng cửa, cách hiện tại ≥ đặt trước tối thiểu và ≤ đặt trước tối đa.
+- [ ] API danh sách slot không liệt kê toàn bộ phút ở chế độ `exact` (vẫn gợi ý theo bước); server kiểm lưới bước trước khi tính khả dụng ở giữ chỗ, tạo lịch và xác nhận đề xuất giờ, mốc lệch lưới ở chế độ `step` trả 422 `START_NOT_ON_STEP`.
+- [ ] Ở chế độ `step`, mọi đường từ giao diện (công khai và nhân viên) từ chối mốc lệch lưới bước; ở chế độ `exact`, mọi phút tròn trong giờ mở cửa vẫn qua đúng các luật hiện có.
 - [ ] Còn ít nhất một tài nguyên đúng loại rảnh trong cả khoảng (nếu dịch vụ cần tài nguyên), và ít nhất một người làm có kỹ năng rảnh (hoặc đúng người khách chọn, nếu có).
 - [ ] "Bận" gồm: lịch `pending`, `proposed` (trong 24 giờ giữ giờ đề xuất, Q-43), `confirmed`, `checked_in`, `in_progress`, và giữ chỗ 15 phút còn hạn. Không tính `rejected`, `cancelled`, `no_show`, `completed` đã qua. Lịch `pending` chiếm khung tới khi có quyết định, không tự hết hạn (Q-43 (1)).
 - [ ] Trước S5: không trừ ca làm/nghỉ, mọi người làm có kỹ năng coi như có mặt trong giờ mở cửa (**Q-44 (a)**, chốt 14/11); S5 cắm thêm nguồn "ca làm − nghỉ" vào cùng hàm mà không đổi giao diện hàm.
@@ -287,6 +289,19 @@ Quy ước chung:
 - [ ] Không có đường tự hủy hay tự gửi tin cho khách vì ca đổi.
 
 **Ưu tiên:** Must · **Ước lượng:** M
+
+## US-BKG-22: Chính sách trùng lịch của spa
+
+**Là** Chủ sở hữu, **tôi muốn** chọn chính sách chống trùng lịch cho spa (mặc định chặn, hoặc cho phép nhân viên xác nhận đặt trùng khi cần), **để** xử lý ngoại lệ mà không mất lớp bảo vệ chống trùng mặc định.
+
+**Tiêu chí nghiệm thu**
+- [ ] Mặc định `booking.overlapPolicy = block`: không ai được đặt trùng cùng người làm hoặc vượt sức chứa tài nguyên; đổi sang `staff_override` cần quyền hiện có với phạm vi `all`, giao diện cảnh báo trước khi bật, ghi audit `tenant.settings_changed` với `settingKeys` có `booking_overlap_policy`.
+- [ ] Khi policy là `staff_override`, nhân viên có quyền và phạm vi hiện có (`appointment.create` khi tạo lịch; `appointment.approve` hoặc `appointment.update` khi sửa/duyệt/xác nhận đề xuất giờ) được đặt trùng cùng người làm hoặc vượt sức chứa tài nguyên sau hộp thoại xác nhận và mã lý do cố định; thiếu mã hoặc mã lạ → 400.
+- [ ] Trang công khai luôn chống trùng, không có tham số override.
+- [ ] Override chỉ bỏ hai bộ lọc trùng cùng người làm và vượt sức chứa tài nguyên; không nới giờ mở cửa, ngày đóng cửa, lead time, ca làm, kỹ năng/`requiresDoctor`.
+- [ ] Lịch đã override mang nhãn "Đặt trùng" trong lịch và chi tiết lịch; audit `appointment.overlap_override` ghi cùng transaction với thao tác lịch, chỉ gồm id lịch bị trùng và mã lý do (không tên/SĐT khách, không danh sách).
+
+**Ghi chú:** Q-84 còn Mở, mặc định (b); task S18-02. **Ưu tiên:** Should · **Ước lượng:** M
 
 ## Ngoài phạm vi S4
 

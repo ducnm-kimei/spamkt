@@ -147,9 +147,38 @@ export function isStartAllowed(
 
 **Nơi xử lý:** (a) S18-03 cùng S18-04/-05; (b) S18-06 cùng S18-07; (c) S18-06; (d) S18-02.
 
+## 6. Bản đồ file theo task
+
+Đường dẫn đầy đủ trong repo; `✱` là file tạo mới. Số dòng là trạng thái `dev` ngày 15/12/2026, S18-0x phải `git grep` lại trước khi sửa.
+
+| Task | Sửa | Tạo mới (✱) | Test |
+| --- | --- | --- | --- |
+| S18-02 | `packages/shared/src/booking-templates.ts:128-165`; `packages/shared/src/booking-availability.ts:183-205`; `apps/api/src/modules/booking/availability.repository.ts:95`; `apps/api/src/modules/booking/tenant-booking.service.ts:17-55`; `apps/api/src/modules/booking/appointment-write.repository.ts:86-92`; `apps/api/src/modules/booking/appointment-write.service.ts:84`; `apps/api/src/modules/booking/appointment-proposal-confirm.repository.ts:63`; `apps/web/components/appointments/appointment-form.tsx`; `apps/web/components/settings/booking/booking-settings-page.tsx`; `apps/web/messages/vi.json` | ✱ `apps/web/components/settings/booking/overlap-policy-card.tsx` | `packages/shared/src/booking-availability.test.ts`; `apps/api/test/booking/tenant-booking-http.test.ts` |
+| S18-03 | `packages/shared/src/booking-templates.ts`; `packages/shared/src/booking-availability.ts:229-253` (thêm `isStartAllowed`); `apps/api/src/modules/booking/availability.service.ts:27-73`; `apps/api/src/modules/booking/hold.service.ts:116`, `apps/api/src/modules/booking/hold.service.ts:251`, `apps/api/src/modules/booking/hold.service.ts:344`; `apps/api/src/modules/booking/appointment-write.repository.ts:89`; `apps/api/src/modules/booking/appointment-proposal-confirm.repository.ts:63`; `apps/api/src/modules/booking/public/public-booking.service.ts:143`; `apps/api/src/modules/portal/public/portal-public.service.ts:214`; `apps/api/src/modules/booking/tenant-booking.service.ts` | ✱ `apps/web/components/settings/booking/start-mode-card.tsx` | `packages/shared/src/booking-availability.test.ts`; `apps/api/test/booking/hold.test.ts` |
+| S18-04 | `apps/web/components/public-booking/time-step.tsx`; `apps/web/lib/public-booking/api.ts`; `apps/web/lib/public-booking/model.ts`; `apps/web/messages/vi.json` | — | `apps/web/test/public-booking-*.test.ts(x)` |
+| S18-05 | `apps/web/components/appointments/appointment-form.tsx:77-153`; `apps/web/components/appointments/decision-dialogs.tsx` | — | `apps/web/test/appointment-form*.test.ts(x)` |
+| S18-06 | `packages/shared/src/segment-filter.ts:12-13`; `packages/shared/src/segment-filter.ts:98-176`; `packages/shared/src/segment-sql.ts`; `apps/api/src/modules/campaign/segment.controller.ts:41-69`; `apps/api/src/modules/campaign/segment.service.ts`; `apps/api/src/modules/campaign/segment.repository.ts`; `apps/api/src/modules/campaign/segment-preview.service.ts:49-53`; `apps/api/src/modules/campaign/segment-preview.repository.ts`; `apps/api/src/modules/campaign/campaign-eligibility.repository.ts`; `apps/api/src/modules/campaign/campaign-eligibility.service.ts`; `apps/api/src/modules/campaign/campaign-daily.repository.ts:125`; `apps/api/src/modules/campaign/campaign-daily.scan.ts:75`; `apps/api/src/db/schema/index.ts:4734`; `apps/api/src/db/schema/index.ts:4897-4898` | ✱ `apps/api/db/migrations/<next>_s18_segment_filter_v2.sql`; thêm mục vào `apps/api/db/migrations/meta/_journal.json` (sau migration cao nhất trên `dev`) | `packages/shared/src/segment-filter.test.ts`; `apps/api/test/campaign/segments-http.test.ts`; `apps/api/test/campaign/segment-preview.test.ts`; test-sql `apps/api/test/db/segments-campaigns.test.sql` cho CHECK 32768 |
+| S18-07 | `apps/web/components/campaign/segment-editor.tsx`; `apps/web/components/campaign/segment-filter-fields.tsx`; `apps/web/components/campaign/segment-preview.tsx`; `apps/web/components/campaign/wizard-step-audience.tsx`; `apps/web/lib/campaign/segment-draft.ts`; `apps/web/lib/campaign/segment-queries.ts`; `apps/api/src/modules/customer/customer.controller.ts` (endpoint batch-names; hiện chưa có) | ✱ `apps/web/components/campaign/customer-pick-section.tsx` | `apps/web/test/segment-*.test.ts(x)` |
+| S18-08 | `apps/web/components/settings/booking/skills-panel.tsx:69`, `apps/web/components/settings/booking/skills-panel.tsx:163-226` | ✱ `apps/web/components/settings/booking/skills-filter.tsx` (tùy chọn) | `apps/web/test/settings-booking-skills.test.tsx` |
+| S18-09 | `apps/web/components/settings/booking/booking-settings-page.tsx:75-119`; `apps/web/components/settings/booking/setup-step.tsx`; `apps/web/components/settings/booking/setup-checklist.tsx:12-16` | — | `apps/web/test/settings-booking-checklist.test.tsx` |
+| S18-10 | `apps/web/components/dashboard/dashboard-page.tsx:46-79`; `apps/web/lib/dashboard/model.ts`; `apps/web/lib/dashboard/queries.ts`; chỉ đọc: `apps/api/src/modules/dashboard/dashboard-cards.ts:32-46`, `apps/api/src/modules/booking/appointments.controller.ts:109-130` | ✱ `apps/web/components/dashboard/next-appointments-card.tsx`; ✱ `apps/web/components/dashboard/priority-list.tsx` | `apps/web/test/dashboard-*.test.ts(x)` |
+| S18-11 | `apps/web/components/appointments/schedule-views.tsx:110-165`; `apps/web/components/shifts/schedule-grid.tsx:84-260`; `apps/web/components/shifts/schedule-page.tsx`; `apps/web/components/shifts/schedule-list.tsx` | — | `apps/web/test/shifts-schedule-page.test.tsx` |
+| S18-12 | `docs/design/README.md` | — | Playwright/E2E public booking + campaign |
+
+## 7. Đối chiếu tham chiếu (cho leader)
+
+| Chỗ sai | Đúng | Ghi chú |
+| --- | --- | --- |
+| `docs/plan/tasks/S18.md` S18-01/-02 dẫn US-BKG-18 (= "Tự duyệt", `docs/plan/user-stories/BKG-booking.md:241`) | US-BKG-22 (+ US-BKG-04) | US-BKG-18 là tự duyệt; US-BKG-22 là chính sách trùng lịch, US-BKG-04 thêm `startMode`/`exact` |
+| S18-06 dẫn US-CMP-05 (= "Khung giờ gửi", `docs/plan/user-stories/CMP-campaign.md:70`) | US-CMP-01 + US-CMP-31 | US-CMP-05 là khung giờ gửi; segment v2 thuộc US-CMP-01 và US-CMP-31 |
+| `preventOverlap` | `overlapPolicy` | Enum `block` / `staff_override`, mặc định `block` (D7) |
+| `docs/plan/tasks/S18.md` link `../design/hallmark-proposal/…` không được track | Artifact ở checkout chủ dự án, ảnh đính vào PR | Không copy/link vào repo (D8) |
+| S18-01 trạng thái | "xong phần tài liệu, chờ chủ dự án duyệt wireframe" | Chưa có phê duyệt của chủ dự án |
+
+Lane không sửa `docs/plan/tasks/S18.md`; leader áp dụng bảng này.
+
 ## 8. Việc chờ chủ dự án
 
 - Q-84, Q-85, Q-86 trong `docs/plan/open-questions.md` vẫn **Mở**; tài liệu này chỉ ghi mặc định an toàn. Đổi mặc định sau khi S18-02/-03/-06 đã bắt đầu = làm lại phạm vi phần đó.
 - Duyệt wireframe dashboard, lịch tuần, skills grid và booking accordion (S18-01, làm cùng chủ dự án).
 - Xác nhận tên enum `overlapPolicy` (thay `preventOverlap` trong task) và mã story `US-BKG-22`, `US-CMP-31`.
-- §6 (bản đồ file) và §7 (đối chiếu tham chiếu) do PR S18-01b bổ sung.

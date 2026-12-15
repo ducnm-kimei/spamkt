@@ -23,6 +23,7 @@ Quy ước chung:
 - [ ] Khách đã gộp (`merged_into_id` khác null) không bao giờ có trong kết quả; khách gộp được tính theo hồ sơ giữ lại.
 - [ ] Sửa segment đang được campaign `scheduled`/`running` dùng → 409 `SEGMENT_IN_USE` (campaign giữ bản chụp bộ lọc lúc duyệt). Lưu trữ thay vì xóa khi đã từng được dùng.
 - [ ] Audit `segment.changed` (id, hành động, mã trường bộ lọc đổi; không giá trị).
+- [ ] S18: bộ lọc v2 có danh sách khách thêm/loại (`includeCustomerIds`/`excludeCustomerIds`), xem US-CMP-31.
 
 **Ghi chú:** `campaign.create` ≥ `branch`. **Ưu tiên:** Must · **Ước lượng:** L
 
@@ -395,6 +396,20 @@ Quy ước S7 (thêm vào quy ước chung ở đầu file, không thay):
 
 **Ghi chú:** task S15-08; ADR 0003.
 **Ưu tiên:** Should · **Ước lượng:** S
+
+## US-CMP-31: Chọn tay khách thêm/loại trong segment
+
+**Là** Quản lý, **tôi muốn** thêm hoặc loại thủ công một số khách khỏi segment, **để** chọn đúng nhóm khách cho campaign mà không phải dựng bộ lọc phức tạp.
+
+**Tiêu chí nghiệm thu**
+- [ ] Bộ lọc v2 có `includeCustomerIds` và `excludeCustomerIds`: mỗi danh sách là mảng uuid ≤ 200 id, không trùng trong một danh sách, không giao nhau giữa hai danh sách; filter v1 vẫn đọc và chạy như cũ.
+- [ ] Danh sách khách thêm tay không bao giờ bỏ qua quy tắc bảo vệ: khách đã gộp, `zalo_sync`, opt-out, tần suất, khung giờ, vừa chat tay trong 24h và hạn mức khách chưa kết bạn vẫn bị kiểm/loại như mọi khách khác.
+- [ ] Mọi id được kiểm thuộc tenant và trong phạm vi `customer.view` của người ghi; sai tenant, ngoài phạm vi hoặc id đã gộp → 404.
+- [ ] Snapshot campaign chép cả hai danh sách lúc duyệt (`filter_version = 2`); sửa segment sau khi duyệt không đổi campaign đã duyệt.
+- [ ] Bộ lọc rỗng + danh sách thêm khác rỗng nghĩa là chỉ những khách được liệt kê (không rơi về cả tenant); hai danh sách đều rỗng cho kết quả như v1.
+- [ ] Xem trước trả số tổng, số khách thêm được, số khách bị loại và số còn lại; chip khách chọn tay hiển thị tên, SĐT luôn che theo quyền.
+
+**Ghi chú:** Q-86 còn Mở, mặc định (a); task S18-06, S18-07. **Ưu tiên:** Should · **Ước lượng:** M
 
 ## Ngoài phạm vi S7
 
