@@ -31,6 +31,7 @@ import {
   findCustomerDetail,
   findPhonesForReveal,
   listCustomers,
+  lookupCustomers,
   type CustomerSearch,
 } from './customer-read.repository.js';
 
@@ -307,6 +308,35 @@ export class CustomerService {
       detailIn(tx, await permissionsOf(tx, actor.userId), actor.userId, id),
     );
     return maskedDetail(row);
+  }
+
+  /** S18-07a: names and masked phones of up to 200 ids in customer.view, in request order. */
+  async lookup(actor: Actor, rawBody: unknown): Promise<shared.CustomerLookup> {
+    const parsed = shared.customerLookupBodySchema.safeParse(rawBody);
+    if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
+    const { ids } = parsed.data;
+    const rows = await withTenant(actor.tenantId, async (tx) =>
+      lookupCustomers(
+        tx,
+        customerAccessOf(await permissionsOf(tx, actor.userId), actor.userId),
+        ids,
+      ),
+    );
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return shared.customerLookupSchema.parse({
+      items: ids.flatMap((id) => {
+        const r = byId.get(id);
+        return r === undefined
+          ? []
+          : [
+              {
+                id,
+                name: nameOf(r.fullName ?? r.displayName, false),
+                phone: r.phone === null ? null : shared.maskPhone(r.phone),
+              },
+            ];
+      }),
+    });
   }
 
   /** Full numbers for customer.phone.full within customer.view; one audit row (same transaction,

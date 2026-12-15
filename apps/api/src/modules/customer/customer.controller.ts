@@ -84,6 +84,24 @@ export class CustomerListDto implements shared.CustomerList {
   @ApiProperty({ type: [CustomerListItemDto], maxItems: 50 }) items!: CustomerListItemDto[];
   @ApiProperty({ type: String, nullable: true }) nextCursor!: string | null;
 }
+export class CustomerLookupBodyDto {
+  @ApiProperty({ type: [String], format: 'uuid', minItems: 1, maxItems: 200, uniqueItems: true })
+  ids!: string[];
+}
+export class CustomerLookupItemDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty({ type: String, nullable: true }) name!: string | null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    pattern: '^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$',
+    description: 'Always masked, including for customer.phone.full holders.',
+  })
+  phone!: string | null;
+}
+export class CustomerLookupDto {
+  @ApiProperty({ type: [CustomerLookupItemDto], maxItems: 200 }) items!: CustomerLookupItemDto[];
+}
 type Detail = shared.CustomerDetail;
 const UUID = { format: 'uuid' } as const;
 const MASKED = {
@@ -321,6 +339,9 @@ export const CUSTOMER_MODELS = {
   CustomerSaleAssigneeDto,
   CustomerListItemDto,
   CustomerListDto,
+  CustomerLookupBodyDto,
+  CustomerLookupItemDto,
+  CustomerLookupDto,
   CustomerAssigneeDto,
   CustomerDetailTagDto,
   CustomerZaloIdentityDto,
@@ -429,6 +450,25 @@ export class CustomerController {
     @Param('id') id: string,
   ): Promise<shared.CustomerExportStatus> {
     return guarded(this.customers.exportStatus(actorOf(req), exportIdParam(id)));
+  }
+
+  @Post('lookup')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'lookupCustomers',
+    description:
+      "Names and masked phones of up to 200 customer ids in the caller's customer.view scope. Unknown, merged, out-of-scope or other-tenant ids are omitted without error.",
+  })
+  @ApiBody({ type: CustomerLookupBodyDto })
+  @ApiOkResponse({ type: CustomerLookupDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
+  async lookup(@Req() req: Request): Promise<shared.CustomerLookup> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.customers.lookup(actorOf(req), req.body as unknown));
   }
 
   @Get()

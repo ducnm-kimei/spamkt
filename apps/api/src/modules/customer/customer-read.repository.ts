@@ -259,3 +259,26 @@ export async function findPhonesForReveal(tx: Tx, access: scope.CustomerAccess, 
     WHERE i.customer_id = ${found.id} AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 20`,
   );
 }
+
+/** S18-07a: names and raw phones of up to 200 ids inside customer.view; unknown, merged or
+ * out-of-scope ids are simply absent (the service reorders and masks). */
+export async function lookupCustomers(
+  tx: Tx,
+  access: scope.CustomerAccess,
+  ids: readonly string[],
+) {
+  return list<{
+    id: string;
+    fullName: string | null;
+    displayName: string | null;
+    phone: string | null;
+  }>(
+    tx,
+    sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
+      (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
+        AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone
+    FROM customers
+    WHERE customers.id = ANY(${sql.param([...ids])}::uuid[]) AND ${scope.notMerged}
+      AND ${scope.customerScopeWhere(access)}`,
+  );
+}

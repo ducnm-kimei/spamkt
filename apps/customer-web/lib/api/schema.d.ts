@@ -2054,6 +2054,19 @@ export interface components {
       /** @enum {string} */
       tier: 'new' | 'loyal' | 'vip';
     };
+    CustomerLookupBodyDto: {
+      ids: string[];
+    };
+    CustomerLookupDto: {
+      items: components['schemas']['CustomerLookupItemDto'][];
+    };
+    CustomerLookupItemDto: {
+      /** Format: uuid */
+      id: string;
+      name: string | null;
+      /** @description Always masked, including for customer.phone.full holders. */
+      phone: string | null;
+    };
     CustomerNoteTimelineItemDto: {
       /** Format: date-time */
       at: string;
