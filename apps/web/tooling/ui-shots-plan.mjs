@@ -1,4 +1,5 @@
 import {
+  BOOKING_EXACT_FIXTURE_TOKEN,
   BOOKING_FIXTURE_TOKEN,
   BOOKING_PROPOSAL_FIXTURE_TOKEN,
   INBOX_FIXTURE_CONVERSATION_ID,
@@ -129,6 +130,18 @@ export const routes = Object.freeze(
       fixture: 'booking',
       steps: [],
       note: 'dữ liệu giả',
+    },
+    {
+      id: 'dat-lich-gio-chinh-xac',
+      productPath: `/dat-lich/${BOOKING_EXACT_FIXTURE_TOKEN}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'booking',
+      steps: [
+        { side: 'product', selector: 'input[type="radio"]' },
+        { side: 'product', role: 'button', name: '^Tiếp tục' },
+      ],
+      note: 'không có trong demo; dữ liệu giả',
     },
     {
       id: 'inbox-data',

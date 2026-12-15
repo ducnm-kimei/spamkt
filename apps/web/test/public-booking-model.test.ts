@@ -3,6 +3,8 @@ import { ApiError } from '../lib/api/client';
 import {
   formatCountdown,
   inDateRange,
+  isClockTime,
+  localToIso,
   messageKeyFor,
   remainingSeconds,
   serverSkewMs,
@@ -47,8 +49,26 @@ it.each([
 });
 
 it.each([
+  ['2026-11-19', '09:15', '2026-11-19T02:15:00.000Z'],
+  ['2026-11-19', '09:20', '2026-11-19T02:20:00.000Z'],
+  ['2026-11-19', '00:00', '2026-11-18T17:00:00.000Z'],
+  ['2026-11-19', '23:59', '2026-11-19T16:59:00.000Z'],
+])('converts local %s %s to a UTC instant', (day, time, expected) => {
+  expect(localToIso(day, time)).toBe(expected);
+});
+
+it.each(['09:15', '00:00', '23:59'])('accepts clock time %s', (time) => {
+  expect(isClockTime(time)).toBe(true);
+});
+
+it.each(['', '24:00', '9:15', '09:60', '09:15:30'])('rejects clock time %s', (time) => {
+  expect(isClockTime(time)).toBe(false);
+});
+
+it.each([
   ['RATE_LIMITED', 'rateLimited'],
   ['SLOT_TAKEN', 'slotTaken'],
+  ['START_NOT_ON_STEP', 'startNotAllowed'],
   ['HOLD_EXPIRED', 'holdExpired'],
   ['INVALID_PHONE', 'invalidPhone'],
   ['CONSENT_TEXT_CHANGED', 'consentChanged'],

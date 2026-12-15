@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,7 +8,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { ApiError } from '@/lib/api/client';
 import { fetchSlots, holdSlot, type BookingHold, type BookingView } from '@/lib/public-booking/api';
-import { formatTime, inDateRange, messageKeyFor } from '@/lib/public-booking/model';
+import {
+  formatTime,
+  inDateRange,
+  isClockTime,
+  localToIso,
+  messageKeyFor,
+} from '@/lib/public-booking/model';
 
 export type TimeSelection = { date: string; performer: string };
 
@@ -36,7 +42,9 @@ export function TimeStep({
   const client = useQueryClient();
   const holding = useRef(false);
   const [pending, setPending] = useState(false);
+  const [time, setTime] = useState('');
   const [failure, setFailure] = useState<{ error: unknown; startsAt: string }>();
+  const hintId = useId();
   const { date, performer } = selection;
   const { minDate, maxDate } = view.booking;
   const validDate = inDateRange(date, minDate, maxDate);
@@ -71,6 +79,9 @@ export function TimeStep({
       } else if (key === 'slotTaken') {
         toast({ kind: 'error', title: t('slotTaken') });
         await client.invalidateQueries({ queryKey, exact: true });
+      } else if (key === 'startNotAllowed') {
+        setFailure({ error: cause, startsAt });
+        await client.invalidateQueries({ queryKey, exact: true });
       } else {
         setFailure({ error: cause, startsAt });
       }
@@ -83,6 +94,11 @@ export function TimeStep({
   function change(value: TimeSelection) {
     setFailure(undefined);
     onChange(value);
+  }
+
+  function submitTime(event: FormEvent) {
+    event.preventDefault();
+    if (isClockTime(time)) void selectSlot(localToIso(date, time));
   }
 
   return (
@@ -142,6 +158,33 @@ export function TimeStep({
       {validDate && slots.isSuccess ? (
         <div className="grid gap-2">
           <p className="text-sm text-ink-muted">{t('onlyAvailable')}</p>
+          {slots.data.exactStartAllowed ? (
+            <>
+              <form
+                className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end"
+                onSubmit={submitTime}
+              >
+                <label className="grid min-w-0 gap-1 text-sm font-medium">
+                  {t('exactTime')}
+                  <Input
+                    type="time"
+                    step={60}
+                    required
+                    value={time}
+                    aria-describedby={hintId}
+                    disabled={pending}
+                    onChange={(event) => setTime(event.target.value)}
+                  />
+                </label>
+                <Button type="submit" className="h-11" disabled={pending || !isClockTime(time)}>
+                  {t('exactSubmit')}
+                </Button>
+              </form>
+              <p id={hintId} className="text-sm text-ink-muted">
+                {t('exactHint')}
+              </p>
+            </>
+          ) : null}
           {slots.data.slots.length === 0 ? (
             <p role="status">{t('noSlots')}</p>
           ) : (
