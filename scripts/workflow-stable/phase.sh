@@ -146,13 +146,10 @@ run_claude() {
 # One OpenCode run. $1 follow-up text (empty = first attempt), $2 label. The model follows the Claude tier model.py picks for
 # this phase (complexity, risk, fix round), mapped by models.json "opencode" (owner 09/12/2026: sonnet -> DeepSeek Flash,
 # opus -> GLM 5.3 on the owner's OpenCode Go login); COOK2_OC_MODEL (+ COOK2_OC_PROVIDER) overrides it (owner only).
-# The provider's key is read from the owner's OpenCode login (auth.json, outside the repo) or env file into this process
-# only and handed to the sandboxed run (opencode.sh) in a variable, never on a command line.
-oc_auth_key() { # $1 provider -> its API key from the owner's OpenCode login (type "api" only; an OAuth login is not a key)
-  python3 -I -c 'import json,sys
-try: e = json.load(open(sys.argv[1])).get(sys.argv[2]) or {}
-except (OSError, ValueError): e = {}
-print(e.get("key") or "" if e.get("type") == "api" else "")' "${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json}" "$1"
+# The provider's key is read from the owner's OpenCode login (auth.json or the OpenCode 2 credential store, outside the repo)
+# or env file into this process only and handed to the sandboxed run (opencode.sh) in a variable, never on a command line.
+oc_auth_key() { # $1 provider -> its API key from the owner's OpenCode login (type "api"/"key" only; an OAuth login is not a key)
+  python3 -I "$COOK2_HELPERS/oc-credential.py" key "$1" "${COOK2_OC_AUTH:-$HOME/.local/share/opencode/auth.json}" 2>/dev/null
 }
 run_opencode() {
   local started text m e b t cx fix model provider sid ocs envf out tokens

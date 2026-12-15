@@ -226,3 +226,48 @@ class WrapperBoundary(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=2)
+
+    def test_responses_route_is_proxied_without_chat_stream_options(self):
+        import importlib.util
+        import io
+        import json
+        import threading
+        from types import SimpleNamespace
+        from urllib.request import Request, urlopen
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('go_proxy_responses', Path(__file__).with_name('go-reserve-proxy.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        model = {'limit': {'context': 1000000, 'output': 100000},
+                 'cost': {'text': {'input': {'price': 1}, 'output': {'price': 2}}},
+                 'go': {'monthly_usage': {'go': 100}}}
+        class Response(io.BytesIO):
+            status = 200
+            headers = {'Content-Type': 'text/event-stream'}
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory)/'quota.json'
+            upstream = SimpleNamespace(key='not-a-real-key', budget=Budget(ledger), model=lambda name: model,
+                get=lambda path: {'usage': {'weekly': {'status': 'ok', 'percent': 30,
+                                                       'resetsAt': '2026-12-21T00:00:00Z'}}})
+            server = module.Proxy(upstream)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                payload = (b'event: response.completed\n'
+                           b'data: {"type":"response.completed","response":{"usage":{"opencode":{"list_cost":0.1}}}}\n\n')
+                with patch.object(module, 'urlopen', return_value=Response(payload)) as inference:
+                    request = Request('http://127.0.0.1:%s/%s/responses' % (server.server_port, server.secret),
+                        data=json.dumps({'model': 'deepseek-v4.1-flash', 'input': [], 'stream': True}).encode())
+                    with urlopen(request, timeout=2) as response:
+                        self.assertEqual(response.read(), payload)
+                    forwarded = inference.call_args.args[0]
+                    self.assertEqual(forwarded.full_url, module.API + '/openai/v1/responses')
+                    body = json.loads(forwarded.data)
+                    self.assertNotIn('stream_options', body)
+                state = json.loads(ledger.read_text())
+                self.assertAlmostEqual(state['spent'], .2)
+                self.assertEqual(state['pending'], {})
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)

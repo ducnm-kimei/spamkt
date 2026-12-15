@@ -82,7 +82,7 @@ if [ "${1:-}" = --check ]; then
     xingchi)
       if [ -r "$envf" ] && grep -qE '^(export )?THIRDPARTY_API_KEY=.+' "$envf"; then echo "ok      API key in $envf"; else echo "MISSING THIRDPARTY_API_KEY in $envf"; ok=0; fi ;;
     *)
-      if python3 -I -c 'import json,sys; e=json.load(open(sys.argv[1])).get(sys.argv[2]) or {}; sys.exit(0 if e.get("type")=="api" and e.get("key") else 1)' "$auth" "$cp" 2>/dev/null; then echo "ok      $cp login in $auth"
+      if [ -n "$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/oc-credential.py" key "$cp" "$auth" 2>/dev/null)" ]; then echo "ok      $cp login in $auth or the OpenCode 2 credential store"
       else echo "MISSING $cp login in $auth (opencode auth login)"; ok=0; fi ;;
   esac
   for f in "${COOK2_OC_HOLD_DIR:-$HOME/.cache/workflow-stable/oc-hold}"/*; do
@@ -182,7 +182,27 @@ clean_env() {
       __oc_key="go-reserve-local"
     fi
     [ "$provider" != opencode-go ] || __oc_base=",\"baseURL\":\"$go_reserve_url\""
-    export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"$__oc_key\"$__oc_base}}}}"
+    if [ "${oc_major:-2}" = 1 ]; then
+      export OPENCODE_CONFIG_CONTENT="{\"provider\":{\"$__oc_p\":{\"options\":{\"apiKey\":\"$__oc_key\"$__oc_base}}}}"
+    else
+      # OpenCode 2.x: keep the title/summary agent on the same provider/model so it never calls the default small model
+      # (which bypasses the go-reserve proxy); the main model still uses /chat/completions through the same baseURL.
+      local __oc_cfg
+      __oc_cfg=$(python3 -I - "$__oc_p" "$__oc_key" "$go_reserve_url" "$model" <<'PY'
+import json, sys
+provider, key, base, model = sys.argv[1:5]
+opts = {"apiKey": key}
+if base:
+    opts["baseURL"] = base
+cfg = {
+    "provider": {provider: {"settings": {"transport": "http"}, "options": opts}},
+    "agents": {"title": {"model": {"providerID": provider, "model": model}}},
+}
+print(json.dumps(cfg, separators=(",", ":")))
+PY
+) || __oc_cfg=""
+      export OPENCODE_CONFIG_CONTENT="$__oc_cfg"
+    fi
   fi
   return 0
 }

@@ -106,7 +106,7 @@ oc_start_unlocked() { # $1 prompt, $2 explicit native session id to resume (opti
     [[ "$native_sid" =~ ^ses_[A-Za-z0-9]{6,64}$ ]] || { log "opencode: invalid explicit native SID"; return 2; }
     native_args=(--session "$native_sid")
   fi
-  local prompt=$1 envf prov model rprov rmodel fprov fmodel pprov pmodel cfg d route mp="$SRC/scripts/workflow-stable/model.py"
+  local prompt=$1 envf prov model rprov rmodel fprov fmodel pprov pmodel cfg d route oc_bin oc_major run_flags=() where_flags=() mp="$SRC/scripts/workflow-stable/model.py"
   envf=${COOK2_OC_ENV:-$HOME/.codex-acc2/env}
   # an owner override: the environment, else the one the runner recorded (.cook2/<T>/oc-model: model, provider)
   local om=${COOK2_OC_MODEL:-$(sed -n 1p ".cook2/$TARGET/oc-model" 2>/dev/null)} op=${COOK2_OC_PROVIDER:-$(sed -n 2p ".cook2/$TARGET/oc-model" 2>/dev/null)}
@@ -139,10 +139,20 @@ if os.environ.get("COOK2_OC_READONLY") == "1":
 print(json.dumps(c))
 PY
   ) || { log "opencode: cannot build the orchestrator config"; return 1; }
+  # OpenCode 1.x and 2.x run differently: 1.x uses --pure and --dir <worktree>; 2.x has neither and uses --standalone so the
+  # turn gets a private server inheriting this environment instead of the owner's shared service. Read the version once.
+  oc_bin=${COOK2_OC_BIN:-opencode}
+  oc_major=$("$oc_bin" --version 2>/dev/null | grep -oE '^[0-9]+' | head -1)
+  if [ "${oc_major:-2}" = 1 ]; then
+    run_flags=(--pure)
+    where_flags=(--dir "$PWD")
+  else
+    where_flags=(--standalone)
+  fi
   # OpenCode Go's weekly quota prints no JSON error event and keeps the CLI alive; its only trace is its own log line on stderr, which
   # needs --print-logs (1.x, verified on 1.19.6). oc_quota_check reads it, anchored on this run's provider.
   local log_args=()
-  [ "$("${COOK2_OC_BIN:-opencode}" --version 2>/dev/null | grep -oE '^[0-9]+' | head -1)" != 1 ] || log_args=(--print-logs --log-level ERROR)
+  [ "${oc_major:-2}" != 1 ] || log_args=(--print-logs --log-level ERROR)
   printf '%s' "$prompt" > "$d/$SHORT.prompt"
   # Trusted route identity for scoped Jev bootstrap adoption; contains no key/prompt.
   python3 -c 'import json,sys; json.dump({"provider":sys.argv[2],"model":sys.argv[3]},open(sys.argv[1],"w"))' \
@@ -153,8 +163,8 @@ PY
     # COOK2_OC_MODEL is passed on only as the owner's override: phase.sh picks the implementer model by role otherwise
     export OPENCODE_CONFIG_CONTENT="$cfg" COOK2_FULL_OC=1 COOK2_SPRINT="${COOK2_SPRINT:-}"
     unset TYPESAFE_API_KEY TYPESAFE_API_KEY_FILE
-    exec perl -e 'setpgrp(0, 0); exec @ARGV' "${COOK2_OC_BIN:-opencode}" run --pure --format json "${log_args[@]}" --auto -m "$prov/$model" \
-      --agent build --dir "$PWD" --title "cook2-$TARGET" "${native_args[@]}" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
+    exec perl -e 'setpgrp(0, 0); exec @ARGV' "$oc_bin" run ${run_flags[@]+"${run_flags[@]}"} --format json "${log_args[@]}" --auto -m "$prov/$model" \
+      --agent build ${where_flags[@]+"${where_flags[@]}"} --title "cook2-$TARGET" "${native_args[@]}" "$prompt" </dev/null >"$d/$SHORT.jsonl" 2>"$d/$SHORT.err"
   ) &
   echo $! > "$d/$SHORT.pid"
   SESSION=""
