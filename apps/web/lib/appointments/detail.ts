@@ -62,6 +62,7 @@ export function appointmentReasonKey(code: string) {
 
 export type AppointmentErrorKey =
   | 'slotTaken'
+  | 'startNotOnStep'
   | 'versionConflict'
   | 'invalidTransition'
   | 'performerNotQualified'
@@ -74,6 +75,7 @@ export function appointmentErrorKey(error: unknown): AppointmentErrorKey {
   if (error.status === 403) return 'forbidden';
   if (error.status === 404) return 'notFound';
   if (error.code === 'SLOT_TAKEN') return 'slotTaken';
+  if (error.code === 'START_NOT_ON_STEP') return 'startNotOnStep';
   if (error.code === 'VERSION_CONFLICT') return 'versionConflict';
   if (error.code === 'INVALID_TRANSITION') return 'invalidTransition';
   if (error.code === 'PERFORMER_NOT_QUALIFIED') return 'performerNotQualified';
