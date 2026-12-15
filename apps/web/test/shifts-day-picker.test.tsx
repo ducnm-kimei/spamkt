@@ -63,9 +63,9 @@ describe('DayPicker', () => {
 
   it('names each chip with the appointment count and shows the count only when positive', () => {
     show({ counts: new Map<string, number>([['2026-11-18', 2]]) });
-    const wed = screen.getByRole('button', { name: /18\/11: 2 lịch/ });
+    const wed = screen.getByRole('button', { name: /^T4 .*18\/11: 2 lịch/ });
     expect(wed.textContent).toContain('2');
-    const mon = screen.getByRole('button', { name: /16\/11: 0 lịch/ });
+    const mon = screen.getByRole('button', { name: /^T2 .*16\/11: 0 lịch/ });
     expect(mon.textContent).not.toContain('0');
   });
 

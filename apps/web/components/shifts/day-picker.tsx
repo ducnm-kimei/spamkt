@@ -40,13 +40,15 @@ export function DayPicker({
       {days.map((d) => {
         const count = counts.get(d) ?? 0;
         const selected = d === value;
+        const key = weekdayKey(d);
+        const weekday = t(`dayPicker.weekday.${key}`);
         return (
           <button
             key={d}
             type="button"
             aria-pressed={selected}
             aria-current={d === today ? 'date' : undefined}
-            aria-label={t('dayPicker.chip', { day: dayLongLabel(d), count })}
+            aria-label={t('dayPicker.chip', { weekday, day: dayLongLabel(d), count })}
             onClick={() => onChange(d)}
             className={cn(
               'flex min-h-14 min-w-0 flex-col items-center justify-center rounded-control border px-0.5 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-brand',
@@ -56,7 +58,7 @@ export function DayPicker({
             )}
           >
             <span aria-hidden="true" className="text-xs">
-              {t(`dayPicker.weekday.${weekdayKey(d)}`)}
+              {weekday}
             </span>
             <span
               aria-hidden="true"
