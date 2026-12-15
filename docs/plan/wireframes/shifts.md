@@ -1,6 +1,8 @@
 # Wireframe: Lịch làm việc, nghỉ và nhắc lịch
 
-Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Chủ sở hữu, Quản lý, nhân viên (mục theo quyền; own chỉ có ở role tùy chỉnh) · Cập nhật: 2026-11-20
+Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Chủ sở hữu, Quản lý, nhân viên (mục theo quyền; own chỉ có ở role tùy chỉnh) · Cập nhật: 2026-11-20 (S18-11: lưới tuần sticky, bộ chọn ngày + agenda)
+
+**Đề xuất S18-01, chờ chủ dự án duyệt.**
 
 **Chuẩn hình ảnh:** bố cục lưới từ `docs/design/demo/src/pages/Appointments.tsx` (`Shifts`); đầu trang, hộp thoại và trạng thái theo `appointments.md`; khung chung theo `app-shell.md`. Lưới desktop có cột người làm, hàng giờ; ngoài ca màu xám, nghỉ có nhãn, lịch có nền theo trạng thái kèm nhãn chữ. Mobile dùng danh sách theo ngày, không thu nhỏ lưới.
 
@@ -39,18 +41,38 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│ [9] Tuần 10/11–16/11   [<] [>]   [Lặp lại N tuần ▾]   [Sao chép tuần trước]          │
-│ ┌─────────────────┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┐      │
-│ │ Nhân viên       │ T2 10   │ T3 11   │ T4 12   │ T5 13   │ T6 14   │ T7 15   │      │
-│ │ Nguyễn Lan      │ Sáng    │ Sáng    │ Nghỉ    │ Sáng    │ Chiều   │ Sáng    │      │
-│ │ Trần Hà         │ Chiều   │ Chiều   │ Chiều   │ Nghỉ    │ Sáng    │ Chiều   │      │
-│ └─────────────────┴─────────┴─────────┴─────────┴─────────┴─────────┴─────────┘      │
+│ [9] Tuần 10/11–16/11  [<] [>]  [Lặp lại N tuần ▾]  [Sao chép tuần trước]             │
+│ ┌────────────┬─────┬─────┬─────┬─────┬─────┬─────┬─────┐  cuộn ngang trong khung    │
+│ │ Nhân viên  │T2 10│T3 11│T4 12│T5 13│T6 14│T7 15│CN 16│  ← tiêu đề sticky          │
+│ │ Nguyễn Lan │ S·3 │ S·2 │Nghỉ │ S·1 │ Cả  │ S·4 │     │  ← cột nhân viên sticky    │
+│ │ Trần Hà    │ C   │ C   │ Nghỉ│ S   │ S·2 │ Cả  │ Nghỉ│  T7 15 = hôm nay, tô đậm  │
+│ └────────────┴─────┴─────┴─────┴─────┴─────┴─────┴─────┘                             │
 │ [10] Chọn ô để gán mẫu ca; tab Theo người lọc một nhân viên và hiện dòng thời gian.  │
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-9. Tuần có cột theo ngày, dòng theo người; chế độ “Theo người” chọn một người và xếp các đoạn ca theo giờ. “Lặp lại N tuần” giới hạn 12 tuần, bỏ qua ngày đã có ca.
-10. Thao tác gán ca cần `shift.manage` phủ cơ sở. Chỉ người có `shift.view` scope `own` (role tùy chỉnh) bị giới hạn ở hàng/dòng của mình; không thể gán hoặc sửa ca người khác nếu thiếu `shift.manage`.
+9. Lưới tuần có hàng tiêu đề sticky, cột nhân viên sticky bên trái, 7 cột ngày `T2…CN` (hôm nay tô đậm). Ô gọn: `S` sáng, `C` chiều, `Cả ngày`, `Nghỉ`, ô trống = chưa có ca, kèm số lịch (vd `S·3`). Chỉ cuộn ngang bên trong khung bảng khi màn hình dưới `xl`; hàng = người trong phạm vi, scope `own` chỉ thấy hàng của mình. “Theo người” chọn một người và xếp đoạn ca theo giờ. “Lặp lại N tuần” giới hạn 12 tuần, bỏ qua ngày đã có ca.
+10. Thao tác gán ca cần `shift.manage` phủ cơ sở; kéo-thả để đổi người/giờ chỉ trên desktop (mobile có “Dời tới…”). Chỉ người có `shift.view` scope `own` (role tùy chỉnh) bị giới hạn ở hàng/dòng của mình; không thể gán hoặc sửa ca người khác nếu thiếu `shift.manage`. `use_shifts` mặc định tắt; bật/tắt không đổi lịch đã nhận.
+
+### Máy tính bảng và điện thoại (< lg)
+
+```
+┌──────────────────────────────────────┐
+│ Tuần 10/11–16/11        [<] [>]      │
+│ [T2 10][T3 11][T4 12][T5]… (snap)    │
+│ Số lịch: 3 2 0 4 1 2 0               │
+├──────────────────────────────────────┤
+│ Thứ Ba, 11/11                        │
+│ Nguyễn Lan · Sáng 08:00–12:00        │
+│  09:00 Peel · [Đã xác nhận]          │
+│  10:00 Chăm sóc · [Chờ duyệt]        │
+│ Trần Hà · Ngoài ca                   │
+│ Lê Mai · Nghỉ phép                   │
+└──────────────────────────────────────┘
+```
+
+- Bộ chọn ngày dạng chip `[T2 10]…[CN 16]`, cuộn ngang `scroll-snap`, chip đã chọn tô đậm; hai nút tuần `[<] [>]`; hàng đếm lịch theo từng ngày.
+- Agenda dọc cho ngày đang chọn, mỗi nhân viên một khối: tên, ca/giờ, trạng thái ngoài ca/nghỉ, lịch của ngày theo giờ. Không thu nhỏ lưới tuần.
 
 ## Hộp thoại gán ca, mẫu ca và nghỉ
 
@@ -114,23 +136,23 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 ## Mobile 390 px (≤ 40 cột)
 
 ```
-+--------------------------------------+
-| Lịch làm việc |
-| Ngày · Tuần · Người |
-| 15/11 · [Xếp ca] |
-| Lan · Ca sáng |
-| 09:00 Peel · Xác nhận |
-| 10:00 Chăm sóc · Chờ |
-| Hà · Ngoài ca |
-| Mai · Nghỉ phép |
-| Cần xử lý · 2 |
-| Đổi người · Dời giờ |
-| Đề xuất giờ khác |
-| Chat · Khách · Lịch · Thêm |
-+--------------------------------------+
+┌──────────────────────────────────────┐
+│ Lịch làm việc                        │
+│ Ngày · Tuần · Người                  │
+│ [<] [T2 10] [T3 11] … [CN 16] [>]    │
+│ Số lịch: 3 2 0 4 1 2 0               │
+│ Thứ Ba, 11/11            [Xếp ca]    │
+│ Nguyễn Lan · Sáng 08–12              │
+│  09:00 Peel · [Đã xác nhận]          │
+│ Trần Hà · Ngoài ca                   │
+│ Lê Mai · Nghỉ phép                   │
+│ Cần xử lý · 2                        │
+│ [Đổi người] [Dời giờ] [Đề xuất]      │
+│ Chat · Khách · Lịch · Thêm           │
+└──────────────────────────────────────┘
 ```
 
-Trên điện thoại, lưới thành danh sách theo giờ/người; chọn ngày, xem ca, nghỉ và lịch theo trạng thái. Hộp thoại thành bottom sheet, hành động có nhãn và vùng chạm tối thiểu 44 px. Người có scope `own` chỉ thấy mình; `branch` thấy ca cả cơ sở được cấp. Mục “Cần xử lý” chỉ hiện với người có quyền phù hợp.
+Bộ chọn ngày dạng chip cuộn ngang (`scroll-snap`, chip đã chọn tô đậm) + mũi tên tuần; agenda dọc cho ngày đang chọn, mỗi khối một nhân viên (tên, ca/giờ, ngoài ca/nghỉ, lịch của ngày theo giờ), không có lưới cuộn ngang ở điện thoại. “Xếp ca” mở bottom sheet có “Dời tới…” (US-SHF-08) thay kéo-thả. Trạng thái giữ nguyên: "Chưa có ca trong ngày này.", nhãn "Nghỉ phép", "Ngoài ca", thông báo `SHIFT_OVERLAP`/`PERFORMER_OFF_SHIFT` không đổi. Hộp thoại thành bottom sheet, hành động có nhãn và vùng chạm tối thiểu 44 px. Người có scope `own` chỉ thấy mình; `branch` thấy ca cả cơ sở được cấp. Mục “Cần xử lý” chỉ hiện với người có quyền phù hợp.
 
 ## Trạng thái rỗng, tải, lỗi
 

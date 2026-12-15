@@ -2,6 +2,8 @@
 
 Brief: §8, §9, §10 · Story: US-SHF-10, US-SHF-11, US-BKG-21, US-CMP-23 · Vai trò: mọi nhân viên, thẻ theo quyền và phạm vi server · Cập nhật: 2026-11-26
 
+**Đề xuất S18-01, chờ chủ dự án duyệt.**
+
 **Chuẩn hình ảnh:** đầu trang và thẻ theo `appointments.md`; tham khảo bố cục `docs/design/demo/src/pages/Dashboard.tsx` (`Dashboard`, `Reports`) với thẻ/số liệu theo Q-29 (a), Q-30 (a), S7 thêm Q-65 (1a). Khung chung theo `app-shell.md`.
 
 **Route:** Tổng quan `/`; Báo cáo `/bao-cao`. Bấm thẻ mở màn hình liên quan với bộ lọc ngày/cơ sở/phạm vi đã chọn. Thẻ không có quyền **không hiện**, không thay bằng số 0.
@@ -42,6 +44,27 @@ Brief: §8, §9, §10 · Story: US-SHF-10, US-SHF-11, US-BKG-21, US-CMP-23 · Va
 8. “Lịch chưa nhận trước 2 giờ” chỉ gồm lịch `confirmed` của người dùng hiện tại, được gán nhưng chưa xác nhận `performer_ack_at`; bấm mở danh sách đã lọc, không tạo push mới.
 9. “Cần xử lý” theo US-BKG-21 gồm lịch `pending`, `confirmed`, `checked_in` ngoài ca/trong nghỉ đã duyệt tại cơ sở `use_shifts = true`. Chỉ người có `appointment.approve` phủ cơ sở thấy; mở danh sách với hành động đổi người làm, dời giờ, đề xuất giờ khác. Không có nút hủy, không tự sửa lịch.
 
+### Ưu tiên xử lý và Lịch tiếp theo (S18-10)
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│ [14] Tin cần trả lời 4 · Lịch hôm nay 12 · Chờ duyệt 2 · Khách mới 3               │
+├──────────────────────────────────────────┬───────────────────────────────────────────┤
+│ Ưu tiên xử lý                            │ Lịch tiếp theo                            │
+│ [15] Chờ duyệt       · 2 · [Mở chờ duyệt]│ 09:00 · Chị Ngọc · Chăm sóc da · Lan      │
+│ [16] Lịch chưa nhận  · 2 · [Mở danh sách]│        [Đã xác nhận]                      │
+│ [17] Cần xử lý       · 2 · [Mở lịch hẹn] │ 09:30 · Chị Mai · Peel da · Hà            │
+│                                          │        [Đang làm]                         │
+│                                          │ 10:00 · Chị An · Chăm sóc da · Chưa gán   │
+│                                          │        [Chờ duyệt]                        │
+│                                          │ [Xem tất cả lịch hôm nay]                 │
+└──────────────────────────────────────────┴───────────────────────────────────────────┘
+```
+
+14. Hàng metric gọn lấy đúng các thẻ/số dashboard hiện có (không thêm số mới). Hai panel đặt cạnh nhau trên PC.
+15. **Ưu tiên xử lý** chỉ dựng từ dữ liệu dashboard đã trả (`GET /dashboard` các thẻ + thông báo tồn kho), thứ tự cố định, chỉ dòng count > 0, tối đa 5 dòng, không bịa số. Mỗi dòng tự ẩn nếu thiếu quyền của nó (dòng duyệt/chờ duyệt cần cả `appointment.view` + `appointment.approve`); không còn dòng nào thì ẩn panel.
+16. **Lịch tiếp theo**: lịch hôm nay trạng thái `confirmed`/`checked_in`/`in_progress`, sắp theo giờ bắt đầu, qua `GET /appointments` hiện có (cần `appointment.view`, server lọc phạm vi); tên/SĐT theo DTO đã che và phạm vi người xem; không thêm endpoint/trường mới; thiếu `appointment.view` thì ẩn panel (không hiện số 0 giả). Bấm dòng mở chi tiết; ngoài phạm vi → 404.
+
 ## Báo cáo (PC)
 
 ```
@@ -77,43 +100,46 @@ S7 thêm đúng ô “Lịch từ campaign” vào Tổng quan và Báo cáo (US
 
 ```
 +--------------------------------------+
-| Tổng quan · T7, 15/11 |
-| Tin cần trả lời · 4 |
-| [Mở hộp chat] |
-| Lịch hôm nay · 12 |
-| [Mở lịch hẹn] |
-| Chờ duyệt · 2 |
-| [Mở chờ duyệt] |
-| Lịch chưa nhận · 2 |
-| Cần xử lý · 2 |
-| [Mở danh sách] |
-| Lịch từ campaign · 3 phát sinh |
-| Đã hoàn thành · 2 |
-| Chat · Khách · Lịch · Thêm |
+| Tổng quan · T7, 15/11                |
+| Tin cần trả lời 4 │ Lịch hôm nay 12  |
+| Chờ duyệt 2       │ Khách mới 3      |
+| Ưu tiên xử lý                        |
+| Chờ duyệt · 2        [Mở chờ duyệt]  |
+| Lịch chưa nhận · 2   [Mở danh sách]  |
+| Cần xử lý · 2        [Mở lịch hẹn]   |
+| Lịch tiếp theo                       |
+| 09:00 Ngọc · Chăm sóc da · Lan       |
+| 09:30 Mai · Peel da · Hà             |
+| 10:00 An · Chăm sóc da · Chưa gán    |
+| [Xem tất cả lịch hôm nay]            |
+| Lịch từ campaign · 3 phát sinh       |
+| Chat · Khách · Lịch · Thêm           |
 +--------------------------------------+
 ```
 
-Thẻ xếp một cột, bấm mở màn hình lọc sẵn. Thẻ không có quyền không render. Báo cáo dùng bộ chọn ngày/cơ sở/người làm dạng sheet, kết quả thành các thẻ gọn; không có biểu đồ cần cuộn ngang.
+Thẻ metric xếp 2 thẻ mỗi hàng; Ưu tiên xử lý hiện tối đa 3 dòng, Lịch tiếp theo tối đa 3 dòng (bấm mở hộp thoại/sheet). Thẻ không có quyền không render. Báo cáo dùng bộ chọn ngày/cơ sở/người làm dạng sheet, kết quả thành các thẻ gọn; không có biểu đồ cần cuộn ngang.
 
 ## Trạng thái rỗng, tải, lỗi
 
-- Tải: skeleton chỉ cho những thẻ được phép; không nháy các thẻ ẩn.
-- Tổng quan không có việc cần làm: “Bạn đã hoàn thành các việc hôm nay.”; báo cáo không có dữ liệu: “Không có dữ liệu trong khoảng ngày này.”
-- Lỗi API: “Không tải được dữ liệu.” và “Thử lại”; giữ bộ lọc.
-- Mất quyền giữa chừng: 403 nếu thiếu quyền chức năng; 404 khi đối tượng hoặc cơ sở ngoài phạm vi. Bộ đếm và thẻ được tải lại theo quyền hiện tại.
+- Tải: skeleton chỉ cho những thẻ được phép; không nháy các thẻ ẩn. Mỗi panel có skeleton riêng.
+- Tổng quan không có việc cần làm: “Bạn đã hoàn thành các việc hôm nay.”; Ưu tiên xử lý rỗng cùng câu đó. Lịch tiếp theo rỗng: “Hôm nay chưa có lịch.”; báo cáo không có dữ liệu: “Không có dữ liệu trong khoảng ngày này.”
+- Lỗi API: “Không tải được dữ liệu.” và “Thử lại”; giữ bộ lọc. Lỗi riêng Lịch tiếp theo: “Không tải được lịch tiếp theo. [Thử lại]” không chặn metric hay panel khác.
+- Mất quyền giữa chừng: 403 nếu thiếu quyền chức năng; 404 khi đối tượng hoặc cơ sở ngoài phạm vi; 403/404 ẩn panel đó. Bộ đếm và thẻ được tải lại theo quyền hiện tại.
 
 ## Biến thể theo quyền
 
 | Quyền | Thẻ / dữ liệu hiển thị |
 | --- | --- |
 | `chat.view` | Tin cần trả lời trong phạm vi hội thoại |
-| `appointment.view` | Lịch hôm nay trong phạm vi lịch hẹn |
-| `appointment.approve` | Lịch chờ duyệt và lịch cần xử lý trong phạm vi cơ sở |
+| `appointment.view` | Lịch hôm nay trong phạm vi lịch hẹn; panel Lịch tiếp theo |
+| `appointment.approve` | Lịch chờ duyệt, lịch cần xử lý, dòng duyệt trong Ưu tiên xử lý (cần thêm `appointment.view`) |
 | `shift.manage` | Nghỉ chờ duyệt trong phạm vi cơ sở |
 | `customer.view` | Số khách mới, không tên |
 | `channel.view` | Cảnh báo kết nối ở cơ sở được xem |
 | `report.view` | `/bao-cao` và số liệu đúng scope `own`/`branch`/`all` |
 | `campaign.create` hoặc `campaign.approve` | “Lịch từ campaign” ở Tổng quan/Báo cáo, chỉ campaign trong phạm vi; không quyền thì không render |
+| Panel Ưu tiên xử lý | Chỉ dòng đủ quyền của dữ liệu nền (`GET /dashboard` + thông báo tồn kho); không có dòng nào thì ẩn panel |
+| Panel Lịch tiếp theo | Cần `appointment.view`; thiếu quyền thì ẩn panel, không hiện số 0 giả |
 | Không có quyền cho thẻ | Thẻ không hiện; không hiện số 0 giả |
 
 ## Truy vết story → khối
@@ -122,5 +148,6 @@ Thẻ xếp một cột, bấm mở màn hình lọc sẵn. Thẻ không có quy
 | --- | --- |
 | US-SHF-10 | Báo cáo [10–12] |
 | US-SHF-11 | Tổng quan [1–9] |
+| US-SHF-11 (S18-10) | Ưu tiên xử lý và Lịch tiếp theo [14–17] |
 | US-BKG-21 | “Cần xử lý” [9] |
 | US-CMP-23 | “Lịch từ campaign” ở Tổng quan và Báo cáo [13] |

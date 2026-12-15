@@ -1,6 +1,8 @@
 # Cài đặt: tab "Đặt lịch" (dịch vụ, phòng, giờ mở cửa, kỹ năng, trang công khai, mẫu tin)
 
-Brief: §8, §9 · Story: US-BKG-01, -02, -03, -12, -18 (và US-BKG-06 cho công tắc trang công khai) · Vai trò: Chủ sở hữu (`booking.settings` `all`), Quản lý (`booking.settings` `branch`, Q-40 (1a)) · Cập nhật: 2026-11-14 (Q-40, Q-41, Q-42, Q-44 chốt)
+Brief: §8, §9 · Story: US-BKG-01, -02, -03, -12, -18, -22 (và US-BKG-06 cho công tắc trang công khai) · Vai trò: Chủ sở hữu (`booking.settings` `all`), Quản lý (`booking.settings` `branch`, Q-40 (1a)) · Cập nhật: 2026-11-14 (Q-40, Q-41, Q-42, Q-44 chốt)
+
+**Đề xuất S18-01, chờ chủ dự án duyệt.**
 
 **Chuẩn hình ảnh:** `docs/design/demo/src/pages/Management.tsx` (`Settings`, các tab "Thông tin spa", "Cơ sở", "Kết nối Zalo", "Thông báo", "Giao diện", "Tin mẫu & trường dữ liệu"); khung app `app-shell.md` (route `/cai-dat`, tab); khuôn trang cài đặt `staff.md`. Khung ASCII chỉ vẽ vùng nội dung. **Lấy từ demo:** thanh tab ngang trong Cài đặt, thẻ từng nhóm, bảng có nút "Thêm", biến mẫu tin dạng chip. **Không lấy:** công tắc tự duyệt (US-BKG-18: giao diện không có công tắc ở S4), giá bắt buộc (chỉ "Giá tham khảo", tùy chọn), mọi chỗ sửa không kiểm quyền. Ngoài phạm vi: ca làm, nghỉ (S5), gói liệu trình (Q-35), link đặt lịch chung không token (Q-38). Tên, giá, SĐT dưới đây là dữ liệu giả.
 
@@ -17,7 +19,26 @@ Brief: §8, §9 · Story: US-BKG-01, -02, -03, -12, -18 (và US-BKG-06 cho công
 ```
 
 1. Tab chỉ hiện khi có `booking.settings` (`app-shell.md` thêm dòng cùng cách tab "Kết nối Zalo"); không có quyền thì không có tab, gõ thẳng URL → 404 chung.
-2. Bộ chọn cơ sở lọc các khối 3 đến 6; Quản lý chỉ chọn được cơ sở được phủ. Các khối 2, 7, 8 là của toàn spa (cần `all`).
+2. Bộ chọn cơ sở lọc các khối 3 đến 6; Quản lý chỉ chọn được cơ sở được phủ. Các khối 2, 5b, 7, 8 là của toàn spa (cần `all`).
+
+## Khối 1b: Cài đặt đặt lịch dạng accordion (S18-09)
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ [16] Đã xong 3/5 bước · Còn: Kỹ năng ▸ Mở                                   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ▸ [x] Giờ mở cửa        #booking-setup-hours      Đã xong                   │
+│ ▸ [x] Dịch vụ tại cơ sở  #booking-setup-services   Đã xong                   │
+│ ▸ [x] Phòng/giường/máy   #booking-setup-resources  Đã xong                   │
+│ ▾ [ ] Kỹ năng            #booking-setup-skills     Chưa xong                 │
+│   (nội dung Khối 6)                                                          │
+│ ▸ [ ] Bật đặt lịch       #booking-setup-enable     Chưa xong                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+16. Mỗi lúc chỉ mở một bước; dòng tiêu đề bước là nút (`aria-expanded`/`aria-controls`, Enter/Space). Mỗi bước có dấu hoàn thành riêng; dòng tóm tắt đếm số bước đã xong và nêu bước còn thiếu đầu tiên.
+17. Khi tải trang và `hashchange`, mở và cuộn tới bước khớp hash (`#booking-setup-hours` … `#booking-setup-enable`). Không có hash hoặc hash lạ → mở bước đầu tiên chưa xong; đã xong hết → mở `hours`.
+18. Checklist giữ nguyên mapping: `no_opening_hours` → `hours`, `no_service` → `services`, `no_resource` → `resources`, `no_doctor`/`no_performer` → `skills`; link checklist mở đúng bước accordion.
 
 ## Khối 2: Dịch vụ (toàn spa, US-BKG-01)
 
@@ -89,17 +110,45 @@ Brief: §8, §9 · Story: US-BKG-01, -02, -03, -12, -18 (và US-BKG-06 cho công
 ## Khối 6: Kỹ năng (nhân viên x dịch vụ, US-BKG-03)
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│ Kỹ năng tại Q.1                              Dịch vụ:   Da cơ bản   Peel (bác sỹ)  Triệt lông │
-│ Nhân viên          [11] Bác sỹ                                                               │
-│ Trần Văn Minh      [x]            [x]         [x]          [ ]                               │
-│ Lê Thu Hà          [ ]            [x]         [ ] khóa     [x]                               │
-│ [12] Phạm Văn Nam  (đã khóa tài khoản: không được gợi ý)                                     │
-└──────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Kỹ năng tại Q.1  [22] [Tìm nhân viên hoặc dịch vụ…]                          │
+│ [Trạng thái: Tất cả ▾]  [Bác sỹ ▾]                            12 nhân viên   │
+├─────────────────────────────────────────┬────────────────────────────────────┤
+│ ┌─ Trần Văn Minh [Bác sỹ] ────────────┐ │ ┌─ Lê Thu Hà ──────────────────────┐ │
+│ │ [x] Là bác sỹ ở cơ sở này  ● Đang HĐ│ │ │ [ ] Là bác sỹ ở cơ sở này ○ Tắt │ │
+│ │ 5/12 dịch vụ                         │ │ │ 4/12 dịch vụ                     │ │
+│ │ [x] Chăm sóc da   [x] Peel (bác sỹ)  │ │ │ [x] Chăm sóc da  [ ] Peel khóa   │ │
+│ │ [x] Triệt lông    [ ] Khác           │ │ │ [x] Triệt lông   [ ] Khác        │ │
+│ │                               [Lưu]  │ │ │                            [Lưu] │ │
+│ └──────────────────────────────────────┘ │ └──────────────────────────────────┘ │
+│ ┌─ Phạm Văn Nam (đã khóa) ────────────┐ │ ┌─ ... (lưới 2 cột, mỗi thẻ 1 Lưu)┐ │
+└─────────────────────────────────────────┴────────────────────────────────────┘
 ```
 
-11. Cờ "Bác sỹ" theo cơ sở; dịch vụ "cần bác sỹ" chỉ tick được cho người có cờ này (ô khóa kèm "Chỉ bác sỹ"). Gán người làm không đủ kỹ năng → 422 `PERFORMER_NOT_QUALIFIED`.
+11. Cờ "Bác sỹ" theo cơ sở; dịch vụ "cần bác sỹ" (`requiresDoctor`) bị vô hiệu kèm "Chỉ bác sỹ" khi cờ tắt, chỉ tick được khi cờ bật. Gán người làm không đủ kỹ năng → 422 `PERFORMER_NOT_QUALIFIED`.
 12. Chỉ hiện nhân viên `active` có role ở cơ sở; người bị khóa hoặc gỡ khỏi cơ sở không được gợi ý, lịch tương lai của họ hiện "Người làm không còn khả dụng" cho người duyệt. Audit `staff_skill.changed`.
+22. Lưới 2 cột thẻ nhân viên: tên, badge `[Bác sỹ]`, checkbox "Là bác sỹ ở cơ sở này", công tắc trạng thái, "5/12 dịch vụ", checkbox dịch vụ xếp **2 cột**, nút [Lưu] riêng từng thẻ (dùng bản nháp/lưu sẵn có, không đổi API). Tìm kiếm lọc cả tên nhân viên và tên dịch vụ bên trong thẻ, đánh dấu phần khớp; bộ lọc "Trạng thái" (`Tất cả`/`Chưa có kỹ năng`/`Đang hoạt động`) và "Bác sỹ" lọc phía client trên dữ liệu API trả về.
+
+## Khối 5b: Quy tắc đặt lịch (S18-02/03)
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Giờ đặt                                                                      │
+│ (•) Theo bước (mặc định)                                                     │
+│ ( ) Giờ cụ thể (mọi phút trong giờ mở cửa)                                   │
+│ Gợi ý vẫn theo bước của cơ sở (N phút).                      [Lưu]  Đã lưu   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Trùng lịch                                                                   │
+│ (•) Chặn (mặc định)                                                          │
+│ ( ) Cho nhân viên đặt chồng khi xác nhận                                     │
+│ Khách đặt online luôn bị chặn trùng; giờ mở cửa, ca, kỹ năng vẫn kiểm.       │
+│                                                              [Lưu]  Đã lưu  │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+19. Hai thẻ nằm ngoài 5 bước accordion, chỉ hiện với `booking.settings` phạm vi `all`; Quản lý `branch` không thấy các thẻ này. Mỗi thẻ có [Lưu] riêng và trạng thái đã lưu/đang lưu/lỗi.
+20. Đổi `booking.startMode` (`step`/`exact`) hay `booking.overlapPolicy` (`block`/`staff_override`) ghi audit `tenant.settings_changed` chỉ với mã khoá (`booking_start_mode`, `booking_overlap_policy`), không ghi giá trị. Bật `staff_override` phải qua hộp xác nhận cảnh báo mất tác dụng chống trùng.
+21. Q-84/Q-85 vẫn mở: giao diện hiển thị mặc định an toàn (`step`, `block`) chờ chủ dự án chốt.
 
 ## Khối 7: Công tắc "Cho khách đặt lịch trực tuyến" (toàn spa, Q-44 (a), Q-42 (4))
 
@@ -141,28 +190,36 @@ Brief: §8, §9 · Story: US-BKG-01, -02, -03, -12, -18 (và US-BKG-06 cho công
 │ Cơ sở | Kết nối | [Đặt lịch] | ▸     │
 │ Cơ sở: [ Q.1 - 12 Lê Lợi        ▾ ]  │
 ├──────────────────────────────────────┤
+│ ▾ Đã xong 3/5 bước · Còn: Kỹ năng   │
+│ ▸ #booking-setup-skills  Chưa xong   │
+├──────────────────────────────────────┤
+│ Kỹ năng · 12 nhân viên               │
+│ [Tìm nhân viên/dịch vụ…]             │
+│ [Tất cả ▾] [Bác sỹ ▾]                │
+│ ┌──────────────────────────────────┐ │
+│ │ Trần Văn Minh [Bác sỹ]   ● HĐ    │ │
+│ │ [x] Là bác sỹ ở cơ sở này        │ │
+│ │ 5/12 dịch vụ                     │ │
+│ │ [x] Chăm sóc da [x] Peel khóa    │ │
+│ │ [x] Triệt lông  [ ] Khác         │ │
+│ │                         [Lưu]    │ │
+│ └──────────────────────────────────┘ │
+├──────────────────────────────────────┤
 │ Dịch vụ (12)            [+ Thêm]     │
-│ Chăm sóc da cơ bản                   │
-│  60 phút · dọn 10 · Giường           │
-│  Giá tham khảo 350.000đ    [Sửa]     │
-│ Peel da sinh học · cần bác sỹ        │
-│  45 phút · dọn 15 · Phòng  [Sửa]     │
+│ Chăm sóc da cơ bản 60 p · Giường     │
+│ Giá tham khảo 350.000đ      [Sửa]    │
 ├──────────────────────────────────────┤
-│ Giờ mở cửa              [Sửa]        │
-│ T2-T7 08:00-20:00 · CN đóng          │
-├──────────────────────────────────────┤
-│ Cho khách đặt lịch trực tuyến        │
-│ [ Tắt ]                              │
-│ ! Chưa trừ ca làm của nhân viên.     │
+│ Cho khách đặt lịch trực tuyến [Tắt]  │
 └──────────────────────────────────────┘
 ```
 
-Mỗi nhóm là một thẻ gập; bảng thành thẻ có nhãn cột; ma trận kỹ năng thành danh sách theo nhân viên (mở ra thấy từng dịch vụ); xem trước mẫu tin nằm dưới ô soạn.
+Thẻ gập một cột; lưới kỹ năng thành thẻ 1 cột, tìm kiếm + 2 chip lọc (`Trạng thái`, `Bác sỹ`) trên đầu, bảng thành thẻ có nhãn cột; xem trước mẫu tin nằm dưới ô soạn.
 
 ## Trạng thái rỗng, đang tải, lỗi
 
 - Chưa có dịch vụ: "Chưa có dịch vụ nào. Thêm dịch vụ đầu tiên." Chưa có tài nguyên: "Cơ sở chưa có phòng/giường/máy. Dịch vụ cần tài nguyên sẽ không có khung giờ." Chưa có giờ mở cửa: "Chưa đặt giờ mở cửa: cơ sở không nhận lịch."
-- Đang tải: khung xương. Lỗi tải: "Không tải được cài đặt. [Thử lại]". Lưu xung đột: "Cài đặt vừa được người khác sửa. [Tải lại]".
+- Lưới kỹ năng: đang tải hiện khung xương thẻ; lọc không khớp "Không có nhân viên khớp. [Xóa bộ lọc]"; cơ sở chưa có người "Chưa có nhân viên ở cơ sở này."; lỗi tải "Không tải được danh sách kỹ năng. [Thử lại]".
+- Đang tải: khung xương. Lỗi tải: "Không tải được cài đặt. [Thử lại]". Lưu xung đột: "Cài đặt vừa được người khác sửa. [Tải lại]". Lưu thẻ kỹ năng xung đột theo `version`: giữ bản nháp, hiện thông báo tải lại; 403 khi lưu: "Bạn không có quyền sửa mục này."
 - 409 `RESOURCE_IN_USE`: "Còn N lịch tương lai dùng tài nguyên này." 403: "Bạn không có quyền sửa mục này." (mục ngoài phạm vi chỉ hiện khóa, không có nút).
 
 ## Biến thể theo quyền
@@ -173,3 +230,4 @@ Mỗi nhóm là một thẻ gập; bảng thành thẻ có nhãn cột; ma trậ
 | Quản lý (`booking.settings` `branch`) | có | không thấy khối 2, 7, 8 (danh mục toàn spa chỉ đọc qua form đặt lịch) | chỉ cơ sở mình, bộ chọn cơ sở giới hạn |
 | Sale, KTV, Bác sỹ (không có quyền) | không có tab, URL → 404 | không | không |
 | Custom role có `booking.settings` `all` | có | sửa được | mọi cơ sở; không cấp được quyền hơn mức của chính mình (`permissions.md` §6) |
+| **Khối 5b: Quy tắc đặt lịch** | `booking.settings` `all`: thấy và lưu 2 thẻ | Quản lý `branch` không thấy 2 thẻ | Không có quyền: không thấy |
