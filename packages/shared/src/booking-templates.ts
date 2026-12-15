@@ -4,6 +4,7 @@ import { isWellFormedText } from './auth.ts';
 import { containsPhoneInText } from './phone-in-text.ts';
 import { consentTextVersionSchema } from './customer-clinical.ts';
 import { REMINDER_KINDS, type ReminderKind } from './appointment-reminder-plan.ts';
+import { OVERLAP_POLICIES, type OverlapPolicy } from './booking-availability.ts';
 
 export const BOOKING_TEMPLATE_KEYS = ['received', 'confirmed', 'proposed', 'rejected'] as const;
 export type BookingTemplateKey = (typeof BOOKING_TEMPLATE_KEYS)[number];
@@ -136,10 +137,12 @@ export const tenantBookingPatchSchema = z
       })
       .optional(),
     consentTextVersion: consentTextVersionSchema.nullable().optional(),
+    overlapPolicy: z.enum(OVERLAP_POLICIES).optional(),
   })
   .refine(
     (body) =>
       body.publicEnabled !== undefined ||
+      body.overlapPolicy !== undefined ||
       body.consentTextVersion !== undefined ||
       Object.values(body.messageTemplates ?? {}).some((value) => value !== undefined) ||
       Object.values(body.reminders ?? {}).some((value) => value !== undefined),
@@ -173,5 +176,8 @@ export function effectiveBookingSettings(settings: unknown) {
     messageTemplates,
     reminders,
     consentTextVersion: consent.success ? consent.data : null,
+    overlapPolicy: (booking.overlapPolicy === 'staff_override'
+      ? 'staff_override'
+      : 'block') as OverlapPolicy,
   };
 }

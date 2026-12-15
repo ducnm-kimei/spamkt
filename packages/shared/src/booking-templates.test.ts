@@ -268,4 +268,29 @@ describe('booking templates', () => {
     const body = { reminders: { reminder_2h: false } };
     expect(tenantBookingPatchSchema.parse(body)).toEqual(body);
   });
+  it('defaults overlapPolicy to block and keeps staff_override only when exactly stored', () => {
+    for (const settings of [
+      undefined,
+      {},
+      { booking: { overlapPolicy: 'weird' } },
+      { booking: { overlapPolicy: true } },
+    ]) {
+      expect(effectiveBookingSettings(settings).overlapPolicy).toBe('block');
+    }
+    expect(
+      effectiveBookingSettings({ booking: { overlapPolicy: 'staff_override' } }).overlapPolicy,
+    ).toBe('staff_override');
+  });
+  it('patch schema accepts only the two overlap policies, strictly', () => {
+    for (const overlapPolicy of ['block', 'staff_override'])
+      expect(tenantBookingPatchSchema.parse({ overlapPolicy })).toEqual({ overlapPolicy });
+    for (const body of [
+      { overlapPolicy: 'allow' },
+      { overlapPolicy: true },
+      { overlapPolicy: null },
+      {},
+      { overlapPolicy: 'block', unknown: 1 },
+    ])
+      expect(tenantBookingPatchSchema.safeParse(body).success).toBe(false);
+  });
 });

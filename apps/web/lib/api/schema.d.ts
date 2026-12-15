@@ -4123,6 +4123,7 @@ export interface components {
       performerAckAt: string;
     };
     AppointmentAvailabilityDto: {
+      overlapOverrideAllowed: boolean;
       performers: components['schemas']['AppointmentAvailabilityStaffDto'][];
       /** @enum {string|null} */
       reason:
@@ -4445,6 +4446,8 @@ export interface components {
     BookingPatchDto: {
       consentTextVersion?: string | null;
       messageTemplates?: components['schemas']['TemplatePatchDto'];
+      /** @enum {string} */
+      overlapPolicy?: 'block' | 'staff_override';
       publicEnabled?: boolean;
       reminders?: components['schemas']['ReminderTogglesDto'];
     };
@@ -4494,6 +4497,8 @@ export interface components {
     BookingSettingsDto: {
       consentTextVersion: string | null;
       messageTemplates: components['schemas']['BookingTemplatesDto'];
+      /** @enum {string} */
+      overlapPolicy: 'block' | 'staff_override';
       publicEnabled: boolean;
       reminders: components['schemas']['BookingReminderSettingsDto'];
     };

@@ -5,6 +5,7 @@ import {
   explainNoSlots,
   isHoldActive,
   isPerformerOnShift,
+  overlapConflictIds,
   NO_SLOT_REASONS,
   type AvailabilityInput,
   type NoSlotReason,
@@ -743,5 +744,119 @@ describe('explainNoSlots', () => {
   it('the table covers every reason code', () => {
     const covered = new Set(cases.map(([, , reason]) => reason));
     expect(NO_SLOT_REASONS.filter((reason) => !covered.has(reason))).toEqual([]);
+  });
+});
+
+describe('ignoreOverlap (S18-02a)', () => {
+  const busy = [appt(at(10), at(11, 15))];
+  const bed = {
+    durationMinutes: 60,
+    cleanupMinutes: 15,
+    requiresDoctor: false,
+    resourceKind: 'room',
+  };
+  const roomApp = (id: string) =>
+    appt(at(10), at(11, 15), { id, performerUserId: 'other', resourceId: 'r1' });
+  it('block keeps the performer busy; ignoreOverlap frees them', () => {
+    expect(starts(base({ appointments: busy }))).not.toContain(at(10));
+    const ignored = base({ appointments: busy, ignoreOverlap: true });
+    expect(starts(ignored)).toContain(at(10));
+    expect(evaluateSlot(ignored, at(10))!.freePerformerIds).toContain('p1');
+  });
+  it('excludeAppointmentId alone still frees the slot in block mode', () => {
+    expect(starts(base({ appointments: busy, excludeAppointmentId: 'a1' }))).toContain(at(10));
+  });
+  it('resource capacity: ignoreOverlap ignores appointments', () => {
+    const room = (capacity: number, appointments: ReturnType<typeof roomApp>[]) => ({
+      service: bed,
+      resources: [{ id: 'r1', kind: 'room', capacity }],
+      appointments,
+    });
+    const one = base(room(1, [roomApp('x')]));
+    expect(starts(one)).not.toContain(at(10));
+    const free = evaluateSlot({ ...one, ignoreOverlap: true }, at(10));
+    expect(free?.freeResourceIds).toEqual(['r1']);
+    const half = room(2, [roomApp('x')]);
+    expect(starts(base(half))).toEqual(starts(base({ ...half, ignoreOverlap: true })));
+    const full = room(2, [roomApp('x'), roomApp('y')]);
+    expect(starts(base(full))).not.toContain(at(10));
+    expect(starts(base({ ...full, ignoreOverlap: true }))).toContain(at(10));
+  });
+  it('active holds still block in both modes; expired or released holds do not', () => {
+    for (const ignoreOverlap of [false, true]) {
+      const withHold = (h: ReturnType<typeof hold>) => base({ holds: [h], ignoreOverlap });
+      expect(starts(withHold(hold(NOW + 10 * MIN)))).not.toContain(at(10));
+      expect(starts(withHold(hold(NOW - MIN)))).toContain(at(10));
+      expect(starts(withHold(hold(NOW + 10 * MIN, { releasedAt: NOW })))).toContain(at(10));
+    }
+  });
+  it('still enforces opening hours, closures, shifts and doctor requirement', () => {
+    const over = { appointments: busy, ignoreOverlap: true };
+    expect(evaluateSlot(base(over), at(7))).toBeNull();
+    expect(starts(base({ ...over, closureDates: [DATE] }))).toEqual([]);
+    expect(
+      evaluateSlot(
+        base({ ...over, useShifts: true, branchId: 'b1', shifts: [], timeOff: [] }),
+        at(10),
+      ),
+    ).toBeNull();
+    expect(
+      evaluateSlot(base({ ...over, service: { ...base().service, requiresDoctor: true } }), at(10)),
+    ).toBeNull();
+  });
+  it('an absent, false or undefined flag changes nothing', () => {
+    const plain = computeAvailableSlots(base({ appointments: busy }));
+    for (const ignoreOverlap of [false, undefined])
+      expect(computeAvailableSlots(base({ appointments: busy, ignoreOverlap }))).toEqual(plain);
+  });
+});
+
+describe('overlapConflictIds (S18-02a)', () => {
+  const target = (o: Record<string, unknown> = {}) => ({
+    startsAt: at(10),
+    blockedUntil: at(11, 15),
+    performerUserId: 'p1',
+    resourceId: null,
+    ...o,
+  });
+  const room = (capacity: number) => ({
+    service: {
+      durationMinutes: 60,
+      cleanupMinutes: 15,
+      requiresDoctor: false,
+      resourceKind: 'room',
+    },
+    resources: [{ id: 'r1', kind: 'room', capacity }],
+  });
+  const onRoom = (id: string) =>
+    appt(at(10), at(11, 15), { id, performerUserId: 'other', resourceId: 'r1' });
+  it('returns the same-performer overlaps, sorted and unique', () => {
+    const input = base({
+      appointments: [appt(at(10), at(11), { id: 'b' }), appt(at(10, 30), at(12), { id: 'a1' })],
+    });
+    expect(overlapConflictIds(input, target())).toEqual(['a1', 'b']);
+  });
+  it.each([
+    ['other performer', { performerUserId: 'p2' }, {}],
+    ['cancelled', {}, { status: 'cancelled' }],
+    ['adjacent', {}, { startsAt: at(11, 15), blockedUntil: at(12) }],
+  ])('ignores %s', (_n, targetOver, apptOver) => {
+    const input = base({ appointments: [appt(at(10), at(11, 15), apptOver)] });
+    expect(overlapConflictIds(input, target(targetOver))).toEqual([]);
+  });
+  it('ignores the excluded appointment', () => {
+    const input = base({ appointments: [appt(at(10), at(11, 15))], excludeAppointmentId: 'a1' });
+    expect(overlapConflictIds(input, target())).toEqual([]);
+  });
+  it('reports resource conflicts only once capacity is reached (holds count)', () => {
+    const t = target({ performerUserId: null, resourceId: 'r1' });
+    expect(overlapConflictIds(base({ ...room(2), appointments: [onRoom('x')] }), t)).toEqual([]);
+    expect(overlapConflictIds(base({ ...room(1), appointments: [onRoom('x')] }), t)).toEqual(['x']);
+    const withHold = base({
+      ...room(2),
+      appointments: [onRoom('x')],
+      holds: [hold(NOW + 10 * MIN, { performerUserId: 'h', resourceId: 'r1' })],
+    });
+    expect(overlapConflictIds(withHold, t)).toEqual(['x']);
   });
 });

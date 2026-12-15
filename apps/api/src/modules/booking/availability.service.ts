@@ -15,6 +15,7 @@ import {
   loadEligiblePerformers,
   type AvailabilityParams,
 } from './availability.repository.js';
+import { loadOverlapPolicy } from './tenant-booking.repository.js';
 
 export { loadAvailabilityInput } from './availability.repository.js';
 
@@ -88,6 +89,7 @@ export class AvailabilityService {
         ? null
         : explainNoSlots({ ...input, minLeadMinutes: 0 }),
       performers: performers.map(({ userId }) => ({ userId, name: nameById.get(userId) ?? '' })),
+      overlapOverrideAllowed: (await loadOverlapPolicy(tx)) === 'staff_override',
     };
   }
 }

@@ -46,6 +46,7 @@ const template = { text: 'Tin mặc định', isDefault: true };
 const defaults: Booking = {
   publicEnabled: false,
   consentTextVersion: 'v3',
+  overlapPolicy: 'block',
   reminders: { reminder_24h: true, reminder_2h: true },
   messageTemplates: {
     received: template,

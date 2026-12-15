@@ -84,6 +84,7 @@ export class AppointmentAvailabilityDto {
   reason!: NoSlotReason | null;
   @ApiProperty({ type: [AppointmentAvailabilityStaffDto] })
   performers!: AppointmentAvailabilityStaffDto[];
+  @ApiProperty() overlapOverrideAllowed!: boolean;
 }
 export const appointmentAvailabilityQuerySchema = z.strictObject({
   branchId: z.uuid(),

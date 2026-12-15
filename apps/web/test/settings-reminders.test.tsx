@@ -36,6 +36,7 @@ const tpl = (key: 'reminder_24h' | 'reminder_2h') => ({
 const booking = (r24 = true) => ({
   publicEnabled: false,
   consentTextVersion: null,
+  overlapPolicy: 'block',
   reminders: { reminder_24h: r24, reminder_2h: true },
   messageTemplates: { reminder_24h: tpl('reminder_24h'), reminder_2h: tpl('reminder_2h') },
 });

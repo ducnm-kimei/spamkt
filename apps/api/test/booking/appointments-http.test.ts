@@ -377,6 +377,33 @@ describe('appointments HTTP', () => {
       codeOf(await call('owner', query(branchA, serviceA, '2026-02-30'))).startsWith('422'),
     ).toBe(true);
   });
+  it('exposes overlapOverrideAllowed from the tenant policy (default false)', async () => {
+    const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
+    const path = `/appointments/availability?branchId=${branchA}&serviceId=${serviceA}&date=${date}`;
+    for (const actor of ['owner', 'manager'] as const) {
+      const reply = await call(actor, path);
+      expect(reply.status, reply.text).toBe(200);
+      expect(json(reply.text).overlapOverrideAllowed).toBe(false);
+    }
+    try {
+      await withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) || '{"overlapPolicy":"staff_override"}'::jsonb)`,
+        ),
+      );
+      for (const actor of ['owner', 'manager'] as const) {
+        const reply = await call(actor, path);
+        expect(reply.status, reply.text).toBe(200);
+        expect(json(reply.text).overlapOverrideAllowed).toBe(true);
+      }
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(
+          sql`UPDATE tenants SET settings = settings || jsonb_build_object('booking', coalesce(settings->'booking','{}'::jsonb) - 'overlapPolicy')`,
+        ),
+      );
+    }
+  });
   it('explains an empty day and lists eligible performers to staff only', async () => {
     const day = (offset: number) =>
       new Date(Date.now() + offset * 86400_000).toISOString().slice(0, 10);
@@ -402,7 +429,12 @@ describe('appointments HTTP', () => {
       );
     try {
       await setShifts(true);
-      expect(await read(query())).toEqual({ slots: [], reason: 'no_shift', performers: eligible });
+      expect(await read(query())).toEqual({
+        slots: [],
+        reason: 'no_shift',
+        performers: eligible,
+        overlapOverrideAllowed: false,
+      });
     } finally {
       await setShifts(false);
     }
@@ -417,6 +449,7 @@ describe('appointments HTTP', () => {
         slots: [],
         reason: 'no_resource',
         performers: eligible,
+        overlapOverrideAllowed: false,
       });
     } finally {
       await setResourceKind(null);
