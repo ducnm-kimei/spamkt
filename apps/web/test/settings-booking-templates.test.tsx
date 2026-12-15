@@ -43,6 +43,7 @@ const bookingDefaults: Booking = {
   publicEnabled: false,
   consentTextVersion: null,
   overlapPolicy: 'block',
+  startMode: 'step',
   reminders: { reminder_24h: true, reminder_2h: true },
   messageTemplates: {
     received: { text: DEFAULT_BOOKING_TEMPLATES.received, isDefault: true },

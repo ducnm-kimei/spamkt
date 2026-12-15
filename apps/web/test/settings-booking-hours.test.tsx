@@ -79,6 +79,7 @@ function setup({
         publicEnabled: false,
         consentTextVersion: null,
         overlapPolicy: 'block',
+        startMode: 'step',
         reminders: { reminder_24h: true, reminder_2h: true },
         messageTemplates: {
           received: { text: 'Tin mặc định', isDefault: true },

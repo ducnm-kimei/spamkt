@@ -1802,6 +1802,15 @@
         "confirm": "Bật",
         "loading": "Đang tải cài đặt đặt trùng lịch"
       },
+      "startMode": {
+        "title": "Giờ bắt đầu lịch hẹn",
+        "legend": "Cách chọn giờ bắt đầu",
+        "step": "Theo bước của cơ sở",
+        "stepHint": "Chọn trong các mốc cách đều (5–60 phút) đặt ở Giờ mở cửa của từng cơ sở.",
+        "exact": "Giờ cụ thể",
+        "exactHint": "Cho phép bắt đầu ở phút bất kỳ trong giờ mở cửa, ví dụ 9:15 hay 9:20. Vẫn kiểm ca, lịch trùng và thời gian dọn phòng; giờ gợi ý vẫn theo bước.",
+        "loading": "Đang tải cài đặt giờ bắt đầu"
+      },
       "public": {
         "title": "Cho khách đặt lịch trực tuyến",
         "switch": "Cho khách đặt lịch trực tuyến",

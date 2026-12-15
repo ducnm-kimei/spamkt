@@ -1108,6 +1108,10 @@
           },
           "reminders": {
             "$ref": "#/components/schemas/ReminderTogglesDto"
+          },
+          "startMode": {
+            "enum": ["step", "exact"],
+            "type": "string"
           }
         },
         "type": "object"
@@ -1283,6 +1287,10 @@
           },
           "reminders": {
             "$ref": "#/components/schemas/BookingReminderSettingsDto"
+          },
+          "startMode": {
+            "enum": ["step", "exact"],
+            "type": "string"
           }
         },
         "required": [
@@ -1290,7 +1298,8 @@
           "messageTemplates",
           "reminders",
           "consentTextVersion",
-          "overlapPolicy"
+          "overlapPolicy",
+          "startMode"
         ],
         "type": "object"
       },

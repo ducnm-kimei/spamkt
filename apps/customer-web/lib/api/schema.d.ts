@@ -505,6 +505,8 @@ export interface components {
       overlapPolicy?: 'block' | 'staff_override';
       publicEnabled?: boolean;
       reminders?: components['schemas']['ReminderTogglesDto'];
+      /** @enum {string} */
+      startMode?: 'step' | 'exact';
     };
     BookingReminderSettingsDto: {
       reminder_24h: boolean;
@@ -556,6 +558,8 @@ export interface components {
       overlapPolicy: 'block' | 'staff_override';
       publicEnabled: boolean;
       reminders: components['schemas']['BookingReminderSettingsDto'];
+      /** @enum {string} */
+      startMode: 'step' | 'exact';
     };
     BookingTemplateDto: {
       isDefault: boolean;

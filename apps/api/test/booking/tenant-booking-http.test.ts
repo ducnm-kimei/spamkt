@@ -291,3 +291,59 @@ it('overlapPolicy defaults to block, audits the key only, is a no-op when unchan
   expect(await policy('owner')).toBe('block');
   expect(await audits()).toHaveLength(before.length + 2);
 });
+
+it('startMode defaults to step, audits the key only, is a no-op when unchanged, and is isolated', async () => {
+  const mode = async (key: Key) => json((await call(key, 'GET')).text).startMode;
+  expect(await mode('owner')).toBe('step');
+  const before = await audits();
+
+  expect(codeOf(await call('manager', 'PATCH', { startMode: 'exact' }))).toBe(
+    '403 PERMISSION_DENIED',
+  );
+  expect((await call('manager', 'GET')).status).toBe(200);
+  expect(await mode('manager')).toBe('step');
+  for (const key of ['sale', 'technician'] as const) {
+    expect(codeOf(await call(key, 'GET'))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await call(key, 'PATCH', { startMode: 'exact' }))).toBe('403 PERMISSION_DENIED');
+  }
+  for (const value of ['any', true, null, 'EXACT', '']) {
+    expect(codeOf(await call('owner', 'PATCH', { startMode: value }))).toBe('400 BAD_REQUEST');
+  }
+  expect(await audits()).toEqual(before);
+
+  expect((await call('owner', 'PATCH', { startMode: 'exact' })).status).toBe(200);
+  expect(await mode('owner')).toBe('exact');
+  const changed = await audits();
+  expect(changed).toHaveLength(before.length + 1);
+  expect(changed.at(-1)?.after).toEqual({ settingKeys: ['booking_start_mode'] });
+  expect(JSON.stringify(changed.at(-1))).not.toContain('exact');
+
+  expect((await call('owner', 'PATCH', { startMode: 'exact' })).status).toBe(200);
+  expect(await audits()).toHaveLength(before.length + 1);
+  expect(await mode('other')).toBe('step');
+  expect((await call('other', 'PATCH', { startMode: 'step' })).status).toBe(200);
+  expect(await mode('owner')).toBe('exact');
+
+  // Both keys in one PATCH: one audit row listing both keys.
+  expect(
+    (await call('owner', 'PATCH', { startMode: 'step', overlapPolicy: 'staff_override' })).status,
+  ).toBe(200);
+  const both = await audits();
+  expect(both).toHaveLength(before.length + 2);
+  expect(both.at(-1)?.after).toEqual({
+    settingKeys: ['booking_overlap_policy', 'booking_start_mode'],
+  });
+
+  // A startMode-only PATCH keeps the stored overlapPolicy.
+  expect((await call('owner', 'PATCH', { startMode: 'exact' })).status).toBe(200);
+  const kept = json((await call('owner', 'GET')).text);
+  expect(kept.startMode).toBe('exact');
+  expect(kept.overlapPolicy).toBe('staff_override');
+
+  expect((await call('owner', 'PATCH', { startMode: 'step', overlapPolicy: 'block' })).status).toBe(
+    200,
+  );
+  const restored = json((await call('owner', 'GET')).text);
+  expect(restored.startMode).toBe('step');
+  expect(restored.overlapPolicy).toBe('block');
+});

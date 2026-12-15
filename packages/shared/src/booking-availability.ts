@@ -19,6 +19,12 @@ export const OVERLAP_OVERRIDE_REASON_CODES = [
 ] as const;
 export type OverlapOverrideReasonCode = (typeof OVERLAP_OVERRIDE_REASON_CODES)[number];
 
+/** S18-03a, Q-85 (a): tenant rule for which start minutes staff may pick. Missing/unknown = `step`. */
+export const START_MODES = ['step', 'exact'] as const;
+export type StartMode = (typeof START_MODES)[number];
+/** Error code of the server gate that rejects an off-step start in `step` mode (S18-03b). */
+export const START_NOT_ON_STEP = 'START_NOT_ON_STEP';
+
 export interface OpeningHoursRow {
   /** ISO weekday, 1 = Monday ... 7 = Sunday. */
   weekday: number;
@@ -300,6 +306,21 @@ export function evaluateSlot(input: AvailabilityInput, startsAt: number): Slot |
     effectivePresence(input),
     startsAt,
   );
+}
+
+/** Q-85 (a): may `startsAt` (epoch ms) start an appointment? Other rules stay in evaluateSlot. */
+export function isStartAllowed(
+  startMode: StartMode,
+  slotStepMinutes: number,
+  startsAt: number,
+  timeZone = 'Asia/Ho_Chi_Minh',
+): boolean {
+  if (!Number.isFinite(startsAt)) throw new RangeError(`invalid start: ${startsAt}`);
+  if (!Number.isInteger(startsAt / MINUTE_MS)) return false; // seconds/ms: refused in both modes
+  if (startMode === 'exact') return true;
+  if (!Number.isInteger(slotStepMinutes) || slotStepMinutes <= 0)
+    throw new RangeError(`invalid slot step: ${slotStepMinutes}`);
+  return utcMsToLocal(startsAt, timeZone).minutes % slotStepMinutes === 0;
 }
 
 export const NO_SLOT_REASONS = [

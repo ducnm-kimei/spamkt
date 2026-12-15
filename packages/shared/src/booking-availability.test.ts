@@ -5,6 +5,7 @@ import {
   explainNoSlots,
   isHoldActive,
   isPerformerOnShift,
+  isStartAllowed,
   overlapConflictIds,
   NO_SLOT_REASONS,
   type AvailabilityInput,
@@ -858,5 +859,79 @@ describe('overlapConflictIds (S18-02a)', () => {
       holds: [hold(NOW + 10 * MIN, { performerUserId: 'h', resourceId: 'r1' })],
     });
     expect(overlapConflictIds(withHold, t)).toEqual(['x']);
+  });
+});
+
+describe('isStartAllowed (S18-03a)', () => {
+  const utc = (h: number, m: number) => Date.UTC(2026, 10, 16, h, m);
+  it.each([5, 10, 15, 30, 60])('step %i allows 00:00 and 09:00', (step) => {
+    expect(isStartAllowed('step', step, at(0, 0))).toBe(true);
+    expect(isStartAllowed('step', step, at(9, 0))).toBe(true);
+  });
+  it.each([
+    [15, 9, 15, true],
+    [15, 9, 17, false],
+    [60, 9, 30, false],
+    [60, 10, 0, true],
+    [30, 9, 30, true],
+    [30, 9, 45, false],
+    [10, 9, 15, false],
+    [5, 9, 15, true],
+    [15, 23, 45, true],
+    [5, 23, 59, false],
+  ])('step %i at %i:%i is %s', (step, h, m, expected) => {
+    expect(isStartAllowed('step', step, at(h, m))).toBe(expected);
+  });
+  it.each([
+    [9, 15],
+    [9, 17],
+    [9, 20],
+    [23, 59],
+  ])('exact allows %i:%i', (h, m) => {
+    expect(isStartAllowed('exact', 60, at(h, m))).toBe(true);
+  });
+  it.each(['step', 'exact'] as const)('%s refuses starts that are not whole minutes', (mode) => {
+    expect(isStartAllowed(mode, 15, at(9, 15) + 1)).toBe(false);
+    expect(isStartAllowed(mode, 15, at(9, 15) + 30_000)).toBe(false);
+    expect(isStartAllowed(mode, 15, at(9, 15) - 1)).toBe(false);
+  });
+  it('handles negative whole-minute instants', () => {
+    expect(isStartAllowed('exact', 15, -60_000)).toBe(true);
+    expect(isStartAllowed('step', 60, -60_000)).toBe(false);
+  });
+  it('uses local minutes of the given time zone', () => {
+    const kathmandu = 'Asia/Kathmandu'; // UTC+05:45
+    expect(isStartAllowed('step', 30, utc(3, 15), kathmandu)).toBe(true);
+    expect(isStartAllowed('step', 30, utc(3, 30), kathmandu)).toBe(false);
+    expect(isStartAllowed('step', 15, utc(3, 30), kathmandu)).toBe(true);
+    expect(isStartAllowed('step', 30, utc(3, 0), kathmandu)).toBe(false);
+    const newYork = 'America/New_York';
+    expect(isStartAllowed('step', 60, Date.UTC(2026, 2, 8, 7, 0), newYork)).toBe(true);
+    expect(isStartAllowed('step', 60, Date.UTC(2026, 2, 8, 7, 30), newYork)).toBe(false);
+  });
+  it.each(['step', 'exact'] as const)('%s throws on a non-finite start', (mode) => {
+    expect(() => isStartAllowed(mode, 15, Number.NaN)).toThrow(RangeError);
+    expect(() => isStartAllowed(mode, 15, Number.POSITIVE_INFINITY)).toThrow(RangeError);
+  });
+  it.each([0, -5, 7.5, Number.NaN])('step mode throws on slot step %s; exact does not', (step) => {
+    expect(() => isStartAllowed('step', step, at(9, 0))).toThrow(RangeError);
+    expect(isStartAllowed('exact', step, at(9, 0))).toBe(true);
+  });
+  it.each([
+    [5, 'Asia/Ho_Chi_Minh'],
+    [10, 'Asia/Ho_Chi_Minh'],
+    [15, 'Asia/Ho_Chi_Minh'],
+    [30, 'Asia/Ho_Chi_Minh'],
+    [60, 'Asia/Ho_Chi_Minh'],
+    [5, 'Asia/Kathmandu'],
+    [10, 'Asia/Kathmandu'],
+    [15, 'Asia/Kathmandu'],
+    [30, 'Asia/Kathmandu'],
+    [60, 'Asia/Kathmandu'],
+  ])('every computed slot of step %i in %s is allowed in step mode', (step, timeZone) => {
+    const slots = computeAvailableSlots(base({ slotStepMinutes: step, timeZone }));
+    expect(slots.length).toBeGreaterThan(0);
+    for (const slot of slots)
+      expect(isStartAllowed('step', step, slot.startsAt, timeZone)).toBe(true);
   });
 });
