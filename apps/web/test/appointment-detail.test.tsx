@@ -362,11 +362,15 @@ describe('appointment propose exact time', () => {
       <AppointmentDecisionDialog mode="propose" appointment={appointment} onClose={close} />,
     );
     const input = await screen.findByLabelText('Giờ cụ thể');
+    expect(screen.getByRole('button', { name: 'Gửi đề xuất' }).hasAttribute('disabled')).toBe(true);
     fireEvent.change(input, { target: { value: '09:17' } });
     expect(screen.getByRole('button', { name: 'Gửi đề xuất' }).hasAttribute('disabled')).toBe(true);
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(0);
     fireEvent.change(screen.getByRole('combobox', { name: 'Người làm' }), {
       target: { value: uid(4) },
     });
+    expect(input).toHaveProperty('value', '');
+    fireEvent.change(input, { target: { value: '09:17' } });
     expect(screen.getByRole('button', { name: 'Gửi đề xuất' }).hasAttribute('disabled')).toBe(
       false,
     );
