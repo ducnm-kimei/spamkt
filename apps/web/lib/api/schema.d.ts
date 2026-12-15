@@ -5785,7 +5785,7 @@ export interface components {
       /** @description Always masked. */
       phone: string | null;
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
+      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync' | 'customer_app';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerDetailTagDto'][];
@@ -5832,7 +5832,7 @@ export interface components {
       assigneeUserId?: string;
       branchIds?: string[];
       /** @enum {string} */
-      source?: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
+      source?: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync' | 'customer_app';
       /** @enum {string} */
       stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tagId?: string[];
@@ -5959,7 +5959,7 @@ export interface components {
       phone: string | null;
       saleAssignees: components['schemas']['CustomerSaleAssigneeDto'][];
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
+      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync' | 'customer_app';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerTagRefDto'][];
@@ -17538,7 +17538,7 @@ export interface operations {
         assigneeUserId?: string;
         stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
         tier?: 'new' | 'loyal' | 'vip';
-        source?: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
+        source?: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync' | 'customer_app';
         tagId?: string[];
         q?: string;
       };

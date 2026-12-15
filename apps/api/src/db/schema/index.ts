@@ -1530,7 +1530,14 @@ export const channelAccountStatusEvents = pgTable(
 export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
-export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import', 'zalo_sync'] as const;
+export const CUSTOMER_SOURCES = [
+  'zalo',
+  'manual',
+  'booking',
+  'import',
+  'zalo_sync',
+  'customer_app',
+] as const;
 export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
 export const ZALO_PROFILE_LOOKUP_STATUSES = ['pending', 'done', 'missing', 'failed'] as const;
 export const CUSTOMER_IDENTITY_CONFLICT_KINDS = ['global_id', 'phone', 'uid'] as const;
@@ -6382,6 +6389,52 @@ export const customerCredentials = pgTable(
     check('customer_credentials_password_hash_argon2id', sql`${t.passwordHash} LIKE '$argon2id$%'`),
     check('customer_credentials_failed_count_nonnegative', sql`${t.failedCount} >= 0`),
     check('customer_credentials_lockout_level_range', sql`${t.lockoutLevel} BETWEEN 0 AND 20`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S11-02c, migration 0104; erd.md §18. Use raw sql with explicit columns: spa_app may INSERT
+// only id, tenant_id, customer_account_id, token_digest and expires_at (now() + interval '90 days').
+// Creation time and bindings are immutable; revocation is permanent, DELETE retains 30 days.
+export const customerSessions = pgTable(
+  'customer_sessions',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerAccountId: uuid('customer_account_id').notNull(),
+    tokenDigest: bytea('token_digest').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokeReason: text('revoke_reason'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_sessions_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_sessions_token_key').on(t.tenantId, t.tokenDigest),
+    unique('customer_sessions_account_key').on(t.tenantId, t.id, t.customerAccountId),
+    foreignKey({
+      name: 'customer_sessions_account_fk',
+      columns: [t.tenantId, t.customerAccountId],
+      foreignColumns: [customerAccounts.tenantId, customerAccounts.id],
+    }).onDelete('restrict'),
+    check('customer_sessions_token_digest_length', sql`octet_length(${t.tokenDigest})=32`),
+    check('customer_sessions_lifetime', sql`${t.expiresAt}=${t.createdAt}+interval '90 days'`),
+    check(
+      'customer_sessions_revocation_pair',
+      sql`(${t.revokedAt} IS NULL)=(${t.revokeReason} IS NULL)`,
+    ),
+    check(
+      'customer_sessions_revoked_after_created',
+      sql`${t.revokedAt} IS NULL OR ${t.revokedAt}>=${t.createdAt}`,
+    ),
+    check(
+      'customer_sessions_revoke_reason',
+      sql`${t.revokeReason} IN ('logout','staff','password_reset','merged','tenant_cutoff')`,
+    ),
+    index('customer_sessions_live_idx')
+      .on(t.tenantId, t.customerAccountId)
+      .where(sql`${t.revokedAt} IS NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();
