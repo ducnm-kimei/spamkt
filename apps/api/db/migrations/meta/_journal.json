@@ -736,6 +736,13 @@
       "when": 1794240000025,
       "tag": "0104_s11_customer_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1794240000026,
+      "tag": "0105_s18_segment_filter_v2",
+      "breakpoints": true
     }
   ]
 }

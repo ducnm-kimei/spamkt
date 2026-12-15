@@ -1109,8 +1109,8 @@ Endpoint và tên job là dự kiến cho S6-05…; số mục trong ngoặc là
 
 | Story | Bảng (mục) | Endpoint / job | Wireframe |
 | --- | --- | --- | --- |
-| US-CMP-01 segment động | `segments` (16), `customers`, `customer_tags`, `customer_assignees` (9), `appointments` (14); S18: v2 include/exclude `includeCustomerIds`/`excludeCustomerIds` (dự kiến) | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
-| US-CMP-31 khách chọn tay | `segments.filter` v2 `includeCustomerIds`/`excludeCustomerIds` (16), `campaigns.filter_snapshot` (S18, dự kiến) | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
+| US-CMP-01 segment động | `segments` (16), `customers`, `customer_tags`, `customer_assignees` (9), `appointments` (14); S18: v2 include/exclude `includeCustomerIds`/`excludeCustomerIds` | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
+| US-CMP-31 khách chọn tay | `segments.filter` v2 `includeCustomerIds`/`excludeCustomerIds` (16), `campaigns.filter_snapshot` (S18) | `GET/POST/PATCH /api/segments`, `POST /api/segments/preview` | Segment |
 | US-CMP-02 danh sách và chi tiết | `campaigns`, `campaign_status_history`, `campaign_recipients` (16), `channel_accounts` (8) | `GET /api/campaigns`, `GET /api/campaigns/:id` | Danh sách, Chi tiết; `app-shell.md` (mục Campaign chăm sóc) |
 | US-CMP-03 tạo broadcast | `campaigns`, `segments`, `booking_links.campaign_id` (16), `channel_accounts` (8), `plans.features` (3) | `POST /api/campaigns`, `PATCH /api/campaigns/:id`, `POST /api/campaigns/:id/submit` | Tạo campaign |
 | US-CMP-04 duyệt | `campaigns.filter_snapshot`, `rules_snapshot`, `approved_by`, `rejection_reason`, `campaign_status_history` (16); quyết định 45 | `POST /api/campaigns/:id/approve`, `/:id/reject` | Chi tiết, máy trạng thái (16) |
@@ -1713,7 +1713,7 @@ Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: S
 | `id`, `tenant_id` | uuid not null | | `UNIQUE (tenant_id, id)` |
 | `branch_id` | uuid null | | FK `(tenant_id, branch_id)` → `branches (tenant_id, id)`; **null = toàn spa** (cần `campaign.create` `all`) |
 | `name` | text not null | = | CHECK `char_length(name) BETWEEN 1 AND 120` |
-| `filter` | jsonb not null | = | bộ lọc theo schema zod có phiên bản (chỉ id/mã/khoảng ngày, không văn bản tự do, không SĐT); CHECK `jsonb_typeof(filter) = 'object'` và `octet_length(filter::text) <= 8192`; S18-06 (dự kiến, chưa có migration): v2 thêm `includeCustomerIds`/`excludeCustomerIds`, CHECK nâng 8192 → 32768 |
+| `filter` | jsonb not null | = | bộ lọc theo schema zod có phiên bản (chỉ id/mã/khoảng ngày, không văn bản tự do, không SĐT); CHECK `jsonb_typeof(filter) = 'object'` và `octet_length(filter::text) <= 32768` (migration 0105, S18-06a; trước đó 8192); v2 thêm `includeCustomerIds`/`excludeCustomerIds`/`onlyIncluded`, đọc được cả v1 và v2 |
 | `filter_version` | smallint not null | = | CHECK `>= 1`; phiên bản schema của `filter` |
 | `status` | text not null default 'active' | = | CHECK `IN ('active','archived')` |
 | `archived_at` | timestamptz null | = | CHECK `(status = 'archived') = (archived_at IS NOT NULL)` |
@@ -1736,7 +1736,7 @@ Index `(tenant_id, changed_by) WHERE changed_by IS NOT NULL`. GRANT `spa_app`: S
 | `template` | text null | = | CHECK `(kind = 'broadcast') = (template IS NOT NULL)`, `char_length(template) BETWEEN 1 AND 1000`; biến `{ten_khach}`, `{co_so}`, `{link_dat_lich}` (theo đề xuất (a) của Q-56); không log/audit nội dung |
 | `trigger` | jsonb null | = | zod `campaignTriggerSchema` phân biệt theo `type` (bảng dưới); CHECK `(kind = 'broadcast') = (trigger IS NULL)`; khi khác null phải là object, `octet_length(trigger::text) <= 4096` |
 | `steps` | jsonb null | = | mảng `{delayDays: integer 0..60, template: string 1..1000}`; CHECK `(kind = 'broadcast') = (steps IS NULL)`; khi khác null: mảng dài 1..5, `octet_length(steps::text) <= 16384`; `drip` ≥ 2 bước; `event`/`reactivation` đúng 1 bước với `delayDays = 0`; không log/audit nội dung mẫu |
-| `filter_snapshot` | jsonb null | = | bản chụp `segments.filter` lúc duyệt/lên lịch (quyết định 45); CHECK object và `octet_length(filter_snapshot::text) <= 8192` khi khác null; S18-06 (dự kiến, chưa có migration): v2 thêm `includeCustomerIds`/`excludeCustomerIds`, CHECK nâng 8192 → 32768 |
+| `filter_snapshot` | jsonb null | = | bản chụp `segments.filter` lúc duyệt/lên lịch (quyết định 45); CHECK object và `octet_length(filter_snapshot::text) <= 32768` khi khác null (migration 0105, S18-06a; trước đó 8192); bản chụp có thể chứa v2 với `includeCustomerIds`/`excludeCustomerIds`/`onlyIncluded` |
 | `filter_version` | smallint null | = | phiên bản của `filter_snapshot`; CHECK `(filter_snapshot IS NULL) = (filter_version IS NULL)` |
 | `rules_snapshot` | jsonb null | = | bản chụp `tenants.settings.campaign` lúc duyệt; CHECK object khi khác null |
 | `starts_at` | timestamptz null | = | broadcast: giờ bắt đầu ở tương lai và trong khung gửi (service, 422 `OUTSIDE_SEND_WINDOW`); campaign liên tục: gửi duyệt ghi mốc tạm để thỏa CHECK, duyệt lần đầu thay bằng giờ kích hoạt, duyệt lại giữ giờ bắt đầu đã duyệt; CHECK `starts_at IS NOT NULL OR status IN ('draft','cancelled')` |

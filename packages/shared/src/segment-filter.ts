@@ -9,8 +9,9 @@ import {
   CUSTOMER_TIERS,
 } from './customers.ts';
 
-export const SEGMENT_FILTER_VERSION = 1;
-const MAX_JSON = 8192;
+export const SEGMENT_FILTER_VERSION = 2;
+export const SEGMENT_FILTER_VERSIONS = [1, 2] as const;
+const MAX_JSON = 32768;
 
 const uuids = z.array(z.uuid()).min(1).max(20);
 function enumList<const T extends readonly [string, ...string[]]>(values: T) {
@@ -48,35 +49,43 @@ export const SEGMENT_SOURCES = [
   'zalo_sync',
 ] as const satisfies readonly (typeof CUSTOMER_SOURCES)[number][];
 
-export const segmentFilterV1Schema = z
-  .strictObject({
-    tagIdsAny: uuids.optional(),
-    tagIdsNone: uuids.optional(),
-    tiers: enumList(CUSTOMER_TIERS).optional(),
-    stages: enumList(CUSTOMER_STAGES).optional(),
-    genders: enumList(CUSTOMER_GENDERS).optional(),
-    sources: enumList(SEGMENT_SOURCES).optional(),
-    birthMonths: z
-      .array(z.number().int().min(1).max(12))
-      .min(1)
-      .max(12)
-      .refine((a) => new Set(a).size === a.length, 'duplicate values')
-      .optional(),
-    createdFrom: day.optional(),
-    createdTo: day.optional(),
-    sale: sale.optional(),
-    appointment: appointment.optional(),
-  })
-  .refine(
-    (v) => v.createdFrom === undefined || v.createdTo === undefined || v.createdTo >= v.createdFrom,
-    {
-      message: 'createdTo before createdFrom',
-    },
-  );
+const v1Shape = {
+  tagIdsAny: uuids.optional(),
+  tagIdsNone: uuids.optional(),
+  tiers: enumList(CUSTOMER_TIERS).optional(),
+  stages: enumList(CUSTOMER_STAGES).optional(),
+  genders: enumList(CUSTOMER_GENDERS).optional(),
+  sources: enumList(SEGMENT_SOURCES).optional(),
+  birthMonths: z
+    .array(z.number().int().min(1).max(12))
+    .min(1)
+    .max(12)
+    .refine((a) => new Set(a).size === a.length, 'duplicate values')
+    .optional(),
+  createdFrom: day.optional(),
+  createdTo: day.optional(),
+  sale: sale.optional(),
+  appointment: appointment.optional(),
+};
+
+const createdRange = (v: { createdFrom?: string | undefined; createdTo?: string | undefined }) =>
+  v.createdFrom === undefined || v.createdTo === undefined || v.createdTo >= v.createdFrom;
+
+export const segmentFilterV1Schema = z.strictObject(v1Shape).refine(createdRange, {
+  message: 'createdTo before createdFrom',
+});
 
 export type SegmentFilterV1 = z.infer<typeof segmentFilterV1Schema>;
 
-export const SEGMENT_FILTER_FIELDS = [
+// S18-06a (Q-86 (a)): v2 customer id lists. Lowercase first so case variants count as duplicates.
+const customerIds = z
+  .array(z.uuid().transform((s) => s.toLowerCase()))
+  .min(1)
+  .max(200)
+  .refine((a) => new Set(a).size === a.length, 'duplicate values');
+
+/** The v1 condition fields (everything except the v2 include/exclude lists and the flag). */
+export const SEGMENT_CONDITION_FIELDS = [
   'tagIdsAny',
   'tagIdsNone',
   'tiers',
@@ -90,12 +99,51 @@ export const SEGMENT_FILTER_FIELDS = [
   'appointment',
 ] as const satisfies readonly (keyof SegmentFilterV1)[];
 
+export const hasSegmentConditions = (f: object): boolean =>
+  SEGMENT_CONDITION_FIELDS.some((k) => (f as Record<string, unknown>)[k] !== undefined);
+
+export const segmentFilterV2Schema = z
+  .strictObject({
+    ...v1Shape,
+    includeCustomerIds: customerIds.optional(),
+    excludeCustomerIds: customerIds.optional(),
+    onlyIncluded: z.literal(true).optional(),
+  })
+  .refine(createdRange, { message: 'createdTo before createdFrom' })
+  .refine(
+    (v) =>
+      !v.includeCustomerIds ||
+      !v.excludeCustomerIds ||
+      !v.includeCustomerIds.some((id) => v.excludeCustomerIds?.includes(id)),
+    { message: 'include and exclude share an id' },
+  )
+  .refine((v) => v.onlyIncluded !== true || !hasSegmentConditions(v), {
+    message: 'onlyIncluded excludes conditions',
+  })
+  // D4: ids with no conditions and no flag would mean "the whole tenant plus these ids".
+  .refine(
+    (v) => v.includeCustomerIds === undefined || hasSegmentConditions(v) || v.onlyIncluded === true,
+    { message: 'includeCustomerIds needs conditions or onlyIncluded' },
+  );
+
+export type SegmentFilterV2 = z.infer<typeof segmentFilterV2Schema>;
+export type SegmentFilter = SegmentFilterV2;
+
+export const SEGMENT_FILTER_FIELDS = [
+  ...SEGMENT_CONDITION_FIELDS,
+  'includeCustomerIds',
+  'excludeCustomerIds',
+  'onlyIncluded',
+] as const satisfies readonly (keyof SegmentFilter)[];
+
 export type ParsedSegmentFilter =
-  | { ok: true; filter: SegmentFilterV1 }
+  | { ok: true; filter: SegmentFilter }
   | { ok: false; code: 'UNSUPPORTED_VERSION' | 'INVALID_FILTER' };
 
 export function parseSegmentFilter(version: number, raw: unknown): ParsedSegmentFilter {
-  if (version !== SEGMENT_FILTER_VERSION) return { ok: false, code: 'UNSUPPORTED_VERSION' };
+  if (!(SEGMENT_FILTER_VERSIONS as readonly number[]).includes(version)) {
+    return { ok: false, code: 'UNSUPPORTED_VERSION' };
+  }
   let json: string | undefined;
   try {
     json = JSON.stringify(raw);
@@ -103,12 +151,13 @@ export function parseSegmentFilter(version: number, raw: unknown): ParsedSegment
     json = undefined;
   }
   if (json === undefined || json.length > MAX_JSON) return { ok: false, code: 'INVALID_FILTER' };
-  const parsed = segmentFilterV1Schema.safeParse(raw);
+  const parsed =
+    version === 1 ? segmentFilterV1Schema.safeParse(raw) : segmentFilterV2Schema.safeParse(raw);
   return parsed.success ? { ok: true, filter: parsed.data } : { ok: false, code: 'INVALID_FILTER' };
 }
 
 /** Field codes whose values differ, in SEGMENT_FILTER_FIELDS order; never the values. */
-export function changedFilterFields(a: SegmentFilterV1, b: SegmentFilterV1): string[] {
+export function changedFilterFields(a: SegmentFilter, b: SegmentFilter): string[] {
   return SEGMENT_FILTER_FIELDS.filter((f) => JSON.stringify(a[f]) !== JSON.stringify(b[f]));
 }
 
@@ -130,7 +179,7 @@ const filterBody = z.record(z.string(), z.unknown());
 export const segmentCreateSchema = z.strictObject({
   name: segmentName,
   branchId: z.uuid().nullable(),
-  filterVersion: z.literal(SEGMENT_FILTER_VERSION),
+  filterVersion: z.literal(1), // S18-06c opens 2
   filter: filterBody,
 });
 export type SegmentCreateBody = z.infer<typeof segmentCreateSchema>;
@@ -139,7 +188,7 @@ export const segmentPatchSchema = z
   .strictObject({
     version: z.number().int().min(1).max(2147483647),
     name: segmentName.optional(),
-    filterVersion: z.literal(SEGMENT_FILTER_VERSION).optional(),
+    filterVersion: z.literal(1).optional(), // S18-06c opens 2
     filter: filterBody.optional(),
     status: z.enum(SEGMENT_API_STATUSES).optional(),
   })
@@ -173,7 +222,7 @@ export const segmentPreviewBodySchema = z
   .strictObject({
     channelAccountId: z.uuid(),
     segmentId: z.uuid().optional(),
-    filterVersion: z.literal(SEGMENT_FILTER_VERSION).optional(),
+    filterVersion: z.literal(1).optional(), // S18-06c opens 2
     filter: filterBody.optional(),
   })
   .refine(

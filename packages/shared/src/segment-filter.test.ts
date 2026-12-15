@@ -71,7 +71,7 @@ describe('parseSegmentFilter', () => {
       filter: { tiers: ['vip'] },
     });
   });
-  it.each([2, 0])('version %i is unsupported', (v) => {
+  it.each([3, 0])('version %i is unsupported', (v) => {
     expect(parseSegmentFilter(v, {})).toEqual({ ok: false, code: 'UNSUPPORTED_VERSION' });
   });
   it('invalid and oversized', () => {
