@@ -112,3 +112,9 @@
 - **Phương án B** ("thay #1826", đặc tả S15-22 cho phép): retarget #1834/#1836 sang `dev`, merge lần lượt (mỗi PR mang nội dung #1826 + bản sửa của nó), rồi đóng #1826. Cũng cần bạn cho phép (đóng PR của S15-15).
 - **Phương án C:** để nguyên chờ. Hệ quả: S15-15 và S15-22 chưa `done`, sprint S15 chưa đóng.
 - **Cần quyết thêm (không chặn):** (1) gộp tay một hồ sơ `zalo`/`booking` vào hồ sơ giữ lại đang `zalo_sync` **không** đổi `source` (customer-merge không chạm source) ⇒ khách vẫn bị ẩn khỏi segment/campaign mặc định tới tin 1-1/lịch kế tiếp; (2) sau khi promote lên `zalo`/`booking`, khách có thể được ghi danh campaign `new_customer` trong cửa sổ delay+24h (đúng kế hoạch §4.4); (3) `applyGlobalId` không kiểm "chủ globalId đã có UID khác cùng tài khoản" ⇒ ca hiếm có thể giữ 2 UID thay vì ghi xung đột (khớp S15-14b, giữ nguyên). Reviewer: không có phát hiện nghiêm trọng.
+
+## S18-06 (segment v2 include/exclude, 15/12/2026) — ghi nhận, không chặn
+- Q-86 vẫn **Mở**: S18-06 làm theo phương án mặc định an toàn (a) đã ghi ở `s18-spec.md` §4 (filter v2 `includeCustomerIds`/`excludeCustomerIds`/`onlyIncluded`, ≤200 mỗi danh sách, JSON 32 KB, snapshot khi duyệt). Nếu bạn chọn (b)/(c) thì làm lại S18-06/-07.
+- Reviewer tenant nêu (cần chủ dự án quyết, không chặn): preview theo `segmentId` không kiểm lại id theo `customer.view` của người xem, nên số đếm `includedAdded`/`excludedRemoved`/`remaining` có thể gồm khách ngoài phạm vi người xem (không lộ id/tên/SĐT; `total` v1 vốn đã đếm toàn tenant). **Đã chọn (an toàn, ít thay đổi):** giữ hành vi hiện có, chỉ trả số đếm gộp, giữ lọc `sample` theo phạm vi; ghi nhận để cân nhắc siết sau.
+- Theo quyết định loại trừ id đã gộp (review vòng 1 #1912): id A trong include/exclude mà sau đó A bị gộp vào B thì áp lên hồ sơ còn sống B.
+- Ghi chú cho owner: mọi PR S18-06 gắn `needs-owner`/`owner-spot-check` (task R3, đều merge qua `--auto R3` với security-review sạch).
