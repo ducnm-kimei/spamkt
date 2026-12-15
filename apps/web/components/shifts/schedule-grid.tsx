@@ -20,7 +20,7 @@ import { useScheduleMove, type ScheduleMoveApi } from './move-appointment-dialog
 import { ScheduleAppointment } from './schedule-list';
 
 type Column = { userId: string | null; name: string };
-const cellBase = 'border border-line px-2 py-1 align-top text-xs';
+const cellBase = 'border-b border-r border-line px-1.5 py-1 align-top text-xs';
 
 function StateText({ state }: Readonly<{ state: 'time_off' | 'time_off_pending' | 'off_shift' }>) {
   const t = useTranslations('schedule');
@@ -46,7 +46,7 @@ function CellContent({
       type="button"
       aria-label={label}
       onClick={onAssign}
-      className="block min-h-11 w-full text-left focus-visible:outline-2 focus-visible:outline-brand"
+      className="block min-h-8 w-full text-left focus-visible:outline-2 focus-visible:outline-brand"
     >
       {children}
     </button>
@@ -113,19 +113,22 @@ export function DayGrid({
     ),
   );
   return (
-    <div className="hidden overflow-x-auto lg:block">
-      <table className="w-full min-w-[40rem] table-fixed border-collapse text-ink">
+    <div className="hidden max-h-[70dvh] overflow-auto border-l border-t border-line lg:block">
+      <table className="w-full min-w-[40rem] table-fixed border-separate border-spacing-0 text-ink">
         <caption className="sr-only">{t('gridLabel')}</caption>
         <thead>
           <tr>
-            <th scope="col" className={cn(cellBase, 'w-16 text-left')}>
+            <th
+              scope="col"
+              className={cn(cellBase, 'sticky left-0 top-0 z-30 w-16 bg-surface text-left')}
+            >
               {t('time')}
             </th>
             {columns.map((column) => (
               <th
                 key={column.userId ?? 'unassigned'}
                 scope="col"
-                className={cn(cellBase, 'text-left')}
+                className={cn(cellBase, 'sticky top-0 z-20 bg-surface text-left')}
               >
                 {column.name}
               </th>
@@ -135,7 +138,13 @@ export function DayGrid({
         <tbody>
           {rows.map((row, rowIndex) => (
             <tr key={row.startMin}>
-              <th scope="row" className={cn(cellBase, 'text-left font-normal text-ink-muted')}>
+              <th
+                scope="row"
+                className={cn(
+                  cellBase,
+                  'sticky left-0 z-10 bg-surface text-left font-normal text-ink-muted',
+                )}
+              >
                 {row.label}
               </th>
               {columns.map((column, c) => {
@@ -241,16 +250,23 @@ export function WeekGrid({
   const t = useTranslations('schedule');
   const matrix = weekMatrix(roster, shifts, monday);
   return (
-    <div className="hidden overflow-x-auto lg:block">
-      <table className="w-full min-w-[40rem] table-fixed border-collapse text-ink">
+    <div className="hidden max-h-[70dvh] overflow-auto border-l border-t border-line lg:block">
+      <table className="w-full table-fixed border-separate border-spacing-0 text-ink">
         <caption className="sr-only">{t('weekLabel')}</caption>
         <thead>
           <tr>
-            <th scope="col" className={cn(cellBase, 'w-36 text-left')}>
+            <th
+              scope="col"
+              className={cn(cellBase, 'sticky left-0 top-0 z-30 w-36 bg-surface text-left')}
+            >
               {t('person')}
             </th>
             {(matrix[0]?.days ?? []).map((day) => (
-              <th key={day.date} scope="col" className={cn(cellBase, 'text-left')}>
+              <th
+                key={day.date}
+                scope="col"
+                className={cn(cellBase, 'sticky top-0 z-20 bg-surface text-left')}
+              >
                 <Link
                   href={onSelectDay(day.date)}
                   className="underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-brand"
@@ -264,7 +280,11 @@ export function WeekGrid({
         <tbody>
           {matrix.map((person) => (
             <tr key={person.userId}>
-              <th scope="row" className={cn(cellBase, 'text-left')}>
+              <th
+                scope="row"
+                title={person.name}
+                className={cn(cellBase, 'sticky left-0 z-10 truncate bg-surface text-left')}
+              >
                 {person.name}
               </th>
               {person.days.map((day) => {
@@ -285,7 +305,7 @@ export function WeekGrid({
                     >
                       {off || day.off ? <StateText state={off ?? 'off_shift'} /> : null}
                       {day.labels.map((label) => (
-                        <span key={label} className="block">
+                        <span key={label} className="block truncate">
                           {label}
                         </span>
                       ))}

@@ -142,6 +142,13 @@ export function mondayOf(date: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+export type WeekPick = { anchor: string; day: string };
+
+export function pickWeekDay(days: readonly string[], pick: WeekPick | null, date: string): string {
+  if (pick && pick.anchor === date && days.includes(pick.day)) return pick.day;
+  return days.includes(date) ? date : (days[0] ?? date);
+}
+
 export const segmentLabel = (s: Pick<ShiftSegment, 'startsAt' | 'endsAt'>) =>
   `${minuteLabel(vnMinutes(s.startsAt))}–${minuteLabel(vnMinutes(s.endsAt))}`;
 
