@@ -14,12 +14,12 @@ BEGIN
    'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after,failed_count,consumed_at,invalidated_at,created_at,updated_at',
    'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after',
    'failed_count,consumed_at,invalidated_at,updated_at',6,
-   'account_fk,code_digest_length,consumed_in_time,counter_shape,customer_fk,digest_key_version_positive,failed_count_invalidates,failed_count_range,issued_by_fk,key_version_positive,lifetime,lookup_global_id_length,lookup_uid_length,phone_bidx_length,phone_envelope,pkey,proof_key,purpose,remote_shape,resend_window,reset_account,sender_fk,single_outcome,source,tenant_id_id_key'),
+   'account_fk,code_digest_length,consumed_after_created,consumed_in_time,counter_shape,customer_fk,digest_key_version_positive,failed_count_invalidates,failed_count_range,invalidated_after_created,issued_by_fk,key_version_positive,lifetime,lookup_global_id_length,lookup_uid_length,phone_bidx_length,phone_envelope,pkey,proof_key,purpose,remote_shape,resend_window,reset_account,sender_fk,single_outcome,source,tenant_id_id_key'),
   ('customer_verification_tickets',
    'id,tenant_id,verification_code_id,purpose,phone_bidx,token_digest,expires_at,consumed_at,invalidated_at,created_at,updated_at',
    'id,tenant_id,verification_code_id,purpose,phone_bidx,token_digest,expires_at',
    'consumed_at,invalidated_at,updated_at',4,
-   'code_fk,code_key,consumed_in_time,lifetime,pkey,single_outcome,tenant_id_id_key,token_digest_length,token_key')
+   'code_fk,code_key,consumed_after_created,consumed_in_time,invalidated_after_created,lifetime,pkey,single_outcome,tenant_id_id_key,token_digest_length,token_key')
  ) AS v(tbl,cols,ins,upd,indexes,cons) LOOP
   IF NOT EXISTS (SELECT FROM pg_class WHERE oid=('public.'||r.tbl)::regclass
    AND relrowsecurity AND relforcerowsecurity AND pg_get_userbyid(relowner)='spa_migrator') THEN

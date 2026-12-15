@@ -50,7 +50,9 @@ CREATE TABLE "customer_verification_codes" (
  CONSTRAINT "customer_verification_codes_failed_count_range" CHECK (failed_count BETWEEN 0 AND 5),
  CONSTRAINT "customer_verification_codes_failed_count_invalidates" CHECK (failed_count<5 OR invalidated_at IS NOT NULL),
  CONSTRAINT "customer_verification_codes_single_outcome" CHECK (consumed_at IS NULL OR invalidated_at IS NULL),
- CONSTRAINT "customer_verification_codes_consumed_in_time" CHECK (consumed_at<=expires_at)
+ CONSTRAINT "customer_verification_codes_consumed_in_time" CHECK (consumed_at<=expires_at),
+ CONSTRAINT "customer_verification_codes_consumed_after_created" CHECK (consumed_at IS NULL OR consumed_at>=created_at),
+ CONSTRAINT "customer_verification_codes_invalidated_after_created" CHECK (invalidated_at IS NULL OR invalidated_at>=created_at)
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX "customer_verification_codes_live_key" ON "customer_verification_codes" (tenant_id,phone_bidx,purpose,source) WHERE consumed_at IS NULL AND invalidated_at IS NULL;
@@ -78,7 +80,9 @@ CREATE TABLE "customer_verification_tickets" (
  CONSTRAINT "customer_verification_tickets_token_digest_length" CHECK (octet_length(token_digest)=32),
  CONSTRAINT "customer_verification_tickets_lifetime" CHECK (expires_at>created_at AND expires_at<=created_at+interval '15 minutes'),
  CONSTRAINT "customer_verification_tickets_single_outcome" CHECK (consumed_at IS NULL OR invalidated_at IS NULL),
- CONSTRAINT "customer_verification_tickets_consumed_in_time" CHECK (consumed_at<=expires_at)
+ CONSTRAINT "customer_verification_tickets_consumed_in_time" CHECK (consumed_at<=expires_at),
+ CONSTRAINT "customer_verification_tickets_consumed_after_created" CHECK (consumed_at IS NULL OR consumed_at>=created_at),
+ CONSTRAINT "customer_verification_tickets_invalidated_after_created" CHECK (invalidated_at IS NULL OR invalidated_at>=created_at)
 );
 --> statement-breakpoint
 ALTER TABLE "customer_verification_codes" ENABLE ROW LEVEL SECURITY;

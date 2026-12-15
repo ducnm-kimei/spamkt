@@ -6485,6 +6485,14 @@ export const customerVerificationCodes = pgTable(
       sql`${t.consumedAt} IS NULL OR ${t.invalidatedAt} IS NULL`,
     ),
     check('customer_verification_codes_consumed_in_time', sql`${t.consumedAt}<=${t.expiresAt}`),
+    check(
+      'customer_verification_codes_consumed_after_created',
+      sql`${t.consumedAt} IS NULL OR ${t.consumedAt}>=${t.createdAt}`,
+    ),
+    check(
+      'customer_verification_codes_invalidated_after_created',
+      sql`${t.invalidatedAt} IS NULL OR ${t.invalidatedAt}>=${t.createdAt}`,
+    ),
     uniqueIndex('customer_verification_codes_live_key')
       .on(t.tenantId, t.phoneBidx, t.purpose, t.source)
       .where(sql`${t.consumedAt} IS NULL AND ${t.invalidatedAt} IS NULL`),
@@ -6544,6 +6552,14 @@ export const customerVerificationTickets = pgTable(
       sql`${t.consumedAt} IS NULL OR ${t.invalidatedAt} IS NULL`,
     ),
     check('customer_verification_tickets_consumed_in_time', sql`${t.consumedAt}<=${t.expiresAt}`),
+    check(
+      'customer_verification_tickets_consumed_after_created',
+      sql`${t.consumedAt} IS NULL OR ${t.consumedAt}>=${t.createdAt}`,
+    ),
+    check(
+      'customer_verification_tickets_invalidated_after_created',
+      sql`${t.invalidatedAt} IS NULL OR ${t.invalidatedAt}>=${t.createdAt}`,
+    ),
     tenantIsolation(),
   ],
 ).enableRLS();

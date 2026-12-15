@@ -241,6 +241,33 @@ describe('S11-02b customer proofs', () => {
     ).toEqual([{ ended: true }]);
   });
 
+  it.each(tables)('rejects backdated finalisation and preserves retention on %s', async (table) => {
+    for (const outcome of ['consumed_at', 'invalidated_at']) {
+      const { w, c, t } = await proofs();
+      const id = (table === tables[0] ? c : t).id!;
+      expect(
+        await sqlState(
+          exec(
+            w,
+            sql`UPDATE ${sql.identifier(table)}
+            SET ${sql.identifier(outcome)}=now()-interval '31 days' WHERE id=${id}`,
+          ),
+        ),
+      ).toBe('23514');
+      expect(
+        (
+          await exec(
+            w,
+            sql`SELECT consumed_at,invalidated_at FROM ${sql.identifier(table)} WHERE id=${id}`,
+          )
+        ).rows,
+      ).toEqual([{ consumed_at: null, invalidated_at: null }]);
+      expect(
+        await sqlState(exec(w, sql`DELETE FROM ${sql.identifier(table)} WHERE id=${id}`)),
+      ).toBe('42501');
+    }
+  });
+
   it.each(tables)('keeps both terminal outcomes final on %s', async (table) => {
     for (const outcome of ['consumed_at', 'invalidated_at']) {
       const { w } = await proofs();
