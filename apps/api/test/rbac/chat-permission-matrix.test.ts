@@ -259,6 +259,15 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
     fresh: true,
     body: () => ({ confirm: true }),
   },
+  // The matrix account has not connected, so a permitted call passes the gate and answers 409.
+  'POST /channel-accounts/:id/sync-messages': {
+    target: 'account',
+    check: 'connect',
+    fresh: true,
+    ok: 409,
+    okCode: 'CHANNEL_SYNC_NOT_CONNECTED',
+    note: 'the fixture account is not connected; a permitted caller reaches the state check after the gate. 200 case: test/channel/channel-account.service.test.ts.',
+  },
   'DELETE /channel-accounts/:id': { target: 'account', check: 'connect', fresh: true },
   // S15-03b (ADR 0003 M9): the branch lists of the accounts in the caller's channel.connect scope.
   'GET /channel-accounts/branch-links': { target: 'accountList', check: 'connect' },

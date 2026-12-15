@@ -49,7 +49,11 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
       out.types[type] = (out.types[type] ?? 0) + 1;
       const content = typeof m.content === 'string' ? m.content : null;
       const uidFrom = str(m.uidFrom);
-      const msgId = str(m.msgId) !== '0' ? str(m.msgId) : null;
+      // The phone's global id is the listener's `msgId` (same id space, verified on a live account:
+      // 153 of 160 synced ids were already stored with the same timestamp). `"0"` = the phone has none;
+      // no id is invented (the normalizer refuses non-numeric ids): such a message is skipped.
+      const msgId =
+        /^[0-9]{1,30}$/.test(String(m.msgId)) && m.msgId !== '0' ? String(m.msgId) : null;
       const cliMsgId = str(m.cliMsgId);
       const ts = typeof m.ts === 'number' && Number.isFinite(m.ts) ? m.ts : null;
       const plain = content !== null && content !== '' && !content.startsWith('{');
@@ -60,7 +64,7 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
         !ID.test(uidFrom) ||
         ts === null ||
         !plain ||
-        !(msgId ?? cliMsgId)
+        msgId === null
       ) {
         out.skipped++;
         continue;
@@ -71,7 +75,7 @@ export function convertSync(raw: unknown, selfUid: string): SyncConversion {
         threadId,
         isSelf,
         data: {
-          msgId: msgId ?? `c${cliMsgId}`,
+          msgId,
           cliMsgId: cliMsgId ?? '0',
           uidFrom,
           idTo: isGroup ? threadId : isSelf ? threadId : selfUid,

@@ -453,6 +453,22 @@ describe('ChannelAccountService', () => {
       await link(a, onB2.id, a.branchId);
       expect(await service().qr(a, access, onB2.id)).toMatchObject({ id: onB2.id });
     });
+    it('requests a phone sync only for an account linked to a branch in scope', async () => {
+      const a = await fixture();
+      const b2 = await addBranchTo(a);
+      const onB1 = await connect(a);
+      const onB2 = await service().connect(a, all(a), { branchId: b2 });
+      await withTenant(a.tenantId, (tx) =>
+        tx.execute(
+          sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id IN (${onB1.id}, ${onB2.id})`,
+        ),
+      );
+      const access = onBranch(a, a.branchId);
+      expect(await service().syncMessages(a, access, onB1.id)).toMatchObject({ id: onB1.id });
+      const before = await records(a, onB2.id);
+      await fails(service().syncMessages(a, access, onB2.id), 404, 'NOT_FOUND');
+      expect(await records(a, onB2.id)).toEqual(before);
+    });
     it('removes an account of one branch in scope; shared 403; outside 404', async () => {
       const a = await fixture();
       const b2 = await addBranchTo(a);

@@ -49,7 +49,7 @@ describe('convertSync', () => {
     expect(out.user[0]).toMatchObject({ isSelf: false, data: { idTo: 'me' } });
   });
 
-  it('uses the client id when the phone has no global id and rejects malformed input', () => {
+  it('skips a message the phone has no global id for (no id is invented) and rejects malformed input', () => {
     const out = convertSync(
       {
         conversations: [
@@ -58,7 +58,8 @@ describe('convertSync', () => {
       },
       'me',
     );
-    expect(out.user[0]).toMatchObject({ data: { msgId: 'c77' } });
+    expect(out.user).toHaveLength(0);
+    expect(out).toMatchObject({ messages: 1, skipped: 1 });
     expect(convertSync(null, 'me').messages).toBe(0);
     expect(convertSync({ conversations: 'x' }, 'me').conversations).toBe(0);
   });
