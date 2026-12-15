@@ -4903,7 +4903,7 @@
             "type": "string"
           },
           "source": {
-            "enum": ["zalo", "manual", "booking", "import", "zalo_sync"],
+            "enum": ["zalo", "manual", "booking", "import", "zalo_sync", "customer_app"],
             "type": "string"
           },
           "stage": {
@@ -5067,7 +5067,7 @@
             "type": "array"
           },
           "source": {
-            "enum": ["zalo", "manual", "booking", "import", "zalo_sync"],
+            "enum": ["zalo", "manual", "booking", "import", "zalo_sync", "customer_app"],
             "type": "string"
           },
           "stage": {
@@ -5447,7 +5447,7 @@
             "type": "array"
           },
           "source": {
-            "enum": ["zalo", "manual", "booking", "import", "zalo_sync"],
+            "enum": ["zalo", "manual", "booking", "import", "zalo_sync", "customer_app"],
             "type": "string"
           },
           "stage": {
@@ -25672,7 +25672,7 @@
             "name": "source",
             "required": false,
             "schema": {
-              "enum": ["zalo", "manual", "booking", "import", "zalo_sync"],
+              "enum": ["zalo", "manual", "booking", "import", "zalo_sync", "customer_app"],
               "type": "string"
             }
           },

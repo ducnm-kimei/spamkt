@@ -911,6 +911,25 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: ['consumed_at', 'invalidated_at', 'updated_at'],
       },
     },
+    'public.customer_sessions': {
+      table: ['DELETE'],
+      columns: {
+        SELECT: [
+          'id',
+          'tenant_id',
+          'customer_account_id',
+          'token_digest',
+          'expires_at',
+          'last_seen_at',
+          'revoked_at',
+          'revoke_reason',
+          'created_at',
+          'updated_at',
+        ],
+        INSERT: ['id', 'tenant_id', 'customer_account_id', 'token_digest', 'expires_at'],
+        UPDATE: ['last_seen_at', 'revoked_at', 'revoke_reason', 'updated_at'],
+      },
+    },
     // S10-03a, migration 0087: column-only publication grants; identity/creation time are immutable.
     'public.portal_settings': {
       table: [],

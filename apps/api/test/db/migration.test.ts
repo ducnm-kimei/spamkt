@@ -585,6 +585,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           privileges: 'SELECT,UPDATE',
         })),
         { col: 'customer_verification_tickets.created_at', privileges: 'SELECT' },
+        ...['id', 'tenant_id', 'customer_account_id', 'token_digest', 'expires_at'].map((c) => ({
+          col: `customer_sessions.${c}`,
+          privileges: 'INSERT,SELECT',
+        })),
+        ...['last_seen_at', 'revoked_at', 'revoke_reason', 'updated_at'].map((c) => ({
+          col: `customer_sessions.${c}`,
+          privileges: 'SELECT,UPDATE',
+        })),
+        { col: 'customer_sessions.created_at', privileges: 'SELECT' },
         // S10-03, migration 0087: column-only publication grants; identity and creation time stay fixed.
         ...[
           'portal_settings.enabled',

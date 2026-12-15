@@ -6,7 +6,14 @@ import { INBOX_CONVERSATION_STATUSES } from './inbox.ts';
 import { MASKED_PHONE } from './me.ts';
 
 // S15-15e: zalo_sync = created from a Zalo friend list; never a new-customer campaign source.
-export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import', 'zalo_sync'] as const;
+export const CUSTOMER_SOURCES = [
+  'zalo',
+  'manual',
+  'booking',
+  'import',
+  'zalo_sync',
+  'customer_app',
+] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
 export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;

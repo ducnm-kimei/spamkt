@@ -333,9 +333,9 @@ Không ngoại lệ RLS mới, không role mới, không hàm `SECURITY DEFINER`
 | `customer_identity_conflicts` (S15-09a, migration 0096) | tenant | SELECT, INSERT; UPDATE chỉ `status`, `resolved_at`, `resolved_by`, `updated_at`; không DELETE/TRUNCATE | — | — | M16: không lưu giá trị định danh |
 | `customers` (bổ sung) | tenant | UPDATE thêm `provisional` (S15-14a, migration 0098) và `source` (S15-22b, migration 0101, trigger `source_guard` chỉ cho `zalo_sync` → `zalo`/`booking`); S15-06 bỏ NOT NULL `primary_branch_id` (migration 0095, S15-06a; quyền cột không đổi); S15-07 xóa cột `primary_branch_id` cùng FK `customers_primary_branch_fk`, `customers_primary_branch_idx`, `customers_branch_recent_idx` (migration 0100, S15-07f); quyền UPDATE trên cột mất cùng cột, không REVOKE/GRANT thêm | không | không | M15, M19; quyết định 87 |
 
-### 2.6 Bảng S11: tài khoản và bằng chứng app khách (S11-02a/b, migration 0102–0103)
+### 2.6 Bảng S11: tài khoản, bằng chứng và phiên app khách (S11-02a/b/c, migration 0102–0104)
 
-RLS + FORCE, policy `tenant_isolation`, SELECT/INSERT/UPDATE theo cột; chỉ codes/tickets có DELETE toàn bảng dưới guard giữ 30 ngày; không TRUNCATE. `spa_platform`, `spa_gateway`, `spa_relay` không có quyền. Không ngoại lệ RLS hay role mới; ba hàm trigger INVOKER của 0103 không cấp EXECUTE cho PUBLIC/runtime. Chi tiết ở mục 18.
+RLS + FORCE, policy `tenant_isolation`, SELECT/INSERT/UPDATE theo cột; codes/tickets/sessions có DELETE toàn bảng dưới guard giữ 30 ngày; không TRUNCATE. `spa_platform`, `spa_gateway`, `spa_relay` không có quyền. Không ngoại lệ RLS hay role mới; ba hàm trigger INVOKER của 0103 không cấp EXECUTE cho PUBLIC/runtime. Chi tiết ở mục 18.
 
 | Bảng | Loại | `spa_app` (quyền cột) | `spa_platform` | Ghi chú |
 | --- | --- | --- | --- | --- |
@@ -343,6 +343,7 @@ RLS + FORCE, policy `tenant_isolation`, SELECT/INSERT/UPDATE theo cột; chỉ c
 | `customer_credentials` | tenant | SELECT mọi cột; INSERT chỉ `tenant_id`, `customer_account_id`, `password_hash`; UPDATE chỉ `password_hash`, `failed_count`, `locked_until`, `lockout_level`, `updated_at` | không | `password_changed_at` do trigger đặt; không đưa hash vào DTO/log |
 | `customer_verification_codes` | tenant | SELECT mọi cột; INSERT mọi cột trừ `created_at`, `updated_at`, `failed_count`, `consumed_at`, `invalidated_at`; UPDATE chỉ `failed_count`, `consumed_at`, `invalidated_at`, `updated_at`; DELETE có guard | không | bindings bất biến, tối đa 5 lần sai; giữ ≥30 ngày từ mốc kết thúc/hết hạn sớm nhất |
 | `customer_verification_tickets` | tenant | SELECT mọi cột; INSERT mọi cột trừ `created_at`, `updated_at`, `consumed_at`, `invalidated_at`; UPDATE chỉ `consumed_at`, `invalidated_at`, `updated_at`; DELETE có guard | không | một ticket/mã, digest unique theo tenant; giữ ≥30 ngày như mã |
+| `customer_sessions` | tenant | SELECT mọi cột; INSERT chỉ `id`, `tenant_id`, `customer_account_id`, `token_digest`, `expires_at`; UPDATE chỉ `last_seen_at`, `revoked_at`, `revoke_reason`, `updated_at`; DELETE có guard | không | hạn tuyệt đối 90 ngày, thu hồi vĩnh viễn; giữ ≥30 ngày từ thu hồi/hết hạn sớm nhất (migration 0104) |
 
 ## 3. Tổ chức
 
@@ -727,7 +728,7 @@ Brief §7; Q-07; `permissions.md` §7.1. Khách thuộc tenant; S2 tạo một k
 | --- | --- | --- |
 | `id`, `tenant_id` | uuid | `UNIQUE (tenant_id, id)` |
 | `display_name` | text | tên Zalo lúc tạo (CHECK 1–2000 ký tự khi khác null, có thể là SĐT: DTO che khi thiếu `customer.phone.full`); null → giao diện hiện "Khách Zalo" |
-| `source` | text not null | `zalo` \| `manual` \| `booking` \| `import` \| `zalo_sync` (S7-02b thêm `import`; S15-15e thêm `zalo_sync` cho khách từ danh sách bạn bè, vào CHECK `customers_source` và `CUSTOMER_SOURCES`). Quy tắc S15-22b (migration 0101, trigger `source_guard`): `source` chỉ đổi một lần, từ `zalo_sync` sang `zalo` khi khách nhắn 1-1, hoặc sang `booking` khi có lịch hẹn (nhân viên tạo hoặc link đặt lịch); không bao giờ ghi đè `zalo`/`manual`/`booking`/`import`, không đổi trên hồ sơ đã gộp, không đổi ngược; giữ cột text + CHECK, không enum. S2 chỉ ghi `zalo`, S3 thêm `manual`; import theo quyết định 53 |
+| `source` | text not null | `zalo` \| `manual` \| `booking` \| `import` \| `zalo_sync` \| `customer_app` (S7-02b thêm `import`; S15-15e thêm `zalo_sync`; S11-02c, migration 0104 thêm `customer_app` vào CHECK `customers_source` và `CUSTOMER_SOURCES`, chỉ đặt khi INSERT, không phải nguồn campaign khách mới). Quy tắc S15-22b (migration 0101, trigger `source_guard`): `source` chỉ đổi một lần, từ `zalo_sync` sang `zalo` khi khách nhắn 1-1, hoặc sang `booking` khi có lịch hẹn (nhân viên tạo hoặc link đặt lịch); không bao giờ ghi đè `zalo`/`manual`/`booking`/`import`/`customer_app`, không đổi trên hồ sơ đã gộp, không đổi ngược; giữ cột text + CHECK, không enum. S2 chỉ ghi `zalo`, S3 thêm `manual`; import theo quyết định 53 |
 | `full_name` | text | S3-03. Họ tên do nhân viên nhập; CHECK 1–200 ký tự khi khác null; giao diện ưu tiên `full_name`, rồi `display_name` |
 | `birth_date` | date | S3-03 |
 | `gender` | text not null default `unknown` | S3-03. `male` \| `female` \| `other` \| `unknown` (CHECK) |
@@ -2367,13 +2368,17 @@ Trigger codes chạy theo tên `attempts` → `bindings_final` → `proof_final`
 
 ### `customer_sessions` (S11-02)
 
+Đã triển khai migration **0104** (S11-02c, chỉ schema). Có `id uuid` PK, `tenant_id uuid not null`, `created_at`, `updated_at timestamptz not null default now()`. RLS ENABLE + FORCE, policy `tenant_isolation`; quyền cột tại §2.6, ghi SQL thô với cột tường minh và tính expiry bằng `now()+interval '90 days'` trong cùng transaction.
+
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
-| `customer_account_id` | uuid not null | FK `(tenant_id, customer_account_id)` → `customer_accounts(tenant_id, id)` |
-| `token_digest` | bytea not null | unique `(tenant_id, token_digest)` |
+| `customer_account_id` | uuid not null | FK `(tenant_id, customer_account_id)` → `customer_accounts(tenant_id, id)` ON DELETE RESTRICT |
+| `token_digest` | bytea not null | CHECK đúng 32 byte; unique `(tenant_id, token_digest)` |
 | `expires_at` | timestamptz not null | `created_at + 90 ngày` (CHECK) |
 | `last_seen_at` | timestamptz null | cập nhật tối đa 1 lần/giờ |
-| `revoked_at`, `revoke_reason` | timestamptz null, text null | CHECK lý do `IN ('logout','staff','password_reset','merged','tenant_cutoff')`; thu hồi vĩnh viễn |
+| `revoked_at`, `revoke_reason` | timestamptz null, text null | CHECK lý do `IN ('logout','staff','password_reset','merged','tenant_cutoff')`; CHECK `customer_sessions_revoked_after_created`: `revoked_at IS NULL OR revoked_at >= created_at`, ngăn lùi mốc thu hồi trước khi tạo để vượt thời hạn giữ 30 ngày; thu hồi vĩnh viễn |
+
+Ràng buộc `customer_sessions_pkey`, `_tenant_id_id_key`, `_token_key`, `_account_key` (`(tenant_id,id,customer_account_id)`, đích FK push S12-03), `_account_fk`, `_token_digest_length`, `_lifetime` (đúng bằng 90 ngày), `_revocation_pair` (hai cột cùng NULL hoặc cùng khác NULL), `_revoke_reason`. Index `customer_sessions_live_idx`. Trigger `keys_final` dùng `refuse_column_change('id','tenant_id','customer_account_id','token_digest','expires_at','created_at')` chặn đổi khóa/hạn cả chủ bảng (42501); `revocation_final` dùng `keep_once_set('revoked_at','revoke_reason')` giữ lần thu hồi đầu, UPDATE lần sau vẫn trả dòng với giá trị cũ. `delete_guard` dùng `refuse_recent_delete('revoked_at','expires_at')`: lấy mốc khác NULL sớm nhất, chưa đủ 30 ngày →42501, đúng 30 ngày được xóa; `no_truncate` chặn cả chủ bảng. Không tạo hàm mới.
 
 Secret 32 byte ngẫu nhiên, hạn tuyệt đối 90 ngày. Phiên hợp lệ khi chưa thu hồi/hết hạn, sau mốc cắt tenant, account hợp lệ và customer liên kết còn hợp lệ; kiểm ownership mỗi request riêng tư. Reset mật khẩu thu hồi mọi phiên cũ cùng transaction; logout/staff revoke/gộp cũng cắt vĩnh viễn, bật lại app/quyền không hồi sinh. Index `(tenant_id, customer_account_id) WHERE revoked_at IS NULL`; unique `(tenant_id, id, customer_account_id)`. Cookie `spa_portal` HttpOnly/Secure/SameSite=Lax/Path `/api/portal`; account guard không nhận staff JWT, staff guard không nhận cookie khách; SameOriginGuard giữ nguyên.
 

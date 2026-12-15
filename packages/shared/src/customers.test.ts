@@ -35,6 +35,9 @@ const item = {
   saleAssignees: [],
 };
 describe('customer list contracts', () => {
+  it('accepts the customer app source filter', () => {
+    expect(customerListQuerySchema.parse({ source: 'customer_app' }).source).toBe('customer_app');
+  });
   it.each(['a', 'a'.repeat(101), '   ', 'ab\u0000', 'ab\ud800', 'ab\udc00'])(
     'rejects invalid q %j',
     (q) => {

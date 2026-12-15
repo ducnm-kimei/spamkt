@@ -729,6 +729,13 @@
       "when": 1794240000024,
       "tag": "0103_s11_customer_proofs",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1794240000025,
+      "tag": "0104_s11_customer_sessions",
+      "breakpoints": true
     }
   ]
 }

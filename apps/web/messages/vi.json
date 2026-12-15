@@ -3997,7 +3997,8 @@
       "manual": "Thêm tay",
       "booking": "Link đặt lịch",
       "import": "Nhập từ Excel",
-      "zalo_sync": "Bạn bè Zalo"
+      "zalo_sync": "Bạn bè Zalo",
+      "customer_app": "App khách hàng"
     },
     "tier": {
       "new": "Mới",

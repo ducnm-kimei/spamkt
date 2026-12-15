@@ -1,11 +1,21 @@
 // S3-18a; US-CUS-01; brainstorm §3.2; invariants 2, 7: the pure query of the customer list. The
 // server scopes and validates (a search shorter than 2 characters is a 400, so it is never sent).
 import { describe, expect, it } from 'vitest';
+import { CUSTOMER_SOURCES } from '@spamkt/shared';
+import messages from '../messages/vi.json';
 import { customerListQuery, CUSTOMERS_KEYS } from '../lib/customers/queries';
 import { customFieldValue, editBranchOptions, profilePatch } from '../lib/customers/model';
 import type { Me } from '../lib/auth/use-me';
 
 const ID = '0190b2c0-0000-7000-8000-000000000001';
+
+it('labels every customer source, including the customer app', () => {
+  expect(CUSTOMER_SOURCES).toContain('customer_app');
+  const labels: Record<string, string> = messages.customers.source;
+  for (const source of CUSTOMER_SOURCES) {
+    expect(labels[source]?.trim(), `customers.source.${source}`).toBeTruthy();
+  }
+});
 
 describe('customerListQuery', () => {
   it('asks for the first page of 30 with nothing else', () => {
