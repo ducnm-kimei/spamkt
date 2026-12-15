@@ -188,8 +188,8 @@ describe('overlap policy card', () => {
     const card = (await screen.findByRole('heading', { name: 'Đặt trùng lịch', level: 2 })).closest(
       '[data-slot="card"]',
     ) as HTMLElement;
-    expect(within(card).getByText('Có lỗi xảy ra. Hãy thử lại.')).toBeTruthy();
-    fireEvent.click(within(card).getByRole('button', { name: 'Thử lại' }));
+    expect(await within(card).findByText('Có lỗi xảy ra. Hãy thử lại.')).toBeTruthy();
+    fireEvent.click(await within(card).findByRole('button', { name: 'Thử lại' }));
     expect(await checkbox()).toBeTruthy();
   });
 });

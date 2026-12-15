@@ -79,15 +79,17 @@ export function OverlapPolicyCard() {
                 {booking(`errors.${bookingErrorKey(update.error)}`)}
               </FormError>
             ) : null}
-            <ConfirmDialog
-              open={asking}
-              title={t('confirmTitle')}
-              body={t('warning')}
-              confirmLabel={t('confirm')}
-              pending={update.isPending}
-              onConfirm={() => void patch('staff_override')}
-              onClose={() => setAsking(false)}
-            />
+            {asking ? (
+              <ConfirmDialog
+                open
+                title={t('confirmTitle')}
+                body={t('warning')}
+                confirmLabel={t('confirm')}
+                pending={update.isPending}
+                onConfirm={() => void patch('staff_override')}
+                onClose={() => setAsking(false)}
+              />
+            ) : null}
           </>
         ) : null}
       </CardContent>
