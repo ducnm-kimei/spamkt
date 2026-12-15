@@ -308,8 +308,9 @@ describe('public booking toggle', () => {
         return problem(500, 'INTERNAL_ERROR');
       },
     });
-    // The overlap card in the advanced section shares the same failed query and shows it too.
-    expect(await screen.findAllByText('Có lỗi xảy ra. Hãy thử lại.')).toHaveLength(2);
+    // The overlap and start mode cards in the advanced section share the same failed query and
+    // show it too (public, overlap, start mode).
+    expect(await screen.findAllByText('Có lỗi xảy ra. Hãy thử lại.')).toHaveLength(3);
     const card = screen.getByRole('region', { name: stepTitle });
     fireEvent.click(within(card).getByRole('button', { name: 'Thử lại' }));
     await toggle();

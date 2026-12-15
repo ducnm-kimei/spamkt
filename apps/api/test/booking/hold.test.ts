@@ -246,15 +246,18 @@ it('converts a hold that was valid at creation when conversion moves inside mini
     // 5 min of slack over the 120 min lead: a loaded suite run may take over a minute here. The
     // fixture opens 00:00-23:59 and the frame is 45 min, so a start from 22:00 local would run
     // out of the hours near midnight (SLOT_UNAVAILABLE, time-of-day flake): it moves 12 hours on.
+    // The start must also sit on the 15 min step grid (START_NOT_ON_STEP, S18-03b): round up to
+    // the next multiple of 15 minutes, which keeps the slack at 5 minutes or more.
     const plain = now + 125 * 60_000;
+    const onStep = Math.ceil(plain / (15 * 60_000)) * (15 * 60_000);
     const localHour = Number(
       new Intl.DateTimeFormat('en-GB', {
         timeZone: 'Asia/Ho_Chi_Minh',
         hour: '2-digit',
         hourCycle: 'h23',
-      }).format(new Date(plain)),
+      }).format(new Date(onStep)),
     );
-    const startsAt = localHour >= 22 ? plain + 12 * 3_600_000 : plain;
+    const startsAt = localHour >= 22 ? onStep + 12 * 3_600_000 : onStep;
     await tx.execute(sql`UPDATE branch_booking_settings SET min_lead_minutes=120
       WHERE branch_id=${base.branchId}`);
     return { ...base, startsAt };

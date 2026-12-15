@@ -55,11 +55,13 @@ const bookingDefaults: Booking = {
   },
 };
 const bookingLabel = 'Đã nhận yêu cầu';
+const templateGroup = () => screen.getByRole('radiogroup');
 const textarea = () =>
   screen.getByRole<HTMLTextAreaElement>('textbox', {
-    name: screen.getByRole('radio', { checked: true }).textContent ?? '',
+    name: within(templateGroup()).getByRole('radio', { checked: true }).textContent ?? '',
   });
-const choose = (label: string) => fireEvent.click(screen.getByRole('radio', { name: label }));
+const choose = (label: string) =>
+  fireEvent.click(within(templateGroup()).getByRole('radio', { name: label }));
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Lưu mẫu' }));
 
 async function setup({
