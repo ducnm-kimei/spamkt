@@ -29,11 +29,43 @@ export interface Call {
   method: string;
   path: string;
   search: string;
+  /**
+   * Non-enumerable: readable as `call.headers[...]`, invisible to `toEqual`, spread and
+   * `Object.keys`.
+   */
   headers: Record<string, string>;
   body: Record<string, unknown>;
-  /** Non-JSON request body (e.g. an image upload). */
+  /**
+   * Non-JSON request body text (e.g. an image upload). Non-enumerable like `headers` and
+   * `bytes`: readable as `call.rawBody`, invisible to `toEqual`, spread and `Object.keys`.
+   */
   rawBody?: string;
+  /** Non-JSON request body bytes. Non-enumerable, like `headers` and `rawBody`. */
   bytes?: Uint8Array;
+}
+
+function defineCall(
+  core: { method: string; path: string; search: string; body: Record<string, unknown> },
+  extra: { headers: Record<string, string>; bytes?: Uint8Array; rawBody?: string },
+): Call {
+  const call = { ...core };
+  Object.defineProperties(call, {
+    headers: { value: extra.headers, enumerable: false, writable: true, configurable: true },
+    ...(extra.bytes
+      ? { bytes: { value: extra.bytes, enumerable: false, writable: true, configurable: true } }
+      : {}),
+    ...(extra.rawBody !== undefined
+      ? {
+          rawBody: {
+            value: extra.rawBody,
+            enumerable: false,
+            writable: true,
+            configurable: true,
+          },
+        }
+      : {}),
+  });
+  return call as Call;
 }
 
 /** Scripts fetch. `routes` returns a Response, or undefined for 204. */
@@ -47,14 +79,18 @@ export function mockApi(routes: (call: Call) => Response | Promise<Response> | u
       const bytes = new Uint8Array(await request.arrayBuffer());
       const text = new TextDecoder().decode(bytes);
       const jsonBody = (request.headers.get('content-type') ?? '').includes('application/json');
-      const call: Call = {
-        method: request.method,
-        path: url.pathname.replace('/api', ''),
-        search: url.search,
-        headers: Object.fromEntries(request.headers.entries()),
-        body: jsonBody && text ? (JSON.parse(text) as Record<string, unknown>) : {},
-        ...(jsonBody ? {} : { bytes, ...(text ? { rawBody: text } : {}) }),
-      };
+      const call = defineCall(
+        {
+          method: request.method,
+          path: url.pathname.replace('/api', ''),
+          search: url.search,
+          body: jsonBody && text ? (JSON.parse(text) as Record<string, unknown>) : {},
+        },
+        {
+          headers: Object.fromEntries(request.headers.entries()),
+          ...(jsonBody ? {} : { bytes, ...(text ? { rawBody: text } : {}) }),
+        },
+      );
       calls.push(call);
       return (await routes(call)) ?? new Response(null, { status: 204 });
     }),
