@@ -132,6 +132,12 @@ const BLOCKERS: Record<string, (tx: Tx, w: World, id: string) => Promise<unknown
       phone_verified_at, customer_id, terms_accepted_at, terms_version)
       VALUES (${uuidv7()}, ${w.tenantId}, decode(repeat('01', 33), 'hex'),
         decode(repeat('cd', 32), 'hex'), 1, now(), ${id}, now(), 'v1')`),
+  counter_code: (tx, w, id) =>
+    tx.execute(sql`INSERT INTO customer_verification_codes
+      (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,
+       code_digest,digest_key_version,expires_at,resend_after)
+      VALUES (${uuidv7()},${w.tenantId},decode(repeat('01',33),'hex'),decode(repeat('ce',32),'hex'),
+       1,'register','counter',${w.userId},${id},decode(repeat('02',32),'hex'),1,now()+interval '10 minutes',now())`),
   not_provisional: (tx, _w, id) =>
     tx.execute(sql`UPDATE customers SET provisional = false WHERE id = ${id}`),
 };

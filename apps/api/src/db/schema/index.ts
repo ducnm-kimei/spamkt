@@ -6385,3 +6385,165 @@ export const customerCredentials = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S11-02b, migration 0103; erd.md §18. Write raw sql with explicit columns (column grants);
+// compute expires_at in SQL (now() + interval), never from an application clock. Immutable
+// encrypted phone/server bindings, HMAC code digest only; never log/serialize these rows.
+export const customerVerificationCodes = pgTable(
+  'customer_verification_codes',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    phoneEnc: bytea('phone_enc').notNull(),
+    phoneBidx: bytea('phone_bidx').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    purpose: text('purpose').notNull(),
+    source: text('source').notNull(),
+    issuedBy: uuid('issued_by'),
+    senderChannelAccountId: uuid('sender_channel_account_id'),
+    lookupUid: text('lookup_uid'),
+    lookupGlobalId: text('lookup_global_id'),
+    customerAccountId: uuid('customer_account_id'),
+    customerId: uuid('customer_id'),
+    codeDigest: bytea('code_digest').notNull(),
+    digestKeyVersion: integer('digest_key_version').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    resendAfter: timestamp('resend_after', { withTimezone: true }).notNull(),
+    failedCount: integer('failed_count').notNull().default(0),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    invalidatedAt: timestamp('invalidated_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_verification_codes_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_verification_codes_proof_key').on(t.tenantId, t.id, t.purpose, t.phoneBidx),
+    foreignKey({
+      name: 'customer_verification_codes_issued_by_fk',
+      columns: [t.tenantId, t.issuedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_verification_codes_sender_fk',
+      columns: [t.tenantId, t.senderChannelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_verification_codes_account_fk',
+      columns: [t.tenantId, t.customerAccountId],
+      foreignColumns: [customerAccounts.tenantId, customerAccounts.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_verification_codes_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }).onDelete('restrict'),
+    check(
+      'customer_verification_codes_phone_envelope',
+      sql`octet_length(${t.phoneEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check('customer_verification_codes_phone_bidx_length', sql`octet_length(${t.phoneBidx})=32`),
+    check('customer_verification_codes_key_version_positive', sql`${t.keyVersion}>=1`),
+    check('customer_verification_codes_purpose', sql`${t.purpose} IN ('register','reset')`),
+    check('customer_verification_codes_source', sql`${t.source} IN ('remote','counter')`),
+    check(
+      'customer_verification_codes_remote_shape',
+      sql`${t.source}<>'remote' OR (${t.senderChannelAccountId} IS NOT NULL AND ${t.lookupUid} IS NOT NULL AND ${t.issuedBy} IS NULL)`,
+    ),
+    check(
+      'customer_verification_codes_counter_shape',
+      sql`${t.source}<>'counter' OR (${t.issuedBy} IS NOT NULL AND ${t.customerId} IS NOT NULL AND ${t.senderChannelAccountId} IS NULL AND ${t.lookupUid} IS NULL AND ${t.lookupGlobalId} IS NULL)`,
+    ),
+    check(
+      'customer_verification_codes_reset_account',
+      sql`${t.purpose}<>'reset' OR ${t.customerAccountId} IS NOT NULL`,
+    ),
+    check('customer_verification_codes_code_digest_length', sql`octet_length(${t.codeDigest})=32`),
+    check('customer_verification_codes_digest_key_version_positive', sql`${t.digestKeyVersion}>=1`),
+    check(
+      'customer_verification_codes_lookup_uid_length',
+      sql`char_length(${t.lookupUid}) BETWEEN 1 AND 128`,
+    ),
+    check(
+      'customer_verification_codes_lookup_global_id_length',
+      sql`char_length(${t.lookupGlobalId}) BETWEEN 1 AND 128`,
+    ),
+    check(
+      'customer_verification_codes_lifetime',
+      sql`${t.expiresAt}>${t.createdAt} AND ${t.expiresAt}<=${t.createdAt}+CASE ${t.source} WHEN 'remote' THEN interval '5 minutes' ELSE interval '15 minutes' END`,
+    ),
+    check(
+      'customer_verification_codes_resend_window',
+      sql`${t.resendAfter} BETWEEN ${t.createdAt} AND ${t.expiresAt}`,
+    ),
+    check('customer_verification_codes_failed_count_range', sql`${t.failedCount} BETWEEN 0 AND 5`),
+    check(
+      'customer_verification_codes_failed_count_invalidates',
+      sql`${t.failedCount}<5 OR ${t.invalidatedAt} IS NOT NULL`,
+    ),
+    check(
+      'customer_verification_codes_single_outcome',
+      sql`${t.consumedAt} IS NULL OR ${t.invalidatedAt} IS NULL`,
+    ),
+    check('customer_verification_codes_consumed_in_time', sql`${t.consumedAt}<=${t.expiresAt}`),
+    uniqueIndex('customer_verification_codes_live_key')
+      .on(t.tenantId, t.phoneBidx, t.purpose, t.source)
+      .where(sql`${t.consumedAt} IS NULL AND ${t.invalidatedAt} IS NULL`),
+    index('customer_verification_codes_phone_idx').on(
+      t.tenantId,
+      t.phoneBidx,
+      t.purpose,
+      t.createdAt.desc(),
+    ),
+    index('customer_verification_codes_customer_idx')
+      .on(t.tenantId, t.customerId)
+      .where(sql`${t.customerId} IS NOT NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Random high-entropy ticket digest; inherited bindings stay on the referenced code. Same raw sql
+// column-write contract and SQL-computed expiry as codes; retention and finality enforced by SQL.
+export const customerVerificationTickets = pgTable(
+  'customer_verification_tickets',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    verificationCodeId: uuid('verification_code_id').notNull(),
+    purpose: text('purpose').notNull(),
+    phoneBidx: bytea('phone_bidx').notNull(),
+    tokenDigest: bytea('token_digest').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    invalidatedAt: timestamp('invalidated_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_verification_tickets_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_verification_tickets_token_key').on(t.tenantId, t.tokenDigest),
+    unique('customer_verification_tickets_code_key').on(t.tenantId, t.verificationCodeId),
+    foreignKey({
+      name: 'customer_verification_tickets_code_fk',
+      columns: [t.tenantId, t.verificationCodeId, t.purpose, t.phoneBidx],
+      foreignColumns: [
+        customerVerificationCodes.tenantId,
+        customerVerificationCodes.id,
+        customerVerificationCodes.purpose,
+        customerVerificationCodes.phoneBidx,
+      ],
+    }).onDelete('restrict'),
+    check(
+      'customer_verification_tickets_token_digest_length',
+      sql`octet_length(${t.tokenDigest})=32`,
+    ),
+    check(
+      'customer_verification_tickets_lifetime',
+      sql`${t.expiresAt}>${t.createdAt} AND ${t.expiresAt}<=${t.createdAt}+interval '15 minutes'`,
+    ),
+    check(
+      'customer_verification_tickets_single_outcome',
+      sql`${t.consumedAt} IS NULL OR ${t.invalidatedAt} IS NULL`,
+    ),
+    check('customer_verification_tickets_consumed_in_time', sql`${t.consumedAt}<=${t.expiresAt}`),
+    tenantIsolation(),
+  ],
+).enableRLS();

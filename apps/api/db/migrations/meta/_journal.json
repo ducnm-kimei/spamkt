@@ -722,6 +722,13 @@
       "when": 1794240000023,
       "tag": "0102_s11_customer_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1794240000024,
+      "tag": "0103_s11_customer_proofs",
+      "breakpoints": true
     }
   ]
 }

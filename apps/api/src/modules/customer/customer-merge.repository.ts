@@ -24,6 +24,7 @@ export const CUSTOMER_LINKS = {
   customer_tags: 'union',
   customer_phone_claims: 'union',
   customer_notes: 'lineage',
+  customer_verification_codes: 'lineage', // S11-02b: immutable proof bindings keep the original customer
   customer_assignee_events: 'lineage',
   consents: 'lineage',
   opt_outs: 'lineage',
