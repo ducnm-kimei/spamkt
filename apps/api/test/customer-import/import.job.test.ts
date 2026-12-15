@@ -155,6 +155,45 @@ afterEach(async () => {
 });
 
 describe('customer.import v1', () => {
+  it('keeps profile fields without a primary branch and rejects rows outside the branch snapshot', async () => {
+    const fullName = `Imported profile ${activeMark}`;
+    const outsideName = `Outside branch ${activeMark}`;
+    const id = await createRunning([
+      [` ${fullName} `, '', '1990-03-15', 'Nữ', '', 'Branch B'],
+      [outsideName, '', '1990-03-15', 'Nữ', '', 'Branch C'],
+    ]);
+
+    await run(id);
+
+    expect(await importRow(id)).toMatchObject({
+      status: 'completed',
+      failureCode: null,
+      processed: 2,
+      created: 1,
+      duplicate: 0,
+      invalid: 1,
+      errors: [{ row: 3, code: 'branch_invalid' }],
+    });
+    const result = await withTenant(w.ta, (tx) =>
+      tx.execute<{
+        fullName: string;
+        gender: string;
+        birthDate: string;
+        source: string;
+      }>(sql`SELECT full_name AS "fullName", gender,
+          to_char(birth_date, 'YYYY-MM-DD') AS "birthDate", source
+        FROM customers WHERE full_name IN (${fullName}, ${outsideName})`),
+    );
+    expect(result.rows).toEqual([
+      {
+        fullName,
+        gender: 'female',
+        birthDate: '1990-03-15',
+        source: 'import',
+      },
+    ]);
+  });
+
   it('imports 250 rows in three batches and redelivery does not duplicate customers or audit', async () => {
     const id = await createRunning(rows(ROWS));
     let transactions = 0;
@@ -298,6 +337,47 @@ describe('customer.import v1', () => {
     ]);
   }, 60_000);
 
+  it('a grant moved from all to branch mid-run counts as revoked (S15-06a, ADR 0003 M6)', async () => {
+    const user = await signedIn(w.ta, `Import narrowed ${activeMark}`);
+    const roleId = uuidv7();
+    await withTenant(w.ta, async (tx) => {
+      await tx
+        .insert(roles)
+        .values({ id: roleId, tenantId: w.ta, name: `Import narrowed ${roleId}` });
+      await tx
+        .insert(rolePermissions)
+        .values({ tenantId: w.ta, roleId, permissionKey: 'customer.import', scope: 'all' });
+      await tx
+        .insert(userBranchRoles)
+        .values({ tenantId: w.ta, userId: user.userId, roleId, branchId: null });
+    });
+    const id = await createRunning(rows(150), { creator: user.userId });
+    let calls = 0;
+    const narrow: Parameters<JobRunner['run']>[1]['inTenant'] = async (fn) => {
+      calls += 1;
+      if (calls === 3)
+        await asOwnerTenant(w.ta, async (client) => {
+          await client.query(
+            "UPDATE role_permissions SET scope = 'branch' WHERE role_id = $1 AND permission_key = 'customer.import'",
+            [roleId],
+          );
+          await client.query('UPDATE user_branch_roles SET branch_id = $1 WHERE role_id = $2', [
+            w.B,
+            roleId,
+          ]);
+        });
+      return withTenant(w.ta, fn);
+    };
+    await run(id, narrow);
+    expect(await importRow(id)).toMatchObject({
+      status: 'failed',
+      failureCode: 'permission_revoked',
+      processed: 100,
+      created: 100,
+    });
+    expect(await customerCount(activeMark)).toBe(100);
+  }, 60_000);
+
   it('fails safely when the confirming user is disabled', async () => {
     const user = await signedIn(w.ta, `Disabled importer ${activeMark}`);
     const roleId = uuidv7();
@@ -339,7 +419,6 @@ describe('customer.import v1', () => {
     await withTenant(w.ta, async (tx) => {
       const customerId = await insertManualCustomer(tx, {
         fullName: `Manual late ${activeMark}`,
-        primaryBranchId: w.B,
         gender: undefined,
         birthDate: undefined,
         address: undefined,

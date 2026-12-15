@@ -30,7 +30,7 @@ import { ExportStorage } from '../../src/platform/storage/export-storage.js';
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { send } from '../support/http.js';
 import { config, openSession } from '../support/session-http.js';
-import { createCustomerExportFixture } from './customer-export.fixture.js';
+import { createCustomerExportFixture, exportMembersAt } from './customer-export.fixture.js';
 
 const R = randomBytes(6)
   .toString('hex')
@@ -96,8 +96,8 @@ async function fixture(foreign = false) {
   const f = await createCustomerExportFixture({
     createExport: false,
     beforeExport: async (tx, context) => {
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, birth_date)
-        VALUES (${customer}, ${context.tenantId}, ${context.branchIds[0]}, 'manual',
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, birth_date)
+        VALUES (${customer}, ${context.tenantId}, 'manual',
           ${foreign ? 'Foreign export customer' : NAME}, '1987-06-15'::date)`);
       await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
         VALUES (${uuid()}, ${context.tenantId}, ${customer}, 'phone', '+84912345678', ${randomBytes(32)})`);
@@ -105,6 +105,8 @@ async function fixture(foreign = false) {
         VALUES (${tag}, ${context.tenantId}, ${foreign ? 'Foreign tag' : TAG}, 'teal')`);
       await tx.execute(sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
         VALUES (${context.tenantId}, ${customer}, ${tag}, ${context.creatorId})`);
+      // S15-06b (ADR 0003 M6): membership of the customer's branch.
+      await exportMembersAt(tx, context, [[customer, context.branchIds[0]!]]);
     },
   });
   const host = `sweep-export-${uuid()}.spa.localhost`;

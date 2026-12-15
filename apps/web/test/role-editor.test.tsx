@@ -96,7 +96,9 @@ describe('role editor', { timeout: 30_000 }, () => {
     expect((await radio('Quản lý kho: Toàn chuỗi')).disabled).toBe(false);
     expect(screen.queryByText(/Phase 2/)).toBeNull();
     expect(screen.queryByRole('radio', { name: /Kết nối Zalo/ })).toBeNull();
-    expect(screen.getByText('Chỉ Chủ sở hữu — không cấp được cho vai trò khác')).toBeTruthy();
+    expect(
+      screen.getByText('Chỉ vai trò hệ thống — không cấp được cho vai trò tùy chỉnh'),
+    ).toBeTruthy();
   });
 
   it('does not let a manager choose an inventory.manage scope they do not hold', async () => {

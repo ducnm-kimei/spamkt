@@ -57,8 +57,6 @@ const detail = {
   customer: {
     id,
     displayName: 'Lan',
-    primaryBranchId: id,
-    primaryBranchName: 'Q1',
     phone: null,
     optedOut: false,
   },
@@ -185,6 +183,31 @@ describe('inbox schemas', () => {
     expect(conversationDetailSchema.safeParse({ ...detail, canViewRecalled: 'true' }).success).toBe(
       false,
     );
+  });
+
+  it('parses the customer panel without branch fields (S15-07c, ADR 0003 M19)', () => {
+    expect(conversationDetailSchema.parse(detail).customer).toEqual({
+      id,
+      displayName: 'Lan',
+      phone: null,
+      optedOut: false,
+    });
+  });
+
+  it.each([
+    { primaryBranchId: id },
+    { primaryBranchName: 'Q1' },
+    { primaryBranchId: null },
+    { primaryBranchName: null },
+    { primaryBranchId: id, primaryBranchName: 'Q1' },
+    { primaryBranchId: null, primaryBranchName: null },
+  ])('rejects stale customer panel branch fields %j', (fields) => {
+    expect(
+      conversationDetailSchema.safeParse({
+        ...detail,
+        customer: { ...detail.customer, ...fields },
+      }).success,
+    ).toBe(false);
   });
 
   it('detail phone is E.164 or the masked form only', () => {

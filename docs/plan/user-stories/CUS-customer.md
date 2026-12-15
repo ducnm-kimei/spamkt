@@ -1,20 +1,20 @@
 # CUS — Hồ sơ khách hàng
 
-Brief: §7 (CRM), §5 (quyền hồ sơ khách), §12 (Khách hàng), §13 (dữ liệu cá nhân) · Phase: 1 · Sprint: S3 (hồ sơ, identities, gộp trùng, timeline, che SĐT, da/sức khỏe + đồng ý); S6 (segment, `opt_outs`); S7 (US-CUS-12…14: import Excel, export, campaign đã nhận trên timeline) · Trạng thái: nháp · Cập nhật: 2026-11-26
+Brief: §7 (CRM), §5 (quyền hồ sơ khách), §12 (Khách hàng), §13 (dữ liệu cá nhân) · Phase: 1 · Sprint: S3 (hồ sơ, identities, gộp trùng, timeline, che SĐT, da/sức khỏe + đồng ý); S6 (segment, `opt_outs`); S7 (US-CUS-12…14: import Excel, export, campaign đã nhận trên timeline); S15 (US-CUS-15…17) · Trạng thái: nháp · Cập nhật: 2026-11-26
 
-Quy ước chung: khách thuộc **tenant**, một hồ sơ duy nhất trong tenant (`customers` 1–n `customer_identities`). Quyền theo `permissions.md` §2: `customer.view`, `customer.edit` (`assigned`/`branch`/`all`), `customer.phone.full`, `customer.clinical.view`, `customer.clinical.note` (quyền nhạy cảm, tách riêng), `customer.export` (S7). Phạm vi `branch` theo **cơ sở chính** (`customers.primary_branch_id`); `assigned` theo người phụ trách (`customer_assignees`, `permissions.md` §7.1 mục 1). Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (bất biến 2). Zalo ID luôn kèm `channel_account_id`; **không gộp khách theo Zalo ID giữa hai tài khoản** khi Q-07 còn mở (bất biến 5). SĐT lưu E.164 + blind index, hiển thị dạng che `09xx xxx 123` khi thiếu `customer.phone.full` (bất biến 7). Không log SĐT đầy đủ, tên khách, dữ liệu da/sức khỏe. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Đã có từ S2: khách tối thiểu tạo từ Zalo (`display_name`, cơ sở chính, identity `zalo_uid`), hàm che SĐT dùng chung (`maskPhone`, `maskPhonesInText`), mã audit `customer.clinical_viewed`, `customer.phone_viewed`.
+Quy ước chung: khách thuộc **tenant**, một hồ sơ duy nhất trong tenant (`customers` 1–n `customer_identities`). Quyền theo `permissions.md` §2: `customer.view`, `customer.edit` (`assigned`/`branch`/`all`), `customer.phone.full`, `customer.clinical.view`, `customer.clinical.note` (quyền nhạy cảm, tách riêng), `customer.export` (S7). Phạm vi `branch` theo **cơ sở chính** (`customers.primary_branch_id`); `assigned` theo người phụ trách (`customer_assignees`, `permissions.md` §7.1 mục 1) (tới S15-06/S15-07, xem US-CUS-15). Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (bất biến 2). Zalo `uid` luôn lưu kèm `channel_account_id` và không bao giờ so khớp giữa hai tài khoản; khách giữa hai tài khoản chỉ khớp theo `globalId` trong cùng tenant (bất biến 5; Q-07 đã kiểm 07/12/2026, A17, S15-14): hồ sơ tạm sạch tự gộp, còn lại ghi xung đột, không gộp ngầm. SĐT lưu E.164 + blind index, hiển thị dạng che `09xx xxx 123` khi thiếu `customer.phone.full` (bất biến 7). Không log SĐT đầy đủ, tên khách, dữ liệu da/sức khỏe. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Đã có từ S2: khách tối thiểu tạo từ Zalo (`display_name`, cơ sở chính, identity `zalo_uid`), hàm che SĐT dùng chung (`maskPhone`, `maskPhonesInText`), mã audit `customer.clinical_viewed`, `customer.phone_viewed` (tới S15-06/S15-07, xem US-CUS-15).
 
-Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ sở chính" giữ nguyên; khi mở nhiều cơ sở sẽ đổi theo Q-27.
+Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thuộc toàn spa, không cơ sở chính (A7, ADR 0003, US-CUS-15).
 
 ## US-CUS-01: Danh sách và tìm khách theo quyền
 
 **Là** Sale, Quản lý hoặc Chủ sở hữu, **tôi muốn** xem danh sách khách trong phạm vi của mình và tìm theo tên hoặc SĐT, **để** mở nhanh hồ sơ khách.
 
 **Tiêu chí nghiệm thu**
-- [ ] Phân trang cursor 30 dòng; mỗi dòng: tên, SĐT (che theo quyền), nhãn, cơ sở chính, nguồn, ngày tạo, người phụ trách `sale`.
-- [ ] Phạm vi `customer.view`: `all` mọi khách; `branch` khách có cơ sở chính trong cơ sở được gán; `assigned` khách mình phụ trách. Tổng và bộ đếm chỉ trong phạm vi (4 ca, `permissions.md` §8).
+- [ ] Phân trang cursor 30 dòng; mỗi dòng: tên, SĐT (che theo quyền), nhãn, cơ sở chính, nguồn, ngày tạo, người phụ trách `sale` (tới S15-06/S15-07, xem US-CUS-15).
+- [ ] Phạm vi `customer.view`: `all` mọi khách; `branch` khách có cơ sở chính trong cơ sở được gán; `assigned` khách mình phụ trách (tới S15-06/S15-07, xem US-CUS-15). Tổng và bộ đếm chỉ trong phạm vi (4 ca, `permissions.md` §8).
 - [ ] Tìm theo tên (không phân biệt dấu/hoa thường, tối thiểu 2 ký tự) và theo SĐT **đầy đủ** (chuẩn hóa về E.164, tra bằng blind index; không có tìm theo một phần SĐT, để không dò được SĐT khi bị che).
-- [ ] Lọc theo nhãn, nguồn, cơ sở chính, người phụ trách, hạng, giai đoạn; bộ chọn cơ sở chỉ là bộ lọc.
+- [ ] Lọc theo nhãn, nguồn, cơ sở chính, người phụ trách, hạng, giai đoạn; bộ chọn cơ sở chỉ là bộ lọc (tới S15-06/S15-07, xem US-CUS-15).
 - [ ] Khách đã bị gộp vào khách khác không hiện trong danh sách.
 - [ ] p95 < 300 ms với 100.000 khách dữ liệu thử (`EXPLAIN` dùng index).
 
@@ -26,7 +26,7 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 **Là** nhân viên có `customer.view`, **tôi muốn** mở hồ sơ một khách với thông tin cơ bản, phụ trách, phân loại, **để** hiểu khách trước khi tư vấn.
 
 **Tiêu chí nghiệm thu**
-- [ ] Hồ sơ gồm: **Cơ bản** (họ tên, SĐT, tên Zalo theo từng tài khoản, ngày sinh, giới tính, địa chỉ, nguồn khách); **Phụ trách** (cơ sở chính, Sale phụ trách, KTV/bác sỹ quen); **Phân loại** (nhãn, hạng: mới / thân thiết / VIP, giai đoạn: tư vấn / đã đặt / đang liệu trình / ngủ đông); **Tuỳ biến** (trường tự định nghĩa của tenant); ghi chú khách.
+- [ ] Hồ sơ gồm: **Cơ bản** (họ tên, SĐT, tên Zalo theo từng tài khoản, ngày sinh, giới tính, địa chỉ, nguồn khách); **Phụ trách** (cơ sở chính, Sale phụ trách, KTV/bác sỹ quen); **Phân loại** (nhãn, hạng: mới / thân thiết / VIP, giai đoạn: tư vấn / đã đặt / đang liệu trình / ngủ đông); **Tuỳ biến** (trường tự định nghĩa của tenant); ghi chú khách (tới S15-06/S15-07, xem US-CUS-15).
 - [ ] SĐT che khi thiếu `customer.phone.full` (cả trong tên hiển thị nếu tên là SĐT).
 - [ ] Mục "Định danh": từng identity Zalo kèm tên tài khoản Zalo của cơ sở nhận tin; SĐT.
 - [ ] Mục "Hội thoại": các hội thoại 1–1 của khách mà user xem được (theo `chat.view`), nút mở hộp chat; hội thoại ngoài phạm vi chat không hiện.
@@ -142,7 +142,7 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 
 ## US-CUS-11: Khách tạo tự động từ Zalo vẫn đúng quy tắc
 
-**Là** Quản lý, **tôi muốn** khách nhắn Zalo lần đầu có hồ sơ ngay với nguồn "Zalo" và cơ sở chính là cơ sở nhận tin, **để** không phải nhập tay.
+**Là** Quản lý, **tôi muốn** khách nhắn Zalo lần đầu có hồ sơ ngay với nguồn "Zalo" và cơ sở chính là cơ sở nhận tin, **để** không phải nhập tay (tới S15-06/S15-07, xem US-CUS-15).
 
 **Tiêu chí nghiệm thu**
 - [ ] Giữ hành vi S2 (một khách cho mỗi Zalo ID mới trong một tài khoản); hồ sơ tạo tự động có hạng "mới", giai đoạn "tư vấn", không nhãn.
@@ -156,9 +156,9 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 **Là** Chủ sở hữu, **tôi muốn** nhập danh sách khách hiện có của spa từ file Excel, **để** không phải gõ lại hồ sơ khi bắt đầu dùng hệ thống (brief §7).
 
 **Tiêu chí nghiệm thu**
-- [ ] Quyền theo Q-66 (4) (đề xuất: quyền mới nhạy cảm `customer.import`, mặc định chỉ Chủ sở hữu `all`, Quản lý có thể được cấp `branch` theo chống leo thang); thiếu → 403. Cơ sở chính của mọi dòng phải trong phạm vi người nhập (cơ sở ngoài phạm vi → dòng lỗi, không lộ cơ sở có tồn tại hay không).
+- [ ] Quyền theo Q-66 (4) (đề xuất: quyền mới nhạy cảm `customer.import`, mặc định chỉ Chủ sở hữu `all`, Quản lý có thể được cấp `branch` theo chống leo thang); thiếu → 403. Cơ sở chính của mọi dòng phải trong phạm vi người nhập (cơ sở ngoài phạm vi → dòng lỗi, không lộ cơ sở có tồn tại hay không) (tới S15-06/S15-07, xem US-CUS-15).
 - [ ] File `.xlsx` (theo Q-66 (1): ≤ 5 MB, ≤ 5.000 dòng, một sheet, dòng tiêu đề theo mẫu tải về); kiểm loại theo nội dung, từ chối macro (`.xlsm`), file mã hóa, công thức; ô bắt đầu bằng `=`, `+`, `-`, `@`, tab, CR được đọc là **chữ**, không bao giờ tính. Giải nén có giới hạn (chống zip bomb, ≤ 50 MB sau giải nén).
-- [ ] Cột nhận: họ tên (bắt buộc), SĐT, ngày sinh, giới tính, nhãn (đã có trong danh mục), cơ sở chính (cột "nguồn gốc ghi chú" **không nhận ở bản đầu**: chủ dự án chốt 28/11/2026, thêm sau bằng PR riêng nếu spa cần); **không** có cột Zalo ID, dữ liệu da/sức khỏe, đồng ý, opt-out hay người phụ trách. SĐT chuẩn hóa E.164 + blind index như US-CUS-05; sai → dòng lỗi.
+- [ ] Cột nhận: họ tên (bắt buộc), SĐT, ngày sinh, giới tính, nhãn (đã có trong danh mục), cơ sở chính (cột "nguồn gốc ghi chú" **không nhận ở bản đầu**: chủ dự án chốt 28/11/2026, thêm sau bằng PR riêng nếu spa cần); **không** có cột Zalo ID, dữ liệu da/sức khỏe, đồng ý, opt-out hay người phụ trách (tới S15-06/S15-07, xem US-CUS-15). SĐT chuẩn hóa E.164 + blind index như US-CUS-05; sai → dòng lỗi.
 - [ ] Hai bước: **xem trước** (số dòng hợp lệ, trùng, lỗi theo mã + số dòng; SĐT trong báo cáo luôn che) rồi **xác nhận**; nhập chạy nền theo lô, idempotent theo mã lần nhập (chạy lại không tạo hồ sơ trùng), một lần nhập đang chạy mỗi tenant.
 - [ ] Trùng theo Q-66 (2) (đề xuất: SĐT đã thuộc khách trong tenant → bỏ qua dòng, không ghi đè, không gộp; trùng trong cùng file → giữ dòng đầu); không gộp theo tên; báo cáo kết quả không lộ hồ sơ ngoài phạm vi người nhập ("SĐT đã có trong hệ thống").
 - [ ] Khách nhập có `source = 'import'` (giá trị mới; hiện `CUSTOMER_SOURCES` chỉ `zalo`, `manual`, `booking`), hạng "mới", không có identity Zalo, không hội thoại. **Import không phải đường nhắn tin:** khách import không kích hoạt campaign "Khách mới", chỉ nhận campaign khi đã có hội thoại 1–1 trên tài khoản gửi (US-CMP-09 `no_thread`), không bao giờ được tra `findUser`/gửi lời mời kết bạn hàng loạt (Q-50, Q-66 (3)); test hợp đồng: không route nào nhận mã lần nhập làm đối tượng gửi.
@@ -173,8 +173,8 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 
 **Tiêu chí nghiệm thu**
 - [ ] Cần `customer.export` (quyền nhạy cảm đã có trong danh mục, phạm vi `branch`/`all`; mặc định chỉ Chủ sở hữu `all`, tắt cho Quản lý/Sale/KTV/Bác sỹ); thiếu → 403; nút "Xuất" không hiện cho người không có quyền.
-- [ ] Phạm vi dòng = **giao** của phạm vi `customer.view` và `customer.export` (theo cơ sở chính); bộ lọc như US-CUS-01; khách đã gộp không xuất. Test 4 ca (`permissions.md` §8) + tenant khác.
-- [ ] Định dạng theo Q-67 (1) (đề xuất `.xlsx`; demo "Xuất CSV" đổi theo lựa chọn); cột: họ tên, SĐT, cơ sở chính, nhãn, hạng, giai đoạn, nguồn, ngày tạo, người phụ trách. **Không bao giờ** có dữ liệu da/sức khỏe, nội dung tin, Zalo ID, ghi chú.
+- [ ] Phạm vi dòng = **giao** của phạm vi `customer.view` và `customer.export` (theo cơ sở chính); bộ lọc như US-CUS-01; khách đã gộp không xuất (tới S15-06/S15-07, xem US-CUS-15). Test 4 ca (`permissions.md` §8) + tenant khác.
+- [ ] Định dạng theo Q-67 (1) (đề xuất `.xlsx`; demo "Xuất CSV" đổi theo lựa chọn); cột: họ tên, SĐT, cơ sở chính, nhãn, hạng, giai đoạn, nguồn, ngày tạo, người phụ trách (tới S15-06/S15-07, xem US-CUS-15). **Không bao giờ** có dữ liệu da/sức khỏe, nội dung tin, Zalo ID, ghi chú.
 - [ ] SĐT theo Q-67 (2) (đề xuất: luôn che `09xx xxx 123` trong file ở S7, kể cả người có `customer.phone.full`); audit ghi `fullPhone` đúng giá trị thực.
 - [ ] Chống công thức độc: mọi ô chữ ghi kiểu **text**; giá trị bắt đầu bằng `=`, `+`, `-`, `@`, tab, CR được thêm `'` (CSV) hoặc lưu text (xlsx); test với tên khách `=HYPERLINK(...)`.
 - [ ] Giới hạn: ≤ 20.000 dòng/lần, ≤ 5 lần/ngày/người (Q-67 (3)); tạo nền, file ở `tenants/<tenant_id>/exports/…`, tải bằng URL ký ≤ 5 phút chỉ cấp cho người xuất, xóa sau 24 giờ; `Cache-Control: no-store`.
@@ -191,6 +191,52 @@ Giai đoạn này mọi gói `max_branches = 1` (Q-27 hoãn): quy tắc "cơ s�
 - [ ] Hiện cho người có `customer.view` phủ khách; tên campaign chỉ khi người xem có `campaign.create`/`campaign.approve` phủ cơ sở campaign, không thì "Campaign"; nội dung tin chỉ theo `chat.view` (hộp chat).
 
 **Ưu tiên:** Could · **Ước lượng:** S
+
+## US-CUS-15: Khách chung toàn spa, không cơ sở chính (S15)
+
+**Là** Chủ sở hữu, **tôi muốn** mỗi khách là một hồ sơ chung toàn spa, không gắn với cơ sở nào, **để** khách đi nhiều cơ sở vẫn được chăm sóc liền mạch.
+
+**Tiêu chí nghiệm thu**
+- [ ] Danh sách, hồ sơ, bộ lọc, nhập/xuất không còn trường "cơ sở chính" từ S15-06/S15-07 (M19).
+- [ ] Quản lý thấy mọi khách của spa, gồm SĐT đầy đủ và dữ liệu da/sức khỏe (vẫn cần đồng ý và ghi audit mỗi lần xem); nhập/xuất khách vẫn tắt với Quản lý (A12; M6).
+- [ ] Sale/KTV giữ phạm vi `assigned` (M6).
+- [ ] Custom role có phạm vi `branch` thấy khách có lịch tại cơ sở hoặc có hội thoại trên Zalo thuộc danh sách của cơ sở (M6).
+- [ ] Tạo khách không chọn cơ sở; người tạo không thấy khách toàn spa thì trở thành sale phụ trách của khách vừa tạo (M6).
+- [ ] Báo cáo theo cơ sở tính theo nơi diễn ra lịch (`appointments.branch_id`) (M8).
+- [ ] Khách của tenant khác → 404 cùng thân lỗi (bất biến 2).
+
+**Ghi chú:** task S15-06, S15-07, S15-11; ADR 0003. Lệch brief §4, §5 (A7, A12). Wireframe `customer-profile.md` mục S15.
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CUS-16: Một người nhắn hai Zalo ra một hồ sơ
+
+**Là** Sale, **tôi muốn** một khách nhắn vào hai Zalo của spa vẫn chỉ có một hồ sơ, **để** thấy đủ lịch sử và không chăm sóc trùng.
+
+**Tiêu chí nghiệm thu**
+- [ ] Khách mới nhắn → tạo ngay hồ sơ tạm theo UID của tài khoản nhận; tin không chờ bước tra hồ sơ (M15; bất biến 4).
+- [ ] Tra `globalId`/SĐT chạy sau, qua hàng bền, có hạn mức, không gọi cho mỗi tin (M14).
+- [ ] Cùng `globalId` hoặc cùng SĐT Zalo trả về trong tenant → một hồ sơ, hai UID (mỗi UID kèm tài khoản), hai hội thoại (A17; M18).
+- [ ] Hồ sơ tạm sạch tự gộp; hồ sơ đã có lịch, ghi chú, đồng ý, dữ liệu da, gói hoặc đã sửa tay thì không tự gộp (M15).
+- [ ] Hai tin đồng thời vào hai Zalo của cùng một người không tạo hai hồ sơ (M17).
+- [ ] Không gộp xuyên tenant, không gộp theo `uid` (A17; M13).
+- [ ] Không hiện và không log `globalId` (M13; bất biến 7).
+- [ ] Định danh chung không mở quyền nhắn trên Zalo khác: nhắn vẫn theo hội thoại và phạm vi chat (M4).
+
+**Ghi chú:** task S15-09, S15-14; ADR 0003. Thay quy tắc "không gộp khách theo Zalo ID giữa hai tài khoản" (Q-07) bằng gộp theo `globalId` trong tenant (A17). **Trạng thái:** S15-14 đã làm nhánh `globalId`: ingest gắn UID mới vào chủ `globalId` có sẵn (tra trực tiếp), không có/lỗi thì tạo hồ sơ tạm + tra bền `pending`, sweep gộp hồ sơ tạm sạch; tự gộp theo SĐT chưa làm (vẫn ghi xung đột như S15-09).
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CUS-17: Xung đột định danh
+
+**Là** Quản lý, **tôi muốn** thấy khi hai hồ sơ có thể là cùng một người, **để** xử lý đúng thay vì hệ thống tự ghi đè hay gộp sai.
+
+**Tiêu chí nghiệm thu**
+- [ ] SĐT, UID hoặc `globalId` trỏ tới hai hồ sơ không phải hồ sơ tạm → ghi xung đột, không ghi đè, không gộp ngầm (M16, M18).
+- [ ] Người có `customer.edit` phủ cả hai hồ sơ thấy nhãn "Có thể trùng" trên hồ sơ (M16).
+- [ ] Có SĐT trùng → dùng màn gộp sẵn có (US-CUS-06); chỉ trùng `globalId` → hiện "Cần hỗ trợ kỹ thuật" (M16).
+- [ ] App khách gặp hồ sơ đang tranh chấp → lỗi trung tính, không liên kết tài khoản (M16, M17).
+
+**Ghi chú:** task S15-14; ADR 0003. Wireframe `customer-profile.md` mục S15. **Trạng thái:** S15-14 ghi xung đột `global_id` (UID mới trên tài khoản đã có UID khác của chủ `globalId`, hồ sơ tạm không sạch); nhân viên sửa hồ sơ thì hết tạm (`provisional = false`).
+**Ưu tiên:** Should · **Ước lượng:** M
 
 ## Ngoài phạm vi S3
 

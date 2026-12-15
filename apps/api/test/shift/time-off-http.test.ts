@@ -324,8 +324,8 @@ describe('time-off decisions HTTP', () => {
         VALUES (${service}::uuid, ${tenant}::uuid, 'Treatment', 30)`);
       await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
         VALUES (${tenant}::uuid, ${A}::uuid, ${service}::uuid), (${tenant}::uuid, ${B}::uuid, ${service}::uuid)`);
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-        VALUES (${customer}::uuid, ${tenant}::uuid, ${A}::uuid, 'manual')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        VALUES (${customer}::uuid, ${tenant}::uuid, 'manual')`);
       for (const a of fixtures)
         await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
           service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)

@@ -8,7 +8,12 @@ import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
-import { CAMPAIGN_PROJECTION, type CampaignRow, campaignRowOf } from './campaign.repository.js';
+import {
+  CAMPAIGN_PROJECTION,
+  type CampaignRow,
+  campaignRowOf,
+  insertCampaignAccounts,
+} from './campaign.repository.js';
 
 /** The editable configuration of a continuous campaign, already validated by the service. */
 export interface ContinuousDraftConfig {
@@ -63,23 +68,21 @@ export async function insertContinuousDraft(
   input: ContinuousDraftConfig & {
     actorUserId: string;
     branchId: string;
-    channelAccountId: string;
+    /** S15-08b: the selected account set, primary first (checked by the caller). */
+    channelAccountIds: readonly string[];
     kind: CampaignContinuousKind;
     context?: AuditContext | undefined;
   },
 ): Promise<CampaignRow> {
   const id = uuidv7();
-  const row = await campaignRowOf(
-    tx,
-    sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind, name, status,
-        segment_id, template, trigger, steps, starts_at, ends_at, created_by)
-      VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${input.branchId}::uuid,
-        ${input.channelAccountId}::uuid, ${input.kind}, ${input.name}, 'draft',
-        ${input.segmentId}::uuid, NULL, ${JSON.stringify(input.trigger)}::jsonb,
-        ${JSON.stringify(input.steps)}::jsonb, NULL, ${input.endsAt}::timestamptz,
-        ${input.actorUserId}::uuid)
-      RETURNING ${CAMPAIGN_PROJECTION}`,
-  );
+  await tx.execute(sql`INSERT INTO campaigns (id, tenant_id, branch_id, channel_account_id, kind,
+      name, status, segment_id, template, trigger, steps, starts_at, ends_at, created_by)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${input.branchId}::uuid,
+      ${input.channelAccountIds[0]!}::uuid, ${input.kind}, ${input.name}, 'draft',
+      ${input.segmentId}::uuid, NULL, ${JSON.stringify(input.trigger)}::jsonb,
+      ${JSON.stringify(input.steps)}::jsonb, NULL, ${input.endsAt}::timestamptz,
+      ${input.actorUserId}::uuid)`);
+  await insertCampaignAccounts(tx, id, input.channelAccountIds);
   await tx.execute(sql`INSERT INTO campaign_status_history (id, tenant_id, campaign_id, from_status,
       to_status, actor_user_id, reason_code)
     VALUES (${uuidv7()}::uuid, current_setting('app.tenant_id')::uuid, ${id}::uuid, NULL, 'draft',
@@ -91,7 +94,11 @@ export async function insertContinuousDraft(
     after: { kind: input.kind, branchIds: [input.branchId] },
     ...auditContext(input.context),
   });
-  return row!;
+  // Read after the set rows: a RETURNING subquery does not see the trigger-linked primary.
+  return (await campaignRowOf(
+    tx,
+    sql`SELECT ${CAMPAIGN_PROJECTION} FROM campaigns WHERE campaigns.id = ${id}::uuid`,
+  ))!;
 }
 
 /**

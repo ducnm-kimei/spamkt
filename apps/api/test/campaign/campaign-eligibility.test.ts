@@ -9,8 +9,14 @@ import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import { effectiveOf } from '../../src/modules/booking/booking-access.js';
 import * as eligibilityRepo from '../../src/modules/campaign/campaign-eligibility.repository.js';
 import * as campaignModule from '../../src/modules/campaign/campaign.module.js';
+import { countRecipientCandidates } from '../../src/modules/campaign/campaign.repository.js';
+import {
+  campaignAudienceWhere,
+  creatorAudienceWhere,
+} from '../../src/modules/campaign/campaign-scope.js';
 import { whereFragment } from '../../src/modules/campaign/segment-preview.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
@@ -183,7 +189,6 @@ async function thread(
 async function customer(
   w: World,
   options: {
-    branch?: string;
     merged?: string;
     thread?: boolean;
     account?: string;
@@ -196,9 +201,9 @@ async function customer(
 ) {
   const id = uuid();
   await withTenant(tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
       full_name, display_name, birth_date, tier, merged_into_id, merged_at)
-      VALUES (${id}, ${tenant}, ${options.branch ?? A}, ${options.source ?? 'manual'}, ${w.at}::timestamptz,
+      VALUES (${id}, ${tenant}, ${options.source ?? 'manual'}, ${w.at}::timestamptz,
         ${options.name === undefined ? 'Eligibility customer' : options.name}, ${options.displayName ?? null},
         '1991-02-03'::date, ${options.tier ?? 'new'}, ${options.merged ?? null}::uuid,
         CASE WHEN ${options.merged ?? null}::uuid IS NULL THEN NULL ELSE now() END)`);
@@ -428,8 +433,10 @@ describe('continuous eligibility: current permissions and independent scopes', (
     const w = await world();
     const id = await customer(w);
     await appointment(w, id);
-    for (const key of ['owner', 'branch', 'noView'] as const)
+    for (const key of ['owner', 'branch'] as const)
       expect((await preview(key, body(w.segment))).total).toBe(1);
+    // S15-08c (A13): the audience is the caller's customer.view; none without it.
+    expect((await preview('noView', body(w.segment))).total).toBe(0);
     await rejects('none', body(w.segment), 403, 'PERMISSION_DENIED');
     await rejects('report', body(w.segment), 403, 'PERMISSION_DENIED');
     await rejects(
@@ -488,12 +495,15 @@ describe('continuous eligibility: current permissions and independent scopes', (
       await rejects('owner', raw, 422, 'CAMPAIGN_SEGMENT_UNAVAILABLE');
     await rejects('foreign', body(w.segment), 404, 'NOT_FOUND');
   });
-  it('uses the account relationship for counts and customer primary branch only for sample scope', async () => {
+  it('uses the account relationship for counts and M6 branch membership for sample scope', async () => {
     const w = await world();
-    const id = await customer(w, { branch: B });
+    // S15-06b, ADR 0003 M6: an appointment at B, but the 1-1 thread on
+    // accountA (listed for A) makes the customer a member of A: the A-scoped viewer samples it.
+    const id = await customer(w);
     await appointment(w, id, { branch: B });
     const p = await preview('branch', body(w.segment));
-    expect(p).toMatchObject({ total: 1, afterExclusions: 1, sample: [] });
+    expect(p).toMatchObject({ total: 1, afterExclusions: 1 });
+    expect(sampleIds(p)).toEqual([id]);
     expect(sampleIds(await preview('owner', body(w.segment)))).toEqual([id]);
     expect((await preview('noView', body(w.segment))).sample).toBeNull();
   });
@@ -505,11 +515,14 @@ describe('continuous eligibility: current permissions and independent scopes', (
       tx.execute(sql`INSERT INTO customer_assignees
       (tenant_id, customer_id, user_id, kind) VALUES (${tenant}, ${mine}, ${actors.assigned.userId}, 'sale')`),
     );
+    // S15-08c (A13): the assigned viewer's audience is its assigned customers, counts included.
     const p = await preview('assigned', entry(w.segment));
-    expect(p).toMatchObject({ total: 26, afterExclusions: 26 });
+    expect(p).toMatchObject({ total: 1, afterExclusions: 1 });
     expect(p.sample).toEqual([{ id: mine, name: 'Call 09xx xxx 123', phone: '09xx xxx 123' }]);
-    expect((await preview('owner', entry(w.segment))).sample).toHaveLength(20);
-    expect((await preview('noView', entry(w.segment))).sample).toBeNull();
+    const owner = await preview('owner', entry(w.segment));
+    expect([owner.total, owner.sample?.length]).toEqual([26, 20]);
+    const noView = await preview('noView', entry(w.segment));
+    expect([noView.total, noView.sample]).toEqual([0, null]);
     const isolated = await world();
     const display = await customer(isolated, {
       name: null,
@@ -522,6 +535,150 @@ describe('continuous eligibility: current permissions and independent scopes', (
   });
 });
 
+// S15-08c (ADR 0003 M11, A13): counts over the selected Zalo set, audience = creator's customer.view.
+const onSet = (segmentId: string, ids: string[]) => {
+  const raw: Record<string, unknown> = { ...entry(segmentId), channelAccountIds: ids };
+  delete raw['channelAccountId'];
+  return raw;
+};
+async function foreignCustomerWithThread(w: World) {
+  const id = uuid();
+  await withTenant(foreignTenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at,
+      full_name, tier) VALUES (${id}, ${foreignTenant}, 'manual',
+      ${w.at}::timestamptz, 'Foreign customer', 'new')`);
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+      customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      VALUES (${uuid()}, ${foreignTenant}, ${foreignBranch}, ${foreignAccount}, ${id}, 'user',
+        ${`eligibility-foreign-${id}`}, 'done', now(), now())`);
+  });
+  return id;
+}
+/** campaign.create all (spa-wide) plus customer.view `branch` at A only. */
+async function branchViewer() {
+  const viewer = await signedIn(tenant, 'Eligibility branch viewer');
+  await withTenant(tenant, async (tx) => {
+    const creator = uuid();
+    const view = uuid();
+    await tx.insert(roles).values([
+      { id: creator, tenantId: tenant, name: `Audience creator ${creator}` },
+      { id: view, tenantId: tenant, name: `Audience view ${view}` },
+    ]);
+    await tx.insert(rolePermissions).values([
+      { tenantId: tenant, roleId: creator, permissionKey: 'campaign.create', scope: 'all' },
+      { tenantId: tenant, roleId: view, permissionKey: 'customer.view', scope: 'branch' },
+    ]);
+    await tx.insert(userBranchRoles).values([
+      { tenantId: tenant, userId: viewer.userId, roleId: creator, branchId: null },
+      { tenantId: tenant, userId: viewer.userId, roleId: view, branchId: A },
+    ]);
+  });
+  return viewer.userId;
+}
+async function previewAs(userId: string, raw: unknown): Promise<Preview> {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+  try {
+    return await service().preview({ tenantId: tenant, userId }, raw);
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+describe('S15-08c: audience over the selected Zalo set', () => {
+  it('counts a customer once over the set, never an unselected account, a group thread or another tenant', async () => {
+    const w = await world();
+    const x = await customer(w);
+    await thread(x, { account: accountB });
+    const accountC = await account(A);
+    await customer(w, { account: accountC });
+    const groupOnly = await customer(w, { thread: false });
+    await thread(groupOnly, { type: 'group' });
+    await foreignCustomerWithThread(w);
+    for (const raw of [onSet(w.segment, [accountA, accountB]), onSet(w.segment, [accountB])]) {
+      const p = await preview('owner', raw);
+      expect([p.total, p.afterExclusions]).toEqual([1, 1]);
+      expect(sampleIds(p)).toEqual([x]);
+    }
+    const all = await withTenant(tenant, async (tx) => {
+      const audience = campaignAudienceWhere(
+        await effectiveOf(tx, actors.owner.userId),
+        actors.owner.userId,
+      );
+      return {
+        count: await countRecipientCandidates(tx, w.filter, [accountA, accountB], audience),
+        ids: await eligibilityRepo.candidateCustomerIdsOn(
+          tx,
+          w.filter,
+          [accountA, accountB],
+          audience,
+        ),
+        none: await countRecipientCandidates(tx, w.filter, [], audience),
+      };
+    });
+    expect(all).toEqual({ count: 1, ids: [x], none: 0 });
+  });
+  it('limits the audience to the creator customer.view scope by M6 membership', async () => {
+    const w = await world();
+    const viewer = await branchViewer();
+    const member = await customer(w);
+    // Thread only on accountB (listed for B) and an appointment at B: not a member of A.
+    const outside = await customer(w, { account: accountB });
+    await appointment(w, outside, { branch: B });
+    const raw = onSet(w.segment, [accountA, accountB]);
+    const narrowed = await previewAs(viewer, raw);
+    expect([narrowed.total, sampleIds(narrowed)]).toEqual([1, [member]]);
+    const owner = await preview('owner', raw);
+    expect([owner.total, sampleIds(owner)]).toEqual([2, [member, outside].sort()]);
+    const counts = await withTenant(tenant, async (tx) => ({
+      viewer: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA, accountB],
+        await creatorAudienceWhere(tx, viewer),
+      ),
+      owner: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA, accountB],
+        await creatorAudienceWhere(tx, actors.owner.userId),
+      ),
+      noView: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA],
+        await creatorAudienceWhere(tx, actors.noView.userId),
+      ),
+      unknown: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA],
+        await creatorAudienceWhere(tx, uuid()),
+      ),
+      deleted: await countRecipientCandidates(
+        tx,
+        w.filter,
+        [accountA],
+        await creatorAudienceWhere(tx, null),
+      ),
+    }));
+    expect(counts).toEqual({ viewer: 1, owner: 2, noView: 0, unknown: 0, deleted: 0 });
+  });
+  it('requires every account of the set selectable and exactly one account form', async () => {
+    const w = await world();
+    await rejects(
+      'owner',
+      { ...body(w.segment), channelAccountIds: [accountA] },
+      400,
+      'BAD_REQUEST',
+    );
+    await rejects('owner', onSet(w.segment, [accountA, removedAccount]), 404, 'NOT_FOUND');
+    await rejects('owner', onSet(w.segment, [accountA, foreignAccount]), 404, 'NOT_FOUND');
+    // The A-scoped creator cannot select accountB (listed for B only).
+    await rejects('branch', onSet(w.segment, [accountA, accountB]), 404, 'NOT_FOUND');
+    expect((await preview('branch', onSet(w.segment, [accountA]))).total).toBe(0);
+  });
+});
+
 describe('continuous eligibility: source groups and Q-61 history', () => {
   it.each([undefined, 30, 365].flatMap((days) => [-1, 0, 1].map((delta) => ({ days, delta }))))(
     'uses completion history at inactiveDays=$days, boundary delta=$delta ms',
@@ -529,15 +686,11 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
       const w = await world();
       const id = await customer(w);
       await appointment(w, id, { completedAt: NOW - (days ?? 60) * DAY + delta });
-      const p = await preview('noView', {
+      const p = await preview('owner', {
         ...body(w.segment),
         trigger: { type: 'reactivation', ...(days === undefined ? {} : { inactiveDays: days }) },
       });
-      expect([p.total, p.afterExclusions, p.sample]).toEqual([
-        delta <= 0 ? 1 : 0,
-        delta <= 0 ? 1 : 0,
-        null,
-      ]);
+      expect([p.total, p.afterExclusions]).toEqual([delta <= 0 ? 1 : 0, delta <= 0 ? 1 : 0]);
     },
   );
   it('excludes never-completed customers and honors the latest completion at another branch', async () => {
@@ -546,7 +699,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
     const recent = await customer(w);
     await appointment(w, recent);
     await appointment(w, recent, { branch: B, completedAt: NOW - 59 * DAY });
-    const p = await preview('noView', body(w.segment));
+    const p = await preview('owner', body(w.segment));
     expect([p.total, p.afterExclusions]).toEqual([0, 0]);
     expect(p.exclusions.every(({ count }) => count === 0)).toBe(true);
   });
@@ -557,7 +710,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
     const id = await customer(w);
     await appointment(w, id);
     await appointment(w, id, { status, startsAt: NOW + delta, completedAt: null });
-    expect((await preview('noView', body(w.segment))).total).toBe(delta < 0 ? 1 : 0);
+    expect((await preview('owner', body(w.segment))).total).toBe(delta < 0 ? 1 : 0);
   });
   it.each(
     ['proposed', 'checked_in', 'in_progress'].flatMap((status) =>
@@ -570,7 +723,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
       const id = await customer(w);
       await appointment(w, id);
       await appointment(w, id, { branch: B, status, startsAt: NOW + delta, completedAt: null });
-      expect((await preview('noView', body(w.segment))).total).toBe(0);
+      expect((await preview('owner', body(w.segment))).total).toBe(0);
     },
   );
   it('uses only currently completed appointments and their latest completed history timestamp', async () => {
@@ -619,9 +772,9 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
     // Deliberately malformed legacy lineage: INSERT does not run the merge UPDATE guard.
     await withTenant(tenant, (tx) =>
       tx.execute(sql`INSERT INTO customers
-      (id, tenant_id, primary_branch_id, source, created_at, merged_into_id, merged_at)
-      VALUES (${left}, ${tenant}, ${A}, 'manual', ${w.at}::timestamptz, ${right}, now()),
-        (${right}, ${tenant}, ${B}, 'manual', ${w.at}::timestamptz, ${left}, now())`),
+      (id, tenant_id, source, created_at, merged_into_id, merged_at)
+      VALUES (${left}, ${tenant}, 'manual', ${w.at}::timestamptz, ${right}, now()),
+        (${right}, ${tenant}, 'manual', ${w.at}::timestamptz, ${left}, now())`),
     );
     await thread(right);
     await appointment(w, right);
@@ -636,7 +789,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
           completedAt: NOW - 90 * DAY,
         },
       ]);
-      const facts = await eligibilityRepo.safetyFacts(tx, [left], accountA, NOW);
+      const facts = await eligibilityRepo.safetyFacts(tx, [left], [accountA], NOW);
       expect(facts).toEqual([
         {
           id: left,
@@ -651,7 +804,7 @@ describe('continuous eligibility: source groups and Q-61 history', () => {
   }, 20_000);
   it('requires a user thread on the chosen account and matches the stored segment filter', async () => {
     const w = await world({ tiers: ['vip'] });
-    const eligible = await customer(w, { tier: 'vip', branch: B, source: 'import' });
+    const eligible = await customer(w, { tier: 'vip', source: 'import' });
     await thread(eligible);
     await customer(w, { tier: 'vip', merged: eligible });
     await customer(w, { tier: 'vip', thread: false });
@@ -722,7 +875,7 @@ describe('continuous eligibility: disjoint safety exclusions', () => {
       await priorRecipient(w, id, { kind: 'broadcast', status: 'sent', at: NOW - DAY });
       await priorRecipient(w, old, { kind: 'reactivation', at: NOW - 7 * DAY + delta });
       for (const raw of [body(w.segment), entry(w.segment)]) {
-        const p = await preview('noView', raw);
+        const p = await preview('owner', raw);
         expect([p.total, p.afterExclusions, bucket(p, 'frequency_cap')]).toEqual([
           1,
           delta < 0 ? 1 : 0,
@@ -739,7 +892,7 @@ describe('continuous eligibility: disjoint safety exclusions', () => {
       await thread(inbound, { account: accountB, inboundAt: NOW - DAY + delta });
       const staff = await customer(w);
       await thread(staff, { account: accountB, contactAt: NOW - DAY + delta });
-      const p = await preview('noView', entry(w.segment));
+      const p = await preview('owner', entry(w.segment));
       expect([p.total, p.afterExclusions, bucket(p, 'recent_contact')]).toEqual([
         2,
         delta < 0 ? 2 : 0,
@@ -989,8 +1142,8 @@ async function bulk(w: World, n: number) {
     // Test seeding only: the app's 15s statement_timeout would cancel the 20000-row generate_series inserts.
     await tx.execute(sql`SET LOCAL statement_timeout = 0`);
     await tx.execute(sql`WITH inserted AS (INSERT INTO customers
-      (id, tenant_id, primary_branch_id, source, created_at, full_name)
-      SELECT gen_random_uuid(), ${tenant}::uuid, ${A}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk customer'
+      (id, tenant_id, source, created_at, full_name)
+      SELECT gen_random_uuid(), ${tenant}::uuid, 'manual', ${w.at}::timestamptz, 'Bulk customer'
       FROM generate_series(1, ${n}) RETURNING id)
       INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id, thread_type,
         thread_id, status, status_at, last_message_at)

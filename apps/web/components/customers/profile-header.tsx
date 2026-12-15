@@ -69,8 +69,6 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
         <p className="text-sm text-ink-muted">
           <span>{phones === null ? (profile.phone ?? t('list.noPhone')) : phones.join(', ')}</span>
           {' · '}
-          {t('profile.primaryBranch', { name: profile.primaryBranch.name })}
-          {' · '}
           {t('profile.source', { name: t(`source.${profile.source}`) })}
         </p>
         {profile.optedOut && profile.optOutSource ? (

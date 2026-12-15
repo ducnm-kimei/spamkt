@@ -107,10 +107,10 @@ export function CustomerAppointmentsCard({
 
 export function CreateAppointmentButton({
   customer,
-  branchId,
+  branchId = '',
 }: Readonly<{
   customer: { id: string; name: string | null };
-  branchId: string;
+  branchId?: string;
 }>) {
   const t = useTranslations('appointments.customerCard');
   const me = useMe();

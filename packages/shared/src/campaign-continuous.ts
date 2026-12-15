@@ -1,6 +1,7 @@
 // S7-06a: shape/semantic contracts only. Producers, authorization and HTTP wiring come later.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
+import { campaignAccountIdsSchema, oneAccountForm } from './campaign-api.ts';
 import { ENROLLMENT_STOP_REASONS } from './campaign-enrollment.ts';
 import { checkCampaignEndDate } from './campaign-schedule.ts';
 import { validateCampaignTemplate } from './campaign-template.ts';
@@ -145,9 +146,17 @@ function refineConfig(config: ConfigInput, ctx: z.RefinementCtx): void {
 }
 export const campaignContinuousConfigSchema = z.strictObject(configShape).superRefine(refineConfig);
 export type CampaignContinuousConfig = z.infer<typeof campaignContinuousConfigSchema>;
+// S15-08b: one account (old body) or an ordered set of 1-20; the patch body never changes the set.
 export const campaignContinuousCreateSchema = z
-  .strictObject({ name, branchId: z.uuid(), channelAccountId: z.uuid(), ...configShape })
-  .superRefine(refineConfig);
+  .strictObject({
+    name,
+    branchId: z.uuid(),
+    channelAccountId: z.uuid().optional(),
+    channelAccountIds: campaignAccountIdsSchema.optional(),
+    ...configShape,
+  })
+  .superRefine(refineConfig)
+  .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export type CampaignContinuousCreateBody = z.infer<typeof campaignContinuousCreateSchema>;
 export const campaignContinuousPatchSchema = z.strictObject({
   version: z.number().int().min(1).max(2147483647),
@@ -204,21 +213,28 @@ export function validateCampaignContinuousConfig(
   return end.ok ? { ok: true, config: parsed.data } : end;
 }
 
-const previewScope = { branchId: z.uuid(), channelAccountId: z.uuid() };
-export const campaignEligibilityPreviewBodySchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    ...previewScope,
-    kind: z.literal('reactivation'),
-    trigger: reactivationTrigger,
-    segmentId,
-  }),
-  z.strictObject({
-    ...previewScope,
-    kind: z.literal('drip'),
-    trigger: segmentEntryTrigger,
-    segmentId: z.uuid(),
-  }),
-]);
+// S15-08c (ADR 0003 M11): the branch plus exactly one of the single account or the account set.
+const previewScope = {
+  branchId: z.uuid(),
+  channelAccountId: z.uuid().optional(),
+  channelAccountIds: campaignAccountIdsSchema.optional(),
+};
+export const campaignEligibilityPreviewBodySchema = z
+  .discriminatedUnion('kind', [
+    z.strictObject({
+      ...previewScope,
+      kind: z.literal('reactivation'),
+      trigger: reactivationTrigger,
+      segmentId,
+    }),
+    z.strictObject({
+      ...previewScope,
+      kind: z.literal('drip'),
+      trigger: segmentEntryTrigger,
+      segmentId: z.uuid(),
+    }),
+  ])
+  .refine(oneAccountForm, { message: 'channelAccountId xor channelAccountIds' });
 export type CampaignEligibilityPreviewBody = z.infer<typeof campaignEligibilityPreviewBodySchema>;
 const previewEnvelopeSchema = z.strictObject({
   ...previewScope,
@@ -237,6 +253,7 @@ export function validateCampaignEligibilityPreview(
     const code = configError(envelope.error, undefined);
     return { ok: false, code: code === 'TRIGGER_INVALID' ? code : 'BAD_REQUEST' };
   }
+  if (!oneAccountForm(envelope.data)) return { ok: false, code: 'BAD_REQUEST' };
   // The envelope already rejected unknown keys and malformed identities. Remaining failures are
   // unsupported preview modes or a missing segment, including valid fields of another trigger arm.
   const parsed = campaignEligibilityPreviewBodySchema.safeParse(envelope.data);

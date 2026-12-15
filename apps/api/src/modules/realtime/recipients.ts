@@ -123,12 +123,13 @@ export interface AssigneeLoss {
 
 /** S3-06c (brainstorm §3 item 11): who saw the conversation before an assignee change and no
  * longer does: not visible now, and a removed assignee or, when the thread left the queue, a user
- * whose queue reach (queueReachOf) covers its branch. Nobody else learns of the id. */
+ * whose queue reach (queueReachOf) covers one of its account's branches (`branchIds`, S15-04a).
+ * Nobody else learns of the id. */
 export const lostConversation =
-  (conversationId: string, branchId: string, change: AssigneeLoss): Visible =>
+  (conversationId: string, branchIds: readonly string[], change: AssigneeLoss): Visible =>
   async (tx, userId, effective) => {
     const removed = change.removedUserIds.includes(userId);
     const leftQueue = change.queueBefore && !change.queueAfter;
-    if (!removed && !(leftQueue && queueCovers(queueReachOf(effective), branchId))) return false;
+    if (!removed && !(leftQueue && queueCovers(queueReachOf(effective), branchIds))) return false;
     return !(await conversationVisible(conversationId)(tx, userId, effective));
   };

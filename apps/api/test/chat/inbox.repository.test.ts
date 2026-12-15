@@ -99,7 +99,6 @@ async function addConversations(w: World, specs: ConvSpec[]) {
         await tx.insert(customers).values({
           id: customerId,
           tenantId: w.tenantId,
-          primaryBranchId: branchId,
           source: 'zalo',
           displayName: s.name ?? null,
         });
@@ -244,6 +243,13 @@ describe('inbox list scope (4 cases)', () => {
     const all = scope({ all: true });
     expect(await idsOf(A, access(A.user.owner, all, all))).toEqual(pick(...KEYS));
     expect(await idsOf(A, access(A.user.owner, all, all))).not.toContain(bConversation);
+  });
+
+  it('list rows carry the name of the conversation branch', async () => {
+    const all = scope({ all: true });
+    const { rows } = await list(A, access(A.user.owner, all, all));
+    expect(rows.find((r) => r.id === c.c1.id)?.branchName).toBe(`Branch ${A.q1}`);
+    expect(rows.find((r) => r.id === c.c5.id)?.branchName).toBe(`Branch ${A.q2}`);
   });
 
   it('manager with branch q1 sees only q1', async () => {
@@ -457,11 +463,10 @@ describe('phone flag and detail', () => {
     );
     expect(d).toMatchObject({
       id: c.c1.id,
+      customerId: c.c1.customerId,
       name: 'Lan',
       phone: '+84911111111',
       phoneFull: true,
-      customerPrimaryBranchId: A.q1,
-      customerPrimaryBranchName: `Branch ${A.q1}`,
       customerOptedOut: false,
       branchName: `Branch ${A.q1}`,
       channelAccountId: A.ca1,
@@ -478,13 +483,38 @@ describe('phone flag and detail', () => {
     expect(group).toMatchObject({
       name: 'Nhóm Q1',
       customerId: null,
-      customerPrimaryBranchId: null,
-      customerPrimaryBranchName: null,
       customerOptedOut: false,
       phone: null,
       phoneFull: false,
     });
   });
+
+  it.each(['without a branch', 'merged'] as const)(
+    'keeps the conversation customer when its profile is %s',
+    async (state) => {
+      const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));
+      const rollback = new Error('rollback');
+      await expect(
+        withTenant(A.tenantId, async (tx) => {
+          // S15-07: every fixture customer is already without a branch; only `merged` changes it.
+          if (state === 'merged')
+            await tx
+              .update(customers)
+              .set({ mergedIntoId: c.c2.customerId!, mergedAt: new Date() })
+              .where(sql`${customers.id} = ${c.c1.customerId}`);
+          const detail = await findConversationDetail(tx, owner, undefined, c.c1.id, undefined);
+          expect(detail).toMatchObject({
+            id: c.c1.id,
+            customerId: c.c1.customerId,
+            name: 'Lan',
+            branchId: A.q1,
+            branchName: `Branch ${A.q1}`,
+          });
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    },
+  );
 
   it('detail flags customerOptedOut for a direct and a merged-profile opt-out', async () => {
     const owner = access(A.user.owner, scope({ all: true }), scope({ all: true }));
@@ -506,9 +536,9 @@ describe('phone flag and detail', () => {
     await expect(
       withTenant(A.tenantId, async (tx) => {
         const merged = uuidv7();
-        await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, source,
             merged_into_id, merged_at)
-          VALUES (${merged}, ${A.tenantId}, ${A.q1}, 'manual', ${c.c1.customerId}, now())`);
+          VALUES (${merged}, ${A.tenantId}, 'manual', ${c.c1.customerId}, now())`);
         expect(await flag(tx)).toBe(false);
         await tx.execute(optOut(merged));
         expect(await flag(tx)).toBe(true);

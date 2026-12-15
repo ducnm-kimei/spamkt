@@ -2,7 +2,8 @@
 // AccountOwnership: accountBelongsToTenant (active only) for verifyAccount at enqueue time;
 // accountOfTenant (any lifecycle) for the relay #102, outbox replay and the send processor (S2-14).
 // Every function runs inside the caller's withTenant transaction; RLS decides the tenant.
-// Audit and outbox are written by ChannelAccountService, S2-11b.
+// Audit and outbox are written by ChannelAccountService, S2-11b. S15-03b: list and
+// findConnectableAccount are scoped by the account's branch list (connectScope).
 import {
   channelAccountSchema,
   type ChannelAccount,
@@ -15,6 +16,8 @@ import { z } from 'zod';
 import { channelAccounts } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import type { AccountOwnership } from '../../platform/queue/index.js';
+import type { ScopeAccess } from '../rbac/scope-sql.js';
+import { connectScope } from './channel-account-branches.repository.js';
 import { syncPlatformChannelHealth } from './platform-health-sync.js';
 
 // Every SELECT-granted column except sessionEnc. Never select without this projection;
@@ -123,8 +126,11 @@ export function channelAccountView(row: ChannelAccountRow): ChannelAccount {
   });
 }
 
+/** S15-03b: the active accounts in the caller's `channel.connect` scope (connectScope); the
+ * `branchId` filter matches every account linked to that branch (its branch list, ADR 0003 M1). */
 export async function listChannelAccounts(
   tx: Tx,
+  access: ScopeAccess,
   { cursor, limit, branchId }: { cursor?: string; limit: number; branchId?: string },
 ): Promise<ChannelAccountList> {
   const rows = await tx
@@ -134,7 +140,12 @@ export async function listChannelAccounts(
       and(
         eq(channelAccounts.lifecycle, 'active'),
         cursor ? gt(channelAccounts.id, cursor) : undefined,
-        branchId ? eq(channelAccounts.branchId, branchId) : undefined,
+        branchId
+          ? sql`EXISTS (SELECT 1 FROM channel_account_branches f
+              WHERE f.tenant_id = ${channelAccounts.tenantId}
+                AND f.channel_account_id = ${channelAccounts.id} AND f.branch_id = ${branchId})`
+          : undefined,
+        connectScope(access, channelAccounts.id),
       ),
     )
     .orderBy(asc(channelAccounts.id))
@@ -153,6 +164,30 @@ export async function findActiveChannelAccount(
     .select(CHANNEL_ACCOUNT_COLUMNS)
     .from(channelAccounts)
     .where(and(eq(channelAccounts.id, id), eq(channelAccounts.lifecycle, 'active')))
+    .limit(1);
+  const [row] = await (lock === 'no_key_update' ? query.for('no key update') : query);
+  return row;
+}
+
+/** S15-03b: findActiveChannelAccount within the caller's `channel.connect` scope (else undefined,
+ * the scoped 404). */
+export async function findConnectableAccount(
+  tx: Tx,
+  access: ScopeAccess,
+  id: string,
+  lock: 'none' | 'no_key_update' = 'none',
+): Promise<ChannelAccountRow | undefined> {
+  if (!z.uuid().safeParse(id).success) return undefined;
+  const query = tx
+    .select(CHANNEL_ACCOUNT_COLUMNS)
+    .from(channelAccounts)
+    .where(
+      and(
+        eq(channelAccounts.id, id),
+        eq(channelAccounts.lifecycle, 'active'),
+        connectScope(access, channelAccounts.id),
+      ),
+    )
     .limit(1);
   const [row] = await (lock === 'no_key_update' ? query.for('no key update') : query);
   return row;

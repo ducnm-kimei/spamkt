@@ -22,17 +22,17 @@ chat.queue              all branch -      branch   -
 chat.recalled.view      all branch -      -        -
 user.manage             all branch -      -        -
 role.manage             all branch -      -        -
-channel.connect         all -      -      -        -
+channel.connect         all branch -      -        -
 channel.view            all branch -      -        -
-customer.view           all branch all    assigned assigned
-customer.edit           all branch -      assigned -
-customer.clinical.view  all branch all    -        assigned
-customer.clinical.note  all branch all    -        assigned
-customer.phone.full     all branch -      -        -
+customer.view           all all    all    assigned assigned
+customer.edit           all all    -      assigned -
+customer.clinical.view  all all    all    -        assigned
+customer.clinical.note  all all    all    -        assigned
+customer.phone.full     all all    -      -        -
 customer.import         all -      -      -        -
 customer.export         all -      -      -        -
-customer.portal_invite  all branch -      assigned -
-customer.package        all branch -      assigned -
+customer.portal_invite  all all    -      assigned -
+customer.package        all all    -      assigned -
 conversation.delete     all -      -      -        -
 appointment.approve     all branch -      -        -
 appointment.create      all branch -      assigned -
@@ -129,11 +129,11 @@ describe('system role templates', () => {
     }
   });
 
-  it('give owner-only permissions to the owner role only (channel.connect)', () => {
-    for (const permission of PERMISSIONS.filter((name) => PERMISSION_CATALOGUE[name].ownerOnly)) {
+  it('give system-only permissions to the owner and manager roles only (channel.connect, S15-03c)', () => {
+    for (const permission of PERMISSIONS.filter((name) => PERMISSION_CATALOGUE[name].systemOnly)) {
       for (const template of Object.values(SYSTEM_ROLE_TEMPLATES)) {
         expect(permission in template.grants, `${template.key} ${permission}`).toBe(
-          template.key === 'owner',
+          template.key === 'owner' || template.key === 'manager',
         );
       }
     }
@@ -185,7 +185,7 @@ describe('system role templates', () => {
       expect(role.grants['chat.recalled.view'], role.key).toBeUndefined();
     expect(PERMISSION_CATALOGUE['chat.recalled.view']).toMatchObject({
       sensitive: true,
-      ownerOnly: false,
+      systemOnly: false,
       scopes: ['branch', 'all'],
     });
   });
@@ -198,7 +198,7 @@ describe('system role templates', () => {
       expect(role.grants['booking.settings'], role.key).toBeUndefined();
     expect(PERMISSION_CATALOGUE['booking.settings']).toMatchObject({
       sensitive: false,
-      ownerOnly: false,
+      systemOnly: false,
       scopes: ['branch', 'all'],
     });
   });

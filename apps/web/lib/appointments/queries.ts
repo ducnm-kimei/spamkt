@@ -116,32 +116,20 @@ export function useAppointmentCustomers(me: Me, q: string, enabled: boolean) {
   const assigned = scope?.assigned ? me.user.id : undefined;
   const branches = scope?.branchIds ?? [];
   const query: CustomerQuery = customerListQuery({ q });
-  // CRM checks customer.view. Use its filters when one filter can express the create scope.
-  if (!scope?.all) {
-    if (assigned && !branches.length) query.assigneeUserId = assigned;
-    if (!assigned && branches.length) query.branchIds = branches.join(',');
-  }
+  // S15-06 M7: the server checks customer.view and the create scope at the appointment's branch.
+  if (!scope?.all && !branches.length && assigned) query.assigneeUserId = assigned;
   return useInfiniteQuery({
     queryKey: ['customers', 'appointment-picker', query, scope, assigned],
     enabled: enabled && Boolean(query.q && (scope?.all || assigned || branches.length)),
     initialPageParam: null as string | null,
     retry: false,
     queryFn: async ({ pageParam, signal }) => {
-      const page = await unwrap(
+      return unwrap(
         session.api().GET('/customers', {
           params: { query: { ...query, ...(pageParam ? { cursor: pageParam } : {}) } },
           signal,
         }),
       );
-      if (scope?.all) return page;
-      return {
-        ...page,
-        items: page.items.filter(
-          (customer) =>
-            branches.includes(customer.primaryBranch.id) ||
-            (assigned && customer.saleAssignees.some(({ userId }) => userId === assigned)),
-        ),
-      };
     },
     getNextPageParam: (page) => page.nextCursor,
   });

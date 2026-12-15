@@ -1,7 +1,8 @@
 // The five system roles every tenant starts with (brief §5, docs/plan/permissions.md §2, CLAUDE.md
 // invariant 3). PURE DATA, cell by cell from the §2 matrix after owner decisions #87 (KTV clinical
 // `assigned`, Bác sỹ inventory.view, shift.view) and P-02 (audit.view: owner `all`, Quản lý off).
-// S2 adds chat.queue (P-03 (a)) and channel.view (Q-24 (a)).
+// S2 adds chat.queue (P-03 (a)) and channel.view (Q-24 (a)); S15-03 gives Quản lý channel.connect
+// `branch` (Q-27 (3), ADR 0003 M9).
 // System roles are read-only templates (P-01 (a)): a tenant clones one into a custom role to change
 // it, so seeding (S1-05e, S1-16) copies these grants verbatim. An absent permission is not granted.
 // Every scope is checked against the catalogue at compile time (PermissionScopeOf).
@@ -70,14 +71,17 @@ export const SYSTEM_ROLE_TEMPLATES = Object.freeze({
     'chat.recalled.view': 'branch',
     'user.manage': 'branch',
     'role.manage': 'branch',
+    'channel.connect': 'branch',
     'channel.view': 'branch',
-    'customer.view': 'branch',
-    'customer.edit': 'branch',
-    'customer.clinical.view': 'branch',
-    'customer.clinical.note': 'branch',
-    'customer.phone.full': 'branch',
-    'customer.portal_invite': 'branch',
-    'customer.package': 'branch',
+    // ADR 0003 M6 / A12 (S15-06a, migration 0095): Quản lý sees and serves every customer of the
+    // tenant; customer.import / customer.export stay off.
+    'customer.view': 'all',
+    'customer.edit': 'all',
+    'customer.clinical.view': 'all',
+    'customer.clinical.note': 'all',
+    'customer.phone.full': 'all',
+    'customer.portal_invite': 'all',
+    'customer.package': 'all',
     'appointment.approve': 'branch',
     'appointment.create': 'branch',
     'appointment.view': 'branch',

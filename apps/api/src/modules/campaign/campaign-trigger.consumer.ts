@@ -2,6 +2,7 @@
 // functions so both paths share tenant isolation, eligibility, running history and lock rules.
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { NEW_CUSTOMER_SOURCES } from '@spamkt/shared';
 import { withTenant } from '../../platform/db/index.js';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
 import {
@@ -54,16 +55,20 @@ export function createCustomerCreatedSubscription(
     version: CUSTOMER_EVENT_VERSION,
     schema: customerCreatedEventSchema,
     handle: async ({ tenantId, data }) => {
-      // The schema already excludes imports; defend direct callers too. The DB source wins below.
-      if (String(data.source) === 'import') return;
+      // Imports never emit; zalo_sync (S15-15e friend sweep) is emitted but is not a new-customer
+      // source. Defend direct callers too. The DB source wins below.
+      if (!(NEW_CUSTOMER_SOURCES as readonly string[]).includes(String(data.source))) return;
       const campaigns = await withTenant(tenantId, async (tx) => {
-        const customer = await tx.execute<{ branchId: string | null }>(sql`
-          SELECT primary_branch_id::text AS "branchId" FROM customers WHERE id = ${data.customerId}::uuid`);
-        const branchId = customer.rows[0]?.branchId;
-        if (branchId === undefined || branchId === null) return [];
-        const { rows } = await tx.execute<{ id: string }>(sql`SELECT id::text AS id FROM campaigns
-          WHERE status = 'running' AND kind IN ('event', 'drip')
-            AND trigger->>'type' = 'new_customer' AND branch_id = ${branchId}::uuid`);
+        const { rows } = await tx.execute<{
+          id: string;
+        }>(sql`SELECT c.id::text AS id FROM campaigns c
+          WHERE c.status = 'running' AND c.kind IN ('event', 'drip')
+            AND c.trigger->>'type' = 'new_customer'
+            AND EXISTS (SELECT 1 FROM conversations cv JOIN customers customer
+              ON customer.tenant_id = cv.tenant_id AND customer.id = cv.customer_id
+                AND NOT customer.provisional
+              WHERE cv.tenant_id = c.tenant_id AND cv.channel_account_id = c.channel_account_id
+                AND cv.customer_id = ${data.customerId}::uuid AND cv.thread_type = 'user')`);
         return rows.map(({ id }) => id);
       });
       const results = await Promise.allSettled(

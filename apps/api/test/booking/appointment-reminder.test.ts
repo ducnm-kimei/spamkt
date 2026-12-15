@@ -41,8 +41,8 @@ async function appointment(startsAt = start, channel: 'active' | 'removed' | 'no
   await withTenant(f.tenant, async (tx) => {
     await tx.execute(sql`UPDATE tenants SET settings=jsonb_set(settings,'{booking}',
       ${JSON.stringify({ reminders: { reminder_24h: true, reminder_2h: true }, messageTemplates: { reminder_24h: privateText } })}::jsonb)`);
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${customer},${f.tenant},${f.branch},'manual',${privateName + ' 0987654321'})`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${customer},${f.tenant},'manual',${privateName + ' 0987654321'})`);
     if (channel !== 'none') {
       await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
         VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
@@ -650,8 +650,8 @@ it('skips when the opt-out is on a merged profile of the same chain', async () =
   const a = await appointment();
   const merged = uuid();
   await withTenant(f.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${merged},${f.tenant},${f.branch},'manual','merged profile')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${merged},${f.tenant},'manual','merged profile')`);
     await tx.execute(
       sql`UPDATE customers SET merged_into_id=${a.customer},merged_at=now() WHERE id=${merged}`,
     );
@@ -665,8 +665,8 @@ it('skips when the appointment sits on a merged profile and the kept one opted o
   const a = await appointment();
   const kept = uuid();
   await withTenant(f.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name)
-      VALUES (${kept},${f.tenant},${f.branch},'manual','kept profile')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${kept},${f.tenant},'manual','kept profile')`);
     await tx.execute(
       sql`UPDATE customers SET merged_into_id=${kept},merged_at=now() WHERE id=${a.customer}`,
     );

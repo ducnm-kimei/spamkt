@@ -101,7 +101,22 @@ const ENDS_AT = {
 export class CreateCampaignBodyDto {
   @ApiProperty({ type: String, minLength: 1, maxLength: 120 }) name!: string;
   @ApiProperty({ format: 'uuid' }) branchId!: string;
-  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Single sending account (legacy form); exactly one of this or channelAccountIds.',
+  })
+  channelAccountId?: string;
+  @ApiPropertyOptional({
+    type: 'array',
+    items: { type: 'string', format: 'uuid' },
+    minItems: 1,
+    maxItems: shared.CAMPAIGN_LIMITS.channelAccountsPerCampaign,
+    uniqueItems: true,
+    description:
+      'Sending accounts, the first is the primary. Each must be active and linked to an active ' +
+      'branch in the caller campaign.create scope, else 422 CAMPAIGN_CHANNEL_UNAVAILABLE.',
+  })
+  channelAccountIds?: string[];
   @ApiPropertyOptional({ ...uuidOrNull, description: 'Required for broadcast and segment_entry.' })
   segmentId?: string | null;
   @ApiPropertyOptional({ type: String, maxLength: 4000, description: 'Broadcast only.' })
@@ -145,7 +160,22 @@ export class CampaignEligibilityTriggerDto {
 }
 export class CampaignEligibilityPreviewBodyDto {
   @ApiProperty({ format: 'uuid' }) branchId!: string;
-  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Single account (legacy form); exactly one of this or channelAccountIds.',
+  })
+  channelAccountId?: string;
+  @ApiPropertyOptional({
+    type: 'array',
+    items: { type: 'string', format: 'uuid' },
+    minItems: 1,
+    maxItems: shared.CAMPAIGN_LIMITS.channelAccountsPerCampaign,
+    uniqueItems: true,
+    description:
+      'Accounts of the set; each must be active and linked to an active branch in the caller ' +
+      'campaign.create scope, else 404. A customer with a 1-1 thread on any of them counts once.',
+  })
+  channelAccountIds?: string[];
   @ApiProperty({
     type: String,
     enum: ['reactivation', 'drip'],
@@ -187,7 +217,16 @@ export class CampaignRecipientCountsDto {
 export class CampaignDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ format: 'uuid' }) branchId!: string;
-  @ApiProperty({ format: 'uuid' }) channelAccountId!: string;
+  @ApiProperty({ format: 'uuid', description: 'The primary account (first of channelAccountIds).' })
+  channelAccountId!: string;
+  @ApiProperty({
+    type: 'array',
+    items: { type: 'string', format: 'uuid' },
+    minItems: 1,
+    maxItems: shared.CAMPAIGN_LIMITS.channelAccountsPerCampaign,
+    description: 'The campaign account set, primary first; immutable after creation.',
+  })
+  channelAccountIds!: string[];
   @ApiProperty(KIND) kind!: shared.CampaignDto['kind'];
   @ApiProperty({ type: String }) name!: string;
   @ApiProperty(STATUS) status!: string;

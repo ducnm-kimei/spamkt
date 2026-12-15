@@ -36,11 +36,20 @@ describe('channel configuration', () => {
     expect(loadApiConfig(env).channel).toEqual({
       accountsPerBranch: 1,
       ingest: { maxAttempts: 5, concurrency: 4 },
+      profileInlineWaitMs: 0,
     });
     expect(loadApiConfig({ ...env, CHANNEL_ACCOUNTS_PER_BRANCH: '3' }).channel).toEqual({
       accountsPerBranch: 3,
       ingest: { maxAttempts: 5, concurrency: 4 },
+      profileInlineWaitMs: 0,
     });
+    expect(
+      loadApiConfig({ ...env, ZALO_PROFILE_INLINE_WAIT_MS: '0' }).channel.profileInlineWaitMs,
+    ).toBe(0);
+    expect(
+      loadApiConfig({ ...env, ZALO_PROFILE_INLINE_WAIT_MS: '2500' }).channel.profileInlineWaitMs,
+    ).toBe(2500);
+    expect(() => loadApiConfig({ ...env, ZALO_PROFILE_INLINE_WAIT_MS: '-1' })).toThrow(ConfigError);
     expect(() => loadApiConfig({ ...env, CHANNEL_ACCOUNTS_PER_BRANCH: 'abc' })).toThrow(
       ConfigError,
     );
@@ -73,4 +82,32 @@ describe('core ingest configuration', () => {
       }
     }
   });
+});
+
+describe('inline Zalo profile wait configuration', () => {
+  it.each([
+    [undefined, 0],
+    ['', 0],
+    ['0', 0],
+    ['1500', 1500],
+    ['2500', 2500],
+    ['10000', 10000],
+  ] as const)('parses %j as %i milliseconds', (raw, expected) => {
+    expect(loadChannelConfig({ ZALO_PROFILE_INLINE_WAIT_MS: raw }).profileInlineWaitMs).toBe(
+      expected,
+    );
+  });
+  it.each(['-1', '10001', '1.5', 'NaN', 'Infinity', ' 2', '2 ', 'private-value'])(
+    'refuses %j without echoing it',
+    (raw) => {
+      try {
+        loadChannelConfig({ ZALO_PROFILE_INLINE_WAIT_MS: raw });
+        throw new Error('EXPECTED_FAILURE');
+      } catch (error) {
+        expect(error).toBeInstanceOf(ConfigError);
+        expect((error as Error).message).toContain('ZALO_PROFILE_INLINE_WAIT_MS');
+        expect((error as Error).message).not.toContain(raw);
+      }
+    },
+  );
 });

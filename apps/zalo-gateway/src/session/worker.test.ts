@@ -1,7 +1,7 @@
 // The session child worker over a fake zca-js SDK, an in-memory Redis stream (writer + gateway group)
 // and one fake clock: no network, no real Zalo (invariant 10).
 import { EventEmitter } from 'node:events';
-import { zaloEventsStreamKey, type SendCommand } from '@spamkt/shared';
+import { zaloEventsStreamKey, type SendCommand, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
@@ -10,6 +10,8 @@ import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { AccountScopeError } from '../channel/send-queue.js';
 import { QR_EVENT, type QrEvent, type ZcaApi, type ZcaClient } from '../channel/zca-port.js';
 import { GatewayConfigError } from '../config.js';
+import { createGatewayLogger } from '../logger.js';
+import { Supervisor } from '../supervisor/supervisor.js';
 import { EventStreamWriter, type StreamClient } from '../stream.js';
 import type { ChildMessage } from './ipc.js';
 import {
@@ -184,6 +186,7 @@ type Options = {
   open?: () => Promise<WorkerStore>;
   shutdownTimeoutMs?: number;
   stickers?: NonNullable<ZcaApi['getStickersDetail']>;
+  onPost?: (message: ChildMessage) => void;
 };
 function setup(o: Options = {}) {
   const time = fakeTime();
@@ -200,6 +203,15 @@ function setup(o: Options = {}) {
     listener,
     getOwnId: vi.fn<ZcaApi['getOwnId']>(() => LOGIN_UID),
     sendMessage: vi.fn<ZcaApi['sendMessage']>(async () => ({ message: { msgId: 9001 } })),
+    getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({ uid: 'lookup-user', globalId: null })),
+    getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
+    getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
+    getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
+    getGroupChatHistory: vi.fn<ZcaApi['getGroupChatHistory']>(async () => ({
+      groupMsgs: [],
+      more: 0,
+    })),
     getStickersDetail:
       o.stickers ?? vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => []),
   };
@@ -219,7 +231,11 @@ function setup(o: Options = {}) {
   const sdk = vi.fn(() => client);
   const worker = new SessionWorker({
     scope: SCOPE,
-    post: (m) => (posted.push(m), io.stuck ? new Promise(() => undefined) : Promise.resolve()),
+    post: (m) => (
+      posted.push(m),
+      o.onPost?.(m),
+      io.stuck ? new Promise(() => undefined) : Promise.resolve()
+    ),
     exit: (code) => void exits.push(code),
     open,
     onError: (code) => void codes.push(code),
@@ -241,8 +257,8 @@ function setup(o: Options = {}) {
     posted.filter((m): m is Extract<ChildMessage, { type: T }> => m.type === type);
   const states = () => of('status').map((m) => `${m.status.state}:${m.status.reason ?? ''}`);
   /** Logged in, socket up, catch-up requested and its (empty) batch durable. */
-  const connect = async () => {
-    start();
+  const connect = async (begin = true) => {
+    if (begin) start();
     await until(() => vi.mocked(client.login).mock.calls.length > 0);
     await flush();
     listener.emit('connected');
@@ -553,6 +569,534 @@ describe('session worker sends and quota', () => {
     await s.advance(TIMEOUT);
     expect(s.api.sendMessage).toHaveBeenCalledOnce();
     expect(s.codes).toContain('duplicate_request');
+  });
+});
+
+describe('session worker profiles', () => {
+  it.each([
+    [
+      'found',
+      {
+        changed_profiles: {
+          x: { userId: CUSTOMER, phoneNumber: '84912345678', globalId: 'PRIVATE-GLOBAL' },
+        },
+      },
+      { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' },
+    ],
+    ['missing', { changed_profiles: {} }, { status: 'missing' }],
+  ])('answers %s through the profile quota lane', async (_kind, response, reply) => {
+    const s = setup();
+    await s.connect();
+    s.api.getUserInfo.mockResolvedValue(response);
+    s.worker.handle({ type: 'profile_request', ...SCOPE, requestId: REQ_1, uid: CUSTOMER });
+    await until(() => s.of('quota_request').length === 1);
+    expect(s.of('quota_request')[0]?.kind).toBe('profile');
+    expect(s.api.getUserInfo).not.toHaveBeenCalled();
+    s.ack();
+    await until(() => s.of('profile_result').length === 1);
+    expect(s.of('profile_result')).toEqual([
+      { type: 'profile_result', ...SCOPE, requestId: REQ_1, reply },
+    ]);
+    expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    expect(s.store.input()).toEqual([]); // profiles are never persisted in event streams
+    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL'])
+      expect(s.codes.join('')).not.toContain(secret);
+  });
+
+  it.each(['not_connected', 'unavailable', 'failed', 'timeout', 'rate_limited'])(
+    'answers error %s with codes only',
+    async (code) => {
+      const s = setup();
+      if (code === 'rate_limited') {
+        s.worker.handle({
+          type: 'start',
+          ...SCOPE,
+          account: { ...SCOPE, kind: 'zalo_personal', selfUid: SPA },
+          credentials: CREDS,
+          quota: { sends: [], bulk: [], lookups: [], profiles: Array(20).fill(START) },
+        });
+        await s.connect(false);
+      } else if (code !== 'not_connected') await s.connect();
+      if (code === 'failed')
+        s.api.getUserInfo.mockRejectedValue(new Error('+84912345678 PRIVATE-GLOBAL'));
+      if (code === 'timeout') s.api.getUserInfo.mockReturnValue(new Promise(() => undefined));
+      s.worker.handle({ type: 'profile_request', ...SCOPE, requestId: REQ_1, uid: CUSTOMER });
+      if (code !== 'not_connected' && code !== 'rate_limited') {
+        await until(() => s.of('quota_request').length === 1);
+        s.ack(code === 'unavailable' ? 'unavailable' : 'recorded');
+        if (code === 'timeout') await s.advance(ZALO_PROFILE_WAIT_MS);
+      }
+      await until(() => s.of('profile_result').length === 1);
+      expect(s.of('profile_result')[0]?.reply).toEqual({ status: 'error', code });
+      expect(s.codes.join('')).not.toContain('+84');
+      expect(s.codes.join('')).not.toContain('PRIVATE-GLOBAL');
+      if (code === 'not_connected' || code === 'rate_limited') {
+        expect(s.api.getUserInfo).not.toHaveBeenCalled();
+        expect(s.of('quota_request')).toEqual([]);
+      }
+    },
+  );
+
+  it.each([0, 8_000])(
+    'delivers a profile after 8 s behind a staff send and %i ms recording quota',
+    async (quotaMs) => {
+      const child = Object.assign(new EventEmitter(), {
+        connected: true,
+        pid: 4242,
+        send: (message: unknown, callback: (err: Error | null) => void) => {
+          s.worker.handle(message);
+          callback(null);
+          return true;
+        },
+        kill: () => true,
+      });
+      const s = setup({ onPost: (message) => child.emit('message', message) });
+      const lines: string[] = [];
+      const reserve = vi.fn(async (_account: unknown, kind: string) => {
+        if (kind === 'profile' && quotaMs > 0) await s.deps.sleep(quotaMs);
+        return { outcome: 'recorded', overCeiling: false } as const;
+      });
+      const supervisor = new Supervisor({
+        accounts: [{ ...SCOPE, kind: 'zalo_personal' }],
+        fork: () => child,
+        credentials: { load: async () => CREDS, save: async () => undefined },
+        quota: {
+          load: async () => ({ ok: true, snapshot: null, terminal: null }),
+          reserve,
+          markTerminal: async () => undefined,
+        },
+        log: createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
+        now: s.deps.now,
+        wallNow: s.deps.wall,
+        scheduler: s.scheduler,
+      });
+      supervisor.start();
+      await s.connect(false);
+      s.api.sendMessage.mockImplementation(async () => {
+        await s.deps.sleep(6_000);
+        return { message: { msgId: 9001 } };
+      });
+      s.api.getUserInfo.mockImplementation(async () => {
+        await s.deps.sleep(3_000);
+        return { changed_profiles: { x: { userId: CUSTOMER, globalId: 'G1' } } };
+      });
+      const sent = supervisor.send(command());
+      await until(() => s.api.sendMessage.mock.calls.length === 1);
+      const reply = supervisor.profile(ACCOUNT, CUSTOMER);
+      await s.advance(7_999);
+      expect(reserve.mock.calls.filter(([, kind]) => kind === 'profile')).toEqual([]);
+      expect(s.api.getUserInfo).not.toHaveBeenCalled();
+      await s.advance(1 + quotaMs + 3_000);
+      await expect(sent).resolves.toMatchObject({ status: 'sent' });
+      await expect(reply).resolves.toEqual({ status: 'found', phone: null, globalId: 'G1' });
+      expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
+      expect(reserve.mock.calls.filter(([, kind]) => kind === 'profile')).toHaveLength(1);
+      expect(lines.join('')).not.toContain('IPC_UNCORRELATED');
+      const stop = supervisor.stop();
+      child.connected = false;
+      child.emit('disconnect');
+      child.emit('exit', CHILD_EXIT.stopped);
+      await stop;
+    },
+  );
+});
+
+describe('session worker phone lookups (S11-01b)', () => {
+  const PHONE = '+84912345678';
+  const lookup = (s: ReturnType<typeof setup>, notAfter = s.deps.wall() + 10_000) =>
+    s.worker.handle({
+      type: 'lookup_request',
+      ...SCOPE,
+      requestId: REQ_1,
+      phone: PHONE,
+      generation: 7,
+      notAfter,
+    });
+  const answer = (result: object) => ({
+    type: 'lookup_result',
+    ...SCOPE,
+    requestId: REQ_1,
+    generation: 7,
+    result: { ...SCOPE, phone: PHONE, ...result },
+  });
+
+  it('answers a found user through the lookup quota lane, with the request binding', async () => {
+    const s = setup();
+    await s.connect();
+    lookup(s);
+    await until(() => s.of('quota_request').length === 1);
+    expect(s.of('quota_request')[0]?.kind).toBe('lookup');
+    expect(s.api.findUser).not.toHaveBeenCalled();
+    s.ack();
+    await until(() => s.of('lookup_result').length === 1);
+    expect(s.of('lookup_result')).toEqual([
+      answer({ status: 'found', uid: 'lookup-user', globalId: null }),
+    ]);
+    expect(s.api.findUser).toHaveBeenCalledExactlyOnceWith('84912345678');
+    expect(s.store.input()).toEqual([]);
+    expect(s.codes.join('')).not.toContain('912345678');
+  });
+
+  it.each([
+    ['not_connected', { status: 'not_connected' }],
+    ['quota storage', { status: 'failed', reason: 'quota_unavailable' }],
+    ['provider throw', { status: 'failed', reason: 'provider_error' }],
+  ])('answers %s without SDK error text', async (kind, result) => {
+    const s = setup();
+    if (kind !== 'not_connected') await s.connect();
+    s.api.findUser.mockRejectedValue(new Error(`${PHONE} PRIVATE-GLOBAL`));
+    lookup(s);
+    if (kind !== 'not_connected') {
+      await until(() => s.of('quota_request').length === 1);
+      s.ack(kind === 'quota storage' ? 'unavailable' : 'recorded');
+    }
+    await until(() => s.of('lookup_result').length === 1);
+    expect(s.of('lookup_result')).toEqual([answer(result)]);
+    expect(JSON.stringify(s.of('lookup_result'))).not.toContain('PRIVATE-GLOBAL');
+  });
+
+  it('refuses an expired request before any quota or SDK call', async () => {
+    const s = setup();
+    await s.connect();
+    lookup(s, s.deps.wall());
+    await until(() => s.of('lookup_result').length === 1);
+    expect(s.of('lookup_result')).toEqual([answer({ status: 'failed', reason: 'timeout' })]);
+    expect(s.of('quota_request')).toEqual([]);
+    expect(s.api.findUser).not.toHaveBeenCalled();
+  });
+
+  it('serves a supervisor lookup end to end through the real child', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      pid: 4242,
+      send: (message: unknown, callback: (err: Error | null) => void) => {
+        s.worker.handle(message);
+        callback(null);
+        return true;
+      },
+      kill: () => true,
+    });
+    const s = setup({ onPost: (message) => child.emit('message', message) });
+    const supervisor = new Supervisor({
+      accounts: [{ ...SCOPE, kind: 'zalo_personal' }],
+      fork: () => child,
+      credentials: { load: async () => CREDS, save: async () => undefined },
+      quota: {
+        load: async () => ({ ok: true, snapshot: null, terminal: null }),
+        reserve: async () => ({ outcome: 'recorded', overCeiling: false }) as const,
+        markTerminal: async () => undefined,
+      },
+      log: createGatewayLogger('silent'),
+      now: s.deps.now,
+      wallNow: s.deps.wall,
+      scheduler: s.scheduler,
+    });
+    supervisor.start();
+    await s.connect(false);
+    const session = supervisor.session(ACCOUNT)!;
+    const request = { ...SCOPE, phone: PHONE };
+    const reply = supervisor.lookup(request, session.generation, s.deps.wall() + 10_000);
+    await s.advance(5_000);
+    await expect(reply).resolves.toEqual({
+      ...request,
+      status: 'found',
+      uid: 'lookup-user',
+      globalId: null,
+    });
+    const stop = supervisor.stop();
+    child.connected = false;
+    child.emit('disconnect');
+    child.emit('exit', CHILD_EXIT.stopped);
+    await stop;
+  });
+});
+
+describe('session worker contacts (S15-15c)', () => {
+  it('answers contacts_sync before the session runs with not_connected, no SDK call', async () => {
+    const s = setup();
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    await until(() => s.of('contacts_result').length === 1);
+    expect(s.of('contacts_result')).toEqual([
+      {
+        type: 'contacts_result',
+        ...SCOPE,
+        requestId: REQ_1,
+        result: { ok: false, code: 'not_connected' },
+      },
+    ]);
+    expect(s.api.getAllFriends).not.toHaveBeenCalled();
+  });
+
+  it('answers a connected session with a snapshot that carries no phone, outside the send queue', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getAllFriends.mockResolvedValue([
+      {
+        userId: CUSTOMER,
+        displayName: 'Chị Lan',
+        zaloName: 'lan',
+        globalId: 'PRIVATE-GLOBAL',
+        phoneNumber: '84912345678',
+        isFr: 1,
+      },
+      { userId: 'bad id', phoneNumber: '84912345679' },
+    ]);
+    s.api.getAllGroups.mockResolvedValue({ gridVerMap: { '4000000000000000004': '1' } });
+    s.api.getGroupInfo.mockResolvedValue({
+      gridInfoMap: {
+        '4000000000000000004': {
+          groupId: '4000000000000000004',
+          name: 'Nhóm khách VIP',
+          totalMember: 5,
+        },
+      },
+    });
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    for (let i = 0; i < 5 && s.of('contacts_result').length === 0; i++) await s.advance(1_000);
+    await until(() => s.of('contacts_result').length === 1);
+    expect(s.of('contacts_result')[0]?.result).toEqual({
+      ok: true,
+      snapshot: {
+        users: [
+          {
+            kind: 'user',
+            externalId: CUSTOMER,
+            displayName: 'Chị Lan',
+            globalId: 'PRIVATE-GLOBAL',
+            isFriend: true,
+          },
+        ],
+        groups: [
+          {
+            kind: 'group',
+            externalId: '4000000000000000004',
+            displayName: 'Nhóm khách VIP',
+            memberCount: 5,
+          },
+        ],
+        usersComplete: false,
+        groupsComplete: true,
+        dropped: 1,
+      },
+    });
+    expect(JSON.stringify(s.posted)).not.toContain('849123456');
+    expect(s.of('quota_request')).toEqual([]); // no send/lookup quota spent
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    expect(s.store.input()).toEqual([]); // contacts are never written to event streams
+    for (const secret of [CUSTOMER, 'PRIVATE-GLOBAL', 'Chị Lan', '849123456'])
+      expect(s.codes.join('')).not.toContain(secret);
+  });
+
+  it('answers busy while a collection runs and returns an incomplete snapshot on an SDK error', async () => {
+    const s = setup();
+    await s.connect();
+    const friends = Promise.withResolvers<unknown>();
+    s.api.getAllFriends.mockReturnValueOnce(friends.promise as never);
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    await flush();
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_2 });
+    await until(() => s.of('contacts_result').length === 1);
+    expect(s.of('contacts_result')[0]).toMatchObject({
+      requestId: REQ_2,
+      result: { ok: false, code: 'busy' },
+    });
+    friends.resolve([]);
+    s.api.getAllGroups.mockRejectedValue(new Error('+84912345678 sdk text'));
+    for (let i = 0; i < 5 && s.of('contacts_result').length === 1; i++) await s.advance(1_000);
+    await until(() => s.of('contacts_result').length === 2);
+    // contacts_failed from one listing is partial discovery: the snapshot comes back incomplete.
+    expect(s.of('contacts_result')[1]).toMatchObject({
+      requestId: REQ_1,
+      result: { ok: true, snapshot: { usersComplete: false, groupsComplete: false } },
+    });
+    expect(s.codes.join('')).not.toContain('+84');
+  });
+
+  it('delivers a snapshot through the real supervisor and worker IPC boundaries', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      pid: 4242,
+      send: (message: unknown, callback: (err: Error | null) => void) => {
+        s.worker.handle(message);
+        callback(null);
+        return true;
+      },
+      kill: () => true,
+    });
+    const s = setup({ onPost: (message) => child.emit('message', message) });
+    const log = createGatewayLogger('silent');
+    const supervisor = new Supervisor({
+      accounts: [{ ...SCOPE, kind: 'zalo_personal' }],
+      fork: () => child,
+      credentials: { load: async () => CREDS, save: async () => undefined },
+      quota: {
+        load: async () => ({ ok: true, snapshot: null, terminal: null }),
+        reserve: async () => ({ outcome: 'recorded', overCeiling: false }),
+        markTerminal: async () => undefined,
+      },
+      log,
+      now: s.deps.now,
+      wallNow: s.deps.wall,
+      scheduler: s.scheduler,
+    });
+    supervisor.start();
+    await s.connect(false);
+    s.api.getAllFriends.mockResolvedValue([
+      { userId: CUSTOMER, isFr: 1, phoneNumber: '84912345678' },
+    ]);
+    const pending = supervisor.contacts(SCOPE);
+    await s.advance(1_000);
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      snapshot: {
+        users: [
+          { kind: 'user', externalId: CUSTOMER, displayName: null, globalId: null, isFriend: true },
+        ],
+        groups: [],
+        usersComplete: true,
+        groupsComplete: false,
+        dropped: 0,
+      },
+    });
+    const stop = supervisor.stop();
+    child.connected = false;
+    child.emit('disconnect');
+    child.emit('exit', CHILD_EXIT.stopped);
+    await stop;
+  });
+});
+
+describe('session worker group history (S15-15d)', () => {
+  const GROUP_ID = '4000000000000000004';
+  // A zca-js GroupMessage as getGroupChatHistory returns it (type 1, threadId = the group).
+  const groupMessage = (msgId: string) => ({
+    type: 1,
+    threadId: GROUP_ID,
+    isSelf: false,
+    data: {
+      msgId,
+      cliMsgId: `c${msgId}`,
+      uidFrom: CUSTOMER,
+      idTo: GROUP_ID,
+      dName: 'Chị Lan',
+      msgType: 'webchat',
+      ts: String(START),
+      content: SECRET_TEXT,
+    },
+  });
+  const pull = (requestId = REQ_1) =>
+    ({ type: 'group_history', ...SCOPE, requestId, groupId: GROUP_ID }) as const;
+  const historyRaws = (s: ReturnType<typeof setup>) =>
+    s.store
+      .of('raw')
+      .map((e) => JSON.parse(e.fields.payload!) as { listener: string; threadType: unknown })
+      .filter((env) => env.listener === 'old_messages');
+
+  it('answers not_connected before the session runs, no SDK call', async () => {
+    const s = setup();
+    s.worker.handle(pull());
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]).toEqual({
+      type: 'group_history_result',
+      ...SCOPE,
+      requestId: REQ_1,
+      result: { ok: false, code: 'not_connected' },
+    });
+    expect(s.api.getGroupChatHistory).not.toHaveBeenCalled();
+  });
+
+  it('pulls 200 once, writes both messages raw with the group thread type, then replies the count', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue({
+      groupMsgs: [groupMessage('8001'), groupMessage('8002')],
+      more: 1,
+    });
+    s.worker.handle(pull());
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledWith(GROUP_ID, 200);
+    expect(s.of('group_history_result')[0]?.result).toEqual({ ok: true, count: 2 });
+    const raws = historyRaws(s);
+    expect(raws).toHaveLength(2);
+    for (const env of raws) expect(env.threadType).toBe(1);
+    const events = s.store.input();
+    expect(events).toHaveLength(2);
+    for (const e of events) {
+      expect(e.fields.payload).toContain('"delivery":"history"');
+      expect(e.fields.payload).toContain('"threadType":"group"');
+    }
+    expect(s.of('quota_request')).toEqual([]); // outside the send queue and its quotas
+    for (const m of s.of('group_history_result'))
+      expect(JSON.stringify(m)).not.toContain('Chị Lan');
+  });
+
+  it('replies group_history_failed when the ingress stays down past the retry deadline: nothing acknowledged as pulled', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue({ groupMsgs: [groupMessage('8101')], more: 0 });
+    // Every XADD rejects. The writer retries on the worker's fake clock (100, 200, 400, 800, then
+    // 1000 ms apart) and gives up with a sticky `unavailable` at about 9.5 s (deadline 10 s).
+    vi.spyOn(s.store.stream, 'xadd').mockRejectedValue(new Error('redis down'));
+    s.worker.handle(pull());
+    for (let i = 0; i < 12 && s.of('group_history_result').length === 0; i++)
+      await s.advance(1_000);
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({
+      ok: false,
+      code: 'group_history_failed',
+    });
+    expect(historyRaws(s)).toEqual([]);
+    expect(s.store.input()).toEqual([]);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1); // no re-pull
+  });
+
+  it('rides out one rejected XADD: the writer retries and the pull still succeeds', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue({ groupMsgs: [groupMessage('8101')], more: 0 });
+    vi.spyOn(s.store.stream, 'xadd').mockRejectedValueOnce(new Error('redis down'));
+    s.worker.handle(pull());
+    for (let i = 0; i < 5 && s.of('group_history_result').length === 0; i++) await s.advance(1_000);
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({ ok: true, count: 1 });
+    expect(historyRaws(s)).toHaveLength(1);
+    expect(s.store.input()).toHaveLength(1);
+    expect(s.api.getGroupChatHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['groupMsgs missing', { more: 0 }],
+    ['groupMsgs not an array', { groupMsgs: { a: 1 }, more: 0 }],
+    ['a null answer', null],
+  ])('replies group_history_failed for %s, nothing written', async (_label, answer) => {
+    const s = setup();
+    await s.connect();
+    s.api.getGroupChatHistory.mockResolvedValue(answer);
+    s.worker.handle(pull());
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({
+      ok: false,
+      code: 'group_history_failed',
+    });
+    expect(historyRaws(s)).toEqual([]);
+  });
+
+  it('shares the contact job slot: a pull during a collection is busy', async () => {
+    const s = setup();
+    await s.connect();
+    const friends = Promise.withResolvers<unknown>();
+    s.api.getAllFriends.mockReturnValueOnce(friends.promise as never);
+    s.worker.handle({ type: 'contacts_sync', ...SCOPE, requestId: REQ_1 });
+    await flush();
+    s.worker.handle(pull(REQ_2));
+    await until(() => s.of('group_history_result').length === 1);
+    expect(s.of('group_history_result')[0]?.result).toEqual({ ok: false, code: 'busy' });
+    expect(s.api.getGroupChatHistory).not.toHaveBeenCalled();
+    friends.resolve([]);
+    for (let i = 0; i < 5 && s.of('contacts_result').length === 0; i++) await s.advance(1_000);
+    await until(() => s.of('contacts_result').length === 1);
   });
 });
 

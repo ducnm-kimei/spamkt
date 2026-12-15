@@ -134,8 +134,6 @@ const at = (minute: number) => new Date(Date.UTC(2026, 10, 2, 2, minute)).toISOS
 const CUSTOMER = {
   id: uid(70),
   displayName: 'Thu Hà',
-  primaryBranchId: uid(2),
-  primaryBranchName: 'Cơ sở Q1',
   optedOut: false,
   phone: '09xx xxx 123',
 };
@@ -347,7 +345,7 @@ describe('Conversation presentation', () => {
     expect(panel.getAllByText('09xx xxx 123')).toHaveLength(1);
     expect(panel.getByText('09xx xxx 123').tagName).toBe('P');
     expect(panel.queryByText('SĐT')).toBeNull();
-    expect(panel.getByText('Cơ sở chính')).toBeTruthy();
+    expect(panel.queryByText('Cơ sở chính')).toBeNull();
     expect(panel.getByText('Zalo nhận')).toBeTruthy();
   });
 

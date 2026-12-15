@@ -85,7 +85,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (custb,b,'manual');
  INSERT INTO opt_outs (tenant_id,customer_id,status,source,changed_by,changed_at) VALUES (b,custb,'opted_out','staff',ub,now());
  INSERT INTO opt_out_events (id,tenant_id,customer_id,action,source,reason_code,actor_user_id) VALUES (gen_random_uuid(),b,custb,'opted_out','staff','customer_request',ub);
  -- Same message id as tenant a uses below: the unique key is per tenant.
@@ -94,7 +94,7 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Test','s-' || replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual'), (cust2,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cust,a,'manual'), (cust2,a,'manual');
 
  -- RLS: tenant a sees none of tenant b's rows and cannot write them.
  FOREACH tbl IN ARRAY tables LOOP

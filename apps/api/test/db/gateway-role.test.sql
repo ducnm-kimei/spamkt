@@ -33,7 +33,12 @@ BEGIN
       (p='UPDATE' AND col.attname=ANY(ARRAY['display_name','self_uid','session_enc','session_key_version','updated_at'])))) OR
       (tbl.relname='tenant_encryption_keys' AND p='SELECT' AND col.attname=ANY(ARRAY[
        'created_at','dek_kcv','id','key_version','master_key_kcv','master_key_version','tenant_id','wrapped_dek_enc'])) OR
-      (tbl.relname='tenant_index_keys' AND p='SELECT' AND col.attname='tenant_id');
+      (tbl.relname='tenant_index_keys' AND p='SELECT' AND col.attname='tenant_id') OR
+      -- S15-15a, migration 0099: sync columns only; never customer_id or excluded_by_user_id.
+      (tbl.relname='channel_contacts' AND (
+      (p='SELECT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at'])) OR
+      (p='INSERT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','global_id','is_friend','member_count','last_synced_at'])) OR
+      (p='UPDATE' AND col.attname=ANY(ARRAY['display_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at']))));
     IF has_column_privilege('spa_gateway',tbl.oid,col.attname,p) IS DISTINCT FROM allowed THEN
      RAISE EXCEPTION 'gateway column privilege %.% %',tbl.relname,col.attname,p;
     END IF;

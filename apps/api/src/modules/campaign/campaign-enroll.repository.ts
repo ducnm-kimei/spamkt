@@ -186,7 +186,7 @@ export async function enrollAppointment(
   });
 }
 
-/** Customer facts come from this tenant's DB, never the event's claimed source or branch. */
+/** Customer eligibility and primary-account conversation reach come from this tenant's DB. */
 export async function enrollNewCustomer(
   tx: Tx,
   campaignId: string,
@@ -195,25 +195,24 @@ export async function enrollNewCustomer(
 ): Promise<EnrollmentResult> {
   // Preserve campaign -> customer lock order and check eligibility under the customer lock so a
   // concurrent merge cannot make enrollFromSource follow a now-ineligible profile to its keeper.
-  const campaign = await tx.execute<{ branchId: string }>(sql`
-    SELECT branch_id::text AS "branchId" FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
+  const campaign = await tx.execute<{ account: string }>(sql`
+    SELECT channel_account_id::text AS account FROM campaigns WHERE id = ${campaignId}::uuid FOR SHARE`);
   const target = campaign.rows[0];
   if (target === undefined) return 'gone';
   const customer = await tx.execute<{
     source: string;
     merged: boolean;
-    primaryBranchId: string | null;
+    provisional: boolean;
+    hasCampaignConversation: boolean;
     created: number;
-  }>(sql`SELECT source, merged_into_id IS NOT NULL AS merged,
-      primary_branch_id::text AS "primaryBranchId",
+  }>(sql`SELECT source, merged_into_id IS NOT NULL AS merged, provisional,
+      EXISTS (SELECT 1 FROM conversations cv
+        WHERE cv.channel_account_id = ${target.account}::uuid AND cv.customer_id = ${customerId}::uuid
+          AND cv.thread_type = 'user') AS "hasCampaignConversation",
       (extract(epoch FROM created_at) * 1000)::float8 AS created
     FROM customers WHERE id = ${customerId}::uuid FOR NO KEY UPDATE`);
   const source = customer.rows[0];
-  if (
-    source === undefined ||
-    !isNewCustomerEligible({ ...source, campaignBranchId: target.branchId })
-  )
-    return 'gone';
+  if (source === undefined || !isNewCustomerEligible(source)) return 'gone';
   return enrollFromSource(tx, {
     campaignId,
     triggerType: 'new_customer',
@@ -235,10 +234,10 @@ export async function newCustomerCandidates(
   after?: NewCustomerCandidate,
 ): Promise<NewCustomerCandidate[]> {
   const campaign = await tx.execute<{
-    branchId: string;
+    account: string;
     trigger: Trigger;
     steps: { delayDays: number }[];
-  }>(sql`SELECT branch_id::text AS "branchId", trigger, steps
+  }>(sql`SELECT channel_account_id::text AS account, trigger, steps
     FROM campaigns WHERE id = ${campaignId}::uuid`);
   const row = campaign.rows[0];
   if (row?.trigger?.type !== 'new_customer' || row.trigger.delayMinutes === undefined) return [];
@@ -259,8 +258,10 @@ export async function newCustomerCandidates(
   // timestamp to be running, and reject a missing predecessor before it can consume the page budget.
   const { rows } = await tx.execute<NewCustomerCandidate>(sql`SELECT c.id::text AS id,
       to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"
-    FROM customers c WHERE c.primary_branch_id = ${row.branchId}::uuid
-      AND c.merged_into_id IS NULL AND c.source IN (${sources})
+    FROM customers c WHERE EXISTS (SELECT 1 FROM conversations cv
+        WHERE cv.channel_account_id = ${row.account}::uuid AND cv.tenant_id = c.tenant_id
+          AND cv.customer_id = coalesce(c.merged_into_id, c.id) AND cv.thread_type = 'user')
+      AND c.merged_into_id IS NULL AND NOT c.provisional AND c.source IN (${sources})
       AND c.created_at >= ${iso(windowStart)}::timestamptz AND c.created_at <= ${iso(now)}::timestamptz
       ${cursor}
       AND (SELECT bool_and(h.to_status = 'running') FROM campaign_status_history h

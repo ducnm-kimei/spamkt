@@ -111,8 +111,7 @@ export const conversationDetailSchema = z.strictObject({
     .strictObject({
       id: z.uuid(),
       displayName: name.nullable(),
-      primaryBranchId: z.uuid(),
-      primaryBranchName: branchName,
+      // No primary branch field (S15-07, ADR 0003 M19): stale responses carrying it are rejected.
       phone: z.string().regex(PHONE_VIEW).nullable(),
       optedOut: z.boolean(),
     })

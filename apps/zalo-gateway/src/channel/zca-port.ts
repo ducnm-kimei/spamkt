@@ -13,6 +13,8 @@
 //   its reconnect after stop(). A listener `error` (e.g. an undecodable frame) is `listener_error`
 //   plus a catch-up; LISTENER_ERROR_LIMIT within the window is fatal. After stop() only a no-op
 //   `error` handler stays. `requestHistory` (catch-up, probe: spike rule 2) needs an open socket.
+// • `getUserInfo` (S15-09) returns the raw answer, parsed by profile.ts; a throw is `profile_failed`.
+// • S15-15: friend/group listing and group history, raw answers returned to the caller only (phones dropped by contacts.ts)
 // • `sendText` returns the msgId (spike rule 3). zca-js 2.2.0 sets `clientId: Date.now()` inside
 //   sendMessage and neither takes nor returns it: `cliMsgId` is null, correlation uses msgId only.
 // • `fatal` (once): the child must exit (`consumer_failed`: onEvent threw or rejected, e.g.
@@ -20,6 +22,7 @@
 //   the login info: secrets stay inside the process and pass only through validated IPC, never logged.
 //   Errors and every other event carry stable codes only (no SDK text or payload; invariant 7).
 import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zca-js';
+import { z } from 'zod';
 import { externalIdSchema, type SendCommand } from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
 import type { SentIds } from './origin.js';
@@ -52,6 +55,14 @@ export interface ZcaApi {
     threadId: string,
     type: ThreadType,
   ): Promise<{ message: { msgId: number | string } | null }>;
+  /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
+  getUserInfo(userId: string): Promise<unknown>;
+  /** Pinned 2.2.0: Promise<UserBasic>, runtime checked here before projecting uid/globalId. */
+  findUser(phoneNumber: string): Promise<unknown>;
+  getAllFriends(count?: number, page?: number): Promise<unknown>;
+  getAllGroups(): Promise<unknown>;
+  getGroupInfo(groupId: string | string[]): Promise<unknown>;
+  getGroupChatHistory(groupId: string, count?: number): Promise<unknown>;
   /** zca-js 2.2.0 sticker catalogue lookup; optional in test fakes that never send stickers. */
   getStickersDetail?(
     stickerId: number,
@@ -67,6 +78,19 @@ export interface ZcaClient {
   loginQR(options: { language: string }, callback: (event: QrEvent) => unknown): Promise<ZcaApi>;
 }
 export type ZcaSdkFactory = (options: typeof SDK_OPTIONS) => ZcaClient;
+
+// UserBasic fields from the commissioned offline 2.2.0 evidence (S11-01 B1).
+const lookupIdentitySchema = z.object({
+  uid: z.string().trim().min(1).max(128),
+  globalId: z.preprocess(
+    (value) => (value == null || (typeof value === 'string' && value.trim() === '') ? null : value),
+    z.string().trim().min(1).max(128).nullable(),
+  ),
+});
+type PortLookupResult =
+  | ({ status: 'found' } & z.infer<typeof lookupIdentitySchema>)
+  | { status: 'not_connected' }
+  | { status: 'failed'; reason: 'provider_error' | 'malformed_result' };
 
 /** The real SDK. zca-js's typed EventEmitter is narrower than ZcaListener's string events. */
 export const zcaSdk: ZcaSdkFactory = (options) => new Zalo(options) as unknown as ZcaClient;
@@ -117,6 +141,10 @@ export type ZcaPortErrorCode =
   | 'stopped'
   | 'history_failed'
   | 'send_failed'
+  | 'profile_failed'
+  | 'contacts_failed'
+  | 'busy' // a contact collection already runs for this account (S15-15c)
+  | 'group_history_failed'
   | 'sticker_failed';
 
 export class ZcaPortError extends Error {
@@ -136,7 +164,8 @@ export interface ZcaPortOptions {
   maxQrRenewals?: number; // expired QRs renewed per login (default DEFAULT_MAX_QR_RENEWALS)
 }
 
-const THREAD = { user: ThreadType.User, group: ThreadType.Group } as const;
+/** zca thread types, so callers pass one without importing zca-js (invariant 5). */
+export const THREAD = { user: ThreadType.User, group: ThreadType.Group } as const;
 const quietly = (step: () => unknown) => {
   try {
     step();
@@ -264,6 +293,74 @@ export class ZcaPort {
     const valid = (typeof id === 'number' && Number.isSafeInteger(id)) || typeof id === 'string';
     // cliMsgId: zca-js 2.2.0 keeps its clientId to itself (see the header).
     return { externalEventId: valid && String(id) !== '' ? String(id) : null, cliMsgId: null };
+  }
+
+  /**
+   * One profile lookup by uid (S15-09); the caller (send queue) has already reserved quota. The raw
+   * answer carries the full phone: returned to the caller only. A throw is `profile_failed` (the
+   * SDK's text, which may quote the phone, never leaves).
+   */
+  async getUserInfo(uid: string): Promise<unknown> {
+    const api = this.#ready();
+    try {
+      return await api.getUserInfo(uid);
+    } catch {
+      throw new ZcaPortError('profile_failed');
+    }
+  }
+
+  /** Called only from the queued adapter; no provider-code semantics have been established. */
+  async findUser(digits: string): Promise<PortLookupResult> {
+    if (!this.#open || this.#stopped || !this.#api) return { status: 'not_connected' };
+    try {
+      const parsed = lookupIdentitySchema.safeParse(await this.#api.findUser(digits));
+      return parsed.success
+        ? { status: 'found', ...parsed.data }
+        : { status: 'failed', reason: 'malformed_result' };
+    } catch {
+      // Allowlist deliberately empty, including 216. Never forward SDK error text or objects.
+      return { status: 'failed', reason: 'provider_error' };
+    }
+  }
+
+  async friendsPage(page: number, count: number): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getAllFriends(count, page);
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
+  async groupIds(): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getAllGroups();
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
+  async groupInfo(ids: string[]): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getGroupInfo(ids);
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
+  async groupHistory(groupId: string, count: number): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    try {
+      return await api.getGroupChatHistory(groupId, count);
+    } catch {
+      throw new ZcaPortError('group_history_failed');
+    }
   }
 
   /**

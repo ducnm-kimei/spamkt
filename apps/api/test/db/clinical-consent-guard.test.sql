@@ -51,9 +51,9 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (tn,tn,'Test','s-' || replace(tn::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (br,tn,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (u,tn,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source)
- VALUES (c,tn,br,'manual'), (k,tn,br,'manual'), (m,tn,br,'manual'), (x,tn,br,'manual'), (y,tn,br,'manual'),
-  (tie_w,tn,br,'manual'), (tie_g,tn,br,'manual');
+ INSERT INTO customers (id,tenant_id,source)
+ VALUES (c,tn,'manual'), (k,tn,'manual'), (m,tn,'manual'), (x,tn,'manual'), (y,tn,'manual'),
+  (tie_w,tn,'manual'), (tie_g,tn,'manual');
 
  -- No consent: note, photo and profile INSERTs are refused.
  FOREACH tab IN ARRAY ARRAY['customer_clinical_notes', 'customer_clinical_photos', 'customer_clinical_profiles'] LOOP

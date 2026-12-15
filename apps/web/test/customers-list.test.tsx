@@ -38,7 +38,6 @@ const item = (n: number, over: Record<string, unknown> = {}) => ({
   name: `Khách ${n}`,
   phone: '09xx xxx 123',
   tags: [{ id: TAG, name: 'VIP', color: 'rose' }],
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   source: 'zalo',
   tier: 'new',
   stage: 'consulting',
@@ -89,6 +88,16 @@ describe('customer list page', () => {
     expect((await screen.findAllByText('09xx xxx 123')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: /Xem SĐT đầy đủ/ })).toBeNull();
     expect(calls.some((call) => call.path.includes('/phone/reveal'))).toBe(false);
+  });
+
+  it('renders a customer without a primary branch (ADR 0003 M19)', async () => {
+    setup(viewer, () => ({
+      items: [item(3)],
+      nextCursor: null,
+    }));
+    renderScreen(<Page />);
+    expect(await screen.findAllByText('Khách 3')).not.toHaveLength(0);
+    expect(screen.queryByText('Cơ sở Q1')).toBeNull();
   });
 
   it('shows a dash for no phone, a fallback name, and "Chưa có" for no sale', async () => {

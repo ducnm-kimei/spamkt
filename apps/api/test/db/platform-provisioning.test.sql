@@ -139,7 +139,7 @@ BEGIN
 		'0199f000-0000-7000-8000-0000000000b1', 'Cơ sở chính', '0199f000-0000-7000-8000-0000000000c1',
 		'Chủ spa', 'chu@example.vn', '+84901234567', tok, adm, '203.0.113.7', gen_random_uuid());
 	IF current_setting('app.tenant_id') <> t1::text THEN RAISE EXCEPTION 'caller tenant context changed'; END IF;
-	IF provtest.snap(t1) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,2,2,1,2' THEN
+	IF provtest.snap(t1) <> '1,1,1,1,1,5,96,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'success: unexpected row counts %', provtest.snap(t1);
 	END IF;
 	SELECT count(*) INTO n FROM tenants WHERE id = t1 AND name = 'Spa Một' AND slug = 'spa-one' AND status = 'active';
@@ -160,14 +160,15 @@ BEGIN
 	-- Grants per role: see the expected string below (the TS parity is in the vitest suite).
 	SELECT string_agg(r.system_key || '=' || g.c, ',' ORDER BY r.system_key) INTO got
 	  FROM roles r JOIN LATERAL (SELECT count(*) AS c FROM role_permissions p WHERE p.role_id = r.id) g ON true;
-	IF got <> 'doctor=10,manager=29,owner=35,sale=11,technician=10' THEN RAISE EXCEPTION 'success: grants per role %', got; END IF;
+	IF got <> 'doctor=10,manager=30,owner=35,sale=11,technician=10' THEN RAISE EXCEPTION 'success: grants per role %', got; END IF;
 	-- S10-02a (A4): app settings for owner/manager, customer actions also for Sale.
 	FOREACH who IN ARRAY ARRAY['portal.settings', 'customer.portal_invite', 'customer.package'] LOOP
 		SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
 		  FROM roles r JOIN role_permissions p ON p.tenant_id = r.tenant_id AND p.role_id = r.id
 		  WHERE p.permission_key = who;
+		-- S15-06a (ADR 0003 M6 / A12): Quản lý holds the customer actions at all.
 		IF got IS DISTINCT FROM (CASE who WHEN 'portal.settings' THEN 'manager=branch,owner=all'
-			ELSE 'manager=branch,owner=all,sale=assigned' END) THEN
+			ELSE 'manager=all,owner=all,sale=assigned' END) THEN
 			RAISE EXCEPTION 'success: % grants %', who, got;
 		END IF;
 	END LOOP;
@@ -182,6 +183,10 @@ BEGIN
 	SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
 	  FROM roles r JOIN role_permissions p ON p.role_id = r.id WHERE p.permission_key = 'inventory.manage';
 	IF got IS DISTINCT FROM 'manager=branch,owner=all' THEN RAISE EXCEPTION 'success: inventory.manage grants %', got; END IF;
+	-- S15-03c (Q-27 (3), ADR 0003 M9): channel.connect for the owner at all and Quản lý at branch, nobody else.
+	SELECT string_agg(r.system_key || '=' || p.scope, ',' ORDER BY r.system_key) INTO got
+	  FROM roles r JOIN role_permissions p ON p.role_id = r.id WHERE p.permission_key = 'channel.connect';
+	IF got IS DISTINCT FROM 'manager=branch,owner=all' THEN RAISE EXCEPTION 'success: channel.connect grants %', got; END IF;
 	SELECT count(*) INTO n FROM users WHERE id = '0199f000-0000-7000-8000-0000000000c1' AND status = 'invited'
 	   AND email = 'chu@example.vn' AND phone_e164 = '+84901234567';
 	IF n <> 1 THEN RAISE EXCEPTION 'success: owner user wrong'; END IF;
@@ -253,7 +258,7 @@ BEGIN
 		RAISE EXCEPTION 'shadow tables received rows';
 	END IF;
 	DROP SCHEMA shadow CASCADE;
-	IF provtest.snap(t2) <> '1,1,1,1,1,5,95,1,0,1,1,0,1,2,2,1,2' THEN
+	IF provtest.snap(t2) <> '1,1,1,1,1,5,96,1,0,1,1,0,1,2,2,1,2' THEN
 		RAISE EXCEPTION 'shadow success: unexpected row counts %', provtest.snap(t2);
 	END IF;
 

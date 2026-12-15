@@ -168,8 +168,8 @@ it('blocks a two-branch performer by an appointment at the other branch', () =>
     for (const branch of [f.branch, f.other])
       await weekly(tx, f, branch, f.p, await template(tx, f, branch, [['08:00', '20:00']]));
     const customer = uuid();
-    await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-      VALUES (${customer},${f.tenant},${f.other},'manual')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source)
+      VALUES (${customer},${f.tenant},'manual')`);
     await tx.execute(sql`INSERT INTO appointments
       (id,tenant_id,branch_id,customer_id,service_id,performer_user_id,
         starts_at,ends_at,blocked_until,status,source,created_by)

@@ -13,6 +13,7 @@ import {
   type InboxFilters,
   type InboxTab,
 } from '@/lib/inbox/model';
+import { channelFilterOptions } from '@/lib/inbox/channel-label';
 import { useAssigneeOptions, useCustomerTagDefs } from '@/lib/inbox/queries';
 import { cn } from '@/lib/utils';
 
@@ -29,11 +30,14 @@ export function ListFilters({
   filters,
   tabs,
   accounts,
+  names,
 }: Readonly<{
   me: Me;
   filters: InboxFilters;
   tabs: readonly InboxTab[];
   accounts: readonly { channelAccountId: string; branchName: string }[];
+  /** channelAccountId -> account name; empty when the account list is unavailable (S15-11c). */
+  names: ReadonlyMap<string, string>;
 }>) {
   const t = useTranslations('inbox');
   const router = useRouter();
@@ -78,9 +82,9 @@ export function ListFilters({
           className={selectClass}
         >
           <option value="">{t('filter.allAccounts')}</option>
-          {accounts.map((a) => (
+          {channelFilterOptions(names, accounts).map((a) => (
             <option key={a.channelAccountId} value={a.channelAccountId}>
-              {a.branchName}
+              {a.label}
             </option>
           ))}
         </select>

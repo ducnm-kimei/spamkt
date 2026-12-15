@@ -1,11 +1,12 @@
 // S2-19c (CLAUDE.md invariants 4, 6, 7, 10): guarantees of the per-account send queue end to end on
 // the Compose Postgres and Valkey, with the fake gateway of send-processor.serial.test.ts (copied
 // here: that file is unchanged). A burst of manual and campaign sends against small limits (order,
-// hourly cap, bulk share, capped rows kept `queued`), the "no bypass" invariant checked on the rows
-// (every staff/campaign outbound row has exactly one message.send queue.job and the gateway saw
-// only those), and the three round-3 review findings of #462. No gateway, no Zalo: FakeChannel
-// only. A serial file: the relay claims the pending outbox rows of every tenant. Redis keys are
-// test-owned (random account ids) and removed after each test; never KEYS or FLUSH.
+// an hourly cap re-imposed by an override, capped rows kept `queued`; A16: no bulk share), the
+// "no bypass" invariant checked on the rows (every staff/campaign outbound row has exactly one
+// message.send queue.job and the gateway saw only those), and the three round-3 review findings
+// of #462. No gateway, no Zalo: FakeChannel only. A serial file: the relay claims the pending
+// outbox rows of every tenant. Redis keys are test-owned (random account ids) and removed after
+// each test; never KEYS or FLUSH.
 import { Writable } from 'node:stream';
 import type { INestApplicationContext } from '@nestjs/common';
 import { createLogger } from '@spamkt/logger';
@@ -450,17 +451,15 @@ async function redisNow() {
   const [s, us] = await redis.time();
   return Number(s) * 1000 + Math.floor(Number(us) / 1000);
 }
-/** Fills the default bulk share (14 of 20 per hour) half an hour ago: a campaign start waits
- * about 30 minutes on the bulk share alone. */
-async function fillBulkShare(f: Fixture) {
+/** `count` sends in `:all` half an hour ago: under `sendsPerHour: count` (an override, A16) the
+ * next start waits about 30 minutes. */
+async function fillHour(f: Fixture, count: number) {
   const now = await redisNow();
-  for (const set of ['all', 'bulk'] as const) {
-    const seeded = Array.from({ length: 14 }, (_, i) => [
-      now - 30 * MINUTE + i * 1000,
-      `seed-${set}-${i}`,
-    ]);
-    await redis.zadd(rateKey(f.accountId, set), ...seeded.flat());
-  }
+  const seeded = Array.from({ length: count }, (_, i) => [
+    now - 30 * MINUTE + i * 1000,
+    `seed-all-${i}`,
+  ]);
+  await redis.zadd(rateKey(f.accountId, 'all'), ...seeded.flat());
 }
 /** Opens the core limiter of the account: its sets and its gap are test-owned. */
 const openLimiter = (f: Fixture) =>
@@ -510,15 +509,15 @@ async function queuedOnce(f: Fixture, commands: readonly ZaloSendRequest[], exac
 }
 
 describe('send queue: a burst against small limits (invariant 6)', () => {
-  // sendsPerHour 6: the bulk share (70 %) is floor(6 * 0.7) = 4. The gap (5 s + jitter, the
-  // smallest the limits allow) is skipped by the fake gateway before each reply, as skipGap does.
+  // sendsPerHour 6: an hourly cap re-imposed by an override (A16: no bulk share, so campaigns may
+  // take any slot the manual sends leave). The gap (2 s + jitter) is skipped by the fake gateway
+  // before each reply, as skipGap does.
   const LIMITS = { sendsPerHour: 6 };
   const CAP = 6;
-  const BULK_SHARE = 4;
   const BURST_MS = 60_000;
 
   it(
-    'manual sends go first, the cap and the bulk share hold, capped rows wait; all sent once after',
+    'manual sends go first, the cap holds, capped rows wait; all sent once after',
     async () => {
       const f = await fixture();
       const gw = gateway(f, async (request) => {
@@ -545,10 +544,8 @@ describe('send queue: a burst against small limits (invariant 6)', () => {
       expect(arrived()).toHaveLength(CAP);
       // Every pending manual reached the gateway before any campaign, in the order they were added.
       expect(arrived()).toEqual([...ext(manuals), ...ext(campaigns.slice(0, CAP - 4))]);
-      const campaignsSent = gw.commands.filter((c) => c.command.priority === 'campaign').length;
-      expect(campaignsSent).toBeLessThanOrEqual(BULK_SHARE);
       expect(await redis.zcard(rateKey(f.accountId, 'all'))).toBe(CAP);
-      expect(await redis.zcard(rateKey(f.accountId, 'bulk'))).toBeLessThanOrEqual(BULK_SHARE);
+      expect(await redis.zcard(rateKey(f.accountId, 'bulk'))).toBe(0); // never written (A16)
       for (const m of [...manuals, ...campaigns.slice(0, 2)])
         await eventually(async () => expect((await row(f, m.id)).status).toBe('sent'));
       // Capped: still queued, never failed, no attempt spent, the job still waiting.
@@ -592,15 +589,27 @@ describe('send queue: #462 review round 3', () => {
       const f = await fixture();
       const gw = gateway(f, viaFake(f));
       const c = await campaign(f);
-      await fillBulkShare(f);
+      await fillHour(f, 6);
       const job = await addAged(f, c.id, ageMs, SEND_PRIORITY.campaign);
-      await startSendWorker();
-      // The bulk share sends it back to wait: still queued, no attempt, nothing pushed.
-      await eventually(async () => expect(await job.getState()).toBe('delayed'));
+      await startSendWorker({ sendsPerHour: 6 });
+      // The re-imposed hourly cap sends it back to wait (the queue is rate-limited for about half
+      // an hour): still queued, no attempt, nothing pushed.
+      await vi.waitFor(
+        async () => expect(await f.queue.getRateLimitTtl()).toBeGreaterThan(10 * MINUTE),
+        { timeout: LONG / 2, interval: 200 },
+      );
+      await eventually(async () =>
+        expect(['wait', 'waiting', 'prioritized', 'delayed']).toContain(await job.getState()),
+      );
       expect(await row(f, c.id)).toMatchObject({ status: 'queued', error: null, attempts: 0 });
+      expect((await f.queue.getJob(job.id!))?.attemptsMade).toBe(0);
       expect(gw.commands).toHaveLength(0);
+      // Opening the cap: the core limiter keys and the queue's rate limit removed, a fresh worker.
+      await stopWorker();
       await openLimiter(f);
-      await job.promote();
+      await f.queue.removeRateLimitKey();
+      if ((await job.getState()) === 'delayed') await job.promote();
+      await startSendWorker();
       await eventually(async () =>
         expect(await row(f, c.id)).toMatchObject({ status: 'sent', error: null, attempts: 1 }),
       );

@@ -1,4 +1,7 @@
 import { v7 as uuidv7 } from 'uuid';
+import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
+import { E164_PHONE_PATTERN } from '@spamkt/shared';
+import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
 import {
@@ -22,11 +25,25 @@ import { clearPreviewIfLast } from './thread.repository.js';
 import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
+import { markProfileLookup } from '../../customer/zalo-profile-link.js';
+import { promoteZaloSyncSource } from '../../customer/customer-source.js';
+
+export const createProfileLogger = (level: LogLevel, destination?: DestinationStream) =>
+  createLogger<'zalo_profile.link', { outcome: string }>(level, destination, {
+    service: 'zalo-profile',
+    messages: ['zalo_profile.link'],
+    fields: { outcome: { oneOf: ['done', 'missing', 'pending'] } },
+  });
 
 export function createMessageHandler(
   logger = createIngestLogger('info'),
+  deps: {
+    phoneIndex?: (tx: Tx, tenantId: string, e164: string) => Promise<Buffer>;
+    profileLogger?: ReturnType<typeof createProfileLogger>;
+  } = {},
 ): NonNullable<IngestHandlers['message']> {
-  return async (tx, account, input) => {
+  const profileLogger = deps.profileLogger ?? createProfileLogger('info');
+  return async (tx, account, input, _record, hint) => {
     let event = input;
     if (event.origin === 'staff' || event.origin === 'campaign') {
       if (await handleOwnEcho(tx, account, event, logger)) return;
@@ -76,19 +93,96 @@ export function createMessageHandler(
         }
       }
     }
+    if (event.threadType === 'group') {
+      // S15-15e: an excluded group creates no new messages or conversations; raw kept and own
+      // echoes above are still matched/claimed (invariant 4)
+      const excluded = await tx.execute(sql`SELECT 1 FROM channel_contacts
+        WHERE channel_account_id = ${account.id} AND kind = 'group'
+          AND external_id = ${event.threadId} AND excluded_at IS NOT NULL`);
+      if (excluded.rows.length) return;
+    }
     const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
     const id = uuidv7();
     const claim = await claimProviderKey(tx, account.id, event.externalEventId, { id, sentAt });
     if (!claim.claimed) return;
-    const customerId =
-      event.threadType === 'user'
-        ? await findOrCreateCustomer(
+    const known =
+      event.threadType === 'user' &&
+      (
+        await tx.execute(sql`
+      SELECT 1 FROM customer_identities WHERE kind = 'zalo_uid'
+        AND channel_account_id = ${account.id} AND value = ${event.threadId}`)
+      ).rows.length > 0;
+    // Take the lookup lock before cgid/customer locks, matching the sweep's apply transaction
+    // (ADR 0003 M17). S15-14c: a known UID without a lookup row (contact from before S15-09) is
+    // looked up once; pending/done/recent missing rows send nothing per message.
+    const lookup = known
+      ? (
+          await tx.execute<{ retry: boolean }>(sql`
+      SELECT (status = 'failed' OR (status = 'missing' AND updated_at < now() - interval '7 days')) AS retry
+      FROM zalo_profile_lookups WHERE channel_account_id = ${account.id} AND uid = ${event.threadId}
+      FOR UPDATE`)
+        ).rows[0]
+      : undefined;
+    const retryLookup = known && (lookup === undefined || lookup.retry);
+    let reply = hint?.reply;
+    let hintFailed =
+      reply?.status === 'found' && reply.phone !== null && !E164_PHONE_PATTERN.test(reply.phone);
+    let customerId: string | null = null;
+    if (event.threadType === 'user') {
+      const name = event.origin === 'customer' ? event.senderName : null;
+      const found = reply?.status === 'found' ? reply : null;
+      const phone = found?.phone && deps.phoneIndex ? found.phone : null;
+      const globalId = found?.globalId ?? null;
+      if (!hintFailed && event.origin === 'customer' && (phone || globalId)) {
+        await tx.execute(sql`SAVEPOINT profile_hint`);
+        try {
+          const phoneHint =
+            phone && deps.phoneIndex
+              ? { phone, bidx: await deps.phoneIndex(tx, event.tenantId, phone) }
+              : null;
+          customerId = await findOrCreateCustomer(
             tx,
             account,
             event.threadId,
-            event.origin === 'customer' ? event.senderName : null,
-          )
-        : null;
+            name,
+            phoneHint,
+            globalId,
+          );
+          await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+        } catch {
+          // Never lose the message: drop the hint (phone and g) and fall back to a provisional
+          // profile with a pending lookup.
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_hint`);
+          await tx.execute(sql`RELEASE SAVEPOINT profile_hint`);
+          customerId = null;
+          hintFailed = true;
+        }
+      }
+      customerId ??= await findOrCreateCustomer(tx, account, event.threadId, name);
+      // S15-22b: a friend-list (zalo_sync) customer who writes first becomes a 'zalo' customer.
+      if (event.origin === 'customer' && customerId) {
+        await promoteZaloSyncSource(tx, customerId, 'zalo');
+      }
+    }
+    if (event.threadType === 'user' && (!known || hintFailed || retryLookup)) {
+      if (hintFailed || retryLookup) reply = undefined;
+      // S15-14 (A17): done only once the globalId is known; a phone alone is not done.
+      const status =
+        reply?.status === 'found'
+          ? reply.globalId
+            ? 'done'
+            : 'missing'
+          : reply?.status === 'missing'
+            ? 'missing'
+            : 'pending';
+      await markProfileLookup(tx, {
+        accountId: account.id,
+        uid: event.threadId,
+        status,
+        ...(retryLookup ? { attempts: 0 } : {}),
+      });
+      profileLogger.info('zalo_profile.link', { outcome: status });
+    }
     const contentKind = contentKindOf(event.msgType);
     const linkUrl = contentKind === 'link' ? linkUrlOf(event.attachment?.href) : null;
     // A link shows its page title, or the address when the preview has none.

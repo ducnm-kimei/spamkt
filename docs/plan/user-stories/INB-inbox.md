@@ -1,10 +1,10 @@
 # INB — Hộp chat Zalo
 
-Brief: §6 (luồng nhận, đảm bảo không mất tin, luồng gửi, tính năng hộp chat), §12 (Chat), §13 · Phase: 1 · Sprint: S2 (phần nhận/gửi/xem), S3 (chỉ định, ghi chú, quick reply, SLA) · Trạng thái: S2 đã làm; S3 (US-INB-09…17) nháp · Cập nhật: 2026-11-08
+Brief: §6 (luồng nhận, đảm bảo không mất tin, luồng gửi, tính năng hộp chat), §12 (Chat), §13 · Phase: 1 · Sprint: S2 (phần nhận/gửi/xem), S3 (chỉ định, ghi chú, quick reply, SLA); S15 (US-INB-18…20) · Trạng thái: S2 đã làm; S3 (US-INB-09…17) nháp · Cập nhật: 2026-11-08
 
-Quy ước chung: quyền và phạm vi theo `permissions.md` (§2, §5, §7.1). `chat.view` / `chat.send` có phạm vi `all` / `branch` / `assigned`; phạm vi `branch` theo `branch_id` của tài khoản Zalo nhận tin; `assigned` theo người phụ trách khách (`permissions.md` §7.1 mục 1). Hàng chờ "chưa phân công" xem bằng quyền `chat.queue` (P-03 (a)). Mọi danh sách, sự kiện realtime đều lọc theo quyền + phạm vi ở server (bất biến 2); ngoài phạm vi hoặc tenant khác → 404. Zalo ID luôn đi kèm `channel_account_id`; không gộp khách theo Zalo ID giữa hai tài khoản (Q-07, bất biến 5). Test dùng `FakeChannel`. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`.
+Quy ước chung: quyền và phạm vi theo `permissions.md` (§2, §5, §7.1). `chat.view` / `chat.send` có phạm vi `all` / `branch` / `assigned`; phạm vi `branch` theo `branch_id` của tài khoản Zalo nhận tin; `assigned` theo người phụ trách khách (`permissions.md` §7.1 mục 1). Hàng chờ "chưa phân công" xem bằng quyền `chat.queue` (P-03 (a)). Mọi danh sách, sự kiện realtime đều lọc theo quyền + phạm vi ở server (bất biến 2); ngoài phạm vi hoặc tenant khác → 404. Zalo `uid` luôn lưu kèm `channel_account_id` và không bao giờ so khớp giữa hai tài khoản; khách giữa hai tài khoản chỉ khớp theo `globalId` trong cùng tenant (bất biến 5; Q-07 đã kiểm 07/12/2026, A17, S15-14): hồ sơ tạm sạch tự gộp, còn lại ghi xung đột, không gộp ngầm. Test dùng `FakeChannel`. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`.
 
-Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được tạo cho mỗi Zalo ID mới trong một tài khoản kênh (tên Zalo, cơ sở chính = cơ sở của tài khoản). Hồ sơ đầy đủ, gộp trùng theo SĐT, panel hồ sơ là S3 (module CUS).
+Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được tạo cho mỗi Zalo ID mới trong một tài khoản kênh (tên Zalo, cơ sở chính = cơ sở của tài khoản) (tới S15-11, xem US-INB-18). Từ S15-14, khách ingest tạo là hồ sơ tạm (`provisional = true`); UID mới có `globalId` đã có chủ trong tenant thì gắn vào hồ sơ đó, không tạo khách. Hồ sơ đầy đủ, gộp trùng theo SĐT, panel hồ sơ là S3 (module CUS).
 
 ## Nhận tin
 
@@ -76,7 +76,7 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 - [ ] Mở hội thoại tải 30–50 tin mới nhất; cuộn lên tải tiếp bằng cursor; giao diện dùng virtual list (không render toàn bộ).
 - [ ] Mỗi tin: nội dung/media, giờ, chiều (khách / spa), nhãn nguồn (nhân viên gửi kèm tên người gửi; "Gửi từ thiết bị khác"; campaign), trạng thái tin gửi đi (đang gửi, đã gửi, lỗi, không rõ kết quả).
 - [ ] Mở hội thoại đánh dấu đã đọc **cho riêng tôi** tới tin cuối đang thấy; bộ đếm chưa đọc trong danh sách cập nhật.
-- [ ] Panel hồ sơ khách: S2 chỉ hiện tên Zalo, cơ sở chính, tài khoản Zalo nhận tin; hồ sơ đầy đủ, lịch hẹn, ghi chú là S3–S4.
+- [ ] Panel hồ sơ khách: S2 chỉ hiện tên Zalo, cơ sở chính, tài khoản Zalo nhận tin; hồ sơ đầy đủ, lịch hẹn, ghi chú là S3–S4 (tới S15-11, xem US-INB-18).
 
 **Ưu tiên:** Must · **Ước lượng:** M
 
@@ -87,7 +87,7 @@ Phạm vi S2 của hồ sơ khách là **tối thiểu**: một khách được 
 **Tiêu chí nghiệm thu**
 - [ ] Bấm gửi → tin hiện ngay trạng thái "Đang gửi" (optimistic UI) → chuyển "Đã gửi" hoặc "Lỗi" theo kết quả thật, cập nhật realtime.
 - [ ] Server kiểm `chat.send` + phạm vi trên hội thoại; ghi tin trạng thái `queued` và job gửi vào hàng đợi **theo tài khoản Zalo** trong cùng transaction (outbox); không có đường nào gọi gateway trực tiếp (bất biến 6, test).
-- [ ] Hàng đợi tuần tự (một tin một lúc mỗi tài khoản), rate limit tin/giờ và tin/ngày theo cấu hình (mặc định 20/giờ, 150/ngày, cách ≥ 5 giây + độ trễ ngẫu nhiên), ưu tiên chat tay > nhắc lịch > campaign (test thứ tự).
+- [ ] Hàng đợi tuần tự (một tin một lúc mỗi tài khoản), giãn cách ≥ 2 giây + ngẫu nhiên < 1 giây giữa hai tin, giữ qua khởi động lại; không trần tin/giờ, tin/ngày chung (A16, S15-13; cấu hình chỉ siết, đặt lại trần được), ưu tiên chat tay > nhắc lịch > campaign (test thứ tự).
 - [ ] Gửi lại cùng một yêu cầu (mất mạng, bấm hai lần) với cùng khóa idempotency → một tin (test).
 - [ ] Kết quả `rate_limited` / `temporary` / `not_connected`: tin giữ "Đang chờ gửi" và tự thử lại có giới hạn; `blocked` / `invalid_recipient`: "Lỗi", không tự thử lại; `unknown` (có thể đã tới khách): "Không rõ kết quả", không tự gửi lại, nút "Gửi lại" tạo tin mới sau khi xác nhận.
 - [ ] Tài khoản Zalo không `connected` hoặc đã gỡ: vẫn nhận vào hàng đợi khi `disconnected` (gửi khi nối lại, có hạn chờ cấu hình) nhưng từ chối ngay khi `removed` (`CHANNEL_ACCOUNT_REMOVED`).
@@ -248,6 +248,50 @@ Quy ước S3: "người phụ trách" là dòng `customer_assignees` của khá
 - [ ] Panel **không** hiện dữ liệu da/sức khỏe (chỉ ở hồ sơ, có log mỗi lần xem).
 
 **Ưu tiên:** Should · **Ước lượng:** S
+
+## US-INB-18: Hộp chat theo Zalo mà cơ sở được dùng
+
+**Là** nhân viên chat theo cơ sở, **tôi muốn** thấy hội thoại của mọi Zalo mà cơ sở mình được dùng, **để** chăm sóc cả khách nhắn vào Zalo dùng chung.
+
+**Tiêu chí nghiệm thu**
+- [ ] Nhân viên có phạm vi `branch` thấy hội thoại của mọi Zalo trong danh sách của cơ sở mình (M4).
+- [ ] Zalo dùng chung nhiều cơ sở → hội thoại chung, không thuộc riêng cơ sở nào (A8).
+- [ ] Người chỉ ở cơ sở ngoài danh sách của Zalo mở hội thoại → 404; không nhận realtime/push của hội thoại đó (M5).
+- [ ] Sale/KTV giữ phạm vi `assigned` và hàng chờ như S3 (A14).
+- [ ] Trả lời đi đúng Zalo của hội thoại, qua hàng đợi của Zalo đó (M2; bất biến 6).
+- [ ] Mỗi dòng hội thoại hiện nhãn kênh (tên Zalo) thay nhãn cơ sở (A8).
+- [ ] Tin mẫu trong hội thoại = tin mẫu toàn spa + tin mẫu của các cơ sở trong danh sách của Zalo mà người dùng phủ (M12).
+
+**Ghi chú:** task S15-04; ADR 0003. Wireframe `inbox.md` mục "S15: nhãn kênh và hàng chờ Zalo dùng chung".
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-INB-19: Hàng chờ Zalo dùng chung
+
+**Là** Sale có `chat.queue`, **tôi muốn** thấy khách lạ nhắn Zalo dùng chung trong hàng chờ của cơ sở mình, **để** nhận khách ngay dù Zalo không riêng của cơ sở nào.
+
+**Tiêu chí nghiệm thu**
+- [ ] Khách lạ nhắn Zalo dùng chung → hội thoại vào hàng chờ "Chưa phân công" của mọi cơ sở trong danh sách của Zalo (M4).
+- [ ] Sale có `chat.queue` ở bất kỳ cơ sở nào trong danh sách thấy hội thoại và nhận push `queue` (M5).
+- [ ] Người nhắn đầu tiên tự được gán phụ trách như `permissions.md` §7.1 mục 2b (A14).
+- [ ] SLA quá hạn báo Quản lý phủ ít nhất 1 cơ sở trong danh sách của Zalo (M5).
+- [ ] Báo cáo thời gian phản hồi nhóm theo Zalo (M8).
+
+**Ghi chú:** task S15-04; ADR 0003.
+**Ưu tiên:** Must · **Ước lượng:** M
+
+## US-INB-20: Tin tự động và link đặt lịch khi nhiều cơ sở
+
+**Là** Quản lý, **tôi muốn** tin tự động của lịch hẹn và link đặt lịch đi đúng Zalo khi nhiều cơ sở dùng chung Zalo, **để** khách nhận tin trên Zalo đang chat với spa.
+
+**Tiêu chí nghiệm thu**
+- [ ] Tin xác nhận, nhắc, đề xuất giờ khác, từ chối của lịch ở một cơ sở chọn hội thoại theo thứ tự (1)–(4) của M10 (A15; M10).
+- [ ] Không có hội thoại phù hợp → lịch hiện nhãn "Chưa báo khách", không gửi (M10).
+- [ ] Zalo của hội thoại đang mất kết nối → tin vẫn xếp vào hàng đợi của Zalo đó, không đổi sang Zalo khác (M10; bất biến 6).
+- [ ] Gửi link đặt lịch từ hội thoại của Zalo thuộc từ 2 cơ sở → chọn cơ sở trong (danh sách của Zalo ∩ phạm vi `appointment.create`); Zalo thuộc một cơ sở → tự chọn (M7).
+- [ ] Không gọi `findUser` để tìm hội thoại cho tin tự động (M10).
+
+**Ghi chú:** task S15-05; ADR 0003.
+**Ưu tiên:** Must · **Ước lượng:** M
 
 ## Ngoài phạm vi S2 (đã viết story ở S3: US-INB-09…17, `PUSH-push.md`, `CUS-customer.md`)
 

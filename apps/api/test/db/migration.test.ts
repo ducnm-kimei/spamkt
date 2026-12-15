@@ -23,6 +23,8 @@ import {
   type Query,
 } from '../support/db.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { gate } from '../support/db-catalog-check.js';
+import { readCatalog } from '../support/db-catalog.js';
 import { createTestTenant, freshSlug } from '../support/tenant-fixture.js';
 
 // audit_logs is the partitioned parent; its partitions are covered by test/db/audit-storage.test.ts.
@@ -36,6 +38,99 @@ const TABLES = [
 ] as const;
 
 afterAll(closeDatabase);
+
+it('0099: the migration catalog gate accepts the split grants and rejects extra contact access', async () => {
+  const snapshot = await readCatalog((text) => onFreshConnection((q) => q(text)));
+  expect(gate(JSON.stringify(snapshot))).toEqual({ code: 0, lines: ['catalog-gate: ok'] });
+  const contacts = snapshot.relations.find(
+    (r) => r.schema === 'public' && r.name === 'channel_contacts',
+  );
+  expect(contacts).toBeDefined();
+  for (const [role, privilege, column] of [
+    ['spa_app', 'INSERT', null],
+    ['spa_app', 'DELETE', null],
+    ['spa_gateway', 'SELECT', null],
+    ['spa_gateway', 'DELETE', null],
+    ['spa_gateway', 'SELECT', 'customer_id'],
+    ['spa_gateway', 'UPDATE', 'customer_id'],
+    ['spa_gateway', 'SELECT', 'excluded_by_user_id'],
+    ['spa_gateway', 'UPDATE', 'excluded_by_user_id'],
+    ['spa_gateway', 'UPDATE', 'excluded_at'],
+    ['spa_platform', 'SELECT', null],
+    ['spa_relay', 'SELECT', null],
+  ] as const) {
+    contacts!.grants.push({ role, privilege, column, grantable: false });
+    const category = column === null ? 'privilege' : 'column-privilege';
+    const subject = `public.channel_contacts${column === null ? '' : `.${column}`}`;
+    expect(gate(JSON.stringify(snapshot))).toEqual({
+      code: 1,
+      lines: [`catalog-gate: ${category}-${role}-${privilege}: ${subject}`],
+    });
+    contacts!.grants.pop();
+  }
+});
+
+// S15-07f, migration 0100 (ADR 0003 M19): customers.primary_branch_id, its FK and both indexes are
+// gone. pg_catalog is readable by every role, so spa_app sees columns it holds no grant on (unlike
+// information_schema.columns, which hides them).
+it('0100: customers.primary_branch_id, its FK and indexes are dropped', async () => {
+  await onFreshConnection(async (q) => {
+    expect(
+      await q(
+        `SELECT c.relname AS tbl, a.attname AS col
+           FROM pg_catalog.pg_attribute a
+           JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'customers'
+            AND a.attname = 'primary_branch_id' AND NOT a.attisdropped`,
+      ),
+    ).toEqual([]);
+    expect(
+      await q(
+        `SELECT conname FROM pg_catalog.pg_constraint
+          WHERE conname = 'customers_primary_branch_fk'`,
+      ),
+    ).toEqual([]);
+    expect(
+      await q(
+        `SELECT indexname FROM pg_catalog.pg_indexes
+          WHERE schemaname = 'public'
+            AND indexname IN ('customers_primary_branch_idx', 'customers_branch_recent_idx')`,
+      ),
+    ).toEqual([]);
+    // The scope-all list index stays.
+    expect(
+      await q(
+        `SELECT indexname FROM pg_catalog.pg_indexes
+          WHERE schemaname = 'public' AND indexname = 'customers_recent_idx'`,
+      ),
+    ).toEqual([{ indexname: 'customers_recent_idx' }]);
+  });
+});
+
+it('0100: spa_app, spa_platform and spa_gateway hold no privilege on any primary_branch_id column', async () => {
+  await onFreshConnection(async (q) => {
+    // Every relation of every schema, read from the ACLs (not filtered by the current role).
+    expect(
+      await q(
+        `SELECT c.relname AS tbl, g.rolname AS grantee, x.privilege_type AS privilege
+           FROM pg_catalog.pg_attribute a
+           JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+           CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x
+           JOIN pg_catalog.pg_roles g ON g.oid = x.grantee
+          WHERE a.attname = 'primary_branch_id' AND NOT a.attisdropped
+            AND g.rolname IN ('spa_app', 'spa_platform', 'spa_gateway')`,
+      ),
+    ).toEqual([]);
+    expect(
+      await q(
+        `SELECT table_name FROM information_schema.column_privileges
+          WHERE column_name = 'primary_branch_id'
+            AND grantee IN ('spa_app', 'spa_platform', 'spa_gateway')`,
+      ),
+    ).toEqual([]);
+  });
+});
 
 // Migration 0021 (S1-08c): the durable RBAC revision as spa_app sees it. The owner-side catalog,
 // every trigger and the savepoint case are in test/db/rbac-revision.test.sql.
@@ -306,7 +401,7 @@ describe('migrations 0000-0003: tenant tables', () => {
   // spa_app's column grants in the next test. spa_platform: no table-level grant on tenants (INSERT revoked in 0027, S1-16i) and UPDATE of
   // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants list columns (0019 id; 0023 slug, name, status, created_at, updated_at); no
   // other column grant.
-  it.each(TABLES)(
+  it.each([...TABLES, 'channel_contacts'] as const)(
     '%s: explicit grants only (owner, spa_app, spa_platform, spa_gateway), no PUBLIC',
     async (table) => {
       const [found] = await query(`SELECT to_regclass('public.' || $1) IS NOT NULL AS found`, [
@@ -324,7 +419,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           [table],
         );
       expect(await acl('pg_class c, aclexplode(c.relacl) a')).toEqual([
-        { grantee: 'spa_app', privileges: EXPECTED_ACL[table] },
+        {
+          grantee: 'spa_app',
+          privileges: table === 'channel_contacts' ? 'SELECT' : EXPECTED_ACL[table],
+        },
       ]);
       // Column grants of anyone but spa_app (the next test) and spa_relay (outbox-relay.test.ts),
       // one row per column.
@@ -367,7 +465,35 @@ describe('migrations 0000-0003: tenant tables', () => {
             : table === 'tenant_index_keys'
               ? // S2-07a: existence probe only; never index key material or key writes.
                 [{ grantee: 'spa_gateway', col: 'tenant_id', privileges: 'SELECT' }]
-              : [],
+              : table === 'channel_contacts'
+                ? // S15-15a, 0099: sync columns only; customer/exclusion actor stay in the API.
+                  [
+                    ...['channel_account_id', 'external_id', 'id', 'kind', 'tenant_id'].map(
+                      (col) => ({
+                        grantee: 'spa_gateway',
+                        col,
+                        privileges: 'INSERT,SELECT',
+                      }),
+                    ),
+                    ...['global_id', 'is_friend', 'last_synced_at'].map((col) => ({
+                      grantee: 'spa_gateway',
+                      col,
+                      privileges: 'INSERT,SELECT,UPDATE',
+                    })),
+                    ...['display_name', 'member_count'].map((col) => ({
+                      grantee: 'spa_gateway',
+                      col,
+                      privileges: 'INSERT,UPDATE',
+                    })),
+                    ...['gone_at', 'history_pulled_at'].map((col) => ({
+                      grantee: 'spa_gateway',
+                      col,
+                      privileges: 'SELECT,UPDATE',
+                    })),
+                    { grantee: 'spa_gateway', col: 'excluded_at', privileges: 'SELECT' },
+                    { grantee: 'spa_gateway', col: 'updated_at', privileges: 'UPDATE' },
+                  ].sort((a, b) => a.col.localeCompare(b.col))
+                : [],
       );
     },
   );
@@ -446,6 +572,37 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'attachments.thumbnail_key', privileges: 'UPDATE' },
         { col: 'attachments.updated_at', privileges: 'UPDATE' },
         { col: 'attachments.width', privileges: 'UPDATE' },
+        // S15-02a, migration 0092: the default flag of an account-branch link.
+        { col: 'channel_account_branches.is_default', privileges: 'UPDATE' },
+        { col: 'channel_account_branches.updated_at', privileges: 'UPDATE' },
+        // S15-09a, migration 0096: lookup state and conflict resolution only.
+        ...[
+          'zalo_profile_lookups.attempts',
+          'zalo_profile_lookups.last_error',
+          'zalo_profile_lookups.next_attempt_at',
+          'zalo_profile_lookups.status',
+          'zalo_profile_lookups.updated_at',
+          'customer_identity_conflicts.resolved_at',
+          'customer_identity_conflicts.resolved_by',
+          'customer_identity_conflicts.status',
+          'customer_identity_conflicts.updated_at',
+        ].map((col) => ({ col, privileges: 'UPDATE' })),
+        // S15-14a, migration 0098: a globalId only follows a merge; provisional profile flag.
+        ...[
+          'customer_global_ids.customer_id',
+          'customer_global_ids.updated_at',
+          'customers.provisional',
+        ].map((col) => ({ col, privileges: 'UPDATE' })),
+        { col: 'customer_merges.actor_kind', privileges: 'INSERT' },
+        // S15-15a, migration 0099: only the API owns the customer link and exclusion pair.
+        ...[
+          'channel_contacts.customer_id',
+          'channel_contacts.excluded_at',
+          'channel_contacts.excluded_by_user_id',
+          'channel_contacts.updated_at',
+        ].map((col) => ({ col, privileges: 'UPDATE' })),
+        // S15-22b, migration 0101: zalo_sync -> zalo|booking only (trigger source_guard).
+        { col: 'customers.source', privileges: 'UPDATE' },
         // S2-03, migration 0032: projected account reads; server-stamped status events.
         { col: 'channel_account_status_events.at', privileges: 'INSERT' },
         { col: 'channel_account_status_events.channel_account_id', privileges: 'INSERT' },
@@ -1035,7 +1192,6 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'conversations.title', privileges: 'UPDATE' },
         { col: 'conversations.updated_at', privileges: 'UPDATE' },
         { col: 'customers.display_name', privileges: 'UPDATE' },
-        { col: 'customers.primary_branch_id', privileges: 'UPDATE' },
         { col: 'customers.updated_at', privileges: 'UPDATE' },
         // S2-05b, migration 0035.
         { col: 'message_keys.message_id', privileges: 'UPDATE' },
@@ -1719,8 +1875,8 @@ describe('migration 0064: reminder and acknowledgement runtime privileges', () =
     await tx.insert(schema.branches).values({ id: t.branch, tenantId: t.tenant, name: 'Branch' });
     await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
       VALUES (${t.user}, ${t.tenant}, 'Performer', ${`${t.user}@spa.vn`})`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${t.customer}, ${t.tenant}, ${t.branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${t.customer}, ${t.tenant}, 'manual')`);
     await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
       VALUES (${t.service}, ${t.tenant}, 'Massage', 60)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
@@ -1912,8 +2068,8 @@ describe('migration 0067: segments and campaigns runtime privileges', () => {
         };
         // WITH CHECK: a row of another tenant cannot be written from tenant A.
         await deny(insertCampaign(tenantB, b), '42501');
-        // The sending account must belong to the campaign branch.
-        await deny(insertCampaign(tenantA, { ...a, account: a.otherAccount }), '23503');
+        // S15-08a (M11): the primary account may belong to another branch of the tenant (the
+        // creator's campaign.create scope is checked in the service); only the tenant must match.
         // Account, segment or user of another tenant.
         await deny(insertCampaign(tenantA, { ...a, account: b.account }), '23503');
         await deny(insertCampaign(tenantA, { ...a, segment: b.segment }), '23503');
@@ -2030,8 +2186,8 @@ describe('migrations 0075 / 0076: campaign enrollment runtime privileges', () =>
       VALUES (${t.branch}, ${t.tenant}, 'Enrollment branch')`);
     await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email)
       VALUES (${t.user}, ${t.tenant}, 'Enrollment user', ${`${t.user}@spa.vn`})`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${t.customer}, ${t.tenant}, ${t.branch}, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${t.customer}, ${t.tenant}, 'manual')`);
     await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
       VALUES (${t.service}, ${t.tenant}, 'Massage', 60)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
@@ -2104,8 +2260,8 @@ describe('migrations 0075 / 0076: campaign enrollment runtime privileges', () =>
         // A fresh customer keeps the valid customer/appointment_completed pair unique, so the
         // appointment FK failure cannot be masked by the source/trigger check or source key.
         const appointmentCustomer = uuidv7();
-        await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-          VALUES (${appointmentCustomer}, ${a.tenant}, ${a.branch}, 'manual')`);
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+          VALUES (${appointmentCustomer}, ${a.tenant}, 'manual')`);
         await deny(
           sql`INSERT INTO campaign_enrollments
             (id, tenant_id, campaign_id, customer_id, source_key, trigger_type, appointment_id, anchor_at)
@@ -2429,8 +2585,8 @@ describe('migrations 0069 / 0076 / 0077: campaign recipients runtime privileges'
     await tx.execute(sql`INSERT INTO campaigns
       (id, tenant_id, branch_id, channel_account_id, name, segment_id, template, created_by)
       VALUES (${t.campaign}, ${tenant}, ${t.branch}, ${t.account}, 'Campaign', ${t.segment}, 'Hello', ${t.user})`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${t.customer}, ${tenant}, ${t.branch}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${t.customer}, ${tenant}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations
       (id, tenant_id, channel_account_id, branch_id, thread_type, thread_id, customer_id, status_at, last_message_at)
       VALUES (${t.conversation}, ${tenant}, ${t.account}, ${t.branch}, 'user', ${`thread-${t.customer}`}, ${t.customer}, now(), now())`);
@@ -3171,6 +3327,18 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
     'validate constraint public.time_off_requests.time_off_requests_user_fk',
     'validate constraint public.shift_swap_requests.shift_swap_requests_user_fk',
   ],
+  // S15-05a: booking_links_conversation_fk re-created on (tenant_id, conversation_id); owner SELECT
+  // revoked/restored around validation, as in 0070.
+  '0094_s15_booking_link_conversation_fk.sql': ['booking_links_conversation_fk'],
+  // S15-08a: campaigns_channel_account_fk re-created on (tenant_id, channel_account_id), and
+  // campaign_recipients_campaign_fk on (tenant_id, campaign_id) plus the new
+  // campaign_recipients_campaign_account_fk to campaign_channel_accounts (backfilled in the same
+  // migration); owner SELECT revoked/restored around validation, as in 0094.
+  '0097_s15_campaign_channel_accounts.sql': [
+    'campaigns_channel_account_fk',
+    'campaign_recipients_campaign_fk',
+    'campaign_recipients_campaign_account_fk',
+  ],
   '0005_audit_partition_attach.sql': ['attach partition public.audit_logs'],
   // Same as 0005: new empty table, owner SELECT revoked during ATTACH.
   // Derived from sqlStatements/clauses: dynamic parent %s cannot be resolved.
@@ -3569,6 +3737,83 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(statements[fk + 1]?.trim()).toMatch(
       /GRANT SELECT ON TABLE "booking_links" TO spa_migrator$/,
     );
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
+    );
+  });
+
+  it('0098 adds no FK to an existing table and changes no data', () => {
+    // S15-14a: the new table's FKs are created with the (empty) table itself. No lookup backfill:
+    // re-running S15-09 lookups would re-add deleted phone rows and reopen resolved conflicts.
+    const text = readFileSync(
+      new URL('../../db/migrations/0098_s15_customer_global_ids.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    expect(statements.filter((s) => /^ALTER TABLE .* FOREIGN KEY/is.test(s))).toEqual([]);
+    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
+    expect(text).not.toMatch(/zalo_profile_lookups/);
+    expect(text).not.toMatch(
+      /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
+    );
+  });
+
+  it('0099 documents rollback and stays safe in one transaction without data changes', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0099_s15_channel_contacts.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    expect(text).toMatch(/^-- Rollback\b/m);
+    expect(text).not.toMatch(/\bCONCURRENTLY\b/i);
+    expect(statements.filter((s) => /^ALTER TABLE .* FOREIGN KEY/is.test(s))).toEqual([]);
+    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
+  });
+
+  it('0097 re-creates the campaign and recipient FKs without a FORCE RLS join', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0097_s15_campaign_channel_accounts.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    const at = (needle: string) => statements.findIndex((s) => s.includes(needle));
+    const campaignFk = at('ADD CONSTRAINT "campaigns_channel_account_fk"');
+    expect(campaignFk).toBeGreaterThan(0);
+    expect(statements[campaignFk - 1]).toMatch(
+      /REVOKE SELECT ON TABLE "campaigns" FROM spa_migrator$/,
+    );
+    expect(statements[campaignFk + 1]).toMatch(
+      /GRANT SELECT ON TABLE "campaigns" TO spa_migrator$/,
+    );
+    const recipientFk = at('ADD CONSTRAINT "campaign_recipients_campaign_fk"');
+    const setFk = at('ADD CONSTRAINT "campaign_recipients_campaign_account_fk"');
+    expect(recipientFk).toBeGreaterThan(0);
+    expect(setFk).toBe(recipientFk + 1);
+    expect(statements[recipientFk - 1]).toMatch(
+      /REVOKE SELECT ON TABLE "campaign_recipients" FROM spa_migrator$/,
+    );
+    expect(statements[setFk + 1]).toMatch(
+      /GRANT SELECT ON TABLE "campaign_recipients" TO spa_migrator$/,
+    );
+    // The set is backfilled before the recipient FK to it is validated.
+    expect(at('INSERT INTO public.campaign_channel_accounts')).toBeLessThan(recipientFk);
+    // Tenants are enumerated from campaigns itself (complete, unlike tenant_domains or
+    // platform_channel_health) under a temporary owner-only SELECT policy dropped in the same block.
+    const backfillStart = text.indexOf('DO $backfill$');
+    expect(backfillStart).toBeGreaterThan(0);
+    const backfill = text.slice(backfillStart, text.indexOf('$backfill$;', backfillStart));
+    const createPolicy = backfill.indexOf(
+      'CREATE POLICY "s15_08a_backfill_enumerate" ON public.campaigns AS PERMISSIVE FOR SELECT TO spa_migrator USING (true);',
+    );
+    const dropPolicy = backfill.indexOf(
+      'DROP POLICY "s15_08a_backfill_enumerate" ON public.campaigns;',
+    );
+    expect(createPolicy).toBeGreaterThan(0);
+    expect(dropPolicy).toBeGreaterThan(createPolicy);
+    expect(backfill.indexOf('FOREACH t IN ARRAY tenant_ids')).toBeGreaterThan(dropPolicy);
+    expect(backfill).not.toMatch(/tenant_domains|platform_channel_health/);
+    // Only the backfill block names the policy (the header comment aside): created and dropped once.
+    expect(statements.filter((s) => s.includes('s15_08a_backfill_enumerate'))).toHaveLength(2);
     expect(text).not.toMatch(
       /(?:DISABLE ROW LEVEL SECURITY|NO FORCE ROW LEVEL SECURITY|SET row_security|BYPASSRLS)/i,
     );

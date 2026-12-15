@@ -76,13 +76,13 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (custb,b,'manual');
  INSERT INTO customer_phone_claims (tenant_id,customer_id,value_bidx,created_by) VALUES (b,custb,bidx,ub);
  PERFORM set_config('app.tenant_id', a::text, true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Test','s-' || replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cust,a,'manual');
  INSERT INTO customer_phone_claims (tenant_id,customer_id,value_bidx,created_by) VALUES (a,cust,bidx,ua);
  IF (SELECT created_at FROM customer_phone_claims WHERE customer_id = cust) IS NULL THEN
   RAISE EXCEPTION 'created_at not server-stamped';

@@ -85,8 +85,8 @@ async function conversation(
   lastAt: string,
 ) {
   const [id, customerId] = [uuidv7(), uuidv7()];
-  await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-    VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo')`);
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+    VALUES (${customerId}, ${tenantId}, 'zalo')`);
   await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
       customer_id, thread_type, thread_id, status, status_at, last_message_at)
     VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',

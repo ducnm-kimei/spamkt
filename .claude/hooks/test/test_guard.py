@@ -103,6 +103,75 @@ class OwnerRule(unittest.TestCase):
             self.assertEqual(bash(cmd, "/tmp")[0], 0, cmd)
 
 
+class LeaderRule(unittest.TestCase):
+    """Inside a cook2 session the sprint leader is not shut down (owner rule 11/12/2026); lanes and restarts stay allowed."""
+    BLOCKED = (
+        "make cook2-stop T=S15",
+        "make cook2-stop T=S15 FORCE=1",
+        "cd /x && make cook2-pause",
+        "kill -TERM $(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid)",
+        "pkill -f 'cook2-runner.sh S15'",
+        "pkill -f \"cook2-runner\\.sh S15( |$)\"",
+        "pkill -f cook2-runner",
+        "make cook2-switch A=acc2",
+        "scripts/cook2-account.sh pause",
+        "bash scripts/cook2-account.sh switch acc2",
+        "kill -0 $(cat .cook2/S15/runner/lock/pid) && kill -TERM $(cat .cook2/S15/runner/lock/pid)",
+        "p=$(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid); kill -0 $p && kill -TERM $p",
+        "pkill -u $USER -x node 2>/dev/null; true",
+        "killall node",
+        "pkill vitest",
+        "pkill -x 'claude'",
+        "timeout 5 pkill node",
+        "pkill '^node$'",
+        "pkill -f 'vitest run'",
+        "pkill -f node_modules/.bin/vitest",
+        "pgrep node | xargs kill",
+        "kill $(pgrep -x node)",
+        "sudo pkill -x node",
+        "pgrep -f vitest | xargs -r kill -9",
+        "pkill -f /usr/bin/node",
+    )
+    ALLOWED = (
+        "make cook2-stop T=S15-03",
+        "scripts/workflow-stable/restart-runner.sh S15",
+        "kill -TERM $(cat .cook2/S15-03/runner/lock/pid)",
+        "pkill -f 'cook2-runner.sh S15-03'",
+        "make cook2-status T=S15",
+        "echo make cook2-stop T=S15",
+        "kill -0 $(cat ../spamkt-cook2-s15/.cook2/S15/runner/lock/pid)",
+        "scripts/cook2-account.sh status",
+        "pkill -f '/Volumes/World War/Workspace/spamkt-cook2-s15-03/apps/web'",
+        "pkill -0 node",
+        "pkill -f 'spamkt-cook2-s15-03/node_modules/.bin/vitest'",
+        "pgrep -fl node",
+        'git commit -m "guard: block pkill node machine-wide"',
+        'echo "never pkill node"',
+        "cat <<'EOF'\nuse pkill -f vitest\nEOF",
+        'pkill -f "$WT/node_modules/.bin/vitest"',
+        'pkill -f "$(pwd)/apps/web"',
+    )
+
+    def setUp(self):
+        self.cook2 = os.path.join(tempfile.mkdtemp(), "spamkt-cook2-s15")
+        os.makedirs(self.cook2)
+        git(self.cook2, "init", "-q")
+
+    def test_blocked_in_cook2(self):
+        for cmd in self.BLOCKED:
+            rc, err = bash(cmd, self.cook2)
+            self.assertEqual(rc, 2, cmd)
+            self.assertIn("guard[leader]", err)
+
+    def test_allowed_in_cook2(self):
+        for cmd in self.ALLOWED:
+            self.assertEqual(bash(cmd, self.cook2)[0], 0, cmd)
+
+    def test_the_owner_outside_cook2_may_stop_it(self):
+        for cmd in self.BLOCKED:
+            self.assertEqual(bash(cmd, "/tmp")[0], 0, cmd)
+
+
 class PushRule(unittest.TestCase):
     def test_blocks(self):
         for cmd in ("git push --force origin s3/x", "git push -f", "git push -uf origin x", "git push --force-with-lease",
@@ -304,7 +373,13 @@ class ModelRule(unittest.TestCase):
         self.assertEqual(self.agent("anything", "opus", cwd=self.plain)[0], 0)
 
     def test_policy_files_are_gate_files(self):
-        for f in ("scripts/workflow-stable/models.json", "scripts/workflow-stable/model.py"):
+        for f in ("scripts/workflow-stable/models.json", "scripts/workflow-stable/model.py",
+                  "scripts/workflow-stable/trial-gate.sh",
+                  "scripts/wfcoc/policy.json", "scripts/wfcoc/router.py",
+                  "scripts/wfcoc/jev/engine.py", "scripts/wfcoc/jev-cli.py",
+                  "scripts/wfcoc/jev-trial.py", "scripts/wfcoc/jev-runner.py",
+                  "scripts/wfcoc/trial-runner.sh", "scripts/wfcoc/dispatch.sh",
+                  "scripts/wfcoc/phase-wfcoc.sh"):
             rc, err = edit(os.path.join(self.cook2, f))
             self.assertEqual(rc, 2, f)
 

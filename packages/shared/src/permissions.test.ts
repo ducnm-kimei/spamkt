@@ -60,7 +60,7 @@ const DOCUMENTED = [
 
 // permissions.md §3.7, written out independently of the catalogue.
 const VALID_SCOPES: Record<string, string[]> = {
-  'channel.connect': ['all'],
+  'channel.connect': ['branch', 'all'],
   'tenant.settings': ['all'],
   'subscription.manage': ['all'],
   'chat.assign': ['branch', 'all'],
@@ -99,7 +99,7 @@ const VALID_SCOPES: Record<string, string[]> = {
 };
 
 const entries = Object.entries(PERMISSION_CATALOGUE);
-const named = (flag: 'ownerOnly' | 'sensitive') =>
+const named = (flag: 'systemOnly' | 'sensitive') =>
   entries.filter(([, definition]) => definition[flag]).map(([name]) => name);
 
 // The contract exports of roles.ts (S1-14a), listed explicitly so a new permission/role export
@@ -137,15 +137,15 @@ describe('permission catalogue', () => {
     expect(permissionScopeSchema.safeParse('tenant').success).toBe(false);
   });
 
-  it('keeps channel.connect as the only owner-only permission', () => {
-    expect(named('ownerOnly')).toEqual(['channel.connect']);
+  it('keeps channel.connect as the only system-only permission', () => {
+    expect(named('systemOnly')).toEqual(['channel.connect']);
   });
 
   it('has chat.queue and channel.view as delegable, non-sensitive Phase 1 permissions at branch/all (P-03 (a), Q-24 (a))', () => {
     for (const permission of ['chat.queue', 'channel.view'] as const) {
       expect(PERMISSION_CATALOGUE[permission]).toMatchObject({
         scopes: ['branch', 'all'],
-        ownerOnly: false,
+        systemOnly: false,
         sensitive: false,
         phase: 1,
       });
@@ -163,7 +163,7 @@ describe('permission catalogue', () => {
     expect(PERMISSION_CATALOGUE[permission]).toMatchObject({
       module: 'chat',
       scopes: ['branch', 'all'],
-      ownerOnly: false,
+      systemOnly: false,
       sensitive: true,
       phase: 1,
     });
@@ -184,7 +184,7 @@ describe('permission catalogue', () => {
     expect(PERMISSION_CATALOGUE[permission]).toMatchObject({
       module: 'booking',
       scopes: ['branch', 'all'],
-      ownerOnly: false,
+      systemOnly: false,
       sensitive: false,
       phase: 1,
     });
@@ -207,7 +207,7 @@ describe('permission catalogue', () => {
       expect(PERMISSION_CATALOGUE[permission]).toEqual({
         module: permission.split('.')[0],
         scopes,
-        ownerOnly: false,
+        systemOnly: false,
         sensitive: false,
         phase: 1,
       });
@@ -225,7 +225,7 @@ describe('permission catalogue', () => {
     expect(PERMISSION_CATALOGUE[permission]).toMatchObject({
       module: 'customer',
       scopes: ['branch', 'all'],
-      ownerOnly: false,
+      systemOnly: false,
       sensitive: true,
       phase: 1,
     });
@@ -301,7 +301,7 @@ describe('permission catalogue', () => {
     expect(PERMISSION_CATALOGUE['shift.view']).toEqual({
       module: 'shift',
       scopes: ['own', 'branch', 'all'],
-      ownerOnly: false,
+      systemOnly: false,
       sensitive: false,
       phase: 1,
     });
@@ -312,7 +312,7 @@ describe('permission catalogue', () => {
     expect(PERMISSION_CATALOGUE['audit.view']).toEqual({
       module: 'audit',
       scopes: ['branch', 'all'],
-      ownerOnly: false,
+      systemOnly: false,
       sensitive: false,
       phase: 1,
     });
@@ -375,7 +375,7 @@ describe('permission catalogue', () => {
     },
   );
 
-  it('refuses owner-only permissions on a custom role grant, at parse time', () => {
+  it('refuses system-only permissions on a custom role grant, at parse time', () => {
     const connect = { permission: 'channel.connect', scope: 'all' };
     expect(permissionGrantSchema.safeParse(connect).success).toBe(true); // internal shape
     const result = customRoleGrantSchema.safeParse(connect);
@@ -386,7 +386,7 @@ describe('permission catalogue', () => {
     }
   });
 
-  it.each(PERMISSIONS.filter((name) => !PERMISSION_CATALOGUE[name].ownerOnly))(
+  it.each(PERMISSIONS.filter((name) => !PERMISSION_CATALOGUE[name].systemOnly))(
     'accepts %s on a custom role grant at each of its valid scopes only',
     (permission) => {
       for (const scope of PERMISSION_SCOPES) {
@@ -402,7 +402,7 @@ describe('permission catalogue', () => {
     for (const grant of [
       { permission: 'inventory.*', scope: 'all' },
       { permission: 'chat.view', scope: 'tenant' },
-      { permission: 'chat.view', scope: 'all', ownerOnly: false },
+      { permission: 'chat.view', scope: 'all', systemOnly: false },
     ]) {
       expect(customRoleGrantSchema.safeParse(grant).success, JSON.stringify(grant)).toBe(false);
     }
@@ -440,7 +440,7 @@ describe('permission catalogue', () => {
     );
     for (const [name, definition] of entries) {
       expect(Object.keys(definition).sort(), name).toEqual(
-        ['module', 'ownerOnly', 'phase', 'scopes', 'sensitive'].sort(),
+        ['module', 'systemOnly', 'phase', 'scopes', 'sensitive'].sort(),
       );
     }
   });

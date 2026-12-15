@@ -1,17 +1,23 @@
 // The only path from the core to a channel's `send` (CLAUDE.md invariant 6, ADR 0001): one serial
-// lane per Zalo account, priority manual > lookup > reminder > campaign, send-limits.ts before every
-// provider call. The child builds its channel inside `createQueuedChannel`, so the raw channel never
+// lane per Zalo account, priority manual > lookup > profile > reminder > campaign, send-limits.ts
+// before every provider call. The child builds its channel inside `createQueuedChannel`, so the raw channel never
 // leaves this module. Pure: clocks, sleep and RNG are injected. Not wired into main.ts yet.
 import {
   accountScopeSchema,
+  phoneLookupRequestSchema,
+  phoneLookupResultSchema,
   sendCommandSchema,
   sendResultSchema,
   type AccountScope,
   type MessagingChannel,
+  type PhoneLookupRequest,
+  type PhoneLookupResult,
   type SendCommand,
   type SendErrorCode,
   type SendResult,
+  ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
+import type { ZaloProfile } from './profile.js';
 import {
   createSendWindows,
   QuotaRefusedError,
@@ -44,9 +50,12 @@ export interface SendQueueDeps extends SendClock {
   random: () => number;
 }
 
-/** The provider's lookup by phone (zca `findUser`); the only part of the channel a lookup sees. */
-export interface UserLookup<U> {
-  findUser(phone: string): Promise<U>;
+/**
+ * The provider's profile by Zalo uid (zca `getUserInfo`, S15-09); null: no profile for that uid.
+ * The answer carries the full phone (invariant 7): it only goes back to the caller.
+ */
+export interface ProfileSource {
+  getProfile(uid: string): Promise<ZaloProfile | null>;
 }
 
 /** Nothing reached Zalo, except `timeout` (the call may have). */
@@ -54,8 +63,9 @@ export type LookupError =
   'rate_limited' | 'quota_unavailable' | 'closed' | 'not_connected' | 'stalled';
 
 /**
- * Thrown by `lookup` when it did not get an answer; `failed` means `findUser` threw. Code only: the
- * SDK's error may carry the full phone number (invariant 7), so it never leaves this module.
+ * Thrown by `profile` when it did not get an answer; `failed` means `getProfile` threw.
+ * Code only: the SDK's error may carry the full phone number (invariant 7), so
+ * it never leaves this module.
  */
 export class LookupRejectedError extends Error {
   // A plain field, not a parameter property: Node's type stripping (gateway dev) cannot run those.
@@ -82,14 +92,19 @@ export class AccountScopeError extends Error {
 }
 
 /** `send` here is the queued one; the channel's own `send` stays inside this module. */
-export interface QueuedChannel<U> extends MessagingChannel {
-  /** Rate-limited `findUser(phone)` on the same serial lane: its own hourly window and lane. */
-  lookup(phone: string): Promise<U>;
+export interface QueuedChannel extends MessagingChannel {
+  /** `notAfter` (epoch ms): still queued then, it fails `timeout` without a quota slot or call. */
+  lookup(request: PhoneLookupRequest, notAfter?: number): Promise<PhoneLookupResult>;
+  /**
+   * Rate-limited `getProfile(uid)` on the same serial lane: its own hourly window (`profiles`) and
+   * lane, after lookups and before reminders; waits while a staff send is queued.
+   */
+  profile(uid: string): Promise<ZaloProfile | null>;
   /** Provider sticker image lookup for inbound enrichment; channels without stickers omit it. */
   resolveStickerImage?(stickerId: number): Promise<string | null>;
   quota(): QuotaSnapshot;
   /**
-   * True once a provider call outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
+   * True once a send/phone lookup outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
    * queue never calls the provider again (even after that call ends) until the child is replaced.
    */
   stalled(): boolean;
@@ -110,23 +125,26 @@ export interface SendQueueOptions {
 
 type Outcome = { ok: unknown } | { err: unknown } | 'timeout';
 type Timer = { fired: Promise<Outcome>; abort: AbortController };
-type Lane = 'manual' | 'lookup' | 'reminder' | 'campaign';
+type Lane = 'manual' | 'lookup' | 'profile' | 'reminder' | 'campaign';
 /** Every item of a lane has the same kind, so a pass only looks at the head of each lane. */
 const LANE_KIND: Record<Lane, QuotaKind> = {
   manual: 'send',
   lookup: 'lookup',
+  profile: 'profile',
   reminder: 'bulk',
   campaign: 'bulk',
 };
 /** `finish` and `refuse` settle a promise, so a second call is a no-op. */
 type Item = {
   enqueuedAt: number;
+  /** Epoch ms after which the caller no longer waits (lookups). */
+  notAfter?: number | undefined;
   call: () => unknown;
   finish: (outcome: Outcome) => void;
   refuse: (error: LookupError) => void;
 };
 
-const PRIORITIES: readonly Lane[] = ['manual', 'lookup', 'reminder', 'campaign'];
+const PRIORITIES: readonly Lane[] = ['manual', 'lookup', 'profile', 'reminder', 'campaign'];
 // Nothing reached Zalo for any of these, so each is retryable.
 const REFUSED: Record<LookupError, 'rate_limited' | 'temporary' | 'not_connected'> = {
   rate_limited: 'rate_limited',
@@ -159,11 +177,11 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
 type StickerLookup = { resolveStickerImage?(stickerId: number): Promise<string | null> };
 
-export function createQueuedChannel<U>(
-  create: () => MessagingChannel & UserLookup<U> & StickerLookup,
+export function createQueuedChannel(
+  create: () => MessagingChannel & ProfileSource & StickerLookup,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
-): QueuedChannel<U> {
+): QueuedChannel {
   const limits = resolveSendLimits(options.limits);
   // A throwing RNG reads as NaN, which the windows turn into the longest jitter (conservative).
   const random = () => {
@@ -214,15 +232,15 @@ export function createQueuedChannel<U>(
   };
 
   /**
-   * A `sendTimeoutMs` timer, or undefined if the sleep throws (not armed: nothing starts). A sleep
-   * that rejects, at once or later, counts as the timeout firing: the call is then unbounded, so it
-   * is reported ambiguous and stalls the lane for good (never a second call without a bound). No
+   * A provider/reservation timer, or undefined if the sleep throws (not armed: nothing starts).
+   * A rejected sleep counts as a timeout: sends/phone lookups stall permanently, while profiles
+   * release the lane after their own timeout. No
    * tick counting: node:timers/promises never rejects for our valid delay and fresh signal.
    */
-  const arm = (): Timer | undefined => {
+  const arm = (ms = limits.sendTimeoutMs): Timer | undefined => {
     const abort = new AbortController();
     try {
-      const fired = Promise.resolve(deps.sleep(limits.sendTimeoutMs, abort.signal)).then(
+      const fired = Promise.resolve(deps.sleep(ms, abort.signal)).then(
         (): Outcome => 'timeout',
         (): Outcome => 'timeout',
       );
@@ -234,19 +252,19 @@ export function createQueuedChannel<U>(
   };
 
   /** Starts `task` under an armed timer; a late settlement of `task` is ignored (never rejects). */
-  const race = async (timer: Timer, task: () => unknown): Promise<Outcome> => {
-    const call = Promise.resolve()
-      .then(task)
-      .then(
-        (ok): Outcome => ({ ok }),
-        (err: unknown): Outcome => ({ err }),
-      );
+  const race = async (timer: Timer, task: () => unknown, immediate = false): Promise<Outcome> => {
+    // Invoke synchronously after the final live check and quota count: no microtask may disconnect
+    // the session between counting a profile call and getProfile refusing it as not_connected.
+    const call = (immediate ? Promise.try(task) : Promise.resolve().then(task)).then(
+      (ok): Outcome => ({ ok }),
+      (err: unknown): Outcome => ({ err }),
+    );
     const first = await Promise.race([call, timer.fired]);
     timer.abort.abort();
     return first;
   };
 
-  /** One provider call; a call that outlives the timeout stalls the lane for good. */
+  /** One provider call; only a send/phone lookup timeout stalls the lane for good. */
   const execute = async (timer: Timer, item: Item, kind: QuotaKind, stamp?: number) => {
     try {
       try {
@@ -259,9 +277,9 @@ export function createQueuedChannel<U>(
         if (stamp !== undefined) void giveBack(kind, stamp);
         return item.refuse('rate_limited');
       }
-      const first = await race(timer, item.call);
+      const first = await race(timer, item.call, kind === 'profile');
       item.finish(first);
-      if (first !== 'timeout') return;
+      if (first !== 'timeout' || kind === 'profile') return; // read-only lookup: release the lane
       // The call may still reach Zalo, and its late end proves nothing about the session: never
       // call the provider again on it. Fail everything fast; the supervisor replaces the child.
       stalled = true;
@@ -296,6 +314,7 @@ export function createQueuedChannel<U>(
       send: windows.wait('send'),
       bulk: windows.wait('bulk'),
       lookup: windows.wait('lookup'),
+      profile: windows.wait('profile'),
     };
     for (const [lane, items] of lanes) {
       // Staff sends are refused only by a ceiling (all of them at once, so FIFO holds), never for
@@ -306,12 +325,14 @@ export function createQueuedChannel<U>(
         items.shift()!.refuse('rate_limited');
       }
     }
-    // First ready lane by priority; lookups wait while a staff send is queued (never take its gap).
+    // First ready lane by priority; lookups and profile lookups wait while a staff send is queued
+    // (never take its gap).
     const staff = lanes.get('manual')!.length > 0;
     let ready: Lane | undefined;
     let sleep = Infinity;
     for (const lane of PRIORITIES) {
-      if (lanes.get(lane)!.length === 0 || (lane === 'lookup' && staff)) continue;
+      const yields = lane === 'lookup' || lane === 'profile';
+      if (lanes.get(lane)!.length === 0 || (yields && staff)) continue;
       const w = wait[LANE_KIND[lane]];
       if (w <= 0) {
         ready = lane;
@@ -329,6 +350,8 @@ export function createQueuedChannel<U>(
     const kind = LANE_KIND[ready];
     const item = lanes.get(ready)!.shift()!;
     current = item;
+    // The caller gave up: no quota slot or provider call for an answer nobody takes.
+    if (item.notAfter !== undefined && deps.wall() >= item.notAfter) return item.finish('timeout');
     // Checked before the reservation (no slot spent on a dead session) and right before the call.
     if (closed || !connected()) return item.refuse(closed ? 'closed' : 'not_connected');
     const reserve = options.quota?.reserve;
@@ -345,7 +368,7 @@ export function createQueuedChannel<U>(
         return item.refuse(closed ? 'closed' : 'quota_unavailable');
     }
     // The call's timer before the final checks, so nothing runs between them and the call.
-    const timer = arm();
+    const timer = arm(kind === 'profile' ? ZALO_PROFILE_WAIT_MS : limits.sendTimeoutMs);
     // close() or a disconnect may have come during the reservation: nothing reached Zalo yet.
     const live = !closed && connected();
     // Not redundant with the reservation's own timer: timers fire late, never early, so a reserve
@@ -391,7 +414,7 @@ export function createQueuedChannel<U>(
     // The lane follows the origin: campaign traffic always rides the campaign lane (invariant 6).
     const lane = command.origin === 'campaign' ? 'campaign' : command.priority;
     return new Promise<SendResult>((resolve) => {
-      // Only staff replies (manual lane, kind `send`) may use the reserved 30% of each window.
+      // Lane order puts staff replies first (A16: no share, no general ceiling).
       enqueue(lane, {
         call: () => inner.send(command),
         // Thrown, timed out, invalid or about another message: ambiguous, never retried (#51 Q).
@@ -405,15 +428,49 @@ export function createQueuedChannel<U>(
     });
   };
 
-  const lookup = (phone: string): Promise<U> =>
-    new Promise<U>((resolve, reject) => {
+  const lookup = async (raw: PhoneLookupRequest, notAfter?: number): Promise<PhoneLookupResult> => {
+    // Invalid phones are validation rejections, before reservation, windows or provider access.
+    const request = phoneLookupRequestSchema.parse(raw);
+    if ((binding || account) && !sameScope(request, (binding || account)!)) {
+      throw new Error('lookup request is for another account');
+    }
+    const failure = (
+      reason: Extract<PhoneLookupResult, { status: 'failed' }>['reason'],
+    ): PhoneLookupResult => ({ ...request, status: 'failed', reason });
+    return new Promise<PhoneLookupResult>((resolve) => {
       enqueue('lookup', {
-        call: () => inner.findUser(phone),
+        notAfter,
+        call: () => inner.lookup(request),
+        finish: (o) => {
+          if (o === 'timeout') return resolve(failure('timeout'));
+          if ('err' in o) return resolve(failure('provider_error'));
+          const parsed = phoneLookupResultSchema.safeParse(o.ok);
+          resolve(
+            parsed.success && sameScope(parsed.data, request) && parsed.data.phone === request.phone
+              ? parsed.data
+              : failure('malformed_result'),
+          );
+        },
+        refuse: (e) =>
+          resolve(
+            e === 'quota_unavailable'
+              ? failure('quota_unavailable')
+              : { ...request, status: e === 'rate_limited' ? 'rate_limited' : 'not_connected' },
+          ),
+      });
+    });
+  };
+
+  const profile = (uid: string): Promise<ZaloProfile | null> =>
+    new Promise<ZaloProfile | null>((resolve, reject) => {
+      enqueue('profile', {
+        call: () => inner.getProfile(uid),
+        // The SDK's error never leaves (it may quote the phone): a code only.
         finish: (o) =>
           o === 'timeout'
             ? reject(new LookupRejectedError('timeout'))
             : 'ok' in o
-              ? resolve(o.ok as U)
+              ? resolve(o.ok as ZaloProfile | null)
               : reject(new LookupRejectedError('failed')),
         refuse: (e) => reject(new LookupRejectedError(e)),
       });
@@ -458,6 +515,7 @@ export function createQueuedChannel<U>(
     status: () => inner.status(),
     send,
     lookup,
+    profile,
     ...(inner.resolveStickerImage
       ? { resolveStickerImage: (id: number) => inner.resolveStickerImage!(id) }
       : {}),

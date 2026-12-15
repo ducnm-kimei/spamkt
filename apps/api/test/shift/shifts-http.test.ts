@@ -555,7 +555,7 @@ describe('shift roster HTTP', () => {
         sql`INSERT INTO branch_services (tenant_id, branch_id, service_id) VALUES (${tenant}::uuid, ${A}::uuid, ${service}::uuid)`,
       );
       await tx.execute(
-        sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source) VALUES (${customer}::uuid, ${tenant}::uuid, ${A}::uuid, 'manual')`,
+        sql`INSERT INTO customers (id, tenant_id, source) VALUES (${customer}::uuid, ${tenant}::uuid, 'manual')`,
       );
       await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
         starts_at, ends_at, blocked_until, status, source, created_by) VALUES (${appointment}::uuid, ${tenant}::uuid,
@@ -627,8 +627,8 @@ describe('shift roster HTTP', () => {
         VALUES (${service},${tenant},'Weekly fallback treatment',30)`);
       await tx.execute(sql`INSERT INTO branch_services(tenant_id,branch_id,service_id)
         VALUES (${tenant},${A},${service})`);
-      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-        VALUES (${customer},${tenant},${A},'manual')`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,source)
+        VALUES (${customer},${tenant},'manual')`);
       await tx.execute(sql`INSERT INTO appointments
         (id,tenant_id,branch_id,customer_id,service_id,performer_user_id,
           starts_at,ends_at,blocked_until,status,source,created_by)

@@ -1,5 +1,8 @@
 // conversation-scope: S2-04; erd.md decision 11; permissions.md §1, §4, §5, §7.1, §8; CLAUDE.md invariant 2.
 // S3-06a: the queue reach of a sender and the send route's predicate (queueReachOf, sendScopeWhere).
+// S15-04a (ADR 0003 M4): a conversation belongs to every branch of its Zalo account's branch list
+// (channel_account_branches), not to conversations.branch_id (the creating branch, M3), for the
+// scope, the queue and the recipients. No cache: removing a link applies to the next query.
 // Runs inside the caller's withTenant transaction, with RLS underneath.
 // No endpoint or DTO here: S2-13 builds on this helper.
 import { type EffectivePermissions, type Scope, scopeOf } from '@spamkt/shared';
@@ -9,6 +12,7 @@ import { conversations } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
+import { accountInBranches } from '../channel/channel-health.repository.js';
 import {
   foundInScope,
   type ScopedResource,
@@ -40,15 +44,20 @@ export function conversationAccessOf(
   };
 }
 
+/** Branch part only: the thread's account is linked to one of the branches. */
+export const CONVERSATION_BRANCH: ScopedResource = {
+  branchIn: (ids) => accountInBranches(conversations.channelAccountId, ids),
+};
+
 export const CONVERSATION_VIEW: ScopedResource = {
-  branchId: conversations.branchId,
+  ...CONVERSATION_BRANCH,
   assignedTo: (userId) => sql`EXISTS (SELECT 1 FROM customer_assignees a
     WHERE a.tenant_id = ${conversations.tenantId}
       AND a.customer_id = ${conversations.customerId} AND a.user_id = ${userId})`,
 };
 
 // No assigned/own representation: these parts cannot grant queue access.
-const CONVERSATION_QUEUE: ScopedResource = { branchId: conversations.branchId };
+const CONVERSATION_QUEUE: ScopedResource = CONVERSATION_BRANCH;
 
 // Queue assignment means a Sale assignee; technician/doctor assignments do not remove a thread.
 export const unassignedUserThread: SQL = sql`(${conversations.threadType} = 'user'
@@ -71,10 +80,11 @@ export function queueReachOf(effective: EffectivePermissions): Scope | undefined
   return verifiedScope({ all: false, branchIds, assigned: false, own: false });
 }
 
-/** Whether a queue reach (queueReachOf) covers `branchId`. */
-export function queueCovers(reach: Scope | undefined, branchId: string): boolean {
+/** Whether a queue reach (queueReachOf) covers one of `branchIds` (the account's branch list). */
+export function queueCovers(reach: Scope | undefined, branchIds: readonly string[]): boolean {
   if (reach === undefined) return false;
-  return reach.all || reach.branchIds.includes(branchId.toLowerCase());
+  if (reach.all) return true;
+  return branchIds.some((id) => reach.branchIds.includes(id.toLowerCase()));
 }
 
 /** Who sends and how far: chat.send, and the queue reach (S3-06a). */

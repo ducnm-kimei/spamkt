@@ -199,16 +199,34 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
   });
 
   it("validates a role's grants once, however many branches it is assigned at", () => {
+    // System roles are checked with the plain grant schema (they may hold system-only grants).
     const custom = vi.spyOn(customRoleGrantSchema, 'safeParse');
+    const plain = vi.spyOn(permissionGrantSchema, 'safeParse');
     const manager = system('manager');
     of([at(A, manager), at(B, manager), at(C, manager)]);
-    expect(custom).toHaveBeenCalledTimes(manager.grants.length);
+    expect(custom).toHaveBeenCalledTimes(0);
+    expect(plain).toHaveBeenCalledTimes(manager.grants.length);
     custom.mockRestore();
-    // The owner role is checked with the plain grant schema (it may hold owner-only grants).
-    const plain = vi.spyOn(permissionGrantSchema, 'safeParse');
-    of([at(null, system('owner'))]);
-    expect(plain).toHaveBeenCalledTimes(system('owner').grants.length);
     plain.mockRestore();
+    const ownerPlain = vi.spyOn(permissionGrantSchema, 'safeParse');
+    of([at(null, system('owner'))]);
+    expect(ownerPlain).toHaveBeenCalledTimes(system('owner').grants.length);
+    ownerPlain.mockRestore();
+    // A custom role is checked with the custom-role schema.
+    const customOnly = vi.spyOn(customRoleGrantSchema, 'safeParse');
+    const clone = role([['chat.view', 'branch']]);
+    of([at(A, clone), at(B, clone)]);
+    expect(customOnly).toHaveBeenCalledTimes(clone.grants.length);
+    customOnly.mockRestore();
+  });
+
+  // S15-03c: the Quản lý template holds channel.connect at branch (ADR 0003 M9).
+  it.each<[string, SystemRoleKey | null, Scope | undefined]>([
+    ['a system role keeps a system-only grant', 'manager', scope({ branchIds: [A] })],
+    ['a custom role drops it', null, undefined],
+  ])('system-only channel.connect: %s', (_, systemKey, expected) => {
+    const r = role(Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants) as Grant[], systemKey);
+    expect(scopeOf(of([at(A, r)]), 'channel.connect')).toEqual(expected);
   });
 
   it('keeps ownership a separate fact from the permissions held', () => {
@@ -228,7 +246,8 @@ describe('effectivePermissionsOf: OR-unions of eligible assignments', () => {
 
   it('turns the system templates into the expected unions', () => {
     const manager = of([at(B, system('manager'))]);
-    expect(scopeOf(manager, 'customer.view')).toEqual(scope({ branchIds: [B] }));
+    expect(scopeOf(manager, 'customer.view')).toEqual(ALL); // S15-06a (ADR 0003 M6)
+    expect(scopeOf(manager, 'channel.connect')).toEqual(scope({ branchIds: [B] })); // S15-03c
     expect(scopeOf(manager, 'customer.import')).toBeUndefined(); // off by default
     expect(scopeOf(manager, 'customer.export')).toBeUndefined(); // off by default
     const staff = of([at(A, system('sale')), at(C, system('technician'))]);

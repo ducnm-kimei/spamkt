@@ -58,11 +58,11 @@ describe('campaign report over 5,000 recipients, 3,500 links and 1,200 appointme
           [w.tenant, w.A, w.actors.owner.userId],
         );
         await client.query(
-          `INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+          `INSERT INTO customers (id, tenant_id, source)
            SELECT md5($1::text || ':customer:' || n::text)::uuid,
-             current_setting('app.tenant_id')::uuid, $2, 'manual'
+             current_setting('app.tenant_id')::uuid, 'manual'
            FROM generate_series(1, 5000) AS n`,
-          [w.tenant, w.A],
+          [w.tenant],
         );
         await client.query(
           `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,

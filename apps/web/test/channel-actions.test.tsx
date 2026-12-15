@@ -113,6 +113,7 @@ function routes(me: unknown) {
       });
     if (c.path === '/channel-accounts' && c.method === 'GET')
       return json({ items: removed ? [] : [accountBody()], nextCursor: null });
+    if (c.path === '/channel-accounts/branch-links') return json({ items: [], nextCursor: null });
     if (c.path === RESCAN) return rescanRoute();
     if (c.path === `/channel-accounts/${ID}/qr`) return qrRoute();
     if (c.path === `/channel-accounts/${ID}` && c.method === 'DELETE') return deleteRoute();

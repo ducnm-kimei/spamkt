@@ -19,9 +19,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  bulkCeiling,
   createSendWindows,
   parseQuotaSnapshot,
+  QuotaRefusedError,
   quotaWindowFull,
   resolveSendLimits,
 } from '../channel/send-limits.js';
@@ -99,7 +99,13 @@ describe('DevQuotaStore', () => {
     const state = await store().load(ACC);
     expect(state).toEqual({
       ok: true,
-      snapshot: { sends: [NOW, NOW + 1_000], bulk: [NOW + 1_000], lookups: [NOW + 1_000] },
+      // A16: no send window, so `sends` keeps its newest start only (the restart-gap anchor).
+      snapshot: {
+        sends: [NOW + 1_000],
+        bulk: [NOW + 1_000],
+        lookups: [NOW + 1_000],
+        profiles: [],
+      },
       terminal: null,
     });
     // What load() returns is exactly what the start message accepts.
@@ -150,20 +156,19 @@ describe('DevQuotaStore', () => {
   });
 
   describe('records over a stored ceiling and reports it; the child is the one enforcer', () => {
-    // Tighter limits (only lowering is allowed, Q-01) keep the number of fsync'd writes small.
+    // Re-imposed ceilings (A16 has none by default) keep the number of fsync'd writes small.
     const tight = resolveSendLimits({ sendsPerHour: 5, sendsPerDay: 6, lookupsPerHour: 2 });
     const tightStore = () => new DevQuotaStore(dataDir, tight, { wallNow: () => now });
     const OVER = { outcome: 'recorded', overCeiling: true };
 
-    it('per kind and window, at the resolved limits', async () => {
+    it('per kind and window, at the resolved limits (bulk and send in one window)', async () => {
       const s = tightStore();
-      for (let i = 0; i < bulkCeiling(tight.sendsPerHour); i++) {
-        await expect(s.reserve(ACC, 'bulk', now)).resolves.toEqual(RECORDED);
+      for (let i = 0; i < 5; i++) {
+        await expect(s.reserve(ACC, i % 2 ? 'send' : 'bulk', now)).resolves.toEqual(RECORDED);
       }
-      // The bulk share is full; staff sends keep their headroom; lookups have their own window.
-      await expect(s.reserve(ACC, 'bulk', now)).resolves.toEqual(OVER);
-      await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(RECORDED);
+      // No campaign share (A16): the full window refuses staff and bulk sends alike.
       await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(OVER);
+      await expect(s.reserve(ACC, 'bulk', now)).resolves.toEqual(OVER);
       for (let i = 0; i < tight.lookupsPerHour; i++) await s.reserve(ACC, 'lookup', now);
       await expect(s.reserve(ACC, 'lookup', now)).resolves.toEqual(OVER);
       // The hour frees up, the day (6) does not.
@@ -171,7 +176,7 @@ describe('DevQuotaStore', () => {
       await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(OVER);
       const state = await s.load(ACC);
       // Every reservation is kept (capped at the largest ceiling): never an under-count.
-      expect(state.ok && state.snapshot?.sends).toHaveLength(tight.sendsPerDay);
+      expect(state.ok && state.snapshot?.sends).toHaveLength(6);
     });
 
     it('matches the window logic of send-limits', () => {
@@ -183,17 +188,57 @@ describe('DevQuotaStore', () => {
       // An unusable list counts as full, as a restore would.
       const broken = { sends: 'x', bulk: [], lookups: [] } as unknown as typeof full;
       expect(quotaWindowFull(tight, broken, 'send', NOW)).toBe(true);
+      // S15-09: a snapshot from before `profiles` has no profile call, never a full window.
+      expect(quotaWindowFull(tight, full, 'profile', NOW)).toBe(false);
+      const profiles = Array.from({ length: tight.profilesPerHour }, () => NOW);
+      expect(quotaWindowFull(tight, { ...full, profiles }, 'profile', NOW + 1)).toBe(true);
+      expect(quotaWindowFull(tight, { ...full, profiles }, 'lookup', NOW + 1)).toBe(false);
+    });
+  });
+
+  it('keeps profile reservations (S15-09) across a restart, in their own list', async () => {
+    const s = store();
+    await s.reserve(ACC, 'send', NOW);
+    for (let i = 0; i < 3; i++) await s.reserve(ACC, 'profile', NOW + i);
+    const state = await store().load(ACC);
+    expect(state).toMatchObject({
+      ok: true,
+      snapshot: { lookups: [], profiles: [NOW, NOW + 1, NOW + 2] },
+    });
+    // One more on the restarted store adds to them, never replaces them.
+    await store().reserve(ACC, 'profile', NOW + 3);
+    const after = await store().load(ACC);
+    expect(after.ok && after.snapshot?.profiles).toHaveLength(4);
+  });
+
+  it('supports the documented downgrade by removing only profiles from the stored quota', async () => {
+    await store().reserve(ACC, 'lookup', NOW);
+    await store().reserve(ACC, 'profile', NOW);
+    const file = JSON.parse(await readFile(statePath(), 'utf8'));
+    delete file.quota.profiles; // before starting a gateway version from before S15-09
+    await writeFile(statePath(), JSON.stringify(file), { mode: 0o600 });
+    await expect(store().load(ACC)).resolves.toMatchObject({
+      ok: true,
+      snapshot: { lookups: [NOW] },
+      terminal: null,
+    });
+    const restored = await store().load(ACC);
+    expect(restored.ok && restored.snapshot).not.toHaveProperty('profiles');
+    await store().reserve(ACC, 'profile', NOW + 1);
+    await expect(store().load(ACC)).resolves.toMatchObject({
+      snapshot: { lookups: [NOW], profiles: [NOW + 1] },
     });
   });
 
   it('serializes concurrent reservations of one account: none is lost', async () => {
     const s = store();
+    // Lookups: the list A16 keeps in full (up to 30 an hour).
     const results = await Promise.all(
-      Array.from({ length: 20 }, (_, i) => s.reserve(ACC, 'send', NOW + i)),
+      Array.from({ length: 20 }, (_, i) => s.reserve(ACC, 'lookup', NOW + i)),
     );
     expect(results.every((r) => r.outcome === 'recorded')).toBe(true);
     const state = await store().load(ACC);
-    expect(state.ok && state.snapshot?.sends).toHaveLength(20);
+    expect(state.ok && state.snapshot?.lookups).toHaveLength(20);
   });
 
   it('keeps accounts isolated: concurrent writers, a corrupt file and a terminal marker', async () => {
@@ -448,7 +493,7 @@ describe('DevQuotaStore', () => {
       const restarted = store();
       await expect(restarted.load(ACC)).resolves.toEqual({
         ok: true,
-        snapshot: { sends: [NOW], bulk: [], lookups: [] },
+        snapshot: { sends: [NOW], bulk: [], lookups: [], profiles: [] },
         terminal: { reason, at: NOW },
       });
       await expect(restarted.reserve(ACC, 'send', NOW)).resolves.toEqual(
@@ -484,13 +529,34 @@ describe('DevQuotaStore', () => {
   });
 
   it('restores into the child windows: a full hour after restart is still full', async () => {
-    const s = store();
-    for (let i = 0; i < limits.sendsPerHour; i++) {
+    const ceiling = resolveSendLimits({ sendsPerHour: 20 });
+    const ceilingStore = () => new DevQuotaStore(dataDir, ceiling, { wallNow: () => now });
+    const s = ceilingStore();
+    for (let i = 0; i < 20; i++) {
       now = NOW + i * 60_000;
       await expect(s.reserve(ACC, 'send', now)).resolves.toEqual(RECORDED);
     }
+    const state = await ceilingStore().load(ACC);
+    if (!state.ok) throw new Error('blocked');
+    const wall = NOW + 30 * 60_000;
+    const windows = createSendWindows(
+      ceiling,
+      state.snapshot,
+      { now: () => 0, wall: () => wall },
+      0,
+    );
+    expect(windows.wait('send')).toBeGreaterThan(0);
+  });
+
+  it('restores 30 lookups into the child windows: the 31st of the hour is still refused', async () => {
+    const s = store();
+    for (let i = 0; i < 30; i++) {
+      now = NOW + i * 60_000;
+      await expect(s.reserve(ACC, 'lookup', now)).resolves.toEqual(RECORDED);
+    }
     const state = await store().load(ACC);
     if (!state.ok) throw new Error('blocked');
+    expect(state.snapshot?.lookups).toHaveLength(30);
     const wall = NOW + 30 * 60_000;
     const windows = createSendWindows(
       limits,
@@ -498,7 +564,46 @@ describe('DevQuotaStore', () => {
       { now: () => 0, wall: () => wall },
       0,
     );
-    expect(windows.wait('send')).toBeGreaterThan(0);
+    expect(windows.wait('lookup')).toBeGreaterThan(0);
+    expect(() => windows.start('lookup')).toThrow(QuotaRefusedError);
+  });
+
+  describe('state written before A16 (S15-13) still loads', () => {
+    // A v1 file at the old limits: 150 sends over the last day, 105 of them bulk, 10 lookups.
+    const sends = Array.from({ length: 150 }, (_, i) => NOW - (149 - i) * 9 * 60_000);
+    const bulk = sends.slice(-105);
+    const lookups = Array.from({ length: 10 }, (_, i) => NOW - (9 - i) * 60_000);
+    const writeOld = async (terminal: { reason: string; at: number } | null) => {
+      // A real first write makes the directory, the marker and the modes; then the old content.
+      await store().reserve(ACC, 'send', NOW);
+      const old = { version: 1, tenantId: T, channelAccountId: A, terminal };
+      await writeFile(statePath(), JSON.stringify({ ...old, quota: { sends, bulk, lookups } }));
+    };
+
+    it('loads, records a send, and cuts sends and bulk to the newest start', async () => {
+      await writeOld(null);
+      await expect(store().load(ACC)).resolves.toMatchObject({ ok: true, terminal: null });
+      now = NOW + 1_000;
+      await expect(store().reserve(ACC, 'send', now)).resolves.toEqual(RECORDED);
+      const state = await store().load(ACC);
+      if (!state.ok) throw new Error('blocked');
+      expect(state.snapshot?.sends).toHaveLength(1);
+      expect(state.snapshot?.bulk).toHaveLength(1);
+      expect(state.snapshot?.lookups).toEqual(lookups);
+    });
+
+    it('keeps its terminal marker and refuses a reservation without touching the file', async () => {
+      await writeOld({ reason: 'taken_over', at: NOW - HOUR });
+      await expect(store().load(ACC)).resolves.toMatchObject({
+        ok: true,
+        terminal: { reason: 'taken_over', at: NOW - HOUR },
+      });
+      const before = await readFile(statePath(), 'utf8');
+      await expect(store().reserve(ACC, 'send', NOW)).resolves.toEqual(
+        unavailable('QUOTA_ACCOUNT_TERMINAL'),
+      );
+      expect(await readFile(statePath(), 'utf8')).toBe(before);
+    });
   });
 
   it('never puts quota contents in its errors', async () => {

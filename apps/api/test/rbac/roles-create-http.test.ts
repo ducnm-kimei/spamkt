@@ -115,7 +115,8 @@ describe('POST /api/roles', () => {
     const cases: [string, unknown, string][] = [
       [
         'scope above the caller own',
-        { name: 'E1', grants: [{ permission: 'customer.view', scope: 'all' }] },
+        // S15-06a: the manager holds customer.* at all (ADR 0003 M6); appointment.view stays branch.
+        { name: 'E1', grants: [{ permission: 'appointment.view', scope: 'all' }] },
         '403 ROLE_ESCALATION',
       ],
       [

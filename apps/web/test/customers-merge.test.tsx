@@ -58,7 +58,6 @@ const profile = {
   stage: 'consulting',
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-02T00:00:00.000Z',
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   assignees: [],
   tags: [],
   customFields: {},
@@ -74,7 +73,6 @@ const side = (id: string, name: string | null, version: number) => ({
   id,
   name,
   phone: '09xx xxx 567',
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   version,
 });
 const pair = {
@@ -107,6 +105,12 @@ const confirm = async (dialog: HTMLElement) => {
 const mergeCalls = (calls: Call[]) => calls.filter((c) => c.path.endsWith('/merge'));
 
 describe('merge dialog', () => {
+  it('renders a side without a primary branch', async () => {
+    setup();
+    const dialog = await openMerge();
+    expect(within(dialog).getByText('Trần Khách')).toBeTruthy();
+  });
+
   it('shows both sides, keeps the open profile by default and warns it is final', async () => {
     setup();
     const dialog = await openMerge();

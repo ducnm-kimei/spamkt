@@ -23,6 +23,23 @@ cook2_wt() { # $1 target (S6, S6-03) -> its control worktree path
   local m; m=$(cook_main) || return 1
   printf '%s/%s-cook2-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
 }
+wfcoc_jev_wt() { # $1 target -> dedicated candidate-trial worktree
+  local m; m=$(cook_main) || return 1
+  printf '%s/%s-wfcoc-jev-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
+}
+cook2_trial_marker() { # $1 worktree, $2 target -> trial ownership, even without a valid grant
+  [ -f "$1/.cook2/$2/trial/config.json" ] || grep -qs '"mode": *"trial"' "$1/.cook2/$2/jev/publication-registration.json"
+}
+cook2_control_wt() { # shared runner/status lookup; optional $2 explicitly starts a trial
+  local old new
+  old=$(cook2_wt "$1") || return 1
+  new=$(wfcoc_jev_wt "$1") || return 1
+  if [ -e "$new" ] || [ -L "$new" ] || { [ -n "${2:-}" ] && ! cook2_trial_marker "$old" "$1"; }; then
+    printf '%s\n' "$new"
+  else
+    printf '%s\n' "$old"
+  fi
+}
 # Full OpenCode sessions of a runner (.cook2/<target>/runner/oc/<short>.pid, each `opencode run` leads its own process group):
 # not Claude sessions, so `claude stop` never reaches them, and a runner killed in its poll sleep never runs its own cleanup.
 cook2_oc_live() { # $1 worktree, $2 target -> pids of its OpenCode sessions still running
@@ -52,6 +69,8 @@ cook2_wt_prefix() { # "<parent>/<main name>-cook2-": every control worktree path
 }
 cook2_target_of() { # $1 worktree path -> its target in upper case (S6, S6-03), or nothing
   local p; p=$(cook2_wt_prefix) || return 1
+  case "$1" in "$p"*) cook_upper "${1#"$p"}"; return ;; esac
+  p=${p%-cook2-}-wfcoc-jev-
   case "$1" in "$p"*) cook_upper "${1#"$p"}" ;; esac
 }
 cook_proc_cwd() { readlink "/proc/$1/cwd" 2>/dev/null || lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'; }
@@ -60,8 +79,11 @@ cook_proc_env() { # $1 pid, $2 variable
   else ps eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; fi
 }
 cook2_runner_pid() { # $1 target -> pid of its live runner (from the lock), or nothing
-  local pid; pid=$(cat "$(cook2_wt "$1")/.cook2/$1/runner/lock/pid" 2>/dev/null)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && echo "$pid"
+  local pid wt
+  for wt in "$(cook2_wt "$1")" "$(wfcoc_jev_wt "$1")"; do
+    pid=$(cat "$wt/.cook2/$1/runner/lock/pid" 2>/dev/null)
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then echo "$pid"; return; fi
+  done
 }
 # Live runners of this repo, one line per target: "<pid>\t<target>". Read from the process table (cwd = a control
 # worktree). A runner's own subshells and wrappers match too, so each target is listed once: the pid holding its lock when
@@ -116,3 +138,28 @@ cook_account_dirs() { # every Claude config dir of this user: the default one an
   local d
   for d in "$HOME"/.claude "$HOME"/.claude-acc*; do [ -d "$d" ] && printf '%s\n' "$d"; done
 }
+
+# ONE-HOLDER LOCKS (owner rule 11/12/2026: one phase.sh per task, one task gate per task, one sprint gate per sprint).
+# The lock is a symlink whose target is the holder's pid: `ln -s` creates it with its content in one atomic step, so a
+# lock is never seen empty. A dead holder's lock is moved aside (atomic rename) and checked again before it is dropped:
+# a lock taken over by someone else between our read and our move is put back, never removed (review of #1728: the
+# check-then-take version let two runs through 8 times in 200). Old directory locks (<d>/pid) are read too.
+cook_lock_pid() { if [ -L "$1" ]; then readlink "$1"; else cat "$1/pid" 2>/dev/null; fi; }
+cook_lock() { # $1 lock path -> 0 taken by this shell ($$); 1 held by a live process (its pid on stdout); 2 cannot create
+  local d=$1 pid moved="$1.dead.$$"
+  mkdir -p "$(dirname "$d")" 2>/dev/null || return 2
+  # an old directory lock: `ln -s` would create the link INSIDE it and report success, so go straight to the check
+  if [ -L "$d" ] || [ ! -d "$d" ]; then ln -s "$$" "$d" 2>/dev/null && return 0; fi
+  pid=$(cook_lock_pid "$d")
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "$pid"; return 1; fi
+  mv "$d" "$moved" 2>/dev/null || { cook_lock_pid "$d"; return 1; }   # another caller moved it first
+  pid=$(cook_lock_pid "$moved")
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    ln -s "$pid" "$d" 2>/dev/null; rm -rf "$moved"; echo "$pid"; return 1   # a live lock: put it back
+  fi
+  rm -rf "$moved"
+  [ -d "$d" ] && [ ! -L "$d" ] && { cook_lock_pid "$d"; return 1; }   # a directory lock created meanwhile: held
+  ln -s "$$" "$d" 2>/dev/null && return 0
+  cook_lock_pid "$d"; return 1
+}
+cook_unlock() { [ "$(cook_lock_pid "$1")" = "$$" ] && rm -rf "$1" "$1.what"; return 0; }

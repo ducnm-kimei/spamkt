@@ -55,7 +55,7 @@ Phạm vi S2: xem, gửi văn bản, đánh dấu "Xong", trạng thái tin. **K
 11. Tin spa gõ trên điện thoại Zalo của cơ sở: nhãn "Gửi từ thiết bị khác" (`origin = other_device`). Tin gửi từ hệ thống không bao giờ mang nhãn này (ghép echo, `erd.md` quyết định 9).
 12. Tin thu hồi: chữ cố định, không có nội dung gốc (Q-10). Loại chưa hỗ trợ: "Tin nhắn loại chưa hỗ trợ, xem trên điện thoại". Media: ô chờ "đang tải…" → ảnh thumbnail / trình phát voice/video / tệp có tên + dung lượng; lỗi: "Không tải được tệp". Mọi media qua URL ký sẵn ≤ 5 phút, không link CDN Zalo.
 13. Ô soạn (US-INB-06): 1–4000 ký tự, đếm khi gần giới hạn; mỗi lần gửi một khóa idempotency mới (bấm hai lần → một tin). Ẩn hẳn khi không có `chat.send` cho hội thoại (thay bằng "Bạn chỉ có quyền xem hội thoại này"). Tài khoản đã gỡ: khóa ô soạn, "Zalo của cơ sở đã gỡ, không gửi được" (`CHANNEL_ACCOUNT_REMOVED`). Tài khoản mất kết nối: vẫn gửi được, tin chờ tới khi nối lại (gợi ý dưới ô soạn).
-14. Panel khách S2 (US-INB-05): tên Zalo, cơ sở chính, tài khoản Zalo nhận; SĐT che theo quyền (chỉ khi có). Không có dữ liệu da/sức khỏe ở S2.
+14. Panel khách S2 (US-INB-05): tên Zalo, cơ sở chính, tài khoản Zalo nhận; SĐT che theo quyền (chỉ khi có) (bỏ ở S15-11). Không có dữ liệu da/sức khỏe ở S2.
 15. Chỗ để S3–S4: hồ sơ đầy đủ, lịch hẹn, ghi chú nội bộ, "Gửi link đặt lịch".
 
 ## Hội thoại trong tab "Chưa phân công" (Sale có `chat.queue`)
@@ -322,8 +322,45 @@ Trạng thái lỗi: 422 `BOOKING_LINK_NOT_ALLOWED` → "Không gửi được l
 | Người dùng | Lịch hẹn sắp tới | Tạo lịch hẹn | Gửi link đặt lịch |
 | --- | --- | --- | --- |
 | Chủ sở hữu | mọi lịch của khách | có | có |
-| Quản lý (`branch`) | lịch ở cơ sở mình | có (khách cơ sở chính trong cơ sở mình) | có |
+| Quản lý (`branch`) | lịch ở cơ sở mình | có (khách cơ sở chính trong cơ sở mình) (bỏ ở S15-11) | có |
 | Sale (`assigned`) | lịch của khách mình phụ trách | có, vào "Chờ duyệt" | có (khi có `chat.send`) |
 | KTV (`own`) | chỉ lịch mình là người làm | không (không có `appointment.create`) | không |
 | Bác sỹ | lịch theo `appointment.view` | không | không |
 | Custom role chỉ `chat.view` | không có khối | không | không |
+
+## S15: nhãn kênh và hàng chờ Zalo dùng chung
+
+Nguồn: (ADR 0003; story US-INB-18, US-INB-19, US-INB-20; task S15-04, S15-05, S15-11). Nhãn cơ sở ở dòng hội thoại và dòng "Cơ sở chính" của panel khách trong các khung ASCII ở trên đúng tới S15-11 (không sửa khung cũ).
+
+```
+┌──────────────────────────────┬────────────────────────────────────┬───────────────────────────┐
+│ [Tất cả] [Của tôi] [Chưa PC] │ Chị Lan · Zalo: Spa Hoa Mai        │ Chị Lan                   │
+│ Tìm khách…    [Zalo ▾]  [1]  │ SĐT 09xx xxx 123                   │ SĐT 09xx xxx 123          │
+│ ● Chị Lan            09:41   │      Em muốn đặt lịch chiều nay    │ Zalo: Spa Hoa Mai     [4] │
+│   Spa Hoa Mai · Chưa PC  [2] │ Dạ chị muốn làm ở cơ sở nào ạ?     │ (dùng chung Q.1, Q.3)     │
+│ ○ Anh Minh           09:12   │                                    │ Phụ trách: —              │
+│   Spa Hoa Mai Q3 · Mai       │                                    │ Nhãn: Khách mới           │
+│                              │ [Tin mẫu] [Gửi link đặt lịch] [3]  │ [Xem hồ sơ khách hàng]    │
+│                              │ Nhập tin…                   [Gửi]  │                           │
+└──────────────────────────────┴────────────────────────────────────┴───────────────────────────┘
+┌──────────────────────────────────────┐
+│ Gửi link đặt lịch                [3] │
+│ Zalo này dùng ở nhiều cơ sở.         │
+│ Chọn cơ sở: (•) Q.1 – Lê Lợi         │
+│             ( ) Q.3 – Võ Văn Tần     │
+│ [Hủy]                     [Gửi link] │
+└──────────────────────────────────────┘
+```
+
+1. Bộ lọc "Zalo" thay bộ lọc cơ sở: liệt kê Zalo thuộc danh sách các cơ sở trong phạm vi (M4).
+2. Mỗi dòng hiện nhãn kênh = tên Zalo thay tên cơ sở; hội thoại của Zalo dùng chung không thuộc riêng cơ sở nào (A8). Khách lạ nhắn Zalo dùng chung nằm ở "Chưa phân công" của mọi cơ sở trong danh sách; Sale có `chat.queue` ở một cơ sở đó thấy và nhận push `queue`; nhắn đầu tiên tự gán (US-INB-19; M5).
+3. "Gửi link đặt lịch": Zalo thuộc từ 2 cơ sở → hộp chọn cơ sở (danh sách của Zalo ∩ phạm vi `appointment.create`); một cơ sở → tự chọn, không hiện hộp (US-INB-20). "Tin mẫu" = toàn spa + các cơ sở trong danh sách mà người dùng phủ (M12).
+4. Panel khách bỏ dòng "Cơ sở chính" từ S15-11, thêm "Zalo: <tên Zalo> (dùng chung …)" (A7); SĐT che `09xx xxx 123` khi thiếu `customer.phone.full`.
+
+### Biến thể theo quyền
+
+| Role | Thấy | Thao tác |
+| --- | --- | --- |
+| Chủ sở hữu | mọi Zalo, mọi hội thoại | trả lời; gửi link, chọn mọi cơ sở trong danh sách của Zalo |
+| Quản lý (`branch`) | hội thoại của mọi Zalo thuộc danh sách cơ sở mình, kể cả Zalo dùng chung | trả lời; gửi link, chọn cơ sở trong phạm vi `appointment.create` |
+| Sale (`assigned` + `chat.queue` `branch`) | "Của tôi" + "Chưa phân công" của Zalo thuộc danh sách cơ sở mình; Zalo ngoài danh sách → 404 | nhắn đầu tiên tự gán; trả lời khách mình |

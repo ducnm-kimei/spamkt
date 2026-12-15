@@ -69,7 +69,6 @@ const profile = {
   stage: 'consulting',
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-02T00:00:00.000Z',
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   assignees: [],
   tags: [],
   customFields: {},
@@ -360,8 +359,18 @@ describe('a write refused with CONSENT_REQUIRED', () => {
   );
 });
 
+describe('adding a note without a primary branch', () => {
+  it('renders the form', async () => {
+    setup();
+    renderScreen(<CustomerProfile id={ID} />, newClient());
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Thêm ghi chú' }));
+    expect(await screen.findByRole('form', { name: 'Thêm ghi chú' })).toBeTruthy();
+  });
+});
+
 describe('adding a note', () => {
-  it('posts kind, body and primary branch, clears the field, caches no text', async () => {
+  it("posts kind, body and the user's own branch, clears the field, caches no text", async () => {
     const client = newClient();
     const calls = setup();
     renderScreen(<CustomerProfile id={ID} />, client);

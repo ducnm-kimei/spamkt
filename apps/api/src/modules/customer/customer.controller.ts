@@ -52,10 +52,6 @@ import { TimelineActorDto } from './timeline/timeline-source.js';
 import { CustomerTimelineService } from './timeline/timeline.service.js';
 import { z } from 'zod';
 
-class CustomerBranchDto {
-  @ApiProperty({ format: 'uuid' }) id!: string;
-  @ApiProperty() name!: string;
-}
 class CustomerTagRefDto {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ minLength: 1, maxLength: 40 }) name!: string;
@@ -77,8 +73,6 @@ export class CustomerListItemDto implements shared.CustomerListItem {
   })
   phone!: string | null;
   @ApiProperty({ type: [CustomerTagRefDto], maxItems: 100 }) tags!: shared.CustomerListItem['tags'];
-  @ApiProperty({ type: CustomerBranchDto })
-  primaryBranch!: shared.CustomerListItem['primaryBranch'];
   @ApiProperty({ enum: [...shared.CUSTOMER_SOURCES] }) source!: shared.CustomerListItem['source'];
   @ApiProperty({ enum: [...shared.CUSTOMER_TIERS] }) tier!: shared.CustomerListItem['tier'];
   @ApiProperty({ enum: [...shared.CUSTOMER_STAGES] }) stage!: shared.CustomerListItem['stage'];
@@ -151,7 +145,6 @@ export class CustomerDetailDto implements Detail {
   @ApiProperty({ type: String, format: 'date-time', nullable: true }) optedOutAt!: string | null;
   @ApiProperty({ enum: ['customer_keyword', 'staff'], nullable: true })
   optOutSource!: Detail['optOutSource'];
-  @ApiProperty({ type: CustomerBranchDto }) primaryBranch!: Detail['primaryBranch'];
   @ApiProperty({ type: [CustomerAssigneeDto], maxItems: 50 }) assignees!: Detail['assignees'];
   @ApiProperty({ type: [CustomerDetailTagDto], maxItems: 100 }) tags!: Detail['tags'];
   @ApiProperty({
@@ -216,8 +209,6 @@ export class UpdateCustomerBodyDto implements shared.UpdateCustomerBody {
 }
 export class CreateCustomerBodyDto implements shared.CreateCustomerBody {
   @ApiProperty(NAME) fullName!: string;
-  @ApiProperty({ ...UUID, description: 'An active branch the customer.edit scope covers.' })
-  primaryBranchId!: string;
   @ApiProperty({
     required: false,
     minLength: 1,
@@ -260,7 +251,6 @@ class CustomerDuplicateSideDto implements shared.CustomerDuplicateSide {
     description: 'Always masked.',
   })
   phone!: string | null;
-  @ApiProperty({ type: CustomerBranchDto }) primaryBranch!: CustomerBranchDto;
   @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
 }
 export class CustomerDuplicateDto {
@@ -327,7 +317,6 @@ export const CUSTOMER_MODELS = {
   MergeCustomerBodyDto,
   CustomerOptOutBodyDto,
   CustomerOptInBodyDto,
-  CustomerBranchDto,
   CustomerTagRefDto,
   CustomerSaleAssigneeDto,
   CustomerListItemDto,

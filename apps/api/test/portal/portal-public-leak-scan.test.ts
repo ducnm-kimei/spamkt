@@ -93,7 +93,7 @@ beforeAll(async () => {
       sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind) VALUES (${uuid()},${f.ta},${f.branchA},${canaries[3]},'bed')`,
     );
     await tx.execute(
-      sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,display_name) VALUES (${uuid()},${f.ta},${f.branchA},'manual',${canaries[4]})`,
+      sql`INSERT INTO customers(id,tenant_id,source,display_name) VALUES (${uuid()},${f.ta},'manual',${canaries[4]})`,
     );
     await tx.execute(
       sql`UPDATE portal_settings SET logo_key=${`tenants/${f.ta}/portal/${uuid()}.png`}, cover_key=${`tenants/${f.ta}/portal/${uuid()}.webp`}`,

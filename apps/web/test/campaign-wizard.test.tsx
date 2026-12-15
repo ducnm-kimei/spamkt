@@ -392,6 +392,7 @@ const dto = (version: number, template: string) => ({
   name: 'Tri ân tháng 11',
   branchId: uid(2),
   channelAccountId: Q1_ACCOUNT,
+  channelAccountIds: [Q1_ACCOUNT],
   segmentId: uid(50),
   template,
   startsAt: null,
@@ -832,7 +833,7 @@ describe('campaign wizard: guardrails and confirmation', () => {
     expect(screen.getByText('Gửi trong khung 09:00–17:00')).toBeTruthy();
     expect(screen.getByText('Tối đa 1 tin mỗi khách trong 7 ngày')).toBeTruthy();
     expect(screen.getByText('Tự tạm dừng khi lỗi vượt 8%')).toBeTruthy();
-    expect(screen.getByText(/Hạn mức gửi mỗi tài khoản Zalo do nền tảng đặt/)).toBeTruthy();
+    expect(screen.getByText(/các tin cách nhau ít nhất 2 giây/)).toBeTruthy();
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByText(/Đây là mức tối đa của nền tảng/)).toBeNull();
   });

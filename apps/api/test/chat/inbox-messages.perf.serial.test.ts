@@ -107,9 +107,9 @@ describe('inbox over 300,000 messages (1,000,000 with INBOX_PERF_FULL=1) (serial
         const made = await createChannelAccount(tx, { ...input, createdBy: owner }, 1);
         if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
       }
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
         SELECT overlay(overlay(md5(${tenantId}::text || ':u:' || n) placing '7' from 13) placing '8' from 17)::uuid, ${tenantId},
-          CASE WHEN n % 2 = 0 THEN ${q1}::uuid ELSE ${q2}::uuid END, 'zalo'
+          'zalo'
         FROM generate_series(1, ${CONVERSATIONS}::int) AS n`);
       // Conversation n's newest message is message n (sent now() - n * 0.8 s).
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, channel_account_id, branch_id,
@@ -189,6 +189,13 @@ describe('inbox over 300,000 messages (1,000,000 with INBOX_PERF_FULL=1) (serial
         );
         expect(seq, name).toEqual([]);
       }
+      // S15-19: over unanalyzed rows a branches-first join once made the planner walk
+      // conversations_branch_recent_idx and Sort every conversation (p95 370 ms). The list
+      // must come from an ordered recent index with LIMIT: never a Sort.
+      expect(
+        plans['conversation list'].nodes.some((n) => n['Node Type'] === 'Sort'),
+        'conversation list',
+      ).toBe(false);
       // The exact plan shape (no Sort over the message pages) is only stable at full size: with
       // fewer rows the planner may sort, so the lighter default checks the timings and the
       // no-Seq-Scan rule above, and INBOX_PERF_FULL=1 re-checks the shape.

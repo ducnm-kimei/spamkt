@@ -9,7 +9,7 @@ import {
   UNREAD_COUNT_CAP,
 } from '@spamkt/shared';
 import { and, desc, eq, type SQL, sql, type SQLWrapper } from 'drizzle-orm';
-import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import {
   branches,
@@ -27,6 +27,7 @@ import {
   scopePredicate,
 } from '../rbac/scope-sql.js';
 import {
+  CONVERSATION_BRANCH,
   type ConversationAccess,
   conversationScopeWhere,
   sendScopeWhere,
@@ -35,7 +36,7 @@ import {
 import { encodeInboxCursor, type InboxCursor } from './inbox-cursor.js';
 import { CUSTOMER_RESOURCE } from '../customer/customer-scope.js';
 
-// Brainstorm decision 7: customer.phone.full via the primary branch or any assignee kind.
+// Brainstorm decision 7: customer.phone.full via branch membership (ADR 0003 M6) or any assignee kind.
 export const CUSTOMER_PHONE_RESOURCE: ScopedResource = CUSTOMER_RESOURCE;
 type QueueFilter = 'unassigned' | 'exclude';
 export interface InboxListOptions {
@@ -82,6 +83,8 @@ const unreadMessageWhere = sql`m.tenant_id = ${conversations.tenantId}
   AND m.conversation_id = ${conversations.id}
   AND m.merged_into_id IS NULL AND m.direction = 'inbound' AND m.recalled_at IS NULL
   AND m.sent_at > COALESCE(${conversationReads.lastReadAt}, '-infinity'::timestamptz)`;
+// S15-20: the unread filter is `(EXISTS (...)) IS TRUE` for the same reason as inSet: a bare EXISTS is
+// pulled up into a semi-join over messages whose order follows row estimates (rescans, p95 > 300 ms).
 // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: a group (customer_id null) never matches.
 const assigneeWhere = (userId: string) => sql`EXISTS (SELECT 1 FROM customer_assignees a
   WHERE a.tenant_id = ${conversations.tenantId} AND a.customer_id = ${conversations.customerId}
@@ -109,6 +112,14 @@ const taggedCustomersInScope = (tag: { id: string; customerScope: ScopeAccess })
 // S3-17a/k: a group (customer_id null) never matches.
 const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) =>
   inSet(conversations.customerId, taggedCustomersInScope(tag));
+// S15-19: the branch name as a correlated sub-select, not a join. An inner join to branches is
+// reorderable: over unanalyzed rows the planner drove from branches, walked
+// conversations_branch_recent_idx and sorted every conversation before LIMIT (listConversations
+// p95 370 ms). conversations.branch_id is NOT NULL and reaches branches through the account
+// FK, so the row always exists; with no inner join the list is always driven by conversations
+// and its recent index. Tenant predicate repeated (RLS still applies underneath).
+const branchNameSql = sql<string>`(SELECT b.name FROM branches b
+  WHERE b.tenant_id = ${conversations.tenantId} AND b.id = ${conversations.branchId})`;
 const rowFields = (
   access: ConversationAccess,
   phone: Scope | undefined,
@@ -116,7 +127,6 @@ const rowFields = (
 ) => ({
   id: conversations.id,
   branchId: conversations.branchId,
-  branchName: branches.name,
   channelAccountId: conversations.channelAccountId,
   threadType: conversations.threadType,
   customerId: conversations.customerId,
@@ -180,12 +190,12 @@ export function buildConversationListQuery(
   return tx
     .select({
       ...rowFields(access, phone, slaMinutes),
+      branchName: branchNameSql,
       // Microseconds: a JS Date would lose them and skip or repeat rows between pages.
       cursorAt: sql<string>`to_char(${conversations.lastMessageAt} AT TIME ZONE 'UTC',
         'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
     })
     .from(conversations)
-    .innerJoin(branches, sameTenant(branches, conversations.branchId))
     .leftJoin(customers, sameTenant(customers, conversations.customerId))
     .leftJoin(conversationReads, readJoin(access.userId))
     .where(
@@ -197,7 +207,7 @@ export function buildConversationListQuery(
           : eq(conversations.channelAccountId, channelAccountId),
         status === undefined ? undefined : eq(conversations.status, status),
         filters.unread === true
-          ? sql`EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})`
+          ? sql`(EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})) IS TRUE`
           : undefined,
         assigneeUserId === undefined ? undefined : assigneeWhere(assigneeUserId),
         tag === undefined ? undefined : tagWhere(tag),
@@ -224,10 +234,8 @@ export async function listConversations(
   const nextCursor = more ? encodeInboxCursor(last.cursorAt, last.id) : null;
   return { rows: page.map(rowOf), nextCursor };
 }
-const primaryBranch = alias(branches, 'primary_branch');
 // Sending answers 409 CHANNEL_ACCOUNT_REMOVED for such an account (send/outbound.repository.ts).
 const accountRemoved = sql<boolean>`${channelAccounts.lifecycle} = 'removed'`;
-const primaryBranchJoin = sameTenant(primaryBranch, customers.primaryBranchId, customers.tenantId);
 
 /** Same scope as the list (no tab filter); out of scope, another tenant's or malformed: 404.
  * `send` (the caller's verified chat.send Scope) and `queueReach` (queueReachOf, S3-06a) only
@@ -252,20 +260,16 @@ export async function findConversationDetail(
   const canViewRecalled: SQL =
     recalled === undefined
       ? sql<boolean>`false`
-      : scopePredicate(
-          { branchId: conversations.branchId },
-          { userId: access.userId, scope: recalled },
-        );
+      : scopePredicate(CONVERSATION_BRANCH, { userId: access.userId, scope: recalled });
   const rows = await tx
     .select({
       ...rowFields(access, phone, slaMinutes),
+      branchName: branches.name,
       statusAt: conversations.statusAt,
       canSend: canSend.mapWith(Boolean),
       canViewRecalled: canViewRecalled.mapWith(Boolean),
       channelAccountDisplayName: channelAccounts.displayName,
       channelAccountRemoved: accountRemoved.mapWith(Boolean),
-      customerPrimaryBranchId: customers.primaryBranchId,
-      customerPrimaryBranchName: primaryBranch.name,
       // S6-06d: boolean only; opt-out is per customer lineage, tenant-wide.
       customerOptedOut: sql<boolean>`EXISTS (SELECT 1 FROM opt_outs o
         WHERE o.tenant_id = ${conversations.tenantId} AND o.status = 'opted_out'
@@ -284,16 +288,12 @@ export async function findConversationDetail(
     .innerJoin(branches, sameTenant(branches, conversations.branchId))
     .innerJoin(channelAccounts, sameTenant(channelAccounts, conversations.channelAccountId))
     .leftJoin(customers, sameTenant(customers, conversations.customerId))
-    .leftJoin(primaryBranch, primaryBranchJoin)
     .leftJoin(conversationReads, readJoin(access.userId))
     .where(and(eq(conversations.id, id), conversationScopeWhere(access)))
     .limit(1);
   const r = foundInScope(rows);
-  const { channelAccountDisplayName, customerPrimaryBranchId, customerPrimaryBranchName } = r;
   const extra = {
-    channelAccountDisplayName,
-    customerPrimaryBranchId,
-    customerPrimaryBranchName,
+    channelAccountDisplayName: r.channelAccountDisplayName,
     customerOptedOut: r.customerOptedOut,
   };
   const flags = {

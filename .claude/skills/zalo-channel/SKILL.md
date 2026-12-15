@@ -15,8 +15,8 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 
 ## Tài khoản
 
-- Mỗi cơ sở kết nối đúng 1 tài khoản Zalo của spa (giới hạn bằng cấu hình; schema `channel_accounts` 1–n theo `branch_id`).
-- Chỉ Chủ sở hữu (`channel.connect`) được kết nối, quét QR lại, gỡ. Nhân viên không thêm Zalo cá nhân.
+- Một cơ sở có thể gắn nhiều tài khoản Zalo của spa và một tài khoản dùng chung nhiều cơ sở (`channel_account_branches`, A15, Q-27); chat theo danh sách Zalo của cơ sở (A8/A14, ADR 0003).
+- Kết nối, quét QR lại, gỡ cần `channel.connect` (S15-03, ADR 0003 M9): Chủ sở hữu luôn có (`all`); Quản lý có ở phạm vi `branch`, chỉ trên tài khoản liên kết tới cơ sở của mình; role tùy chỉnh không giữ được. Gỡ tài khoản dùng chung nhiều cơ sở và sửa danh sách cơ sở của tài khoản cần `all`. Nhân viên không thêm Zalo cá nhân.
 - Cookie mã hóa (`session_enc`), giải mã chỉ trong gateway. Phiên rớt / hết hạn → trạng thái `disconnected`, push cho Chủ sở hữu, màn hình quét QR lại.
 - Mỗi tài khoản một **tiến trình con** do tiến trình giám sát fork; gặp lỗi phiên thì tiến trình con thoát, giám sát khởi động lại với backoff (ADR 0001). Mã đóng `3000`/`3003` = phiên bị chiếm (ai đó mở Zalo Web) → không khởi động lại, trạng thái `taken_over`, báo Chủ sở hữu.
 - Quy định vận hành cho spa: không mở Zalo Web bằng tài khoản đã kết nối; app điện thoại dùng bình thường.
@@ -31,6 +31,13 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 6. Tin spa gửi từ điện thoại (ngoài hệ thống) → lưu với `origin = 'other_device'`.
 7. Đo: thời điểm Zalo → lưu → hiện trên dashboard (mục tiêu < 2 s p95); bảng sức khỏe: trạng thái, lần nhận tin cuối, số lần rớt 24h.
 
+## Tra hồ sơ (S15-09, ADR 0003 M14, M17, M18)
+
+- UID mới vào → ingest chèn `zalo_profile_lookups` `pending` cùng transaction tạo định danh `zalo_uid` (không gọi mạng trong ingest; tra inline mặc định tắt: `ZALO_PROFILE_INLINE_WAIT_MS` mặc định 0, chỉ bật khi đặt > 0; hồ sơ tạm theo UID rồi tra lại bền).
+- Worker `channel.profile_sweep` (`profile-sweep.ts`) hỏi gateway `getUserInfo` qua Redis + IPC (`profile-server.ts`), lane `profile` ≤ 20 lượt/giờ/tài khoản (cấu hình chỉ siết), chờ ≤ 10 s; lỗi thì backoff, 10 lần → `failed`.
+- SĐT trả về chuẩn hóa E.164 trong gateway (`zaloPhoneToE164`), sai dạng → `invalid_phone`; liên kết qua `linkZaloPhone` theo thứ tự khóa M17: gắn UID vào khách đang giữ SĐT, thêm SĐT cho khách của UID, hoặc ghi `customer_identity_conflicts` (không tự gộp).
+- Không log/in SĐT; sự kiện chỉ mang outcome. Smoke: `make smoke-zalo` bước `profile` (mã 18) ghi `profiles.json` SĐT giả cho UID của tin vào. S15-14 thêm nhánh `globalId` (g).
+
 ## Bài học bắt buộc từ spike (zca-js 2.2.0)
 
 | Hiện tượng đã thấy | Cách xử lý bắt buộc |
@@ -43,14 +50,14 @@ Nguồn chuẩn: brief §3 (rủi ro zca), §4 (quy tắc tài khoản), §6 (ch
 | Người lạ: không có SĐT; bạn bè hoặc người có trong danh bạ: có SĐT (`84…`); `globalId` ≠ `userId` | Hồ sơ khách từ người lạ chỉ có Zalo ID; chuẩn hóa SĐT về một dạng trước khi so khớp |
 | `undo` mang `globalMsgId` = `msgId` tin gốc | Đặt `recalled_at` cho đúng tin, giữ nội dung gốc theo quyền |
 | Lấy bù trả mọi tin kể từ lúc tài khoản được kết nối; không có tin trước đó | Lấy bù sau mỗi lần `connected`; nói rõ với spa: lịch sử chỉ có từ lúc kết nối |
-| `uid` của cùng một người giữa 2 tài khoản: **chưa kiểm** | Zalo ID luôn kèm `channel_account_id`; không gộp khách theo Zalo ID giữa hai cơ sở (Q-07) |
-| Tốc độ gửi an toàn: **chưa đo** | Mặc định 20 tin/giờ, cách ≥ 5 s; `findUser` 10/giờ, chỉ từng khách, không quét hàng loạt |
+| `uid` của cùng một người giữa 2 tài khoản: **khác nhau** (Q-07 đã kiểm 07/12/2026); `globalId` giống nhau | `uid` luôn kèm `channel_account_id`, không bao giờ so giữa hai tài khoản; chỉ khớp khách theo `globalId` trong cùng tenant (A17, S15-14): UID mới trùng g thì gắn vào hồ sơ có sẵn, hồ sơ tạm sạch tự gộp, còn lại ghi xung đột, không gộp ngầm; không log/trả g qua DTO |
+| Tốc độ gửi an toàn: **chưa đo** (Q-01) | A16 (S15-13): cách ≥ 2 s + ngẫu nhiên < 1 s, không trần tin/giờ, tin/ngày; `findUser` 30/giờ, chỉ từng khách, không quét hàng loạt |
 
 ## Tin ra: luôn qua hàng đợi theo tài khoản
 
 - API kiểm quyền → `messages` trạng thái `queued` → BullMQ queue `send:<channel_account_id>` (concurrency 1). Không có đường gọi gateway trực tiếp.
 - Ưu tiên: chat tay > nhắc lịch/xác nhận lịch > campaign.
-- Rate limiter theo tài khoản: tin/giờ, tin/ngày (cấu hình, mặc định thận trọng), độ trễ ngẫu nhiên giữa tin; hạn mức riêng thấp hơn cho người chưa kết bạn (con số chốt sau PoC, `open-questions.md` Q-01).
+- Rate limiter theo tài khoản (A16, S15-13): giãn cách ≥ 2 s + ngẫu nhiên < 1 s giữa hai tin, giữ qua khởi động lại; không trần tin/giờ, tin/ngày (cấu hình chỉ siết, đặt lại trần được trong 1–1000; hằng số ở `packages/shared/src/send-limits.ts`); hạn mức riêng cho khách chưa kết bạn giữ 3/giờ, 25/ngày (Q-49 (b)).
 - Kết quả `sent` / `failed` (kèm mã lỗi) cập nhật realtime; retry có giới hạn với lỗi tạm thời, không retry lỗi bị chặn.
 
 ## Campaign: quy tắc kiểm ở server

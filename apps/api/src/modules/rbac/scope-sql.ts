@@ -13,8 +13,12 @@
 //   never TRUE and never an error that a caller could mistake for "no filter".
 // - `assigned` / `own` are relative to the authenticated user (access.userId), at any branch.
 // - The UI branch selector (owner decision on #232) is NOT a scope part: it is a separate AND on
-//   the resource's branch column over the whole union (all, branch set, assigned, own), so it can
-//   only narrow. Records without a branch (branch column NULL) never match a branch filter.
+//   the resource's branch over the whole union (all, branch set, assigned, own), so it can only
+//   narrow. Records without a branch (branch column NULL) never match a branch filter.
+// - A resource's branch is either a column (`branchId`) or a membership predicate (`branchIn`,
+//   S15-04a: a conversation or Zalo account belongs to every branch of the account's branch list,
+//   ADR 0003 M4). `branchIn` wins when both are given; it only ever receives a non-empty list of
+//   lowercase UUIDs (scope branch ids, or the checked UI filter), never an empty one.
 // - A Scope is validated ONCE where permissions load: PermissionGuard hands a verifiedScope()
 //   (parsed, deeply frozen, remembered); any other Scope is parsed again here (fail closed).
 // - The UI branch filter is checked at the request boundary (parseBranchFilter(req.query): 400,
@@ -34,11 +38,17 @@ const TRUE = sql`true`;
 
 /**
  * How one resource expresses each scope part. An omitted part matches nothing (fail closed): a
- * resource without `branchId` cannot be reached through a branch scope or a branch filter.
+ * resource with neither `branchId` nor `branchIn` cannot be reached through a branch scope or a
+ * branch filter.
  */
 export interface ScopedResource {
   /** The record's branch column (scope `branch`, UI branch filter). */
   readonly branchId?: SQLWrapper;
+  /**
+   * Branch membership when the branch is not one column (S15-04a): the record belongs to any of
+   * `branchIds` (a non-empty list of lowercase UUIDs; bind them). Wins over `branchId`.
+   */
+  readonly branchIn?: (branchIds: readonly string[]) => SQL;
   /** Scope `assigned`: the assignee column, or a condition built from the user id (bind it). */
   readonly assignedTo?: SQLWrapper | ((userId: string) => SQL);
   /** Scope `own`: the column holding the user the record belongs to. */
@@ -59,8 +69,10 @@ export interface ScopeAccess {
 function unionOf(resource: ScopedResource, scope: Scope, userId: string): SQL {
   if (scope.all) return TRUE;
   const parts: SQL[] = [];
-  if (scope.branchIds.length > 0 && resource.branchId !== undefined) {
-    parts.push(inArray(resource.branchId, scope.branchIds));
+  if (scope.branchIds.length > 0) {
+    if (resource.branchIn !== undefined) parts.push(resource.branchIn(scope.branchIds));
+    else if (resource.branchId !== undefined)
+      parts.push(inArray(resource.branchId, scope.branchIds));
   }
   if (scope.assigned && resource.assignedTo !== undefined) {
     const { assignedTo } = resource;
@@ -124,9 +136,12 @@ export function parseBranchFilter(
 /** The UI branch filter as an AND term (TRUE when absent, FALSE when unusable). */
 function branchFilterOf(resource: ScopedResource, filter: readonly string[] | undefined): SQL {
   if (filter === undefined) return TRUE;
-  if (resource.branchId === undefined || filter.length === 0) return FALSE;
-  if (!filter.every((id) => uuid.safeParse(id).success)) return FALSE;
-  return inArray(resource.branchId, [...new Set(filter)]);
+  const { branchIn, branchId } = resource;
+  if (branchIn === undefined && branchId === undefined) return FALSE;
+  if (filter.length === 0 || !filter.every((id) => uuid.safeParse(id).success)) return FALSE;
+  const ids = [...new Set(filter)];
+  if (branchIn !== undefined) return branchIn(ids);
+  return branchId === undefined ? FALSE : inArray(branchId, ids);
 }
 
 /** The scope predicate of `access` on `resource` (see the header), always parenthesized. */

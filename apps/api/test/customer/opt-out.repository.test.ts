@@ -17,8 +17,8 @@ afterAll(async () => {
 async function customer(): Promise<string> {
   const id = uuid();
   await withTenant(f.tenant, (tx) =>
-    tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-      VALUES (${id},${f.tenant},${f.branch},'manual')`),
+    tx.execute(sql`INSERT INTO customers(id,tenant_id,source)
+      VALUES (${id},${f.tenant},'manual')`),
   );
   return id;
 }

@@ -8,11 +8,17 @@ import {
   conversationDetailSchema,
   conversationListSchema,
 } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/schema/index.js';
+import {
+  branches,
+  customers,
+  rolePermissions,
+  roles,
+  userBranchRoles,
+} from '../../src/db/schema/index.js';
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
@@ -69,8 +75,8 @@ async function conversation(
   threadIds.push(threadId);
   const age = ++ageSeconds;
   await withTenant(tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
-        display_name) VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo', ${name})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source,
+        display_name) VALUES (${customerId}, ${tenantId}, 'zalo', ${name})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_preview)
       VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user', ${threadId},
@@ -319,10 +325,15 @@ describe('GET /conversations/:id', () => {
     expect(detail).toMatchObject({
       id: c.c1.id,
       name: 'Lan',
-      customer: { id: c.c1.customerId, displayName: 'Lan', phone: null, optedOut: false },
       canSend: true,
       canViewRecalled: true,
       channelAccount: { removed: false },
+    });
+    expect(detail.customer).toEqual({
+      id: c.c1.customerId,
+      displayName: 'Lan',
+      phone: null,
+      optedOut: false,
     });
     expect(codeOf(await call(`/conversations/${c.c1.id}`, actors.custom!))).toBe(
       '403 PERMISSION_DENIED',
@@ -337,6 +348,62 @@ describe('GET /conversations/:id', () => {
     for (const miss of misses) expect(codeOf(miss)).toBe('404 NOT_FOUND');
     const first = problemOf(misses[0]!.text);
     for (const miss of misses) expect(problemOf(miss.text)).toEqual(first);
+  });
+
+  it('returns the customer panel without branch fields when the customer has no branch', async () => {
+    // S15-07: the fixture customer is created without a branch; it exists under RLS.
+    const customerId = c.c1.customerId;
+    const found = await withTenant(
+      ta,
+      async (tx) =>
+        (await tx.execute<{ id: string }>(sql`SELECT id FROM customers WHERE id = ${customerId}`))
+          .rows,
+    );
+    expect(found).toEqual([{ id: customerId }]);
+    for (const actor of [actors.owner!, actors.manager!]) {
+      const reply = await call(`/conversations/${c.c1.id}`, actor);
+      expect(reply.status, reply.text).toBe(200);
+      const detail = conversationDetailSchema.parse(json(reply.text));
+      expect(detail.customer).toEqual({
+        id: customerId,
+        displayName: 'Lan',
+        phone: null,
+        optedOut: false,
+      });
+    }
+  });
+
+  it('keeps the conversation customerId when its customer has been merged', async () => {
+    const [id, customerId, targetId, threadId] = [uuidv7(), uuidv7(), uuidv7(), `thr-${uuidv7()}`];
+    threadIds.push(threadId);
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, display_name)
+        VALUES (${customerId}, ${ta}, 'zalo', 'Lan'),
+          (${targetId}, ${ta}, 'manual', 'Merge target')`);
+      // Reuse only the in-scope branch/account; the customer and conversation are test-local.
+      await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at, last_message_preview)
+        SELECT ${id}, ${ta}, branch_id, channel_account_id, ${customerId}, 'user', ${threadId},
+          'new', now(), now(), 'Lan'
+        FROM conversations WHERE tenant_id = ${ta} AND id = ${c.c1.id}`);
+      await tx
+        .update(customers)
+        .set({ mergedIntoId: targetId, mergedAt: new Date() })
+        .where(eq(customers.id, customerId));
+    });
+    for (const actor of [actors.owner!, actors.manager!]) {
+      const reply = await call(`/conversations/${id}`, actor);
+      expect(reply.status, reply.text).toBe(200);
+      const detail = conversationDetailSchema.parse(json(reply.text));
+      expect(detail.id).toBe(id);
+      expect(detail.customerId).toBe(customerId);
+      expect(detail.customer).toEqual({
+        id: customerId,
+        displayName: 'Lan',
+        phone: null,
+        optedOut: false,
+      });
+    }
   });
 
   it('limits recalled visibility and reloads permissions between requests', async () => {

@@ -11,7 +11,7 @@ import type { AuditContext } from '../audit/audit-entry.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { applyCampaignTransition } from './campaign-transition.repository.js';
-import { type CampaignRow, channelAccountUsable, findCampaign } from './campaign.repository.js';
+import { type CampaignRow, findCampaign, campaignAccountsUsable } from './campaign.repository.js';
 import { tenantCampaignSettings } from './segment-preview.repository.js';
 
 const tenantOf = async (tx: Tx) =>
@@ -151,8 +151,7 @@ export async function activateContinuous(
     editedSinceApproval: row.editedSinceApproval,
   });
   if (!check.ok) throw fail(check.code === 'CAMPAIGN_SELF_APPROVAL' ? 403 : 409, check.code);
-  if (!(await channelAccountUsable(tx, row.channelAccountId, row.branchId)))
-    throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+  if (!(await campaignAccountsUsable(tx, row.id))) throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
   const now = Date.now();
   const endsAt = row.endsAt === null ? null : Date.parse(row.endsAt);
   if (entry === 'resume') {

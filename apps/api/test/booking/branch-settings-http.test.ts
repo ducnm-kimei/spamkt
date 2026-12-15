@@ -355,8 +355,8 @@ describe('/branches/:branchId/booking-settings', () => {
         VALUES (${service}, ${ta}, 'Coverage treatment', 30)`);
       await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
         VALUES (${ta}, ${bid}, ${service})`);
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-        VALUES (${customer}, ${ta}, ${bid}, 'manual')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        VALUES (${customer}, ${ta}, 'manual')`);
       await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id,
         service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
         VALUES (${appointment}, ${ta}, ${customer}, ${bid}, ${service}, ${performer},

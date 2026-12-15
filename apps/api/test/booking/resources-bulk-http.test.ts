@@ -82,8 +82,8 @@ async function occupy(
   const svc = uuidv7();
   const user = actors.owner.userId;
   const insert = async (tx: Tx) => {
-    await tx.execute(sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source)
-      VALUES (${cust},${ta},${A},'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id,tenant_id,source)
+      VALUES (${cust},${ta},'manual')`);
     await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes)
       VALUES (${svc},${ta},${`Dv ${suffix()}`},60)`);
     await tx.execute(sql`INSERT INTO branch_services (tenant_id,branch_id,service_id)

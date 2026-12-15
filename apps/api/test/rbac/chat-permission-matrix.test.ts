@@ -35,6 +35,7 @@ import {
   isS2Route,
   missingChatSpecs,
   reachesBranch,
+  reachesFreshBranch,
   staleChatSpecs,
   statusVisible,
 } from '../support/chat-access.js';
@@ -79,6 +80,9 @@ type Target =
   | 'accountList'
   | 'accountStatus'
   | 'account'
+  /** S15-03b: PUT a branch's Zalo list (owner only, `all`); not iterated by the channel.connect
+   * describe below: its cases are in test/channel/channel-branch-links-http.test.ts. */
+  | 'branchLinks'
   | 'quickReplies';
 type Check = 'read' | 'send' | 'reply' | 'assign' | 'recalled' | 'connect' | 'health' | 'status';
 
@@ -249,6 +253,9 @@ const CHAT_ROUTE_SPECS: Record<string, ChatRouteSpec> = {
     body: () => ({ confirm: true }),
   },
   'DELETE /channel-accounts/:id': { target: 'account', check: 'connect', fresh: true },
+  // S15-03b (ADR 0003 M9): the branch lists of the accounts in the caller's channel.connect scope.
+  'GET /channel-accounts/branch-links': { target: 'accountList', check: 'connect' },
+  'PUT /channel-accounts/branch-links/:id': { target: 'branchLinks', check: 'connect' },
 };
 
 // One server for discovery and for the requests; closed in afterAll (the shared pool with it).
@@ -719,7 +726,10 @@ describe.each(rowsOf(['quickReplies']))('quick replies $route', (row) => {
 
 describe.each(rowsOf(['accountList', 'account'], ['connect']))('channel.connect $route', (row) => {
   const spec = CHAT_ROUTE_SPECS[row.route]!;
-  it('owner only (channel.connect is owner-only, §2, §3 rule 4); tenant B record 404', async () => {
+  // S15-03c (ADR 0003 M9): Chủ sở hữu `all`, Quản lý `branch`. A permitted call targets a fresh
+  // account (or branch) on a fresh branch: `all` holders 2xx, branch-scoped holders the scoped 404;
+  // lists answer every holder. Branch-scoped successes: test/channel/channel-connect-manager-http.test.ts.
+  it('system roles; branch scope by links; tenant B record 404', async () => {
     const bad: string[] = [];
     if (spec.target === 'account') await ensureBaseline(row, spec, cw);
     for (const actor of cw.actors) {
@@ -748,7 +758,10 @@ describe.each(rowsOf(['accountList', 'account'], ['connect']))('channel.connect 
         own,
         spec.body?.({ cw, tenant: cw.a }),
       );
-      check(bad, { route: row.route, who: actor.key, conv: 'own' }, okOf(row, spec), out, true);
+      const scoped = withId || spec.fresh === true;
+      const want =
+        !scoped || reachesFreshBranch(matrix, actor, row.permission!) ? okOf(row, spec) : NOT_FOUND;
+      check(bad, { route: row.route, who: actor.key, conv: 'own' }, want, out, true);
       if (row.verb === 'GET' && !withId && out.text.includes(cw.accounts.b.q1)) {
         bad.push(`${row.route} ${actor.key}: tenant B account listed`);
       }

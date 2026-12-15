@@ -6,6 +6,11 @@
 #   scripts/cook-merge-check.sh <PR> --auto R3 --reviewed <sha>        # R3 auto-merge (P5, owner decision 09/11/2026)
 #   scripts/cook-merge-check.sh <PR> --owner      [--reviewed <sha>]   # check for the owner's own merge (merge-pr.sh --owner, outside cook2)
 #
+# Candidate-branch trial (S11-01/S11-02 on a feature branch, never dev), two extra flags, both required together and only with
+# --auto R3 (the same full gate as production): --base <feature branch> is the PR base and the comparison base, and
+# --tooling <full sha> is the pinned tooling commit that classifier/gate code is read from (instead of origin/dev). The
+# branch must contain the tooling commit, nothing protected may differ between them, and the PR may not touch protected code.
+#
 # Stack collapse (agent-workflow.md §2b, used by scripts/cook-stack-merge.sh), three extra flags:
 #   --into-parent  the PR's base is the head branch of another open PR (merge child into parent, not into dev)
 #   --no-ci        skip the CI check (pre-flight of a chain member whose own content only the tip's CI covers)
@@ -29,7 +34,7 @@
 # (Owner answers to "Cần chủ dự án quyết" are checked by /cook from the owner's own messages, not here.)
 set -uo pipefail
 PR=${1:?usage: cook-merge-check.sh <PR> --auto R1|R2|R3 | --owner [--reviewed <sha>]}; shift
-MODE="" ALLOW="" REVIEWED="" INTO_PARENT="" NO_CI="" COLLAPSED=""
+MODE="" ALLOW="" REVIEWED="" INTO_PARENT="" NO_CI="" COLLAPSED="" BASE=dev TRUST=origin/dev TRIAL_BASE="" TRIAL_TOOLING="" TRIAL_TIP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --auto) MODE=auto; ALLOW=${2:?}; shift 2 ;;
@@ -38,21 +43,44 @@ while [ $# -gt 0 ]; do
     --into-parent) INTO_PARENT=1; shift ;;
     --no-ci) NO_CI=1; shift ;;
     --collapsed) COLLAPSED=1; shift ;;
+    --base) TRIAL_BASE=${2:?}; shift 2 ;;
+    --tooling) TRIAL_TOOLING=${2:?}; shift 2 ;;
+    --base-tip) TRIAL_TIP=${2:?}; shift 2 ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$MODE" ] || { echo "FAIL: --auto or --owner required"; exit 2; }
 cd "$(git rev-parse --show-toplevel)" || exit 2
 fail=()
+PROTECTED_RE='^(scripts/workflow-stable/|scripts/wfcoc/|scripts/cook|scripts/merge-pr\.sh|\.github/|\.claude/|\.cook2/|\.git/)'
+if [ -n "$TRIAL_BASE$TRIAL_TOOLING$TRIAL_TIP" ]; then
+  # Trial: both flags, a feature branch (never dev/main/a phase branch), --auto R3 only, a tooling commit that is part of the branch.
+  [ -n "$TRIAL_BASE" ] && [[ "$TRIAL_TOOLING" =~ ^[0-9a-f]{40}$ && "$TRIAL_TIP" =~ ^[0-9a-f]{40}$ ]] \
+    || { echo "FAIL: a trial needs --base <feature branch>, --tooling <full sha> and --base-tip <validated accepted tip sha>"; exit 2; }
+  [[ "$TRIAL_BASE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$TRIAL_BASE" != *..* && "$TRIAL_BASE" != dev && "$TRIAL_BASE" != main && "$TRIAL_BASE" != cook2/* ]] \
+    || { echo "FAIL: trial base '$TRIAL_BASE' is not a feature branch"; exit 2; }
+  [ "$MODE" = auto ] && [ "$ALLOW" = R3 ] || { echo "FAIL: a trial merges only through --auto R3"; exit 2; }
+  [ -z "$INTO_PARENT$COLLAPSED$NO_CI" ] || { echo "FAIL: a trial takes no stack/CI-skip flags"; exit 2; }
+  git fetch -q origin "$TRIAL_BASE" 2>/dev/null || { echo "FAIL: cannot fetch trial base $TRIAL_BASE"; exit 1; }
+  git cat-file -e "$TRIAL_TOOLING^{commit}" 2>/dev/null && git merge-base --is-ancestor "$TRIAL_TOOLING" "origin/$TRIAL_BASE" 2>/dev/null \
+    || { echo "FAIL: tooling commit ${TRIAL_TOOLING:0:7} is not part of origin/$TRIAL_BASE"; exit 1; }
+  # The caller validated the accepted tip (the registered base advanced only by recorded merges); the gate must see exactly it. A
+  # tip that moved since then (unrecorded work landing on the feature branch) is refused here, before any merge can be attempted.
+  [ "$(git rev-parse "origin/$TRIAL_BASE" 2>/dev/null)" = "$TRIAL_TIP" ] \
+    || { echo "FAIL: origin/$TRIAL_BASE is not the validated accepted tip ${TRIAL_TIP:0:7} (tip moved since validation)"; exit 1; }
+  drift=$(git diff --name-only --no-renames "$TRIAL_TOOLING" "origin/$TRIAL_BASE" | grep -E "$PROTECTED_RE" | head -3 | tr '\n' ' ')
+  [ -z "$drift" ] || { echo "FAIL: protected workflow/gate code differs from the pinned tooling commit: $drift"; exit 1; }
+  BASE=$TRIAL_BASE TRUST=$TRIAL_TOOLING
+fi
 info=$(gh pr view "$PR" --json state,baseRefName,headRefOid,labels 2>/dev/null) || { echo "FAIL: cannot read PR #$PR"; exit 1; }
 read -r state base head labels < <(printf '%s' "$info" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["state"],d["baseRefName"],d["headRefOid"],",".join(l["name"] for l in d["labels"]) or "-")')
 [ "$state" = "OPEN" ] || fail+=("PR không mở ($state)")
 if [ -n "$INTO_PARENT" ]; then
   # The child goes into its parent's branch: the base must be the head branch of another open PR.
   parent_pr=$(gh pr list --state open --head "$base" --json number --jq '.[0].number // empty' 2>/dev/null)
-  [ -n "$parent_pr" ] && [ "$base" != "dev" ] || fail+=("base $base không phải nhánh của PR cha đang mở (--into-parent)")
+  [ -n "$parent_pr" ] && [ "$base" != "$BASE" ] || fail+=("base $base không phải nhánh của PR cha đang mở (--into-parent)")
 else
-  [ "$base" = "dev" ] || fail+=("base là $base, chưa phải dev (merge PR cha trước, đồng bộ §2b)")
+  [ "$base" = "$BASE" ] || fail+=("base là $base, chưa phải $BASE (merge PR cha trước, đồng bộ §2b)")
 fi
 
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
@@ -83,7 +111,7 @@ if m not in ("full","task","fast","web-only","docs"): m="full" if "test" in (d.g
 ok = d.get("ok") is True and (not sys.argv[2] or m=="full") and (not sys.argv[3] or m in ("full","fast"))
 sys.exit(0 if ok else 1)' "$f" "$need_full" "${2:-}"
 }
-git fetch -q origin dev "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
+git fetch -q origin "$BASE" "pull/$PR/head" 2>/dev/null || true # the head must be local to compare trees
 tree=$(git rev-parse --verify -q "$head^{tree}" 2>/dev/null || true)
 # No local CI per PR (owner decision 10/11/2026; since 10/12/2026 a phase runs no Docker check either): a PR merges
 # on review; the light task gate runs once per task (task-gate.sh, red = that task red) and the heavy suite once per sprint (sprint-gate.sh, red = the sprint stays open; no freeze since 07/12/2026).
@@ -121,11 +149,15 @@ open_threads=$(gh api graphql -f query="query{repository(owner:\"$owner\",name:\
 [ "$open_threads" = "0" ] || fail+=("luồng nhận xét chưa resolve: $open_threads")
 
 # Re-grade now with the base branch's classifier against the PR head.
-git fetch -q origin dev "pull/$PR/head" 2>/dev/null || fail+=("git fetch thất bại")
+git fetch -q origin "$BASE" "pull/$PR/head" 2>/dev/null || fail+=("git fetch thất bại")
+if [ -n "$TRIAL_BASE" ]; then   # a trial PR may not touch trusted workflow/gate/classifier code (its tooling is the pinned commit)
+  touched=$(git diff --name-only --no-renames "origin/$BASE...$head" 2>/dev/null | grep -E "$PROTECTED_RE" | head -3 | tr '\n' ' ')
+  [ -z "$touched" ] || fail+=("PR chạm mã quy trình/cổng được bảo vệ (protected): $touched")
+fi
 tmp=$(mktemp -d); trap 'git worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"' EXIT
 level="?" owner_only="?"
-if git worktree add -q --detach "$tmp/wt" "$head" 2>/dev/null && git show origin/dev:.github/scripts/pr_risk.py > "$tmp/pr_risk.py"; then
-  read -r level owner_only < <( cd "$tmp/wt" && python3 "$tmp/pr_risk.py" origin/dev 2>/dev/null \
+if git worktree add -q --detach "$tmp/wt" "$head" 2>/dev/null && git show "$TRUST:.github/scripts/pr_risk.py" > "$tmp/pr_risk.py"; then
+  read -r level owner_only < <( cd "$tmp/wt" && python3 "$tmp/pr_risk.py" "origin/$BASE" 2>/dev/null \
     | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["level"], {True:"yes",False:"no"}.get(d.get("owner_only"),"?"))' ) \
     || { level="?"; owner_only="?"; }
 fi
@@ -163,7 +195,7 @@ elif [ -n "$REVIEWED" ] && [ "$REVIEWED" != "$head" ]; then
     : # identical content to the reviewed commit
   elif ! git merge-base --is-ancestor "$REVIEWED" "$head" 2>/dev/null; then
     fail+=("head không chứa commit đã review ${REVIEWED:0:7}")
-  elif ! synced=$(git merge-base "$head" origin/dev 2>/dev/null) || ! expected=$(git merge-tree --write-tree "$REVIEWED" "$synced" 2>/dev/null); then
+  elif ! synced=$(git merge-base "$head" "origin/$BASE" 2>/dev/null) || ! expected=$(git merge-tree --write-tree "$REVIEWED" "$synced" 2>/dev/null); then
     fail+=("SHA đã review ${REVIEWED:0:7} không merge sạch với dev (cần review lại)")
   elif [ "$(printf '%s\n' "$expected" | head -1)" != "$(git rev-parse "$head^{tree}")" ]; then
     fail+=("head có thay đổi ngoài bản đã review ${REVIEWED:0:7} + merge dev (cần review lại)")

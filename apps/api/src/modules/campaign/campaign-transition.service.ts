@@ -14,11 +14,13 @@ import { scopedNotFound } from '../rbac/scope-sql.js';
 import { editContinuousDraft, requireContinuousAvailable } from './campaign-config.js';
 import {
   campaignViewWhere,
+  creatorAudienceWhere,
   keyCovers,
   requireCampaignCreate,
   requireCampaignEnabled,
   requireCampaignView,
   segmentScopeWhere,
+  selectableAccounts,
   withVisibleRejection,
 } from './campaign-scope.js';
 import {
@@ -137,7 +139,12 @@ export class CampaignTransitionService {
     if (segment === undefined) throw scopedNotFound();
     const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
     if (!filter.ok) throw fail(400, shared.API_ERROR_CODES.BAD_REQUEST);
-    const n = await repo.countRecipientCandidates(tx, filter.filter, row.channelAccountId);
+    const n = await repo.countRecipientCandidates(
+      tx,
+      filter.filter,
+      row.channelAccountIds,
+      await creatorAudienceWhere(tx, row.createdBy),
+    );
     if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
     return segment.id;
   }
@@ -151,7 +158,10 @@ export class CampaignTransitionService {
     next: repo.CampaignContent,
   ): Promise<string> {
     await this.startAllowed(tx, next.startsAt);
-    if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
+    if (!(await repo.campaignAccountsUsable(tx, row.id)))
+      throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+    // The editor's campaign.create scope must cover every account of the stored set (as for continuous).
+    if (!(await selectableAccounts(tx, p, row.channelAccountIds)))
       throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
     if (!shared.validateCampaignTemplate(next.template).ok) throw fail(422, C.TEMPLATE_INVALID);
     return this.audience(tx, p, userId, row, next.segmentId);
@@ -185,6 +195,9 @@ export class CampaignTransitionService {
         const toApproval = row.status === 'paused' || row.status === 'auto_paused';
         if (toApproval) next.segmentId = await this.ready(tx, p, actor.userId, row, next);
         else {
+          // A draft/rejected editor must cover every account of the stored set too (as in ready()).
+          if (!(await selectableAccounts(tx, p, row.channelAccountIds)))
+            throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
           if (after.template && !shared.validateCampaignTemplate(next.template).ok)
             throw fail(422, C.TEMPLATE_INVALID);
           // Only a draft may lose its start (CHECK campaigns_starts_at); a new one must be valid.
@@ -249,7 +262,11 @@ export class CampaignTransitionService {
       this.check(p, actor.userId, row, m.to);
       // Pause and cancel only reduce activity; a continuous submit meets the rollout gate.
       if (row.kind !== 'broadcast') {
-        if (submit) requireContinuousAvailable(row.kind, row.trigger);
+        if (submit) {
+          requireContinuousAvailable(row.kind, row.trigger);
+          if (!(await selectableAccounts(tx, p, row.channelAccountIds)))
+            throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
+        }
       } else await m.before?.(tx, p, row);
       const set = setOf(m.to, actor.userId);
       // campaigns_starts_at requires a start in pending_approval. First activation replaces
@@ -306,7 +323,7 @@ export class CampaignTransitionService {
    * limit, then the branch lock (after the row lock) and at most 5 scheduled|running per branch.
    */
   private async enter(tx: Tx, row: BroadcastRow, startRules: shared.CampaignSettings | null) {
-    if (!(await repo.channelAccountUsable(tx, row.channelAccountId, row.branchId)))
+    if (!(await repo.campaignAccountsUsable(tx, row.id)))
       throw fail(422, C.CAMPAIGN_CHANNEL_UNAVAILABLE);
     const start = row.startsAt === null ? Number.NaN : Date.parse(row.startsAt);
     if (startRules !== null && !shared.startsAtAllowed(start, Date.now(), startRules))
@@ -315,7 +332,12 @@ export class CampaignTransitionService {
     if (segment === undefined) throw fail(422, C.CAMPAIGN_SEGMENT_UNAVAILABLE);
     const filter = shared.parseSegmentFilter(segment.filterVersion, segment.filter);
     if (!filter.ok) throw fail(422, C.CAMPAIGN_SEGMENT_UNAVAILABLE);
-    const n = await repo.countRecipientCandidates(tx, filter.filter, row.channelAccountId);
+    const n = await repo.countRecipientCandidates(
+      tx,
+      filter.filter,
+      row.channelAccountIds,
+      await creatorAudienceWhere(tx, row.createdBy),
+    );
     if (n > shared.CAMPAIGN_LIMITS.recipientsPerCampaign) throw fail(409, C.CAMPAIGN_LIMIT_REACHED);
     await active.lockActive(tx, row.branchId);
     if (

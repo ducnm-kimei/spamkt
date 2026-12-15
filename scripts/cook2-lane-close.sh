@@ -7,7 +7,7 @@
 #   scripts/cook2-lane-close.sh <task> <done|stopped> [claude short id]
 #
 # Steps (each one best effort, logged; nothing outside this lane is touched):
-#   1. stop the lane's Claude session(s) (the short id given, and any other live session in its worktree, every account);
+#   1. stop and remove (claude rm) the lane's Claude sessions (the short id given, and every other session of its worktree, every account);
 #   2. no result reported by the lane -> record "stopped" in its claim, so the leader sees it (never released here);
 #   3. archive .cook2/<task>/ to <main>/.cook2/lanes/<task>-state/ (cook2-runner.sh restores it if the lane restarts);
 #   4. remove the lane's Compose project <main name>-cook2-<task>: containers, volumes, networks, its images (by the
@@ -31,22 +31,27 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOGF"; }
 log "close lane $TASK ($RESULT)"
 
 # 1. the Claude session(s) of the lane, on every account
+# every session of the lane, stopped or not, is also removed from the list (`claude rm` keeps the transcript): a stopped entry comes
+# back to life when the owner messages it, next to the lane opened later (one session per worktree)
 for d in $(cook_account_dirs); do
-  for id in $(CLAUDE_CONFIG_DIR=$d claude agents --json --all 2>/dev/null | python3 -c '
+  while read -r id st; do
+    [ -n "$id" ] || continue
+    [ "$st" = stopped ] || { CLAUDE_CONFIG_DIR=$d claude stop "$id" >>"$LOGF" 2>&1 && log "stopped session $id ($(basename "$d"))"; }
+    CLAUDE_CONFIG_DIR=$d claude rm "$id" >>"$LOGF" 2>&1 && log "removed session $id ($(basename "$d"))"
+  done < <(CLAUDE_CONFIG_DIR=$d claude agents --json --all 2>/dev/null | python3 -c '
 import json, sys
 try: data = json.load(sys.stdin)
 except Exception: data = []
 for s in data:
     c = s.get("cwd") or ""
-    if (c == sys.argv[1] or c.startswith(sys.argv[1] + "/")) and s.get("state") != "stopped" and s.get("id"):
-        print(s["id"])' "$WT"); do
-    CLAUDE_CONFIG_DIR=$d claude stop "$id" >>"$LOGF" 2>&1 && log "stopped session $id ($(basename "$d"))"
-  done
+    if (c == sys.argv[1] or c.startswith(sys.argv[1] + "/")) and s.get("id"):
+        print(s["id"], s.get("state") or "")' "$WT")
 done
-[ -n "$SHORT" ] && claude stop "$SHORT" >>"$LOGF" 2>&1 && log "stopped session $SHORT"
+[ -n "$SHORT" ] && { claude stop "$SHORT" >>"$LOGF" 2>&1 && log "stopped session $SHORT"; claude rm "$SHORT" >>"$LOGF" 2>&1; }
 
 # 2. the claim keeps the lane's result for the leader
 CLAIM="$MAIN/.cook2/claims/$TASK"
+rm -f "$MAIN/.cook2/locks/$TASK"   # the lane is closed: no LOCK event for it any more
 if [ -d "$CLAIM" ] && [ ! -f "$CLAIM/status" ]; then
   echo stopped > "$CLAIM/status"
   echo "luồng phụ đóng ($RESULT) mà chưa ghi kết quả; xem $LOGF" > "$CLAIM/result"

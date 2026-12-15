@@ -669,9 +669,10 @@ export const auditLogs = pgTable(
 // customize, S1-14); the database additionally protects the owner role (migration 0015).
 export const SYSTEM_ROLE_KEYS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
 export const OWNER_ROLE_KEY = 'owner';
-/** The one permission no role but owner may hold (CLAUDE.md invariant 3): exactly the catalogue's
- * ownerOnly set and the key the 0015 trigger protects (a test checks both). */
-export const OWNER_ONLY_PERMISSION = 'channel.connect';
+/** The one permission held only by the owner and manager system roles (migration 0093 trigger;
+ * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the key the trigger protects
+ * (a test checks both). */
+export const SYSTEM_ONLY_PERMISSION = 'channel.connect';
 // Same values and order as PERMISSION_SCOPES in @spamkt/shared (a test checks it); kept here so
 // drizzle-kit loads the schema without the workspace package.
 export const ROLE_PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
@@ -741,8 +742,8 @@ export const roles = pgTable(
 // come from the catalogue in @spamkt/shared, validated by zod on write (no permissions table); the
 // CHECK bounds the shape only. Owned by the role: deleting a role deletes its grants (CASCADE).
 // Owner protection (migration 0015): grants of the owner role cannot be updated or deleted, no row
-// can be moved into or out of it, and channel.connect exists on the owner role only (INSERT and
-// UPDATE). Owner grants can be inserted only in the transaction that created the owner role
+// can be moved into or out of it, and channel.connect only on the owner and manager roles (0015,
+// 0093; INSERT and UPDATE). Owner grants can be inserted only in the transaction that created the owner role
 // (tenant seed / provisioning), and never removed; TRUNCATE is refused on both tables.
 // Writes by column (migration 0015): spa_app SELECTs, INSERTs and DELETEs, UPDATEs scope and
 // updated_at only.
@@ -1441,6 +1442,48 @@ export const channelAccounts = pgTable(
   ],
 ).enableRLS();
 
+// S15-02a, migration 0092 (ADR 0003 M1, erd.md §19): the n-n link of a Zalo account to the
+// branches it serves; at most one default account per branch. spa_app: SELECT, INSERT, DELETE and
+// UPDATE (is_default, updated_at). The triggers (branch_link and unset_default on
+// channel_accounts, default_guard here) live in the SQL migration only.
+export const channelAccountBranches = pgTable(
+  'channel_account_branches',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdBy: uuid('created_by'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'channel_account_branches_pkey',
+      columns: [t.tenantId, t.channelAccountId, t.branchId],
+    }),
+    foreignKey({
+      name: 'channel_account_branches_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'channel_account_branches_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }),
+    foreignKey({
+      name: 'channel_account_branches_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    uniqueIndex('channel_account_branches_default_key')
+      .on(t.tenantId, t.branchId)
+      .where(sql`${t.isDefault}`),
+    index('channel_account_branches_branch_idx').on(t.tenantId, t.branchId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // Append-only session-state history. created_at is server-stamped; no updated_at.
 export const channelAccountStatusEvents = pgTable(
   'channel_account_status_events',
@@ -1487,8 +1530,11 @@ export const channelAccountStatusEvents = pgTable(
 export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
-export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
+export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import', 'zalo_sync'] as const;
 export const CUSTOMER_IDENTITY_KINDS = ['zalo_uid', 'phone'] as const;
+export const ZALO_PROFILE_LOOKUP_STATUSES = ['pending', 'done', 'missing', 'failed'] as const;
+export const CUSTOMER_IDENTITY_CONFLICT_KINDS = ['global_id', 'phone', 'uid'] as const;
+export const CUSTOMER_IDENTITY_CONFLICT_STATUSES = ['open', 'resolved'] as const;
 export const CUSTOMER_ASSIGNEE_KINDS = ['sale', 'technician', 'doctor'] as const;
 export const CUSTOMER_ASSIGNEE_EVENT_ACTIONS = ['assigned', 'unassigned'] as const;
 export const CUSTOMER_ASSIGNEE_EVENT_SOURCES = ['self_first_reply', 'manager', 'system'] as const;
@@ -1498,7 +1544,7 @@ export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
 
 // S2-04; erd.md §9, §10, decisions 10–12, 20; Q-07; Q-22 (b).
 // spa_app: SELECT/INSERT customers, customer_identities, conversations, conversation_reads;
-// UPDATE customers (display_name, primary_branch_id, updated_at), conversations (last_inbound_at,
+// UPDATE customers (display_name, updated_at), conversations (last_inbound_at,
 // last_message_at, last_message_direction, last_message_id, last_message_preview, status,
 // status_at, title, updated_at), conversation_reads (last_read_at, updated_at). No DELETE.
 // S2 writes only `zalo_uid` identities (decision 12).
@@ -1508,6 +1554,8 @@ export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
 // name_fold/phone_tail are STORED generated search projections, with no column UPDATE grant.
 // S3-03a, migration 0044: profile/merge/version column UPDATEs; identities UPDATE
 // customer_id/display_name/updated_at and DELETE only phone (delete_guard).
+// S15-07f, migration 0100 (ADR 0003 M19): primary_branch_id, its FK and both indexes are dropped;
+// a customer belongs to the tenant, not to a branch.
 // Set merged_into_id first, then move identities/conversations (customer_follows_merge),
 // then flatten children. customer_merges is append-only: INSERT with explicit raw SQL columns.
 export const customers = pgTable(
@@ -1516,7 +1564,6 @@ export const customers = pgTable(
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     displayName: text('display_name'),
-    primaryBranchId: uuid('primary_branch_id').notNull(),
     source: text('source', { enum: CUSTOMER_SOURCES }).notNull(),
     ...timestamps(),
     fullName: text('full_name'),
@@ -1529,6 +1576,8 @@ export const customers = pgTable(
     mergedIntoId: uuid('merged_into_id'),
     mergedAt: timestamp('merged_at', { withTimezone: true }),
     version: integer('version').notNull().default(1),
+    // S15-14a, migration 0098 (ADR 0003 M15): created before its Zalo globalId resolved.
+    provisional: boolean('provisional').notNull().default(false),
     nameFold: text('name_fold').generatedAlwaysAs(
       sql`public.customer_name_fold(COALESCE(full_name, display_name))`,
     ),
@@ -1537,12 +1586,6 @@ export const customers = pgTable(
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
     check('customers_source', sql`${t.source} IN (${inList(CUSTOMER_SOURCES)})`),
     check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`),
-    foreignKey({
-      name: 'customers_primary_branch_fk',
-      columns: [t.tenantId, t.primaryBranchId],
-      foreignColumns: [branches.tenantId, branches.id],
-    }),
-    index('customers_primary_branch_idx').on(t.tenantId, t.primaryBranchId),
     check('customers_full_name_length', sql`char_length(${t.fullName}) BETWEEN 1 AND 200`),
     check('customers_address_length', sql`char_length(${t.address}) <= 500`),
     check('customers_gender', sql`${t.gender} IN (${inList(CUSTOMER_GENDERS)})`),
@@ -1560,9 +1603,6 @@ export const customers = pgTable(
     }),
     index('customers_recent_idx')
       .on(t.tenantId, t.createdAt.desc(), t.id.desc())
-      .where(sql`${t.mergedIntoId} IS NULL`),
-    index('customers_branch_recent_idx')
-      .on(t.tenantId, t.primaryBranchId, t.createdAt.desc(), t.id.desc())
       .where(sql`${t.mergedIntoId} IS NULL`),
     index('customers_name_idx')
       .on(t.tenantId, t.nameFold.op('text_pattern_ops'))
@@ -1844,6 +1884,196 @@ export const customerIdentities = pgTable(
   ],
 ).enableRLS();
 
+// S15-14a, migration 0098; ADR 0003 M13. (tenant_id, global_id) is the lock against two customers
+// for one Zalo globalId. spa_app: SELECT/INSERT, UPDATE only customer_id (follows a merge) and updated_at.
+export const customerGlobalIds = pgTable(
+  'customer_global_ids',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    globalId: text('global_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    sourceChannelAccountId: uuid('source_channel_account_id').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({ name: 'customer_global_ids_pkey', columns: [t.tenantId, t.globalId] }),
+    foreignKey({
+      name: 'customer_global_ids_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_global_ids_account_fk',
+      columns: [t.tenantId, t.sourceChannelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    check('customer_global_ids_value', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
+    index('customer_global_ids_customer_idx').on(t.tenantId, t.customerId),
+    index('customer_global_ids_account_idx').on(t.tenantId, t.sourceChannelAccountId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S15-15a, migration 0099: gateway sync projection; API owns customer and exclusion updates.
+export const channelContacts = pgTable(
+  'channel_contacts',
+  {
+    id: uuid('id').primaryKey().notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    kind: text('kind', { enum: ['user', 'group'] }).notNull(),
+    externalId: text('external_id').notNull(),
+    displayName: text('display_name'),
+    globalId: text('global_id'),
+    isFriend: boolean('is_friend'),
+    memberCount: integer('member_count'),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }).notNull(),
+    goneAt: timestamp('gone_at', { withTimezone: true }),
+    historyPulledAt: timestamp('history_pulled_at', { withTimezone: true }),
+    excludedAt: timestamp('excluded_at', { withTimezone: true }),
+    excludedByUserId: uuid('excluded_by_user_id'),
+    customerId: uuid('customer_id'),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('channel_contacts_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('channel_contacts_account_key').on(t.tenantId, t.channelAccountId, t.kind, t.externalId),
+    foreignKey({
+      name: 'channel_contacts_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'channel_contacts_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'channel_contacts_excluded_by_fk',
+      columns: [t.tenantId, t.excludedByUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check('channel_contacts_kind', sql`${t.kind} IN ('user', 'group')`),
+    check('channel_contacts_external_id', sql`${t.externalId} ~ '^[0-9A-Za-z_-]{1,64}$'`),
+    check('channel_contacts_display_name', sql`char_length(${t.displayName}) <= 2000`),
+    check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
+    check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),
+    check(
+      'channel_contacts_kind_shape',
+      sql`(${t.kind} = 'user' AND ${t.memberCount} IS NULL AND ${t.historyPulledAt} IS NULL AND ${t.isFriend} IS NOT NULL) OR (${t.kind} = 'group' AND ${t.globalId} IS NULL AND ${t.isFriend} IS NULL AND ${t.customerId} IS NULL)`,
+    ),
+    check(
+      'channel_contacts_exclusion_pair',
+      sql`(${t.excludedAt} IS NULL) = (${t.excludedByUserId} IS NULL)`,
+    ),
+    index('channel_contacts_customer_idx')
+      .on(t.tenantId, t.customerId)
+      .where(sql`${t.customerId} IS NOT NULL`),
+    index('channel_contacts_pending_idx')
+      .on(t.tenantId, t.channelAccountId, t.kind)
+      .where(sql`${t.customerId} IS NULL AND ${t.excludedAt} IS NULL AND ${t.goneAt} IS NULL`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S15-09a, migration 0096; ADR 0003 M14/M16. Only spa_app writes lookup/resolution state.
+export const zaloProfileLookups = pgTable(
+  'zalo_profile_lookups',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    uid: text('uid').notNull(),
+    status: text('status', { enum: ZALO_PROFILE_LOOKUP_STATUSES }).notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    lastError: text('last_error'),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'zalo_profile_lookups_pkey',
+      columns: [t.tenantId, t.channelAccountId, t.uid],
+    }),
+    foreignKey({
+      name: 'zalo_profile_lookups_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    check('zalo_profile_lookups_uid_length', sql`char_length(${t.uid}) BETWEEN 1 AND 128`),
+    check(
+      'zalo_profile_lookups_status',
+      sql`${t.status} IN (${inList(ZALO_PROFILE_LOOKUP_STATUSES)})`,
+    ),
+    check('zalo_profile_lookups_attempts', sql`${t.attempts} BETWEEN 0 AND 1000`),
+    check(
+      'zalo_profile_lookups_last_error',
+      sql`${t.lastError} IS NULL OR ${t.lastError} ~ '^[a-z_]{1,40}$'`,
+    ),
+    index('zalo_profile_lookups_due_idx')
+      .on(t.tenantId, t.nextAttemptAt)
+      .where(sql`${t.status} = 'pending'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// Reference pairs only: never store a phone number, uid or globalId in a conflict.
+export const customerIdentityConflicts = pgTable(
+  'customer_identity_conflicts',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    kind: text('kind', { enum: CUSTOMER_IDENTITY_CONFLICT_KINDS }).notNull(),
+    customerId: uuid('customer_id').notNull(),
+    otherCustomerId: uuid('other_customer_id').notNull(),
+    channelAccountId: uuid('channel_account_id'),
+    status: text('status', { enum: CUSTOMER_IDENTITY_CONFLICT_STATUSES }).notNull().default('open'),
+    ...timestamps(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolvedBy: uuid('resolved_by'),
+  },
+  (t) => [
+    unique('customer_identity_conflicts_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'customer_identity_conflicts_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_identity_conflicts_other_customer_fk',
+      columns: [t.tenantId, t.otherCustomerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }),
+    foreignKey({
+      name: 'customer_identity_conflicts_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    foreignKey({
+      name: 'customer_identity_conflicts_resolved_by_fk',
+      columns: [t.tenantId, t.resolvedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }),
+    check(
+      'customer_identity_conflicts_kind',
+      sql`${t.kind} IN (${inList(CUSTOMER_IDENTITY_CONFLICT_KINDS)})`,
+    ),
+    check(
+      'customer_identity_conflicts_status',
+      sql`${t.status} IN (${inList(CUSTOMER_IDENTITY_CONFLICT_STATUSES)})`,
+    ),
+    check('customer_identity_conflicts_distinct', sql`${t.customerId} <> ${t.otherCustomerId}`),
+    check(
+      'customer_identity_conflicts_resolved_pair',
+      sql`(${t.status} = 'resolved') = (${t.resolvedAt} IS NOT NULL)`,
+    ),
+    uniqueIndex('customer_identity_conflicts_open_key')
+      .on(t.tenantId, t.kind, t.customerId, t.otherCustomerId)
+      .where(sql`${t.status} = 'open'`),
+    index('customer_identity_conflicts_other_customer_idx').on(t.tenantId, t.otherCustomerId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 export const customerAssignees = pgTable(
   'customer_assignees',
   {
@@ -2061,7 +2291,11 @@ export const customerMerges = pgTable(
     tenantId: uuid('tenant_id').notNull(),
     keptCustomerId: uuid('kept_customer_id').notNull(),
     mergedCustomerId: uuid('merged_customer_id').notNull(),
-    actorUserId: uuid('actor_user_id').notNull(),
+    // S15-14a, migration 0098: NULL exactly when actor_kind = 'system' (merge by Zalo globalId).
+    actorUserId: uuid('actor_user_id'),
+    actorKind: text('actor_kind', { enum: ['user', 'system'] })
+      .notNull()
+      .default('user'),
     moved: jsonb('moved').$type<Record<string, number>>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2070,6 +2304,11 @@ export const customerMerges = pgTable(
     unique('customer_merges_merged_once').on(t.tenantId, t.mergedCustomerId),
     check('customer_merges_distinct', sql`${t.keptCustomerId} <> ${t.mergedCustomerId}`),
     check('customer_merges_moved_object', sql`jsonb_typeof(${t.moved}) = 'object'`),
+    check('customer_merges_actor_kind', sql`${t.actorKind} IN ('user', 'system')`),
+    check(
+      'customer_merges_actor_kind_pair',
+      sql`(${t.actorKind} = 'system') = (${t.actorUserId} IS NULL)`,
+    ),
     foreignKey({
       name: 'customer_merges_kept_fk',
       columns: [t.tenantId, t.keptCustomerId],
@@ -4229,9 +4468,11 @@ export const bookingLinks = pgTable(
       foreignColumns: [customers.tenantId, customers.id],
     }),
     foreignKey({
+      // S15-05a (0094, ADR 0003 M3): tenant + conversation only; the link's branch is checked
+      // against the conversation account's branch list by the service.
       name: 'booking_links_conversation_fk',
-      columns: [t.tenantId, t.conversationId, t.branchId],
-      foreignColumns: [conversations.tenantId, conversations.id, conversations.branchId],
+      columns: [t.tenantId, t.conversationId],
+      foreignColumns: [conversations.tenantId, conversations.id],
     }),
     foreignKey({
       name: 'booking_links_appointment_fk',
@@ -4575,10 +4816,12 @@ export const campaigns = pgTable(
       t.id,
       t.channelAccountId,
     ),
+    // S15-08a, migration 0097: the primary account may serve the campaign's branch through
+    // channel_account_branches, so the FK no longer pins the account's creating branch.
     foreignKey({
       name: 'campaigns_channel_account_fk',
-      columns: [t.tenantId, t.channelAccountId, t.branchId],
-      foreignColumns: [channelAccounts.tenantId, channelAccounts.id, channelAccounts.branchId],
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
     }).onDelete('restrict'),
     foreignKey({
       name: 'campaigns_branch_fk',
@@ -4702,6 +4945,38 @@ export const campaigns = pgTable(
     index('campaigns_segment_idx').on(t.tenantId, t.segmentId),
     index('campaigns_created_by_idx').on(t.tenantId, t.createdBy),
     index('campaigns_channel_account_status_idx').on(t.tenantId, t.channelAccountId, t.status),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S15-08a, migration 0097 (ADR 0003 M3/M11, erd.md §16): the set of Zalo accounts a campaign
+// sends through. campaigns.channel_account_id is the primary account and always in the set (the
+// AFTER INSERT trigger link_primary_account on campaigns, SQL migration only). Immutable after
+// creation: spa_app has SELECT and INSERT only.
+export const campaignChannelAccounts = pgTable(
+  'campaign_channel_accounts',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'campaign_channel_accounts_pkey',
+      columns: [t.tenantId, t.campaignId, t.channelAccountId],
+    }),
+    foreignKey({
+      name: 'campaign_channel_accounts_campaign_fk',
+      columns: [t.tenantId, t.campaignId],
+      foreignColumns: [campaigns.tenantId, campaigns.id],
+    }),
+    foreignKey({
+      name: 'campaign_channel_accounts_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    index('campaign_channel_accounts_account_idx').on(t.tenantId, t.channelAccountId),
     tenantIsolation(),
   ],
 ).enableRLS();
@@ -4911,8 +5186,18 @@ export const campaignRecipients = pgTable(
       .where(sql`${t.enrollmentId} IS NOT NULL`),
     foreignKey({
       name: 'campaign_recipients_campaign_fk',
+      columns: [t.tenantId, t.campaignId],
+      foreignColumns: [campaigns.tenantId, campaigns.id],
+    }),
+    // S15-08a, migration 0097: the recipient's account is one of its campaign's set.
+    foreignKey({
+      name: 'campaign_recipients_campaign_account_fk',
       columns: [t.tenantId, t.campaignId, t.channelAccountId],
-      foreignColumns: [campaigns.tenantId, campaigns.id, campaigns.channelAccountId],
+      foreignColumns: [
+        campaignChannelAccounts.tenantId,
+        campaignChannelAccounts.campaignId,
+        campaignChannelAccounts.channelAccountId,
+      ],
     }),
     foreignKey({
       name: 'campaign_recipients_customer_fk',

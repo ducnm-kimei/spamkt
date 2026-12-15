@@ -33,7 +33,6 @@ const sideOf = (row: DuplicateSideRow): shared.CustomerDuplicateSide => ({
   id: row.id,
   name: nameOf(row.fullName ?? row.displayName, row.phoneFull),
   phone: row.phone === null ? null : shared.maskPhone(row.phone),
-  primaryBranch: row.primaryBranch,
   version: row.version,
 });
 
@@ -82,7 +81,7 @@ export class CustomerMergeService {
       const { mergeId } = await repo.applyMerge(tx, {
         keptId: kept.id,
         mergedId: source.id,
-        actorUserId: actor.userId,
+        actor: { kind: 'user', userId: actor.userId },
       });
       await this.audit.record(tx, {
         action: 'customer.merged',

@@ -281,6 +281,273 @@ describe('QR messages', () => {
   });
 });
 
+describe('profile IPC', () => {
+  const request = { type: 'profile_request', ...SCOPE, requestId: REQ, uid: 'u1' };
+  const result = { type: 'profile_result', ...SCOPE, requestId: REQ, reply: { status: 'missing' } };
+  it('validates both directions, including scope and strict replies', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(result, SCOPE)).toEqual(result);
+    expect(ipcError(() => parseSupervisorMessage({ ...request, uid: '' }, SCOPE)).code).toBe(
+      'IPC_INVALID',
+    );
+    expect(ipcError(() => parseSupervisorMessage({ ...request, tenantId: T2 }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    expect(ipcError(() => parseChildMessage({ ...result, channelAccountId: B }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    expect(
+      ipcError(() =>
+        parseChildMessage({ ...result, reply: { status: 'missing', uid: 'u1' } }, SCOPE),
+      ).code,
+    ).toBe('IPC_INVALID');
+  });
+  it('correlates profile results independently and drops late replies without retaining data', async () => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'profile_result' }, 10_000, REQ);
+    const parsed = parseChildMessage(result, SCOPE);
+    if (parsed.type !== 'profile_result') throw new Error('expected profile_result');
+    expect(pending.settle(parsed)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(result);
+    expect(pending.size).toBe(0);
+    const dropped = pending.wait({ type: 'profile_result' }, 10_000, REQ);
+    pending.drop(dropped.id);
+    await expect(dropped.reply).rejects.toMatchObject({ code: 'IPC_DROPPED' });
+    expect(ipcError(() => pending.settle(parsed)).code).toBe('IPC_UNCORRELATED');
+  });
+});
+
+describe('phone lookup IPC (S11-01b)', () => {
+  const PHONE = '+84912345678';
+  const request = {
+    type: 'lookup_request',
+    ...SCOPE,
+    requestId: REQ,
+    phone: PHONE,
+    generation: 3,
+    notAfter: NOW + 10_000,
+  };
+  const found = { ...SCOPE, phone: PHONE, status: 'found', uid: 'u1', globalId: null };
+  const result = {
+    type: 'lookup_result',
+    ...SCOPE,
+    requestId: REQ,
+    generation: 3,
+    result: found,
+  };
+
+  it('validates both directions, including the nested scope', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(result, SCOPE)).toEqual(result);
+    for (const bad of [{ phone: '123' }, { generation: 0 }, { notAfter: -1 }, { extra: 1 }]) {
+      expect(
+        ipcError(() => parseSupervisorMessage({ ...request, ...bad }, SCOPE), [PHONE]).code,
+      ).toBe('IPC_INVALID');
+    }
+    const foreign = { ...result, result: { ...found, channelAccountId: B } };
+    expect(ipcError(() => parseChildMessage(foreign, SCOPE), [PHONE]).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    expect(
+      ipcError(() => parseChildMessage({ ...result, result: { ...found, uid: '' } }, SCOPE)).code,
+    ).toBe('IPC_INVALID');
+    // SDK error text riding on a result is stripped, never forwarded.
+    const noisy = { ...result, result: { ...found, status: 'not_found', message: 'SECRET' } };
+    expect(JSON.stringify(parseChildMessage(noisy, SCOPE))).not.toContain('SECRET');
+  });
+
+  it.each([
+    ['another generation', { generation: 4 }],
+    ['another phone', { result: { ...found, phone: '+84912345679' } }],
+    ['another request id', { requestId: T }],
+  ])('leaves the request open for a reply with %s', async (_name, over) => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'lookup_result', generation: 3, phone: PHONE }, 10_000, REQ);
+    const forged = parseChildMessage({ ...result, ...over }, SCOPE);
+    if (forged.type !== 'lookup_result') throw new Error('expected lookup_result');
+    expect(ipcError(() => pending.settle(forged), [PHONE]).code).toBe('IPC_UNCORRELATED');
+    const real = parseChildMessage(result, SCOPE);
+    if (real.type !== 'lookup_result') throw new Error('expected lookup_result');
+    expect(pending.settle(real)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(result);
+    expect(ipcError(() => pending.settle(real), [PHONE]).code).toBe('IPC_UNCORRELATED');
+  });
+});
+
+describe('contacts IPC (S15-15c)', () => {
+  const request = { type: 'contacts_sync', ...SCOPE, requestId: REQ };
+  const snapshot = {
+    users: [
+      { kind: 'user', externalId: 'u1', displayName: 'Lan', globalId: 'G1', isFriend: true },
+      { kind: 'user', externalId: 'u2', displayName: null, globalId: null, isFriend: false },
+    ],
+    groups: [{ kind: 'group', externalId: 'g1', displayName: null, memberCount: 3 }],
+    usersComplete: true,
+    groupsComplete: false,
+    dropped: 1,
+  };
+  const result = { type: 'contacts_result', ...SCOPE, requestId: REQ };
+  const ok = { ...result, result: { ok: true, snapshot } };
+  it.each([0, 2_147_483_647, null])(
+    'accepts a PostgreSQL integer member count %j',
+    (memberCount) => {
+      const message = {
+        ...result,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, groups: [{ ...snapshot.groups[0], memberCount }] },
+        },
+      };
+      expect(parseChildMessage(message, SCOPE)).toEqual(message);
+    },
+  );
+  it.each([2_147_483_648, Number.MAX_SAFE_INTEGER])(
+    'refuses an overflowing member count %j',
+    (memberCount) => {
+      const message = {
+        ...result,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, groups: [{ ...snapshot.groups[0], memberCount }] },
+        },
+      };
+      expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
+    },
+  );
+  it.each([
+    ['user', 'displayName'],
+    ['user', 'externalId'],
+    ['user', 'globalId'],
+    ['group', 'displayName'],
+    ['group', 'externalId'],
+  ] as const)('refuses NUL in a %s %s', (kind, field) => {
+    const message = {
+      ...result,
+      result: {
+        ok: true,
+        snapshot:
+          kind === 'user'
+            ? { ...snapshot, users: [{ ...snapshot.users[0], [field]: 'Bad\u0000value' }] }
+            : { ...snapshot, groups: [{ ...snapshot.groups[0], [field]: 'Bad\u0000value' }] },
+      },
+    };
+    expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
+  });
+  it('validates both directions: scope, strict snapshot, failure codes', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(ok, SCOPE)).toEqual(ok);
+    for (const code of ['not_connected', 'busy', 'contacts_failed']) {
+      const failed = { ...result, result: { ok: false, code } };
+      expect(parseChildMessage(failed, SCOPE)).toEqual(failed);
+    }
+    expect(ipcError(() => parseSupervisorMessage({ ...request, tenantId: T2 }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    const invalid = [
+      { ...result, result: { ok: false, code: 'timeout' } },
+      { ...result, result: { ok: false, code: 'busy', detail: '+84912345678' } },
+      { ...ok, result: { ok: true, snapshot: { ...snapshot, dropped: -1 } } },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], phone: '+84912345678' }] },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: [{ ...snapshot.users[0], externalId: 'a b' }] },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, groups: Array(2001).fill(snapshot.groups[0]) },
+        },
+      },
+      {
+        ...ok,
+        result: {
+          ok: true,
+          snapshot: { ...snapshot, users: Array(10_001).fill(snapshot.users[0]) },
+        },
+      },
+    ];
+    for (const message of invalid)
+      expect(ipcError(() => parseChildMessage(message, SCOPE), ['+84912345678']).code).toBe(
+        'IPC_INVALID',
+      );
+  });
+  it('correlates a contacts result only with a contacts request', async () => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'contacts_result' }, 10_000, REQ);
+    const profile = parseChildMessage(
+      { type: 'profile_result', ...SCOPE, requestId: REQ, reply: { status: 'missing' } },
+      SCOPE,
+    );
+    if (profile.type !== 'profile_result') throw new Error('expected profile_result');
+    expect(ipcError(() => pending.settle(profile)).code).toBe('IPC_UNCORRELATED');
+    const parsed = parseChildMessage(ok, SCOPE);
+    if (parsed.type !== 'contacts_result') throw new Error('expected contacts_result');
+    expect(pending.settle(parsed)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(ok);
+  });
+});
+
+describe('group history IPC (S15-15d)', () => {
+  const request = {
+    type: 'group_history',
+    ...SCOPE,
+    requestId: REQ,
+    groupId: '4000000000000000004',
+  };
+  const result = { type: 'group_history_result', ...SCOPE, requestId: REQ };
+  const ok = { ...result, result: { ok: true, count: 200 } };
+  it('validates both directions: scope, group id, count only, failure codes', () => {
+    expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);
+    expect(parseChildMessage(ok, SCOPE)).toEqual(ok);
+    for (const code of ['not_connected', 'busy', 'group_history_failed']) {
+      const failed = { ...result, result: { ok: false, code } };
+      expect(parseChildMessage(failed, SCOPE)).toEqual(failed);
+    }
+    expect(ipcError(() => parseSupervisorMessage({ ...request, tenantId: T2 }, SCOPE)).code).toBe(
+      'IPC_SCOPE_MISMATCH',
+    );
+    for (const groupId of ['a b', '', 'x'.repeat(65), 'g\u0000'])
+      expect(ipcError(() => parseSupervisorMessage({ ...request, groupId }, SCOPE)).code).toBe(
+        'IPC_INVALID',
+      );
+    const invalid = [
+      { ...result, result: { ok: false, code: 'contacts_failed' } },
+      { ...result, result: { ok: true, count: -1 } },
+      { ...result, result: { ok: true, count: 1.5 } },
+      { ...result, result: { ok: true, count: 2, messages: ['+84912345678'] } },
+      { ...result, result: { ok: false, code: 'busy', detail: '+84912345678' } },
+    ];
+    for (const message of invalid)
+      expect(ipcError(() => parseChildMessage(message, SCOPE), ['+84912345678']).code).toBe(
+        'IPC_INVALID',
+      );
+  });
+  it('correlates a group history result only with a group history request', async () => {
+    const pending = new PendingRequests();
+    const wait = pending.wait({ type: 'group_history_result' }, 10_000, REQ);
+    const contacts = parseChildMessage(
+      { type: 'contacts_result', ...SCOPE, requestId: REQ, result: { ok: false, code: 'busy' } },
+      SCOPE,
+    );
+    if (contacts.type !== 'contacts_result') throw new Error('expected contacts_result');
+    expect(ipcError(() => pending.settle(contacts)).code).toBe('IPC_UNCORRELATED');
+    const parsed = parseChildMessage(ok, SCOPE);
+    if (parsed.type !== 'group_history_result') throw new Error('expected group_history_result');
+    expect(pending.settle(parsed)).toBe('settled');
+    await expect(wait.reply).resolves.toEqual(ok);
+  });
+});
+
 describe('quota messages', () => {
   const start = (quota: unknown) => ({
     type: 'start',
@@ -314,7 +581,7 @@ describe('quota messages', () => {
   });
 
   it('carries a reservation request and its acknowledgement', () => {
-    for (const kind of ['send', 'bulk', 'lookup']) {
+    for (const kind of ['send', 'bulk', 'lookup', 'profile']) {
       expect(parseChildMessage({ ...request, kind }, SCOPE)).toEqual({ ...request, kind });
     }
     for (const outcome of ['recorded', 'unavailable']) {
@@ -521,7 +788,9 @@ describe('IPC module graph', () => {
       }
     };
     walk(join(src, 'session/ipc.ts'));
+    // contacts.ts: ipc.ts validates the contact snapshot with its bounds (S15-15c); it imports nothing.
     expect([...seen].map((f) => f.slice(src.length + 1)).sort()).toEqual([
+      'channel/contacts.ts',
       'channel/send-limits.ts',
       'config.ts',
       'session/credentials-schema.ts',

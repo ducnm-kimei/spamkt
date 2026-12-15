@@ -69,6 +69,7 @@ const routes = (me: unknown) => (call: Call) => {
     return json({ items: [health], nextCursor: null, asOf: '2026-11-06T02:42:00.000Z' });
   if (call.path === '/branches') return json({ items: branches, nextCursor: null });
   if (call.path === '/channel-accounts') return json({ items: [account], nextCursor: null });
+  if (call.path === '/channel-accounts/branch-links') return json({ items: [], nextCursor: null });
   return undefined;
 };
 const cardList = () => screen.findByRole('list', { name: 'Kết nối Zalo theo cơ sở' });
@@ -119,7 +120,9 @@ describe('Zalo connection cards', () => {
     await cardList();
     const notes = screen.getAllByRole('note');
     expect(notes).toHaveLength(1);
-    expect(notes[0]?.textContent).toContain('Chỉ Chủ sở hữu được kết nối và quét lại QR Zalo');
+    expect(notes[0]?.textContent).toContain(
+      'Chỉ Chủ sở hữu và Quản lý (với cơ sở mình phụ trách) được kết nối và quét lại QR Zalo',
+    );
     expect(notes[0]?.textContent).toContain(
       'Zalo PC và app Zalo trên điện thoại vẫn dùng bình thường',
     );

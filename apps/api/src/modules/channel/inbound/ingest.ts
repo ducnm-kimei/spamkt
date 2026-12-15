@@ -1,5 +1,10 @@
 import { sql } from 'drizzle-orm';
-import { inboundEventSchema, toUtcInstant, type InboundEvent } from '@spamkt/shared';
+import {
+  inboundEventSchema,
+  toUtcInstant,
+  type InboundEvent,
+  type ZaloProfileReply,
+} from '@spamkt/shared';
 import type { channelAccounts } from '../../../db/schema/index.js';
 import { sqlStateOf, withTenant, type Tx } from '../../../platform/db/index.js';
 import { retryOutcome, type IngestOutcome } from './core-consumer.js';
@@ -24,12 +29,14 @@ export type LockedAccount = Pick<
    * COALESCE(last_status_at, status_changed_at). */
   statusOrderAt: Date;
 };
+export type ProfileHint = { reply: ZaloProfileReply };
 export type IngestHandlers = {
   [K in InboundEvent['type']]?: (
     tx: Tx,
     account: LockedAccount,
     event: Extract<InboundEvent, { type: K }>,
     record: StreamRecord,
+    ...hint: K extends 'message' ? [hint: ProfileHint | null] : []
   ) => Promise<void>;
 };
 class AccountNotFound extends Error {
@@ -38,7 +45,11 @@ class AccountNotFound extends Error {
     super('ACCOUNT_NOT_FOUND');
   }
 }
-async function lockAccount(tx: Tx, id: string, kind: StreamRecord['kind']): Promise<LockedAccount> {
+export async function lockAccount(
+  tx: Tx,
+  id: string,
+  kind: StreamRecord['kind'],
+): Promise<LockedAccount> {
   type AccountRow = Omit<LockedAccount, 'statusChangedAt' | 'statusOrderAt'> & {
     statusChangedAt: Date | string;
     statusOrderAt: Date | string;
@@ -67,6 +78,12 @@ async function lockAccount(tx: Tx, id: string, kind: StreamRecord['kind']): Prom
 }
 export function createIngestProcessor(
   handlers: IngestHandlers,
+  options?: {
+    profileHint?: (
+      record: StreamRecord,
+      event: Extract<InboundEvent, { type: 'message' }>,
+    ) => Promise<ProfileHint | null>;
+  },
 ): (record: StreamRecord) => Promise<IngestOutcome> {
   return async (record) => {
     let dispatch: ((tx: Tx, account: LockedAccount) => Promise<void>) | undefined;
@@ -84,7 +101,15 @@ export function createIngestProcessor(
       switch (event.type) {
         case 'message': {
           const handler = handlers.message;
-          if (handler) dispatch = (tx, account) => handler(tx, account, event, record);
+          if (handler) {
+            let hint: ProfileHint | null = null;
+            try {
+              hint = (await options?.profileHint?.(record, event)) ?? null;
+            } catch {
+              // Enrichment must never prevent durable message ingestion.
+            }
+            dispatch = (tx, account) => handler(tx, account, event, record, hint);
+          }
           break;
         }
         case 'recall': {

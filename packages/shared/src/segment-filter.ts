@@ -44,6 +44,8 @@ export const SEGMENT_SOURCES = [
   'zalo',
   'manual',
   'booking',
+  // S15-15e: friend-list customers, only when chosen explicitly (default segments skip them).
+  'zalo_sync',
 ] as const satisfies readonly (typeof CUSTOMER_SOURCES)[number][];
 
 export const segmentFilterV1Schema = z

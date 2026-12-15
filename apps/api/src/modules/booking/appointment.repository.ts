@@ -9,7 +9,7 @@ import {
   services,
   users,
 } from '../../db/schema/index.js';
-import type { CustomerAccess } from '../customer/customer-scope.js';
+import { type CustomerAccess, customerInBranches } from '../customer/customer-scope.js';
 import type { Scope } from '@spamkt/shared';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 
@@ -21,7 +21,8 @@ const customerVisible = (access: CustomerAccess, scope: Scope): SQL<boolean> => 
   const parts: SQL<boolean>[] = [];
   if (scope.branchIds.length)
     parts.push(
-      sql<boolean>`EXISTS (SELECT 1 FROM customers scoped WHERE scoped.tenant_id = a.tenant_id AND scoped.id = ${effectiveCustomerId()} AND scoped.primary_branch_id = ANY(${sql.param(scope.branchIds)}::uuid[]))`,
+      // ADR 0003 M6: branch membership of the effective (kept) customer, not its primary branch.
+      customerInBranches(effectiveCustomerId(), scope.branchIds) as SQL<boolean>,
     );
   if (scope.assigned)
     parts.push(

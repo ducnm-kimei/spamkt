@@ -36,7 +36,6 @@ async function fixture() {
     await tx.insert(customers).values({
       id: customerId,
       tenantId,
-      primaryBranchId: branchId,
       source: 'manual',
     });
     // S3-12a (migration 0051): clinical rows need a granted clinical_data consent first.

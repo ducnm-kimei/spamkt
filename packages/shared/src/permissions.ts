@@ -1,7 +1,7 @@
 // Permission catalogue (brief §5, docs/plan/permissions.md §1-§3, CLAUDE.md invariants 2-3). DATA
 // ONLY: the names the system defines and the scopes each one accepts (permissions.md §3.7), which
 // tenants tick and give a scope in their roles. It checks nothing else: the server's guard enforces
-// permission and scope, refuses escalation and keeps owner-only permissions with the owner role.
+// permission and scope, refuses escalation and keeps system-only permissions off custom roles.
 // The five system-role templates built from it live in system-role-templates.ts.
 import { z } from 'zod';
 
@@ -18,10 +18,10 @@ export interface PermissionDefinition {
   /** The only scopes this permission accepts, narrowest first (permissions.md §3.7). */
   readonly scopes: Scopes;
   /**
-   * Only the "Chủ sở hữu" role holds it; it cannot be granted to any other role (invariant 3).
-   * Implies non-delegable.
+   * Only system roles may hold it (today `channel.connect`); never a custom role (invariant 3,
+   * ADR 0003 M9). Implies non-delegable.
    */
-  readonly ownerOnly: boolean;
+  readonly systemOnly: boolean;
   /**
    * Personal or clinical data, or destructive: a separate permission, off by default unless the
    * brief's default role grants it (KTV holds customer.clinical.* `assigned`, owner decision #87).
@@ -31,12 +31,12 @@ export interface PermissionDefinition {
   readonly phase: 1 | 2;
 }
 
-type Flags = Partial<Pick<PermissionDefinition, 'ownerOnly' | 'sensitive' | 'phase'>>;
+type Flags = Partial<Pick<PermissionDefinition, 'systemOnly' | 'sensitive' | 'phase'>>;
 const p = <const S extends Scopes>(module: string, scopes: S, flags: Flags = {}) =>
   Object.freeze({
     module,
     scopes: Object.freeze(scopes),
-    ownerOnly: false,
+    systemOnly: false,
     sensitive: false,
     phase: 1,
     ...flags,
@@ -70,8 +70,11 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'chat.recalled.view': p('chat', BRANCH, SENSITIVE),
   'user.manage': p('user', BRANCH),
   'role.manage': p('role', BRANCH),
-  /** Connect, re-scan the QR code of, or remove a Zalo account. */
-  'channel.connect': p('channel', ALL, { ownerOnly: true }),
+  /**
+   * Connect, re-scan, remove a Zalo account. System roles only: Owner `all`, Manager `branch`
+   * (ADR 0003 M9); list/default edit and shared-account removal need `all`.
+   */
+  'channel.connect': p('channel', BRANCH, { systemOnly: true }),
   /** See the Zalo connection health of a branch (status, last event, drops), Q-24 (a); never connect, rescan or remove (channel.connect). */
   'channel.view': p('channel', BRANCH),
   'customer.view': p('customer', ASSIGNED),
@@ -167,11 +170,11 @@ export const permissionGrantSchema = auditPermissionGrantSchema.refine(
 export type PermissionGrant = z.infer<typeof permissionGrantSchema>;
 
 /**
- * A grant on a tenant's custom role (create/edit input): owner-only permissions (`channel.connect`)
- * are refused at parse time, since they can never be granted to another role (invariant 3). The
- * server's guard still enforces this and anti-escalation.
+ * A grant on a tenant's custom role (create/edit input): system-only permissions
+ * (`channel.connect`) are refused at parse time, since only system roles may hold them (invariant
+ * 3, ADR 0003 M9). The server's guard still enforces this and anti-escalation.
  */
 export const customRoleGrantSchema = permissionGrantSchema.refine(
-  (grant) => !PERMISSION_CATALOGUE[grant.permission].ownerOnly,
-  { message: 'Owner-only permission cannot be granted to a custom role', path: ['permission'] },
+  (grant) => !PERMISSION_CATALOGUE[grant.permission].systemOnly,
+  { message: 'System-only permission cannot be granted to a custom role', path: ['permission'] },
 );

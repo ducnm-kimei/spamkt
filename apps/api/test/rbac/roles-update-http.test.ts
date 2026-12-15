@@ -154,7 +154,8 @@ describe('PATCH /api/roles/:id', () => {
       [
         'raise the scope above the actor own',
         unused,
-        { version: 1, grants: view('all') },
+        // S15-06a: the manager holds customer.view at all; appointment.view stays branch.
+        { version: 1, grants: [...view(), { permission: 'appointment.view', scope: 'all' }] },
         '403 ROLE_ESCALATION',
       ],
       [
@@ -451,7 +452,8 @@ describe('PATCH /api/roles/:id', () => {
     const small = await makeRole('Small', view());
     for (const grants of [
       [...view(), { permission: 'customer.export', scope: 'all' }],
-      view('all'),
+      // S15-06a: customer.view all is the manager's own scope now; appointment.view all is above it.
+      [...view(), { permission: 'appointment.view', scope: 'all' }],
     ]) {
       expect(codeOf(await patch(small, { version: 1, grants }, manager.token))).toBe(
         '403 ROLE_ESCALATION',
@@ -471,12 +473,12 @@ describe('PATCH /api/roles/:id', () => {
   });
 
   it('404 and system-role 403 win over 422 for owner-only grants', async () => {
-    const ownerOnly = { version: 1, grants: [{ permission: 'channel.connect', scope: 'all' }] };
-    expect(codeOf(await patch(sys.owner, ownerOnly, owner.token))).toBe(
+    const systemOnly = { version: 1, grants: [{ permission: 'channel.connect', scope: 'all' }] };
+    expect(codeOf(await patch(sys.owner, systemOnly, owner.token))).toBe(
       '403 SYSTEM_ROLE_IMMUTABLE',
     );
-    expect(codeOf(await patch(foreignRoleId, ownerOnly, owner.token))).toBe('404 NOT_FOUND');
-    expect(codeOf(await patch(uuidv7(), ownerOnly, owner.token))).toBe('404 NOT_FOUND');
+    expect(codeOf(await patch(foreignRoleId, systemOnly, owner.token))).toBe('404 NOT_FOUND');
+    expect(codeOf(await patch(uuidv7(), systemOnly, owner.token))).toBe('404 NOT_FOUND');
   });
 
   it('an edit that changes nothing is 200, writes and audits nothing, keeps the version', async () => {

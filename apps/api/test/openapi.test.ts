@@ -299,6 +299,8 @@ describe('OpenAPI generation', () => {
       '/campaigns/{id}/schedule',
       '/campaigns/{id}/submit',
       '/channel-accounts',
+      '/channel-accounts/branch-links', // S15-03b
+      '/channel-accounts/branch-links/{id}',
       '/channel-accounts/health',
       '/channel-accounts/status',
       '/channel-accounts/{id}',
@@ -312,6 +314,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/assignees/{userId}',
       '/conversations/{id}/assignees/{userId}/transfer',
       '/conversations/{id}/booking-link',
+      '/conversations/{id}/booking-link/branches',
       '/conversations/{id}/done', // S2-13c
       '/conversations/{id}/mentionable', // S3-07b
       '/conversations/{id}/messages',
@@ -900,6 +903,8 @@ describe('pagination schemas', () => {
         ...Object.keys(APPOINTMENT_MODELS), // S4-07a
         'CustomerAppointmentsPageDto',
         // S4 appointment actions, booking link, session note, SPA version
+        'BookingLinkBranchDto',
+        'BookingLinkBranchesDto',
         'BookingLinkDto',
         'BookingLinkResponseDto',
         'CancelAppointmentDto',
@@ -1105,6 +1110,7 @@ describe('pagination schemas', () => {
       const ids = new Set([
         '$.branchId',
         '$.channelAccountId',
+        '$.channelAccountIds[]',
         '$.segmentId',
         '$.trigger.serviceIds[]',
       ]);
@@ -1148,6 +1154,7 @@ describe('pagination schemas', () => {
         'name',
         'branchId',
         'channelAccountId',
+        'channelAccountIds',
         'segmentId',
         'template',
         'startsAt',
@@ -1165,7 +1172,7 @@ describe('pagination schemas', () => {
       '$.steps[]': steps,
     });
     inspect(schema('CampaignEligibilityPreviewBodyDto'), {
-      $: ['branchId', 'channelAccountId', 'segmentId', 'kind', 'trigger'],
+      $: ['branchId', 'channelAccountId', 'channelAccountIds', 'segmentId', 'kind', 'trigger'],
       '$.trigger': ['type', 'inactiveDays'],
     });
     const preview = doc.paths['/campaigns/eligibility-preview']?.post;
@@ -1192,12 +1199,7 @@ describe('pagination schemas', () => {
       expect(JSON.stringify(operation.responses['404'])).toContain('NOT_FOUND');
     }
     const previewInput = schema('CampaignEligibilityPreviewBodyDto');
-    expect(previewInput.required?.slice().sort()).toEqual([
-      'branchId',
-      'channelAccountId',
-      'kind',
-      'trigger',
-    ]);
+    expect(previewInput.required?.slice().sort()).toEqual(['branchId', 'kind', 'trigger']);
     expect(previewInput.properties?.kind).toMatchObject({
       type: 'string',
       enum: ['reactivation', 'drip'],
@@ -1734,9 +1736,37 @@ it('documents the duplicate list (S3-11f)', async () => {
   );
   const side = schemaOf(doc, 'CustomerDuplicateSideDto');
   expect(Object.keys(side?.properties ?? {}).sort()).toEqual(
-    ['id', 'name', 'phone', 'primaryBranch', 'version'].sort(),
+    ['id', 'name', 'phone', 'version'].sort(),
   );
   expect(JSON.stringify(doc.paths['/customers/duplicates'])).not.toMatch(/bidx/i);
+});
+
+it('omits primaryBranch and primaryBranchId from customer contracts (S15-07a, ADR 0003 M19)', async () => {
+  const doc = await createOpenApiDocument();
+  for (const name of [
+    'CustomerListItemDto',
+    'CustomerDetailDto',
+    'CustomerDuplicateSideDto',
+    'CreateCustomerBodyDto',
+  ]) {
+    const schema = schemaOf(doc, name);
+    expect(schema, name).toBeDefined();
+    for (const key of ['primaryBranch', 'primaryBranchId']) {
+      expect(schema?.properties ?? {}, name).not.toHaveProperty(key);
+      expect(schema?.required ?? [], name).not.toContain(key);
+    }
+  }
+  expect(doc.components?.schemas).not.toHaveProperty('CustomerBranchDto');
+});
+
+it('omits primary branch fields from the inbox response (S15-07c, ADR 0003 M19)', async () => {
+  const doc = await createOpenApiDocument();
+  const panel = schemaOf(doc, 'ConversationCustomerDto');
+  expect(panel).toBeDefined();
+  for (const key of ['primaryBranchId', 'primaryBranchName']) {
+    expect(panel?.properties ?? {}).not.toHaveProperty(key);
+    expect(panel?.required ?? []).not.toContain(key);
+  }
 });
 
 it('documents the customer timeline (S3-13a)', async () => {

@@ -126,9 +126,9 @@ async function continuous(
 async function person(options: { threads?: boolean; account?: string; status?: string } = {}) {
   const customer = uuidv7();
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at, full_name)
-     VALUES ($1, $2, $3, 'manual', $4::timestamptz, $5)`,
-    [customer, w.tenant, w.A, iso(NOW - 3 * DAY), `Khach ${customer}`],
+    `INSERT INTO customers (id, tenant_id, source, created_at, full_name)
+     VALUES ($1, $2, 'manual', $3::timestamptz, $4)`,
+    [customer, w.tenant, iso(NOW - 3 * DAY), `Khach ${customer}`],
   );
   if (options.threads === false) return { customer, threads: [] as string[] };
   const thread = uuidv7();

@@ -41,12 +41,12 @@ const user = (...assignments: [string | null, RoleGrants][]): EffectivePermissio
 
 const owner = user([null, system('owner')]);
 const managerA = user([A, system('manager')]);
-/** A custom clone predating the system-role chat.queue backfill. */
+/** A custom clone predating the system-role chat.queue backfill (system-only grants never copy). */
 const managerWithoutQueue = user([
   A,
   custom(
     Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants)
-      .filter(([permission]) => permission !== 'chat.queue')
+      .filter(([permission]) => permission !== 'chat.queue' && permission !== 'channel.connect')
       .map(([permission, scope]) => [permission, scope as string] as const),
   ),
 ]);
@@ -157,7 +157,8 @@ describe('canAssign: giving a role to a staff member at a location', () => {
     ],
     ['manager assigns technician at own branch', managerA, system('technician'), A, false, ok],
     [
-      'manager assigns doctor at own branch (customer.view all)',
+      // S15-06a: the manager holds customer.view at all; chat.view / chat.send all still exceed it.
+      'manager assigns doctor at own branch (chat.view all)',
       managerA,
       system('doctor'),
       A,
@@ -199,7 +200,7 @@ describe('canAssign: giving a role to a staff member at a location', () => {
       ok,
     ],
     [
-      'doctor template (customer.view all) is above a branch manager',
+      'doctor template (chat.view all) is above a branch manager',
       managerA,
       system('doctor'),
       A,
@@ -268,11 +269,13 @@ describe('canGrantRole: creating or changing a custom role', () => {
   });
   it.each<[string, EffectivePermissions, Input, readonly Grant[], EscalationVerdict]>([
     ['owner creates customer.package all', owner, create, [['customer.package', 'all']], ok],
+    // S15-06a (ADR 0003 M6 / A12): the manager holds customer.package at all.
+    ['manager creates customer.package all', managerA, create, [['customer.package', 'all']], ok],
     [
-      'manager cannot create customer.package all',
+      'manager cannot create customer.import all (off for the manager)',
       managerA,
       create,
-      [['customer.package', 'all']],
+      [['customer.import', 'all']],
       refused('ROLE_ESCALATION'),
     ],
     [
@@ -457,7 +460,7 @@ describe('isNotWeakerThan', () => {
     ['owner vs owner', owner, owner, true],
     ['manager vs sale at the same branch', managerA, user([A, sale]), true],
     ['manager at A vs sale at B (shift.view at B)', managerA, user([B, sale]), false],
-    ['manager vs doctor (customer.view all)', managerA, user([A, system('doctor')]), false],
+    ['manager vs doctor (chat.view all)', managerA, user([A, system('doctor')]), false],
     ['manager at A+B vs manager at A', managerAB, managerA, true],
     ['manager at A vs manager at A+B', managerA, managerAB, false],
     ['anyone vs a user with nothing', user([A, system('sale')]), user(), true],
@@ -1038,5 +1041,70 @@ describe('customer.import: sensitive and delegated only within held scope (Q-66 
         canGrantRole(actor, { current: null, next: importer(scope).grants, locations: [] }),
       ).toEqual(refused('INVALID_GRANT'));
     }
+  });
+});
+
+describe('system-only permissions (ADR 0003 M9): system roles may hold them, custom roles never', () => {
+  const connect: Grant = ['channel.connect', 'all'];
+  /** The Quản lý system role: its template holds channel.connect at branch (S15-03c). */
+  const managerWithConnect = system('manager');
+  /** A manager at A (the default template, so channel.connect at A). */
+  const connectingManagerA = managerA;
+  /** user.manage everywhere, no channel.connect. */
+  const userManagerAll = user([null, custom([['user.manage', 'all']])]);
+
+  it('the Quản lý template holds channel.connect at branch', () => {
+    expect(SYSTEM_ROLE_TEMPLATES.manager.grants['channel.connect']).toBe('branch');
+  });
+
+  it.each<[string, EffectivePermissions, RoleGrants, string, EscalationVerdict]>([
+    ['the owner assigns a manager role holding it', owner, managerWithConnect, A, ok],
+    [
+      'a manager holding it assigns it at its branch',
+      connectingManagerA,
+      managerWithConnect,
+      A,
+      ok,
+    ],
+    [
+      'a manager holding it cannot assign it at another branch',
+      connectingManagerA,
+      managerWithConnect,
+      C,
+      refused('OUTSIDE_SCOPE'),
+    ],
+    [
+      'an actor without it cannot assign a system role holding it',
+      userManagerAll,
+      managerWithConnect,
+      A,
+      refused('ROLE_ESCALATION'),
+    ],
+    [
+      'the owner cannot assign a custom role holding it',
+      owner,
+      custom([connect]),
+      A,
+      refused('OWNER_ONLY'),
+    ],
+    [
+      'the owner cannot assign a custom role holding it at branch',
+      owner,
+      custom([['channel.connect', 'branch']]),
+      A,
+      refused('OWNER_ONLY'),
+    ],
+  ])('canAssign: %s', (_, actor, role, location, expected) => {
+    expect(canAssign(actor, { role, location, target: { isOwner: false } })).toEqual(expected);
+  });
+
+  it.each<[string, EffectivePermissions, Grant]>([
+    ['the owner, at all', owner, connect],
+    ['the owner, at branch', owner, ['channel.connect', 'branch']],
+    ['a manager holding it at branch', connectingManagerA, ['channel.connect', 'branch']],
+  ])('a custom role holding it cannot be created by %s', (_, actor, grant) => {
+    expect(
+      canGrantRole(actor, { current: null, next: custom([grant]).grants, locations: [] }),
+    ).toEqual(refused('OWNER_ONLY'));
   });
 });

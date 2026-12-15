@@ -16,6 +16,8 @@ import { CUSTOMER_RESOURCE, type CustomerAccess, customerScopeWhere } from './cu
 // and are read through customerLineage.
 export const CUSTOMER_LINKS = {
   customer_identities: 'move',
+  customer_global_ids: 'move', // S15-14a / ADR 0003 M13: the globalId follows the kept profile
+  channel_contacts: 'move', // S15-15a: the friend row follows the kept profile
   conversations: 'move',
   customer_assignees: 'union',
   customer_tags: 'union',
@@ -34,6 +36,8 @@ export const CUSTOMER_LINKS = {
   // S7-03a, ERD 42/43/52: merge preserves original profiles without moving/stopping enrollments.
   // The later S7 feeder checks the whole merge chain and stops duplicate enrollments with merged.
   campaign_enrollments: 'lineage',
+  // S15-09a / ADR 0003 M16: conflict rows keep their original customer ids.
+  customer_identity_conflicts: 'lineage',
   customer_merges: 'history',
   customers: 'self',
 } as const satisfies Record<string, 'move' | 'union' | 'lineage' | 'history' | 'self'>;
@@ -51,10 +55,20 @@ export function uncoveredTables(catalog: readonly string[], links: Links = CUSTO
 
 export const HANDLED = [
   'customer_identities',
+  'customer_global_ids',
+  'channel_contacts',
   'conversations',
   'customer_assignees',
   'customer_tags',
   'customer_phone_claims',
+] as const;
+// S15-14b (ADR 0003 M18): what a clean provisional profile may hold; every other move, union or
+// lineage row of CUSTOMER_LINKS blocks the automatic merge (customer-global-id.ts).
+export const CLEAN_EXEMPT = [
+  'customer_identities',
+  'conversations',
+  'customer_global_ids',
+  'customers',
 ] as const;
 const writableLinks = Object.fromEntries(
   Object.entries(CUSTOMER_LINKS).filter(([, mode]) => mode === 'move' || mode === 'union'),
@@ -82,7 +96,6 @@ export async function lockMergePair(
       id: customers.id,
       version: customers.version,
       mergedIntoId: customers.mergedIntoId,
-      primaryBranchId: customers.primaryBranchId,
     })
     .from(customers)
     .where(
@@ -105,20 +118,31 @@ export async function hasPhoneClaimBetween(tx: Tx, a: string, b: string): Promis
   return rows[0]!.found;
 }
 
+/** ADR 0003 M6: the branches either profile of the pair belongs to: appointments (any status) on
+ * either lineage, and the branch lists of the accounts of either profile's 1-1 conversations. */
 export async function mergeBranchIds(tx: Tx, a: string, b: string): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(sql`
-    SELECT primary_branch_id AS id FROM customers
-      WHERE id IN (${a}, ${b}) AND primary_branch_id IS NOT NULL
-    UNION SELECT branch_id AS id FROM conversations
-      WHERE customer_id IN (${a}, ${b}) AND thread_type = 'user'`);
-  return rows.map((row) => row.id);
+    SELECT DISTINCT ap.branch_id::text AS id FROM appointments ap
+      WHERE ap.tenant_id = current_setting('app.tenant_id')::uuid
+        AND (ap.customer_id = ANY (${customerLineage(sql`${a}::uuid`)})
+          OR ap.customer_id = ANY (${customerLineage(sql`${b}::uuid`)}))
+    UNION
+    SELECT cab.branch_id::text AS id FROM conversations cv
+      JOIN channel_account_branches cab
+        ON cab.tenant_id = cv.tenant_id AND cab.channel_account_id = cv.channel_account_id
+      WHERE cv.tenant_id = current_setting('app.tenant_id')::uuid
+        AND cv.customer_id IN (${a}::uuid, ${b}::uuid) AND cv.thread_type = 'user'`);
+  return rows.map((row) => row.id.toLowerCase());
 }
+
+/** Who merged: a staff user (S3-11e) or the system resolving a Zalo globalId (S15-14b, M18). */
+export type MergeActor = { kind: 'user'; userId: string } | { kind: 'system' };
 
 export async function applyMerge(
   tx: Tx,
-  input: { keptId: string; mergedId: string; actorUserId: string },
+  input: { keptId: string; mergedId: string; actor: MergeActor },
 ) {
-  const { keptId, mergedId, actorUserId } = input;
+  const { keptId, mergedId, actor } = input;
   // customers (self): mark the source before any move, then flatten its children.
   await tx.execute(sql`UPDATE customers SET merged_into_id = ${keptId}, merged_at = now(),
     version = version + 1, updated_at = now() WHERE id = ${mergedId}`);
@@ -126,6 +150,12 @@ export async function applyMerge(
     updated_at = now() WHERE merged_into_id = ${mergedId}`);
   // customer_identities (move).
   const identities = await tx.execute(sql`UPDATE customer_identities SET customer_id = ${keptId},
+    updated_at = now() WHERE customer_id = ${mergedId}`);
+  // customer_global_ids (move): (tenant_id, global_id) stays unique, only the owner changes.
+  const globalIds = await tx.execute(sql`UPDATE customer_global_ids SET customer_id = ${keptId},
+    updated_at = now() WHERE customer_id = ${mergedId}`);
+  // channel_contacts (move): preserve the account-scoped friend row and exclusion choice.
+  await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
   // conversations (move): customer locks precede conversation locks.
   const conversations = await tx.execute(sql`UPDATE conversations SET customer_id = ${keptId},
@@ -145,6 +175,7 @@ export async function applyMerge(
       WHERE customer_id = ${mergedId} ON CONFLICT DO NOTHING`);
   const moved = {
     identities: identities.rowCount ?? 0,
+    global_ids: globalIds.rowCount ?? 0,
     conversations: conversations.rowCount ?? 0,
     assignees: assignees.added.length,
     tags: tags.rowCount ?? 0,
@@ -152,8 +183,9 @@ export async function applyMerge(
   };
   const mergeId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_merges
-    (id, tenant_id, kept_customer_id, merged_customer_id, actor_user_id, moved)
+    (id, tenant_id, kept_customer_id, merged_customer_id, actor_kind, actor_user_id, moved)
     VALUES (${mergeId}, current_setting('app.tenant_id')::uuid, ${keptId}, ${mergedId},
-      ${actorUserId}, ${JSON.stringify(moved)}::jsonb)`);
+      ${actor.kind}, ${actor.kind === 'user' ? actor.userId : null}::uuid,
+      ${JSON.stringify(moved)}::jsonb)`);
   return { mergeId, moved };
 }

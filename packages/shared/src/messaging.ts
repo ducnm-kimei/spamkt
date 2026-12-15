@@ -1,7 +1,7 @@
 // Provider-neutral messaging contracts (CLAUDE.md invariants 4-6, ADR 0001); zca-js stays in
 // apps/zalo-gateway. Field names follow normalize() in docs/research/zca-spike/src/main.ts.
 import { z } from 'zod';
-import { isWellFormedText } from './auth.ts';
+import { isWellFormedText, normalizePhone } from './auth.ts';
 
 /** `zalo_personal` is Phase 1 (zca-js). `zalo_oa` is reserved for Phase 2 and not implemented. */
 export const CHANNEL_KINDS = ['zalo_personal', 'zalo_oa'] as const;
@@ -109,6 +109,41 @@ const selfUid = externalIdSchema.nullable().optional();
 /** The account a channel instance serves (strict input). Events and commands carry the same scope. */
 export const accountScopeSchema = z.strictObject({ ...scoped, kind: channelKindSchema, selfUid });
 export type AccountScope = z.infer<typeof accountScopeSchema>;
+
+/** Trusted internal lookup input; VN is only the default region, never a country restriction. */
+export const phoneLookupRequestSchema = z.strictObject({
+  ...scoped,
+  phone: z.string().max(128).transform(normalizePhone).pipe(z.string()),
+});
+export type PhoneLookupRequest = z.infer<typeof phoneLookupRequestSchema>;
+
+// Results bind to the canonical request. These identities are private, not public customer DTOs
+// or proof of phone ownership. A consumer must check the entire tuple against its own request.
+const phoneLookupBinding = {
+  ...scoped,
+  phone: z
+    .string()
+    .max(16)
+    .refine((phone) => normalizePhone(phone) === phone),
+};
+export const phoneLookupResultSchema = z.discriminatedUnion('status', [
+  z.object({
+    ...phoneLookupBinding,
+    status: z.literal('found'),
+    uid: z.string().trim().min(1).max(128),
+    globalId: z.string().trim().min(1).max(128).nullable(),
+  }),
+  z.object({ ...phoneLookupBinding, status: z.literal('not_found') }),
+  z.object({ ...phoneLookupBinding, status: z.literal('blocked') }),
+  z.object({ ...phoneLookupBinding, status: z.literal('rate_limited') }),
+  z.object({ ...phoneLookupBinding, status: z.literal('not_connected') }),
+  z.object({
+    ...phoneLookupBinding,
+    status: z.literal('failed'),
+    reason: z.enum(['provider_error', 'malformed_result', 'quota_unavailable', 'timeout']),
+  }),
+]);
+export type PhoneLookupResult = z.infer<typeof phoneLookupResultSchema>;
 
 // Attachment fields are cosmetic: a value that is not a URL never rejects the message (invariant 4).
 // Only an https `MediaRef.href` is ever downloaded (see mediaRefSchema).
@@ -412,6 +447,8 @@ export interface MessagingChannel {
   /** Subscribes to events; returns the unsubscribe function. */
   onEvent(listener: InboundEventListener): () => void;
   send(command: SendCommand): Promise<SendResult>;
+  /** Internal phone lookup; production calls enter the account's serialized lookup lane. */
+  lookup(request: PhoneLookupRequest): Promise<PhoneLookupResult>;
   downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload>;
   status(): SessionStatus | null;
 }

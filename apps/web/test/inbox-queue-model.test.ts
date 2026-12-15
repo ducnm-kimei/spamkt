@@ -38,9 +38,16 @@ describe('queueOutcome', () => {
   });
 });
 
-const reply = (id: string, title: string, branchId: string | null, text = 't') => ({
+const reply = (
+  id: string,
+  title: string,
+  branchId: string | null,
+  text = 't',
+  branchName: string | null = null,
+) => ({
   id,
   branchId,
+  branchName,
   title,
   text,
   missing: [] as 'gio_hen'[],
@@ -75,5 +82,19 @@ describe('groupQuickReplies', () => {
   it('drops an empty group', () => {
     const groups = groupQuickReplies([reply('b', 'B', 'br')], 'Cơ sở Q1');
     expect(groups.map((g) => g.branchName)).toEqual(['Cơ sở Q1']);
+  });
+  it('S15-04c: one group per branch of the account list, by name; items keep the server order', () => {
+    const groups = groupQuickReplies(
+      [
+        reply('a', 'A', null),
+        reply('b', 'B', 'br1', 't', 'Cơ sở Q3'),
+        reply('c', 'C', 'br2', 't', 'Cơ sở Q1'),
+        reply('d', 'D', 'br1', 't', 'Cơ sở Q3'),
+      ],
+      'Cơ sở Q7',
+    );
+    expect(groups.map((g) => g.branchName)).toEqual([null, 'Cơ sở Q1', 'Cơ sở Q3']);
+    expect(groups.map((g) => g.key)).toEqual(['all', 'br2', 'br1']);
+    expect(groups.map((g) => g.items.map((i) => i.id))).toEqual([['a'], ['c'], ['b', 'd']]);
   });
 });

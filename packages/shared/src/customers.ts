@@ -5,7 +5,8 @@ import type { ErrorCode } from './errors.ts';
 import { INBOX_CONVERSATION_STATUSES } from './inbox.ts';
 import { MASKED_PHONE } from './me.ts';
 
-export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import'] as const;
+// S15-15e: zalo_sync = created from a Zalo friend list; never a new-customer campaign source.
+export const CUSTOMER_SOURCES = ['zalo', 'manual', 'booking', 'import', 'zalo_sync'] as const;
 export const CUSTOMER_TIERS = ['new', 'loyal', 'vip'] as const;
 export const CUSTOMER_STAGES = ['consulting', 'booked', 'in_treatment', 'dormant'] as const;
 export const CUSTOMER_GENDERS = ['male', 'female', 'other', 'unknown'] as const;
@@ -58,7 +59,6 @@ export const customerListItemSchema = z.strictObject({
     .regex(/^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/)
     .nullable(),
   tags: z.array(customerTagRefSchema),
-  primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }),
   source: z.enum(CUSTOMER_SOURCES),
   tier: z.enum(CUSTOMER_TIERS),
   stage: z.enum(CUSTOMER_STAGES),
@@ -76,7 +76,6 @@ export type CustomerList = z.infer<typeof customerListSchema>;
 export const CUSTOMER_EXPORT_FIELDS = [
   'name',
   'phone',
-  'primary_branch',
   'tags',
   'tier',
   'stage',
@@ -140,7 +139,6 @@ export const customerDetailSchema = z.strictObject({
   optedOut: z.boolean(),
   optedOutAt: z.iso.datetime().nullable(),
   optOutSource: z.enum(['customer_keyword', 'staff']).nullable(),
-  primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }),
   assignees: z
     .array(
       z.strictObject({ userId: z.uuid(), name: z.string(), kind: z.enum(CUSTOMER_ASSIGNEE_KINDS) }),
@@ -261,7 +259,6 @@ export const updateCustomerBodySchema = z
 export type UpdateCustomerBody = z.infer<typeof updateCustomerBodySchema>;
 export const createCustomerBodySchema = z.strictObject({
   fullName,
-  primaryBranchId: uuid,
   /** As typed; the API normalizes it to E.164 (an invalid number: 400). */
   phone: z.string().min(1).max(32).optional(),
   gender: gender.optional(),
@@ -303,7 +300,6 @@ export const customerDuplicateSideSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().nullable(),
   phone: maskedPhone.nullable(),
-  primaryBranch: z.strictObject({ id: z.uuid(), name: z.string() }),
   version: z.int().min(1),
 });
 export type CustomerDuplicateSide = z.infer<typeof customerDuplicateSideSchema>;

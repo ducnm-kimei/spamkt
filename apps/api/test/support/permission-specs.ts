@@ -5,9 +5,24 @@
 // from the route's own metadata (@RequirePermission / @Authenticated / @Public) and permissions.md.
 import { createECDH, randomBytes, randomInt } from 'node:crypto';
 import { NOTIFICATION_SETTINGS_DEFAULTS } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import { withTenant } from '../../src/platform/db/index.js';
 import type { Actor, Loc, TenantWorld, World } from './permission-world.js';
 import { addBranch, branchOf, PASSWORD } from './permission-world.js';
+
+/** S15-03b: the active accounts linked to `branchId` (ascending ids), read as spa_app. */
+async function activeAccountsOfBranch(tenantId: string, branchId: string): Promise<string[]> {
+  const result = await withTenant(tenantId, (tx) =>
+    tx.execute<{ id: string }>(sql`
+      SELECT l.channel_account_id AS id FROM channel_account_branches l
+      JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
+      WHERE l.branch_id = ${branchId} AND a.lifecycle = 'active'
+      ORDER BY l.channel_account_id
+    `),
+  );
+  return result.rows.map((row) => row.id);
+}
 
 /** What `:id` of the route names. `none`: no id; `user`/`userSession`: a staff member (and one of
  * their sessions); `branch`, `role`: those records; `mySession`: a session of the caller. */
@@ -66,6 +81,9 @@ export interface RouteSpec {
   /** S4-05c: a tenant-wide write that needs its permission chain-wide (`all`): a holder with a
    * smaller scope is refused (403 PERMISSION_DENIED) before any lookup. */
   readonly scopeAll?: boolean;
+  /** S15-03c: the permitted call targets a fresh record (a branch made for it) that only a
+   * chain-wide (`all`) holder reaches; any other holder gets the scoped 404 NOT_FOUND. */
+  readonly outsideUnlessAll?: boolean;
 }
 
 /** A public route: anonymous call and its status. */
@@ -178,8 +196,11 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /channel-accounts/health': { kind: 'none' },
   'GET /channel-accounts/status': { kind: 'none' },
   'GET /channel-accounts': { kind: 'none' },
+  // S15-03c (ADR 0003 M9): connect is scoped by branch; the fresh branch is reached by `all` only
+  // (Quản lý at Q.1 gets 404). Branch-scoped successes: test/channel/channel-connect-manager-http.test.ts.
   'POST /channel-accounts': {
     kind: 'none',
+    outsideUnlessAll: true,
     body: async ({ tenant }) => ({ branchId: await addBranch(tenant) }),
     foreignBody: ({ foreign }) => ({ branchId: foreign.q1 }),
   },
@@ -189,6 +210,20 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     body: () => ({ confirm: true }),
   },
   'DELETE /channel-accounts/:id': { kind: 'channelAccount' },
+  // S15-03b (ADR 0003 M9): the list is scoped (none: an empty page); the edit needs `all`. The
+  // permitted PUT re-sends the branch's current active accounts (a no-op, no account loses its
+  // last branch); the four cases with real changes: test/channel/channel-branch-links-http.test.ts.
+  'GET /channel-accounts/branch-links': { kind: 'none' },
+  'PUT /channel-accounts/branch-links/:id': {
+    kind: 'branch',
+    scopeAll: true,
+    body: async ({ tenant, target }) => ({
+      // No target: a call refused before any lookup (401/403), the body is never read.
+      channelAccountIds:
+        target === undefined ? [] : await activeAccountsOfBranch(tenant.tenantId, target.id),
+      defaultChannelAccountId: null,
+    }),
+  },
   // S4-09a: the decorator checks appointment.create; the service also requires chat.send.
   // Real conversation/customer/branch scopes and successful sends: booking-link-http.test.ts.
   'POST /conversations/:id/booking-link': {
@@ -197,6 +232,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     body: () => ({ externalMessageId: uuidv7() }),
+    note: 'A random conversation UUID returns 404 only after both functional permission gates.',
+  },
+  // S15-05c (ADR 0003 M10): the branch choices of a booking link, the same gates as the POST.
+  'GET /conversations/:id/booking-link/branches': {
+    kind: 'none',
+    anyOf: ['chat.send'],
+    ok: 404,
+    okCode: 'NOT_FOUND',
     note: 'A random conversation UUID returns 404 only after both functional permission gates.',
   },
   'GET /conversations': { kind: 'none' },
@@ -460,22 +503,19 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'CONSENT_REQUIRED',
     note: 'no consent in the matrix world; four cases: test/customer/clinical-photos-http.test.ts',
   },
-  // S3-10d: a manual customer at the caller's own branch (chain-wide: q1), which every
-  // customer.edit scope covers (all, branch, assigned with a role there); a fresh branch would be
-  // covered by `all` only, and kind `none` expects one status for every holder. Uncovered and
-  // archived branches: test/customer/customer-create-http.test.ts.
+  // S3-10d, S15-06 (ADR 0003 M6/M19): a manual customer has no primary branch; customer.edit and
+  // customer.view `all` or `assigned` (owner, manager, sale: 201; doctor, technician: 403). The
+  // branch is no longer sent (ignored), so there is no foreign-branch probe: tenant isolation is
+  // the RLS insert. `branch`-only view (403), ignored ids: test/customer/customer-create-http.test.ts.
   'POST /customers': {
     kind: 'none',
-    body: ({ tenant, actor }) => ({
-      fullName: 'Khach Thu',
-      primaryBranchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
-    }),
-    foreignBody: ({ foreign }) => ({ fullName: 'Khach Thu', primaryBranchId: foreign.q1 }),
+    body: () => ({ fullName: 'Khach Thu' }),
   },
   // S7-14c: customer.import (tenant level, no customer target). The template answers every holder;
   // the matrix sends JSON, so a holder of the preview gets 422 content_type before the file is read
-  // (and before the daily limit). Real .xlsx files, branch scope (branch_invalid), revocation and
-  // the other tenant: test/customer-import/import-preview-http.test.ts.
+  // (and before the daily limit). Real .xlsx files, branch scope (403: usable only at all, S15-06a,
+  // ADR 0003 M6), revocation and the other tenant: test/customer-import/import-preview-http.test.ts.
+  // The matrix sends no file and system roles are unchanged (only the owner holds it, at all).
   'GET /customers/imports/template': { kind: 'none' },
   'POST /customers/imports': {
     kind: 'none',

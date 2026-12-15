@@ -143,7 +143,8 @@ function reachesBranch(actor: Actor, a: BuiltAppointment, p: AppointmentPermissi
 function customerReached(actor: Actor, a: BuiltAppointment): boolean {
   if (a.tenant !== 'main') return false;
   if (actor.key === 'owner' || actor.key === 'doctor') return true;
-  if (actor.key.startsWith('manager')) return actor.branches.includes(customer(a).primary);
+  // S15-06a: the manager holds customer.view at all, so every customer of the tenant is visible.
+  if (actor.key.startsWith('manager')) return true;
   return customer(a).assigneeRows.some((r) => r.userId === actor.userId);
 }
 
@@ -153,10 +154,13 @@ function createExpected(actor: Actor, a: BuiltAppointment): Expected {
   if (!hasCustomer(actor)) return denied;
   if (!customerReached(actor, a)) return notFound;
   const scope = grants(actor)['appointment.create'];
+  // S15-06b, ADR 0003 M7: `branch` covering the appointment's branch reaches every customer the
+  // actor sees through customer.view (whatever the customer's own branches); `assigned` only the
+  // actor's assigned customers.
   const inCreate =
     scope === 'all' ||
     (scope === 'branch'
-      ? actor.branches.includes(customer(a).primary)
+      ? actor.branches.includes(a.branchId)
       : actor.assignedCustomerKeys.includes(a.customerKey));
   return inCreate ? ok() : notFound;
 }

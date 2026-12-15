@@ -167,8 +167,9 @@ Segment đang được campaign đã lên lịch/đang gửi dùng: nút Sửa m
 │ Tối đa mỗi khách [2 ▾] tin / 7 ngày (1–2)                            │
 │ Tự tạm dừng khi lỗi vượt [10 ▾] % (5–10)                             │
 │ Campaign cần Chủ sở hữu duyệt  [● Bật]                               │
-│ Hạn mức mỗi tài khoản (chỉ đọc): 20 tin/giờ · 150/ngày; campaign ≤ 14/giờ · 105/ngày; │
-│   khách chưa kết bạn ≤ 3/giờ · 25/ngày. Con số chốt sau PoC.          │
+│ Hạn mức mỗi tài khoản (chỉ đọc): mọi tin campaign tính vào hạn mức   │
+│   khách chưa kết bạn ≤ 3/giờ · 25/ngày (Q-49 (b)). Mọi tin cách     │
+│   nhau ≥ 2 giây (A16).                                               │
 ```
 
 ## Hồ sơ khách và hộp chat
@@ -323,3 +324,35 @@ Mobile 390 px, ví dụ thẻ và thời hạn (≤ 40 cột; không cuộn ngan
 | [Xem chi tiết]                       |
 +--------------------------------------+
 ```
+
+## S15: chọn Zalo cho campaign
+
+Nguồn: (ADR 0003; story US-CMP-29, US-CMP-30; task S15-08). Chọn "tài khoản Zalo `active` của cơ sở" ở bước 1 đúng tới S15-08; từ S15-08 chọn Zalo ở bước Đối tượng.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Tạo campaign chăm sóc · Bước 2: Đối tượng                                    │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Gửi qua Zalo                                                            [1]  │
+│ [x] Spa Hoa Mai Q1        dùng ở Q.1, Q.3                                    │
+│ [x] Spa Hoa Mai Q3        dùng ở Q.3, Thủ Đức                                │
+│ [ ] Spa Hoa Mai Thủ Đức   dùng ở Thủ Đức                                     │
+│                                                                              │
+│ Segment [Khách ngủ đông 60 ngày ▾]                                      [2]  │
+│ Ước tính 312 khách · Mỗi khách nhận tối đa 1 lần, qua Zalo khách chat   [3]  │
+│ gần nhất · 18 khách không có hội thoại trên Zalo đã chọn sẽ bị bỏ qua        │
+│                                             [Quay lại]  [Tiếp tục →]         │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+1. Danh sách tick nhiều Zalo, mỗi dòng kèm các cơ sở đang dùng Zalo đó. Chủ sở hữu thấy mọi Zalo `active`; Quản lý chỉ Zalo thuộc danh sách các cơ sở trong phạm vi `campaign.create` (Q1 của ADR 0003, chờ chủ dự án).
+2. Đối tượng = khách trong phạm vi `customer.view` của người tạo (Quản lý: toàn spa, A13); nhóm Zalo không là đích.
+3. Dòng ước tính ghi "Mỗi khách nhận tối đa 1 lần, qua Zalo khách chat gần nhất": hội thoại 1-1 gần nhất trên các Zalo đã chọn; không có hội thoại → bỏ qua `no_thread` (M11). Quy tắc bảo vệ giữ như S6/S7 (khung giờ, tần suất, opt-out, khách đang chat/24h, hạn mức theo Zalo, khách chưa kết bạn 3/giờ và 25/ngày, tự tạm dừng). Trigger `new_customer` (US-CMP-30) nhận khách có hội thoại 1-1 trên một Zalo đã chọn.
+
+### Biến thể theo quyền
+
+| Role | Thấy | Thao tác |
+| --- | --- | --- |
+| Chủ sở hữu | mọi Zalo `active` của spa | tick một hoặc nhiều Zalo, tạo campaign |
+| Quản lý | Zalo thuộc danh sách các cơ sở trong phạm vi `campaign.create` (Q1) | tick trong danh sách đó; Zalo ngoài danh sách không hiện, server từ chối nếu gửi id |
+| Sale | không có menu Campaign | không |

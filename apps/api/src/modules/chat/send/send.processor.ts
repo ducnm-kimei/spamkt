@@ -292,11 +292,10 @@ export function createSendHandlers(deps: {
             : 'ready';
           if (rules === 'dropped') return await freeCampaignQuota(row); // nothing was reserved
           const member = `${row.externalMessageId}:${attempt}`;
-          const kind = priority === 'manual' ? 'send' : 'bulk';
           let reserved: { ok: true } | SendWait =
             rules === 'wait'
               ? { ok: false, waitMs: result.SEND_RETRY_BASE_MS, scope: 'bulk' }
-              : await reserveSend(conn(), account, member, kind, limits, deps.random);
+              : await reserveSend(conn(), account, member, limits, deps.random);
           if (reserved.ok) {
             const claim = await ctx.inTenant(async (tx) => {
               if (campaignRetry) {
@@ -333,7 +332,8 @@ export function createSendHandlers(deps: {
         }
         return ctx.delay(result.SEND_RETRY_BASE_MS);
       }
-      // Only the bulk share is full: this job alone waits, staff sends keep the queue (inv. 6).
+      // `bulk` scope (campaign retry rules): this job alone waits; staff sends keep the
+      // queue (inv. 6).
       if ('waitMs' in ready)
         return ready.scope === 'bulk' ? ctx.delay(ready.waitMs) : ctx.rateLimit(ready.waitMs);
 
@@ -382,7 +382,7 @@ export function createSendHandlers(deps: {
   };
   // S6-09c (erd.md decision 43): one campaign recipient. The rules are rechecked first, holding no
   // reservation (a dropped recipient never takes the account's gap, so staff sends keep their
-  // place); then the not-yet-friend quota and the send limiter are reserved (bulk share) and ONE
+  // place); then the not-yet-friend quota and the send limiter are reserved and ONE
   // transaction rechecks the rules again and creates the message with attempt 0 claimed; the push
   // and its result are the message.send runner's settle path. A recipient dropped after the
   // reservation (a race) has no messages row and frees both reservations. A re-run whose message
@@ -448,8 +448,7 @@ export function createSendHandlers(deps: {
       let reserved: { ok: true } | SendWait = { ok: true };
       try {
         quota = await reserveCampaignQuota(conn(), account, member);
-        if (quota.ok)
-          reserved = await reserveSend(conn(), account, member, 'bulk', limits, deps.random);
+        if (quota.ok) reserved = await reserveSend(conn(), account, member, limits, deps.random);
       } catch {
         await release(); // nothing was sent
         return later();
@@ -457,7 +456,8 @@ export function createSendHandlers(deps: {
       if (!quota.ok) return ctx.delay(quota.waitMs);
       if (!reserved.ok) {
         await releaseCampaignQuota(conn(), account, member).catch(() => undefined);
-        // Only the bulk share is full: this job alone waits, staff sends keep the queue (inv. 6).
+        // `bulk` scope (campaign retry rules): this job alone waits; staff sends keep the
+        // queue (inv. 6).
         return reserved.scope === 'bulk'
           ? ctx.delay(reserved.waitMs)
           : ctx.rateLimit(reserved.waitMs);

@@ -25,6 +25,7 @@ import type { JobRunner } from '../../src/platform/queue/index.js';
 import { ImportStorage } from '../../src/platform/storage/import-storage.js';
 import { buildProfileWorld } from '../customer/customer-profile-fixture.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { linkCustomerToCampaignAccount } from '../support/campaign-e2e-world.js';
 import { harness, message } from '../support/core-ingest.js';
 import { json } from '../support/session-http.js';
 import { buildZip, xlsxParts } from '../xlsx/fixtures.js';
@@ -69,6 +70,7 @@ async function campaign(
     firstDelayDays?: number;
     endsAt?: number;
     kind?: 'event' | 'drip';
+    channelAccountIds?: string[];
     history?: { status: string; at: number }[];
   } = {},
 ) {
@@ -105,6 +107,11 @@ async function campaign(
         }),
       ],
     );
+    await client.query(
+      `INSERT INTO campaign_channel_accounts (tenant_id, campaign_id, channel_account_id)
+       SELECT $1::uuid, $2::uuid, unnest($3::uuid[]) ON CONFLICT DO NOTHING`,
+      [t.tenant, id, options.channelAccountIds ?? [t.account]],
+    );
     for (let i = 0; i < history.length; i += 1) {
       const item = history[i]!;
       await client.query(
@@ -124,21 +131,41 @@ async function campaign(
   return id;
 }
 
-async function customer(options: { source?: string; branch?: string; createdAt?: number } = {}) {
+async function customer(
+  options: {
+    source?: string;
+    accountId?: string | null;
+    createdAt?: number;
+    provisional?: boolean;
+  } = {},
+) {
   const id = uuidv7();
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6::timestamptz)`,
+    `INSERT INTO customers (id, tenant_id, source, full_name, created_at, provisional)
+     VALUES ($1, $2, $3, $4, $5::timestamptz, $6)`,
     [
       id,
       w.tenant,
-      options.branch ?? w.A,
       options.source ?? 'manual',
       `Customer ${id}`,
       iso(options.createdAt ?? NOW - HOUR),
+      options.provisional ?? false,
     ],
   );
+  if (options.accountId !== null)
+    await linkCustomerToCampaignAccount(w.tenant, id, options.accountId ?? w.accA);
   return id;
+}
+async function customersAt(count: number, createdAt: string) {
+  const ids = Array.from({ length: count }, () => uuidv7());
+  await w.exec(
+    `INSERT INTO customers (id, tenant_id, source, full_name, created_at, provisional)
+     SELECT id, $2, 'manual', 'Sweep customer', $3::timestamptz, false
+     FROM unnest($1::uuid[]) AS c(id)`,
+    [ids, w.tenant, createdAt],
+  );
+  await linkCustomerToCampaignAccount(w.tenant, ids, w.accA);
+  return ids;
 }
 const deliver = (customerId: string, tenantId = w.tenant) =>
   createCustomerCreatedSubscription().handle({
@@ -172,7 +199,9 @@ const recipients = (campaignId: string, tenantId = w.tenant) =>
           step: number;
           dueAt: number;
           status: string;
+          channelAccountId: string;
         }>(sql`SELECT customer_id::text AS customer, step_no AS step, status,
+      channel_account_id::text AS "channelAccountId",
       (extract(epoch FROM due_at) * 1000)::float8 AS "dueAt" FROM campaign_recipients
     WHERE campaign_id = ${campaignId}::uuid`)
       ).rows,
@@ -216,10 +245,10 @@ it('enrolls a POST /customers outbox payload with step one due at creation plus 
   const c = await campaign();
   const reply = await w.call('owner', 'POST', '/customers', {
     fullName: `Manual ${uuidv7()}`,
-    primaryBranchId: w.A,
   });
   expect(reply.status, reply.text).toBe(201);
   const id = customerDetailSchema.parse(json(reply.text)).id;
+  await linkCustomerToCampaignAccount(w.tenant, id, w.accA);
   const [event] = await eventsFor(w.tenant, id);
   expect(event?.version).toBe(CUSTOMER_EVENT_VERSION);
   await customerCreatedSubscription.handle({
@@ -233,12 +262,14 @@ it('enrolls a POST /customers outbox payload with step one due at creation plus 
   const created = await w.rows<{ at: number }>(sql`SELECT
     (extract(epoch FROM created_at) * 1000)::float8 AS at FROM customers WHERE id = ${id}::uuid`);
   const rows = await recipients(c);
-  expect(rows).toMatchObject([{ customer: id, step: 1, status: 'pending' }]);
+  expect(rows).toMatchObject([
+    { customer: id, step: 1, status: 'pending', channelAccountId: w.accA },
+  ]);
   // PostgreSQL retains microseconds; the enrollment Date/ISO write has millisecond precision.
   expect(rows[0]!.dueAt).toBe(Math.trunc(created[0]!.at) + HOUR);
 });
 
-it('enrolls a zalo customer created through the FakeChannel core ingest harness', async () => {
+it('leaves a provisional zalo customer created through FakeChannel unenrolled', async () => {
   const h = harness();
   try {
     const f = await h.fixture();
@@ -260,21 +291,25 @@ it('enrolls a zalo customer created through the FakeChannel core ingest harness'
       t.tenant,
       async (tx) =>
         (
-          await tx.execute<{ id: string }>(
-            sql`SELECT id::text AS id FROM customers WHERE source = 'zalo'`,
+          await tx.execute<{ id: string; provisional: boolean }>(
+            sql`SELECT id::text AS id, provisional FROM customers WHERE source = 'zalo'`,
           )
         ).rows,
     );
     expect(customers).toHaveLength(1);
+    expect(customers[0]!.provisional).toBe(true);
     const id = customers[0]!.id;
     const [event] = await eventsFor(t.tenant, id);
     expect(event?.payload).toEqual({ customerId: id, source: 'zalo' });
-    await customerCreatedSubscription.handle({
+    const delivery = {
       tenantId: t.tenant,
       eventId: event!.id,
       data: customerCreatedEventSchema.parse(event!.payload),
-    });
-    expect(await enrollments(c, t.tenant)).toMatchObject([{ customer: id }]);
+    };
+    await customerCreatedSubscription.handle(delivery);
+    await customerCreatedSubscription.handle(delivery);
+    expect(await enrollments(c, t.tenant)).toEqual([]);
+    expect(await recipients(c, t.tenant)).toEqual([]);
   } finally {
     await h.stop();
     await h.cleanup();
@@ -285,12 +320,81 @@ it.each(['event', 'drip'] as const)(
   'deduplicates repeated and concurrent handler/tick deliveries for %s',
   async (kind) => {
     const c = await campaign({ kind });
-    const id = await customer();
+    const id = await customer({ source: 'zalo' });
     await Promise.all([deliver(id), deliver(id), runTick(c)]);
     await deliver(id);
     await runTick(c);
     expect(await enrollments(c)).toMatchObject([{ customer: id }]);
     expect(await recipients(c)).toHaveLength(1);
+  },
+);
+
+it('waits for a campaign-account conversation and recovers it on a later tick', async () => {
+  const c = await campaign();
+  const id = await customer({ accountId: null });
+  await deliver(id);
+  await runTick(c);
+  expect(await withTenant(w.tenant, (tx) => enrollNewCustomer(tx, c, id, NOW))).toBe('gone');
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+  await linkCustomerToCampaignAccount(w.tenant, id, w.accA);
+  await runTick(c);
+  await deliver(id);
+  expect(await enrollments(c)).toMatchObject([{ customer: id }]);
+  expect(await recipients(c)).toHaveLength(1);
+});
+
+it('rejects a conversation only on an account outside the campaign set', async () => {
+  const c = await campaign();
+  const id = await customer({ source: 'zalo', accountId: w.accB });
+  await deliver(id);
+  await runTick(c);
+  expect(await withTenant(w.tenant, (tx) => enrollNewCustomer(tx, c, id, NOW))).toBe('gone');
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+});
+
+it('rejects a conversation only on a secondary campaign account from another branch', async () => {
+  const c = await campaign({ channelAccountIds: [w.accA, w.accB] });
+  const id = await customer({ source: 'zalo', accountId: w.accB });
+  await deliver(id);
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+  await deliver(id);
+  expect(await withTenant(w.tenant, (tx) => enrollNewCustomer(tx, c, id, NOW))).toBe('gone');
+  expect(await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW))).toEqual([]);
+  await runTick(c);
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+});
+
+it('selects and enrolls a customer once with conversations on two campaign accounts', async () => {
+  const c = await campaign({ channelAccountIds: [w.accA, w.accB] });
+  const id = await customer({ source: 'zalo' });
+  await linkCustomerToCampaignAccount(w.tenant, id, w.accB);
+  expect(
+    (await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW))).map((row) => row.id),
+  ).toEqual([id]);
+  await deliver(id);
+  await deliver(id);
+  await runTick(c);
+  expect(await enrollments(c)).toMatchObject([{ customer: id }]);
+  expect(await recipients(c)).toMatchObject([{ customer: id, channelAccountId: w.accA }]);
+});
+
+it.each(['event', 'drip'] as const)(
+  'rejects a provisional zalo customer through consumer, enrollment and sweep for %s',
+  async (kind) => {
+    const c = await campaign({ kind });
+    const id = await customer({ source: 'zalo', provisional: true });
+    await deliver(id);
+    expect(await enrollments(c)).toEqual([]);
+    expect(await recipients(c)).toEqual([]);
+    expect(await withTenant(w.tenant, (tx) => enrollNewCustomer(tx, c, id, NOW))).toBe('gone');
+    expect(await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW))).toEqual([]);
+    await runTick(c);
+    expect(await enrollments(c)).toEqual([]);
+    expect(await recipients(c)).toEqual([]);
   },
 );
 
@@ -366,12 +470,36 @@ it('excludes customers from a real import job from events and the tick scan', as
       ).rows,
   );
   expect(imported).toMatchObject([{ source: 'import' }]);
+  await linkCustomerToCampaignAccount(tenant, imported[0]!.id, account);
   expect(await eventsFor(tenant, imported[0]!.id)).toEqual([]);
   expect(await enrollments(c, tenant)).toEqual([]);
   await runTick(c, tenant);
   expect(await enrollments(c, tenant)).toEqual([]);
   expect(await recipients(c, tenant)).toEqual([]);
 }, 60_000);
+
+// S15-15e: friend-list customers emit customer.created with zalo_sync, never a new-customer source.
+it('does not enroll a zalo_sync customer from its event or the tick; a zalo customer still enrolls', async () => {
+  const c = await campaign();
+  const synced = await customer({ source: 'zalo_sync' });
+  await createCustomerCreatedSubscription().handle({
+    eventId: uuidv7(),
+    tenantId: w.tenant,
+    data: { customerId: synced, source: 'zalo_sync' },
+  });
+  expect(await enrollments(c)).toEqual([]);
+  await deliver(synced); // a forged manual event: the DB source still wins
+  await runTick(c);
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+  const zalo = await customer({ source: 'zalo' });
+  await createCustomerCreatedSubscription().handle({
+    eventId: uuidv7(),
+    tenantId: w.tenant,
+    data: { customerId: zalo, source: 'zalo' },
+  });
+  expect(await enrollments(c)).toMatchObject([{ customer: zalo }]);
+});
 
 it('uses the DB source when an import customer receives a forged manual event', async () => {
   const c = await campaign();
@@ -382,34 +510,37 @@ it('uses the DB source when an import customer receives a forged manual event', 
   expect(await recipients(c)).toEqual([]);
 });
 
-it.each(['before activation', 'during pause', 'other branch', 'outside window', 'future'] as const)(
-  'rejects customers created %s through the event and tick paths',
-  async (scenario) => {
-    const c = await campaign({
-      history: [
-        { status: 'running', at: scenario === 'outside window' ? NOW - 3 * DAY : NOW - 2 * HOUR },
-        { status: 'paused', at: NOW - 90 * 60_000 },
-        { status: 'running', at: NOW - 30 * 60_000 },
-      ],
-    });
-    const createdAt = {
-      'before activation': NOW - 2 * HOUR - 1,
-      'during pause': NOW - HOUR,
-      'other branch': NOW - 15 * 60_000,
-      'outside window': NOW - 26 * HOUR,
-      future: NOW + HOUR,
-    }[scenario];
-    const id = await customer({
-      branch: scenario === 'other branch' ? w.B : w.A,
-      createdAt,
-    });
-    // A future creation is only a tick-window check: real domain events cannot precede creation.
-    if (scenario !== 'future') await deliver(id);
-    await runTick(c);
-    expect(await enrollments(c)).toEqual([]);
-    expect(await recipients(c)).toEqual([]);
-  },
-);
+it.each([
+  'before activation',
+  'during pause',
+  'other account',
+  'outside window',
+  'future',
+] as const)('rejects customers created %s through the event and tick paths', async (scenario) => {
+  const c = await campaign({
+    history: [
+      { status: 'running', at: scenario === 'outside window' ? NOW - 3 * DAY : NOW - 2 * HOUR },
+      { status: 'paused', at: NOW - 90 * 60_000 },
+      { status: 'running', at: NOW - 30 * 60_000 },
+    ],
+  });
+  const createdAt = {
+    'before activation': NOW - 2 * HOUR - 1,
+    'during pause': NOW - HOUR,
+    'other account': NOW - 15 * 60_000,
+    'outside window': NOW - 26 * HOUR,
+    future: NOW + HOUR,
+  }[scenario];
+  const id = await customer({
+    accountId: scenario === 'other account' ? w.accB : w.accA,
+    createdAt,
+  });
+  // A future creation is only a tick-window check: real domain events cannot precede creation.
+  if (scenario !== 'future') await deliver(id);
+  await runTick(c);
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+});
 
 it('recovers a customer created while running before a pause and resume', async () => {
   const c = await campaign({
@@ -452,6 +583,26 @@ it('keeps one enrollment when a new profile is later merged into an enrolled kee
   await runTick(c);
   expect(await enrollments(c)).toMatchObject([{ customer: keeper }]);
   expect(await recipients(c)).toHaveLength(1);
+});
+
+it('enrolls only the eligible merge destination once after a merged-profile event', async () => {
+  const c = await campaign({ channelAccountIds: [w.accA, w.accB] });
+  const keeper = await customer({ source: 'zalo', accountId: w.accA });
+  const merged = await customer({ source: 'zalo', accountId: null });
+  await w.exec('UPDATE customers SET merged_into_id = $2, merged_at = now() WHERE id = $1', [
+    merged,
+    keeper,
+  ]);
+  await deliver(merged);
+  expect(await enrollments(c)).toEqual([]);
+  expect(
+    (await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW))).map((row) => row.id),
+  ).toEqual([keeper]);
+  await runTick(c);
+  await deliver(keeper);
+  await deliver(merged);
+  expect(await enrollments(c)).toMatchObject([{ customer: keeper }]);
+  expect(await recipients(c)).toMatchObject([{ customer: keeper }]);
 });
 
 it('does not cross tenant RLS for a tenant B event containing a tenant A customer id', async () => {
@@ -500,6 +651,37 @@ it('includes the full seven-day delay in the tick reconciliation window', async 
   expect(await recipients(c)).toMatchObject([{ customer: id, dueAt: NOW }]);
 });
 
+it.each([
+  { delta: -1, eligible: false },
+  { delta: 0, eligible: true },
+  { delta: 1, eligible: true },
+])(
+  'uses the inclusive now - delay - 24h sweep boundary at $delta ms',
+  async ({ delta, eligible }) => {
+    const c = await campaign({ history: [{ status: 'running', at: NOW - 3 * DAY }] });
+    const createdAt = NOW - HOUR - DAY + delta;
+    const id = await customer({ createdAt });
+    expect(
+      (await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW))).map((row) => row.id),
+    ).toEqual(eligible ? [id] : []);
+    await runTick(c, w.tenant, NOW);
+    expect((await enrollments(c)).map((row) => row.customer)).toEqual(eligible ? [id] : []);
+    expect(await recipients(c)).toEqual(
+      eligible
+        ? [
+            {
+              customer: id,
+              step: 1,
+              status: 'pending',
+              dueAt: createdAt + HOUR,
+              channelAccountId: w.accA,
+            },
+          ]
+        : [],
+    );
+  },
+);
+
 it('reconciles a lost event with the first drip step day delay in the lookback', async () => {
   const c = await campaign({
     kind: 'drip',
@@ -530,12 +712,7 @@ it.each(['before activation', 'during pause'] as const)(
             ],
     });
     const rejectedAt = interval === 'before activation' ? NOW - 3 * HOUR : NOW - HOUR;
-    await w.exec(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
-       SELECT id, $2, $3, 'manual', 'Ineligible customer', $4::timestamptz
-       FROM unnest($1::uuid[]) AS c(id)`,
-      [Array.from({ length: 1001 }, () => uuidv7()), w.tenant, w.A, iso(rejectedAt)],
-    );
+    await customersAt(1001, iso(rejectedAt));
     const id = await customer({ createdAt: NOW - 15 * 60_000 });
     const candidates = await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW));
     expect(candidates.map((candidate) => candidate.id)).toEqual([id]);
@@ -591,13 +768,28 @@ it('pages past 200 customers created during a pause to recover a newer missed ev
       { status: 'running', at: NOW - 30 * 60_000 },
     ],
   });
-  await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
-     SELECT id, $2, $3, 'manual', 'Paused customer', $4::timestamptz
-     FROM unnest($1::uuid[]) AS c(id)`,
-    [Array.from({ length: 201 }, () => uuidv7()), w.tenant, w.A, iso(NOW - HOUR)],
-  );
+  await customersAt(201, iso(NOW - HOUR));
   const id = await customer({ createdAt: NOW - 15 * 60_000 });
   await runTick(c);
   expect(await enrollments(c)).toMatchObject([{ customer: id }]);
 });
+
+it('keyset-pages and reconciles 205 customers sharing an exact microsecond creation time', async () => {
+  const c = await campaign();
+  const createdAt = iso(NOW - HOUR).replace(/\.\d{3}Z$/, '.123456Z');
+  const ids = await customersAt(205, createdAt);
+  const first = await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW));
+  expect(first).toHaveLength(200);
+  expect(first.every((row) => row.createdAt === createdAt)).toBe(true);
+  const second = await withTenant(w.tenant, (tx) =>
+    newCustomerCandidates(tx, c, NOW, 200, first.at(-1)),
+  );
+  expect(second).toHaveLength(5);
+  expect([...first, ...second].map((row) => row.id)).toEqual([...ids].sort());
+  expect(
+    await withTenant(w.tenant, (tx) => newCustomerCandidates(tx, c, NOW, 200, second.at(-1))),
+  ).toEqual([]);
+  await runTick(c, w.tenant, NOW);
+  expect((await enrollments(c)).map((row) => row.customer).sort()).toEqual([...ids].sort());
+  expect(await recipients(c)).toHaveLength(ids.length);
+}, 60_000);

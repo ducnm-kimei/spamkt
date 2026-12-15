@@ -309,17 +309,17 @@ async function target(
   const name = `Khach ${uuidv7()}`;
   secrets.push(name);
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customer}, ${w.tenant}, ${w.A}, 'manual', ${name})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customer}, ${w.tenant}, 'manual', ${name})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${customer}, 'user',
         ${`thr-${uuidv7()}`}, 'done', now() - interval '3 days', now() - interval '3 days')`);
     if (opts.optedOutChild) {
       const child = uuidv7();
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name,
           merged_into_id, merged_at)
-        VALUES (${child}, ${w.tenant}, ${w.A}, 'manual', 'Khach phu', ${customer}, now())`);
+        VALUES (${child}, ${w.tenant}, 'manual', 'Khach phu', ${customer}, now())`);
       await tx.execute(sql`INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by,
           changed_at)
         VALUES (${w.tenant}, ${child}, 'opted_out', 'staff', ${w.actors.owner.userId}, now())`);
@@ -556,8 +556,8 @@ it('a {link_dat_lich} recipient skipped because its thread moved leaves no campa
   });
   const other = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${other}, ${w.tenant}, ${w.A}, 'manual', 'Khach khac')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${other}, ${w.tenant}, 'manual', 'Khach khac')`);
     // The database only lets a thread move to the merge target of its customer.
     await tx.execute(sql`UPDATE customers SET merged_into_id = ${other}::uuid, merged_at = now()
       WHERE id = ${t.customer}::uuid`);
@@ -577,9 +577,9 @@ it('a kept profile whose merged profile already got this campaign is skipped, no
   const t = await target();
   const child = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name,
         merged_into_id, merged_at)
-      VALUES (${child}, ${w.tenant}, ${w.A}, 'manual', 'Khach phu', ${t.customer}, now())`);
+      VALUES (${child}, ${w.tenant}, 'manual', 'Khach phu', ${t.customer}, now())`);
     await tx.execute(sql`INSERT INTO campaign_recipients (id, tenant_id, campaign_id,
         channel_account_id, customer_id, conversation_id, status, message_id, message_sent_at,
         queued_at, decided_at)
@@ -876,7 +876,7 @@ it(
 async function claimedState(t: Target) {
   const id = await retryState(t);
   await w.exec(`UPDATE messages SET send_attempts = 1, send_error = 'unknown' WHERE id = $1`, [id]);
-  const held = await reserveSend(redis, w.accA, `${t.ext}:0`, 'bulk', CORE_SEND_LIMITS);
+  const held = await reserveSend(redis, w.accA, `${t.ext}:0`, CORE_SEND_LIMITS);
   expect(held.ok).toBe(true);
   return id;
 }
@@ -1069,8 +1069,8 @@ it('a merge that commits while the send waits on the customer lock skips merged,
   const t = await target();
   const kept = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${kept}, ${w.tenant}, ${w.A}, 'manual', 'Khach giu')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${kept}, ${w.tenant}, 'manual', 'Khach giu')`);
   });
   // The merge holds the customer row lock and moves the thread to the kept profile; the send starts
   // and blocks, then the merge commits.
@@ -1116,7 +1116,7 @@ it('at 21:00 VN the recipient goes back to pending, nothing is sent', async () =
   // Dropped by the recheck before the limiter: no gap is left for the account's staff sends.
   expect(await redis.get(rateKey(w.accA, 'next'))).toBeNull();
   expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
-  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, 'send', CORE_SEND_LIMITS);
+  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, CORE_SEND_LIMITS);
   expect(manual).toEqual({ ok: true });
 });
 
@@ -1176,7 +1176,7 @@ it('3 campaign sends in the hour delay the 4th with no command; a staff send sti
   expect(await recipient(t.recipientId)).toMatchObject({ status: 'queued', messageId: null });
   expect(await messagesOf(t.conversation)).toEqual([]);
   expect(await redis.zscore(rateKey(w.accA, 'all'), `${t.ext}:0`)).toBeNull();
-  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, 'send', CORE_SEND_LIMITS);
+  const manual = await reserveSend(redis, w.accA, `${uuidv7()}:0`, CORE_SEND_LIMITS);
   expect(manual).toEqual({ ok: true });
 });
 
@@ -1191,8 +1191,8 @@ it('a recipient of another tenant on a job of this tenant changes nothing', asyn
     const { account, branch } = rows[0]!;
     const customer = uuidv7();
     const conversation = uuidv7();
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customer}, ${w.otherTenant}, ${branch}, 'manual', 'Khach B')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customer}, ${w.otherTenant}, 'manual', 'Khach B')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversation}, ${w.otherTenant}, ${branch}, ${account}, ${customer}, 'user',
@@ -1221,8 +1221,8 @@ it(
     await w.exec(`UPDATE campaigns SET template = $2 WHERE id = $1`, [c.id, template]);
     const made = await w.exec(
       `WITH c AS (
-         INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-         SELECT gen_random_uuid(), $1, $2, 'manual', 'Bulk ' || g FROM generate_series(1, 200) g
+         INSERT INTO customers (id, tenant_id, source, full_name)
+         SELECT gen_random_uuid(), $1, 'manual', 'Bulk ' || g FROM generate_series(1, 200) g
          RETURNING id),
        v AS (
          INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
@@ -1325,8 +1325,8 @@ it('a final failed result auto-pauses the campaign at the threshold', async () =
     const customer = uuidv7();
     const conversation = uuidv7();
     await withTenant(w.tenant, async (tx) => {
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-        VALUES (${customer}, ${w.tenant}, ${w.A}, 'manual', 'Khach cu')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${customer}, ${w.tenant}, 'manual', 'Khach cu')`);
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
           customer_id, thread_type, thread_id, status, status_at, last_message_at)
         VALUES (${conversation}, ${w.tenant}, ${w.A}, ${w.accA}, ${customer}, 'user',

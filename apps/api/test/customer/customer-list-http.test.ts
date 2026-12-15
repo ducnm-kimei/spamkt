@@ -20,7 +20,7 @@ import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { CustomerService } from '../../src/modules/customer/customer.service.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
-import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { send } from '../support/http.js';
 import {
@@ -84,6 +84,15 @@ async function list(key: Key, query = ''): Promise<CustomerList> {
 }
 const ids = async (key: Key, query = '') => (await list(key, query)).items.map((r) => r.id).sort();
 const search = (q: string) => `q=${encodeURIComponent(q)}`;
+const service = uuidv7();
+/** S15-06b (ADR 0003 M6): branch membership through a cancelled appointment at `branchId`. */
+const appointmentsAt = (tx: Tx, branchId: string, customerIds: readonly string[]) =>
+  tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+      starts_at, ends_at, blocked_until, status, source, created_by)
+    SELECT gen_random_uuid(), ${ta}, c, ${branchId}, ${service}, now() + interval '1 day',
+      now() + interval '1 day 30 minutes', now() + interval '1 day 30 minutes', 'cancelled',
+      'staff', ${actors.owner.userId}
+      FROM unnest(${sql.param(customerIds)}::uuid[]) AS c`);
 
 beforeAll(async () => {
   [ta, tb] = [await createTestTenant(), await createTestTenant()];
@@ -118,21 +127,19 @@ beforeAll(async () => {
       {
         id: kB,
         tenantId: ta,
-        primaryBranchId: B,
         source: 'manual',
         fullName: 'Nguyễn Thị Hồng',
         displayName: 'Old name',
         tier: 'vip',
         stage: 'dormant',
       },
-      { id: kC, tenantId: ta, primaryBranchId: C, source: 'booking', fullName: 'Khach Co So C' },
-      { id: kSale, tenantId: ta, primaryBranchId: C, source: 'zalo', displayName: '0987654321' },
-      { id: kDisplay, tenantId: ta, primaryBranchId: B, source: 'zalo', displayName: 'Lan Anh' },
-      { id: kNumber, tenantId: ta, primaryBranchId: B, source: 'zalo', displayName: '0912345678' },
+      { id: kC, tenantId: ta, source: 'booking', fullName: 'Khach Co So C' },
+      { id: kSale, tenantId: ta, source: 'zalo', displayName: '0987654321' },
+      { id: kDisplay, tenantId: ta, source: 'zalo', displayName: 'Lan Anh' },
+      { id: kNumber, tenantId: ta, source: 'zalo', displayName: '0912345678' },
       {
         id: kMerged,
         tenantId: ta,
-        primaryBranchId: B,
         source: 'manual',
         fullName: 'Merged Unique',
       },
@@ -144,6 +151,13 @@ beforeAll(async () => {
       (${ta}, ${kSale}, ${actors.saleB.userId}, 'sale'),
       (${ta}, ${kB}, ${actors.saleB.userId}, 'technician'),
       (${ta}, ${kB}, ${actors.ktvB.userId}, 'technician')`);
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${service}, ${ta}, 'Treatment', 30, 0)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${ta}, ${B}, ${service}), (${ta}, ${C}, ${service})`);
+    // Appointments establish each customer's branch membership (ADR 0003 M6).
+    await appointmentsAt(tx, B, [kB, kDisplay, kNumber]);
+    await appointmentsAt(tx, C, [kC, kSale]);
     await tx.insert(customerTagDefs).values([
       { id: tag1, tenantId: ta, name: 'Alpha', color: 'rose' },
       { id: tag2, tenantId: ta, name: 'Beta', color: 'sky' },
@@ -165,7 +179,6 @@ beforeAll(async () => {
     await tx.insert(customers).values({
       id: kForeign,
       tenantId: tb,
-      primaryBranchId: F,
       source: 'manual',
       fullName: 'Foreign',
     });
@@ -206,16 +219,18 @@ afterAll(async () => {
 });
 
 describe('GET /customers', () => {
-  it('four permission cases: all, primary branch, any assignment, doctor and tenant isolation', async () => {
+  it('four permission cases: all, branch membership, any assignment, doctor and tenant isolation', async () => {
     expect(await ids('owner')).toEqual([...liveIds].sort());
-    expect(await ids('mgrB')).toEqual([kB, kDisplay, kNumber].sort());
+    // S15-06a (ADR 0003 M6): Quản lý holds customer.view at all, so every customer of the tenant.
+    expect(await ids('mgrB')).toEqual([...liveIds].sort());
     expect(await ids('saleB')).toEqual([kB, kSale].sort());
     expect(await ids('doctor')).toEqual([...liveIds].sort());
     expect(await ids('ktvB')).toEqual([kB]);
     const denied = await call('custom');
     expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
     expect(denied.text).not.toContain('Hồng');
-    expect(await ids('mgrB', `branchIds=${C}`)).toEqual([]);
+    expect(await ids('mgrB', `branchIds=${C}`)).toEqual([kC, kSale].sort());
+    expect(await ids('mgrB')).not.toContain(kForeign);
     expect(await ids('saleB', `branchIds=${B}`)).toEqual([kB]);
     expect(await ids('ownerT2')).toEqual([kForeign]);
     expect(await ids('owner')).not.toContain(kForeign);
@@ -310,9 +325,14 @@ describe('GET /customers', () => {
       ]);
       for (const [i, id] of fixtureIds.entries())
         await client.query(
-          "INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at) VALUES ($1, $2, $3, 'manual', '2026-11-01T00:00:00Z'::timestamptz + $4 * interval '1 microsecond')",
-          [id, ta, pageBranch, i],
+          "INSERT INTO customers (id, tenant_id, source, created_at) VALUES ($1, $2, 'manual', '2026-11-01T00:00:00Z'::timestamptz + $3 * interval '1 microsecond')",
+          [id, ta, i],
         );
+    });
+    await withTenant(ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+        VALUES (${ta}, ${pageBranch}, ${service})`);
+      await appointmentsAt(tx, pageBranch, fixtureIds);
     });
     const first = await list('owner', `branchIds=${pageBranch}`);
     expect(first.items).toHaveLength(30);
@@ -362,5 +382,12 @@ describe('GET /customers', () => {
     await expect(
       server.app.get(CustomerService).list({ tenantId: ta, userId: uuidv7() }, undefined, {}),
     ).rejects.toMatchObject({ code: 'AUTH_UNAUTHENTICATED' });
+  });
+  it('lists customer profiles and preserves assigned access (S15-07a)', async () => {
+    const page = await list('owner');
+    // Scoped to this file's fixture: the pagination test above leaves 35 more customers in the tenant.
+    const mine = page.items.filter((r) => liveIds.includes(r.id));
+    expect(mine.map((r) => r.id).sort()).toEqual([...liveIds].sort());
+    expect(await ids('saleB')).toEqual([kB, kSale].sort());
   });
 });

@@ -6,6 +6,9 @@
 // conversation.phone_viewed when an unmasked name with a phone is shown), an empty `text` when the
 // result is blank or too long (the composer never gets the raw template), and the name and the
 // reply text never in the API log, an audit row or an outbox payload.
+// S15-04c (M12): the replies follow the Zalo account's branch list (whole spa + each listed branch
+// the sender covers: chat.send ∪ queue reach, or a role there with an assigned/own send), with
+// the branch name.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
 import {
@@ -43,6 +46,7 @@ let tb: string;
 let B: string;
 let C: string;
 let accB: string;
+let systemRoles: Awaited<ReturnType<typeof seedSystemRoles>>;
 type Key =
   'owner' | 'mgrB' | 'saleB1' | 'saleB2' | 'saleBQueue' | 'noQueue' | 'saleC' | 'ktvB' | 'ownerT2';
 let u: Record<Key, SignedIn>;
@@ -76,9 +80,9 @@ async function conversation(
   const [id, customerId] = [uuidv7(), uuidv7()];
   await withTenant(tenantId, async (tx) => {
     if (opts.group !== true) {
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source,
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source,
           display_name)
-        VALUES (${customerId}, ${tenantId}, ${branchId}, 'zalo', ${opts.name ?? null})`);
+        VALUES (${customerId}, ${tenantId}, 'zalo', ${opts.name ?? null})`);
     }
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at,
@@ -170,6 +174,7 @@ beforeAll(async () => {
   const T2 = await branch(tb, 'CQR T2');
   await withTenant(ta, async (tx) => {
     const ids = await seedSystemRoles(tx, ta);
+    systemRoles = ids;
     const custom = async (name: string, grants: [string, 'branch' | 'assigned'][]) => {
       const id = uuidv7();
       await tx.insert(roles).values({ id, tenantId: ta, name: `${name} ${id}` });
@@ -283,6 +288,7 @@ describe('GET /conversations/:id/quick-replies', () => {
     expect(items[0]).toEqual({
       id: t.spaHi,
       branchId: null,
+      branchName: null,
       title: 'A chao',
       text: 'Chào Chị Lan',
       missing: [],
@@ -363,5 +369,66 @@ describe('GET /conversations/:id/quick-replies', () => {
     const items = await itemsOf(conv.id, u.owner);
     expect(items.map((i) => i.id)).toEqual([t.spaPlain, t.inB]);
     expect(await phoneViews(conv.id)).toHaveLength(1);
+  });
+});
+
+describe('S15-04c account list', () => {
+  // Runs after the block above: t.spaHi is gone, so the whole spa is t.spaPlain only; B holds
+  // t.inB, C holds t.inC. The A account's list is {A, B}.
+  let A: string;
+  let accA: string;
+  let rA: string;
+  let saleA: SignedIn;
+  let mgrC: SignedIn;
+  const ids = (items: ConversationQuickReply[]) => items.map((i) => i.id);
+  beforeAll(async () => {
+    A = await branch(ta, 'CQR A');
+    saleA = await signedIn(ta, `Nhan Vien saleA ${uuidv7()}`);
+    mgrC = await signedIn(ta, `Nhan Vien mgrC ${uuidv7()}`);
+    await withTenant(ta, (tx) =>
+      tx.insert(userBranchRoles).values([
+        { tenantId: ta, userId: saleA.userId, roleId: systemRoles.sale, branchId: A },
+        { tenantId: ta, userId: mgrC.userId, roleId: systemRoles.manager, branchId: C },
+      ]),
+    );
+    accA = await account(ta, A, u.owner.userId);
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO channel_account_branches (tenant_id, channel_account_id, branch_id)
+        VALUES (${ta}, ${accA}, ${B})`),
+    );
+    rA = await reply(A, 'Z cua A', 'Của A');
+  }, 60_000);
+
+  it('each sender gets the whole spa + the listed branches they cover; a link removal applies', async () => {
+    const saleB = await conversation(ta, A, accA, { sale: u.saleB1.userId, name: 'Chị Mai' });
+    const saleAConv = await conversation(ta, A, accA, { sale: saleA.userId, name: 'Chị Đào' });
+    const queue = await conversation(ta, A, accA, { name: 'Chị Cúc' });
+
+    // 1. Owner (all): whole spa, then A and B by branch name, with the names; never C.
+    const all = await itemsOf(saleB.id, u.owner);
+    expect(ids(all)).toEqual([t.spaPlain, rA, t.inB]);
+    expect(all.map((i) => i.branchName)).toEqual([null, 'CQR A', 'CQR B']);
+    expect(ids(all)).not.toContain(t.inC);
+    // 2. Manager of B (chat.send branch B).
+    expect(ids(await itemsOf(saleB.id, u.mgrB))).toEqual([t.spaPlain, t.inB]);
+    // 3. Sale of B, assigned (a role at B).
+    expect(ids(await itemsOf(saleB.id, u.saleB1))).toEqual([t.spaPlain, t.inB]);
+    // 4. Sale of A, assigned (a role at A).
+    expect(ids(await itemsOf(saleAConv.id, saleA))).toEqual([t.spaPlain, rA]);
+    // 5. Sale of B from the queue (no sale yet, chat.queue branch B).
+    expect(ids(await itemsOf(queue.id, u.saleBQueue))).toEqual([t.spaPlain, t.inB]);
+    // 8. Manager of C: the conversation is out of scope.
+    // 9. Another tenant's conversation. 10. No chat.send.
+    sameMisses([await get(saleB.id, mgrC), await get(foreignConv, u.owner)]);
+    expect(codeOf(await get(saleB.id, u.ktvB))).toBe('403 PERMISSION_DENIED');
+
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`DELETE FROM channel_account_branches
+        WHERE channel_account_id = ${accA} AND branch_id = ${B}`),
+    );
+    // 6. Manager of B once B left the list: 404.
+    sameMisses([await get(saleB.id, u.mgrB), await get(uuidv7(), u.owner)]);
+    // 7. The assigned sale of B still reaches it (assigned, M4) but B is no longer listed.
+    expect(ids(await itemsOf(saleB.id, u.saleB1))).toEqual([t.spaPlain]);
   });
 });

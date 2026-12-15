@@ -161,7 +161,7 @@ BEGIN
  INSERT INTO branches(id,tenant_id,name) VALUES(bb,b,'B');
  INSERT INTO users(id,tenant_id,full_name,email) VALUES(ub,b,'B','b@spa.vn');
  INSERT INTO channel_accounts(id,tenant_id,branch_id,kind) VALUES(cb,b,bb,'zalo_personal');
- INSERT INTO customers(id,tenant_id,primary_branch_id,source) VALUES(cub,b,bb,'zalo');
+ INSERT INTO customers(id,tenant_id,source) VALUES(cub,b,'zalo');
  INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES(cvb,b,cb,bb,'user','b',cub,ts,ts);
  PERFORM set_config('app.tenant_id',a::text,true);
@@ -169,7 +169,7 @@ BEGIN
  INSERT INTO branches(id,tenant_id,name) VALUES(ba,a,'A');
  INSERT INTO users(id,tenant_id,full_name,email) VALUES(ua,a,'A','a@spa.vn');
  INSERT INTO channel_accounts(id,tenant_id,branch_id,kind) VALUES(ca,a,ba,'zalo_personal'),(ca2,a,ba,'zalo_personal');
- INSERT INTO customers(id,tenant_id,primary_branch_id,source) VALUES(cu,a,ba,'zalo');
+ INSERT INTO customers(id,tenant_id,source) VALUES(cu,a,'zalo');
  INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES(cv,a,ca,ba,'user','a',cu,ts,ts),(cv2,a,ca,ba,'user','a2',cu,ts,ts),(cv3,a,ca2,ba,'user','account2',cu,ts,ts);
  -- S4-10a: system sends have correlation, no user, and the send text bound.

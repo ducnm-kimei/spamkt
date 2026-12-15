@@ -72,7 +72,7 @@ BEGIN
  INSERT INTO branches(id,tenant_id,name) VALUES(bb,b,'Attachments b');
  INSERT INTO users(id,tenant_id,full_name,email) VALUES(ub,b,'Staff b','attachments-b@spa.vn');
  INSERT INTO channel_accounts(id,tenant_id,branch_id,kind) VALUES(cb,b,bb,'zalo_personal');
- INSERT INTO customers(id,tenant_id,primary_branch_id,source) VALUES(cub,b,bb,'zalo');
+ INSERT INTO customers(id,tenant_id,source) VALUES(cub,b,'zalo');
  INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES(cvb,b,cb,bb,'user','b',cub,ts,ts);
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)
@@ -82,7 +82,7 @@ BEGIN
  INSERT INTO branches(id,tenant_id,name) VALUES(ba,a,'Attachments a');
  INSERT INTO users(id,tenant_id,full_name,email) VALUES(ua,a,'Staff a','attachments-a@spa.vn');
  INSERT INTO channel_accounts(id,tenant_id,branch_id,kind) VALUES(ca,a,ba,'zalo_personal');
- INSERT INTO customers(id,tenant_id,primary_branch_id,source) VALUES(cu,a,ba,'zalo');
+ INSERT INTO customers(id,tenant_id,source) VALUES(cu,a,'zalo');
  INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES(cv,a,ca,ba,'user','a',cu,ts,ts);
  INSERT INTO messages(id,tenant_id,sent_at,conversation_id,channel_account_id,direction,origin,msg_type,content_kind,zalo_msg_id,received_at)

@@ -107,8 +107,8 @@ beforeAll(async () => {
     WHERE id = ${notes.deleted}::uuid`);
   paged = uuidv7();
   await withTenant(w.ta, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${paged}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Khach phan trang')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${paged}::uuid, ${w.ta}::uuid, 'manual', 'Khach phan trang')`);
     // One transaction: every note has the same now().
     for (let n = 0; n < 35; n += 1) {
       const id = uuidv7();
@@ -130,6 +130,7 @@ describe('GET /customers/:id/timeline access', () => {
     ['owner', 'kB'],
     ['owner', 'kSale'],
     ['mgrB', 'kB'],
+    ['mgrB', 'kSale'], // S15-06a: Quản lý holds customer.view at all
     ['saleB', 'kSale'],
     ['ktvB', 'kB'],
     ['doctor', 'kB'],
@@ -147,7 +148,7 @@ describe('GET /customers/:id/timeline access', () => {
 
   it('the same 404 out of scope, for another tenant and for a malformed id', async () => {
     const replies = [
-      await get('mgrB', w.k.kC),
+      await get('editB', w.k.kC),
       await get('saleB', w.k.kB),
       await get('owner', w.k.kForeign),
       await get('owner', 'not-a-uuid'),
@@ -273,7 +274,7 @@ describe('GET /customers/:id/timeline profile sources (S3-13b)', () => {
     return reply;
   }
   async function newCustomer() {
-    const body = { fullName: `Khach ${uuidv7().slice(-6)}`, primaryBranchId: w.B };
+    const body = { fullName: `Khach ${uuidv7().slice(-6)}` };
     return customerDetailSchema.parse(
       json((await call('owner', 'POST', '/customers', 201, body)).text),
     ).id;
@@ -359,8 +360,8 @@ describe('GET /customers/:id/timeline profile sources (S3-13b)', () => {
     // Two kinds at one instant: one transaction, one now().
     ids.kT = uuidv7();
     await withTenant(w.ta, async (tx) => {
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-        VALUES (${ids.kT}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Khach trung gio')`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${ids.kT}::uuid, ${w.ta}::uuid, 'manual', 'Khach trung gio')`);
       for (let n = 0; n < 2; n += 1) {
         const note = uuidv7();
         const event = uuidv7();
@@ -578,8 +579,7 @@ describe('GET /customers/:id/timeline chat sources (S3-13c)', () => {
       ${f.into?.[0] ?? null}::uuid, ${f.into?.[1] ?? null}::timestamptz
     FROM conversations c WHERE c.id = ${conversationId}::uuid`;
   const customerIn = (id: string, name: string) => sql`INSERT INTO customers (id, tenant_id,
-      primary_branch_id, source, full_name) VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid,
-      'manual', ${name})`;
+      source, full_name) VALUES (${id}::uuid, ${w.ta}::uuid, 'manual', ${name})`;
   const conversationOf = (id: string, customerId: string) => sql`INSERT INTO conversations (id,
       tenant_id, branch_id, channel_account_id, customer_id, thread_type, thread_id, status,
       status_at, last_message_at) VALUES (${id}::uuid, ${w.ta}::uuid, ${w.B}::uuid,
@@ -950,8 +950,8 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
     // The database refuses clinical rows for an already merged customer (S3-12a), so the merged
     // profile's note is written first and that profile (branch B) is then merged into kB.
     const mergedLater = uuidv7();
-    await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${mergedLater}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'manual', 'Gop sau')`);
+    await inTenant(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${mergedLater}::uuid, ${w.ta}::uuid, 'manual', 'Gop sau')`);
     await grant(mergedLater);
     await inTenant(clinicalNote(ids.noteMerged, mergedLater, 'session_note'));
     await inTenant(sql`UPDATE customers SET merged_into_id = ${w.k.kB}::uuid, merged_at = now()
@@ -1021,13 +1021,26 @@ describe('GET /customers/:id/timeline clinical source (S3-13d)', () => {
     expect(noteIds(items)).toContain(notes.kB);
   });
 
-  it('customer.view all with customer.clinical.view of branch C sees no clinical item of kB (branch B)', async () => {
+  it('customer.view all with customer.clinical.view of branch C sees no clinical item of kSale (primary C, no C membership)', async () => {
+    // S15-06b (ADR 0003 M6): kSale has no appointment and no 1-1 thread, so it belongs to no
+    // branch whatever its primary branch.
     const { items, text } = await everything((query) =>
-      asCustom(`/customers/${w.k.kB}/timeline${query}`),
+      asCustom(`/customers/${w.k.kSale}/timeline${query}`),
     );
     expect(clinicalOf(items)).toEqual([]);
-    expect(noteIds(items)).toContain(notes.kB);
+    expect(noteIds(items)).toContain(notes.kSale);
     for (const id of Object.values(ids)) expect(text).not.toContain(id);
+  });
+
+  it('customer.clinical.view of branch C reaches kB (primary B) through its 1-1 thread on C’s account (M6)', async () => {
+    const { items } = await everything((query) =>
+      asCustom(`/customers/${w.k.kB}/timeline${query}`),
+    );
+    expect(
+      clinicalOf(items)
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual([ids.noteB, ids.photoB, ids.profileB, ids.noteMerged].sort());
   });
 
   it('no consent needed: consent recorded then withdrawn, owner sees the title', async () => {

@@ -87,10 +87,10 @@ const clinicalRows = async () =>
       + (SELECT count(*) FROM customer_clinical_profiles) AS n`)
   )[0]!.n;
 
-async function freshCustomer(branchId = w.B) {
+async function freshCustomer() {
   const id = uuidv7();
-  await inTenant(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-    VALUES (${id}::uuid, ${w.ta}::uuid, ${branchId}::uuid, 'manual', 'Khach ghi da lieu')`);
+  await inTenant(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+    VALUES (${id}::uuid, ${w.ta}::uuid, 'manual', 'Khach ghi da lieu')`);
   return id;
 }
 const consent = (customerId: string, status: 'granted' | 'withdrawn') =>
@@ -209,8 +209,8 @@ describe('POST /customers/:id/clinical/notes access', () => {
       await addNote('ownerT2', w.k.kB, noteBody()),
       await addNote('owner', w.k.kMerged, noteBody()),
       await addNote('owner', 'not-a-uuid', noteBody()),
+      // S15-06a: mgrB holds customer.clinical.note at all, so branch C is covered for it.
       await addNote('ktvB', w.k.kB, noteBody({ branchId: w.C })),
-      await addNote('mgrB', w.k.kB, noteBody({ branchId: w.C })),
       await addNote('owner', w.k.kB, noteBody({ branchId: uuidv7() })),
     ];
     for (const reply of misses) expect(codeOf(reply)).toBe('404 NOT_FOUND');

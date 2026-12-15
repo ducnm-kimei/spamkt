@@ -136,9 +136,9 @@ it('returns byte-identical 404 problems for every unusable token on both routes'
   await asOwnerTenant(f.tenant, (c) =>
     c.query(
       `INSERT INTO customers
-    (id,tenant_id,primary_branch_id,source,merged_into_id,merged_at)
-    VALUES ($1,$2,$3,'manual',$4,now())`,
-      [merged, f.tenant, f.branch, f.customer],
+    (id,tenant_id,source,merged_into_id,merged_at)
+    VALUES ($1,$2,'manual',$3,now())`,
+      [merged, f.tenant, f.customer],
     ),
   );
   const tokens = [

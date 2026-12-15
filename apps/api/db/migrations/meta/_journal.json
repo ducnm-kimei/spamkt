@@ -645,6 +645,76 @@
       "when": 1794240000012,
       "tag": "0091_s16_booking_defaults_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1794240000013,
+      "tag": "0092_s15_channel_account_branches",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1794240000014,
+      "tag": "0093_s15_channel_connect_manager",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1794240000015,
+      "tag": "0094_s15_booking_link_conversation_fk",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1794240000016,
+      "tag": "0095_s15_customer_scope_manager",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1794240000017,
+      "tag": "0096_s15_zalo_profile_lookups",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1794240000018,
+      "tag": "0097_s15_campaign_channel_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1794240000019,
+      "tag": "0098_s15_customer_global_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1794240000020,
+      "tag": "0099_s15_channel_contacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1794240000021,
+      "tag": "0100_s15_customers_drop_primary_branch",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1794240000022,
+      "tag": "0101_s15_customers_source_promote",
+      "breakpoints": true
     }
   ]
 }

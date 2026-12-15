@@ -4,6 +4,7 @@ import type { ZodType } from 'zod';
 import * as shared from './index.ts';
 
 const ID = '0190a000-0000-7000-8000-00000000000a';
+const ID2 = '0190a000-0000-7000-8000-00000000000b';
 const DAY = 86_400_000;
 const ACTIVATION = Date.parse('2030-01-01T02:00:00Z');
 const clock = { activationAt: ACTIVATION, startsAt: ACTIVATION };
@@ -531,12 +532,14 @@ describe('eligibility preview contract', () => {
     segmentId: ID,
   };
 
-  it.each([reactivation, { ...reactivation, segmentId: ID }, entry])(
-    'accepts supported preview shape %j',
-    (body) => {
-      expect(contract('campaignEligibilityPreviewBodySchema').safeParse(body).success).toBe(true);
-    },
-  );
+  it.each([
+    reactivation,
+    { ...reactivation, segmentId: ID },
+    entry,
+    { ...entry, channelAccountId: undefined, channelAccountIds: [ID, ID2] },
+  ])('accepts supported preview shape %j', (body) => {
+    expect(contract('campaignEligibilityPreviewBodySchema').safeParse(body).success).toBe(true);
+  });
 
   it('validates read-only previews without changing producer availability', () => {
     const enabled = [...shared.ENABLED_CONTINUOUS_TRIGGERS];
@@ -556,6 +559,9 @@ describe('eligibility preview contract', () => {
     [null, 'BAD_REQUEST'],
     [{ ...reactivation, branchId: 'invalid' }, 'BAD_REQUEST'],
     [{ ...reactivation, channelAccountId: undefined }, 'BAD_REQUEST'],
+    [{ ...reactivation, channelAccountIds: [ID] }, 'BAD_REQUEST'],
+    [{ ...reactivation, channelAccountId: undefined, channelAccountIds: [] }, 'BAD_REQUEST'],
+    [{ ...reactivation, channelAccountId: undefined, channelAccountIds: [ID, ID] }, 'BAD_REQUEST'],
     [{ ...reactivation, kind: 'event', trigger: { type: 'birthday' } }, 'TRIGGER_INVALID'],
     [{ ...entry, trigger: appointment }, 'TRIGGER_INVALID'],
     [{ ...entry, trigger: { type: 'new_customer', delayMinutes: 60 } }, 'TRIGGER_INVALID'],
@@ -584,6 +590,7 @@ describe('eligibility preview contract', () => {
     { ...reactivation, trigger: { type: 'reactivation', inactiveDays: 29 } },
     { ...reactivation, branchId: undefined },
     { ...reactivation, channelAccountId: undefined },
+    { ...reactivation, channelAccountIds: [ID] },
   ])('rejects invalid preview shape %j', (body) => {
     expect(contract('campaignEligibilityPreviewBodySchema').safeParse(body).success).toBe(false);
   });
@@ -866,5 +873,37 @@ describe('enrollment query and public DTO', () => {
     ]) {
       expect(schema.safeParse({ ...dto, ...extra }).success).toBe(false);
     }
+  });
+});
+
+// S15-08b (ADR 0003 M11): the continuous create body takes one account or an ordered set of 1-20.
+describe('continuous create account set', () => {
+  const B = '0190a000-0000-7000-8000-0000000000bb';
+  const schema = () => contract('campaignContinuousCreateSchema');
+  const noAccount = Object.fromEntries(
+    Object.entries(create()).filter(([key]) => key !== 'channelAccountId'),
+  );
+  const many = (n: number) =>
+    Array.from({ length: n }, (_, i) => `0190a000-0000-7000-8000-${String(i).padStart(12, '0')}`);
+
+  it('accepts the old single account and a set', () => {
+    expect(schema().safeParse(create()).success).toBe(true);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: [ID, B] }).success).toBe(true);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: many(20) }).success).toBe(true);
+  });
+  it('rejects both, neither, empty, 21 ids and case-insensitive duplicates', () => {
+    expect(schema().safeParse({ ...create(), channelAccountIds: [ID] }).success).toBe(false);
+    expect(schema().safeParse(noAccount).success).toBe(false);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: [] }).success).toBe(false);
+    expect(schema().safeParse({ ...noAccount, channelAccountIds: many(21) }).success).toBe(false);
+    expect(
+      schema().safeParse({ ...noAccount, channelAccountIds: [B, B.toUpperCase()] }).success,
+    ).toBe(false);
+  });
+  it('keeps the account set out of the patch body (immutable)', () => {
+    expect(
+      contract('campaignContinuousPatchSchema').safeParse({ version: 1, channelAccountIds: [ID] })
+        .success,
+    ).toBe(false);
   });
 });

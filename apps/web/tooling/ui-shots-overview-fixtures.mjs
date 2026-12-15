@@ -155,9 +155,17 @@ function responseReport(url) {
     timeZone: 'Asia/Ho_Chi_Minh',
     slaMinutes: 15,
     totals: response(40, 34, 28, 2, 240, 780),
-    byBranch: [
-      { ...branches[0], ...response(24, 21, 18, 1, 210, 700) },
-      { ...branches[1], ...response(16, 13, 10, 1, 300, 900) },
+    byChannelAccount: [
+      {
+        channelAccountId: id('a301'),
+        channelAccountName: 'Zalo Q1 mẫu',
+        ...response(24, 21, 18, 1, 210, 700),
+      },
+      {
+        channelAccountId: id('a302'),
+        channelAccountName: 'Zalo Q3 mẫu',
+        ...response(16, 13, 10, 1, 300, 900),
+      },
     ],
     byResponder: [
       {

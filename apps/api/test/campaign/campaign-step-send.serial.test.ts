@@ -21,7 +21,7 @@ import { Queue } from 'bullmq';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { findLinkByDigest } from '../../src/modules/booking/public/public-booking.repository.js';
 import { accountOfTenant } from '../../src/modules/channel/channel-account.repository.js';
@@ -45,7 +45,6 @@ import {
   relayBatch,
   withTenant,
 } from '../../src/platform/db/index.js';
-import { relayJobId } from '../../src/platform/outbox/relay.js';
 import { enqueue, type JobRunner, verifyAccount } from '../../src/platform/queue/index.js';
 import {
   createWorker,
@@ -107,24 +106,52 @@ async function drain(): Promise<void> {
     if (claimed === 0) return;
   }
 }
-async function stopWorker(): Promise<void> {
+// A test that outlives its timeout keeps running; `epoch` ends its worker starts at the next
+// afterEach so it cannot start a worker (and send commands) inside a later test.
+let epoch = 0;
+let closing: Promise<void> = Promise.resolve();
+function stopWorker(): Promise<void> {
   const current = app;
   app = undefined;
-  if (!current) return;
-  await current.close();
-  openDatabase();
-  openOutboxRelay();
+  // Chain on the close in flight: a second caller waits for the teardown instead of racing it.
+  closing = closing
+    .catch(() => undefined)
+    .then(async () => {
+      if (!current) return;
+      await current.close();
+      openDatabase();
+      openOutboxRelay();
+    });
+  return closing;
 }
 async function startSendWorker() {
+  const mine = epoch;
   await stopWorker();
-  app = await createWorker(config, createLogger('debug', destination), {
+  const created = await createWorker(config, createLogger('debug', destination), {
     ingest: false,
     registrations: [],
     send: { limits: {}, timing: TIMING },
     relay: { idleMs: 50, backoffMs: [50, 200] },
     destination,
   });
-  await startWorker(app);
+  if (mine !== epoch) {
+    // Stale: close only this worker (never `app`, which a later test may own).
+    closing = closing
+      .catch(() => undefined)
+      .then(async () => {
+        await created.close();
+        openDatabase();
+        openOutboxRelay();
+      });
+    await closing;
+    throw new Error('the test ended before its worker started');
+  }
+  app = created;
+  await startWorker(created);
+  if (mine !== epoch) {
+    await stopWorker();
+    throw new Error('the test ended while its worker started');
+  }
 }
 
 beforeAll(async () => {
@@ -148,6 +175,7 @@ beforeEach(async () => {
   await redis.del(...limiterKeys(w.accA));
 });
 afterEach(async () => {
+  epoch += 1;
   await stopWorker();
   for (const gateway of gateways.splice(0)) await gateway.stop();
   await redis.del(...limiterKeys(w.accA), zaloSendCommandKey(w.accA));
@@ -337,8 +365,8 @@ async function target(options: FixtureOptions = {}): Promise<Fixture> {
   if (options.endsAt === null)
     await w.exec('UPDATE campaigns SET ends_at = NULL WHERE id = $1', [campaignId]);
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.tenant}, ${w.A}, 'manual', ${customerName})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.tenant}, 'manual', ${customerName})`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
@@ -411,8 +439,8 @@ it('keeps the broadcast UUID key unchanged', async () => {
   const recipientId = uuidv7();
   secrets.push('Broadcast canary');
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.tenant}, ${w.A}, 'manual', 'Broadcast canary')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.tenant}, 'manual', 'Broadcast canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
@@ -481,8 +509,8 @@ it('broadcast completed retains campaign_completed', async () => {
   const conversationId = uuidv7();
   const recipientId = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.tenant}, ${w.A}, 'manual', 'Broadcast complete canary')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.tenant}, 'manual', 'Broadcast complete canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.tenant}, ${w.A}, ${w.accA}, ${customerId}, 'user',
@@ -673,9 +701,9 @@ it('skips a kept profile step already sent in a merged lineage and sends its lat
   });
   const child = uuidv7();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name,
         merged_into_id, merged_at)
-      VALUES (${child}, ${w.tenant}, ${w.A}, 'manual', 'Prior child', ${first.customerId}, now())`);
+      VALUES (${child}, ${w.tenant}, 'manual', 'Prior child', ${first.customerId}, now())`);
     const childEnrollment = uuidv7();
     await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id, customer_id,
         source_key, trigger_type, anchor_at, status, current_step)
@@ -735,9 +763,9 @@ it('sends a birthday enrollment after a prior year reached a merged profile outs
   const oldBirthday = uuidv7();
   const oldSentAt = new Date(NOW - 365 * DAY_MS).toISOString();
   await withTenant(w.tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name,
         merged_into_id, merged_at)
-      VALUES (${oldBirthdayCustomer}, ${w.tenant}, ${w.A}, 'manual', 'Prior birthday profile',
+      VALUES (${oldBirthdayCustomer}, ${w.tenant}, 'manual', 'Prior birthday profile',
         ${birthday.customerId}, now())`);
     await tx.execute(sql`INSERT INTO campaign_enrollments (id, tenant_id, campaign_id,
         customer_id, source_key, trigger_type, anchor_at, status, current_step)
@@ -852,8 +880,8 @@ it('a recipient of tenant B is unchanged by a job scoped to tenant A', async () 
         approved_by::text AS approver FROM campaigns
       WHERE id = ${foreignCampaign.id}::uuid`);
     const c = rows[0]!;
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${customerId}, ${w.otherTenant}, ${c.branch}, 'manual', 'Foreign canary')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${customerId}, ${w.otherTenant}, 'manual', 'Foreign canary')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${conversationId}, ${w.otherTenant}, ${c.branch}, ${c.account}, ${customerId}, 'user',
@@ -901,24 +929,7 @@ it('a queued staff message reaches the real worker gateway before three continuo
   const owner = w.actors.owner.userId;
   const scope = verifiedScope({ all: true, branchIds: [], assigned: false, own: false });
   const access: SendAccess = { userId: owner, send: scope, queueReach: undefined };
-  const manualExt = uuidv7();
-  ownKeys(w.accA, manualExt);
-  const staffText = `staff-${uuidv7()}`;
-  secrets.push(staffText);
-  const { row: manual } = await withTenant(w.tenant, (tx) =>
-    queueOutboundMessage(
-      tx,
-      access,
-      {
-        tenantId: w.tenant,
-        userId: owner,
-        conversationId: fixtures[0]!.conversationId,
-        externalMessageId: manualExt,
-        text: staffText,
-      },
-      new AuditWriter(),
-    ),
-  );
+  // The three campaign jobs are queued FIRST, so only priority can put the staff message ahead.
   await withTenant(w.tenant, async (tx) => {
     const ref = await verifyAccount(tx, w.accA, accountOfTenant);
     for (const fixture of fixtures)
@@ -933,36 +944,47 @@ it('a queued staff message reaches the real worker gateway before three continuo
         ref,
       );
   });
-  const [s, us] = await redis.time();
-  const redisNow = Number(s) * 1000 + Math.floor(Number(us) / 1000);
-  await redis.set(rateKey(w.accA, 'next'), redisNow + 60 * MIN, 'PX', 60 * MIN);
+  const manualExt = uuidv7();
+  ownKeys(w.accA, manualExt);
+  const staffText = `staff-${uuidv7()}`;
+  secrets.push(staffText);
+  await withTenant(w.tenant, (tx) =>
+    queueOutboundMessage(
+      tx,
+      access,
+      {
+        tenantId: w.tenant,
+        userId: owner,
+        conversationId: fixtures[0]!.conversationId,
+        externalMessageId: manualExt,
+        text: staffText,
+      },
+      new AuditWriter(),
+    ),
+  );
   const queue = new Queue(sendQueueName(w.accA), {
     connection: redisOptions(config.redis),
     prefix: QUEUE_PREFIX,
   });
   try {
+    // Hold the queue so no worker takes a job until all four are in it; the staff message must
+    // then win by priority, not by the order the relay happened to publish them.
+    await queue.pause();
     await startSendWorker();
-    const eventId = (
-      await w.rows<{ id: string }>(sql`SELECT id::text AS id FROM outbox_events
-        WHERE event_type = 'queue.job' AND payload->'data'->>'messageId' = ${manual.message.id}`)
-    )[0]!.id;
-    await vi.waitFor(
-      async () =>
-        expect(await queue.getJob(relayJobId({ tenantId: w.tenant, id: eventId }))).toBeDefined(),
-      { timeout: LONG, interval: 200 },
-    );
+    await eventually(async () => {
+      const counts = await queue.getJobCounts('waiting', 'prioritized', 'delayed');
+      expect(Object.values(counts).reduce((sum, n) => sum + n, 0)).toBe(4);
+    });
     expect(gw.commands).toHaveLength(0);
-    await stopWorker();
-    await redis.del(...limiterKeys(w.accA));
-    await queue.removeRateLimitKey();
-    await startSendWorker();
+    await queue.resume();
     await eventually(() => expect(gw.commands.length).toBeGreaterThanOrEqual(1));
     expect(gw.commands[0]!.command).toMatchObject({
       externalMessageId: manualExt,
       origin: 'staff',
     });
-    await stopWorker();
   } finally {
+    await stopWorker();
+    await queue.resume().catch(() => undefined);
     await queue.obliterate({ force: true }).catch(() => undefined);
     await queue.close();
     await redis.srem(SEND_QUEUES_KEY, sendQueueName(w.accA));

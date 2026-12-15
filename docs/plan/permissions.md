@@ -1,6 +1,6 @@
 # Ma trận phân quyền
 
-Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-12-01 (S8-01b: §7.10 Kho, §7.11 Mã S8), 2026-11-08
+Brief: §5 · Trạng thái: nháp (§4–§6, §9 thêm cho S1, chờ duyệt) · Cập nhật: 2026-12-11 (S15-01: §7.13 nhiều cơ sở), 2026-12-01 (S8-01b: §7.10 Kho, §7.11 Mã S8), 2026-11-08
 
 Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` trong `phạm vi`. Danh mục quyền do hệ thống định nghĩa (`packages/shared/src/permissions.ts`), tenant chỉ tích chọn và chọn phạm vi.
 
@@ -13,6 +13,8 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `assigned` | Khách/hội thoại được chỉ định cho user | `assignee_user_id = :userId` (hoặc bảng phân công) |
 | `own` | Dữ liệu do chính user tạo / của chính user | `created_by = :userId` hoặc `user_id = :userId` |
 
+**Khách ở phạm vi `branch` (S15-06, ADR 0003 M6).** Khách không có cột cơ sở (cột `primary_branch_id` đã xóa ở migration 0100, S15-07): khách thuộc cơ sở B khi (a) có lịch hẹn bất kỳ trạng thái tại B, trên chính hồ sơ hoặc trên hồ sơ đã gộp vào nó (`merged_into_id`), hoặc (b) có hội thoại 1-1 trên tài khoản Zalo thuộc danh sách của B (`channel_account_branches`); hội thoại nhóm không tính. Không đọc `primary_branch_id`. Đọc lại mỗi truy vấn, không cache: gỡ tài khoản khỏi danh sách của B có hiệu lực ở truy vấn kế. Bộ lọc cơ sở trên giao diện dùng cùng định nghĩa. Nguồn duy nhất: `customerInBranches` (`apps/api/src/modules/customer/customer-scope.ts`).
+
 ## 2. Role mặc định (template hệ thống)
 
 | Quyền | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV |
@@ -22,17 +24,17 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `chat.queue` (hàng chờ chưa phân công của cơ sở) | all | branch | — | branch | — |
 | `chat.recalled.view` (xem nội dung gốc tin bị thu hồi, Q-10) | all | branch | — | — | — |
 | `user.manage`, `role.manage` | all | branch (không vượt quyền mình) | — | — | — |
-| `channel.connect` (kết nối/QR/gỡ Zalo) | all (**không cấp được cho role khác**) | — | — | — | — |
+| `channel.connect` (kết nối/QR/gỡ Zalo; chỉ role hệ thống) | all | branch (kết nối, quét lại trong cơ sở được gán; không gỡ Zalo dùng chung, không sửa danh sách Zalo) | — | — | — |
 | `channel.view` (xem sức khỏe kết nối Zalo) | all | branch | — | — | — |
-| `customer.view` | all | branch | all | assigned | assigned |
-| `customer.edit` | all | branch | — | assigned | — |
-| `customer.clinical.view` (da/sức khỏe) | all | branch | all | — | assigned |
-| `customer.clinical.note` | all | branch | all | — | assigned (ghi chú buổi làm) |
-| `customer.phone.full` | all | branch | — | — (mặc định tắt) | — (mặc định tắt) |
+| `customer.view` | all | all | all | assigned | assigned |
+| `customer.edit` | all | all | — | assigned | — |
+| `customer.clinical.view` (da/sức khỏe) | all | all | all | — | assigned |
+| `customer.clinical.note` | all | all | all | — | assigned (ghi chú buổi làm) |
+| `customer.phone.full` | all | all | — | — (mặc định tắt) | — (mặc định tắt) |
 | `customer.import` (nhập khách từ Excel; Q-66) | all | — (mặc định tắt) | — | — | — |
 | `customer.export` | all | — (mặc định tắt) | — | — | — |
-| `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | branch | — | assigned | — |
-| `customer.package` (gói liệu trình, A4) | all | branch | — | assigned | — |
+| `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | all | — | assigned | — |
+| `customer.package` (gói liệu trình, A4) | all | all | — | assigned | — |
 | `conversation.delete` | all | — | — | — | — |
 | `appointment.approve` | all | branch | — | — | — |
 | `appointment.create` | all | branch | — | assigned (nháp) | — |
@@ -57,15 +59,15 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 1. Tenant nhân bản role mặc định rồi tích chọn quyền + phạm vi.
 2. **Chống leo thang:** người tạo/sửa role không cấp được quyền hoặc phạm vi lớn hơn của chính mình (so theo từng quyền, thứ tự `own < assigned < branch < all`).
 3. Role "Chủ sở hữu" không sửa/xóa được; luôn còn ít nhất 1 user mang role này trong tenant.
-4. `channel.connect` chỉ thuộc Chủ sở hữu.
+4. `channel.connect` chỉ thuộc role hệ thống Chủ sở hữu (`all`) và Quản lý (`branch`), không cấp được cho custom role (cờ `systemOnly`); sửa danh sách Zalo của cơ sở, Zalo mặc định và gỡ Zalo dùng chung cần `all` (ADR 0003 M9).
 5. Quyền nhạy cảm (`customer.import`, `customer.export`, `customer.phone.full`, `conversation.delete`, `chat.recalled.view`) mặc định tắt cho Sale/KTV. `customer.clinical.*` là quyền riêng (ghi log mỗi lần xem, cần đồng ý của khách): Sale không có; KTV có phạm vi `assigned` theo brief §5.
 6. Mọi thay đổi quyền ghi audit log; cache quyền trong Redis bị xóa ngay.
 7. Mỗi quyền chỉ nhận các phạm vi có nghĩa với nó; danh sách nằm cùng danh mục ở `packages/shared/src/permissions.ts` (`scopes`), và schema cấp quyền từ chối cặp quyền/phạm vi không hợp lệ:
 
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
-   | `all` | `channel.connect`, `tenant.settings`, `subscription.manage` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
+   | `all` | `tenant.settings`, `subscription.manage` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -79,7 +81,9 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 
 Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 21/10/2026 (#83, #87): KTV `customer.clinical.*` `assigned`; Bác sỹ `inventory.view`; phạm vi hợp lệ theo từng quyền; `channel.connect` là một quyền, audit ghi rõ kết nối/quét lại/gỡ; thêm `shift.view`. Ngày 1/11/2026 (S1-14h): Quản lý được cấp `shift.register` ở `own` (phương án (a) của chủ dự án); nếu không, Quản lý gán KTV bị 403 ROLE_ESCALATION vì không được cấp quyền mình không có, và `own` là mức tối thiểu không leo thang. Ngày 24/10/2026 (S1-05d): thêm `audit.view` theo P-02 (a) (quyết định của chủ dự án). Các điểm sau do cook quyết theo ủy quyền của chủ dự án (24/10), chủ dự án có thể đổi: tách `inventory.*` thành hai quyền có phạm vi rõ (Chủ sở hữu/Quản lý cả hai quyền ở `all`/`branch`, Bác sỹ `inventory.view` `all`, KTV `inventory.consume` `assigned`); bảng phạm vi hợp lệ ở quy tắc 7. Ngày 02/11/2026 (S2-02): thêm `chat.queue` (P-03 (a)): Chủ sở hữu `all`, Quản lý `branch` (để gán được Sale, như `shift.register`), Sale `branch`, Bác sỹ/KTV tắt; thêm `channel.view` (Q-24 (a)): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt, cấp được cho custom role (khác `channel.connect`). Tenant đã có nhận grant qua migration 0031. Ngày 09/11/2026 (S3-09a, Q-10): thêm `chat.recalled.view` (quyền nhạy cảm, phạm vi `branch`/`all`): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; cấp được cho custom role theo chống leo thang thường (`chat.view` không bao hàm quyền này, §6); custom role nhân bản trước đó không tự nhận. Tenant đã có nhận grant qua migration 0049. Ngày 15/11/2026 (S4-05a, Q-40 (1a)): thêm `booking.settings` (phạm vi `branch`/`all`): Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; cấp được cho custom role theo chống leo thang thường; custom role nhân bản trước đó không tự nhận. Tenant đã có nhận grant qua migration 0058.
 
-Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`, Quản lý `branch`), `customer.portal_invite` và `customer.package` (Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`); tenant đã có nhận grant qua migration 0085; custom role không tự nhận; S15-06 đổi Quản lý sang `all` (A12).
+Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`, Quản lý `branch`), `customer.portal_invite` và `customer.package` (Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`); tenant đã có nhận grant qua migration 0085; custom role không tự nhận; S15-06 đã đổi Quản lý sang `all` (A12, migration 0095).
+
+Ngày 11/12/2026 (S15-06a, ADR 0003 M6 / A12 / M19): Quản lý giữ 7 quyền `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package` ở `all` (xem và phục vụ mọi khách của tenant; dữ liệu da/sức khỏe vẫn cần đồng ý và audit mỗi lần xem; SĐT đầy đủ vẫn audit). `customer.import`, `customer.export` vẫn tắt; `portal.settings`, `channel.connect` giữ `branch`. Tenant đã có nhận qua migration 0095 (dòng `branch` nâng lên `all`, dòng thiếu được thêm); custom role, kể cả bản nhân bản Quản lý, không đổi.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
@@ -103,7 +107,7 @@ Thân lỗi 404 giống hệt nhau cho "không tồn tại", "ngoài phạm vi",
 
 ## 6. Chống leo thang (chi tiết quy tắc 3.2)
 
-- **Tạo/sửa role:** với mỗi `(p, s)` trong role mới, người thao tác phải có `p` với phạm vi hiệu lực ≥ `s` (thứ tự `own < assigned < branch < all`; với `branch`, phạm vi của người thao tác phải phủ mọi cơ sở mà role này đang được gán). Quyền `ownerOnly` không bao giờ cấp được.
+- **Tạo/sửa role:** với mỗi `(p, s)` trong role mới, người thao tác phải có `p` với phạm vi hiệu lực ≥ `s` (thứ tự `own < assigned < branch < all`; với `branch`, phạm vi của người thao tác phải phủ mọi cơ sở mà role này đang được gán). Quyền `systemOnly` (`channel.connect`) không bao giờ cấp được cho custom role.
 - **Gán role cho nhân viên ở cơ sở B:** người thao tác cần `user.manage` phủ B, và mọi `(p, s)` của role phải ≤ quyền hiệu lực của người thao tác **tại B**.
 - **Sửa role đang được gán:** người thao tác phải được phép gán role mới đó ở mọi cơ sở nơi nó đang gán.
 - **"Không yếu hơn đối tượng":** người thao tác có mọi quyền của đối tượng với phạm vi ≥ (trên các cơ sở liên quan). Chỉ Chủ sở hữu thao tác được với Chủ sở hữu.
@@ -152,7 +156,7 @@ Nguồn: brief §8, §9; `BKG-booking.md`; `erd.md` mục 14; quyết định Q-
 
 Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền chức năng → 403 (§5). Lịch của khách đã gộp xử lý theo `customers.merged_into_id` như mục 2h.
 
-**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo chỉ tạo cho khách nằm trong S theo **cùng điều kiện của `customer.view`** (`assigned` = người phụ trách; `branch` = cơ sở chính của khách); cơ sở của lịch phải được phạm vi `appointment.create` phủ. Cook chọn (14/11/2026), lý do: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7); phương án loại: cho `appointment.create` thấy mọi khách trong tenant (lộ khách ngoài phạm vi, trái bất biến 2). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403.
+**2. Tạo lịch (`appointment.create`).** Ở phạm vi S, người tạo phải thấy khách qua `customer.view` và `appointment.create` phải phủ **cơ sở của lịch** (S15-06, ADR 0003 M7): `all`, hoặc `branch` chứa cơ sở của lịch, tới mọi khách người tạo thấy qua `customer.view` (kể cả khách chưa có lịch sử tại cơ sở đó); `assigned` chỉ tới khách được gán cho người tạo; không phủ cơ sở của lịch → 404. Không xét thành viên cơ sở (M6) của khách khi tạo lịch. Trước S15-06 (cook chọn 14/11/2026) `branch` xét theo cơ sở chính của khách; lý do giữ nguyên: không rộng hơn `customer.view`, giống quy tắc `chat.send` (§3 quy tắc 7). Tạo thẳng `confirmed` khi người tạo có `appointment.approve` phủ cơ sở (Q-39 (b)): bắt buộc người làm có kỹ năng, tài nguyên khi dịch vụ cần, kiểm khả dụng; lịch sử ghi hai bước (`pending` rồi `confirmed`). Người khác tạo `pending`; gửi `confirmed` mà thiếu `appointment.approve` → 403.
 
 **3. Quyền cấu hình (Q-40 (1a)).** Quyền mới `booking.settings`, phạm vi `branch` hoặc `all` (Chủ sở hữu `all`, Quản lý `branch`); không phải `ownerOnly`; chống leo thang theo §6. Danh mục dịch vụ toàn spa, mẫu tin tự động, cờ `booking.publicEnabled` cần phạm vi `all`; phòng/giường, giờ mở cửa, ngày đóng, kỹ năng nhân viên, bật dịch vụ của cơ sở cần phủ đúng cơ sở. Bảng §2/§3 và `SYSTEM_ROLE_TEMPLATES` đã thêm `booking.settings` ở S4-05a (migration 0058).
 
@@ -420,9 +424,9 @@ Không phải lý do bỏ qua: hết khung giờ gửi, campaign tạm dừng, c
 
 Lịch phát sinh theo Q-63 (a): qua `booking_links.campaign_id`, được tạo trong **7 ngày từ `message_sent_at`**; báo cáo kèm số lịch `completed`. Không xuất người nhận (Q-65 (2a)). Không có route nhận SĐT, Zalo ID hay mã lần nhập làm đối tượng gửi hoặc segment.
 
-**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý tắt nhưng có thể được cấp `branch`; Sale/KTV/Bác sỹ tắt. Custom role được cấp `branch`/`all` chỉ trong quyền và phạm vi của người cấp, theo chống leo thang §6. **Quyền ở §2 cùng role template đã thêm ở S7-02c (migration 0074)**. Chỉ người tạo được xác nhận; API xác nhận kiểm người tạo còn `active` và quyền `customer.import` hiện tại phủ mọi cơ sở trong `branch_ids` (mất quyền chức năng → 403; ngoài phạm vi → 404). Mỗi lô nhập kiểm lại trong transaction của lô, đọc trực tiếp DB, không dùng cache: `confirmed_by` còn `active` và phạm vi `customer.import` hiện tại phủ mọi cơ sở trong `customer_imports.branch_ids`. Không đạt → `failed`, `failure_code = 'permission_revoked'`; giữ nguyên lô đã commit và không nhập thêm; audit `customer.imported` ghi cùng transaction đó. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập và trong `branch_ids` chụp lúc xem trước; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**. Tạm thời không giới hạn tổng số khách theo gói (chủ dự án chốt 28/11/2026; trần theo gói thêm sau, chỉ siết). Hạn mức ngày đếm lần xác nhận theo ngày `Asia/Ho_Chi_Minh`; thêm trần kỹ thuật 20 lần xem trước/ngày/tenant.
+**2. Nhập khách.** Quyền mới, nhạy cảm `customer.import`, chỉ có phạm vi `branch`/`all`. Mặc định chỉ Chủ sở hữu có `all`; Quản lý, Sale/KTV/Bác sỹ tắt. **Từ S15-06 (ADR 0003 M6, Q3), `customer.import` chỉ dùng được ở `all`; `branch` coi như không cấp:** xem trước và xác nhận trả 403 `PERMISSION_DENIED`, job lô dừng với `permission_revoked`. Custom role được cấp `branch`/`all` chỉ trong quyền và phạm vi của người cấp, theo chống leo thang §6. **Quyền ở §2 cùng role template đã thêm ở S7-02c (migration 0074)**. Chỉ người tạo được xác nhận; API xác nhận kiểm người tạo còn `active` và quyền `customer.import` hiện tại ở `all` (mất quyền hoặc chỉ còn `branch` → 403). Mỗi lô nhập kiểm lại trong transaction của lô, đọc trực tiếp DB, không dùng cache: `confirmed_by` còn `active` và `customer.import` hiện tại ở `all`. Không đạt → `failed`, `failure_code = 'permission_revoked'`; giữ nguyên lô đã commit và không nhập thêm; audit `customer.imported` ghi cùng transaction đó. Mỗi dòng phải có cơ sở chính trong phạm vi người nhập và trong `branch_ids` chụp lúc xem trước; không hợp lệ hoặc ngoài phạm vi → lỗi dòng `branch_invalid`, không tiết lộ cơ sở. Tối đa **3 lần/ngày/tenant**, **một lần đang chạy/tenant**. Tạm thời không giới hạn tổng số khách theo gói (chủ dự án chốt 28/11/2026; trần theo gói thêm sau, chỉ siết). Hạn mức ngày đếm lần xác nhận theo ngày `Asia/Ho_Chi_Minh`; thêm trần kỹ thuật 20 lần xem trước/ngày/tenant.
 
-**3. Xuất và quyền trên file.** Phạm vi xuất là giao **`customer.view` ∩ `customer.export`**: áp đồng thời cả hai điều kiện SQL theo cơ sở chính của khách; khách đã gộp không xuất. Phạm vi được chụp lúc yêu cầu; tối đa **20.000 dòng**, **5 lần/ngày/người**. File `.xlsx` chỉ có SĐT che, mọi ô kiểu text; không có lựa chọn xuất SĐT đầy đủ.
+**3. Xuất và quyền trên file.** Phạm vi xuất là giao **`customer.view` ∩ `customer.export`**: áp đồng thời cả hai điều kiện SQL; phạm vi `branch` lọc theo thành viên cơ sở của khách (S15-06, ADR 0003 M6, §1), không theo cơ sở chính; bộ lọc cơ sở của yêu cầu xuất cũng vậy. Khi cả hai quyền ở `all`, không có điều kiện cơ sở: file xuất không có cột cơ sở (S15-07). Khách đã gộp không xuất. Phạm vi được chụp lúc yêu cầu; tối đa **20.000 dòng**, **5 lần/ngày/người**. File `.xlsx` chỉ có SĐT che, mọi ô kiểu text; không có lựa chọn xuất SĐT đầy đủ.
 
 Lần nhập và lần xuất **chỉ người tạo** được xem/tải; người khác → 404. Endpoint tải kiểm lại quyền hiện tại (nhập: `customer.import`; xuất: cả `customer.view` và `customer.export` phủ phạm vi đã chụp), trả `Cache-Control: no-store`. URL ký chỉ được cấp cho người tạo sau khi kiểm người tạo và quyền hiện tại; URL không ràng buộc người dùng, ai giữ URL đều tải được trong hạn. Hạn tối đa 300 giây và không quá `file_expires_at`; không lưu, không log, không đưa URL vào payload hoặc audit. Sau `file_expires_at` từ chối tải dù file chưa purge; thời hạn theo `erd.md` quyết định 53 và §9.
 
@@ -441,7 +445,7 @@ Job xuất kiểm tra lại ngay trước khi tạo file rằng người tạo c
 | Mã | Khi nào | Trường |
 | --- | --- | --- |
 | `customer.imported` (mới) | Transaction kết thúc lần nhập; actor là người xác nhận (`confirmed_by`); ghi cùng transaction của lô kết thúc hoặc lô phát hiện mất quyền | `status`, `created`, `duplicate`, `invalid` |
-| `customer.exported` (dùng lại) | Cùng transaction tạo yêu cầu xuất; audit lỗi thì không tạo yêu cầu | `format: 'xlsx'`, `rowCount` (đếm đồng bộ trong transaction, theo đúng phạm vi và bộ lọc), `branchIds` (= `branch_ids` chụp), `fields` (mảng mã: `name`, `phone`, `primary_branch`, `tags`, `tier`, `stage`, `source`, `created_at`, `assignees`), `fullPhone: false`; nếu `rowCount > 20000`, trả `EXPORT_LIMIT`, không tạo dòng yêu cầu, không audit |
+| `customer.exported` (dùng lại) | Cùng transaction tạo yêu cầu xuất; audit lỗi thì không tạo yêu cầu | `format: 'xlsx'`, `rowCount` (đếm đồng bộ trong transaction, theo đúng phạm vi và bộ lọc), `branchIds` (= `branch_ids` chụp), `fields` (mảng mã: `name`, `phone`, `tags`, `tier`, `stage`, `source`, `created_at`, `assignees`), `fullPhone: false`; nếu `rowCount > 20000`, trả `EXPORT_LIMIT`, không tạo dòng yêu cầu, không audit |
 | `campaign.config_changed` (dùng lại) | Sửa cấu hình campaign | Thêm mã trường `trigger`, `steps`, `endsAt`; không ghi giá trị nội dung |
 
 **Outbox:** `customer.created` v1 (mới) `{customerId, source}`, cùng transaction tạo hồ sơ nguồn `zalo|manual|booking`; không phát cho `import` hoặc hồ sơ do gộp. `appointment.completed` dùng lại. Cả hai có consumer tạo lượt theo `erd.md` quyết định 51, không tạo lượt trong transaction nguồn.
@@ -599,8 +603,8 @@ Nguồn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 cậ
 | Quyền | Phạm vi | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV | Ghi chú |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `portal.settings` | `branch`, `all` | `all` | `branch` | — | — | — | toàn tenant cần `all`; công bố/liên hệ cơ sở cần phủ cơ sở; sender thêm kiểm Owner |
-| `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | cấp mã/QR tại quầy, thu hồi phiên; phủ khách như `customer.view`; không link đăng nhập |
-| `customer.package` | `assigned`, `branch`, `all` | `all` | `branch` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
+| `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | cấp mã/QR tại quầy, thu hồi phiên; phủ khách như `customer.view`; không link đăng nhập |
+| `customer.package` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
 
 Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (có sẵn). Khi triển khai grant được chốt: tenant cũ qua migration (mẫu `0078_s8_inventory_manage_grant.sql`), tenant mới qua `provision_tenant`; custom role không tự đổi; chống leo thang/xóa cache như §6. Không nới quyền platform/gateway.
 
@@ -644,6 +648,81 @@ Proof lưu HMAC keyed (code) / digest secret ngẫu nhiên mạnh (ticket); mã/
 
 **6. Ca nghiệm thu tài liệu (yêu cầu tương lai, không phải test đã chạy).** Đúng quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; khác tenant bị ẩn; session/proof thu hồi hoặc đã dùng bị từ chối; SĐT đã có hồ sơ thì tự liên kết; SĐT không hợp lệ bị từ chối; thiếu đồng ý thì không clinical. Chưa có executable portal tests; S11–S13 phải kiểm các ca này cùng audience push, dual consent/audit và secret lifecycle.
 
+### 7.13 Nhiều cơ sở (thiết kế S15-01, ADR 0003; §2 và §3.7 đổi cùng code ở S15-03, S15-06)
+
+Bảng dưới là **đích**; tới khi task ở cột Đổi ở merge, §2 vẫn hiệu lực. Ô in đậm khác §2.
+
+| Quyền | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV | Đổi ở | Nghĩa sau S15 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `chat.view`, `chat.send` | all | branch | all | assigned | assigned | S15-04 | `branch` = hội thoại của Zalo trong danh sách cơ sở (M4) |
+| `chat.assign` | all | branch | — | — | — | S15-04 | như trên |
+| `chat.queue` | all | branch | — | branch | — | S15-04 | Sale mọi cơ sở dùng chung Zalo thấy hàng chờ (M4, M5) |
+| `chat.recalled.view` | all | branch | — | — | — | S15-04 | như `chat.view` |
+| `channel.connect` | all | **branch** | — | — | — | S15-03 (đã áp dụng) | chỉ role hệ thống, phạm vi hợp lệ `branch`, `all`; danh sách/mặc định chỉ `all` (M9) |
+| `channel.view` | all | branch | — | — | — | S15-03 | tài khoản trong danh sách cơ sở (M4) |
+| `customer.view` | all | **all** | all | assigned | assigned | S15-06 (đã áp dụng, 0095) | `branch` (custom role) theo M6 |
+| `customer.edit` | all | **all** | — | assigned | — | S15-06 (đã áp dụng, 0095) | như trên |
+| `customer.clinical.view` | all | **all** | all | — | assigned | S15-06 (đã áp dụng, 0095) | vẫn cần đồng ý + audit mỗi lần xem |
+| `customer.clinical.note` | all | **all** | all | — | assigned | S15-06 (đã áp dụng, 0095) | như trên |
+| `customer.phone.full` | all | **all** | — | — | — | S15-06 (đã áp dụng, 0095) | SĐT đầy đủ, vẫn audit theo quy tắc hiện có |
+| `customer.portal_invite`, `customer.package` | all | **all** | — | assigned | — | S15-06 (đã áp dụng, 0095) | diễn giải A12 |
+| `customer.import` | all | — | — | — | — | S15-06 (đã áp dụng, 0095) | `branch` không hiệu lực (Q3) |
+| `customer.export` | all | — | — | — | — | S15-06 | `branch` lọc dòng theo M6 |
+| `portal.settings` | all | branch | — | — | — | không đổi | A12 giữ `branch` |
+| `appointment.view`, `appointment.create`, `appointment.approve` | như §2 | như §2 | như §2 | như §2 | như §2 | không đổi | `branch` = nơi diễn ra lịch (M7) |
+| `campaign.create`, `campaign.approve` | all | branch | — | — | — | S15-08 | cơ sở sở hữu campaign; Zalo chọn trong danh sách (M11) |
+| `report.view` | all | branch | own | own | own | S15-04, S15-06 | nơi diễn ra lịch; phản hồi chat theo Zalo (M8) |
+
+Quyền khác không đổi so với §2.
+
+**Tài nguyên thuộc cơ sở B (phạm vi `branch`).** `assigned`, `own` và `all` không đổi; mỗi định nghĩa có một nguồn, mọi endpoint, danh sách, bộ đếm, realtime, push dùng chung.
+
+| Tài nguyên | Thuộc cơ sở B khi | Nguồn | Task |
+| --- | --- | --- | --- |
+| Hội thoại | tài khoản Zalo của hội thoại có dòng `channel_account_branches(channel_account_id, B)`; không đọc `conversations.branch_id` (M4) | `apps/api/src/modules/chat/conversation-scope.ts` (`CONVERSATION_VIEW`, `CONVERSATION_QUEUE`, `queueCovers` nhận tập cơ sở của tài khoản) | S15-04 |
+| Tài khoản Zalo | có dòng `channel_account_branches(id, B)` (M4) | `CHANNEL_ACCOUNT_RESOURCE` (`apps/api/src/modules/channel/channel-health.repository.ts`) | S15-04 |
+| Khách | có lịch hẹn bất kỳ trạng thái tại B, hoặc hội thoại 1-1 trên tài khoản thuộc danh sách của B; xét theo `merged_into_id`; không đọc `primary_branch_id` (M6) | `apps/api/src/modules/customer/customer-scope.ts` (`customerInBranches`; đã áp dụng S15-06: danh sách, chi tiết, gộp, xuất, lịch hẹn) | S15-06 (đã áp dụng) |
+| Lịch hẹn | `appointments.branch_id` = B (nơi diễn ra, không đổi); tạo lịch cần `customer.view` phủ khách và `appointment.create` phủ cơ sở của lịch (M7) | `apps/api/src/modules/booking/appointment.repository.ts` (nhánh cơ sở chính thay bằng `customerInBranches`); tạo lịch: `appointmentCreateCustomerScope` (`customer-scope.ts`) | S15-06 (đã áp dụng) |
+| Campaign | `campaigns.branch_id` = B (cơ sở sở hữu); Zalo chọn thuộc danh sách của một cơ sở trong phạm vi `campaign.create`; đối tượng = khách trong phạm vi `customer.view` của người tạo (M11) | `campaign_channel_accounts` (`erd.md` mục 19) | S15-08 |
+| Báo cáo | số liệu lịch theo `appointments.branch_id`; khách của B trong kỳ = khách có lịch không ở trạng thái Từ chối/Đã hủy tại B; phản hồi chat nhóm theo tài khoản Zalo, lọc B = tài khoản trong danh sách của B, dòng tổng đếm mỗi hội thoại một lần (M8) | báo cáo theo `report.view` | S15-04, S15-06 |
+
+- `assigned` giữ nghĩa cũ (M4) cho tới khi chủ dự án trả lời câu hỏi A14/M4 của S15-04 (OWNER-REPORT).
+
+**Người nhận realtime, push, thông báo, SLA** (M5):
+
+- Cùng hàm phạm vi của bảng trên, tính lúc gửi (kiểm lại lúc gửi và lúc mở thông báo, §8); danh sách Zalo không cache.
+- Realtime và push tin mới: người có `chat.view` phủ hội thoại (`branch` theo danh sách Zalo của tài khoản, `assigned` theo người phụ trách, `all`).
+- Push `queue`: người có `chat.queue` (hoặc `chat.view` `branch`/`all`) phủ ít nhất một cơ sở trong danh sách của tài khoản.
+- SLA: người có `chat.assign` phủ ít nhất một cơ sở trong danh sách (hoặc `all`).
+- Hội thoại trên Zalo dùng chung không thuộc riêng cơ sở nào (Q-27 (1), A8); gỡ cơ sở khỏi danh sách thì người chỉ phủ cơ sở đó thôi nhận từ lần gửi kế tiếp.
+
+**Kết nối và danh sách Zalo** (M9). `channel.connect` phạm vi hợp lệ `branch`, `all`; cờ "chỉ role hệ thống" thay `ownerOnly`. Thứ tự lỗi theo §5: thiếu quyền chức năng → 403, cơ sở hoặc tài khoản ngoài phạm vi → 404, rồi mới đến quy tắc dưới.
+
+| Thao tác | Chủ sở hữu | Quản lý | Lỗi |
+| --- | --- | --- | --- |
+| Kết nối tài khoản mới | được | được khi phạm vi phủ cơ sở tạo | cơ sở ngoài phạm vi → 404 |
+| Quét lại QR | được | được khi phạm vi phủ ít nhất một cơ sở trong danh sách | không phủ cơ sở nào → 404 |
+| Gỡ tài khoản chỉ thuộc một cơ sở | được | được khi cơ sở đó trong phạm vi | ngoài phạm vi → 404 |
+| Gỡ tài khoản dùng chung (≥ 2 cơ sở) | được | không | Quản lý → 403 `PERMISSION_DENIED` |
+| Sửa danh sách Zalo của cơ sở, đổi Zalo mặc định | được (`channel.connect` `all`) | không | Quản lý → 403 |
+| Bỏ cơ sở cuối cùng của tài khoản `active` | từ chối | từ chối | 409 `CHANNEL_ACCOUNT_NEEDS_BRANCH` |
+| Đặt mặc định là tài khoản không `active` hoặc không có trong danh sách của cơ sở đó | từ chối | từ chối | 422 |
+
+Sửa danh sách ghi audit `channel_account.branches_changed` (chỉ id, cờ mặc định) cùng transaction; kết nối, quét lại, gỡ vẫn audit như hiện có.
+
+- **Tin mẫu** (M12): hội thoại hiện tin mẫu toàn spa + tin mẫu của các cơ sở trong danh sách tài khoản mà `chat.send` của người dùng phủ (`all`: mọi cơ sở trong danh sách). Người gửi chỉ có `assigned`/`own` hoặc gửi từ hàng chờ: thêm tin mẫu của cơ sở trong danh sách mà người đó có role (role toàn chuỗi: mọi cơ sở) hoặc `queueReach` phủ (S15-04c, cook tự chọn, chờ chủ dự án xác nhận). Quản lý tin mẫu cơ sở giữ §7.1 mục 2f.
+- **Xung đột định danh** (M16): xem cần `customer.edit` phủ cả hai hồ sơ (thiếu quyền → 403, không phủ → 404); không DTO nào trả `globalId`; giải quyết qua màn gộp hiện có khi có SĐT trùng.
+- **Chống leo thang**: `channel.connect` không cấp được cho custom role (cờ "chỉ role hệ thống", §6); grant A12 chỉ áp cho role hệ thống (migration grant cho tenant cũ, `provision_tenant` cho tenant mới), custom role không tự nhận; xóa cache quyền sau migration grant; danh sách Zalo của cơ sở không nằm trong cache quyền, đọc mỗi request.
+
+**Lệch brief §5** (ADR 0003 mục "Lệch brief"):
+
+| Hàng brief §5 | Câu cũ | Thay bằng |
+| --- | --- | --- |
+| Xem / nhắn tin khách | Quản lý: "Cơ sở được gán" | khách `all` (A7, A12); chat theo danh sách Zalo của cơ sở (A8, A14, A15) |
+| Kết nối / gỡ tài khoản Zalo | Quản lý: "Không (chỉ Chủ sở hữu)" | Quản lý kết nối/quét lại trong phạm vi; gỡ tài khoản dùng chung, sửa danh sách và mặc định chỉ Chủ sở hữu (Q-27 (3)) |
+
+Brief không sửa.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:
@@ -663,5 +742,9 @@ Thêm câu hỏi dạng `P-NN` khi phát sinh; cook không tự trả lời thay
 | P-01 | Tenant có được **sửa** 4 role hệ thống Quản lý, Bác sỹ, Sale, KTV không (Chủ sở hữu chắc chắn không)? Brief §5 gọi là "template", tenant "nhân bản và chỉnh". | (a) chỉ đọc; muốn khác thì nhân bản thành custom role; (b) sửa được, có nút "khôi phục mặc định"; (c) sửa được chỉ phạm vi, không thêm/bớt quyền | (a): khớp chữ "template", nâng cấp template về sau không đụng chỉnh sửa của tenant, ma trận §2 luôn đúng với role hệ thống | S1-13 | Đã chốt (24/10): (a) |
 | P-02 | Ai được **xem nhật ký thao tác** (audit log) trong tenant? Brief chỉ nói "ghi", danh mục quyền chưa có quyền xem. | (a) thêm quyền `audit.view` (Chủ sở hữu `all`; Quản lý mặc định tắt, bật được với `branch`); (b) chỉ Chủ sở hữu, gắn vào `tenant.settings`, không thêm quyền; (c) chưa làm màn xem ở Phase 1 | (a): tách quyền rõ, đúng mô hình `module.action` | S1-21 | Đã chốt (24/10): (a) quyền `audit.view` |
 | P-03 | Sale (`chat.view` ở `assigned`) **không** thấy hội thoại chưa gán, nên không nhận được khách lạ (Q-20). Cách cho sale đang trực thấy **hàng chờ chung của cơ sở**, chỉ phần chưa có người phụ trách, mà không thấy khách đã gán người khác. | (a) thêm quyền riêng `chat.queue` (xem và nhận hàng chờ chưa phân công của cơ sở; phạm vi `branch`), bật mặc định cho Sale, tắt cho KTV; (b) nới `chat.view` của Sale lên `branch` (thấy mọi khách của cơ sở: lộ nhiều hơn cần thiết); (c) chỉ Quản lý thấy hàng chờ | (a): đúng nguyên tắc ít quyền nhất, không lộ khách đã gán | S2 (trước khi viết hộp chat) | Chốt kèm Q-20 (02/11): (a), cấp quyền vào danh mục khi làm S2; "đang trực" lấy từ ca làm/chấm công hiện có (`shift.*`), chi tiết ở S2; vào danh mục ở S2-02 (migration 0031) |
+| P-04 | Quản lý được chọn Zalo nào cho campaign (A13 "mọi Zalo" chưa chốt riêng cho Quản lý)? | (rộng) mọi Zalo `active` của tenant; (hẹp) chỉ Zalo thuộc danh sách các cơ sở trong phạm vi `campaign.create` của mình | (hẹp) (ADR 0003 Q1; §7.13) | S15-08 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
+| P-05 | Zalo mặc định của cơ sở dùng cho tin tự động khi nào? | (rộng) cả khi khách chưa có `zalo_uid` trên tài khoản đó (tự tra SĐT để mở hội thoại mới); (hẹp) chỉ khi khách đã có `zalo_uid` trên tài khoản đó | (hẹp) (ADR 0003 Q2; M10) | S15-05 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
+| P-06 | `customer.import` ở phạm vi `branch` nghĩa là gì khi khách không còn cơ sở chính? | (rộng) `branch` vẫn nhập được; (hẹp) `branch` coi như không cấp (403), chỉ `all` được nhập | (hẹp) (ADR 0003 Q3; §7.13) | S15-06 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
+| P-07 | Báo cáo thời gian phản hồi nhóm và lọc theo gì khi một Zalo dùng chung nhiều cơ sở? | (rộng) nhóm theo cơ sở, hội thoại tính cho mọi cơ sở trong danh sách; (hẹp) nhóm theo tài khoản Zalo, lọc cơ sở = tài khoản trong danh sách của cơ sở, dòng tổng đếm mỗi hội thoại một lần | (hẹp) (ADR 0003 Q4; M8) | S15-04 | Cook tự chọn 11/12/2026, chờ chủ dự án xác nhận |
 
 Câu hỏi phân quyền phát sinh khi lập kế hoạch S2 ghi ở `open-questions.md`: **Q-24** (ai xem bảng sức khỏe kết nối; đề xuất thêm `channel.view`), **Q-26** ("đang trực" trước khi có ca làm, cần trước S3). Quyền `chat.queue` (P-03 (a)) và `channel.view` (Q-24 (a)) đã vào danh mục ở S2-02.

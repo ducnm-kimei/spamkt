@@ -17,8 +17,11 @@
 # Infra (CI exit other than 0/1, or a red test step whose Vitest never printed its summary, or every failure a timeout):
 #        the gate did not run; not marked, exit 2, run it again.
 # Exit 3: green, but the red mark stays (its failing sha is unknown here): check by hand.
+# Exit 75: a task gate of the same task is already running (this machine, any worktree): nothing was run; wait for that pid
+#        and read its output (.cook2/<target>/task-gate.out or the caller's own redirect), never start a second one.
 # cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock); its test step
-# holds the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh), labelled <task>.
+# takes no machine-wide heavy lock (owner decision 11/12/2026: only the sprint gate does); it waits in the machine-wide
+# medium queue (scripts/cook-medium.sh: two slots shared with workshopman-crm, waits while load1 is high).
 set -uo pipefail
 # The gate never runs Compose itself (local CI uses its own project spa-localci), so the owner may run it from
 # the main checkout too.
@@ -37,11 +40,16 @@ if [ "${1:-}" = "--status" ]; then
 fi
 T=${1:?usage: task-gate.sh <task> | --status [<task>…]}
 [[ "$T" =~ ^S[0-9]+-[0-9A-Za-z]+$ ]] || { echo "task-gate: task must look like S3-07, got '$T'" >&2; exit 2; }
+cook2_trial_forbid "task-gate.sh (it marks the task done on dev; a trial uses trial-gate.sh)" "$T"
 if [ -n "$COOK2_SPRINT" ]; then W=$(cook2_dir "$T"); else W=.cook2/${T%%-*}/$T; fi
 mkdir -p "$W" "$main/.cook"
+# ONE RUN PER TASK GATE AT A TIME, machine-wide (owner rule 11/12/2026; S15-03 ran two task gates on the same sha at once,
+# 12:53 and 13:19, both writing one output file): a second call exits 75 at once, before any work; the caller waits for the
+# running one (pid printed) and reads its result.
+cook2_single "task-gate-$T" "task gate $T, log $(pwd)/$W/task-gate.log" "$main/.cook2/gate-locks"
 git fetch -q origin "$COOK2_BASE" || { echo "task-gate: git fetch failed"; exit 2; }
 sha=$(git rev-parse "origin/$COOK2_BASE")
-GATES=$(mktemp -d); trap 'rm -rf "$GATES"' EXIT
+GATES=$(mktemp -d); COOK2_EXIT_FILES+=("$GATES"); trap cook2_on_exit EXIT
 git show "origin/$COOK2_BASE:scripts/cook-local-ci.sh" > "$GATES/cook-local-ci.sh" || { echo "task-gate: cannot read cook-local-ci.sh"; exit 2; }
 record() { printf '{"task":"%s","sha":"%s","ok":%s,%s"at":"%s"}\n' "$1" "$sha" "$2" "${3:+\"skipped\":\"$3\",}" "$(date -u +%FT%TZ)" > "$4"; }
 

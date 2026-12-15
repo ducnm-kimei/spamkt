@@ -52,10 +52,9 @@ async function add(id: string, value = phone(), key: Key = 'owner') {
   expect(identity).toBeDefined();
   return { reply, identity, value, e164 };
 }
-async function customer(branch = w.B) {
+async function customer() {
   const reply = await request(w, 'owner', 'POST', '/customers', {
     fullName: 'Phone fixture',
-    primaryBranchId: branch,
   });
   expect(reply.status, reply.text).toBe(201);
   return customerDetailSchema.parse(JSON.parse(reply.text)).id;
@@ -100,7 +99,7 @@ describe.each(['POST', 'PUT', 'DELETE'])('%s phone access', (method) => {
     const before = await snapshot();
     const misses = [];
     for (const [key, id] of [
-      ['mgrB', w.k.kC],
+      ['editB', w.k.kC],
       ['saleB', w.k.kB],
       ['owner', w.k.kForeign],
       ['ownerT2', w.k.kB],

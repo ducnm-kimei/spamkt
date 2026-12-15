@@ -210,7 +210,10 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
         expect(dataSchema.safeParse({ extra: 'x' }).success).toBe(false);
         // Tenant-only maintenance jobs accept {}; other types require their ids.
         expect(dataSchema.safeParse({}).success).toBe(
-          type === 'auth.token_cleanup' || type === 'booking.hold_cleanup',
+          type === 'auth.token_cleanup' ||
+            type === 'booking.hold_cleanup' ||
+            type === 'channel.profile_sweep' ||
+            type === 'channel.contact_sweep',
         );
       }
     }
@@ -226,6 +229,8 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
   it('maps every job type to a fixed queue; send queues only from a validated account id', () => {
     const account = randomUUID();
     expect(queueOfJob({ type: 'media.download' })).toBe('media');
+    expect(queueOfJob({ type: 'channel.profile_sweep' })).toBe('maintenance');
+    expect(queueOfJob({ type: 'channel.contact_sweep' })).toBe('maintenance');
     expect(queueOfJob({ type: 'push.deliver' })).toBe('push');
     expect(queueOfJob({ type: 'sla.check' })).toBe('reminder'); // S3-16b: worker in S3-16c
     expect(queueOfJob({ type: 'message.send', channelAccountId: account })).toBe(`send-${account}`);

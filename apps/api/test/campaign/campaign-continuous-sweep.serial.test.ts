@@ -44,6 +44,7 @@ import {
 import {
   at,
   buildCampaignE2eWorld,
+  linkCustomerToCampaignAccount,
   startHarness,
   type CampaignE2eHarness,
   type CampaignE2eWorld,
@@ -132,17 +133,13 @@ async function start() {
 async function customer(phone = false) {
   const reply = await w.call(w.owner, 'POST', '/customers', {
     fullName: customerName,
-    primaryBranchId: w.branchQ1,
     birthDate: '1987-06-15',
     ...(phone ? { phone: '+84912345678' } : {}),
   });
   const id = (JSON.parse(reply.text) as { id: string }).id;
+  await linkCustomerToCampaignAccount(w.tenant, id, w.account);
   await w.rows(sql`INSERT INTO customer_tags (tenant_id, customer_id, tag_id, created_by)
     VALUES (${w.tenant}, ${id}, ${tag}, ${w.owner.userId})`);
-  await w.rows(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
-    customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at)
-    VALUES (gen_random_uuid(), ${w.tenant}, ${w.branchQ1}, ${w.account}, ${id}, 'user',
-      ${`thread-${id}`}, 'done', now() - interval '3 days', now() - interval '3 days', now() - interval '3 days')`);
   return id;
 }
 async function enroll(id: string, campaignId: string, anchorAt: number) {

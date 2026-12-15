@@ -15,19 +15,32 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
 
 COPY --chmod=755 <<'EOF' /usr/local/bin/tools-entrypoint
 #!/bin/bash
-# Reinstall dependencies with `npm ci` whenever package-lock.json differs from the last install.
+# Reinstall dependencies with `npm ci` whenever package-lock.json differs from the last install, or a workspace's
+# nested node_modules from that install is gone (the stamp is in the volume, those live in the checkout: a recreated
+# worktree on the same volume would otherwise keep a matching stamp and miss them).
 # flock on the node_modules mount point (npm ci empties it but cannot remove it) serialises installs
 # when several tools containers share the volume. If the install fails, a shell or `npm install`
 # still starts so the lockfile can be repaired; every other command (lint, test, ...) fails.
 set -uo pipefail
 cd /repo
+list_nested() {
+  local d
+  for d in apps/*/node_modules/* packages/*/node_modules/*; do
+    if [ -d "$d" ]; then echo "$d"; fi
+  done
+}
+nested_present() {
+  local d
+  [ -f "$1" ] || return 1
+  while read -r d; do [ -d "$d" ] || return 1; done < "$1"
+}
 sync_deps() {
   [ -f package-lock.json ] || { echo "tools: package-lock.json is missing" >&2; return 1; }
-  local stamp=node_modules/.spamkt-lock.sha256 want
+  local stamp=node_modules/.spamkt-lock.sha256 nested=node_modules/.spamkt-nested want
   want=$(sha256sum package-lock.json | cut -d' ' -f1)
-  [ "$(cat "$stamp" 2>/dev/null)" = "$want" ] && return 0
+  [ "$(cat "$stamp" 2>/dev/null)" = "$want" ] && nested_present "$nested" && return 0
   echo "tools: installing dependencies (npm ci)" >&2
-  npm ci --loglevel=error && echo "$want" > "$stamp"
+  npm ci --loglevel=error && list_nested > "$nested" && echo "$want" > "$stamp"
 }
 mkdir -p node_modules
 exec 9< node_modules

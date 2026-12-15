@@ -198,6 +198,7 @@ describe('quick reply response schemas', () => {
   const rendered = {
     id,
     branchId: id,
+    branchName: 'Cơ sở Q1',
     title: 'Chào',
     text: 'Chào Lan',
     missing: ['gio_hen'],
@@ -215,6 +216,16 @@ describe('quick reply response schemas', () => {
   it('is strict and bounded', () => {
     expect(quickReplySchema.safeParse({ ...reply, tenantId: id }).success).toBe(false);
     expect(conversationQuickReplySchema.safeParse({ ...rendered, body: 'x' }).success).toBe(false);
+    // S15-04c: branchName iff branchId.
+    const whole = { ...rendered, branchId: null, branchName: null };
+    expect(conversationQuickReplySchema.safeParse(whole).success).toBe(true);
+    const unnamed = { ...rendered, branchName: null };
+    expect(conversationQuickReplySchema.safeParse(unnamed).success).toBe(false);
+    const named = { ...rendered, branchId: null };
+    expect(conversationQuickReplySchema.safeParse(named).success).toBe(false);
+    expect(conversationQuickReplySchema.safeParse({ ...rendered, branchName: '' }).success).toBe(
+      false,
+    );
     for (const missing of [['ten'], ['TEN_KHACH'], ['ten_khach', 'gio_hen', 'ten_khach']]) {
       expect(conversationQuickReplySchema.safeParse({ ...rendered, missing }).success).toBe(false);
     }

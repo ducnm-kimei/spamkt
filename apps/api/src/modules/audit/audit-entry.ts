@@ -7,7 +7,8 @@
 // as AUDIT_CHANGED; its input must be that marker or a Sensitive (never revealed), a plain value is
 // rejected. Anything else outside the contract fails closed (AUDIT_ENTRY_INVALID, no input kept).
 // Request context (IP, device, request id) is metadata: a malformed value is dropped, never fatal.
-// `channel.connect` is ONE owner-only permission; connect, QR rescan and removal are three actions
+// `channel.connect` is ONE system-only permission (owner at all; since S15-03 also the Quản lý at
+// branch, on accounts linked to their branches); connect, QR rescan and removal are three actions
 // (owner decision, 21/10, #83). Each business operation records its event in its own task.
 import { isValidRequestId } from '@spamkt/logger';
 import {
@@ -70,6 +71,8 @@ type ActorSchema =
   typeof userActor | typeof systemActor | typeof anonymousActor | typeof customerActor;
 export type AuditActor = z.input<ActorSchema>;
 const BY_USER = [userActor] as const;
+// S15-14b: a staff merge, or the system merging a clean provisional profile by Zalo globalId.
+const BY_USER_OR_SYSTEM = [userActor, systemActor] as const;
 const REQUIRED = uuid; // object id when the action targets an object
 const OPTIONAL = uuid.optional(); // only where none may be known (failed login)
 
@@ -308,6 +311,12 @@ export const AUDIT_ACTIONS = Object.freeze({
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
+  // S15-03b (ADR 0003 M9): an account's branch list or default changed (objectId: the account);
+  // the sorted branch ids and the branches it is the default of, ids only.
+  'channel_account.branches_changed': define('channel_account', BY_USER, REQUIRED, {
+    branchIds: uuids,
+    defaultBranchIds: uuids,
+  }),
   /** One event per view of skin/health data; `sections` names what was shown, never its content.
    * S3-12c: `itemIds` the note/photo ids the read returned (ids only).
    * S10-02c: a customer may view only their own record. */
@@ -530,8 +539,9 @@ export const AUDIT_ACTIONS = Object.freeze({
     identityId: uuid,
     previousIdentityId: uuid.optional(),
   }),
-  // S3-11e: ids only. objectId: the kept customer; mergeId: its customer_merges row.
-  'customer.merged': define('customer', BY_USER, REQUIRED, {
+  // S3-11e: ids only. objectId: the kept customer; mergeId: its customer_merges row. S15-14b: the
+  // system actor is the automatic merge of a clean provisional profile (ADR 0003 M18).
+  'customer.merged': define('customer', BY_USER_OR_SYSTEM, REQUIRED, {
     mergedCustomerId: uuid,
     mergeId: uuid,
   }),
@@ -539,7 +549,8 @@ export const AUDIT_ACTIONS = Object.freeze({
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
   'customer.created': define('customer', BY_USER, REQUIRED, {
     source: z.enum(['manual']),
-    primaryBranchId: uuid,
+    // S15-06 (ADR 0003 M19): new rows carry no branch; optional so older rows stay readable.
+    primaryBranchId: uuid.optional(),
     withPhone: flag,
   }),
   'customer.updated': define('customer', BY_USER, REQUIRED, {

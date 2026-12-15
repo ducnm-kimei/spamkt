@@ -150,8 +150,6 @@ const at = (minute: number) => new Date(Date.UTC(2026, 10, 2, 2, minute)).toISOS
 const CUSTOMER = {
   id: uid(70),
   displayName: 'Thu Hà',
-  primaryBranchId: uid(2),
-  primaryBranchName: 'Cơ sở Q1',
   optedOut: false,
   phone: '09xx xxx 123',
 };
@@ -480,7 +478,7 @@ describe('Conversation: header and customer panel', () => {
 
     const panel = within(screen.getByRole('complementary', { name: 'Thông tin khách hàng' }));
     expect(panel.getByText('Thu Hà')).toBeTruthy();
-    expect(panel.getByText('Cơ sở chính')).toBeTruthy();
+    expect(panel.queryByText('Cơ sở chính')).toBeNull();
     expect(panel.getByText('Hoa Mai Q1')).toBeTruthy();
     expect(panel.getByText('09xx xxx 123')).toBeTruthy();
 

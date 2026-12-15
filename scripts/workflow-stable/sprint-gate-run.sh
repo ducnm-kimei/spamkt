@@ -21,7 +21,8 @@
 #            split); COOK_CI_TEST_LANES=2 brings the two lanes above back (COOK_CI_PARALLEL=1). The first sprint gate
 #            after the change records its duration: up to 30 min keeps one lane, longer goes back to two.
 # Green gate (both modes): scripts/workflow-stable/sprint-clean.sh <sprint> drops the sprint's leftover lane stacks.
-# Exit code: the one of sprint-gate.sh (0 green, 1 red: the sprint stays open, 2 infra, 3 green but the red mark stays).
+# Exit code: the one of sprint-gate.sh (0 green, 1 red: the sprint stays open, 2 infra, 3 green but the red mark stays),
+# 75: the gate of this sprint already runs (nothing paused, nothing run: wait for the pid it prints).
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
@@ -32,6 +33,20 @@ MODE=${2:?mode: parallel | normal}
 SELF=$(cook_upper "${3:-${COOK2_SELF:-}}")
 [[ "$SPRINT" =~ ^S[0-9]+$ ]] || { echo "sprint-gate-run: sprint must look like S6, got '$SPRINT'" >&2; exit 2; }
 case "$MODE" in normal|parallel) ;; *) echo "sprint-gate-run: mode must be parallel|normal" >&2; exit 2 ;; esac
+# ONE SPRINT GATE RUN AT A TIME (owner rule 11/12/2026): checked before anything is paused. A second call exits 75 at once
+# (the gate of this sprint already runs, through this script or sprint-gate.sh by hand); wait for the pid it prints.
+GMAIN=$(cook_main); [ -n "$GMAIN" ] || { echo "sprint-gate-run: main checkout not found" >&2; exit 2; }
+GLOCKS="$GMAIN/.cook2/gate-locks"
+RUNLOCK="$GLOCKS/lock-sprint-gate-run-$SPRINT"
+holder=$(cook_lock "$RUNLOCK"); lrc=$?
+[ "$lrc" = 2 ] && { echo "sprint-gate-run: cannot create $RUNLOCK" >&2; exit 2; }
+[ "$lrc" = 1 ] && { echo "sprint-gate-run: cổng sprint $SPRINT đang chạy (pid ${holder:-?}). KHÔNG chạy lần hai: chờ tiến trình đó xong rồi đọc kết quả." >&2; exit 75; }
+# taken: now the gate itself (sprint-gate.sh by hand) must not be running either
+p=$(cook_lock_pid "$GLOCKS/lock-sprint-gate-$SPRINT")
+if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+  cook_unlock "$RUNLOCK"
+  echo "sprint-gate-run: cổng sprint $SPRINT đang chạy (pid $p, sprint-gate.sh). KHÔNG chạy lần hai: chờ tiến trình đó xong rồi đọc kết quả." >&2; exit 75
+fi
 clean_if_green() { [ "$1" = 0 ] && bash "$HERE/sprint-clean.sh" "$SPRINT"; return 0; }
 if [ "$MODE" = normal ]; then
   # Waited for in the background, so a TERM/INT here reaches the gate instead of leaving it running orphaned.
@@ -39,6 +54,7 @@ if [ "$MODE" = normal ]; then
   trap 'kill -TERM "$gpid" 2>/dev/null; wait "$gpid"; exit 143' TERM
   trap 'kill -INT "$gpid" 2>/dev/null; wait "$gpid"; exit 130' INT
   wait "$gpid"; rc=$?; trap - TERM INT
+  cook_unlock "$RUNLOCK"
   clean_if_green "$rc"; exit "$rc"
 fi
 case "${COOK_CI_TEST_LANES:-1}" in 2) PAR=1 ;; *) PAR= ;; esac
@@ -73,9 +89,16 @@ capture() {
   done < <(cook2_runners)
 }
 
-pause_one() { # $1 pid  $2 target
+pause_one() { # $1 pid  $2 target  $3 lane_of ("-": a leader)
   local pid=$1 t=$2 w pgid d id
   w=$(cook2_wt "$t")
+  # A leader is never stopped while its sprint is not finished (owner rule 11/12/2026): it is HELD instead (runner/hold: no
+  # leader-tick, no wake, no new lane; cook2-lanes.sh spawn refuses), its session and runner stay. resume_one lifts the hold.
+  if [ "${3:--}" = - ]; then
+    mkdir -p "$w/.cook2/$t/runner" && echo $$ > "$w/.cook2/$t/runner/hold"
+    echo "sprint-gate-run: holding leader $t (pid $pid), not stopping it"
+    return 0
+  fi
   mkdir -p "$w/.cook2/$t/runner" && touch "$w/.cook2/$t/runner/no-close"
   pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
   echo "sprint-gate-run: pausing $t (pid $pid)"
@@ -93,6 +116,7 @@ pause_one() { # $1 pid  $2 target
 resume_one() { # $1 target  $2 merge  $3 lane_of ("-": a leader)
   local t=$1 m=$2 lane=$3 w k=task
   w=$(cook2_wt "$t")
+  [ "$lane" = - ] && [ -e "$w/.cook2/$t/runner/hold" ] && { rm -f "$w/.cook2/$t/runner/hold"; echo "sprint-gate-run: released leader $t"; }
   # Never relaunch what no longer needs it: a runner already brought back by hand, or a task/sprint that finished meanwhile.
   if [ -n "$(cook2_runner_pid "$t")" ]; then echo "sprint-gate-run: $t already running; not relaunching"; return 0; fi
   cook2_is_sprint "$t" && k=sprint
@@ -121,6 +145,8 @@ resume_one() { # $1 target  $2 merge  $3 lane_of ("-": a leader)
 resume_all() { # lanes first (their leader adopts the claims), then leaders; idempotent: the trap and the normal path
   [ -s "$RESUME" ] || return 0
   local _ t m lane
+  # holds go first: a lane cannot be spawned while its leader is held (cook2-lanes.sh spawn)
+  while IFS=$'\t' read -r _ t m lane; do [ "$lane" = - ] && rm -f "$(cook2_wt "$t")/.cook2/$t/runner/hold"; done < "$RESUME"
   while IFS=$'\t' read -r _ t m lane; do [ "$lane" != - ] && resume_one "$t" "$m" "$lane"; done < "$RESUME"
   while IFS=$'\t' read -r _ t m lane; do [ "$lane" = - ] && resume_one "$t" "$m" "$lane"; done < "$RESUME"
   : > "$RESUME"
@@ -128,7 +154,7 @@ resume_all() { # lanes first (their leader adopts the claims), then leaders; ide
 
 capture > "$RESUME"
 GATE_PID=""
-trap 'resume_all; rm -f "$RESUME"' EXIT
+trap 'resume_all; rm -f "$RESUME"; cook_unlock "$RUNLOCK"' EXIT
 # A stop (TERM/INT) ends the gate too (its own process group: sprint-gate.sh, cook-local-ci.sh, whose EXIT cleanup frees
 # the CPUs and removes the stacks), then the EXIT trap resumes the paused runners. Without this, a TERM would wait for
 # the whole gate before the trap ran.
@@ -137,7 +163,7 @@ trap 'stop_gate 143' TERM
 trap 'stop_gate 130' INT
 n=$(grep -c . "$RESUME" 2>/dev/null || true); n=${n:-0}
 echo "sprint-gate-run: parallel mode, pausing $n other cook2 runner(s) of this repo, then sprint gate $SPRINT (test lanes: ${PAR:+2}${PAR:-1})"
-while IFS=$'\t' read -r pid t _ _; do pause_one "$pid" "$t"; done < "$RESUME"
+while IFS=$'\t' read -r pid t _ lane; do pause_one "$pid" "$t" "$lane"; done < "$RESUME"
 
 # In the background and waited for: a trapped signal interrupts `wait` at once (not a foreground command).
 if command -v setsid >/dev/null 2>&1; then COOK_CI_PARALLEL=$PAR setsid bash "$HERE/sprint-gate.sh" "$SPRINT" &
@@ -148,7 +174,7 @@ GATE_PID=""
 
 resume_all
 trap - EXIT INT TERM
-rm -f "$RESUME"
+rm -f "$RESUME"; cook_unlock "$RUNLOCK"
 # After resume_all, so a resumed lane of this sprint is running again and sprint-clean.sh keeps its stack.
 clean_if_green "$rc"
 echo "sprint-gate-run: sprint gate $SPRINT exit $rc; $n paused runner(s) resumed."

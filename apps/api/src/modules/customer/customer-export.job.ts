@@ -17,7 +17,6 @@ const LEASE_MS = 60_000;
 export const CUSTOMER_EXPORT_HEADERS = [
   'Họ tên',
   'Số điện thoại',
-  'Cơ sở chính',
   'Nhãn',
   'Hạng',
   'Giai đoạn',
@@ -199,7 +198,6 @@ async function generate(
     const fields: Record<(typeof CUSTOMER_EXPORT_FIELDS)[number], string> = {
       name: text(r.name),
       phone: r.phone === null ? '' : maskPhone(r.phone),
-      primary_branch: text(r.branchName),
       tags: r.tags.map(text).join(', '),
       tier: text(r.tier),
       stage: text(r.stage),

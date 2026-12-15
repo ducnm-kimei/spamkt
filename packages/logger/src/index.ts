@@ -251,7 +251,10 @@ export type FieldSpec =
   | keyof LogFields
   | 'uuid'
   | { readonly int: readonly [min: number, max: number] }
-  | { readonly oneOf: readonly (string | number)[] };
+  | {
+      readonly oneOf: readonly (string | number | boolean)[];
+      readonly fallback?: keyof LogFields;
+    };
 
 /** The widest `{ int }` range: 8 digits, so a phone number (9+ digits) never fits. */
 const INT_SPEC_LIMIT = 99_999_999;
@@ -267,9 +270,12 @@ function ruleOf(spec: FieldSpec): (v: unknown) => unknown {
   if (typeof spec !== 'object' || spec === null) throw badSpec();
   if (Object.hasOwn(spec, 'oneOf') && Array.isArray((spec as { oneOf: unknown }).oneOf)) {
     const list = (spec as { oneOf: unknown[] }).oneOf;
-    if (!list.every((c) => typeof c === 'string' || typeof c === 'number')) throw badSpec();
+    if (!list.every((c) => ['string', 'number', 'boolean'].includes(typeof c))) throw badSpec();
     const allowed = new Set<unknown>(list);
-    return (v) => (allowed.has(v) ? v : undefined);
+    const fallback = Object.hasOwn(spec, 'fallback')
+      ? ruleOf((spec as { fallback: keyof LogFields }).fallback)
+      : () => undefined;
+    return (v) => (allowed.has(v) ? v : fallback(v));
   }
   const range: unknown = Object.hasOwn(spec, 'int') ? (spec as { int: unknown }).int : undefined;
   const [min, max] = Array.isArray(range) ? (range as unknown[]) : [];

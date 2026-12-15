@@ -10,7 +10,6 @@ export const CUSTOMER_FIXTURE_PATTERNS = [
 
 const CREATED_AT = '2026-10-20T01:00:00.000Z';
 const AS_OF = '2026-11-03T02:00:00.000Z';
-const branch = { id: id('d101'), name: 'Spa Demo - Cơ sở 1' };
 const tags = [
   { id: id('e501'), name: 'Nhãn mẫu A', color: 'rose' },
   { id: id('e502'), name: 'Nhãn mẫu B', color: 'sky' },
@@ -23,7 +22,6 @@ const customers = ['A', 'B', 'C', 'D', 'E'].map((letter, index) => ({
   id: id(`e10${index + 1}`),
   name: `Khách mẫu ${letter}`,
   phone: '09xx xxx 123',
-  primaryBranch: branch,
   saleAssignees: index % 2 === 0 ? [sale] : [],
   source: index % 2 === 0 ? 'zalo' : 'import',
   stage: stages[index % stages.length],
@@ -50,7 +48,6 @@ const detail = (/** @type {typeof customers[number]} */ item) => ({
   optedOut: false,
   optedOutAt: null,
   phone: item.phone,
-  primaryBranch: branch,
   source: item.source,
   stage: item.stage,
   tags: item.tags.map((tag) => ({ ...tag, archived: false })),

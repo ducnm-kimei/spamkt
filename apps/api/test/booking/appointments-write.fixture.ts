@@ -68,7 +68,7 @@ export async function fixture() {
       sql`INSERT INTO resources(id,tenant_id,branch_id,name,kind) VALUES (${resource},${tenant},${branch},'Room','room')`,
     );
     await tx.execute(
-      sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source,full_name) VALUES (${customer},${tenant},${branch},'manual','Private customer'),(${unassigned},${tenant},${branch},'manual','Private other')`,
+      sql`INSERT INTO customers(id,tenant_id,source,full_name) VALUES (${customer},${tenant},'manual','Private customer'),(${unassigned},${tenant},'manual','Private other')`,
     );
     await tx.execute(
       sql`INSERT INTO customer_assignees(tenant_id,customer_id,user_id,kind) VALUES (${tenant},${customer},${actors.sale.userId},'sale')`,
@@ -98,7 +98,7 @@ export async function fixture() {
       sql`INSERT INTO branch_services(tenant_id,branch_id,service_id) VALUES (${foreignTenant},${foreignBranch},${foreignService})`,
     );
     await tx.execute(
-      sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source) VALUES (${foreignCustomer},${foreignTenant},${foreignBranch},'manual')`,
+      sql`INSERT INTO customers(id,tenant_id,source) VALUES (${foreignCustomer},${foreignTenant},'manual')`,
     );
     await tx.execute(
       sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,starts_at,ends_at,blocked_until,status,source,created_by) VALUES (${foreignAppointment},${foreignTenant},${foreignCustomer},${foreignBranch},${foreignService},${start},${new Date(start.getTime() + 1800000)},${new Date(start.getTime() + 1800000)},'cancelled','staff',${actors.foreign.userId})`,

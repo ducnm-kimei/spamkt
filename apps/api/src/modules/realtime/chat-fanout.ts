@@ -32,6 +32,7 @@ import {
 import { sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { EventSubscription } from '../../platform/outbox/subscriber.js';
+import { accountBranchIdsSql } from '../channel/channel-health.repository.js';
 import {
   CHAT_EVENT_VERSION,
   CONVERSATION_SLA_OVERDUE_EVENT,
@@ -137,11 +138,13 @@ function assigneesSubscription(fanOut: FanOut): EventSubscription {
   const handle: EventSubscription['handle'] = async ({ eventId, tenantId, data }) => {
     const change = assigneesData.parse(data); // before any read: a bad shape fails the handler
     await fanOut(eventId, tenantId, async (tx) => {
-      const { rows } = await tx.execute<{ id: string; branchId: string }>(sql`SELECT id,
-          branch_id AS "branchId" FROM conversations
+      // S15-04a: the thread's branches are its account's branch list (ADR 0003 M4).
+      const { rows } = await tx.execute<{ id: string; branchIds: string[] }>(sql`SELECT id,
+          ${accountBranchIdsSql(sql`conversations.channel_account_id`)} AS "branchIds"
+        FROM conversations
         WHERE customer_id = ${change.customerId} AND thread_type = 'user'
         ORDER BY id LIMIT ${ASSIGNEE_FANOUT_THREADS}`);
-      return rows.flatMap(({ id, branchId }) => {
+      return rows.flatMap(({ id, branchIds }) => {
         const payload = { conversationId: id };
         return [
           {
@@ -150,7 +153,7 @@ function assigneesSubscription(fanOut: FanOut): EventSubscription {
             payload: () => assigneesChanged.parse(payload),
           },
           {
-            visible: lostConversation(id, branchId, change),
+            visible: lostConversation(id, branchIds, change),
             event: REALTIME_EVENTS.conversationAccessRevoked,
             payload: () => accessRevoked.parse(payload),
           },

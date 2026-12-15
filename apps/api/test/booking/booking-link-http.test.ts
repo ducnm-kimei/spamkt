@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
+  bookingLinkBranchesResponseSchema,
   bookingLinkResponseSchema,
   JOB_EVENT_TYPE,
   jobEnvelopeSchema,
@@ -15,6 +16,10 @@ let account: string;
 let conversation: string;
 let outside: string;
 let group: string;
+// ADR 0003 M10: account Z serves branches B (its own, the manager's) and A; C is not on its list.
+let shared: string;
+let sharedConversation: string;
+let unlisted: string;
 const call = (actor: Parameters<typeof f.call>[0] = 'owner', target = conversation, key = uuid()) =>
   f.call(actor, 'POST', `/conversations/${target}/booking-link`, { externalMessageId: key });
 const enabled = (value: boolean) =>
@@ -51,6 +56,23 @@ beforeAll(async () => {
         VALUES (${id},${f.tenant},${account},${f.branch},${type},${id},${customer},'new',now(),now())`);
   });
   await enabled(true);
+  shared = uuid();
+  sharedConversation = uuid();
+  unlisted = uuid();
+  const sharedCustomer = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(
+      sql`INSERT INTO branches(id,tenant_id,name) VALUES (${unlisted},${f.tenant},'C')`,
+    );
+    await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
+      VALUES (${shared},${f.tenant},${f.other},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(sql`INSERT INTO channel_account_branches(tenant_id,channel_account_id,branch_id)
+      VALUES (${f.tenant},${shared},${f.branch})`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${sharedCustomer},${f.tenant},'manual','Private shared')`);
+    await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
+      VALUES (${sharedConversation},${f.tenant},${shared},${f.other},'user',${sharedConversation},${sharedCustomer},'new',now(),now())`);
+  });
 });
 afterAll(async () => {
   await f?.close();
@@ -255,4 +277,146 @@ it('self-assigns the first sender through the manual send path', async () => {
       ).rows,
   );
   expect(assignees).toContainEqual({ user_id: f.actors.owner.userId, kind: 'sale' });
+});
+
+const branchesOf = (actor: Parameters<typeof f.call>[0], target = sharedConversation) =>
+  f.call(actor, 'GET', `/conversations/${target}/booking-link/branches`, undefined);
+const post = (
+  actor: Parameters<typeof f.call>[0],
+  branchId?: string,
+  key = uuid(),
+  target = sharedConversation,
+) =>
+  f.call(actor, 'POST', `/conversations/${target}/booking-link`, {
+    externalMessageId: key,
+    ...(branchId === undefined ? {} : { branchId }),
+  });
+const names = async (actor: Parameters<typeof f.call>[0]) => {
+  const r = await branchesOf(actor);
+  expect(r.status, r.text).toBe(200);
+  return bookingLinkBranchesResponseSchema.parse(json(r.text)).branches.map((b) => b.name);
+};
+it('lists the choosable branches of a shared account within scope', async () => {
+  expect((await branchesOf('staff')).status).toBe(403);
+  expect((await branchesOf('foreign')).status).toBe(404);
+  // The manager of B does not reach the single-branch account of A.
+  expect((await branchesOf('manager', conversation)).status).toBe(404);
+  expect((await branchesOf('owner', 'invalid')).status).toBe(404);
+  expect((await branchesOf('owner', uuid())).status).toBe(404);
+  const r = await branchesOf('owner');
+  expect(r.headers['cache-control']).toBe('no-store');
+  expect(bookingLinkBranchesResponseSchema.parse(json(r.text))).toEqual({
+    branches: [
+      { id: f.branch, name: 'A' },
+      { id: f.other, name: 'B' },
+    ],
+  });
+  expect(await names('manager')).toEqual(['B']);
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(
+      sql`UPDATE branches SET status='archived',archived_at=clock_timestamp() WHERE id=${f.branch}`,
+    ),
+  );
+  try {
+    expect(await names('owner')).toEqual(['B']);
+  } finally {
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`UPDATE branches SET status='active',archived_at=NULL WHERE id=${f.branch}`),
+    );
+  }
+});
+it('requires a branch choice when several branches are choosable, without writes', async () => {
+  const before = await state();
+  const r = await post('owner');
+  expect(r.status, r.text).toBe(422);
+  expect(json(r.text).code).toBe('BOOKING_LINK_BRANCH_REQUIRED');
+  expect(await state()).toEqual(before);
+});
+it('creates the link for the chosen branch and names it in the message', async () => {
+  const r = await post('owner', f.branch);
+  expect(r.status, r.text).toBe(201);
+  const body = bookingLinkResponseSchema.parse(json(r.text));
+  expect(body.message.text).toMatch(/^A gửi Quý khách link đặt lịch/);
+  const s = await state();
+  expect(s.links.find((l) => l.id === body.link.id)).toMatchObject({
+    branch_id: f.branch,
+    conversation_id: sharedConversation,
+  });
+  expect(s.audits.find((a) => a.object_id === body.link.id)!.after).toMatchObject({
+    conversationId: sharedConversation,
+    branchId: f.branch,
+  });
+});
+it('picks the single choosable branch and refuses branches outside the choice', async () => {
+  const r = await post('manager');
+  expect(r.status, r.text).toBe(201);
+  const body = bookingLinkResponseSchema.parse(json(r.text));
+  expect(body.message.text).toMatch(/^B gửi Quý khách link đặt lịch/);
+  expect((await state()).links.find((l) => l.id === body.link.id)!.branch_id).toBe(f.other);
+  const before = await state();
+  expect((await post('manager', f.branch)).status).toBe(404);
+  expect((await post('owner', unlisted)).status).toBe(404);
+  expect((await post('owner', uuid())).status).toBe(404);
+  expect(await state()).toEqual(before);
+});
+it('refuses a branch removed from the account list', async () => {
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`DELETE FROM channel_account_branches
+      WHERE channel_account_id=${shared} AND branch_id=${f.branch}`),
+  );
+  try {
+    const before = await state();
+    expect((await post('owner', f.branch)).status).toBe(404);
+    expect(await state()).toEqual(before);
+    expect(await names('owner')).toEqual(['B']);
+  } finally {
+    await withTenant(f.tenant, (tx) =>
+      tx.execute(sql`INSERT INTO channel_account_branches(tenant_id,channel_account_id,branch_id)
+        VALUES (${f.tenant},${shared},${f.branch})`),
+    );
+  }
+});
+it('replays the first link whichever branch a retry names', async () => {
+  const key = uuid();
+  const created = await post('owner', f.other, key);
+  expect(created.status, created.text).toBe(201);
+  const first = bookingLinkResponseSchema.parse(json(created.text));
+  const before = await state();
+  for (const branchId of [f.branch, undefined, f.other]) {
+    const r = await post('owner', branchId, key);
+    expect(r.status, r.text).toBe(200);
+    expect(bookingLinkResponseSchema.parse(json(r.text))).toEqual({ ...first, replayed: true });
+  }
+  expect(await state()).toEqual(before);
+});
+it('treats an uppercase branch id as lowercase', async () => {
+  const r = await post('owner', f.other.toUpperCase());
+  expect(r.status, r.text).toBe(201);
+  const body = bookingLinkResponseSchema.parse(json(r.text));
+  const s = await state();
+  expect(s.links.find((l) => l.id === body.link.id)!.branch_id).toBe(f.other);
+  expect(s.audits.find((a) => a.object_id === body.link.id)!.after).toMatchObject({
+    branchId: f.other,
+  });
+});
+// S15-06b, ADR 0003 M6/M7: a customer without any appointment at B whose 1-1 conversation
+// is on an account listed for B: the manager of B (customer.view
+// `all`, appointment.create `branch` B) sends a link for B.
+it('M7: the manager of B sends a link on a conversation of an account listed for B', async () => {
+  const customer = uuid();
+  const target = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${customer},${f.tenant},'zalo','Private newcomer')`);
+    await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
+      VALUES (${target},${f.tenant},${shared},${f.other},'user',${target},${customer},'new',now(),now())`);
+  });
+  const r = await post('manager', f.other, uuid(), target);
+  expect(r.status, r.text).toBe(201);
+  const body = bookingLinkResponseSchema.parse(json(r.text));
+  expect((await state()).links.find((l) => l.id === body.link.id)).toMatchObject({
+    branch_id: f.other,
+    customer_id: customer,
+    conversation_id: target,
+  });
 });

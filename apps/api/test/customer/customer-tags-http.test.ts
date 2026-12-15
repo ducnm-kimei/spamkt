@@ -82,9 +82,12 @@ describe('PUT/DELETE /customers/:id/tags/:tagId', () => {
       expect(codeOf(await del(key, w.k.kB, tag))).toBe('403 PERMISSION_DENIED');
     }
     const foreignTag = await newTag('ownerT2');
+    // S15-06a: mgrB holds customer.edit at all (ADR 0003 M6); editB stays branch-scoped.
+    expect((await put('mgrB', w.k.kC, tag)).status).toBe(204);
+    expect((await del('mgrB', w.k.kC, tag)).status).toBe(204);
     const misses = [
-      await put('mgrB', w.k.kC, tag),
-      await del('mgrB', w.k.kC, tag),
+      await put('editB', w.k.kC, tag),
+      await del('editB', w.k.kC, tag),
       await put('saleB', w.k.kC, tag),
       await put('saleB', w.k.kB, tag),
       await put('owner', w.k.kForeign, tag),

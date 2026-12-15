@@ -120,10 +120,8 @@ async function runImport(
 
       const loaded = await loadEffectivePermissions(tx, current.confirmedBy);
       const scope = loaded === undefined ? undefined : scopeIn(loaded.effective, 'customer.import');
-      if (
-        scope === undefined ||
-        (!scope.all && !current.branchIds.every((branchId) => scope.branchIds.includes(branchId)))
-      ) {
+      // ADR 0003 M6 (S15-06a): customer.import is usable only at all; branch counts as revoked.
+      if (scope === undefined || !scope.all) {
         await finish(tx, id, current, 'failed', 'permission_revoked');
         return false;
       }
@@ -169,7 +167,6 @@ async function runImport(
         const customerId = await inRowSavepoint(tx, async (sp) => {
           const customerId = await repo.insertImportedCustomer(sp, {
             fullName: result.value.fullName,
-            primaryBranchId: result.value.branchId,
             gender: result.value.gender,
             birthDate: result.value.birthDate,
           });

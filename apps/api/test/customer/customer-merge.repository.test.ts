@@ -57,9 +57,7 @@ async function fixture() {
         .insert(users)
         .values({ id, tenantId, fullName: 'User', email: `${id}@example.test` });
     for (const id of [k, m, child, third])
-      await tx
-        .insert(customers)
-        .values({ id, tenantId, primaryBranchId: id === third ? c : b, source: 'manual' });
+      await tx.insert(customers).values({ id, tenantId, source: 'manual' });
     for (const [id, branchId] of [
       [account1, c],
       [account2, b],
@@ -184,6 +182,10 @@ async function fixture() {
       await tx.execute(
         sql`INSERT INTO customer_clinical_photos (id,tenant_id,customer_id,kind,storage_key,mime_type,size_bytes,uploaded_by) VALUES (${uuidv7()},${tenantId},${id},'before',${`tenants/${tenantId}/clinical/${id}/${uuidv7()}.jpg`},'image/jpeg',1024,${u1})`,
       );
+      // S15-09a: conflict rows stay on their lineage customer; `third` is outside the merge.
+      await tx.execute(
+        sql`INSERT INTO customer_identity_conflicts (id,tenant_id,kind,customer_id,other_customer_id) VALUES (${uuidv7()},${tenantId},'phone',${id},${third})`,
+      );
     }
     await tx.execute(
       sql`UPDATE customers SET merged_into_id=${m},merged_at=now() WHERE id=${child}`,
@@ -198,13 +200,20 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 const merge = (a: Fixture) =>
   withTenant(a.tenantId, async (tx) => {
     expect(await lockMergePair(tx, access(a.u1), all, a.k, a.m)).toHaveLength(2);
-    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actorUserId: a.u1 });
+    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actor: { kind: 'user', userId: a.u1 } });
   });
 
 it('moves links, unions assignments and tags, preserves lineage and account identities', async () => {
   const a = await fixture();
   const result = await merge(a);
-  const moved = { identities: 2, conversations: 1, assignees: 1, tags: 1, merged_children: 1 };
+  const moved = {
+    identities: 2,
+    global_ids: 0,
+    conversations: 1,
+    assignees: 1,
+    tags: 1,
+    merged_children: 1,
+  };
   expect(result.moved).toEqual(moved);
   await withTenant(a.tenantId, async (tx) => {
     expect((await tx.execute(sql`SELECT current_user AS role`)).rows).toEqual([
@@ -243,6 +252,7 @@ it('moves links, unions assignments and tags, preserves lineage and account iden
     ).toEqual([a.tag1, a.tag2].sort().map((tag_id) => ({ tag_id })));
     for (const table of [
       'customer_identities',
+      'customer_global_ids',
       'conversations',
       'customer_assignees',
       'customer_tags',
@@ -288,10 +298,59 @@ it('moves links, unions assignments and tags, preserves lineage and account iden
   });
 });
 
+it('applyMerge moves global ids to the kept customer', async () => {
+  // S15-14a (ADR 0003 M13): synthetic globalIds; the kept profile ends up owning both.
+  const a = await fixture();
+  await withTenant(a.tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO customer_global_ids
+      (tenant_id,global_id,customer_id,source_channel_account_id) VALUES
+      (${a.tenantId},'synthetic-gid-merged',${a.m},${a.account1}),
+      (${a.tenantId},'synthetic-gid-kept',${a.k},${a.account2})`);
+  });
+  const result = await merge(a);
+  expect(result.moved.global_ids).toBe(1);
+  await withTenant(a.tenantId, async (tx) => {
+    expect(
+      (
+        await tx.execute(
+          sql`SELECT global_id,customer_id,source_channel_account_id FROM customer_global_ids ORDER BY global_id`,
+        )
+      ).rows,
+    ).toEqual([
+      {
+        global_id: 'synthetic-gid-kept',
+        customer_id: a.k,
+        source_channel_account_id: a.account2,
+      },
+      {
+        global_id: 'synthetic-gid-merged',
+        customer_id: a.k,
+        source_channel_account_id: a.account1,
+      },
+    ]);
+    expect(
+      (await tx.execute(sql`SELECT moved FROM customer_merges WHERE id=${result.mergeId}`)).rows,
+    ).toEqual([{ moved: expect.objectContaining({ global_ids: 1 }) }]);
+  });
+});
+
 it('locks only the intersection of view and edit scopes, including merged rows', async () => {
   const a = await fixture();
   const b = await fixture();
   await withTenant(a.tenantId, async (tx) => {
+    // S15-06b (ADR 0003 M6): k is a member of b through a 1-1 thread on account2 (created at b);
+    // third (primary c) has no membership of b.
+    await tx.insert(conversations).values({
+      id: uuidv7(),
+      tenantId: a.tenantId,
+      customerId: a.k,
+      channelAccountId: a.account2,
+      branchId: a.b,
+      threadType: 'user',
+      threadId: 'synthetic-thread-k',
+      statusAt: new Date(),
+      lastMessageAt: new Date(),
+    });
     const branch = { ...all, all: false, branchIds: [a.b] };
     const assigned = { ...all, all: false, assigned: true };
     expect(await lockMergePair(tx, access(a.u1), all, a.k, a.m)).toHaveLength(2);
@@ -322,7 +381,7 @@ it('serializes reverse pair locks and returns the committed merge state', async 
     await lockMergePair(tx, access(a.u1), all, a.k, a.m);
     locked();
     await hold;
-    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actorUserId: a.u1 });
+    return applyMerge(tx, { keptId: a.k, mergedId: a.m, actor: { kind: 'user', userId: a.u1 } });
   });
   await ready;
   let finished = false;
@@ -342,7 +401,7 @@ it('serializes reverse pair locks and returns the committed merge state', async 
   expect(await second).toContainEqual(expect.objectContaining({ id: a.m, mergedIntoId: a.k }));
 });
 
-it('matches only current phone claims in both directions and collects user-thread branches', async () => {
+it('matches only current phone claims in both directions and collects M6 branches of the pair', async () => {
   const a = await fixture();
   await withTenant(a.tenantId, async (tx) => {
     expect(await hasPhoneClaimBetween(tx, a.k, a.m)).toBe(false);
@@ -358,7 +417,35 @@ it('matches only current phone claims in both directions and collects user-threa
       sql`INSERT INTO customer_identities (id,tenant_id,customer_id,kind,value,value_bidx) VALUES (${uuidv7()},${a.tenantId},${a.third},'phone','+84900000002',decode(repeat('bb',32),'hex'))`,
     );
     expect(await hasPhoneClaimBetween(tx, a.k, a.m)).toBe(false);
+    // S15-06b (ADR 0003 M6): the fixture gives k a 1-1 conversation on account2 (branch b) and m
+    // one on account1 (branch c), and an appointment at b each, so the pair already spans {b, c}.
     expect((await mergeBranchIds(tx, a.k, a.m)).sort()).toEqual([a.b, a.c].sort());
+    const service = uuidv7();
+    await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes,cleanup_minutes)
+      VALUES (${service},${a.tenantId},'Treatment',30,0)`);
+    const [e, f] = [uuidv7(), uuidv7()];
+    for (const id of [e, f]) {
+      await tx.insert(branches).values({ id, tenantId: a.tenantId, name: `Branch ${id}` });
+      await tx.execute(sql`INSERT INTO branch_services (tenant_id,branch_id,service_id)
+        VALUES (${a.tenantId},${id},${service})`);
+    }
+    const appointmentAt = (customerId: string, branchId: string) =>
+      tx.execute(sql`INSERT INTO appointments (id,tenant_id,customer_id,branch_id,service_id,
+          starts_at,ends_at,blocked_until,status,source,created_by)
+        VALUES (${uuidv7()},${a.tenantId},${customerId},${branchId},${service},now()+interval '1 day',
+          now()+interval '1 day 30 minutes',now()+interval '1 day 30 minutes','cancelled','staff',${a.u1})`);
+    // An appointment outside the pair's lineages (branch e) does not count.
+    await appointmentAt(a.third, e);
+    expect((await mergeBranchIds(tx, a.k, a.m)).sort()).toEqual([a.b, a.c].sort());
+    // A cancelled appointment on `child` (merged into m) counts for m's lineage (branch f).
+    await appointmentAt(a.child, f);
+    expect((await mergeBranchIds(tx, a.k, a.m)).sort()).toEqual([a.b, a.c, f].sort());
+    // A branch added to the account list counts on the next call.
+    const d = uuidv7();
+    await tx.insert(branches).values({ id: d, tenantId: a.tenantId, name: `Branch ${d}` });
+    await tx.execute(sql`INSERT INTO channel_account_branches (tenant_id,channel_account_id,branch_id)
+      VALUES (${a.tenantId},${a.account1},${d})`);
+    expect((await mergeBranchIds(tx, a.k, a.m)).sort()).toEqual([a.b, a.c, d, f].sort());
   });
 });
 

@@ -56,7 +56,6 @@ describe('GET /customers/:id', () => {
       tier: 'vip',
       stage: 'booked',
       source: 'zalo',
-      primaryBranch: { id: w.B, name: 'Branch B' },
     });
     expect(own.assignees).toEqual([
       { userId: w.actors.ktvB.userId, name: 'Staff ktvB', kind: 'technician' },
@@ -66,12 +65,13 @@ describe('GET /customers/:id', () => {
       ['Old', true],
     ]);
     expect((await profile('mgrB', w.k.kB)).id).toBe(w.k.kB);
+    // S15-06a (ADR 0003 M6): Quản lý holds customer.view at all, so branch C is in scope.
+    expect((await profile('mgrB', w.k.kC)).id).toBe(w.k.kC);
     expect((await profile('saleB', w.k.kSale)).id).toBe(w.k.kSale);
     const denied = await get('chatOnly', w.k.kB);
     expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
     expect(denied.text).not.toContain('Hồng');
     await sameMisses([
-      ['mgrB', w.k.kC],
       ['saleB', w.k.kB],
       ['saleB', w.k.kC],
       ['owner', w.k.kForeign],
@@ -89,10 +89,11 @@ describe('GET /customers/:id', () => {
     }
     await sameMisses([
       ['saleB', w.k.kMerged],
-      ['mgrB', w.k.kMerged2],
-      ['mgrB', w.k.kC],
+      ['saleB', w.k.kMerged2],
+      ['ktvB', w.k.kMerged2],
     ]);
     expect((await profile('owner', w.k.kMerged2)).id).toBe(w.k.kC);
+    expect((await profile('mgrB', w.k.kMerged2)).id).toBe(w.k.kC); // S15-06a: customer.view all
   });
 
   it('conversations follow the chat scope; none without chat permissions; never a group', async () => {
@@ -148,5 +149,22 @@ describe('GET /customers/:id', () => {
     for (const key of ['clinical', 'consent', 'skin', 'notes'])
       expect(Object.keys(json(reply.text))).not.toContain(key);
     expect(reply.text).not.toMatch(/clinical|consent|skin/i);
+  });
+
+  it('a customer profile: 200 and the same four permission cases (S15-07a)', async () => {
+    for (const key of ['owner', 'mgrB'] as const) {
+      const body = await profile(key, w.k.kC);
+      expect(body.id).toBe(w.k.kC);
+    }
+    // A merged id still resolves to the kept customer.
+    const merged = await profile('owner', w.k.kMerged2);
+    expect(merged.id).toBe(w.k.kC);
+    const denied = await get('chatOnly', w.k.kC);
+    expect(codeOf(denied)).toBe('403 PERMISSION_DENIED');
+    await sameMisses([
+      ['saleB', w.k.kC],
+      ['ownerT2', w.k.kC],
+      ['owner', uuidv7()],
+    ]);
   });
 });

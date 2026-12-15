@@ -10,7 +10,7 @@ import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 afterAll(closeDatabase);
 const service = new HoldService();
 const tokenDigest = () => createHash('sha256').update(randomBytes(32)).digest();
-async function fixture(tx: Tx, tenantId: string) {
+async function fixture(tx: Tx, tenantId: string, source = 'manual') {
   const startsAt = (
     await tx.execute<{ startsAt: number }>(sql`SELECT (extract(epoch FROM
     (date_trunc('day', clock_timestamp()) + interval '2 days' + interval '12 hours')) * 1000)::float8 AS "startsAt"`)
@@ -39,8 +39,8 @@ async function fixture(tx: Tx, tenantId: string) {
     VALUES (${tenantId}, ${branchId}, ${userId}, ${serviceId})`);
   await tx.execute(sql`INSERT INTO resources (id, tenant_id, branch_id, name, kind)
     VALUES (${resourceId}, ${tenantId}, ${branchId}, 'Room', 'room')`);
-  await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-    VALUES (${customerId}, ${tenantId}, ${branchId}, 'manual')`);
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+    VALUES (${customerId}, ${tenantId}, ${source})`);
   const accountId = uuidv7();
   const conversationId = uuidv7();
   await tx.execute(sql`INSERT INTO channel_accounts (id,tenant_id,branch_id,kind,created_by)
@@ -243,7 +243,18 @@ it('converts a hold that was valid at creation when conversion moves inside mini
         sql`SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`,
       )
     ).rows[0]!.now;
-    const startsAt = now + 125 * 60_000; // 5 min of slack over the 120 min lead: a loaded suite run may take over a minute here
+    // 5 min of slack over the 120 min lead: a loaded suite run may take over a minute here. The
+    // fixture opens 00:00-23:59 and the frame is 45 min, so a start from 22:00 local would run
+    // out of the hours near midnight (SLOT_UNAVAILABLE, time-of-day flake): it moves 12 hours on.
+    const plain = now + 125 * 60_000;
+    const localHour = Number(
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        hour: '2-digit',
+        hourCycle: 'h23',
+      }).format(new Date(plain)),
+    );
+    const startsAt = localHour >= 22 ? plain + 12 * 3_600_000 : plain;
     await tx.execute(sql`UPDATE branch_booking_settings SET min_lead_minutes=120
       WHERE branch_id=${base.branchId}`);
     return { ...base, startsAt };
@@ -524,4 +535,59 @@ it('converts a live hold atomically with customer history and returns idempotent
     ).toBe(0);
   });
   expect((await service.convertHoldToAppointment(tenantId, params)).id).toBe(appointment.id);
+});
+
+const sourceOf = (tenantId: string, customerId: string) =>
+  withTenant(
+    tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{
+          source: string;
+        }>(sql`SELECT source FROM customers WHERE id=${customerId}`)
+      ).rows[0]!.source,
+  );
+
+it('moves a zalo_sync customer to booking when a hold becomes an appointment (S15-22b)', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => fixture(tx, tenantId, 'zalo_sync'));
+  expect(await sourceOf(tenantId, f.customerId)).toBe('zalo_sync');
+  await hold(f);
+  const appointment = await service.convertHoldToAppointment(tenantId, conversion(f));
+  expect(appointment.status).toBe('pending');
+  expect(await sourceOf(tenantId, f.customerId)).toBe('booking');
+});
+
+it('keeps a manual customer manual when a hold becomes an appointment (S15-22b)', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, (tx) => fixture(tx, tenantId));
+  await hold(f);
+  await service.convertHoldToAppointment(tenantId, conversion(f));
+  expect(await sourceOf(tenantId, f.customerId)).toBe('manual');
+});
+
+it('leaves a zalo_sync customer unchanged when the conversion is rejected (S15-22b)', async () => {
+  const tenantId = await createTestTenant();
+  const f = await withTenant(tenantId, async (tx) => {
+    const base = await fixture(tx, tenantId, 'zalo_sync');
+    const resourceFreeServiceId = uuidv7();
+    await tx.execute(sql`INSERT INTO services (id,tenant_id,name,duration_minutes,cleanup_minutes,resource_kind)
+      VALUES (${resourceFreeServiceId},${tenantId},'Resource-free service',30,15,NULL)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id,branch_id,service_id)
+      VALUES (${tenantId},${base.branchId},${resourceFreeServiceId})`);
+    await tx.execute(sql`INSERT INTO staff_skills (tenant_id,branch_id,user_id,service_id)
+      VALUES (${tenantId},${base.branchId},${base.userId},${resourceFreeServiceId})`);
+    return { ...base, resourceFreeServiceId };
+  });
+  await service.createHold(tenantId, {
+    ownerId: f.linkId,
+    branchId: f.branchId,
+    serviceId: f.resourceFreeServiceId,
+    startsAt: f.startsAt,
+    performerUserId: f.userId,
+  });
+  await expect(
+    service.convertHoldToAppointment(tenantId, { ...conversion(f), serviceId: f.serviceId }),
+  ).rejects.toMatchObject({ status: 409, code: 'HOLD_SERVICE_MISMATCH' });
+  expect(await sourceOf(tenantId, f.customerId)).toBe('zalo_sync');
 });

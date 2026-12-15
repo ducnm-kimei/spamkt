@@ -10,11 +10,14 @@
 // raw/message entries) and over IPC to the supervisor; the final one before the writer closes.
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  phoneLookupResultSchema,
   sessionStatusSchema,
   type InboundMessage,
+  type PhoneLookupResult,
   type SendCommand,
   type SendResult,
   type SessionStatus,
+  type ZaloProfileReply,
 } from '@spamkt/shared';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
@@ -22,9 +25,9 @@ import { StreamTrimmer, type TrimClient, type TrimResult } from '../channel/stre
 import { RawConsumer, type RawStreamClient } from '../channel/raw-consumer.js';
 import { resolveSendLimits, systemClock, type QuotaSnapshot } from '../channel/send-limits.js';
 import type { SendLimits } from '../channel/send-limits.js';
-import { AccountScopeError, failed, type QueuedChannel } from '../channel/send-queue.js';
+import { AccountScopeError, failed, LookupRejectedError } from '../channel/send-queue.js';
 import type { SendQueueDeps } from '../channel/send-queue.js';
-import { createZcaChannel } from '../channel/zca-adapter.js';
+import { createZcaChannel, type ZcaChannel } from '../channel/zca-adapter.js';
 import { ZcaPortError, type ZcaSdkFactory } from '../channel/zca-port.js';
 import { createStickerEnricher, createStickerResolver } from '../channel/sticker.js';
 import { GatewayConfigError } from '../config.js';
@@ -85,7 +88,7 @@ export class SessionWorker {
   #trimmer: StreamTrimmer | null = null;
   #lastTrimWarning = -Infinity;
   #blockedTrimCount = 0;
-  #channel: QueuedChannel<never> | null = null;
+  #channel: ZcaChannel | null = null;
   readonly #sends = new Map<string, { command: SendCommand; done: Promise<void> }>();
   readonly #begun = new Set<string>(); // externalMessageIds whose provider call may have started
   readonly #answered: ipc.AnsweredRequests<SendResult>; // a re-delivered send gets the same answer
@@ -119,6 +122,10 @@ export class SessionWorker {
     }
     if (m.type === 'start') void this.#start(m);
     else if (m.type === 'send') this.#send(m.requestId, m.command);
+    else if (m.type === 'profile_request') void this.#profile(m.requestId, m.uid);
+    else if (m.type === 'lookup_request') void this.#lookup(m);
+    else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
+    else if (m.type === 'group_history') void this.#groupHistory(m.requestId, m.groupId);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
     } else if (m.type === 'credentials_saved') {
@@ -145,7 +152,14 @@ export class SessionWorker {
       const { account } = m;
       this.#selfUid = account.selfUid ?? null;
       const currentSelfUid = () => this.#selfUid;
-      const writer = (this.#writer = new EventStreamWriter(store.stream, account));
+      // The retry sleep, deadline clock and jitter come from the injected time (the tests' fake clock;
+      // in production `systemTime` is performance.now / node:timers/promises / Math.random, the
+      // writer's own defaults). The admission stall `timer` stays on its real default on purpose.
+      const writer = (this.#writer = new EventStreamWriter(store.stream, account, {
+        sleep: (ms) => this.#time.sleep(ms),
+        clock: () => this.#time.now(),
+        random: () => this.#time.random(),
+      }));
       const { now: monotonicNow } = this.#time;
       const { sendTimeoutMs } = limits;
       let enrichMessage:
@@ -216,7 +230,7 @@ export class SessionWorker {
     }
   }
 
-  #createChannel(m: Start, ingress: Ingress, limits: SendLimits): QueuedChannel<never> {
+  #createChannel(m: Start, ingress: Ingress, limits: SendLimits): ZcaChannel {
     const scope = this.#d.scope;
     const channel = createZcaChannel(
       {
@@ -286,11 +300,103 @@ export class SessionWorker {
     void this.#post({ type: 'send_result', ...this.#d.scope, requestId, result });
   }
 
+  async #profile(requestId: string, uid: string): Promise<void> {
+    let reply: ZaloProfileReply;
+    try {
+      if (this.#phase !== 'running' || !this.#channel)
+        throw new LookupRejectedError('not_connected');
+      const profile = await this.#channel.profile(uid);
+      reply = profile ? { status: 'found', ...profile } : { status: 'missing' };
+    } catch (err) {
+      const code = err instanceof LookupRejectedError ? err.code : 'unavailable';
+      reply = {
+        status: 'error',
+        code:
+          code === 'rate_limited' ||
+          code === 'not_connected' ||
+          code === 'timeout' ||
+          code === 'failed'
+            ? code
+            : 'unavailable',
+      };
+    }
+    await this.#post({ type: 'profile_result', ...this.#d.scope, requestId, reply }).catch(
+      () => undefined,
+    );
+  }
+
+  /** S11-01b: the queued `findUser`; only typed outcomes leave, never SDK error text. */
+  async #lookup(m: Extract<ipc.SupervisorMessage, { type: 'lookup_request' }>): Promise<void> {
+    const { tenantId, channelAccountId, phone, requestId, generation, notAfter } = m;
+    const request = { tenantId, channelAccountId, phone };
+    let result: PhoneLookupResult = { ...request, status: 'not_connected' };
+    try {
+      if (this.#time.wall() >= notAfter) {
+        result = { ...request, status: 'failed', reason: 'timeout' };
+      } else if (this.#phase === 'running' && this.#channel) {
+        const parsed = phoneLookupResultSchema.safeParse(
+          await this.#channel.lookup(request, notAfter),
+        );
+        result = parsed.success
+          ? parsed.data
+          : { ...request, status: 'failed', reason: 'malformed_result' };
+      }
+    } catch {
+      result = { ...request, status: 'failed', reason: 'provider_error' };
+    }
+    const reply = { type: 'lookup_result', ...this.#d.scope, requestId, generation } as const;
+    await this.#post({ ...reply, result }).catch(() => undefined);
+  }
+
+  async #contacts(requestId: string): Promise<void> {
+    let result: ipc.ContactsResult;
+    try {
+      if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
+      const parsed = ipc.contactSnapshotSchema.safeParse(await this.#channel.contacts());
+      result = parsed.success
+        ? { ok: true, snapshot: parsed.data }
+        : { ok: false, code: 'contacts_failed' };
+    } catch (err) {
+      const code = err instanceof ZcaPortError ? err.code : null;
+      result = {
+        ok: false,
+        code: code === 'not_connected' || code === 'busy' ? code : 'contacts_failed',
+      };
+    }
+    await this.#post({ type: 'contacts_result', ...this.#d.scope, requestId, result }).catch(
+      () => undefined,
+    );
+  }
+
+  /** S15-15d: the channel's contact job slot keeps one collection or group history at a time. */
+  async #groupHistory(requestId: string, groupId: string): Promise<void> {
+    let result: ipc.GroupHistoryResult;
+    try {
+      if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
+      result = { ok: true, count: await this.#channel.pullGroupHistory(groupId) };
+    } catch (err) {
+      const code = err instanceof ZcaPortError ? err.code : null;
+      result = {
+        ok: false,
+        code: code === 'not_connected' || code === 'busy' ? code : 'group_history_failed',
+      };
+    }
+    await this.#post({ type: 'group_history_result', ...this.#d.scope, requestId, result }).catch(
+      () => undefined,
+    );
+  }
+
   // The queue calls the provider only once this resolves (`recorded`). `at`, its latest start, goes
   // unchanged: h2 records max(at, its now) after the skew check (no slot expires before the call).
   async #reserve(lists: readonly (keyof QuotaSnapshot)[], at: number): Promise<void> {
     if (this.#down) throw new Error('stopping');
-    const kind = lists.includes('bulk') ? 'bulk' : lists.includes('lookups') ? 'lookup' : 'send';
+    const kind = lists.includes('bulk')
+      ? 'bulk'
+      : lists.includes('lookups')
+        ? 'lookup'
+        : lists.includes('profiles')
+          ? 'profile'
+          : 'send';
     const { id, reply } = this.#quota.wait({ type: 'quota_ack', kind }, QUOTA_TIMEOUT_MS);
     const request = { type: 'quota_request', ...this.#d.scope, requestId: id, kind } as const;
     this.#post({ ...request, at: Math.ceil(at) }).catch(() => this.#quota.drop(id));

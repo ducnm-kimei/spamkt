@@ -7,7 +7,12 @@ import { customers } from '../../db/schema/index.js';
 import { withTenant, type Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import type { AuditContext } from '../audit/audit-entry.js';
-import { customerAccessOf, customerScopeWhere, notMerged } from '../customer/customer-scope.js';
+import {
+  appointmentCreateCustomerScope,
+  customerAccessOf,
+  customerScopeWhere,
+  notMerged,
+} from '../customer/customer-scope.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import { effectiveOf, branchCovered, requireAny, isUuid } from './booking-access.js';
 import {
@@ -54,6 +59,9 @@ export class AppointmentWriteService {
       const createScope = scopeOf(p, 'appointment.create')!;
       if (!customerScope) throw scopedNotFound();
       const access = customerAccessOf(p, actor.userId);
+      // ADR 0003 M7: appointment.create reaches customers relative to the appointment's branch.
+      const createReach = appointmentCreateCustomerScope(createScope, b.branchId);
+      if (createReach === undefined) throw scopedNotFound();
       const found = await tx
         .select({ id: customers.id })
         .from(customers)
@@ -62,7 +70,7 @@ export class AppointmentWriteService {
             eq(customers.id, b.customerId),
             notMerged,
             customerScopeWhere(access),
-            customerScopeWhere({ ...access, view: createScope }),
+            customerScopeWhere({ ...access, view: createReach }),
           ),
         )
         .limit(1);

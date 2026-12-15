@@ -175,16 +175,15 @@ export async function insertImportedCustomer(
   tx: Tx,
   row: {
     fullName: string;
-    primaryBranchId: string;
     gender: 'male' | 'female' | 'other' | 'unknown';
     birthDate: string | null;
   },
 ): Promise<string> {
   const id = uuidv7();
-  await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
-      gender, birth_date)
-    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${row.primaryBranchId}::uuid,
-      'import', ${row.fullName}, ${row.gender}, ${row.birthDate}::date)`);
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, gender,
+      birth_date)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, 'import', ${row.fullName},
+      ${row.gender}, ${row.birthDate}::date)`);
   return id;
 }
 

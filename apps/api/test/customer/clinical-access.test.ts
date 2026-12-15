@@ -71,6 +71,11 @@ describe('clinicalCustomer', () => {
     expect(await access('owner', w.k.kB.toUpperCase(), 'clinical.note')).toBe(w.k.kB);
   });
 
+  it('S15-06a: mgrB (Quản lý, customer.* at all) reaches customers of branch C', async () => {
+    expect(await access('mgrB', w.k.kC, 'clinical.view')).toBe(w.k.kC);
+    expect(await access('mgrB', w.k.kSale, 'clinical.note')).toBe(w.k.kSale);
+  });
+
   it('403 without customer.view or the clinical permission, before any lookup', async () => {
     for (const [key, need] of [
       ['saleB', 'clinical.view'],
@@ -87,8 +92,6 @@ describe('clinicalCustomer', () => {
     const misses: [Key, string, ClinicalNeed][] = [
       ['ktvB', w.k.kC, 'clinical.view'],
       ['ktvB', w.k.kC, 'clinical.note'],
-      ['mgrB', w.k.kC, 'clinical.view'],
-      ['mgrB', w.k.kSale, 'clinical.note'],
       ['owner', w.k.kForeign, 'clinical.view'],
       ['ownerT2', w.k.kB, 'clinical.view'],
       ['owner', 'x', 'clinical.view'],
@@ -189,7 +192,7 @@ describe('clinicalBranchCovered', () => {
     expect(await covered('ktvB', w.B)).toBe(true);
     expect(await covered('ktvB', w.C)).toBe(false);
     expect(await covered('mgrB', w.B)).toBe(true);
-    expect(await covered('mgrB', w.C)).toBe(false);
+    expect(await covered('mgrB', w.C)).toBe(true); // S15-06a: customer.clinical.note at all
     expect(await covered('owner', w.C)).toBe(true);
     expect(await covered('owner', archived)).toBe(false);
     expect(await covered('saleB', w.B)).toBe(false);

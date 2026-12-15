@@ -28,6 +28,9 @@ export const GATEWAY_LOG = {
   devHttpStarted: 'dev_http.started', // the development QR/send server (dev/server.ts)
   devHttpRejected: 'dev_http.rejected', // a refused request: its stable code only
   sendCommand: 'send.command', // a core send command: its stable code, account, attempt
+  contactsSynced: 'contacts.synced', // S15-15c: counts and completeness only
+  contactsSyncFailed: 'contacts.sync_failed', // S15-15c: its stable code only
+  contactsHistoryPulled: 'contacts.history_pulled', // S15-15d: group/message/failure counts only
 } as const;
 export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
 
@@ -35,7 +38,20 @@ export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
 export type GatewayLogFields = Pick<
   LogFields,
   'requestId' | 'tenantId' | 'code' | 'durationMs' | 'count' | 'variables' | 'err'
-> & { channelAccountId?: string; state?: SessionState; closeCode?: number; attempt?: number };
+> & {
+  channelAccountId?: string;
+  state?: SessionState;
+  closeCode?: number;
+  attempt?: number;
+  users?: number;
+  groups?: number;
+  dropped?: number;
+  gone?: number;
+  usersComplete?: boolean;
+  groupsComplete?: boolean;
+  messages?: number;
+  failed?: number;
+};
 type ScopeFields = Pick<GatewayLogFields, 'tenantId' | 'channelAccountId'>;
 export type GatewayLogger = ServiceLogger<GatewayLogMessage, GatewayLogFields, ScopeFields>;
 
@@ -47,9 +63,17 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     tenantId: 'uuid',
     channelAccountId: 'uuid',
     state: { oneOf: SESSION_STATES },
-    code: 'code',
+    code: { oneOf: ['not_connected', 'busy', 'contacts_failed'], fallback: 'code' },
     closeCode: { int: [1000, 4999] },
     attempt: { int: [0, 10_000] },
+    users: { int: [0, 10_000] },
+    groups: { int: [0, 2_000] },
+    dropped: 'count',
+    gone: 'count',
+    usersComplete: { oneOf: [true, false] },
+    groupsComplete: { oneOf: [true, false] },
+    messages: 'count',
+    failed: 'count',
     durationMs: 'durationMs',
     count: 'count',
     variables: 'variables',

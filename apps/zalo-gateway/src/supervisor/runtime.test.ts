@@ -31,6 +31,8 @@ import {
 import type { GatewayDb, ListedAccount } from '../db/gateway-db.js';
 import { type SessionChild, Supervisor } from './supervisor.js';
 import { SendCommandServer } from './send-server.js';
+import { ProfileServer } from './profile-server.js';
+import { LookupServer } from './lookup-server.js';
 
 vi.mock('node:child_process', () => ({ fork: vi.fn() }));
 
@@ -149,12 +151,18 @@ describe('createSupervisor', () => {
     expect(child).not.toHaveProperty('ZALO_ACCOUNTS');
   });
 
-  it('env-account mode builds no send server', () => {
+  it('env-account mode builds no command servers', () => {
     const start = vi.spyOn(SendCommandServer.prototype, 'start');
+    const profile = vi.spyOn(ProfileServer.prototype, 'start');
+    const lookup = vi.spyOn(LookupServer.prototype, 'start');
     const log = createGatewayLogger('silent');
     expect(createSupervisor(env, { fork: () => new FakeChild(), log })).toBeInstanceOf(Supervisor);
     expect(start).not.toHaveBeenCalled();
+    expect(profile).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
     start.mockRestore();
+    profile.mockRestore();
+    lookup.mockRestore();
   });
 
   it('builds no default that is overridden (no key file read)', () => {
@@ -305,12 +313,47 @@ describe('DB runtime reconciliation', () => {
       }),
     });
     const setAccounts = vi.spyOn(SendCommandServer.prototype, 'setAccounts');
+    const profileAccounts = vi.spyOn(ProfileServer.prototype, 'setAccounts');
+    const profileBlocking = Object.assign(new EventEmitter(), {
+      options: {},
+      connect: vi.fn(async () => void order.push('profile-server')),
+      brpop: vi.fn(
+        () =>
+          new Promise<null>((_resolve, reject) =>
+            profileBlocking.once('closed', () => reject(new Error('Connection is closed.'))),
+          ),
+      ),
+      disconnect: vi.fn(() => {
+        order.push(s.children[0]!.sent.some((m) => m.type === 'stop') ? 'late' : 'closed');
+        profileBlocking.emit('closed');
+      }),
+    });
+    const lookupAccounts = vi.spyOn(LookupServer.prototype, 'setAccounts');
+    const lookupBlocking = Object.assign(new EventEmitter(), {
+      options: {},
+      connect: vi.fn(async () => void order.push('lookup-server')),
+      brpop: vi.fn(
+        () =>
+          new Promise<null>((_resolve, reject) =>
+            lookupBlocking.once('closed', () => reject(new Error('Connection is closed.'))),
+          ),
+      ),
+      disconnect: vi.fn(() => {
+        order.push(s.children[0]!.sent.some((m) => m.type === 'stop') ? 'late' : 'closed');
+        lookupBlocking.emit('closed');
+      }),
+    });
     socket.psubscribe.mockImplementation(async () => {
       order.push('psubscribe');
       return 1;
     });
     const redis = {
-      duplicate: vi.fn().mockReturnValueOnce(socket).mockReturnValueOnce(blocking),
+      duplicate: vi
+        .fn()
+        .mockReturnValueOnce(socket)
+        .mockReturnValueOnce(blocking)
+        .mockReturnValueOnce(profileBlocking)
+        .mockReturnValueOnce(lookupBlocking),
       set: vi.fn(async () => 'OK'),
       del: vi.fn(async () => 1),
       disconnect: vi.fn(),
@@ -319,12 +362,16 @@ describe('DB runtime reconciliation', () => {
     const s = setupDb(async () => redis as unknown as Redis);
     s.sup.start();
     await until(() => s.children[0]?.sent[0]?.type === 'start');
-    expect(redis.duplicate).toHaveBeenCalledTimes(2);
+    expect(redis.duplicate).toHaveBeenCalledTimes(4);
     expect(redis.duplicate).toHaveBeenNthCalledWith(1, { lazyConnect: true });
     expect(redis.duplicate).toHaveBeenNthCalledWith(2, { lazyConnect: true });
+    expect(redis.duplicate).toHaveBeenNthCalledWith(3, { lazyConnect: true });
+    expect(redis.duplicate).toHaveBeenNthCalledWith(4, { lazyConnect: true });
     expect(socket.psubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
-    expect(order).toEqual(['psubscribe', 'send-server']); // after the command subscriber
+    expect(order).toEqual(['psubscribe', 'send-server', 'profile-server', 'lookup-server']);
     await until(() => setAccounts.mock.calls.at(-1)?.[0]?.[0] === A.channelAccountId);
+    expect(profileAccounts).toHaveBeenLastCalledWith([A.channelAccountId]);
+    expect(lookupAccounts).toHaveBeenLastCalledWith([A.channelAccountId]);
     // The first listing wakes the idle send server at once (no wait for its block time).
     const woke = Date.now();
     await until(() => blocking.brpop.mock.calls.length > 0);
@@ -357,17 +404,27 @@ describe('DB runtime reconciliation', () => {
     expect(order.at(-1)).toBe('closed'); // before the supervisor stops any child
     expect(socket.punsubscribe).toHaveBeenCalledWith(CHANNEL_ACCOUNT_COMMAND_PATTERN);
     expect(socket.quit).toHaveBeenCalledOnce();
+    expect(profileBlocking.disconnect).toHaveBeenCalledOnce();
+    expect(lookupBlocking.disconnect).toHaveBeenCalledOnce();
     s.children[0]!.exit(CHILD_EXIT.stopped);
     await stop;
     expect(redis.del).toHaveBeenCalledWith(zaloQrKey(A.channelAccountId));
     expect(redis.disconnect).toHaveBeenCalledOnce();
     setAccounts.mockRestore();
+    profileAccounts.mockRestore();
+    lookupAccounts.mockRestore();
   });
   it('serves only the running accounts of each listing through the send server', async () => {
     const B = { ...A, channelAccountId: '0199d000-0000-7000-8000-0000000000b2' };
     const setAccounts = vi.spyOn(SendCommandServer.prototype, 'setAccounts');
     const start = vi.spyOn(SendCommandServer.prototype, 'start').mockResolvedValue();
     const close = vi.spyOn(SendCommandServer.prototype, 'close').mockResolvedValue();
+    const profileAccounts = vi.spyOn(ProfileServer.prototype, 'setAccounts');
+    const profileStart = vi.spyOn(ProfileServer.prototype, 'start').mockResolvedValue();
+    const profileClose = vi.spyOn(ProfileServer.prototype, 'close').mockResolvedValue();
+    const lookupAccounts = vi.spyOn(LookupServer.prototype, 'setAccounts');
+    const lookupStart = vi.spyOn(LookupServer.prototype, 'start').mockResolvedValue();
+    const lookupClose = vi.spyOn(LookupServer.prototype, 'close').mockResolvedValue();
     const socket = Object.assign(new EventEmitter(), {
       status: 'wait',
       options: {},
@@ -384,6 +441,8 @@ describe('DB runtime reconciliation', () => {
     s.sup.start();
     await until(() => setAccounts.mock.calls.at(-1)?.[0]?.[0] === A.channelAccountId);
     expect(start).toHaveBeenCalledOnce();
+    expect(profileStart).toHaveBeenCalledOnce();
+    expect(profileAccounts).toHaveBeenLastCalledWith([A.channelAccountId]);
     expect(setAccounts).toHaveBeenLastCalledWith([A.channelAccountId]); // B is stopped
     s.listAccounts.mockResolvedValue([
       { ...A, desiredState: 'running' },
@@ -392,11 +451,96 @@ describe('DB runtime reconciliation', () => {
     s.tickReconcile();
     await until(() => setAccounts.mock.calls.at(-1)?.[0]?.length === 2);
     expect(setAccounts).toHaveBeenLastCalledWith([A.channelAccountId, B.channelAccountId]);
+    expect(profileAccounts).toHaveBeenLastCalledWith([A.channelAccountId, B.channelAccountId]);
+    expect(lookupStart).toHaveBeenCalledOnce();
+    expect(lookupAccounts).toHaveBeenLastCalledWith([A.channelAccountId, B.channelAccountId]);
     const stop = s.sup.stop();
     for (const child of s.children) child.exit(CHILD_EXIT.stopped);
     await stop;
     expect(close).toHaveBeenCalledOnce();
-    for (const spy of [start, setAccounts, close]) spy.mockRestore();
+    expect(profileClose).toHaveBeenCalledOnce();
+    expect(lookupClose).toHaveBeenCalledOnce();
+    for (const spy of [start, setAccounts, close, profileAccounts, profileStart, profileClose])
+      spy.mockRestore();
+    for (const spy of [lookupAccounts, lookupStart, lookupClose]) spy.mockRestore();
+  });
+  it('wires connected contacts to tenant writes and clears timers before closing the DB', async () => {
+    const s = setupDb();
+    const writes: unknown[] = [];
+    const marked: string[] = [];
+    s.db.withTenant = async (tenantId, fn) => {
+      expect(tenantId).toBe(A.tenantId);
+      return fn({
+        readSession: async () => null,
+        readIdentity: async () => null,
+        writeSession: async () => 0,
+        latestDek: async () => null,
+        dekVersion: async () => null,
+        lastContactSync: async () => null,
+        upsertContacts: async (id, at, rows) => {
+          writes.push({ id, at, rows });
+          return rows.length;
+        },
+        markContactsGone: async () => 0,
+        groupsToPull: async () =>
+          marked.length ? [] : [{ id: 'row-g1', externalId: '4000000000000000004' }],
+        markHistoryPulled: async (id) => (marked.push(id), 1),
+      });
+    };
+    s.sup.start();
+    await until(() => s.children[0]?.sent[0]?.type === 'start');
+    const child = s.children[0]!;
+    child.emit('message', {
+      type: 'status',
+      ...A,
+      status: {
+        ...A,
+        state: 'connected',
+        reason: null,
+        closeCode: null,
+        lastProbeAt: null,
+        at: new Date().toISOString(),
+      },
+    });
+    await until(() => child.sent.some((m) => m.type === 'contacts_sync'));
+    const request = child.sent.find((m) => m.type === 'contacts_sync')!;
+    child.emit('message', {
+      type: 'contacts_result',
+      ...A,
+      requestId: request.requestId,
+      result: {
+        ok: true,
+        snapshot: {
+          users: [
+            { kind: 'user', externalId: 'u1', displayName: null, globalId: null, isFriend: true },
+          ],
+          groups: [],
+          usersComplete: true,
+          groupsComplete: true,
+          dropped: 0,
+        },
+      },
+    });
+    await until(() => writes.length === 1);
+    // S15-15d: the group never pulled goes to the child, and is marked once it answers ok.
+    await until(() => child.sent.some((m) => m.type === 'group_history'));
+    const pull = child.sent.find((m) => m.type === 'group_history')!;
+    expect(pull).toMatchObject({ ...A, groupId: '4000000000000000004' });
+    child.emit('message', {
+      type: 'group_history_result',
+      ...A,
+      requestId: pull.requestId,
+      result: { ok: true, count: 3 },
+    });
+    await until(() => marked.length === 1);
+    expect(marked).toEqual(['row-g1']);
+    const stopping = s.sup.stop();
+    await until(() => child.sent.some((m) => m.type === 'stop'));
+    child.exit(CHILD_EXIT.stopped);
+    await stopping;
+    expect(s.tasks.size).toBe(0);
+    expect(s.close).toHaveBeenCalledOnce();
+    expect(writes[0]).toMatchObject({ id: A.channelAccountId, rows: [{ externalId: 'u1' }] });
   });
   it('lists initially and every 60 s; listing failure preserves running children; stop cancels polling and closes DB', async () => {
     const s = setupDb();

@@ -17,6 +17,11 @@ Rules (each blocked call names the right way to do it):
   owner     inside a cook2 session, no merge with --owner (finish.sh with COOK2_GATE=--owner unless
             COOK2_NO_MERGE is set, merge-pr.sh/cook-stack-merge.sh --owner): an --owner merge is the owner's
             own act, run by the owner outside cook2 (agent-workflow.md §6, option A of 09/11/2026).
+  leader    inside a cook2 session, the sprint leader is not shut down (owner rule 11/12/2026): no `make cook2-stop T=<sprint>`
+            (FORCE or not), no `make cook2-pause|cook2-switch`, no `cook2-account.sh pause|switch`, no kill aimed at a sprint
+            runner (its lock/pid, `cook2-runner.sh S<n>`, or every runner at once); `kill -0` probes stay allowed.
+            Also no pkill/killall by a bare process name (node, claude, opencode, docker, vitest…): it kills other lanes and repos.
+            restart-runner.sh stays allowed: it waits for the leader to be idle and continues the same session.
   model     inside a cook session (cook2 or cook3), every Agent call uses the model of its role
             (scripts/workflow-stable/models.json via model.py, owner decision 14/11/2026): the description
             starts with a role tag ([plan medium], [review R2], [risk], [spec], [implement high R3], [chore]),
@@ -50,7 +55,7 @@ OWNER_MERGE_SCRIPTS = ("merge-pr.sh", "cook-stack-merge.sh")
 SESSION_CWD = ["."]  # the session's own cwd (payload): a `cd` inside the command does not leave the session
 GATE_FILES = re.compile(
     r"^(scripts/cook-merge-check\.sh|scripts/cook-local-ci\.sh|scripts/merge-pr\.sh|scripts/cook-stack-merge\.sh"
-    r"|scripts/workflow-stable/finish\.sh|scripts/workflow-stable/task-gate\.sh|scripts/workflow-stable/sprint-gate\.sh|scripts/workflow-stable/common\.sh|\.github/scripts/pr_risk\.py|scripts/workflow-stable/models\.json|scripts/workflow-stable/model\.py|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
+    r"|scripts/workflow-stable/finish\.sh|scripts/workflow-stable/task-gate\.sh|scripts/workflow-stable/trial-gate\.sh|scripts/workflow-stable/sprint-gate\.sh|scripts/workflow-stable/common\.sh|\.github/scripts/pr_risk\.py|scripts/workflow-stable/models\.json|scripts/workflow-stable/model\.py|scripts/wfcoc/|\.claude/settings(\.local)?\.json|\.claude/hooks/)"
 )
 PROTECTED_BRANCHES = ("main", "dev")
 SHARED_PROJECT = "spamkt"
@@ -345,6 +350,90 @@ def check_owner(argv, env, cwd):
         block("owner", OWNER_HELP)
 
 
+LEADER_HELP = (
+    "leader của sprint không bị dừng khi sprint chưa xong (luật chủ dự án 11/12/2026): cần nạp code mới thì "
+    "scripts/workflow-stable/restart-runner.sh <sprint> (chờ leader rảnh, tiếp tục đúng phiên); dừng hẳn là việc của chủ dự án, ngoài phiên cook2"
+)
+SPRINT_RUNNER = re.compile(r"\.cook2/S\d+/runner/lock/pid|cook2-runner\\?\.sh[ \\]+S\d+(?![-\d])")
+
+
+MACHINE_WIDE_NAMES = {"node", "npm", "npx", "pnpm", "vitest", "next-server", "claude", "opencode", "docker", "dockerd", "containerd", "bash", "python3", "playwright", "chrome", "chromium"}
+
+
+MACHINE_WIDE_HELP = ("pkill/killall theo tên tiến trình (node, claude, opencode, docker, vitest…) giết cả luồng khác và repo khác trên máy: "
+                     "chỉ dừng tiến trình của chính worktree này (pkill -f '<đường dẫn tuyệt đối của worktree>…' hoặc kill <pid>)")
+
+
+def machine_wide_kill(args):
+    """pkill/killall args that reach processes of the whole machine: a bare name, or a -f pattern without an absolute path"""
+    if "-0" in args:
+        return False   # a liveness probe
+    vals, i, full = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if a in ("-f", "--full"):
+            full = True
+        elif a in ("-u", "-U", "-g", "-G", "-P", "-s", "-t", "--signal", "-o", "-n") and i + 1 < len(args):
+            i += 1
+        elif not a.startswith("-") and not re.fullmatch(r"\d+", a):
+            vals.append(a.strip("'\""))
+        i += 1
+    if not vals:
+        return False
+    pat = vals[0]
+    if full:
+        # scoped: this worktree's path (absolute, or $WT/$PWD/$(pwd)), a cook2 worktree, a lane runner (sprint ones: rule above)
+        if re.search(r"^/(usr|bin|sbin|opt|lib|snap)/", pat):
+            return True
+        return not re.search(r"(^|\s)/(Volumes|home|Users|tmp)/\S|^\$(WT|PWD|\{WT\}|\{PWD\}|\(pwd\))|spamkt-cook2-|cook2-runner", pat)
+    return re.sub(r"[\^$]", "", pat) in MACHINE_WIDE_NAMES or bool(re.fullmatch(r"\^?(node|claude|opencode|vitest|docker)\$?", pat))
+
+
+def only_probes(cmd):
+    """every kill in the line is `kill -0` (a liveness probe)"""
+    kills = re.findall(r"(?:^|[\s;&|(])(?:kill|pkill|killall)\s+(\S+)", cmd)
+    return bool(kills) and all(k == "-0" for k in kills)
+
+
+def unwrap_runners(argv):
+    """argv without the runners in front (`timeout 5 sudo pkill node` -> ['pkill', 'node'])"""
+    i = 0
+    while i < len(argv) and os.path.basename(argv[i]) in RUNNERS and os.path.basename(argv[i]) not in ("bash", "sh", "zsh", "dash", "source", "."):
+        valued, positional = RUNNERS[os.path.basename(argv[i])]
+        i += 1
+        while i < len(argv) and argv[i].startswith("-") and not ASSIGN.match(argv[i]):
+            i += 2 if argv[i] in valued else 1
+        while i < len(argv) and ASSIGN.match(argv[i]):
+            i += 1
+        i += positional
+    return argv[i:]
+
+
+def check_leader_stop(argv, cwd):
+    if not (in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0]))):
+        return
+    argv = unwrap_runners(argv) or argv
+    name = os.path.basename(argv[0])
+    if name in ("make", "gmake"):
+        targets = [a for a in argv[1:] if not a.startswith("-") and "=" not in a]
+        if "cook2-pause" in targets or "cook2-switch" in targets:
+            block("leader", LEADER_HELP)
+        if "cook2-stop" in targets and any(re.match(r"^T=S\d+$", a) for a in argv[1:]):
+            block("leader", LEADER_HELP)
+    if name in ("kill", "pkill", "killall") and "-0" not in argv[1:]:
+        rest = " ".join(argv[1:])
+        # a sprint runner by its lock or its target, or every runner at once (no task target after cook2-runner)
+        if SPRINT_RUNNER.search(rest) or re.search(r"cook2-runner(\\?\.sh)?(?![\\.\w]*[ \\]+S\d+-\d)", rest):
+            block("leader", LEADER_HELP)
+    # pkill/killall by a bare process name hits every repo and lane on the machine (S15-03, 11/12/2026: pkill -u $USER -x node)
+    if name in ("pkill", "killall") and machine_wide_kill(argv[1:]):
+        block("leader", MACHINE_WIDE_HELP)
+    if os.path.basename(argv[0]) == "cook2-account.sh" or (name in ("bash", "sh") and len(argv) > 1 and argv[1].endswith("cook2-account.sh")):
+        sub = argv[1:] if os.path.basename(argv[0]) == "cook2-account.sh" else argv[2:]
+        if sub and sub[0] in ("pause", "switch"):
+            block("leader", LEADER_HELP)
+
+
 def expand(value, shell_vars):
     """$VAR and ${VAR} from what this command line set earlier (anything else stays as written)."""
     return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: shell_vars.get(m.group(1), m.group(0)), value)
@@ -355,6 +444,19 @@ def check_bash(cmd, cwd, exported=None):
     it) until `export VAR`; `VAR=x cmd` passes it to that one command."""
     exported = {} if exported is None else exported
     shell_vars = dict(exported)
+    # `kill $(cat .cook2/S15/runner/lock/pid)`: the parser splits the substitution off the kill, so look at the whole line too
+    if re.search(r"(^|[\s;&|(])(kill|pkill|killall)\s", cmd) and SPRINT_RUNNER.search(cmd) and not only_probes(cmd):
+        check_leader_stop(["kill", cmd], cwd)
+    # kill fed by pgrep of a machine-wide name (`pgrep node | xargs kill`, `kill $(pgrep -x node)`): judged per command,
+    # never on text inside quotes or a heredoc (a commit message may well say "pkill node")
+    if in_cook2_session(git_toplevel(cwd)) or in_cook2_session(git_toplevel(SESSION_CWD[0])):
+        try:
+            psegs = [unwrap_runners(strip_prefix(seg)[1]) for seg in segments(cmd)]
+        except ValueError:
+            psegs = []
+        pg = any(a and os.path.basename(a[0]) == "pgrep" and machine_wide_kill(a[1:]) for a in psegs)
+        if pg and any(a and os.path.basename(a[0]) in ("kill", "pkill", "killall") for a in psegs):
+            block("leader", MACHINE_WIDE_HELP)
     try:
         segs = segments(cmd)
     except ValueError:
@@ -388,6 +490,7 @@ def check_bash(cmd, cwd, exported=None):
             check_bash(" ".join(argv[1:]), cwd, exported)
             continue
         check_owner(argv, env, cwd)
+        check_leader_stop(argv, cwd)
         check_merge(argv)
         check_push(argv, cwd)
         check_volumes(argv, env, cwd)

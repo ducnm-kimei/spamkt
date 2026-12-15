@@ -72,8 +72,6 @@ const detailOf = (canSend: boolean) => ({
   customer: {
     id: uid(70),
     displayName: 'Thu Hà',
-    primaryBranchId: uid(2),
-    primaryBranchName: 'Cơ sở Q1',
     optedOut: false,
     phone: '09xx xxx 123',
   },
@@ -81,6 +79,7 @@ const detailOf = (canSend: boolean) => ({
 const reply = (n: number, title: string, text: string, extra: Record<string, unknown> = {}) => ({
   id: uid(n),
   branchId: null,
+  branchName: null,
   title,
   text,
   missing: [],

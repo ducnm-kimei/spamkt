@@ -77,7 +77,8 @@ export async function updateCustomer(
     sets.push(sql`custom_fields = (custom_fields || ${JSON.stringify(set)}::jsonb)
       - ${sql.param(unset)}::text[]`);
   }
-  sets.push(sql`version = version + 1`, sql`updated_at = now()`);
+  // S15-14 (A17): a staff edit makes an ingest-created provisional profile a real one.
+  sets.push(sql`provisional = false`, sql`version = version + 1`, sql`updated_at = now()`);
   const { rows } = await tx.execute(sql`UPDATE customers SET ${sql.join(sets, sql`, `)}
     WHERE id = ${id}::uuid AND version = ${version} RETURNING id`);
   return rows.length === 1;
@@ -107,17 +108,16 @@ export async function insertManualCustomer(
   tx: Tx,
   row: {
     fullName: string;
-    primaryBranchId: string;
     gender: Gender | undefined;
     birthDate: string | null | undefined;
     address: string | null | undefined;
   },
 ): Promise<string> {
   const id = uuidv7();
-  await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name,
-      gender, birth_date, address)
-    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${row.primaryBranchId}::uuid,
-      'manual', ${row.fullName}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,
+  // S15-06 (ADR 0003 M19): customers have no branch; the column was dropped in S15-07f.
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, gender, birth_date,
+      address)
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, 'manual', ${row.fullName}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,
       ${row.address ?? null})`);
   await writeCustomerCreatedEvent(tx, { customerId: id, source: 'manual' });
   return id;

@@ -37,7 +37,11 @@ import {
   mergeMaintenanceHandlers,
   WORKER_REGISTRATIONS,
 } from '../../src/platform/queue/worker.module.js';
-import { createCustomerExportFixture } from './customer-export.fixture.js';
+import {
+  createCustomerExportFixture,
+  exportMembersAt,
+  exportMembersInBranch,
+} from './customer-export.fixture.js';
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
 
 const apiConfig = loadApiConfig({ ...process.env, NODE_ENV: 'test' }, { scrubSecrets: false });
@@ -201,7 +205,7 @@ it('merges export and purge handlers into one maintenance worker without replaci
   expect(maintenance[0]!.handlers).toMatchObject(configured);
 });
 
-it('writes a pending export as a masked, nine-column text workbook and keeps both purge jobs durable', async () => {
+it('writes a pending export as a masked, eight-column text workbook and keeps both purge jobs durable', async () => {
   const customerId = uuidv7();
   const fixture = await createCustomerExportFixture({
     rowCount: 1,
@@ -209,8 +213,8 @@ it('writes a pending export as a masked, nine-column text workbook and keeps bot
     permissions: ['customer.view', 'customer.export', 'customer.phone.full'],
     beforeExport: async (tx, context) => {
       await tx.execute(sql`INSERT INTO customers
-        (id,tenant_id,primary_branch_id,source,full_name,address,custom_fields)
-        VALUES (${customerId},${context.tenantId},${context.branchIds[0]},'manual',
+        (id,tenant_id,source,full_name,address,custom_fields)
+        VALUES (${customerId},${context.tenantId},'manual',
           '=HYPERLINK("https://example.test","Lan")','ADDRESS_MARKER',
           '{"note":"CUSTOMER_NOTE_MARKER"}'::jsonb)`);
       const account = await createChannelAccount(
@@ -322,18 +326,26 @@ it('writes a pending export as a masked, nine-column text workbook and keeps bot
   const workbook = await readXlsx(await file.Body!.transformToByteArray(), {
     headers: CUSTOMER_EXPORT_HEADERS,
   });
-  expect(CUSTOMER_EXPORT_HEADERS).toHaveLength(9);
+  expect(CUSTOMER_EXPORT_HEADERS).toEqual([
+    'Họ tên',
+    'Số điện thoại',
+    'Nhãn',
+    'Hạng',
+    'Giai đoạn',
+    'Nguồn',
+    'Ngày tạo',
+    'Người phụ trách',
+  ]);
   expect(workbook.rows).toHaveLength(1);
-  expect(workbook.rows[0]!.cells).toHaveLength(9);
+  expect(workbook.rows[0]!.cells).toHaveLength(8);
   expect(workbook.rows[0]!.cells[0]).toEqual({
     text: '=HYPERLINK("https://example.test","Lan")',
     kind: 'text',
   });
   expect(workbook.rows[0]!.cells[1]).toEqual({ text: '09xx xxx 678', kind: 'text' });
-  expect(workbook.rows[0]!.cells.map((cell) => cell.text)).toMatchObject([
+  expect(workbook.rows[0]!.cells.map((cell) => cell.text)).toEqual([
     '=HYPERLINK("https://example.test","Lan")',
     '09xx xxx 678',
-    'Export branch 1',
     '',
     'new',
     'consulting',
@@ -358,8 +370,10 @@ it('fails rows_changed for a matching customer in the immutable pre-cutoff snaps
     rowCount: 0,
     filter: { source: 'manual' },
     beforeExport: async (tx, context) => {
-      await tx.execute(sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source)
-        VALUES (${uuidv7()},${context.tenantId},${context.branchIds[0]},'manual')`);
+      await tx.execute(sql`INSERT INTO customers (id,tenant_id,source)
+        VALUES (${uuidv7()},${context.tenantId},'manual')`);
+      // S15-06b (ADR 0003 M6): the `branch` export scope reaches members only.
+      await exportMembersInBranch(tx, context, context.branchIds[0]!);
     },
   });
 
@@ -373,10 +387,13 @@ it('fails rows_changed for a matching customer in the immutable pre-cutoff snaps
 
 it('excludes a matching customer created after the export cutoff', async () => {
   const fixture = await createCustomerExportFixture({ rowCount: 0, filter: { source: 'manual' } });
-  await withTenant(fixture.tenantId, (tx) =>
-    tx.execute(sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source,created_at)
-      VALUES (${uuidv7()},${fixture.tenantId},${fixture.branchIds[0]},'manual',clock_timestamp())`),
-  );
+  const late = uuidv7();
+  await withTenant(fixture.tenantId, async (tx) => {
+    await tx.execute(sql`INSERT INTO customers (id,tenant_id,source,created_at)
+      VALUES (${late},${fixture.tenantId},'manual',clock_timestamp())`);
+    // S15-06b (ADR 0003 M6): a member of the export branch, so only the cutoff excludes it.
+    await exportMembersAt(tx, fixture, [[late, fixture.branchIds[0]!]]);
+  });
 
   await runEvent(await exportEvent(fixture), handlers());
 

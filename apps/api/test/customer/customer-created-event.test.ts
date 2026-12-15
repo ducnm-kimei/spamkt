@@ -46,7 +46,6 @@ describe('customer.created outbox', () => {
     const phone = newPhone();
     const reply = await request(w, 'owner', 'POST', '/customers', {
       fullName,
-      primaryBranchId: w.C,
       phone,
     });
     expect(reply.status, reply.text).toBe(201);
@@ -69,7 +68,6 @@ describe('customer.created outbox', () => {
     const phone = newPhone();
     const first = await request(w, 'owner', 'POST', '/customers', {
       fullName: `Holder ${phone}`,
-      primaryBranchId: w.C,
       phone,
     });
     expect(first.status, first.text).toBe(201);
@@ -78,7 +76,6 @@ describe('customer.created outbox', () => {
       codeOf(
         await request(w, 'owner', 'POST', '/customers', {
           fullName: `Duplicate ${phone}`,
-          primaryBranchId: w.C,
           phone,
         }),
       ),
@@ -87,39 +84,22 @@ describe('customer.created outbox', () => {
       codeOf(
         await request(w, 'doctor', 'POST', '/customers', {
           fullName: 'Denied',
-          primaryBranchId: w.C,
         }),
       ),
     ).toBe('403 PERMISSION_DENIED');
     expect(
       codeOf(
-        await request(w, 'mgrB', 'POST', '/customers', {
-          fullName: 'Uncovered',
-          primaryBranchId: w.C,
-        }),
+        // S15-06e (ADR 0003 M6/M19): editB views at `branch` only and could not read back a
+        // customer without history, so the create is refused before any write.
+        await request(w, 'editB', 'POST', '/customers', { fullName: 'Uncovered' }),
       ),
-    ).toBe('404 NOT_FOUND');
-    expect(
-      codeOf(
-        await request(w, 'ownerT2', 'POST', '/customers', {
-          fullName: 'Foreign',
-          primaryBranchId: w.C,
-        }),
-      ),
-    ).toBe('404 NOT_FOUND');
+    ).toBe('403 PERMISSION_DENIED');
     expect((await eventsFor(w.ta)).length).toBe(before);
   });
 
   it('writes only in the creating tenant and merge does not create another event', async () => {
-    const branch = (
-      await withTenant(w.tb, (tx) =>
-        tx.execute<{ id: string }>(sql`
-      SELECT id FROM branches ORDER BY id LIMIT 1`),
-      )
-    ).rows[0]!.id;
     const reply = await request(w, 'ownerT2', 'POST', '/customers', {
       fullName: `Tenant B ${newPhone()}`,
-      primaryBranchId: branch,
     });
     expect(reply.status, reply.text).toBe(201);
     const id = customerDetailSchema.parse(json(reply.text)).id;
@@ -136,7 +116,6 @@ describe('customer.created outbox', () => {
     const create = async (fullName: string, body: Record<string, unknown> = {}) => {
       const created = await request(w, 'owner', 'POST', '/customers', {
         fullName,
-        primaryBranchId: w.B,
         ...body,
       });
       expect(created.status, created.text).toBe(201);

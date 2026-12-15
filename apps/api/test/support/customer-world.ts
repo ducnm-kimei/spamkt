@@ -1,7 +1,8 @@
 // S3-20b: the customer permission world. The chat world (S2-19a + S3-20a: two provisioned tenants,
 // one user per system role, multi, the S1-22 custom user, saleQ1, saleNoQueue, viewOnly) plus fixed
 // customers whose assignees, consent and merge state are known before any request (BuiltCustomer:
-// the model in customer-access.ts never reads the database back).
+// the model in customer-access.ts never reads the database back). Each live customer has one 1-1
+// conversation on its branch's account: its M6 branch membership (S15-06b).
 //
 // Customers, assignees, consents, skin/health rows and the merge are explicit SQL as spa_app in
 // withTenant (RLS applies). spa_app holds INSERT on customer_assignees since migration 0042 and
@@ -33,7 +34,7 @@ type AssigneeKind = 'sale' | 'technician';
 
 export interface CustomerFixture extends BuiltCustomer {
   readonly id: string;
-  /** The primary branch id. */
+  /** The branch id of the fixture's conversation. */
   readonly branchId: string;
   /** Assignee rows as built (same order as `assignees`). */
   readonly assigneeRows: readonly { readonly userId: string; readonly kind: AssigneeKind }[];
@@ -88,13 +89,23 @@ async function place(cw: ChatWorld, spec: Spec): Promise<CustomerFixture> {
   if (spec.consent && !spec.clinical) throw new Error('FIXTURE_CONSENT_WITHOUT_DATA');
   const t = tenantOf(cw, spec.tenant);
   const branchId = spec.primary === 'q1' ? t.q1 : t.q3;
+  const accountId = spec.tenant === 'a' ? cw.accounts.a[spec.primary] : cw.accounts.b.q1;
   const recorder = cw.senders[spec.tenant];
   const author = clinicalAuthor(cw, spec.tenant);
   const id = uuidv7();
   const markers = spec.clinical ? { skin: marker('SKIN'), note: marker('NOTE') } : null;
   await withTenant(t.tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${id}, ${t.tenantId}, ${branchId}, 'manual')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${id}, ${t.tenantId}, 'manual')`);
+    // S15-06b, ADR 0003 M6: branch membership. A live customer gets one 1-1 conversation (thread
+    // id = customer id) on chat-world's account of its branch, listed only for that branch, so a
+    // custom-role `branch` grant keeps reaching exactly the customers of its branch.
+    if (spec.mergedInto === null) {
+      await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+          customer_id, thread_type, thread_id, status, status_at, last_message_at)
+        VALUES (${uuidv7()}, ${t.tenantId}, ${branchId}, ${accountId}, ${id}, 'user', ${id}, 'new',
+          now(), now())`);
+    }
     for (const x of spec.assignees) {
       await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
         VALUES (${t.tenantId}, ${id}, ${x.userId}, ${x.kind})`);
@@ -267,7 +278,7 @@ export async function buildCustomerWorld(
   return { cw, customers, copies: [] };
 }
 
-/** A new customer with the same tenant, primary branch, assignees, consent state, skin/health
+/** A new customer with the same tenant, branch membership, assignees, consent state, skin/health
  * rows (fresh markers) and merge target as `cust`, for a route with side effects. */
 export async function freshCustomer(
   world: CustomerWorld,

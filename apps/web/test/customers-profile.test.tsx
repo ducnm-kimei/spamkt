@@ -57,7 +57,6 @@ const profile = (over: Record<string, unknown> = {}) => ({
   stage: 'consulting',
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-02T00:00:00.000Z',
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   assignees: [{ userId: uid(5), name: 'Hoa Sale', kind: 'sale' }],
   tags: [{ id: uid(80), name: 'VIP', color: 'rose', archived: false }],
   customFields: { vip_since: '2024-01-15', allergy_flag: true, skin_kind: 'dầu', note_x: 'Bí mật' },
@@ -228,6 +227,14 @@ describe('phone reveal', () => {
 });
 
 describe('overview tab', () => {
+  it('renders a profile without a primary branch and opens the consent tab', async () => {
+    setup({ summary: () => json(profile()) });
+    render();
+    expect(await screen.findByRole('tab', { name: /Đồng ý/ })).toBeTruthy();
+    expect(screen.queryByText(/Cơ sở chính/)).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: /Đồng ý/ }));
+  });
+
   it('shows the appointments card and create button with appointment permissions', async () => {
     const calls = setup({
       me: meWith({

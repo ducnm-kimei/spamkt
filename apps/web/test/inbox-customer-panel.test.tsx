@@ -60,8 +60,6 @@ const detail = {
   customer: {
     id: CUSTOMER_ID,
     displayName: 'Thu Hà',
-    primaryBranchId: uid(2),
-    primaryBranchName: 'Cơ sở Q1',
     optedOut: false,
     phone: '09xx xxx 123',
   },
@@ -73,7 +71,6 @@ const summaryOf = (canEdit: boolean, tags: unknown[] = [VIP]) => ({
   phone: '09xx xxx 123',
   tier: 'loyal',
   stage: 'consulting',
-  primaryBranch: { id: uid(2), name: 'Cơ sở Q1' },
   tags: tags.map((tag) => ({ ...(tag as object), archived: false })),
   canEdit,
   canRevealPhone: false,
@@ -271,7 +268,7 @@ describe('CustomerPanel with customer.view', () => {
     render();
     expect(await screen.findByText('Thu Hà')).toBeTruthy();
     expect(screen.getByText('09xx xxx 123')).toBeTruthy();
-    expect(screen.getByText('Cơ sở Q1')).toBeTruthy();
+    expect(screen.queryByText('Cơ sở Q1')).toBeNull();
     await waitFor(() => expect(screen.queryByText('Nhãn khách hàng')).toBeNull());
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Hạng')).toBeNull();
@@ -300,5 +297,15 @@ describe('CustomerPanel profile link', () => {
     render();
     await screen.findByText('Hoa Mai Q1');
     expect(screen.queryByRole('link', { name: 'Xem hồ sơ khách hàng' })).toBeNull();
+  });
+});
+
+describe('CustomerPanel without a primary branch', () => {
+  it('shows no "Cơ sở chính" row, only the receiving Zalo account', async () => {
+    api();
+    render();
+    await screen.findByText('Hoa Mai Q1');
+    expect(screen.queryByText('Cơ sở chính')).toBeNull();
+    expect(screen.queryByText('Cơ sở Q1')).toBeNull();
   });
 });

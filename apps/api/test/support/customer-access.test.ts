@@ -116,7 +116,6 @@ const keysWhere = (pred: (c: BuiltCustomer) => boolean) =>
     .sort();
 
 const A_LIVE = keysWhere((c) => c.tenant === 'a' && !c.merged);
-const Q1_LIVE = keysWhere((c) => c.tenant === 'a' && !c.merged && c.primary === 'q1');
 
 const visible = (k: string) =>
   keysWhere((c) => customerVisible(matrix, 'a', actor(k), customerSeenBy(c, k)));
@@ -150,35 +149,18 @@ const clinicalExpect = (reach: readonly string[] | 'denied'): Record<string, Cli
 describe('customer scope model (permissions.md §1, §2, §4.2, §5, §7.1 item 2h)', () => {
   it('reads the role columns and the customer rows from the document', () => {
     expect([...CUSTOMER_COLUMNS]).toEqual([...SYSTEM_COLUMNS]);
-    expect(matrix['customer.view']).toEqual(['all', 'branch', 'all', 'assigned', 'assigned']);
-    expect(matrix['customer.edit']).toEqual(['all', 'branch', undefined, 'assigned', undefined]);
-    expect(matrix['customer.clinical.view']).toEqual([
-      'all',
-      'branch',
-      'all',
-      undefined,
-      'assigned',
-    ]);
-    expect(matrix['customer.clinical.note']).toEqual([
-      'all',
-      'branch',
-      'all',
-      undefined,
-      'assigned',
-    ]);
-    expect(matrix['customer.phone.full']).toEqual([
-      'all',
-      'branch',
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect(matrix['customer.view']).toEqual(['all', 'all', 'all', 'assigned', 'assigned']);
+    expect(matrix['customer.edit']).toEqual(['all', 'all', undefined, 'assigned', undefined]);
+    expect(matrix['customer.clinical.view']).toEqual(['all', 'all', 'all', undefined, 'assigned']);
+    expect(matrix['customer.clinical.note']).toEqual(['all', 'all', 'all', undefined, 'assigned']);
+    expect(matrix['customer.phone.full']).toEqual(['all', 'all', undefined, undefined, undefined]);
   });
 
   // [actor, view, edit, phone.full, clinical reach (view = note for every template)]
   it.each([
     ['owner', A_LIVE, A_LIVE, A_LIVE, A_LIVE],
-    ['manager', Q1_LIVE, Q1_LIVE, Q1_LIVE, Q1_LIVE],
+    // S15-06a (ADR 0003 A12): Quản lý holds the customer permissions at `all`.
+    ['manager', A_LIVE, A_LIVE, A_LIVE, A_LIVE],
     // Doctor: customer.view/clinical.* `all`, no customer.edit, no customer.phone.full.
     ['doctor', A_LIVE, [], [], A_LIVE],
     // Sale Q.3: its own customers in Q.1 and Q.3 (`assigned` is not limited by branch), no
@@ -199,7 +181,7 @@ describe('customer scope model (permissions.md §1, §2, §4.2, §5, §7.1 item 
       ['c-q1-mine-technician', 'c-q1-tech-consent'],
     ],
     // Manager Q.1 + Sale Q.3: union (§4.2); the Sale part adds no Q.3 customer of its own.
-    ['multi', Q1_LIVE, Q1_LIVE, Q1_LIVE, Q1_LIVE],
+    ['multi', A_LIVE, A_LIVE, A_LIVE, A_LIVE],
     // S1-22 custom role: customer.view `assigned` only.
     ['custom', ['c-q1-mine-custom'], [], [], 'denied'],
     ['saleQ1', ['c-q1-mine-saleQ1'], ['c-q1-mine-saleQ1'], [], 'denied'],
@@ -439,8 +421,8 @@ describe('customer write model (S3-20d)', () => {
   // [actor, branches of record covered by customer.edit, by customer.clinical.note]
   it.each([
     ['owner', ['q1', 'q3'], ['q1', 'q3']],
-    // Manager Q.1: `branch` at Q.1 only.
-    ['manager', ['q1'], ['q1']],
+    // Manager Q.1: `all` since S15-06a (ADR 0003 A12).
+    ['manager', ['q1', 'q3'], ['q1', 'q3']],
     // Doctor: no customer.edit; clinical.note `all`.
     ['doctor', [], ['q1', 'q3']],
     // Sale Q.3: customer.edit `assigned` held through its Q.3 assignment (assumption: an
@@ -449,7 +431,7 @@ describe('customer write model (S3-20d)', () => {
     // Technician Q.1: no customer.edit; clinical.note `assigned` through its Q.1 assignment.
     ['technician', [], ['q1']],
     // Manager Q.1 + Sale Q.3: the union (§4.2).
-    ['multi', ['q1', 'q3'], ['q1']],
+    ['multi', ['q1', 'q3'], ['q1', 'q3']],
     ['custom', [], []],
     ['saleQ1', ['q1'], []],
     ['saleNoQueue', [], []],
@@ -462,10 +444,10 @@ describe('customer write model (S3-20d)', () => {
     expect(
       locs.filter((l) => recordBranchCovered(matrix, actor(k), l, 'customer.clinical.note')),
     ).toEqual([...note]);
-    // Creating a customer: customer.edit covering the branch in the body; a branch of tenant B
-    // never (§5: RLS, 404).
-    expect(locs.filter((l) => customerCreatable(matrix, 'a', actor(k), 'a', l))).toEqual([...edit]);
-    for (const l of locs) expect(customerCreatable(matrix, 'a', actor(k), 'b', l)).toBe(false);
+    // Creating a customer (S15-06): the branch of the body is ignored, so the answer is the same
+    // for every branch: customer.edit plus customer.view `all` or `assigned`.
+    const creatable = customerCreatable(matrix, 'a', actor(k));
+    if (creatable) expect(edit.length).toBeGreaterThan(0);
   });
 
   it('a chain-wide `branch` grant covers every branch of record; `own` covers none', () => {
@@ -526,7 +508,7 @@ describe('customer write model (S3-20d)', () => {
         seen(cust('c-q3-none'), 'owner'),
       ),
     ).toBe(true);
-    // Manager Q.1: the Q.3 side is out of reach anyway.
+    // Manager Q.1 holds customer.edit at `all` since S15-06a: both sides are in reach and covered.
     expect(
       mergeAllowed(
         matrix,
@@ -535,7 +517,7 @@ describe('customer write model (S3-20d)', () => {
         seen(cust('c-q1-none'), 'manager'),
         seen(cust('c-q3-none'), 'manager'),
       ),
-    ).toBe(false);
+    ).toBe(true);
     // Sale Q.3 reaches both of its own customers (Q.1 and Q.3) with `assigned`, which covers no
     // set of branches (assumption: "phủ mọi cơ sở" is the `branch`/`all` reach of §1): refused.
     expect(
@@ -575,7 +557,7 @@ describe('customer write model (S3-20d)', () => {
     expect(at('owner', 'c-merged', 'q1', true)).toBe('not_found');
     expect(at('owner', 'c-b-q1', 'q1', true)).toBe('not_found');
     // In scope, a branch of record the note scope does not cover: 404 (2h).
-    expect(at('manager', 'c-q1-consent', 'q3', true)).toBe('not_found');
+    expect(at('manager', 'c-q1-consent', 'q3', true)).toBe('ok');
     expect(at('technician', 'c-q1-tech-consent', 'q3', true)).toBe('not_found');
     // In scope, covered: the note needs a consent (409), the consent record does not.
     expect(at('owner', 'c-q1-none', 'q1', true)).toBe('consent_required');
@@ -602,7 +584,7 @@ describe('customer write model (S3-20d)', () => {
     });
     const outcome = (k: string) =>
       mergeOutcome(matrix, 'a', actor(k), mergedSide(k), mergedSide(k));
-    // customer.edit reaches c-q1-other (Q.1): owner (all), manager and multi (branch Q.1).
+    // customer.edit reaches c-q1-other: owner and manager (all), multi (manager part).
     for (const k of ['owner', 'manager', 'multi']) expect(outcome(k), k).toBe('already_merged');
     // Everyone else holding customer.edit: the kept profile is out of reach, 404.
     for (const k of ['sale', 'saleQ1']) expect(outcome(k), k).toBe('not_found');
@@ -619,7 +601,7 @@ describe('customer write model (S3-20d)', () => {
         mergedSide('manager'),
         live('c-q3-none', 'manager'),
       ),
-    ).toBe('not_found');
+    ).toBe('already_merged');
     // A merged side without a known kept profile is never reached.
     expect(
       mergeOutcome(

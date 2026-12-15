@@ -106,7 +106,8 @@ BEGIN
  FOR r IN SELECT * FROM (VALUES
   ('campaign_recipients_pkey', 'PRIMARY KEY (id)'),
   ('campaign_recipients_tenant_id_id_key', 'UNIQUE (tenant_id, id)'),
-  ('campaign_recipients_campaign_fk', 'FOREIGN KEY (tenant_id, campaign_id, channel_account_id) REFERENCES campaigns(tenant_id, id, channel_account_id)'),
+  ('campaign_recipients_campaign_fk', 'FOREIGN KEY (tenant_id, campaign_id) REFERENCES campaigns(tenant_id, id)'),
+  ('campaign_recipients_campaign_account_fk', 'FOREIGN KEY (tenant_id, campaign_id, channel_account_id) REFERENCES campaign_channel_accounts(tenant_id, campaign_id, channel_account_id)'),
   ('campaign_recipients_customer_fk', 'FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)'),
   ('campaign_recipients_conversation_fk', 'FOREIGN KEY (tenant_id, conversation_id, channel_account_id) REFERENCES conversations(tenant_id, id, channel_account_id)'),
   ('campaign_recipients_enrollment_fk', 'FOREIGN KEY (tenant_id, enrollment_id, campaign_id) REFERENCES campaign_enrollments(tenant_id, id, campaign_id)'),
@@ -120,7 +121,7 @@ BEGIN
  IF got IS DISTINCT FROM 'campaign_recipients_broadcast_step,campaign_recipients_conversation_required,campaign_recipients_decided_at,campaign_recipients_due_pair,campaign_recipients_message_pair,campaign_recipients_queued_at,campaign_recipients_reason_code_format,campaign_recipients_reason_required,campaign_recipients_replied_at,campaign_recipients_status,campaign_recipients_step_no' THEN
   RAISE EXCEPTION 'campaign_recipients: checks are %', got;
  END IF;
- IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 17 THEN
+ IF (SELECT count(*) FROM pg_constraint WHERE conrelid = tbl) <> 18 THEN
   RAISE EXCEPTION 'campaign_recipients: unexpected constraint count';
  END IF;
  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = tbl AND
@@ -176,7 +177,7 @@ BEGIN
   VALUES (u_segment,other,ub,'VIP','{}',1,u_user);
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,segment_id,template,created_by)
   VALUES (uc,other,ub,ua,'Other',u_segment,'Hi',u_user);
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (uk,other,ub,'zalo');
+ INSERT INTO customers (id,tenant_id,source) VALUES (uk,other,'zalo');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (uv,other,ua,ub,'user','u-thread',uk,now(),now());
  INSERT INTO campaign_recipients (id,tenant_id,campaign_id,channel_account_id,customer_id,conversation_id)
@@ -197,8 +198,8 @@ BEGIN
  INSERT INTO campaigns (id,tenant_id,branch_id,channel_account_id,name,kind,trigger,steps,created_by)
   VALUES (c2,tenant,b1,a1,'Continuous','drip','{"type":"birthday"}',
    '[{"delayDays":0,"template":"Hello"},{"delayDays":1,"template":"Again"},{"delayDays":2,"template":"Three"},{"delayDays":3,"template":"Four"},{"delayDays":4,"template":"Five"}]',marketer);
- INSERT INTO customers (id,tenant_id,primary_branch_id,source)
-  VALUES (k1,tenant,b1,'zalo'),(k2,tenant,b1,'zalo'),(k3,tenant,b1,'zalo');
+ INSERT INTO customers (id,tenant_id,source)
+  VALUES (k1,tenant,'zalo'),(k2,tenant,'zalo'),(k3,tenant,'zalo');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
   VALUES (v1,tenant,a1,b1,'user','k1-a1',k1,now(),now()),
          (v2,tenant,a2,b2,'user','k1-a2',k1,now(),now()),
@@ -231,7 +232,7 @@ BEGIN
  -- Foreign keys: conversation of another account, account not the campaign's, other tenant.
  FOR r IN SELECT * FROM (VALUES
   (a1, k2, v2, 'campaign_recipients_conversation_fk'),
-  (a2, k2, v2, 'campaign_recipients_campaign_fk'),
+  (a2, k2, v2, 'campaign_recipients_campaign_account_fk'),
   (a1, uk, v1, 'campaign_recipients_customer_fk'),
   (a1, k2, uv, 'campaign_recipients_conversation_fk')
  ) AS v(acc, cust, conv, name) LOOP

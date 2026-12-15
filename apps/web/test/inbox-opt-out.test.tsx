@@ -39,8 +39,6 @@ const ID = uid(60);
 const customerOf = (optedOut: boolean) => ({
   id: uid(70),
   displayName: 'Thu Hà',
-  primaryBranchId: uid(2),
-  primaryBranchName: 'Cơ sở Q1',
   optedOut,
   phone: '09xx xxx 123',
 });

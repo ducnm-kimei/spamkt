@@ -72,8 +72,6 @@ export class ConversationCustomerDto implements CustomerView {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ type: String, nullable: true, minLength: 1, maxLength: 2000 }) displayName!:
     string | null;
-  @ApiProperty({ format: 'uuid' }) primaryBranchId!: string;
-  @ApiProperty({ minLength: 1 }) primaryBranchName!: string;
   @ApiProperty({
     type: String,
     nullable: true,

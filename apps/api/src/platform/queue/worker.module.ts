@@ -24,7 +24,20 @@ import {
   createStatusLogger,
 } from '../../modules/channel/inbound/status-ingest.js';
 import { accountOfTenant } from '../../modules/channel/channel-account.repository.js';
-import { messageHandler } from '../../modules/chat/inbound/message-ingest.js';
+import {
+  createMessageHandler,
+  createProfileLogger,
+} from '../../modules/chat/inbound/message-ingest.js';
+import { createProfileHint } from '../../modules/channel/inbound/profile-client.js';
+import { processDueProfileLookups } from '../../modules/channel/inbound/profile-sweep.js';
+import {
+  CONTACT_SWEEP_JOB,
+  CONTACT_SWEEP_MORE_MS,
+  createContactSweepLogger,
+  processContactCustomers,
+} from '../../modules/channel/inbound/contact-sweep.js';
+import { phoneBlindIndex } from '../../modules/customer/customer-write.service.js';
+import { sql } from 'drizzle-orm';
 import { resolveCoreSendLimits, type CoreSendLimits } from '../../modules/chat/send/send-rate.js';
 import { createSendHandlers, SEND_REDIS_OPTIONS } from '../../modules/chat/send/send.processor.js';
 import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
@@ -302,11 +315,20 @@ export class WorkerRuntime implements OnModuleDestroy {
       const ingestLogger = createIngestLogger(config.logLevel, options.destination);
       this.consumer = new CoreStreamConsumer({
         connect: () => new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: null }),
-        process: createIngestProcessor({
-          message: messageHandler,
-          recall: recallHandler,
-          status: createStatusHandler(createStatusLogger(config.logLevel, options.destination)),
-        }),
+        process: createIngestProcessor(
+          {
+            message: createMessageHandler(ingestLogger, {
+              phoneIndex: (tx, tenantId, phone) =>
+                phoneBlindIndex(this.crypto, tx, tenantId, phone),
+              profileLogger: createProfileLogger(config.logLevel, options.destination),
+            }),
+            recall: recallHandler,
+            status: createStatusHandler(createStatusLogger(config.logLevel, options.destination)),
+          },
+          {
+            profileHint: createProfileHint(redis, config.channel.profileInlineWaitMs),
+          },
+        ),
         removedAccounts: (tenantId, ids) => removedAccounts(tenantId, ids),
         logger: ingestLogger,
         options: { ...config.channel.ingest, ...options.ingestKeys },
@@ -340,7 +362,38 @@ export class WorkerRuntime implements OnModuleDestroy {
       : {};
     const exportPurge = exportHandlers['customer.file_purge']?.[1];
     const exportPurgeRunner = exportPurge && 'run' in exportPurge ? exportPurge : undefined;
+    const contactSweepLogger = createContactSweepLogger(config.logLevel, options.destination);
     const customerHandlers: JobHandlers = {
+      'channel.profile_sweep': {
+        1: {
+          run: async (_data, job) => {
+            await processDueProfileLookups(job.tenantId, { redis, crypto: this.crypto });
+            const next = await job.inTenant(
+              async (tx) =>
+                (
+                  await tx.execute<{ delay: number | null }>(sql`
+              SELECT extract(epoch FROM (min(l.next_attempt_at) - now())) * 1000 AS delay
+              FROM zalo_profile_lookups l JOIN channel_accounts a
+                ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
+              WHERE l.status = 'pending' AND a.lifecycle = 'active'`)
+                ).rows[0]!.delay,
+            );
+            if (next !== null) await job.delay(Math.max(1000, Number(next)));
+          },
+        },
+      },
+      // S15-15e: friends with a globalId become zalo_sync customers; armed by status ingest per
+      // bucket, continues while a batch fills (5 s), ends when idle (the next bucket re-arms).
+      [CONTACT_SWEEP_JOB]: {
+        1: {
+          run: async (_data, job) => {
+            const result = await processContactCustomers(job.tenantId, {
+              logger: contactSweepLogger,
+            });
+            if (result.more) await job.delay(CONTACT_SWEEP_MORE_MS);
+          },
+        },
+      },
       ...exportHandlers,
       ...createFilePurgeHandlers(importStorage, exportPurgeRunner),
       ...CUSTOMER_IMPORT_HANDLERS(importStorage, this.crypto),

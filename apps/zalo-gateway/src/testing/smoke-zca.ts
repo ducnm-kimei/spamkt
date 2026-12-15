@@ -20,6 +20,10 @@
 //   emits the self echo, as Zalo does with selfListen. Spike rule 3 (the echo may arrive before the
 //   msgId): odd sends (the 1st, 3rd, ...) echo first and answer SMOKE_ECHO_LEAD_MS later; even
 //   sends answer first, then echo.
+// • `getUserInfo(uid)` (S15-09) answers from `profiles.json` ({ "<uid>": { phoneNumber?, globalId? } },
+//   synthetic numbers only) as `{ changed_profiles: { [uid]: { userId: uid, ...entry } } }`; no file
+//   or no entry: `{ changed_profiles: {} }` (a stranger Zalo does not show). A file with
+//   `"__fail": true` makes every call throw `fake_failure`.
 import { EventEmitter } from 'node:events';
 import {
   appendFileSync,
@@ -49,6 +53,40 @@ export const SMOKE_SELF_UID = '7100000000000000001';
 export const SMOKE_POLL_MS = 200;
 export const SMOKE_IMEI = 'smoke-imei';
 export const SMOKE_ECHO_LEAD_MS = 100;
+export const SMOKE_GROUP_ID = '7100000000000000021';
+const SMOKE_FRIENDS = [
+  {
+    userId: '7100000000000000011',
+    displayName: 'Smoke Friend 1',
+    globalId: 'smoke-global-1',
+    phoneNumber: '84912345678',
+    isFr: 1,
+  },
+  {
+    userId: '7100000000000000012',
+    displayName: 'Smoke Friend 2',
+    phoneNumber: '84987654321',
+    isFr: 1,
+  },
+];
+const smokeGroupHistory = (count: number) => ({
+  groupMsgs: SMOKE_FRIENDS.map((friend, i) => ({
+    type: 1,
+    threadId: SMOKE_GROUP_ID,
+    isSelf: false,
+    data: {
+      msgId: `710000000000000003${i}`,
+      cliMsgId: `smoke-group-${i}`,
+      uidFrom: friend.userId,
+      uidTo: SMOKE_GROUP_ID,
+      dName: friend.displayName,
+      msgType: 'webchat',
+      ts: String(1_760_000_000_000 + i),
+      content: `Smoke group message ${i + 1}`,
+    },
+  })).slice(0, count),
+  more: 0,
+});
 export type SmokeReport = (code: string) => void;
 const USER_THREAD = 0;
 
@@ -150,6 +188,22 @@ class SmokeListener extends EventEmitter implements ZcaListener {
   }
 }
 
+/** The fake `getUserInfo` answer of `dir`/profiles.json for `uid` (see the header). */
+export function smokeUserInfo(dir: string, uid: string): unknown {
+  let file: unknown;
+  try {
+    file = JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8'));
+  } catch {
+    file = null; // no file (or unreadable): nobody has a profile
+  }
+  const profiles =
+    typeof file === 'object' && file !== null ? (file as Record<string, unknown>) : {};
+  if (profiles['__fail'] === true) throw new Error('fake_failure');
+  const entry = Object.hasOwn(profiles, uid) ? profiles[uid] : undefined;
+  if (typeof entry !== 'object' || entry === null) return { changed_profiles: {} };
+  return { changed_profiles: { [uid]: { ...entry, userId: uid } } };
+}
+
 /** The SDK factory for runChild's `sdk` override, over one account's control directory. */
 export function smokeSdk(dir: string, report: SmokeReport = () => undefined): ZcaSdkFactory {
   mkdirSync(dir, { recursive: true });
@@ -169,6 +223,18 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         } else setTimeout(() => listener.echo(msgId, text, String(threadId)), 0);
         return { message: { msgId } };
       },
+      getUserInfo: async (uid) => smokeUserInfo(dir, uid),
+      findUser: () => Promise.reject(new Error('SCRIPTED_LOOKUP_NOT_CONFIGURED')),
+      getAllFriends: async (count = 200, page = 1) =>
+        SMOKE_FRIENDS.slice((page - 1) * count, page * count),
+      getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),
+      getGroupInfo: async (ids) => ({
+        gridInfoMap: (Array.isArray(ids) ? ids : [ids]).includes(SMOKE_GROUP_ID)
+          ? { [SMOKE_GROUP_ID]: { groupId: SMOKE_GROUP_ID, name: 'Smoke Group', totalMember: 3 } }
+          : {},
+      }),
+      getGroupChatHistory: async (id, count = 2) =>
+        id === SMOKE_GROUP_ID ? smokeGroupHistory(count) : { groupMsgs: [], more: 0 },
     };
   };
   const client: ZcaClient = {

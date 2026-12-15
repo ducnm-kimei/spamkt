@@ -38,6 +38,12 @@ const owner = {
   ...ownerMe,
   permissions: { ...ownerMe.permissions, 'channel.view': ALL, 'channel.connect': ALL },
 };
+// S15-03c: a Quản lý holds channel.connect at `branch` scope for the branches they are assigned.
+const B1 = { all: false, branchIds: [uid(2)], assigned: false, own: false };
+const connectManager = {
+  ...managerMe,
+  permissions: { ...managerMe.permissions, 'channel.view': B1, 'channel.connect': B1 },
+};
 const manager = {
   ...managerMe,
   permissions: {
@@ -90,6 +96,7 @@ function routes(
     items?: unknown[];
     branches?: unknown[];
     accounts?: unknown[];
+    links?: unknown[];
   } = {},
 ) {
   return (c: Call) => {
@@ -101,6 +108,8 @@ function routes(
     if (c.path === '/branches') return json({ items: options.branches ?? [], nextCursor: null });
     if (c.path === '/channel-accounts' && c.method === 'GET')
       return json({ items: options.accounts ?? [], nextCursor: null });
+    if (c.path === '/channel-accounts/branch-links')
+      return json({ items: options.links ?? [], nextCursor: null });
     return undefined;
   };
 }
@@ -161,6 +170,54 @@ describe('Kênh Zalo page', () => {
     const q3 = within(list).getByRole('heading', { name: 'Cơ sở Q3' }).closest('li');
     expect(q3 && within(q3).getByText('Chưa kết nối')).toBeTruthy();
     expect(q3 && within(q3).queryByText('Nhận cuối')).toBeNull();
+  });
+
+  it('shows a shared account under every linked branch, never "not connected" (S15-03c)', async () => {
+    // Account Q2 was created at Q2 (home branch) and is also linked to Q1. The Quản lý holds Q1
+    // only: the API lists Q1 as their branch and the account through its branch list.
+    const calls = mockApi(
+      routes(connectManager, {
+        items: [healthItem(2)],
+        branches: [branch(1)],
+        accounts: [account(2)],
+        links: [
+          {
+            channelAccountId: uid(42),
+            branches: [
+              { branchId: uid(2), isDefault: true },
+              { branchId: uid(3), isDefault: true },
+            ],
+          },
+        ],
+      }),
+    );
+    renderScreen(<ChannelPage />);
+    const list = await cardList();
+    expect(calls.some((c) => c.path === '/channel-accounts/branch-links')).toBe(true);
+    const q1 = within(list).getByRole('heading', { name: 'Cơ sở Q1' }).closest('li');
+    expect(q1 && within(q1).getAllByText(/Spa Hoa Mai Q2/).length).toBeGreaterThan(0);
+    expect(within(list).queryByText('Chưa kết nối')).toBeNull();
+    expect(screen.queryAllByRole('button', { name: /^Kết nối bằng QR/ })).toHaveLength(0);
+    expect(
+      screen.getAllByRole('button', { name: 'Quét QR lại cho Cơ sở Q1' }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('still offers to connect a branch with no linked account (S15-03c)', async () => {
+    mockApi(
+      routes(connectManager, {
+        items: [healthItem(2)],
+        branches: [branch(1)],
+        accounts: [account(2)],
+        links: [{ channelAccountId: uid(42), branches: [{ branchId: uid(3), isDefault: true }] }],
+      }),
+    );
+    renderScreen(<ChannelPage />);
+    const list = await cardList();
+    expect(within(list).getAllByText('Chưa kết nối').length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByRole('button', { name: 'Kết nối bằng QR cho Cơ sở Q1' }).length,
+    ).toBeGreaterThan(0);
   });
 
   it.each([500, 503])('says the board failed on %i and retries on request', async (status) => {

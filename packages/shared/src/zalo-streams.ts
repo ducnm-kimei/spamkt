@@ -6,7 +6,12 @@
 // S2-11 publishes commands through the outbox; QR readers check the account in withTenant
 // and compare the stored tenantId before serving the expiring Redis value.
 import { z } from 'zod';
-import { sendCommandSchema, utcTimestampSchema } from './messaging.ts';
+import {
+  externalIdSchema,
+  phoneLookupRequestSchema,
+  sendCommandSchema,
+  utcTimestampSchema,
+} from './messaging.ts';
 /** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
@@ -145,3 +150,63 @@ export const zaloSendRequestSchema = z.strictObject({
   command: sendCommandSchema,
 });
 export type ZaloSendRequest = z.infer<typeof zaloSendRequestSchema>;
+
+// Profile lookups: core LPUSH + EXPIRE, gateway BRPOP; only the reply box holds the full phone
+// in Redis, for at most 120 seconds. The longer-lived gateway cache stays in RAM only.
+export const ZALO_PROFILE_COMMAND_PREFIX = 'zalo:profile:cmd:';
+export const zaloProfileCommandKey = (channelAccountId: string): string =>
+  ZALO_PROFILE_COMMAND_PREFIX + accountId(channelAccountId);
+export const zaloProfileReplyKey = (channelAccountId: string, requestId: string): string =>
+  `zalo:profile:reply:${accountId(channelAccountId)}:${accountId(requestId)}`;
+export const ZALO_PROFILE_COMMAND_TTL_S = 60;
+export const ZALO_PROFILE_REPLY_TTL_S = 120;
+export const ZALO_PROFILE_WAIT_MS = 10_000;
+export const zaloProfileRequestSchema = z.strictObject({
+  version: z.literal(1),
+  requestId: z.uuid(),
+  tenantId: z.uuid(),
+  channelAccountId: z.uuid(),
+  uid: externalIdSchema,
+  notAfter: z.int().positive(),
+});
+export const zaloProfileReplySchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('found'),
+    phone: z
+      .string()
+      .regex(/^\+[1-9]\d{1,14}$/)
+      .nullable(),
+    globalId: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,128}$/)
+      .nullable(),
+  }),
+  // The provider answered but parseZaloProfile found no profile for this uid.
+  z.strictObject({ status: z.literal('missing') }),
+  z.strictObject({
+    status: z.literal('error'),
+    code: z.enum(['rate_limited', 'not_connected', 'timeout', 'failed', 'unavailable']),
+  }),
+]);
+export type ZaloProfileRequest = z.infer<typeof zaloProfileRequestSchema>;
+export type ZaloProfileReply = z.infer<typeof zaloProfileReplySchema>;
+
+// Phone lookups (S11-01): the profile transport. Keys carry ids only, never a phone. The reply is a
+// PhoneLookupResult (phoneLookupResultSchema); the core checks its whole tuple against its request.
+export const ZALO_LOOKUP_COMMAND_PREFIX = 'zalo:lookup:cmd:';
+export const zaloLookupCommandKey = (channelAccountId: string): string =>
+  ZALO_LOOKUP_COMMAND_PREFIX + accountId(channelAccountId);
+export const zaloLookupReplyKey = (channelAccountId: string, requestId: string): string =>
+  `zalo:lookup:reply:${accountId(channelAccountId)}:${accountId(requestId)}`;
+export const ZALO_LOOKUP_COMMAND_TTL_S = 30;
+export const ZALO_LOOKUP_REPLY_TTL_S = 120;
+/** The overall deadline of one request; a later `notAfter` is cut to it. */
+export const ZALO_LOOKUP_WAIT_MS = 10_000;
+export const ZALO_LOOKUP_MAX_COMMAND_BYTES = 1_024;
+export const zaloLookupRequestSchema = z.strictObject({
+  version: z.literal(1),
+  requestId: z.uuid(),
+  ...phoneLookupRequestSchema.shape,
+  notAfter: z.int().positive(),
+});
+export type ZaloLookupRequest = z.infer<typeof zaloLookupRequestSchema>;

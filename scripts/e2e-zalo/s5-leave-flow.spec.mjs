@@ -154,6 +154,15 @@ test('S5 leave flow: roster, use_shifts, slots, leave, approval, affected and my
       expect(mine).toHaveLength(1);
       expect(Date.parse(mine[0].startsAt)).toBe(Date.parse(`${D()}T02:00:00.000Z`));
       expect(Date.parse(mine[0].endsAt)).toBe(Date.parse(`${D()}T04:00:00.000Z`));
+      // S16 (C2): every role holder starts with a weekly "full day" default, which applies on any day
+      // without an explicit shift. Give each other staff member the same 09:00-11:00 shift on this
+      // day, so the shifts alone decide the open times checked in s5b-customer.
+      const ownerId = JSON.parse(Buffer.from(ownerToken.split('.')[1], 'base64url').toString('utf8')).sub;
+      for (const userId of [ownerId, h.manager.userId, h.saleA.userId, h.otherKtv.userId]) {
+        expect(UUID.test(userId)).toBe(true);
+        ok(await api(h.host, 'PUT', `/branches/${branchId}/shifts/${userId}/${D()}`,
+          { version: 0, templateIds: [h.templateId] }, ownerToken), 200);
+      }
     });
 
     await step('s5b-enable', async () => {
@@ -210,7 +219,7 @@ test('S5 leave flow: roster, use_shifts, slots, leave, approval, affected and my
       const service = (services?.items ?? []).find((s) => s.name === h.serviceName);
       expect(UUID.test(service?.id)).toBe(true);
       const customerName = `Khach E2E nghi ${randomBytes(3).toString('hex')}`;
-      const customer = ok(await api(h.host, 'POST', '/customers', { fullName: customerName, primaryBranchId: branchId }, ownerToken), 201);
+      const customer = ok(await api(h.host, 'POST', '/customers', { fullName: customerName }, ownerToken), 201);
       const rooms = ok(await api(h.host, 'GET', `/branches/${branchId}/resources`, undefined, ownerToken), 200);
       const room = (rooms?.items ?? []).find((r) => r.kind === 'room');
       expect(UUID.test(room?.id)).toBe(true);

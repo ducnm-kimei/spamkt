@@ -135,7 +135,7 @@ beforeAll(async () => {
       .values({ tenantId: tb, branchId: branch, userId: actors.tenantB.userId });
     const foreignCustomer = uuid();
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${foreignCustomer}, ${tb}, ${branch}, 'manual', 'Tenant B')`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${foreignCustomer}, ${tb}, 'manual', 'Tenant B')`,
     );
     const foreignAppointment = uuid();
     await tx.execute(
@@ -156,7 +156,7 @@ beforeAll(async () => {
       { tenantId: ta, branchId: branchB, userId: actors.owner.userId },
     ]);
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${uuid()}, ${ta}, ${branchA}, 'manual', 'Lan 0912345678')`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${uuid()}, ${ta}, 'manual', 'Lan 0912345678')`,
     );
     customerA = (
       await tx.execute<{ id: string }>(
@@ -165,7 +165,7 @@ beforeAll(async () => {
     ).rows[0]!.id;
     customerB = uuid();
     await tx.execute(
-      sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name) VALUES (${customerB}, ${ta}, ${branchB}, 'manual', 'Mai')`,
+      sql`INSERT INTO customers (id, tenant_id, source, full_name) VALUES (${customerB}, ${ta}, 'manual', 'Mai')`,
     );
     for (const [branchId, performer, status, appointmentCustomer] of [
       [branchA, actors.staff.userId, 'pending', customerA],
@@ -208,7 +208,7 @@ describe('customer appointments HTTP', () => {
     const second = uuid();
     await withTenant(ta, async (tx) => {
       await tx.execute(
-        sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, merged_into_id, merged_at) VALUES (${merged}, ${ta}, ${branchA}, 'manual', 'Source', ${customerA}, now())`,
+        sql`INSERT INTO customers (id, tenant_id, source, full_name, merged_into_id, merged_at) VALUES (${merged}, ${ta}, 'manual', 'Source', ${customerA}, now())`,
       );
       await tx.execute(
         sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${second}, tenant_id, ${merged}, branch_id, service_id, performer_user_id, starts_at+interval '2 days', ends_at+interval '2 days', blocked_until+interval '2 days', status, source, created_by FROM appointments WHERE id=${appointmentA}`,

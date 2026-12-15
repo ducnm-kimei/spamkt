@@ -191,9 +191,11 @@ describe.each(routes)('%s /channel-accounts%s', (method, suffix, status) => {
     }
   });
 
-  it('system Manager and Sale are denied before input reads', async () => {
+  // S15-03c: the system Manager holds channel.connect at branch; its cases live in
+  // channel-connect-manager-http.test.ts.
+  it('system Sale is denied before input reads', async () => {
     const target = await account();
-    for (const actor of [manager, sale]) {
+    for (const actor of [sale]) {
       for (const id of [target.id, foreignAccount, 'not-a-uuid']) {
         expect(codeOf(await call(method, path(id), actor.token, body(foreignBranch)))).toBe(
           '403 PERMISSION_DENIED',
@@ -364,18 +366,24 @@ describe('channel account HTTP lifecycle', () => {
       const row = await findActiveChannelAccount(tx, target.id, 'no_key_update');
       if (!row) throw new Error('FIXTURE_ACCOUNT_MISSING');
       const locked = { ...row, statusOrderAt: row.lastStatusAt ?? row.statusChangedAt };
-      await messageHandler(tx, locked, event, {
-        streamKey: `zalo:events:${target.id}`,
-        id: '1-0',
-        streamAt: new Date(),
-        channelAccountId: target.id,
-        tenantId: tenantA,
-        appendId: uuidv7(),
-        kind: 'event',
-        eventType: 'message',
-        rawAppendId: null,
-        payload: event,
-      });
+      await messageHandler(
+        tx,
+        locked,
+        event,
+        {
+          streamKey: `zalo:events:${target.id}`,
+          id: '1-0',
+          streamAt: new Date(),
+          channelAccountId: target.id,
+          tenantId: tenantA,
+          appendId: uuidv7(),
+          kind: 'event',
+          eventType: 'message',
+          rawAppendId: null,
+          payload: event,
+        },
+        null,
+      );
     });
     const before = await history();
     expect(before).toHaveLength(1);

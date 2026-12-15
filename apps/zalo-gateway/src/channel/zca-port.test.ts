@@ -35,6 +35,15 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     listener,
     getOwnId: vi.fn(() => 'port-self'),
     sendMessage: vi.fn(async () => ({ message: { msgId: 7_000_000_001 } })),
+    getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
+    findUser: vi.fn<ZcaApi['findUser']>(async () => ({ uid: 'u1', globalId: 'g1' })),
+    getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
+    getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
+    getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
+    getGroupChatHistory: vi.fn<ZcaApi['getGroupChatHistory']>(async () => ({
+      groupMsgs: [],
+      more: 0,
+    })),
     getStickersDetail: vi.fn<NonNullable<ZcaApi['getStickersDetail']>>(async () => []),
   };
   let qrCallback: ((event: QrEvent) => unknown) | undefined;
@@ -113,6 +122,43 @@ const codeOf = async (p: Promise<unknown> | (() => unknown)) => {
   }
   throw new Error('expected a ZcaPortError');
 };
+
+describe('ZcaPort findUser', () => {
+  it.each(['84912345678', '16502530000'])(
+    'forwards country-code digits %s unchanged',
+    async (digits) => {
+      const { port, listener, api } = await started();
+      listener.emit('connected');
+      await expect(port.findUser(digits)).resolves.toEqual({
+        status: 'found',
+        uid: 'u1',
+        globalId: 'g1',
+      });
+      expect(api.findUser).toHaveBeenCalledWith(digits);
+      port.stop();
+    },
+  );
+
+  it.each([216, 429, null])('sanitizes SDK error %j without interpreting text', async (code) => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    vi.mocked(api.findUser).mockRejectedValue(
+      Object.assign(new Error('not found blocked 0912345678'), { code }),
+    );
+    await expect(port.findUser('84912345678')).resolves.toEqual({
+      status: 'failed',
+      reason: 'provider_error',
+    });
+    port.stop();
+  });
+
+  it('refuses a closed socket locally without SDK access', async () => {
+    const { port, api } = await started();
+    await expect(port.findUser('84912345678')).resolves.toEqual({ status: 'not_connected' });
+    expect(api.findUser).not.toHaveBeenCalled();
+    port.stop();
+  });
+});
 
 describe('ZcaPort login', () => {
   it('builds the SDK with selfListen on, logging and update checks off', () => {
@@ -596,6 +642,98 @@ describe('ZcaPort sendText', () => {
     const { port, api } = await started();
     vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error(SECRET));
     expect(await codeOf(port.sendText('hi', 'uid-1', 'user'))).toBe('send_failed');
+  });
+});
+
+describe('ZcaPort getUserInfo (S15-09)', () => {
+  it('returns the raw answer for the uid', async () => {
+    const { port, api } = await started();
+    const answer = { changed_profiles: { u1: { userId: 'u1', globalId: 'G1' } } };
+    vi.mocked(api.getUserInfo).mockResolvedValueOnce(answer);
+    expect(await port.getUserInfo('u1')).toBe(answer);
+    expect(api.getUserInfo).toHaveBeenCalledWith('u1');
+  });
+
+  it('maps a failure to profile_failed without its text (it may quote the phone)', async () => {
+    const { port, api } = await started();
+    vi.mocked(api.getUserInfo).mockRejectedValueOnce(new Error('0912345678'));
+    const err = await port.getUserInfo('u1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ZcaPortError);
+    expect((err as ZcaPortError).code).toBe('profile_failed');
+    expect(String((err as Error).message)).not.toContain('0912345678');
+  });
+});
+
+describe.each([
+  {
+    method: 'friendsPage',
+    sdkMethod: 'getAllFriends',
+    args: [200, 1],
+    code: 'contacts_failed',
+    run: (port: ZcaPort) => port.friendsPage(1, 200),
+  },
+  {
+    method: 'groupIds',
+    sdkMethod: 'getAllGroups',
+    args: [],
+    code: 'contacts_failed',
+    run: (port: ZcaPort) => port.groupIds(),
+  },
+  {
+    method: 'groupInfo',
+    sdkMethod: 'getGroupInfo',
+    args: [['g1', 'g2']],
+    code: 'contacts_failed',
+    run: (port: ZcaPort) => port.groupInfo(['g1', 'g2']),
+  },
+  {
+    method: 'groupHistory',
+    sdkMethod: 'getGroupChatHistory',
+    args: ['g1', 20],
+    code: 'group_history_failed',
+    run: (port: ZcaPort) => port.groupHistory('g1', 20),
+  },
+] as const)('ZcaPort $method (S15-15)', ({ sdkMethod, args, code, run }) => {
+  it('requires login before calling the SDK', async () => {
+    const { port, api } = setup();
+    expect(await codeOf(run(port))).toBe('not_logged_in');
+    expect(api[sdkMethod]).not.toHaveBeenCalled();
+  });
+
+  it('requires an open socket after login and after a close', async () => {
+    const { port, listener, api } = setup();
+    await port.loginSaved(CREDS);
+    expect(await codeOf(run(port))).toBe('not_connected');
+    port.start();
+    expect(await codeOf(run(port))).toBe('not_connected');
+    listener.emit('connected');
+    listener.emit('closed', 1006);
+    expect(await codeOf(run(port))).toBe('not_connected');
+    expect(api[sdkMethod]).not.toHaveBeenCalled();
+  });
+
+  it('returns the raw answer and passes the SDK arguments in their documented order', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    const raw = { answer: [] };
+    vi.mocked(api[sdkMethod]).mockResolvedValueOnce(raw);
+    expect(await run(port)).toBe(raw);
+    expect(api[sdkMethod]).toHaveBeenCalledWith(...args);
+  });
+
+  it.each(['throw', 'reject'] as const)('discards SDK phone text on %s', async (mode) => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    vi.mocked(api[sdkMethod]).mockImplementationOnce(() => {
+      const error = new Error('fake SDK failure for 84912345678');
+      if (mode === 'throw') throw error;
+      return Promise.reject(error);
+    });
+    const error = await run(port).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ZcaPortError);
+    expect(error).toMatchObject({ code, message: code });
+    expect(error).not.toHaveProperty('cause');
+    expect(JSON.stringify(error)).not.toContain('84912345678');
   });
 });
 

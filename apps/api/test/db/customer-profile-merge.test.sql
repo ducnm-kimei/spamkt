@@ -30,16 +30,16 @@ BEGIN
 
  SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
  WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
- IF got IS DISTINCT FROM 'id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved,created_at'
+ IF got IS DISTINCT FROM 'id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved,created_at,actor_kind'
  THEN RAISE EXCEPTION 'merge columns differ'; END IF;
  SELECT string_agg(conname, ',' ORDER BY conname COLLATE "C") INTO got FROM pg_constraint WHERE conrelid = tbl;
- IF got IS DISTINCT FROM 'customer_merges_actor_fk,customer_merges_distinct,customer_merges_kept_fk,customer_merges_merged_fk,customer_merges_merged_once,customer_merges_moved_object,customer_merges_pkey,customer_merges_tenant_id_id_key'
+ IF got IS DISTINCT FROM 'customer_merges_actor_fk,customer_merges_actor_kind,customer_merges_actor_kind_pair,customer_merges_distinct,customer_merges_kept_fk,customer_merges_merged_fk,customer_merges_merged_once,customer_merges_moved_object,customer_merges_pkey,customer_merges_tenant_id_id_key'
  THEN RAISE EXCEPTION 'merge constraints differ'; END IF;
  SELECT string_agg(e, ',' ORDER BY e COLLATE "C") INTO got FROM
  (SELECT col.attname || ':' || CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee) END
  || ':' || acl.privilege_type || CASE WHEN acl.is_grantable THEN '+' ELSE '' END e
  FROM pg_attribute col, aclexplode(col.attacl) acl WHERE col.attrelid = tbl) grants;
- IF got IS DISTINCT FROM 'actor_user_id:spa_app:INSERT,id:spa_app:INSERT,kept_customer_id:spa_app:INSERT,merged_customer_id:spa_app:INSERT,moved:spa_app:INSERT,tenant_id:spa_app:INSERT'
+ IF got IS DISTINCT FROM 'actor_kind:spa_app:INSERT,actor_user_id:spa_app:INSERT,id:spa_app:INSERT,kept_customer_id:spa_app:INSERT,merged_customer_id:spa_app:INSERT,moved:spa_app:INSERT,tenant_id:spa_app:INSERT'
  THEN RAISE EXCEPTION 'merge column grants differ'; END IF;
  FOREACH tbl IN ARRAY ARRAY['public.customers'::regclass, 'public.customer_identities'::regclass,
  'public.conversations'::regclass, 'public.customer_merges'::regclass] LOOP
@@ -52,7 +52,7 @@ BEGIN
   SELECT string_agg(t.tgname || ':' || p.oid::regprocedure::text, ',' ORDER BY t.tgname COLLATE "C")
   INTO got FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid=tbl AND NOT t.tgisinternal;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'merge_guard:customers_merge_guard(),no_truncate:refuse_truncate()'
+   WHEN 'public.customers'::regclass THEN 'merge_guard:customers_merge_guard(),no_truncate:refuse_truncate(),source_guard:customers_source_guard()'
    WHEN 'public.customer_identities'::regclass THEN 'customer_follows_merge:customer_follows_merge(),delete_guard:customer_identities_delete_guard(),no_truncate:refuse_truncate()'
    WHEN 'public.conversations'::regclass THEN 'customer_follows_merge:customer_follows_merge(),no_truncate:refuse_truncate()'
    ELSE 'append_only:refuse_update_delete(),no_truncate:refuse_truncate()' END;
@@ -81,7 +81,6 @@ BEGIN
   END IF;
  END LOOP;
  IF pg_get_indexdef('public.customers_recent_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_recent_idx ON public.customers USING btree (tenant_id, created_at DESC, id DESC) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_recent_idx differs'; END IF;
- IF pg_get_indexdef('public.customers_branch_recent_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_branch_recent_idx ON public.customers USING btree (tenant_id, primary_branch_id, created_at DESC, id DESC) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_branch_recent_idx differs'; END IF;
  IF pg_get_indexdef('public.customers_name_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_name_idx ON public.customers USING btree (tenant_id, name_fold text_pattern_ops) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_name_idx differs'; END IF;
  IF pg_get_indexdef('public.customers_tier_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_tier_idx ON public.customers USING btree (tenant_id, tier) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_tier_idx differs'; END IF;
  IF pg_get_indexdef('public.customers_stage_idx'::regclass) IS DISTINCT FROM 'CREATE INDEX customers_stage_idx ON public.customers USING btree (tenant_id, stage) WHERE (merged_into_id IS NULL)' THEN RAISE EXCEPTION 'customers_stage_idx differs'; END IF;
@@ -135,13 +134,13 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'B');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'B','b@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (cb,b,bb,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (kb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (kb,b,'manual');
  PERFORM set_config('app.tenant_id', a::text, true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Merge A','s-'||replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'A');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'A','a@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (ca,a,ba,'zalo_personal'),(ca2,a,ba,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (k,a,ba,'manual'),(m,a,ba,'zalo'),(child,a,ba,'manual'),(x,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (k,a,'manual'),(m,a,'zalo'),(child,a,'manual'),(x,a,'manual');
  IF NOT EXISTS (SELECT 1 FROM customers WHERE id=k AND gender='unknown' AND tier='new' AND stage='consulting'
  AND custom_fields='{}'::jsonb AND version=1 AND merged_into_id IS NULL AND merged_at IS NULL)
  THEN RAISE EXCEPTION 'profile defaults differ'; END IF;
@@ -255,8 +254,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=current_user AND (rolsuper OR rolbypassrls))
   THEN RAISE EXCEPTION 'planner probe requires a non-bypass role'; END IF;
   DROP INDEX public.customers_stage_idx, public.customers_tier_idx,
-   public.customers_recent_idx, public.customers_branch_recent_idx,
-   public.customers_primary_branch_idx, public.customer_identities_customer_idx;
+   public.customers_recent_idx, public.customer_identities_customer_idx;
   SET LOCAL enable_seqscan = off;
   EXECUTE format('EXPLAIN (FORMAT JSON) SELECT id FROM customers WHERE tenant_id=%L::uuid AND merged_into_id IS NULL AND name_fold ~>=~ ''nguyen'' AND name_fold ~<~ ''nguyeo''',a) INTO got;
   IF got !~ '"Index Cond"[[:space:]]*:[[:space:]]*"[^"]*name_fold'
@@ -267,7 +265,7 @@ BEGIN
   RAISE EXCEPTION USING ERRCODE = 'ZP001', MESSAGE = 'rollback planner-only index drops';
  EXCEPTION WHEN sqlstate 'ZP001' THEN NULL; END;
  FOREACH expected IN ARRAY ARRAY['customers_stage_idx','customers_tier_idx','customers_recent_idx',
-  'customers_branch_recent_idx','customers_primary_branch_idx','customer_identities_customer_idx'] LOOP
+  'customer_identities_customer_idx'] LOOP
   IF to_regclass('public.' || expected) IS NULL THEN RAISE EXCEPTION 'planner probe did not restore its indexes'; END IF;
  END LOOP;
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
@@ -320,8 +318,11 @@ BEGIN
  EXCEPTION WHEN sqlstate '23514' THEN NULL; END;
  BEGIN
   INSERT INTO customer_merges (id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved) VALUES (gen_random_uuid(),a,k,x,NULL,'{}');
-  RAISE EXCEPTION 'expected 23502';
- EXCEPTION WHEN sqlstate '23502' THEN NULL; END;
+  RAISE EXCEPTION 'expected 23514 (customer_merges_actor_kind_pair)';
+ EXCEPTION WHEN check_violation THEN
+  GET STACKED DIAGNOSTICS got = CONSTRAINT_NAME;
+  IF got IS DISTINCT FROM 'customer_merges_actor_kind_pair' THEN RAISE EXCEPTION 'NULL actor hit %', got; END IF;
+ END;
  BEGIN
   INSERT INTO customer_merges (id,tenant_id,kept_customer_id,merged_customer_id,actor_user_id,moved) VALUES (gen_random_uuid(),a,kb,x,ua,'{}');
   RAISE EXCEPTION 'expected 23503';

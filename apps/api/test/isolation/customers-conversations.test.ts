@@ -41,8 +41,9 @@ const grantedUpdates = [
   ['customer_identities', 'customer_id'],
   ['conversations', 'customer_id'],
   ['customers', 'display_name'],
-  ['customers', 'primary_branch_id'],
   ['customers', 'updated_at'],
+  // S15-22b, migration 0101: UPDATE on source is granted; the source_guard trigger limits the values.
+  ['customers', 'source'],
   ['conversations', 'awaiting_reply_since'],
   ['conversations', 'last_inbound_at'],
   ['conversations', 'last_message_at'],
@@ -84,7 +85,6 @@ async function fixture() {
     await tx.insert(customers).values({
       id: customerId,
       tenantId,
-      primaryBranchId: branchId,
       source: 'zalo',
     });
     await tx.insert(customerIdentities).values({
@@ -172,7 +172,6 @@ describe('customers and conversations as spa_app', () => {
   });
 
   it.each([
-    ['customers', 'source'],
     ['customer_identities', 'value'],
     ['conversations', 'branch_id'],
     ['conversations', 'channel_account_id'],
@@ -196,6 +195,19 @@ describe('customers and conversations as spa_app', () => {
         ),
       ),
     ).toBe('42501');
+  });
+
+  // Migration 0101: the UPDATE grant on source is value-limited by the source_guard trigger (23514, not 42501).
+  it('rejects a source change the source_guard trigger forbids with 23514', async () => {
+    const a = await fixture();
+    expect(
+      await sqlState(
+        asApp(
+          a.tenantId,
+          sql`UPDATE customers SET source = 'zalo_sync' WHERE tenant_id = ${a.tenantId}`,
+        ),
+      ),
+    ).toBe('23514');
   });
 
   it.each([
@@ -260,7 +272,6 @@ describe('customers and conversations as spa_app', () => {
       await tx.insert(customers).values({
         id: secondCustomerId,
         tenantId: a.tenantId,
-        primaryBranchId: a.branchId,
         source: 'zalo',
       });
       await tx.insert(customerIdentities).values({
@@ -360,7 +371,7 @@ describe('customers and conversations as spa_app', () => {
     }
     // Assignees and identities have no UPDATE privilege, even for rows hidden by RLS.
     for (const statement of [
-      sql`INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (${uuidv7()},${a.tenantId},${a.branchId},'zalo')`,
+      sql`INSERT INTO customers (id,tenant_id,source) VALUES (${uuidv7()},${a.tenantId},'zalo')`,
       sql`INSERT INTO customer_identities (id,tenant_id,customer_id,channel_account_id,kind,value) VALUES (${uuidv7()},${a.tenantId},${a.customerId},${a.accountId},'zalo_uid','other')`,
       sql`INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at) VALUES (${uuidv7()},${a.tenantId},${a.accountId},${a.branchId},'user','other',${a.customerId},now(),now())`,
       sql`INSERT INTO conversation_reads (tenant_id,conversation_id,user_id,last_read_at) VALUES (${a.tenantId},${a.conversationId},${a.userId},now())`,

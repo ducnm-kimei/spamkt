@@ -29,7 +29,7 @@ describe('response report contracts', () => {
       timeZone: 'Asia/Ho_Chi_Minh',
       slaMinutes: null,
       totals: metrics,
-      byBranch: [],
+      byChannelAccount: [],
       byResponder: [],
     };
     expect(responseTimeReportSchema.safeParse(report).success).toBe(true);
@@ -38,11 +38,11 @@ describe('response report contracts', () => {
       { ...report, totals: { ...metrics, extra: 1 } },
       {
         ...report,
-        byBranch: [
+        byChannelAccount: [
           {
             ...metrics,
-            branchId: '019a7641-2222-7000-8000-000000000001',
-            branchName: 'A',
+            channelAccountId: '019a7641-2222-7000-8000-000000000001',
+            channelAccountName: 'A',
             extra: 1,
           },
         ],
@@ -54,5 +54,36 @@ describe('response report contracts', () => {
     ]) {
       expect(responseTimeReportSchema.safeParse(invalid).success).toBe(false);
     }
+  });
+  it('accepts a channel account row and rejects the old byBranch key', () => {
+    const metrics = {
+      conversations: 0,
+      answered: 0,
+      answeredWithinSla: 0,
+      overdueOpen: 0,
+      withinSlaRate: null,
+      medianSeconds: null,
+      p90Seconds: null,
+    };
+    const report = {
+      from: '2026-11-01',
+      to: '2026-11-07',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      slaMinutes: null,
+      totals: metrics,
+      byChannelAccount: [
+        {
+          ...metrics,
+          channelAccountId: '019a7641-2222-7000-8000-000000000001',
+          channelAccountName: null,
+        },
+      ],
+      byResponder: [],
+    };
+    expect(responseTimeReportSchema.safeParse(report).success).toBe(true);
+    const oldShape: Record<string, unknown> = { ...report, byBranch: [] };
+    delete oldShape.byChannelAccount;
+    expect(responseTimeReportSchema.safeParse(oldShape).success).toBe(false);
+    expect(responseTimeReportSchema.safeParse({ ...report, byBranch: [] }).success).toBe(false);
   });
 });

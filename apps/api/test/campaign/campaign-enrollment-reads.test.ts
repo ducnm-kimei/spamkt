@@ -141,14 +141,29 @@ async function enrollment(
   const customerId = o.customerId ?? uuidv7();
   if (o.customerId === undefined) {
     await w.exec(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, birth_date)
-       VALUES ($1, $2, $3, 'manual', $4, '1990-03-11')`,
-      [customerId, w.tenant, w[o.customerBranch ?? 'A'], o.name ?? 'Khach enrollment'],
+      `INSERT INTO customers (id, tenant_id, source, full_name, birth_date)
+       VALUES ($1, $2, 'manual', $3, '1990-03-11')`,
+      [customerId, w.tenant, o.name ?? 'Khach enrollment'],
     );
     await w.exec(
       `INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
        VALUES ($1, $2, $3, 'phone', $4, decode(md5($5) || md5($4), 'hex'))`,
       [uuidv7(), w.tenant, customerId, PHONE, `bidx-${customerId}`],
+    );
+    // S15-06b, ADR 0003 M6: branch membership through a 1-1 thread on the branch's account.
+    const branchKey = o.customerBranch ?? 'A';
+    await w.exec(
+      `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+         thread_type, thread_id, status, status_at, last_message_at)
+       VALUES ($1, $2, $3, $4, $5, 'user', $6, 'done', now(), now())`,
+      [
+        uuidv7(),
+        w.tenant,
+        w[branchKey],
+        branchKey === 'A' ? w.accA : w.accB,
+        customerId,
+        `enrollment-${customerId}`,
+      ],
     );
   }
   const status = o.status ?? 'active';

@@ -1,7 +1,9 @@
 'use client';
 // Cài đặt → Kênh Zalo (S2-16; US-CH-01, -04, -05, -06; wireframe channel-accounts.md). Everyone
-// with channel.view sees the health board of the accounts the API scopes to them; the owner
-// (channel.connect, display only: the API checks it) also gets the branch list and the actions.
+// with channel.view sees the health board of the accounts the API scopes to them; a holder of
+// channel.connect (the owner, or a Quản lý for their branches since S15-03c; display only: the API
+// checks it and its scope) also gets the branch list, matched by each account's branch list, and
+// the actions.
 // Without channel.view: the 403 page and no channel request at all.
 import { Link2 } from 'lucide-react';
 import Link from 'next/link';
@@ -30,15 +32,19 @@ function ChannelScreen({ me, owner }: Readonly<{ me: Me; owner: boolean }>) {
   const format = useFormatter();
   useChannelRealtime();
   const health = useChannelHealth();
-  const { branches, accounts } = useOwnerChannelData(owner);
-  const actions = useOwnerActions();
-  const rows = branches.data && accounts.data ? branchRowsOf(branches.data, accounts.data) : null;
+  const { branches, accounts, links } = useOwnerChannelData(owner);
+  const actions = useOwnerActions(accounts.data ?? [], links.data ?? []);
+  const rows =
+    branches.data && accounts.data && links.data
+      ? branchRowsOf(branches.data, accounts.data, links.data)
+      : null;
   const retry = () => {
     if (branches.isError) void branches.refetch();
     if (accounts.isError) void accounts.refetch();
+    if (links.isError) void links.refetch();
   };
 
-  const ownerFailed = owner && (branches.isError || accounts.isError);
+  const ownerFailed = owner && (branches.isError || accounts.isError || links.isError);
   const loading = health.isPending || (owner && rows === null && !ownerFailed);
   const items = health.data?.items ?? [];
   const cards = owner
@@ -54,6 +60,7 @@ function ChannelScreen({ me, owner }: Readonly<{ me: Me; owner: boolean }>) {
     <SettingsFrame me={me} current="/cai-dat/kenh-zalo">
       <Notice>
         <p>{t('ownerOnly')}</p>
+        {owner ? <p>{t('strangerNotice')}</p> : null}
         <p>
           {t('notice')}{' '}
           <Link

@@ -912,7 +912,7 @@
       "draftSaved": "Đã lưu nháp.",
       "viewDraft": "Xem campaign",
       "locked": "Không đổi được cơ sở và tài khoản Zalo sau khi đã lưu.",
-      "accountLimits": "Hạn mức gửi mỗi tài khoản Zalo do nền tảng đặt (tin/giờ, tin/ngày, thấp hơn cho khách chưa kết bạn); con số chốt sau PoC.",
+      "accountLimits": "Mỗi tài khoản Zalo gửi lần lượt, các tin cách nhau ít nhất 2 giây. Hiện mọi tin campaign đều tính vào hạn mức dành cho khách chưa kết bạn do nền tảng đặt.",
       "rulesDefault": "Đây là mức tối đa của nền tảng; spa có thể đặt chặt hơn trong Cài đặt → Campaign.",
       "summary": {
         "name": "Tên",
@@ -1584,7 +1584,7 @@
       "limits": {
         "title": "Hạn mức mỗi tài khoản Zalo",
         "unfriended": "Khách chưa kết bạn: tối đa {perHour} tin/giờ, {perDay} tin/ngày.",
-        "note": "Do nền tảng đặt, chỉ để xem. Các con số sẽ chốt sau khi đo thử (PoC)."
+        "note": "Do nền tảng đặt, chỉ để xem. Mọi tin của một tài khoản Zalo cách nhau ít nhất 2 giây; tin campaign hiện đều tính vào hạn mức khách chưa kết bạn ở trên."
       },
       "errors": {
         "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.",
@@ -2343,11 +2343,11 @@
       "none": "Không",
       "unsupported": "Quyền này không có phạm vi đó",
       "blocked": "Bạn chỉ có quyền này ở phạm vi nhỏ hơn hoặc không có",
-      "ownerOnly": "Chỉ Chủ sở hữu — không cấp được cho vai trò khác",
+      "systemOnly": "Chỉ vai trò hệ thống — không cấp được cho vai trò tùy chỉnh",
       "phase2": "Phase 2 — chưa có trong gói",
       "sensitiveTitle": "Quyền nhạy cảm · Tách riêng",
       "sensitiveHint": "Mỗi lần dùng các quyền này đều được ghi nhật ký.",
-      "zaloOwnerOnly": "Quyền kết nối Zalo chỉ dành cho Chủ sở hữu, không thể cấp.",
+      "zaloSystemOnly": "Quyền kết nối Zalo chỉ thuộc vai trò hệ thống, không cấp được cho vai trò tùy chỉnh.",
       "confirmTitle": "Cấp quyền nhạy cảm?",
       "confirmBody": "Quyền “{permission}” ở phạm vi “{scope}” cho phép xem hoặc thao tác dữ liệu nhạy cảm. Mỗi lần dùng được ghi nhật ký. Chỉ cấp cho người cần.",
       "confirmOk": "Cấp quyền",
@@ -2423,7 +2423,7 @@
   },
   "channel": {
     "title": "Kênh Zalo",
-    "ownerOnly": "Chỉ Chủ sở hữu được kết nối và quét lại QR Zalo. Mỗi cơ sở có một tài khoản.",
+    "ownerOnly": "Chỉ Chủ sở hữu và Quản lý (với cơ sở mình phụ trách) được kết nối và quét lại QR Zalo. Mỗi cơ sở có một tài khoản.",
     "cards": {
       "title": "Kết nối Zalo theo cơ sở",
       "account": "Zalo: {name}",
@@ -2460,6 +2460,20 @@
     },
     "accounts": {
       "blockedHint": "Đã dừng: liên hệ hỗ trợ để mở lại."
+    },
+    "strangerNotice": "Zalo của cơ sở phải cho phép nhận tin nhắn từ người lạ (Zalo → Cài đặt → Tin nhắn). Nếu không, khách mới nhắn đến sẽ không hiện trong hộp chat.",
+    "branchPicker": {
+      "button": "Chọn Zalo",
+      "buttonLabel": "Chọn Zalo phục vụ {branch}",
+      "title": "Zalo phục vụ cơ sở {branch}",
+      "intro": "Tick các tài khoản Zalo đang hoạt động phục vụ cơ sở này, rồi chọn tài khoản mặc định.",
+      "accounts": "Tài khoản Zalo",
+      "defaultLegend": "Tài khoản mặc định",
+      "defaultLabel": "Mặc định cho {account}",
+      "unnamed": "Zalo chưa đặt tên",
+      "empty": "Chưa có tài khoản Zalo nào đang hoạt động.",
+      "cancel": "Hủy",
+      "save": "Lưu"
     },
     "board": {
       "title": "Sức khỏe kết nối",
@@ -2560,7 +2574,7 @@
       "before": {
         "title": "Trước khi kết nối",
         "ownAccount": "Dùng tài khoản Zalo của cơ sở, không dùng Zalo cá nhân của nhân viên.",
-        "ownerOnly": "Chỉ Chủ sở hữu kết nối, quét QR lại và gỡ tài khoản Zalo. Quản lý chỉ xem bảng sức khỏe kết nối.",
+        "ownerOnly": "Chủ sở hữu và Quản lý (với cơ sở mình phụ trách) kết nối, quét QR lại và gỡ tài khoản Zalo; tài khoản dùng chung nhiều cơ sở chỉ Chủ sở hữu gỡ được. Nhân viên khác chỉ xem bảng sức khỏe kết nối.",
         "oneAccount": "Mỗi cơ sở kết nối một tài khoản Zalo.",
         "history": "Lịch sử chat chỉ có từ lúc kết nối: tin nhắn trước đó không lấy về được."
       },
@@ -2666,11 +2680,15 @@
       "button": "Gửi link đặt lịch",
       "confirmTitle": "Gửi link đặt lịch?",
       "confirmBody": "Gửi cho khách link đặt lịch qua Zalo của cơ sở này. Link có hiệu lực 7 ngày.",
+      "confirmBodyBranch": "Gửi cho khách link đặt lịch của cơ sở {branch} qua Zalo này. Link có hiệu lực 7 ngày.",
+      "chooseBranch": "Chọn cơ sở cho link đặt lịch",
+      "loadingBranches": "Đang tải danh sách cơ sở…",
       "confirm": "Gửi link",
       "sent": "Đã gửi link đặt lịch.",
       "errors": {
         "disabled": "Spa chưa mở đặt lịch trực tuyến. Chủ sở hữu bật ở Cài đặt → Đặt lịch.",
         "notAllowed": "Không gửi được link đặt lịch trong nhóm hoặc hội thoại chưa có khách.",
+        "branchRequired": "Chọn một cơ sở trước khi gửi.",
         "forbidden": "Bạn không có quyền gửi link đặt lịch.",
         "notFound": "Không tìm thấy hội thoại.",
         "generic": "Chưa gửi được link. Thử lại."
@@ -2785,7 +2803,6 @@
     },
     "customer": {
       "zaloName": "Tên Zalo",
-      "primaryBranch": "Cơ sở chính",
       "account": "Zalo nhận",
       "phone": "SĐT",
       "tags": "Nhãn khách hàng",
@@ -3979,7 +3996,8 @@
       "zalo": "Zalo",
       "manual": "Thêm tay",
       "booking": "Link đặt lịch",
-      "import": "Nhập từ Excel"
+      "import": "Nhập từ Excel",
+      "zalo_sync": "Bạn bè Zalo"
     },
     "tier": {
       "new": "Mới",
@@ -4016,7 +4034,7 @@
         "customer": "Khách hàng",
         "contact": "Liên hệ",
         "tags": "Nhãn",
-        "branchSource": "Cơ sở / Nguồn",
+        "branchSource": "Nguồn",
         "assignee": "Phụ trách"
       },
       "noPhone": "—",
@@ -4036,9 +4054,6 @@
       "name": "Họ tên",
       "nameRequired": "Hãy nhập họ tên khách hàng.",
       "phone": "Số điện thoại (không bắt buộc)",
-      "branch": "Cơ sở chính",
-      "branchPlaceholder": "Chọn cơ sở",
-      "branchRequired": "Hãy chọn cơ sở chính.",
       "save": "Lưu khách hàng",
       "cancel": "Hủy",
       "error": {
@@ -4136,7 +4151,6 @@
       "loading": "Đang tải hồ sơ khách hàng…",
       "tabs": "Các thẻ hồ sơ khách hàng",
       "soon": "Đang hoàn thiện.",
-      "primaryBranch": "Cơ sở chính: {name}",
       "source": "Nguồn: {name}"
     },
     "timeline": {

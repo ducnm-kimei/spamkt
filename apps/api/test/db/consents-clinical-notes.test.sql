@@ -90,14 +90,14 @@ BEGIN
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (b,b,'Test','s-' || replace(b::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (custb,b,'manual');
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),b,custb,bb,'clinical_data','granted','v1','staff_attested',ub);
  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),b,custb,bb,'doctor_note',decode(repeat('ab',40),'hex'),1,ub,NULL);
  PERFORM set_config('app.tenant_id', a::text, true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (a,a,'Test','s-' || replace(a::text,'-',''));
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'Branch');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'User','test@spa.vn');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'manual');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cust,a,'manual');
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','staff_attested',ua);
  INSERT INTO customer_clinical_notes (id,tenant_id,customer_id,branch_id,kind,body_enc,key_version,author_user_id,appointment_id) VALUES (gen_random_uuid(),a,cust,ba,'doctor_note',decode(repeat('ab',40),'hex'),1,ua,NULL);
  INSERT INTO consents (id,tenant_id,customer_id,branch_id,kind,status,text_version,method,recorded_by) VALUES (gen_random_uuid(),a,cust,ba,'clinical_data','granted','v1','customer_link',ua);

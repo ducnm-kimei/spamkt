@@ -103,8 +103,8 @@ async function customer(options: { tier?: string; tenant?: string; branch?: stri
   const person = uuidv7();
   const conversation = uuidv7();
   await withTenant(tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, tier,
-      created_at, full_name) VALUES (${person}, ${tenant}, ${branch}, 'manual',
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, tier,
+      created_at, full_name) VALUES (${person}, ${tenant}, 'manual',
       ${options.tier ?? 'new'}, ${iso(NOW - 3 * DAY)}::timestamptz, 'Stop test customer')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
       customer_id, thread_type, thread_id, status, status_at, last_message_at)
@@ -355,7 +355,11 @@ async function merge(keptId: string, mergedId: string) {
   await withTenant(w.tenant, async (tx) => {
     await tx.execute(sql`SELECT id FROM customers WHERE id IN (${keptId}::uuid, ${mergedId}::uuid)
       ORDER BY id FOR UPDATE`);
-    await applyMerge(tx, { keptId, mergedId, actorUserId: w.actors.owner.userId });
+    await applyMerge(tx, {
+      keptId,
+      mergedId,
+      actor: { kind: 'user', userId: w.actors.owner.userId },
+    });
   });
 }
 

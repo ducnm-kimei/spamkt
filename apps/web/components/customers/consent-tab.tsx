@@ -38,10 +38,7 @@ function problemOf(error: unknown): Problem {
 const SELECT_CLASS =
   'h-11 rounded-control border border-line bg-surface-raised px-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand pointer-fine:text-sm';
 
-export function ConsentTab({
-  customerId,
-  primaryBranchId,
-}: Readonly<{ customerId: string; primaryBranchId: string }>) {
+export function ConsentTab({ customerId }: Readonly<{ customerId: string }>) {
   const t = useTranslations('customers.consent');
   const me = useMe();
   const client = useQueryClient();
@@ -133,11 +130,7 @@ export function ConsentTab({
             <Button
               onClick={() => {
                 setProblem(null);
-                setBranchId(
-                  branches.some((b) => b.id === primaryBranchId)
-                    ? primaryBranchId
-                    : (branches[0]?.id ?? ''),
-                );
+                setBranchId(branches[0]?.id ?? '');
                 setAsking(granted ? 'withdrawn' : 'granted');
               }}
             >

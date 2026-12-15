@@ -55,9 +55,9 @@ async function person(): Promise<Person> {
   const customer = uuidv7();
   const conversation = uuidv7();
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-     VALUES ($1, $2, $3, 'manual', 'Report customer')`,
-    [customer, w.tenant, w.A],
+    `INSERT INTO customers (id, tenant_id, source, full_name)
+     VALUES ($1, $2, 'manual', 'Report customer')`,
+    [customer, w.tenant],
   );
   await w.exec(
     `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,

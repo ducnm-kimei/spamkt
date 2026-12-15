@@ -123,6 +123,11 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S15-02a, 0092 (ADR 0003 M1)
+    'public.channel_account_branches': {
+      table: ['SELECT', 'INSERT', 'DELETE'],
+      columns: { UPDATE: ['is_default', 'updated_at'] },
+    },
 
     // S2-05a, migration 0034: append-only; created_at is server-stamped.
     // Rows are removed only by dropping expired partitions in S2-10.
@@ -193,7 +198,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // S2-04, migration 0033: tenant-scoped customer and conversation data.
     'public.customers': {
       table: ['SELECT', 'INSERT'],
-      // S3-03a, migration 0044: profile, merge and optimistic-lock columns; never source or generated name_fold.
+      // S3-03a, migration 0044: profile, merge and optimistic-lock columns; never generated name_fold; source only via 0101 (zalo_sync -> zalo|booking, trigger source_guard).
       columns: {
         UPDATE: [
           'address',
@@ -204,7 +209,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'gender',
           'merged_at',
           'merged_into_id',
-          'primary_branch_id',
+          'provisional', // S15-14a, migration 0098 (ADR 0003 M15)
+          'source', // S15-22b, migration 0101: zalo_sync -> zalo|booking only
           'stage',
           'tier',
           'updated_at',
@@ -222,6 +228,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT'],
       columns: {
         INSERT: [
+          'actor_kind', // S15-14a, migration 0098: system merges by Zalo globalId
           'actor_user_id',
           'id',
           'kept_customer_id',
@@ -424,6 +431,27 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.customer_phone_claims': {
       table: ['SELECT'],
       columns: { INSERT: ['created_by', 'customer_id', 'tenant_id', 'value_bidx'] },
+    },
+    // S15-09a, migration 0096: only lookup/reconciliation state may change.
+    'public.zalo_profile_lookups': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: ['attempts', 'last_error', 'next_attempt_at', 'status', 'updated_at'],
+      },
+    },
+    'public.customer_identity_conflicts': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['resolved_at', 'resolved_by', 'status', 'updated_at'] },
+    },
+    // S15-14a, migration 0098 (ADR 0003 M13): no DELETE; customer_id only follows a merge.
+    'public.customer_global_ids': {
+      table: ['SELECT', 'INSERT'],
+      columns: { UPDATE: ['customer_id', 'updated_at'] },
+    },
+    // S15-15a, migration 0099: API owns the customer link and owner's exclusion only.
+    'public.channel_contacts': {
+      table: ['SELECT'],
+      columns: { UPDATE: ['customer_id', 'excluded_at', 'excluded_by_user_id', 'updated_at'] },
     },
     // S4-02a, migration 0052: no DELETE (archive a service or resource, disable a branch service).
     'public.services': {
@@ -966,6 +994,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S15-08a, migration 0097 (ADR 0003 M3/M11): the campaign's Zalo set is immutable after
+    // creation (no UPDATE, no DELETE); trigger link_primary_account inserts the primary account.
+    'public.campaign_channel_accounts': { table: ['SELECT', 'INSERT'] },
     // S7-02b, migration 0073: import/export snapshots and processing state only; no DELETE.
     'public.customer_imports': {
       table: ['SELECT', 'INSERT'],
@@ -1283,6 +1314,46 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         UPDATE: ['display_name', 'self_uid', 'session_enc', 'session_key_version', 'updated_at'],
       },
     },
+    // S15-15a, migration 0099: sync columns only; no customer link or exclusion actor access.
+    'public.channel_contacts': {
+      columns: {
+        SELECT: [
+          'channel_account_id',
+          'excluded_at',
+          'external_id',
+          'global_id',
+          'gone_at',
+          'history_pulled_at',
+          'id',
+          'is_friend',
+          'kind',
+          'last_synced_at',
+          'tenant_id',
+        ],
+        INSERT: [
+          'channel_account_id',
+          'display_name',
+          'external_id',
+          'global_id',
+          'id',
+          'is_friend',
+          'kind',
+          'last_synced_at',
+          'member_count',
+          'tenant_id',
+        ],
+        UPDATE: [
+          'display_name',
+          'global_id',
+          'gone_at',
+          'history_pulled_at',
+          'is_friend',
+          'last_synced_at',
+          'member_count',
+          'updated_at',
+        ],
+      },
+    },
     // Existing DEKs only; gateway never creates or rotates tenant keys.
     'public.tenant_encryption_keys': {
       columns: {
@@ -1310,7 +1381,8 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // subscriptions change only through the approved SECURITY DEFINER functions (DEFINER_FUNCTIONS).
   // Nothing on branches, keys, audit or outbox, nor on users, user_credentials, roles,
   // role_permissions, user_branch_roles, user_sessions, refresh_tokens, user_credential_tokens or
-  // otp_challenges, channel_accounts, channel_account_status_events, channel_events_raw, customers,
+  // otp_challenges, channel_accounts, channel_account_status_events, channel_account_branches,
+  // channel_events_raw, customers,
   // customer_identities, customer_assignees, conversations, conversation_reads, messages or
   // message_keys, attachments, customer_assignee_events, conversation_response_events,
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
@@ -1323,7 +1395,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // staff_weekly_schedules, time_off_requests, time_off_request_history, shift_swap_requests,
   // shift_swap_request_history, opt_outs,
   // opt_out_events, segments, campaigns, campaign_enrollments, campaign_status_history,
-  // campaign_recipients (erd.md §2).
+  // campaign_recipients, campaign_channel_accounts (erd.md §2).
   // Its one S2 table is the global platform_channel_health.
   [PLATFORM_ROLE]: {
     // Plus the tenant directory (S1-06c, migration 0019; widened in S1-16b, migration 0023): SELECT

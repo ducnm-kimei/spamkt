@@ -29,9 +29,9 @@ beforeAll(async () => {
   for (const [i, [status, reason, times]] of rows.entries()) {
     const [customer, conversation] = [uuidv7(), uuidv7()];
     await w.exec(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-       VALUES ($1, $2, $3, 'manual', $4)`,
-      [customer, w.tenant, w.A, `Khach nhan ${i}`],
+      `INSERT INTO customers (id, tenant_id, source, full_name)
+       VALUES ($1, $2, 'manual', $3)`,
+      [customer, w.tenant, `Khach nhan ${i}`],
     );
     await w.exec(
       `INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
@@ -194,9 +194,9 @@ describe('recipient enrollment and step reads (S7-06f)', () => {
         ],
       );
     await w.exec(
-      `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES ($1, $2, $3, 'manual', $4)`,
-      [customer, w.tenant, w.A, `Call ${PHONE}`],
+      `INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES ($1, $2, 'manual', $3)`,
+      [customer, w.tenant, `Call ${PHONE}`],
     );
     await w.exec(
       `INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
@@ -267,8 +267,8 @@ describe('recipient enrollment and step reads (S7-06f)', () => {
     await asOwnerTenant(w.otherTenant, async (client) => {
       const foreignCustomer = uuidv7();
       await client.query(
-        `INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-        SELECT $1, $2, branch_id, 'manual' FROM campaigns WHERE id = $3`,
+        `INSERT INTO customers (id, tenant_id, source)
+        SELECT $1, $2, 'manual' FROM campaigns WHERE id = $3`,
         [foreignCustomer, w.otherTenant, foreign.id],
       );
       await client.query(

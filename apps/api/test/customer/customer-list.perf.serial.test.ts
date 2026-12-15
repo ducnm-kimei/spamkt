@@ -1,10 +1,17 @@
 // S3-10a: 100,000 customers, one rollback-only spa_app transaction; no new index/grant.
+// S15-06b (ADR 0003 M6): scope `branch` is membership: 1-1 conversations on an account listed for
+// B (n % 2 = 0) and cancelled appointments at B (n % 100 = 1).
 import { customerListQuerySchema, type Scope } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { and, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, expect, it } from 'vitest';
-import { branches, users } from '../../src/db/schema/index.js';
-import { type CustomerAccess } from '../../src/modules/customer/customer-scope.js';
+import { branchServices, branches, customers, users } from '../../src/db/schema/index.js';
+import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
+import {
+  type CustomerAccess,
+  customerScopeWhere,
+  notMerged,
+} from '../../src/modules/customer/customer-scope.js';
 import {
   buildCustomerListQuery,
   listCustomers,
@@ -34,9 +41,10 @@ function pageNodesOf(plan: unknown): Record<string, unknown>[] {
     return [];
   return [node, ...Object.values(node).flatMap(pageNodesOf)];
 }
-it('prints plans and p95 for six customer list shapes over 100,000 rows', async () => {
+it('prints plans and p95 for six customer list shapes and a branch count over 100,000 rows', async () => {
   const tenantId = await createTestTenant();
-  const [owner, sale, B, C, tag] = Array.from({ length: 5 }, () => uuidv7()) as [
+  const [owner, sale, B, C, tag, service] = Array.from({ length: 6 }, () => uuidv7()) as [
+    string,
     string,
     string,
     string,
@@ -55,9 +63,8 @@ it('prints plans and p95 for six customer list shapes over 100,000 rows', async 
         status: 'active' as const,
       })),
     );
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, created_at)
-      SELECT md5(${tenantId}::text || ':' || n)::uuid, ${tenantId},
-        CASE WHEN n % 2 = 0 THEN ${B}::uuid ELSE ${C}::uuid END, 'manual',
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, created_at)
+      SELECT md5(${tenantId}::text || ':' || n)::uuid, ${tenantId}, 'manual',
         CASE WHEN n % 1000 = 0 THEN 'Nguyen Hong ' ELSE 'Khach ' END || n,
         now() - n * interval '1 second' FROM generate_series(1, 100000) n`);
     await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
@@ -73,10 +80,33 @@ it('prints plans and p95 for six customer list shapes over 100,000 rows', async 
     await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
       SELECT ${tenantId}, md5(${tenantId}::text || ':' || n)::uuid, ${sale}, 'sale'
         FROM generate_series(1, 100000) n WHERE n % 2000 = 0`);
+    // M6 membership of B: 1-1 conversations on an account created at B (listed for B by the
+    // channel_account_branches trigger) for n % 2 = 0; cancelled appointments at B for n % 100 = 1
+    // (no performer needed).
+    const account = await createChannelAccount(
+      tx,
+      { tenantId, branchId: B, kind: 'zalo_personal', createdBy: owner },
+      10,
+    );
+    if (!account.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
+    await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at)
+      SELECT gen_random_uuid(), ${tenantId}, ${B}, ${account.id},
+        md5(${tenantId}::text || ':' || n)::uuid, 'user', 'perf-' || n, 'new', now(), now()
+        FROM generate_series(1, 100000) n WHERE n % 2 = 0`);
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${service}, ${tenantId}, 'Perf', 30, 0)`);
+    await tx.insert(branchServices).values({ tenantId, branchId: B, serviceId: service });
+    await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+        starts_at, ends_at, blocked_until, status, source, created_by)
+      SELECT gen_random_uuid(), ${tenantId}, md5(${tenantId}::text || ':' || n)::uuid, ${B},
+        ${service}, now() + interval '1 day', now() + interval '1 day 30 minutes',
+        now() + interval '1 day 30 minutes', 'cancelled', 'staff', ${owner}
+        FROM generate_series(1, 100000) n WHERE n % 100 = 1`);
     // PostgreSQL 16 skips ANALYZE for spa_app (not table/database owner). Kept explicit;
     // do not grant privileges or change the measured role to hide that benchmark limitation.
     await tx.execute(
-      sql`ANALYZE customers, customer_identities, customer_tags, customer_assignees`,
+      sql`ANALYZE customers, customer_identities, customer_tags, customer_assignees, conversations, appointments, channel_account_branches`,
     );
     const bidx = (
       await tx.execute<{ bidx: Buffer }>(
@@ -160,6 +190,38 @@ it('prints plans and p95 for six customer list shapes over 100,000 rows', async 
       console.info('customer list p95 ms', c.name, p95);
       measurements.push({ ...c, nodes, pageNodes: pageNodesOf(rows[0]!['QUERY PLAN']), p95 });
     }
+    // `branch count`: the count of a `branch` scope (dashboards, export counts) over the whole
+    // membership, no page; it scans customers, so only its time is bounded.
+    const branchAccess: CustomerAccess = { ...all, view: scope({ branchIds: [B] }) };
+    const countQuery = tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(customers)
+      .where(and(notMerged, customerScopeWhere(branchAccess)));
+    const countPlan = await tx.execute<{ 'QUERY PLAN': unknown }>(
+      sql`EXPLAIN (FORMAT JSON) ${countQuery.getSQL()}`,
+    );
+    console.info(
+      'customer list shape',
+      'branch count',
+      JSON.stringify(
+        nodesOf(countPlan.rows[0]!['QUERY PLAN'])
+          .filter((n) => typeof n['Node Type'] === 'string')
+          .map((n) =>
+            [n['Node Type'], n['Relation Name'], n['Index Name']].filter(Boolean).join(' '),
+          ),
+      ),
+    );
+    for (let i = 0; i < 3; i++) await countQuery;
+    const countTimes: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const start = performance.now();
+      const [counted] = await countQuery;
+      // 50,000 conversation members, plus the appointment members n % 100 = 1 (all odd n).
+      expect(counted!.count).toBe(51000);
+      countTimes.push(performance.now() - start);
+    }
+    const countP95 = [...countTimes].sort((a, b) => a - b)[18]!;
+    console.info('customer list p95 ms', 'branch count', countP95);
     // All shape/timing evidence is printed before assertions, including on a failed plan.
     for (const c of measurements) {
       // `assigned`, `tag` and `phone` depend on the planner, which is blind here because spa_app
@@ -170,11 +232,9 @@ it('prints plans and p95 for six customer list shapes over 100,000 rows', async 
       );
       if (c.name === 'all' || c.name === 'branch') {
         expect(
-          c.nodes.some((n) =>
-            ['customers_recent_idx', 'customers_branch_recent_idx'].includes(
-              String(n['Index Name']),
-            ),
-          ),
+          // S15-07f, migration 0100: customers_branch_recent_idx is dropped with primary_branch_id;
+          // both shapes walk customers_recent_idx.
+          c.nodes.some((n) => n['Index Name'] === 'customers_recent_idx'),
           c.name,
         ).toBe(true);
         expect(
@@ -196,6 +256,7 @@ it('prints plans and p95 for six customer list shapes over 100,000 rows', async 
           ),
         ).toBe(true);
     }
+    expect(countP95, 'branch count').toBeLessThan(1000);
     throw new Rollback();
   }).then(
     () => undefined,

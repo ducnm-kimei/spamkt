@@ -13,7 +13,7 @@
 // sở"), so where they are granted does not matter: they only ever show records explicitly assigned
 // to the user, or the user's own. Visibility at another branch widens only through an assignment,
 // which needs an assigning permission (chat.assign) covering THAT branch (owner decision on #234).
-// Rules on top: system roles are read-only (P-01 (a)); owner-only permissions go to no custom role;
+// Rules on top: system roles are read-only (P-01 (a)); system-only permissions go to no custom role;
 // `audit.view` at `branch` is not grantable until S1-23 (as in rbac.ts); only an owner acts on an
 // owner or hands out the owner role, checked after scope so an out-of-scope target reveals nothing.
 // Ownership transfer and keeping the last active owner are the mutation APIs' rules (S1-13).
@@ -45,7 +45,7 @@ type Reason =
   | 'ROLE_ESCALATION'
   /** System roles are read-only. */
   | 'SYSTEM_ROLE'
-  /** An owner-only permission on a custom role. */
+  /** A system-only permission on a custom role. */
   | 'OWNER_ONLY'
   /** Only an owner acts on an owner or the owner role. */
   | 'OWNER_TARGET'
@@ -98,14 +98,14 @@ export function sendWithinView(grants: readonly PermissionGrant[]): boolean {
  */
 function checkGrants(
   grants: RoleGrants['grants'],
-  ownerRole: boolean,
+  systemRole: boolean,
   wholeCustomRole: boolean,
 ): { readonly grants: PermissionGrant[] } | { readonly reason: Reason } {
   const parsed: PermissionGrant[] = [];
   for (const grant of grants) {
     const valid = permissionGrantSchema.safeParse(grant);
     if (!valid.success) return { reason: 'INVALID_GRANT' };
-    if (!ownerRole && !customRoleGrantSchema.safeParse(grant).success)
+    if (!systemRole && !customRoleGrantSchema.safeParse(grant).success)
       return { reason: 'OWNER_ONLY' };
     if (valid.data.permission === 'audit.view' && valid.data.scope === 'branch') {
       return { reason: 'INVALID_GRANT' };
@@ -116,7 +116,7 @@ function checkGrants(
   return { grants: parsed };
 }
 
-/** Escalation-only, one-way implications of held permissions; never owner-only or sensitive.
+/** Escalation-only, one-way implications of held permissions; never system-only or sensitive.
  * Queue visibility is already included in chat.view at branch/all (ERD decision 11).
  * Keep the requested permission/scope/location intact; assigned/own cannot cover a branch.
  */
@@ -164,7 +164,7 @@ export function canAssign(
   if ((input.target.isOwner || ownerRole) && !actor.isOwner) return no('OWNER_TARGET');
   const checked = checkGrants(
     input.role.grants,
-    ownerRole,
+    input.role.systemKey !== null,
     input.role.systemKey === null && input.partial !== true,
   );
   if ('reason' in checked) return no(checked.reason);
@@ -175,7 +175,7 @@ export function canAssign(
 
 /**
  * May `actor` create a custom role, or change one, to `next` (§6, first and third rules)?
- * `role.manage`; system roles are read-only; owner-only and not-yet-grantable grants are refused.
+ * `role.manage`; system roles are read-only; system-only and not-yet-grantable grants are refused.
  * A new role (no locations) needs each grant at its rank. A role in use needs `role.manage`
  * covering, and every new grant covered at, EACH distinct location it is assigned at.
  */
@@ -197,7 +197,7 @@ export function canGrantRole(
   const checked = checkGrants(input.next, false, input.partial !== true);
   if ('reason' in checked) return no(checked.reason);
   // The owner holds the whole catalogue by definition (even a permission its template omits, such
-  // as shift.register): cloning any system role must stay possible. Owner-only grants were
+  // as shift.register): cloning any system role must stay possible. System-only grants were
   // refused above.
   if (actor.isOwner) return OK;
   const locations = [...new Set(input.locations)];

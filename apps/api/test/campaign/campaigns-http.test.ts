@@ -188,8 +188,8 @@ beforeAll(async () => {
   await withTenant(tenant, async (tx) => {
     for (let i = 0; i < 3; i++) {
       const customer = uuidv7();
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, created_at, full_name)
-        VALUES (${customer}, ${tenant}, ${A}, 'manual', ${`${DAY}T05:00:00Z`}::timestamptz, ${`Khach ${i}`})`);
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, created_at, full_name)
+        VALUES (${customer}, ${tenant}, 'manual', ${`${DAY}T05:00:00Z`}::timestamptz, ${`Khach ${i}`})`);
       await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
           customer_id, thread_type, thread_id, status, status_at, last_message_at)
         VALUES (${uuidv7()}, ${tenant}, ${A}, ${accA}, ${customer}, 'user', ${`thr-${uuidv7()}`},
@@ -450,5 +450,83 @@ describe('campaign drafts: read', () => {
     const ids = [...first.items, ...second.items].map((c) => c.id);
     expect(new Set(ids).size).toBe(31);
     expect(codeOf(await call('owner', 'GET', '/campaigns?cursor=bad'))).toBe('400 BAD_REQUEST');
+  });
+});
+
+// S15-08b (ADR 0003 M11): a campaign sends through a set of accounts selectable in the creator's
+// campaign.create scope (active account linked to an active branch in scope).
+describe('campaign drafts: account set', () => {
+  const campaignCount = async () =>
+    withTenant(tenant, async (tx) => {
+      const { rows } = await tx.execute<{ n: number }>(
+        sql`SELECT (SELECT count(*) FROM campaigns)::int + (SELECT count(*) FROM campaign_channel_accounts)::int AS n`,
+      );
+      return rows[0]!.n;
+    });
+  const storedSet = async (id: string) =>
+    withTenant(tenant, async (tx) => {
+      const { rows } = await tx.execute<{ id: string }>(
+        sql`SELECT channel_account_id::text AS id FROM campaign_channel_accounts
+          WHERE campaign_id = ${id}::uuid ORDER BY channel_account_id`,
+      );
+      return rows.map((r) => r.id);
+    });
+  const linkTo = (accountId: string, branchId: string) =>
+    withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO channel_account_branches (tenant_id, channel_account_id, branch_id)
+        VALUES (${tenant}, ${accountId}, ${branchId})`),
+    );
+
+  it('owner (all) creates with accounts of two branches, primary first', async () => {
+    const c = await create('owner', {
+      channelAccountId: undefined,
+      channelAccountIds: [accA, accB],
+    });
+    expect(c.channelAccountId).toBe(accA);
+    expect(c.channelAccountIds).toEqual([accA, accB]);
+    expect(await storedSet(c.id)).toEqual([accA, accB].sort());
+    const read = json((await call('owner', 'GET', `/campaigns/${c.id}`)).text) as Campaign;
+    expect(read.channelAccountIds).toEqual([accA, accB]);
+  });
+
+  it('a branch manager selects an account linked to their branch and another', async () => {
+    const shared = await account(tenant, B);
+    await linkTo(shared, A);
+    const c = await create('ma', {
+      channelAccountId: undefined,
+      channelAccountIds: [shared, accA],
+    });
+    expect(c.channelAccountId).toBe(shared);
+    expect(c.channelAccountIds).toEqual([shared, accA]);
+    expect(await create('ma', { channelAccountId: shared })).toMatchObject({
+      channelAccountIds: [shared],
+    });
+  });
+
+  it('refuses any account outside the scope, tenant or lifecycle, writing nothing', async () => {
+    const before = await campaignCount();
+    for (const other of [accB, foreignAccount, accRemoved, uuidv7()])
+      expect(
+        await createCode('ma', { channelAccountId: undefined, channelAccountIds: [accA, other] }),
+      ).toBe('422 CAMPAIGN_CHANNEL_UNAVAILABLE');
+    expect(await campaignCount()).toBe(before);
+  });
+
+  it('keeps 403 without campaign.create and 404 outside the branch scope', async () => {
+    const set = { channelAccountId: undefined, channelAccountIds: [accA] };
+    expect(await createCode('sa', set)).toBe('403 PERMISSION_DENIED');
+    expect(await createCode('ma', { ...set, branchId: B })).toBe('404 NOT_FOUND');
+  });
+
+  it('answers 400 for both forms, an empty set or duplicates', async () => {
+    expect(await createCode('ma', { channelAccountIds: [accA] })).toBe('400 BAD_REQUEST');
+    for (const channelAccountIds of [[], [accA, accA.toUpperCase()]])
+      expect(await createCode('ma', { channelAccountId: undefined, channelAccountIds })).toBe(
+        '400 BAD_REQUEST',
+      );
+  });
+
+  it('old body channelAccountId still returns a one-account set', async () => {
+    expect((await create('ma')).channelAccountIds).toEqual([accA]);
   });
 });

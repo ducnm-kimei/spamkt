@@ -95,7 +95,7 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (bb,b,'B');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ub,b,'B','b@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (cb,b,bb,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (custb,b,bb,'zalo');
+ INSERT INTO customers (id,tenant_id,source) VALUES (custb,b,'zalo');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES (cvb,b,cb,bb,'user','b',custb,now(),now());
  PERFORM set_config('app.tenant_id', a::text, true);
@@ -103,7 +103,7 @@ BEGIN
  INSERT INTO branches (id,tenant_id,name) VALUES (ba,a,'A'),(ba2,a,'A2');
  INSERT INTO users (id,tenant_id,full_name,email) VALUES (ua,a,'A','a@spa.vn');
  INSERT INTO channel_accounts (id,tenant_id,branch_id,kind) VALUES (ca,a,ba,'zalo_personal');
- INSERT INTO customers (id,tenant_id,primary_branch_id,source) VALUES (cust,a,ba,'zalo');
+ INSERT INTO customers (id,tenant_id,source) VALUES (cust,a,'zalo');
  INSERT INTO conversations (id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status_at,last_message_at)
  VALUES (cv,a,ca,ba,'user','a',cust,now(),now()),(grp,a,ca,ba,'group','g',NULL,now(),now());
  INSERT INTO customer_assignee_events (id,tenant_id,customer_id,user_id,kind,action,source,actor_user_id,conversation_id)

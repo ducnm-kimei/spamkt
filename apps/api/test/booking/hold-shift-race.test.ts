@@ -49,8 +49,8 @@ async function fixture() {
       const customer = uuid(),
         conversation = uuid(),
         owner = uuid();
-      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-        VALUES (${customer},${tenant},${branch},'manual')`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,source)
+        VALUES (${customer},${tenant},'manual')`);
       await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
         VALUES (${conversation},${tenant},${account},${branch},'user',${customer},${customer},'new',now(),now())`);
       await tx.execute(sql`INSERT INTO booking_links(id,tenant_id,customer_id,branch_id,conversation_id,purpose,token_digest,expires_at,created_by)

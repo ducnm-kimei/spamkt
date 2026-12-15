@@ -178,8 +178,8 @@ beforeAll(async () => {
       VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
     for (const [i, customer] of customers.entries()) {
       const conversation = uuid();
-      await tx.execute(sql`INSERT INTO customers(id,tenant_id,primary_branch_id,source)
-        VALUES (${customer},${f.tenant},${f.branch},'manual')`);
+      await tx.execute(sql`INSERT INTO customers(id,tenant_id,source)
+        VALUES (${customer},${f.tenant},'manual')`);
       await tx.execute(sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at)
         VALUES (${conversation},${f.tenant},${account},${f.branch},'user',${customer},${customer},'new',now(),now())`);
       await tx.execute(sql`INSERT INTO booking_links(id,tenant_id,customer_id,branch_id,conversation_id,purpose,token_digest,expires_at,created_by)

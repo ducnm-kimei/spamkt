@@ -1,6 +1,6 @@
 # ADR 0001: Zalo gateway dùng zca-js, mỗi tài khoản một tiến trình con
 
-Trạng thái: Chấp nhận (2026-10-19) · Ngày: 2026-10-17 · Kế thừa: ADR 0007 của workshopman-crm và spike 08/10/2026 (`docs/research/zca-spike/REPORT.md`)
+Trạng thái: Chấp nhận (2026-10-19) · Ngày: 2026-10-17 · Kế thừa: ADR 0007 của workshopman-crm và spike 08/10/2026 (`docs/research/zca-spike/REPORT.md`) · Bổ sung: [ADR 0003](0003-multi-branch-zalo.md) (12/2026)
 
 ## Bối cảnh
 
@@ -36,7 +36,7 @@ Chọn **3**.
 - **Thu hồi**: sự kiện `undo` có `globalMsgId` = `msgId` tin gốc → đặt `recalled_at`, không xóa nội dung (ai xem được nội dung gốc: `open-questions.md` Q-10, tạm thời chỉ Chủ sở hữu).
 - **Sự kiện thô** `XADD` vào Redis Stream `zalo:events` kèm `tenant_id`, `channel_account_id` (không ghi file như spike).
   - Cập nhật S2-06 (11/2026): mỗi tài khoản một stream `zalo:events:<channel_account_id>`, dead letter chung `zalo:events:dead`, chỉ mục `zalo:events:streams`; lý do ở `apps/zalo-gateway/README.md`.
-- **Rate limit** (token bucket trong tiến trình con, kiểm lại ở hàng đợi BullMQ của lõi): mặc định gửi ≤ 20 tin/giờ, cách nhau ≥ 5 giây; `findUser` ≤ 10 lần/giờ. Chỉnh sau PoC (Q-01). **Chủ dự án đổi 07/12/2026** ([A16](../decisions/2026-12-07-customer-app-owner-answers.md)): tra 30/giờ, giãn cách 2 giây + ngẫu nhiên 1 giây, bỏ trần giờ/ngày; code đổi ở S15-13, trước đó mức trên còn hiệu lực.
+- **Rate limit** ([A16](../decisions/2026-12-07-customer-app-owner-answers.md), chủ dự án 07/12/2026, code S15-13): mỗi tài khoản gửi tuần tự, cách nhau ≥ 2 giây + ngẫu nhiên < 1 giây ở tiến trình con (S15-13a), giữ qua khởi động lại; hàng đợi BullMQ của lõi đổi theo ở S15-13b; không có trần tin/giờ, tin/ngày chung (cấu hình chỉ siết, đặt lại trần được trong 1–1000); `findUser` ≤ 30 lần/giờ. Campaign vẫn chịu hạn mức khách chưa kết bạn 3/giờ, 25/ngày (Q-49 (b)). Trước S15-13: 20 tin/giờ, 150/ngày, cách ≥ 5 giây, `findUser` 10/giờ.
 - **`findUser`** chỉ gọi từng khách (nhân viên bấm, hoặc campaign tới khách chưa kết bạn trong hạn mức); không bao giờ quét hàng loạt khi import.
 - **Phiên** (cookie + imei + user agent) lưu `channel_accounts.session_enc` qua `platform/crypto`; không ghi log, không ghi file trên server.
 - **Ghim** `zca-js` chính xác; nâng cấp phải chạy lại danh sách kiểm chứng trong `docs/research/zca-spike/REPORT.md`.
@@ -49,5 +49,6 @@ Chọn **3**.
 - Bộ nhớ: mỗi tiến trình con tốn RAM riêng (cần đo; ước tính vài chục MB/tài khoản) → giới hạn số tài khoản mỗi instance gateway theo đo đạc ở S2.
 - Thời gian phản hồi của tin trả lời từ điện thoại chỉ đo được theo tài khoản; báo cáo theo nhân viên tính tin gửi trong hệ thống.
 - Lịch sử chat chỉ có từ lúc kết nối; người lạ không có SĐT cho tới khi khách cung cấp.
-- `uid` luôn lưu kèm `channel_account_id`, không dùng để khớp xuyên tài khoản. **Kết quả Q-07 ngày 07/12/2026:** ba người trên hai tài khoản cho `uid` khác nhưng `globalId` giống theo từng người (spike mục 7); chủ dự án chốt [A17](../decisions/2026-12-07-customer-app-owner-answers.md). S15-14 mới triển khai định danh `globalId` trong cùng tenant và đổi bất biến 5/skill cùng code; trước đó giữ hành vi hiện tại. Thiếu ID không đoán; tra lỗi không chặn tin; các định danh trỏ khác hồ sơ thì không tự gộp/ghi đè.
+- `uid` luôn lưu kèm `channel_account_id`, không dùng để khớp xuyên tài khoản. **Kết quả Q-07 ngày 07/12/2026:** ba người trên hai tài khoản cho `uid` khác nhưng `globalId` giống theo từng người (spike mục 7); chủ dự án chốt [A17](../decisions/2026-12-07-customer-app-owner-answers.md). S15-14a thêm `customer_global_ids` và cờ `provisional`; S15-14b khớp `globalId` khi tra hồ sơ, tự gộp hồ sơ tạm sạch, còn lại xung đột id-only; tạo hồ sơ tạm khi nhận tin làm ở S15-14c. `uid` vẫn kèm tài khoản. Thiếu ID không đoán; tra lỗi không chặn tin; các định danh trỏ khác hồ sơ thì không tự gộp/ghi đè.
+- Nhiều cơ sở (S15, [ADR 0003](0003-multi-branch-zalo.md)): một Zalo vẫn một dòng `channel_accounts`, một phiên, một tiến trình con, một hàng đợi; cơ sở dùng Zalo qua bảng nối `channel_account_branches`, `branch_id` thành cơ sở tạo. Gộp khách theo `globalId` trong tenant theo M13–M18: bước khớp/gộp đã làm ở S15-14b (tự gộp hồ sơ tạm sạch, còn lại xung đột id-only), tạo hồ sơ tạm khi nhận tin làm ở S15-14c.
 - Zalo OA/ZNS (Phase 2) là một adapter `MessagingChannel` khác, không cần tiến trình con.

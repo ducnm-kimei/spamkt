@@ -48,8 +48,8 @@ let ta: string;
 let tb: string;
 type Key = 'owner' | 'mgrB' | 'mgrC' | 'saleB' | 'ktvB' | 'custom' | 'ownerT2';
 let u: Record<Key, SignedIn>;
-// cB: branch B, customer of B (saleB assigned); cB2: branch B, customer of C; cB3: branch B;
-// cC: branch C; cT2: tenant B.
+// cB: branch B, customer of B (saleB assigned); cB2: branch B, a customer of no other branch;
+// cB3: branch B; cC: branch C; cT2: tenant B.
 let cv: Record<'cB' | 'cB2' | 'cB3' | 'cC' | 'cT2', string>;
 let m: Record<
   | 'recalled'
@@ -79,17 +79,12 @@ async function account(tenantId: string, branchId: string, userId: string) {
   if (!made.ok) throw new Error('FIXTURE_ACCOUNT_REFUSED');
   return made.id;
 }
-/** A 1-1 conversation of a new customer whose primary branch is `customerBranchId`. */
-async function conversation(
-  tenantId: string,
-  branchId: string,
-  accountId: string,
-  customerBranchId = branchId,
-) {
+/** A 1-1 conversation of a new customer. */
+async function conversation(tenantId: string, branchId: string, accountId: string) {
   const [id, customerId] = [uuidv7(), uuidv7()];
   await withTenant(tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source)
-      VALUES (${customerId}, ${tenantId}, ${customerBranchId}, 'zalo')`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+      VALUES (${customerId}, ${tenantId}, 'zalo')`);
     await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
       VALUES (${id}, ${tenantId}, ${branchId}, ${accountId}, ${customerId}, 'user',
@@ -232,12 +227,17 @@ beforeAll(async () => {
   await withTenant(ta, async (tx) => {
     const ids = await seedSystemRoles(tx, ta);
     const customId = uuidv7();
-    await tx
-      .insert(roles)
-      .values({ id: customId, tenantId: ta, name: `Recall custom ${customId}` });
+    const phoneId = uuidv7();
+    await tx.insert(roles).values([
+      { id: customId, tenantId: ta, name: `Recall custom ${customId}` },
+      { id: phoneId, tenantId: ta, name: `Recall phone ${phoneId}` },
+    ]);
     await tx.insert(rolePermissions).values([
       { tenantId: ta, roleId: customId, permissionKey: 'chat.view', scope: 'all' },
       { tenantId: ta, roleId: customId, permissionKey: 'chat.recalled.view', scope: 'branch' },
+      // S15-06a: the branch-scoped phone case (Quản lý holds customer.phone.full at all now).
+      // S15-06b (ADR 0003 M6): held at C, since every customer of a B thread is a member of B.
+      { tenantId: ta, roleId: phoneId, permissionKey: 'customer.phone.full', scope: 'branch' },
     ]);
     const rows: [Key, string, string | null][] = [
       ['owner', ids.owner, null],
@@ -246,6 +246,7 @@ beforeAll(async () => {
       ['saleB', ids.sale, B],
       ['ktvB', ids.technician, B],
       ['custom', customId, B],
+      ['custom', phoneId, C],
     ];
     for (const [key, roleId, branchId] of rows) {
       await tx
@@ -267,7 +268,7 @@ beforeAll(async () => {
   const cB = await conversation(ta, B, aB);
   cv = {
     cB: cB.id,
-    cB2: (await conversation(ta, B, aB, C)).id,
+    cB2: (await conversation(ta, B, aB)).id,
     cB3: (await conversation(ta, B, aB)).id,
     cC: (await conversation(ta, C, aC)).id,
     cT2: (await conversation(tb, qT2, aT2)).id,
@@ -372,17 +373,22 @@ describe('POST /conversations/:id/messages/:messageId/recalled-content', () => {
   it('masks phones without customer.phone.full; a full phone is audited once', async () => {
     const phoneBefore = (await phoneViewed(cv.cB2)).length;
     const viewedBefore = (await viewed(m.masked)).length;
-    // Manager of B on a B thread of a customer of C: no customer.phone.full there.
-    const masked = await reveal(u.mgrB, cv.cB2, m.masked);
+    // custom (customer.phone.full at C) on a B thread: M6 membership is B only (the thread's
+    // account), not C: no full phone.
+    const masked = await reveal(u.custom, cv.cB2, m.masked);
     expect(masked.status).toBe(200);
     expect(content(masked.text).text).toBe(`${SECRET} goi em ${MASKED}`);
     expect(masked.text).not.toContain(PHONE);
     expect(await viewed(m.masked)).toHaveLength(viewedBefore + 1);
     expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore);
-    // Owner: the original text and exactly one conversation.phone_viewed.
+    // S15-06a (ADR 0003 M6): the manager of B holds customer.phone.full at all: full, one row.
+    const manager = await reveal(u.mgrB, cv.cB2, m.masked);
+    expect(content(manager.text).text).toBe(`${SECRET} goi em ${PHONE}`);
+    expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore + 1);
+    // Owner: the original text and exactly one more conversation.phone_viewed.
     const full = await reveal(u.owner, cv.cB2, m.masked);
     expect(content(full.text).text).toBe(`${SECRET} goi em ${PHONE}`);
-    expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore + 1);
+    expect(await phoneViewed(cv.cB2)).toHaveLength(phoneBefore + 2);
     // No phone in the content: no conversation.phone_viewed.
     const quiet = (await phoneViewed(cv.cB3)).length;
     const plain = await reveal(u.owner, cv.cB3, m.noPhone);

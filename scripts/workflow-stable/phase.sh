@@ -22,7 +22,7 @@
 # COOK2_RESUME rounds are limited to COOK2_MAX_FIX_ROUNDS (2), exit 3 after that, except with
 # COOK2_RESUME_KIND=continue (after an interruption) or owner (the owner's `sửa #N`).
 # Exit code: the implementer's on failure (124 on timeout), 3 no rounds left, 4 checks still red (or the stack did not
-# start), 0 implementer and checks ok.
+# start), 75 another phase.sh of the same task is still running (nothing was started: wait for it), 0 implementer and checks ok.
 #
 # Implementer: Claude only. Each Claude run (first attempt, COOK2_RESUME, automatic round) is a NEW
 # `claude -p` process with its own context (no session to resume: a follow-up run is told the working tree already
@@ -41,9 +41,13 @@ CODE=${2:?code required}
 BRANCH=${3:?branch required}
 BASE_REF=${4:-origin/$COOK2_BASE}
 W=$(cook2_dir "$TASK")
+# one implementer per task at a time: a second call exits 75 without starting anything (common.sh cook2_single)
+cook2_single "phase-$TASK" "phase $CODE, branch $BRANCH"
 PROMPT="$W/prompt-$CODE.md"
 CLOG="$W/codex-$CODE.log"
-[ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
+if [ -z "${WFC_JEV_CONTEXT_STATE:-}" ]; then
+  [ -f "$PROMPT" ] || cook2_die "missing $PROMPT"
+fi
 # Implementer: claude (default) or opencode (make workflow-stable-oc: OpenCode on a third-party API key writes the code, Claude
 # still orchestrates, plans, verifies and reviews). COOK2_IMPLEMENTER, else the target's file .cook2/<target>/implementer
 # (written by the runner, inherited by lanes), else claude.
@@ -51,7 +55,7 @@ IMPL=${COOK2_IMPLEMENTER:-$(cat ".cook2/$COOK2_SPRINT/implementer" 2>/dev/null)}
 # a target of the retired cook4 flow (flow = 4) keeps the API-key implementer, now OpenCode
 [ -z "$IMPL" ] && [ "$(cat ".cook2/$COOK2_SPRINT/flow" 2>/dev/null)" = 4 ] && IMPL=opencode
 IMPL=${IMPL:-claude}
-case "$IMPL" in claude|opencode) ;; *) cook2_die "COOK2_IMPLEMENTER must be claude or opencode, got '$IMPL'" ;; esac
+case "$IMPL" in claude|opencode|codex) ;; *) cook2_die "COOK2_IMPLEMENTER must be claude, opencode or codex, got '$IMPL'" ;; esac
 CLOG="$W/$IMPL-$CODE.log"
 echo "implementer: $IMPL"
 
@@ -67,6 +71,15 @@ if [ "$(git branch --show-current)" != "$BRANCH" ]; then
   fi
 fi
 echo "branch: $BRANCH ($(git rev-parse --short HEAD))"
+
+# Controller-owned attempts pin approved context against the checked-out tree.
+# Ordinary workflow-stable/wfcoc keeps its existing prompt path.
+if [ -n "${WFC_JEV_CONTEXT_STATE:-}" ]; then
+  PROMPT=$(python3 "$COOK2_ROOT/scripts/wfcoc/jev-job.py" --pin-context \
+    --root "$COOK2_ROOT" --state-dir "$WFC_JEV_CONTEXT_STATE" \
+    --job-id "${WFC_JEV_CONTEXT_JOB:?}" --run-id "${WFC_JEV_CONTEXT_RUN:?}") \
+    || cook2_die "Jev context preflight failed; no writer started"
+fi
 
 # Fix rounds asked for by the session are limited; continuing after an interruption and the owner's own
 # requests are not rounds (COOK2_RESUME_KIND=continue|owner). Automatic rounds below are counted separately.
@@ -121,7 +134,7 @@ run_claude() {
   n=$(( $(ls "$W"/claude-"$CODE"-*.json 2>/dev/null | wc -l) + 1 ))
   json="$W/claude-$CODE-$n.json"
   echo "== claude -p #$n ${2:-exec} ($started): model $m, effort $e, budget \$$b, timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
-  perl -e "alarm $t; exec @ARGV" claude -p "$text" --model "$m" --effort "$e" --max-budget-usd "$b" \
+  env -u TYPESAFE_API_KEY perl -e "alarm $t; exec @ARGV" claude -p "$text" --model "$m" --effort "$e" --max-budget-usd "$b" \
     --permission-mode bypassPermissions --no-session-persistence --output-format json < /dev/null > "$json" 2>> "$CLOG"
   rc=$?
   [ "$rc" -eq 142 ] && rc=124   # SIGALRM from perl's alarm = time limit
@@ -167,6 +180,7 @@ run_opencode() {
   echo "== opencode ${2:-exec} ($started): model ${provider:+$provider/}$model (tier $m), timeout ${t}s, complexity $cx, risk ${COOK3_RISK:-R1}, fix round $fix" >> "$CLOG"
   out=$(
     if [ -r "$envf" ]; then set -a; . "$envf"; set +a; fi
+    unset TYPESAFE_API_KEY
     export COOK2_OC_MODEL="$model"
     if [ -n "$provider" ]; then
       export COOK2_OC_PROVIDER="$provider"
@@ -197,7 +211,24 @@ run_opencode() {
   [ "$rc" -eq 124 ] && echo "opencode: TIME LIMIT ${t}s reached"
   cook2_metric "$TASK" "- $CODE opencode ${2:-exec}: $started → $(cook2_now), exit $rc, model ${provider:+$provider/}$model, tokens ${tokens:-n/a}"
 }
-run_impl() { if [ "$IMPL" = opencode ]; then run_opencode "$@"; else run_claude "$@"; fi; }
+run_codex() {
+  local text t=${COOK3_TIMEOUT:-2700}
+  [[ "$t" =~ ^[0-9]+$ ]] || cook2_die "invalid Codex time limit"
+  text=$(impl_text "$1")
+  local output=${WFC_CODEX_RESULT_FILE:?missing Codex attempt file}
+  printf '%s' "$text" | perl -e "alarm $t; exec @ARGV" python3 -I "${WFC_CODEX_HELPER:?missing pinned Codex helper}" \
+    "${COOK3_MODEL:?missing Codex model}" workspace-write > "$output" 2>> "$CLOG"
+  rc=$?
+  [ "$rc" -ne 142 ] || rc=124
+  cat "$output" >> "$CLOG"
+}
+run_impl() {
+  case "$IMPL" in
+    opencode) run_opencode "$@" ;;
+    codex) run_codex "$@" ;;
+    claude) run_claude "$@" ;;
+  esac
+}
 tree_sig() { { git status --porcelain; git diff; git ls-files -o --exclude-standard -z | xargs -0 cksum 2>/dev/null; } | cksum; }
 
 if [ -n "${COOK2_SKIP_CODEX:-}" ]; then

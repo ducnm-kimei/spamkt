@@ -126,8 +126,8 @@ export async function consumptionWorld(
       (${whArch}::uuid, ${ta}::uuid, ${branchA}::uuid, 'Archived A', false),
       (${whB}::uuid, ${ta}::uuid, ${branchB}::uuid, 'Consumption B', false),
       (${central}::uuid, ${ta}::uuid, NULL, 'Consumption central', false)`);
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-      VALUES (${c1}::uuid, ${ta}::uuid, ${branchA}::uuid, 'manual', ${customerCanary})`);
+    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+      VALUES (${c1}::uuid, ${ta}::uuid, 'manual', ${customerCanary})`);
     await tx.execute(sql`INSERT INTO customer_assignees (tenant_id, customer_id, user_id, kind)
       VALUES (${ta}::uuid, ${c1}::uuid, ${actors.tech2.userId}::uuid, 'sale')`);
     const appointments = [

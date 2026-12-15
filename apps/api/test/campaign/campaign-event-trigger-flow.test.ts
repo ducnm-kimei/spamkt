@@ -10,6 +10,7 @@ import {
 } from '../../src/modules/campaign/campaign-trigger.consumer.js';
 import { type Tx, withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
+import { linkCustomerToCampaignAccount } from '../support/campaign-e2e-world.js';
 import { codeOf, json } from '../support/session-http.js';
 import { type Key, transitionWorld } from './campaign-transitions.fixture.js';
 
@@ -132,10 +133,11 @@ const effects = () =>
 async function customer(key: Key, branchId: string) {
   const reply = await w.call(key, 'POST', '/customers', {
     fullName: `Event customer ${uuidv7()}`,
-    primaryBranchId: branchId,
   });
   expect(reply.status, reply.text).toBe(201);
-  return (json(reply.text) as { id: string }).id;
+  const id = (json(reply.text) as { id: string }).id;
+  await linkCustomerToCampaignAccount(w.tenant, id, branchId === w.B ? w.accB : w.accA);
+  return id;
 }
 
 async function complete(branch: 'A' | 'B') {

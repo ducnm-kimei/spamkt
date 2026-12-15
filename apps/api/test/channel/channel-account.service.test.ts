@@ -25,7 +25,11 @@ const service = (limit = 1, audit = new AuditWriter(), qr = reader) =>
   new ChannelAccountService(
     audit,
     {
-      channel: { accountsPerBranch: limit, ingest: { maxAttempts: 5, concurrency: 4 } },
+      channel: {
+        accountsPerBranch: limit,
+        ingest: { maxAttempts: 5, concurrency: 4 },
+        profileInlineWaitMs: 1500,
+      },
     },
     qr,
   );
@@ -46,7 +50,41 @@ async function fixture() {
   return { tenantId, branchId, userId };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-const connect = (a: Fixture, s = service()) => s.connect(a, { branchId: a.branchId });
+/** The owner's channel.connect access (`all`). */
+const all = (a: Fixture) => ({
+  userId: a.userId,
+  scope: { all: true, branchIds: [], assigned: false, own: false },
+});
+/** S15-03b: a synthetic branch-scoped channel.connect access (Manager gets it in S15-03c). */
+const onBranch = (a: Fixture, branchId: string) => ({
+  userId: a.userId,
+  scope: { all: false, branchIds: [branchId], assigned: false, own: false },
+});
+async function addBranchTo(a: Fixture): Promise<string> {
+  const id = uuidv7();
+  await withTenant(a.tenantId, (tx) =>
+    tx.insert(branches).values({ id, tenantId: a.tenantId, name: `Branch ${id}` }),
+  );
+  return id;
+}
+async function link(a: Fixture, accountId: string, branchId: string) {
+  await withTenant(a.tenantId, (tx) =>
+    tx.execute(sql`
+      INSERT INTO channel_account_branches (tenant_id, channel_account_id, branch_id)
+      VALUES (${a.tenantId}, ${accountId}, ${branchId})
+    `),
+  );
+}
+async function linkRows(a: Fixture) {
+  const rows = await withTenant(a.tenantId, (tx) =>
+    tx.execute<{ channel_account_id: string; branch_id: string; is_default: boolean }>(sql`
+      SELECT channel_account_id, branch_id, is_default FROM channel_account_branches
+      ORDER BY channel_account_id, branch_id
+    `),
+  );
+  return rows.rows;
+}
+const connect = (a: Fixture, s = service()) => s.connect(a, all(a), { branchId: a.branchId });
 async function records(a: Fixture, id: string) {
   return withTenant(a.tenantId, async (tx) => ({
     commands: (
@@ -150,14 +188,14 @@ describe('ChannelAccountService', () => {
     const before = await records(a, row.id);
     await fails(connect(a), 409, 'CHANNEL_ACCOUNT_LIMIT');
     expect(await records(a, row.id)).toEqual(before);
-    expect((await service().list(a, {})).items).toHaveLength(1);
+    expect((await service().list(a, all(a), {})).items).toHaveLength(1);
     await connect(a, service(2));
-    expect((await service().list(a, {})).items).toHaveLength(2);
+    expect((await service().list(a, all(a), {})).items).toHaveLength(2);
   });
   it('hides foreign branches and refuses archived branches', async () => {
     const a = await fixture();
     const b = await fixture();
-    await fails(service().connect(a, { branchId: b.branchId }), 404, 'NOT_FOUND');
+    await fails(service().connect(a, all(a), { branchId: b.branchId }), 404, 'NOT_FOUND');
     await withTenant(a.tenantId, (tx) =>
       tx.execute(
         sql`UPDATE branches SET status = 'archived', archived_at = now() WHERE id = ${a.branchId}`,
@@ -172,9 +210,9 @@ describe('ChannelAccountService', () => {
       tx.execute(sql`UPDATE channel_accounts SET session_state = 'connected' WHERE id = ${row.id}`),
     );
     const before = await records(a, row.id);
-    await fails(service().rescan(a, row.id, {}), 409, 'CHANNEL_RESCAN_CONFIRM_REQUIRED');
+    await fails(service().rescan(a, all(a), row.id, {}), 409, 'CHANNEL_RESCAN_CONFIRM_REQUIRED');
     expect(await records(a, row.id)).toEqual(before);
-    await service().rescan(a, row.id, { confirm: true });
+    await service().rescan(a, all(a), row.id, { confirm: true });
     const r = await records(a, row.id);
     expect(
       r.commands.filter((c) => (c.payload as { command: string }).command === 'rescan'),
@@ -191,7 +229,9 @@ describe('ChannelAccountService', () => {
         sql`UPDATE channel_accounts SET session_state = 'disconnected', desired_state = 'stopped' WHERE id = ${row.id}`,
       ),
     );
-    expect(await service().rescan(a, row.id, {})).toMatchObject({ desiredState: 'running' });
+    expect(await service().rescan(a, all(a), row.id, {})).toMatchObject({
+      desiredState: 'running',
+    });
   });
   it('removes credentials while preserving conversation history and releasing capacity', async () => {
     const a = await fixture();
@@ -215,20 +255,26 @@ describe('ChannelAccountService', () => {
       const account = await findActiveChannelAccount(tx, row.id, 'no_key_update');
       if (!account) throw new Error('FIXTURE_ACCOUNT_MISSING');
       const locked = { ...account, statusOrderAt: account.lastStatusAt ?? account.statusChangedAt };
-      await messageHandler(tx, locked, event, {
-        streamKey: `zalo:events:${row.id}`,
-        id: '1-0',
-        streamAt: new Date(),
-        channelAccountId: row.id,
-        tenantId: a.tenantId,
-        appendId: uuidv7(),
-        kind: 'event',
-        eventType: 'message',
-        rawAppendId: null,
-        payload: event,
-      });
+      await messageHandler(
+        tx,
+        locked,
+        event,
+        {
+          streamKey: `zalo:events:${row.id}`,
+          id: '1-0',
+          streamAt: new Date(),
+          channelAccountId: row.id,
+          tenantId: a.tenantId,
+          appendId: uuidv7(),
+          kind: 'event',
+          eventType: 'message',
+          rawAppendId: null,
+          payload: event,
+        },
+        null,
+      );
     });
-    await service().remove(a, row.id);
+    await service().remove(a, all(a), row.id);
     await onGatewayConnection(async (query) => {
       await query('BEGIN');
       await query("SELECT set_config('app.tenant_id', $1, true)", [a.tenantId]);
@@ -256,9 +302,9 @@ describe('ChannelAccountService', () => {
     expect(r.audits.filter((c) => c.action === 'channel.removed')).toEqual([
       expect.objectContaining({ before: { branchId: a.branchId, channelType: 'zalo_personal' } }),
     ]);
-    await fails(service().remove(a, row.id), 404, 'NOT_FOUND');
-    await fails(service().rescan(a, row.id, {}), 404, 'NOT_FOUND');
-    await fails(service().qr(a, row.id), 404, 'NOT_FOUND');
+    await fails(service().remove(a, all(a), row.id), 404, 'NOT_FOUND');
+    await fails(service().rescan(a, all(a), row.id, {}), 404, 'NOT_FOUND');
+    await fails(service().qr(a, all(a), row.id), 404, 'NOT_FOUND');
     await connect(a);
   });
   it('hides another tenant account for rescan, remove and QR without writes', async () => {
@@ -266,9 +312,9 @@ describe('ChannelAccountService', () => {
     const b = await fixture();
     const row = await connect(b);
     const before = await records(b, row.id);
-    await fails(service().rescan(a, row.id, {}), 404, 'NOT_FOUND');
-    await fails(service().remove(a, row.id), 404, 'NOT_FOUND');
-    await fails(service().qr(a, row.id), 404, 'NOT_FOUND');
+    await fails(service().rescan(a, all(a), row.id, {}), 404, 'NOT_FOUND');
+    await fails(service().remove(a, all(a), row.id), 404, 'NOT_FOUND');
+    await fails(service().qr(a, all(a), row.id), 404, 'NOT_FOUND');
     expect(await records(b, row.id)).toEqual(before);
     expect(await records(a, row.id)).toEqual({ commands: [], audits: [] });
   });
@@ -277,23 +323,25 @@ describe('ChannelAccountService', () => {
     const b = await fixture();
     const first = await connect(a, service(3));
     const removed = await connect(a, service(3));
-    await service().remove(a, removed.id);
+    await service().remove(a, all(a), removed.id);
     const branchId = uuidv7();
     await withTenant(a.tenantId, (tx) =>
       tx
         .insert(branches)
         .values({ id: branchId, tenantId: a.tenantId, name: `Branch ${branchId}` }),
     );
-    const second = await service().connect(a, { branchId });
+    const second = await service().connect(a, all(a), { branchId });
     await connect(b);
-    const page = await service().list(a, { limit: '1' });
+    const page = await service().list(a, all(a), { limit: '1' });
     expect(page.items.map((r) => r.id)).toEqual([first.id]);
     expect(page.nextCursor).toBe(first.id);
-    const next = await service().list(a, { limit: '1', cursor: page.nextCursor! });
+    const next = await service().list(a, all(a), { limit: '1', cursor: page.nextCursor! });
     expect(next.items.map((r) => r.id)).toEqual([second.id]);
     expect(next.nextCursor).toBeNull();
-    expect((await service().list(a, { branchId })).items.map((r) => r.id)).toEqual([second.id]);
-    await fails(service().list(a, { limit: '0' }), 400, 'BAD_REQUEST');
+    expect((await service().list(a, all(a), { branchId })).items.map((r) => r.id)).toEqual([
+      second.id,
+    ]);
+    await fails(service().list(a, all(a), { limit: '0' }), 400, 'BAD_REQUEST');
   });
   it('reads a valid expiring QR from Redis', async () => {
     const a = await fixture();
@@ -303,7 +351,7 @@ describe('ChannelAccountService', () => {
       expiresAt: new Date(Date.now() + 60000).toISOString(),
     };
     await put(row.id, { tenantId: a.tenantId, ...qr });
-    expect((await service().qr(a, row.id)).qr).toEqual(qr);
+    expect((await service().qr(a, all(a), row.id)).qr).toEqual(qr);
   });
   it.each(['foreign tenant', 'expired', 'malformed', 'missing'] as const)(
     'returns null QR for %s',
@@ -323,7 +371,7 @@ describe('ChannelAccountService', () => {
                 ).toISOString(),
               },
         );
-      expect(await service().qr(a, row.id)).toMatchObject({
+      expect(await service().qr(a, all(a), row.id)).toMatchObject({
         qr: null,
         sessionState: 'qr_required',
       });
@@ -342,13 +390,94 @@ describe('ChannelAccountService', () => {
     );
     const qr = new ChannelQrReader(redis);
     const read = vi.spyOn(qr, 'read');
-    expect((await service(1, new AuditWriter(), qr).qr(a, row.id)).qr).toBeNull();
+    expect((await service(1, new AuditWriter(), qr).qr(a, all(a), row.id)).qr).toBeNull();
     expect(read).not.toHaveBeenCalled();
   });
   it('maps a failed Redis read to a stable 503', async () => {
     const a = await fixture();
     const row = await connect(a);
     const qr = new ChannelQrReader({ get: vi.fn().mockRejectedValue(new Error('unavailable')) });
-    await fails(service(1, new AuditWriter(), qr).qr(a, row.id), 503, 'SERVICE_UNAVAILABLE');
+    await fails(
+      service(1, new AuditWriter(), qr).qr(a, all(a), row.id),
+      503,
+      'SERVICE_UNAVAILABLE',
+    );
+  });
+
+  describe('S15-03b: channel.connect scoped by the account branch list (synthetic branch access)', () => {
+    it('connects only on a branch in scope (outside: 404, no account)', async () => {
+      const a = await fixture();
+      const b2 = await addBranchTo(a);
+      const access = onBranch(a, a.branchId);
+      expect(await service(2).connect(a, access, { branchId: a.branchId })).toMatchObject({
+        branchId: a.branchId,
+      });
+      await fails(service(2).connect(a, access, { branchId: b2 }), 404, 'NOT_FOUND');
+      const rows = await withTenant(a.tenantId, (tx) =>
+        tx.execute(sql`SELECT id FROM channel_accounts WHERE branch_id = ${b2}`),
+      );
+      expect(rows.rows).toHaveLength(0);
+    });
+    it('rescans and reads the QR of an account linked to a branch in scope only', async () => {
+      const a = await fixture();
+      const b2 = await addBranchTo(a);
+      const onB1 = await connect(a);
+      const onB2 = await service().connect(a, all(a), { branchId: b2 });
+      const access = onBranch(a, a.branchId);
+      expect(await service().rescan(a, access, onB1.id, {})).toMatchObject({ id: onB1.id });
+      expect(await service().qr(a, access, onB1.id)).toMatchObject({ id: onB1.id });
+      const before = await records(a, onB2.id);
+      await fails(service().rescan(a, access, onB2.id, {}), 404, 'NOT_FOUND');
+      await fails(service().qr(a, access, onB2.id), 404, 'NOT_FOUND');
+      expect(await records(a, onB2.id)).toEqual(before);
+      // Linked to B1 as well: now in scope.
+      await link(a, onB2.id, a.branchId);
+      expect(await service().qr(a, access, onB2.id)).toMatchObject({ id: onB2.id });
+    });
+    it('removes an account of one branch in scope; shared 403; outside 404', async () => {
+      const a = await fixture();
+      const b2 = await addBranchTo(a);
+      const b3 = await addBranchTo(a);
+      const only = await connect(a, service(3));
+      const shared = await connect(a, service(3));
+      await link(a, shared.id, b2);
+      const elsewhere = await service().connect(a, all(a), { branchId: b3 });
+      const access = onBranch(a, a.branchId);
+      await service().remove(a, access, only.id);
+      expect((await records(a, only.id)).audits.map((r) => r.action)).toContain('channel.removed');
+      const before = await records(a, shared.id);
+      await fails(service().remove(a, access, shared.id), 403, 'PERMISSION_DENIED');
+      expect(await records(a, shared.id)).toEqual(before);
+      await fails(service().remove(a, access, elsewhere.id), 404, 'NOT_FOUND');
+      // The owner (`all`) removes a shared account.
+      await service().remove(a, all(a), shared.id);
+    });
+    it('updateBranchLinks: a failing audit writer rolls the link rows back', async () => {
+      const a = await fixture();
+      const b2 = await addBranchTo(a);
+      const x = await connect(a);
+      const before = await linkRows(a);
+      const audit = new AuditWriter();
+      vi.spyOn(audit, 'record').mockRejectedValue(new AuditError('AUDIT_DB_FAILED'));
+      await expect(
+        service(1, audit).updateBranchLinks(a, all(a), b2, {
+          channelAccountIds: [x.id],
+          defaultChannelAccountId: x.id,
+        }),
+      ).rejects.toMatchObject({ code: 'AUDIT_DB_FAILED' });
+      expect(await linkRows(a)).toEqual(before);
+    });
+    it('updateBranchLinks refuses a branch-scoped caller before any read (403)', async () => {
+      const a = await fixture();
+      const x = await connect(a);
+      await fails(
+        service().updateBranchLinks(a, onBranch(a, a.branchId), a.branchId, {
+          channelAccountIds: [x.id],
+          defaultChannelAccountId: null,
+        }),
+        403,
+        'PERMISSION_DENIED',
+      );
+    });
   });
 });

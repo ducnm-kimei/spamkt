@@ -478,6 +478,14 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BookingLinkBranchDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    BookingLinkBranchesDto: {
+      branches: components['schemas']['BookingLinkBranchDto'][];
+    };
     BookingLinkDto: {
       /** Format: date-time */
       expiresAt: string;
@@ -666,8 +674,13 @@ export interface components {
       branchId: string;
       /** Format: date-time */
       cancelledAt: string | null;
-      /** Format: uuid */
+      /**
+       * Format: uuid
+       * @description The primary account (first of channelAccountIds).
+       */
       channelAccountId: string;
+      /** @description The campaign account set, primary first; immutable after creation. */
+      channelAccountIds: string[];
       /** Format: date-time */
       completedAt: string | null;
       /** Format: date-time */
@@ -733,8 +746,13 @@ export interface components {
     CampaignEligibilityPreviewBodyDto: {
       /** Format: uuid */
       branchId: string;
-      /** Format: uuid */
-      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Single account (legacy form); exactly one of this or channelAccountIds.
+       */
+      channelAccountId?: string;
+      /** @description Accounts of the set; each must be active and linked to an active branch in the caller campaign.create scope, else 404. A customer with a 1-1 thread on any of them counts once. */
+      channelAccountIds?: string[];
       /**
        * @description reactivation requires its matching trigger; drip requires segment_entry.
        * @enum {string}
@@ -1004,6 +1022,11 @@ export interface components {
     CancelTimeOffDto: {
       version: number;
     };
+    ChannelAccountBranchLinksDto: {
+      branches: components['schemas']['ChannelBranchLinkDto'][];
+      /** Format: uuid */
+      channelAccountId: string;
+    };
     ChannelAccountCreateDto: {
       /** Format: uuid */
       branchId: string;
@@ -1050,6 +1073,28 @@ export interface components {
     };
     ChannelAccountRescanDto: {
       confirm?: boolean;
+    };
+    ChannelBranchLinkDto: {
+      /** Format: uuid */
+      branchId: string;
+      isDefault: boolean;
+    };
+    ChannelBranchLinksDto: {
+      items: components['schemas']['ChannelAccountBranchLinksDto'][];
+      /** Format: uuid */
+      nextCursor: string | null;
+    };
+    ChannelBranchLinksUpdateDto: {
+      /** Format: uuid */
+      branchId: string;
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
+    };
+    ChannelBranchLinksUpdateRequestDto: {
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
     };
     ChannelHealthItemDto: {
       /** Format: uuid */
@@ -1354,9 +1399,6 @@ export interface components {
       optedOut: boolean;
       /** @description E.164 with customer.phone.full (audited), otherwise masked. */
       phone: string | null;
-      /** Format: uuid */
-      primaryBranchId: string;
-      primaryBranchName: string;
     };
     ConversationDayTimelineItemDto: {
       /**
@@ -1470,6 +1512,8 @@ export interface components {
        * @description null: the whole spa; else one active branch. Never changes.
        */
       branchId: string | null;
+      /** @description The reply's branch name; null = whole spa. */
+      branchName: string | null;
       /** Format: uuid */
       id: string;
       /** @description Variables without data, rendered as nothing; gio_hen uses the nearest visible future confirmed appointment. */
@@ -1519,6 +1563,11 @@ export interface components {
     CreateBookingLinkDto: {
       /**
        * Format: uuid
+       * @description Branch of the link; required when the account serves several choosable branches.
+       */
+      branchId?: string;
+      /**
+       * Format: uuid
        * @description Idempotency key.
        */
       externalMessageId: string;
@@ -1547,8 +1596,13 @@ export interface components {
     CreateCampaignBodyDto: {
       /** Format: uuid */
       branchId: string;
-      /** Format: uuid */
-      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Single sending account (legacy form); exactly one of this or channelAccountIds.
+       */
+      channelAccountId?: string;
+      /** @description Sending accounts, the first is the primary. Each must be active and linked to an active branch in the caller campaign.create scope, else 422 CAMPAIGN_CHANNEL_UNAVAILABLE. */
+      channelAccountIds?: string[];
       /**
        * Format: date-time
        * @description Required for continuous kinds: after activation, at most 90 days from it.
@@ -1587,11 +1641,6 @@ export interface components {
       gender?: 'male' | 'female' | 'other' | 'unknown';
       /** @description As typed; normalized to E.164, unique in the spa. */
       phone?: string;
-      /**
-       * Format: uuid
-       * @description An active branch the customer.edit scope covers.
-       */
-      primaryBranchId: string;
     };
     CreateCustomerFieldBodyDto: {
       /** @description Never changes. */
@@ -1725,11 +1774,6 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
-    CustomerBranchDto: {
-      /** Format: uuid */
-      id: string;
-      name: string;
-    };
     CustomerClinicalDto: {
       /** @description The consent in force (granted). */
       consent: components['schemas']['ConsentEntryDto'];
@@ -1815,9 +1859,8 @@ export interface components {
       optedOutAt: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking' | 'import';
+      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerDetailTagDto'][];
@@ -1851,7 +1894,6 @@ export interface components {
       name: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
       version: number;
     };
     CustomerExportDownloadDto: {
@@ -1865,7 +1907,7 @@ export interface components {
       assigneeUserId?: string;
       branchIds?: string[];
       /** @enum {string} */
-      source?: 'zalo' | 'manual' | 'booking' | 'import';
+      source?: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
       /** @enum {string} */
       stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tagId?: string[];
@@ -1990,10 +2032,9 @@ export interface components {
       name: string | null;
       /** @description Always masked, including for customer.phone.full holders. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
       saleAssignees: components['schemas']['CustomerSaleAssigneeDto'][];
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking' | 'import';
+      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerTagRefDto'][];
@@ -2688,8 +2729,6 @@ export interface components {
       module: string;
       /** @description i18n message key of its module. */
       moduleLabelKey: string;
-      /** @description Only the owner role holds it; custom roles cannot grant it. */
-      ownerOnly: boolean;
       /** @enum {string} */
       permission:
         | 'chat.view'
@@ -2732,6 +2771,8 @@ export interface components {
       phase: 1 | 2;
       scopes: ('own' | 'assigned' | 'branch' | 'all')[];
       sensitive: boolean;
+      /** @description Only system roles hold it; custom roles cannot grant it. */
+      systemOnly: boolean;
     };
     PlatformAccessTokenResponseDto: {
       /** @description Platform access token (JWT): send as Authorization: Bearer. */
@@ -3263,14 +3304,15 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
-    ResponseTimeBranchDto: {
+    ResponseTimeChannelAccountDto: {
       /** @description First responses recorded. */
       answered: number;
       /** @description Answered within the current threshold (0 when off). */
       answeredWithinSla: number;
       /** Format: uuid */
-      branchId: string;
-      branchName: string;
+      channelAccountId: string;
+      /** @description Zalo display name; null if unknown. */
+      channelAccountName: string | null;
       /** @description Conversations with a customer wait in the range. */
       conversations: number;
       /** @description Median first response time, rounded. */
@@ -3283,7 +3325,7 @@ export interface components {
       withinSlaRate: number | null;
     };
     ResponseTimeReportDto: {
-      byBranch: components['schemas']['ResponseTimeBranchDto'][];
+      byChannelAccount: components['schemas']['ResponseTimeChannelAccountDto'][];
       byResponder: components['schemas']['ResponseTimeResponderDto'][];
       /** Format: date */
       from: string;
@@ -3320,7 +3362,7 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
-    /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
+    /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. System-only permissions are refused (422). */
     RoleCreateRequestDto: {
       /**
        * Format: uuid

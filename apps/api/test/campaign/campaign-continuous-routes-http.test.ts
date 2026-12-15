@@ -159,9 +159,9 @@ async function fixture(branch: 'A' | 'B' = 'A'): Promise<Fixture> {
 async function customer(f: Fixture): Promise<Customer> {
   const c = { id: uuid(), conversation: uuid() };
   await w.exec(
-    `INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name, birth_date, created_at)
-     VALUES ($1, $2, $3, 'manual', $4, '1990-03-11', $5::timestamptz)`,
-    [c.id, w.tenant, f.branch, `Call ${PHONE}`, f.at],
+    `INSERT INTO customers (id, tenant_id, source, full_name, birth_date, created_at)
+     VALUES ($1, $2, 'manual', $3, '1990-03-11', $4::timestamptz)`,
+    [c.id, w.tenant, `Call ${PHONE}`, f.at],
   );
   await w.exec(
     `INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
@@ -385,7 +385,7 @@ describe('S7-06g continuous read HTTP authorization', () => {
       { kind: 'reactivation', trigger: { type: 'reactivation' } },
       { kind: 'drip', trigger: { type: 'segment_entry' } },
     ]) {
-      expect(ok<shared.CampaignEligibilityPreviewDto>(await preview('mc', f, mode)).total).toBe(1);
+      expect(ok<shared.CampaignEligibilityPreviewDto>(await preview('ma', f, mode)).total).toBe(1);
       expect(codeOf(await preview('ma2', f, mode))).toBe('403 PERMISSION_DENIED');
     }
     for (const key of ['mc', 'ma2'] as const)

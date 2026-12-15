@@ -1077,11 +1077,45 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List active channel accounts (owner only). */
+    /** List the active channel accounts in the caller's channel.connect scope. */
     get: operations['listChannelAccounts'];
     put?: never;
-    /** Connect Zalo for a branch (owner only). */
+    /** Connect Zalo for a branch in the caller's channel.connect scope. */
     post: operations['connectChannelAccount'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/channel-accounts/branch-links': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List the branch lists (ids, default flag) of the active accounts in the caller's channel.connect scope. */
+    get: operations['listChannelBranchLinks'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/channel-accounts/branch-links/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Replace the active Zalo accounts of a branch and its default (channel.connect chain-wide). */
+    put: operations['updateChannelBranchLinks'];
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -1132,7 +1166,7 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /** Remove an account, keeping history (owner only). */
+    /** Remove an account, keeping history (in scope; an account shared by several branches needs all). */
     delete: operations['removeChannelAccount'];
     options?: never;
     head?: never;
@@ -1146,7 +1180,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Read the expiring QR (owner only). */
+    /** Read the expiring QR of an account linked to a branch in the caller's scope. */
     get: operations['getChannelAccountQr'];
     put?: never;
     post?: never;
@@ -1165,7 +1199,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Request another QR (owner only). */
+    /** Request another QR of an account linked to a branch in the caller's scope. */
     post: operations['rescanChannelAccount'];
     delete?: never;
     options?: never;
@@ -1316,6 +1350,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/conversations/{id}/booking-link/branches': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Branches a booking link from this conversation may carry (ADR 0003 M10). */
+    get: operations['bookingLinkBranches'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/conversations/{id}/done': {
     parameters: {
       query?: never;
@@ -1441,7 +1492,7 @@ export interface paths {
     };
     /**
      * Quick replies for the composer.
-     * @description Whole spa first, then the conversation's branch, by title. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.
+     * @description Whole spa first, then each branch of the conversation's Zalo account list that the caller covers (chat.send or the queue reach; an assigned/own sender: a branch they hold a role at), by branch name then title; branchName names the branch. Rendered for this conversation; missing lists variables without data; gio_hen uses the nearest visible future confirmed appointment in Asia/Ho_Chi_Minh time (HH:mm dd/MM/yyyy). text is '' when there is nothing to insert (blank result, or tooLong): never the raw template. Insert into the composer; sending is POST /conversations/{id}/messages.
      */
     get: operations['listConversationQuickReplies'];
     put?: never;
@@ -3560,7 +3611,7 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * First response times by branch and responder, by Vietnam day.
+     * First response times by Zalo account and responder, by Vietnam day.
      * @description Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Out-of-scope data is not counted.
      */
     get: operations['getResponseTimeReport'];
@@ -4352,6 +4403,14 @@ export interface components {
       /** @description Next `cursor`. */
       nextCursor: string | null;
     };
+    BookingLinkBranchDto: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
+    BookingLinkBranchesDto: {
+      branches: components['schemas']['BookingLinkBranchDto'][];
+    };
     BookingLinkDto: {
       /** Format: date-time */
       expiresAt: string;
@@ -4540,8 +4599,13 @@ export interface components {
       branchId: string;
       /** Format: date-time */
       cancelledAt: string | null;
-      /** Format: uuid */
+      /**
+       * Format: uuid
+       * @description The primary account (first of channelAccountIds).
+       */
       channelAccountId: string;
+      /** @description The campaign account set, primary first; immutable after creation. */
+      channelAccountIds: string[];
       /** Format: date-time */
       completedAt: string | null;
       /** Format: date-time */
@@ -4607,8 +4671,13 @@ export interface components {
     CampaignEligibilityPreviewBodyDto: {
       /** Format: uuid */
       branchId: string;
-      /** Format: uuid */
-      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Single account (legacy form); exactly one of this or channelAccountIds.
+       */
+      channelAccountId?: string;
+      /** @description Accounts of the set; each must be active and linked to an active branch in the caller campaign.create scope, else 404. A customer with a 1-1 thread on any of them counts once. */
+      channelAccountIds?: string[];
       /**
        * @description reactivation requires its matching trigger; drip requires segment_entry.
        * @enum {string}
@@ -4878,6 +4947,11 @@ export interface components {
     CancelTimeOffDto: {
       version: number;
     };
+    ChannelAccountBranchLinksDto: {
+      branches: components['schemas']['ChannelBranchLinkDto'][];
+      /** Format: uuid */
+      channelAccountId: string;
+    };
     ChannelAccountCreateDto: {
       /** Format: uuid */
       branchId: string;
@@ -4924,6 +4998,28 @@ export interface components {
     };
     ChannelAccountRescanDto: {
       confirm?: boolean;
+    };
+    ChannelBranchLinkDto: {
+      /** Format: uuid */
+      branchId: string;
+      isDefault: boolean;
+    };
+    ChannelBranchLinksDto: {
+      items: components['schemas']['ChannelAccountBranchLinksDto'][];
+      /** Format: uuid */
+      nextCursor: string | null;
+    };
+    ChannelBranchLinksUpdateDto: {
+      /** Format: uuid */
+      branchId: string;
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
+    };
+    ChannelBranchLinksUpdateRequestDto: {
+      channelAccountIds: string[];
+      /** Format: uuid */
+      defaultChannelAccountId: string | null;
     };
     ChannelHealthItemDto: {
       /** Format: uuid */
@@ -5228,9 +5324,6 @@ export interface components {
       optedOut: boolean;
       /** @description E.164 with customer.phone.full (audited), otherwise masked. */
       phone: string | null;
-      /** Format: uuid */
-      primaryBranchId: string;
-      primaryBranchName: string;
     };
     ConversationDayTimelineItemDto: {
       /**
@@ -5344,6 +5437,8 @@ export interface components {
        * @description null: the whole spa; else one active branch. Never changes.
        */
       branchId: string | null;
+      /** @description The reply's branch name; null = whole spa. */
+      branchName: string | null;
       /** Format: uuid */
       id: string;
       /** @description Variables without data, rendered as nothing; gio_hen uses the nearest visible future confirmed appointment. */
@@ -5393,6 +5488,11 @@ export interface components {
     CreateBookingLinkDto: {
       /**
        * Format: uuid
+       * @description Branch of the link; required when the account serves several choosable branches.
+       */
+      branchId?: string;
+      /**
+       * Format: uuid
        * @description Idempotency key.
        */
       externalMessageId: string;
@@ -5421,8 +5521,13 @@ export interface components {
     CreateCampaignBodyDto: {
       /** Format: uuid */
       branchId: string;
-      /** Format: uuid */
-      channelAccountId: string;
+      /**
+       * Format: uuid
+       * @description Single sending account (legacy form); exactly one of this or channelAccountIds.
+       */
+      channelAccountId?: string;
+      /** @description Sending accounts, the first is the primary. Each must be active and linked to an active branch in the caller campaign.create scope, else 422 CAMPAIGN_CHANNEL_UNAVAILABLE. */
+      channelAccountIds?: string[];
       /**
        * Format: date-time
        * @description Required for continuous kinds: after activation, at most 90 days from it.
@@ -5461,11 +5566,6 @@ export interface components {
       gender?: 'male' | 'female' | 'other' | 'unknown';
       /** @description As typed; normalized to E.164, unique in the spa. */
       phone?: string;
-      /**
-       * Format: uuid
-       * @description An active branch the customer.edit scope covers.
-       */
-      primaryBranchId: string;
     };
     CreateCustomerFieldBodyDto: {
       /** @description Never changes. */
@@ -5599,11 +5699,6 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
-    CustomerBranchDto: {
-      /** Format: uuid */
-      id: string;
-      name: string;
-    };
     CustomerClinicalDto: {
       /** @description The consent in force (granted). */
       consent: components['schemas']['ConsentEntryDto'];
@@ -5689,9 +5784,8 @@ export interface components {
       optedOutAt: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking' | 'import';
+      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerDetailTagDto'][];
@@ -5725,7 +5819,6 @@ export interface components {
       name: string | null;
       /** @description Always masked. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
       version: number;
     };
     CustomerExportDownloadDto: {
@@ -5739,7 +5832,7 @@ export interface components {
       assigneeUserId?: string;
       branchIds?: string[];
       /** @enum {string} */
-      source?: 'zalo' | 'manual' | 'booking' | 'import';
+      source?: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
       /** @enum {string} */
       stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tagId?: string[];
@@ -5864,10 +5957,9 @@ export interface components {
       name: string | null;
       /** @description Always masked, including for customer.phone.full holders. */
       phone: string | null;
-      primaryBranch: components['schemas']['CustomerBranchDto'];
       saleAssignees: components['schemas']['CustomerSaleAssigneeDto'][];
       /** @enum {string} */
-      source: 'zalo' | 'manual' | 'booking' | 'import';
+      source: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
       /** @enum {string} */
       stage: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
       tags: components['schemas']['CustomerTagRefDto'][];
@@ -6562,8 +6654,6 @@ export interface components {
       module: string;
       /** @description i18n message key of its module. */
       moduleLabelKey: string;
-      /** @description Only the owner role holds it; custom roles cannot grant it. */
-      ownerOnly: boolean;
       /** @enum {string} */
       permission:
         | 'chat.view'
@@ -6606,6 +6696,8 @@ export interface components {
       phase: 1 | 2;
       scopes: ('own' | 'assigned' | 'branch' | 'all')[];
       sensitive: boolean;
+      /** @description Only system roles hold it; custom roles cannot grant it. */
+      systemOnly: boolean;
     };
     PlatformAccessTokenResponseDto: {
       /** @description Platform access token (JWT): send as Authorization: Bearer. */
@@ -7137,14 +7229,15 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
-    ResponseTimeBranchDto: {
+    ResponseTimeChannelAccountDto: {
       /** @description First responses recorded. */
       answered: number;
       /** @description Answered within the current threshold (0 when off). */
       answeredWithinSla: number;
       /** Format: uuid */
-      branchId: string;
-      branchName: string;
+      channelAccountId: string;
+      /** @description Zalo display name; null if unknown. */
+      channelAccountName: string | null;
       /** @description Conversations with a customer wait in the range. */
       conversations: number;
       /** @description Median first response time, rounded. */
@@ -7157,7 +7250,7 @@ export interface components {
       withinSlaRate: number | null;
     };
     ResponseTimeReportDto: {
-      byBranch: components['schemas']['ResponseTimeBranchDto'][];
+      byChannelAccount: components['schemas']['ResponseTimeChannelAccountDto'][];
       byResponder: components['schemas']['ResponseTimeResponderDto'][];
       /** Format: date */
       from: string;
@@ -7194,7 +7287,7 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
-    /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. Owner-only permissions are refused (422). */
+    /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. System-only permissions are refused (422). */
     RoleCreateRequestDto: {
       /**
        * Format: uuid
@@ -14792,6 +14885,178 @@ export interface operations {
       };
     };
   };
+  listChannelBranchLinks: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ChannelBranchLinksDto'];
+        };
+      };
+      /** @description Invalid query (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing channel.connect (PERMISSION_DENIED). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  updateChannelBranchLinks: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ChannelBranchLinksUpdateRequestDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ChannelBranchLinksUpdateDto'];
+        };
+      };
+      /** @description Invalid id or body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing channel.connect, or not chain-wide (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch or a listed account not visible (NOT_FOUND). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Branch archived (BRANCH_ARCHIVED) or an account would lose its last branch (CHANNEL_ACCOUNT_NEEDS_BRANCH). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Default not among the listed accounts (CHANNEL_DEFAULT_INVALID). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   getChannelAccountHealth: {
     parameters: {
       query?: {
@@ -14973,7 +15238,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing channel.connect (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing channel.connect, or a shared account without the chain-wide scope (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission channel.connect at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -15891,6 +16156,76 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BOOKING_LINK_NOT_ALLOWED: requires a one-to-one conversation with a customer. BOOKING_LINK_BRANCH_REQUIRED: several choosable branches and no branchId. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  bookingLinkBranches: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BookingLinkBranchesDto'];
+        };
+      };
+      /** @description Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED: missing appointment.create, customer.view or chat.send. The user lacks the functional permission appointment.create at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Conversation or customer outside scope, or no choosable branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -17203,7 +17538,7 @@ export interface operations {
         assigneeUserId?: string;
         stage?: 'consulting' | 'booked' | 'in_treatment' | 'dormant';
         tier?: 'new' | 'loyal' | 'vip';
-        source?: 'zalo' | 'manual' | 'booking' | 'import';
+        source?: 'zalo' | 'manual' | 'booking' | 'import' | 'zalo_sync';
         tagId?: string[];
         q?: string;
       };
@@ -30103,7 +30438,7 @@ export interface operations {
   getResponseTimeReport: {
     parameters: {
       query?: {
-        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        /** @description Comma-separated branch ids (or repeated); narrows to the accounts listed for these branches, only within the scope. */
         branchIds?: string;
         to?: string;
         from?: string;
@@ -30321,7 +30656,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description The body is otherwise valid but grants an owner-only permission, or chat.send wider than chat.view (INVALID_GRANT). */
+      /** @description The body is otherwise valid but grants a system-only permission, or chat.send wider than chat.view (INVALID_GRANT). */
       422: {
         headers: {
           [name: string]: unknown;
@@ -30579,7 +30914,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Owner-only permission in grants, or chat.send wider than chat.view (INVALID_GRANT). */
+      /** @description System-only permission in grants, or chat.send wider than chat.view (INVALID_GRANT). */
       422: {
         headers: {
           [name: string]: unknown;

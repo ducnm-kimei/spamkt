@@ -15,7 +15,6 @@ describe('customer export contracts (S7-15a)', () => {
     expect(CUSTOMER_EXPORT_FIELDS).toEqual([
       'name',
       'phone',
-      'primary_branch',
       'tags',
       'tier',
       'stage',

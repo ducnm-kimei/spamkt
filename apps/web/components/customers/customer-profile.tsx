@@ -110,7 +110,7 @@ export function CustomerProfile({ id }: Readonly<{ id: string }>) {
         ) : tab === 'conversations' ? (
           <ConversationsTab conversations={profile.conversations} />
         ) : tab === 'consent' ? (
-          <ConsentTab customerId={profile.id} primaryBranchId={profile.primaryBranch.id} />
+          <ConsentTab customerId={profile.id} />
         ) : tab === 'clinical' ? (
           <ClinicalTab customerId={profile.id} />
         ) : null}

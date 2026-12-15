@@ -5,10 +5,10 @@
 # Claims live in the MAIN checkout (.cook2/claims/<task>/, git-ignored) so every worktree sees the same set.
 #
 #   scripts/cook2-lanes.sh slots                      # "<live> <max> <free>" task runners of this repo, leader excluded
-#   scripts/cook2-lanes.sh status [--line]            # owner report: lanes running, each with task, step, Remote Control
+#   scripts/cook2-lanes.sh status [--line]            # owner report: lanes running, each with task, step, session name
 #   scripts/cook2-lanes.sh list                       # task  owner  status  alive  result
 #   scripts/cook2-lanes.sh claim <task> <owner>       # atomic; exit 1 if a live runner holds it, 4 if the task is done
-#   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|blocked|stopped
+#   scripts/cook2-lanes.sh result <task> <status> [text]   # a lane reports: done|needs_owner|needs_fix|blocked|stopped
 #   scripts/cook2-lanes.sh release <task>             # leader, after recording the result in the tasks table
 #   scripts/cook2-lanes.sh spawn <task> <sprint> [auto|owner]   # claim + start `make workflow-stable-bg T=<task>` as a lane
 #   scripts/cook2-lanes.sh wait [seconds]             # block until a lane changes or the time passes ("changed"/"timeout")
@@ -35,7 +35,7 @@ MAX=${COOK2_MAX_PARALLEL:-3}
 mkdir -p "$CL" "$MAIN/.cook2/lanes"
 
 runner_alive() { [ -n "$(cook2_runner_pid "$1")" ]; }
-# A runner whose only job left is its task gate (all PRs merged) is queued behind the ONE machine-wide heavy lock and
+# A runner whose only job left is its task gate (all PRs merged) is queued behind the repo's CI lock / the medium queue and
 # does no work: it holds no slot, or three queued gates would stop every new task from starting.
 gate_waiting() { pgrep -f "workflow-stable/task-gate\.sh $1( |\$)" >/dev/null 2>&1; }
 live_runners() {
@@ -78,7 +78,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     else
       echo "Đang chạy song song: $n/$MAX luồng task + $leaders luồng chính (luồng chính không giữ chỗ)$([ "$waiting" -gt 0 ] && echo " (+$waiting chờ cổng task, không giữ chỗ)")"
       for r in ${rows[@]+"${rows[@]}"}; do IFS='|' read -r tg kind task phase step rc <<<"$r"
-        printf '  - %-8s %-11s task %-7s phase %-8s bước %-14s Remote Control: %s\n' "$tg" "$kind" "$task" "$phase" "$step" "$rc"; done
+        printf '  - %-8s %-11s task %-7s phase %-8s bước %-14s phiên: %s\n' "$tg" "$kind" "$task" "$phase" "$step" "$rc"; done
       w=$(find "$CL" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
       [ "$w" -gt 0 ] && echo "  claim: $(ls "$CL" | tr '\n' ' ')"
     fi ;;
@@ -105,7 +105,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     echo "$o" > "$CL/$t/owner"; date -u +%FT%TZ > "$CL/$t/since" ;;
   result)
     t=${1:?task}; s=${2:?status}; shift 2
-    case "$s" in done|needs_owner|blocked|stopped|planned) ;; *) echo "status must be done|needs_owner|blocked|stopped|planned" >&2; exit 2 ;; esac
+    case "$s" in done|needs_owner|needs_fix|blocked|stopped|planned) ;; *) echo "status must be done|needs_owner|needs_fix|blocked|stopped|planned" >&2; exit 2 ;; esac
     [ -d "$CL/$t" ] || { echo "no claim for $t" >&2; exit 1; }
     echo "$s" > "$CL/$t/status"; printf '%s\n' "$*" > "$CL/$t/result" ;;
   planned)
@@ -129,7 +129,7 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     # a sprint leader makes its worktree and runs the checks first: give it up to 3 minutes. The marker is NOT removed on a slow start
     # (a leader that started late without it would code during the previous sprint's gate); `unprep <sprint>` cancels by hand.
     for _i in $(seq 1 "${COOK2_PREP_WAIT_POLLS:-36}"); do runner_alive "$sp" && break; sleep 5; done
-    if runner_alive "$sp"; then echo "preparing $sp (leader in PREP mode, merge $m; log: $log, Remote Control: cook2-$sp)"
+    if runner_alive "$sp"; then echo "preparing $sp (leader in PREP mode, merge $m; log: $log, phiên: cook2-$sp)"
     else echo "leader $sp is not up after 3 minutes (marker kept: it may still be starting); see $log; cancel with: cook2-lanes.sh unprep $sp" >&2; tail -5 "$log" >&2; exit 1; fi ;;
   release)
     t=${1:?task}; cook2_is_task "$t" || { echo "release takes one task id (S6-03)" >&2; exit 2; }
@@ -140,21 +140,50 @@ print("%s %s %s" % (d.get("task") or "-", d.get("phase") or "-", d.get("step") o
     cook2_is_sprint "$sp" || { echo "spawn: sprint must look like S6" >&2; exit 2; }
     case "$m" in auto|owner) ;; *) echo "spawn: merge mode must be auto or owner" >&2; exit 2 ;; esac
     if finished "$t"; then echo "$t is done (green task gate mark or done row on origin): not spawning" >&2; exit 4; fi
+    # the leader is held while another sprint's gate runs (sprint-gate-run.sh): no new lane until it is released
+    hold="$(cook2_wt "$sp")/.cook2/$sp/runner/hold"   # holds the gate's pid; a dead gate does not hold anything
+    if [ -e "$hold" ] && [ -z "${COOK2_GATE_RESUME:-}" ] && kill -0 "$(cat "$hold" 2>/dev/null)" 2>/dev/null; then echo "leader $sp is held (another sprint gate runs): not spawning $t now" >&2; exit 1; fi
     read -r live max free <<<"$("$0" slots)"
     [ "$free" -gt 0 ] || { echo "no free slot ($live/$max runners live):" >&2; COOK2_SLOTS_LIST=1 "$0" slots >/dev/null; exit 1; }
-    "$0" claim "$t" "$t" || exit 1
+    # A spawn can take minutes (worktree, .env, images) before the runner takes its lock. Mark it BEFORE the claim, so `reap` (run by
+    # every runner and by the leader) never sees a claimed lane without the mark and closes a lane that is still being built (S15-10
+    # was closed twice that way, 10/12/2026). reap ignores a mark older than COOK2_SPAWN_MARK_MIN (10) minutes, so a spawn that
+    # crashed or gave up cannot shield a dead lane for ever; the mark is removed when the claim fails and when the spawn succeeds.
+    # A runner of this task left in a removed worktree (cwd "... (deleted)") keeps running and confuses every count: stop it first
+    # (it leaves without touching the new lane: cook2-runner.sh wt_orphaned). Linux /proc only; elsewhere nothing to do.
+    wt_t=$(cook2_wt "$t")
+    for p in $(pgrep -f "cook2-runner\.sh $t( |\$)" 2>/dev/null); do
+      c=$(readlink "/proc/$p/cwd" 2>/dev/null) || continue
+      case "$c" in "$wt_t (deleted)"|"$wt_t/"*" (deleted)") ;; *) continue ;; esac
+      pp=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+      kill -TERM "$p" 2>/dev/null && echo "stopped orphan runner $p of $t (its worktree was removed)" >&2
+      case "$(ps -o command= -p "$pp" 2>/dev/null)" in *systemd-inhibit*|*caffeinate*) kill -TERM "$pp" 2>/dev/null ;; esac
+    done
+    mark="$MAIN/.cook2/lanes/$t.spawning"; date +%s > "$mark"
+    "$0" claim "$t" "$t" || { rm -f "$mark"; exit 1; }
     rm -f "$MAIN/.cook2/lanes/$t.reap-kept"
     log="$MAIN/.cook2/lanes/$t.log"
     # a lane writes its code with the leader's implementer (claude or opencode) and, for opencode, its model
+    # always explicit (claude when the leader has no file): a lane restored from an archive keeps its OLD implementer file, and an
+    # empty value let that file win over the leader's current choice (S15-03 came back on OpenCode after `make wf T=S15`, 11/12/2026)
     lw=$(cook2_wt "$sp"); impl=$(cat "$lw/.cook2/$sp/implementer" 2>/dev/null); ocm=$(sed -n 1p "$lw/.cook2/$sp/oc-model" 2>/dev/null); ocp=$(sed -n 2p "$lw/.cook2/$sp/oc-model" 2>/dev/null)
-    orch=$(cat "$lw/.cook2/$sp/orchestrator" 2>/dev/null); fbu="" fbp=""; [ -f "$lw/.cook2/$sp/fallback" ] && read -r fbu fbp < "$lw/.cook2/$sp/fallback"
-    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
+    impl=${impl:-claude}
+    orch=$(cat "$lw/.cook2/$sp/orchestrator" 2>/dev/null); orch=${orch:-claude}; fbu="" fbp=""; [ -f "$lw/.cook2/$sp/fallback" ] && read -r fbu fbp < "$lw/.cook2/$sp/fallback"
+    # a wfcoc leader's lanes are wfcoc too (the marker lives in the leader's worktree, not the lane's): pass it, else a lane
+    # would start as plain full OpenCode and skip scripts/wfcoc/.
+    wflow=$(cat "$lw/.cook2/$sp/flow" 2>/dev/null); case "$wflow" in wfcoc) wenv="WFC_FLOW=1" ;; *) wenv="" ;; esac
+    jparent=""; jrun=""
+    if [ -f "$lw/.cook2/$sp/jev/state.json" ]; then
+      IFS=$'\t' read -r jparent jrun < <(python3 "$HERE/wfcoc/jev-runner.py" --root "$lw" --target "$sp" --spawn-context "$t")
+    fi
+    ( cd "$MAIN" && env COOK2_LANE_OF="$sp" ${jparent:+WFC_JEV_PARENT_STATE="$jparent"} ${jrun:+WFC_JEV_SPAWN_RUN="$jrun"} ${wenv:+WFC_FLOW=1} ${impl:+COOK2_IMPLEMENTER="$impl"} ${ocm:+COOK2_OC_MODEL="$ocm"} ${ocp:+COOK2_OC_PROVIDER="$ocp"} ${orch:+COOK2_ORCH="$orch"} ${fbu:+COOK2_FALLBACK_UNTIL="$fbu"} ${fbp:+COOK2_FALLBACK_PREV="$fbp"} make --no-print-directory workflow-stable-bg T="$t" MERGE="$m" </dev/null >>"$log" 2>&1 )
     for _ in 1 2 3 4 5 6; do sleep 5; runner_alive "$t" && break; done
     if runner_alive "$t" || pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1; then
-      echo "spawned lane $t (log: $log, Remote Control: cook2-$t)"
+      rm -f "$mark"
+      echo "spawned lane $t (log: $log, phiên: cook2-$t)"
     else
       echo "lane $t did not start; see $log and .cook2/make-cook2-$t.out" >&2; tail -5 "$MAIN/.cook2/make-cook2-$t.out" >&2 2>/dev/null
-      "$0" release "$t"; exit 1
+      rm -f "$mark"; "$0" release "$t"; exit 1
     fi ;;
   wait)
     max_s=${1:-540}; [[ "$max_s" =~ ^[0-9]+$ ]] || max_s=540
@@ -195,9 +224,16 @@ print(int(max(ts)) if ts else 0)')
       [ -d "$w" ] || continue
       t=$(cook2_target_of "$w"); cook2_is_task "$t" || continue
       [ -f "$w/.cook2/$t/lane-of" ] || continue
+      if [ -f "$w/.cook2/$t/jev/state.json" ]; then
+        python3 "$HERE/wfcoc/jev-runner.py" --root "$w" --target "$t" --probe >/dev/null 2>&1; jrc=$?
+        # Controller wait/paused/ambiguous jobs are not dead stopped lanes.
+        [ "$jrc" = 0 ] || continue
+      fi
       runner_alive "$t" && continue
       pgrep -f "cook2-runner\.sh $t( |\$)" >/dev/null 2>&1 && continue   # queued for a slot, lock not taken yet
       find "$w/.git" -maxdepth 0 -mmin -15 2>/dev/null | grep -q . && continue
+      # a spawn of this lane is in progress (its runner has not taken the lock yet)
+      find "$MAIN/.cook2/lanes/$t.spawning" -maxdepth 0 -mmin "-${COOK2_SPAWN_MARK_MIN:-10}" 2>/dev/null | grep -q . && continue
       # anything but a Claude session working there (a finished or blocked lane session is what we are here to stop)
       for p in /proc/[0-9]*; do
         case "$(readlink "$p/cwd" 2>/dev/null)" in "$w"|"$w"/*)

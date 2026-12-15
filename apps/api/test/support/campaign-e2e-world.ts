@@ -106,6 +106,25 @@ class Delayed extends Error {
   }
 }
 
+/** A reachable 1-1 thread on the given account, with contact older than campaign safety windows. */
+export async function linkCustomerToCampaignAccount(
+  tenantId: string,
+  customerIds: string | readonly string[],
+  channelAccountId: string,
+): Promise<void> {
+  const ids = typeof customerIds === 'string' ? [customerIds] : [...customerIds];
+  await withTenant(tenantId, (tx) =>
+    tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
+        customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at)
+      SELECT link.id, a.tenant_id, a.branch_id, a.id, link.customer, 'user',
+        'thread-' || link.customer::text, 'done', now() - interval '3 days',
+        now() - interval '3 days', now() - interval '3 days'
+      FROM channel_accounts a CROSS JOIN unnest(${sql.param(ids)}::uuid[],
+        ${sql.param(ids.map(() => uuidv7()))}::uuid[]) AS link(customer, id)
+      WHERE a.id = ${channelAccountId}::uuid`),
+  );
+}
+
 export async function buildCampaignE2eWorld() {
   // Reopen before seeding: the previous world's app.close() closes the shared pool.
   openDatabase();
@@ -214,8 +233,8 @@ export async function buildCampaignE2eWorld() {
               : `thr-${uuidv7()}`;
         const channel = kind === 'otherAccount' ? accountQ3 : account;
         const branch = kind === 'otherAccount' ? branchQ3 : branchQ1;
-        await tx.execute(sql`INSERT INTO customers (id, tenant_id, primary_branch_id, source, full_name)
-          VALUES (${id}, ${tenant}, ${branchQ1}, 'manual', ${`Khách ${kind} ${i}`})`);
+        await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, provisional)
+          VALUES (${id}, ${tenant}, 'manual', ${`Khách ${kind} ${i}`}, false)`);
         if (conversation !== null) {
           await tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
               customer_id, thread_type, thread_id, status, status_at, last_message_at, last_inbound_at)
