@@ -139,6 +139,7 @@ nr=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2
   bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); nrrc=$?
 check "model unavailable on openai: falls back to xingchi" '[ "$nrrc" = 0 ] && grep -q "unavailable (no-route)" <<<"$nr" && grep -q "^provider: xingchi" <<<"$nr"'
 check "xingchi reads its API key from the key variable, never as a value" 'grep -qF "\"apiKey\":\"{env:OC_TEST_KEY}\"" <<<"$nr" && ! grep -q k-noroute-test-key <<<"$nr"'
+check "2.x pins the title agent to the selected provider/model so it cannot bypass the proxy" 'grep -qF "\"agents\":{\"title\":{\"model\":{\"providerID\":\"xingchi\",\"model\":\"m\"}}}" <<<"$nr"'
 # The xingchi key is never sent to another provider (review of PR #1602): opencode-go without a key of its own is refused.
 xk=$(PATH="$T/bin5:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold" COOK2_OC_MODEL=m COOK2_OC_PROVIDER=opencode-go THIRDPARTY_API_KEY=k-xingchi-key \
   bash "$HERE/opencode.sh" exec --sandbox workspace-write "go" 2>&1); xkrc=$?

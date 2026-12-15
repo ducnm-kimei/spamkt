@@ -11,7 +11,7 @@ cd "$T" || exit 1; mkdir -p .cook2/S9 runner
 cat > fake-opencode <<'F'
 #!/usr/bin/env bash
 if [ "${1:-}" = session ]; then echo "$*" >> "$FAKE_DEL"; exit 0; fi
-[ "${1:-}" = --version ] && { echo 1.19.6; exit 0; }
+[ "${1:-}" = --version ] && { echo "${FAKE_VERSION:-1.19.6}"; exit 0; }
 echo "$*" > "$FAKE_ARGS"; echo "key=${THIRDPARTY_API_KEY:-} model=${COOK2_OC_MODEL:-} full=${COOK2_FULL_OC:-} impl=${COOK2_IMPLEMENTER:-}" >> "$FAKE_ARGS"
 printf '%s\n' "${OPENCODE_CONFIG_CONTENT:-}" > "$FAKE_CFG"
 echo '{"type":"text","sessionID":"ses_testsession1","part":{"text":"working"}}'
@@ -32,6 +32,8 @@ sleep 3
 check "a finished run is idle/done and its session id is read from the events" '[ "$(oc_field "$SHORT" status)" = idle ] && [ "$(oc_field "$SHORT" state)" = done ] && [ "$(oc_field "$SHORT" sessionId)" = ses_testsession1 ]'
 check "the last assistant text ends with the COOK_RESULT line" 'oc_dump "$SHORT" | grep -q "^COOK_RESULT: stopped$"'
 check "the orchestrator model of models.json, the key and the full-OpenCode marker reach the run (no model or implementer env, --pure); the prompt is the last argument" 'grep -q -- "-m opencode-go/deepseek-v4.1-flash" "$T/args" && grep -q "PROMPT-TEXT" "$T/args" && grep -q "key=k-test model= full=1 impl=\$" "$T/args" && grep -q -- "--pure" "$T/args"'
+FAKE_VERSION=2.5.1 oc_start "PROMPT-V2"; sleep 1
+check "OpenCode 2.x runs with --standalone and without the 1.x flags --pure and --dir" 'grep -q -- "--standalone" "$T/args" && ! grep -q -- "--pure" "$T/args" && ! grep -q -- "--dir" "$T/args"'
 check "the leader-session route registry resolves the same default model oc_start runs" '[ "$(oc_orch_route)" = "opencode-go deepseek-v4.1-flash" ]'
 check "the orchestrator config denies merge and force push; ws-reviewer and ws-planner are on the opus tier, ws-reviewer-fast on the sonnet tier" \
   'python3 -c "
@@ -91,6 +93,12 @@ child=$(pgrep -P "$(cat "$DIR/oc/$s3.pid")" | head -1)
 cook2_oc_stop "$T" S9 >/dev/null; sleep 1
 check "cook2_oc_stop ends that session's whole group and leaves the others alone" '[ "$(oc_field "$s3" status)" = idle ] && { [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null; } && [ "$(oc_field "$s4" status)" = busy ] && kill -0 "$stray"'
 oc_close "$s4"; kill "$stray" 2>/dev/null
+FAKE_VERSION=2.5.1 FAKE_SLEEP=60 oc_start "long-v2"; s5=$SHORT; sleep 1.1
+cp "$DIR/oc/$s5.pid" "$P/"
+check "cook2_oc_live finds an OpenCode 2.x session by its title and worktree" '[ "$(cook2_oc_live "$T" S9)" = "$(cat "$DIR/oc/$s5.pid")" ]'
+cook2_oc_stop "$T" S9 >/dev/null; sleep 1
+rm -f "$P/$s5.pid"
+check "cook2_oc_stop ends the OpenCode 2.x session's group" '[ "$(oc_field "$s5" status)" = idle ]'
 
 # finished sessions leave OpenCode's store (owner 05/12/2026)
 : > "$T/deleted"

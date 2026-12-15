@@ -143,11 +143,8 @@ eff = pick.get("effort"); bud = pick.get("max_budget_usd"); tmo = pick.get("time
 print(eff if eff else "-", bud if bud is not None else "-", tmo if tmo else "-")' "$1" "$2"
 }
 
-oc_auth_key() { # $1 provider -> its API key from the owner's OpenCode login (type "api" only), empty otherwise
-  "$PY" -I -c 'import json,sys
-try: e = json.load(open(sys.argv[1])).get(sys.argv[2]) or {}
-except (OSError, ValueError): e = {}
-print(e.get("key") or "" if e.get("type") == "api" else "")' "${WFC_OC_AUTH:-$HOME/.local/share/opencode/auth.json}" "$1"
+oc_auth_key() { # $1 provider -> its API key from the owner's OpenCode login (auth.json or OpenCode 2 store), empty otherwise
+  "$PY" -I "$HERE/../workflow-stable/oc-credential.py" key "$1" "${WFC_OC_AUTH:-$HOME/.local/share/opencode/auth.json}" 2>/dev/null
 }
 
 RUN_START=0

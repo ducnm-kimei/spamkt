@@ -65,7 +65,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        if self.path != '/' + self.server.secret + '/chat/completions':
+        base = '/' + self.server.secret
+        suffix = self.path[len(base):] if self.path.startswith(base) else ''
+        if suffix not in ('/chat/completions', '/responses'):
             return self.reject(404, 'unsupported Go request path')
         lease = None
         actual = None
@@ -75,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 16_000_000:
                 return self.reject(400, 'invalid Go request size')
             data = json.loads(self.rfile.read(size))
-            if data.get('stream') is True:
+            if suffix == '/chat/completions' and data.get('stream') is True:
                 data.setdefault('stream_options', {})['include_usage'] = True
             body = json.dumps(data).encode()
             model = upstream.model(data['model'])
@@ -86,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
                        'User-Agent': self.headers.get('User-Agent', 'spamkt-workflow/go-reserve')}
             session = self.headers.get('x-opencode-session')
             if session: headers['x-opencode-session'] = session
-            request = Request(API + '/openai/v1/chat/completions', data=body, headers=headers, method='POST')
+            request = Request(API + '/openai/v1' + suffix, data=body, headers=headers, method='POST')
             try:
                 response = urlopen(request, timeout=300)
             except HTTPError as error:
@@ -99,8 +101,15 @@ class Handler(BaseHTTPRequestHandler):
                 for line in response:
                     try:
                         event = json.loads(line[5:].strip() if streamed and line.startswith(b'data:') else line)
-                        usage = event.get('usage', {}) if isinstance(event, dict) else {}
-                        cost = usage.get('opencode', {}).get('list_cost')
+                        if isinstance(event, dict):
+                            usage = event.get('usage')
+                            if not isinstance(usage, dict):
+                                response_obj = event.get('response')
+                                usage = response_obj.get('usage') if isinstance(response_obj, dict) and isinstance(response_obj.get('usage'), dict) else {}
+                            meta = usage.get('opencode') if isinstance(usage, dict) else None
+                            cost = meta.get('list_cost') if isinstance(meta, dict) else None
+                        else:
+                            cost = None
                         if type(cost) in (int, float) and cost >= 0:
                             actual = cost / monthly * 200
                     except (ValueError, AttributeError, TypeError):
