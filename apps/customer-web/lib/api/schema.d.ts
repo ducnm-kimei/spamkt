@@ -1322,6 +1322,10 @@ export interface components {
       version: number;
     };
     ConfirmAppointmentDto: {
+      /** @enum {boolean} */
+      overrideOverlap?: true;
+      /** @enum {string} */
+      overrideReasonCode?: 'customer_request' | 'parallel_service' | 'staff_arrangement' | 'other';
       /** Format: uuid */
       performerUserId?: string;
       /** Format: uuid */
@@ -1551,6 +1555,10 @@ export interface components {
       /** Format: uuid */
       customerId: string;
       internalNote?: string | null;
+      /** @enum {boolean} */
+      overrideOverlap?: true;
+      /** @enum {string} */
+      overrideReasonCode?: 'customer_request' | 'parallel_service' | 'staff_arrangement' | 'other';
       /** Format: uuid */
       performerUserId?: string;
       /** Format: uuid */
@@ -4075,6 +4083,10 @@ export interface components {
     };
     UpdateAppointmentDto: {
       internalNote?: string | null;
+      /** @enum {boolean} */
+      overrideOverlap?: true;
+      /** @enum {string} */
+      overrideReasonCode?: 'customer_request' | 'parallel_service' | 'staff_arrangement' | 'other';
       /** Format: uuid */
       performerUserId?: string;
       /** Format: uuid */

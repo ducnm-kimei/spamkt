@@ -298,6 +298,7 @@
     "truncated": "Tuần này có hơn 500 lịch, chỉ hiển thị một phần, hãy chọn xem theo ngày",
     "overdue": "Quá giờ hẹn",
     "notNotified": "Chưa báo khách",
+    "overlapBadge": "Đặt trùng",
     "tabs": {
       "label": "Chế độ xem lịch hẹn",
       "day": "Theo ngày",
@@ -363,6 +364,21 @@
       "date": "Ngày",
       "time": "Giờ hẹn",
       "busyTime": "{time}, đã kín",
+      "overlap": {
+        "hint": "Giờ đã kín vẫn chọn được; sẽ hỏi xác nhận trước khi lưu.",
+        "busyTime": "{time}, đã kín, có thể đặt trùng",
+        "dialogTitle": "Đặt trùng lịch?",
+        "body": "Giờ {time} đã có lịch khác của KTV hoặc phòng này.",
+        "reasonLabel": "Lý do đặt trùng",
+        "reasonPlaceholder": "Chọn lý do",
+        "confirm": "Vẫn đặt",
+        "reasons": {
+          "customer_request": "Khách yêu cầu",
+          "parallel_service": "Làm song song hai dịch vụ",
+          "staff_arrangement": "Nhân viên sắp xếp",
+          "other": "Lý do khác"
+        }
+      },
       "confirmNow": "Xác nhận luôn",
       "save": "Lưu lịch hẹn",
       "sendPending": "Gửi chờ duyệt",
@@ -1775,6 +1791,15 @@
           "containsPhone": "Mẫu không được chứa số điện thoại.",
           "renderedTooLong": "Nội dung sau khi điền biến quá dài."
         }
+      },
+      "overlap": {
+        "title": "Đặt trùng lịch",
+        "switch": "Cho phép nhân viên đặt trùng lịch",
+        "publicHint": "Khách đặt qua link công khai luôn bị chống trùng.",
+        "warning": "Khi bật, nhân viên có thể đặt chồng lên lịch khác của cùng KTV hoặc phòng sau khi xác nhận; mỗi lần đều có nhật ký.",
+        "confirmTitle": "Bật đặt trùng lịch?",
+        "confirm": "Bật",
+        "loading": "Đang tải cài đặt đặt trùng lịch"
       },
       "public": {
         "title": "Cho khách đặt lịch trực tuyến",

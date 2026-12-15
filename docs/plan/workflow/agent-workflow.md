@@ -77,6 +77,14 @@ PR chờ chủ dự án (`needs-owner`) không chặn vòng lặp. PR kế tiế
 - **PR cha bị đóng không merge:** đóng cả các PR con, task về `todo`, gửi thông báo.
 - Thông báo cho PR con nêu rõ `xếp chồng trên #<cha>`, để chủ dự án duyệt theo thứ tự cha → con.
 
+## 2c. File sinh từ OpenAPI không được hoàn nguyên
+
+- **Đổi OpenAPI thì mang cả client:** bất kỳ PR nào đổi `apps/api/openapi.json` (hoặc nguồn sinh ra nó) **phải** mang cả hai client sinh lại `apps/web/lib/api/schema.d.ts` và `apps/customer-web/lib/api/schema.d.ts` (khớp `GENERATED_API` trong `Makefile`).
+- **Cấm hoàn nguyên file sinh:** không `git checkout -- <file>`, `git restore`, hay xóa tay file nào trong `GENERATED_API` để "giữ phạm vi"; file sinh tự động không tính vào giới hạn §2a.
+- **Sau mọi thao tác sửa cây làm việc sau `verify.sh`** (hoàn nguyên, rebase, resolve xung đột): chạy lại `make gen` rồi `git status --porcelain` phải rỗng trước khi `ship.sh`; nếu `git diff origin/dev...HEAD --name-only` có `apps/api/openapi.json` thì phải có cả hai `schema.d.ts`.
+- **Nguyên nhân gốc S18-13:** cả hai PR #1913 (S18-02a, a015d0fe) và #1917 (S18-02b, 22a710c7) đều commit thay đổi `apps/api/openapi.json` mà thiếu `apps/customer-web/lib/api/schema.d.ts` sinh lại, vì điều phối viên chạy `git checkout -- apps/customer-web/lib/api/schema.d.ts` sau `verify.sh` để "giữ phạm vi". Drift đầu tiên được sửa trên `dev` bằng #1918 và #1921; drift của #1917 được sửa trong PR này bằng cách commit `schema.d.ts` đã sinh lại (12 dòng thêm: `overrideOverlap`/`overrideReasonCode` trên DTO confirm/create/update appointment). Cổng task S18-10 đỏ ở `make gen-check` vì client lệch, nên §2c ghi luật này để không tái diễn.
+- **Chưa có cổng tự động:** hiện chưa có bước tự động sau verify kiểm hai client; đề xuất chủ dự án thêm cổng đó (không làm trong phase này).
+
 ## 3. Gọi Codex
 
 ```bash
