@@ -1,12 +1,12 @@
 // S7-06e; CLAUDE.md invariants 1, 2, 6, 7. Bulk reads inside the caller's withTenant only.
-import { buildSegmentWhere, DAY_MS, type SegmentFilterV1 } from '@spamkt/shared';
+import { buildSegmentWhere, DAY_MS, type SegmentFilter } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { COUNTS_AS_SENT } from './campaign-feed.repository.js';
 import { whereFragment } from './segment-preview.repository.js';
 
 /** Account reach is independent of the customer's primary branch and customer.view scope. */
-export async function candidateCustomerIds(tx: Tx, filter: SegmentFilterV1, accountId: string) {
+export async function candidateCustomerIds(tx: Tx, filter: SegmentFilter, accountId: string) {
   // Keep both RLS-filtered scans independent: INTERSECT deduplicates account threads without
   // leaving a join that can choose repeated scans before bulk-insert statistics catch up.
   const { rows } = await tx.execute<{ id: string }>(sql`
@@ -28,7 +28,7 @@ export async function candidateCustomerIds(tx: Tx, filter: SegmentFilterV1, acco
  * customer.view). The segment fragment needs the `c` alias and the audience the bare `customers`
  * table, so the audience is probed through its own unaliased scan of the same row.
  */
-const candidatesOn = (filter: SegmentFilterV1, accountIds: readonly string[], audience: SQL) => sql`
+const candidatesOn = (filter: SegmentFilter, accountIds: readonly string[], audience: SQL) => sql`
     SELECT c.id FROM customers c
     WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
       AND ${whereFragment(buildSegmentWhere(filter))}
@@ -42,7 +42,7 @@ const candidatesOn = (filter: SegmentFilterV1, accountIds: readonly string[], au
 
 export async function candidateCustomerIdsOn(
   tx: Tx,
-  filter: SegmentFilterV1,
+  filter: SegmentFilter,
   accountIds: readonly string[],
   audience: SQL,
 ): Promise<string[]> {
@@ -56,7 +56,7 @@ export async function candidateCustomerIdsOn(
 /** The number of candidateCustomerIdsOn rows, without shipping the ids. */
 export async function countCandidatesOn(
   tx: Tx,
-  filter: SegmentFilterV1,
+  filter: SegmentFilter,
   accountIds: readonly string[],
   audience: SQL,
 ): Promise<number> {

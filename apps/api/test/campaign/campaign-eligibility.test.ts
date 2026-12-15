@@ -125,12 +125,12 @@ async function account(branch: string, t = tenant, removed = false) {
   );
   return id;
 }
-async function segment(filter: object, branch: string | null = A, t = tenant) {
+async function segment(filter: object, branch: string | null = A, t = tenant, version = 1) {
   const id = uuid();
   await withTenant(t, (tx) =>
     tx.execute(sql`INSERT INTO segments
     (id, tenant_id, branch_id, name, filter, filter_version, created_by)
-    VALUES (${id}, ${t}, ${branch}::uuid, ${`Eligibility ${id}`}, ${JSON.stringify(filter)}::jsonb, 1,
+    VALUES (${id}, ${t}, ${branch}::uuid, ${`Eligibility ${id}`}, ${JSON.stringify(filter)}::jsonb, ${version},
       ${t === foreignTenant ? actors.foreign.userId : actors.owner.userId})`),
   );
   return id;
@@ -1237,4 +1237,40 @@ describe('continuous eligibility: bounded bulk reads', () => {
       });
     }
   }, 60_000);
+});
+
+// S18-06b: a v2 segment (include/exclude lists) is parsed with its stored version; the include
+// branch keeps the zalo_sync guard and never widens the creator's customer.view audience.
+describe('S18-06b: segment filter v2 in the eligibility preview', () => {
+  async function v2World() {
+    const w = await world();
+    const other = await world();
+    const a = await customer(w);
+    const b = await customer(w);
+    const x = await customer(other);
+    const z = await customer(w, { source: 'zalo_sync' });
+    const id = await segment(
+      { ...w.filter, includeCustomerIds: [x, z], excludeCustomerIds: [b] },
+      A,
+      tenant,
+      2,
+    );
+    return { a, b, x, z, id };
+  }
+  it('counts conditions plus included ids minus excluded ids, without zalo_sync', async () => {
+    const v = await v2World();
+    const p = await preview('owner', entry(v.id));
+    expect([p.total, p.afterExclusions]).toEqual([2, 2]);
+    expect(sampleIds(p)).toEqual([v.a, v.x].sort());
+  });
+  it('still limits included ids to the creator audience', async () => {
+    const v = await v2World();
+    await withTenant(tenant, (tx) =>
+      tx.execute(sql`INSERT INTO customer_assignees
+      (tenant_id, customer_id, user_id, kind) VALUES (${tenant}, ${v.a}, ${actors.assigned.userId}, 'sale')`),
+    );
+    const p = await preview('assigned', entry(v.id));
+    expect([p.total, p.afterExclusions]).toEqual([1, 1]);
+    expect(sampleIds(p)).toEqual([v.a]);
+  });
 });

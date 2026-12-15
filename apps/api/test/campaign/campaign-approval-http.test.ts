@@ -87,6 +87,40 @@ describe('approve with approval required', () => {
     expect((await history(id)).at(-1)).toEqual({ to_status: 'scheduled', reason_code: null });
   });
 
+  // S18-06b: a v2 segment is copied as is (version and both lists); later segment edits leave the
+  // approved snapshot alone.
+  it('snapshots a v2 segment with its lists and keeps it when the segment changes', async () => {
+    const seg = uuidv7();
+    const filter = {
+      createdFrom: '2011-03-11',
+      createdTo: '2011-03-11',
+      includeCustomerIds: [uuidv7()],
+      excludeCustomerIds: [uuidv7()],
+    };
+    await w.exec(
+      `INSERT INTO segments (id, tenant_id, branch_id, name, filter, filter_version, created_by)
+       VALUES ($1, current_setting('app.tenant_id')::uuid, $2, 'Bộ lọc v2', $3::jsonb, 2, $4)`,
+      [seg, w.A, JSON.stringify(filter), w.actors.owner.userId],
+    );
+    const id = await pending('ma', { segmentId: seg });
+    const c = await ok('owner', id, 'approve', v(2));
+    expect(c).toMatchObject({ status: 'scheduled', filterVersion: 2 });
+    expect(c.filterSnapshot).toEqual(filter);
+    const other = {
+      createdFrom: '2011-03-11',
+      createdTo: '2011-03-11',
+      includeCustomerIds: [uuidv7()],
+    };
+    await w.exec(`UPDATE segments SET filter = $2::jsonb WHERE id = $1`, [
+      seg,
+      JSON.stringify(other),
+    ]);
+    const [stored] = await w.rows<{ snapshot: unknown }>(
+      sql`SELECT filter_snapshot AS snapshot FROM campaigns WHERE id = ${id}::uuid`,
+    );
+    expect(stored?.snapshot).toEqual(filter);
+  });
+
   it('refuses self approval, a branch-scoped approver and the creator owner', async () => {
     const ma = await pending('ma');
     expect(await code('ma', ma, 'approve', v(2))).toBe('403 CAMPAIGN_SELF_APPROVAL');

@@ -1,5 +1,5 @@
 // S6-08a/b/d; migration campaigns grants. All calls run in the service's withTenant transaction (RLS).
-import type { CampaignDto, CampaignSettings, SegmentFilterV1 } from '@spamkt/shared';
+import type { CampaignDto, CampaignSettings, SegmentFilter } from '@spamkt/shared';
 import { eq, type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { tenants } from '../../db/schema/index.js';
@@ -227,7 +227,7 @@ export async function segmentForCampaign(
  */
 export const countRecipientCandidates = (
   tx: Tx,
-  filter: SegmentFilterV1,
+  filter: SegmentFilter,
   accountIds: readonly string[],
   audience: SQL,
 ): Promise<number> => countCandidatesOn(tx, filter, accountIds, audience);

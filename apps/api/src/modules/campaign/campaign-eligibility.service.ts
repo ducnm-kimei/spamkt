@@ -40,7 +40,7 @@ export class CampaignEligibilityService {
         !(await selectableAccounts(tx, p, accountIds))
       )
         throw scopedNotFound();
-      let filter: shared.SegmentFilterV1 = {};
+      let filter: shared.SegmentFilter = {};
       if (b.segmentId !== undefined && b.segmentId !== null) {
         const segment = await findSegment(
           tx,

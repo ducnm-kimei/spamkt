@@ -2,7 +2,7 @@
 // job inside the caller's withTenant: the row, the plan/tenant gate and the recipient snapshot.
 // S6-10c (Q-53 (a), Q-19 (a)): tenantSuspended / accountDown, the durable stop checks of each feed
 // tick (channel_accounts read without a row lock, zalo-channel gotcha #456).
-import { CAMPAIGN_LIMITS, planHasCampaign, type SegmentFilterV1 } from '@spamkt/shared';
+import { CAMPAIGN_LIMITS, parseSegmentFilter, planHasCampaign } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
@@ -60,7 +60,13 @@ export async function accountDown(tx: Tx, accountId: string): Promise<boolean> {
  * and a revived row would loop on a decided message. Returns the rows written.
  */
 export async function snapshotRecipients(tx: Tx, row: CampaignRow): Promise<number> {
-  const ids = await matchingCustomerIds(tx, (row.filterSnapshot ?? {}) as SegmentFilterV1);
+  const parsed =
+    row.filterSnapshot === null
+      ? parseSegmentFilter(1, {})
+      : parseSegmentFilter(row.filterVersion ?? 0, row.filterSnapshot);
+  // Fixed text, no data: the throw rolls the dispatch transaction back (campaign stays scheduled).
+  if (!parsed.ok) throw new Error('campaign filter snapshot is not parseable');
+  const ids = await matchingCustomerIds(tx, parsed.filter);
   if (ids.length === 0) return 0;
   // Threaded customers first: approval caps only them at the limit, so the LIMIT may cut
   // surplus no_thread rows but never a customer who would receive the campaign.

@@ -12,7 +12,7 @@ import {
   planEnrollment,
   stepDueAt,
   utcMsToLocal,
-  type SegmentFilterV1,
+  type SegmentFilter,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -222,7 +222,7 @@ export async function birthdayCandidates(
 /** Pool reads and each appointment batch run in separate short tenant transactions. */
 export async function reactivationPool(
   tx: Tx,
-  input: { campaignId: string; accountId: string; filter: SegmentFilterV1 | null },
+  input: { campaignId: string; accountId: string; filter: SegmentFilter | null },
 ): Promise<string[]> {
   const ids = await candidateCustomerIds(tx, input.filter ?? {}, input.accountId);
   const { rows } = await tx.execute<{ customer: string }>(sql`SELECT customer_id::text AS customer

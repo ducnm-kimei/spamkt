@@ -1,6 +1,6 @@
 // S6-07b; CLAUDE.md invariants 1, 2, 7. Read-only counts for a segment preview inside the caller's
 // withTenant: a fixed number of statements however many customers match, no message content out.
-import { buildSegmentWhere, maskPhone, type SegmentFilterV1 } from '@spamkt/shared';
+import { buildSegmentWhere, maskPhone, type SegmentFilter } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../platform/db/index.js';
 import { nameOf } from '../chat/content-mask.js';
@@ -19,7 +19,7 @@ export function whereFragment(built: { sql: string; params: unknown[] }): SQL {
 }
 
 /** Q1: ids of the non-merged customers matching the filter. */
-export async function matchingCustomerIds(tx: Tx, filter: SegmentFilterV1): Promise<string[]> {
+export async function matchingCustomerIds(tx: Tx, filter: SegmentFilter): Promise<string[]> {
   const { rows } = await tx.execute<{ id: string }>(
     sql`SELECT c.id::text AS id FROM customers c WHERE ${whereFragment(buildSegmentWhere(filter, 1))}`,
   );
