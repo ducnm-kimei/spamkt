@@ -24,6 +24,11 @@
 //   synthetic numbers only) as `{ changed_profiles: { [uid]: { userId: uid, ...entry } } }`; no file
 //   or no entry: `{ changed_profiles: {} }` (a stranger Zalo does not show). A file with
 //   `"__fail": true` makes every call throw `fake_failure`.
+// • `findUser(digits)` (S11-01c) answers from `lookups.json`, keyed by the digits the adapter sends
+//   (country code, no `+`; synthetic numbers only): `{ uid, globalId? }` resolves a synthetic
+//   `UserBasic` as pinned by zca-js 2.2.0 (no globalId unless given), `{ "__code": n }` rejects an
+//   Error with that `code` (not a real provider meaning), `{ "__malformed": true }` resolves `{}`;
+//   no file or no entry rejects `SCRIPTED_LOOKUP_NOT_CONFIGURED`.
 import { EventEmitter } from 'node:events';
 import {
   appendFileSync,
@@ -204,6 +209,38 @@ export function smokeUserInfo(dir: string, uid: string): unknown {
   return { changed_profiles: { [uid]: { ...entry, userId: uid } } };
 }
 
+/** The fake `findUser` answer of `dir`/lookups.json for `digits` (see the header). */
+export function smokeFindUser(dir: string, digits: string): unknown {
+  let file: unknown;
+  try {
+    file = JSON.parse(readFileSync(join(dir, 'lookups.json'), 'utf8'));
+  } catch {
+    file = null; // no file (or unreadable): no lookup is scripted
+  }
+  const lookups =
+    typeof file === 'object' && file !== null ? (file as Record<string, unknown>) : {};
+  const entry = Object.hasOwn(lookups, digits) ? lookups[digits] : undefined;
+  if (typeof entry !== 'object' || entry === null)
+    throw new Error('SCRIPTED_LOOKUP_NOT_CONFIGURED');
+  const { uid, globalId, __code, __malformed } = entry as Record<string, unknown>;
+  if (__malformed === true) return {};
+  if (__code !== undefined)
+    throw Object.assign(new Error('SCRIPTED_LOOKUP_ERROR'), { code: __code });
+  return {
+    avatar: '',
+    cover: '',
+    status: '',
+    gender: 0,
+    dob: 0,
+    sdob: '',
+    ...(globalId !== undefined && { globalId }),
+    bizPkg: {},
+    uid,
+    zalo_name: 'Smoke Lookup',
+    display_name: 'Smoke Lookup',
+  };
+}
+
 /** The SDK factory for runChild's `sdk` override, over one account's control directory. */
 export function smokeSdk(dir: string, report: SmokeReport = () => undefined): ZcaSdkFactory {
   mkdirSync(dir, { recursive: true });
@@ -224,7 +261,7 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         return { message: { msgId } };
       },
       getUserInfo: async (uid) => smokeUserInfo(dir, uid),
-      findUser: () => Promise.reject(new Error('SCRIPTED_LOOKUP_NOT_CONFIGURED')),
+      findUser: async (digits) => smokeFindUser(dir, digits),
       getAllFriends: async (count = 200, page = 1) =>
         SMOKE_FRIENDS.slice((page - 1) * count, page * count),
       getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),
