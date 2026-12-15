@@ -91,7 +91,7 @@ function show({
 }
 
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
-const exactInput = () => screen.getByLabelText<HTMLInputElement>('Giờ cụ thể');
+const exactInput = () => screen.findByLabelText<HTMLInputElement>('Giờ cụ thể');
 const slotsGets = (calls: { path: string; request: Request }[]) =>
   calls.filter((call) => call.path.endsWith('/slots') && call.request.method === 'GET');
 
@@ -108,7 +108,7 @@ afterEach(() => {
 it('holds an exact typed time on a full minute and moves to confirmation', async () => {
   const calls = show();
   await chooseService();
-  fireEvent.change(exactInput(), { target: { value: '09:15' } });
+  fireEvent.change(await exactInput(), { target: { value: '09:15' } });
   fireEvent.click(button('Chọn giờ này'));
   expect(await screen.findByRole('timer')).toBeTruthy();
   expect(calls.find((call) => call.path.endsWith('/hold'))?.body).toEqual({
@@ -120,10 +120,10 @@ it('holds an exact typed time on a full minute and moves to confirmation', async
 it('sends the selected performer with an exact typed time', async () => {
   const calls = show();
   await chooseService();
-  fireEvent.change(screen.getByRole('combobox', { name: 'Chuyên viên' }), {
+  fireEvent.change(await screen.findByRole('combobox', { name: 'Chuyên viên' }), {
     target: { value: performerId },
   });
-  fireEvent.change(exactInput(), { target: { value: '09:20' } });
+  fireEvent.change(await exactInput(), { target: { value: '09:20' } });
   fireEvent.click(button('Chọn giờ này'));
   expect(await screen.findByRole('timer')).toBeTruthy();
   expect(calls.find((call) => call.path.endsWith('/hold'))?.body).toEqual({
@@ -138,8 +138,9 @@ it('keeps the step flow unchanged when exact start is not allowed', async () => 
     slots: () => json({ slots: [{ startsAt, endsAt }], ...stepMeta }),
   });
   await chooseService();
+  const slot = await screen.findByRole('button', { name: '14:30' });
   expect(screen.queryByLabelText('Giờ cụ thể')).toBeNull();
-  fireEvent.click(await screen.findByRole('button', { name: '14:30' }));
+  fireEvent.click(slot);
   expect(await screen.findByRole('timer')).toBeTruthy();
   expect(calls.find((call) => call.path.endsWith('/hold'))?.body).toEqual({
     serviceId,
@@ -151,10 +152,11 @@ it('holds a suggested slot without changing the typed time field', async () => {
   const pending = deferred<Response>();
   const calls = show({ hold: () => pending.promise });
   await chooseService();
-  fireEvent.change(exactInput(), { target: { value: '09:15' } });
+  const input = await exactInput();
+  fireEvent.change(input, { target: { value: '09:15' } });
   fireEvent.click(await screen.findByRole('button', { name: '14:30' }));
-  await waitFor(() => expect(exactInput().disabled).toBe(true));
-  expect(exactInput().value).toBe('09:15');
+  await waitFor(() => expect(input.disabled).toBe(true));
+  expect((await exactInput()).value).toBe('09:15');
   await act(async () => pending.resolve(holdResponse()));
   expect(await screen.findByRole('timer')).toBeTruthy();
   expect(calls.find((call) => call.path.endsWith('/hold'))?.body).toEqual({
@@ -167,7 +169,7 @@ it('shows the exact time field together with the no-slots message', async () => 
   show({ slots: () => json({ slots: [], ...meta }) });
   await chooseService();
   expect(await screen.findByText('Ngày này chưa còn giờ trống, chọn ngày khác.')).toBeTruthy();
-  expect(exactInput()).toBeTruthy();
+  expect(await exactInput()).toBeTruthy();
 });
 
 it('disables the exact submit until a valid time is entered and while holding', async () => {
@@ -175,12 +177,15 @@ it('disables the exact submit until a valid time is entered and while holding', 
   show({ hold: () => pending.promise });
   await chooseService();
   const submit = () => button('Chọn giờ này');
-  expect(submit().disabled).toBe(true);
-  fireEvent.change(exactInput(), { target: { value: '09:15' } });
+  const submitButton = await screen.findByRole<HTMLButtonElement>('button', {
+    name: 'Chọn giờ này',
+  });
+  expect(submitButton.disabled).toBe(true);
+  fireEvent.change(await exactInput(), { target: { value: '09:15' } });
   expect(submit().disabled).toBe(false);
   fireEvent.click(submit());
   await waitFor(() => expect(submit().disabled).toBe(true));
-  expect(exactInput().disabled).toBe(true);
+  expect((await exactInput()).disabled).toBe(true);
   await act(async () => pending.resolve(holdResponse()));
   await screen.findByRole('timer');
 });
@@ -188,19 +193,19 @@ it('disables the exact submit until a valid time is entered and while holding', 
 it('toasts and refetches slots when a typed time loses a race', async () => {
   const calls = show({ hold: () => problem(409, 'SLOT_TAKEN') });
   await chooseService();
-  fireEvent.change(exactInput(), { target: { value: '09:15' } });
+  fireEvent.change(await exactInput(), { target: { value: '09:15' } });
   fireEvent.click(button('Chọn giờ này'));
   const toast = await within(screen.getByRole('region', { name: 'Thông báo' })).findByRole('alert');
   expect(toast.textContent).toContain('Giờ này vừa có người đặt, chọn giờ khác.');
   await waitFor(() => expect(slotsGets(calls)).toHaveLength(2));
   expect(screen.queryByRole('timer')).toBeNull();
-  expect(exactInput().value).toBe('09:15');
+  expect((await exactInput()).value).toBe('09:15');
 });
 
 it('shows the exact-time notice and refetches slots when the start is not on a step', async () => {
   const calls = show({ hold: () => problem(422, 'START_NOT_ON_STEP') });
   await chooseService();
-  fireEvent.change(exactInput(), { target: { value: '09:15' } });
+  fireEvent.change(await exactInput(), { target: { value: '09:15' } });
   fireEvent.click(button('Chọn giờ này'));
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain('Giờ này chưa nhận đặt trực tuyến, vui lòng chọn giờ khác.');
