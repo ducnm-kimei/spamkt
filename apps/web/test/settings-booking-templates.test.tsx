@@ -57,7 +57,10 @@ const bookingDefaults: Booking = {
 const bookingLabel = 'Đã nhận yêu cầu';
 const textarea = () =>
   screen.getByRole<HTMLTextAreaElement>('textbox', {
-    name: screen.getByRole('radio', { checked: true }).textContent ?? '',
+    name:
+      within(screen.getByRole('radiogroup', { name: 'Chọn mẫu' })).getByRole('radio', {
+        checked: true,
+      }).textContent ?? '',
   });
 const choose = (label: string) => fireEvent.click(screen.getByRole('radio', { name: label }));
 const save = () => fireEvent.click(screen.getByRole('button', { name: 'Lưu mẫu' }));

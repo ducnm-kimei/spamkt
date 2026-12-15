@@ -308,11 +308,16 @@ describe('public booking toggle', () => {
         return problem(500, 'INTERNAL_ERROR');
       },
     });
-    // The overlap card in the advanced section shares the same failed query and shows it too.
-    expect(await screen.findAllByText('Có lỗi xảy ra. Hãy thử lại.')).toHaveLength(2);
-    const card = screen.getByRole('region', { name: stepTitle });
+    const failedText = 'Có lỗi xảy ra. Hãy thử lại.';
+    const card = await screen.findByRole('region', { name: stepTitle });
+    // Cards sharing the failed query each show it: the public step, and in the advanced
+    // section the overlap and start-mode cards (the templates card words its error differently).
+    expect(await within(card).findAllByText(failedText)).toHaveLength(1);
+    const advanced = screen.getByText('Nâng cao: tin nhắn tự động').closest('details');
+    expect(advanced).not.toBeNull();
+    expect(within(advanced as HTMLElement).getAllByText(failedText)).toHaveLength(2);
     fireEvent.click(within(card).getByRole('button', { name: 'Thử lại' }));
-    await toggle();
+    expect((await toggle()).getAttribute('aria-checked')).toBe('false');
     expect(calls.filter((c) => c.path === '/tenant/booking')).toHaveLength(2);
   });
 });
