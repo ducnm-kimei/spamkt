@@ -178,6 +178,19 @@ function PreviewRunner({
               {t('after', { count: dto.afterExclusions })}
             </p>
             <p className="text-sm text-ink-muted">{t('total', { count: dto.total })}</p>
+            {dto.includedAdded > 0 ? (
+              <p className="text-sm text-ink-muted">
+                {t('includedAdded', { count: dto.includedAdded })}
+              </p>
+            ) : null}
+            {dto.excludedRemoved > 0 ? (
+              <p className="text-sm text-ink-muted">
+                {t('excludedRemoved', { count: dto.excludedRemoved })}
+              </p>
+            ) : null}
+            {dto.includedAdded > 0 || dto.excludedRemoved > 0 ? (
+              <p className="text-sm text-ink-muted">{t('remaining', { count: dto.remaining })}</p>
+            ) : null}
             {exclusions.length > 0 ? (
               <ul className="flex flex-col gap-1 text-sm text-ink">
                 {exclusions.map((row) => (
