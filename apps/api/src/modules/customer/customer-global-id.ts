@@ -56,8 +56,9 @@ const blockingRow = (table: string, id: SQL): SQL => {
   return sql`EXISTS (SELECT 1 FROM ${sql.identifier(table)} WHERE ${where})`;
 };
 
-/** A provisional, unmerged profile holding only its one UID identity and its conversations. The
- * caller holds the customer lock. */
+/** A provisional, unmerged profile holding only its one UID identity and its conversations. A
+ * profile with a customer app account (S11-02a) is never clean. The caller holds the customer
+ * lock. */
 export async function isCleanProvisional(tx: Tx, customerId: string): Promise<boolean> {
   const id = sql`${customerId}::uuid`;
   const blocked = sql.join(
@@ -70,6 +71,7 @@ export async function isCleanProvisional(tx: Tx, customerId: string): Promise<bo
       AND NOT EXISTS (SELECT 1 FROM customers WHERE merged_into_id = ${id})
       AND NOT EXISTS (SELECT 1 FROM customer_global_ids WHERE customer_id = ${id})
       AND NOT EXISTS (SELECT 1 FROM customer_merges WHERE kept_customer_id = ${id})
+      AND NOT EXISTS (SELECT 1 FROM customer_accounts WHERE customer_id = ${id})
       AND NOT (${blocked})) AS clean
     FROM customers c WHERE c.id = ${id}`);
   return rows[0]?.clean === true;

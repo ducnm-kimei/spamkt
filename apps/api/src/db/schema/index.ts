@@ -6309,3 +6309,79 @@ export const portalServices = pgTable(
     tenantIsolation(),
   ],
 ).enableRLS();
+
+// S11-02a, migration 0102; CLAUDE.md invariants 1, 7; erd.md §18. Customer app login, one per
+// verified phone (blind index) and tenant. Writes by column: spa_app INSERTs everything but the
+// timestamps and UPDATEs only customer_id (follows a merge) and updated_at; no DELETE. Drizzle
+// .insert() lists every column and fails with 42501: write with raw sql and explicit columns.
+export const customerAccounts = pgTable(
+  'customer_accounts',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    phoneEnc: bytea('phone_enc').notNull(),
+    phoneBidx: bytea('phone_bidx').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    phoneVerifiedAt: timestamp('phone_verified_at', { withTimezone: true }).notNull(),
+    customerId: uuid('customer_id').notNull(),
+    termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }).notNull(),
+    termsVersion: text('terms_version').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_accounts_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_accounts_phone_key').on(t.tenantId, t.phoneBidx),
+    foreignKey({
+      name: 'customer_accounts_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }).onDelete('restrict'),
+    check(
+      'customer_accounts_phone_envelope',
+      sql`octet_length(${t.phoneEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check('customer_accounts_phone_bidx_length', sql`octet_length(${t.phoneBidx}) = 32`),
+    check('customer_accounts_key_version_positive', sql`${t.keyVersion} >= 1`),
+    check(
+      'customer_accounts_terms_version_length',
+      sql`char_length(${t.termsVersion}) BETWEEN 1 AND 50`,
+    ),
+    index('customer_accounts_customer_idx').on(t.tenantId, t.customerId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S11-02a, migration 0102: password and lockout state of a customer account, separate from staff
+// user_credentials. password_changed_at follows the hash by trigger. Writes by column: spa_app
+// INSERTs tenant_id, customer_account_id, password_hash only (raw sql, as above) and UPDATEs the
+// hash, the lockout state and updated_at; no DELETE. Never log or serialize any column.
+export const customerCredentials = pgTable(
+  'customer_credentials',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    customerAccountId: uuid('customer_account_id').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    passwordChangedAt: timestamp('password_changed_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    failedCount: integer('failed_count').notNull().default(0),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    lockoutLevel: smallint('lockout_level').notNull().default(0),
+    ...timestamps(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'customer_credentials_pkey',
+      columns: [t.tenantId, t.customerAccountId],
+    }),
+    foreignKey({
+      name: 'customer_credentials_account_fk',
+      columns: [t.tenantId, t.customerAccountId],
+      foreignColumns: [customerAccounts.tenantId, customerAccounts.id],
+    }).onDelete('restrict'),
+    check('customer_credentials_password_hash_argon2id', sql`${t.passwordHash} LIKE '$argon2id$%'`),
+    check('customer_credentials_failed_count_nonnegative', sql`${t.failedCount} >= 0`),
+    check('customer_credentials_lockout_level_range', sql`${t.lockoutLevel} BETWEEN 0 AND 20`),
+    tenantIsolation(),
+  ],
+).enableRLS();

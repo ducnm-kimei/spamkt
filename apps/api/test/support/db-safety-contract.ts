@@ -784,6 +784,56 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // S8-04c, migration 0083: balance projection and lot metadata are readable only; movement triggers own all writes.
     'public.stock_lots': { table: ['SELECT'] },
     'public.stock_balances': { table: ['SELECT'] },
+    // S11-02a, migration 0102: column-only grants, no DELETE; verified phone, terms and keys are
+    // immutable, password_changed_at and the initial lockout state are server-owned.
+    'public.customer_accounts': {
+      table: [],
+      columns: {
+        SELECT: [
+          'created_at',
+          'customer_id',
+          'id',
+          'key_version',
+          'phone_bidx',
+          'phone_enc',
+          'phone_verified_at',
+          'tenant_id',
+          'terms_accepted_at',
+          'terms_version',
+          'updated_at',
+        ],
+        INSERT: [
+          'customer_id',
+          'id',
+          'key_version',
+          'phone_bidx',
+          'phone_enc',
+          'phone_verified_at',
+          'tenant_id',
+          'terms_accepted_at',
+          'terms_version',
+        ],
+        UPDATE: ['customer_id', 'updated_at'],
+      },
+    },
+    'public.customer_credentials': {
+      table: [],
+      columns: {
+        SELECT: [
+          'created_at',
+          'customer_account_id',
+          'failed_count',
+          'locked_until',
+          'lockout_level',
+          'password_changed_at',
+          'password_hash',
+          'tenant_id',
+          'updated_at',
+        ],
+        INSERT: ['customer_account_id', 'password_hash', 'tenant_id'],
+        UPDATE: ['failed_count', 'locked_until', 'lockout_level', 'password_hash', 'updated_at'],
+      },
+    },
     // S10-03a, migration 0087: column-only publication grants; identity/creation time are immutable.
     'public.portal_settings': {
       table: [],
