@@ -311,6 +311,9 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
     }
     return msgs.length;
   }
+  resolveStickerImage(stickerId: number): Promise<string | null> {
+    return this.#port.getStickerImageUrl(stickerId);
+  }
   downloadMedia(ref: MediaRef, options?: MediaDownloadOptions): Promise<MediaDownload> {
     const { fetchMedia = globalThis.fetch, mediaTimeoutMs: timeoutMs } = this.#o;
     const deps = { account: this.#account, fetch: fetchMedia, scheduler: this.#scheduler };

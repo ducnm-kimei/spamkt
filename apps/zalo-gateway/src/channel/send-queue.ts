@@ -100,6 +100,8 @@ export interface QueuedChannel extends MessagingChannel {
    * lane, after lookups and before reminders; waits while a staff send is queued.
    */
   profile(uid: string): Promise<ZaloProfile | null>;
+  /** Provider sticker image lookup for inbound enrichment; channels without stickers omit it. */
+  resolveStickerImage?(stickerId: number): Promise<string | null>;
   quota(): QuotaSnapshot;
   /**
    * True once a send/phone lookup outlived `sendTimeoutMs`. Terminal: the session is suspect, so this
@@ -173,8 +175,10 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 };
 
 /** Sends staff/campaign messages for one account through one serial, rate-limited lane. */
+type StickerLookup = { resolveStickerImage?(stickerId: number): Promise<string | null> };
+
 export function createQueuedChannel(
-  create: () => MessagingChannel & ProfileSource,
+  create: () => MessagingChannel & ProfileSource & StickerLookup,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
 ): QueuedChannel {
@@ -512,6 +516,9 @@ export function createQueuedChannel(
     send,
     lookup,
     profile,
+    ...(inner.resolveStickerImage
+      ? { resolveStickerImage: (id: number) => inner.resolveStickerImage!(id) }
+      : {}),
     quota: () => windows.snapshot(),
     stalled: () => stalled,
     close: () => {

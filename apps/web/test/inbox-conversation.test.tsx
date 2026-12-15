@@ -340,6 +340,20 @@ describe('Conversation: every message kind and state', () => {
         attachment(84, { kind: 'sticker', status: 'failed', url: null, thumbnailUrl: null }),
       ],
     }),
+    msg(19, {
+      contentKind: 'sticker',
+      text: null,
+      attachments: [
+        attachment(85, {
+          kind: 'sticker',
+          mimeType: 'image/webp',
+          width: 130,
+          height: 130,
+          url: 'https://media.spa.localhost/tenants/t/sticker.webp?sig=1',
+          thumbnailUrl: 'https://media.spa.localhost/tenants/t/sticker-thumb.webp?sig=1',
+        }),
+      ],
+    }),
   ];
 
   it('draws text, send states, labels and media as display only', async () => {
@@ -390,6 +404,10 @@ describe('Conversation: every message kind and state', () => {
     expect(container.querySelector('a[href^="javascript"]')).toBeNull();
     expect(log.queryByText(/javascript:/)).toBeNull();
     expect(log.getByText('Sticker')).toBeTruthy();
+    const stickerImage = log.getByRole('img', { name: 'Sticker' });
+    expect(stickerImage.getAttribute('src')).toBe(
+      'https://media.spa.localhost/tenants/t/sticker-thumb.webp?sig=1',
+    );
     // Only msg 12's failed photo offers a reload; the sticker's legacy failed row is not drawn.
     expect(log.getAllByText('Không tải được tệp')).toHaveLength(1);
 

@@ -76,6 +76,11 @@ export function MessageBubble({
   const state = sendStateOf(message, view.local.get(message.externalMessageId ?? message.id));
   const Icon = state ? STATE[state].icon : null;
   const link = message.contentKind === 'link' ? safeLink(message.linkUrl) : null;
+  // A sticker draws its stored image; until resolved or without one it keeps the label fallback.
+  const stickerImages =
+    message.contentKind === 'sticker'
+      ? message.attachments.filter((a) => a.status === 'stored' && a.url !== null)
+      : [];
 
   return (
     <div className={cn('flex px-4 py-1.5', outbound ? 'justify-end' : 'justify-start')}>
@@ -117,13 +122,20 @@ export function MessageBubble({
                   {link}
                 </a>
               ) : null}
-              {message.contentKind === 'sticker' ? (
-                // A sticker has no file of its own (catalogue ids only): a label, no attachment.
+              {message.contentKind === 'sticker' && stickerImages.length === 0 ? (
+                // A sticker whose image was never resolved/downloaded keeps a text fallback.
                 <p className="text-ink-muted italic">{t('sticker')}</p>
               ) : (
-                message.attachments.map((a) => (
-                  <AttachmentView key={a.id} attachment={a} onReload={onReload} />
-                ))
+                (message.contentKind === 'sticker' ? stickerImages : message.attachments).map(
+                  (a) => (
+                    <AttachmentView
+                      key={a.id}
+                      attachment={a}
+                      onReload={onReload}
+                      sticker={message.contentKind === 'sticker'}
+                    />
+                  ),
+                )
               )}
             </>
           )}

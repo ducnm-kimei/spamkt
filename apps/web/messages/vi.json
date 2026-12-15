@@ -2846,6 +2846,7 @@
     },
     "attachment": {
       "photo": "Ảnh khách gửi",
+      "sticker": "Sticker",
       "pending": "đang tải…",
       "failed": "Không tải được tệp",
       "retry": "Thử lại",

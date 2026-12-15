@@ -14,17 +14,19 @@ const MB = 1024 * 1024;
 export function AttachmentView({
   attachment,
   onReload,
-}: Readonly<{ attachment: InboxAttachment; onReload: () => void }>) {
+  sticker = false,
+}: Readonly<{ attachment: InboxAttachment; onReload: () => void; sticker?: boolean }>) {
   const t = useTranslations('inbox.attachment');
   const format = useFormatter();
   const [broken, setBroken] = useState(false);
   const { kind, status, url, width, height } = attachment;
   const visual = kind === 'photo' || kind === 'sticker' || kind === 'video';
+  const maxWidth = sticker ? 128 : MAX_WIDTH;
   // Keep the box of a picture from its known size so the list does not jump when it arrives.
   const box =
     visual && width && height
       ? {
-          width: Math.min(width, MAX_WIDTH),
+          width: Math.min(width, maxWidth),
           aspectRatio: `${width} / ${height}`,
         }
       : undefined;
@@ -58,15 +60,16 @@ export function AttachmentView({
     );
   }
   if (kind === 'photo' || kind === 'sticker') {
+    const bare = sticker || kind === 'sticker';
     return (
       <img
         loading="lazy"
-        alt={t('photo')}
+        alt={t(bare ? 'sticker' : 'photo')}
         src={attachment.thumbnailUrl ?? url}
         width={box?.width}
         style={box}
         onError={onError}
-        className="block h-auto max-w-60 rounded-md"
+        className={bare ? 'block h-auto max-w-32' : 'block h-auto max-w-60 rounded-md'}
       />
     );
   }

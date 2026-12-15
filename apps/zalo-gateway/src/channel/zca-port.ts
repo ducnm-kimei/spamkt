@@ -63,6 +63,10 @@ export interface ZcaApi {
   getAllGroups(): Promise<unknown>;
   getGroupInfo(groupId: string | string[]): Promise<unknown>;
   getGroupChatHistory(groupId: string, count?: number): Promise<unknown>;
+  /** zca-js 2.2.0 sticker catalogue lookup; optional in test fakes that never send stickers. */
+  getStickersDetail?(
+    stickerId: number,
+  ): Promise<readonly { stickerWebpUrl?: unknown; stickerUrl?: unknown }[]>;
 }
 export interface QrEvent {
   type: LoginQRCallbackEventType;
@@ -140,7 +144,8 @@ export type ZcaPortErrorCode =
   | 'profile_failed'
   | 'contacts_failed'
   | 'busy' // a contact collection already runs for this account (S15-15c)
-  | 'group_history_failed';
+  | 'group_history_failed'
+  | 'sticker_failed';
 
 export class ZcaPortError extends Error {
   override readonly name = 'ZcaPortError';
@@ -356,6 +361,29 @@ export class ZcaPort {
     } catch {
       throw new ZcaPortError('group_history_failed');
     }
+  }
+
+  /**
+   * HTTPS image URL of one sticker (zca `getStickersDetail`): animated webp when available, else the
+   * still image; null when it has none. Throws ZcaPortError with a stable code on any failure.
+   */
+  async getStickerImageUrl(stickerId: number): Promise<string | null> {
+    if (!Number.isSafeInteger(stickerId) || stickerId <= 0) return null;
+    const api = this.#ready();
+    if (typeof api.getStickersDetail !== 'function') {
+      throw new ZcaPortError('sticker_failed');
+    }
+    let details: readonly { stickerWebpUrl?: unknown; stickerUrl?: unknown }[];
+    try {
+      details = await api.getStickersDetail(stickerId);
+    } catch {
+      throw new ZcaPortError('sticker_failed');
+    }
+    const first = Array.isArray(details) ? details[0] : undefined;
+    const url = [first?.stickerWebpUrl, first?.stickerUrl].find(
+      (u): u is string => typeof u === 'string' && u.length <= 2000 && u.startsWith('https://'),
+    );
+    return url ?? null;
   }
 
   /** Stops the socket, drops the data handlers and settles a pending login. Idempotent. */

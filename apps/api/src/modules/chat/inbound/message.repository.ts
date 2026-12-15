@@ -65,7 +65,13 @@ type MessageRow = Pick<
   providerTs: string | null;
   recalledAt: string | null;
 };
-const MEDIA_KINDS = new Set<MessageRow['contentKind']>(['photo', 'video', 'file', 'voice']);
+const MEDIA_KINDS = new Set<MessageRow['contentKind']>([
+  'photo',
+  'video',
+  'file',
+  'voice',
+  'sticker',
+]);
 export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
   await tx.execute(sql`
     INSERT INTO messages (id, tenant_id, sent_at, conversation_id, channel_account_id, direction,
@@ -110,8 +116,9 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
       undefined,
       { jobId: uuidv5(`${row.id}/opt-out-detect`, uuidv5.URL) },
     );
-  // Only downloadable media get an attachment row: a sticker has catalogue ids, no file of its own
-  // (it renders from contentKind), and a link's address is message content (link_url).
+  // Only downloadable media get an attachment row: a link's address is message content (link_url).
+  // A sticker with a resolved image URL (gateway getStickersDetail, WSM S14-14) is downloadable;
+  // without one it renders from contentKind and keeps no failed placeholder row.
   if (!row.attachment || !MEDIA_KINDS.has(row.contentKind)) return;
   const media = mediaRefSchema.safeParse({
     tenantId: row.tenantId,
@@ -119,6 +126,7 @@ export async function insertMessage(tx: Tx, row: MessageRow): Promise<void> {
     externalEventId: row.zaloMsgId,
     href: row.attachment.href,
   });
+  if (row.contentKind === 'sticker' && !media.success) return;
   await tx.execute(sql`INSERT INTO attachments
     (id, tenant_id, message_id, message_sent_at, position, kind, status, source_url, error_code)
     VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${row.id}, ${row.sentAt}, 0,

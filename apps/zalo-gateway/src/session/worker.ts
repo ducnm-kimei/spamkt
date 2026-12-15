@@ -12,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   phoneLookupResultSchema,
   sessionStatusSchema,
+  type InboundMessage,
   type PhoneLookupResult,
   type SendCommand,
   type SendResult,
@@ -28,6 +29,7 @@ import { AccountScopeError, failed, LookupRejectedError } from '../channel/send-
 import type { SendQueueDeps } from '../channel/send-queue.js';
 import { createZcaChannel, type ZcaChannel } from '../channel/zca-adapter.js';
 import { ZcaPortError, type ZcaSdkFactory } from '../channel/zca-port.js';
+import { createStickerEnricher, createStickerResolver } from '../channel/sticker.js';
 import { GatewayConfigError } from '../config.js';
 import { EventStreamWriter, StreamWriteError, type StreamClient } from '../stream.js';
 import * as ipc from './ipc.js';
@@ -160,6 +162,8 @@ export class SessionWorker {
       }));
       const { now: monotonicNow } = this.#time;
       const { sendTimeoutMs } = limits;
+      let enrichMessage:
+        ((message: InboundMessage) => Promise<InboundMessage> | undefined) | undefined;
       const ingress = (this.#ingress = new Ingress({
         writer,
         correlator: new EchoCorrelator<EntryContext>({ monotonicNow, sendTimeoutMs }),
@@ -172,6 +176,7 @@ export class SessionWorker {
         onComplete: (raw) => this.#consumer?.complete(raw), // XACK once terminal
         onFatal: (err) => void this.#finish(...fault(err, 'ingest_failed')),
         onError: () => this.#report('complete_failed'),
+        enrichMessage: (message) => enrichMessage?.(message),
       }));
       // The adapter notifies right before its provider call: from here a send may have reached Zalo.
       const started = ingress.sendStarted.bind(ingress);
@@ -208,8 +213,16 @@ export class SessionWorker {
         },
       });
       this.#trimmer.start();
-      this.#channel = this.#createChannel(m, ingress, limits);
-      await this.#channel.start(account);
+      const channel = (this.#channel = this.#createChannel(m, ingress, limits));
+      const resolveStickerImage = channel.resolveStickerImage?.bind(channel);
+      if (resolveStickerImage) {
+        const resolve = createStickerResolver({
+          getImageUrl: resolveStickerImage,
+          onSkipped: () => this.#report('sticker_skipped'),
+        });
+        enrichMessage = createStickerEnricher(resolve);
+      }
+      await channel.start(account);
       if (!this.#down) this.#phase = 'running';
     } catch (err) {
       // Every start failure ends the child (unless stopping); the channel's onEnd may refine it.
