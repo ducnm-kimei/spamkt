@@ -8,16 +8,19 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { PageHeading } from '@/components/ui/page-heading';
 import { Skeleton, SkeletonGroup } from '@/components/ui/skeleton';
-import type { Me } from '@/lib/auth/use-me';
+import { can, type Me } from '@/lib/auth/use-me';
 import {
   expectedKeys,
   inventoryNotices,
   isEmptyDay,
+  priorityRows,
   visibleCards,
   type VisibleCard,
 } from '@/lib/dashboard/model';
 import { useDashboard, useDashboardRealtime } from '@/lib/dashboard/queries';
 import { InventoryNotices } from './inventory-notices';
+import { NextAppointmentsCard } from './next-appointments-card';
+import { PriorityList } from './priority-list';
 
 const GRID = 'grid grid-cols-3 gap-5 phone:grid-cols-1';
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand';
@@ -78,6 +81,8 @@ export function DashboardPage({ me }: Readonly<{ me: Me }>) {
   const data = dashboard.data;
   const cards = data ? visibleCards(data, data.date) : [];
   const notices = data && !dashboard.isError ? inventoryNotices(data, me) : [];
+  const priority = data && !dashboard.isError ? priorityRows(data, me) : [];
+  const canSeeAppointments = can(me, 'appointment.view');
   const dateLine = data
     ? format.dateTime(new Date(`${data.date}T12:00:00Z`), {
         dateStyle: 'full',
@@ -124,6 +129,12 @@ export function DashboardPage({ me }: Readonly<{ me: Me }>) {
             <p className="text-sm text-ink-muted">{t('allDone')}</p>
           ) : null}
         </>
+      ) : null}
+      {priority.length > 0 || canSeeAppointments ? (
+        <div className="grid grid-cols-2 gap-5 phone:grid-cols-1">
+          <PriorityList rows={priority} />
+          {canSeeAppointments ? <NextAppointmentsCard /> : null}
+        </div>
       ) : null}
     </div>
   );

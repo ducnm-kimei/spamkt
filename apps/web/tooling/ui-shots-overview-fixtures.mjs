@@ -10,6 +10,7 @@ export const OVERVIEW_FIXTURE_PATTERNS = [
   '**/api/reports/appointments**',
   '**/api/reports/response-times**',
   '**/api/reports/campaigns**',
+  '**/api/appointments**',
 ];
 
 const STATUSES = [
@@ -91,6 +92,68 @@ const dashboard = {
     inventory: { lowStock: 3, expiring: 2 },
   },
 };
+
+/** @param {{suffix: string, time: string, status: string, customerName: string, serviceName: string, performer: {id: string, name: string} | null}} input */
+function overviewAppointment(input) {
+  const startsAt = new Date(`${OVERVIEW_FIXTURE_DATE}T${input.time}:00.000+07:00`);
+  const endsAt = new Date(startsAt.valueOf() + 45 * 60_000);
+  const blockedUntil = new Date(endsAt.valueOf() + 15 * 60_000);
+  return {
+    id: id(input.suffix),
+    branchId: id('e001'),
+    serviceId: id(input.serviceName === 'Tư vấn da chuyên sâu' ? 'a552' : 'a551'),
+    serviceName: input.serviceName,
+    status: input.status,
+    version: 1,
+    startsAt: startsAt.toISOString(),
+    endsAt: endsAt.toISOString(),
+    blockedUntil: blockedUntil.toISOString(),
+    customer: { id: id(`c${input.suffix.slice(1)}`), name: input.customerName },
+    contactName: null,
+    contactPhoneE164: null,
+    customerNotNotified: false,
+    customerNote: null,
+    internalNote: null,
+    performerName: input.performer?.name ?? null,
+    performerUserId: input.performer?.id ?? null,
+    resourceId: null,
+  };
+}
+
+const overviewAppointments = [
+  overviewAppointment({
+    suffix: 'a501',
+    time: '09:00',
+    status: 'confirmed',
+    customerName: 'Khách Mây mẫu',
+    serviceName: 'Chăm sóc da cơ bản',
+    performer: { id: id('a591'), name: 'Kỹ thuật viên Lan mẫu' },
+  }),
+  overviewAppointment({
+    suffix: 'a502',
+    time: '09:30',
+    status: 'in_progress',
+    customerName: 'Khách Nắng mẫu',
+    serviceName: 'Tư vấn da chuyên sâu',
+    performer: { id: id('a592'), name: 'Bác sỹ Minh mẫu' },
+  }),
+  overviewAppointment({
+    suffix: 'a503',
+    time: '10:00',
+    status: 'checked_in',
+    customerName: 'Khách Gió mẫu',
+    serviceName: 'Chăm sóc da cơ bản',
+    performer: { id: id('a591'), name: 'Kỹ thuật viên Lan mẫu' },
+  }),
+  overviewAppointment({
+    suffix: 'a504',
+    time: '08:00',
+    status: 'pending',
+    customerName: 'Khách Sương mẫu',
+    serviceName: 'Tư vấn da chuyên sâu',
+    performer: null,
+  }),
+];
 
 const campaignTotalsReport = {
   from: REPORT_FIXTURE_FROM,
@@ -190,6 +253,9 @@ export function overviewFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   if (url.pathname === '/api/dashboard') return { status: 200, body: dashboard };
+  if (url.pathname === '/api/appointments') {
+    return { status: 200, body: { items: overviewAppointments, truncated: false } };
+  }
   if (url.pathname === '/api/reports/appointments') {
     return { status: 200, body: appointmentReport(url) };
   }

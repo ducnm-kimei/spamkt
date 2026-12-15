@@ -1,6 +1,7 @@
 // Overview cards (S5-15a). The server decides which cards exist; a key missing from `cards` is not
 // shown and never replaced by 0.
 import { dashboardCardAnyOf, type DashboardCardKey, type DashboardResponse } from '@spamkt/shared';
+import type { Appointment } from '@/lib/appointments/model';
 import { can, type Me } from '@/lib/auth/use-me';
 
 // Display order. Cards without `href` have no target screen yet (S5-13/14): plain cards, no link.
@@ -94,3 +95,109 @@ export const expectedKeys = (me: Pick<Me, 'permissions'>): DashboardViewKey[] =>
   DASHBOARD_CARD_VIEWS.map(({ key }) => key).filter((key) =>
     dashboardCardAnyOf(key).some((permission) => can(me, permission)),
   );
+
+// S18-10a: the priority list reuses the same GET /dashboard response. Order is fixed; the
+// permission of each row is rechecked against the current `me` so revoked grants hide cached counts.
+export type PriorityKey =
+  | 'appointmentsPending'
+  | 'unacknowledged'
+  | 'affectedAppointments'
+  | 'unansweredChats'
+  | 'timeOffPending'
+  | 'zaloAlerts'
+  | 'autoPausedCampaigns'
+  | 'lowStock'
+  | 'expiring';
+
+export interface PriorityRow {
+  key: PriorityKey;
+  count: number;
+  capped?: boolean;
+  href: string;
+}
+
+export const PRIORITY_MAX = 5;
+export const PRIORITY_PHONE_MAX = 3;
+export const NEXT_MAX = 5;
+export const NEXT_PHONE_MAX = 3;
+
+const PRIORITY_ORDER: readonly PriorityKey[] = [
+  'appointmentsPending',
+  'unacknowledged',
+  'affectedAppointments',
+  'unansweredChats',
+  'timeOffPending',
+  'zaloAlerts',
+  'autoPausedCampaigns',
+  'lowStock',
+  'expiring',
+];
+
+export function priorityRows(
+  response: DashboardResponse,
+  me: Pick<Me, 'permissions'>,
+): PriorityRow[] {
+  const { cards } = response;
+  const dateHref = `/lich-hen?tab=ngay&date=${response.date}`;
+  const stock = new Map(inventoryNotices(response, me).map((notice) => [notice.key, notice.count]));
+  const canViewAppointments = can(me, 'appointment.view');
+  const canApproveAppointments = can(me, 'appointment.approve');
+  return PRIORITY_ORDER.flatMap<PriorityRow>((key) => {
+    if (key === 'appointmentsPending') {
+      const count = cards.appointmentsPending;
+      if (!count || count <= 0 || !canViewAppointments || !canApproveAppointments) return [];
+      return [{ key, count, href: '/lich-hen?tab=cho-duyet' }];
+    }
+    if (key === 'unacknowledged') {
+      const count = cards.unacknowledged;
+      if (!count || count <= 0 || !canViewAppointments) return [];
+      return [{ key, count, href: dateHref }];
+    }
+    if (key === 'affectedAppointments') {
+      const card = cards.affectedAppointments;
+      if (!card || card.count <= 0 || !canViewAppointments || !canApproveAppointments) return [];
+      return [{ key, count: card.count, ...(card.capped ? { capped: true } : {}), href: dateHref }];
+    }
+    if (key === 'unansweredChats') {
+      const card = cards.unansweredChats;
+      if (!card || card.awaiting <= 0 || !can(me, 'chat.view')) return [];
+      return [{ key, count: card.awaiting, href: '/hop-chat' }];
+    }
+    if (key === 'timeOffPending') {
+      const count = cards.timeOffPending;
+      if (!count || count <= 0 || !can(me, 'shift.manage')) return [];
+      return [{ key, count, href: '/lich-lam-viec' }];
+    }
+    if (key === 'zaloAlerts') {
+      const count = cards.zaloAlerts;
+      if (!count || count <= 0 || !can(me, 'channel.view')) return [];
+      return [{ key, count, href: '/cai-dat/kenh-zalo' }];
+    }
+    if (key === 'autoPausedCampaigns') {
+      const count = cards.autoPausedCampaigns;
+      const allowed = dashboardCardAnyOf('autoPausedCampaigns').some((permission) =>
+        can(me, permission),
+      );
+      if (!count || count <= 0 || !allowed) return [];
+      return [{ key, count, href: '/campaign?trang-thai=auto_paused' }];
+    }
+    const count = stock.get(key) ?? 0;
+    if (count <= 0) return [];
+    return [{ key, count, href: '/kho/canh-bao' }];
+  }).slice(0, PRIORITY_MAX);
+}
+
+const NEXT_STATUSES = new Set<Appointment['status']>(['confirmed', 'checked_in', 'in_progress']);
+
+export function nextAppointments(items: readonly Appointment[], limit = NEXT_MAX): Appointment[] {
+  const seen = new Set<string>();
+  const kept: Appointment[] = [];
+  for (const item of items) {
+    if (!NEXT_STATUSES.has(item.status) || seen.has(item.id)) continue;
+    seen.add(item.id);
+    kept.push(item);
+  }
+  return kept
+    .toSorted((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id))
+    .slice(0, limit);
+}

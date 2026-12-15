@@ -1,7 +1,15 @@
 import type { DashboardResponse } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
+import type { Appointment } from '../lib/appointments/model';
 import type { Me } from '../lib/auth/use-me';
-import { expectedKeys, inventoryNotices, isEmptyDay, visibleCards } from '../lib/dashboard/model';
+import {
+  expectedKeys,
+  inventoryNotices,
+  isEmptyDay,
+  nextAppointments,
+  priorityRows,
+  visibleCards,
+} from '../lib/dashboard/model';
 
 const DATE = '2026-11-23';
 const NONE = { all: false, branchIds: [], assigned: false, own: false };
@@ -168,5 +176,170 @@ describe('campaignBookings', () => {
     expect(expectedKeys({ permissions: { 'report.view': { ...NONE, all: true } } })).not.toContain(
       'campaignBookings',
     );
+  });
+});
+
+const ALL = { ...NONE, all: true };
+const permissionsMe = (keys: string[], extra: Record<string, unknown> = {}) =>
+  ({
+    permissions: {
+      ...Object.fromEntries(keys.map((key) => [key, ALL])),
+      ...extra,
+    },
+  }) as unknown as Pick<Me, 'permissions'>;
+
+const priorityResponse = (cards: DashboardResponse['cards']): DashboardResponse => ({
+  date: DATE,
+  cards,
+});
+
+describe('priorityRows', () => {
+  const fullMe = permissionsMe([
+    'appointment.view',
+    'appointment.approve',
+    'chat.view',
+    'shift.manage',
+    'channel.view',
+    'campaign.create',
+    'inventory.view',
+  ]);
+
+  it('orders every positive key and slices to five items', () => {
+    const rows = priorityRows(
+      priorityResponse({
+        appointmentsPending: 1,
+        unacknowledged: 2,
+        affectedAppointments: { count: 3, capped: false },
+        unansweredChats: { awaiting: 4, overdueSla: 0, slaMinutes: 15 },
+        timeOffPending: 5,
+        zaloAlerts: 6,
+        autoPausedCampaigns: 7,
+        inventory: { lowStock: 8, expiring: 9 },
+      }),
+      fullMe,
+    );
+    expect(rows).toEqual([
+      { key: 'appointmentsPending', count: 1, href: '/lich-hen?tab=cho-duyet' },
+      { key: 'unacknowledged', count: 2, href: `/lich-hen?tab=ngay&date=${DATE}` },
+      { key: 'affectedAppointments', count: 3, href: `/lich-hen?tab=ngay&date=${DATE}` },
+      { key: 'unansweredChats', count: 4, href: '/hop-chat' },
+      { key: 'timeOffPending', count: 5, href: '/lich-lam-viec' },
+    ]);
+    expect(
+      priorityRows(priorityResponse({ appointmentsPending: 0, zaloAlerts: 0 }), fullMe),
+    ).toEqual([]);
+    expect(priorityRows(priorityResponse({}), fullMe)).toEqual([]);
+  });
+
+  it('keeps the fixed order for later keys including alerts, campaigns and stock', () => {
+    const rows = priorityRows(
+      priorityResponse({
+        zaloAlerts: 2,
+        autoPausedCampaigns: 3,
+        inventory: { lowStock: 4, expiring: 5 },
+        timeOffPending: 1,
+      }),
+      fullMe,
+    );
+    expect(rows.map((row) => row.key)).toEqual([
+      'timeOffPending',
+      'zaloAlerts',
+      'autoPausedCampaigns',
+      'lowStock',
+      'expiring',
+    ]);
+    expect(rows.map((row) => row.href)).toEqual([
+      '/lich-lam-viec',
+      '/cai-dat/kenh-zalo',
+      '/campaign?trang-thai=auto_paused',
+      '/kho/canh-bao',
+      '/kho/canh-bao',
+    ]);
+  });
+
+  it('needs both view and approve for pending and affected appointments', () => {
+    const response = priorityResponse({
+      appointmentsPending: 2,
+      affectedAppointments: { count: 1, capped: false },
+    });
+    expect(priorityRows(response, permissionsMe(['appointment.approve']))).toEqual([]);
+    expect(priorityRows(response, permissionsMe(['appointment.view']))).toEqual([]);
+  });
+
+  it('maps affected capped and hides stock rows without an inventory reader grant', () => {
+    const rows = priorityRows(
+      priorityResponse({
+        affectedAppointments: { count: 9, capped: true },
+        inventory: { lowStock: 3, expiring: 2 },
+      }),
+      permissionsMe(['appointment.view', 'appointment.approve'], { 'inventory.consume': ALL }),
+    );
+    expect(rows).toEqual([
+      {
+        key: 'affectedAppointments',
+        count: 9,
+        capped: true,
+        href: `/lich-hen?tab=ngay&date=${DATE}`,
+      },
+    ]);
+  });
+});
+
+const appointment = (id: string, startsAt: string, status: Appointment['status']): Appointment => ({
+  id,
+  branchId: 'b',
+  serviceId: 's',
+  serviceName: 'Dịch vụ',
+  status,
+  version: 1,
+  startsAt,
+  endsAt: startsAt,
+  blockedUntil: startsAt,
+  customer: { id: null, name: 'Khách' },
+  contactName: null,
+  contactPhoneE164: null,
+  customerNotNotified: false,
+  customerNote: null,
+  internalNote: null,
+  performerName: null,
+  performerUserId: null,
+  resourceId: null,
+});
+
+describe('nextAppointments', () => {
+  it('keeps only visible statuses, drops duplicate ids first-wins and sorts by time then id', () => {
+    const items = [
+      appointment('b', '2026-11-03T03:00:00.000Z', 'in_progress'),
+      appointment('a', '2026-11-03T03:00:00.000Z', 'confirmed'),
+      appointment('c', '2026-11-03T02:00:00.000Z', 'checked_in'),
+      appointment('pending', '2026-11-03T01:00:00.000Z', 'pending'),
+      appointment('completed', '2026-11-03T04:00:00.000Z', 'completed'),
+      appointment('c', '2026-11-03T09:00:00.000Z', 'confirmed'),
+      appointment('proposed', '2026-11-03T01:30:00.000Z', 'proposed'),
+      appointment('cancelled', '2026-11-03T01:45:00.000Z', 'cancelled'),
+      appointment('no-show', '2026-11-03T01:50:00.000Z', 'no_show'),
+      appointment('rejected', '2026-11-03T01:55:00.000Z', 'rejected'),
+    ];
+    const next = nextAppointments(items);
+    expect(next.map((item) => item.id)).toEqual(['c', 'a', 'b']);
+    expect(
+      next.every((item) => ['confirmed', 'checked_in', 'in_progress'].includes(item.status)),
+    ).toBe(true);
+    expect(next.find((item) => item.id === 'c')?.startsAt).toBe('2026-11-03T02:00:00.000Z');
+    expect(nextAppointments(items, 2).map((item) => item.id)).toEqual(['c', 'a']);
+  });
+
+  it('caps at the default limit of five and returns empty for empty input', () => {
+    const items = Array.from({ length: 7 }, (_, index) =>
+      appointment(
+        `0${7 - index}`,
+        new Date(Date.parse('2026-11-03T02:00:00.000Z') + index * 60_000).toISOString(),
+        'confirmed',
+      ),
+    );
+    const next = nextAppointments(items);
+    expect(next).toHaveLength(5);
+    expect(next.map((item) => item.id)).toEqual(['07', '06', '05', '04', '03']);
+    expect(nextAppointments([])).toEqual([]);
   });
 });
