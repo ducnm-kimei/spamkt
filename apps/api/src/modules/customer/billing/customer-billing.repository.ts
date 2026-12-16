@@ -147,7 +147,7 @@ export async function insertOrder(
 }
 
 export type CancelOrderResult =
-  | { ok: true; version: number; itemCount: number; totalVnd: number }
+  | { ok: true; version: number; itemCount: number; totalVnd: number; customerId: string }
   | { ok: false; code: 'ORDER_NOT_EDITABLE' };
 
 export async function cancelOrder(
@@ -186,6 +186,7 @@ export async function cancelOrder(
     version: updated.version,
     itemCount: totals.itemCount,
     totalVnd: shared.vndFromText(totals.total),
+    customerId: kept,
   };
 }
 

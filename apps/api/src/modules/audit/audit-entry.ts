@@ -20,6 +20,7 @@ import {
   CONSENT_STATUSES,
   CONSENT_TEXT_VERSION_PATTERN,
   CUSTOMER_FIELD_TYPES,
+  CUSTOMER_ORDER_STATUSES,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   INVENTORY_SETTINGS_FIELDS,
@@ -570,6 +571,19 @@ export const AUDIT_ACTIONS = Object.freeze({
   'customer.merged': define('customer', BY_USER_OR_SYSTEM, REQUIRED, {
     mergedCustomerId: uuid,
     mergeId: uuid,
+  }),
+  // S19-03a: customer orders; ids, counts and VND totals only, never a reason, name or phone.
+  'customer.order_created': define('customer_order', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    itemCount: count,
+    totalVnd: z.int().min(0),
+  }),
+  'customer.order_cancelled': define('customer_order', BY_USER, REQUIRED, {
+    status: z.enum(CUSTOMER_ORDER_STATUSES),
+    customerId: uuid,
+    itemCount: count,
+    totalVnd: z.int().min(0),
   }),
   // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
