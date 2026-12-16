@@ -10,7 +10,7 @@ import { PERMISSIONS } from './permissions.ts';
 
 describe('dashboard contract', () => {
   it('maps every card to a permission of the catalogue', () => {
-    expect(Object.keys(DASHBOARD_CARDS)).toHaveLength(11);
+    expect(Object.keys(DASHBOARD_CARDS)).toHaveLength(12);
     for (const key of Object.keys(DASHBOARD_CARDS) as DashboardCardKey[]) {
       for (const permission of dashboardCardAnyOf(key)) expect(PERMISSIONS).toContain(permission);
     }
@@ -23,6 +23,7 @@ describe('dashboard contract', () => {
     ]);
     expect(dashboardCardAnyOf('campaignBookings')).toEqual(['campaign.create', 'campaign.approve']);
     expect(dashboardCardAnyOf('inventory')).toEqual(['inventory.view', 'inventory.manage']);
+    expect(dashboardCardAnyOf('revenueToday')).toEqual(['customer.payment']);
   });
   it('accepts absent cards', () => {
     expect(dashboardResponseSchema.parse({ date: '2026-11-22', cards: {} }).cards).toEqual({});
@@ -40,10 +41,17 @@ describe('dashboard contract', () => {
       autoPausedCampaigns: 2,
       campaignBookings: { bookings: 2, completed: 1 },
       inventory: { lowStock: 2, expiring: 1 },
+      revenueToday: -5000,
     };
     expect(dashboardResponseSchema.parse({ date: '2026-11-22', cards }).cards).toEqual(cards);
   });
+  it('accepts a zero revenue', () => {
+    const cards = { revenueToday: 0 };
+    expect(dashboardResponseSchema.parse({ date: '2026-11-22', cards }).cards).toEqual(cards);
+  });
   it.each([
+    { date: '2026-11-22', cards: { revenueToday: 1.5 } },
+    { date: '2026-11-22', cards: { revenueToday: '1' } },
     { date: '2026-11-22', cards: { autoPausedCampaigns: -1 } },
     { date: '2026-11-22', cards: { autoPausedCampaigns: 1.5 } },
     ...[

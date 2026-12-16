@@ -6552,6 +6552,8 @@ export interface components {
       campaignBookings?: components['schemas']['CampaignBookingsCardDto'];
       inventory?: components['schemas']['InventoryCardDto'];
       newCustomers7d?: number;
+      /** @description VND collected today; may be negative (reversals). */
+      revenueToday?: number;
       timeOffPending?: number;
       unacknowledged?: number;
       unansweredChats?: components['schemas']['UnansweredChatsCardDto'];
