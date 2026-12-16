@@ -2,7 +2,7 @@
 // Spa name, brand colour (a named palette, never a free colour) and the login-code switch
 // (PATCH /tenant). The API applies the whole request or nothing: if turning the code on fails
 // (OTP_CHANNEL_UNAVAILABLE) the name and colour are not saved either, and the form keeps what was typed.
-import { BRAND_COLORS, type BrandColor } from '@spamkt/shared';
+import { BRAND_COLORS, LEGACY_BRAND_COLOR_HEX } from '@spamkt/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -29,7 +29,7 @@ export function TenantForm() {
     queryFn: () => unwrap(session.api().GET('/tenant')),
   });
   const [name, setName] = useState('');
-  const [color, setColor] = useState<BrandColor | null>(null);
+  const [color, setColor] = useState<string | null>(null);
   const [otp, setOtp] = useState(false);
 
   const loaded = tenant.data;
@@ -101,9 +101,9 @@ export function TenantForm() {
                 <input
                   type="radio"
                   name="brand-color"
-                  value={c}
-                  checked={color === c}
-                  onChange={() => setColor(c)}
+                  value={LEGACY_BRAND_COLOR_HEX[c]}
+                  checked={color === LEGACY_BRAND_COLOR_HEX[c]}
+                  onChange={() => setColor(LEGACY_BRAND_COLOR_HEX[c])}
                   className="size-4 accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
                 />
                 {t(`tenant.colors.${c}`)}

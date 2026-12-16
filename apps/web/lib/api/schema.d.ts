@@ -8334,11 +8334,10 @@ export interface components {
       settings: components['schemas']['TenantSettingsDto'];
       /** @description Immutable. */
       slug: string;
+      warnings: 'BRAND_COLOR_DARKENED'[];
     };
     TenantSettingsDto: {
-      /** @enum {string|null} */
-      brandColor:
-        'teal' | 'emerald' | 'blue' | 'violet' | 'pink' | 'red' | 'amber' | 'slate' | null;
+      brandColor: string | null;
       /** @description label of the consent text the spa uses; required before recording a clinical-data consent */
       consentTextVersion: string | null;
       /** @enum {string} */
@@ -8349,8 +8348,8 @@ export interface components {
       slaMinutes: number | null;
     };
     TenantSettingsUpdateDto: {
-      /** @enum {string} */
-      brandColor?: 'teal' | 'emerald' | 'blue' | 'violet' | 'pink' | 'red' | 'amber' | 'slate';
+      /** @description Hex #rrggbb or a legacy name; stored as lowercase hex, darkened to 4.5:1 with white text (warning BRAND_COLOR_DARKENED). */
+      brandColor?: string;
       /** @description label of the consent text the spa uses; required before recording a clinical-data consent; can be changed, not cleared */
       consentTextVersion?: string;
       /** @enum {string} */
