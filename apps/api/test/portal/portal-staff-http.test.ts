@@ -204,7 +204,14 @@ describe('staff portal permissions and gates', () => {
       { key: 'ownerT2', id: w.k.kB, routes: ['get', 'code', 'revoke'] },
       { key: 'owner', id: 'not-a-uuid', routes: ['get', 'code', 'revoke'] },
     ];
-    const bodies = new Set<string>();
+    // RFC 9457 `instance` is the route pattern: compare causes within each endpoint, then across
+    // endpoints without `instance`.
+    const patterns = {
+      get: '/customers/:id/portal',
+      code: '/customers/:id/portal/code',
+      revoke: '/customers/:id/portal/revoke',
+    } as const;
+    const bodies = new Map<string, Set<string>>();
     for (const { key, id, routes } of cases) {
       for (const route of routes) {
         const reply =
@@ -218,10 +225,24 @@ describe('staff portal permissions and gates', () => {
         expect(reply.status, `${key} ${route} ${id}: ${reply.text}`).toBe(404);
         const body = problemOf(reply.text);
         expect(body).toMatchObject({ status: 404, code: 'NOT_FOUND' });
-        bodies.add(JSON.stringify(body));
+        const pattern = patterns[route];
+        const seen = bodies.get(pattern) ?? new Set<string>();
+        seen.add(JSON.stringify(body));
+        bodies.set(pattern, seen);
       }
     }
-    expect(bodies.size).toBe(1);
+    expect([...bodies.keys()].sort()).toEqual(Object.values(patterns).sort());
+    for (const [route, set] of bodies) {
+      expect(set.size, route).toBe(1);
+      expect(JSON.parse([...set][0]!).instance).toBe(route);
+    }
+    const withoutInstance = [...bodies.values()].map((set) => {
+      const body = JSON.parse([...set][0]!) as Record<string, unknown>;
+      delete body.instance;
+      expect(body).not.toHaveProperty('detail');
+      return JSON.stringify(body);
+    });
+    expect(new Set(withoutInstance).size).toBe(1);
     // invite-B + view-all sees kC on GET (the status route only needs customer.view).
     expect((await w.call('inviteBViewAll', 'GET', `/customers/${w.k.kC}/portal`)).status).toBe(200);
   });
