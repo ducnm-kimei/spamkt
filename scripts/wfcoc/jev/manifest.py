@@ -61,7 +61,7 @@ def validate(root, source):
         raise ValueError("task must contain phases")
     ids = set()
     keys = {"id", "branch", "base", "prompt", "inputs", "allowed_paths", "acceptance", "title",
-            "complexity", "risk", "depends", "summary"}
+            "complexity", "risk", "depends", "summary", "red"}
     for phase in m["phases"]:
         if not isinstance(phase, dict) or set(phase) - keys:
             raise ValueError("unknown phase fields; commands/env are not permitted")
@@ -83,6 +83,9 @@ def validate(root, source):
             raise ValueError("phase must state scope, acceptance and model-policy facts")
         for path in phase["allowed_paths"]:
             relative(path)
+        if "red" in phase:
+            from . import red  # lazy: red imports this module
+            phase["red"] = red.validate_spec(phase["red"], phase["allowed_paths"])
         if not set(phase.get("depends", [])) <= ids:
             raise ValueError("phase dependencies must precede the phase")
         for ref in phase.get("inputs", []):
@@ -101,7 +104,7 @@ def validate_sprint(root, m):
     if len(ids) != len(tasks):
         raise ValueError("duplicate task identity")
     for task in tasks:
-        if (set(task) - {"id", "depends", "brief", "complexity", "risk", "footprint"}
+        if (set(task) - {"id", "depends", "brief", "complexity", "risk", "footprint", "red_checkpoint"}
                 or not ID.fullmatch(task.get("id", ""))
                 or not task["id"].startswith(m["target"] + "-")
                 or not set(task.get("depends", [])) <= ids or task["id"] in task.get("depends", [])):
@@ -109,6 +112,8 @@ def validate_sprint(root, m):
         reference(root, task.get("brief", {}))
         if task.get("complexity") not in ("low", "medium", "high") or task.get("risk") not in ("R0", "R1", "R2", "R3"):
             raise ValueError("planning policy facts are required")
+        if "red_checkpoint" in task and type(task["red_checkpoint"]) is not bool:
+            raise ValueError("red_checkpoint is a boolean commission flag")
         if not isinstance(task.get("footprint", []), list):
             raise ValueError("task footprint must be a list of paths")
         for path in task.get("footprint", []):
@@ -144,6 +149,12 @@ def jobs(m):
     for p in m["phases"]:
         code = p["id"]
         deps = [d + ":finish" for d in p.get("depends", [])] or previous
+        if "red" in p:
+            # Opt-in RED checkpoint: a test-only stage, the controller's own Docker run of the declared tests, and only
+            # then the implementation. A phase without `red` keeps exactly the legacy graph below.
+            add(code + ":red_write", "red_write", deps, phase=code)
+            add(code + ":red_check", "red_check", [code + ":red_write"], phase=code)
+            deps = [code + ":red_check"]
         add(code + ":write", "write", deps, phase=code)
         add(code + ":ship", "ship", [code + ":write"], phase=code)
         for kind in ("spec", "review", "risk", "security"):

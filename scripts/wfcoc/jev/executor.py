@@ -108,7 +108,11 @@ class Executor:
         if kind in ('brainstorm', 'plan', 'plan_check', 'spawn'):
             from .planning import execute
             return execute(self, state, job, run, env)
-        if kind == 'write':
+        if kind == 'red_check':
+            return self.check_red(state, job, phase, run, env)
+        if kind in ('write', 'red_write'):
+            stage = 'red_write' if kind == 'red_write' else ('implement' if 'red' in phase else None)
+            attested = self.red_attestation(state, phase) if stage == 'implement' else None
             if job.get('quota_attempts'):
                 env.update(COOK2_RESUME_KIND='continue', COOK2_RESUME=
                            'Continue the current working tree after a quota interruption; preserve existing work.')
@@ -152,13 +156,20 @@ class Executor:
                 raise ValueError('writer returned on a different branch')
             delta = self.changed(phase, baseline, base)  # this attempt's own delta must also be in scope
             changed = self.footprint(phase, base)     # the cumulative phase footprint against the approved base
+            if stage == 'red_write':
+                return self.red_write_receipt(phase, run, base, delta, changed, output)
+            if attested is not None and self.red_attestation(state, phase) != attested:
+                raise ValueError('implementation changed a RED test file')
             if update:
                 changed = sorted(set(changed) | set(delta))  # repair may remove a path from the PR diff
             if not any(line.startswith('VERIFY: pass after ') for line in output.splitlines()):
                 raise ValueError('writer returned without light verification evidence')
             context = read_json(run / 'context.json')
-            return {'outcome': 'success', 'head_sha': self.git('rev-parse', 'HEAD'),
-                    'verified_light': True, 'changed_files': changed, 'context': context}
+            receipt = {'outcome': 'success', 'head_sha': self.git('rev-parse', 'HEAD'),
+                       'verified_light': True, 'changed_files': changed, 'context': context}
+            if attested is not None:
+                receipt['red'] = attested
+            return receipt
         mode = self.grant_mode()
         reviewed = mode in (production.PRODUCTION, production.TRIAL)
         if kind in ('ship', 'finish') and reviewed:
@@ -192,6 +203,89 @@ class Executor:
             return {'outcome': 'success', 'gate_passed': True, 'head_sha': facts['sha'],
                     'gate_log_sha256': digest((run/'gate.log').read_bytes())}
         raise ValueError('production job kind not wired: ' + kind + '; semantic check required')
+
+    def red_write_receipt(self, phase, run, base, delta, changed, output):
+        """Test-only stage: this attempt may change tests and test support only, and every declared test must exist."""
+        from . import red
+        from .context import digest
+        from .routing import policy_hash
+        if not any(line.startswith('VERIFY: pass after ') for line in output.splitlines()):
+            raise ValueError('test-only writer returned without light verification evidence')
+        stray = sorted(p for p in set(delta) | set(changed) if not red.is_test_path(p))
+        if stray:
+            raise ValueError('test-only stage changed non-test files: ' + ', '.join(stray))
+        files = self.red_test_hashes(phase)
+        return {'outcome': 'success', 'head_sha': self.git('rev-parse', 'HEAD'), 'verified_light': True,
+                'changed_files': changed, 'test_files': files, 'snapshot_sha256': policy_hash(self.snapshot(base)),
+                'context': read_json(run / 'context.json')}
+
+    def red_test_hashes(self, phase):
+        from .context import digest
+        files = {}
+        for name in phase['red']['tests']:
+            path = self.root / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('red test file is missing: ' + name)
+            files[name] = digest(path.read_bytes())
+        return files
+
+    def red_attestation(self, state, phase):
+        """Implementation may start only from a finished, valid RED whose test files are still byte-identical."""
+        job = state['jobs'].get(phase['id'] + ':red_check', {})
+        proof = job.get('receipt') or {}
+        if job.get('status') != 'done' or not isinstance(proof.get('test_files'), dict):
+            raise ValueError('the RED checkpoint has no valid receipt for phase ' + phase['id'])
+        if self.red_test_hashes(phase) != proof['test_files']:
+            raise ValueError('a RED test file changed after the checkpoint accepted it')
+        return {'run_id': job['run_id'], 'test_files': dict(proof['test_files'])}
+
+    def run_red(self, argv, env, log):
+        """Run the fixed RED command; the exit status is evidence, not an error. Output goes to a create-only log."""
+        with log.open('x', encoding='utf-8') as stream:
+            try:
+                result = subprocess.run(argv, cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=stream,
+                                        stderr=subprocess.STDOUT, timeout=3600)
+            except subprocess.TimeoutExpired:
+                return 124
+        return result.returncode
+
+    def check_red(self, state, job, phase, run, env):
+        """The controller's RED checkpoint: run the declared tests with the fixed command in the lane's own Compose project
+        and accept only a failing assertion of the expected behavior, bound to this job/run and the exact test-only tree."""
+        from . import red
+        from .context import digest
+        from .routing import policy_hash
+        project = env.get('COMPOSE_PROJECT_NAME', '')
+        if not project or project.lower() == 'spamkt':
+            raise ValueError('RED check needs the lane\'s own compose project, never the dev stack')
+        written = state['jobs'][phase['id'] + ':red_write']
+        proof = written.get('receipt') or {}
+        if written.get('status') != 'done' or not proof:
+            raise ValueError('RED check requires a finished test-only stage')
+        if self.git('branch', '--show-current') != phase['branch']:
+            raise ValueError('RED check ran on a different branch')
+        if self.git('rev-parse', 'HEAD') != proof['head_sha']:
+            raise ValueError('head moved since the test-only stage')
+        if policy_hash(self.snapshot(self.phase_base(state, phase))) != proof['snapshot_sha256']:
+            raise ValueError('tree snapshot differs from the test-only stage')
+        if self.red_test_hashes(phase) != proof['test_files']:
+            raise ValueError('a test file changed since the test-only stage')
+        report = self.root / red.report_path(job['run_id'])
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.unlink(missing_ok=True)   # a leftover report is never evidence
+        log = run / 'red.log'
+        code = self.run_red(red.argv(phase['red'], job['run_id']), env, log)
+        text = report.read_text(encoding='utf-8', errors='replace') if report.is_file() else ''
+        verdict = red.evaluate(phase['red'], text, code)
+        write_json(run / 'red-verdict.json', {k: v for k, v in verdict.items() if k != 'failed'} | {'exit_code': code})
+        if not verdict['ok']:
+            raise ValueError('RED refused (%s): %s' % (verdict['reason'], verdict['detail']))
+        return {'outcome': 'success', 'phase': phase['id'], 'job_id': job['id'], 'run_id': job['run_id'],
+                'write_run_id': written['run_id'], 'head_sha': proof['head_sha'],
+                'snapshot_sha256': proof['snapshot_sha256'], 'test_files': dict(proof['test_files']),
+                'command': red.COMMAND, 'compose_project': project, 'exit_code': code,
+                'report_sha256': digest(text.encode('utf-8')), 'log_sha256': digest(log.read_bytes()),
+                'collected': verdict['collected'], 'failed_tests': verdict['failed']}
 
     def fork_point(self, base):
         """The commit this phase forked from `base`, same merge-base `production.inspect_worktree` publishes against.
@@ -266,13 +360,15 @@ def pin_context(root, directory, job_id, run_id):
     update = current(state, phase)
     if update:
         before_writer(executor.root, executor.directory, state, phase, update, executor.publication_file)
+    stage = 'red_write' if job['kind'] == 'red_write' else ('implement' if job['kind'] == 'write' and 'red' in phase else None)
     context = render(root, {'schema_version': 1, 'task_id': manifest['target'], 'phase_id': phase['id'],
                            'plan_revision': manifest['plan_revision'], 'semantic_approval': manifest['semantic_approval'],
                            'prompt': phase['prompt'], 'inputs': phase.get('inputs', [])},
                      {'plan_revision': manifest['plan_revision'], 'branch': phase['branch'],
                        'head_sha': executor.git('rev-parse', 'HEAD'), 'base_ref': executor.phase_base(state, phase),
                         'model_profile': os.environ.get('WFC_JEV_PROFILE'),
-                        **({'accepted_review_findings': update['decision']} if update else {})})
+                        **({'accepted_review_findings': update['decision']} if update else {}),
+                        **({'stage': stage, 'red': phase['red']} if stage else {})})
     run = Path(directory) / 'jobs' / run_id
     path = run / ('context-' + context['sha256'] + '.md')
     try:

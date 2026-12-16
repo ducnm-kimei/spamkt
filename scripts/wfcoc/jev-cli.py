@@ -131,6 +131,7 @@ def main():
                                "explicit_native_wake": True,
                                 "autonomous_callbacks": callbacks, "native_task_resume": enabled,
                                 'runner_callbacks_implemented': True, 'atomic_plan_content_repair': True,
+                                'sprint_task_amendment': True, 'red_checkpoint': True,
                                 'native_resume_implemented': True, 'scoped_native_disposal': True,
                                 'live_merge_e2e_qualified': False,
                                 # An external owner-private grant is required for any effect; default is deny.

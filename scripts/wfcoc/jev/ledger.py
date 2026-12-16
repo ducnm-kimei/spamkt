@@ -7,7 +7,7 @@ from .artifacts import read_json, write_json
 from .routing import policy_hash
 from .state import Conflict
 
-MAX_ATTEMPTS = 3  # fixed launch budget per job; retry never resets it
+MAX_ATTEMPTS = 3  # fixed launch budget per job; retry never resets it (an amendment opens one bounded window: attempt_base)
 REVIEW_FINDINGS = 'findings require verification/decision on real code'
 NEGATIVE_TTL = 900  # seconds an unavailable/abstained model assessment suppresses paid retries
 DIRECTIVES = ("retry", "resume", "defer", "escalate")
@@ -127,7 +127,7 @@ def resolve(state, case_id, directive, trigger, now):
                 and receipt.get('verdict') == 'findings'
                 and head['reason'] == REVIEW_FINDINGS):
             raise Conflict('review findings require a fix and a new reviewed head; retry cannot change the code')
-        if job["attempts"] >= MAX_ATTEMPTS:
+        if job["attempts"] - job.get("attempt_base", 0) >= MAX_ATTEMPTS:
             raise Conflict("attempt budget exhausted; escalate")
         # Only the failed job returns to pending: skips/floors set by earlier receipts are untouched.
         job["status"] = "pending"

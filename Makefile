@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test wfcoc-jev-default
 
@@ -177,6 +177,15 @@ sprint-clean: ## End-of-sprint Docker cleanup of the sprint's lane stacks (the g
 test-paths: test-db ## Vitest on the given paths only (P="..."); the phase check, not the task gate
 	@test -n "$(P)" || { echo "test-paths: P is empty"; exit 2; }
 	$(TOOLS) npx vitest run $(P)
+
+# Jev RED checkpoint (issue #1931): the controller's own run of the declared tests, JSON report only. P is the validated
+# test file list, RED_REPORT the run's report path under .test-tmp/red/ (a leftover report is removed before the run).
+# Docker only, in this project's tools container; no arbitrary command is reachable from here.
+test-red: test-db ## Vitest JSON report of the given test files only (P="..." RED_REPORT=.test-tmp/red/<run>.json): the Jev RED checkpoint, not a gate
+	@test -n "$(P)" || { echo "test-red: P is empty"; exit 2; }
+	@case "$(RED_REPORT)" in .test-tmp/red/*.json) ;; *) echo "test-red: RED_REPORT must be .test-tmp/red/<run>.json"; exit 2 ;; esac
+	@case "$(RED_REPORT)" in *..*|*' '*) echo "test-red: unsafe RED_REPORT"; exit 2 ;; esac
+	$(TOOLS) npx vitest run --reporter=json --outputFile=$(RED_REPORT) $(P)
 
 # Gate wiring regression (S1-01c): on a scratch database, a committed violation makes make migrate
 # fail and its removal makes the gate pass again; the scratch database is always dropped.
