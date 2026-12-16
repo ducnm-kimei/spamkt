@@ -345,6 +345,16 @@ RLS + FORCE, policy `tenant_isolation`, SELECT/INSERT/UPDATE theo cột; codes/t
 | `customer_verification_tickets` | tenant | SELECT mọi cột; INSERT mọi cột trừ `created_at`, `updated_at`, `consumed_at`, `invalidated_at`; UPDATE chỉ `consumed_at`, `invalidated_at`, `updated_at`; DELETE có guard | không | một ticket/mã, digest unique theo tenant; giữ ≥30 ngày như mã |
 | `customer_sessions` | tenant | SELECT mọi cột; INSERT chỉ `id`, `tenant_id`, `customer_account_id`, `token_digest`, `expires_at`; UPDATE chỉ `last_seen_at`, `revoked_at`, `revoke_reason`, `updated_at`; DELETE có guard | không | hạn tuyệt đối 90 ngày, thu hồi vĩnh viễn; giữ ≥30 ngày từ thu hồi/hết hạn sớm nhất (migration 0104) |
 
+### 2.7 Bảng S19: Đơn dịch vụ và thu chi của khách (S19-01a, migration 0106)
+
+RLS + FORCE, policy `tenant_isolation`; `spa_app` có SELECT toàn bảng và INSERT theo cột (mọi cột trừ cột server đặt); không DELETE, không TRUNCATE. `spa_platform`, `spa_gateway`, `spa_relay` không có quyền. Không ngoại lệ RLS, role hay hàm mới. Chi tiết ở mục 20.
+
+| Bảng | Loại | `spa_app` (quyền cột) | Role khác | Ghi chú |
+| --- | --- | --- | --- | --- |
+| `customer_orders` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `customer_id`, `branch_id`, `created_by`; UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at` | không | hủy = `cancelled`, giữ dòng; `no_truncate` |
+| `customer_order_items` | tenant, bất biến | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | `append_only`, `no_truncate` |
+| `customer_payments` | tenant, append-only | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | `append_only`, `no_truncate` |
+
 ## 3. Tổ chức
 
 ### `tenants` (S0, S1 bổ sung)
@@ -2658,7 +2668,7 @@ Số migration kiểm trên `origin/dev` khi viết (mới nhất hiện tại: 
 
 ## 20. Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), 16/12/2026)
 
-Thiết kế, chưa có migration. Quy ước như mục 17/18/19: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only/bất biến chỉ `created_at`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT`), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền; `refuse_truncate()` mọi bảng, bảng append-only thêm `refuse_update_delete()`. Tiền là `bigint` VND; không lưu mã giao dịch ngoài, không PII trong log/audit/outbox.
+Migration 0106 (S19-01a); chưa có API. Quy ước như mục 17/18/19: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only/bất biến chỉ `created_at`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT`), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền; `refuse_truncate()` mọi bảng, bảng append-only thêm `refuse_update_delete()`. Tiền là `bigint` VND; không lưu mã giao dịch ngoài, không PII trong log/audit/outbox.
 
 ```mermaid
 erDiagram
@@ -2674,7 +2684,7 @@ erDiagram
 | Bảng | Loại | `spa_app` | Ghi chú |
 | --- | --- | --- | --- |
 | `customer_orders` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | hủy = `cancelled` giữ dòng |
-| `customer_order_items` | tenant, bất biến | SELECT, INSERT | không UPDATE/DELETE |
+| `customer_order_items` | tenant, bất biến | SELECT, INSERT | không UPDATE/DELETE; `refuse_update_delete()` |
 | `customer_payments` | tenant, append-only | SELECT, INSERT | `refuse_update_delete()` |
 
 ### `customer_orders` (S19-01)
@@ -2688,7 +2698,7 @@ erDiagram
 | `version` | int not null default 1 | = | |
 | `created_by` | uuid not null | | FK → `users` |
 
-`UNIQUE (tenant_id, id, customer_id)` làm đích FK tổng hợp của sổ thu (kiểm thu gắn đúng khách). Index `(tenant_id, customer_id, status)`, `(tenant_id, branch_id, created_at)`. Tổng tiền đơn = `SUM(unit_price_vnd)` các dòng, không cột tổng ghi tay (T1).
+`UNIQUE (tenant_id, id, customer_id)` làm đích FK tổng hợp của sổ thu (kiểm thu gắn đúng khách). Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, created_at DESC, id DESC)`, `(tenant_id, branch_id, created_at)`. Tổng tiền đơn = `SUM(unit_price_vnd)` các dòng, không cột tổng ghi tay (T1).
 
 ### `customer_order_items` (S19-01, bất biến)
 
@@ -2701,7 +2711,7 @@ erDiagram
 | `unit_price_vnd` | bigint not null | CHECK ≥ 0; snapshot lúc bán, không đọc lại danh mục/gói sau đó |
 | `created_at` | timestamptz not null default now() | |
 
-CHECK `(kind = 'service') = (service_id IS NOT NULL AND customer_package_id IS NULL)` và `(kind = 'package') = (customer_package_id IS NOT NULL AND service_id IS NULL)`. Mỗi dòng 1 đơn vị; mua nhiều buổi trước = gói (S13), không có "dịch vụ số lượng > 1". 1–20 dòng mỗi đơn (kiểm service + zod). **Thứ tự migration với S13-01:** cột `customer_package_id` + CHECK có sẵn từ migration S19-01; FK `(tenant_id, customer_package_id)` → `customer_packages` thêm ở migration nào chạy **sau** khi cả hai bảng đã có (S19-01 và S13-01 không mở migration song song — đúng luật `catalog_package_id` của S13-08/S13-01).
+Index `(tenant_id, order_id)`. CHECK `(kind = 'service') = (service_id IS NOT NULL AND customer_package_id IS NULL)` và `(kind = 'package') = (customer_package_id IS NOT NULL AND service_id IS NULL)`. Mỗi dòng 1 đơn vị; mua nhiều buổi trước = gói (S13), không có "dịch vụ số lượng > 1". 1–20 dòng mỗi đơn (kiểm service + zod). Trigger `append_only` chặn UPDATE/DELETE cả với chủ bảng. **Thứ tự migration với S13-01:** cột `customer_package_id` + CHECK có từ migration 0106; FK `(tenant_id, customer_package_id)` → `customer_packages` **và index** của cột thêm ở migration đầu tiên chạy sau khi bảng `customer_packages` đã có.
 
 ### `customer_payments` (S19-01, append-only)
 
@@ -2718,6 +2728,10 @@ CHECK `(kind = 'service') = (service_id IS NOT NULL AND customer_package_id IS N
 | `actor_user_id` | uuid not null | FK → `users`; nhân viên ghi thu/đảo |
 | `created_at` | timestamptz not null default clock_timestamp() | mốc doanh thu theo giờ VN |
 
-CHECK `(kind = 'payment') = (reverses_payment_id IS NULL AND reason IS NULL)` và `(kind = 'reversal') = (reverses_payment_id IS NOT NULL AND reason IS NOT NULL)`; đảo phải cùng khách (FK tổng hợp). Index `(tenant_id, customer_id, created_at)`, `(tenant_id, branch_id, created_at)`.
+CHECK `(kind = 'payment') = (reverses_payment_id IS NULL AND reason IS NULL)` và `(kind = 'reversal') = (reverses_payment_id IS NOT NULL AND reason IS NOT NULL)`; đảo phải cùng khách (FK tổng hợp). CHECK `reason` ≤ 300 ký tự và không rỗng sau `btrim` (`cancel_reason` của đơn cũng vậy). Index `(tenant_id, customer_id, created_at DESC, id DESC)`, `(tenant_id, branch_id, created_at)`, unique một phần `(tenant_id, reverses_payment_id)`.
+
+**DB không chặn (service kiểm, S19-03/04):** số tiền đảo khác phiếu gốc, đảo một phiếu đảo, đơn `cancelled` → `active`.
+
+**Gộp hồ sơ:** `customer_orders` và `customer_payments` là `lineage` (giữ `customer_id` gốc, đọc qua chuỗi gộp); phiếu thu gắn đơn và phiếu đảo dùng `customer_id` của dòng gốc (FK tổng hợp).
 
 **Công nợ và doanh thu (T3, T4):** nợ(khách) = SUM(`unit_price_vnd`) dòng các đơn `active` − net_thu(khách); net_thu = SUM(amount, `payment`) − SUM(amount, `reversal`) cùng khách, kể cả thu trả chung. Không cột tay; thu thừa hiển thị "khách dư" (nợ âm cho phép). Doanh thu kỳ (giờ VN) = SUM(`payment`) − SUM(`reversal`) theo `created_at`, báo cáo theo cơ sở thu/nhân viên thu; công nợ cuối kỳ theo khách. Audit `customer.order_created|cancelled|payment_recorded|payment_reversed` qua outbox cùng transaction, payload chỉ id/enum/số tiền.

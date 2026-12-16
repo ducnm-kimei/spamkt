@@ -322,7 +322,7 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
     // Independent: nothing the actor lacks is ever granted (a non-manager never creates a role).
     for (const k of ['doctor', 'sale', 'technician', 'custom'])
       expect(created.filter((c) => c.actor === k)).toEqual([]);
-    // S15-06a: the manager holds these seven customer permissions at all, so it may hand them out at all.
+    // S15-06a: the manager holds these nine customer permissions at all, so it may hand them out at all.
     const managerAll = [
       'customer.view',
       'customer.edit',
@@ -331,6 +331,9 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
       'customer.phone.full',
       'customer.portal_invite',
       'customer.package',
+      // S19-01 (T5): billing, held at all.
+      'customer.order',
+      'customer.payment',
     ];
     expect(
       created.filter(

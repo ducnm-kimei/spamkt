@@ -2378,7 +2378,9 @@
       "import": "Nhập khách hàng",
       "export": "Xuất danh sách khách",
       "portal_invite": "Cấp mã app khách tại quầy",
-      "package": "Quản lý gói liệu trình"
+      "package": "Quản lý gói liệu trình",
+      "order": "Tạo / hủy đơn dịch vụ",
+      "payment": "Ghi thu / đảo thu"
     },
     "conversation": {
       "delete": "Xóa hội thoại"

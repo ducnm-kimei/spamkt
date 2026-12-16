@@ -33,6 +33,8 @@ customer.import         all -      -      -        -
 customer.export         all -      -      -        -
 customer.portal_invite  all all    -      assigned -
 customer.package        all all    -      assigned -
+customer.order          all all    -      assigned -
+customer.payment        all all    -      assigned -
 conversation.delete     all -      -      -        -
 appointment.approve     all branch -      -        -
 appointment.create      all branch -      assigned -

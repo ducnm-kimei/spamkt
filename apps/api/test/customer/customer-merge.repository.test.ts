@@ -169,6 +169,12 @@ async function fixture() {
         (id,tenant_id,campaign_id,customer_id,source_key,trigger_type,anchor_at)
         VALUES (${uuidv7()},${tenantId},${enrollmentCampaignId},${id},'customer','new_customer',now())`);
       await tx.execute(
+        sql`INSERT INTO customer_orders (id,tenant_id,customer_id,branch_id,created_by) VALUES (${uuidv7()},${tenantId},${id},${b},${u1})`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customer_payments (id,tenant_id,customer_id,branch_id,amount_vnd,method,kind,actor_user_id) VALUES (${uuidv7()},${tenantId},${id},${b},1000,'cash','payment',${u1})`,
+      );
+      await tx.execute(
         sql`INSERT INTO customer_notes (id,tenant_id,customer_id,author_user_id,body) VALUES (${uuidv7()},${tenantId},${id},${u1},'Synthetic note')`,
       );
       await tx.execute(

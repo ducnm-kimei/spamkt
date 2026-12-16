@@ -38,6 +38,8 @@ const DOCUMENTED = [
   'customer.export',
   'customer.portal_invite',
   'customer.package',
+  'customer.order',
+  'customer.payment',
   'conversation.delete',
   'appointment.approve',
   'appointment.create',
@@ -87,6 +89,8 @@ const VALID_SCOPES: Record<string, string[]> = {
   'customer.edit': ['assigned', 'branch', 'all'],
   'customer.portal_invite': ['assigned', 'branch', 'all'],
   'customer.package': ['assigned', 'branch', 'all'],
+  'customer.order': ['assigned', 'branch', 'all'],
+  'customer.payment': ['assigned', 'branch', 'all'],
   'customer.clinical.view': ['assigned', 'branch', 'all'],
   'customer.clinical.note': ['assigned', 'branch', 'all'],
   'customer.phone.full': ['assigned', 'branch', 'all'],
@@ -200,8 +204,14 @@ describe('permission catalogue', () => {
     }
   });
 
-  it.each(['portal.settings', 'customer.portal_invite', 'customer.package'] as const)(
-    'customer-app permissions (A4): %s is delegable, non-sensitive and Phase 1',
+  it.each([
+    'portal.settings',
+    'customer.portal_invite',
+    'customer.package',
+    'customer.order',
+    'customer.payment',
+  ] as const)(
+    'customer-app and billing permissions (A4, T5): %s is delegable, non-sensitive and Phase 1',
     (permission) => {
       const scopes = VALID_SCOPES[permission];
       expect(PERMISSION_CATALOGUE[permission]).toEqual({
