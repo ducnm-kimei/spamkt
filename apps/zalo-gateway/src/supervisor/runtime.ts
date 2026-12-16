@@ -5,6 +5,7 @@ import { connectRedis } from '../stream.js';
 import { QrStore } from './qr-store.js';
 import { CommandSubscriber } from './commands.js';
 import { SendCommandServer } from './send-server.js';
+import type { VerificationSend } from '../channel/send-queue.js';
 import { ProfileServer } from './profile-server.js';
 import { LookupServer } from './lookup-server.js';
 import { redisStatusStream, type StatusStream } from './status-stream.js';
@@ -211,7 +212,16 @@ export function createSupervisor(
       statuses = redisStatusStream(redis, log);
       commands = new CommandSubscriber(redis, supervisor, reconcile, log);
       await commands.start();
-      sendServer = new SendCommandServer(redis, supervisor, log);
+      // Portal codes need the tenant DEK (DB credentials). File mode (dev): no consumer, nothing is
+      // sent and the core fences the code after its deadline.
+      const verify =
+        credentials instanceof DbCredentialStore
+          ? {
+              open: (t: string, b: string, s: Buffer) => credentials.openSealed(t, b, s),
+              send: (v: VerificationSend) => supervisor.sendVerification(v),
+            }
+          : undefined;
+      sendServer = new SendCommandServer(redis, supervisor, log, verify ? { verify } : {});
       sendServer.setAccounts(running);
       await sendServer.start();
       profileServer = new ProfileServer(redis, supervisor, log);

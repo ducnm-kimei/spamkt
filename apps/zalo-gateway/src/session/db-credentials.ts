@@ -18,7 +18,8 @@ export class DbCredentialError extends Error {
       | 'CREDENTIALS_ACCOUNT_MISMATCH'
       | 'CREDENTIALS_DEK_MISSING'
       | 'CREDENTIALS_ACCOUNT_INACTIVE'
-      | 'CREDENTIALS_IO',
+      | 'CREDENTIALS_IO'
+      | 'SEALED_OPEN_FAILED',
   ) {
     super(code);
   }
@@ -91,6 +92,29 @@ export class DbCredentialStore {
       if (error instanceof files.CredentialStoreError || error instanceof GatewayDbError)
         throw error;
       throw new files.CredentialStoreError('CREDENTIALS_IO');
+    }
+  }
+  /**
+   * Opens an envelope sealed with the tenant's DEK (S11-04b: the portal's code delivery) bound to
+   * `binding`. The caller zeroes the returned plaintext. Any failure (unknown key version, wrong
+   * tenant or binding, tampering, DB) is one `SEALED_OPEN_FAILED`: the cause may quote the data.
+   */
+  async openSealed(tenantId: string, binding: string, sealed: Buffer): Promise<Buffer> {
+    try {
+      const tenant = scopeId.parse(tenantId);
+      return await this.db.withTenant(tenant, async (q) => {
+        let dek: Buffer | undefined;
+        try {
+          const record = await q.dekVersion(crypto.readKeyVersion(sealed));
+          if (!record) throw new crypto.CryptoError('CRYPTO_KEY_VERSION_UNKNOWN');
+          dek = await crypto.openStoredDek(this.#source, tenant, record);
+          return crypto.open(dek, { purpose: 'data', tenantId: tenant, binding }, sealed);
+        } finally {
+          dek?.fill(0);
+        }
+      });
+    } catch {
+      throw new DbCredentialError('SEALED_OPEN_FAILED');
     }
   }
   async save(

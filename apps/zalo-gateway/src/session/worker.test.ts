@@ -1,7 +1,12 @@
 // The session child worker over a fake zca-js SDK, an in-memory Redis stream (writer + gateway group)
 // and one fake clock: no network, no real Zalo (invariant 10).
 import { EventEmitter } from 'node:events';
-import { zaloEventsStreamKey, type SendCommand, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
+import {
+  renderPortalCodeMessage,
+  zaloEventsStreamKey,
+  type SendCommand,
+  ZALO_PROFILE_WAIT_MS,
+} from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { RawStreamClient, RawStreamEntry } from '../channel/raw-consumer.js';
@@ -572,6 +577,50 @@ describe('session worker sends and quota', () => {
     await s.advance(TIMEOUT);
     expect(s.api.sendMessage).toHaveBeenCalledOnce();
     expect(s.codes).toContain('duplicate_request');
+  });
+});
+
+describe('session worker portal verification codes (S11-04b)', () => {
+  const verify = (requestId = REQ_1) =>
+    ({ type: 'verify_send', ...SCOPE, requestId, uid: CUSTOMER, code: '123456' }) as const;
+
+  it('sends the fixed template once the reservation is recorded; the result is keyed by requestId', async () => {
+    const s = setup();
+    await s.connect();
+    s.worker.handle(verify());
+    await until(() => s.of('quota_request').length === 1);
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+    s.ack();
+    await until(() => s.results().length === 1);
+    expect(s.api.sendMessage).toHaveBeenCalledOnce();
+    expect(s.api.sendMessage).toHaveBeenCalledWith(renderPortalCodeMessage('123456'), CUSTOMER, 0);
+    expect(s.results()[0]).toEqual([
+      REQ_1,
+      expect.objectContaining({
+        status: 'sent',
+        tenantId: SCOPE.tenantId,
+        channelAccountId: SCOPE.channelAccountId,
+        externalMessageId: REQ_1,
+      }),
+    ]);
+  });
+
+  it('answers not_connected (retryable, unsent) before the session runs', async () => {
+    const s = setup();
+    s.worker.handle(verify());
+    await flush();
+    expect(s.results()).toEqual([
+      [
+        REQ_1,
+        expect.objectContaining({
+          status: 'failed',
+          error: 'not_connected',
+          retryable: true,
+          externalMessageId: REQ_1,
+        }),
+      ],
+    ]);
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
   });
 });
 

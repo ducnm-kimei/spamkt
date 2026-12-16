@@ -113,6 +113,15 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     quota: quotaSnapshotSchema.nullable(),
   }),
   z.strictObject({ type: z.literal('send'), ...scope, requestId, command: sendCommandSchema }),
+  // A portal verification code (S11-04b): answered by `send_result` keyed by `requestId`. The code
+  // and uid live only in this message: never logged, never in an error.
+  z.strictObject({
+    type: z.literal('verify_send'),
+    ...scope,
+    requestId,
+    uid: externalIdSchema,
+    code: z.string().regex(/^\d{6}$/),
+  }),
   z.strictObject({
     type: z.literal('profile_request'),
     ...scope,

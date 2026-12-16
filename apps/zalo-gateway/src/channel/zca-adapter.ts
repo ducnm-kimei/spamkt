@@ -56,6 +56,8 @@ import {
   type SendQueueDeps,
   type ProfileSource,
   type SendQueueOptions,
+  type VerificationSink,
+  type VerificationText,
 } from './send-queue.js';
 import {
   THREAD,
@@ -143,7 +145,7 @@ export function createZcaChannel(
   };
 }
 
-class ZcaAdapter implements MessagingChannel, ProfileSource {
+class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
   readonly kind = 'zalo_personal' as const;
   readonly #o: ZcaChannelOptions;
   readonly #deps: SendQueueDeps;
@@ -392,6 +394,27 @@ class ZcaAdapter implements MessagingChannel, ProfileSource {
     const { tenantId, channelAccountId, externalMessageId } = command;
     const { externalEventId = null, cliMsgId = null } = ids;
     const scope = { tenantId, channelAccountId, externalMessageId };
+    return { status: 'sent', ...scope, externalEventId, cliMsgId, sentAt: toUtcInstant(at) };
+  }
+
+  /**
+   * A portal code (S11-04b): ONE sendText of the already rendered template, outside the echo
+   * correlator (no begin/complete notices). Its echo is an ordinary `other_device` message, whose
+   * digits the ingress masks before the raw append (S11-04a). The SDK's error never leaves.
+   */
+  async sendVerification(v: VerificationText): Promise<SendResult> {
+    const { tenantId, channelAccountId, requestId: externalMessageId } = v;
+    const scope = { tenantId, channelAccountId, externalMessageId };
+    if (!this.#live()) return failed(scope, 'not_connected', true);
+    const at = this.#deps.wall();
+    let ids: SentIds;
+    try {
+      ids = await this.#port.sendText(v.text, v.uid, 'user');
+    } catch (err) {
+      const ambiguous = !(err instanceof ZcaPortError) || err.code === 'send_failed';
+      return ambiguous ? failed(scope, 'unknown', false) : failed(scope, 'not_connected', true);
+    }
+    const { externalEventId = null, cliMsgId = null } = ids;
     return { status: 'sent', ...scope, externalEventId, cliMsgId, sentAt: toUtcInstant(at) };
   }
 

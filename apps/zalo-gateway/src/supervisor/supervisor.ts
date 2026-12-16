@@ -25,7 +25,7 @@ import {
   ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
 import { v5 as uuidv5 } from 'uuid';
-import { failed } from '../channel/send-queue.js';
+import { failed, type ResultKey, type VerificationSend } from '../channel/send-queue.js';
 import { DEFAULT_SEND_LIMITS } from '../channel/send-limits.js';
 import { GatewayDbError, type ListedAccount } from '../db/gateway-db.js';
 import type { GatewayAccount } from '../config.js';
@@ -335,16 +335,48 @@ export class Supervisor {
     const requestId = attempt === 0 ? id : uuidv5(String(attempt), id);
     const joined = slot.inflight.get(requestId);
     if (joined) return joined;
-    const result = this.#postSend(slot, run, command, requestId);
+    const result = this.#postSend(
+      slot,
+      run,
+      { type: 'send', ...slot.scope, requestId, command },
+      command,
+      requestId,
+    );
     slot.inflight.set(requestId, result);
     void result.finally(() => slot.inflight.delete(requestId));
     return result;
   }
 
-  async #postSend(slot: Slot, run: Run, command: SendCommand, requestId: string) {
-    const id = command.externalMessageId.toLowerCase();
-    const unknown = failed(command, 'unknown', false);
-    const raw = { type: 'send', ...slot.scope, requestId, command };
+  /**
+   * Posts one portal verification code (S11-04b) to its account's current child and resolves with
+   * the child's `SendResult` keyed by `requestId` (the code id); never rejects. Same outcomes as
+   * `send` (no run `not_connected`, no answer in time `unknown`), but no inflight join: a repeated
+   * requestId is `unknown`, never a second post. The code and uid only travel in the IPC message.
+   */
+  async sendVerification(v: VerificationSend): Promise<SendResult> {
+    const rid = v.requestId.toLowerCase();
+    const ids: ResultKey = {
+      tenantId: v.tenantId,
+      channelAccountId: v.channelAccountId,
+      externalMessageId: rid,
+    };
+    const slot = this.#slots.get(v.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (!slot || !run || run.code !== undefined || this.#stopping || !run.child.connected) {
+      return failed(ids, 'not_connected', true);
+    }
+    return this.#postSend(
+      slot,
+      run,
+      { type: 'verify_send', ...slot.scope, requestId: rid, uid: v.uid, code: v.code },
+      ids,
+      rid,
+    );
+  }
+
+  async #postSend(slot: Slot, run: Run, raw: unknown, ids: ResultKey, requestId: string) {
+    const id = ids.externalMessageId.toLowerCase();
+    const unknown = failed(ids, 'unknown', false);
     const awaited = { type: 'send_result', externalMessageId: id } as const;
     let message: ipc.SupervisorMessage;
     let wait: ReturnType<ipc.PendingRequests['wait']>;
@@ -353,8 +385,8 @@ export class Supervisor {
       wait = slot.pending.wait(awaited, SEND_RESULT_MS, requestId);
     } catch (err) {
       const code = err instanceof ipc.IpcError ? err.code : 'IPC_INVALID';
-      if (code === 'IPC_TOO_MANY_PENDING') return failed(command, 'temporary', true);
-      return code === 'IPC_DUPLICATE_REQUEST' ? unknown : failed(command, 'invalid_command', false);
+      if (code === 'IPC_TOO_MANY_PENDING') return failed(ids, 'temporary', true);
+      return code === 'IPC_DUPLICATE_REQUEST' ? unknown : failed(ids, 'invalid_command', false);
     }
     run.sends.add(wait.id);
     let unsent = false;
@@ -365,7 +397,7 @@ export class Supervisor {
     }
     const result = await wait.reply.then(
       (r) => (r.type === 'send_result' ? r.result : unknown),
-      () => (unsent ? failed(command, 'not_connected', true) : unknown),
+      () => (unsent ? failed(ids, 'not_connected', true) : unknown),
     );
     run.sends.delete(wait.id); // settled or timed out: its outcome is final for the caller
     return result;

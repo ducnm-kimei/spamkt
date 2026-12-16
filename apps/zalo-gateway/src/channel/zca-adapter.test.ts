@@ -1034,3 +1034,93 @@ it('forwards QR credentials with the authenticated identity unchanged', async ()
     displayName: 'Adapter Name',
   });
 });
+
+describe('zca adapter portal verification codes (S11-04b)', () => {
+  const TPL = renderPortalCodeMessage('123456');
+  const verification = () => ({
+    tenantId: TENANT,
+    channelAccountId: ACCOUNT,
+    requestId: SEND_1,
+    uid: CUSTOMER,
+    code: '123456',
+  });
+
+  it('sends the fixed template once to the uid, outside the echo correlator', async () => {
+    const s = setup();
+    await s.connect();
+    await expect(s.channel.sendVerification(verification())).resolves.toMatchObject({
+      status: 'sent',
+      tenantId: TENANT,
+      channelAccountId: ACCOUNT,
+      externalMessageId: SEND_1,
+      externalEventId: '9001',
+      cliMsgId: null,
+    });
+    expect(s.api.sendMessage).toHaveBeenCalledOnce();
+    expect(s.api.sendMessage).toHaveBeenCalledWith(TPL, CUSTOMER, 0);
+    expect(s.ingress.sendStarted).not.toHaveBeenCalled();
+    expect(s.ingress.sendCompleted).not.toHaveBeenCalled();
+    expect(s.ingress.sendFailed).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['before', true, false],
+    ['after', false, false],
+    ['after, in NFD', false, true],
+  ])(
+    'writes one masked other_device message when the echo arrives %s the result',
+    async (_name, early, nfd) => {
+      const text = nfd ? TPL.normalize('NFD') : TPL;
+      const s = setup();
+      await s.connect();
+      s.api.sendMessage.mockImplementationOnce(async () => {
+        if (early) {
+          s.listener.emit('message', message('9001', 'webchat', text, true));
+          await flush();
+        }
+        return { message: { msgId: 9001 } };
+      });
+      await s.channel.sendVerification(verification());
+      if (!early) s.listener.emit('message', message('9001', 'webchat', text, true));
+      await flush();
+      await s.advance(10_000); // past the correlator hold: nothing else may appear
+      expect(JSON.stringify(s.redis.entries)).not.toContain('123456');
+      expect(JSON.stringify(s.redis.entries)).toContain('******');
+      expect(s.redis.events).toEqual([
+        expect.objectContaining({
+          externalEventId: '9001',
+          origin: 'other_device',
+          externalMessageId: null,
+        }),
+      ]);
+    },
+  );
+
+  it('answers unknown (never retried) when the SDK rejects, nothing of its text leaves', async () => {
+    const s = setup();
+    await s.connect();
+    s.api.sendMessage.mockRejectedValueOnce(new Error(SECRET_TEXT));
+    const result = await s.channel.sendVerification(verification());
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: 'unknown',
+      retryable: false,
+      externalMessageId: SEND_1,
+    });
+    expect(s.api.sendMessage).toHaveBeenCalledOnce();
+    expect(s.ingress.sendFailed).not.toHaveBeenCalled();
+    expect(JSON.stringify([result, s.errors])).not.toContain('0912345678');
+  });
+
+  it('answers not_connected, retryable, when the session is not up: nothing is sent', async () => {
+    const s = setup();
+    const result = await s.channel.sendVerification(verification());
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: 'not_connected',
+      retryable: true,
+      externalMessageId: SEND_1,
+    });
+    expect(s.api.sendMessage).not.toHaveBeenCalled();
+  });
+});

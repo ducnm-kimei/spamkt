@@ -2,23 +2,34 @@
 // list, drop envelopes past notAfter, check the scope against the DB listing, win the claim fence,
 // send once, store the reply (a STRING with a TTL). Losing the fence means the core (or an identical
 // earlier envelope) owns that attempt: never sent.
-// Codes-only logs (invariant 7): never the envelope, text, threadId or the result.
+// Portal verification codes (S11-04b) ride a second list per account, served first: the envelope
+// holds the code and uid only sealed (tenant DEK), opened here just before the send, never logged.
+// Codes-only logs (invariant 7): never the envelope, text, threadId, code, uid or the result.
 import {
   parseZaloSendCommandKey,
+  parseZaloVerifyCommandKey,
   type SendResult,
   ZALO_SEND_CLAIM_GATEWAY,
   ZALO_SEND_CLAIM_TTL_S,
   ZALO_SEND_REPLY_TTL_S,
+  ZALO_VERIFY_COMMAND_PREFIX,
   zaloSendClaimKey,
   zaloSendCommandKey,
   zaloSendReplyKey,
   zaloSendRequestSchema,
+  zaloVerifyBinding,
+  zaloVerifyClaimKey,
+  zaloVerifyCommandKey,
+  zaloVerifyPayloadSchema,
+  zaloVerifyReplyKey,
+  zaloVerifyRequestSchema,
 } from '@spamkt/shared';
 import type { Redis } from 'ioredis';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { MAX_ACCOUNTS } from '../config.js';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
+import type { VerificationSend } from '../channel/send-queue.js';
 import type { Supervisor } from './supervisor.js';
 
 type SendCommandCode =
@@ -30,10 +41,23 @@ type SendCommandCode =
   | 'SEND_COMMAND_FAILED'
   | 'SEND_COMMAND_RESUMED'
   | 'SEND_CLAIM_FAILED'
-  | 'SEND_REPLY_FAILED';
+  | 'SEND_REPLY_FAILED'
+  | 'VERIFY_COMMAND_ACCEPTED'
+  | 'VERIFY_COMMAND_INVALID'
+  | 'VERIFY_COMMAND_FOREIGN'
+  | 'VERIFY_COMMAND_EXPIRED'
+  | 'VERIFY_COMMAND_FENCED'
+  | 'VERIFY_SEAL_INVALID';
 type Scope = { tenantId?: string; channelAccountId?: string; attempt?: number };
 const uuid = z.uuid();
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+
+/** Opens the sealed payload of a code command and sends it (the credential store + the supervisor). */
+export interface VerifyDelivery {
+  /** The caller zeroes the returned plaintext. Throws when the envelope does not open. */
+  open(tenantId: string, binding: string, sealed: Buffer): Promise<Buffer>;
+  send(v: VerificationSend): Promise<SendResult>;
+}
 
 export class SendCommandServer {
   /** The blocking connection (BRPOP holds it); `redis` stays free for SET and GET. */
@@ -41,6 +65,7 @@ export class SendCommandServer {
   readonly #redis: Redis;
   readonly #supervisor: Pick<Supervisor, 'send' | 'listed'>;
   readonly #log: GatewayLogger;
+  readonly #verify: VerifyDelivery | undefined;
   readonly #blockSeconds: number;
   readonly #drainMs: number;
   readonly #inflight = new Set<Promise<void>>();
@@ -56,9 +81,10 @@ export class SendCommandServer {
     redis: Redis,
     supervisor: Pick<Supervisor, 'send' | 'listed'>,
     log: GatewayLogger,
-    options: { blockSeconds?: number; drainMs?: number } = {},
+    options: { blockSeconds?: number; drainMs?: number; verify?: VerifyDelivery } = {},
   ) {
     this.#redis = redis;
+    this.#verify = options.verify;
     this.#supervisor = supervisor;
     this.#log = log;
     this.#blockSeconds = options.blockSeconds ?? 2;
@@ -77,7 +103,12 @@ export class SendCommandServer {
    * once; a BRPOP already blocking on the old keys ends within blockSeconds. */
   setAccounts(ids: readonly string[]): void {
     const valid = ids.filter((id) => uuid.safeParse(id).success).map((id) => id.toLowerCase());
-    const keys = [...new Set(valid)].slice(0, MAX_ACCOUNTS).map(zaloSendCommandKey);
+    const accounts = [...new Set(valid)].slice(0, MAX_ACCOUNTS);
+    // Verification lists first: BRPOP serves the first non-empty key (a code is time-boxed).
+    const keys = [
+      ...(this.#verify ? accounts.map(zaloVerifyCommandKey) : []),
+      ...accounts.map(zaloSendCommandKey),
+    ];
     const changed = keys.length !== this.#keys.length || keys.some((k, i) => k !== this.#keys[i]);
     this.#keys = keys;
     if (changed) this.#wake?.();
@@ -132,7 +163,11 @@ export class SendCommandServer {
 
   #note(code: SendCommandCode, scope: Scope = {}): void {
     const fields = { code, ...scope };
-    if (code === 'SEND_COMMAND_ACCEPTED' || code === 'SEND_COMMAND_RESUMED')
+    if (
+      code === 'SEND_COMMAND_ACCEPTED' ||
+      code === 'SEND_COMMAND_RESUMED' ||
+      code === 'VERIFY_COMMAND_ACCEPTED'
+    )
       this.#log.info(GATEWAY_LOG.sendCommand, fields);
     else this.#log.warn(GATEWAY_LOG.sendCommand, fields);
   }
@@ -152,7 +187,78 @@ export class SendCommandServer {
     }
   }
 
+  /**
+   * One portal code command: validate, fence, open the seal, send once (outside the seal's try, so
+   * a send failure is never taken for a bad seal), store the reply. Ids only in logs and replies.
+   */
+  async #handleVerify(key: string, raw: string): Promise<void> {
+    const verify = this.#verify;
+    const account = parseZaloVerifyCommandKey(key);
+    const bare: Scope = account ? { channelAccountId: account } : {};
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return this.#note('VERIFY_COMMAND_INVALID', bare);
+    }
+    const parsed = zaloVerifyRequestSchema.safeParse(value);
+    if (!verify || !account || !parsed.success) return this.#note('VERIFY_COMMAND_INVALID', bare);
+    const { requestId, notAfter, sealed } = parsed.data;
+    const tenantId = parsed.data.tenantId.toLowerCase();
+    const id = requestId.toLowerCase();
+    const scope: Scope = { tenantId, channelAccountId: account };
+    if (parsed.data.channelAccountId.toLowerCase() !== account)
+      return this.#note('VERIFY_COMMAND_FOREIGN', scope);
+    if (Date.now() > notAfter) return this.#note('VERIFY_COMMAND_EXPIRED', scope);
+    const listed = this.#supervisor.listed(account);
+    if (listed?.tenantId.toLowerCase() !== tenantId || listed.desiredState !== 'running')
+      return this.#note('VERIFY_COMMAND_FOREIGN', scope);
+    let claim: string | null;
+    try {
+      claim = await this.#redis.set(
+        zaloVerifyClaimKey(account, id),
+        ZALO_SEND_CLAIM_GATEWAY,
+        'EX',
+        ZALO_SEND_CLAIM_TTL_S,
+        'NX',
+      );
+    } catch {
+      return this.#note('SEND_CLAIM_FAILED', scope); // never sent, never answered from here
+    }
+    if (claim !== 'OK') return this.#note('VERIFY_COMMAND_FENCED', scope);
+    let payload: { code: string; uid: string } | undefined;
+    let plain: Buffer | undefined;
+    try {
+      plain = await verify.open(tenantId, zaloVerifyBinding(id), Buffer.from(sealed, 'base64'));
+      payload = zaloVerifyPayloadSchema.parse(JSON.parse(plain.toString('utf8')));
+    } catch {
+      this.#note('VERIFY_SEAL_INVALID', scope);
+    } finally {
+      plain?.fill(0);
+    }
+    const result: SendResult = payload
+      ? await verify.send({
+          tenantId,
+          channelAccountId: account,
+          requestId: id,
+          uid: payload.uid,
+          code: payload.code,
+        })
+      : {
+          status: 'failed',
+          tenantId,
+          channelAccountId: account,
+          externalMessageId: id,
+          error: 'invalid_command',
+          retryable: false,
+        };
+    if (!(await this.#reply(zaloVerifyReplyKey(account, id), result)))
+      return this.#note('SEND_REPLY_FAILED', scope);
+    this.#note('VERIFY_COMMAND_ACCEPTED', scope);
+  }
+
   async #handle(key: string, raw: string): Promise<void> {
+    if (key.startsWith(ZALO_VERIFY_COMMAND_PREFIX)) return this.#handleVerify(key, raw);
     const account = parseZaloSendCommandKey(key);
     let value: unknown;
     try {
