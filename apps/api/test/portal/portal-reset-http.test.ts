@@ -341,6 +341,17 @@ describe('auth/reset', () => {
     expect((await reset('a', ticket, NEW)).status).toBe(204);
   });
 
+  it('does not let junk tickets from many IPs drain the tenant limit for a real reset', async () => {
+    for (let i = 0; i < 65; i++) {
+      const junk = await reset('a', randomBytes(32).toString('base64url'), NEW, freshIp());
+      expect(junk.status).toBe(400);
+      expect(problem(junk).code).toBe('PORTAL_PROOF_INVALID');
+    }
+    const a = await fresh();
+    const ticket = await ticketFor(a);
+    expect((await reset('a', ticket, NEW, freshIp())).status).toBe(204);
+  });
+
   it('limits resets per IP: the 21st is a 429 with Retry-After', async () => {
     const ip = freshIp();
     for (let i = 0; i < 20; i++)

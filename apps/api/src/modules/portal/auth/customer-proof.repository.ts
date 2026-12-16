@@ -225,6 +225,18 @@ export async function verifyCode(
 }
 
 /**
+ * Read-only check that a `reset` ticket is still usable (live, unused, not invalidated, this tenant).
+ * It mutates nothing, so the caller can refuse junk before any limiter counter or hash slot is spent.
+ */
+export async function peekResetTicket(tx: Tx, digest: Buffer): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_verification_tickets
+     WHERE tenant_id = ${TENANT} AND token_digest = ${digest} AND purpose = 'reset'
+       AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > now()
+     LIMIT 1`);
+  return rows.length > 0;
+}
+
+/**
  * Consumes a live `reset` ticket by the digest of its secret and returns the account it proves, or
  * undefined (unknown, expired, used, invalidated, another purpose or tenant: one answer). The single
  * guarded UPDATE is the race arbiter: two concurrent resets of one ticket yield one winner. Other

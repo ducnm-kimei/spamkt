@@ -46,6 +46,7 @@ import {
 import { accountPhoneBinding, digestSecretToken, newSecretToken } from './customer-proof-crypto.js';
 import {
   consumeResetTicket,
+  peekResetTicket,
   refuseWithoutCandidates,
   verifyCode,
 } from './customer-proof.repository.js';
@@ -252,7 +253,7 @@ export class CustomerAuthService {
   /**
    * Sets a new password with a `reset` ticket: one transaction consumes the ticket, stores the hash
    * (clearing every lock) and revokes every session of the account. The hash is computed first,
-   * outside any transaction and on every path, so an invalid ticket costs the same work. A refused
+   * outside any transaction, only for a ticket that still looks usable (an unusable one is a 400 first). A refused
    * limit returns its retryAfter. No session is issued: the customer logs in again.
    */
   async reset(
@@ -266,6 +267,12 @@ export class CustomerAuthService {
     // Sequential: a request refused by the IP limit never consumes the tenant counter.
     const byIp = await this.limiter.admit(tenantId, 'reset', { kind: 'ip', ip });
     if (!byIp.ok) return { retryAfter: byIp.retryAfter };
+    // Junk tickets are refused here, before the tenant counter and the argon2 slot, so they cannot
+    // drain the tenant limit for real customers. The ticket is a 256-bit secret: the early check
+    // leaks nothing guessable.
+    const digest = digestSecretToken(input.ticket);
+    const usable = await withTenant(tenantId, (tx) => peekResetTicket(tx, digest));
+    if (!usable) throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
     const byTenant = await this.limiter.admit(tenantId, 'reset', { kind: 'tenant' });
     if (!byTenant.ok) return { retryAfter: byTenant.retryAfter };
     // The argon2 hash runs under a shared slot (never inside a transaction), like every hash path.
@@ -277,7 +284,7 @@ export class CustomerAuthService {
       release();
     }
     await withTenant(tenantId, async (tx) => {
-      const proved = await consumeResetTicket(tx, digestSecretToken(input.ticket));
+      const proved = await consumeResetTicket(tx, digest);
       if (proved === undefined)
         throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
       if (!(await resetPassword(tx, proved.accountId, hash)))
