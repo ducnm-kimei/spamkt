@@ -32,3 +32,54 @@ Trước migration 0037, tạo `spa_gateway` theo `010-roles.sh`: `LOGIN NOSUPER
 Gateway dùng cùng master key và keyring với API/worker: production chỉ đặt `CRYPTO_MASTER_KEY_FILE` (Compose secret, chỉ mount cho api, worker, gateway), `CRYPTO_MASTER_KEY_VERSION` và `CRYPTO_MASTER_KEYRING_FILE` khi cần khóa cũ. Không dùng master key inline. Bảo vệ file secret theo `docs/plan/crypto-key-lifecycle.md` §2; đổi key/version/keyring đồng bộ cho cả ba service.
 
 Cấp DB bằng `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_GATEWAY_USER=spa_gateway`, `DB_GATEWAY_PASSWORD`; bỏ `ZALO_ACCOUNTS` và `ZALO_CREDENTIALS_KEY_FILE`. Gateway phải chờ Postgres healthy. Gắn volume bền `ZALO_DATA_DIR` cho quota và dấu kết thúc, không chứa phiên DB. Chỉ chạy **một instance gateway**. Redis phải truy cập được cho streams, QR có TTL và pub/sub lệnh trên kết nối riêng; mất pub/sub thì đối soát bù start/stop, rescan phải yêu cầu lại. Không mở trang dev QR ra mạng production.
+
+## Object storage production (S21-02)
+
+Logo thương hiệu của tenant được trình duyệt tải thẳng lên kho S3-compatible bằng form POST có chữ ký (key `tenants/<tenant_id>/branding/uploads/<uuid>`, tối đa 1 MiB, slot hết hạn sau 5 phút). Compose dev dùng MinIO; production dùng kho đặt tại Việt Nam, cấu hình bằng các biến sau (quy tắc nằm ở `apps/api/src/platform/config/storage.ts`).
+
+| Biến | Ý nghĩa |
+| --- | --- |
+| `STORAGE_ENDPOINT` | Địa chỉ nội bộ API → kho (API phải với tới được) |
+| `STORAGE_PUBLIC_ENDPOINT` | Origin `https` mà **trình duyệt** với tới; được ghi vào slot upload. Production ép `https` |
+| `STORAGE_BUCKET` | Bucket **private**, tạo sẵn |
+| `STORAGE_ACCESS_KEY_ID` | Access key của API |
+| `STORAGE_SECRET_ACCESS_KEY_FILE` | Compose secret (chủ root, mode `0600`). Không dùng biến inline ở production |
+| `STORAGE_REGION` | Khớp nhà cung cấp; mặc định `us-east-1` |
+
+Đặt đủ năm biến đầu hoặc không đặt biến nào. Thiếu một biến thì API không khởi động ở production; không đặt biến nào thì API branding trả 503 `STORAGE_UNAVAILABLE`.
+
+### CORS ở bucket
+
+`STORAGE_CORS_ORIGINS` chỉ là cấu hình MinIO dev (`compose.yaml`), API không đọc. Ở production đặt CORS trên bucket hoặc ở nhà cung cấp:
+
+- Origin: origin chính xác của từng tenant (`https://<tenant>.<domain>`) hoặc wildcard một cấp `https://*.<domain>`. **Không dùng `*` cho origin.**
+- Method: `POST`.
+- Header cho phép: mọi header mà form upload cần (trình duyệt tự đặt `Content-Type` multipart).
+- Bucket giữ private, không bật public-read.
+
+Cú pháp cấu hình CORS phụ thuộc nhà cung cấp. Repo chưa chọn nhà cung cấp cụ thể: đây là câu hỏi cho chủ dự án.
+
+### Tự kiểm
+
+Dùng placeholder, chạy từ máy ngoài mạng nội bộ:
+
+```
+curl -i -X POST "https://<storage-public-host>/<bucket>" -H "Origin: https://<tenant>.<domain>"
+```
+
+Vì thiếu field, kho trả 4xx là bình thường; nhưng phản hồi phải có `Access-Control-Allow-Origin` đúng origin đã gửi. Thiếu header này nghĩa là CORS chưa được đặt cho origin đó. Kiểm thêm DNS và TLS (chuỗi chứng chỉ hợp lệ) của `<storage-public-host>` từ ngoài mạng nội bộ.
+
+### Mã lỗi trên giao diện
+
+| Mã UI | Nghĩa | Kiểm gì |
+| --- | --- | --- |
+| `unreachable` | `fetch` tới kho lỗi trước khi có phản hồi | DNS, TLS, cổng, CORS. Xem Network tab; che phần query ký trước khi gửi cho ai |
+| `rejected` | Kho trả 4xx | Policy quá 5 phút, `Content-Type` không khớp, file vượt 1 MiB, sai region hoặc chữ ký |
+| `storageServer` | Kho trả 5xx | Tình trạng của kho / nhà cung cấp |
+| `storageDown` | API trả 503 `STORAGE_UNAVAILABLE` | Thiếu hoặc sai `STORAGE_*`, bucket chưa tạo, API không với tới `STORAGE_ENDPOINT`. Log API `storage degraded` chỉ có loại lỗi và status |
+
+### Lưu ý
+
+- Object có thể đã được ghi dù CORS chặn trình duyệt đọc phản hồi, nên có thể còn rác trong `tenants/<tenant_id>/branding/uploads/`. Chưa có việc dọn rác (ngoài phạm vi phase này).
+- Không dán URL đã ký, `fields` hay key vào ticket hoặc log.
+- Chưa có thông tin server thật; tài liệu này không khẳng định nguyên nhân gốc của lỗi nào.
