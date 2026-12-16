@@ -16,7 +16,10 @@ import {
 } from './helpers/api-harness';
 
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
-const owner = { ...ownerMe, permissions: { 'portal.settings': ALL, 'channel.view': ALL } };
+const owner = {
+  ...ownerMe,
+  permissions: { 'portal.settings': ALL, 'channel.view': ALL, 'tenant.settings': ALL },
+};
 const settings: PortalSettings = {
   version: 3,
   enabled: false,
@@ -210,6 +213,38 @@ describe('brand form', () => {
       ),
     );
     expect(calls.some((c) => c.path === '/channel-accounts')).toBe(false);
+  });
+
+  it('locks the colour without tenant.settings but still saves the unchanged colour', async () => {
+    const calls = mockApi((c) => {
+      if (c.path === '/me')
+        return json({
+          ...owner,
+          permissions: { 'portal.settings': ALL, 'channel.view': ALL },
+        });
+      if (c.path === '/portal-settings')
+        return c.method === 'PUT'
+          ? json({ ...view, settings: { ...settings, version: 4 } })
+          : json(view);
+      if (c.path === '/channel-accounts') return json({ items: [], nextCursor: null });
+      return undefined;
+    });
+    renderScreen(<PortalSettingsPage />);
+    const code = (await screen.findByLabelText('Mã màu')) as HTMLInputElement;
+    expect(code.disabled).toBe(true);
+    expect((screen.getByLabelText('Chọn màu') as HTMLInputElement).disabled).toBe(true);
+    for (const radio of screen.getAllByRole('radio')) {
+      expect((radio as HTMLInputElement).disabled).toBe(true);
+    }
+    expect(screen.getByText('Cần quyền cài đặt spa để đổi màu thương hiệu.')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Tên hiển thị'), { target: { value: 'Spa Mới' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+        displayName: 'Spa Mới',
+        primaryColor: settings.primaryColor,
+      }),
+    );
   });
 
   it('cancels a draft and disables saving unchanged settings', async () => {
