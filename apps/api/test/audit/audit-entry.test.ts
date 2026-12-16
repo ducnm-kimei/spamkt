@@ -2,6 +2,7 @@
 // catalogue of actions, strict per-action field allowlists, CHANGED fields stored only as the fixed
 // marker, and fixed errors that never carry the rejected input.
 import { inspect } from 'node:util';
+import { MAX_PAYMENT_VND } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { describe, expect, it } from 'vitest';
 import {
@@ -102,6 +103,8 @@ describe('audit action catalogue', () => {
       'customer.opt_out_changed',
       'customer.order_cancelled', // S19-03a
       'customer.order_created', // S19-03a
+      'customer.payment_recorded', // S19-04a
+      'customer.payment_reversed', // S19-04a
       'customer.phone_viewed',
       'customer.tag_added',
       'customer.tag_removed',
@@ -1248,6 +1251,55 @@ describe('customer order audit actions (S19-03a)', () => {
       objectId: uuidv7(),
       after: { status: 'refunded', customerId, itemCount: 1, totalVnd: 0 },
     });
+  });
+});
+
+describe('customer payment audit actions (S19-04a)', () => {
+  it('records ids, method and amount only, rejecting reason and system actors', () => {
+    const customerId = uuidv7();
+    const branchId = uuidv7();
+    const cases = [
+      {
+        action: 'customer.payment_recorded' as const,
+        after: { customerId, branchId, orderId: uuidv7(), amountVnd: 100_000, method: 'cash' },
+      },
+      {
+        action: 'customer.payment_recorded' as const,
+        after: { customerId, branchId, orderId: null, amountVnd: 1, method: 'transfer' },
+      },
+      {
+        action: 'customer.payment_reversed' as const,
+        after: {
+          customerId,
+          branchId,
+          orderId: uuidv7(),
+          amountVnd: MAX_PAYMENT_VND,
+          method: 'card',
+          reversesPaymentId: uuidv7(),
+        },
+      },
+      {
+        action: 'customer.payment_reversed' as const,
+        after: {
+          customerId,
+          branchId,
+          orderId: null,
+          amountVnd: 1,
+          method: 'cash',
+          reversesPaymentId: uuidv7(),
+        },
+      },
+    ];
+    for (const { action, after } of cases) {
+      const entry = { action, actor: user(), objectId: uuidv7(), after };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'customer_payment',
+        after,
+      });
+      rejection({ ...entry, after: { ...after, reason: 'Goi 0912345678' } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+      rejection({ ...entry, after: { ...after, amountVnd: 0 } });
+    }
   });
 });
 

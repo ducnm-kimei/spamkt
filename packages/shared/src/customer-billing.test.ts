@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BILLING_REASON_MAX,
   CUSTOMER_ORDER_ERROR_CODES,
+  CUSTOMER_PAYMENT_ERROR_CODES,
   MAX_PAYMENT_VND,
   MAX_UNIT_PRICE_VND,
   ORDER_ITEMS_MAX,
@@ -18,7 +19,9 @@ import {
   orderTotalVnd,
   paymentAmountSchema,
   periodRevenueVnd,
+  recordCustomerPaymentBodySchema,
   reversalRefusal,
+  reverseCustomerPaymentBodySchema,
   vndFromText,
 } from './customer-billing.ts';
 
@@ -200,6 +203,79 @@ describe('paymentAmountSchema', () => {
     { amount: MAX_PAYMENT_VND + 1, ok: false },
   ])('$amount -> $ok', ({ amount, ok }) => {
     expect(paymentAmountSchema.safeParse(amount).success).toBe(ok);
+  });
+});
+
+describe('CUSTOMER_PAYMENT_ERROR_CODES', () => {
+  it('exposes exactly the two payment refusal codes', () => {
+    expect(CUSTOMER_PAYMENT_ERROR_CODES).toEqual({
+      PAYMENT_ALREADY_REVERSED: 'PAYMENT_ALREADY_REVERSED',
+      PAYMENT_NOT_REVERSIBLE: 'PAYMENT_NOT_REVERSIBLE',
+    });
+  });
+});
+
+describe('recordCustomerPaymentBodySchema', () => {
+  const body = (overrides: Record<string, unknown> = {}) => ({
+    branchId: BRANCH_ID,
+    amountVnd: 100_000,
+    method: 'cash',
+    ...overrides,
+  });
+
+  it.each([
+    { name: '1 VND', amountVnd: 1, ok: true },
+    { name: 'MAX_PAYMENT_VND', amountVnd: MAX_PAYMENT_VND, ok: true },
+    { name: '0 VND', amountVnd: 0, ok: false },
+    { name: '-1 VND', amountVnd: -1, ok: false },
+    { name: '1.5 VND', amountVnd: 1.5, ok: false },
+    { name: 'string "100"', amountVnd: '100', ok: false },
+    { name: 'MAX_PAYMENT_VND + 1', amountVnd: MAX_PAYMENT_VND + 1, ok: false },
+  ])('amountVnd $name -> $ok', ({ amountVnd, ok }) => {
+    expect(recordCustomerPaymentBodySchema.safeParse(body({ amountVnd })).success).toBe(ok);
+  });
+
+  it.each([
+    { name: 'unknown method momo', patch: { method: 'momo' } },
+    { name: 'extra key', patch: { extra: true } },
+    { name: 'malformed branchId', patch: { branchId: 'bad' } },
+    { name: 'malformed orderId', patch: { orderId: 'bad' } },
+  ])('rejects $name', ({ patch }) => {
+    expect(recordCustomerPaymentBodySchema.safeParse(body(patch)).success).toBe(false);
+  });
+
+  it('rejects a missing branchId', () => {
+    expect(
+      recordCustomerPaymentBodySchema.safeParse({ amountVnd: 100_000, method: 'cash' }).success,
+    ).toBe(false);
+  });
+
+  it('accepts omitted, null and UUID orderId and lowercases uuids', () => {
+    expect(recordCustomerPaymentBodySchema.safeParse(body()).success).toBe(true);
+    expect(recordCustomerPaymentBodySchema.safeParse(body({ orderId: null })).success).toBe(true);
+    const parsed = recordCustomerPaymentBodySchema.parse({
+      ...body(),
+      branchId: BRANCH_ID.toUpperCase(),
+      orderId: SERVICE_ID.toUpperCase(),
+    });
+    expect(parsed.branchId).toBe(BRANCH_ID);
+    expect(parsed.orderId).toBe(SERVICE_ID);
+  });
+});
+
+describe('reverseCustomerPaymentBodySchema', () => {
+  it.each([
+    { name: 'blank reason', reason: '   ', ok: false },
+    { name: '301 characters', reason: 'a'.repeat(BILLING_REASON_MAX + 1), ok: false },
+    { name: '300 characters', reason: 'a'.repeat(BILLING_REASON_MAX), ok: true },
+  ])('$name -> $ok', ({ reason, ok }) => {
+    expect(reverseCustomerPaymentBodySchema.safeParse({ reason }).success).toBe(ok);
+  });
+
+  it('rejects an extra key', () => {
+    expect(reverseCustomerPaymentBodySchema.safeParse({ reason: 'ok', extra: true }).success).toBe(
+      false,
+    );
   });
 });
 

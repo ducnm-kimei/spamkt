@@ -28,6 +28,11 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   ORDER_NOT_EDITABLE: 'ORDER_NOT_EDITABLE',
 } as const;
 
+export const CUSTOMER_PAYMENT_ERROR_CODES = {
+  PAYMENT_ALREADY_REVERSED: 'PAYMENT_ALREADY_REVERSED',
+  PAYMENT_NOT_REVERSIBLE: 'PAYMENT_NOT_REVERSIBLE',
+} as const;
+
 const uuid = z.uuid().transform((id) => id.toLowerCase());
 const unitPriceVnd = z.int().min(0).max(MAX_UNIT_PRICE_VND);
 
@@ -65,6 +70,15 @@ export const createCustomerOrderBodySchema = z.strictObject({
   items: orderItemsSchema,
 });
 export const cancelCustomerOrderBodySchema = z.strictObject({ reason: billingReasonSchema });
+export const recordCustomerPaymentBodySchema = z.strictObject({
+  branchId: uuid,
+  amountVnd: paymentAmountSchema,
+  method: z.enum(CUSTOMER_PAYMENT_METHODS),
+  orderId: uuid.nullable().optional(),
+});
+export const reverseCustomerPaymentBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+});
 export const customerOrderListQuerySchema = z.strictObject({
   cursor: z.string().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
@@ -95,9 +109,25 @@ export const customerOrderListSchema = z.strictObject({
   items: z.array(customerOrderSchema).max(ORDER_PAGE_MAX),
   nextCursor: z.string().nullable(),
 });
+export const customerPaymentSchema = z.strictObject({
+  id: z.uuid(),
+  orderId: z.uuid().nullable(),
+  branchId: z.uuid(),
+  branchName: z.string(),
+  amountVnd: z.int().min(1),
+  method: z.enum(CUSTOMER_PAYMENT_METHODS),
+  kind: z.enum(CUSTOMER_PAYMENT_KINDS),
+  reversesPaymentId: z.uuid().nullable(),
+  reason: z.string().nullable(),
+  actorUserId: z.uuid(),
+  actorName: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+  reversed: z.boolean(),
+});
 export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
 export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
+export type CustomerPayment = z.infer<typeof customerPaymentSchema>;
 
 export interface DebtSummary {
   orderedVnd: number;

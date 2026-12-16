@@ -7,6 +7,7 @@ import {
   type CustomerOrderItem,
   type CustomerOrderList,
   type CustomerOrderStatus,
+  type CustomerPayment,
   type CustomerPaymentKind,
   type CustomerPaymentMethod,
   type DebtSummary,
@@ -176,31 +177,29 @@ export async function readOrder(tx: Tx, orderId: string): Promise<CustomerOrder>
   return foundInScope(items);
 }
 
-export async function listPayments(
+type PaymentRow = {
+  id: string;
+  orderId: string | null;
+  branchId: string;
+  branchName: string;
+  amountVnd: string;
+  method: CustomerPaymentMethod;
+  kind: CustomerPaymentKind;
+  reversesPaymentId: string | null;
+  reason: string | null;
+  actorUserId: string;
+  actorName: string | null;
+  createdAt: string;
+  reversed: boolean;
+};
+
+/** Shared payment SELECT + mapping for the list and a single post-write read. */
+async function loadPaymentPage(
   tx: Tx,
-  access: CustomerAccess,
-  customerId: string,
-  query: BillingListQuery,
-) {
-  const kept = await resolveBillingCustomer(tx, access, customerId);
-  const after = query.after
-    ? sql`AND (p.created_at, p.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
-    : sql``;
-  const { rows } = await tx.execute<{
-    id: string;
-    orderId: string | null;
-    branchId: string;
-    branchName: string;
-    amountVnd: string;
-    method: CustomerPaymentMethod;
-    kind: CustomerPaymentKind;
-    reversesPaymentId: string | null;
-    reason: string | null;
-    actorUserId: string;
-    actorName: string | null;
-    createdAt: string;
-    reversed: boolean;
-  }>(sql`
+  filter: SQL,
+  limit: number,
+): Promise<{ items: CustomerPayment[]; nextCursor: string | null }> {
+  const { rows } = await tx.execute<PaymentRow>(sql`
     SELECT p.id::text AS "id", p.order_id::text AS "orderId",
            p.branch_id::text AS "branchId", b.name AS "branchName",
            p.amount_vnd::text AS "amountVnd", p.method AS "method", p.kind AS "kind",
@@ -214,12 +213,11 @@ export async function listPayments(
       JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = p.branch_id
       LEFT JOIN users u ON u.tenant_id = current_setting('app.tenant_id')::uuid AND u.id = p.actor_user_id
      WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
-       AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
-       ${after}
+       AND (${filter})
      ORDER BY p.created_at DESC, p.id DESC
-     LIMIT ${query.limit + 1}`);
-  const page = rows.slice(0, query.limit);
-  const items = page.map((row) => ({
+     LIMIT ${limit + 1}`);
+  const page = rows.slice(0, limit);
+  const items: CustomerPayment[] = page.map((row) => ({
     id: row.id,
     orderId: row.orderId,
     branchId: row.branchId,
@@ -234,12 +232,38 @@ export async function listPayments(
     createdAt: row.createdAt,
     reversed: row.reversed,
   }));
-  const last = page[page.length - 1];
+  const last = items[items.length - 1];
   return {
     items,
-    nextCursor:
-      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+    nextCursor: rows.length > limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
   };
+}
+
+export async function listPayments(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+  query: BillingListQuery,
+): Promise<{ items: CustomerPayment[]; nextCursor: string | null }> {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  const after = query.after
+    ? sql`AND (p.created_at, p.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  return loadPaymentPage(
+    tx,
+    sql`p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) ${after}`,
+    query.limit,
+  );
+}
+
+/**
+ * The stored payment, tenant-pinned. No access check: call it only after a scoped write or read
+ * in the same transaction. Unknown or malformed ids throw the scoped 404.
+ */
+export async function readPayment(tx: Tx, paymentId: string): Promise<CustomerPayment> {
+  if (!UUID.test(paymentId)) throw scopedNotFound();
+  const { items } = await loadPaymentPage(tx, sql`p.id = ${paymentId}`, 1);
+  return foundInScope(items);
 }
 
 export async function customerBalance(
