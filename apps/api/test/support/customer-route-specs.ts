@@ -72,6 +72,9 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customers/:id/consents': { target: 'customer', check: 'consentView' },
   // S19-03b: the order list joins the customer profile routes; a merged id follows one step.
   'GET /customers/:id/orders': { target: 'customer', check: 'view', followsMerge: true },
+  // S20-01a: the payment list and the debt summary, read like the order list.
+  'GET /customers/:id/payments': { target: 'customer', check: 'view', followsMerge: true },
+  'GET /customers/:id/billing': { target: 'customer', check: 'view', followsMerge: true },
   'POST /customers/:id/phone/reveal': {
     target: 'customer',
     check: 'phone',

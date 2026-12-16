@@ -342,6 +342,7 @@ describe('OpenAPI generation', () => {
       '/customers/lookup', // S18-07a
       '/customers/{id}', // S3-10b
       '/customers/{id}/appointments', // S4-07c
+      '/customers/{id}/billing', // S20-01a
       '/customers/{id}/clinical', // S3-12e
       '/customers/{id}/clinical/notes',
       '/customers/{id}/clinical/photos', // S3-12h
@@ -1793,7 +1794,15 @@ it('documents the customer order routes (S19-03b)', async () => {
 
 it('documents the customer payment routes (S19-04b)', async () => {
   const doc = await createOpenApiDocument();
-  expect(Object.keys(doc.paths['/customers/{id}/payments'] ?? {})).toEqual(['post']);
+  expect(Object.keys(doc.paths['/customers/{id}/payments'] ?? {})).toEqual(['get', 'post']);
+  expect(Object.keys(doc.paths['/customers/{id}/billing'] ?? {})).toEqual(['get']);
+  const reads = {
+    listCustomerPayments: doc.paths['/customers/{id}/payments']?.get,
+    getCustomerBilling: doc.paths['/customers/{id}/billing']?.get,
+  };
+  for (const [operationId, op] of Object.entries(reads)) {
+    expect(op).toMatchObject({ operationId, 'x-permission': 'customer.view' });
+  }
   const record = doc.paths['/customers/{id}/payments']?.post;
   expect(record?.operationId).toBe('recordCustomerPayment');
   expect(record).toHaveProperty('x-permission', 'customer.payment');

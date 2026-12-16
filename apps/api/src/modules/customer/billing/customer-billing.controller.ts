@@ -1,5 +1,5 @@
 // S19-03b/S19-04b: the customer order routes (list, create, cancel) and payment routes (record,
-// reverse). The guard gates the route permission; the service reloads permissions and scope in its
+// reverse; S20-01a: payment list and debt summary). The guard gates the route permission; the service reloads permissions and scope in its
 // transaction, parses bodies and answers the scoped 404, 400, 422 and 409; audit and masking stay
 // in the service. Every route is no-store.
 import { Controller, Get, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
@@ -124,6 +124,21 @@ export class CustomerPaymentDto implements shared.CustomerPayment {
   @ApiProperty() reversed!: boolean;
 }
 
+export class CustomerPaymentListDto implements shared.CustomerPaymentList {
+  @ApiProperty({ type: [CustomerPaymentDto], maxItems: shared.ORDER_PAGE_MAX })
+  items!: CustomerPaymentDto[];
+  @ApiProperty({ type: String, nullable: true, maxLength: 200 })
+  nextCursor!: string | null;
+}
+
+export class CustomerDebtSummaryDto implements shared.DebtSummary {
+  @ApiProperty({ type: 'integer', minimum: 0 }) orderedVnd!: number;
+  @ApiProperty({ type: 'integer' }) collectedVnd!: number;
+  @ApiProperty({ type: 'integer', description: 'Ordered minus collected; negative: prepaid.' })
+  debtVnd!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) creditVnd!: number;
+}
+
 export class RecordCustomerPaymentBodyDto {
   @ApiProperty(UUID) branchId!: string;
   @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.MAX_PAYMENT_VND })
@@ -157,6 +172,8 @@ export const CUSTOMER_BILLING_MODELS = {
   CreateCustomerOrderBodyDto,
   CancelCustomerOrderBodyDto,
   CustomerPaymentDto,
+  CustomerPaymentListDto,
+  CustomerDebtSummaryDto,
   RecordCustomerPaymentBodyDto,
   ReverseCustomerPaymentBodyDto,
 };
@@ -252,6 +269,55 @@ export class CustomerBillingController {
     return guarded(
       this.orders.cancel(actorOf(req), id, oid, req.body as unknown, auditContextOf(req)),
     );
+  }
+
+  @Get(':id/payments')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'listCustomerPayments',
+    description:
+      'Payments and reversals, newest first, at most 50 per page; a merged id is followed one step. Reasons keep phones masked in text.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiQuery(query('cursor', { type: 'string', maxLength: 200 }))
+  @ApiQuery(
+    query('limit', {
+      type: 'integer',
+      minimum: 1,
+      maximum: shared.ORDER_PAGE_MAX,
+      default: shared.ORDER_PAGE_DEFAULT,
+    }),
+  )
+  @ApiOkResponse({ type: CustomerPaymentListDto })
+  @ApiProblemResponse(400, `Invalid query or cursor (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  async listPayments(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.CustomerPaymentList> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.payments.list(actorOf(req), id, req.query));
+  }
+
+  @Get(':id/billing')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'getCustomerBilling',
+    description:
+      'Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND; a merged id is followed one step.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiOkResponse({ type: CustomerDebtSummaryDto })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  async billing(@Req() req: Request, @Param('id') id: string): Promise<shared.DebtSummary> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.payments.balance(actorOf(req), id));
   }
 
   @Post(':id/payments')

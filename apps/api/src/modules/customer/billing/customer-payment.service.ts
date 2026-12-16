@@ -1,20 +1,26 @@
-// S19-04a: record and reverse customer payments over the S19-02 repositories. One withTenant per
-// call, permissions (403) before body validation (400); scoped repo refusals map to 422/409;
-// audit in the same transaction with ids, method and VND amount only (never a reason); every
-// returned reason is masked (stored raw). Nothing logged.
+// S19-04a/S20-01a: record, reverse and list customer payments and read the debt summary over the
+// S19-02 repositories. One withTenant per call, permissions (403) before input validation (400); scoped repo refusals map to 422/409;
+// writes audit in the same transaction with ids, method and VND amount only (never a reason),
+// reads write none; every returned reason is masked (stored raw). Nothing logged.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
+import { customerAccessOf } from '../customer-scope.js';
 import { permissionsOf } from '../customer.service.js';
 import {
   billingWriteAccessOf,
   recordPayment,
   reversePayment,
 } from './customer-billing.repository.js';
-import { readPayment } from './customer-billing-read.repository.js';
+import {
+  customerBalance,
+  decodeBillingCursor,
+  listPayments,
+  readPayment,
+} from './customer-billing-read.repository.js';
 
 type Actor = { tenantId: string; userId: string };
 const ORDER_CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
@@ -113,6 +119,35 @@ export class CustomerPaymentService {
         ...withContext(context),
       });
       return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.reversalId)));
+    });
+  }
+
+  async list(
+    actor: Actor,
+    customerId: string,
+    rawQuery: unknown,
+  ): Promise<shared.CustomerPaymentList> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = customerAccessOf(effective, actor.userId);
+      const parsed = shared.customerOrderListQuerySchema.safeParse(rawQuery);
+      if (!parsed.success) throw badRequest();
+      const { cursor, limit } = parsed.data;
+      const after = cursor === undefined ? undefined : decodeBillingCursor(cursor);
+      if (cursor !== undefined && after === undefined) throw badRequest();
+      const page = await listPayments(tx, access, customerId, { after, limit });
+      return shared.customerPaymentListSchema.parse({
+        items: page.items.map(present),
+        nextCursor: page.nextCursor,
+      });
+    });
+  }
+
+  async balance(actor: Actor, customerId: string): Promise<shared.DebtSummary> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = customerAccessOf(effective, actor.userId);
+      return shared.debtSummarySchema.parse(await customerBalance(tx, access, customerId));
     });
   }
 }

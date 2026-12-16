@@ -124,10 +124,21 @@ export const customerPaymentSchema = z.strictObject({
   createdAt: z.iso.datetime(),
   reversed: z.boolean(),
 });
+export const customerPaymentListSchema = z.strictObject({
+  items: z.array(customerPaymentSchema).max(ORDER_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
+export const debtSummarySchema = z.strictObject({
+  orderedVnd: z.int().min(0),
+  collectedVnd: z.int(),
+  debtVnd: z.int(),
+  creditVnd: z.int().min(0),
+});
 export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
 export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
 export type CustomerPayment = z.infer<typeof customerPaymentSchema>;
+export type CustomerPaymentList = z.infer<typeof customerPaymentListSchema>;
 
 export interface DebtSummary {
   orderedVnd: number;
