@@ -126,6 +126,7 @@ export class SessionWorker {
     }
     if (m.type === 'start') void this.#start(m);
     else if (m.type === 'send') this.#send(m.requestId, m.command);
+    else if (m.type === 'verify_send') void this.#verify(m);
     else if (m.type === 'profile_request') void this.#profile(m.requestId, m.uid);
     else if (m.type === 'lookup_request') void this.#lookup(m);
     else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
@@ -302,6 +303,19 @@ export class SessionWorker {
         this.#reply(requestId, result);
       });
     this.#sends.set(requestId, { command, done });
+  }
+
+  /** A portal code (S11-04b): one queued send, no echo correlation; the code never leaves `m`. */
+  async #verify(m: Extract<ipc.SupervisorMessage, { type: 'verify_send' }>): Promise<void> {
+    const id = { ...this.#d.scope, externalMessageId: m.requestId };
+    const channel = this.#channel;
+    if (this.#phase !== 'running' || !channel) {
+      return this.#reply(m.requestId, failed(id, 'not_connected', true)); // unsent
+    }
+    const result = await channel
+      .sendVerification({ ...this.#d.scope, requestId: m.requestId, uid: m.uid, code: m.code })
+      .catch(() => failed(id, 'unknown', false)); // ambiguous: never retried
+    this.#reply(m.requestId, result);
   }
 
   #reply(requestId: string, result: SendResult): void {

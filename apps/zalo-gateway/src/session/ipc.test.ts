@@ -996,3 +996,46 @@ it('accepts only a strict, account-scoped credentials_saved acknowledgement', ()
     IpcError,
   );
 });
+
+describe('verify_send (S11-04b)', () => {
+  const verify = {
+    type: 'verify_send',
+    ...SCOPE,
+    requestId: REQ,
+    uid: '555000111',
+    code: '654321',
+  };
+
+  it('parses a valid portal code message, scope lowercased', () => {
+    expect(parseSupervisorMessage(verify, SCOPE)).toEqual(verify);
+    const upper = { ...verify, tenantId: T.toUpperCase(), channelAccountId: A.toUpperCase() };
+    expect(parseSupervisorMessage(upper, SCOPE)).toMatchObject(SCOPE);
+  });
+
+  it.each([
+    { name: 'a 5-digit code', over: { code: '12345' } },
+    { name: 'a 7-digit code', over: { code: '1234567' } },
+    { name: 'a code with a letter', over: { code: '12345a' } },
+    { name: 'a numeric code', over: { code: 123456 } },
+    { name: 'an empty uid', over: { uid: '' } },
+    { name: 'a request id that is not a uuid', over: { requestId: 'not-a-uuid' } },
+    { name: 'an extra key', over: { text: 'Mã xác minh 654321' } },
+  ])('refuses $name as IPC_INVALID, never quoting the code', ({ over }) => {
+    const err = ipcError(
+      () => parseSupervisorMessage({ ...verify, ...over }, SCOPE),
+      ['654321', '555000111'],
+    );
+    expect(err.code).toBe('IPC_INVALID');
+    expect(err.message).not.toMatch(/\d{5,}/);
+  });
+
+  it('refuses another account or tenant as IPC_SCOPE_MISMATCH, never quoting the code', () => {
+    for (const foreign of [{ channelAccountId: B }, { tenantId: T2 }]) {
+      const err = ipcError(
+        () => parseSupervisorMessage({ ...verify, ...foreign }, SCOPE),
+        ['654321', '555000111'],
+      );
+      expect(err.code).toBe('IPC_SCOPE_MISMATCH');
+    }
+  });
+});

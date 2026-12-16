@@ -1,5 +1,5 @@
 // The only path from the core to a channel's `send` (CLAUDE.md invariant 6, ADR 0001): one serial
-// lane per Zalo account, priority manual > lookup > profile > reminder > campaign, send-limits.ts
+// lane per Zalo account, priority manual > verification > lookup > profile > reminder > campaign, send-limits.ts
 // before every provider call. The child builds its channel inside `createQueuedChannel`, so the raw channel never
 // leaves this module. Pure: clocks, sleep and RNG are injected. Not wired into main.ts yet.
 import {
@@ -16,7 +16,10 @@ import {
   type SendErrorCode,
   type SendResult,
   ZALO_PROFILE_WAIT_MS,
+  externalIdSchema,
+  renderPortalCodeMessage,
 } from '@spamkt/shared';
+import { z } from 'zod';
 import type { ZaloProfile } from './profile.js';
 import {
   createSendWindows,
@@ -91,8 +94,31 @@ export class AccountScopeError extends Error {
   }
 }
 
+/**
+ * A portal verification code for one customer's Zalo uid (S11-04). The code is only ever rendered
+ * into the fixed template here; `requestId` (the code id) keys the answer, never a message id.
+ */
+export interface VerificationSend {
+  tenantId: string;
+  channelAccountId: string;
+  requestId: string;
+  uid: string;
+  code: string;
+}
+/** What the provider adapter gets: the rendered text, not the bare code. */
+export type VerificationText = Omit<VerificationSend, 'code'> & { text: string };
+/** The adapter side of a verification send; the result's `externalMessageId` is `requestId`. */
+export interface VerificationSink {
+  sendVerification(v: VerificationText): Promise<SendResult>;
+}
+
 /** `send` here is the queued one; the channel's own `send` stays inside this module. */
 export interface QueuedChannel extends MessagingChannel {
+  /**
+   * Fixed-template code message on the `verification` lane (after manual sends, before lookups),
+   * bounded by `maxWaitMs`. Never throws: every failure is a `SendResult`.
+   */
+  sendVerification(v: VerificationSend): Promise<SendResult>;
   /** `notAfter` (epoch ms): still queued then, it fails `timeout` without a quota slot or call. */
   lookup(request: PhoneLookupRequest, notAfter?: number): Promise<PhoneLookupResult>;
   /**
@@ -125,10 +151,11 @@ export interface SendQueueOptions {
 
 type Outcome = { ok: unknown } | { err: unknown } | 'timeout';
 type Timer = { fired: Promise<Outcome>; abort: AbortController };
-type Lane = 'manual' | 'lookup' | 'profile' | 'reminder' | 'campaign';
+type Lane = 'manual' | 'verification' | 'lookup' | 'profile' | 'reminder' | 'campaign';
 /** Every item of a lane has the same kind, so a pass only looks at the head of each lane. */
 const LANE_KIND: Record<Lane, QuotaKind> = {
   manual: 'send',
+  verification: 'send',
   lookup: 'lookup',
   profile: 'profile',
   reminder: 'bulk',
@@ -144,7 +171,14 @@ type Item = {
   refuse: (error: LookupError) => void;
 };
 
-const PRIORITIES: readonly Lane[] = ['manual', 'lookup', 'profile', 'reminder', 'campaign'];
+const PRIORITIES: readonly Lane[] = [
+  'manual',
+  'verification',
+  'lookup',
+  'profile',
+  'reminder',
+  'campaign',
+];
 // Nothing reached Zalo for any of these, so each is retryable.
 const REFUSED: Record<LookupError, 'rate_limited' | 'temporary' | 'not_connected'> = {
   rate_limited: 'rate_limited',
@@ -159,13 +193,16 @@ type Scoped = { tenantId: string; channelAccountId: string };
 const sameScope = (a: Scoped, b: Scoped) =>
   a.tenantId === b.tenantId && a.channelAccountId === b.channelAccountId;
 
-export const failed = (c: SendCommand, error: SendErrorCode, retryable: boolean): SendResult => {
+/** What a result is keyed by: a send command, or a verification's code id. */
+export type ResultKey = Pick<SendCommand, 'tenantId' | 'channelAccountId' | 'externalMessageId'>;
+
+export const failed = (c: ResultKey, error: SendErrorCode, retryable: boolean): SendResult => {
   const { tenantId, channelAccountId, externalMessageId } = c;
   return { status: 'failed', tenantId, channelAccountId, externalMessageId, error, retryable };
 };
 
 /** The channel's result, only when it is valid and about this very command. */
-const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined => {
+const resultFor = (command: ResultKey, raw: unknown): SendResult | undefined => {
   const parsed = sendResultSchema.safeParse(raw);
   return parsed.success &&
     sameScope(parsed.data, command) &&
@@ -178,7 +215,7 @@ const resultFor = (command: SendCommand, raw: unknown): SendResult | undefined =
 type StickerLookup = { resolveStickerImage?(stickerId: number): Promise<string | null> };
 
 export function createQueuedChannel(
-  create: () => MessagingChannel & ProfileSource & StickerLookup,
+  create: () => MessagingChannel & ProfileSource & StickerLookup & VerificationSink,
   deps: SendQueueDeps,
   options: SendQueueOptions = {},
 ): QueuedChannel {
@@ -327,7 +364,7 @@ export function createQueuedChannel(
     }
     // First ready lane by priority; lookups and profile lookups wait while a staff send is queued
     // (never take its gap).
-    const staff = lanes.get('manual')!.length > 0;
+    const staff = lanes.get('manual')!.length > 0 || lanes.get('verification')!.length > 0;
     let ready: Lane | undefined;
     let sleep = Infinity;
     for (const lane of PRIORITIES) {
@@ -428,6 +465,40 @@ export function createQueuedChannel(
     });
   };
 
+  const sendVerification = async (v: VerificationSend): Promise<SendResult> => {
+    const { tenantId, channelAccountId, requestId, code } = v;
+    const uidChecked = externalIdSchema.safeParse(v.uid);
+    const id: ResultKey = { tenantId, channelAccountId, externalMessageId: requestId };
+    // Checked before any queue state: a bad id, uid or code never reaches the provider.
+    if (
+      !z.uuid().safeParse(requestId).success ||
+      !uidChecked.success ||
+      typeof code !== 'string' ||
+      !/^\d{6}$/.test(code) ||
+      (account && !sameScope(v, account))
+    )
+      return failed(id, 'invalid_command', false);
+    return new Promise<SendResult>((resolve) => {
+      enqueue('verification', {
+        call: () =>
+          inner.sendVerification({
+            tenantId,
+            channelAccountId,
+            requestId,
+            uid: uidChecked.data,
+            text: renderPortalCodeMessage(code),
+          }),
+        // Thrown, timed out, invalid or about another code: ambiguous, never retried.
+        finish: (o) =>
+          resolve(
+            (typeof o === 'object' && 'ok' in o && resultFor(id, o.ok)) ||
+              failed(id, 'unknown', false),
+          ),
+        refuse: (e) => resolve(failed(id, REFUSED[e], true)),
+      });
+    });
+  };
+
   const lookup = async (raw: PhoneLookupRequest, notAfter?: number): Promise<PhoneLookupResult> => {
     // Invalid phones are validation rejections, before reservation, windows or provider access.
     const request = phoneLookupRequestSchema.parse(raw);
@@ -514,6 +585,7 @@ export function createQueuedChannel(
     downloadMedia: (ref, opts) => inner.downloadMedia(ref, opts),
     status: () => inner.status(),
     send,
+    sendVerification,
     lookup,
     profile,
     ...(inner.resolveStickerImage
