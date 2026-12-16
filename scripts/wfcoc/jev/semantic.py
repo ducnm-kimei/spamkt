@@ -1,6 +1,9 @@
 """Fixed model invocations for semantic jobs; JSON claims are checked, never executed."""
 import json
 
+# One limit for both directions: a checkpoint written by this module must always be readable by it.
+CHECKPOINT_LIMIT = 1 << 20
+
 
 def model(executor, role, instructions, run, env, complexity='low', risk='R1', assessment=None, name='semantic'):
     checkpoint = None
@@ -13,7 +16,7 @@ def model(executor, role, instructions, run, env, complexity='low', risk='R1', a
                                 'head': executor.git('rev-parse', 'HEAD')})
         checkpoint = executor.directory/'semantic-checkpoints'/identity
         if checkpoint.exists():
-            return read_json(checkpoint)
+            return read_json(checkpoint, CHECKPOINT_LIMIT)
     prompt, log = run/(name+'-prompt.md'), run/(name+'.log')
     prompt.write_text(instructions+'\nReturn ONLY the requested JSON, without Markdown fences. '
                       'Do not spawn subagents, commit/push, publish, merge, change controller files, '
@@ -51,8 +54,8 @@ def model(executor, role, instructions, run, env, complexity='low', risk='R1', a
     result = json.loads(outputs[0])
     if not isinstance(result, dict):
         raise ValueError('semantic result must be an object')
-    if checkpoint:
-        write_json(checkpoint, result)
+    if checkpoint and len(json.dumps(result, ensure_ascii=False).encode()) < CHECKPOINT_LIMIT:
+        write_json(checkpoint, result)   # an oversized result is returned but never checkpointed
     return result
 
 
