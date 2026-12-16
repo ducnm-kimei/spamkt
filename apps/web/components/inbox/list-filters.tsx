@@ -4,6 +4,7 @@
 // Controls are hidden from `/api/me` alone (display only: the API checks each parameter again).
 import { INBOX_CONVERSATION_STATUSES } from '@spamkt/shared';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { can, type Me } from '@/lib/auth/use-me';
@@ -23,7 +24,7 @@ const selectClass = cn(
   'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand',
 );
 
-type FilterParam = 'status' | 'account' | 'unread' | 'sla' | 'assignee' | 'tag';
+type FilterParam = 'status' | 'account' | 'unread' | 'sla' | 'assignee' | 'tag' | 'q';
 
 export function ListFilters({
   me,
@@ -60,82 +61,121 @@ export function ListFilters({
     setParam(key, on ? '' : value);
 
   return (
-    <div className="flex gap-2 overflow-x-auto pb-1">
-      <select
-        aria-label={t('filter.status')}
-        value={filters.status ?? ''}
-        onChange={(event) => setParam('status', event.target.value)}
-        className={selectClass}
-      >
-        <option value="">{t('filter.allStatuses')}</option>
-        {INBOX_CONVERSATION_STATUSES.map((s) => (
-          <option key={s} value={s}>
-            {t(`status.${s}`)}
-          </option>
-        ))}
-      </select>
-      {accounts.length >= 2 ? (
+    <div className="flex flex-col gap-2">
+      <SearchField
+        key={filters.q ?? ''}
+        value={filters.q ?? ''}
+        onCommit={(v) => setParam('q', v)}
+      />
+      <div className="flex gap-2 overflow-x-auto pb-1">
         <select
-          aria-label={t('filter.account')}
-          value={filters.account ?? ''}
-          onChange={(event) => setParam('account', event.target.value)}
+          aria-label={t('filter.status')}
+          value={filters.status ?? ''}
+          onChange={(event) => setParam('status', event.target.value)}
           className={selectClass}
         >
-          <option value="">{t('filter.allAccounts')}</option>
-          {channelFilterOptions(names, accounts).map((a) => (
-            <option key={a.channelAccountId} value={a.channelAccountId}>
-              {a.label}
+          <option value="">{t('filter.allStatuses')}</option>
+          {INBOX_CONVERSATION_STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {t(`status.${s}`)}
             </option>
           ))}
         </select>
-      ) : null}
-      <Button
-        variant={filters.unread ? 'default' : 'outline'}
-        aria-pressed={filters.unread === true}
-        onClick={() => toggle('unread', '1', filters.unread === true)}
-      >
-        {t('filter.unread')}
-      </Button>
-      <Button
-        variant={filters.overdue ? 'default' : 'outline'}
-        aria-pressed={filters.overdue === true}
-        onClick={() => toggle('sla', 'overdue', filters.overdue === true)}
-      >
-        {t('filter.overdue')}
-      </Button>
-      <select
-        aria-label={t('filter.assignee')}
-        value={filters.assignee ?? ''}
-        onChange={(event) => setParam('assignee', event.target.value)}
-        className={selectClass}
-      >
-        <option value="">{t('filter.allAssignees')}</option>
-        <option value={me.user.id}>{t('filter.mine')}</option>
-        {canPickStaff
-          ? (staff.data ?? [])
-              .filter((person) => person.id !== me.user.id)
-              .map((person) => (
-                <option key={person.id} value={person.id}>
-                  {person.fullName}
-                </option>
-              ))
-          : null}
-      </select>
-      {canPickTag ? (
+        {accounts.length >= 2 ? (
+          <select
+            aria-label={t('filter.account')}
+            value={filters.account ?? ''}
+            onChange={(event) => setParam('account', event.target.value)}
+            className={selectClass}
+          >
+            <option value="">{t('filter.allAccounts')}</option>
+            {channelFilterOptions(names, accounts).map((a) => (
+              <option key={a.channelAccountId} value={a.channelAccountId}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        <Button
+          variant={filters.unread ? 'default' : 'outline'}
+          aria-pressed={filters.unread === true}
+          onClick={() => toggle('unread', '1', filters.unread === true)}
+        >
+          {t('filter.unread')}
+        </Button>
+        <Button
+          variant={filters.overdue ? 'default' : 'outline'}
+          aria-pressed={filters.overdue === true}
+          onClick={() => toggle('sla', 'overdue', filters.overdue === true)}
+        >
+          {t('filter.overdue')}
+        </Button>
         <select
-          aria-label={t('filter.tag')}
-          value={filters.tag ?? ''}
-          onChange={(event) => setParam('tag', event.target.value)}
+          aria-label={t('filter.assignee')}
+          value={filters.assignee ?? ''}
+          onChange={(event) => setParam('assignee', event.target.value)}
           className={selectClass}
         >
-          <option value="">{t('filter.allTags')}</option>
-          {(tags.data ?? []).map((tag) => (
-            <option key={tag.id} value={tag.id}>
-              {tag.name}
-            </option>
-          ))}
+          <option value="">{t('filter.allAssignees')}</option>
+          <option value={me.user.id}>{t('filter.mine')}</option>
+          {canPickStaff
+            ? (staff.data ?? [])
+                .filter((person) => person.id !== me.user.id)
+                .map((person) => (
+                  <option key={person.id} value={person.id}>
+                    {person.fullName}
+                  </option>
+                ))
+            : null}
         </select>
-      ) : null}
+        {canPickTag ? (
+          <select
+            aria-label={t('filter.tag')}
+            value={filters.tag ?? ''}
+            onChange={(event) => setParam('tag', event.target.value)}
+            className={selectClass}
+          >
+            <option value="">{t('filter.allTags')}</option>
+            {(tags.data ?? []).map((tag) => (
+              <option key={tag.id} value={tag.id}>
+                {tag.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
+      </div>
     </div>
+  );
+}
+
+/** Search box: the URL changes on Enter or when the field is cleared, never on every keystroke. */
+function SearchField({
+  value,
+  onCommit,
+}: Readonly<{ value: string; onCommit: (value: string) => void }>) {
+  const t = useTranslations('inbox');
+  const [text, setText] = useState(value);
+  return (
+    <form
+      role="search"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onCommit(text.trim());
+      }}
+    >
+      <input
+        type="search"
+        enterKeyHint="search"
+        maxLength={100}
+        value={text}
+        aria-label={t('filter.search')}
+        placeholder={t('filter.searchPlaceholder')}
+        onChange={(event) => {
+          setText(event.target.value);
+          if (event.target.value === '') onCommit('');
+        }}
+        className={cn(selectClass, 'w-full max-w-none')}
+      />
+    </form>
   );
 }

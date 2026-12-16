@@ -2948,7 +2948,9 @@
       "allAssignees": "Tất cả người phụ trách",
       "mine": "Tôi phụ trách",
       "tag": "Nhãn",
-      "allTags": "Tất cả nhãn"
+      "allTags": "Tất cả nhãn",
+      "search": "Tìm hội thoại",
+      "searchPlaceholder": "Tìm theo tên hoặc tin nhắn"
     },
     "sla": {
       "overdue": "Quá hạn trả lời · {minutes} ph"

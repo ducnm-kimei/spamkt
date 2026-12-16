@@ -50,6 +50,8 @@ export interface InboxListOptions {
     // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: same scoped WHERE, before the cursor.
     unread?: true;
     assigneeUserId?: string;
+    /** Text in the shown name or the last message preview (both already visible to the caller). */
+    q?: string;
     /** customerScope: the caller's verified customer.view (the service refuses without it). */
     tag?: { id: string; customerScope: ScopeAccess };
   };
@@ -120,6 +122,13 @@ const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) =>
 // and its recent index. Tenant predicate repeated (RLS still applies underneath).
 const branchNameSql = sql<string>`(SELECT b.name FROM branches b
   WHERE b.tenant_id = ${conversations.tenantId} AND b.id = ${conversations.branchId})`;
+// The name shown in the list (group title or customer display name) or the preview, never the phone.
+const searchWhere = (q: string) => {
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  return sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${conversations.title}
+    ELSE ${customers.displayName} END) ILIKE ${like}
+    OR ${conversations.lastMessagePreview} ILIKE ${like})`;
+};
 const rowFields = (
   access: ConversationAccess,
   phone: Scope | undefined,
@@ -210,6 +219,7 @@ export function buildConversationListQuery(
           ? sql`(EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})) IS TRUE`
           : undefined,
         assigneeUserId === undefined ? undefined : assigneeWhere(assigneeUserId),
+        filters.q === undefined ? undefined : searchWhere(filters.q),
         tag === undefined ? undefined : tagWhere(tag),
         after === undefined
           ? undefined

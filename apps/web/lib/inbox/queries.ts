@@ -67,6 +67,7 @@ const readConversations = (
           ...(filters.overdue ? { sla: 'overdue' as const } : {}),
           ...(filters.assignee ? { assigneeUserId: filters.assignee } : {}),
           ...(filters.tag ? { tagId: filters.tag } : {}),
+          ...(filters.q ? { q: filters.q } : {}),
           ...(cursor ? { cursor } : {}),
         },
       },

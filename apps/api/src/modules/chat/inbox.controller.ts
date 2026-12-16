@@ -90,6 +90,12 @@ export class InboxController {
   @ApiQuery({ name: 'queue', required: false, enum: [...INBOX_QUEUE_FILTERS] })
   // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2, 7: filters inside the scoped WHERE.
   @ApiQuery({ name: 'unread', required: false, enum: ['true'] })
+  @ApiQuery({
+    name: 'q',
+    required: false,
+    description: 'Case-insensitive text in the conversation name or the last message preview.',
+    schema: { type: 'string', minLength: 1, maxLength: 100 },
+  })
   @ApiQuery({ name: 'assigneeUserId', required: false, schema: UUID_SCHEMA })
   @ApiQuery({
     name: 'tagId',

@@ -126,6 +126,9 @@ describe('inbox schemas', () => {
 
   it('defaults the limit and refuses unknown keys or queue values', () => {
     expect(conversationListQuerySchema.parse({})).toEqual({ limit: 30 });
+    expect(conversationListQuerySchema.parse({ q: '  Lan ' }).q).toBe('Lan');
+    expect(conversationListQuerySchema.safeParse({ q: '   ' }).success).toBe(false);
+    expect(conversationListQuerySchema.safeParse({ q: 'x'.repeat(101) }).success).toBe(false);
     expect(conversationListQuerySchema.parse({ limit: '50' }).limit).toBe(50);
     expect(conversationListQuerySchema.safeParse({ branchIds: id }).success).toBe(false);
     for (const queue of ['unassigned', 'exclude']) {
