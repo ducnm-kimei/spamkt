@@ -770,7 +770,10 @@ describe('ui-shots planner', () => {
       'lich-hen-form-gio-chinh-xac',
       `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${APPOINTMENT_CONFIRMED_FIXTURE_ID}`,
       'appointments',
-      [{ side: 'product', role: 'button', name: '^Sửa lịch' }],
+      [
+        { side: 'product', role: 'button', name: '^Sửa lịch' },
+        { side: 'product', selector: 'input[type="time"]', maxWidth: 1100 },
+      ],
     ],
     ['cai-dat-dat-lich-ky-nang', '/cai-dat/dat-lich#booking-setup-skills', 'settings', []],
     [

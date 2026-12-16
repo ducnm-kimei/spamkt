@@ -231,7 +231,10 @@ export const routes = Object.freeze(
       demoHash: null,
       auth: 'tenant',
       fixture: 'appointments',
-      steps: [{ side: 'product', role: 'button', name: '^Sửa lịch' }],
+      steps: [
+        { side: 'product', role: 'button', name: '^Sửa lịch' },
+        { side: 'product', selector: 'input[type="time"]', maxWidth: 1100 },
+      ],
       note: 'không có trong demo; dữ liệu giả',
     },
     {

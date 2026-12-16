@@ -126,6 +126,24 @@ const history = [
     reasonCode: null,
   },
 ];
+const confirmedHistory = [
+  {
+    actorKind: 'system',
+    actorUserId: null,
+    createdAt: '2026-11-02T12:00:00.000Z',
+    fromStatus: null,
+    toStatus: 'pending',
+    reasonCode: null,
+  },
+  {
+    actorKind: 'system',
+    actorUserId: null,
+    createdAt: '2026-11-02T12:05:00.000Z',
+    fromStatus: 'pending',
+    toStatus: 'confirmed',
+    reasonCode: null,
+  },
+];
 
 const services = [
   {
@@ -280,7 +298,7 @@ export function appointmentsFixture(path, method) {
       body: {
         ...confirmedAppointment,
         allowedActions: ['edit', 'cancel'],
-        history,
+        history: confirmedHistory,
         reminders: [],
       },
     };

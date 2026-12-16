@@ -246,9 +246,6 @@ function campaignReport(item) {
 
 const preview = {
   total: 128,
-  includedAdded: 2,
-  excludedRemoved: 2,
-  remaining: 128,
   afterExclusions: 103,
   exclusions: [
     { reason: 'opted_out', count: 6 },
@@ -263,6 +260,35 @@ const preview = {
     phone: null,
   })),
 };
+
+/** @param {unknown} value @returns {Record<string, unknown> | undefined} */
+const asRecord = (value) =>
+  value !== null && typeof value === 'object'
+    ? /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (value))
+    : undefined;
+
+/** @param {unknown} body */
+function previewFor(body) {
+  const payload = asRecord(body);
+  let filter = asRecord(payload?.filter);
+  if (!filter && payload && typeof payload.segmentId === 'string') {
+    const segmentId = payload.segmentId;
+    filter = asRecord(segments.find((item) => item.id === segmentId)?.filter);
+  }
+  const includedAdded = Array.isArray(filter?.includeCustomerIds)
+    ? filter.includeCustomerIds.length
+    : 0;
+  const excludedRemoved = Array.isArray(filter?.excludeCustomerIds)
+    ? filter.excludeCustomerIds.length
+    : 0;
+  return {
+    ...preview,
+    includedAdded,
+    excludedRemoved,
+    remaining: preview.total + includedAdded - excludedRemoved,
+    afterExclusions: preview.afterExclusions + includedAdded - excludedRemoved,
+  };
+}
 
 // Branch ids/names copied from seed.ts DEMO_FIXTURE; no dependency on the seed or API.
 const accounts = [1, 2].map((n) => ({
@@ -287,12 +313,12 @@ const tags = ['A', 'B'].map((letter, index) => ({
   updatedAt: AS_OF,
 }));
 
-/** @param {string} path @param {string} method */
-export function campaignFixture(path, method) {
+/** @param {string} path @param {string} method @param {unknown} [body] */
+export function campaignFixture(path, method, body) {
   const url = new URL(path, 'http://ui-shots.local');
   const pathname = url.pathname;
   if (pathname === '/api/segments/preview' && method === 'POST') {
-    return { status: 200, body: preview };
+    return { status: 200, body: previewFor(body) };
   }
   if (pathname === '/api/customers/lookup' && method === 'POST') {
     /** @type {Array<[string, string, string]>} */

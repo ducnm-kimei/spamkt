@@ -163,6 +163,7 @@ describe('ui-shots appointments fixture', () => {
     });
     expect(detail.allowedActions).toContain('edit');
     expect(detail.history).toHaveLength(2);
+    expect(detail.history[1]).toMatchObject({ fromStatus: 'pending', toStatus: 'confirmed' });
   });
 
   it('returns exact-start availability slots for a requested date', () => {

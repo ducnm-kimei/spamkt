@@ -119,7 +119,7 @@ const fixtures = {
   },
   campaign: {
     patterns: CAMPAIGN_FIXTURE_PATTERNS,
-    handler: (url, method) => campaignFixture(url.pathname + url.search, method),
+    handler: (url, method, body) => campaignFixture(url.pathname + url.search, method, body),
   },
   customers: {
     patterns: CUSTOMER_FIXTURE_PATTERNS,
@@ -273,7 +273,15 @@ async function capture(browser, shot, out) {
           const url = new URL(request.url());
           // Page handlers take precedence over the context origin guard.
           if (url.origin !== origin) return intercept.abort();
-          const result = fixture.handler(url, request.method());
+          let body = null;
+          if (request.postData()) {
+            try {
+              body = request.postDataJSON();
+            } catch {
+              body = null;
+            }
+          }
+          const result = fixture.handler(url, request.method(), body);
           await intercept.fulfill({
             status: result?.status ?? 404,
             contentType: 'application/json',

@@ -15,6 +15,7 @@ export const SETTINGS_FIXTURE_PATTERNS = [
 /** @param {string} suffix */
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
 
+/** @type {import('../lib/api/schema').components['schemas']['BookingSettingsDto']} */
 const tenantBooking = {
   consentTextVersion: 'v1',
   messageTemplates: {
@@ -22,8 +23,12 @@ const tenantBooking = {
     proposed: { isDefault: true, text: 'Spa xin đề xuất thời gian khác cho lịch hẹn.' },
     received: { isDefault: true, text: 'Spa đã nhận yêu cầu đặt lịch của bạn.' },
     rejected: { isDefault: false, text: 'Rất tiếc, spa chưa thể nhận lịch hẹn này.' },
+    reminder_24h: { isDefault: true, text: 'Spa xin nhắc lịch hẹn của bạn vào ngày mai.' },
+    reminder_2h: { isDefault: true, text: 'Spa xin nhắc lịch hẹn của bạn sắp bắt đầu.' },
   },
+  overlapPolicy: 'block',
   publicEnabled: true,
+  reminders: { reminder_24h: true, reminder_2h: true },
   startMode: 'step',
 };
 

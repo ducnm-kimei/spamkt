@@ -49,8 +49,8 @@ const writes = [
   ['DELETE', segmentPath],
 ] as const;
 
-function read<T>(path: string, method = 'GET'): T {
-  const response = campaignFixture(path, method);
+function read<T>(path: string, method = 'GET', body?: unknown): T {
+  const response = campaignFixture(path, method, body);
   expect(response.status).toBe(200);
   return response.body as unknown as T;
 }
@@ -419,11 +419,15 @@ describe('ui-shots campaign fixture', () => {
   });
 
   it('previews counts without writing and reconciles exclusions against shared reason codes', () => {
-    const preview = read<SegmentPreviewDto>(`${segmentsPath}/preview`, 'POST');
+    const preview = read<SegmentPreviewDto>(`${segmentsPath}/preview`, 'POST', {
+      channelAccountId: id('c301'),
+      filterVersion: 1,
+      filter: { stages: ['dormant'] },
+    });
     expect(preview).toEqual({
       total: 128,
-      includedAdded: 2,
-      excludedRemoved: 2,
+      includedAdded: 0,
+      excludedRemoved: 0,
       remaining: 128,
       afterExclusions: 103,
       exclusions: [
@@ -445,9 +449,24 @@ describe('ui-shots campaign fixture', () => {
     for (const item of preview.exclusions) expect(SEGMENT_PREVIEW_REASONS).toContain(item.reason);
   });
 
-  it('reconciles the preview customer id overrides into the remaining count', () => {
-    const preview = read<SegmentPreviewDto>(`${segmentsPath}/preview`, 'POST');
+  it('derives preview counts from the manual include and exclude lists of c203', () => {
+    const segment = read<SegmentDto>(`${segmentsPath}/${id('c203')}`);
+    const preview = read<SegmentPreviewDto>(`${segmentsPath}/preview`, 'POST', {
+      channelAccountId: id('c301'),
+      filterVersion: segment.filterVersion,
+      filter: segment.filter,
+    });
+    expect(preview).toMatchObject({
+      total: 128,
+      includedAdded: 2,
+      excludedRemoved: 1,
+      remaining: 129,
+      afterExclusions: 104,
+    });
     expect(preview.total + preview.includedAdded - preview.excludedRemoved).toBe(preview.remaining);
+    expect(preview.exclusions.reduce((sum, item) => sum + item.count, 0)).toBe(
+      preview.remaining - preview.afterExclusions,
+    );
   });
 
   it('returns schema-valid masked lookup items for the selected segment customers', () => {
@@ -555,5 +574,6 @@ describe('ui-shots campaign fixture', () => {
     );
     expect(runner).toContain('CAMPAIGN_FIXTURE_PATTERNS');
     expect(runner).toContain('campaignFixture(');
+    expect(runner).toContain('postDataJSON()');
   });
 });
