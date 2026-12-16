@@ -72,7 +72,7 @@ async function tabs() {
 }
 
 describe('settings route tabs', () => {
-  it('shows eight ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
+  it('shows seven ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
     mockApi(routes(owner));
     renderScreen(<SettingsPage />);
     const links = await tabs();
