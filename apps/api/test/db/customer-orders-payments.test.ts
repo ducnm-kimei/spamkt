@@ -122,9 +122,17 @@ describe('S19-01a customer orders and payments', () => {
     const w = await world();
     const read = sql`SELECT * FROM ${sql.identifier(table)}`;
     expect(await sqlState(withPlatformTenant(w.tenantId, (tx) => tx.execute(read)))).toBe('42501');
-    expect(await sqlState(onGatewayConnection((query) => query(`SELECT * FROM ${table}`)))).toBe(
-      '42501',
-    );
+    // The PUBLIC policy reads app.tenant_id while planning (42704 when unset): set it to reach the ACL.
+    const gatewayRead = onGatewayConnection(async (query) => {
+      await query('BEGIN');
+      try {
+        await query("SELECT set_config('app.tenant_id', $1, true)", [w.tenantId]);
+        return await query(`SELECT * FROM ${table}`);
+      } finally {
+        await query('ROLLBACK');
+      }
+    });
+    expect(await sqlState(gatewayRead)).toBe('42501');
   });
 
   it.each(TABLES)('isolates %s by tenant and refuses a read without a tenant', async (table) => {
