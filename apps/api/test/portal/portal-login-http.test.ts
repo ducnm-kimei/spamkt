@@ -10,7 +10,7 @@ import {
   portalSettingsViewSchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
 import {
   ARGON2_CONCURRENCY,
@@ -32,6 +32,20 @@ import {
   type SeededAccount,
 } from './portal-account.fixture.js';
 import { portalWorld } from './portal.fixture.js';
+
+// Pass-through spy on withTenant: records the tenant of every transaction so a test can compare
+// the database work of two refusals (the login timing must not reveal whether an account exists).
+const txSpy = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
+  const actual = await importOriginal<{ withTenant: typeof withTenant }>();
+  return {
+    ...actual,
+    withTenant: ((tenantId: string, fn: never) => {
+      txSpy.calls.push(tenantId);
+      return actual.withTenant(tenantId, fn);
+    }) as typeof actual.withTenant,
+  };
+});
 
 type World = Awaited<ReturnType<typeof portalWorld>>;
 type Server = Awaited<ReturnType<typeof createApp>>;
@@ -172,6 +186,63 @@ describe('login', () => {
     }
     expect(new Set(replies.map((r) => problem(r).code))).toEqual(new Set(['PORTAL_LOGIN_FAILED']));
     expect(new Set(replies.map((r) => r.text.replace(/"requestId":"[^"]*"/, ''))).size).toBe(1);
+  });
+
+  it('runs the same transactions for an unknown phone, no credential and a wrong password', async () => {
+    const auditTotal = () =>
+      withTenant(f.ta, async (t) => {
+        const { rows } = await t.execute<{ n: number }>(
+          sql`SELECT count(*)::int AS n FROM audit_logs`,
+        );
+        return rows[0]!.n;
+      });
+    const transactionsOf = async (phone: string, password: string) => {
+      txSpy.calls.length = 0;
+      const reply = await login('a', phone, password);
+      const count = txSpy.calls.filter((id) => id === f.ta).length;
+      return { reply, count };
+    };
+    const dave = await seedAccount(f.app.get(CryptoService, { strict: false }), f.ta, {
+      phone: '0905558123',
+      password: PASSWORD,
+    });
+    const wrong = await transactionsOf(dave.phone, 'Wrong-password-1');
+    const before = await auditTotal();
+    const unknown = await transactionsOf('0912345678', PASSWORD);
+    const unknownWrong = await transactionsOf('0912345679', 'Wrong-password-1');
+    expect(await auditTotal()).toBe(before);
+    expect(
+      await auditCount(f.ta, 'portal.login_failed', '00000000-0000-0000-0000-000000000000'),
+    ).toBe(0);
+    for (const { reply } of [wrong, unknown, unknownWrong]) {
+      expect(reply.status, reply.text).toBe(401);
+      expect(problem(reply).code).toBe('PORTAL_LOGIN_FAILED');
+      expect(cookieOf(reply)).toBeUndefined();
+    }
+    expect(unknown.count).toBe(wrong.count);
+    expect(unknownWrong.count).toBe(wrong.count);
+    expect((await credentialOf(f.ta, dave.accountId)).failed_count).toBe(1);
+  });
+
+  it('runs the same transactions for a locked account and keeps its counters unchanged', async () => {
+    const erin = await seedAccount(f.app.get(CryptoService, { strict: false }), f.ta, {
+      phone: '0905559123',
+      password: PASSWORD,
+    });
+    txSpy.calls.length = 0;
+    expect((await login('a', erin.phone, 'Wrong-password-1')).status).toBe(401);
+    const wrongCount = txSpy.calls.filter((id) => id === f.ta).length;
+    for (let i = 1; i < config.auth!.lockout.failureThreshold; i++)
+      expect((await login('a', erin.phone, 'Wrong-password-1')).status).toBe(401);
+    const lockedState = await credentialOf(f.ta, erin.accountId);
+    expect(lockedState.locked_until).not.toBeNull();
+    txSpy.calls.length = 0;
+    const reply = await login('a', erin.phone, PASSWORD);
+    expect(reply.status, reply.text).toBe(401);
+    expect(problem(reply).code).toBe('PORTAL_LOGIN_FAILED');
+    expect(txSpy.calls.filter((id) => id === f.ta).length).toBe(wrongCount);
+    expect(await credentialOf(f.ta, erin.accountId)).toEqual(lockedState);
+    expect(await auditCount(f.ta, 'portal.login_failed', erin.accountId)).toBe(1);
   });
 
   it('locks after the threshold, audits once, and refuses the right password while locked', async () => {

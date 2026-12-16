@@ -1,6 +1,6 @@
 // Customer-portal login, logout and me (S11-03b; CLAUDE.md invariants 1, 7, 8). One refusal for
 // every failed login (unknown or malformed phone, no credential, wrong password, locked), after the
-// same Argon2 work (inside a process-wide slot, outside any transaction). Failure counters and the lockout commit with the refusal (login returns
+// same Argon2 work and, for every well-formed phone, the same write transaction shape (inside a process-wide slot, outside any transaction). Failure counters and the lockout commit with the refusal (login returns
 // 'invalid', it never throws inside the transaction). The phone is never logged or audited.
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -29,6 +29,10 @@ import {
 import { accountPhoneBinding, newSecretToken } from './customer-proof-crypto.js';
 import { insertSession, revokeSession } from './customer-session.repository.js';
 import type { CustomerPrincipal } from './customer-session.guard.js';
+
+/** Target of the row lock and the UPDATE when there is no account or credential (matches no row). */
+const SENTINEL_ACCOUNT_ID = '00000000-0000-0000-0000-000000000000';
+const UNCHANGED_SENTINEL = { failedCount: 0, lockedUntil: null, lockoutLevel: 0 } as const;
 
 @Injectable()
 export class CustomerAuthService {
@@ -77,13 +81,19 @@ export class CustomerAuthService {
     } finally {
       release();
     }
-    if (read === undefined) return 'invalid';
+    // A malformed phone is already known to the caller: no database work. Every well-formed phone
+    // runs the same write transaction (row lock lookup + UPDATE) on every refusal path, aimed at a
+    // sentinel id when there is no account or credential, so timing does not reveal an account.
+    if (e164 === undefined) return 'invalid';
     const seen = read;
-    const lockedAtRead = isLocked(seen, seen.now);
+    const lockedAtRead = seen !== undefined && isLocked(seen, seen.now);
     return withTenant(tenantId, async (tx) => {
       await requirePortalAvailable(tx);
-      const locked = await lockLoginState(tx, seen.accountId);
-      if (locked === undefined) return 'invalid' as const;
+      const locked = await lockLoginState(tx, seen?.accountId ?? SENTINEL_ACCOUNT_ID);
+      if (seen === undefined || locked === undefined) {
+        await recordLoginFailure(tx, SENTINEL_ACCOUNT_ID, UNCHANGED_SENTINEL); // matches no row
+        return 'invalid' as const;
+      }
       const { state } = clearExpiredLock(locked, locked.now);
       const stillLocked = isLocked(state, locked.now);
       const ok = verified && !lockedAtRead && locked.passwordHash === seen.passwordHash;
@@ -99,6 +109,9 @@ export class CustomerAuthService {
               after: { reason: 'locked' },
             });
           }
+        } else {
+          // Locked: same statement shape, the stored counters written back unchanged.
+          await recordLoginFailure(tx, locked.accountId, locked);
         }
         return 'invalid' as const;
       }
