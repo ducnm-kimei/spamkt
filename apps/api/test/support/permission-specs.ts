@@ -337,9 +337,6 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'customer',
     allOf: ['customer.view'],
     body: () => ({}),
-    ok: 404,
-    okCode: 'PORTAL_UNAVAILABLE',
-    note: 'portal disabled in the matrix world; four cases: test/portal/portal-staff-http.test.ts',
   },
   // S4-07a: appointment reads. List and pending count are authenticated routes whose services
   // re-check appointment.view / appointment.approve; detail uses a random UUID and must be 404

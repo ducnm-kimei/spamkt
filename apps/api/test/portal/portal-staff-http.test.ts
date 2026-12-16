@@ -129,9 +129,16 @@ describe('staff portal permissions and gates', () => {
           }),
         ),
       ).toBe('404 PORTAL_UNAVAILABLE');
-      expect(codeOf(await w.call('owner', 'POST', `/customers/${w.k.kB}/portal/revoke`, {}))).toBe(
-        '404 PORTAL_UNAVAILABLE',
+      const disabledRevoke = await w.call(
+        'owner',
+        'POST',
+        `/customers/${w.k.kB}/portal/revoke`,
+        {},
       );
+      expect(disabledRevoke.status, disabledRevoke.text).toBe(200);
+      expect(
+        portalStaffRevokeSchema.parse(json(disabledRevoke.text)).revoked,
+      ).toBeGreaterThanOrEqual(0);
     } finally {
       await w.setPortalEnabled(true);
     }
@@ -159,6 +166,32 @@ describe('staff portal permissions and gates', () => {
         }),
       ),
     ).toBe('403 PERMISSION_DENIED');
+  });
+
+  it('revokes sessions permanently while the portal is disabled and they stay dead after re-enable', async () => {
+    const customer = await w.makeCustomerWithPhone(freshPhone(), 'Disabled revoke');
+    const account = await seedAccount(w.crypto, w.ta, {
+      phone: customer.phone,
+      password: PASS,
+      customerId: customer.customerId,
+    });
+    const session = await seedSession(w.ta, account.accountId);
+    await w.setPortalEnabled(false);
+    try {
+      const revoke = await w.call(
+        'owner',
+        'POST',
+        `/customers/${customer.customerId}/portal/revoke`,
+        {},
+      );
+      expect(revoke.status, revoke.text).toBe(200);
+      expect(portalStaffRevokeSchema.parse(json(revoke.text)).revoked).toBeGreaterThanOrEqual(1);
+    } finally {
+      await w.setPortalEnabled(true);
+    }
+    const me = await portalCall('GET', '/portal/me', { cookie: session.token });
+    expect(me.status, me.text).toBe(401);
+    expect(problem(me).code).toBe('PORTAL_SESSION_INVALID');
   });
 
   it('answers one 404 body for out-of-scope, merged, foreign, other-tenant and malformed ids', async () => {

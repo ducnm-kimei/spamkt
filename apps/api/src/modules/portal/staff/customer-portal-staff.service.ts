@@ -156,7 +156,6 @@ export class CustomerPortalStaffService {
       const access = customerAccessOf(effective, actor.userId);
       await requirePortalPlan(tx);
       const customerId = await repo.assertInScope(tx, access, invite, id);
-      await requirePortalAvailable(tx);
       const revoked = await revokeSessions(tx, {
         where: { customerId },
         reason: 'staff',
