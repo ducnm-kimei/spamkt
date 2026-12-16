@@ -13,6 +13,7 @@ import {
   normalizePhone,
   PORTAL_AUTH_ERROR_CODES,
   type PortalAuthLoginRequest,
+  type PortalAuthRegisterRequest,
   type PortalAuthResetRequest,
   type PortalAuthStartRequest,
   type PortalAuthStartResponse,
@@ -20,6 +21,7 @@ import {
   type PortalMeResponse,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
 import { type ApiConfig, API_CONFIG } from '../../../platform/config/config.module.js';
 import { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { Sensitive } from '../../../platform/crypto/sensitive.js';
@@ -30,9 +32,12 @@ import { clearExpiredLock, isLocked, nextFailureState } from '../../auth/credent
 import { ARGON2_SLOTS } from '../../auth/login.service.js';
 import { PasswordService } from '../../auth/password.service.js';
 import { requirePortalAvailable } from '../portal-gate.js';
+import { findSettings } from '../portal-settings.repository.js';
 import {
+  accountExistsForPhone,
   assignTransactionId,
   findLoginState,
+  insertAccountWithCredential,
   type LoginState,
   lockLoginState,
   recordLoginFailure,
@@ -43,10 +48,23 @@ import {
   PORTAL_AUTH_START_DISPATCHER,
   type PortalAuthStartDispatcher,
 } from './auth-start-dispatcher.js';
-import { accountPhoneBinding, digestSecretToken, newSecretToken } from './customer-proof-crypto.js';
 import {
+  accountPhoneBinding,
+  codePhoneBinding,
+  digestSecretToken,
+  newSecretToken,
+} from './customer-proof-crypto.js';
+import {
+  lockRegisterIdentity,
+  type RegisterProof,
+  resolveRegisterLink,
+} from './customer-register-link.js';
+import {
+  consumeRegisterTicket,
   consumeResetTicket,
   peekResetTicket,
+  peekTicket,
+  readRegisterProof,
   refuseWithoutCandidates,
   verifyCode,
 } from './customer-proof.repository.js';
@@ -64,6 +82,13 @@ export const PORTAL_PROOF_KEY = Symbol('PORTAL_PROOF_KEY');
 export type VerifyOutcome =
   | { ok: true; ticket: string; purpose: 'register' | 'reset'; expiresAt: string }
   | { ok: false; retryAfter: number };
+
+export type RegisterOutcome =
+  | { kind: 'registered'; token: string }
+  | { kind: 'limited'; retryAfter: number }
+  | { kind: 'conflict' }
+  | { kind: 'exists' }
+  | { kind: 'terms' };
 
 @Injectable()
 export class CustomerAuthService {
@@ -309,6 +334,105 @@ export class CustomerAuthService {
       });
     });
     return undefined;
+  }
+
+  /**
+   * Registers a customer with a `register` ticket: one transaction links or creates the customer
+   * profile, stores the account and credential, consumes the ticket and opens a session. The hash is
+   * computed first, outside any transaction, only for a ticket that still looks usable. A conflict
+   * between identities is recorded and answered as `conflict` (committed, the ticket stays usable);
+   * any other refusal writes nothing. The ticket is not row-locked: the guarded consume decides
+   * between two concurrent registers, and the phone lock serialises same-phone ones.
+   */
+  async register(
+    tenantId: string,
+    ip: string | undefined,
+    input: PortalAuthRegisterRequest,
+    signal?: AbortSignal,
+  ): Promise<RegisterOutcome> {
+    await this.gate(tenantId);
+    if (!ip) throw new PortalAuthLimiterError();
+    const byIp = await this.limiter.admit(tenantId, 'register', { kind: 'ip', ip });
+    if (!byIp.ok) return { kind: 'limited', retryAfter: byIp.retryAfter };
+    const digest = digestSecretToken(input.ticket);
+    const usable = await withTenant(tenantId, (tx) => peekTicket(tx, digest, 'register'));
+    if (!usable) throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+    const byTenant = await this.limiter.admit(tenantId, 'register', { kind: 'tenant' });
+    if (!byTenant.ok) return { kind: 'limited', retryAfter: byTenant.retryAfter };
+    const release = await ARGON2_SLOTS.acquire(signal);
+    let hash: string;
+    try {
+      hash = await this.passwords.hash(input.password);
+    } finally {
+      release();
+    }
+    return withTenant(tenantId, async (tx): Promise<RegisterOutcome> => {
+      await requirePortalAvailable(tx);
+      const settings = await findSettings(tx, false);
+      const termsVersion = settings?.termsVersion ?? null;
+      if (termsVersion === null || termsVersion !== input.termsVersion) return { kind: 'terms' };
+      const row = await readRegisterProof(tx, digest);
+      if (row === undefined)
+        throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+      const bytes = (
+        await this.crypto.decrypt(tx, tenantId, codePhoneBinding(row.codeId), row.phoneEnc)
+      ).reveal();
+      const e164 = bytes.toString('utf8');
+      bytes.fill(0);
+      const proof: RegisterProof = {
+        source: row.source,
+        senderChannelAccountId: row.senderChannelAccountId,
+        lookupUid: row.lookupUid,
+        lookupGlobalId: row.lookupGlobalId,
+        counterCustomerId: row.customerId,
+        phoneBidx: row.phoneBidx,
+        phoneE164: new Sensitive(e164),
+      };
+      await lockRegisterIdentity(tx, proof);
+      if (await accountExistsForPhone(tx, row.phoneBidx)) return { kind: 'exists' };
+      const link = await resolveRegisterLink(tx, proof, input.fullName.trim());
+      if (link.kind === 'conflict') {
+        await this.audit.record(tx, {
+          action: 'portal.register_conflict',
+          actor: { kind: 'anonymous' },
+          objectId: row.codeId,
+          after: { reason: link.reason, source: row.source },
+        });
+        return { kind: 'conflict' };
+      }
+      const accountId = uuidv7();
+      const enc = await this.crypto.encrypt(
+        tx,
+        tenantId,
+        accountPhoneBinding(accountId),
+        new Sensitive(Buffer.from(e164)),
+      );
+      await insertAccountWithCredential(tx, {
+        accountId,
+        customerId: link.customerId,
+        phoneEnc: enc,
+        phoneBidx: row.phoneBidx,
+        termsVersion,
+        passwordHash: hash,
+      });
+      if (!(await consumeRegisterTicket(tx, digest)))
+        throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+      const { token, digest: tokenDigest } = newSecretToken();
+      await insertSession(tx, { accountId, tokenDigest });
+      await this.audit.record(tx, {
+        action: 'portal.registered',
+        actor: { kind: 'customer', id: link.customerId },
+        objectId: accountId,
+        after: {
+          via: link.via,
+          source: row.source,
+          phoneAdded: link.phoneAdded,
+          uidAdded: link.uidAdded,
+          globalIdAdded: link.globalIdAdded,
+        },
+      });
+      return { kind: 'registered', token };
+    });
   }
 
   async logout(tenantId: string, principal: CustomerPrincipal): Promise<void> {

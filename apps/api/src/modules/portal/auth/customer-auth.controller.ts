@@ -19,6 +19,7 @@ import {
   PORTAL_SESSION_COOKIE,
   PORTAL_SESSION_TTL_SECONDS,
   portalAuthLoginRequestSchema,
+  portalAuthRegisterRequestSchema,
   portalAuthResetRequestSchema,
   portalAuthStartRequestSchema,
   portalAuthStartResponseSchema,
@@ -226,6 +227,70 @@ export class CustomerAuthController {
     if (refused !== undefined) {
       res.setHeader('Retry-After', String(refused.retryAfter));
       throw new AppException(429, 'RATE_LIMITED');
+    }
+  }
+
+  @Post('auth/register')
+  @Public()
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalAuthRegister',
+    summary:
+      'Create the customer account with a register ticket, linking the customer profile by phone, Zalo UID or globalId; sets the HttpOnly spa_portal cookie.',
+  })
+  @ApiBody({ schema: schema(portalAuthRegisterRequestSchema) })
+  @ApiNoContentResponse({ description: 'Registered: the session cookie is set.' })
+  @ApiProblemResponse(400, 'BAD_REQUEST, PORTAL_PROOF_INVALID: every unusable ticket, alike.')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(
+    409,
+    'PORTAL_REGISTER_UNAVAILABLE (identities of two profiles: nothing registered, the ticket stays usable), PORTAL_ACCOUNT_EXISTS, PORTAL_TERMS_OUTDATED.',
+  )
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  async register(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
+    const tenantId = tenantIdOf(req);
+    if (tenantId === undefined) throw unavailable();
+    const body = portalAuthRegisterRequestSchema.safeParse(req.body);
+    if (!body.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const aborted = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) aborted.abort();
+    };
+    res.once('close', onClose);
+    let outcome;
+    try {
+      outcome = await guarded(this.service.register(tenantId, req.ip, body.data, aborted.signal));
+    } catch (error) {
+      if (
+        error instanceof PortalAuthLimiterError ||
+        error instanceof LoginBusyError ||
+        error instanceof LoginAbortedError
+      )
+        throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
+      throw error;
+    } finally {
+      res.off('close', onClose);
+    }
+    switch (outcome.kind) {
+      case 'limited':
+        res.setHeader('Retry-After', String(outcome.retryAfter));
+        throw new AppException(429, 'RATE_LIMITED');
+      case 'conflict':
+        throw new AppException(409, PORTAL_AUTH_ERROR_CODES.PORTAL_REGISTER_UNAVAILABLE);
+      case 'exists':
+        throw new AppException(409, PORTAL_AUTH_ERROR_CODES.PORTAL_ACCOUNT_EXISTS);
+      case 'terms':
+        throw new AppException(409, PORTAL_AUTH_ERROR_CODES.PORTAL_TERMS_OUTDATED);
+      case 'registered':
+        res.cookie(PORTAL_SESSION_COOKIE, outcome.token, {
+          ...portalCookieOptions(this.config),
+          maxAge: PORTAL_SESSION_TTL_SECONDS * 1000,
+        });
     }
   }
 
