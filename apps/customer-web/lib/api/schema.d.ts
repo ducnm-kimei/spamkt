@@ -2288,6 +2288,30 @@ export interface components {
       items: components['schemas']['CustomerOrderDto'][];
       nextCursor: string | null;
     };
+    CustomerPaymentDto: {
+      actorName: string | null;
+      /** Format: uuid */
+      actorUserId: string;
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'payment' | 'reversal';
+      /** @enum {string} */
+      method: 'cash' | 'transfer' | 'card';
+      /** Format: uuid */
+      orderId: string | null;
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string | null;
+      reversed: boolean;
+      /** Format: uuid */
+      reversesPaymentId: string | null;
+    };
     CustomerPhoneBodyDto: {
       /** @description Trimmed and normalized to E.164. */
       phone: string;
@@ -3493,6 +3517,18 @@ export interface components {
       /** @description Phones masked without customer.phone.full. */
       text: string | null;
     };
+    RecordCustomerPaymentBodyDto: {
+      amountVnd: number;
+      /** Format: uuid */
+      branchId: string;
+      /** @enum {string} */
+      method: 'cash' | 'transfer' | 'card';
+      /**
+       * Format: uuid
+       * @description Absent or null: a general payment not linked to an order.
+       */
+      orderId?: string | null;
+    };
     RejectAppointmentDto: {
       note?: string;
       /** @enum {string} */
@@ -3614,6 +3650,10 @@ export interface components {
       netVnd: number;
       /** Format: uuid */
       userId: string;
+    };
+    ReverseCustomerPaymentBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
     };
     /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. System-only permissions are refused (422). */
     RoleCreateRequestDto: {

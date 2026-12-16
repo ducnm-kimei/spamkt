@@ -644,6 +644,29 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Four cases: test/customer/customer-orders-http.test.ts.',
   },
+  // S19-04b: the payment routes (permissions.md §7.14). The fresh order id is no order of the
+  // customer (422 ORDER_CUSTOMER_MISMATCH after the permission and scope gates); callRoute fills
+  // :id only, so the literal :pid is no payment (404 NOT_FOUND). Four cases:
+  // test/customer/customer-payments-http.test.ts.
+  'POST /customers/:id/payments': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      amountVnd: 1,
+      method: 'cash',
+      orderId: uuidv7(),
+    }),
+    ok: 422,
+    okCode: 'ORDER_CUSTOMER_MISMATCH',
+    note: 'fresh order id is no order of the customer (422 ORDER_CUSTOMER_MISMATCH after the permission and scope gates); four cases: test/customer/customer-payments-http.test.ts',
+  },
+  'POST /customers/:id/payments/:pid/reverse': {
+    kind: 'customer',
+    body: () => ({ reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid is no payment (404 after the permission and scope gates). Four cases: test/customer/customer-payments-http.test.ts.',
+  },
   // S3-10c: tag catalogue and custom field definitions (read customer.view, write
   // tenant.settings), tag assignment (customer.edit in scope).
   'GET /customer-tags': { kind: 'none' },

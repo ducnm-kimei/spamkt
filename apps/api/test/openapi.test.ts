@@ -355,6 +355,8 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/opt-out',
       '/customers/{id}/orders', // S19-03b
       '/customers/{id}/orders/{oid}/cancel',
+      '/customers/{id}/payments', // S19-04b
+      '/customers/{id}/payments/{pid}/reverse',
       '/customers/{id}/phone/reveal',
       '/customers/{id}/phones', // S3-11b
       '/customers/{id}/phones/{identityId}',
@@ -1784,6 +1786,41 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(cancel, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(cancel, '404')).toMatch(/NOT_FOUND/);
   expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
+});
+
+it('documents the customer payment routes (S19-04b)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/payments'] ?? {})).toEqual(['post']);
+  const record = doc.paths['/customers/{id}/payments']?.post;
+  expect(record?.operationId).toBe('recordCustomerPayment');
+  expect(record).toHaveProperty('x-permission', 'customer.payment');
+  expect(record?.description).toMatch(/not idempotent/);
+  expect(Object.keys(record?.responses ?? {})).toEqual(
+    expect.arrayContaining(['201', '400', '401', '403', '404', '409', '422']),
+  );
+  expect(record?.responses?.['200']).toBeUndefined();
+  const text = (op: typeof record, status: string) => {
+    const response = op?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(text(record, '403')).toMatch(/PERMISSION_DENIED/);
+  expect(text(record, '404')).toMatch(/NOT_FOUND/);
+  expect(text(record, '409')).toMatch(/ORDER_NOT_EDITABLE/);
+  expect(text(record, '422')).toMatch(/BRANCH_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH/s);
+
+  expect(Object.keys(doc.paths['/customers/{id}/payments/{pid}/reverse'] ?? {})).toEqual(['post']);
+  const reverse = doc.paths['/customers/{id}/payments/{pid}/reverse']?.post;
+  expect(reverse?.operationId).toBe('reverseCustomerPayment');
+  expect(reverse).toHaveProperty('x-permission', 'customer.payment');
+  expect(reverse?.parameters?.map((p) => ('name' in p ? p.name : ''))).toEqual(['id', 'pid']);
+  expect(Object.keys(reverse?.responses ?? {})).toEqual(
+    expect.arrayContaining(['201', '400', '401', '403', '404', '409']),
+  );
+  expect(reverse?.responses?.['200']).toBeUndefined();
+  expect(reverse?.responses?.['422']).toBeUndefined();
+  expect(text(reverse, '403')).toMatch(/PERMISSION_DENIED/);
+  expect(text(reverse, '404')).toMatch(/NOT_FOUND/);
+  expect(text(reverse, '409')).toMatch(/PAYMENT_ALREADY_REVERSED.*PAYMENT_NOT_REVERSIBLE/s);
 });
 
 it('documents the duplicate list (S3-11f)', async () => {

@@ -1,6 +1,7 @@
-// S19-03b: the customer order routes (list, create, cancel). The guard gates the route permission;
-// the service reloads permissions and scope in its transaction, parses bodies and answers the
-// scoped 404, 400, 422 and 409; audit and masking stay in the service. Every route is no-store.
+// S19-03b/S19-04b: the customer order routes (list, create, cancel) and payment routes (record,
+// reverse). The guard gates the route permission; the service reloads permissions and scope in its
+// transaction, parses bodies and answers the scoped 404, 400, 422 and 409; audit and masking stay
+// in the service. Every route is no-store.
 import { Controller, Get, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
 import {
   ApiBody,
@@ -21,13 +22,16 @@ import { RequirePermission } from '../../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../../rbac/permission.guard.js';
 import { CustomerOrderService } from './customer-order.service.js';
+import { CustomerPaymentService } from './customer-payment.service.js';
 
 const UUID = { format: 'uuid' } as const;
 const C = shared.CUSTOMER_ORDER_ERROR_CODES;
+const P = shared.CUSTOMER_PAYMENT_ERROR_CODES;
 const BAD = `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`;
 const NOT_FOUND = `Unknown, another customer, out of scope, another tenant's or malformed (${shared.API_ERROR_CODES.NOT_FOUND}, same body).`;
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
 const OID_PARAM = { name: 'oid', schema: { type: 'string', format: 'uuid' } } as const;
+const PID_PARAM = { name: 'pid', schema: { type: 'string', format: 'uuid' } } as const;
 const query = (name: string, schema: SchemaObject) => ({ name, required: false, schema });
 
 export class CustomerOrderItemDto implements shared.CustomerOrderItem {
@@ -97,6 +101,54 @@ export class CancelCustomerOrderBodyDto {
   reason!: string;
 }
 
+export class CustomerPaymentDto implements shared.CustomerPayment {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ ...UUID, type: String, nullable: true }) orderId!: string | null;
+  @ApiProperty(UUID) branchId!: string;
+  @ApiProperty() branchName!: string;
+  @ApiProperty({ type: 'integer', minimum: 1 }) amountVnd!: number;
+  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_METHODS] })
+  method!: shared.CustomerPayment['method'];
+  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_KINDS] })
+  kind!: shared.CustomerPayment['kind'];
+  @ApiProperty({ ...UUID, type: String, nullable: true }) reversesPaymentId!: string | null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Raw reason stored; phones masked in the answer.',
+  })
+  reason!: string | null;
+  @ApiProperty(UUID) actorUserId!: string;
+  @ApiProperty({ type: String, nullable: true }) actorName!: string | null;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+  @ApiProperty() reversed!: boolean;
+}
+
+export class RecordCustomerPaymentBodyDto {
+  @ApiProperty(UUID) branchId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.MAX_PAYMENT_VND })
+  amountVnd!: number;
+  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_METHODS] })
+  method!: shared.CustomerPayment['method'];
+  @ApiProperty({
+    ...UUID,
+    type: String,
+    required: false,
+    nullable: true,
+    description: 'Absent or null: a general payment not linked to an order.',
+  })
+  orderId?: string | null;
+}
+
+export class ReverseCustomerPaymentBodyDto {
+  @ApiProperty({
+    minLength: 1,
+    maxLength: shared.BILLING_REASON_MAX,
+    description: 'Trimmed; 1-300 characters.',
+  })
+  reason!: string;
+}
+
 export const CUSTOMER_BILLING_MODELS = {
   CustomerOrderItemDto,
   CustomerOrderDto,
@@ -104,12 +156,18 @@ export const CUSTOMER_BILLING_MODELS = {
   CreateCustomerOrderItemDto,
   CreateCustomerOrderBodyDto,
   CancelCustomerOrderBodyDto,
+  CustomerPaymentDto,
+  RecordCustomerPaymentBodyDto,
+  ReverseCustomerPaymentBodyDto,
 };
 
 @ApiTags('customers')
 @Controller('customers')
 export class CustomerBillingController {
-  constructor(@Inject(CustomerOrderService) private readonly orders: CustomerOrderService) {}
+  constructor(
+    @Inject(CustomerOrderService) private readonly orders: CustomerOrderService,
+    @Inject(CustomerPaymentService) private readonly payments: CustomerPaymentService,
+  ) {}
 
   @Get(':id/orders')
   @Header('Cache-Control', 'no-store')
@@ -193,6 +251,62 @@ export class CustomerBillingController {
     scopeAccessOf(req, 'customer.order');
     return guarded(
       this.orders.cancel(actorOf(req), id, oid, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post(':id/payments')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.payment')
+  @ApiOperation({
+    operationId: 'recordCustomerPayment',
+    description: 'Records a payment for the customer (order-linked or general); not idempotent.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: RecordCustomerPaymentBodyDto })
+  @ApiCreatedResponse({ type: CustomerPaymentDto })
+  @ApiProblemResponse(
+    400,
+    `${BAD} Also an amount outside 1..${shared.MAX_PAYMENT_VND}, an unknown method or an unknown field.`,
+  )
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.payment or customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, `${C.ORDER_NOT_EDITABLE}: the linked order is already cancelled.`)
+  @ApiProblemResponse(422, `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}`)
+  async record(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerPayment> {
+    scopeAccessOf(req, 'customer.payment');
+    return guarded(
+      this.payments.record(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post(':id/payments/:pid/reverse')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.payment')
+  @ApiOperation({
+    operationId: 'reverseCustomerPayment',
+    description:
+      'Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiBody({ type: ReverseCustomerPaymentBodyDto })
+  @ApiCreatedResponse({ type: CustomerPaymentDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, 'Missing customer.payment or customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}`)
+  async reverse(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+  ): Promise<shared.CustomerPayment> {
+    scopeAccessOf(req, 'customer.payment');
+    return guarded(
+      this.payments.reverse(actorOf(req), id, pid, req.body as unknown, auditContextOf(req)),
     );
   }
 }
