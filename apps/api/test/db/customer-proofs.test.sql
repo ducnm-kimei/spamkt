@@ -78,7 +78,7 @@ BEGIN
   FOR col IN SELECT attname,pg_get_expr(adbin,adrelid) AS def FROM pg_attribute
    LEFT JOIN pg_attrdef ON adrelid=attrelid AND adnum=attnum
    WHERE attrelid=('public.'||r.tbl)::regclass AND attname IN ('created_at','updated_at','failed_count') LOOP
-   IF col.def IS DISTINCT FROM CASE col.attname WHEN 'failed_count' THEN '0' ELSE 'now()' END THEN
+   IF col.def IS DISTINCT FROM (CASE col.attname WHEN 'failed_count' THEN '0' ELSE 'now()' END) THEN
     RAISE EXCEPTION '% default differs: %',col.attname,col.def;
    END IF;
   END LOOP;
@@ -166,7 +166,7 @@ BEGIN
 END
 $suite$;
 -- Fail closed on misconfigured generic delete triggers.
-CREATE TEMP TABLE proof_guard_probe (expires_at timestamptz);
+CREATE TABLE proof_guard_probe (expires_at timestamptz);
 INSERT INTO proof_guard_probe VALUES (now()-interval '31 days');
 CREATE TRIGGER guard BEFORE DELETE ON proof_guard_probe FOR EACH ROW EXECUTE FUNCTION public.refuse_recent_delete();
 DO $$ BEGIN
