@@ -188,6 +188,31 @@ export const AUDIT_ACTIONS = Object.freeze({
     targetId: uuid,
     fields: z.array(code).min(1).max(20).refine(distinct),
   }),
+  // S11-03a: customer-portal auth. objectId: the customer account (portal.proof_*: the proof's id).
+  // No phone, code, ticket, token or password ever appears: ids and closed enums only.
+  'portal.login': define('customer_account', [customerActor], REQUIRED),
+  'portal.logout': define('customer_account', [customerActor], REQUIRED),
+  'portal.password_reset': define('customer_account', [customerActor], REQUIRED),
+  'portal.login_failed': define('customer_account', [anonymousActor], REQUIRED, {
+    reason: z.enum(['locked']),
+  }),
+  'portal.proof_consumed': define('customer_proof', [anonymousActor], REQUIRED, {
+    purpose: z.enum(['register', 'reset']),
+    source: z.enum(['remote', 'counter']),
+  }),
+  'portal.proof_invalidated': define('customer_proof', [anonymousActor], REQUIRED, {
+    purpose: z.enum(['register', 'reset']),
+    source: z.enum(['remote', 'counter']),
+  }),
+  'portal.sessions_revoked': define(
+    'customer_account',
+    [customerActor, systemActor, userActor],
+    REQUIRED,
+    {
+      reason: z.enum(['password_reset', 'merged', 'tenant_cutoff', 'staff']),
+      count,
+    },
+  ),
   'shift.changed': define('branch', BY_USER, REQUIRED, {
     mode: z.enum(SHIFT_CHANGE_MODES),
     createdCount: count,
@@ -803,8 +828,13 @@ function contradicts(d: {
     to?: unknown;
   };
 }): boolean {
-  if (d.actor.kind === 'customer')
+  if (d.actor.kind === 'customer') {
+    // A customer revokes sessions only by resetting their own password (S11-03a).
+    if (d.action.startsWith('portal.'))
+      return d.action === 'portal.sessions_revoked' && d.after?.reason !== 'password_reset';
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
+  }
+  if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
   if (d.action === 'appointment.status_changed' && d.actor.kind === 'anonymous')
     return d.after?.to !== 'confirmed';
   if (d.action === 'appointment.created' && d.actor.kind === 'anonymous')

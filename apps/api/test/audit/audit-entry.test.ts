@@ -121,6 +121,13 @@ describe('audit action catalogue', () => {
       'inventory.warehouse_changed',
       'message.recalled_viewed',
       'notification_settings.changed',
+      'portal.login', // S11-03a
+      'portal.login_failed',
+      'portal.logout',
+      'portal.password_reset',
+      'portal.proof_consumed',
+      'portal.proof_invalidated',
+      'portal.sessions_revoked',
       'portal.settings_changed',
       'push.subscription_changed',
       'quick_reply.changed',
@@ -197,6 +204,79 @@ describe('sanitizeAuditEntry', () => {
     rejection({ ...entry, after: { ...entry.after, target: 'customer' } });
     rejection({ ...entry, actor: { kind: 'system' } });
   });
+  describe('customer portal authentication (S11-03a)', () => {
+    const customer = () => ({ kind: 'customer' as const, id: uuidv7() });
+    const proof = { purpose: 'reset', source: 'remote' };
+    it.each(['portal.login', 'portal.logout', 'portal.password_reset'])(
+      'records %s by the customer on its account',
+      (action) => {
+        const actor = customer();
+        expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7() })).toMatchObject({
+          objectType: 'customer_account',
+          actor,
+        });
+        rejection({ action, actor: { kind: 'anonymous' }, objectId: uuidv7() });
+        rejection({ action, actor: user(), objectId: uuidv7() });
+        rejection({ action, actor, objectId: uuidv7(), after: { phone: SENTINELS.phone } });
+      },
+    );
+    it('records a locked login failure by an anonymous caller and nothing else', () => {
+      const entry = {
+        action: 'portal.login_failed',
+        actor: { kind: 'anonymous' },
+        objectId: uuidv7(),
+        after: { reason: 'locked' },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_account' });
+      rejection({ ...entry, after: { reason: 'wrong_password' } });
+      rejection({ ...entry, actor: customer() });
+      rejection({ ...entry, objectId: undefined });
+    });
+    it.each(['portal.proof_consumed', 'portal.proof_invalidated'])(
+      'records %s by an anonymous caller with purpose and source only',
+      (action) => {
+        const entry = { action, actor: { kind: 'anonymous' }, objectId: uuidv7(), after: proof };
+        expect(sanitizeAuditEntry(entry)).toMatchObject({
+          objectType: 'customer_proof',
+          after: proof,
+        });
+        rejection({ ...entry, after: { ...proof, purpose: 'login' } });
+        rejection({ ...entry, after: { ...proof, source: 'sms' } });
+        rejection({ ...entry, after: { ...proof, code: '123456' } });
+        rejection({ ...entry, actor: customer() });
+        rejection({ ...entry, actor: user() });
+      },
+    );
+    it('lets a customer revoke sessions only to reset their own password', () => {
+      const entry = {
+        action: 'portal.sessions_revoked',
+        actor: customer(),
+        objectId: uuidv7(),
+        after: { reason: 'password_reset', count: 2 },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_account' });
+      for (const reason of ['merged', 'tenant_cutoff', 'staff'])
+        rejection({ ...entry, after: { reason, count: 1 } });
+      rejection({ ...entry, after: { count: 1 } });
+      rejection({ ...entry, after: { reason: 'logout', count: 1 } });
+    });
+    it.each([
+      ['user', 'staff'],
+      ['system', 'merged'],
+      ['system', 'tenant_cutoff'],
+    ])('lets a %s actor revoke sessions for %s, never for a password reset', (kind, reason) => {
+      const actor = kind === 'user' ? user() : { kind: 'system' as const };
+      const entry = {
+        action: 'portal.sessions_revoked',
+        actor,
+        objectId: uuidv7(),
+        after: { reason, count: 1 },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ actor: { kind } });
+      rejection({ ...entry, after: { reason: 'password_reset', count: 1 } });
+    });
+  });
+
   it.each(['customer', 'user'] as const)(
     'accepts clinical views by %s and preserves the actor',
     (kind) => {

@@ -1,0 +1,55 @@
+import { z } from 'zod';
+import { passwordPolicyIssues, passwordSchema } from './auth.ts';
+
+// S11-03a: customer portal authentication contract (blocks for S11-03b/c/d).
+export const PORTAL_SESSION_COOKIE = 'spa_portal';
+export const PORTAL_SESSION_COOKIE_PATH = '/api/portal';
+export const PORTAL_SESSION_TTL_SECONDS = 90 * 24 * 3600;
+
+export const PORTAL_AUTH_PURPOSES = ['register', 'reset'] as const;
+export type PortalAuthPurpose = (typeof PORTAL_AUTH_PURPOSES)[number];
+
+export const PORTAL_AUTH_ERROR_CODES = {
+  PORTAL_SESSION_INVALID: 'PORTAL_SESSION_INVALID',
+  PORTAL_LOGIN_FAILED: 'PORTAL_LOGIN_FAILED',
+  PORTAL_PROOF_INVALID: 'PORTAL_PROOF_INVALID',
+} as const;
+
+const phone = z.string().trim().min(1).max(32);
+const purpose = z.enum(PORTAL_AUTH_PURPOSES);
+// A 32-byte secret in base64url (no padding).
+const TICKET = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+export const portalAuthStartRequestSchema = z.strictObject({ phone, purpose });
+export const portalAuthStartResponseSchema = z.strictObject({ status: z.literal('accepted') });
+
+export const portalAuthVerifyRequestSchema = z.strictObject({
+  phone,
+  purpose,
+  code: z.string().regex(/^\d{6}$/),
+});
+export const portalAuthVerifyResponseSchema = z.strictObject({
+  ticket: TICKET,
+  purpose,
+  expiresAt: z.iso.datetime(),
+});
+
+export const portalAuthLoginRequestSchema = z.strictObject({ phone, password: passwordSchema });
+
+export const portalAuthResetRequestSchema = z.strictObject({
+  ticket: TICKET,
+  password: passwordSchema.refine((p) => passwordPolicyIssues(p).length === 0),
+});
+
+export const portalMeResponseSchema = z.strictObject({
+  account: z.strictObject({ phoneMasked: z.string(), termsVersion: z.string() }),
+  customer: z.strictObject({ displayName: z.string().nullable() }),
+});
+
+export type PortalAuthStartRequest = z.infer<typeof portalAuthStartRequestSchema>;
+export type PortalAuthStartResponse = z.infer<typeof portalAuthStartResponseSchema>;
+export type PortalAuthVerifyRequest = z.infer<typeof portalAuthVerifyRequestSchema>;
+export type PortalAuthVerifyResponse = z.infer<typeof portalAuthVerifyResponseSchema>;
+export type PortalAuthLoginRequest = z.infer<typeof portalAuthLoginRequestSchema>;
+export type PortalAuthResetRequest = z.infer<typeof portalAuthResetRequestSchema>;
+export type PortalMeResponse = z.infer<typeof portalMeResponseSchema>;
