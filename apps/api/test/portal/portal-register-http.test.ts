@@ -25,6 +25,7 @@ import {
   digestSecretToken,
 } from '../../src/modules/portal/auth/customer-proof-crypto.js';
 import { issueCode } from '../../src/modules/portal/auth/customer-proof.repository.js';
+import { PortalModule } from '../../src/modules/portal/portal.module.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { withTenant } from '../../src/platform/db/index.js';
@@ -754,7 +755,7 @@ describe('auth/register: concurrency', () => {
   it('answers ACCOUNT_EXISTS when another register of the phone commits while this one hashes', async () => {
     const phone = freshPhone();
     const [t1, t2] = [await ticketFor({ phone }), await ticketFor({ phone })];
-    const passwords = app.get(PasswordService, { strict: false });
+    const passwords = app.select(PortalModule).get(PasswordService, { strict: true });
     const hash = passwords.hash.bind(passwords);
     let winner: Reply | undefined;
     const spy = vi.spyOn(passwords, 'hash').mockImplementationOnce(async (password) => {
