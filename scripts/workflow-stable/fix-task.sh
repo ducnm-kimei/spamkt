@@ -167,7 +167,7 @@ pr=$(gh pr create --base "$COOK2_BASE" --head "$BR" --title "$title" --body-file
 rm -f "$body"
 [ -n "$pr" ] || { echo "fix-task: gh pr create failed (branch $BR pushed)"; exit 1; }
 head=$(git rev-parse HEAD)
-( cd "$main" && timeout 300 scripts/merge-pr.sh "$pr" --auto R1 --reviewed "$head" 2>&1 | tail -3 ) || { echo "fix-task: PR #$pr left open, merge it then run: fix-task.sh join $FIX ${BLOCKED[*]}"; exit 1; }
+( cd "$main" && cook2_timeout 300 scripts/merge-pr.sh "$pr" --auto R1 --reviewed "$head" 2>&1 | tail -3 ) || { echo "fix-task: PR #$pr left open, merge it then run: fix-task.sh join $FIX ${BLOCKED[*]}"; exit 1; }
 git -C "$main" fetch -q origin "$COOK2_BASE"
 cd "$main" || exit 1
 wait_on "$FIX" "${BLOCKED[@]}"

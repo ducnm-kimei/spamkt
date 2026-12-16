@@ -1192,7 +1192,7 @@ while :; do
   if [ -e "$DIR/hold" ] && ! kill -0 "$(cat "$DIR/hold" 2>/dev/null)" 2>/dev/null; then rm -f "$DIR/hold"; log "bỏ hold: cổng sprint giữ leader đã không còn chạy"; fi
   if [ -n "$parked" ] && cook2_is_sprint "$TARGET" && [ ! -e "$DIR/hold" ] && [ $(( $(date +%s) - TICK_CHECK )) -ge 180 ]; then
     TICK_CHECK=$(date +%s)
-    timeout 600 "$SRC/scripts/workflow-stable/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?
+    cook2_timeout 600 "$SRC/scripts/workflow-stable/leader-tick.sh" "$TARGET" --record >/dev/null 2>&1; _trc=$?
     _tdig=$(cksum < "$MAIN/.cook2/boards/$TARGET.events.md" 2>/dev/null)
     [ "$_tdig" != "$TICK_LASTDIG" ] && { TICK_LASTDIG=$_tdig; TICK_REWAKES=0; }
     if [ "$_trc" -eq 10 ] && [ "$TICK_REWAKES" -ge 2 ]; then
