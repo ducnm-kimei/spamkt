@@ -25,6 +25,10 @@ import {
   OTP_CHALLENGE_MAX_LIFETIME_MINUTES,
   OTP_MAX_ATTEMPTS,
   OTP_MAX_RESENDS,
+  CUSTOMER_ORDER_STATUSES,
+  CUSTOMER_ORDER_ITEM_KINDS,
+  CUSTOMER_PAYMENT_KINDS,
+  CUSTOMER_PAYMENT_METHODS,
 } from '@spamkt/shared';
 import {
   bigint,
@@ -6613,6 +6617,179 @@ export const customerVerificationTickets = pgTable(
       'customer_verification_tickets_invalidated_after_created',
       sql`${t.invalidatedAt} IS NULL OR ${t.invalidatedAt}>=${t.createdAt}`,
     ),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+// S19-01a/S19-02b (migration 0106; erd.md §20, decisions 91-94; CLAUDE.md invariants 1, 3, 8, 9):
+// customer orders, immutable order lines and the append-only payment ledger. spa_app holds SELECT
+// and column-level INSERT/UPDATE grants only (no DELETE anywhere; no UPDATE on items or payments):
+// write these tables with raw SQL and explicit column lists, never Drizzle insert() (it names every
+// column and fails 42501). customer_order_items.customer_package_id has no foreign key yet
+// (customer_packages does not exist); its FK and index arrive with the first migration after it.
+export const customerOrders = pgTable(
+  'customer_orders',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    branchId: uuid('branch_id').notNull(),
+    status: text('status', { enum: CUSTOMER_ORDER_STATUSES }).notNull().default('active'),
+    cancelReason: text('cancel_reason'),
+    version: integer('version').notNull().default(1),
+    createdBy: uuid('created_by').notNull(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_orders_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_orders_customer_key').on(t.tenantId, t.id, t.customerId),
+    foreignKey({
+      name: 'customer_orders_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_orders_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_orders_created_by_fk',
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('customer_orders_status', sql`${t.status} IN (${inList(CUSTOMER_ORDER_STATUSES)})`),
+    check(
+      'customer_orders_cancel_reason_pair',
+      sql`(${t.status} = 'cancelled') = (${t.cancelReason} IS NOT NULL)`,
+    ),
+    check(
+      'customer_orders_cancel_reason_text',
+      sql`char_length(${t.cancelReason}) <= 300 AND btrim(${t.cancelReason}) <> ''`,
+    ),
+    check('customer_orders_version_positive', sql`${t.version} >= 1`),
+    index('customer_orders_status_idx').on(t.tenantId, t.customerId, t.status),
+    index('customer_orders_recent_idx').on(
+      t.tenantId,
+      t.customerId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('customer_orders_branch_idx').on(t.tenantId, t.branchId, t.createdAt),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerOrderItems = pgTable(
+  'customer_order_items',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    kind: text('kind', { enum: CUSTOMER_ORDER_ITEM_KINDS }).notNull(),
+    serviceId: uuid('service_id'),
+    customerPackageId: uuid('customer_package_id'),
+    unitPriceVnd: bigint('unit_price_vnd', { mode: 'number' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('customer_order_items_tenant_id_id_key').on(t.tenantId, t.id),
+    foreignKey({
+      name: 'customer_order_items_order_fk',
+      columns: [t.tenantId, t.orderId],
+      foreignColumns: [customerOrders.tenantId, customerOrders.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_order_items_service_fk',
+      columns: [t.tenantId, t.serviceId],
+      foreignColumns: [services.tenantId, services.id],
+    }).onDelete('restrict'),
+    check('customer_order_items_kind', sql`${t.kind} IN (${inList(CUSTOMER_ORDER_ITEM_KINDS)})`),
+    check('customer_order_items_unit_price_nonneg', sql`${t.unitPriceVnd} >= 0`),
+    check(
+      'customer_order_items_service_shape',
+      sql`(${t.kind} = 'service') = (${t.serviceId} IS NOT NULL AND ${t.customerPackageId} IS NULL)`,
+    ),
+    check(
+      'customer_order_items_package_shape',
+      sql`(${t.kind} = 'package') = (${t.customerPackageId} IS NOT NULL AND ${t.serviceId} IS NULL)`,
+    ),
+    index('customer_order_items_order_idx').on(t.tenantId, t.orderId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
+export const customerPayments = pgTable(
+  'customer_payments',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerId: uuid('customer_id').notNull(),
+    orderId: uuid('order_id'),
+    branchId: uuid('branch_id').notNull(),
+    amountVnd: bigint('amount_vnd', { mode: 'number' }).notNull(),
+    method: text('method', { enum: CUSTOMER_PAYMENT_METHODS }).notNull(),
+    kind: text('kind', { enum: CUSTOMER_PAYMENT_KINDS }).notNull(),
+    reversesPaymentId: uuid('reverses_payment_id'),
+    reason: text('reason'),
+    actorUserId: uuid('actor_user_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    unique('customer_payments_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_payments_customer_key').on(t.tenantId, t.id, t.customerId),
+    foreignKey({
+      name: 'customer_payments_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_order_fk',
+      columns: [t.tenantId, t.orderId, t.customerId],
+      foreignColumns: [customerOrders.tenantId, customerOrders.id, customerOrders.customerId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_branch_fk',
+      columns: [t.tenantId, t.branchId],
+      foreignColumns: [branches.tenantId, branches.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_reverses_fk',
+      columns: [t.tenantId, t.reversesPaymentId, t.customerId],
+      foreignColumns: [t.tenantId, t.id, t.customerId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_payments_actor_user_fk',
+      columns: [t.tenantId, t.actorUserId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete('restrict'),
+    check('customer_payments_amount_positive', sql`${t.amountVnd} > 0`),
+    check('customer_payments_method', sql`${t.method} IN (${inList(CUSTOMER_PAYMENT_METHODS)})`),
+    check('customer_payments_kind', sql`${t.kind} IN (${inList(CUSTOMER_PAYMENT_KINDS)})`),
+    check(
+      'customer_payments_payment_shape',
+      sql`(${t.kind} = 'payment') = (${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL)`,
+    ),
+    check(
+      'customer_payments_reversal_shape',
+      sql`(${t.kind} = 'reversal') = (${t.reversesPaymentId} IS NOT NULL AND ${t.reason} IS NOT NULL)`,
+    ),
+    check(
+      'customer_payments_reason_text',
+      sql`char_length(${t.reason}) <= 300 AND btrim(${t.reason}) <> ''`,
+    ),
+    index('customer_payments_recent_idx').on(
+      t.tenantId,
+      t.customerId,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index('customer_payments_branch_idx').on(t.tenantId, t.branchId, t.createdAt),
+    uniqueIndex('customer_payments_reverses_key')
+      .on(t.tenantId, t.reversesPaymentId)
+      .where(sql`${t.reversesPaymentId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

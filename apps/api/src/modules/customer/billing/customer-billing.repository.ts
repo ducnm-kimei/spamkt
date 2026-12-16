@@ -1,0 +1,294 @@
+// S19-02b: scoped writes for orders, order items and the append-only payment ledger (migration 0106).
+// Runs in the caller's withTenant; raw SQL with explicit columns (spa_app column grants deny
+// Drizzle insert(), 42501); no UPDATE/DELETE of items or payments. Scope failures throw, business
+// refusals return { ok: false, code }.
+import * as shared from '@spamkt/shared';
+import { sql, type SQL } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { z } from 'zod';
+import type { Tx } from '../../../platform/db/index.js';
+import { AppException } from '../../../platform/errors/problem.filter.js';
+import { PERMISSION_DENIED } from '../../rbac/permission.guard.js';
+import {
+  foundInScope,
+  scopePredicate,
+  scopedNotFound,
+  verifiedScope,
+} from '../../rbac/scope-sql.js';
+import { customerLineage } from '../customer-merge.repository.js';
+import {
+  CUSTOMER_RESOURCE,
+  type CustomerAccess,
+  customerAccessOf,
+  customerScopeWhere,
+  notMerged,
+} from '../customer-scope.js';
+
+const uuid = z.uuid();
+const paymentMethodSchema = z.enum(shared.CUSTOMER_PAYMENT_METHODS);
+
+export interface BillingWriteAccess {
+  readonly customer: CustomerAccess;
+  readonly write: shared.Scope;
+}
+
+/** 403 PERMISSION_DENIED without customer.view or the write permission; write scope verified. */
+export function billingWriteAccessOf(
+  effective: shared.EffectivePermissions,
+  userId: string,
+  permission: 'customer.order' | 'customer.payment',
+): BillingWriteAccess {
+  const customer = customerAccessOf(effective, userId);
+  const write = shared.scopeOf(effective, permission);
+  if (write === undefined) throw new AppException(403, PERMISSION_DENIED);
+  return { customer, write: verifiedScope(write) };
+}
+
+const list = async <T extends Record<string, unknown>>(tx: Tx, q: SQL) =>
+  (await tx.execute<T>(q)).rows;
+
+/** Kept customer id in customer.view (one merge hop); malformed/missing/other tenant/out of scope: 404. */
+export async function resolveBillingCustomer(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+): Promise<string> {
+  if (!uuid.safeParse(customerId).success) throw scopedNotFound();
+  const hop = foundInScope(
+    await list<{ id: string; into: string | null }>(
+      tx,
+      sql`SELECT id, merged_into_id AS "into" FROM customers WHERE id = ${customerId}`,
+    ),
+  );
+  const kept = hop.into ?? hop.id;
+  const main = foundInScope(
+    await list<{ id: string }>(
+      tx,
+      sql`SELECT customers.id FROM customers WHERE customers.id = ${kept}
+        AND ${notMerged} AND ${customerScopeWhere(access)}`,
+    ),
+  );
+  return main.id;
+}
+
+/** The customer must be in the write scope for this branch; the branch part only counts when the
+ * branch is in the write scope (else dropped, fail closed). 404 otherwise. */
+async function requireWritable(
+  tx: Tx,
+  access: BillingWriteAccess,
+  kept: string,
+  branchId: string,
+): Promise<void> {
+  const { write } = access;
+  const narrowed: shared.Scope = write.all
+    ? write
+    : {
+        ...write,
+        branchIds: write.branchIds.includes(branchId.toLowerCase()) ? write.branchIds : [],
+      };
+  const rows = await list<{ id: string }>(
+    tx,
+    sql`SELECT customers.id FROM customers WHERE customers.id = ${kept}
+      AND ${scopePredicate(CUSTOMER_RESOURCE, { userId: access.customer.userId, scope: narrowed })}`,
+  );
+  if (rows.length === 0) throw scopedNotFound();
+}
+
+async function branchAvailable(tx: Tx, branchId: string): Promise<boolean> {
+  if (!uuid.safeParse(branchId).success) return false;
+  const rows = await list<{ id: string }>(
+    tx,
+    sql`SELECT id FROM branches WHERE id = ${branchId} AND status = 'active'`,
+  );
+  return rows.length > 0;
+}
+
+export type InsertOrderResult =
+  | { ok: true; orderId: string; customerId: string; totalVnd: number }
+  | {
+      ok: false;
+      code: 'BRANCH_UNAVAILABLE' | 'SERVICE_UNAVAILABLE' | 'ORDER_CUSTOMER_MISMATCH';
+    };
+
+export async function insertOrder(
+  tx: Tx,
+  access: BillingWriteAccess,
+  input: { customerId: string; branchId: string; items: unknown },
+): Promise<InsertOrderResult> {
+  const items: shared.OrderItemInput[] = shared.orderItemsSchema.parse(input.items);
+  const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
+  await requireWritable(tx, access, kept, input.branchId);
+  if (!(await branchAvailable(tx, input.branchId)))
+    return { ok: false, code: 'BRANCH_UNAVAILABLE' };
+  if (items.some((item) => item.kind === 'package'))
+    return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+  const serviceLines = items.filter(
+    (item): item is Extract<shared.OrderItemInput, { kind: 'service' }> => item.kind === 'service',
+  );
+  const serviceIds = [...new Set(serviceLines.map((line) => line.serviceId))];
+  const active = await list<{ id: string }>(
+    tx,
+    sql`SELECT id FROM services WHERE id = ANY (${sql.param(serviceIds)}::uuid[])
+      AND status = 'active' ORDER BY id FOR SHARE`,
+  );
+  if (active.length !== serviceIds.length) return { ok: false, code: 'SERVICE_UNAVAILABLE' };
+  const orderId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
+    VALUES (${orderId}, current_setting('app.tenant_id')::uuid, ${kept}, ${input.branchId},
+      ${access.customer.userId})`);
+  for (const line of serviceLines) {
+    const itemId = uuidv7();
+    await tx.execute(sql`INSERT INTO customer_order_items
+      (id, tenant_id, order_id, kind, service_id, unit_price_vnd)
+      VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'service',
+        ${line.serviceId}, ${line.unitPriceVnd})`);
+  }
+  return { ok: true, orderId, customerId: kept, totalVnd: shared.orderTotalVnd(items) };
+}
+
+export type CancelOrderResult =
+  | { ok: true; version: number; itemCount: number; totalVnd: number }
+  | { ok: false; code: 'ORDER_NOT_EDITABLE' };
+
+export async function cancelOrder(
+  tx: Tx,
+  access: BillingWriteAccess,
+  input: { customerId: string; orderId: string; reason: string },
+): Promise<CancelOrderResult> {
+  const reason = shared.billingReasonSchema.parse(input.reason);
+  const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
+  if (!uuid.safeParse(input.orderId).success) throw scopedNotFound();
+  const order = foundInScope(
+    await list<{ branchId: string; status: string }>(
+      tx,
+      sql`SELECT branch_id AS "branchId", status FROM customer_orders WHERE id = ${input.orderId}
+        AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) FOR UPDATE`,
+    ),
+  );
+  await requireWritable(tx, access, kept, order.branchId);
+  if (order.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  const updated = foundInScope(
+    await list<{ version: number }>(
+      tx,
+      sql`UPDATE customer_orders SET status = 'cancelled', cancel_reason = ${reason},
+        version = version + 1, updated_at = now() WHERE id = ${input.orderId} RETURNING version`,
+    ),
+  );
+  const totals = foundInScope(
+    await list<{ itemCount: number; total: string }>(
+      tx,
+      sql`SELECT count(*)::int AS "itemCount", coalesce(sum(unit_price_vnd), 0)::text AS total
+        FROM customer_order_items WHERE order_id = ${input.orderId}`,
+    ),
+  );
+  return {
+    ok: true,
+    version: updated.version,
+    itemCount: totals.itemCount,
+    totalVnd: shared.vndFromText(totals.total),
+  };
+}
+
+export type RecordPaymentResult =
+  | { ok: true; paymentId: string; customerId: string }
+  | {
+      ok: false;
+      code: 'BRANCH_UNAVAILABLE' | 'ORDER_CUSTOMER_MISMATCH' | 'ORDER_NOT_EDITABLE';
+    };
+
+export async function recordPayment(
+  tx: Tx,
+  access: BillingWriteAccess,
+  input: {
+    customerId: string;
+    orderId: string | null;
+    branchId: string;
+    amountVnd: number;
+    method: string;
+  },
+): Promise<RecordPaymentResult> {
+  const amountVnd = shared.paymentAmountSchema.parse(input.amountVnd);
+  const method = paymentMethodSchema.parse(input.method);
+  const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
+  await requireWritable(tx, access, kept, input.branchId);
+  if (!(await branchAvailable(tx, input.branchId)))
+    return { ok: false, code: 'BRANCH_UNAVAILABLE' };
+  let storedCustomerId = kept;
+  if (input.orderId !== null) {
+    if (!uuid.safeParse(input.orderId).success)
+      return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+    const order = await list<{ customerId: string; status: string }>(
+      tx,
+      sql`SELECT customer_id AS "customerId", status FROM customer_orders WHERE id = ${input.orderId}
+        AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) FOR SHARE`,
+    );
+    if (order.length === 0) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+    if (order[0]!.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+    storedCustomerId = order[0]!.customerId;
+  }
+  const paymentId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_payments
+    (id, tenant_id, customer_id, order_id, branch_id, amount_vnd, method, kind, actor_user_id)
+    VALUES (${paymentId}, current_setting('app.tenant_id')::uuid, ${storedCustomerId},
+      ${input.orderId}::uuid, ${input.branchId}, ${amountVnd}, ${method}, 'payment',
+      ${access.customer.userId})`);
+  return { ok: true, paymentId, customerId: storedCustomerId };
+}
+
+export type ReversePaymentResult =
+  | {
+      ok: true;
+      reversalId: string;
+      amountVnd: number;
+      method: shared.CustomerPaymentMethod;
+      orderId: string | null;
+    }
+  | { ok: false; code: 'PAYMENT_ALREADY_REVERSED' | 'PAYMENT_NOT_REVERSIBLE' };
+
+export async function reversePayment(
+  tx: Tx,
+  access: BillingWriteAccess,
+  input: { customerId: string; paymentId: string; reason: string },
+): Promise<ReversePaymentResult> {
+  const reason = shared.billingReasonSchema.parse(input.reason);
+  const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
+  if (!uuid.safeParse(input.paymentId).success) throw scopedNotFound();
+  const original = foundInScope(
+    await list<{ kind: shared.CustomerPaymentKind; branchId: string; reversed: boolean }>(
+      tx,
+      sql`SELECT p.kind, p.branch_id AS "branchId", EXISTS (SELECT 1 FROM customer_payments r
+          WHERE r.tenant_id = p.tenant_id AND r.reverses_payment_id = p.id) AS reversed
+        FROM customer_payments p WHERE p.id = ${input.paymentId}
+          AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})`,
+    ),
+  );
+  await requireWritable(tx, access, kept, original.branchId);
+  const refusal = shared.reversalRefusal(original.kind, original.reversed);
+  if (refusal !== null) return { ok: false, code: refusal };
+  const reversalId = uuidv7();
+  const inserted = await list<{
+    amount: string;
+    method: shared.CustomerPaymentMethod;
+    orderId: string | null;
+  }>(
+    tx,
+    sql`INSERT INTO customer_payments
+      (id, tenant_id, customer_id, order_id, branch_id, amount_vnd, method, kind,
+        reverses_payment_id, reason, actor_user_id)
+      SELECT ${reversalId}::uuid, current_setting('app.tenant_id')::uuid, o.customer_id, o.order_id,
+        o.branch_id, o.amount_vnd, o.method, 'reversal', o.id, ${reason}::text,
+        ${access.customer.userId}::uuid
+      FROM customer_payments o WHERE o.id = ${input.paymentId} AND o.kind = 'payment'
+      ON CONFLICT (tenant_id, reverses_payment_id) WHERE reverses_payment_id IS NOT NULL DO NOTHING
+      RETURNING amount_vnd::text AS amount, method, order_id AS "orderId"`,
+  );
+  if (inserted.length === 0) return { ok: false, code: 'PAYMENT_ALREADY_REVERSED' };
+  const row = inserted[0]!;
+  return {
+    ok: true,
+    reversalId,
+    amountVnd: shared.vndFromText(row.amount),
+    method: row.method,
+    orderId: row.orderId,
+  };
+}
