@@ -452,6 +452,27 @@ export const routes = Object.freeze(
       note: 'không có trong demo; dữ liệu giả; tab Lịch sử với mục Campaign',
     },
     {
+      id: 'ho-so-app-khach',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'ho-so-app-khach-ma',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [
+        { side: 'product', role: 'button', name: '^Cấp mã' },
+        { side: 'product', role: 'button', name: '^Tạo mã$' },
+      ],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
       id: 'customers',
       productPath: '/khach-hang',
       demoHash: '#/customers',

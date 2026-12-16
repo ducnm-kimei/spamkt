@@ -288,7 +288,7 @@ describe('conversations tab', () => {
       `/hop-chat/${CONV1}`,
     ]);
     expect(screen.getAllByText('Zalo · Cơ sở Q1')).toHaveLength(2);
-    expect(calls.slice(before)).toEqual([]);
+    expect(calls.slice(before).filter((c) => !c.path.endsWith('/portal'))).toEqual([]);
   });
 
   it('shows the empty sentence', async () => {
