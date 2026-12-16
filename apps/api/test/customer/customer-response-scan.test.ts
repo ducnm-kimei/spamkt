@@ -48,6 +48,10 @@ const WRITES = [
   'POST /customers/:id/consents',
   // S3-12f: same reason (the caller's branch); it answers an id and an instant only.
   'POST /customers/:id/clinical/notes',
+  // S19-03b: order writes answer ids, names and VND totals only; GET /customers/:id/orders joins
+  // the read scan.
+  'POST /customers/:id/orders',
+  'POST /customers/:id/orders/:oid/cancel',
 ];
 const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))

@@ -1134,6 +1134,10 @@ export interface components {
       reasonCode: 'customer_request' | 'unavailable' | 'other';
       version: number;
     };
+    CancelCustomerOrderBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+    };
     CancelTimeOffDto: {
       version: number;
     };
@@ -1778,6 +1782,26 @@ export interface components {
        */
       type: 'text' | 'number' | 'date' | 'select' | 'boolean';
     };
+    CreateCustomerOrderBodyDto: {
+      /** Format: uuid */
+      branchId: string;
+      items: components['schemas']['CreateCustomerOrderItemDto'][];
+    };
+    CreateCustomerOrderItemDto: {
+      /**
+       * Format: uuid
+       * @description Required for a package line.
+       */
+      customerPackageId?: string;
+      /** @enum {string} */
+      kind: 'service' | 'package';
+      /**
+       * Format: uuid
+       * @description Required for a service line.
+       */
+      serviceId?: string;
+      unitPriceVnd: number;
+    };
     CreateCustomerTagBodyDto: {
       /** @enum {string} */
       color: 'rose' | 'amber' | 'emerald' | 'sky' | 'violet' | 'slate' | 'orange' | 'teal';
@@ -2198,6 +2222,41 @@ export interface components {
     CustomerOptOutBodyDto: {
       /** @enum {string} */
       reasonCode: 'customer_request';
+    };
+    CustomerOrderDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description Raw reason stored; phones masked in the answer. */
+      cancelReason: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string;
+      createdByName: string | null;
+      /** Format: uuid */
+      id: string;
+      items: components['schemas']['CustomerOrderItemDto'][];
+      /** @enum {string} */
+      status: 'active' | 'cancelled';
+      totalVnd: number;
+      version: number;
+    };
+    CustomerOrderItemDto: {
+      /** Format: uuid */
+      customerPackageId: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      kind: 'service' | 'package';
+      /** Format: uuid */
+      serviceId: string | null;
+      serviceName: string | null;
+      unitPriceVnd: number;
+    };
+    CustomerOrderListDto: {
+      items: components['schemas']['CustomerOrderDto'][];
+      nextCursor: string | null;
     };
     CustomerPhoneBodyDto: {
       /** @description Trimmed and normalized to E.164. */

@@ -9,6 +9,8 @@ import { ClinicalController } from './clinical/clinical.controller.js';
 import { ClinicalPhotosService } from './clinical/clinical-photos.service.js';
 import { ClinicalService } from './clinical/clinical.service.js';
 import { ConsentsService } from './clinical/consents.service.js';
+import { CustomerBillingController } from './billing/customer-billing.controller.js';
+import { CustomerOrderService } from './billing/customer-order.service.js';
 import { CustomerController } from './customer.controller.js';
 import { CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
@@ -27,7 +29,13 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
   imports: [AuditModule, RbacModule, CryptoModule],
   exports: [ClinicalService],
   // S7-14c: ImportController first, so `customers/:id` never shadows `customers/imports`.
-  controllers: [ImportController, CustomerController, DefinitionsController, ClinicalController],
+  controllers: [
+    ImportController,
+    CustomerController,
+    CustomerBillingController,
+    DefinitionsController,
+    ClinicalController,
+  ],
   // CustomerWriteService (S3-10d) injects AuditWriter and CryptoService.
   providers: [
     CustomerService,
@@ -35,6 +43,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerIdentityService,
     CustomerMergeService,
     OptOutService,
+    CustomerOrderService, // S19-03b: customer order routes, injects AuditWriter
     DefinitionsService,
     ConsentsService, // S3-12d: consents (clinical/), injects AuditWriter
     ClinicalService, // S3-12e: audited clinical reads, injects AuditWriter and CryptoService
