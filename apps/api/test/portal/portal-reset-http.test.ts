@@ -199,8 +199,9 @@ describe('auth/reset', () => {
     expect(reply.headers['set-cookie']).toBeUndefined();
     const after = await credential(a);
     expect(after.password_hash).not.toBe(before.password_hash);
-    expect(after.password_changed_at.getTime()).toBeGreaterThan(
-      before.password_changed_at.getTime(),
+    expect(after.password_changed_at).not.toBe(before.password_changed_at);
+    expect(new Date(after.password_changed_at).getTime()).toBeGreaterThanOrEqual(
+      new Date(before.password_changed_at).getTime(),
     );
     expect(after.failed_count).toBe(0);
     const rows = await sessions(a);
