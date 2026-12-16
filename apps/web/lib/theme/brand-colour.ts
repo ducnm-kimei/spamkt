@@ -1,5 +1,5 @@
 'use client';
-import type { BrandColor } from '@spamkt/shared';
+import { BRAND_COLORS, type BrandColor, LEGACY_BRAND_COLOR_HEX } from '@spamkt/shared';
 import { useEffect } from 'react';
 import { brandColors, brandShadeByColour } from '../generated/brand-colors';
 import { brandThemeColour } from './theme';
@@ -37,11 +37,16 @@ function syncManualThemeColour(): void {
     ?.setAttribute('content', brandThemeColour(mode, brandColors[mode].brand));
 }
 
-export function useBrandColour(brand: BrandColor | null | undefined): void {
+// TEMPORARY: replaced by brandPalette CSS variables in S21-05c. The API now sends lowercase hex;
+// until then a hex maps back to its legacy name, and any other hex means no choice (default theme).
+export function useBrandColour(brand: string | null | undefined): void {
   useEffect(() => {
     const root = document.documentElement;
-    const shade = brand ? shades[brand] : undefined;
-    if (brand) root.dataset.brand = brand;
+    const name: BrandColor | undefined = brand
+      ? BRAND_COLORS.find((n) => LEGACY_BRAND_COLOR_HEX[n] === brand.toLowerCase())
+      : undefined;
+    const shade = name ? shades[name] : undefined;
+    if (name) root.dataset.brand = name;
     if (shade) {
       setThemeColour('light', shade.light);
       setThemeColour('dark', shade.dark);

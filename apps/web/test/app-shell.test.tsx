@@ -5,7 +5,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
+import { LEGACY_BRAND_COLOR_HEX, SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
 import { AppShell } from '../components/app/app-shell';
 import { ToastProvider } from '../components/ui/toast';
 import { json } from './helpers/api-harness';
@@ -459,7 +459,10 @@ describe('demo sidebar', () => {
       me: me([]),
       extra: (path) =>
         path === '/api/tenant'
-          ? json({ name: 'Spa Hoa Mai', settings: { loginOtp: 'off', brandColor: 'teal' } })
+          ? json({
+              name: 'Spa Hoa Mai',
+              settings: { loginOtp: 'off', brandColor: LEGACY_BRAND_COLOR_HEX.teal },
+            })
           : undefined,
     });
     const { unmount } = renderShell();

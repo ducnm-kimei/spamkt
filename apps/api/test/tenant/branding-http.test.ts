@@ -282,7 +282,7 @@ live('logo lifecycle', () => {
       undefined,
       undefined,
       'x',
-      'blue',
+      '#1f68bc',
     ]);
     expect(await storage.headLogo(tenantA, key)).toBeUndefined();
     expect((await call('DELETE', '/tenant/logo', owner.token)).status).toBe(200);

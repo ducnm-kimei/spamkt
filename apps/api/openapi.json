@@ -11324,16 +11324,23 @@
             "description": "Immutable.",
             "minLength": 3,
             "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "enum": ["BRAND_COLOR_DARKENED"],
+              "type": "string"
+            },
+            "type": "array"
           }
         },
-        "required": ["id", "name", "slug", "defaultHostname", "settings", "logoUrl"],
+        "required": ["id", "name", "slug", "defaultHostname", "settings", "logoUrl", "warnings"],
         "type": "object"
       },
       "TenantSettingsDto": {
         "properties": {
           "brandColor": {
-            "enum": ["teal", "emerald", "blue", "violet", "pink", "red", "amber", "slate"],
             "nullable": true,
+            "pattern": "^#[0-9a-fA-F]{6}$",
             "type": "string"
           },
           "consentTextVersion": {
@@ -11366,7 +11373,7 @@
       "TenantSettingsUpdateDto": {
         "properties": {
           "brandColor": {
-            "enum": ["teal", "emerald", "blue", "violet", "pink", "red", "amber", "slate"],
+            "description": "Hex #rrggbb or a legacy name; stored as lowercase hex, darkened to 4.5:1 with white text (warning BRAND_COLOR_DARKENED).",
             "type": "string"
           },
           "consentTextVersion": {

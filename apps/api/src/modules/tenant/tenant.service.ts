@@ -4,12 +4,14 @@ import { Inject, Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import {
   API_ERROR_CODES,
-  brandColorSchema,
+  darkenForWhiteText,
   effectiveConsentTextVersion,
   effectiveLoginOtpMode,
   effectivePushPrivacy,
   effectiveSlaMinutes,
   LOGO_CONTENT_TYPES,
+  storedBrandColor,
+  type TENANT_PROFILE_WARNINGS,
   type TenantProfileResponse,
   tenantProfileResponseSchema,
   type TenantSettingsUpdateRequest,
@@ -55,15 +57,18 @@ export class TenantService {
     input: TenantSettingsUpdateRequest,
     context?: AuditContext,
   ): Promise<TenantProfileResponse> {
+    // The colour is darkened to AA first; only a different result is written (and audited).
+    const wanted =
+      input.brandColor === undefined ? undefined : darkenForWhiteText(input.brandColor);
     const row = await withTenant(actor.tenantId, async (tx) => {
       const current = await lockTenantProfile(tx, actor.tenantId);
       if (current === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-      const stored = brandColorSchema.safeParse(
+      const stored = storedBrandColor(
         (current.settings as Record<string, unknown> | null)?.brandColor,
       );
+      const newColor = wanted !== undefined && wanted.color !== stored ? wanted.color : undefined;
       const nameChanged = input.name !== undefined && input.name !== current.name;
-      const colorChanged =
-        input.brandColor !== undefined && (!stored.success || stored.data !== input.brandColor);
+      const colorChanged = newColor !== undefined;
       const privacy = effectivePushPrivacy(current.settings);
       const privacyChanged = input.pushPrivacy !== undefined && input.pushPrivacy !== privacy;
       const sla = effectiveSlaMinutes(current.settings);
@@ -78,7 +83,7 @@ export class TenantService {
       if (nameChanged || colorChanged || privacyChanged || slaChanged || versionChanged) {
         await updateTenantProfile(tx, actor.tenantId, {
           ...(nameChanged ? { name: input.name } : {}),
-          ...(colorChanged ? { brandColor: input.brandColor } : {}),
+          ...(newColor === undefined ? {} : { brandColor: newColor }),
           ...(privacyChanged ? { pushPrivacy: input.pushPrivacy } : {}),
           ...(slaChanged ? { slaMinutes: input.slaMinutes } : {}),
           ...(versionChanged ? { consentTextVersion: input.consentTextVersion } : {}),
@@ -121,7 +126,8 @@ export class TenantService {
       return findTenantProfile(tx, actor.tenantId);
     });
     if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-    return this.project(row);
+    // Warns even when nothing was written (the same darkened colour sent again).
+    return this.project(row, wanted?.darkened ? ['BRAND_COLOR_DARKENED'] : []);
   }
 
   /** Signed URL of the stored logo; any storage trouble means no logo, never a failed profile. */
@@ -137,7 +143,10 @@ export class TenantService {
     }
   }
 
-  private async project(row: { id: string; name: string; slug: string; settings: unknown }) {
+  private async project(
+    row: { id: string; name: string; slug: string; settings: unknown },
+    warnings: (typeof TENANT_PROFILE_WARNINGS)[number][] = [],
+  ) {
     const root = this.config.tenantRootDomain;
     return tenantProfileResponseSchema.parse({
       id: row.id,
@@ -151,10 +160,9 @@ export class TenantService {
         pushPrivacy: effectivePushPrivacy(row.settings),
         slaMinutes: effectiveSlaMinutes(row.settings),
         consentTextVersion: effectiveConsentTextVersion(row.settings),
-        brandColor:
-          brandColorSchema.safeParse((row.settings as Record<string, unknown> | null)?.brandColor)
-            .data ?? null,
+        brandColor: storedBrandColor((row.settings as Record<string, unknown> | null)?.brandColor),
       },
+      warnings,
     });
   }
 

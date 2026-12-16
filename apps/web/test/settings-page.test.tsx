@@ -2,6 +2,7 @@
 // S1-19c: tenant and branch settings, for the owner and for a user without tenant.settings.
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { LEGACY_BRAND_COLOR_HEX } from '@spamkt/shared';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BranchesPage, SettingsPage } from '../components/settings/settings-page';
 import {
@@ -28,7 +29,7 @@ const tenant = (over: Record<string, unknown> = {}) => ({
   slug: 'hoamai',
   defaultHostname: 'hoamai.spa.localhost',
   logoUrl: null,
-  settings: { loginOtp: 'off', brandColor: 'teal' },
+  settings: { loginOtp: 'off', brandColor: LEGACY_BRAND_COLOR_HEX.teal },
   ...over,
 });
 const branch = (n: number, over: Record<string, unknown> = {}) => ({
@@ -108,7 +109,7 @@ describe('settings page', () => {
     await waitFor(() =>
       expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
         name: 'Spa Mới',
-        brandColor: 'violet',
+        brandColor: LEGACY_BRAND_COLOR_HEX.violet,
         loginOtp: 'on',
       }),
     );

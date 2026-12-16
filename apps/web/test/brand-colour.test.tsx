@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { BRAND_COLORS, type BrandColor } from '@spamkt/shared';
+import { BRAND_COLORS, LEGACY_BRAND_COLOR_HEX as HEX } from '@spamkt/shared';
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { brandColors, brandShadeByColour } from '../lib/generated/brand-colors';
@@ -34,28 +34,36 @@ describe('tenant brand colour', () => {
 
   it('sets data-brand while mounted and removes it on unmount', () => {
     const { rerender, unmount } = renderHook(({ brand }) => useBrandColour(brand), {
-      initialProps: { brand: 'teal' as BrandColor | null },
+      initialProps: { brand: HEX.teal as string | null },
     });
     expect(document.documentElement.dataset.brand).toBe('teal');
-    rerender({ brand: 'blue' });
+    rerender({ brand: HEX.blue });
     expect(document.documentElement.dataset.brand).toBe('blue');
     rerender({ brand: null });
     expect(document.documentElement.dataset.brand).toBeUndefined();
-    rerender({ brand: 'violet' });
+    rerender({ brand: HEX.violet });
     unmount();
     expect(document.documentElement.dataset.brand).toBeUndefined();
   });
 
+  it('treats a hex outside the legacy palette as no choice (default theme)', () => {
+    const { unmount } = renderHook(() => useBrandColour(`#${'123456'}`));
+    expect(document.documentElement.dataset.brand).toBeUndefined();
+    expect(themeColourTags().light.content).toBe(brandColors.light.brand);
+    expect(themeColourTags().dark.content).toBe(brandColors.dark.brand);
+    unmount();
+  });
+
   it('sets the theme-color tags to the chosen shade per scheme and restores pink on unmount', () => {
     const { rerender, unmount } = renderHook(({ brand }) => useBrandColour(brand), {
-      initialProps: { brand: 'teal' as BrandColor | null },
+      initialProps: { brand: HEX.teal as string | null },
     });
     expect(themeColourTags().light.content).toBe(brandShadeByColour.teal.light);
     expect(themeColourTags().dark.content).toBe(brandShadeByColour.teal.dark);
-    rerender({ brand: 'pink' });
+    rerender({ brand: HEX.pink });
     expect(themeColourTags().light.content).toBe(brandColors.light.brand);
     expect(themeColourTags().dark.content).toBe(brandColors.dark.brand);
-    rerender({ brand: 'emerald' });
+    rerender({ brand: HEX.emerald });
     unmount();
     expect(themeColourTags().light.content).toBe(brandColors.light.brand);
     expect(themeColourTags().dark.content).toBe(brandColors.dark.brand);
@@ -69,11 +77,11 @@ describe('tenant brand colour', () => {
     document.documentElement.dataset.theme = 'light';
     const manual = () => document.getElementById('theme-color-manual') as HTMLMetaElement;
     const { rerender, unmount } = renderHook(({ brand }) => useBrandColour(brand), {
-      initialProps: { brand: 'teal' as BrandColor | null },
+      initialProps: { brand: HEX.teal as string | null },
     });
     expect(manual().content).toBe(brandShadeByColour.teal.light);
     document.documentElement.dataset.theme = 'dark';
-    rerender({ brand: 'blue' });
+    rerender({ brand: HEX.blue });
     expect(manual().content).toBe(brandShadeByColour.blue.dark);
     unmount();
     expect(manual().content).toBe(brandColors.dark.brand);
