@@ -139,6 +139,18 @@
       "resendIn": "Gửi lại sau {n} giây",
       "lockHint": "Khóa sau 5 lần sai"
     },
+    "form": {
+      "fullName": "Họ và tên",
+      "newPassword": "Mật khẩu mới",
+      "password": "Mật khẩu",
+      "accept": "Tôi đồng ý với điều khoản",
+      "registerSubmit": "Đăng ký",
+      "resetSubmit": "Lưu mật khẩu",
+      "notOpen": "Đăng ký chưa mở. Hãy liên hệ spa.",
+      "passwordPolicy": "Mật khẩu mới chưa đạt yêu cầu.",
+      "invalid": "Thông tin chưa đúng. Hãy kiểm tra lại."
+    },
+    "resetDone": "Đã đổi mật khẩu. Hãy đăng nhập.",
     "countdown": "Thử lại sau {n} giây",
     "error": {
       "phone": "Số điện thoại chưa đúng.",
@@ -151,5 +163,12 @@
       "registerUnavailable": "Chưa thể hoàn tất đăng ký, hãy nhờ spa hỗ trợ.",
       "accountExists": "Số này đã có tài khoản. Hãy đăng nhập hoặc đặt lại mật khẩu."
     }
+  },
+  "terms": {
+    "title": "Điều khoản sử dụng",
+    "draft": "Bản nháp, chưa được duyệt. Chưa dùng cho spa thật.",
+    "unavailable": "Điều khoản chưa sẵn sàng.",
+    "version": "Phiên bản {v}",
+    "read": "Đọc điều khoản"
   }
 }

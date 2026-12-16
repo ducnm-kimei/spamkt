@@ -106,24 +106,39 @@ const inventoryRouteIds = inventoryRoutes.map(([id]) => id).join(',');
 
 describe('ui-shots planner', () => {
   const customerAppRoutes = [
-    ['khach-trang-chu', '/khach/'],
-    ['khach-lieu-trinh', '/khach/lieu-trinh'],
-    ['khach-lich-hen', '/khach/lich-hen'],
-    ['khach-tai-khoan', '/khach/tai-khoan'],
+    ['khach-trang-chu', '/khach/', 'app khách, đối chiếu mockup.html bằng mắt'],
+    ['khach-lieu-trinh', '/khach/lieu-trinh', 'app khách, đối chiếu mockup.html bằng mắt'],
+    ['khach-lich-hen', '/khach/lich-hen', 'app khách, đối chiếu mockup.html bằng mắt'],
+    ['khach-tai-khoan', '/khach/tai-khoan', 'app khách, đối chiếu mockup.html bằng mắt'],
+    ['khach-dang-nhap', '/khach/dang-nhap', 'không có trong demo'],
+    ['khach-dang-ky', '/khach/dang-nhap', 'không có trong demo'],
+    ['khach-dieu-khoan', '/khach/dieu-khoan', 'không có trong demo'],
   ] as const;
 
-  it.each(customerAppRoutes)('registers the public customer app route %s', (id, productPath) => {
-    const route = routes.find((item) => item.id === id);
-    expect(route).toMatchObject({
-      productPath,
-      demoHash: null,
-      auth: 'none',
-      note: 'app khách, đối chiếu mockup.html bằng mắt',
-    });
-    expect(route?.productPath.startsWith('/khach/')).toBe(true);
+  it.each(customerAppRoutes)(
+    'registers the public customer app route %s',
+    (id, productPath, note) => {
+      const route = routes.find((item) => item.id === id);
+      expect(route).toMatchObject({
+        productPath,
+        demoHash: null,
+        auth: 'none',
+        note,
+      });
+      if (id === 'khach-dang-nhap' || id === 'khach-dang-ky' || id === 'khach-dieu-khoan') {
+        expect(route?.fixture).toBe('portalBrandA');
+      }
+      expect(route?.productPath.startsWith('/khach/')).toBe(true);
+    },
+  );
+
+  it('opens the register form on the khach-dang-ky screenshot route', () => {
+    expect(routes.find((item) => item.id === 'khach-dang-ky')?.steps).toEqual([
+      { side: 'product', role: 'button', name: '^Đăng ký' },
+    ]);
   });
 
-  it('plans 16 customer app product shots without credentials or demo shots', () => {
+  it('plans 28 customer app product shots without credentials or demo shots', () => {
     const options = parseArgs(
       [
         '--routes',
@@ -139,9 +154,9 @@ describe('ui-shots planner', () => {
       {},
     );
     const shots = planShots(options);
-    expect(shots).toHaveLength(16);
+    expect(shots).toHaveLength(28);
     expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
-    expect(new Set(shots.map(({ file }) => file)).size).toBe(16);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(28);
     expect(planShots({ ...options, only: 'demo' })).toEqual([]);
   });
 
@@ -273,8 +288,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots.
-    expect(shots).toHaveLength(576);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots.
+    expect(shots).toHaveLength(588);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',

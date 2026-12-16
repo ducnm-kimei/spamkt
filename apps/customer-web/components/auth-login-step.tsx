@@ -10,9 +10,11 @@ import { secondsLeft } from '../lib/portal/auth-flow';
 export function AuthLoginStep({
   onRegister,
   onReset,
+  returnTo = '/',
 }: {
   onRegister: () => void;
   onReset: () => void;
+  returnTo?: string;
 }) {
   const router = useRouter();
   const [phone, setPhone] = useState('');
@@ -54,7 +56,7 @@ export function AuthLoginStep({
       await portalAuth().login(normalized, password);
       setPhone('');
       setPassword('');
-      router.replace('/');
+      router.replace(returnTo);
     } catch (error) {
       const classified = classifyAuthError(error);
       if (classified.kind === 'rateLimited') {
