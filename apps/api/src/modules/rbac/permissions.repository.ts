@@ -188,6 +188,22 @@ async function readInputs(
   };
 }
 
+/**
+ * Reads the tenant's RBAC version (revision + database epoch) in one statement of the caller's
+ * withTenant transaction `tx`. The statement always runs, so a transaction without a tenant context
+ * fails. A row of the wrong shape throws PermissionInputsError.
+ */
+export async function loadRbacVersion(tx: Tx): Promise<RbacVersion> {
+  const { rows } = await tx.execute(sql`
+    SELECT coalesce((SELECT revision FROM rbac_revisions WHERE tenant_id = ${CURRENT_TENANT}), 0)::text
+             AS "revision",
+           ${DB_EPOCH} AS "epoch"
+  `);
+  const parsed = rowSchema.pick({ revision: true, epoch: true }).safeParse(rows[0]);
+  if (!parsed.success) throw new PermissionInputsError();
+  return parsed.data;
+}
+
 /** Effective permissions computed by the shared evaluator, with the version they were read at. */
 export interface LoadedPermissions extends RbacVersion {
   readonly effective: EffectivePermissions;

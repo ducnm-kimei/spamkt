@@ -515,6 +515,22 @@ describe('PermissionsService', () => {
     },
   );
 
+  it('serves a matching entry at the version read once, then reloads after a revision change', async () => {
+    const [a, b] = [await rbacTenant('Spa version A'), await rbacTenant('Spa version B')];
+    const v1 = await service.rbacVersion(a.tenantId);
+    expect(v1).toEqual(await versionOf(a));
+    const beforeB = await service.rbacVersion(b.tenantId);
+    expect(await cache.write(a.tenantId, a.lan, { ...v1, effective: PLANTED })).toBe(true);
+    expect(await service.effectivePermissions(a.tenantId, a.lan, v1)).toEqual(PLANTED);
+    await grantCustomerView(a);
+    const v2 = await service.rbacVersion(a.tenantId);
+    expect(v2.revision).toBeGreaterThan(v1.revision);
+    expect(await service.rbacVersion(b.tenantId)).toEqual(beforeB); // another tenant's version is unchanged
+    const effective = await service.effectivePermissions(a.tenantId, a.lan, v2);
+    expect(scopeOf(effective!, 'customer.view')?.assigned).toBe(true);
+    await entryAt(a, v2);
+  });
+
   it('rejects the late write of an old loader that raced a committed change', async () => {
     const t = await rbacTenant();
     let release!: () => void;
