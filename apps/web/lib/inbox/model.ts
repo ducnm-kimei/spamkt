@@ -89,7 +89,9 @@ export function parseInboxFilters(
   const account = params.get('account');
   const assignee = uuidParam(params.get('assignee'));
   const tag = uuidParam(params.get('tag'));
-  const q = params.get('q')?.trim().slice(0, 100);
+  const q = Array.from(params.get('q')?.trim() ?? '')
+    .slice(0, 100)
+    .join('');
   return {
     tab,
     ...(isStatus(status) ? { status } : {}),

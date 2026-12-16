@@ -201,6 +201,7 @@ describe('S3-17c inbox filters in the query string', () => {
     ['tag=12345', { tab: 'all' }],
     ['q=Lan', { tab: 'all', q: 'Lan' }],
     ['q=%20%20', { tab: 'all' }],
+    [`q=${'😀'.repeat(101)}`, { tab: 'all', q: '😀'.repeat(100) }],
   ])('parse %s', (query, expected) => {
     expect(parse(query)).toEqual(expected);
   });
