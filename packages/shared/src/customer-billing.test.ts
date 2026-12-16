@@ -115,6 +115,13 @@ describe('billingReasonSchema', () => {
     const tooLong = '😀'.repeat(BILLING_REASON_MAX + 1);
     expect(billingReasonSchema.safeParse(tooLong).success).toBe(false);
   });
+
+  it.each([
+    { name: 'interior NUL', reason: 'a\u0000b' },
+    { name: 'lone surrogate', reason: '\uD800' },
+  ])('refuses $name', ({ reason }) => {
+    expect(billingReasonSchema.safeParse(reason).success).toBe(false);
+  });
 });
 
 describe('totals', () => {
@@ -243,6 +250,22 @@ describe('periodRevenueVnd', () => {
   it('returns 0 when from is after to', () => {
     const entries = [{ ...payment(100_000), createdAt: '2026-12-10T03:00:00Z' }];
     expect(periodRevenueVnd(entries, '2026-12-11', '2026-12-10')).toBe(0);
+  });
+
+  it.each([
+    { name: 'invalid from day before the from > to return', from: '2026-13-40', to: '2026-12-10' },
+    { name: 'invalid to day', from: '2026-12-10', to: '2026-12-32' },
+  ])('throws RangeError for $name', ({ from, to }) => {
+    expect(() => periodRevenueVnd([], from, to)).toThrow(RangeError);
+  });
+
+  it.each([
+    { name: 'invalid timestamp', at: 'not-a-timestamp' },
+    { name: 'timezone-less timestamp', at: '2026-12-10T03:00:00' },
+    { name: 'non-UTC offset timestamp', at: '2026-12-10T03:00:00+07:00' },
+  ])('rejects $name', ({ at }) => {
+    const entries = [{ ...payment(100_000), createdAt: at }];
+    expect(() => periodRevenueVnd(entries, '2026-12-10', '2026-12-10')).toThrow(RangeError);
   });
 });
 

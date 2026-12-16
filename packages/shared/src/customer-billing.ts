@@ -1,6 +1,7 @@
 // S19-02a (T3/T4): customer order/payment ledger rules. debt = active orders - net collected;
 // revenue = cash basis by Vietnam calendar day. Money is integer VND, no DB or API here.
 import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
 import { localDayUtcRange } from './booking-time.ts';
 
 export const CUSTOMER_ORDER_STATUSES = ['active', 'cancelled'] as const;
@@ -43,6 +44,7 @@ export const paymentAmountSchema = z.int().min(1).max(MAX_PAYMENT_VND);
 
 export const billingReasonSchema = z
   .string()
+  .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
   .transform((s) => s.trim())
   .refine((s) => {
     const length = [...s].length;
@@ -116,19 +118,45 @@ export function customerDebt(
   return debtFromTotals(orderedVnd, netCollectedVnd(entries));
 }
 
+const ISO_UTC_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,6})?Z$/;
+
+function utcTimestampMs(text: string): number {
+  const match = ISO_UTC_RE.exec(text);
+  if (!match) throw new RangeError(`invalid UTC time stamp: ${text}`);
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const millisecond = Number((match[7] ?? '').replace('.', '').padEnd(3, '0').slice(0, 3));
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    throw new RangeError(`invalid UTC time stamp: ${text}`);
+  }
+  return ms;
+}
+
 /** Cash-basis revenue in [fromDay 00:00, toDay+1 00:00) Vietnam time; may be negative. */
 export function periodRevenueVnd(
   entries: readonly (LedgerEntry & { createdAt: string })[],
   fromDay: string,
   toDay: string,
 ): number {
-  if (fromDay > toDay) return 0;
   const startMs = localDayUtcRange(fromDay)[0];
   const endMs = localDayUtcRange(toDay)[1];
+  if (fromDay > toDay) return 0;
   const inPeriod: LedgerEntry[] = [];
   for (const entry of entries) {
-    const ms = Date.parse(entry.createdAt);
-    if (Number.isNaN(ms)) throw new RangeError(`invalid UTC time stamp: ${entry.createdAt}`);
+    const ms = utcTimestampMs(entry.createdAt);
     if (ms >= startMs && ms < endMs) {
       inPeriod.push({ kind: entry.kind, amountVnd: entry.amountVnd });
     }
