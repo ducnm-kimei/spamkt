@@ -98,11 +98,28 @@ describe('InstallAppCard', () => {
     useUserAgent(IPHONE_SAFARI);
     renderCard();
     await userEvent.click(await screen.findByRole('button', { name: 'Cài ứng dụng' }));
-    const dialog = screen.getByRole('dialog', { name: 'Thêm vào Màn hình chính' });
-    expect(within(dialog).getByText(/Chia sẻ/)).toBeTruthy();
-    expect(within(dialog).getByText('Chọn “Thêm vào Màn hình chính”.')).toBeTruthy();
+    const dialog = screen.getByRole('dialog', { name: 'Cài ứng dụng trên iPhone / iPad' });
+    expect(within(dialog).getAllByRole('img')).toHaveLength(3);
+    expect(within(dialog).getByRole('img', { name: /nút Chia sẻ.*thanh Safari/ })).toBeTruthy();
+    expect(within(dialog).getByRole('img', { name: /dòng Thêm vào Màn hình chính/ })).toBeTruthy();
+    expect(within(dialog).getByRole('img', { name: /nút Thêm được tô sáng/ })).toBeTruthy();
+    expect(within(dialog).getByText('Bấm nút Chia sẻ')).toBeTruthy();
+    expect(within(dialog).getByText('Chọn Thêm vào Màn hình chính')).toBeTruthy();
+    expect(within(dialog).getByText('Bấm Thêm để hoàn tất')).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Đã hiểu' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('opens the illustrated Android manual guide when no browser prompt is available', async () => {
+    useUserAgent(ANDROID_CHROME);
+    renderCard();
+    expect(await screen.findByText(/chưa hỗ trợ cài đặt trực tiếp/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Xem hướng dẫn chi tiết' }));
+    const dialog = screen.getByRole('dialog', { name: 'Cài ứng dụng trên Android' });
+    expect(within(dialog).getAllByRole('img')).toHaveLength(3);
+    expect(within(dialog).getByText('Mở menu trình duyệt')).toBeTruthy();
+    expect(within(dialog).getByText('Chọn Thêm vào màn hình chính')).toBeTruthy();
+    expect(within(dialog).getByText('Bấm Thêm để hoàn tất')).toBeTruthy();
   });
 
   it('copies the link from an in-app browser', async () => {

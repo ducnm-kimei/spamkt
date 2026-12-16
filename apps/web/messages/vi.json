@@ -1459,6 +1459,7 @@
       "title": "Cài ứng dụng",
       "description": "Thêm ứng dụng quản lý vào màn hình chính để mở nhanh như ứng dụng trên điện thoại.",
       "button": "Cài ứng dụng",
+      "guideButton": "Xem hướng dẫn chi tiết",
       "ready": "Thiết bị này có thể cài ứng dụng ngay.",
       "installed": "Ứng dụng đã được cài trên thiết bị này.",
       "confirmTitle": "Cài ứng dụng lên thiết bị?",
@@ -1467,17 +1468,59 @@
       "dismissed": "Bạn đã hủy cài đặt. Có thể bấm lại khi trình duyệt cho phép.",
       "failed": "Không mở được hộp thoại cài đặt. Hãy thử lại.",
       "ios": "Trên iPhone/iPad, cần thêm thủ công vào Màn hình chính.",
-      "iosTitle": "Thêm vào Màn hình chính",
-      "iosIntro": "Safari không cho ứng dụng tự thêm lối tắt. Làm theo các bước sau:",
-      "iosStepShare": "Bấm nút Chia sẻ (biểu tượng ô vuông có mũi tên) trên thanh Safari.",
-      "iosStepAdd": "Chọn “Thêm vào Màn hình chính”.",
-      "iosStepDone": "Bấm “Thêm” để hoàn tất.",
-      "understood": "Đã hiểu",
       "inApp": "Mở trang này bằng Safari hoặc Chrome để cài ứng dụng.",
       "copyLink": "Sao chép link",
       "copied": "Đã sao chép",
       "copyFailed": "Không sao chép được. Hãy ghi lại: {link}",
-      "unavailable": "Trình duyệt này chưa hỗ trợ cài đặt trực tiếp. Trên Android hãy dùng Chrome hoặc Edge; trên iPhone mở bằng Safari rồi chọn Chia sẻ → Thêm vào Màn hình chính."
+      "unavailable": "Trình duyệt này chưa hỗ trợ cài đặt trực tiếp. Trên Android hãy dùng Chrome hoặc Edge; trên iPhone mở bằng Safari rồi chọn Chia sẻ → Thêm vào Màn hình chính.",
+      "guide": {
+        "close": "Đã hiểu",
+        "ios": {
+          "title": "Cài ứng dụng trên iPhone / iPad",
+          "intro": "Safari không cho ứng dụng tự thêm lối tắt. Mở trang này bằng Safari rồi làm theo 3 bước sau:",
+          "step1Title": "Bấm nút Chia sẻ",
+          "step1Body": "Ở thanh dưới cùng của Safari, bấm biểu tượng Chia sẻ (ô vuông có mũi tên hướng lên) — nút màu hồng trong hình.",
+          "step2Title": "Chọn Thêm vào Màn hình chính",
+          "step2Body": "Trong menu Chia sẻ, kéo lên để xem đủ mục rồi bấm “Thêm vào Màn hình chính”. Nếu không thấy, cuộn xuống cuối danh sách.",
+          "step3Title": "Bấm Thêm để hoàn tất",
+          "step3Body": "Ở góc trên bên phải màn hình, bấm “Thêm”. Biểu tượng ứng dụng sẽ xuất hiện trên màn hình chính.",
+          "note": "Nếu đang mở link trong Zalo, Facebook hoặc Chrome: hãy sao chép link rồi dán vào Safari trước khi làm theo hướng dẫn."
+        },
+        "android": {
+          "title": "Cài ứng dụng trên Android",
+          "intro": "Mở trang này bằng Chrome hoặc Edge rồi làm theo 3 bước sau:",
+          "step1Title": "Mở menu trình duyệt",
+          "step1Body": "Bấm biểu tượng ba chấm (⋮) ở góc trên bên phải Chrome — nút màu hồng trong hình.",
+          "step2Title": "Chọn Thêm vào màn hình chính",
+          "step2Body": "Chọn “Thêm vào màn hình chính” hoặc “Cài đặt ứng dụng”. Nếu chưa thấy, cuộn menu xuống dưới.",
+          "step3Title": "Bấm Thêm để hoàn tất",
+          "step3Body": "Trong hộp thoại hiện ra, bấm “Thêm” hoặc “Cài đặt”. Biểu tượng ứng dụng sẽ xuất hiện trên màn hình chính.",
+          "note": "Nếu dùng trình duyệt khác không thấy mục này, hãy mở bằng Chrome hoặc Edge rồi thử lại."
+        },
+        "inApp": {
+          "title": "Mở bằng trình duyệt để cài ứng dụng",
+          "intro": "Ứng dụng đang được mở trong Zalo hoặc Facebook nên chưa thể cài trực tiếp. Làm theo các bước sau:",
+          "step1Title": "Sao chép link",
+          "step1Body": "Bấm “Sao chép link” ở thẻ Cài ứng dụng.",
+          "step2Title": "Mở Safari hoặc Chrome",
+          "step2Body": "Mở Safari trên iPhone/iPad hoặc Chrome trên Android.",
+          "step3Title": "Dán link và cài đặt",
+          "step3Body": "Dán link vào thanh địa chỉ, mở trang rồi làm theo hướng dẫn cài ứng dụng trên màn hình.",
+          "note": "Không bấm “Mở trong ứng dụng” nếu được hỏi, vì ứng dụng Zalo/Facebook không hỗ trợ cài đặt."
+        },
+        "art": {
+          "share": "Minh hoạ nút Chia sẻ trên thanh Safari, được tô sáng",
+          "shareLabel": "Chia sẻ",
+          "sheet": "Minh hoạ menu Chia sẻ với dòng Thêm vào Màn hình chính được tô sáng",
+          "addHomeLabel": "Thêm vào Màn hình chính",
+          "add": "Minh hoạ màn hình xác nhận với nút Thêm được tô sáng",
+          "addLabel": "Thêm",
+          "appLabel": "Spa Marketing",
+          "menu": "Minh hoạ thanh địa chỉ Chrome với nút menu ba chấm được tô sáng",
+          "menuLabel": "Menu ba chấm",
+          "browser": "Minh hoạ hai trình duyệt Safari và Chrome"
+        }
+      }
     },
     "portal": {
       "title": "App khách hàng",
