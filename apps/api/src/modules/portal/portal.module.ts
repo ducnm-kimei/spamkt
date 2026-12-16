@@ -1,6 +1,8 @@
 import { Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { API_CONFIG, type ApiConfig, redisOptions } from '../../platform/config/config.module.js';
+import { CryptoModule } from '../../platform/crypto/crypto.module.js';
+import { PasswordService } from '../auth/password.service.js';
 import { AUTH_REDIS_OPTIONS } from '../auth/login-limiter.js';
 import { PortalPublicLimiter } from './public/portal-public-limiter.js';
 import { PortalPublicService } from './public/portal-public.service.js';
@@ -12,17 +14,29 @@ import { PortalSettingsController } from './portal-settings.controller.js';
 import { PortalSettingsService } from './portal-settings.service.js';
 import { PortalAssetsController } from './portal-assets.controller.js';
 import { PortalAssetsService } from './portal-assets.service.js';
+import { CustomerAuthController } from './auth/customer-auth.controller.js';
+import { CustomerAuthService } from './auth/customer-auth.service.js';
+import { CustomerSessionGuard } from './auth/customer-session.guard.js';
+import { PortalAuthLimiter } from './auth/portal-auth-limiter.js';
 
 const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
 
 @Module({
-  imports: [AuditModule, RbacModule],
-  controllers: [PortalSettingsController, PortalAssetsController, PortalPublicController],
+  imports: [AuditModule, RbacModule, CryptoModule],
+  controllers: [
+    PortalSettingsController,
+    PortalAssetsController,
+    PortalPublicController,
+    CustomerAuthController,
+  ],
   providers: [
     PortalSettingsService,
     PortalAssetsService,
     BrandingStorage,
     PortalPublicService,
+    PasswordService,
+    CustomerAuthService,
+    CustomerSessionGuard,
     {
       provide: PORTAL_PUBLIC_REDIS,
       inject: [API_CONFIG],
@@ -41,6 +55,12 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
       inject: [PORTAL_PUBLIC_REDIS, API_CONFIG],
       useFactory: (redis: Redis, config: ApiConfig) =>
         new PortalPublicLimiter(redis, config.auth!.jwtSecret, config.portalPublicRateLimits!),
+    },
+    {
+      provide: PortalAuthLimiter,
+      inject: [PORTAL_PUBLIC_REDIS, API_CONFIG],
+      useFactory: (redis: Redis, config: ApiConfig) =>
+        new PortalAuthLimiter(redis, config.auth!.jwtSecret),
     },
   ],
 })
