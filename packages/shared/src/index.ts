@@ -37,6 +37,7 @@ export * from './sla.ts';
 export * from './reports.ts';
 export * from './dashboard.ts';
 export * from './appointment-report.ts';
+export * from './billing-report.ts';
 export * from './session-management.ts';
 export * from './credential-token.ts';
 export * from './otp.ts';

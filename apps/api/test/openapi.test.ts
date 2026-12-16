@@ -119,6 +119,7 @@ import { QUICK_REPLY_MODELS } from '../src/modules/chat/quick-replies/quick-repl
 import { OUTBOUND_MODELS } from '../src/modules/chat/send/outbound.controller.js';
 import { BRANCH_MODELS } from '../src/modules/branch/branch.controller.js';
 import { REPORT_MODELS } from '../src/modules/report/report.controller.js';
+import { BILLING_REPORT_MODELS } from '../src/modules/report/billing-report.controller.js';
 import { AUDIT_LOG_MODELS } from '../src/modules/audit/audit-log.dto.js';
 import { STAFF_MODELS } from '../src/modules/user/staff.dto.js';
 import { SESSION_MODELS } from '../src/modules/auth/me-sessions.controller.js';
@@ -456,6 +457,7 @@ describe('OpenAPI generation', () => {
       '/reports/appointments', // S5-11a
       '/reports/campaigns', // S7-11a
       '/reports/response-times', // S3-16e
+      '/reports/revenue', // S19-05a
       '/roles', // S1-14b
       '/roles/{id}',
       '/segments', // S6
@@ -1039,6 +1041,7 @@ describe('pagination schemas', () => {
         'UnfriendedLimitDto',
         ...Object.keys(NOTIFICATION_MODELS),
         ...Object.keys(REPORT_MODELS),
+        ...Object.keys(BILLING_REPORT_MODELS),
         ...Object.keys(QUICK_REPLY_MODELS),
         ...Object.keys(ROLE_MODELS),
         ...Object.keys(STAFF_MODELS),

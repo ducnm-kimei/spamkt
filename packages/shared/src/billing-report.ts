@@ -1,0 +1,93 @@
+// S19-05a: revenue report contracts. Cash-basis revenue (payments minus reversals) by collecting
+// branch and original collector over Vietnam calendar days; numbers and staff/branch names only.
+import { z } from 'zod';
+
+export const REVENUE_REPORT_DEFAULT_DAYS = 7;
+export const REVENUE_REPORT_MAX_DAYS = 92;
+export const REVENUE_REPORT_MAX_ROWS = 200; // rows of byBranch, of byStaff
+export const REVENUE_REPORT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+
+const isoDate = z.iso.date();
+// A requested day before 2000 or after 2100 is refused, so neither the database nor the day range
+// math ever sees an out-of-range date.
+const requestDate = isoDate.refine((day) => day >= '2000-01-01' && day <= '2100-01-01');
+
+/** GET /reports/revenue query, without `branchIds` (parseBranchFilter checks that key). */
+export const revenueReportQuerySchema = z.strictObject({
+  from: requestDate.optional(),
+  to: requestDate.optional(),
+});
+export type RevenueReportQuery = z.infer<typeof revenueReportQuerySchema>;
+
+export const revenueReportSchema = z.strictObject({
+  from: isoDate,
+  to: isoDate,
+  timeZone: z.literal(REVENUE_REPORT_TIME_ZONE),
+  /** Net cash revenue; may be negative (reversals). */
+  totalVnd: z.int(),
+  byBranch: z
+    .array(
+      z.strictObject({
+        branchId: z.uuid(),
+        branchName: z.string(),
+        netVnd: z.int(),
+      }),
+    )
+    .max(REVENUE_REPORT_MAX_ROWS),
+  byStaff: z
+    .array(
+      z.strictObject({
+        userId: z.uuid(),
+        name: z.string(),
+        netVnd: z.int(),
+      }),
+    )
+    .max(REVENUE_REPORT_MAX_ROWS),
+});
+export type RevenueReport = z.infer<typeof revenueReportSchema>;
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Sums `netVnd` per branch and per staff member (zero and negative sums stay) and sorts them. */
+export function summarizeRevenue(
+  rows: readonly {
+    branchId: string;
+    branchName: string;
+    staffUserId: string;
+    staffName: string;
+    netVnd: number;
+  }[],
+): Pick<RevenueReport, 'byBranch' | 'byStaff'> {
+  const branches = new Map<string, { branchId: string; branchName: string; netVnd: number }>();
+  const staff = new Map<string, { userId: string; name: string; netVnd: number }>();
+  for (const row of rows) {
+    const branch = branches.get(row.branchId);
+    if (branch) {
+      branch.netVnd += row.netVnd;
+    } else {
+      branches.set(row.branchId, {
+        branchId: row.branchId,
+        branchName: row.branchName,
+        netVnd: row.netVnd,
+      });
+    }
+    const member = staff.get(row.staffUserId);
+    if (member) {
+      member.netVnd += row.netVnd;
+    } else {
+      staff.set(row.staffUserId, {
+        userId: row.staffUserId,
+        name: row.staffName,
+        netVnd: row.netVnd,
+      });
+    }
+  }
+  return {
+    byBranch: [...branches.values()]
+      .sort((a, b) => a.branchName.localeCompare(b.branchName, 'vi') || cmp(a.branchId, b.branchId))
+      .slice(0, REVENUE_REPORT_MAX_ROWS),
+    byStaff: [...staff.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi') || cmp(a.userId, b.userId))
+      .slice(0, REVENUE_REPORT_MAX_ROWS),
+  };
+}
