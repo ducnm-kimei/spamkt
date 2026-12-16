@@ -25,6 +25,7 @@ export const SETTINGS_TABS: readonly NavTab[] = [
   { key: 'customerApp', href: '/cai-dat/app-khach-hang', permission: 'portal.settings' },
   { key: 'notifications', href: '/cai-dat/thong-bao' },
   { key: 'appearance', href: '/cai-dat/giao-dien' },
+  { key: 'install', href: '/cai-dat/ung-dung' },
 ];
 
 export const STAFF_TABS: readonly NavTab[] = [

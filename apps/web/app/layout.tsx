@@ -7,6 +7,7 @@ import { DEFAULT_LOCALE } from '../lib/i18n';
 import { translator as t } from '../lib/i18n.server';
 import { I18nProvider } from '../lib/i18n-provider';
 import { PwaRegistration } from '../lib/pwa-registration';
+import { InstallPromptListener } from '../lib/install-prompt';
 import { QueryProvider } from '../lib/query-provider';
 import { ToastProvider } from '../components/ui/toast';
 
@@ -60,6 +61,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
           </QueryProvider>
         </I18nProvider>
         <PwaRegistration />
+        <InstallPromptListener />
       </body>
     </html>
   );
