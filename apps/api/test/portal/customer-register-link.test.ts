@@ -38,7 +38,7 @@ async function world() {
         await createChannelAccount(
           tx,
           { id, tenantId, branchId, kind: 'zalo_personal', createdBy: userId },
-          1,
+          2,
         ),
       ).toEqual({ ok: true, id });
   });

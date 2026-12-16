@@ -444,12 +444,19 @@ describe('auth/register: linking', () => {
     });
   });
 
-  it('creates a profile by phone alone when the proof carries neither UID nor globalId', async () => {
+  it('creates a profile with the phone and UID when the proof has no globalId and nothing matches', async () => {
     const phone = freshPhone();
-    const reply = await register('a', await ticketFor({ phone, uid: null, g: null }));
+    const u = uid();
+    const reply = await register('a', await ticketFor({ phone, uid: u, g: null }));
     expect(reply.status, reply.text).toBe(204);
-    const [customer] = await customersOfPhone(f.ta, phone);
-    expect(await identitiesOf(f.ta, customer!.id)).toHaveLength(1);
+    const customers = await customersOfPhone(f.ta, phone);
+    expect(customers).toHaveLength(1);
+    expect(await identitiesOf(f.ta, customers[0]!.id)).toEqual([
+      { kind: 'phone', value: e164Of(phone), channel_account_id: null },
+      { kind: 'zalo_uid', value: u, channel_account_id: f.acctOk },
+    ]);
+    const account = (await accountsOfPhone(f.ta, phone))[0]!;
+    expect(account.customer_id).toBe(customers[0]!.id);
   });
 
   it('never links across tenants: the same phone, UID and globalId in tenant B stay untouched', async () => {
@@ -547,7 +554,7 @@ describe('auth/register: counter proof', () => {
 
 describe('auth/register: conflicts', () => {
   type Setup = { phone: string; uid: string | null; g: string | null; owner: string };
-  const cases: [string, () => Promise<Setup>][] = [
+  const cases: [string, () => Promise<Setup>, string, boolean][] = [
     [
       'the phone and the UID belong to two profiles',
       async () => {
@@ -556,6 +563,8 @@ describe('auth/register: conflicts', () => {
         await seedCustomer(f.ta, { uids: [{ accountId: f.acctOk, uid: u }] });
         return { phone, uid: u, g: null, owner };
       },
+      'owners_differ',
+      true,
     ],
     [
       'the phone owner has another UID on the sender account',
@@ -567,6 +576,8 @@ describe('auth/register: conflicts', () => {
         });
         return { phone, uid: uid(), g: null, owner };
       },
+      'uid_other',
+      false,
     ],
     [
       'the phone owner has another globalId',
@@ -576,14 +587,16 @@ describe('auth/register: conflicts', () => {
           phone,
           g: { value: gid(), accountId: f.acctOk },
         });
-        return { phone, uid: null, g: gid(), owner };
+        return { phone, uid: uid(), g: gid(), owner };
       },
+      'global_id_other',
+      false,
     ],
   ];
 
   it('answers every conflict with one neutral 409, leaves the ticket usable and records the conflict', async () => {
     const bodies = new Set<string>();
-    for (const [label, setup] of cases) {
+    for (const [label, setup, reason, conflictRow] of cases) {
       const { phone, uid: u, g, owner } = await setup();
       const before = await identitiesOf(f.ta, owner);
       const count = await customerCount(f.ta);
@@ -595,14 +608,18 @@ describe('auth/register: conflicts', () => {
         expect(problem(reply).code).toBe('PORTAL_REGISTER_UNAVAILABLE');
         expect(cookieOf(reply)).toBeUndefined();
         bodies.add(bodyOf(reply));
-        expect((await auditsOf(f.ta, 'portal.register_conflict', codeId)).length).toBe(attempt);
+        const audits = await auditsOf(f.ta, 'portal.register_conflict', codeId);
+        expect(audits.length, label).toBe(attempt);
+        for (const audit of audits) expect(audit.after).toEqual({ reason, source: 'remote' });
       }
       expect(await accountsOfPhone(f.ta, phone)).toHaveLength(0);
       expect((await ticketState(f.ta, ticket)).consumed_at).toBeNull();
       expect((await ticketState(f.ta, ticket)).invalidated_at).toBeNull();
       expect(await identitiesOf(f.ta, owner)).toEqual(before);
       expect(await customerCount(f.ta)).toBe(count);
-      expect((await conflictsOf(f.ta, owner)).length).toBeGreaterThanOrEqual(1);
+      const conflicts = (await conflictsOf(f.ta, owner)).length;
+      if (conflictRow) expect(conflicts, label).toBeGreaterThanOrEqual(1);
+      else expect(conflicts, label).toBe(0);
     }
     expect(bodies.size).toBe(1);
   });
