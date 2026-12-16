@@ -713,6 +713,7 @@ describe('route access metadata', () => {
           'POST /conversations/:id/read': 'permission:chat.view',
           'POST /conversations/:id/done': 'permission:chat.send',
           'POST /conversations/:id/messages': 'permission:chat.send', // S2-14a
+          'POST /conversations/:id/images': 'permission:chat.send', // #1902
           'POST /messages/:id/retry': 'permission:chat.send',
           'GET /conversations/:id/assignees': 'permission:chat.view', // S3-06b
           'GET /conversations/:id/assignees/candidates': 'permission:chat.assign', // S3-17b
@@ -725,6 +726,7 @@ describe('route access metadata', () => {
           'DELETE /conversations/:id/notes/:noteId': 'permission:chat.send',
           'GET /notifications': 'authenticated', // S3-07c
           'GET /conversations/:id/quick-replies': 'permission:chat.send', // S3-08c
+          'POST /customers/lookup': 'permission:customer.view', // S18-07a
           'GET /customers': 'permission:customer.view',
           'GET /customers/imports/template': 'permission:customer.import', // S7-14c/d
           'POST /customers/imports': 'permission:customer.import',

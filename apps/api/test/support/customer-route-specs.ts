@@ -3,8 +3,8 @@
 // what the route does (`check`) and the documents give the permission of each check
 // (permissions.md §2, §7.1 item 2h; US-CUS-02/04/07/09); the expected outcome of a call comes from
 // the independent model support/customer-access.ts, never from production code. Read routes only
-// in this table (GET, plus the two POSTs that change no business data); the write routes (S3-20d)
-// are in the matrix file, and isCustomerRoute / missingCustomerRoutes below cover both.
+// in this table (GET, plus the three POSTs that change no business data); the write routes
+// (S3-20d) are in the matrix file, and isCustomerRoute / missingCustomerRoutes below cover both.
 
 export type CustomerTarget = 'list' | 'customer' | 'none';
 export type CustomerCheck =
@@ -43,15 +43,19 @@ export const CUSTOMER_PERMISSION_OF: Record<CustomerCheck, string> = {
   definitions: 'customer.view',
 };
 
-/** POST routes that only read (no business data changes; each success writes an audit row). */
+/** POST routes that only read (no business data changes; phone reveal and the signed photo URL
+ * write an audit row; the bulk lookup returns names and masked phones and writes none, like
+ * GET /customers). */
 export const CUSTOMER_READ_POSTS: ReadonlySet<string> = new Set([
   'POST /customers/:id/phone/reveal',
   'POST /customers/:id/clinical/photos/:photoId/url',
+  'POST /customers/lookup',
 ]);
 
 /** The read routes of the customer matrix. Write routes (S3-20d) are not listed here. */
 export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customers': { target: 'list', check: 'view' },
+  'POST /customers/lookup': { target: 'list', check: 'view' },
   'GET /customers/duplicates': { target: 'none', check: 'duplicates' },
   'GET /customer-tags': { target: 'none', check: 'definitions' },
   'GET /customer-fields': { target: 'none', check: 'definitions' },
