@@ -226,6 +226,13 @@ export const AUDIT_ACTIONS = Object.freeze({
       count,
     },
   ),
+  // S11-06a: a staff user issues a one-time counter code for a customer profile. objectId: the
+  // customer_verification_codes row; no code, phone or identity ever appears.
+  'portal.code_issued': define('customer_proof', BY_USER, REQUIRED, {
+    purpose: z.enum(['register', 'reset']),
+    source: z.enum(['counter']),
+    customerId: uuid,
+  }),
   'shift.changed': define('branch', BY_USER, REQUIRED, {
     mode: z.enum(SHIFT_CHANGE_MODES),
     createdCount: count,
@@ -866,6 +873,8 @@ function contradicts(d: {
     kind?: unknown;
     identityId?: unknown;
     previousIdentityId?: unknown;
+    customerId?: unknown;
+    purpose?: unknown;
     source?: unknown;
     to?: unknown;
   };
@@ -877,6 +886,10 @@ function contradicts(d: {
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   }
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
+  if (d.action === 'portal.code_issued') {
+    const a = d.after;
+    return a?.purpose === undefined || a.source === undefined || a.customerId === undefined;
+  }
   if (d.action === 'appointment.status_changed' && d.actor.kind === 'anonymous')
     return d.after?.to !== 'confirmed';
   if (d.action === 'appointment.created' && d.actor.kind === 'anonymous')

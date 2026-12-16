@@ -28,15 +28,16 @@ export interface SeededAccount {
 export async function seedAccount(
   crypto: CryptoService,
   tenantId: string,
-  input: { phone: string; password: string; fullName?: string },
+  input: { phone: string; password: string; fullName?: string; customerId?: string },
 ): Promise<SeededAccount> {
   const e164 = normalizePhone(input.phone)!;
   const accountId = uuid();
-  const customerId = uuid();
+  const customerId = input.customerId ?? uuid();
   const hash = await new PasswordService().hash(input.password);
   await withTenant(tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
-      VALUES (${customerId}::uuid, ${tenantId}::uuid, 'manual', ${input.fullName ?? 'Portal Customer'})`);
+    if (input.customerId === undefined)
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${customerId}::uuid, ${tenantId}::uuid, 'manual', ${input.fullName ?? 'Portal Customer'})`);
     const bidx = await phoneBlindIndex(crypto, tx, tenantId, e164);
     const enc = await crypto.encrypt(
       tx,

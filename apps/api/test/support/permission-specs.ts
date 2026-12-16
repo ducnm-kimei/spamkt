@@ -322,6 +322,25 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S18-07a: bulk lookup; unknown or out-of-scope ids are omitted with 200, so no foreignBody.
   'POST /customers/lookup': { kind: 'none', body: () => ({ ids: [uuidv7()] }) },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
+  // S11-06a: staff portal counter code, session revoke and app status (portal disabled in the
+  // matrix tenant: GET answers the status, POSTs are refused with PORTAL_UNAVAILABLE).
+  'GET /customers/:id/portal': { kind: 'customer' },
+  'POST /customers/:id/portal/code': {
+    kind: 'customer',
+    allOf: ['customer.view'],
+    body: () => ({ purpose: 'register' }),
+    ok: 404,
+    okCode: 'PORTAL_UNAVAILABLE',
+    note: 'portal disabled in the matrix world; four cases: test/portal/portal-staff-http.test.ts',
+  },
+  'POST /customers/:id/portal/revoke': {
+    kind: 'customer',
+    allOf: ['customer.view'],
+    body: () => ({}),
+    ok: 404,
+    okCode: 'PORTAL_UNAVAILABLE',
+    note: 'portal disabled in the matrix world; four cases: test/portal/portal-staff-http.test.ts',
+  },
   // S4-07a: appointment reads. List and pending count are authenticated routes whose services
   // re-check appointment.view / appointment.approve; detail uses a random UUID and must be 404
   // after the permission gate, including for another tenant.
