@@ -1,0 +1,158 @@
+// S19-02c: revenue by branch and original collector, and the scoped debtor page over the billing
+// ledger. Runs in the caller's withTenant; RLS applies and every table is tenant-pinned.
+import { localDayUtcRange, vndFromText } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
+import type { Tx } from '../../../platform/db/index.js';
+import { type ScopeAccess, scopePredicate } from '../../rbac/scope-sql.js';
+import { type CustomerAccess, customerScopeWhere, notMerged } from '../customer-scope.js';
+
+export interface RevenueRange {
+  readonly from: string;
+  readonly to: string;
+}
+export interface RevenueRow {
+  readonly branchId: string;
+  readonly branchName: string;
+  readonly staffUserId: string;
+  readonly staffName: string;
+  readonly netVnd: number;
+}
+export interface RevenueByBranchAndStaff {
+  readonly totalVnd: number;
+  readonly rows: RevenueRow[];
+}
+
+/** Cash-basis revenue by Vietnam calendar day over `access.scope` (report.view). Reversals are
+ * negative and credited to the original payment's collector and the row's branch. */
+export async function revenueByBranchAndStaff(
+  tx: Tx,
+  access: ScopeAccess,
+  range: RevenueRange,
+): Promise<RevenueByBranchAndStaff> {
+  if (access.scope === undefined || range.from > range.to) return { totalVnd: 0, rows: [] };
+  const [startMs] = localDayUtcRange(range.from);
+  const [, endMs] = localDayUtcRange(range.to);
+  const { rows } = await tx.execute<{
+    branchId: string;
+    branchName: string;
+    staffUserId: string;
+    staffName: string;
+    netVnd: string;
+  }>(sql`
+    SELECT p.branch_id::text AS "branchId", b.name AS "branchName",
+           coalesce(o.actor_user_id, p.actor_user_id)::text AS "staffUserId",
+           u.full_name AS "staffName",
+           sum(CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END)::text
+             AS "netVnd"
+      FROM customer_payments p
+      LEFT JOIN customer_payments o
+        ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = p.reverses_payment_id
+      JOIN branches b
+        ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = p.branch_id
+      JOIN users u
+        ON u.tenant_id = current_setting('app.tenant_id')::uuid
+       AND u.id = coalesce(o.actor_user_id, p.actor_user_id)
+     WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+       AND p.created_at >= to_timestamp((${startMs}::double precision) / 1000)
+       AND p.created_at < to_timestamp((${endMs}::double precision) / 1000)
+       AND ${scopePredicate({ branchId: sql`p.branch_id` }, access)}
+     GROUP BY p.branch_id, b.name, coalesce(o.actor_user_id, p.actor_user_id), u.full_name
+     ORDER BY b.name, p.branch_id, coalesce(o.actor_user_id, p.actor_user_id)`);
+  const items = rows.map((row) => ({
+    branchId: row.branchId,
+    branchName: row.branchName,
+    staffUserId: row.staffUserId,
+    staffName: row.staffName,
+    netVnd: vndFromText(row.netVnd),
+  }));
+  return { totalVnd: items.reduce((sum, row) => sum + row.netVnd, 0), rows: items };
+}
+
+export interface DebtorCursor {
+  readonly debtVnd: number;
+  readonly customerId: string;
+}
+export interface DebtorsQuery {
+  readonly after?: DebtorCursor | undefined;
+  readonly limit: number;
+}
+
+const DEBT_CURSOR = /^(\d{1,16})\|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const encodeDebtCursor = (debtVnd: number, customerId: string) =>
+  Buffer.from(`${debtVnd}|${customerId}`).toString('base64url');
+
+/** undefined: malformed or not a positive safe-integer debt with a UUID. */
+export function decodeDebtCursor(cursor: string): DebtorCursor | undefined {
+  const m = DEBT_CURSOR.exec(Buffer.from(cursor, 'base64url').toString('utf8'));
+  if (m === null) return undefined;
+  const debtVnd = Number(m[1]);
+  if (!Number.isSafeInteger(debtVnd) || debtVnd <= 0 || String(debtVnd) !== m[1]) return undefined;
+  return { debtVnd, customerId: m[2]!.toLowerCase() };
+}
+
+function scopedDebtorsCte(access: CustomerAccess): SQL {
+  return sql`WITH entries AS (
+      SELECT o.customer_id, i.unit_price_vnd AS vnd
+        FROM customer_order_items i
+        JOIN customer_orders o
+          ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id
+       WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
+         AND o.tenant_id = current_setting('app.tenant_id')::uuid
+         AND o.status = 'active'
+      UNION ALL
+      SELECT p.customer_id,
+             CASE WHEN p.kind = 'payment' THEN -p.amount_vnd ELSE p.amount_vnd END AS vnd
+        FROM customer_payments p
+       WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+    ),
+    per_customer AS (
+      SELECT coalesce(c.merged_into_id, c.id) AS customer_id, sum(e.vnd) AS debt
+        FROM entries e
+        JOIN customers c
+          ON c.tenant_id = current_setting('app.tenant_id')::uuid AND c.id = e.customer_id
+       GROUP BY coalesce(c.merged_into_id, c.id)
+      HAVING sum(e.vnd) > 0
+    ),
+    scoped AS (
+      SELECT pc.customer_id, pc.debt
+        FROM per_customer pc
+        JOIN customers
+          ON customers.tenant_id = current_setting('app.tenant_id')::uuid
+         AND customers.id = pc.customer_id
+       WHERE ${notMerged} AND ${customerScopeWhere(access)}
+    )`;
+}
+
+/** Debtors with whole-customer positive debt, ordered by (debt DESC, customer_id ASC); the cursor
+ * pages that order and count/totalDebtVnd cover every scoped debtor regardless of the cursor. */
+export async function debtorsPage(tx: Tx, access: CustomerAccess, query: DebtorsQuery) {
+  const stats = await tx.execute<{ count: number; totalDebtVnd: string }>(sql`
+    ${scopedDebtorsCte(access)}
+    SELECT count(*)::int AS "count", coalesce(sum(debt), 0)::text AS "totalDebtVnd"
+      FROM scoped`);
+  const after = query.after
+    ? sql`WHERE debt < ${query.after.debtVnd}::bigint
+        OR (debt = ${query.after.debtVnd}::bigint AND customer_id > ${query.after.customerId}::uuid)`
+    : sql``;
+  const { rows } = await tx.execute<{ customerId: string; debtVnd: string }>(sql`
+    ${scopedDebtorsCte(access)}
+    SELECT customer_id::text AS "customerId", debt::text AS "debtVnd"
+      FROM scoped
+      ${after}
+     ORDER BY debt DESC, customer_id ASC
+     LIMIT ${query.limit + 1}`);
+  const page = rows.slice(0, query.limit);
+  const items = page.map((row) => ({
+    customerId: row.customerId,
+    debtVnd: vndFromText(row.debtVnd),
+  }));
+  const last = items[items.length - 1];
+  const stat = stats.rows[0]!;
+  return {
+    items,
+    nextCursor:
+      rows.length > query.limit && last ? encodeDebtCursor(last.debtVnd, last.customerId) : null,
+    count: stat.count,
+    totalDebtVnd: vndFromText(stat.totalDebtVnd),
+  };
+}
