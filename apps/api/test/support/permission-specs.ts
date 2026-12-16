@@ -110,6 +110,7 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   'GET /portal/public/slots': { status: 404 },
   'POST /portal/auth/login': { status: 400, body: {} },
   'POST /portal/auth/logout': { status: 401 },
+  'POST /portal/auth/register': { status: 400, body: {} },
   'POST /portal/auth/reset': { status: 400, body: {} },
   'POST /portal/auth/start': { status: 400, body: {} },
   'POST /portal/auth/verify': { status: 400, body: {} },
@@ -621,6 +622,27 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'POST /customers/:id/opt-in': {
     kind: 'customer',
     body: () => ({ reasonCode: 'entered_by_mistake' }),
+  },
+  // S19-03b: the order routes (permissions.md §7.14). The fresh service id is no service (422
+  // ORDER_SERVICE_UNAVAILABLE after the permission and scope gates); callRoute fills :id only, so
+  // the literal :oid is no order (404 NOT_FOUND). Four cases: test/customer/customer-orders-http.test.ts.
+  'GET /customers/:id/orders': { kind: 'customer' },
+  'POST /customers/:id/orders': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      items: [{ kind: 'service', serviceId: uuidv7(), unitPriceVnd: 1 }],
+    }),
+    ok: 422,
+    okCode: 'ORDER_SERVICE_UNAVAILABLE',
+    note: 'fresh service id is no service (422 ORDER_SERVICE_UNAVAILABLE after the permission and scope gates); four cases: test/customer/customer-orders-http.test.ts',
+  },
+  'POST /customers/:id/orders/:oid/cancel': {
+    kind: 'customer',
+    body: () => ({ reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Four cases: test/customer/customer-orders-http.test.ts.',
   },
   // S3-10c: tag catalogue and custom field definitions (read customer.view, write
   // tenant.settings), tag assignment (customer.edit in scope).

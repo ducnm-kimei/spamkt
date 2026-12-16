@@ -640,6 +640,9 @@ describe('route access metadata', () => {
           'PATCH /tenant/campaign': 'permission:tenant.settings',
           'POST /customers/:id/opt-in': 'permission:customer.edit',
           'POST /customers/:id/opt-out': 'permission:customer.edit',
+          'GET /customers/:id/orders': 'permission:customer.view', // S19-03b
+          'POST /customers/:id/orders': 'permission:customer.order',
+          'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/propose': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/reject': 'authenticated', // service rechecks the appointment permission
@@ -660,6 +663,7 @@ describe('route access metadata', () => {
           'GET /portal/public/slots': 'public',
           'POST /portal/auth/login': 'public',
           'POST /portal/auth/logout': 'public',
+          'POST /portal/auth/register': 'public',
           'POST /portal/auth/reset': 'public',
           'POST /portal/auth/start': 'public',
           'POST /portal/auth/verify': 'public',

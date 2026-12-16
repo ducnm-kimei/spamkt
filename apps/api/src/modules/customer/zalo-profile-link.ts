@@ -13,7 +13,7 @@ export type PhoneLinkOutcome =
   | 'conflict_phone'
   | 'conflict_uid';
 const tenant = sql`current_setting('app.tenant_id')::uuid`;
-const phoneOwner = async (tx: Tx, bidx: Buffer) =>
+export const phoneOwner = async (tx: Tx, bidx: Buffer) =>
   (
     await tx.execute<{ id: string }>(sql`
   SELECT COALESCE(c.merged_into_id, c.id) AS id FROM customer_identities i
@@ -99,12 +99,12 @@ export async function recordIdentityConflict(
     kind: 'phone' | 'uid' | 'global_id';
     customerId: string;
     otherCustomerId: string;
-    channelAccountId: string;
+    channelAccountId: string | null;
   },
 ) {
   await tx.execute(sql`INSERT INTO customer_identity_conflicts
     (id, tenant_id, kind, customer_id, other_customer_id, channel_account_id)
-    VALUES (${uuidv7()}, ${tenant}, ${input.kind}, ${input.customerId}, ${input.otherCustomerId}, ${input.channelAccountId})
+    VALUES (${uuidv7()}, ${tenant}, ${input.kind}, ${input.customerId}, ${input.otherCustomerId}, ${input.channelAccountId}::uuid)
     ON CONFLICT (tenant_id, kind, customer_id, other_customer_id) WHERE status = 'open' DO NOTHING`);
 }
 export async function markProfileLookup(

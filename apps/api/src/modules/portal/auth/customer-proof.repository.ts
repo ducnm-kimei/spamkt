@@ -225,15 +225,97 @@ export async function verifyCode(
 }
 
 /**
- * Read-only check that a `reset` ticket is still usable (live, unused, not invalidated, this tenant).
- * It mutates nothing, so the caller can refuse junk before any limiter counter or hash slot is spent.
+ * Read-only check that a ticket of `purpose` is still usable (live, unused, not invalidated, this
+ * tenant). It mutates nothing, so the caller can refuse junk before any limiter counter or hash slot
+ * is spent.
  */
-export async function peekResetTicket(tx: Tx, digest: Buffer): Promise<boolean> {
+export async function peekTicket(tx: Tx, digest: Buffer, purpose: Purpose): Promise<boolean> {
   const { rows } = await tx.execute(sql`SELECT 1 FROM customer_verification_tickets
-     WHERE tenant_id = ${TENANT} AND token_digest = ${digest} AND purpose = 'reset'
+     WHERE tenant_id = ${TENANT} AND token_digest = ${digest} AND purpose = ${purpose}
        AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > now()
      LIMIT 1`);
   return rows.length > 0;
+}
+
+export const peekResetTicket = (tx: Tx, digest: Buffer): Promise<boolean> =>
+  peekTicket(tx, digest, 'reset');
+
+export interface RegisterProofRow {
+  readonly codeId: string;
+  readonly phoneBidx: Buffer;
+  readonly source: Source;
+  readonly senderChannelAccountId: string | null;
+  readonly lookupUid: string | null;
+  readonly lookupGlobalId: string | null;
+  readonly customerId: string | null;
+  readonly phoneEnc: Buffer;
+}
+
+/**
+ * The live `register` ticket by its digest joined to the code it proves, or undefined (unknown,
+ * used, expired, invalidated, another purpose or tenant). Takes no row lock: the guarded UPDATE of
+ * consumeRegisterTicket is the arbiter between two concurrent registers.
+ */
+export async function readRegisterProof(
+  tx: Tx,
+  digest: Buffer,
+): Promise<RegisterProofRow | undefined> {
+  const { rows } = await tx.execute<{
+    code_id: string;
+    phone_bidx: Buffer;
+    source: Source;
+    sender_channel_account_id: string | null;
+    lookup_uid: string | null;
+    lookup_global_id: string | null;
+    customer_id: string | null;
+    phone_enc: Buffer;
+  }>(sql`SELECT c.id AS code_id, c.phone_bidx, c.source, c.sender_channel_account_id, c.lookup_uid,
+           c.lookup_global_id, c.customer_id, c.phone_enc
+      FROM customer_verification_tickets AS t
+      JOIN customer_verification_codes AS c
+        ON (c.tenant_id, c.id) = (t.tenant_id, t.verification_code_id)
+     WHERE t.tenant_id = ${TENANT} AND t.token_digest = ${digest} AND t.purpose = 'register'
+       AND t.consumed_at IS NULL AND t.invalidated_at IS NULL AND t.expires_at > now()`);
+  const row = rows[0];
+  return row === undefined
+    ? undefined
+    : {
+        codeId: row.code_id,
+        phoneBidx: row.phone_bidx,
+        source: row.source,
+        senderChannelAccountId: row.sender_channel_account_id,
+        lookupUid: row.lookup_uid,
+        lookupGlobalId: row.lookup_global_id,
+        customerId: row.customer_id,
+        phoneEnc: row.phone_enc,
+      };
+}
+
+/**
+ * Consumes a live `register` ticket by the digest of its secret: false when it is unknown, used,
+ * expired, invalidated, of another purpose or tenant. The single guarded UPDATE is the race
+ * arbiter. Other live register codes and tickets of the same phone are invalidated, so an older
+ * proof cannot register again.
+ */
+export async function consumeRegisterTicket(tx: Tx, digest: Buffer): Promise<boolean> {
+  const { rows } = await tx.execute<{ id: string; phone_bidx: Buffer }>(
+    sql`UPDATE customer_verification_tickets
+       SET consumed_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND token_digest = ${digest} AND purpose = 'register'
+       AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > now()
+     RETURNING id, phone_bidx`,
+  );
+  const ticket = rows[0];
+  if (ticket === undefined) return false;
+  await tx.execute(sql`UPDATE customer_verification_codes
+       SET invalidated_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${ticket.phone_bidx} AND purpose = 'register'
+       AND consumed_at IS NULL AND invalidated_at IS NULL`);
+  await tx.execute(sql`UPDATE customer_verification_tickets
+       SET invalidated_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${ticket.phone_bidx} AND purpose = 'register'
+       AND consumed_at IS NULL AND invalidated_at IS NULL AND id <> ${ticket.id}::uuid`);
+  return true;
 }
 
 /**

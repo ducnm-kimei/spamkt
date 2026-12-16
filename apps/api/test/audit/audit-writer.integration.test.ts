@@ -548,9 +548,25 @@ describe('AuditWriter.record (S0-07b)', () => {
                 ? { actor: { kind: 'anonymous' as const }, after: { reason: 'locked' as const } }
                 : action === 'portal.proof_consumed' || action === 'portal.proof_invalidated'
                   ? { actor: { kind: 'anonymous' as const }, after: proof }
-                  : action === 'portal.sessions_revoked'
-                    ? { actor, after: { reason: 'staff' as const, count: 1 } }
-                    : { actor: { kind: 'customer' as const, id: realV7() }, after: undefined };
+                  : action === 'portal.register_conflict'
+                    ? {
+                        actor: { kind: 'anonymous' as const },
+                        after: { reason: 'owners_differ' as const, source: 'remote' as const },
+                      }
+                    : action === 'portal.registered'
+                      ? {
+                          actor: { kind: 'customer' as const, id: realV7() },
+                          after: {
+                            via: 'created' as const,
+                            source: 'remote' as const,
+                            phoneAdded: true,
+                            uidAdded: true,
+                            globalIdAdded: false,
+                          },
+                        }
+                      : action === 'portal.sessions_revoked'
+                        ? { actor, after: { reason: 'staff' as const, count: 1 } }
+                        : { actor: { kind: 'customer' as const, id: realV7() }, after: undefined };
             const { id } = await writer.record(tx, {
               action,
               objectId: realV7(),

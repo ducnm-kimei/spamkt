@@ -18,6 +18,15 @@ export const ORDER_ITEMS_MAX = 20;
 export const MAX_UNIT_PRICE_VND = 2_147_483_647;
 export const MAX_PAYMENT_VND = ORDER_ITEMS_MAX * MAX_UNIT_PRICE_VND;
 export const BILLING_REASON_MAX = 300;
+export const ORDER_PAGE_DEFAULT = 30;
+export const ORDER_PAGE_MAX = 50;
+
+export const CUSTOMER_ORDER_ERROR_CODES = {
+  BRANCH_UNAVAILABLE: 'BRANCH_UNAVAILABLE',
+  ORDER_SERVICE_UNAVAILABLE: 'ORDER_SERVICE_UNAVAILABLE',
+  ORDER_CUSTOMER_MISMATCH: 'ORDER_CUSTOMER_MISMATCH',
+  ORDER_NOT_EDITABLE: 'ORDER_NOT_EDITABLE',
+} as const;
 
 const uuid = z.uuid().transform((id) => id.toLowerCase());
 const unitPriceVnd = z.int().min(0).max(MAX_UNIT_PRICE_VND);
@@ -50,6 +59,45 @@ export const billingReasonSchema = z
     const length = [...s].length;
     return length >= 1 && length <= BILLING_REASON_MAX;
   }, `1-${BILLING_REASON_MAX} characters`);
+
+export const createCustomerOrderBodySchema = z.strictObject({
+  branchId: uuid,
+  items: orderItemsSchema,
+});
+export const cancelCustomerOrderBodySchema = z.strictObject({ reason: billingReasonSchema });
+export const customerOrderListQuerySchema = z.strictObject({
+  cursor: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
+});
+
+export const customerOrderItemSchema = z.strictObject({
+  id: z.uuid(),
+  kind: z.enum(CUSTOMER_ORDER_ITEM_KINDS),
+  serviceId: z.uuid().nullable(),
+  serviceName: z.string().nullable(),
+  customerPackageId: z.uuid().nullable(),
+  unitPriceVnd: z.int().min(0),
+});
+export const customerOrderSchema = z.strictObject({
+  id: z.uuid(),
+  branchId: z.uuid(),
+  branchName: z.string(),
+  status: z.enum(CUSTOMER_ORDER_STATUSES),
+  cancelReason: z.string().nullable(),
+  version: z.int(),
+  createdBy: z.uuid(),
+  createdByName: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+  totalVnd: z.int().min(0),
+  items: z.array(customerOrderItemSchema),
+});
+export const customerOrderListSchema = z.strictObject({
+  items: z.array(customerOrderSchema).max(ORDER_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
+export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
+export type CustomerOrder = z.infer<typeof customerOrderSchema>;
+export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
 
 export interface DebtSummary {
   orderedVnd: number;

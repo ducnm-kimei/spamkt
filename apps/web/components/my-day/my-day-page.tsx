@@ -166,7 +166,10 @@ export function MyDayPage() {
       {canAppointments && open ? (
         <AppointmentSheet id={open} onClose={() => setOpen(null)} />
       ) : null}
-      <MyScheduleSection me={me.data} />
+      <MyScheduleSection
+        me={me.data}
+        todayAppointments={canAppointments ? data?.appointments.length : undefined}
+      />
     </main>
   );
 }

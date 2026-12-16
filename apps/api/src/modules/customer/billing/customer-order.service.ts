@@ -1,0 +1,129 @@
+// S19-03a: create/cancel/list customer orders over the S19-02 repositories. One withTenant per
+// call, permissions (403) before body validation (400); scoped repo refusals map to 422/409;
+// audit in the same transaction with ids, counts and VND totals only (never a reason); every
+// returned cancel reason is masked (stored raw). Nothing logged.
+import { Inject, Injectable } from '@nestjs/common';
+import * as shared from '@spamkt/shared';
+import { withTenant } from '../../../platform/db/index.js';
+import { AppException } from '../../../platform/errors/problem.filter.js';
+import { type AuditContext } from '../../audit/audit-entry.js';
+import { AuditWriter } from '../../audit/audit-writer.js';
+import { customerAccessOf } from '../customer-scope.js';
+import { permissionsOf } from '../customer.service.js';
+import { billingWriteAccessOf, cancelOrder, insertOrder } from './customer-billing.repository.js';
+import { decodeBillingCursor, listOrders, readOrder } from './customer-billing-read.repository.js';
+
+type Actor = { tenantId: string; userId: string };
+const CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
+const badRequest = () => new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
+const withContext = (context?: AuditContext) => (context === undefined ? {} : { context });
+
+type RefusalCode =
+  'BRANCH_UNAVAILABLE' | 'SERVICE_UNAVAILABLE' | 'ORDER_CUSTOMER_MISMATCH' | 'ORDER_NOT_EDITABLE';
+
+function refusal(code: RefusalCode): AppException {
+  if (code === 'BRANCH_UNAVAILABLE') return new AppException(422, CODES.BRANCH_UNAVAILABLE);
+  if (code === 'SERVICE_UNAVAILABLE') return new AppException(422, CODES.ORDER_SERVICE_UNAVAILABLE);
+  if (code === 'ORDER_CUSTOMER_MISMATCH')
+    return new AppException(422, CODES.ORDER_CUSTOMER_MISMATCH);
+  return new AppException(409, CODES.ORDER_NOT_EDITABLE);
+}
+
+function present(order: shared.CustomerOrder): shared.CustomerOrder {
+  return {
+    ...order,
+    cancelReason: order.cancelReason === null ? null : shared.maskPhonesInText(order.cancelReason),
+  };
+}
+
+@Injectable()
+export class CustomerOrderService {
+  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+
+  async create(
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerOrder> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
+      const parsed = shared.createCustomerOrderBodySchema.safeParse(rawBody ?? {});
+      if (!parsed.success) throw badRequest();
+      const { branchId, items } = parsed.data;
+      const result = await insertOrder(tx, access, { customerId, branchId, items });
+      if (!result.ok) throw refusal(result.code);
+      await this.audit.record(tx, {
+        action: 'customer.order_created',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: result.orderId,
+        after: {
+          customerId: result.customerId,
+          branchId,
+          itemCount: items.length,
+          totalVnd: result.totalVnd,
+        },
+        ...withContext(context),
+      });
+      return shared.customerOrderSchema.parse(present(await readOrder(tx, result.orderId)));
+    });
+  }
+
+  async cancel(
+    actor: Actor,
+    customerId: string,
+    orderId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerOrder> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
+      const parsed = shared.cancelCustomerOrderBodySchema.safeParse(rawBody ?? {});
+      if (!parsed.success) throw badRequest();
+      const result = await cancelOrder(tx, access, {
+        customerId,
+        orderId,
+        reason: parsed.data.reason,
+      });
+      if (!result.ok) throw refusal(result.code);
+      const id = orderId.toLowerCase();
+      await this.audit.record(tx, {
+        action: 'customer.order_cancelled',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: id,
+        before: { status: 'active' },
+        after: {
+          status: 'cancelled',
+          customerId: result.customerId,
+          itemCount: result.itemCount,
+          totalVnd: result.totalVnd,
+        },
+        ...withContext(context),
+      });
+      return shared.customerOrderSchema.parse(present(await readOrder(tx, id)));
+    });
+  }
+
+  async list(
+    actor: Actor,
+    customerId: string,
+    rawQuery: unknown,
+  ): Promise<shared.CustomerOrderList> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = customerAccessOf(effective, actor.userId);
+      const parsed = shared.customerOrderListQuerySchema.safeParse(rawQuery);
+      if (!parsed.success) throw badRequest();
+      const { cursor, limit } = parsed.data;
+      const after = cursor === undefined ? undefined : decodeBillingCursor(cursor);
+      if (cursor !== undefined && after === undefined) throw badRequest();
+      const page = await listOrders(tx, access, customerId, { after, limit });
+      return shared.customerOrderListSchema.parse({
+        items: page.items.map(present),
+        nextCursor: page.nextCursor,
+      });
+    });
+  }
+}

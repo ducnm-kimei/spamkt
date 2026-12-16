@@ -105,3 +105,30 @@ export async function resetPassword(tx: Tx, accountId: string, hash: string): Pr
      WHERE tenant_id = ${TENANT} AND customer_account_id = ${accountId}::uuid`);
   return result.rowCount === 1;
 }
+
+/** True when the phone blind index already has a customer account in this tenant. */
+export async function accountExistsForPhone(tx: Tx, phoneBidx: Buffer): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_accounts
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${phoneBidx} LIMIT 1`);
+  return rows.length > 0;
+}
+
+export interface NewAccount {
+  readonly accountId: string;
+  readonly customerId: string;
+  readonly phoneEnc: Buffer;
+  readonly phoneBidx: Buffer;
+  readonly termsVersion: string;
+  readonly passwordHash: string;
+}
+
+/** The account and its credential of a registration, in the caller's transaction (the phone only as
+ * an envelope plus its blind index). A unique violation on the phone is the caller's to handle. */
+export async function insertAccountWithCredential(tx: Tx, a: NewAccount): Promise<void> {
+  await tx.execute(sql`INSERT INTO customer_accounts (id, tenant_id, phone_enc, phone_bidx,
+      key_version, phone_verified_at, customer_id, terms_accepted_at, terms_version)
+    VALUES (${a.accountId}::uuid, ${TENANT}, ${a.phoneEnc}, ${a.phoneBidx}, 1, now(),
+      ${a.customerId}::uuid, now(), ${a.termsVersion})`);
+  await tx.execute(sql`INSERT INTO customer_credentials (tenant_id, customer_account_id, password_hash)
+    VALUES (${TENANT}, ${a.accountId}::uuid, ${a.passwordHash})`);
+}

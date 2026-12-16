@@ -27,6 +27,10 @@ export const PORTAL_AUTH_LIMITS = {
     ip: { max: 20, windowSeconds: 600 },
     tenant: { max: 60, windowSeconds: 3600 },
   },
+  register: {
+    ip: { max: 20, windowSeconds: 600 },
+    tenant: { max: 60, windowSeconds: 3600 },
+  },
 } as const;
 
 export type PortalAuthScope = keyof typeof PORTAL_AUTH_LIMITS;

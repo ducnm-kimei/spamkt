@@ -110,6 +110,7 @@ import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.control
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
+import { CUSTOMER_BILLING_MODELS } from '../src/modules/customer/billing/customer-billing.controller.js';
 import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
 import { APPOINTMENT_MODELS } from '../src/modules/booking/appointments.controller.js';
 import { CUSTOMER_DEFINITION_MODELS } from '../src/modules/customer/definitions.controller.js';
@@ -352,6 +353,8 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/merge', // S3-11e
       '/customers/{id}/opt-in', // S6
       '/customers/{id}/opt-out',
+      '/customers/{id}/orders', // S19-03b
+      '/customers/{id}/orders/{oid}/cancel',
       '/customers/{id}/phone/reveal',
       '/customers/{id}/phones', // S3-11b
       '/customers/{id}/phones/{identityId}',
@@ -430,6 +433,7 @@ describe('OpenAPI generation', () => {
       '/portal-settings/services/{serviceId}',
       '/portal/auth/login',
       '/portal/auth/logout',
+      '/portal/auth/register',
       '/portal/auth/reset',
       '/portal/auth/start',
       '/portal/auth/verify',
@@ -904,6 +908,7 @@ describe('pagination schemas', () => {
         ...Object.keys(NOTE_MODELS),
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
+        ...Object.keys(CUSTOMER_BILLING_MODELS), // S19-03b
         'CustomerImportPreviewDto',
         'CustomerImportRowErrorDto',
         'CustomerImportStatusDto',
@@ -1490,6 +1495,7 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/dev/push/test', 'post'],
       ['/portal/auth/login', 'post'],
       ['/portal/auth/logout', 'post'],
+      ['/portal/auth/register', 'post'],
       ['/portal/auth/reset', 'post'],
       ['/portal/auth/start', 'post'],
       ['/portal/auth/verify', 'post'],
@@ -1740,6 +1746,44 @@ it('documents the customer merge (S3-11e)', async () => {
     'mergedCustomerId',
     'mergedVersion',
   ]);
+});
+
+it('documents the customer order routes (S19-03b)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/customers/{id}/orders'] ?? {})).toEqual(['get', 'post']);
+  const list = doc.paths['/customers/{id}/orders']?.get;
+  expect(list?.operationId).toBe('listCustomerOrders');
+  expect(list).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(list?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404']),
+  );
+  const create = doc.paths['/customers/{id}/orders']?.post;
+  expect(create?.operationId).toBe('createCustomerOrder');
+  expect(create).toHaveProperty('x-permission', 'customer.order');
+  expect(Object.keys(create?.responses ?? {})).toEqual(
+    expect.arrayContaining(['201', '400', '401', '403', '404', '422']),
+  );
+  expect(create?.responses?.['409']).toBeUndefined();
+  const text = (op: typeof list, status: string) => {
+    const response = op?.responses?.[status];
+    return response && 'description' in response ? response.description : '';
+  };
+  expect(text(create, '403')).toMatch(/PERMISSION_DENIED/);
+  expect(text(create, '404')).toMatch(/NOT_FOUND/);
+  expect(text(create, '422')).toMatch(
+    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH/s,
+  );
+  expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/cancel'] ?? {})).toEqual(['post']);
+  const cancel = doc.paths['/customers/{id}/orders/{oid}/cancel']?.post;
+  expect(cancel?.operationId).toBe('cancelCustomerOrder');
+  expect(cancel).toHaveProperty('x-permission', 'customer.order');
+  expect(Object.keys(cancel?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403', '404', '409']),
+  );
+  expect(cancel?.responses?.['201']).toBeUndefined();
+  expect(text(cancel, '403')).toMatch(/PERMISSION_DENIED/);
+  expect(text(cancel, '404')).toMatch(/NOT_FOUND/);
+  expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
 });
 
 it('documents the duplicate list (S3-11f)', async () => {

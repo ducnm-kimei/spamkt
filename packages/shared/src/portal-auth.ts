@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { passwordPolicyIssues, passwordSchema } from './auth.ts';
+import { isWellFormedText, passwordPolicyIssues, passwordSchema } from './auth.ts';
 
 // S11-03a: customer portal authentication contract (blocks for S11-03b/c/d).
 export const PORTAL_SESSION_COOKIE = 'spa_portal';
@@ -13,6 +13,9 @@ export const PORTAL_AUTH_ERROR_CODES = {
   PORTAL_SESSION_INVALID: 'PORTAL_SESSION_INVALID',
   PORTAL_LOGIN_FAILED: 'PORTAL_LOGIN_FAILED',
   PORTAL_PROOF_INVALID: 'PORTAL_PROOF_INVALID',
+  PORTAL_REGISTER_UNAVAILABLE: 'PORTAL_REGISTER_UNAVAILABLE',
+  PORTAL_ACCOUNT_EXISTS: 'PORTAL_ACCOUNT_EXISTS',
+  PORTAL_TERMS_OUTDATED: 'PORTAL_TERMS_OUTDATED',
 } as const;
 
 const phone = z.string().trim().min(1).max(32);
@@ -41,6 +44,21 @@ export const portalAuthResetRequestSchema = z.strictObject({
   password: passwordSchema.refine((p) => passwordPolicyIssues(p).length === 0),
 });
 
+// S11-05b: register with a `register` ticket. Strict: the customer, phone, UID and globalId come from
+// the proof, never from the body. No transform: the schema is rendered by z.toJSONSchema.
+const registerFullName = z
+  .string()
+  .trim()
+  .refine((s) => isWellFormedText(s) && !s.includes('\u0000'), 'NUL or lone surrogate')
+  .refine((s) => [...s].length >= 1 && [...s].length <= 200);
+export const portalAuthRegisterRequestSchema = z.strictObject({
+  ticket: TICKET,
+  fullName: registerFullName,
+  password: portalAuthResetRequestSchema.shape.password,
+  termsVersion: z.string().min(1).max(50),
+  acceptTerms: z.literal(true),
+});
+
 export const portalMeResponseSchema = z.strictObject({
   account: z.strictObject({ phoneMasked: z.string(), termsVersion: z.string() }),
   customer: z.strictObject({ displayName: z.string().nullable() }),
@@ -52,4 +70,5 @@ export type PortalAuthVerifyRequest = z.infer<typeof portalAuthVerifyRequestSche
 export type PortalAuthVerifyResponse = z.infer<typeof portalAuthVerifyResponseSchema>;
 export type PortalAuthLoginRequest = z.infer<typeof portalAuthLoginRequestSchema>;
 export type PortalAuthResetRequest = z.infer<typeof portalAuthResetRequestSchema>;
+export type PortalAuthRegisterRequest = z.infer<typeof portalAuthRegisterRequestSchema>;
 export type PortalMeResponse = z.infer<typeof portalMeResponseSchema>;

@@ -86,6 +86,19 @@ describe('PortalAuthLimiter', () => {
     expect(await limiter.admit(tenant, 'start', { kind: 'tenant' })).toEqual({ ok: true });
   });
 
+  it('counts register separately from reset, per tenant and per IP', async () => {
+    const limiter = new PortalAuthLimiter(redis, secret);
+    const [, , tenant] = tenants as [string, string, string];
+    expect(PORTAL_AUTH_LIMITS.register.ip).toEqual({ max: 20, windowSeconds: 600 });
+    expect(PORTAL_AUTH_LIMITS.register.tenant).toEqual({ max: 60, windowSeconds: 3600 });
+    const ip = '203.0.113.77';
+    for (let i = 0; i < PORTAL_AUTH_LIMITS.register.ip.max; i++)
+      expect(await limiter.admit(tenant, 'register', { kind: 'ip', ip })).toEqual({ ok: true });
+    expect((await limiter.admit(tenant, 'register', { kind: 'ip', ip })).ok).toBe(false);
+    expect(await limiter.admit(tenant, 'reset', { kind: 'ip', ip })).toEqual({ ok: true });
+    expect(await limiter.admit(tenant, 'register', { kind: 'tenant' })).toEqual({ ok: true });
+  });
+
   it('keeps neither the phone nor the IP in any Redis key or member', async () => {
     const limiter = new PortalAuthLimiter(redis, secret);
     const tenant = tenants[1]!;
