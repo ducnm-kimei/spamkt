@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
+import { PortalQr } from '@/components/customers/portal-qr';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
@@ -191,6 +192,7 @@ export function PortalCodeDialog({
             <p aria-live="off" className="text-sm text-ink-muted">
               {t('dialog.remaining', { time: clock(remainingSeconds) })}
             </p>
+            <PortalQr value={link} label={t('dialog.qrLabel')} />
             <p className="text-sm font-medium">{t('dialog.link')}</p>
             <a
               href={link}
