@@ -665,6 +665,10 @@ Quyết định S15 (thiết kế S15-01, 11/12/2026; ADR 0003 M1–M23; mục 2
 88. **Thứ tự khóa định danh.** Mọi đường tìm/tạo/gộp khách theo định danh (ingest, tra hồ sơ, đồng bộ bạn bè, đăng ký app) khóa theo mục 19 "Thứ tự khóa"; unique `(tenant_id, global_id)` là chốt cuối (M17).
 89. **Catalog gói dịch vụ (G3, 16/12/2026).** `service_packages` (tên, mô tả, ảnh key `tenants/<tenant_id>/portal/…` theo khuôn quyết định 79, giá tham khảo, `archived` thay xóa) + `service_package_items` 1–5 dòng; công bố qua `portal_packages` đúng khuôn `portal_services` (quyết định 70: bảng riêng, không cột lên bảng lõi); app khách chỉ hiện gói `published`, `active`, mọi dịch vụ của gói còn `active`, giá theo `show_prices`, ảnh URL ký 1 giờ. Quản trị/import: `booking.settings` `all` (như danh mục dịch vụ, Q-40 (1a)); công bố: `portal.settings`. Bán gói chọn từ catalog snapshot dòng sang `customer_package_items`, `catalog_package_id` chỉ truy vết; sửa catalog không đổi gói đã bán.
 90. **Import catalog gói từ Excel (G3) theo khuôn S7.** `service_package_imports` như `customer_imports` (preview → confirm; file ≤ 5 MB, ≤ 5.000 dòng tại `tenants/<tenant_id>/package-imports/`, xóa sau 7 ngày; chống công thức như Q-66); mỗi dòng file một dịch vụ (tên gói, mô tả, giá tham khảo, tên dịch vụ, số buổi), gộp theo tên gói; lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active` (`lower(name)`), số buổi ngoài 1–100; trùng tên gói `active` → cập nhật định nghĩa giữ id, trùng gói `archived` → lỗi dòng; ảnh không trong file, tải tay sau. Không PII; quyền `booking.settings` `all`; audit `booking.package_catalog_imported` chỉ đếm theo kết quả.
+91. **Đơn dịch vụ của khách (T1, 16/12/2026).** `customer_orders` (khách, cơ sở bán, `active|cancelled`, hủy có lý do giữ dòng) + `customer_order_items` **bất biến sau khi tạo** (mỗi dòng 1 đơn vị: dịch vụ lẻ hoặc gói của khách, `unit_price_vnd` snapshot lúc bán — đề xuất từ `services.price_vnd`/giá gói, nhân viên chỉnh trước khi lưu); mua nhiều buổi trước = gói (S13, G1–G5), không có "dịch vụ số lượng > 1". Tổng tiền đơn = SUM dòng, không cột tổng tay. Bán sản phẩm quầy không đợt này: `sale_issue` của kho giữ nguyên (quyết định 66).
+92. **Sổ thu append-only (T2).** `customer_payments` (khách, `branch_id` nơi thu, `amount_vnd > 0`, method `cash|transfer|card`, `kind payment|reversal`, `reverses_payment_id` unique mỗi phiếu chỉ đảo một lần, `reason` bắt buộc khi đảo, `actor_user_id`); thu gắn đơn hoặc `order_id` null = trả chung trừ nợ; không thanh toán online/gateway (brief §1). GRANT chỉ SELECT, INSERT + `refuse_update_delete()`.
+93. **Công nợ = tổng đơn − tổng thu, không cột tay (T3).** nợ(khách) = SUM(`unit_price_vnd`) dòng các đơn `active` − net thu (payment − reversal, kể cả trả chung) của khách; không cột nợ ghi tay (khuôn bất biến 9 của kho); thu thừa hiển thị "khách dư" (nợ âm được phép); khi S19 triển khai thêm bất biến này vào `CLAUDE.md` (PR riêng R3). Không tài khoản dư trả trước (T5).
+94. **Doanh thu theo ngày thu + quyền mới (T4, T5).** Doanh thu kỳ = sổ thu − đảo theo `created_at` (giờ VN), báo cáo theo cơ sở thu/nhân viên thu (`report.view` phủ cơ sở), công nợ cuối kỳ theo khách; **mở lại Q-29/Q-30 ở đúng phần doanh thu thật** (thẻ "Doanh thu thu hôm nay", khối Báo cáo doanh thu), không ước tính theo giá lịch. Quyền mới `customer.order` (tạo/hủy đơn) và `customer.payment` (thu/đảo): assigned/branch/all, Chủ sở hữu `all`, Quản lý `all` (A12), Sale `assigned`, Bác sỹ/KTV tắt; thêm danh mục + template + migration grant ở S19-01 (R3); xem đơn/thu theo `customer.view`.
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -2524,7 +2528,7 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-15, -16 (U5) | `appointments`, `appointment_holds` | `GET me/appointments`, `POST me/holds`, `POST me/appointments`, `POST me/appointments/:id/accept-proposal` | Lịch hẹn, đặt lịch; không tự hủy |
 | US-KH-17 (U4 thay thế) | liên hệ cơ sở đã công bố | không route chat | Gọi/mở Zalo ngoài app |
 | US-KH-18 | `customer_push_subscriptions` | `POST me/push-subscriptions`, `DELETE me/push-subscriptions` | Tài khoản |
-| US-KH-19 | `plans.features` | `GET me/home` (cờ) | Đơn hàng, hero |
+| US-KH-19 | `plans.features`, `customer_orders`, `customer_payments` | `GET me/home` (cờ), `GET me/orders`, `GET me/payments` | Đơn hàng, hero |
 | US-KH-20 | `customer_accounts`; `customers`, `customer_identities` của hồ sơ liên kết | `GET me` | Tài khoản |
 
 Ca nghiệm thu DB/API tương lai: đủ quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; tenant khác bị ẩn; session/proof thu hồi không dùng lại; SĐT đã có hồ sơ thì tự liên kết, thiếu đồng ý thì không clinical; SĐT không hợp lệ bị từ chối. Đây là yêu cầu S11–S13, **không phải bằng chứng test hiện tại**; chưa có executable portal test.
@@ -2650,4 +2654,70 @@ UID u trên tài khoản A, `globalId` g, SĐT p nếu Zalo trả; chủ(x) = h�
 
 "Sạch" kiểm lại trong transaction gộp, dưới khóa: `provisional`, đúng 1 định danh, không `appointments`, `customer_notes`, `consents`, `customer_clinical_*`, `customer_packages` (khi bảng đã có, S13), `customer_accounts` (app khách), người phụ trách gán tay (M15).
 
-Số migration kiểm trên `origin/dev` khi viết (mới nhất hiện tại: 0092).
+Số migration kiểm trên `origin/dev` khi viết (mới nhất hiện tại: 0105).
+
+## 20. Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), 16/12/2026)
+
+Thiết kế, chưa có migration. Quy ước như mục 17/18/19: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only/bất biến chỉ `created_at`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT`), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền; `refuse_truncate()` mọi bảng, bảng append-only thêm `refuse_update_delete()`. Tiền là `bigint` VND; không lưu mã giao dịch ngoài, không PII trong log/audit/outbox.
+
+```mermaid
+erDiagram
+  customers ||--o{ customer_orders : "đơn dịch vụ"
+  customer_orders ||--o{ customer_order_items : "dòng (bất biến)"
+  services |o--o{ customer_order_items : "dịch vụ lẻ"
+  customer_packages |o--o{ customer_order_items : "bán gói (S13)"
+  customers ||--o{ customer_payments : "thu (append-only)"
+  customer_orders |o--o{ customer_payments : "gắn đơn / trả chung null"
+  customer_payments |o--o| customer_payments : "đảo một lần"
+```
+
+| Bảng | Loại | `spa_app` | Ghi chú |
+| --- | --- | --- | --- |
+| `customer_orders` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | hủy = `cancelled` giữ dòng |
+| `customer_order_items` | tenant, bất biến | SELECT, INSERT | không UPDATE/DELETE |
+| `customer_payments` | tenant, append-only | SELECT, INSERT | `refuse_update_delete()` |
+
+### `customer_orders` (S19-01)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `customer_id` | uuid not null | | FK → `customers` |
+| `branch_id` | uuid not null | | FK → `branches`; cơ sở nơi bán |
+| `status` | text not null default `'active'` | = | CHECK `IN ('active','cancelled')` |
+| `cancel_reason` | text null | = | bắt buộc khi `cancelled` (CHECK), ≤ 300 |
+| `version` | int not null default 1 | = | |
+| `created_by` | uuid not null | | FK → `users` |
+
+`UNIQUE (tenant_id, id, customer_id)` làm đích FK tổng hợp của sổ thu (kiểm thu gắn đúng khách). Index `(tenant_id, customer_id, status)`, `(tenant_id, branch_id, created_at)`. Tổng tiền đơn = `SUM(unit_price_vnd)` các dòng, không cột tổng ghi tay (T1).
+
+### `customer_order_items` (S19-01, bất biến)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `order_id` | uuid not null | FK tổng hợp `(tenant_id, order_id)` → `customer_orders(tenant_id, id)` |
+| `kind` | text not null | CHECK `IN ('service','package')` |
+| `service_id` | uuid null | FK → `services` (kể cả archived, lịch sử giữ tên); bắt buộc khi `service` |
+| `customer_package_id` | uuid null | FK → `customer_packages` (gói đã tạo cho khách, S13-01); bắt buộc khi `package` |
+| `unit_price_vnd` | bigint not null | CHECK ≥ 0; snapshot lúc bán, không đọc lại danh mục/gói sau đó |
+| `created_at` | timestamptz not null default now() | |
+
+CHECK `(kind = 'service') = (service_id IS NOT NULL AND customer_package_id IS NULL)` và `(kind = 'package') = (customer_package_id IS NOT NULL AND service_id IS NULL)`. Mỗi dòng 1 đơn vị; mua nhiều buổi trước = gói (S13), không có "dịch vụ số lượng > 1". 1–20 dòng mỗi đơn (kiểm service + zod). **Thứ tự migration với S13-01:** cột `customer_package_id` + CHECK có sẵn từ migration S19-01; FK `(tenant_id, customer_package_id)` → `customer_packages` thêm ở migration nào chạy **sau** khi cả hai bảng đã có (S19-01 và S13-01 không mở migration song song — đúng luật `catalog_package_id` của S13-08/S13-01).
+
+### `customer_payments` (S19-01, append-only)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `customer_id` | uuid not null | FK → `customers` |
+| `order_id` | uuid null | FK tổng hợp `(tenant_id, order_id, customer_id)` → `customer_orders(tenant_id, id, customer_id)`; null = trả chung trừ nợ |
+| `branch_id` | uuid not null | FK → `branches`; cơ sở nơi thu (báo cáo doanh thu theo cơ sở) |
+| `amount_vnd` | bigint not null | CHECK > 0 |
+| `method` | text not null | CHECK `IN ('cash','transfer','card')` |
+| `kind` | text not null | CHECK `IN ('payment','reversal')` |
+| `reverses_payment_id` | uuid null | FK tổng hợp cùng khách; bắt buộc khi `reversal`; unique `(tenant_id, reverses_payment_id)` — mỗi phiếu chỉ đảo một lần |
+| `reason` | text null | bắt buộc khi `reversal` (≤ 300) |
+| `actor_user_id` | uuid not null | FK → `users`; nhân viên ghi thu/đảo |
+| `created_at` | timestamptz not null default clock_timestamp() | mốc doanh thu theo giờ VN |
+
+CHECK `(kind = 'payment') = (reverses_payment_id IS NULL AND reason IS NULL)` và `(kind = 'reversal') = (reverses_payment_id IS NOT NULL AND reason IS NOT NULL)`; đảo phải cùng khách (FK tổng hợp). Index `(tenant_id, customer_id, created_at)`, `(tenant_id, branch_id, created_at)`.
+
+**Công nợ và doanh thu (T3, T4):** nợ(khách) = SUM(`unit_price_vnd`) dòng các đơn `active` − net_thu(khách); net_thu = SUM(amount, `payment`) − SUM(amount, `reversal`) cùng khách, kể cả thu trả chung. Không cột tay; thu thừa hiển thị "khách dư" (nợ âm cho phép). Doanh thu kỳ (giờ VN) = SUM(`payment`) − SUM(`reversal`) theo `created_at`, báo cáo theo cơ sở thu/nhân viên thu; công nợ cuối kỳ theo khách. Audit `customer.order_created|cancelled|payment_recorded|payment_reversed` qua outbox cùng transaction, payload chỉ id/enum/số tiền.

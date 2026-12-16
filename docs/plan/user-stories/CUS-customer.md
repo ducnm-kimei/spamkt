@@ -1,6 +1,6 @@
 # CUS — Hồ sơ khách hàng
 
-Brief: §7 (CRM), §5 (quyền hồ sơ khách), §12 (Khách hàng), §13 (dữ liệu cá nhân) · Phase: 1 · Sprint: S3 (hồ sơ, identities, gộp trùng, timeline, che SĐT, da/sức khỏe + đồng ý); S6 (segment, `opt_outs`); S7 (US-CUS-12…14: import Excel, export, campaign đã nhận trên timeline); S15 (US-CUS-15…17) · Trạng thái: nháp · Cập nhật: 2026-11-26
+Brief: §7 (CRM), §5 (quyền hồ sơ khách), §12 (Khách hàng), §13 (dữ liệu cá nhân) · Phase: 1 · Sprint: S3 (hồ sơ, identities, gộp trùng, timeline, che SĐT, da/sức khỏe + đồng ý); S6 (segment, `opt_outs`); S7 (US-CUS-12…14: import Excel, export, campaign đã nhận trên timeline); S15 (US-CUS-15…17); S19–S20 (US-CUS-18…20: đơn dịch vụ, thu chi, công nợ, [T1–T5](../decisions/2026-12-16-customer-orders-payments.md)) · Trạng thái: nháp · Cập nhật: 2026-12-16
 
 Quy ước chung: khách thuộc **tenant**, một hồ sơ duy nhất trong tenant (`customers` 1–n `customer_identities`). Quyền theo `permissions.md` §2: `customer.view`, `customer.edit` (`assigned`/`branch`/`all`), `customer.phone.full`, `customer.clinical.view`, `customer.clinical.note` (quyền nhạy cảm, tách riêng), `customer.export` (S7). Phạm vi `branch` theo **cơ sở chính** (`customers.primary_branch_id`); `assigned` theo người phụ trách (`customer_assignees`, `permissions.md` §7.1 mục 1) (tới S15-06/S15-07, xem US-CUS-15). Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (bất biến 2). Zalo `uid` luôn lưu kèm `channel_account_id` và không bao giờ so khớp giữa hai tài khoản; khách giữa hai tài khoản chỉ khớp theo `globalId` trong cùng tenant (bất biến 5; Q-07 đã kiểm 07/12/2026, A17, S15-14): hồ sơ tạm sạch tự gộp, còn lại ghi xung đột, không gộp ngầm. SĐT lưu E.164 + blind index, hiển thị dạng che `09xx xxx 123` khi thiếu `customer.phone.full` (bất biến 7). Không log SĐT đầy đủ, tên khách, dữ liệu da/sức khỏe. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`. Đã có từ S2: khách tối thiểu tạo từ Zalo (`display_name`, cơ sở chính, identity `zalo_uid`), hàm che SĐT dùng chung (`maskPhone`, `maskPhonesInText`), mã audit `customer.clinical_viewed`, `customer.phone_viewed` (tới S15-06/S15-07, xem US-CUS-15).
 
@@ -237,6 +237,41 @@ Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thu�
 
 **Ghi chú:** task S15-14; ADR 0003. Wireframe `customer-profile.md` mục S15. **Trạng thái:** S15-14 ghi xung đột `global_id` (UID mới trên tài khoản đã có UID khác của chủ `globalId`, hồ sơ tạm không sạch); nhân viên sửa hồ sơ thì hết tạm (`provisional = false`).
 **Ưu tiên:** Should · **Ước lượng:** M
+
+## US-CUS-18: Nhân viên bán đơn dịch vụ/gói và thu tiền
+
+**Là** Sale/Quản lý có quyền, **tôi muốn** tạo đơn cho khách (dịch vụ lẻ hoặc gói liệu trình) và ghi thu tiền tại quầy, **để** có doanh thu thật và khớp sổ công nợ (T1–T5).
+
+**Tiêu chí nghiệm thu**
+- [ ] Tạo đơn: chọn khách, cơ sở, 1–20 dòng "dịch vụ (giá đề xuất từ danh mục, chỉnh được)" hoặc "gói của khách (giá chép từ gói)"; đơn **bất biến sau khi tạo**; hủy đơn có lý do (giữ lịch sử dòng). Cần `customer.order` phủ khách.
+- [ ] Thu tiền: số tiền > 0, phương thức tiền mặt/chuyển khoản/thẻ, **gắn đơn hoặc trả chung trừ nợ**; đảo thu đúng một phiếu có lý do. Cần `customer.payment` phủ khách.
+- [ ] Công nợ hiển thị trên hồ sơ = tổng đơn `active` − net thu (kể cả trả chung), không cột tay; thu thừa hiện "khách dư".
+- [ ] Đơn/thu ngoài phạm vi → 404; thiếu quyền → 403; tenant khác → 404. Audit `customer.order_created|cancelled|payment_recorded|payment_reversed`.
+- [ ] Không thanh toán online, không bán sản phẩm quầy (T1); mua nhiều buổi trước = gói (S13, G1–G5).
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
+## US-CUS-19: Danh sách khách đang nợ
+
+**Là** Quản lý, **tôi muốn** xem khách nào đang nợ và nợ bao nhiêu, **để** tư vấn thu đúng người (T3).
+
+**Tiêu chí nghiệm thu**
+- [ ] Danh sách khách có nợ > 0 trong phạm vi `customer.view` (lọc cơ sở, sắp theo nợ giảm dần, cursor); tổng nợ cuối danh sách; bấm mở hồ sơ tab Đơn & thu.
+- [ ] Nợ tính từ sổ (đơn active − net thu), hai khách cùng tên không gộp; khách ngoài phạm vi không đếm.
+- [ ] **Không** tự nhắn nhắc nợ qua campaign/push; nhân viên tự chat tay (ngoài phạm vi tự động).
+
+**Ưu tiên:** Should · **Ước lượng:** M
+
+## US-CUS-20: Báo cáo doanh thu theo thu và công nợ cuối kỳ
+
+**Là** Chủ sở hữu, **tôi muốn** báo cáo doanh thu theo kỳ/cơ sở/nhân viên thu và tổng công nợ cuối kỳ, **để** nắm tiền vào và nợ phải thu (T4).
+
+**Tiêu chí nghiệm thu**
+- [ ] `report.view` phủ cơ sở; doanh thu = sổ thu − đảo theo ngày VN trong khoảng (mặc định 7 ngày, tối đa 92); nhóm theo cơ sở thu và nhân viên thu; **không tên khách** trong bảng tổng hợp.
+- [ ] Công nợ cuối kỳ: tổng nợ khách trong phạm vi (chỉ số); danh sách tên khách nằm ở màn CRM (US-CUS-19).
+- [ ] Không ước tính theo giá dịch vụ của lịch hẹn (Q-30 (b) đã bị thay bằng sổ thu thật, T4); không báo cáo kho.
+
+**Ưu tiên:** Must · **Ước lượng:** M
 
 ## Ngoài phạm vi S3
 

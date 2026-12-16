@@ -302,3 +302,36 @@ Nguồn: (ADR 0003; story US-CUS-15, US-CUS-16, US-CUS-17; task S15-07, S15-11, 
 | Bác sỹ | như hiện tại (`customer.view` `all`); SĐT che | không sửa hồ sơ; không thấy nhãn "Có thể trùng" |
 | Sale | khách mình phụ trách | sửa khách mình; "Có thể trùng" chỉ khi phụ trách cả hai hồ sơ |
 | KTV | khách mình phụ trách | không sửa; không thấy nhãn "Có thể trùng" |
+
+## S19/S20: Đơn & thu chi của khách ([T1–T5](../decisions/2026-12-16-customer-orders-payments.md), 16/12/2026)
+
+Tab mới cạnh "Liệu trình" (S13); xem theo `customer.view`, thao tác theo `customer.order`/`customer.payment` (S19-01 thêm quyền).
+
+```
+┌─ Thẻ: Tổng quan | Lịch sử | Hội thoại | Liệu trình | [Đơn & thu] | Da & sức khỏe ────┐
+│ [1] Công nợ hiện tại: 4.500.000₫ (2 đơn chưa thu hết)              [2] [Thu tiền] │
+│ ┌ Đơn #a1b2 · 28/12/2026 · Cơ sở Q.1 ────────────────── Active ────┐               │
+│ │ Gói Trị nám Melasma 10 buổi                        18.500.000₫  │               │
+│ │ Đã thu 14.000.000₫ (tiền mặt 28/12 · chuyển khoản 30/12)        │               │
+│ │ [3] [Thu tiền] [Hủy đơn]                    Còn nợ 4.500.000₫   │               │
+│ └───────────────────────────────────────────────────────────────────┘               │
+│ ┌ Đơn #c3d4 · 02/01 · Cơ sở Q.1 ─────────────────────────── Active ─┐               │
+│ │ Peel da sinh học (dịch vụ lẻ)                       1.850.000₫  │               │
+│ └───────────────────────────────────────────────────────────────────┘               │
+└───────────────────────────────────────────────────────────────────────────────────┘
+  Hộp thoại "Tạo đơn"                        Hộp thoại "Thu tiền"
+┌───────────────────────────────┐   ┌───────────────────────────────┐
+│ Khách: Chị Thu Hà             │   │ Số tiền [4.500.000] ₫         │
+│ Cơ sở [Quận 1 ▾]              │   │ Phương thức [Tiền mặt ▾]       │
+│ Dòng (1–20):                  │   │ Gắn đơn [#a1b2 ▾] / Trả chung │
+│  [4] [Dịch vụ ▾/Gói của      │   │ Cơ sở [Quận 1 ▾]              │
+│      khách ▾] [Giá ₫] [＋]    │   │ Ghi chú nội bộ (tùy chọn)     │
+│ [Hủy]            [Tạo đơn]   │   │ [Hủy]               [Ghi thu] │
+└───────────────────────────────┘   └───────────────────────────────┘
+```
+
+1. Công nợ = tổng đơn `active` − net thu (thu − đảo, kể cả trả chung), tính từ sổ, không cột tay (T3); thu thừa hiển thị "Khách dư X".
+2. "Thu tiền" từ card nợ = trả chung (không chọn đơn); từ một đơn = gắn sẵn đơn đó. Đảo thu mở từ lịch sử thu, đúng một phiếu, lý do bắt buộc.
+3. Hủy đơn cần lý do (đơn bất biến, giữ dòng lịch sử); nút chỉ hiện với `customer.order`, thu/đảo với `customer.payment`.
+4. Tạo đơn: dòng "Dịch vụ" lấy giá đề xuất từ danh mục (chỉnh được), dòng "Gói của khách" chép giá từ gói — snapshot lúc bán (T1); sau S13-01, bán gói tạo gói + đơn cùng luồng (S20-03).
+5. Không thanh toán online, không bán sản phẩm quầy (T1); thiếu `customer.view` thì tab ẩn, không số 0 giả.
