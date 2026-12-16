@@ -84,7 +84,7 @@ export function MyScheduleSection({
   const canSeeAll = canRegister || can(me, 'shift.manage');
 
   const actions =
-    (canRegister && branch) || (canRegister && needsPicker) ? (
+    canRegister && (branch || needsPicker) ? (
       <div className="flex flex-wrap items-center gap-3">
         {canRegister && branch ? (
           <Button className="min-h-11" onClick={() => setDialog(true)}>
@@ -146,7 +146,9 @@ export function MyScheduleSection({
             {t('detailTitle', { day: dayLongLabel(selected) })}
           </h3>
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            {selectedRow?.leave === 'approved' ? <span>{t('onLeaveDay')}</span> : null}
+            {selectedRow?.leave === 'approved' && selectedRow.ranges.length === 0 ? (
+              <span>{t('onLeaveDay')}</span>
+            ) : null}
             {selectedRow && selectedRow.ranges.length > 0 ? (
               <ul className="flex flex-col gap-1">
                 {selectedRow.ranges.map((range) => (
@@ -221,6 +223,11 @@ export function MyScheduleSection({
       <p className="text-sm text-muted-foreground">{t('scheduleHint')}</p>
       {body}
       {data ? null : actions}
+      {data || !canSeeAll ? null : (
+        <Link className="min-h-11 content-center text-sm underline" href="/lich-lam-viec/nghi">
+          {t('allRequests')}
+        </Link>
+      )}
       {dialog && branch ? (
         <TimeOffDialog
           userId={me.user.id}

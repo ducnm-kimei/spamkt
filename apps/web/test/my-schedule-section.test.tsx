@@ -98,7 +98,8 @@ describe('my schedule section', () => {
     const leaveChip = await screen.findByRole('button', { name: /nghỉ đã duyệt/ });
     fireEvent.click(leaveChip);
     const region = screen.getByRole('region');
-    expect(within(region).getByText('Bạn nghỉ ngày này')).toBeTruthy();
+    expect(within(region).getByText('08:00–17:00')).toBeTruthy();
+    expect(within(region).queryByText('Bạn nghỉ ngày này')).toBeNull();
     expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
     expect(screen.getByText('Đã duyệt')).toBeTruthy();
     expect(screen.getByText('Chờ duyệt')).toBeTruthy();
@@ -221,6 +222,34 @@ describe('my schedule section', () => {
     const region = await screen.findByRole('region');
     expect(await within(region).findByText('08:00–17:00')).toBeTruthy();
     expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
+    expect(within(region).queryByText('Bạn nghỉ ngày này')).toBeNull();
+  });
+
+  it('shows the on-leave line for all-day approved leave on a day without shifts', async () => {
+    script(me, () => json({ days: [], timeOff: [request(5, 0, 'approved')] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    const region = await screen.findByRole('region');
+    expect(await within(region).findByText('Bạn nghỉ ngày này')).toBeTruthy();
+    expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
+    expect(within(region).queryByText('Chưa xếp ca')).toBeNull();
+  });
+
+  it('keeps the all-requests link for shift.manage only when the schedule fails', async () => {
+    const manager = { ...ownerMe, permissions: { 'shift.view': ALL, 'shift.manage': ALL } };
+    script(manager, () => problem(500, 'INTERNAL'));
+    renderScreen(<MyScheduleSection me={manager as never} />);
+    expect(await screen.findByText('Không tải được ca làm của bạn.')).toBeTruthy();
+    const links = screen.getAllByRole('link', { name: 'Xem tất cả yêu cầu' });
+    expect(links).toHaveLength(1);
+    expect(links[0]!.getAttribute('href')).toBe('/lich-lam-viec/nghi');
+    expect(screen.queryByRole('button', { name: 'Xin nghỉ' })).toBeNull();
+  });
+
+  it('renders the all-requests link once when data is loaded', async () => {
+    script(me, () => json({ days: [], timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    await screen.findByText('Bạn chưa có yêu cầu nghỉ nào.');
+    expect(screen.getAllByRole('link', { name: 'Xem tất cả yêu cầu' })).toHaveLength(1);
   });
 
   it('shows pending leave with the shift hours', async () => {
