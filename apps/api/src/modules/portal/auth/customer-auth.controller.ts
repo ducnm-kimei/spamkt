@@ -204,13 +204,24 @@ export class CustomerAuthController {
     if (tenantId === undefined) throw unavailable();
     const body = portalAuthResetRequestSchema.safeParse(req.body);
     if (!body.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const aborted = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) aborted.abort();
+    };
+    res.once('close', onClose);
     let refused;
     try {
-      refused = await guarded(this.service.reset(tenantId, req.ip, body.data));
+      refused = await guarded(this.service.reset(tenantId, req.ip, body.data, aborted.signal));
     } catch (error) {
-      if (error instanceof PortalAuthLimiterError)
+      if (
+        error instanceof PortalAuthLimiterError ||
+        error instanceof LoginBusyError ||
+        error instanceof LoginAbortedError
+      )
         throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
       throw error;
+    } finally {
+      res.off('close', onClose);
     }
     if (refused !== undefined) {
       res.setHeader('Retry-After', String(refused.retryAfter));

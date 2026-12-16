@@ -10,8 +10,9 @@ import {
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
+import { ARGON2_SLOTS, LoginBusyError } from '../../src/modules/auth/login.service.js';
 import { applyMerge } from '../../src/modules/customer/customer-merge.repository.js';
 import { phoneBlindIndex } from '../../src/modules/customer/customer-write.service.js';
 import {
@@ -323,6 +324,21 @@ describe('auth/reset', () => {
     expect((await reset('a', await ticketFor(a), NEW)).status).toBe(204);
     expect((await me(sb.token)).status).toBe(200);
     expect((await sessions(b))[0]!.revoked_at).toBeNull();
+  });
+
+  it('hashes under an argon2 slot: no free slot is a 503 and the ticket stays usable', async () => {
+    const a = await fresh();
+    const ticket = await ticketFor(a);
+    const spy = vi.spyOn(ARGON2_SLOTS, 'acquire').mockRejectedValueOnce(new LoginBusyError());
+    try {
+      const busy = await reset('a', ticket, NEW);
+      expect(busy.status).toBe(503);
+      expect(problem(busy).code).toBe('RATE_LIMIT_UNAVAILABLE');
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await reset('a', ticket, NEW)).status).toBe(204);
   });
 
   it('limits resets per IP: the 21st is a 429 with Retry-After', async () => {

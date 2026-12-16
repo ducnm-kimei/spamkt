@@ -19,7 +19,7 @@ const redis = new Redis({
   ...AUTH_REDIS_OPTIONS,
   lazyConnect: true,
 });
-const tenants = [uuid(), uuid()];
+const tenants = [uuid(), uuid(), uuid()];
 const PHONE = '+84901234567';
 const IP = '203.0.113.9';
 
@@ -65,6 +65,25 @@ describe('PortalAuthLimiter', () => {
     );
     expect(replies.filter((r) => r.ok)).toHaveLength(max);
     expect(replies.filter((r) => !r.ok)).toHaveLength(20 - max);
+  });
+
+  it('bounds resets per tenant across many IPs, separately from other tenants and scopes', async () => {
+    const limiter = new PortalAuthLimiter(redis, secret);
+    const [, other, tenant] = tenants as [string, string, string];
+    const { max } = PORTAL_AUTH_LIMITS.reset.tenant;
+    for (let i = 0; i < max; i++) {
+      expect(await limiter.admit(tenant, 'reset', { kind: 'tenant' })).toEqual({ ok: true });
+    }
+    const refused = await limiter.admit(tenant, 'reset', { kind: 'tenant' });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.retryAfter).toBeGreaterThanOrEqual(1);
+      expect(refused.retryAfter).toBeLessThanOrEqual(PORTAL_AUTH_LIMITS.reset.tenant.windowSeconds);
+    }
+    // Another tenant, the reset IP counter and the start tenant counter are untouched.
+    expect(await limiter.admit(other, 'reset', { kind: 'tenant' })).toEqual({ ok: true });
+    expect(await limiter.admit(tenant, 'reset', { kind: 'ip', ip: IP })).toEqual({ ok: true });
+    expect(await limiter.admit(tenant, 'start', { kind: 'tenant' })).toEqual({ ok: true });
   });
 
   it('keeps neither the phone nor the IP in any Redis key or member', async () => {

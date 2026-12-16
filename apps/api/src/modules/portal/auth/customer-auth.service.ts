@@ -259,12 +259,23 @@ export class CustomerAuthService {
     tenantId: string,
     ip: string | undefined,
     input: PortalAuthResetRequest,
+    signal?: AbortSignal,
   ): Promise<{ retryAfter: number } | undefined> {
     await this.gate(tenantId);
     if (!ip) throw new PortalAuthLimiterError();
-    const admitted = await this.limiter.admit(tenantId, 'reset', { kind: 'ip', ip });
-    if (!admitted.ok) return { retryAfter: admitted.retryAfter };
-    const hash = await this.passwords.hash(input.password);
+    // Sequential: a request refused by the IP limit never consumes the tenant counter.
+    const byIp = await this.limiter.admit(tenantId, 'reset', { kind: 'ip', ip });
+    if (!byIp.ok) return { retryAfter: byIp.retryAfter };
+    const byTenant = await this.limiter.admit(tenantId, 'reset', { kind: 'tenant' });
+    if (!byTenant.ok) return { retryAfter: byTenant.retryAfter };
+    // The argon2 hash runs under a shared slot (never inside a transaction), like every hash path.
+    const release = await ARGON2_SLOTS.acquire(signal);
+    let hash: string;
+    try {
+      hash = await this.passwords.hash(input.password);
+    } finally {
+      release();
+    }
     await withTenant(tenantId, async (tx) => {
       const proved = await consumeResetTicket(tx, digestSecretToken(input.ticket));
       if (proved === undefined)
