@@ -708,6 +708,8 @@ describe('ui-shots planner', () => {
           'khach-nhap',
           'khach-xuat',
           'ho-so-campaign',
+          'ho-so-app-khach',
+          'ho-so-app-khach-ma',
           'quan-tri-kenh-zalo',
           'quan-tri-kenh-zalo-tenant',
         ].includes(route.id) &&
@@ -940,6 +942,14 @@ describe('ui-shots planner', () => {
     ['khach-nhap', '/khach-hang', '#/customers', '^Nhập', 'product'],
     ['khach-xuat', '/khach-hang', '#/customers', '^Xuất', 'product'],
     ['ho-so-campaign', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    ['ho-so-app-khach', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    [
+      'ho-so-app-khach-ma',
+      '/khach-hang/0199f000-0000-7000-8000-00000000e101',
+      null,
+      null,
+      'product',
+    ],
   ] as const)('plans the customer route (%s)', (id, productPath, demoHash, _name, side) => {
     const route = routes.find((item) => item.id === id);
     expect(route).toMatchObject({

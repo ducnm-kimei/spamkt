@@ -13,6 +13,7 @@ import { ClinicalTab } from '@/components/customers/clinical-tab';
 import { ConsentTab } from '@/components/customers/consent-tab';
 import { ConversationsTab } from '@/components/customers/conversations-tab';
 import { OverviewTab } from '@/components/customers/overview-tab';
+import { PortalCard } from '@/components/customers/portal-card';
 import { ProfileHeader } from '@/components/customers/profile-header';
 import { TimelineTab } from '@/components/customers/timeline-tab';
 import { Button } from '@/components/ui/button';
@@ -94,6 +95,7 @@ export function CustomerProfile({ id }: Readonly<{ id: string }>) {
     <div className="flex flex-col gap-4">
       {back}
       <ProfileHeader profile={profile} />
+      <PortalCard customerId={profile.id} />
       <div className="overflow-x-auto">
         <Tabs
           label={t('profile.tabs')}

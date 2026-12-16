@@ -39,9 +39,48 @@ describe('ui-shots customers fixture', () => {
     ).toEqual([]);
   });
 
+  it('serves the fake portal status and one-time counter code', () => {
+    const status = customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal`, 'GET');
+    expect(status.status).toBe(200);
+    expect(status.body).toEqual({
+      state: 'available',
+      hasAccount: false,
+      used: true,
+      lastLoginAt: '2026-11-03T02:00:00.000Z',
+      liveSessions: 1,
+      phones: [
+        {
+          identityId: '0199f000-0000-7000-8000-00000000e702',
+          masked: '09xx xxx 123',
+        },
+      ],
+    });
+    const code = customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code`, 'POST');
+    expect(code.status).toBe(201);
+    const body = code.body as {
+      code: string;
+      purpose: string;
+      expiresAt: string;
+      phoneMasked: string;
+    };
+    expect(body).toMatchObject({
+      code: '000000',
+      purpose: 'register',
+      phoneMasked: '09xx xxx 123',
+    });
+    expect(Date.parse(body.expiresAt)).toBeGreaterThan(Date.now());
+    expect(JSON.stringify(code.body)).not.toMatch(PHONE);
+  });
+
   it('is read only and returns 404 for anything unknown', () => {
     expect(customersFixture('/api/customers/imports', 'POST').status).toBe(409);
     expect(customersFixture('/api/customers/exports', 'POST').status).toBe(409);
+    expect(customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal`, 'POST').status).toBe(
+      409,
+    );
+    expect(
+      customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code`, 'PUT').status,
+    ).toBe(409);
     expect(
       customersFixture('/api/customers/0199f000-0000-7000-8000-00000000ffff', 'GET').status,
     ).toBe(404);

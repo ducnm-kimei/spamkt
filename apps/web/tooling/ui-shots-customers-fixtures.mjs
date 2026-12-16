@@ -71,10 +71,33 @@ const timeline = [
   campaignItem('e803', 'Tái kết nối khách mẫu', 'failed', '2026-10-25T03:00:00.000Z'),
 ];
 
+const portalStatus = {
+  state: 'available',
+  hasAccount: false,
+  used: true,
+  lastLoginAt: '2026-11-03T02:00:00.000Z',
+  liveSessions: 1,
+  phones: [{ identityId: id('e702'), masked: '09xx xxx 123' }],
+};
+
 /** @param {string} path @param {string} method */
 export function customersFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
   const pathname = url.pathname;
+  if (method === 'POST' && pathname === `/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code`) {
+    return {
+      status: 201,
+      body: {
+        code: '000000',
+        purpose: 'register',
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+        phoneMasked: '09xx xxx 123',
+      },
+    };
+  }
+  if (method === 'GET' && pathname === `/api/customers/${CUSTOMER_FIXTURE_ID}/portal`) {
+    return { status: 200, body: portalStatus };
+  }
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   const notFound = { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
   if (pathname === '/api/customers') {

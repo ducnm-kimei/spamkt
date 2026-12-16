@@ -4945,5 +4945,45 @@
       "approved": "Đã duyệt",
       "rejected": "Bị từ chối"
     }
+  },
+  "customerPortalStaff": {
+    "title": "App khách hàng",
+    "status": {
+      "unused": "Chưa dùng app",
+      "used": "Đã dùng app",
+      "usedAt": "Đã dùng · đăng nhập gần nhất {date}"
+    },
+    "issue": "Cấp mã/QR",
+    "revoke": "Đăng xuất app khách",
+    "revokeConfirm": {
+      "title": "Đăng xuất khách khỏi app?",
+      "body": "Mọi thiết bị của khách bị đăng xuất ngay.",
+      "confirm": "Đăng xuất"
+    },
+    "revoked": "Đã đăng xuất {count} phiên app khách.",
+    "dialog": {
+      "title": "Mã xác minh tại quầy",
+      "register": "Đăng ký tài khoản app",
+      "reset": "Đặt lại mật khẩu",
+      "phone": "SĐT đã kiểm",
+      "noPhone": "Hồ sơ chưa có SĐT hợp lệ nên chưa cấp được mã.",
+      "create": "Tạo mã",
+      "again": "Tạo mã mới",
+      "once": "Một lần, hạn 15 phút; đóng là ẩn.",
+      "linked": "Mã này liên kết đúng hồ sơ đang mở.",
+      "remaining": "Còn lại {time}",
+      "expired": "Mã đã hết hạn. Tạo mã mới nếu cần.",
+      "link": "Link app khách",
+      "againTitle": "Tạo mã mới?",
+      "againBody": "Tạo mã mới sẽ vô hiệu mã cũ."
+    },
+    "errors": {
+      "noPhone": "Khách chưa có số điện thoại hợp lệ.",
+      "phoneRequired": "Chọn số điện thoại cần cấp mã.",
+      "notApplicable": "Trạng thái tài khoản app không cho cấp mã này.",
+      "limited": "Cấp mã quá nhiều lần. Thử lại sau.",
+      "unavailable": "App khách hàng hiện không dùng được.",
+      "generic": "Không thực hiện được. Thử lại."
+    }
   }
 }
