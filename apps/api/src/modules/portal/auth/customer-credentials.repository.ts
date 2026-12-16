@@ -94,3 +94,14 @@ export const recordLoginSuccess = (tx: Tx, accountId: string): Promise<void> =>
 export async function assignTransactionId(tx: Tx): Promise<void> {
   await tx.execute(sql`SELECT pg_current_xact_id()`);
 }
+
+/** Stores a new password hash and clears the failure counters, lock and escalation (password
+ * reset). False when the account has no credential row. */
+export async function resetPassword(tx: Tx, accountId: string, hash: string): Promise<boolean> {
+  const result = await tx.execute(sql`
+    UPDATE customer_credentials
+       SET password_hash = ${hash}, failed_count = 0, locked_until = NULL, lockout_level = 0,
+           updated_at = now()
+     WHERE tenant_id = ${TENANT} AND customer_account_id = ${accountId}::uuid`);
+  return result.rowCount === 1;
+}

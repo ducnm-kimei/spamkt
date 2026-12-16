@@ -223,3 +223,52 @@ export async function verifyCode(
   }
   return undefined;
 }
+
+/**
+ * Read-only check that a `reset` ticket is still usable (live, unused, not invalidated, this tenant).
+ * It mutates nothing, so the caller can refuse junk before any limiter counter or hash slot is spent.
+ */
+export async function peekResetTicket(tx: Tx, digest: Buffer): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_verification_tickets
+     WHERE tenant_id = ${TENANT} AND token_digest = ${digest} AND purpose = 'reset'
+       AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > now()
+     LIMIT 1`);
+  return rows.length > 0;
+}
+
+/**
+ * Consumes a live `reset` ticket by the digest of its secret and returns the account it proves, or
+ * undefined (unknown, expired, used, invalidated, another purpose or tenant: one answer). The single
+ * guarded UPDATE is the race arbiter: two concurrent resets of one ticket yield one winner. Other
+ * pending reset proofs of the same phone are invalidated so an older code cannot reset again.
+ */
+export async function consumeResetTicket(
+  tx: Tx,
+  digest: Buffer,
+): Promise<{ accountId: string } | undefined> {
+  const { rows } = await tx.execute<{
+    id: string;
+    verification_code_id: string;
+    phone_bidx: Buffer;
+  }>(sql`UPDATE customer_verification_tickets
+       SET consumed_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND token_digest = ${digest} AND purpose = 'reset'
+       AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > now()
+     RETURNING id, verification_code_id, phone_bidx`);
+  const ticket = rows[0];
+  if (ticket === undefined) return undefined;
+  const account = await tx.execute<{ customer_account_id: string | null }>(sql`
+    SELECT customer_account_id FROM customer_verification_codes
+     WHERE tenant_id = ${TENANT} AND id = ${ticket.verification_code_id}::uuid`);
+  const accountId = account.rows[0]?.customer_account_id;
+  if (accountId === null || accountId === undefined) return undefined;
+  await tx.execute(sql`UPDATE customer_verification_codes
+       SET invalidated_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${ticket.phone_bidx} AND purpose = 'reset'
+       AND consumed_at IS NULL AND invalidated_at IS NULL`);
+  await tx.execute(sql`UPDATE customer_verification_tickets
+       SET invalidated_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${ticket.phone_bidx} AND purpose = 'reset'
+       AND consumed_at IS NULL AND invalidated_at IS NULL AND id <> ${ticket.id}::uuid`);
+  return { accountId };
+}

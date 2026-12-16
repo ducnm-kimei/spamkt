@@ -24,6 +24,7 @@ import {
   mergeBranchIds,
 } from '../../src/modules/customer/customer-merge.repository.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { insertSession } from '../../src/modules/portal/auth/customer-session.repository.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 const all: Scope = { all: true, branchIds: [], assigned: false, own: false };
@@ -476,4 +477,57 @@ it('assignee union reports only new users and is idempotent after removal', asyn
     expect(await mergeAssignees(tx, a.k, a.m)).toEqual({ added: [a.u1] });
     expect(await mergeAssignees(tx, a.k, a.m)).toEqual({ added: [] });
   });
+});
+
+const portalAccountOf = (a: Fixture, customerId: string) =>
+  withTenant(a.tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM customer_accounts WHERE customer_id=${customerId}`,
+    );
+    return rows[0]!.id;
+  });
+const portalSessions = (a: Fixture) =>
+  withTenant(a.tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ revoked_at: Date | null; revoke_reason: string | null }>(
+      sql`SELECT revoked_at, revoke_reason FROM customer_sessions ORDER BY id`,
+    );
+    return rows;
+  });
+const sessionsRevokedAudits = (a: Fixture) =>
+  withTenant(a.tenantId, async (tx) => {
+    const { rows } = await tx.execute<{ after: Record<string, unknown> }>(
+      sql`SELECT after FROM audit_logs WHERE action='portal.sessions_revoked'`,
+    );
+    return rows;
+  });
+
+it('revokes the merged profile app sessions, audits the count and keeps `moved` unchanged', async () => {
+  const a = await fixture();
+  const accountId = await portalAccountOf(a, a.m);
+  await withTenant(a.tenantId, async (tx) => {
+    await insertSession(tx, { accountId, tokenDigest: randomBytes(32) });
+  });
+  const result = await merge(a);
+  expect(result.revokedSessions).toBe(1);
+  expect(result.moved).toEqual({
+    identities: 2,
+    global_ids: 0,
+    conversations: 1,
+    assignees: 1,
+    tags: 1,
+    merged_children: 1,
+  });
+  const rows = await portalSessions(a);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.revoked_at).not.toBeNull();
+  expect(rows[0]!.revoke_reason).toBe('merged');
+  expect(await sessionsRevokedAudits(a)).toEqual([{ after: { reason: 'merged', count: 1 } }]);
+  expect(await portalAccountOf(a, a.k)).toBe(accountId); // the account follows the kept profile
+});
+
+it('revokes nothing and audits nothing when the merged profile has no live session', async () => {
+  const a = await fixture();
+  const result = await merge(a);
+  expect(result.revokedSessions).toBe(0);
+  expect(await sessionsRevokedAudits(a)).toEqual([]);
 });

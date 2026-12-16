@@ -23,7 +23,10 @@ export const PORTAL_AUTH_LIMITS = {
     phone: { max: 10, windowSeconds: 900 },
   },
   login: { ip: { max: 20, windowSeconds: 600 } },
-  reset: { ip: { max: 20, windowSeconds: 600 } },
+  reset: {
+    ip: { max: 20, windowSeconds: 600 },
+    tenant: { max: 60, windowSeconds: 3600 },
+  },
 } as const;
 
 export type PortalAuthScope = keyof typeof PORTAL_AUTH_LIMITS;

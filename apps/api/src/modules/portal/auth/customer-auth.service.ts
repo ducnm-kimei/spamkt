@@ -13,6 +13,7 @@ import {
   normalizePhone,
   PORTAL_AUTH_ERROR_CODES,
   type PortalAuthLoginRequest,
+  type PortalAuthResetRequest,
   type PortalAuthStartRequest,
   type PortalAuthStartResponse,
   type PortalAuthVerifyRequest,
@@ -36,15 +37,21 @@ import {
   lockLoginState,
   recordLoginFailure,
   recordLoginSuccess,
+  resetPassword,
 } from './customer-credentials.repository.js';
 import {
   PORTAL_AUTH_START_DISPATCHER,
   type PortalAuthStartDispatcher,
 } from './auth-start-dispatcher.js';
-import { accountPhoneBinding, newSecretToken } from './customer-proof-crypto.js';
-import { refuseWithoutCandidates, verifyCode } from './customer-proof.repository.js';
+import { accountPhoneBinding, digestSecretToken, newSecretToken } from './customer-proof-crypto.js';
+import {
+  consumeResetTicket,
+  peekResetTicket,
+  refuseWithoutCandidates,
+  verifyCode,
+} from './customer-proof.repository.js';
 import { PortalAuthLimiter, PortalAuthLimiterError } from './portal-auth-limiter.js';
-import { insertSession, revokeSession } from './customer-session.repository.js';
+import { insertSession, revokeSession, revokeSessions } from './customer-session.repository.js';
 import type { CustomerPrincipal } from './customer-session.guard.js';
 
 /** Target of the row lock and the UPDATE when there is no account or credential (matches no row). */
@@ -241,6 +248,67 @@ export class CustomerAuthService {
       purpose: input.purpose,
       expiresAt: proved.expiresAt.toISOString(),
     };
+  }
+
+  /**
+   * Sets a new password with a `reset` ticket: one transaction consumes the ticket, stores the hash
+   * (clearing every lock) and revokes every session of the account. The hash is computed first,
+   * outside any transaction, only for a ticket that still looks usable (an unusable one is a 400 first). A refused
+   * limit returns its retryAfter. No session is issued: the customer logs in again.
+   */
+  async reset(
+    tenantId: string,
+    ip: string | undefined,
+    input: PortalAuthResetRequest,
+    signal?: AbortSignal,
+  ): Promise<{ retryAfter: number } | undefined> {
+    await this.gate(tenantId);
+    if (!ip) throw new PortalAuthLimiterError();
+    // Sequential: a request refused by the IP limit never consumes the tenant counter.
+    const byIp = await this.limiter.admit(tenantId, 'reset', { kind: 'ip', ip });
+    if (!byIp.ok) return { retryAfter: byIp.retryAfter };
+    // Junk tickets are refused here, before the tenant counter and the argon2 slot, so they cannot
+    // drain the tenant limit for real customers. The ticket is a 256-bit secret: the early check
+    // leaks nothing guessable.
+    const digest = digestSecretToken(input.ticket);
+    const usable = await withTenant(tenantId, (tx) => peekResetTicket(tx, digest));
+    if (!usable) throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+    const byTenant = await this.limiter.admit(tenantId, 'reset', { kind: 'tenant' });
+    if (!byTenant.ok) return { retryAfter: byTenant.retryAfter };
+    // The argon2 hash runs under a shared slot (never inside a transaction), like every hash path.
+    const release = await ARGON2_SLOTS.acquire(signal);
+    let hash: string;
+    try {
+      hash = await this.passwords.hash(input.password);
+    } finally {
+      release();
+    }
+    await withTenant(tenantId, async (tx) => {
+      const proved = await consumeResetTicket(tx, digest);
+      if (proved === undefined)
+        throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+      if (!(await resetPassword(tx, proved.accountId, hash)))
+        throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+      const { rows } = await tx.execute<{ customer_id: string }>(sql`
+        SELECT customer_id FROM customer_accounts
+         WHERE tenant_id = current_setting('app.tenant_id')::uuid
+           AND id = ${proved.accountId}::uuid`);
+      const customerId = rows[0]?.customer_id;
+      if (customerId === undefined)
+        throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+      const actor = { kind: 'customer', id: customerId } as const;
+      await revokeSessions(tx, {
+        where: { accountId: proved.accountId },
+        reason: 'password_reset',
+        actor,
+      });
+      await this.audit.record(tx, {
+        action: 'portal.password_reset',
+        actor,
+        objectId: proved.accountId,
+      });
+    });
+    return undefined;
   }
 
   async logout(tenantId: string, principal: CustomerPrincipal): Promise<void> {
