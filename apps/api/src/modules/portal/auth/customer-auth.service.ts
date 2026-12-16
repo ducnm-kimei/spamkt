@@ -1,6 +1,6 @@
 // Customer-portal login, logout and me (S11-03b; CLAUDE.md invariants 1, 7, 8). One refusal for
 // every failed login (unknown or malformed phone, no credential, wrong password, locked), after the
-// same Argon2 work. Failure counters and the lockout commit with the refusal (login returns
+// same Argon2 work (inside a process-wide slot, outside any transaction). Failure counters and the lockout commit with the refusal (login returns
 // 'invalid', it never throws inside the transaction). The phone is never logged or audited.
 import { Inject, Injectable } from '@nestjs/common';
 import {
@@ -16,10 +16,13 @@ import { Sensitive } from '../../../platform/crypto/sensitive.js';
 import { withTenant } from '../../../platform/db/index.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { clearExpiredLock, isLocked, nextFailureState } from '../../auth/credentials.repository.js';
+import { ARGON2_SLOTS } from '../../auth/login.service.js';
 import { PasswordService } from '../../auth/password.service.js';
 import { requirePortalAvailable } from '../portal-gate.js';
 import {
   findLoginState,
+  type LoginState,
+  lockLoginState,
   recordLoginFailure,
   recordLoginSuccess,
 } from './customer-credentials.repository.js';
@@ -41,48 +44,71 @@ export class CustomerAuthService {
     return withTenant(tenantId, requirePortalAvailable);
   }
 
-  /** A new session token (to set as the cookie), or 'invalid' for any refusal. */
+  /**
+   * A new session token (to set as the cookie), or 'invalid' for any refusal. Order: an argon2 slot
+   * (LoginBusyError / LoginAbortedError when none), a short read transaction (no row lock), the
+   * password check outside any transaction (one hash or dummy verification), then a short write
+   * transaction that locks the credential row, re-reads hash and lock on the database clock and
+   * records the failure or the session.
+   */
   async login(
     tenantId: string,
     input: PortalAuthLoginRequest,
+    signal?: AbortSignal,
   ): Promise<{ token: string } | 'invalid'> {
     const e164 = normalizePhone(input.phone);
-    if (e164 === undefined) {
-      await this.passwords.verify(undefined, input.password);
-      return 'invalid';
-    }
-    return withTenant(tenantId, async (tx) => {
-      await requirePortalAvailable(tx);
-      const hex = await this.crypto.blindIndex(tx, tenantId, new Sensitive(e164), 'phone');
-      const state = hex === null ? undefined : await findLoginState(tx, Buffer.from(hex, 'hex'));
-      const now = new Date();
-      const lockout = state === undefined ? undefined : clearExpiredLock(state, now).state;
-      const locked = lockout !== undefined && isLocked(lockout, now);
-      const ok = await this.passwords.verify(
-        state !== undefined && !locked ? state.passwordHash : undefined,
+    const release = await ARGON2_SLOTS.acquire(signal);
+    let read: LoginState | undefined;
+    let verified: boolean;
+    try {
+      read =
+        e164 === undefined
+          ? undefined
+          : await withTenant(tenantId, async (tx) => {
+              await requirePortalAvailable(tx);
+              const hex = await this.crypto.blindIndex(tx, tenantId, new Sensitive(e164), 'phone');
+              return hex === null ? undefined : findLoginState(tx, Buffer.from(hex, 'hex'));
+            });
+      const lockedAtRead = read !== undefined && isLocked(read, read.now);
+      verified = await this.passwords.verify(
+        read !== undefined && !lockedAtRead ? read.passwordHash : undefined,
         input.password,
       );
-      if (state === undefined || lockout === undefined || locked) return 'invalid' as const;
-      if (!ok) {
-        const next = nextFailureState(lockout, now, this.config.auth!.lockout);
-        await recordLoginFailure(tx, state.accountId, next.state);
-        if (next.locked) {
-          await this.audit.record(tx, {
-            action: 'portal.login_failed',
-            actor: { kind: 'anonymous' },
-            objectId: state.accountId,
-            after: { reason: 'locked' },
-          });
+    } finally {
+      release();
+    }
+    if (read === undefined) return 'invalid';
+    const seen = read;
+    const lockedAtRead = isLocked(seen, seen.now);
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const locked = await lockLoginState(tx, seen.accountId);
+      if (locked === undefined) return 'invalid' as const;
+      const { state } = clearExpiredLock(locked, locked.now);
+      const stillLocked = isLocked(state, locked.now);
+      const ok = verified && !lockedAtRead && locked.passwordHash === seen.passwordHash;
+      if (!ok || stillLocked) {
+        if (!lockedAtRead && !stillLocked) {
+          const next = nextFailureState(state, locked.now, this.config.auth!.lockout);
+          await recordLoginFailure(tx, locked.accountId, next.state);
+          if (next.locked) {
+            await this.audit.record(tx, {
+              action: 'portal.login_failed',
+              actor: { kind: 'anonymous' },
+              objectId: locked.accountId,
+              after: { reason: 'locked' },
+            });
+          }
         }
         return 'invalid' as const;
       }
-      await recordLoginSuccess(tx, state.accountId);
+      await recordLoginSuccess(tx, locked.accountId);
       const { token, digest } = newSecretToken();
-      await insertSession(tx, { accountId: state.accountId, tokenDigest: digest });
+      await insertSession(tx, { accountId: locked.accountId, tokenDigest: digest });
       await this.audit.record(tx, {
         action: 'portal.login',
-        actor: { kind: 'customer', id: state.customerId },
-        objectId: state.accountId,
+        actor: { kind: 'customer', id: locked.customerId },
+        objectId: locked.accountId,
       });
       return { token };
     });

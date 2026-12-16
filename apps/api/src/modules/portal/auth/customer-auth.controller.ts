@@ -28,6 +28,7 @@ import { guarded } from '../../../platform/http/request.js';
 import { ApiProblemResponse, RETRY_AFTER_HEADER } from '../../../platform/openapi/dto.js';
 import { Public } from '../../../platform/security/route-access.js';
 import { tenantIdOf } from '../../../platform/tenant/tenant.js';
+import { LoginAbortedError, LoginBusyError } from '../../auth/login.service.js';
 import { CustomerAuthService } from './customer-auth.service.js';
 import {
   clearPortalCookie,
@@ -86,7 +87,21 @@ export class CustomerAuthController {
         throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
       throw error;
     }
-    const outcome = await guarded(this.service.login(tenantId, body.data));
+    const aborted = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) aborted.abort();
+    };
+    res.once('close', onClose);
+    let outcome;
+    try {
+      outcome = await guarded(this.service.login(tenantId, body.data, aborted.signal));
+    } catch (error) {
+      if (error instanceof LoginBusyError || error instanceof LoginAbortedError)
+        throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
+      throw error;
+    } finally {
+      res.off('close', onClose);
+    }
     if (outcome === 'invalid')
       throw new AppException(401, PORTAL_AUTH_ERROR_CODES.PORTAL_LOGIN_FAILED);
     res.cookie(PORTAL_SESSION_COOKIE, outcome.token, {

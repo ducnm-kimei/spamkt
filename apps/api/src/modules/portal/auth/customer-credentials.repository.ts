@@ -16,25 +16,23 @@ export interface LoginState extends Lockout {
   readonly accountId: string;
   readonly customerId: string;
   readonly passwordHash: string;
+  /** The database's now() of the reading transaction: the only clock for lock decisions. */
+  readonly now: Date;
 }
 
-/** The account of a phone blind index with its credential row locked (counters serialise), or
- * undefined (no account, or no credential yet). */
-export async function findLoginState(tx: Tx, phoneBidx: Buffer): Promise<LoginState | undefined> {
-  const { rows } = await tx.execute<{
-    id: string;
-    customer_id: string;
-    password_hash: string;
-    failed_count: number;
-    locked_until: Date | null;
-    lockout_level: number;
-  }>(sql`
-    SELECT a.id, a.customer_id, c.password_hash, c.failed_count, c.locked_until, c.lockout_level
-      FROM customer_accounts AS a
-      JOIN customer_credentials AS c ON (c.tenant_id, c.customer_account_id) = (a.tenant_id, a.id)
-     WHERE a.tenant_id = ${TENANT} AND a.phone_bidx = ${phoneBidx}
-       FOR NO KEY UPDATE OF c`);
-  const row = rows[0];
+type LoginStateRow = {
+  id: string;
+  customer_id: string;
+  password_hash: string;
+  failed_count: number;
+  locked_until: Date | string | null;
+  lockout_level: number;
+  now: Date | string;
+};
+
+const toDate = (value: Date | string): Date => (value instanceof Date ? value : new Date(value));
+
+function toLoginState(row: LoginStateRow | undefined): LoginState | undefined {
   return row === undefined
     ? undefined
     : {
@@ -42,9 +40,35 @@ export async function findLoginState(tx: Tx, phoneBidx: Buffer): Promise<LoginSt
         customerId: row.customer_id,
         passwordHash: row.password_hash,
         failedCount: row.failed_count,
-        lockedUntil: row.locked_until,
+        lockedUntil: row.locked_until === null ? null : toDate(row.locked_until),
         lockoutLevel: row.lockout_level,
+        now: toDate(row.now),
       };
+}
+
+/** The account of a phone blind index with its credential, WITHOUT any row lock (the password is
+ * verified outside the transaction), or undefined (no account, or no credential yet). */
+export async function findLoginState(tx: Tx, phoneBidx: Buffer): Promise<LoginState | undefined> {
+  const { rows } = await tx.execute<LoginStateRow>(sql`
+    SELECT a.id, a.customer_id, c.password_hash, c.failed_count, c.locked_until, c.lockout_level,
+           now() AS now
+      FROM customer_accounts AS a
+      JOIN customer_credentials AS c ON (c.tenant_id, c.customer_account_id) = (a.tenant_id, a.id)
+     WHERE a.tenant_id = ${TENANT} AND a.phone_bidx = ${phoneBidx}`);
+  return toLoginState(rows[0]);
+}
+
+/** The credential row of an account, locked FOR NO KEY UPDATE (failure counters serialise), read
+ * after the password check; undefined when it vanished. */
+export async function lockLoginState(tx: Tx, accountId: string): Promise<LoginState | undefined> {
+  const { rows } = await tx.execute<LoginStateRow>(sql`
+    SELECT a.id, a.customer_id, c.password_hash, c.failed_count, c.locked_until, c.lockout_level,
+           now() AS now
+      FROM customer_accounts AS a
+      JOIN customer_credentials AS c ON (c.tenant_id, c.customer_account_id) = (a.tenant_id, a.id)
+     WHERE a.tenant_id = ${TENANT} AND a.id = ${accountId}::uuid
+       FOR NO KEY UPDATE OF c`);
+  return toLoginState(rows[0]);
 }
 
 /** Stores the counters after a failed attempt (or a lock-expiry clearing). */

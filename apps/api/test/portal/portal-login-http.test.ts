@@ -12,6 +12,13 @@ import {
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
+import {
+  ARGON2_CONCURRENCY,
+  ARGON2_QUEUE_MAX,
+  ARGON2_SLOTS,
+  PLATFORM_ARGON2_CONCURRENCY,
+  PLATFORM_ARGON2_QUEUE_MAX,
+} from '../../src/modules/auth/login.service.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import { setTenantStatus } from '../support/bare-tenant-fixture.js';
@@ -90,8 +97,12 @@ const me = (cookie: string | undefined, host: keyof typeof HOST = 'a', headers =
   call(host, 'GET', '/portal/me', { ...(cookie ? { cookie } : {}), headers });
 const credentialOf = (tenantId: string, accountId: string) =>
   withTenant(tenantId, async (tx) => {
-    const { rows } = await tx.execute<{ failed_count: number; locked_until: Date | null }>(
-      sql`SELECT failed_count, locked_until FROM customer_credentials WHERE customer_account_id = ${accountId}::uuid`,
+    const { rows } = await tx.execute<{
+      failed_count: number;
+      locked_until: Date | null;
+      lockout_level: number;
+    }>(
+      sql`SELECT failed_count, locked_until, lockout_level FROM customer_credentials WHERE customer_account_id = ${accountId}::uuid`,
     );
     return rows[0]!;
   });
@@ -177,6 +188,72 @@ describe('login', () => {
     expect(problem(locked).code).toBe('PORTAL_LOGIN_FAILED');
     expect(cookieOf(locked)).toBeUndefined();
     expect(await auditCount(f.ta, 'portal.login_failed', carol.accountId)).toBe(1);
+  });
+
+  it('counts concurrent wrong attempts on one account without a lost increment', async () => {
+    const threshold = config.auth!.lockout.failureThreshold;
+    const dave = await seedAccount(f.app.get(CryptoService, { strict: false }), f.ta, {
+      phone: '0905556123',
+      password: PASSWORD,
+    });
+    const replies = await Promise.all(
+      Array.from({ length: threshold - 1 }, () => login('a', dave.phone, 'Wrong-password-1')),
+    );
+    for (const reply of replies) expect(reply.status, reply.text).toBe(401);
+    const state = await credentialOf(f.ta, dave.accountId);
+    expect(state.failed_count).toBe(threshold - 1);
+    expect(state.locked_until).toBeNull();
+    expect(await auditCount(f.ta, 'portal.login_failed', dave.accountId)).toBe(0);
+  });
+
+  it('locks once when concurrent wrong attempts pass the threshold; later ones do not count', async () => {
+    const threshold = config.auth!.lockout.failureThreshold;
+    const erin = await seedAccount(f.app.get(CryptoService, { strict: false }), f.ta, {
+      phone: '0906667123',
+      password: PASSWORD,
+    });
+    const replies = await Promise.all(
+      Array.from({ length: threshold + 4 }, () => login('a', erin.phone, 'Wrong-password-1')),
+    );
+    for (const reply of replies) {
+      expect(reply.status, reply.text).toBe(401);
+      expect(problem(reply).code).toBe('PORTAL_LOGIN_FAILED');
+    }
+    const state = await credentialOf(f.ta, erin.accountId);
+    expect(state.locked_until).not.toBeNull();
+    expect(state.failed_count).toBe(0);
+    expect(state.lockout_level).toBe(1);
+    expect(await auditCount(f.ta, 'portal.login_failed', erin.accountId)).toBe(1);
+    expect((await login('a', erin.phone, PASSWORD)).status).toBe(401);
+  });
+
+  it('is a 503 when no argon2 slot is free, counts nothing, and works again after release', async () => {
+    const held: (() => void)[] = [];
+    for (let i = 0; i < ARGON2_CONCURRENCY - PLATFORM_ARGON2_CONCURRENCY; i++)
+      held.push(await ARGON2_SLOTS.acquire());
+    const queued = Array.from({ length: ARGON2_QUEUE_MAX - PLATFORM_ARGON2_QUEUE_MAX }, () =>
+      ARGON2_SLOTS.acquire(),
+    );
+    const before = await credentialOf(f.ta, alice.accountId);
+    try {
+      for (const [phone, password] of [
+        [alice.phone, 'Wrong-password-1'],
+        [alice.phone, PASSWORD],
+        ['abc', PASSWORD],
+      ] as const) {
+        const reply = await login('a', phone, password);
+        expect(reply.status, reply.text).toBe(503);
+        expect(problem(reply).code).toBe('RATE_LIMIT_UNAVAILABLE');
+        expect(cookieOf(reply)).toBeUndefined();
+      }
+    } finally {
+      for (const release of held) release();
+      for (const slot of queued) (await slot)();
+    }
+    const after = await credentialOf(f.ta, alice.accountId);
+    expect(after.failed_count).toBe(before.failed_count);
+    const ok = await login('a', alice.phone, PASSWORD);
+    expect(ok.status, ok.text).toBe(204);
   });
 
   it.each([
