@@ -501,6 +501,22 @@ it('does not enroll a zalo_sync customer from its event or the tick; a zalo cust
   expect(await enrollments(c)).toMatchObject([{ customer: zalo }]);
 });
 
+// S11-05a: portal self-registration emits customer.created with customer_app, never a campaign start.
+it('does not enroll a customer_app customer from its event or the tick', async () => {
+  const c = await campaign();
+  const app = await customer({ source: 'customer_app' });
+  await createCustomerCreatedSubscription().handle({
+    eventId: uuidv7(),
+    tenantId: w.tenant,
+    data: { customerId: app, source: 'customer_app' },
+  });
+  expect(await enrollments(c)).toEqual([]);
+  await deliver(app); // a forged manual event: the DB source still wins
+  await runTick(c);
+  expect(await enrollments(c)).toEqual([]);
+  expect(await recipients(c)).toEqual([]);
+});
+
 it('uses the DB source when an import customer receives a forged manual event', async () => {
   const c = await campaign();
   const id = await customer({ source: 'import' });
