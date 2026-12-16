@@ -1,0 +1,248 @@
+// S19-02c: scoped reads over the customer billing ledger (orders, payments, balance).
+// Runs in the caller's withTenant; RLS applies and every table is tenant-pinned. No customer name
+// or phone is selected: only branch, staff and service names. Lineage rows keep their original
+// customer_id and are read through customerLineage.
+import {
+  type CustomerOrderStatus,
+  type CustomerPaymentKind,
+  type CustomerPaymentMethod,
+  type DebtSummary,
+  debtFromTotals,
+  vndFromText,
+} from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import type { Tx } from '../../../platform/db/index.js';
+import { customerLineage } from '../customer-merge.repository.js';
+import type { CustomerAccess } from '../customer-scope.js';
+import { resolveBillingCustomer } from './customer-billing.repository.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BILLING_CURSOR =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z\|([0-9a-f-]{36})$/i;
+
+export interface BillingListCursor {
+  readonly at: string;
+  readonly id: string;
+}
+export interface BillingListQuery {
+  readonly after?: BillingListCursor | undefined;
+  readonly limit: number;
+}
+
+export function encodeBillingCursor(at: string, id: string): string {
+  return Buffer.from(`${at}|${id}`).toString('base64url');
+}
+
+/** undefined: malformed, not a real calendar instant or not a UUID (the caller answers 400). */
+export function decodeBillingCursor(cursor: string): BillingListCursor | undefined {
+  const m = BILLING_CURSOR.exec(Buffer.from(cursor, 'base64url').toString('utf8'));
+  if (m === null || !UUID.test(m[8]!)) return undefined;
+  const at = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`;
+  const ms = `${at.slice(0, 23)}Z`;
+  const parsed = new Date(ms);
+  // Round trip: 2026-02-31 or year 0000 would otherwise reach PostgreSQL as 22008 (a 500).
+  if (
+    Number.isNaN(parsed.getTime()) ||
+    parsed.toISOString() !== ms ||
+    parsed.getUTCFullYear() < 2000
+  ) {
+    return undefined;
+  }
+  return { at, id: m[8]!.toLowerCase() };
+}
+
+export interface OrderLineItem {
+  readonly id: string;
+  readonly kind: 'service' | 'package';
+  readonly serviceId: string | null;
+  readonly serviceName: string | null;
+  readonly customerPackageId: string | null;
+  readonly unitPriceVnd: number;
+}
+
+export async function listOrders(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+  query: BillingListQuery,
+) {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  const after = query.after
+    ? sql`AND (o.created_at, o.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  const { rows } = await tx.execute<{
+    id: string;
+    branchId: string;
+    branchName: string;
+    status: CustomerOrderStatus;
+    cancelReason: string | null;
+    version: number;
+    createdBy: string;
+    createdByName: string | null;
+    createdAt: string;
+    totalVnd: string;
+  }>(sql`
+    SELECT o.id::text AS "id", o.branch_id::text AS "branchId", b.name AS "branchName",
+           o.status AS "status", o.cancel_reason AS "cancelReason", o.version AS "version",
+           o.created_by::text AS "createdBy", u.full_name AS "createdByName",
+           to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+           coalesce((SELECT sum(i.unit_price_vnd) FROM customer_order_items i
+             WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id), 0)::text
+             AS "totalVnd"
+      FROM customer_orders o
+      JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = o.branch_id
+      LEFT JOIN users u ON u.tenant_id = current_setting('app.tenant_id')::uuid AND u.id = o.created_by
+     WHERE o.tenant_id = current_setting('app.tenant_id')::uuid
+       AND o.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
+       ${after}
+     ORDER BY o.created_at DESC, o.id DESC
+     LIMIT ${query.limit + 1}`);
+  const page = rows.slice(0, query.limit);
+  const linesByOrder = new Map<string, OrderLineItem[]>();
+  for (const row of page) linesByOrder.set(row.id, []);
+  const ids = page.map((row) => row.id);
+  if (ids.length > 0) {
+    const { rows: lines } = await tx.execute<{
+      orderId: string;
+      id: string;
+      kind: 'service' | 'package';
+      serviceId: string | null;
+      serviceName: string | null;
+      customerPackageId: string | null;
+      unitPriceVnd: string;
+    }>(sql`
+      SELECT i.order_id::text AS "orderId", i.id::text AS "id", i.kind AS "kind",
+             i.service_id::text AS "serviceId", s.name AS "serviceName",
+             i.customer_package_id::text AS "customerPackageId",
+             i.unit_price_vnd::text AS "unitPriceVnd"
+        FROM customer_order_items i
+        LEFT JOIN services s
+          ON s.tenant_id = current_setting('app.tenant_id')::uuid AND s.id = i.service_id
+       WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
+         AND i.order_id = ANY (${sql.param(ids)}::uuid[])
+       ORDER BY i.order_id, i.id`);
+    for (const line of lines) {
+      linesByOrder.get(line.orderId)?.push({
+        id: line.id,
+        kind: line.kind,
+        serviceId: line.serviceId,
+        serviceName: line.serviceName,
+        customerPackageId: line.customerPackageId,
+        unitPriceVnd: vndFromText(line.unitPriceVnd),
+      });
+    }
+  }
+  const items = page.map((row) => ({
+    id: row.id,
+    branchId: row.branchId,
+    branchName: row.branchName,
+    status: row.status,
+    cancelReason: row.cancelReason,
+    version: row.version,
+    createdBy: row.createdBy,
+    createdByName: row.createdByName,
+    createdAt: row.createdAt,
+    totalVnd: vndFromText(row.totalVnd),
+    items: linesByOrder.get(row.id)!,
+  }));
+  const last = page[page.length - 1];
+  return {
+    items,
+    nextCursor:
+      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
+}
+
+export async function listPayments(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+  query: BillingListQuery,
+) {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  const after = query.after
+    ? sql`AND (p.created_at, p.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  const { rows } = await tx.execute<{
+    id: string;
+    orderId: string | null;
+    branchId: string;
+    branchName: string;
+    amountVnd: string;
+    method: CustomerPaymentMethod;
+    kind: CustomerPaymentKind;
+    reversesPaymentId: string | null;
+    reason: string | null;
+    actorUserId: string;
+    actorName: string | null;
+    createdAt: string;
+    reversed: boolean;
+  }>(sql`
+    SELECT p.id::text AS "id", p.order_id::text AS "orderId",
+           p.branch_id::text AS "branchId", b.name AS "branchName",
+           p.amount_vnd::text AS "amountVnd", p.method AS "method", p.kind AS "kind",
+           p.reverses_payment_id::text AS "reversesPaymentId", p.reason AS "reason",
+           p.actor_user_id::text AS "actorUserId", u.full_name AS "actorName",
+           to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+           EXISTS (SELECT 1 FROM customer_payments r
+             WHERE r.tenant_id = current_setting('app.tenant_id')::uuid
+               AND r.reverses_payment_id = p.id) AS "reversed"
+      FROM customer_payments p
+      JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = p.branch_id
+      LEFT JOIN users u ON u.tenant_id = current_setting('app.tenant_id')::uuid AND u.id = p.actor_user_id
+     WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+       AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
+       ${after}
+     ORDER BY p.created_at DESC, p.id DESC
+     LIMIT ${query.limit + 1}`);
+  const page = rows.slice(0, query.limit);
+  const items = page.map((row) => ({
+    id: row.id,
+    orderId: row.orderId,
+    branchId: row.branchId,
+    branchName: row.branchName,
+    amountVnd: vndFromText(row.amountVnd),
+    method: row.method,
+    kind: row.kind,
+    reversesPaymentId: row.reversesPaymentId,
+    reason: row.reason,
+    actorUserId: row.actorUserId,
+    actorName: row.actorName,
+    createdAt: row.createdAt,
+    reversed: row.reversed,
+  }));
+  const last = page[page.length - 1];
+  return {
+    items,
+    nextCursor:
+      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
+}
+
+export async function customerBalance(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+): Promise<DebtSummary> {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  const { rows } = await tx.execute<{ orderedVnd: string; collectedVnd: string }>(sql`
+    SELECT
+      coalesce((SELECT sum(i.unit_price_vnd)
+        FROM customer_order_items i
+        JOIN customer_orders o
+          ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id
+        WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
+          AND o.tenant_id = current_setting('app.tenant_id')::uuid
+          AND o.status = 'active'
+          AND o.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
+      ), 0)::text AS "orderedVnd",
+      coalesce((SELECT
+          coalesce(sum(p.amount_vnd) FILTER (WHERE p.kind = 'payment'), 0)
+          - coalesce(sum(p.amount_vnd) FILTER (WHERE p.kind = 'reversal'), 0)
+        FROM customer_payments p
+        WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+          AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
+      ), 0)::text AS "collectedVnd"`);
+  const row = rows[0]!;
+  return debtFromTotals(vndFromText(row.orderedVnd), vndFromText(row.collectedVnd));
+}
