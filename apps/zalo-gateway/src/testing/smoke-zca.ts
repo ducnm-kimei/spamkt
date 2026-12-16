@@ -29,6 +29,9 @@
 //   `UserBasic` as pinned by zca-js 2.2.0 (no globalId unless given), `{ "__code": n }` rejects an
 //   Error with that `code` (not a real provider meaning), `{ "__malformed": true }` resolves `{}`;
 //   no file or no entry rejects `SCRIPTED_LOOKUP_NOT_CONFIGURED`.
+// • `portal-codes.jsonl` (S11-08c, dev/test only): a text send that starts with the portal
+//   verification-code anchor appends `{ msgId, threadId, text }` (mode 0600) so the smoke driver can
+//   read the code and delete the file; no other text is ever written, `sent.jsonl` stays text-free.
 import { EventEmitter } from 'node:events';
 import {
   appendFileSync,
@@ -40,6 +43,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { PORTAL_CODE_ANCHOR } from '@spamkt/shared';
 import { z } from 'zod';
 import type { RawZcaMessage } from '../channel/normalize.js';
 import {
@@ -259,6 +263,16 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
           join(dir, 'sent.jsonl'),
           `${JSON.stringify({ msgId, threadId, ...(image ? { image: true } : {}) })}\n`,
         );
+        if (
+          typeof payload === 'string' &&
+          payload.normalize('NFC').startsWith(PORTAL_CODE_ANCHOR)
+        ) {
+          appendFileSync(
+            join(dir, 'portal-codes.jsonl'),
+            `${JSON.stringify({ msgId, threadId, text: payload })}\n`,
+            { mode: 0o600 },
+          );
+        }
         const echo = image ? { image: true as const } : payload;
         if (n % 2 === 1) {
           listener.echo(msgId, echo, String(threadId)); // echo first (spike rule 3)

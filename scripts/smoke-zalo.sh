@@ -13,7 +13,8 @@
 # Exit codes: 0 passed; 2 refused (project, real gateway running); 3 stack or migrations failed;
 # 4 gateway/worker did not start; 10-19 the driver's failing step (zalo-smoke.ts SMOKE_EXIT):
 # 10 setup, 11 login, 12 connect, 13 qr, 14 connected, 15 inbound, 16 reply, 17 sent,
-# 18 profile, 19 lookup (both smoke mode only); 1 other.
+# 18 profile, 19 lookup (both smoke mode only), 100 account (smoke mode only), 101 a gateway/worker/api
+# log line holds a portal verification code; 1 other.
 # On a failure the last gateway and worker log lines (codes, no secrets or text) are printed.
 # --e2e (make e2e-zalo, S2-22a): steps 1-2 alike, then the driver does only `setup` (SMOKE_MODE=e2e-setup:
 #   fresh tenant, allowlist, a one-time handoff file on the gateway volume) and the Playwright spec
@@ -203,8 +204,16 @@ driver() {
 
 if [ -z "$E2E" ]; then
   log "driver: the real HTTP API through Caddy"
-  driver
-  exit $?
+  rc=0
+  driver || rc=$?
+  [ "$rc" -eq 0 ] || exit "$rc"
+  # S11-08c: no log may hold a portal verification code. Anchored on the message text on purpose
+  # (a bare 6-digit needle would match timestamps).
+  if $COMPOSE --profile zalo logs --no-color zalo-gateway worker api 2>&1 |
+    grep -Eq 'xác minh tài khoản khách hàng của bạn là [0-9]{6}'; then
+    fail 101 "a log holds a portal verification code"
+  fi
+  exit 0
 fi
 
 RUN_ID="$(date +%s)-$$"
