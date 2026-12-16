@@ -1,3 +1,4 @@
+import type { KeyObject } from 'node:crypto';
 import { Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { API_CONFIG, type ApiConfig, redisOptions } from '../../platform/config/config.module.js';
@@ -16,10 +17,11 @@ import { PortalAssetsController } from './portal-assets.controller.js';
 import { PortalAssetsService } from './portal-assets.service.js';
 import { CustomerAuthController } from './auth/customer-auth.controller.js';
 import { CustomerAuthService, PORTAL_PROOF_KEY } from './auth/customer-auth.service.js';
-import {
-  NoopAuthStartDispatcher,
-  PORTAL_AUTH_START_DISPATCHER,
-} from './auth/auth-start-dispatcher.js';
+import { PORTAL_AUTH_START_DISPATCHER } from './auth/auth-start-dispatcher.js';
+import { RemoteCodeDispatcher } from './auth/remote-code-dispatcher.js';
+import { CryptoService } from '../../platform/crypto/crypto.service.js';
+import { ChannelModule } from '../channel/channel.module.js';
+import { PhoneLookupClient } from '../channel/phone-lookup.client.js';
 import { customerProofKey } from './auth/customer-proof-crypto.js';
 import { CustomerSessionGuard } from './auth/customer-session.guard.js';
 import { PortalAuthLimiter } from './auth/portal-auth-limiter.js';
@@ -27,7 +29,7 @@ import { PortalAuthLimiter } from './auth/portal-auth-limiter.js';
 const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
 
 @Module({
-  imports: [AuditModule, RbacModule, CryptoModule],
+  imports: [AuditModule, RbacModule, CryptoModule, ChannelModule],
   controllers: [
     PortalSettingsController,
     PortalAssetsController,
@@ -42,7 +44,16 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PasswordService,
     CustomerAuthService,
     CustomerSessionGuard,
-    { provide: PORTAL_AUTH_START_DISPATCHER, useClass: NoopAuthStartDispatcher },
+    {
+      provide: PORTAL_AUTH_START_DISPATCHER,
+      inject: [CryptoService, PORTAL_PROOF_KEY, PhoneLookupClient, PORTAL_PUBLIC_REDIS],
+      useFactory: (
+        crypto: CryptoService,
+        key: KeyObject,
+        lookup: PhoneLookupClient,
+        redis: Redis,
+      ) => new RemoteCodeDispatcher({ crypto, key, lookup, redis }),
+    },
     {
       provide: PORTAL_PROOF_KEY,
       inject: [API_CONFIG],

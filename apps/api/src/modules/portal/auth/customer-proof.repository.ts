@@ -92,6 +92,51 @@ export async function issueCode(
   return id;
 }
 
+/**
+ * True while a `remote` code of (phone, purpose) is live and its resend window is still closed: the
+ * dispatcher then sends nothing (one code per 60 seconds, whatever the caller does).
+ */
+export async function remoteResendBlocked(
+  tx: Tx,
+  phoneBidx: Buffer,
+  purpose: Purpose,
+): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_verification_codes
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${phoneBidx} AND purpose = ${purpose}
+       AND source = 'remote' AND consumed_at IS NULL AND invalidated_at IS NULL
+       AND expires_at > now() AND resend_after > now()
+     LIMIT 1`);
+  return rows.length > 0;
+}
+
+/** Serialises the issuers of one (tenant, purpose, phone) until the end of the transaction. */
+export async function lockCodeIdentity(
+  tx: Tx,
+  tenantId: string,
+  phoneBidx: Buffer,
+  purpose: Purpose,
+): Promise<void> {
+  const key = `portal_code:${tenantId}:${purpose}:${phoneBidx.toString('hex')}`;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+}
+
+/** Invalidates one live code; true when this call did it. */
+export async function invalidateCodeById(tx: Tx, codeId: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`UPDATE customer_verification_codes
+       SET invalidated_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND id = ${codeId}::uuid
+       AND consumed_at IS NULL AND invalidated_at IS NULL
+     RETURNING id`);
+  return rows.length === 1;
+}
+
+/** The customer account of the phone in this tenant, if any. */
+export async function findAccountIdByPhone(tx: Tx, phoneBidx: Buffer): Promise<string | undefined> {
+  const { rows } = await tx.execute<{ id: string }>(sql`SELECT id FROM customer_accounts
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${phoneBidx}`);
+  return rows[0]?.id;
+}
+
 export interface VerifyCodeInput {
   readonly tenantId: string;
   readonly phoneBidx: Buffer;
