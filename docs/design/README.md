@@ -32,3 +32,26 @@ Xóa `node_modules/` và `dist/` sau khi xem (không commit). Cách bấm thử,
 - Màn nào có trong demo thì task phải ghi trang demo tương ứng (ví dụ `docs/design/demo/src/pages/Chat.tsx`) và PR đính ảnh chụp 1280 px và 390 px cạnh demo (`docs/plan/workflow/definition-of-done.md`).
 - Token màu: `docs/design/demo/src/index.css` (khối `@theme` và hai khối tối). Sản phẩm giữ token ở `apps/web/app/globals.css`, không chép mã hex.
 - Khi demo khác user story / wireframe về **nghiệp vụ** (trạng thái, quyền, dữ liệu), nghiệp vụ theo story và bất biến; demo chỉ quyết định **cách trình bày**.
+
+## S18: đối chiếu màn mới bằng ảnh
+
+| Màn | Route ui-shots | Trong demo? |
+| --- | --- | --- |
+| Đặt lịch công khai, giờ cụ thể | `dat-lich-gio-chinh-xac` | Không |
+| Form lịch hẹn của nhân viên, giờ cụ thể | `lich-hen-form-gio-chinh-xac` | Không |
+| Chọn tay khách trong segment | `campaign-segment-chon-tay` | Không |
+| Cài đặt đặt lịch (accordion, kỹ năng, giờ cụ thể và đặt trùng) | `cai-dat-dat-lich`, `cai-dat-dat-lich-ky-nang`, `cai-dat-dat-lich-nang-cao` | Không |
+| Trang chủ | `tong-quan` | Có (`#/`) |
+| Lịch làm việc, lịch hẹn theo tuần (gồm agenda mobile) | `lich-lam-viec-ngay`, `lich-lam-viec-tuan`, `lich-lam-viec-nguoi`, `lich-hen-tuan` | Có; agenda mobile không có trong demo |
+
+Chụp ảnh đối chiếu với lệnh:
+
+```sh
+make ui-shots ARGS="--routes <ids> --require-auth"
+```
+
+Cần stack dev đã dựng và có dữ liệu: `make up`, `make migrate`, `SEED_ALLOW=dev make seed`. Mặc định chụp 1280 px và 390 px, cả chế độ sáng và tối; thêm `--widths 768` khi chụp lịch.
+
+- Ảnh chụp để trong `.ui-shots/`, không commit vào git.
+- PR ghi bảng route × chiều rộng × chế độ màu kèm đường dẫn ảnh cục bộ; `gh` không đính được ảnh nên cách này lệch DoD §7, chủ dự án tự xem hoặc đính ảnh sau.
+- Không chụp được bằng ui-shots: hộp thoại xác nhận đặt trùng (kiểm bằng e2e `s4-overlap`).

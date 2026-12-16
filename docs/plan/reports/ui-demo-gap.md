@@ -228,3 +228,15 @@ Ghi ở `docs/plan/open-questions.md`: **Q-29** trang Tổng quan (phạm vi KPI
 - `docs/plan/sprint-plan.md`: quy tắc chuẩn hình ảnh S3–S7 và bảng trang demo → sprint.
 - `docs/plan/workflow/definition-of-done.md` §7: PR giao diện đính ảnh 1280 px và 390 px so với demo, hoặc ghi lý do lệch.
 - `docs/plan/wireframes/`: thêm `app-shell.md`; cập nhật `inbox.md`, `customer-profile.md`, `channel-accounts.md`, `staff.md`, `role-editor.md`, `login.md`, `admin-tenants.md`, `admin-channel-health.md` (dòng "Chuẩn hình ảnh" + khung theo demo).
+
+## 12. S18: màn hoặc hành vi không có trong demo
+
+| Màn/hành vi | Lý do | Quyết định đang áp dụng |
+| --- | --- | --- |
+| Giờ bắt đầu cụ thể (khách và nhân viên) | yêu cầu chủ dự án 15/12/2026 | Q-85 mặc định (a), chưa xác nhận |
+| Cho phép nhân viên đặt trùng, hộp thoại lý do | như trên | Q-84 mặc định (b): công khai luôn chống trùng; chưa xác nhận |
+| Thêm/loại khách chọn tay trong segment | như trên | Q-86 mặc định (a), chưa xác nhận |
+| Cài đặt đặt lịch dạng accordion, ô "Ai làm dịch vụ nào" 2 cột | như trên | chỉ trình bày |
+| Agenda lịch trên mobile | như trên | chỉ trình bày |
+
+Đây không phải mục (C): mục (C) là thứ demo có nhưng sản phẩm không áp dụng.
