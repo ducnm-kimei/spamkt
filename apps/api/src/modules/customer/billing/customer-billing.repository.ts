@@ -240,6 +240,8 @@ export type ReversePaymentResult =
   | {
       ok: true;
       reversalId: string;
+      customerId: string;
+      branchId: string;
       amountVnd: number;
       method: shared.CustomerPaymentMethod;
       orderId: string | null;
@@ -271,6 +273,8 @@ export async function reversePayment(
     amount: string;
     method: shared.CustomerPaymentMethod;
     orderId: string | null;
+    customerId: string;
+    branchId: string;
   }>(
     tx,
     sql`INSERT INTO customer_payments
@@ -281,13 +285,16 @@ export async function reversePayment(
         ${access.customer.userId}::uuid
       FROM customer_payments o WHERE o.id = ${input.paymentId} AND o.kind = 'payment'
       ON CONFLICT (tenant_id, reverses_payment_id) WHERE reverses_payment_id IS NOT NULL DO NOTHING
-      RETURNING amount_vnd::text AS amount, method, order_id AS "orderId"`,
+      RETURNING amount_vnd::text AS amount, method, order_id AS "orderId",
+        customer_id AS "customerId", branch_id AS "branchId"`,
   );
   if (inserted.length === 0) return { ok: false, code: 'PAYMENT_ALREADY_REVERSED' };
   const row = inserted[0]!;
   return {
     ok: true,
     reversalId,
+    customerId: row.customerId,
+    branchId: row.branchId,
     amountVnd: shared.vndFromText(row.amount),
     method: row.method,
     orderId: row.orderId,

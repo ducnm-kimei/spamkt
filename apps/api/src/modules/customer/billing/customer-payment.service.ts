@@ -1,0 +1,118 @@
+// S19-04a: record and reverse customer payments over the S19-02 repositories. One withTenant per
+// call, permissions (403) before body validation (400); scoped repo refusals map to 422/409;
+// audit in the same transaction with ids, method and VND amount only (never a reason); every
+// returned reason is masked (stored raw). Nothing logged.
+import { Inject, Injectable } from '@nestjs/common';
+import * as shared from '@spamkt/shared';
+import { withTenant } from '../../../platform/db/index.js';
+import { AppException } from '../../../platform/errors/problem.filter.js';
+import { type AuditContext } from '../../audit/audit-entry.js';
+import { AuditWriter } from '../../audit/audit-writer.js';
+import { permissionsOf } from '../customer.service.js';
+import {
+  billingWriteAccessOf,
+  recordPayment,
+  reversePayment,
+} from './customer-billing.repository.js';
+import { readPayment } from './customer-billing-read.repository.js';
+
+type Actor = { tenantId: string; userId: string };
+const ORDER_CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
+const PAYMENT_CODES = shared.CUSTOMER_PAYMENT_ERROR_CODES;
+const badRequest = () => new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
+const withContext = (context?: AuditContext) => (context === undefined ? {} : { context });
+
+function orderRefusal(
+  code: 'BRANCH_UNAVAILABLE' | 'ORDER_CUSTOMER_MISMATCH' | 'ORDER_NOT_EDITABLE',
+): AppException {
+  if (code === 'BRANCH_UNAVAILABLE') return new AppException(422, ORDER_CODES.BRANCH_UNAVAILABLE);
+  if (code === 'ORDER_CUSTOMER_MISMATCH')
+    return new AppException(422, ORDER_CODES.ORDER_CUSTOMER_MISMATCH);
+  return new AppException(409, ORDER_CODES.ORDER_NOT_EDITABLE);
+}
+
+function present(payment: shared.CustomerPayment): shared.CustomerPayment {
+  return {
+    ...payment,
+    reason: payment.reason === null ? null : shared.maskPhonesInText(payment.reason),
+  };
+}
+
+@Injectable()
+export class CustomerPaymentService {
+  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+
+  async record(
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerPayment> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
+      const parsed = shared.recordCustomerPaymentBodySchema.safeParse(rawBody ?? {});
+      if (!parsed.success) throw badRequest();
+      const { branchId, amountVnd, method } = parsed.data;
+      const orderId = parsed.data.orderId ?? null;
+      const result = await recordPayment(tx, access, {
+        customerId,
+        branchId,
+        amountVnd,
+        method,
+        orderId,
+      });
+      if (!result.ok) throw orderRefusal(result.code);
+      await this.audit.record(tx, {
+        action: 'customer.payment_recorded',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: result.paymentId,
+        after: {
+          customerId: result.customerId,
+          branchId,
+          orderId,
+          amountVnd,
+          method,
+        },
+        ...withContext(context),
+      });
+      return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.paymentId)));
+    });
+  }
+
+  async reverse(
+    actor: Actor,
+    customerId: string,
+    paymentId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerPayment> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
+      const parsed = shared.reverseCustomerPaymentBodySchema.safeParse(rawBody ?? {});
+      if (!parsed.success) throw badRequest();
+      const result = await reversePayment(tx, access, {
+        customerId,
+        paymentId,
+        reason: parsed.data.reason,
+      });
+      if (!result.ok) throw new AppException(409, PAYMENT_CODES[result.code]);
+      await this.audit.record(tx, {
+        action: 'customer.payment_reversed',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: result.reversalId,
+        after: {
+          customerId: result.customerId,
+          branchId: result.branchId,
+          orderId: result.orderId,
+          amountVnd: result.amountVnd,
+          method: result.method,
+          reversesPaymentId: paymentId.toLowerCase(),
+        },
+        ...withContext(context),
+      });
+      return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.reversalId)));
+    });
+  }
+}

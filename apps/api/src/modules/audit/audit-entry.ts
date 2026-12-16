@@ -21,6 +21,7 @@ import {
   CONSENT_TEXT_VERSION_PATTERN,
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_ORDER_STATUSES,
+  CUSTOMER_PAYMENT_METHODS,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   INVENTORY_SETTINGS_FIELDS,
@@ -595,6 +596,22 @@ export const AUDIT_ACTIONS = Object.freeze({
     customerId: uuid,
     itemCount: count,
     totalVnd: z.int().min(0),
+  }),
+  // S19-04a: customer payments; ids, method and VND amount only, never a reason or phone.
+  'customer.payment_recorded': define('customer_payment', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    orderId: uuid.nullable(),
+    amountVnd: z.int().min(1),
+    method: z.enum(CUSTOMER_PAYMENT_METHODS),
+  }),
+  'customer.payment_reversed': define('customer_payment', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid,
+    orderId: uuid.nullable(),
+    amountVnd: z.int().min(1),
+    method: z.enum(CUSTOMER_PAYMENT_METHODS),
+    reversesPaymentId: uuid,
   }),
   // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.
