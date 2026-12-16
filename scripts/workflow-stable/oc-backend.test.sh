@@ -96,6 +96,9 @@ oc_close "$s4"; kill "$stray" 2>/dev/null
 FAKE_VERSION=2.5.1 FAKE_SLEEP=60 oc_start "long-v2"; s5=$SHORT; sleep 1.1
 cp "$DIR/oc/$s5.pid" "$P/"
 check "cook2_oc_live finds an OpenCode 2.x session by its title and worktree" '[ "$(cook2_oc_live "$T" S9)" = "$(cat "$DIR/oc/$s5.pid")" ]'
+ln -s "$T" "$T/link"
+check "cook2_oc_live resolves a symlinked worktree path to the same live 2.x session" '[ "$(cook2_oc_live "$T/link" S9)" = "$(cat "$DIR/oc/$s5.pid")" ]'
+rm -f "$T/link"
 cook2_oc_stop "$T" S9 >/dev/null; sleep 1
 rm -f "$P/$s5.pid"
 check "cook2_oc_stop ends the OpenCode 2.x session's group" '[ "$(oc_field "$s5" status)" = idle ]'

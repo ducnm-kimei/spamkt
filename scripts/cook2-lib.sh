@@ -42,19 +42,24 @@ cook2_control_wt() { # shared runner/status lookup; optional $2 explicitly start
 }
 # Full OpenCode sessions of a runner (.cook2/<target>/runner/oc/<short>.pid, each `opencode run` leads its own process group):
 # not Claude sessions, so `claude stop` never reaches them, and a runner killed in its poll sleep never runs its own cleanup.
+cook_realpath() { # $1 path -> physical path if it is an existing directory, else $1 unchanged
+  local d
+  if [ -d "$1" ] && d=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P); then printf '%s\n' "$d"; else printf '%s\n' "$1"; fi
+}
 cook2_oc_live() { # $1 worktree, $2 target -> pids of its OpenCode sessions still running
-  local f p cmd
+  local f p cmd wt cwd
+  wt=$(cook_realpath "$1")
   for f in "$1/.cook2/$2/runner/oc/"*.pid; do
     [ -f "$f" ] || continue
     p=$(head -1 "$f" 2>/dev/null); [[ "$p" =~ ^[0-9]+$ ]] || continue
     kill -0 "$p" 2>/dev/null || continue
     # Pid files are never removed and pids are reused: only this target's own session that still leads its process group.
-    # 1.x: `opencode run ... --dir <worktree> --title cook2-<target>`. 2.x has no --dir: same title and cwd = worktree.
+    # 1.x: `opencode run ... --dir <worktree> --title cook2-<target>`. 2.x has no --dir: same title and cwd = worktree (both sides compared as physical paths: lsof reports /private/var, callers pass /var).
     [ "$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')" = "$p" ] || continue
     cmd=$(ps -ww -o command= -p "$p" 2>/dev/null) || continue
     case "$cmd" in
       *"--dir $1 --title cook2-$2 "*) echo "$p" ;;
-      *" run "*"--title cook2-$2 "*) [ "$(cook_proc_cwd "$p")" = "$1" ] && echo "$p" ;;
+      *" run "*"--title cook2-$2 "*) cwd=$(cook_proc_cwd "$p"); [ -n "$cwd" ] && [ "$(cook_realpath "$cwd")" = "$wt" ] && echo "$p" ;;
     esac
   done
 }
