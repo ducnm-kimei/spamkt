@@ -24,11 +24,11 @@ BEGIN
  FOR r IN SELECT attname,atttypid,attnotnull,pg_get_expr(adbin,adrelid) AS def FROM pg_attribute
   LEFT JOIN pg_attrdef ON adrelid=attrelid AND adnum=attnum
   WHERE attrelid='public.customer_sessions'::regclass AND attnum>0 AND NOT attisdropped LOOP
-  IF r.atttypid<>CASE WHEN r.attname IN ('id','tenant_id','customer_account_id') THEN 'uuid'::regtype
+  IF r.atttypid<>(CASE WHEN r.attname IN ('id','tenant_id','customer_account_id') THEN 'uuid'::regtype
    WHEN r.attname='token_digest' THEN 'bytea'::regtype WHEN r.attname='revoke_reason' THEN 'text'::regtype
-   ELSE 'timestamptz'::regtype END OR
+   ELSE 'timestamptz'::regtype END) OR
    r.attnotnull<>(r.attname<>ALL(ARRAY['last_seen_at','revoked_at','revoke_reason'])) OR
-   r.def IS DISTINCT FROM CASE WHEN r.attname IN ('created_at','updated_at') THEN 'now()' END THEN
+   r.def IS DISTINCT FROM (CASE WHEN r.attname IN ('created_at','updated_at') THEN 'now()' END) THEN
    RAISE EXCEPTION 'column shape differs: %',r.attname; END IF;
  END LOOP;
  SELECT string_agg(pg_get_userbyid(x.grantee)||':'||x.privilege_type||CASE WHEN x.is_grantable THEN '+' ELSE '' END,',')
