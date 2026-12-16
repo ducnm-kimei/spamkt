@@ -1,6 +1,7 @@
 // S19-05a: revenue report contracts. Cash-basis revenue (payments minus reversals) by collecting
 // branch and original collector over Vietnam calendar days; numbers and staff/branch names only.
 import { z } from 'zod';
+import type { Scope } from './rbac.ts';
 
 export const REVENUE_REPORT_DEFAULT_DAYS = 7;
 export const REVENUE_REPORT_MAX_DAYS = 92;
@@ -45,6 +46,43 @@ export const revenueReportSchema = z.strictObject({
     .max(REVENUE_REPORT_MAX_ROWS),
 });
 export type RevenueReport = z.infer<typeof revenueReportSchema>;
+
+/** GET /reports/customer-debt query, without `branchIds` (parseBranchFilter checks that key). */
+export const customerDebtReportQuerySchema = z.strictObject({
+  cursor: z.string().min(1).max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+});
+export type CustomerDebtReportQuery = z.infer<typeof customerDebtReportQuerySchema>;
+
+export const customerDebtReportSchema = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        customerId: z.uuid(),
+        name: z.string().nullable(),
+        debtVnd: z.int().min(1),
+      }),
+    )
+    .max(50),
+  nextCursor: z.string().nullable(),
+  count: z.int().min(0),
+  totalDebtVnd: z.int().min(0),
+});
+export type CustomerDebtReport = z.infer<typeof customerDebtReportSchema>;
+
+/**
+ * The branch filter for the customer debt report, passed as customer.view's UI branch filter:
+ * no report grant means nobody ([]), `all` keeps the UI filter, and a branch report is intersected
+ * with the UI filter. An empty list means nobody here and is never turned into undefined.
+ */
+export function debtReportBranchFilter(
+  report: Pick<Scope, 'all' | 'branchIds'> | undefined,
+  ui: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (report === undefined) return [];
+  if (report.all) return ui;
+  return ui === undefined ? report.branchIds : ui.filter((id) => report.branchIds.includes(id));
+}
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 

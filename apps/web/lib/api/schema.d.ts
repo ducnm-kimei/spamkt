@@ -3794,6 +3794,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/reports/customer-debt': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Customers with a positive current balance, largest debt first.
+     * @description Current debt: active orders minus net payments, no date range. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.
+     */
+    get: operations['getCustomerDebtReport'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/reports/response-times': {
     parameters: {
       query?: never;
@@ -5996,6 +6016,19 @@ export interface components {
       lastMessageAt: string;
       /** @enum {string} */
       status: 'new' | 'open' | 'waiting' | 'done';
+    };
+    CustomerDebtItemDto: {
+      /** Format: uuid */
+      customerId: string;
+      debtVnd: number;
+      /** @description Masked name; null when unnamed; never a phone number. */
+      name: string | null;
+    };
+    CustomerDebtReportDto: {
+      count: number;
+      items: components['schemas']['CustomerDebtItemDto'][];
+      nextCursor: string | null;
+      totalDebtVnd: number;
     };
     CustomerDetailDto: {
       /** @description Phones in the text masked without customer.phone.full. */
@@ -31800,6 +31833,80 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  getCustomerDebtReport: {
+    parameters: {
+      query?: {
+        /** @description Comma-separated branch ids (or repeated); only narrows the scope. */
+        branchIds?: string;
+        /** @description Page size (default 30). */
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerDebtReportDto'];
+        };
+      };
+      /** @description Unknown key, malformed cursor or limit (BAD_REQUEST), or malformed branchIds (INVALID_BRANCH_FILTER). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Not signed in (AUTH_UNAUTHENTICATED). Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing report.view or customer.view (PERMISSION_DENIED). The user lacks the functional permission report.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };

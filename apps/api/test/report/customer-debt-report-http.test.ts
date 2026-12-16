@@ -1,0 +1,454 @@
+// S19-05b; invariants 1, 2, 7: real HTTP, scopes, RLS, masked names and totals of the customer
+// debt report.
+import { customerDebtReportSchema, maskPhonesInText } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as schema from '../../src/db/schema/index.js';
+import { customerBalance } from '../../src/modules/customer/billing/customer-billing-read.repository.js';
+import type { CustomerAccess } from '../../src/modules/customer/customer-scope.js';
+import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
+import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
+import { closeDatabase, type Tx, withTenant } from '../../src/platform/db/index.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+import {
+  bindHost,
+  call,
+  codeOf,
+  signedIn,
+  startServer,
+  type Server,
+} from '../support/session-http.js';
+
+let server: Server;
+beforeAll(async () => {
+  server = await startServer();
+});
+afterAll(async () => {
+  await server?.app.close();
+  await closeDatabase();
+});
+
+/** A bookable service at `branchIds` (appointments_service_fk needs branch_services). */
+async function serviceAt(tx: Tx, tenantId: string, branchIds: readonly string[]) {
+  const id = uuidv7();
+  await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+    VALUES (${id}, ${tenantId}, ${`Treatment ${id}`}, 30, 0)`);
+  await tx
+    .insert(schema.branchServices)
+    .values(branchIds.map((branchId) => ({ tenantId, branchId, serviceId: id })));
+  return id;
+}
+
+/** A cancelled appointment makes the customer a member of the branch. */
+const appointmentAt = (
+  tx: Tx,
+  t: { tenantId: string; service: string; createdBy: string },
+  customerId: string,
+  branchId: string,
+) =>
+  tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+      starts_at, ends_at, blocked_until, status, source, created_by)
+    VALUES (${uuidv7()}, ${t.tenantId}, ${customerId}, ${branchId}, ${t.service},
+      now() + interval '1 day', now() + interval '1 day 30 minutes',
+      now() + interval '1 day 30 minutes', 'cancelled', 'staff', ${t.createdBy})`);
+
+async function ownerOrder(
+  w: { tenantId: string; serviceId: string; ownerId: string },
+  input: {
+    customerId: string;
+    branchId: string;
+    price?: number;
+    status?: 'active' | 'cancelled';
+    cancelReason?: string;
+  },
+): Promise<string> {
+  const id = uuidv7();
+  const createdAt = new Date().toISOString();
+  const status = input.status ?? 'active';
+  const reason = status === 'cancelled' ? (input.cancelReason ?? 'Cancel') : null;
+  await asOwnerTenant(w.tenantId, async (client) => {
+    await client.query(
+      `INSERT INTO customer_orders
+        (id, tenant_id, customer_id, branch_id, status, cancel_reason, version, created_by,
+         created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $9::timestamptz)`,
+      [
+        id,
+        w.tenantId,
+        input.customerId,
+        input.branchId,
+        status,
+        reason,
+        status === 'cancelled' ? 2 : 1,
+        w.ownerId,
+        createdAt,
+      ],
+    );
+    await client.query(
+      `INSERT INTO customer_order_items
+        (id, tenant_id, order_id, kind, service_id, unit_price_vnd, created_at)
+       VALUES ($1, $2, $3, 'service', $4, $5, $6::timestamptz)`,
+      [uuidv7(), w.tenantId, id, w.serviceId, input.price ?? 100_000, createdAt],
+    );
+  });
+  return id;
+}
+
+async function ownerPayment(
+  tenantId: string,
+  input: { customerId: string; branchId: string; amountVnd: number; actorUserId: string },
+): Promise<string> {
+  const id = uuidv7();
+  await asOwnerTenant(tenantId, (client) =>
+    client.query(
+      `INSERT INTO customer_payments
+        (id, tenant_id, customer_id, order_id, branch_id, amount_vnd, method, kind,
+         reverses_payment_id, reason, actor_user_id, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'payment', $8, $9, $10, now())`,
+      [
+        id,
+        tenantId,
+        input.customerId,
+        null,
+        input.branchId,
+        input.amountVnd,
+        'cash',
+        null,
+        null,
+        input.actorUserId,
+      ],
+    ),
+  );
+  return id;
+}
+
+async function fixture() {
+  const tenantId = await createTestTenant(`Customer debt ${uuidv7()}`);
+  const host = `customer-debt-${uuidv7()}.spa.localhost`;
+  bindHost(host, tenantId);
+  const signed = await Promise.all(
+    ['Owner', 'Manager', 'Sale', 'ReportOnly', 'NoReports'].map((name) => signedIn(tenantId, name)),
+  );
+  const owner = signed[0]!;
+  const manager = signed[1]!;
+  const sale = signed[2]!;
+  const reportOnly = signed[3]!;
+  const noReports = signed[4]!;
+  const [a, b] = [uuidv7(), uuidv7()];
+  const ids = {
+    cA: uuidv7(),
+    cB: uuidv7(),
+    cAB: uuidv7(),
+    lan: uuidv7(),
+    noName: uuidv7(),
+    displayOnly: uuidv7(),
+    cancelledOnly: uuidv7(),
+    overpaid: uuidv7(),
+    kept: uuidv7(),
+    merged: uuidv7(),
+    eq1: uuidv7(),
+    eq2: uuidv7(),
+  };
+  let serviceId = '';
+  await withTenant(tenantId, async (tx) => {
+    const roles = await seedSystemRoles(tx, tenantId);
+    await tx.execute(sql`INSERT INTO branches(id,tenant_id,name)
+      VALUES (${a},${tenantId},'Branch A'),(${b},${tenantId},'Branch B')`);
+    const reportOnlyRole = uuidv7();
+    const noReportsRole = uuidv7();
+    await tx.execute(sql`INSERT INTO roles(id,tenant_id,name) VALUES
+      (${reportOnlyRole},${tenantId},'Report only'),(${noReportsRole},${tenantId},'No reports')`);
+    await tx.execute(sql`INSERT INTO role_permissions(tenant_id,role_id,permission_key,scope)
+      VALUES (${tenantId},${reportOnlyRole},'report.view','all'),
+             (${tenantId},${noReportsRole},'customer.view','all')`);
+    for (const [who, role, branch] of [
+      [owner, roles.owner, null],
+      [manager, roles.manager, a],
+      [sale, roles.sale, a],
+      [reportOnly, reportOnlyRole, null],
+      [noReports, noReportsRole, null],
+    ] as const) {
+      await tx.execute(sql`INSERT INTO user_branch_roles(id,tenant_id,user_id,role_id,branch_id)
+        VALUES (${uuidv7()},${tenantId},${who.userId},${role},${branch})`);
+    }
+    serviceId = await serviceAt(tx, tenantId, [a, b]);
+    const source = 'manual' as const;
+    await tx.insert(schema.customers).values([
+      { id: ids.cA, tenantId, source, fullName: 'Customer A' },
+      { id: ids.cB, tenantId, source, fullName: 'Customer B' },
+      { id: ids.cAB, tenantId, source, fullName: 'Customer AB' },
+      { id: ids.lan, tenantId, source, fullName: 'Lan 0901234567' },
+      { id: ids.noName, tenantId, source, fullName: null, displayName: null },
+      {
+        id: ids.displayOnly,
+        tenantId,
+        source,
+        fullName: null,
+        displayName: 'Display Only',
+      },
+      { id: ids.cancelledOnly, tenantId, source, fullName: 'Cancelled Only' },
+      { id: ids.overpaid, tenantId, source, fullName: 'Overpaid' },
+      { id: ids.kept, tenantId, source, fullName: 'Kept' },
+      { id: ids.merged, tenantId, source, fullName: 'Merged' },
+      { id: ids.eq1, tenantId, source, fullName: 'Equal One' },
+      { id: ids.eq2, tenantId, source, fullName: 'Equal Two' },
+    ]);
+    const at = { tenantId, service: serviceId, createdBy: owner.userId };
+    await appointmentAt(tx, at, ids.cA, a);
+    await appointmentAt(tx, at, ids.cB, b);
+    await appointmentAt(tx, at, ids.cAB, a);
+    await appointmentAt(tx, at, ids.cAB, b);
+    await appointmentAt(tx, at, ids.lan, a);
+    await appointmentAt(tx, at, ids.noName, a);
+    await appointmentAt(tx, at, ids.displayOnly, a);
+    await appointmentAt(tx, at, ids.cancelledOnly, a);
+    await appointmentAt(tx, at, ids.overpaid, a);
+    await appointmentAt(tx, at, ids.kept, a);
+    await appointmentAt(tx, at, ids.eq1, a);
+    await appointmentAt(tx, at, ids.eq2, a);
+    await tx.execute(sql`UPDATE customers SET merged_into_id = ${ids.kept}, merged_at = now(),
+      version = version + 1 WHERE id = ${ids.merged}`);
+  });
+  const order = (
+    customerId: string,
+    branchId: string,
+    price = 100_000,
+    status: 'active' | 'cancelled' = 'active',
+  ) =>
+    ownerOrder(
+      { tenantId, serviceId, ownerId: owner.userId },
+      { customerId, branchId, price, status },
+    );
+  const payment = (customerId: string, branchId: string, amountVnd: number) =>
+    ownerPayment(tenantId, { customerId, branchId, amountVnd, actorUserId: owner.userId });
+  const get = (token = owner.token, query = '') =>
+    call(
+      server,
+      'GET',
+      host,
+      query === '' ? '/reports/customer-debt' : `/reports/customer-debt?${query}`,
+      token,
+    );
+  const parsed = async (token = owner.token, query = '') => {
+    const reply = await get(token, query);
+    expect(reply.status, reply.text).toBe(200);
+    return customerDebtReportSchema.parse(JSON.parse(reply.text));
+  };
+  const ownerAccess: CustomerAccess = {
+    userId: owner.userId,
+    view: verifiedScope({ all: true, branchIds: [], assigned: false, own: false }),
+    phone: undefined,
+  };
+  return {
+    tenantId,
+    host,
+    a,
+    b,
+    ...ids,
+    owner,
+    manager,
+    sale,
+    reportOnly,
+    noReports,
+    ownerAccess,
+    get,
+    parsed,
+    order,
+    payment,
+  };
+}
+
+describe('GET /reports/customer-debt', () => {
+  it('owner sees 200 no-store, debt DESC with count/total matching customerBalance', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 100_000);
+    await f.order(f.cAB, f.a, 70_000);
+    await f.payment(f.cAB, f.a, 20_000);
+    await f.order(f.cB, f.b, 40_000);
+    const reply = await f.get(f.owner.token);
+    expect(reply.status, reply.text).toBe(200);
+    expect(reply.headers['cache-control']).toBe('no-store');
+    const report = customerDebtReportSchema.parse(JSON.parse(reply.text));
+    expect(report).toEqual({
+      items: [
+        { customerId: f.cA, name: 'Customer A', debtVnd: 100_000 },
+        { customerId: f.cAB, name: 'Customer AB', debtVnd: 50_000 },
+        { customerId: f.cB, name: 'Customer B', debtVnd: 40_000 },
+      ],
+      nextCursor: null,
+      count: 3,
+      totalDebtVnd: 190_000,
+    });
+    for (const item of report.items) {
+      const balance = await withTenant(f.tenantId, (tx) =>
+        customerBalance(tx, f.ownerAccess, item.customerId),
+      );
+      expect(item.debtVnd).toBe(balance.debtVnd);
+    }
+  });
+
+  it('manager of branch A sees only A members; branchIds=B is empty', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 100_000);
+    await f.order(f.cAB, f.a, 60_000);
+    await f.order(f.cB, f.b, 40_000);
+    expect(await f.parsed(f.manager.token)).toEqual({
+      items: [
+        { customerId: f.cA, name: 'Customer A', debtVnd: 100_000 },
+        { customerId: f.cAB, name: 'Customer AB', debtVnd: 60_000 },
+      ],
+      nextCursor: null,
+      count: 2,
+      totalDebtVnd: 160_000,
+    });
+    expect(await f.parsed(f.manager.token, `branchIds=${f.b}`)).toEqual({
+      items: [],
+      nextCursor: null,
+      count: 0,
+      totalDebtVnd: 0,
+    });
+  });
+
+  it('lists a customer in A and B once for owner and under either branch filter', async () => {
+    const f = await fixture();
+    await f.order(f.cAB, f.a, 75_000);
+    for (const query of ['', `branchIds=${f.a}`, `branchIds=${f.b}`]) {
+      expect(await f.parsed(f.owner.token, query), query).toEqual({
+        items: [{ customerId: f.cAB, name: 'Customer AB', debtVnd: 75_000 }],
+        nextCursor: null,
+        count: 1,
+        totalDebtVnd: 75_000,
+      });
+    }
+  });
+
+  it('sale with own report scope gets 200 with an empty list', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 50_000);
+    expect(await f.parsed(f.sale.token)).toEqual({
+      items: [],
+      nextCursor: null,
+      count: 0,
+      totalDebtVnd: 0,
+    });
+  });
+
+  it('returns 403 without report.view, without customer.view, or after revocation', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 50_000);
+    expect(codeOf(await f.get(f.noReports.token))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await f.get(f.reportOnly.token))).toBe('403 PERMISSION_DENIED');
+    expect((await f.get(f.manager.token)).status).toBe(200);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`DELETE FROM role_permissions WHERE permission_key='report.view'
+        AND role_id IN (SELECT role_id FROM user_branch_roles WHERE user_id=${f.manager.userId})`),
+    );
+    expect(codeOf(await f.get(f.manager.token))).toBe('403 PERMISSION_DENIED');
+  });
+
+  it('keeps tenants apart: foreign branch filter is empty and numbers do not change', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 100_000);
+    const before = await f.parsed(f.owner.token);
+    expect(before.totalDebtVnd).toBe(100_000);
+    const g = await fixture();
+    await g.order(g.cB, g.b, 90_000);
+    expect(await f.parsed(f.owner.token)).toEqual(before);
+    expect(await g.parsed(g.owner.token)).toEqual({
+      items: [{ customerId: g.cB, name: 'Customer B', debtVnd: 90_000 }],
+      nextCursor: null,
+      count: 1,
+      totalDebtVnd: 90_000,
+    });
+    expect(await g.parsed(g.owner.token, `branchIds=${f.a}`)).toEqual({
+      items: [],
+      nextCursor: null,
+      count: 0,
+      totalDebtVnd: 0,
+    });
+  });
+
+  it('returns an empty report when the tenant has no ledger', async () => {
+    const f = await fixture();
+    expect(await f.parsed(f.owner.token)).toEqual({
+      items: [],
+      nextCursor: null,
+      count: 0,
+      totalDebtVnd: 0,
+    });
+  });
+
+  it('omits a cancelled order only and an overpaid customer', async () => {
+    const f = await fixture();
+    await f.order(f.cA, f.a, 10_000);
+    await f.order(f.cancelledOnly, f.a, 100_000, 'cancelled');
+    await f.order(f.overpaid, f.a, 100_000);
+    await f.payment(f.overpaid, f.a, 250_000);
+    expect(await f.parsed(f.owner.token)).toEqual({
+      items: [{ customerId: f.cA, name: 'Customer A', debtVnd: 10_000 }],
+      nextCursor: null,
+      count: 1,
+      totalDebtVnd: 10_000,
+    });
+  });
+
+  it('groups a merged customer under the kept id in one row', async () => {
+    const f = await fixture();
+    await f.order(f.merged, f.a, 120_000);
+    await f.payment(f.kept, f.a, 20_000);
+    expect(await f.parsed(f.owner.token)).toEqual({
+      items: [{ customerId: f.kept, name: 'Kept', debtVnd: 100_000 }],
+      nextCursor: null,
+      count: 1,
+      totalDebtVnd: 100_000,
+    });
+  });
+
+  it('pages two equal debts by customer id ASC with the same count and total', async () => {
+    const f = await fixture();
+    await f.order(f.eq1, f.a, 50_000);
+    await f.order(f.eq2, f.a, 50_000);
+    const expected = [f.eq1, f.eq2].sort();
+    const first = await f.parsed(f.owner.token, 'limit=1');
+    expect(first.count).toBe(2);
+    expect(first.totalDebtVnd).toBe(100_000);
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0]!.customerId).toBe(expected[0]);
+    expect(first.nextCursor).toEqual(expect.any(String));
+    const second = await f.parsed(
+      f.owner.token,
+      `limit=1&cursor=${encodeURIComponent(first.nextCursor!)}`,
+    );
+    expect(second.count).toBe(2);
+    expect(second.totalDebtVnd).toBe(100_000);
+    expect(second.items).toHaveLength(1);
+    expect(second.items[0]!.customerId).toBe(expected[1]);
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it('refuses malformed cursor, limit and extra date keys with 400', async () => {
+    const f = await fixture();
+    for (const query of ['cursor=abc', 'limit=0', 'limit=51', 'from=2026-01-01']) {
+      expect(codeOf(await f.get(f.owner.token, query)), query).toBe('400 BAD_REQUEST');
+    }
+  });
+
+  it('masks phones in names, shows a null name, and falls back to displayName', async () => {
+    const f = await fixture();
+    await f.order(f.lan, f.a, 30_000);
+    await f.order(f.noName, f.a, 20_000);
+    await f.order(f.displayOnly, f.a, 15_000);
+    const reply = await f.get(f.owner.token);
+    expect(reply.status, reply.text).toBe(200);
+    expect(reply.text).not.toContain('0901234567');
+    const report = customerDebtReportSchema.parse(JSON.parse(reply.text));
+    const byId = new Map(report.items.map((item) => [item.customerId, item] as const));
+    expect(byId.get(f.lan)?.name).toBe(maskPhonesInText('Lan 0901234567'));
+    expect(byId.get(f.noName)?.name).toBeNull();
+    expect(byId.get(f.displayOnly)?.name).toBe('Display Only');
+    expect(report.count).toBe(3);
+    expect(report.totalDebtVnd).toBe(65_000);
+  });
+});
