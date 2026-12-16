@@ -222,3 +222,44 @@ export const zaloLookupRequestSchema = z.strictObject({
   notAfter: z.int().positive(),
 });
 export type ZaloLookupRequest = z.infer<typeof zaloLookupRequestSchema>;
+
+// Portal verification codes (S11-04): the core asks the gateway to send the fixed code message to one
+// customer's Zalo. The code and the uid never reach Redis in the clear: `sealed` is an envelope
+// (binding `zaloVerifyBinding(requestId)`) whose payload is `zaloVerifyPayloadSchema`. The reply is a
+// SendResult whose `externalMessageId` is the code id.
+export const ZALO_VERIFY_COMMAND_PREFIX = 'zalo:verify:cmd:';
+export const zaloVerifyCommandKey = (channelAccountId: string): string =>
+  ZALO_VERIFY_COMMAND_PREFIX + accountId(channelAccountId);
+export function parseZaloVerifyCommandKey(key: string): string | null {
+  if (!key.startsWith(ZALO_VERIFY_COMMAND_PREFIX)) return null;
+  const id = key.slice(ZALO_VERIFY_COMMAND_PREFIX.length);
+  return id === id.toLowerCase() && accountIdSchema.safeParse(id).success ? id : null;
+}
+export const zaloVerifyClaimKey = (channelAccountId: string, requestId: string): string =>
+  `zalo:verify:claim:${accountId(channelAccountId)}:${accountId(requestId)}`;
+export const zaloVerifyReplyKey = (channelAccountId: string, requestId: string): string =>
+  `zalo:verify:reply:${accountId(channelAccountId)}:${accountId(requestId)}`;
+export const ZALO_VERIFY_COMMAND_TTL_S = 60;
+export const ZALO_VERIFY_SEALED_MAX_CHARS = 1_024;
+export const zaloVerifyBinding = (requestId: string): string => {
+  const id = z.uuid().safeParse(requestId);
+  if (!id.success) throw new TypeError('invalid verification request id');
+  return `customer_verification_codes.delivery:${id.data.toLowerCase()}`;
+};
+export const zaloVerifyRequestSchema = z.strictObject({
+  version: z.literal(1),
+  requestId: z.uuid(),
+  tenantId: z.uuid(),
+  channelAccountId: z.uuid(),
+  notAfter: z.int().positive(),
+  sealed: z
+    .string()
+    .max(ZALO_VERIFY_SEALED_MAX_CHARS)
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/),
+});
+export type ZaloVerifyRequest = z.infer<typeof zaloVerifyRequestSchema>;
+export const zaloVerifyPayloadSchema = z.strictObject({
+  code: z.string().regex(/^\d{6}$/),
+  uid: externalIdSchema,
+});
+export type ZaloVerifyPayload = z.infer<typeof zaloVerifyPayloadSchema>;

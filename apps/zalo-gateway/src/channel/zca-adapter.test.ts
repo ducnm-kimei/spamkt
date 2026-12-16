@@ -2,7 +2,12 @@
 // no real Zalo (invariant 10). Checks transport wiring; the normalizer has its own tests.
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { type SendCommand, type SessionStatus, zaloSendMediaKey } from '@spamkt/shared';
+import {
+  renderPortalCodeMessage,
+  type SendCommand,
+  type SessionStatus,
+  zaloSendMediaKey,
+} from '@spamkt/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventStreamWriter, type StreamClient } from '../stream.js';
 import { CONTACTS_RESULT_MS } from '../supervisor/supervisor.js';
@@ -469,6 +474,29 @@ describe('zca adapter sends', () => {
         origin: 'staff',
         externalMessageId: SEND_1,
       }),
+    ]);
+  });
+
+  it.each([
+    ['before', true],
+    ['after', false],
+  ])('writes no portal code when the echo arrives %s the result', async (_name, early) => {
+    const TPL = renderPortalCodeMessage('123456');
+    const s = setup();
+    await s.connect();
+    s.api.sendMessage.mockImplementationOnce(async () => {
+      if (early) {
+        s.listener.emit('message', message('9001', 'webchat', TPL, true));
+        await flush();
+      }
+      return { message: { msgId: 9001 } };
+    });
+    await s.channel.send({ ...command(), content: { type: 'text', text: TPL } });
+    if (!early) s.listener.emit('message', message('9001', 'webchat', TPL, true));
+    await flush();
+    expect(JSON.stringify(s.redis.entries)).not.toContain('123456');
+    expect(s.redis.events).toEqual([
+      expect.objectContaining({ externalEventId: '9001', origin: 'staff' }),
     ]);
   });
 

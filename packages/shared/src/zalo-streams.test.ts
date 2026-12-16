@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BINDING } from './crypto/envelope.ts';
 import {
   zaloCoreAttemptsKey,
   ZALO_CORE_DEAD_LETTER_STREAM,
@@ -27,6 +28,15 @@ import {
   zaloProfileReplyKey,
   zaloProfileRequestSchema,
   zaloProfileReplySchema,
+  ZALO_VERIFY_COMMAND_PREFIX,
+  ZALO_VERIFY_COMMAND_TTL_S,
+  parseZaloVerifyCommandKey,
+  zaloVerifyBinding,
+  zaloVerifyClaimKey,
+  zaloVerifyCommandKey,
+  zaloVerifyPayloadSchema,
+  zaloVerifyReplyKey,
+  zaloVerifyRequestSchema,
 } from './zalo-streams.ts';
 
 const id = '0199a000-0000-7000-8000-0000000000a1';
@@ -243,5 +253,82 @@ describe('send command contract', () => {
       { version: 1, attempt: 0, notAfter: 1_793_000_000_000 },
     ])
       expect(zaloSendRequestSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('portal verification transport (S11-04a)', () => {
+  const request = {
+    version: 1,
+    requestId: '0199a000-0000-7000-8000-0000000000b1',
+    tenantId: '0199a000-0000-7000-8000-000000000001',
+    channelAccountId: id,
+    notAfter: 1_760_000_000_000,
+    sealed: 'QUJD',
+  };
+
+  it('normalizes ids in keys and round trips the command key', () => {
+    expect(zaloVerifyCommandKey(id.toUpperCase())).toBe(`${ZALO_VERIFY_COMMAND_PREFIX}${id}`);
+    expect(parseZaloVerifyCommandKey(zaloVerifyCommandKey(id))).toBe(id);
+    expect(zaloVerifyClaimKey(id.toUpperCase(), request.requestId.toUpperCase())).toBe(
+      `zalo:verify:claim:${id}:${request.requestId}`,
+    );
+    expect(zaloVerifyReplyKey(id.toUpperCase(), request.requestId.toUpperCase())).toBe(
+      `zalo:verify:reply:${id}:${request.requestId}`,
+    );
+  });
+
+  it('parse rejects uppercase, garbage and the send prefix', () => {
+    expect(
+      parseZaloVerifyCommandKey(`${ZALO_VERIFY_COMMAND_PREFIX}${id.toUpperCase()}`),
+    ).toBeNull();
+    expect(parseZaloVerifyCommandKey(`${ZALO_VERIFY_COMMAND_PREFIX}garbage`)).toBeNull();
+    expect(parseZaloVerifyCommandKey(zaloSendCommandKey(id))).toBeNull();
+    expect(parseZaloVerifyCommandKey('')).toBeNull();
+  });
+
+  it('builders throw TypeError on a non-uuid', () => {
+    expect(() => zaloVerifyCommandKey('nope')).toThrow(TypeError);
+    expect(() => zaloVerifyClaimKey('nope', request.requestId)).toThrow(TypeError);
+    expect(() => zaloVerifyClaimKey(id, 'nope')).toThrow(TypeError);
+    expect(() => zaloVerifyReplyKey(id, 'nope')).toThrow(TypeError);
+    expect(() => zaloVerifyBinding('nope')).toThrow(TypeError);
+  });
+
+  it('binds the envelope to the lowercased request id', () => {
+    const binding = zaloVerifyBinding(request.requestId.toUpperCase());
+    expect(binding).toBe(`customer_verification_codes.delivery:${request.requestId}`);
+    expect(BINDING.test(binding)).toBe(true);
+  });
+
+  it('request schema accepts the contract and rejects drift', () => {
+    expect(zaloVerifyRequestSchema.safeParse(request).success).toBe(true);
+    expect(zaloVerifyRequestSchema.safeParse({ ...request, code: '123456' }).success).toBe(false);
+    const noSealed: Record<string, unknown> = { ...request };
+    delete noSealed.sealed;
+    expect(zaloVerifyRequestSchema.safeParse(noSealed).success).toBe(false);
+    expect(
+      zaloVerifyRequestSchema.safeParse({ ...request, sealed: 'A'.repeat(1_025) }).success,
+    ).toBe(false);
+    expect(
+      zaloVerifyRequestSchema.safeParse({ ...request, sealed: 'A'.repeat(1_024) }).success,
+    ).toBe(true);
+    expect(zaloVerifyRequestSchema.safeParse({ ...request, sealed: 'not base64!' }).success).toBe(
+      false,
+    );
+    expect(zaloVerifyRequestSchema.safeParse({ ...request, notAfter: 0 }).success).toBe(false);
+  });
+
+  it('payload schema takes exactly a 6-digit code and a uid', () => {
+    expect(
+      zaloVerifyPayloadSchema.safeParse({ code: '123456', uid: '1000000000000000001' }).success,
+    ).toBe(true);
+    expect(
+      zaloVerifyPayloadSchema.safeParse({ code: '12345', uid: '1000000000000000001' }).success,
+    ).toBe(false);
+    expect(
+      zaloVerifyPayloadSchema.safeParse({ code: '123456', uid: '1000000000000000001', x: 1 })
+        .success,
+    ).toBe(false);
+    expect(ZALO_VERIFY_COMMAND_TTL_S).toBe(60);
   });
 });
