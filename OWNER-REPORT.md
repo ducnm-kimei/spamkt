@@ -153,3 +153,27 @@
   - Phase c (PR #2022, review tenant + security Opus, merged `--auto R3` reviewed `ff2f8be`): `/auth/start` trả 202 trung tính (dispatcher không await), `/auth/verify` đổi code lấy ticket một lần, lỗi 400 đồng nhất. Review bắt lỗi rò thời gian verify do nhánh không có mã không ghi WAL; đã sửa bằng `pg_logical_emit_message` (WAL thật, không cần migration/quyền mới). **Cần bạn quyết (không chặn, tự chọn theo auto):** hạn mức `start` tenant 300/giờ vẫn bị trừ khi IP/SĐT từ chối (rủi ro DoS) → đã chọn giữ nguyên để tránh oracle thời gian; ghi follow-up #2025 (cùng các mục nhỏ: dispatcher void/async, `resend_after`, test oracle song song, oracle thời gian login từ #2013).
   - Phase d (PR #2026, review tenant + security Opus, merged `--auto R3` reviewed `cd065291`): `/auth/reset` + thu hồi phiên khi gộp khách và quét cutoff tenant. Review bắt 2 lỗi nghiêm trọng liên tiếp (hash argon2 ngoài `ARGON2_SLOTS`; bộ đếm `reset.tenant` bị ticket rác tiêu), đã sửa: hash dưới slot, kiểm ticket trước khi tính hạn mức tenant/argon2. **Cần bạn quyết (không chặn):** race nhiều request cùng một ticket hợp lệ có thể tiêu 60 lượt/giờ của tenant — chưa khai thác được vì dispatcher còn Noop; đã chọn giữ nguyên, ghi follow-up #2029 (xử lý cùng S11-04, kèm đối chiếu `phone_bidx` khi phát vé).
   - Cổng task S11-03 đỏ lần 1 do 4 test (audit-entry thiếu actor/after cho action `portal.*`; portal-reset so `password_changed_at` dạng chuỗi; portal-start-verify thiếu bật portal tenant B và nhiễu WAL do chạy song song). Sửa test-only qua PR #2032 (merged `--auto R3`, review tenant + security sạch, follow-up #2033), chạy lại cổng task **xanh trên `50ae142`** (`task-gate.json` ok) → S11-03 đã `done` qua PR #2037.
+
+## S21 (wfcoc-jev, 17/12/2026) — tổng kết lượt chạy, CẦN BẠN XÁC NHẬN 2 việc
+
+| Task | PR phase | Vòng sửa | Model viết code / review | Ghi chú |
+| --- | --- | --- | --- | --- |
+| S21-01 | #2035, #2038 | 0 | deepseek-v4.1-flash (575k + 680k token) / sonnet R0 | tài liệu |
+| S21-02 | #2051, #2055 | 1 | sonnet medium / sonnet; tenant-reviewer + security-reviewer opus | sửa upload logo; cổng đỏ vì test không liên quan → S21-10 |
+| S21-03 | #2060 | 1 | deepseek-v4.1-flash (3,14M + 0,96M token) / sonnet R1 | cổng đỏ oc-backend → S21-08 |
+| S21-04 | #2053 | 2 | sonnet medium (3 lượt) / sonnet, vòng 3 CHẤP NHẬN + security opus | cổng đỏ cook-medium → S21-09 |
+| S21-05 | #2093, #2096, #2101 | 1 (ở 05b, 2 lỗi tenant nghiêm trọng) | sonnet high / tenant + security opus | Q-87 theo mặc định an toàn (a); follow-up #2102 |
+| S21-06 | #2136 | 1 | sonnet medium / sonnet | xanh trên `f5027e9` |
+| S21-08 | #2070 | 0 | sonnet high (vì `scripts/` chỉ đọc với writer OpenCode) / R3 + security sạch | sửa oc-backend |
+| S21-09 | #2081 | 0 | sonnet / sonnet R3 | sửa cook-medium; `mark-done.sh` lỗi `timeout` macOS |
+| S21-10 | #2087 | 0 | sonnet (Jev) / R1 | 1 file +1/−5 |
+| S21-11 | #2111 | 0 | deepseek-v4.1-flash (6,9M token brainstorm+plan; lần đầu bị kill bởi timeout shell) / sonnet + security opus sạch | follow-up #2114 |
+| S21-12 | #2125 | 1 | sonnet / sonnet R3 | follow-up #2129 |
+
+- 15 PR phase đã merge ở 11 task; 7 vòng sửa (6 theo `state.json` + 1 ở S21-05b theo metrics); chi phí writer Claude cộng ≈ $6,0 (chưa cộng chi phí brainstorm/plan/review và token OpenCode).
+- Quota: **không quan sát thấy** hết hạn mức, chờ reset hay chuyển nhà cung cấp tự động trong log S21 (không `is_error`, không dòng WAIT).
+- Lỗi workflow gặp: harness macOS (`timeout`, `mktemp`, `cut`, `date -Is`, tempdir `/var` so `/private/var`) làm cổng task đỏ 3 lần ở S21-02/04/05 → mở S21-08, S21-09, S21-10, S21-11, S21-12 và đã sửa; OpenCode bubblewrap làm `scripts/` chỉ đọc nên S21-08 dùng writer Claude; `compose.tunnel.yaml` thiếu trong worktree; `S21-leader.log` có 1 dòng `make: *** [workflow-stable-bg] Error 1` ở một lần khởi động.
+- **CẦN BẠN XÁC NHẬN:** Upload logo (S21-02, PR #2051, #2055 chỉ sửa lỗi web + tài liệu storage): chưa có xác nhận; cần thử trong trình duyệt thật với object storage production.
+- **CẦN BẠN XÁC NHẬN:** Q-87 (màu thương hiệu một giá trị chung hay theo cơ sở) còn `Mở` trong `docs/plan/open-questions.md`; S21-05 đã làm theo mặc định an toàn (a) (một giá trị chung trong `tenants.settings`, không migration). Lane không tự trả lời Q-87.
+- Ảnh đối chiếu 1280/390 sáng/tối: lệnh và danh sách route ở `docs/design/README.md` mục S21; kết quả lần chụp ghi ở mô tả PR S21-07a (ảnh nằm ở `.ui-shots/`, không vào git).
+- `scripts/workflow-stable/sprint-gate.sh S21` do luồng chính chạy sau khi task đóng; lane này không chạy.
