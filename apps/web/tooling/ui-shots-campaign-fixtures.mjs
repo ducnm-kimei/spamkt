@@ -9,6 +9,7 @@ export const CAMPAIGN_FIXTURE_PATTERNS = [
   '**/api/tenant/campaign',
   '**/api/channel-accounts/health**',
   '**/api/customer-tags',
+  '**/api/customers/lookup',
 ];
 
 const CREATED_AT = '2026-11-02T01:00:00.000Z';
@@ -114,9 +115,20 @@ const segments = [
     branchId: null,
     filter: { tagIdsAny: [id('c502')], sale: { kind: 'has_sale' } },
   },
+  {
+    id: id('c203'),
+    name: 'Khách mẫu chọn tay',
+    branchId: id('d101'),
+    filterVersion: 2,
+    filter: {
+      stages: ['dormant'],
+      includeCustomerIds: [id('c701'), id('c702')],
+      excludeCustomerIds: [id('c703')],
+    },
+  },
 ].map((item) => ({
-  ...item,
   filterVersion: 1,
+  ...item,
   status: 'active',
   version: 1,
   createdAt: CREATED_AT,
@@ -249,6 +261,35 @@ const preview = {
   })),
 };
 
+/** @param {unknown} value @returns {Record<string, unknown> | undefined} */
+const asRecord = (value) =>
+  value !== null && typeof value === 'object'
+    ? /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (value))
+    : undefined;
+
+/** @param {unknown} body */
+function previewFor(body) {
+  const payload = asRecord(body);
+  let filter = asRecord(payload?.filter);
+  if (!filter && payload && typeof payload.segmentId === 'string') {
+    const segmentId = payload.segmentId;
+    filter = asRecord(segments.find((item) => item.id === segmentId)?.filter);
+  }
+  const includedAdded = Array.isArray(filter?.includeCustomerIds)
+    ? filter.includeCustomerIds.length
+    : 0;
+  const excludedRemoved = Array.isArray(filter?.excludeCustomerIds)
+    ? filter.excludeCustomerIds.length
+    : 0;
+  return {
+    ...preview,
+    includedAdded,
+    excludedRemoved,
+    remaining: preview.total + includedAdded - excludedRemoved,
+    afterExclusions: preview.afterExclusions + includedAdded - excludedRemoved,
+  };
+}
+
 // Branch ids/names copied from seed.ts DEMO_FIXTURE; no dependency on the seed or API.
 const accounts = [1, 2].map((n) => ({
   id: id(`c30${n}`),
@@ -272,12 +313,30 @@ const tags = ['A', 'B'].map((letter, index) => ({
   updatedAt: AS_OF,
 }));
 
-/** @param {string} path @param {string} method */
-export function campaignFixture(path, method) {
+/** @param {string} path @param {string} method @param {unknown} [body] */
+export function campaignFixture(path, method, body) {
   const url = new URL(path, 'http://ui-shots.local');
   const pathname = url.pathname;
   if (pathname === '/api/segments/preview' && method === 'POST') {
-    return { status: 200, body: preview };
+    return { status: 200, body: previewFor(body) };
+  }
+  if (pathname === '/api/customers/lookup' && method === 'POST') {
+    /** @type {Array<[string, string, string]>} */
+    const rows = [
+      ['c701', 'A', '09xx xxx 001'],
+      ['c702', 'B', '09xx xxx 002'],
+      ['c703', 'C', '09xx xxx 003'],
+    ];
+    return {
+      status: 200,
+      body: {
+        items: rows.map(([suffix, letter, phone]) => ({
+          id: id(suffix),
+          name: `Khách mẫu ${letter}`,
+          phone,
+        })),
+      },
+    };
   }
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   const notFound = { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };

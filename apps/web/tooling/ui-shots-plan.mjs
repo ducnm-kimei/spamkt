@@ -5,6 +5,7 @@ import {
   INBOX_FIXTURE_CONVERSATION_ID,
 } from './ui-shots-fixtures.mjs';
 import {
+  APPOINTMENT_CONFIRMED_FIXTURE_ID,
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
@@ -225,6 +226,18 @@ export const routes = Object.freeze(
       note: 'dữ liệu giả; ngày cố định; form tạo lịch, trống',
     },
     {
+      id: 'lich-hen-form-gio-chinh-xac',
+      productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${APPOINTMENT_CONFIRMED_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'appointments',
+      steps: [
+        { side: 'product', role: 'button', name: '^Sửa lịch' },
+        { side: 'product', selector: 'input[type="time"]', maxWidth: 1100 },
+      ],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
       id: 'lich-hen-xuat-vat-tu',
       productPath: `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${CONSUMPTION_FIXTURE_APPOINTMENT_ID}`,
       demoHash: null,
@@ -362,6 +375,15 @@ export const routes = Object.freeze(
     {
       id: 'campaign-segment',
       productPath: `/campaign/segment?sua=${SEGMENT_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'campaign',
+      steps: [{ side: 'product', role: 'button', name: '^Xem số khách' }],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'campaign-segment-chon-tay',
+      productPath: '/campaign/segment?sua=0199f000-0000-7000-8000-00000000c203',
       demoHash: null,
       auth: 'tenant',
       fixture: 'campaign',
@@ -584,6 +606,24 @@ export const routes = Object.freeze(
       auth: 'tenant',
       fixture: 'settings',
       steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'cai-dat-dat-lich-ky-nang',
+      productPath: '/cai-dat/dat-lich#booking-setup-skills',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'cai-dat-dat-lich-nang-cao',
+      productPath: '/cai-dat/dat-lich',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [{ side: 'product', selector: 'summary:has-text("Nâng cao: tin nhắn tự động")' }],
       note: 'không có trong demo; dữ liệu giả',
     },
     {

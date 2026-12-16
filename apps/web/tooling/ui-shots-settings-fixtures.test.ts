@@ -805,22 +805,26 @@ describe('ui-shots settings fixture', () => {
     },
   );
 
-  it('returns tenant booking settings with four templates', () => {
+  it('returns tenant booking settings with six templates and reminder fields', () => {
     const result = settingsFixture('/api/tenant/booking', 'GET');
     expect(result?.status).toBe(200);
     expect(result?.body).toMatchObject({
       publicEnabled: true,
       consentTextVersion: 'v1',
+      overlapPolicy: 'block',
+      reminders: { reminder_24h: true, reminder_2h: true },
       messageTemplates: {
         confirmed: expect.objectContaining({ isDefault: true }),
         proposed: expect.objectContaining({ isDefault: true }),
         received: expect.objectContaining({ isDefault: true }),
         rejected: expect.objectContaining({ isDefault: false }),
+        reminder_24h: expect.objectContaining({ isDefault: true }),
+        reminder_2h: expect.objectContaining({ isDefault: true }),
       },
     });
     expect(
       Object.keys((result?.body as { messageTemplates: object }).messageTemplates),
-    ).toHaveLength(4);
+    ).toHaveLength(6);
   });
 
   it('echoes branch ids while keeping branch settings otherwise identical', () => {
