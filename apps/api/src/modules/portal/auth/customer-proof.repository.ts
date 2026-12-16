@@ -137,10 +137,11 @@ const NO_CODE_ID = '00000000-0000-0000-0000-000000000000';
 /**
  * The write shape of a refused verify that has no candidate row (unknown phone, no phone index
  * yet, nothing live). A wrong code on a live code assigns a transaction id and updates a row, so
- * its COMMIT waits for the WAL flush; a read-only transaction would commit measurably faster and
- * tell an attacker that no live code exists (an account oracle once reset codes go only to known
- * accounts). So the no-candidate path assigns the xid too and runs the same UPDATE aimed at the
- * nil id, which matches no row of any tenant (tenant filter and RLS kept): no counter is written.
+ * its COMMIT waits for the WAL flush. Postgres waits only when the transaction has an xid AND wrote
+ * WAL; an UPDATE matching 0 rows writes none, so it would commit measurably faster and tell an
+ * attacker that no live code exists. So this path assigns the xid, runs the same UPDATE aimed at
+ * the nil id (matches no row; tenant filter and RLS kept, no counter written) and emits a
+ * transactional WAL message with a constant prefix and no data, forcing the flush wait.
  */
 export async function refuseWithoutCandidates(tx: Tx): Promise<void> {
   await assignTransactionId(tx);
@@ -149,6 +150,7 @@ export async function refuseWithoutCandidates(tx: Tx): Promise<void> {
      WHERE tenant_id = ${TENANT} AND id = ${NO_CODE_ID}::uuid
        AND consumed_at IS NULL AND invalidated_at IS NULL
      RETURNING id, source, invalidated_at`);
+  await tx.execute(sql`SELECT pg_logical_emit_message(true, 'portal_verify', '')`);
 }
 
 /**

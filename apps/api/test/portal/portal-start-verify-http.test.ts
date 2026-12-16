@@ -37,12 +37,12 @@ import { config } from '../support/session-http.js';
 import { seedAccount, type SeededAccount } from './portal-account.fixture.js';
 import { portalWorld } from './portal.fixture.js';
 
-// Pass-through spy on withTenant: after the wrapped work succeeded, and still inside the same real
-// transaction (before COMMIT), it records whether Postgres assigned the transaction an id
-// (`txid_current_if_assigned()` never assigns one itself). A transaction with an xid writes a
-// commit record and waits for the WAL flush on COMMIT, one without is a read-only commit, so the
-// two differ measurably in time (an oracle for "a live code exists").
-type TxRecord = { tenantId: string; xidAssigned?: boolean };
+// Pass-through spy on withTenant: around the wrapped work, inside the same real transaction
+// (before COMMIT), it records whether Postgres assigned an xid and whether the work WROTE WAL
+// (`pg_current_wal_insert_lsn()` advanced). COMMIT waits for the WAL flush only when the
+// transaction has an xid AND wrote WAL; an xid alone (e.g. an UPDATE matching 0 rows) still commits
+// asynchronously, so the two shapes differ measurably in time (an oracle for "a live code exists").
+type TxRecord = { tenantId: string; xidAssigned?: boolean; walWritten?: boolean };
 const txSpy = vi.hoisted(() => ({ txs: [] as TxRecord[] }));
 vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
   const actual = await importOriginal<{ withTenant: typeof withTenant }>();
@@ -55,7 +55,12 @@ vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
       const record: TxRecord = { tenantId };
       txSpy.txs.push(record);
       return actual.withTenant(tenantId, async (tx: Tx) => {
+        const lsn = async () =>
+          (await tx.execute<{ lsn: string }>(q`SELECT pg_current_wal_insert_lsn()::text AS lsn`))
+            .rows[0]!.lsn;
+        const before = await lsn();
         const result = await fn(tx);
+        record.walWritten = (await lsn()) !== before;
         const { rows } = await tx.execute<{ xid: string | null }>(
           q`SELECT txid_current_if_assigned()::text AS xid`,
         );
@@ -361,12 +366,17 @@ describe('auth/verify', () => {
       const reply = await verify('a', phone, '000000', purpose);
       expect(reply.status, reply.text).toBe(400);
       expect(problem(reply).code).toBe('PORTAL_PROOF_INVALID');
-      return txSpy.txs.filter((t) => t.tenantId === f.ta).map((t) => t.xidAssigned);
+      return txSpy.txs
+        .filter((t) => t.tenantId === f.ta)
+        .map((t) => ({ xid: t.xidAssigned, wal: t.walWritten }));
     };
     const wrong = await shapeOf(livePhone); // live code, wrong code: counter UPDATE
     const never = await shapeOf(freshPhone()); // nothing issued
     const otherPurpose = await shapeOf(livePhone, 'reset'); // phone known, no live code of the purpose
-    expect(wrong.at(-1)).toBe(true);
+    expect(wrong.at(-1)).toEqual({ xid: true, wal: true });
+    for (const shape of [wrong, never, otherPurpose]) {
+      expect(shape.at(-1)).toEqual({ xid: true, wal: true }); // the verify transaction itself
+    }
     expect(never).toEqual(wrong);
     expect(otherPurpose).toEqual(wrong);
     // The sentinel write is not a failure counter: only the wrong attempt on the live code counted.
