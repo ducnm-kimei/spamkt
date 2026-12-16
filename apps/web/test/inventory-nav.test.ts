@@ -116,6 +116,7 @@ describe('inventory navigation', () => {
     expect(visibleTabs(nav.SETTINGS_TABS, me({})).map((tab) => tab.key)).toEqual([
       'notifications',
       'appearance',
+      'install',
     ]);
   });
 });

@@ -43,7 +43,8 @@ function Frame({ me, current, children, tenantName }: FrameProps & { tenantName?
         | 'tabs.campaign'
         | 'tabs.customerApp'
         | 'tabs.notifications'
-        | 'tabs.appearance',
+        | 'tabs.appearance'
+        | 'tabs.install',
     ),
   }));
   return (

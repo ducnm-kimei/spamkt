@@ -257,6 +257,7 @@ describe('settings tabs', () => {
         'customerApp',
         'notifications',
         'appearance',
+        'install',
       ],
     ],
     [
@@ -269,11 +270,12 @@ describe('settings tabs', () => {
         'customerApp',
         'notifications',
         'appearance',
+        'install',
       ],
     ],
-    ['sale', ['notifications', 'appearance']],
-    ['technician', ['notifications', 'appearance']],
-    ['doctor', ['notifications', 'appearance']],
+    ['sale', ['notifications', 'appearance', 'install']],
+    ['technician', ['notifications', 'appearance', 'install']],
+    ['doctor', ['notifications', 'appearance', 'install']],
   ] as const)('shows the permitted tabs for %s', (role, keys) => {
     expect(visibleTabs(SETTINGS_TABS, fromRole(role)).map((tab) => tab.key)).toEqual(keys);
   });
@@ -333,6 +335,7 @@ describe('settings tabs', () => {
     expect(visibleTabs(SETTINGS_TABS, { permissions: {} }).map((tab) => tab.key)).toEqual([
       'notifications',
       'appearance',
+      'install',
     ]);
   });
   // S3-19f: every staff member has the notifications tab, before appearance, with no permission.
@@ -351,6 +354,7 @@ describe('settings tabs', () => {
     ['/cai-dat/dat-lich', ['booking']],
     ['/cai-dat/tin-mau', ['quickReplies']],
     ['/cai-dat/du-lieu-khach', ['customerData']],
+    ['/cai-dat/ung-dung', ['install']],
   ] as const)('matches route boundaries for %s', (pathname, keys) => {
     expect(SETTINGS_TABS.filter((tab) => tabMatches(tab, pathname)).map((tab) => tab.key)).toEqual(
       keys,

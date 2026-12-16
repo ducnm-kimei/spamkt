@@ -72,7 +72,7 @@ async function tabs() {
 }
 
 describe('settings route tabs', () => {
-  it('shows seven ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
+  it('shows eight ordered owner tabs, a single page heading and the tenant eyebrow', async () => {
     mockApi(routes(owner));
     renderScreen(<SettingsPage />);
     const links = await tabs();
@@ -84,9 +84,11 @@ describe('settings route tabs', () => {
       ['Campaign', '/cai-dat/campaign'],
       ['Thông báo', '/cai-dat/thong-bao'],
       ['Giao diện', '/cai-dat/giao-dien'],
+      ['Cài ứng dụng', '/cai-dat/ung-dung'],
     ]);
     expect(links.map((link) => link.getAttribute('aria-current'))).toEqual([
       'page',
+      null,
       null,
       null,
       null,
@@ -113,8 +115,14 @@ describe('settings route tabs', () => {
       'Kết nối Zalo',
       'Thông báo',
       'Giao diện',
+      'Cài ứng dụng',
     ]);
-    expect(links.map((link) => link.getAttribute('aria-current'))).toEqual(['page', null, null]);
+    expect(links.map((link) => link.getAttribute('aria-current'))).toEqual([
+      'page',
+      null,
+      null,
+      null,
+    ]);
   });
 
   it.each([
@@ -135,7 +143,11 @@ describe('settings route tabs', () => {
     const calls = mockApi(routes({ ...managerMe, permissions: { 'chat.view': ALL } }));
     renderScreen(<AppearancePage />);
     const links = await tabs();
-    expect(links.map((link) => link.textContent)).toEqual(['Thông báo', 'Giao diện']);
+    expect(links.map((link) => link.textContent)).toEqual([
+      'Thông báo',
+      'Giao diện',
+      'Cài ứng dụng',
+    ]);
     expect(links[1]?.getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('radiogroup')).toBeTruthy();
     expect(
