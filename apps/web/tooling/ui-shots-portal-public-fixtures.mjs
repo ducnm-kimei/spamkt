@@ -26,7 +26,7 @@ const brandA = {
     logoUrl: svg('#b6457f', 'Logo'),
     coverUrl: svg('#8a3462', 'Bìa'),
     showPrices: true,
-    termsVersion: null,
+    termsVersion: 'draft-1',
   },
   branches: [
     { id: PORTAL_FIXTURE_BRANCH_ID, name: 'Cơ sở mẫu 1', address: 'Địa chỉ mẫu 1' },
@@ -85,7 +85,7 @@ const empty = {
 
 /**
  * @typedef {{ id: string; name: string; category: string | null; durationMinutes: number; referencePriceVnd?: number }} FixtureService
- * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl'> & { coverUrl: string | null }; branches: typeof brandA.branches; services: FixtureService[] }} FixtureBrand
+ * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl' | 'termsVersion'> & { coverUrl: string | null; termsVersion: string | null }; branches: typeof brandA.branches; services: FixtureService[] }} FixtureBrand
  */
 /** @param {FixtureBrand} data */
 const build = (data) => {

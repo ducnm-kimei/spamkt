@@ -1,13 +1,16 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
-import { useRouter } from 'next/navigation';
-import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
+import type { PortalAuthPurpose } from '@spamkt/shared';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { t } from '../lib/i18n';
 import { portalAuth } from '../lib/portal/auth';
 import { initialState, reduce } from '../lib/portal/auth-flow';
-import { publicErrorKind, usePublicHome } from '../lib/portal/public';
+import { PUBLIC_KEYS, publicErrorKind, usePublicHome } from '../lib/portal/public';
+import { RETURN_PARAM, safeReturnPath } from '../lib/return-flow';
 import { CodeStep, PhoneStep } from './auth-code-steps';
+import { FormStep } from './auth-form-step';
 import { AuthLoginStep } from './auth-login-step';
 import { UnavailableNotice } from './customer-shell';
 
@@ -23,8 +26,11 @@ function noticeText(key: string): string {
   return t(key as 'auth.error.proof');
 }
 
-export function AuthFlow() {
+function AuthFlowInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
+  const returnPath = safeReturnPath(searchParams.get(RETURN_PARAM));
   const home = usePublicHome();
   const me = useQuery({
     queryKey: ['portal', 'me'],
@@ -41,8 +47,8 @@ export function AuthFlow() {
   }, []);
 
   useEffect(() => {
-    if (me.isSuccess) router.replace('/');
-  }, [me.isSuccess, router]);
+    if (me.isSuccess) router.replace(returnPath);
+  }, [me.isSuccess, router, returnPath]);
 
   useEffect(() => {
     stepRef.current?.querySelector<HTMLElement>('h2')?.focus();
@@ -75,7 +81,26 @@ export function AuthFlow() {
 
   if (me.isPending) return <Skeleton />;
   if (me.isSuccess) return null;
-  if (state.step === 'form' || state.step === 'done') return null;
+  if (state.step === 'done') return null;
+  if (home.data === undefined) return null;
+  const homeData = home.data;
+
+  const returnToPhoneWithProof = () => {
+    const purpose = state.purpose;
+    dispatch({ type: 'backToLogin' });
+    if (purpose !== null) dispatch({ type: 'choose', purpose });
+    dispatch({ type: 'failed', messageKey: 'auth.error.proof' });
+  };
+
+  const done = (donePurpose: PortalAuthPurpose) => {
+    if (donePurpose === 'reset') {
+      dispatch({ type: 'backToLogin' });
+      dispatch({ type: 'failed', messageKey: 'auth.resetDone' });
+      return;
+    }
+    void queryClient.invalidateQueries({ queryKey: ['portal', 'me'] });
+    router.replace(returnPath);
+  };
 
   let step: ReactNode = null;
   switch (state.step) {
@@ -84,6 +109,7 @@ export function AuthFlow() {
         <AuthLoginStep
           onRegister={() => dispatch({ type: 'choose', purpose: 'register' })}
           onReset={() => dispatch({ type: 'choose', purpose: 'reset' })}
+          returnTo={returnPath}
         />
       );
       break;
@@ -92,6 +118,26 @@ export function AuthFlow() {
       break;
     case 'code':
       step = <CodeStep dispatch={dispatch} now={now} state={state} />;
+      break;
+    case 'form':
+      if (state.purpose !== null && state.ticket !== null) {
+        step = (
+          <FormStep
+            home={homeData}
+            onAccountExists={() => {
+              dispatch({ type: 'backToLogin' });
+              dispatch({ type: 'failed', messageKey: 'auth.error.accountExists' });
+            }}
+            onDone={done}
+            onProof={returnToPhoneWithProof}
+            onTermsOutdated={() => {
+              void queryClient.invalidateQueries({ queryKey: PUBLIC_KEYS.home });
+            }}
+            purpose={state.purpose}
+            ticket={state.ticket}
+          />
+        );
+      }
       break;
   }
 
@@ -102,5 +148,13 @@ export function AuthFlow() {
       </div>
       {step}
     </div>
+  );
+}
+
+export function AuthFlow() {
+  return (
+    <Suspense fallback={<Skeleton />}>
+      <AuthFlowInner />
+    </Suspense>
   );
 }

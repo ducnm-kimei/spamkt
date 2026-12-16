@@ -27,6 +27,7 @@ const home = (variant: Variant) =>
       primaryColor: string;
       coverUrl: string | null;
       showPrices: boolean;
+      termsVersion: string | null;
     };
     branches: unknown[];
   };
@@ -58,6 +59,9 @@ describe('ui-shots portal public fixture', () => {
     expect(home('brandB').branches).toHaveLength(1);
     expect(home('brandB').spa.coverUrl).toBeNull();
     expect(home('brandB').spa.showPrices).toBe(false);
+    expect(home('brandA').spa.termsVersion).toBe('draft-1');
+    expect(home('brandB').spa.termsVersion).toBeNull();
+    expect(home('empty').spa.termsVersion).toBeNull();
   });
 
   it('serves an open app with nothing in it', () => {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // @vitest-environment-options { "url": "http://localhost/" }
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AuthPage from '../app/dang-nhap/page';
 import { PortalQueryProvider } from '../lib/portal/public';
@@ -9,6 +10,7 @@ const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace }),
   usePathname: () => '/dang-nhap',
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
 const home = {
@@ -19,6 +21,7 @@ const home = {
     showPrices: false,
     logoUrl: null,
     coverUrl: null,
+    termsVersion: 'draft-1',
   },
   branches: [],
   serviceGroups: [],
@@ -64,6 +67,7 @@ const renderPage = () =>
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, '', '/');
   vi.unstubAllGlobals();
   replace.mockReset();
 });
@@ -90,6 +94,61 @@ describe('dang-nhap page', () => {
       if (url.pathname === '/api/portal/me') {
         return jsonResponse({
           account: { phoneMasked: '090***4567', termsVersion: '2026-10-17' },
+          customer: { displayName: 'An' },
+        });
+      }
+      throw new Error(`unexpected request ${url.pathname}`);
+    });
+    renderPage();
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/'));
+  });
+
+  it.each([
+    ['/dang-nhap?tiep-tuc=/lich-hen', '/lich-hen'],
+    ['/dang-nhap?tiep-tuc=//evil.example', '/'],
+    ['/dang-nhap?tiep-tuc=/unknown', '/'],
+  ])('redirects to the safe return path on login success: %s', async (path, expected) => {
+    window.history.replaceState(null, '', path);
+    stubFetch((url) => {
+      if (url.pathname === '/api/portal/public/home') return jsonResponse(home);
+      if (url.pathname === '/api/portal/me') {
+        return problemResponse('PORTAL_SESSION_INVALID', 401);
+      }
+      if (url.pathname === '/api/portal/auth/login') return new Response(null, { status: 204 });
+      throw new Error(`unexpected request ${url.pathname}`);
+    });
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByLabelText('Số điện thoại');
+    await user.type(screen.getByLabelText('Số điện thoại'), '0901234567');
+    await user.type(screen.getByLabelText('Mật khẩu'), 'Secret12345');
+    await user.click(screen.getByRole('button', { name: 'Đăng nhập' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(expected));
+  });
+
+  it('redirects to the safe return path when bounced from /portal/me', async () => {
+    window.history.replaceState(null, '', '/dang-nhap?tiep-tuc=/lich-hen');
+    stubFetch((url) => {
+      if (url.pathname === '/api/portal/public/home') return jsonResponse(home);
+      if (url.pathname === '/api/portal/me') {
+        return jsonResponse({
+          account: { phoneMasked: '090***4567', termsVersion: 'draft-1' },
+          customer: { displayName: 'An' },
+        });
+      }
+      throw new Error(`unexpected request ${url.pathname}`);
+    });
+    renderPage();
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/lich-hen'));
+  });
+
+  it('redirects home when bounced and the return path is unsafe', async () => {
+    window.history.replaceState(null, '', '/dang-nhap?tiep-tuc=/a/..//evil');
+    stubFetch((url) => {
+      if (url.pathname === '/api/portal/public/home') return jsonResponse(home);
+      if (url.pathname === '/api/portal/me') {
+        return jsonResponse({
+          account: { phoneMasked: '090***4567', termsVersion: 'draft-1' },
           customer: { displayName: 'An' },
         });
       }
