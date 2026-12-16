@@ -59,7 +59,12 @@ export const conversationListQuerySchema = z.strictObject({
   assigneeUserId: lowerUuid.optional(),
   tagId: lowerUuid.optional(),
   // Name or last-message search, 1..100 chars; matched inside the same scoped WHERE.
-  q: z.string().trim().min(1).max(100).optional(),
+  q: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((s) => [...s].length <= 100, '1..100 chars')
+    .optional(),
 });
 export const messagePageQuerySchema = z.strictObject({ cursor: cursorSchema.optional(), limit });
 // Lengths in Unicode code points, as char_length and previewOf count them (not UTF-16 units).
