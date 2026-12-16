@@ -187,11 +187,72 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       await manager.getByLabel('Tên segment', { exact: true }).fill(segmentName);
       branchId = await manager.getByLabel('Phạm vi', { exact: true }).inputValue();
       expect(UUID.test(branchId)).toBe(true);
-      // No filter fields are changed: all CRM customers in this manager's branch.
+      // Include/exclude lists are exercised for the preview only; both are cleared before saving,
+      // so the saved segment keeps the empty filter (all CRM customers in this manager's scope).
       const preview = manager.getByRole('region', { name: 'Số khách xem trước', exact: true });
       await preview.getByLabel('Tài khoản Zalo gửi', { exact: true }).selectOption(h.accountId);
       await preview.getByRole('button', { name: 'Xem số khách', exact: true }).click();
       await expect(preview.getByText('1 khách phù hợp sau loại trừ an toàn', { exact: true })).toBeVisible(wait);
+      // Customer search treats any digit as a phone query, so the whole pick name is digits-free.
+      const pickSuffix = suffix.replace(/[0-9]/g, (d) => String.fromCharCode(103 + Number(d)));
+      const pickName = 'E-two-E S-six pick ' + pickSuffix;
+      const login = await api(h.host, 'POST', '/auth/login', {
+        identifier: h.owner.login, password: h.owner.password,
+      });
+      expect(login.status).toBe(200);
+      expect(typeof login.body?.accessToken).toBe('string');
+      const token = login.body.accessToken;
+      const current = await api(h.host, 'GET', `/customers/${h.customerId}`, undefined, token);
+      expect(current.status).toBe(200);
+      const renamed = await api(h.host, 'PATCH', `/customers/${h.customerId}`, {
+        version: current.body?.version, fullName: pickName,
+      }, token);
+      expect(renamed.status).toBe(200);
+      const inc = manager.getByRole('group', { name: 'Khách chỉ định', exact: true });
+      const exc = manager.getByRole('group', { name: 'Loại trừ', exact: true });
+      const pick = async (box, title) => {
+        await box.getByRole('searchbox', { name: `Tìm khách cho ${title} (tên hoặc SĐT)`, exact: true }).fill(pickName);
+        await box.getByRole('button', { name: new RegExp('^' + pickName) }).click();
+      };
+      const runPreview = async () => {
+        const response = manager.waitForResponse((res) =>
+          new URL(res.url()).pathname.endsWith('/segments/preview') && res.request().method() === 'POST', wait);
+        await preview.getByRole('button', { name: 'Xem số khách', exact: true }).click();
+        expect((await response).status()).toBe(200);
+      };
+      const after = (count) => preview.getByText(`${count} khách phù hợp sau loại trừ an toàn`, { exact: true });
+      const remove = (box) => box.getByRole('button', { name: `Bỏ ${pickName}`, exact: true });
+
+      await pick(exc, 'Loại trừ');
+      await runPreview();
+      await expect(after(0)).toBeVisible(wait);
+      await expect(preview.getByText('−1 khách loại trừ', { exact: true })).toBeVisible(wait);
+
+      await remove(exc).click();
+      await runPreview();
+      await expect(after(1)).toBeVisible(wait);
+      await expect(preview.getByText('−1 khách loại trừ', { exact: true })).toHaveCount(0, wait);
+
+      await pick(inc, 'Khách chỉ định');
+      await runPreview();
+      await expect(after(1)).toBeVisible(wait);
+      await expect(preview.getByText('+1 khách chỉ định thêm', { exact: true })).toBeVisible(wait);
+
+      await pick(exc, 'Loại trừ');
+      await runPreview();
+      await expect(after(0)).toBeVisible(wait);
+      await expect(exc.getByText(`Đã chuyển ${pickName} sang Loại trừ.`, { exact: true })).toBeVisible(wait);
+      await expect(remove(inc)).toHaveCount(0, wait);
+
+      await remove(exc).click();
+      await pick(inc, 'Khách chỉ định');
+      await runPreview();
+      await expect(after(1)).toBeVisible(wait);
+      await expect(remove(exc)).toHaveCount(0, wait);
+
+      await remove(inc).click();
+      await expect(remove(inc)).toHaveCount(0, wait);
+
       await manager.getByRole('button', { name: 'Lưu', exact: true }).click();
       await expect(manager).toHaveURL(at('/campaign/segment'), wait);
       await expect(manager.getByRole('heading', { name: segmentName, exact: true })).toBeVisible(wait);

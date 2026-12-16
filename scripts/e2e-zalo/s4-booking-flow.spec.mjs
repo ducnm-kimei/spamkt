@@ -339,6 +339,7 @@ test('S4 proposal: customer confirms another time', async ({ browser }) => {
   const record = s4Record;
   if (!h || !record || !s4ConversationId || !s4Phone) throw new Error('S4 handoff state was not retained');
   let saleA, manager, customer, bookingUrl, proposalUrl, date, appointmentId, pendingBefore, proposedTime;
+  let passed = false;
   const at = (path) => `http://${h.host}${path}`;
   const log = () => saleA.getByRole('log', { name: 'Tin nhắn', exact: true });
   const sheet = (page) => page.getByRole('dialog', { name: h.serviceName, exact: true });
@@ -489,11 +490,170 @@ test('S4 proposal: customer confirms another time', async ({ browser }) => {
       await detail('final-pending-push-count', () => expect(pushes('appointment_pending')).toHaveLength(1));
       await detail('final-proposal-failure-count', () => expect(pushes('appointment_proposal_failed')).toHaveLength(0));
     });
+    passed = true;
   } finally {
     for (const context of contexts) await context.close().catch(() => undefined);
-    await cleanup(h);
+    if (h && !passed) await cleanup(h);
   }
-  console.log('e2e-zalo: PASSED');
+});
+
+test('S4 exact time and overlap policy', async ({ browser }) => {
+  test.setTimeout(3 * STEP_MS + 60_000);
+  const contexts = [];
+  const h = s4Handoff;
+  if (!h || !s4Record || !s4ConversationId || !s4Phone) throw new Error('S4 handoff state was not retained');
+  const conversationId = s4ConversationId;
+  const phone = s4Phone;
+  const D = new Date(Date.now() + 7 * 3600_000 + 5 * 86_400_000).toISOString().slice(0, 10);
+  let saleA, owner, manager, customer, url1, url2, name, id;
+  const at = (path) => `http://${h.host}${path}`;
+  const log = () => saleA.getByRole('log', { name: 'Tin nhắn', exact: true });
+  const field = (page, label) => page.getByLabel(label, { exact: true });
+
+  async function freshLink(detail) {
+    await detail('fresh-link-open-thread', () => saleA.goto(at(`/hop-chat/${conversationId}`)));
+    const messages = log().locator('[data-slot="message"]').filter({ hasText: '/dat-lich/' });
+    await detail('fresh-link-first-message', () => expect(messages.first()).toBeVisible(wait));
+    await detail('fresh-link-button', () => saleA.getByRole('button', { name: 'Gửi link đặt lịch', exact: true }).click());
+    const dialog = saleA.getByRole('dialog', { name: 'Gửi link đặt lịch?', exact: true });
+    await detail('fresh-link-branch-loaded', () => expect(dialog.getByText(/^Gửi cho khách link đặt lịch của cơ sở/)).toBeVisible(wait));
+    const sent = saleA.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/booking-link') &&
+      res.request().method() === 'POST', wait);
+    await detail('fresh-link-confirm', () => dialog.getByRole('button', { name: 'Gửi link', exact: true }).click());
+    const response = await detail('fresh-link-response', () => sent);
+    await detail('fresh-link-status', () => expect([200, 201]).toContain(response.status()));
+    const body = await detail('fresh-link-body', () => response.json());
+    const url = body?.message?.linkUrl ?? /\/dat-lich\/[A-Za-z0-9_-]+/.exec(body?.message?.text ?? '')?.[0] ?? '';
+    const path = /\/dat-lich\/[A-Za-z0-9_-]+/.exec(url)?.[0];
+    await detail('fresh-link-url-present', () => expect(Boolean(path)).toBe(true));
+    return detail('fresh-link-url', () => new URL(path, at('/')).href);
+  }
+
+  async function pickExact(url, detail) {
+    await detail('exact-open-slots', () => openSlots(customer, url, h.serviceName, D));
+    const performerLoaded = publicResponse(customer, '/slots', 'GET');
+    await detail('exact-pick-performer', () => customer.getByRole('combobox', { name: /^Chuyên viên/ })
+      .selectOption({ label: h.ktv.name }));
+    const performerResponse = await detail('exact-performer-slots', () => performerLoaded);
+    await detail('exact-performer-slots-status', () => expect(performerResponse.status()).toBe(200));
+    await detail('exact-fill-time', () => field(customer, 'Giờ cụ thể').fill('10:05'));
+    const held = publicResponse(customer, '/hold', 'POST');
+    await detail('exact-submit-time', () => customer.getByRole('button', { name: 'Chọn giờ này', exact: true }).click());
+    const response = await detail('exact-hold-response', () => held);
+    return response.status();
+  }
+
+  async function openForm(detail) {
+    await detail('open-calendar', () => manager.goto(at(`/lich-hen?date=${D}`)));
+    await detail('open-create-dialog', () => manager.getByRole('button', { name: 'Tạo lịch hẹn', exact: true }).click());
+    const dialog = manager.getByRole('dialog', { name: 'Tạo lịch hẹn', exact: true });
+    await detail('pick-customer-search', () => dialog.getByRole('searchbox', { name: 'Tìm khách', exact: true }).fill(name));
+    await detail('pick-customer-result', () => dialog.getByRole('button', { name: new RegExp('^' + name) }).click());
+    await detail('pick-branch', () => dialog.getByRole('combobox', { name: /^Cơ sở/ }).selectOption({ index: 1 }));
+    await detail('pick-service', () => dialog.getByRole('combobox', { name: /^Dịch vụ/ })
+      .selectOption({ label: h.serviceName }));
+    await detail('pick-performer', () => dialog.getByRole('combobox', { name: /^Người làm/ })
+      .selectOption({ label: h.ktv.name }));
+    await detail('pick-date', () => field(dialog, 'Ngày').fill(D));
+    return dialog;
+  }
+
+  try {
+    await step('s4-exact', async (detail) => {
+      saleA = await detail('sale-context', () => personPage(browser, contexts));
+      owner = await detail('owner-context', () => personPage(browser, contexts));
+      manager = await detail('manager-context', () => personPage(browser, contexts));
+      customer = await detail('customer-context', () => personPage(browser, contexts));
+      await detail('sale-login', () => logIn(saleA, at, h.saleA));
+      await detail('owner-login', () => logIn(owner, at, h.owner));
+      await detail('manager-login', () => logIn(manager, at, h.manager));
+      url1 = await detail('fresh-link-1', () => freshLink(detail));
+      await detail('step-mode-slots', () => openSlots(customer, url1, h.serviceName, D));
+      await detail('step-mode-slot-visible', () => expect(customer.getByRole('button', { name: '10:00', exact: true })).toBeVisible(wait));
+      await detail('step-mode-no-exact-submit', () => expect(customer.getByRole('button', { name: 'Chọn giờ này', exact: true })).toHaveCount(0, wait));
+      await detail('open-booking-settings', () => owner.goto(at('/cai-dat/dat-lich')));
+      await detail('open-advanced-settings', () => owner.locator('summary')
+        .filter({ hasText: 'Nâng cao: tin nhắn tự động' }).click());
+      const exactSaved = publicResponse(owner, '/tenant/booking', 'PATCH');
+      await detail('enable-exact-start', () => owner.getByRole('radio', { name: /^Giờ cụ thể/ }).click());
+      await detail('exact-start-status', async () => expect((await exactSaved).status()).toBe(200));
+      await detail('exact-start-checked', () => expect(owner.getByRole('radio', { name: /^Giờ cụ thể/ })).toBeChecked(wait));
+      await detail('exact-booking-hold', async () => expect(await pickExact(url1, detail)).toBe(200));
+      await detail('exact-booking-name', () => field(customer, 'Tên').fill('Khách E2E'));
+      await detail('exact-booking-phone', () => field(customer, 'Số điện thoại').fill(phone));
+      await detail('exact-booking-consent', () => customer.getByRole('checkbox', { name: /^Tôi đồng ý cung cấp thông tin để / }).check());
+      const requested = publicResponse(customer, '/requests', 'POST');
+      await detail('exact-booking-submit', () => customer.getByRole('button', { name: 'Xác nhận đặt lịch', exact: true }).click());
+      await detail('exact-booking-status', async () => expect((await requested).status()).toBe(201));
+      await detail('exact-booking-receipt', () => expect(customer.getByText('Chờ nhân viên xác nhận', { exact: true })).toBeVisible(wait));
+      url2 = await detail('fresh-link-2', () => freshLink(detail));
+    });
+
+    await step('s4-overlap', async (detail) => {
+      const raw = randomBytes(3).toString('hex');
+      name = 'E-two-E S-four overlap ' + raw.replace(/[0-9]/g, (d) => String.fromCharCode(103 + Number(d)));
+      const token = await detail('owner-token', () => loginToken(h, h.owner));
+      const conversations = await detail('list-conversations', () => api(h.host, 'GET', '/conversations', undefined, token));
+      await detail('list-conversations-status', () => expect(conversations.status).toBe(200));
+      const item = conversations.body?.items?.find((entry) => entry.id === conversationId);
+      await detail('conversation-customer', () => expect(UUID.test(item?.customerId)).toBe(true));
+      const current = await detail('get-customer', () => api(h.host, 'GET', `/customers/${item.customerId}`, undefined, token));
+      await detail('get-customer-status', () => expect(current.status).toBe(200));
+      const renamed = await detail('rename-customer', () => api(h.host, 'PATCH', `/customers/${item.customerId}`, { version: current.body?.version, fullName: name }, token));
+      await detail('rename-customer-status', () => expect(renamed.status).toBe(200));
+
+      const blockedForm = await detail('open-form-block', () => openForm(detail));
+      await detail('blocked-slot-disabled', () => expect(blockedForm.getByRole('button', {
+        name: '10:00, đã kín', exact: true,
+      })).toBeDisabled(wait));
+
+      const policySaved = publicResponse(owner, '/tenant/booking', 'PATCH');
+      const overlapToggle = owner.getByRole('checkbox', { name: 'Cho phép nhân viên đặt trùng lịch', exact: true });
+      await detail('enable-overlap-policy', () => overlapToggle.click());
+      const askPolicy = owner.getByRole('dialog', { name: 'Bật đặt trùng lịch?', exact: true });
+      await detail('confirm-overlap-policy', () => askPolicy.getByRole('button', { name: 'Bật', exact: true }).click());
+      await detail('overlap-policy-status', async () => expect((await policySaved).status()).toBe(200));
+      await detail('overlap-policy-checked', () => expect(overlapToggle).toBeChecked(wait));
+
+      const form = await detail('open-form-overlap', () => openForm(detail));
+      await detail('exact-off-grid-time', () => field(form, 'Giờ cụ thể').fill('10:05'));
+      const createdOffGrid = publicResponse(manager, '/api/appointments', 'POST');
+      await detail('save-off-grid', () => form.getByRole('button', { name: 'Lưu lịch hẹn', exact: true }).click());
+      await detail('off-grid-conflict-status', async () => expect((await createdOffGrid).status()).toBe(409));
+      await detail('off-grid-conflict-message', () => expect(form.getByText(
+        'Giờ này vừa có người đặt, chọn giờ khác', { exact: true,
+      })).toBeVisible(wait));
+
+      await detail('choose-busy-slot', () => form.getByRole('button', {
+        name: '10:00, đã kín, có thể đặt trùng', exact: true,
+      }).click());
+      await detail('save-overlap', () => form.getByRole('button', { name: 'Lưu lịch hẹn', exact: true }).click());
+      const ask = manager.getByRole('dialog', { name: 'Đặt trùng lịch?', exact: true });
+      await detail('ask-overlap-reason', () => expect(ask.getByRole('button', { name: 'Vẫn đặt', exact: true })).toBeDisabled(wait));
+      await detail('overlap-reason', () => ask.getByRole('combobox', { name: /^Lý do đặt trùng/ }).selectOption('customer_request'));
+      const created = publicResponse(manager, '/api/appointments', 'POST');
+      await detail('confirm-overlap', () => ask.getByRole('button', { name: 'Vẫn đặt', exact: true }).click());
+      const createdResponse = await detail('overlap-create-response', () => created);
+      await detail('overlap-create-status', () => expect(createdResponse.status()).toBe(200));
+      id = await detail('overlap-appointment-id', async () => (await createdResponse.json())?.id);
+      await detail('overlap-appointment-id-valid', () => expect(UUID.test(id)).toBe(true));
+      await detail('overlap-form-closed', () => expect(form).toBeHidden(wait));
+
+      await detail('open-overlap-calendar', () => manager.goto(at(`/lich-hen?date=${D}`)));
+      const row = manager.getByRole('tabpanel').getByRole('link').and(manager.locator(`[href*="id=${id}"]`));
+      await detail('overlap-row-badge', () => expect(row.getByText('Đặt trùng', { exact: true })).toBeVisible(wait));
+
+      await detail('public-exact-hold-blocked', async () => expect(await pickExact(url2, detail)).toBe(409));
+      await detail('public-slot-taken-toast', () => expect(customer.getByText(
+        'Giờ này vừa có người đặt, chọn giờ khác.', { exact: true,
+      }).first()).toBeVisible(wait));
+      await detail('public-busy-slot-hidden', () => expect(customer.getByRole('button', { name: '10:00', exact: true })).toHaveCount(0, wait));
+    });
+    console.log('e2e-zalo: PASSED');
+  } finally {
+    for (const context of contexts) await context.close().catch(() => undefined);
+    if (h) await cleanup(h);
+  }
 });
 
 /** HTTP through Caddy; APIRequestContext does not share Chromium's tenant host resolver. */

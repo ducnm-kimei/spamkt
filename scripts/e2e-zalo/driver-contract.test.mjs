@@ -545,6 +545,16 @@ for (const [step, code] of [
   });
 }
 
+for (const [step, code] of [['s4-exact', 81], ['s4-overlap', 82], ['s4-confirm', 39]]) {
+  test(`S4 failure at ${step} maps to exit ${code}`, () => {
+    const mapping = source.slice(source.indexOf('case "$step" in'));
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step }, encoding: 'utf8',
+    });
+    assert.equal(result.status, code, step);
+  });
+}
+
 test('the S6 campaign spec precedes S7 in the browser command', () => {
   const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
   assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
