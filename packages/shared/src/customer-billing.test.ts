@@ -12,6 +12,8 @@ import {
   cancelCustomerOrderBodySchema,
   createCustomerOrderBodySchema,
   customerDebt,
+  customerPaymentListSchema,
+  debtSummarySchema,
   customerOrderListQuerySchema,
   debtFromTotals,
   netCollectedVnd,
@@ -472,5 +474,39 @@ describe('vndFromText', () => {
     } else {
       expect(vndFromText(text)).toBe(expected);
     }
+  });
+});
+
+describe('read schemas (S20-01a)', () => {
+  const summary = { orderedVnd: 0, collectedVnd: 50_000, debtVnd: -50_000, creditVnd: 50_000 };
+
+  it('debtSummarySchema accepts a negative debt and refuses a negative credit or extra key', () => {
+    expect(debtSummarySchema.parse(summary)).toEqual(summary);
+    expect(debtSummarySchema.safeParse({ ...summary, creditVnd: -1 }).success).toBe(false);
+    expect(debtSummarySchema.safeParse({ ...summary, note: 'x' }).success).toBe(false);
+  });
+
+  it('customerPaymentListSchema refuses 51 items', () => {
+    const payment = {
+      id: SERVICE_ID,
+      orderId: null,
+      branchId: BRANCH_ID,
+      branchName: 'B',
+      amountVnd: 1,
+      method: 'cash',
+      kind: 'payment',
+      reversesPaymentId: null,
+      reason: null,
+      actorUserId: PACKAGE_ID,
+      actorName: null,
+      createdAt: '2026-12-17T00:00:00.000000Z',
+      reversed: false,
+    };
+    const page = (length: number) => ({
+      items: Array.from({ length }, () => payment),
+      nextCursor: null,
+    });
+    expect(customerPaymentListSchema.safeParse(page(50)).success).toBe(true);
+    expect(customerPaymentListSchema.safeParse(page(51)).success).toBe(false);
   });
 });

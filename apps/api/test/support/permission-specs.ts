@@ -664,6 +664,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // customer (422 ORDER_CUSTOMER_MISMATCH after the permission and scope gates); callRoute fills
   // :id only, so the literal :pid is no payment (404 NOT_FOUND). Four cases:
   // test/customer/customer-payments-http.test.ts.
+  'GET /customers/:id/payments': { kind: 'customer' }, // S20-01a
+  'GET /customers/:id/billing': { kind: 'customer' },
   'POST /customers/:id/payments': {
     kind: 'customer',
     body: ({ tenant, actor }) => ({

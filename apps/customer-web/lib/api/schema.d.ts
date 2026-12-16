@@ -1993,6 +1993,13 @@ export interface components {
       nextCursor: string | null;
       totalDebtVnd: number;
     };
+    CustomerDebtSummaryDto: {
+      collectedVnd: number;
+      creditVnd: number;
+      /** @description Ordered minus collected; negative: prepaid. */
+      debtVnd: number;
+      orderedVnd: number;
+    };
     CustomerDetailDto: {
       /** @description Phones in the text masked without customer.phone.full. */
       address: string | null;
@@ -2311,6 +2318,10 @@ export interface components {
       reversed: boolean;
       /** Format: uuid */
       reversesPaymentId: string | null;
+    };
+    CustomerPaymentListDto: {
+      items: components['schemas']['CustomerPaymentDto'][];
+      nextCursor: string | null;
     };
     CustomerPhoneBodyDto: {
       /** @description Trimmed and normalized to E.164. */
