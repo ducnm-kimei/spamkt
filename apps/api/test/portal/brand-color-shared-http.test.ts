@@ -183,6 +183,21 @@ it('a stale portal form loses with 409 after a tenant colour change', async () =
   expect((await auditCounts()).length).toBe(audits);
 });
 
+it('a legacy JSONB name changing to the colour already in the column still bumps the version', async () => {
+  await seed('teal', '#1f68bc');
+  const stale = await portalBody();
+  const view = await portalView();
+  expect(view.settings.primaryColor).toBe('#087970');
+  const v = view.settings.version;
+  ok(await patch({ brandColor: '#1f68bc' }));
+  expect((await portalView()).settings.version).toBe(v + 1);
+  const before = await raw(f.ta);
+  const audits = (await auditCounts()).length;
+  problem(await put(stale), 409, 'VERSION_CONFLICT');
+  expect(await raw(f.ta)).toEqual(before);
+  expect((await auditCounts()).length).toBe(audits);
+});
+
 it('changing the colour through PUT needs tenant.settings all; other fields do not', async () => {
   await seed(null, '#123456');
   const grant = await f.setPermissions('sale', [{ permission: 'portal.settings', scope: 'all' }]);

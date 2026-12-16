@@ -23,10 +23,11 @@ export async function readEffectiveBrandColor(tx: Tx): Promise<string | null> {
 }
 
 /**
- * Mirror a new tenant colour into an existing portal row (none is created). The version bump makes
- * an open portal form holding the old colour fail with 409 instead of overwriting it.
+ * Mirror a new tenant colour into an existing portal row (none is created). Always bumps the version
+ * (callers run it only when the effective colour changed), so an open portal form that showed the
+ * old effective colour fails with 409 even when the column already held the new value.
  */
 export async function syncPortalBrandColor(tx: Tx, hex: string, userId: string): Promise<void> {
   await tx.execute(sql`UPDATE portal_settings SET primary_color = ${hex}, version = version + 1,
-    updated_by = ${userId}::uuid, updated_at = now() WHERE primary_color <> ${hex}`);
+    updated_by = ${userId}::uuid, updated_at = now()`);
 }

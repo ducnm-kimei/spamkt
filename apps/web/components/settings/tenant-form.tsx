@@ -1,6 +1,8 @@
 'use client';
-// Spa name, brand colour (a named palette, never a free colour) and the login-code switch
-// (PATCH /tenant). The API applies the whole request or nothing: if turning the code on fails
+// Spa name, brand colour (picked from the named palette; the portal editor also takes free hex) and
+// the login-code switch (PATCH /tenant). The colour is shared with the customer portal, so it is sent
+// only when the user actually picked a different one: a stale form editing just the name must not
+// overwrite a colour changed meanwhile from the portal. The API applies the whole request or nothing: if turning the code on fails
 // (OTP_CHANNEL_UNAVAILABLE) the name and colour are not saved either, and the form keeps what was typed.
 import { BRAND_COLORS, LEGACY_BRAND_COLOR_HEX } from '@spamkt/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -40,12 +42,15 @@ export function TenantForm() {
     setOtp(loaded.settings.loginOtp === 'on');
   }, [loaded]);
 
+  const colorChanged =
+    color !== null && color.toLowerCase() !== (loaded?.settings.brandColor ?? '').toLowerCase();
+
   const save = useMutation({
     mutationFn: async () => {
       const { data, error, response } = await session.api().PATCH('/tenant', {
         body: {
           name: name.trim(),
-          ...(color ? { brandColor: color } : {}),
+          ...(colorChanged ? { brandColor: color } : {}),
           loginOtp: otp ? 'on' : 'off',
         },
       });
