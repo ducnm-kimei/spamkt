@@ -4,6 +4,7 @@
 // credentials is one 401 PORTAL_LOGIN_FAILED. Cookie: spa_portal, HttpOnly, SameSite=Lax, 90 days.
 import { Controller, Get, Header, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
 import {
+  ApiAcceptedResponse,
   ApiBody,
   ApiNoContentResponse,
   ApiOkResponse,
@@ -18,6 +19,10 @@ import {
   PORTAL_SESSION_COOKIE,
   PORTAL_SESSION_TTL_SECONDS,
   portalAuthLoginRequestSchema,
+  portalAuthStartRequestSchema,
+  portalAuthStartResponseSchema,
+  portalAuthVerifyRequestSchema,
+  portalAuthVerifyResponseSchema,
   portalMeResponseSchema,
 } from '@spamkt/shared';
 import type { Request, Response } from 'express';
@@ -108,6 +113,71 @@ export class CustomerAuthController {
       ...portalCookieOptions(this.config),
       maxAge: PORTAL_SESSION_TTL_SECONDS * 1000,
     });
+  }
+
+  @Post('auth/start')
+  @Public()
+  @HttpCode(202)
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalAuthStart',
+    summary: 'Ask for a verification code: always the same neutral 202 (nothing is revealed).',
+  })
+  @ApiBody({ schema: schema(portalAuthStartRequestSchema) })
+  @ApiAcceptedResponse({ schema: schema(portalAuthStartResponseSchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  async start(@Req() req: Request) {
+    const tenantId = tenantIdOf(req);
+    if (tenantId === undefined) throw unavailable();
+    const body = portalAuthStartRequestSchema.safeParse(req.body);
+    if (!body.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    try {
+      return await guarded(this.service.start(tenantId, req.ip, body.data));
+    } catch (error) {
+      if (error instanceof PortalAuthLimiterError)
+        throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
+      throw error;
+    }
+  }
+
+  @Post('auth/verify')
+  @Public()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalAuthVerify',
+    summary: 'Exchange a verification code for a one-time ticket.',
+  })
+  @ApiBody({ schema: schema(portalAuthVerifyRequestSchema) })
+  @ApiOkResponse({ schema: schema(portalAuthVerifyResponseSchema) })
+  @ApiProblemResponse(400, 'PORTAL_PROOF_INVALID: every wrong, expired or used code, alike.')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  async verify(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const tenantId = tenantIdOf(req);
+    if (tenantId === undefined) throw unavailable();
+    const body = portalAuthVerifyRequestSchema.safeParse(req.body);
+    if (!body.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    let outcome;
+    try {
+      outcome = await guarded(this.service.verify(tenantId, req.ip, body.data));
+    } catch (error) {
+      if (error instanceof PortalAuthLimiterError)
+        throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
+      throw error;
+    }
+    if (!outcome.ok) {
+      res.setHeader('Retry-After', String(outcome.retryAfter));
+      throw new AppException(429, 'RATE_LIMITED');
+    }
+    return { ticket: outcome.ticket, purpose: outcome.purpose, expiresAt: outcome.expiresAt };
   }
 
   @Post('auth/logout')

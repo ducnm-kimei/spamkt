@@ -1,0 +1,225 @@
+// Customer proof codes and tickets (S11-03c; erd.md §18; CLAUDE.md invariants 1, 7, 8). Raw SQL on
+// purpose (column grants on customer_verification_*; a Drizzle insert fails with 42501). Every
+// statement filters on the tenant of the caller's withTenant as well as RLS. The phone is stored
+// only as an envelope plus its blind index, the code only as a keyed digest; neither is ever logged
+// or audited. issueCode (called by S11-04/06) and verifyCode share one binding, byte for byte.
+import type { KeyObject } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
+import { Sensitive } from '../../../platform/crypto/sensitive.js';
+import type { Tx } from '../../../platform/db/index.js';
+import type { AuditWriter } from '../../audit/audit-writer.js';
+import { phoneBlindIndex } from '../../customer/customer-write.service.js';
+import { assignTransactionId } from './customer-credentials.repository.js';
+import {
+  type CustomerCodeBinding,
+  codeMatches,
+  codePhoneBinding,
+  digestCustomerCode,
+  newSecretToken,
+} from './customer-proof-crypto.js';
+
+const TENANT = sql`current_setting('app.tenant_id')::uuid`;
+type Purpose = 'register' | 'reset';
+type Source = 'remote' | 'counter';
+
+export interface IssueCodeInput {
+  readonly tenantId: string;
+  readonly phoneE164: Sensitive<string>;
+  readonly purpose: Purpose;
+  readonly source: Source;
+  /** Six digits; only its keyed digest is stored. */
+  readonly code: string;
+  readonly issuedBy?: string;
+  readonly senderChannelAccountId?: string;
+  readonly lookupUid?: string;
+  readonly lookupGlobalId?: string;
+  readonly customerAccountId?: string;
+  readonly customerId?: string;
+}
+
+/**
+ * Stores a new live code of (phone, purpose, source) and invalidates the previous live one, in the
+ * caller's transaction. Returns the code id. Remote codes live 5 minutes, counter codes 15; resend
+ * is allowed after 60 seconds.
+ */
+export async function issueCode(
+  tx: Tx,
+  crypto: CryptoService,
+  key: KeyObject,
+  i: IssueCodeInput,
+): Promise<string> {
+  const e164 = i.phoneE164.reveal();
+  const bidx = await phoneBlindIndex(crypto, tx, i.tenantId, e164);
+  await tx.execute(sql`UPDATE customer_verification_codes
+       SET invalidated_at = now(), updated_at = now()
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${bidx} AND purpose = ${i.purpose}
+       AND source = ${i.source} AND consumed_at IS NULL AND invalidated_at IS NULL`);
+  const id = uuidv7();
+  const bytes = Buffer.from(e164);
+  const enc = await crypto.encrypt(tx, i.tenantId, codePhoneBinding(id), new Sensitive(bytes));
+  bytes.fill(0);
+  const digest = digestCustomerCode(
+    key,
+    {
+      tenantId: i.tenantId,
+      codeId: id,
+      purpose: i.purpose,
+      source: i.source,
+      phoneBidxHex: bidx.toString('hex'),
+      ...(i.senderChannelAccountId === undefined
+        ? {}
+        : { senderChannelAccountId: i.senderChannelAccountId }),
+      ...(i.lookupUid === undefined ? {} : { lookupUid: i.lookupUid }),
+      ...(i.lookupGlobalId === undefined ? {} : { lookupGlobalId: i.lookupGlobalId }),
+      ...(i.customerAccountId === undefined ? {} : { customerAccountId: i.customerAccountId }),
+      ...(i.customerId === undefined ? {} : { customerId: i.customerId }),
+      ...(i.issuedBy === undefined ? {} : { issuedBy: i.issuedBy }),
+    },
+    i.code,
+  );
+  const lifetime = i.source === 'remote' ? '5 minutes' : '15 minutes';
+  await tx.execute(sql`INSERT INTO customer_verification_codes
+    (id, tenant_id, phone_enc, phone_bidx, key_version, purpose, source, issued_by,
+     sender_channel_account_id, lookup_uid, lookup_global_id, customer_account_id, customer_id,
+     code_digest, digest_key_version, expires_at, resend_after)
+    VALUES (${id}::uuid, ${i.tenantId}::uuid, ${enc}, ${bidx}, 1, ${i.purpose}, ${i.source},
+      ${i.issuedBy ?? null}::uuid, ${i.senderChannelAccountId ?? null}::uuid,
+      ${i.lookupUid ?? null}, ${i.lookupGlobalId ?? null}, ${i.customerAccountId ?? null}::uuid,
+      ${i.customerId ?? null}::uuid, ${digest}, 1, now() + ${lifetime}::interval,
+      now() + interval '60 seconds')`);
+  return id;
+}
+
+export interface VerifyCodeInput {
+  readonly tenantId: string;
+  readonly phoneBidx: Buffer;
+  readonly purpose: Purpose;
+  readonly code: string;
+  readonly key: KeyObject;
+  readonly audit: AuditWriter;
+}
+
+type CandidateRow = {
+  id: string;
+  source: Source;
+  issued_by: string | null;
+  sender_channel_account_id: string | null;
+  lookup_uid: string | null;
+  lookup_global_id: string | null;
+  customer_account_id: string | null;
+  customer_id: string | null;
+  code_digest: Buffer;
+};
+
+const optional = <K extends string>(name: K, value: string | null) =>
+  (value === null ? {} : { [name]: value }) as { [P in K]?: string };
+
+function bindingOf(row: CandidateRow, i: VerifyCodeInput): CustomerCodeBinding {
+  return {
+    tenantId: i.tenantId,
+    codeId: row.id,
+    purpose: i.purpose,
+    source: row.source,
+    phoneBidxHex: i.phoneBidx.toString('hex'),
+    ...optional('senderChannelAccountId', row.sender_channel_account_id),
+    ...optional('lookupUid', row.lookup_uid),
+    ...optional('lookupGlobalId', row.lookup_global_id),
+    ...optional('customerAccountId', row.customer_account_id),
+    ...optional('customerId', row.customer_id),
+    ...optional('issuedBy', row.issued_by),
+  };
+}
+
+const NO_CODE_ID = '00000000-0000-0000-0000-000000000000';
+
+/**
+ * The write shape of a refused verify that has no candidate row (unknown phone, no phone index
+ * yet, nothing live). A wrong code on a live code assigns a transaction id and updates a row, so
+ * its COMMIT waits for the WAL flush. Postgres waits only when the transaction has an xid AND wrote
+ * WAL; an UPDATE matching 0 rows writes none, so it would commit measurably faster and tell an
+ * attacker that no live code exists. So this path assigns the xid, runs the same UPDATE aimed at
+ * the nil id (matches no row; tenant filter and RLS kept, no counter written) and emits a
+ * transactional WAL message with a constant prefix and no data, forcing the flush wait.
+ */
+export async function refuseWithoutCandidates(tx: Tx): Promise<void> {
+  await assignTransactionId(tx);
+  await tx.execute(sql`UPDATE customer_verification_codes
+       SET failed_count = failed_count + 1, updated_at = now()
+     WHERE tenant_id = ${TENANT} AND id = ${NO_CODE_ID}::uuid
+       AND consumed_at IS NULL AND invalidated_at IS NULL
+     RETURNING id, source, invalidated_at`);
+  await tx.execute(sql`SELECT pg_logical_emit_message(true, 'portal_verify', '')`);
+}
+
+/**
+ * Consumes the live code that matches and issues a one-time ticket, or returns undefined. A wrong
+ * code counts one failure on every live candidate of (phone, purpose) and the caller must RETURN
+ * (not throw) so the counter commits; the fifth failure invalidates the code (trigger) and is
+ * audited. Candidates are row-locked, so two concurrent verifies of one code yield one ticket.
+ */
+export async function verifyCode(
+  tx: Tx,
+  i: VerifyCodeInput,
+): Promise<{ ticket: string; expiresAt: Date } | undefined> {
+  const { rows } = await tx.execute<CandidateRow>(sql`
+    SELECT id, source, issued_by, sender_channel_account_id, lookup_uid, lookup_global_id,
+           customer_account_id, customer_id, code_digest
+      FROM customer_verification_codes
+     WHERE tenant_id = ${TENANT} AND phone_bidx = ${i.phoneBidx} AND purpose = ${i.purpose}
+       AND consumed_at IS NULL AND invalidated_at IS NULL AND expires_at > now()
+     ORDER BY id FOR UPDATE`);
+  const hit = rows.find((row) => codeMatches(i.key, bindingOf(row, i), i.code, row.code_digest));
+  if (hit !== undefined) {
+    const consumed = await tx.execute<{ id: string }>(sql`UPDATE customer_verification_codes
+         SET consumed_at = now(), updated_at = now()
+       WHERE tenant_id = ${TENANT} AND id = ${hit.id}::uuid AND consumed_at IS NULL
+         AND invalidated_at IS NULL AND expires_at > now()
+       RETURNING id`);
+    if (consumed.rows.length === 1) {
+      const { token, digest } = newSecretToken();
+      const made = await tx.execute<{ expires_at: Date | string }>(sql`
+        INSERT INTO customer_verification_tickets
+          (id, tenant_id, verification_code_id, purpose, phone_bidx, token_digest, expires_at)
+        VALUES (${uuidv7()}::uuid, ${TENANT}, ${hit.id}::uuid, ${i.purpose}, ${i.phoneBidx},
+          ${digest}, now() + interval '10 minutes')
+        RETURNING expires_at`);
+      await i.audit.record(tx, {
+        action: 'portal.proof_consumed',
+        actor: { kind: 'anonymous' },
+        objectId: hit.id,
+        after: { purpose: i.purpose, source: hit.source },
+      });
+      const expires = made.rows[0]!.expires_at;
+      return { ticket: token, expiresAt: expires instanceof Date ? expires : new Date(expires) };
+    }
+  }
+  if (rows.length === 0) {
+    await refuseWithoutCandidates(tx);
+    return undefined;
+  }
+  const failed = await tx.execute<{
+    id: string;
+    source: Source;
+    invalidated_at: Date | string | null;
+  }>(sql`UPDATE customer_verification_codes
+       SET failed_count = failed_count + 1, updated_at = now()
+     WHERE tenant_id = ${TENANT}
+       AND id IN (${sql.join(
+         rows.map((row) => sql`${row.id}::uuid`),
+         sql`, `,
+       )})
+       AND consumed_at IS NULL AND invalidated_at IS NULL
+     RETURNING id, source, invalidated_at`);
+  for (const row of failed.rows) {
+    if (row.invalidated_at === null) continue;
+    await i.audit.record(tx, {
+      action: 'portal.proof_invalidated',
+      actor: { kind: 'anonymous' },
+      objectId: row.id,
+      after: { purpose: i.purpose, source: row.source },
+    });
+  }
+  return undefined;
+}
