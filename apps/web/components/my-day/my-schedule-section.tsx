@@ -137,7 +137,11 @@ export function MyScheduleSection({
           appointmentDates={appointmentDates}
           onSelect={setSelected}
         />
-        <div className="flex flex-col gap-2 rounded-control border border-line p-3">
+        <div
+          role="region"
+          aria-labelledby="my-schedule-detail"
+          className="flex flex-col gap-2 rounded-control border border-line p-3"
+        >
           <h3 id="my-schedule-detail" aria-live="polite" className="text-base font-semibold">
             {t('detailTitle', { day: dayLongLabel(selected) })}
           </h3>
