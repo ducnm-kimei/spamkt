@@ -127,6 +127,8 @@ export function usePublicHome() {
   return useQuery({
     queryKey: PUBLIC_KEYS.home,
     queryFn: () => call(() => portalClient().GET('/portal/public/home')),
+    // The layout never unmounts, so refetch on focus is how a changed colour reaches an open tab or resumed PWA; the 30 s stale window still applies.
+    refetchOnWindowFocus: true,
   });
 }
 
