@@ -204,6 +204,17 @@ export const AUDIT_ACTIONS = Object.freeze({
     purpose: z.enum(['register', 'reset']),
     source: z.enum(['remote', 'counter']),
   }),
+  'portal.registered': define('customer_account', [customerActor], REQUIRED, {
+    via: z.enum(['phone', 'zalo_uid', 'global_id', 'counter', 'created']),
+    source: z.enum(['remote', 'counter']),
+    phoneAdded: flag,
+    uidAdded: flag,
+    globalIdAdded: flag,
+  }),
+  'portal.register_conflict': define('customer_proof', [anonymousActor], REQUIRED, {
+    reason: z.enum(['owners_differ', 'uid_other', 'global_id_other']),
+    source: z.enum(['remote', 'counter']),
+  }),
   'portal.sessions_revoked': define(
     'customer_account',
     [customerActor, systemActor, userActor],

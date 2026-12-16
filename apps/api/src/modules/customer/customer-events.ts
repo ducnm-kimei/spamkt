@@ -8,7 +8,14 @@ import { DbAccessError, sqlStateOf, type Tx } from '../../platform/db/index.js';
 export const CUSTOMER_CREATED_EVENT = 'customer.created';
 export const CUSTOMER_EVENT_VERSION = 1;
 // S15-15e: zalo_sync is emitted (audit trail of creation) but the campaign consumer drops it.
-export const CUSTOMER_CREATED_SOURCES = ['zalo', 'manual', 'booking', 'zalo_sync'] as const;
+// S11-05a: customer_app (portal self-registration) is emitted too and dropped the same way.
+export const CUSTOMER_CREATED_SOURCES = [
+  'zalo',
+  'manual',
+  'booking',
+  'zalo_sync',
+  'customer_app',
+] as const;
 export const customerCreatedEventSchema = z.strictObject({
   customerId: z.uuid(),
   source: z.enum(CUSTOMER_CREATED_SOURCES),
