@@ -120,6 +120,9 @@ export function BranchSelector({
       }
       return;
     }
+    if ((event.key === 'Home' || event.key === 'End') && event.target instanceof HTMLInputElement) {
+      return;
+    }
     if (
       event.key !== 'ArrowDown' &&
       event.key !== 'ArrowUp' &&

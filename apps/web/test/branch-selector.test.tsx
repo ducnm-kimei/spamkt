@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,8 @@ import { BranchSelector } from '../components/app/branch-selector';
 import type { BranchChoice, BranchRef } from '../lib/auth/branch-selection';
 import { DEFAULT_LOCALE, messages, TIME_ZONE } from '../lib/i18n';
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/' }));
+let currentPath = '/';
+vi.mock('next/navigation', () => ({ usePathname: () => currentPath }));
 
 const A: BranchRef = { id: 'a', name: 'Cơ sở Q1' };
 const B: BranchRef = { id: 'b', name: 'Cơ sở Q7' };
@@ -51,7 +52,10 @@ function renderSelector({
   );
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  currentPath = '/';
+});
 
 describe('BranchSelector', () => {
   it('renders nothing without branches', () => {
@@ -205,7 +209,7 @@ describe('BranchSelector', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
-  it('moves focus across the search box and the options', async () => {
+  it('moves focus across search and options, keeping Home/End native in search', async () => {
     renderSelector({ branches: eight });
     const trigger = screen.getByRole('button', { name: 'Cơ sở: Tất cả cơ sở' });
     trigger.focus();
@@ -213,17 +217,41 @@ describe('BranchSelector', () => {
     const search = screen.getByRole('searchbox', { name: 'Tìm cơ sở' });
     expect(document.activeElement).toBe(search);
 
+    // Home/End stay native while the search input has focus (caret jumps, no preventDefault).
+    expect(fireEvent.keyDown(search, { key: 'Home' })).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(fireEvent.keyDown(search, { key: 'End' })).toBe(true);
+    expect(document.activeElement).toBe(search);
+
     await userEvent.keyboard('{ArrowDown}');
     const options = screen.getAllByRole('option');
     expect(document.activeElement).toBe(options[0]);
-    await userEvent.keyboard('{ArrowUp}');
-    expect(document.activeElement).toBe(search);
     await userEvent.keyboard('{End}');
     expect(document.activeElement).toBe(options[options.length - 1]);
     await userEvent.keyboard('{Home}');
     expect(document.activeElement).toBe(search);
     await userEvent.keyboard('{ArrowDown}');
     expect(document.activeElement).toBe(options[0]);
+    await userEvent.keyboard('{ArrowUp}');
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('closes when the pathname changes', async () => {
+    const view = () => (
+      <IntlProvider locale={DEFAULT_LOCALE} messages={messages} timeZone={TIME_ZONE}>
+        <BranchSelector branches={two} value={null} onChange={() => {}} />
+      </IntlProvider>
+    );
+    const { rerender } = render(view());
+    const trigger = screen.getByRole('button', { name: 'Cơ sở: Tất cả cơ sở' });
+    await userEvent.click(trigger);
+    expect(screen.getByRole('listbox', { name: 'Cơ sở' })).toBeTruthy();
+
+    currentPath = '/khac';
+    rerender(view());
+
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('closes on an outside pointer press but not on a click inside', async () => {
