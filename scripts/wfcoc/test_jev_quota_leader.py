@@ -342,6 +342,33 @@ class QuotaLeader(unittest.TestCase):
         model(ex, 'brainstorm', 'same request', run, env)
         self.assertEqual(len(calls), 2, 'changed source must invalidate the old semantic checkpoint')
 
+    def test_checkpoint_larger_than_the_default_json_limit_is_reused_not_rejected(self):
+        from jev.semantic import model
+        self.controller.register(self.sprint([self.task('A1', footprint=['apps/a/'])]))
+        j = self.controller.choose()
+        owner = self
+        calls = []
+        big = {'plan': 'x'*90000}
+
+        class ExternalModel:
+            directory = owner.controller.directory
+            controller = owner.controller
+
+            def git(self, *args):
+                return 'a'*40
+
+            def call(self, argv, env, log):
+                calls.append(argv)
+                Path(argv[argv.index('--log')+1]).write_text(json.dumps(
+                    {'type': 'result', 'result': json.dumps(big)}))
+
+        env = {'WFC_JEV_JOB_ID': j['job_id'], 'WFC_JEV_JOB_RUN': j['run_id']}
+        for i in range(2):
+            run = self.root/('big'+str(i))
+            run.mkdir()
+            self.assertEqual(model(ExternalModel(), 'plan', 'same request', run, env), big)
+        self.assertEqual(len(calls), 1, 'an 90 KB checkpoint must be reread on retry, not fail with a size error')
+
 
 class DispatcherQuotaSeam(unittest.TestCase):
     def test_real_dispatcher_returns_typed_quota_to_the_exact_workflow_not_the_assessment_store(self):
