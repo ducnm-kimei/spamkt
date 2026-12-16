@@ -21,6 +21,14 @@
 //               `lookups.json` scripts a synthetic non-+84 number, which must come back `found` with
 //               the scripted uid and globalId within the client's deadline (else exit 19). Smoke mode
 //               only; the number and ids are never printed, and the file is removed.
+//  11 account   (S11-08c) the customer portal over the real stack: the owner enables the portal with
+//               this account as sender, `POST /portal/auth/start` sends a verification code through
+//               the send queue and the fake SDK, which writes it to the dev-only `portal-codes.jsonl`
+//               (anchor-only, 0600); the driver reads it, verifies, registers, calls `/portal/me`,
+//               logs out, and checks the code never reached `channel_events_raw` or `messages`
+//               (the echo is stored masked). Smoke mode only; phone, code, ticket and cookie are
+//               never printed, and the files are removed. scripts/smoke-zalo.sh then greps the
+//               gateway/worker/api logs for the code (exit 101).
 // then (best effort) DELETE /channel-accounts/:id. Exit code: 0 passed, else SMOKE_EXIT[step]; the
 // failing step and a stable reason go to stderr. Printed: step names, ids, HTTP statuses and error
 // codes only; never the password, tokens, cookies or message text.
@@ -66,7 +74,13 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   CUSTOMER_IMPORT_HEADERS,
   PLAN_FEATURE_CAMPAIGN,
+  PLAN_FEATURE_CUSTOMER_APP,
   PLAN_FEATURE_INVENTORY,
+  PORTAL_CODE_ANCHOR,
+  PORTAL_CODE_MASK,
+  PORTAL_SESSION_COOKIE,
+  maskPhone,
+  portalSettingsBodySchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
@@ -106,6 +120,7 @@ export const SMOKE_EXIT = Object.freeze({
   sent: 17,
   profile: 18,
   lookup: 19,
+  account: 100,
 });
 type Step =
   | keyof typeof SMOKE_EXIT
@@ -170,6 +185,8 @@ function readSettings(): void {
 interface Reply {
   status: number;
   body: unknown;
+  /** `Set-Cookie` values (S11-08c); a session secret, never printed. */
+  cookies: string[];
 }
 
 /** One request to Caddy as the tenant's own page would send it (Host, same Origin, JSON). */
@@ -205,7 +222,11 @@ function call(
           } catch {
             parsed = null;
           }
-          resolve({ status: res.statusCode ?? 0, body: parsed });
+          resolve({
+            status: res.statusCode ?? 0,
+            body: parsed,
+            cookies: res.headers['set-cookie'] ?? [],
+          });
         });
       },
     );
@@ -274,7 +295,9 @@ function writeHandoff(step: Step, data: object) {
 const newPassword = () => `Smoke-${randomBytes(12).toString('base64url')}!`;
 
 /** 1 setup: a tenant of its own every run (no branch limit, no leftover account in the way). */
-async function setupTenant(options: { campaign?: boolean; inventory?: boolean } = {}) {
+async function setupTenant(
+  options: { campaign?: boolean; inventory?: boolean; customerApp?: boolean } = {},
+) {
   const email = `smoke-${uuidv7()}@example.vn`;
   let tenant: Awaited<ReturnType<typeof createProvisionedTenant>>;
   try {
@@ -282,10 +305,14 @@ async function setupTenant(options: { campaign?: boolean; inventory?: boolean } 
       name: 'Spa smoke',
       ownerEmail: email,
       rootDomain: ROOT_DOMAIN,
-      ...(options.campaign || options.inventory
+      ...(options.campaign || options.inventory || options.customerApp
         ? {
             planId: await createTestPlan(3, 10, {
-              features: [options.inventory ? PLAN_FEATURE_INVENTORY : PLAN_FEATURE_CAMPAIGN],
+              features: [
+                ...(options.inventory ? [PLAN_FEATURE_INVENTORY] : []),
+                ...(options.campaign ? [PLAN_FEATURE_CAMPAIGN] : []),
+                ...(options.customerApp ? [PLAN_FEATURE_CUSTOMER_APP] : []),
+              ],
             }),
           }
         : {}),
@@ -1212,6 +1239,164 @@ async function checkLookup(dir: string, account: { tenantId: string; channelAcco
   }
 }
 
+/** 11 account: portal registration through the real stack, the code read from the fake SDK's file. */
+async function checkAccount(
+  host: string,
+  token: string,
+  dir: string,
+  account: { tenantId: string; channelAccountId: string },
+) {
+  const step = 'account';
+  const national = '0900000457';
+  const digits = '84900000457';
+  const lookups = join(dir, 'lookups.json');
+  const codes = join(dir, 'portal-codes.jsonl');
+  try {
+    const view = await expectStatus(
+      step,
+      call(host, 'GET', '/portal-settings', undefined, token),
+      200,
+    );
+    const body = portalSettingsBodySchema.strip().parse(view.settings);
+    await expectStatus(
+      step,
+      call(
+        host,
+        'PUT',
+        '/portal-settings',
+        {
+          ...body,
+          enabled: true,
+          senderChannelAccountId: account.channelAccountId,
+          termsVersion: 'smoke-terms-1',
+        },
+        token,
+      ),
+      200,
+    );
+    writeFileSync(
+      `${lookups}.tmp`,
+      JSON.stringify({ [digits]: { uid: 'smoke-account-uid', globalId: 'smoke-account-global' } }),
+    );
+    renameSync(`${lookups}.tmp`, lookups);
+
+    await expectStatus(
+      step,
+      call(host, 'POST', '/portal/auth/start', { phone: national, purpose: 'register' }),
+      202,
+    );
+    const { code } = await until<{ code: string }>(
+      step,
+      async () => {
+        if (!existsSync(codes)) return 'no code sent';
+        const last = readFileSync(codes, 'utf8').trim().split('\n').at(-1);
+        if (!last) return 'no code sent';
+        const text = String((JSON.parse(last) as { text?: unknown }).text ?? '');
+        const at = text.normalize('NFC').indexOf(PORTAL_CODE_ANCHOR);
+        const found = at < 0 ? null : /\b(\d{6})\b/.exec(text.normalize('NFC').slice(at));
+        return found?.[1] ? { code: found[1] } : 'no code sent';
+      },
+      15_000,
+    );
+
+    const verifyBody = { phone: national, purpose: 'register', code };
+    const verified = await expectStatus(
+      step,
+      call(host, 'POST', '/portal/auth/verify', verifyBody),
+      200,
+    );
+    const ticket = String(verified.ticket ?? '');
+    if (ticket.length !== 43) throw new StepError(step, 'unexpected ticket shape');
+    const registerBody = {
+      ticket,
+      fullName: 'Smoke Customer',
+      password: newPassword(),
+      termsVersion: 'smoke-terms-1',
+      acceptTerms: true,
+    };
+    const registered = await call(host, 'POST', '/portal/auth/register', registerBody);
+    if (registered.status !== 204)
+      throw new StepError(step, `register ${why(registered)} (expected 204)`);
+    const session = registered.cookies
+      .map((c) => c.split(';')[0] ?? '')
+      .find((c) => c.startsWith(`${PORTAL_SESSION_COOKIE}=`));
+    if (!session) throw new StepError(step, 'no session cookie after register');
+    const cookie = { cookie: session };
+
+    const me = await expectStatus(
+      step,
+      call(host, 'GET', '/portal/me', undefined, undefined, cookie),
+      200,
+    );
+    if (
+      (me.account as { phoneMasked?: unknown } | undefined)?.phoneMasked !==
+      maskPhone('+84900000457')
+    )
+      throw new StepError(step, 'unexpected masked phone');
+
+    // Negatives: a code and a ticket are single use.
+    const again = await call(host, 'POST', '/portal/auth/verify', verifyBody);
+    if (
+      again.status !== 400 ||
+      (again.body as { code?: unknown } | null)?.code !== 'PORTAL_PROOF_INVALID'
+    )
+      throw new StepError(step, `verify replay ${why(again)} (expected 400 PORTAL_PROOF_INVALID)`);
+    const reuse = await call(host, 'POST', '/portal/auth/register', registerBody);
+    if (
+      reuse.status !== 400 ||
+      (reuse.body as { code?: unknown } | null)?.code !== 'PORTAL_PROOF_INVALID'
+    )
+      throw new StepError(
+        step,
+        `register replay ${why(reuse)} (expected 400 PORTAL_PROOF_INVALID)`,
+      );
+
+    // The echo of the code message is stored masked; the code is in no raw event and no message.
+    await until(
+      step,
+      async () => {
+        const rows = await withTenant(account.tenantId, (tx) =>
+          tx.execute<{ payload: string }>(sql`
+            SELECT payload::text AS payload FROM channel_events_raw
+            WHERE channel_account_id = ${account.channelAccountId}
+              AND payload::text LIKE ${`%${PORTAL_CODE_ANCHOR}%`}`),
+        );
+        if (rows.rows.length === 0) return 'echo not stored';
+        if (!rows.rows.every((r) => r.payload.includes(PORTAL_CODE_MASK)))
+          throw new StepError(step, 'echo stored without the mask');
+        return true;
+      },
+      15_000,
+    );
+    const leaks = await withTenant(account.tenantId, (tx) =>
+      tx.execute<{ n: number }>(sql`
+        SELECT (SELECT count(*) FROM channel_events_raw WHERE payload::text LIKE ${`%${code}%`})::int
+          + (SELECT count(*) FROM messages m WHERE m::text LIKE ${`%${code}%`})::int AS n`),
+    );
+    if ((leaks.rows[0]?.n ?? 1) !== 0)
+      throw new StepError(step, 'code stored in raw events or messages');
+
+    await expectStatus(
+      step,
+      call(host, 'POST', '/portal/auth/logout', undefined, undefined, cookie),
+      204,
+    );
+    const gone = await call(host, 'GET', '/portal/me', undefined, undefined, cookie);
+    if (
+      gone.status !== 401 ||
+      (gone.body as { code?: unknown } | null)?.code !== 'PORTAL_SESSION_INVALID'
+    )
+      throw new StepError(
+        step,
+        `me after logout ${why(gone)} (expected 401 PORTAL_SESSION_INVALID)`,
+      );
+  } finally {
+    rmSync(lookups, { force: true });
+    rmSync(`${lookups}.tmp`, { force: true });
+    rmSync(codes, { force: true });
+  }
+}
+
 /** Resolves `true` after all the smoke steps, `false` after an e2e setup alone. */
 async function run(): Promise<boolean> {
   readSettings();
@@ -1226,6 +1411,7 @@ async function run(): Promise<boolean> {
   const { tenant, email, host } = await setupTenant({
     campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
     inventory: MODE === 'e2e-setup-s8',
+    customerApp: MODE === '',
   });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
@@ -1405,6 +1591,15 @@ async function run(): Promise<boolean> {
     // 10 lookup.
     await checkLookup(dir, { tenantId: tenant.tenantId, channelAccountId: accountId });
     say('lookup');
+
+    // 11 account (customer portal registration), only with the portal plan of the default mode.
+    if (MODE === '') {
+      await checkAccount(host, token, dir, {
+        tenantId: tenant.tenantId,
+        channelAccountId: accountId,
+      });
+      say('account');
+    }
   } finally {
     // Best effort: a removed account is no longer run by the gateway on the next smoke.
     if (!keep)
