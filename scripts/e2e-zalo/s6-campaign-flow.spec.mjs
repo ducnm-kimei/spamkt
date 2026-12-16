@@ -187,7 +187,8 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       await manager.getByLabel('Tên segment', { exact: true }).fill(segmentName);
       branchId = await manager.getByLabel('Phạm vi', { exact: true }).inputValue();
       expect(UUID.test(branchId)).toBe(true);
-      // No filter fields are changed: all CRM customers in this manager's branch.
+      // Include/exclude lists are exercised for the preview only; both are cleared before saving,
+      // so the saved segment keeps the empty filter (all CRM customers in this manager's scope).
       const preview = manager.getByRole('region', { name: 'Số khách xem trước', exact: true });
       await preview.getByLabel('Tài khoản Zalo gửi', { exact: true }).selectOption(h.accountId);
       await preview.getByRole('button', { name: 'Xem số khách', exact: true }).click();
@@ -248,6 +249,9 @@ test('S6 campaign flow: segment, submit, approve, send, assigned reply and opt-o
       await runPreview();
       await expect(after(1)).toBeVisible(wait);
       await expect(remove(exc)).toHaveCount(0, wait);
+
+      await remove(inc).click();
+      await expect(remove(inc)).toHaveCount(0, wait);
 
       await manager.getByRole('button', { name: 'Lưu', exact: true }).click();
       await expect(manager).toHaveURL(at('/campaign/segment'), wait);
