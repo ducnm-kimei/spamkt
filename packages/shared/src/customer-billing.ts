@@ -1,0 +1,157 @@
+// S19-02a (T3/T4): customer order/payment ledger rules. debt = active orders - net collected;
+// revenue = cash basis by Vietnam calendar day. Money is integer VND, no DB or API here.
+import { z } from 'zod';
+import { localDayUtcRange } from './booking-time.ts';
+
+export const CUSTOMER_ORDER_STATUSES = ['active', 'cancelled'] as const;
+export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package'] as const;
+export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal'] as const;
+export const CUSTOMER_PAYMENT_METHODS = ['cash', 'transfer', 'card'] as const;
+
+export type CustomerOrderStatus = (typeof CUSTOMER_ORDER_STATUSES)[number];
+export type CustomerPaymentKind = (typeof CUSTOMER_PAYMENT_KINDS)[number];
+export type CustomerPaymentMethod = (typeof CUSTOMER_PAYMENT_METHODS)[number];
+
+export const ORDER_ITEMS_MIN = 1;
+export const ORDER_ITEMS_MAX = 20;
+export const MAX_UNIT_PRICE_VND = 2_147_483_647;
+export const MAX_PAYMENT_VND = ORDER_ITEMS_MAX * MAX_UNIT_PRICE_VND;
+export const BILLING_REASON_MAX = 300;
+
+const uuid = z.uuid().transform((id) => id.toLowerCase());
+const unitPriceVnd = z.int().min(0).max(MAX_UNIT_PRICE_VND);
+
+const serviceOrderItemSchema = z.strictObject({
+  kind: z.literal('service'),
+  serviceId: uuid,
+  unitPriceVnd,
+});
+const packageOrderItemSchema = z.strictObject({
+  kind: z.literal('package'),
+  customerPackageId: uuid,
+  unitPriceVnd,
+});
+
+/** Order lines: 1..20 items, each a service or a package with an integer VND unit price. */
+export const orderItemsSchema = z
+  .array(z.discriminatedUnion('kind', [serviceOrderItemSchema, packageOrderItemSchema]))
+  .min(ORDER_ITEMS_MIN)
+  .max(ORDER_ITEMS_MAX);
+export type OrderItemInput = z.infer<typeof orderItemsSchema>[number];
+
+export const paymentAmountSchema = z.int().min(1).max(MAX_PAYMENT_VND);
+
+export const billingReasonSchema = z
+  .string()
+  .transform((s) => s.trim())
+  .refine((s) => {
+    const length = [...s].length;
+    return length >= 1 && length <= BILLING_REASON_MAX;
+  }, `1-${BILLING_REASON_MAX} characters`);
+
+export interface DebtSummary {
+  orderedVnd: number;
+  collectedVnd: number;
+  debtVnd: number;
+  creditVnd: number;
+}
+
+export interface LedgerEntry {
+  kind: CustomerPaymentKind;
+  amountVnd: number;
+}
+
+function addVnd(total: number, delta: number): number {
+  const next = total + delta;
+  if (!Number.isSafeInteger(next)) {
+    throw new RangeError(`VND value is not a safe integer: ${next}`);
+  }
+  return next;
+}
+
+/** Sum of the order lines' unit prices in VND. */
+export function orderTotalVnd(items: readonly { unitPriceVnd: number }[]): number {
+  let total = 0;
+  for (const item of items) total = addVnd(total, item.unitPriceVnd);
+  return total;
+}
+
+/** Payments minus reversals; reversals are stored positive with kind 'reversal'. */
+export function netCollectedVnd(entries: readonly LedgerEntry[]): number {
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.kind === 'payment') total = addVnd(total, entry.amountVnd);
+    else if (entry.kind === 'reversal') total = addVnd(total, -entry.amountVnd);
+    else throw new RangeError(`unknown payment kind: ${String(entry.kind)}`);
+  }
+  return total;
+}
+
+/** Signed debt = ordered - collected; creditVnd is what the customer prepaid ("khách dư"). */
+export function debtFromTotals(orderedVnd: number, collectedVnd: number): DebtSummary {
+  if (!Number.isSafeInteger(orderedVnd) || !Number.isSafeInteger(collectedVnd)) {
+    throw new RangeError('ordered or collected VND is not a safe integer');
+  }
+  const debtVnd = orderedVnd - collectedVnd;
+  if (!Number.isSafeInteger(debtVnd)) {
+    throw new RangeError(`VND debt is not a safe integer: ${debtVnd}`);
+  }
+  return {
+    orderedVnd,
+    collectedVnd,
+    debtVnd,
+    creditVnd: Math.max(0, -debtVnd),
+  };
+}
+
+/** Only active orders count; every ledger entry counts (general payments included). */
+export function customerDebt(
+  orders: readonly { status: CustomerOrderStatus; items: readonly { unitPriceVnd: number }[] }[],
+  entries: readonly LedgerEntry[],
+): DebtSummary {
+  let orderedVnd = 0;
+  for (const order of orders) {
+    if (order.status === 'active') orderedVnd = addVnd(orderedVnd, orderTotalVnd(order.items));
+  }
+  return debtFromTotals(orderedVnd, netCollectedVnd(entries));
+}
+
+/** Cash-basis revenue in [fromDay 00:00, toDay+1 00:00) Vietnam time; may be negative. */
+export function periodRevenueVnd(
+  entries: readonly (LedgerEntry & { createdAt: string })[],
+  fromDay: string,
+  toDay: string,
+): number {
+  if (fromDay > toDay) return 0;
+  const startMs = localDayUtcRange(fromDay)[0];
+  const endMs = localDayUtcRange(toDay)[1];
+  const inPeriod: LedgerEntry[] = [];
+  for (const entry of entries) {
+    const ms = Date.parse(entry.createdAt);
+    if (Number.isNaN(ms)) throw new RangeError(`invalid UTC time stamp: ${entry.createdAt}`);
+    if (ms >= startMs && ms < endMs) {
+      inPeriod.push({ kind: entry.kind, amountVnd: entry.amountVnd });
+    }
+  }
+  return netCollectedVnd(inPeriod);
+}
+
+/** Kind check wins over the already-reversed check. */
+export function reversalRefusal(
+  originalKind: CustomerPaymentKind,
+  alreadyReversed: boolean,
+): 'PAYMENT_NOT_REVERSIBLE' | 'PAYMENT_ALREADY_REVERSED' | null {
+  if (originalKind !== 'payment') return 'PAYMENT_NOT_REVERSIBLE';
+  if (alreadyReversed) return 'PAYMENT_ALREADY_REVERSED';
+  return null;
+}
+
+/** Database sums arrive as text; accepts a safe integer written as decimal digits, else throws. */
+export function vndFromText(text: string): number {
+  if (!/^-?\d+$/.test(text)) throw new RangeError(`not an integer VND amount: ${text}`);
+  const value = Number(text);
+  if (!Number.isSafeInteger(value)) {
+    throw new RangeError(`VND amount is not a safe integer: ${text}`);
+  }
+  return value === 0 ? 0 : value;
+}
