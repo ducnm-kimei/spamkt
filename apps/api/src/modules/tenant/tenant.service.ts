@@ -10,7 +10,6 @@ import {
   effectivePushPrivacy,
   effectiveSlaMinutes,
   LOGO_CONTENT_TYPES,
-  storedBrandColor,
   type TENANT_PROFILE_WARNINGS,
   type TenantProfileResponse,
   tenantProfileResponseSchema,
@@ -25,6 +24,7 @@ import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.
 import { withTenant } from '../../platform/db/index.js';
 import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
+import { readEffectiveBrandColor, syncPortalBrandColor } from './brand-color.repository.js';
 import {
   findTenantProfile,
   findTenantSubscription,
@@ -42,9 +42,12 @@ export class TenantService {
   ) {}
 
   async profile(tenantId: string): Promise<TenantProfileResponse> {
-    const row = await withTenant(tenantId, (tx) => findTenantProfile(tx, tenantId));
-    if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-    return this.project(row);
+    const found = await withTenant(tenantId, async (tx) => {
+      const row = await findTenantProfile(tx, tenantId);
+      return row === undefined ? undefined : { row, brand: await readEffectiveBrandColor(tx) };
+    });
+    if (found === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+    return this.project(found.row, [], found.brand);
   }
 
   /**
@@ -60,13 +63,12 @@ export class TenantService {
     // The colour is darkened to AA first; only a different result is written (and audited).
     const wanted =
       input.brandColor === undefined ? undefined : darkenForWhiteText(input.brandColor);
-    const row = await withTenant(actor.tenantId, async (tx) => {
+    const found = await withTenant(actor.tenantId, async (tx) => {
       const current = await lockTenantProfile(tx, actor.tenantId);
       if (current === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
-      const stored = storedBrandColor(
-        (current.settings as Record<string, unknown> | null)?.brandColor,
-      );
-      const newColor = wanted !== undefined && wanted.color !== stored ? wanted.color : undefined;
+      const effective = await readEffectiveBrandColor(tx);
+      const newColor =
+        wanted !== undefined && wanted.color !== effective ? wanted.color : undefined;
       const nameChanged = input.name !== undefined && input.name !== current.name;
       const colorChanged = newColor !== undefined;
       const privacy = effectivePushPrivacy(current.settings);
@@ -88,6 +90,8 @@ export class TenantService {
           ...(slaChanged ? { slaMinutes: input.slaMinutes } : {}),
           ...(versionChanged ? { consentTextVersion: input.consentTextVersion } : {}),
         });
+        // One colour for the spa: the portal column follows (an existing row only).
+        if (newColor !== undefined) await syncPortalBrandColor(tx, newColor, actor.userId);
       }
       const keys = [
         ...(colorChanged ? ['brand_color'] : []),
@@ -123,11 +127,12 @@ export class TenantService {
         });
       }
       // Re-read inside the same transaction (the row is locked): the response is what was committed.
-      return findTenantProfile(tx, actor.tenantId);
+      const row = await findTenantProfile(tx, actor.tenantId);
+      return row === undefined ? undefined : { row, brand: await readEffectiveBrandColor(tx) };
     });
-    if (row === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
+    if (found === undefined) throw new AppException(404, API_ERROR_CODES.NOT_FOUND);
     // Warns even when nothing was written (the same darkened colour sent again).
-    return this.project(row, wanted?.darkened ? ['BRAND_COLOR_DARKENED'] : []);
+    return this.project(found.row, wanted?.darkened ? ['BRAND_COLOR_DARKENED'] : [], found.brand);
   }
 
   /** Signed URL of the stored logo; any storage trouble means no logo, never a failed profile. */
@@ -145,7 +150,8 @@ export class TenantService {
 
   private async project(
     row: { id: string; name: string; slug: string; settings: unknown },
-    warnings: (typeof TENANT_PROFILE_WARNINGS)[number][] = [],
+    warnings: (typeof TENANT_PROFILE_WARNINGS)[number][],
+    brand: string | null,
   ) {
     const root = this.config.tenantRootDomain;
     return tenantProfileResponseSchema.parse({
@@ -160,7 +166,7 @@ export class TenantService {
         pushPrivacy: effectivePushPrivacy(row.settings),
         slaMinutes: effectiveSlaMinutes(row.settings),
         consentTextVersion: effectiveConsentTextVersion(row.settings),
-        brandColor: storedBrandColor((row.settings as Record<string, unknown> | null)?.brandColor),
+        brandColor: brand,
       },
       warnings,
     });

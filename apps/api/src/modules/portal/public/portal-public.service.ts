@@ -17,6 +17,7 @@ import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { BrandingStorage } from '../../../platform/storage/branding-storage.js';
 import { loadAvailabilityInput } from '../../booking/availability.repository.js';
+import { readEffectiveBrandColor } from '../../tenant/brand-color.repository.js';
 import { loadStartMode } from '../../booking/tenant-booking.repository.js';
 import {
   DEFAULT_SCALARS,
@@ -67,6 +68,7 @@ export class PortalPublicService {
       await requirePortalAvailable(tx);
       const settings = await repo.publicSettings(tx);
       if (!settings) throw new AppException(404, 'PORTAL_UNAVAILABLE');
+      const brand = await readEffectiveBrandColor(tx);
       const branches = await repo.publishedBranches(tx);
       const services = await repo.publishedServices(tx);
       const groups = new Map<
@@ -93,7 +95,7 @@ export class PortalPublicService {
         spa: {
           displayName: maskPhonesInText(settings.display_name),
           intro: text(settings.intro),
-          primaryColor: settings.primary_color,
+          primaryColor: brand ?? settings.primary_color,
           showPrices: settings.show_prices,
           logoUrl: await this.readUrl(tenantId, settings.logo_key),
           coverUrl: await this.readUrl(tenantId, settings.cover_key),
@@ -115,6 +117,7 @@ export class PortalPublicService {
       await requirePortalAvailable(tx);
       const settings = await repo.publicSettings(tx);
       if (!settings) throw new AppException(404, 'PORTAL_UNAVAILABLE');
+      const brand = await readEffectiveBrandColor(tx);
       const logo = await this.readUrl(tenantId, settings.logo_key);
       const name = maskPhonesInText(settings.display_name);
       const type = settings.logo_key?.endsWith('.png')
@@ -130,7 +133,7 @@ export class PortalPublicService {
         short_name: Array.from(name).slice(0, 12).join(''),
         display: 'standalone',
         background_color: '#ffffff',
-        theme_color: settings.primary_color,
+        theme_color: brand ?? settings.primary_color,
         icons:
           logo === null ? DEFAULT_ICONS : [{ src: logo, sizes: '512x512', type, purpose: 'any' }],
       });

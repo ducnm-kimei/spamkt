@@ -115,6 +115,26 @@ describe('settings page', () => {
     );
   });
 
+  it('omits the brand colour from the PATCH when it was not touched', async () => {
+    const calls = mockApi(
+      routes(ownerMe, (c) =>
+        c.method === 'PATCH' && c.path === '/tenant'
+          ? json(tenant({ name: 'Spa Mới' }))
+          : undefined,
+      ),
+    );
+    renderScreen(<SettingsPage />);
+    const name = await screen.findByLabelText('Tên spa');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Spa Mới');
+    await userEvent.click(screen.getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true));
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+      name: 'Spa Mới',
+      loginOtp: 'off',
+    });
+  });
+
   it('keeps what was typed and explains when the code cannot be turned on', async () => {
     mockApi(
       routes(ownerMe, (c) =>
