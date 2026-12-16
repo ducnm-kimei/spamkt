@@ -19,13 +19,13 @@ import {
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { avatarInitials } from '@/components/ui/avatar';
 import type { BranchChoice } from '@/lib/auth/branch-selection';
 import type { Me } from '@/lib/auth/use-me';
 import { cn } from '@/lib/utils';
 import { BranchSelector } from './branch-selector';
 import { isNavCurrent, navGroups, visibleNavItems, type NavItem } from './nav';
 import { ProfileMenu } from './profile-menu';
+import { TenantBrand } from './tenant-brand';
 import { Badge } from '@/components/ui/badge';
 import { can } from '@/lib/auth/use-me';
 import { usePendingAppointmentCount } from '@/lib/appointments/queries';
@@ -91,12 +91,14 @@ export function NavList({
 export function Sidebar({
   me,
   tenantName,
+  tenantLogoUrl,
   branch,
   onChoose,
   onLogout,
 }: Readonly<{
   me: Me;
   tenantName?: string;
+  tenantLogoUrl?: string | null;
   branch: BranchChoice;
   onChoose: (choice: BranchChoice) => void;
   onLogout: () => void;
@@ -124,22 +126,9 @@ export function Sidebar({
           </span>
         </span>
       </Link>
-      <div className="my-7 flex shrink-0 items-start gap-3 rounded-card border border-line bg-surface p-3">
-        <span
-          aria-hidden="true"
-          className="flex size-10 shrink-0 items-center justify-center rounded-control bg-brand-soft text-sm font-semibold text-brand"
-        >
-          {avatarInitials(tenantName ?? '')}
-        </span>
-        <div className="min-w-0 flex-1">
-          {tenantName ? <p className="text-sm font-semibold break-words">{tenantName}</p> : null}
-          <BranchSelector
-            branches={me.branches}
-            value={branch}
-            onChange={onChoose}
-            className="flex-col items-stretch gap-0 [&_label]:text-xs [&_select]:w-full [&_select]:min-w-0 [&_select]:max-w-full [&_select]:px-1"
-          />
-        </div>
+      <div className="my-6 flex min-w-0 shrink-0 flex-col gap-3">
+        <TenantBrand name={tenantName} logoUrl={tenantLogoUrl} />
+        <BranchSelector branches={me.branches} value={branch} onChange={onChoose} />
       </div>
       <p className="mb-3 px-3 text-xs tracking-widest text-ink-muted uppercase">{t('workspace')}</p>
       <nav aria-label={t('mainNav')} className="min-h-0 flex-1 overflow-y-auto px-1 pb-4">

@@ -12,9 +12,12 @@ import { useInventoryFeatures } from '@/lib/inventory/availability';
 import { BranchSelector } from './branch-selector';
 import { visibleNavItems } from './nav';
 import { NavList } from './sidebar';
+import { TenantBrand } from './tenant-brand';
 
 export function MoreSheet({
   me,
+  tenantName,
+  tenantLogoUrl,
   branch,
   onChoose,
   open,
@@ -22,6 +25,8 @@ export function MoreSheet({
   onLogout,
 }: Readonly<{
   me: Me;
+  tenantName?: string;
+  tenantLogoUrl?: string | null;
   branch: BranchChoice;
   onChoose: (choice: BranchChoice) => void;
   open: boolean;
@@ -47,10 +52,17 @@ export function MoreSheet({
         </Button>
       }
     >
+      <TenantBrand name={tenantName} logoUrl={tenantLogoUrl} className="mb-3" />
       <div className="[&_ul]:grid [&_ul]:grid-cols-2 [&_ul]:gap-2 [&_ul]:space-y-0">
         <NavList items={visibleNavItems(me, undefined, inventoryFeatures)} onNavigate={close} />
       </div>
-      <BranchSelector branches={me.branches} value={branch} onChange={onChoose} />
+      <BranchSelector
+        layout="inline"
+        className="my-2"
+        branches={me.branches}
+        value={branch}
+        onChange={onChoose}
+      />
       <Link
         href="/tai-khoan"
         onClick={close}

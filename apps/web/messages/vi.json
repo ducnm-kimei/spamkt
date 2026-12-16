@@ -269,7 +269,10 @@
     },
     "branch": {
       "label": "Cơ sở",
-      "all": "Tất cả cơ sở"
+      "all": "Tất cả cơ sở",
+      "current": "Cơ sở: {name}",
+      "search": "Tìm cơ sở",
+      "noMatch": "Không có cơ sở khớp"
     },
     "logout": "Đăng xuất",
     "unavailable": {

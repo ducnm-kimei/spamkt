@@ -145,14 +145,11 @@ describe('AppShell', () => {
     renderShell();
     await userEvent.click(await screen.findByRole('button', { name: 'Thêm' }));
     const dialog = screen.getByRole('dialog', { name: 'Không gian làm việc' });
-    const select = within(dialog).getByRole('combobox', { name: 'Cơ sở' });
-    await userEvent.selectOptions(select, B);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cơ sở: Tất cả cơ sở' }));
+    await userEvent.click(within(dialog).getByRole('option', { name: 'Cơ sở Q7' }));
     expect(localStorage.getItem(`spamkt.branch.${USER}`)).toBe(B);
-    expect((select as HTMLSelectElement).value).toBe(B);
     const sidebar = screen.getByRole('complementary');
-    expect(
-      (within(sidebar).getByRole('combobox', { name: 'Cơ sở' }) as HTMLSelectElement).value,
-    ).toBe(B);
+    expect(within(sidebar).getByRole('button', { name: 'Cơ sở: Cơ sở Q7' })).toBeTruthy();
   });
 
   it('shows loading shapes without a permission menu while /me is pending', async () => {
@@ -219,7 +216,8 @@ describe('AppShell', () => {
     ).toBe('#main');
     expect(document.getElementById('main')?.getAttribute('tabindex')).toBe('-1');
     // One branch: nothing to choose.
-    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Cơ sở:/ })).toBeNull();
+    expect(within(screen.getByRole('complementary')).getByText('Cơ sở Q1')).toBeTruthy();
   });
 
   it('offers the branches, remembers the choice on the device and restores it', async () => {
@@ -229,17 +227,14 @@ describe('AppShell', () => {
     ];
     mockApi({ refresh: 200, me: me(branches) });
     const first = renderShell();
-    const select = await screen.findByRole('combobox', { name: 'Cơ sở' });
-    expect((select as HTMLSelectElement).value).toBe('');
-    await userEvent.selectOptions(select, B);
+    await userEvent.click(await screen.findByRole('button', { name: 'Cơ sở: Tất cả cơ sở' }));
+    await userEvent.click(screen.getByRole('option', { name: 'Cơ sở Q7' }));
     expect(localStorage.getItem(`spamkt.branch.${USER}`)).toBe(B);
     first.unmount();
 
     mockApi({ refresh: 200, me: me(branches) });
     renderShell();
-    expect(
-      ((await screen.findByRole('combobox', { name: 'Cơ sở' })) as HTMLSelectElement).value,
-    ).toBe(B);
+    expect(await screen.findByRole('button', { name: 'Cơ sở: Cơ sở Q7' })).toBeTruthy();
   });
 
   it('logs out through the API and leaves for the login page', async () => {
@@ -299,15 +294,14 @@ describe('AppShell', () => {
     mockApi({ refresh: 200, meHandler: () => json(me(branches)) });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderShell(client);
-    const select = (await screen.findByRole('combobox', { name: 'Cơ sở' })) as HTMLSelectElement;
-    expect(select.value).toBe(B);
+    expect(await screen.findByRole('button', { name: 'Cơ sở: Cơ sở Q7' })).toBeTruthy();
     branches = [
       { id: A, name: 'Cơ sở Q1' },
       { id: C, name: 'Cơ sở Q9' },
     ];
     await client.refetchQueries({ queryKey: ['me'] });
     await waitFor(() =>
-      expect((screen.getByRole('combobox', { name: 'Cơ sở' }) as HTMLSelectElement).value).toBe(A),
+      expect(screen.getByRole('button', { name: 'Cơ sở: Cơ sở Q1' })).toBeTruthy(),
     );
   });
 
@@ -427,6 +421,36 @@ describe('demo sidebar', () => {
       });
     });
     expect(await within(sidebar).findByText('Spa Mới')).toBeTruthy();
+  });
+
+  it('shows the tenant logo and name in the sidebar brand block, or initials without a logo', async () => {
+    mockApi({
+      refresh: 200,
+      me: me([]),
+      extra: (path) =>
+        path === '/api/tenant'
+          ? json({ name: 'Spa Hoa Mai', logoUrl: 'https://x.test/l.png', settings: {} })
+          : undefined,
+    });
+    const first = renderShell();
+    const sidebar = await screen.findByRole('complementary');
+    expect(await within(sidebar).findByText('Spa Hoa Mai')).toBeTruthy();
+    const img = sidebar.querySelector('img');
+    expect(img?.getAttribute('src')).toBe('https://x.test/l.png');
+    expect(img?.getAttribute('alt')).toBe('');
+    first.unmount();
+
+    mockApi({
+      refresh: 200,
+      me: me([]),
+      extra: (path) =>
+        path === '/api/tenant' ? json({ name: 'Spa Hoa Mai', settings: {} }) : undefined,
+    });
+    renderShell();
+    const second = await screen.findByRole('complementary');
+    expect(await within(second).findByText('Spa Hoa Mai')).toBeTruthy();
+    expect(within(second).getByText('HM')).toBeTruthy();
+    expect(second.querySelector('img')).toBeNull();
   });
 
   it('marks <html> with the tenant brand colour and clears it when the shell leaves', async () => {
