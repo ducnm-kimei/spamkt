@@ -75,6 +75,8 @@ function script(who: unknown, schedule: () => Response) {
 const chip = (name: RegExp | string) => screen.getByRole('button', { name });
 const strip = () => screen.getByRole('group', { name: 'Chọn ngày' });
 const weekLabel = () => screen.getByText(/^Tuần \d/).textContent;
+// The page also has the outer section and the toast region; pick the day detail by its name.
+const DETAIL = { name: /^Chi tiết / };
 
 describe('my schedule section', () => {
   it('shows a 7-day strip and only the selected day hours', async () => {
@@ -97,7 +99,7 @@ describe('my schedule section', () => {
     renderScreen(<MyScheduleSection me={me as never} />);
     const leaveChip = await screen.findByRole('button', { name: /nghỉ đã duyệt/ });
     fireEvent.click(leaveChip);
-    const region = screen.getByRole('region');
+    const region = screen.getByRole('region', DETAIL);
     expect(within(region).getByText('08:00–17:00')).toBeTruthy();
     expect(within(region).queryByText('Bạn nghỉ ngày này')).toBeNull();
     expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
@@ -112,7 +114,7 @@ describe('my schedule section', () => {
     expect(await screen.findByText('Bạn chưa có yêu cầu nghỉ nào.')).toBeTruthy();
     expect(screen.getAllByText('14 ngày tới chưa có ca hay lịch hẹn.')).toHaveLength(1);
     expect(screen.queryByText(/: không có ca$/)).toBeNull();
-    expect(within(screen.getByRole('region')).getByText('Chưa xếp ca')).toBeTruthy();
+    expect(within(screen.getByRole('region', DETAIL)).getByText('Chưa xếp ca')).toBeTruthy();
   });
 
   it('lists empty runs of 3 days or more only', async () => {
@@ -219,7 +221,7 @@ describe('my schedule section', () => {
     };
     script(me, () => json({ days: weeklyDays(), timeOff: [half] }));
     renderScreen(<MyScheduleSection me={me as never} />);
-    const region = await screen.findByRole('region');
+    const region = await screen.findByRole('region', DETAIL);
     expect(await within(region).findByText('08:00–17:00')).toBeTruthy();
     expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
     expect(within(region).queryByText('Bạn nghỉ ngày này')).toBeNull();
@@ -228,7 +230,7 @@ describe('my schedule section', () => {
   it('shows the on-leave line for all-day approved leave on a day without shifts', async () => {
     script(me, () => json({ days: [], timeOff: [request(5, 0, 'approved')] }));
     renderScreen(<MyScheduleSection me={me as never} />);
-    const region = await screen.findByRole('region');
+    const region = await screen.findByRole('region', DETAIL);
     expect(await within(region).findByText('Bạn nghỉ ngày này')).toBeTruthy();
     expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
     expect(within(region).queryByText('Chưa xếp ca')).toBeNull();
@@ -257,7 +259,7 @@ describe('my schedule section', () => {
       json({ days: weeklyDays(), timeOff: [{ ...request(4, 0, 'pending'), allDay: true }] }),
     );
     renderScreen(<MyScheduleSection me={me as never} />);
-    const region = await screen.findByRole('region');
+    const region = await screen.findByRole('region', DETAIL);
     expect(await within(region).findByText('08:00–17:00')).toBeTruthy();
     expect(within(region).getByText('Nghỉ chờ duyệt')).toBeTruthy();
   });
@@ -279,10 +281,10 @@ describe('my schedule section', () => {
   it('opens the leave dialog with shift.register', async () => {
     script(me, () => json({ days: [], timeOff: [] }));
     renderScreen(<MyScheduleSection me={me as never} />);
-    const button = await screen.findByRole('button', { name: 'Xin nghỉ' });
-    expect(within(screen.getByRole('region')).getByRole('button', { name: 'Xin nghỉ' })).toBe(
-      button,
-    );
+    const region = await screen.findByRole('region', DETAIL);
+    expect(screen.getAllByRole('button', { name: 'Xin nghỉ' })).toHaveLength(1);
+    const button = screen.getByRole('button', { name: 'Xin nghỉ' });
+    expect(within(region).getByRole('button', { name: 'Xin nghỉ' })).toBe(button);
     fireEvent.click(button);
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Xem tất cả yêu cầu' })).toBeTruthy();
@@ -314,8 +316,10 @@ describe('my schedule section', () => {
     const days = [...weeklyDays(), { ...weeklyDays()[0]!, branchId: C }];
     script(two, () => json({ days, timeOff: [] }));
     renderScreen(<MyScheduleSection me={two as never} />);
-    const link = await screen.findByRole('link', { name: 'Xin nghỉ' });
-    expect(within(screen.getByRole('region')).getByRole('link', { name: 'Xin nghỉ' })).toBe(link);
+    const region = await screen.findByRole('region', DETAIL);
+    expect(screen.getAllByRole('link', { name: 'Xin nghỉ' })).toHaveLength(1);
+    const link = screen.getByRole('link', { name: 'Xin nghỉ' });
+    expect(within(region).getByRole('link', { name: 'Xin nghỉ' })).toBe(link);
     expect(link.getAttribute('href')).toBe('/lich-lam-viec/nghi');
     expect(screen.queryByRole('button', { name: 'Xin nghỉ' })).toBeNull();
   });
