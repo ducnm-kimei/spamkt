@@ -25,6 +25,10 @@ Ký hiệu: `[n]` chú thích bên dưới; `( )` lựa chọn; `[ Nút ]`; `▸
 │ ┌ Trị nám Melasma ────────── 60' ──┐ │
 │ │ Điều trị sắc tố · từ 1.850.000₫  │ │
 │ └──────────────────────────────────┘ │
+│ Gói dịch vụ                  Xem ›   │
+│ [7] ┌ [ảnh] Trị nám 10 buổi ────────┐ │
+│     │ 6 buổi chăm sóc + 4 điều trị │ │
+│     └──────────────────────────────┘ │
 │ [6] ┌ Thêm app vào màn hình chính ─┐ │
 │     │ [Cài app]          [Để sau]  │ │
 │     └──────────────────────────────┘ │
@@ -39,6 +43,7 @@ Ký hiệu: `[n]` chú thích bên dưới; `( )` lựa chọn; `[ Nút ]`; `▸
 4. Thẻ cơ sở công bố (tối đa 3, "Xem ›" mở §2). Một cơ sở: hiện thẳng thẻ, không có "Xem ›".
 5. Chip nhóm dịch vụ (`services.category`), danh sách dịch vụ công bố; giá "từ … ₫" chỉ khi spa bật hiện giá và dịch vụ có giá.
 6. Lời mời cài (US-KH-04): hiện sau khi nội dung đầu đã hiện; iPhone đổi chữ thành hướng dẫn "Chia sẻ › Thêm vào MH chính"; trình duyệt trong Zalo: "Mở bằng trình duyệt" + [Sao chép link].
+7. Gói dịch vụ công bố (US-KH-21): tối đa 2 thẻ (ảnh + tên + tóm tắt các dòng dịch vụ); "Xem ›" mở §3b; spa chưa công bố gói nào thì ẩn cả khối.
 - Thanh dưới giữ 4 tab (tab 3 là "Lịch hẹn" khi cờ Phase 2 tắt); tab 2–4 khi chưa đăng nhập hiện §4.
 
 ## 2. Cơ sở: danh sách và chi tiết (`/khach/co-so`, `/khach/co-so/<id>`)
@@ -82,6 +87,37 @@ Ký hiệu: `[n]` chú thích bên dưới; `( )` lựa chọn; `[ Nút ]`; `▸
 
 1. Chỉ khi spa bật hiện giá và dịch vụ có giá; chữ "tham khảo" bắt buộc.
 2. `portal_services.public_description`; trống thì ẩn khối.
+
+## 3b. Gói dịch vụ công khai (`/khach/goi-dich-vu`, `/khach/goi-dich-vu/<id>`)
+
+```
+┌──────────────────────────────────────┐
+│ ‹  Gói dịch vụ                        │
+│ ┌ [ảnh] Trị nám Melasma 10 buổi ────┐ │
+│ │ 6 buổi chăm sóc + 4 buổi điều trị │ │
+│ │ Giá tham khảo 18.500.000₫          │ │
+│ └───────────────────────────────────┘ │
+│ ┌ [ảnh] Trẻ hóa HIFU 5 buổi ────────┐ │
+│ │ 5 buổi trẻ hóa da · mô tả…         │ │
+│ └───────────────────────────────────┘ │
+└──────────────────────────────────────┘
+┌──────────────────────────────────────┐
+│ ‹  Trị nám Melasma 10 buổi            │
+│ ┌───────────────────────────────────┐ │
+│ │ [1] Ảnh gói (16:9)                 │ │
+│ │ Mô tả công khai của spa…           │ │
+│ │ Gồm:                               │ │
+│ │ • Chăm sóc da cơ bản — 6 buổi      │ │
+│ │ • Điều trị nám chuyên sâu — 4 buổi │ │
+│ │ [2] Giá tham khảo 18.500.000₫      │ │
+│ └───────────────────────────────────┘ │
+│ [3] [Đặt lịch] [Gọi spa] [Zalo spa]   │
+└──────────────────────────────────────┘
+```
+
+1. Chỉ gói đã công bố (`portal_packages.published`), đang dùng và **mọi** dịch vụ của gói còn đang dùng (US-KH-21); chưa công bố/khác tenant → 404. Ảnh URL ký 1 giờ, không có thì gradient màu chủ đạo.
+2. Giá chỉ khi spa bật hiện giá và gói có giá tham khảo; chữ "tham khảo" bắt buộc; không có nút mua/thanh toán.
+3. "Đặt lịch" đi luồng §6 như dịch vụ đơn; trừ buổi chỉ xảy ra khi lịch hoàn thành (US-KH-10), không trừ ở đây.
 
 ## 4. Tab riêng tư khi chưa đăng nhập
 
@@ -184,6 +220,39 @@ Cùng một thẻ cho Liệu trình, Lịch hẹn, Tài khoản (đổi icon/ti�
 2. Trong app luôn hiện lịch/trạng thái giao nhận; "Chưa báo khách" khi Zalo chưa gửi được, không coi queued hay push thành công là đã báo Zalo.
 3. Chấp nhận đề xuất qua phiên/ownership hợp lệ, cùng luật booking token, kiểm version/khả dụng; 409 → tải lại đề xuất, 404 → không tìm thấy. Luồng `/dat-lich/<token>` giữ nguyên.
 - Ô ngày dùng kiểu `.appt .date` của mẫu; nhãn: Chờ duyệt (`soon`), Đã xác nhận (`ok`), Hoàn thành (`done`), Từ chối/Đã hủy/Vắng mặt (`danger`). Tab Lịch sử phân trang khi cuộn.
+
+## 7b. Liệu trình của tôi (tab 2 khi đã đăng nhập, US-KH-12)
+
+```
+┌──────────────────────────────────────┐
+│ Liệu trình của tôi                    │
+│ [1] 2 gói đang dùng · đã làm 6/15     │
+│ ┌ Trị nám Melasma 10 buổi ───────────┐│
+│ │ Đang dùng · [2] Sắp hết            ││
+│ │ Chăm sóc da   ●●●●○○ 4/6           ││
+│ │ Điều trị nám  ●●○○ 2/4             ││
+│ │ Hạn 31/03/2027 · Buổi tới 20/12    ││
+│ └─────────────────────────────────────┘│
+│ ┌ Trẻ hóa HIFU 5 buổi ───────────────┐│
+│ │ Đang dùng · 2/5 · Buổi tới 02/01   ││
+│ └─────────────────────────────────────┘│
+└──────────────────────────────────────┘
+ Chi tiết gói
+┌──────────────────────────────────────┐
+│ ‹  Trị nám Melasma 10 buổi            │
+│ Chăm sóc da 4/6 · Điều trị nám 2/4    │
+│ ┌ Dòng thời gian ─────────────────────┐│
+│ │ 16/12 Điều trị nám (tự động)         ││
+│ │ 09/12 Chăm sóc da (tự động)         ││
+│ │ 02/12 Chăm sóc da (trừ tay)         ││
+│ └─────────────────────────────────────┘│
+│ Buổi sắp tới: 20/12 14:30 · Cơ sở Q.1 │
+└──────────────────────────────────────┘
+```
+
+1. Thẻ tổng đếm gói đang dùng + tổng buổi đã làm/còn lại của khách; trống → thông báo đúng, không số liệu giả.
+2. Tiến độ **từng dòng dịch vụ** lấy từ sổ lượt (G1); nhãn Đang dùng/Xong/Hết hạn/Sắp hết theo **tổng gói** (G2, A5); giá tham khảo/ghi chú nội bộ không hiện (US-KH-12).
+3. Chi tiết: dòng thời gian buổi đã làm (ngày, tên dịch vụ, tự động/tay không lộ chi tiết nội bộ), buổi sắp tới lấy lịch đã đặt cùng dịch vụ; phần này không cần đồng ý dữ liệu da (consent chỉ mở §8 cho ảnh/chỉ số).
 
 ## 8. Đồng ý xem dữ liệu da (`/khach/dong-y`)
 

@@ -72,30 +72,36 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 ```
 ┌─ Thẻ: Tổng quan | Lịch sử | Hội thoại | Lịch hẹn | [Liệu trình] | Da & sức khỏe ─────┐
 │ [1] [+ Tạo gói]                                    Lọc: (Đang dùng)(Đã xong)(Tất cả) │
-│ ┌ Trị nám Melasma ───────────────────── Đang dùng · [2] Sắp hết ┐                    │
-│ │ ███████████████░░░░  9/10 buổi · Hạn 31/03/2027 · Mọi cơ sở   │                    │
+│ ┌ Trị nám Melasma 10 buổi ──────────── Đang dùng · [2] Sắp hết ┐                    │
+│ │ Chăm sóc da 4/6 · Điều trị nám 2/4  → tổng còn 6/10 buổi       │                    │
+│ │ ██████████░░░░░░░░░░  6/10 · Hạn 31/03/2027 · Mọi cơ sở       │                    │
 │ │ Giá tham khảo 18.500.000₫ · Tạo bởi Lan, 28/08/2026           │                    │
-│ │ [3] Lượt dùng: 02/09 Tự động (lịch #…) · 16/09 Tự động · …     │                    │
+│ │ [3] Lượt dùng: 16/09 Điều trị (lịch #…) · 09/12 Chăm sóc · …   │                    │
 │ │ [Trừ 1 buổi] [Hoàn 1 buổi] [Sửa] [Hủy gói]                    │                    │
 │ └───────────────────────────────────────────────────────────────┘                    │
 └──────────────────────────────────────────────────────────────────────────────────────┘
 
  Hộp thoại "Tạo gói liệu trình"
 ┌──────────────────────────────────────────┐
-│ Dịch vụ        [Trị nám Melasma     ▾]   │
-│ Số buổi        [10]                      │
-│ Hạn dùng       [31/03/2027] (tùy chọn)   │
-│ Cơ sở          [Mọi cơ sở ▾]             │
-│ Giá tham khảo  [18.500.000] ₫ (chỉ hiện) │
-│ Ghi chú nội bộ [                     ]   │
-│ Không thu tiền trong hệ thống.           │
-│                     [Hủy]  [Tạo gói]     │
+│ Chọn gói mẫu [Trị nám 10 buổi ▾] (tùy)   │
+│ Tiêu đề       [Trị nám Melasma 10 buổi]  │
+│ Dịch vụ trong gói (tối đa 5):            │
+│  1 [Chăm sóc da ▾]        Số buổi [6]     │
+│  2 [Điều trị nám ▾]       Số buổi [4]     │
+│  [＋ Thêm dịch vụ]                        │
+│ Hạn dùng       [31/03/2027] (tùy chọn)    │
+│ Cơ sở          [Mọi cơ sở ▾]              │
+│ Giá tham khảo  [18.500.000] ₫ (chỉ hiện)  │
+│ Ghi chú nội bộ [                     ]    │
+│ Không thu tiền trong hệ thống.            │
+│                     [Hủy]  [Tạo gói]      │
 └──────────────────────────────────────────┘
 ```
 
 1. Nút cần `customer.package` phủ khách; xem thẻ cần `customer.view`.
-2. "Sắp hết": chỉ khi còn ≤ 1 buổi (A5); "Hết hạn" khi quá `expires_on`. Lượt append-only, completion tự trừ idempotent, không thu tiền.
-3. Lịch sử lượt: ngày, loại (Tự động/Trừ tay/Hoàn), lịch hẹn liên kết, người, lý do. "Trừ 1 buổi"/"Hoàn 1 buổi" bắt buộc lý do. "Sửa" không đổi dịch vụ/số buổi khi đã có lượt. Thẻ Tổng quan của hồ sơ (demo "Liệu trình đang sử dụng · Gói 10 buổi · đã dùng 7/10") lấy từ đây.
+2. "Sắp hết": chỉ khi **tổng còn lại của gói ≤ 1 buổi** (A5, G2); "Hết hạn" khi quá `expires_on`. Lượt append-only, completion tự trừ idempotent theo đúng dòng dịch vụ, không thu tiền.
+3. Lịch sử lượt: ngày, loại (Tự động/Trừ tay/Hoàn), lịch hẹn liên kết, dòng dịch vụ, người, lý do. "Trừ 1 buổi" chọn dòng dịch vụ; "Hoàn 1 buổi" đảo đúng lượt của đúng dòng; cả hai bắt buộc lý do. "Sửa" không đổi dịch vụ/số buổi từng dòng khi đã có lượt (409 `PACKAGE_IN_USE`). Thẻ Tổng quan của hồ sơ (demo "Liệu trình đang sử dụng · Gói 10 buổi · đã dùng 7/10") lấy từ đây.
+4. "Chọn gói mẫu" (US-KH-21): chép tiêu đề, giá tham khảo và các dòng từ catalog, chỉnh số buổi trước khi lưu (custom 4+6, G1); bỏ chọn để nhập tay 1–5 dòng (G5).
 
 ## 4. Hồ sơ khách › "Da & sức khỏe": chỉ số buổi và "Chỉ nội bộ" (U10)
 

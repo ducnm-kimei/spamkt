@@ -60,6 +60,25 @@ Brief: §8, §9 · Story: US-BKG-01, -02, -03, -12, -18, -22 (và US-BKG-06 cho 
 4. "Lưu trữ" thay cho xóa: dịch vụ `archived` không hiện ở form đặt lịch mới, lịch cũ vẫn hiện đúng tên; có "Khôi phục". Đạt 300 dịch vụ: nút "Thêm dịch vụ" khóa kèm "Đã đủ 300 dịch vụ".
 5. Mỗi lần lưu ghi audit `service.changed` (id, hành động, mã trường đổi; không ghi giá trị).
 
+## Khối 2b: Gói dịch vụ (catalog, S13-08, G3)
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ [1] Gói dịch vụ (5/100)                                     [+ Thêm gói] [Nhập từ Excel]        │
+├───────────────────────┬──────────────────────────────┬───────────┬───────────┬──────────────────┤
+│ Tên gói               │ Dịch vụ trong gói            │ Giá tham  │ Trạng     │                  │
+│                       │                              │ khảo      │ thái      │                  │
+├───────────────────────┼──────────────────────────────┼───────────┼───────────┼──────────────────┤
+│ Trị nám Melasma 10 b. │ Chăm sóc da ×6 · Điều trị ×4 │ 18.500.000│ Đang dùng │ [Sửa] [Lưu trữ] │
+│ Trẻ hóa HIFU 5 buổi   │ Trẻ hóa HIFU ×5              │ (trống)   │ Lưu trữ   │ [Sửa] [Khôi phục]│
+└───────────────────────┴──────────────────────────────┴───────────┴───────────┴──────────────────┘
+```
+
+1. Cần `booking.settings` `all` (Q-40 (1a), như danh mục dịch vụ); khối chỉ hiện cho người có quyền. Tối đa 100 gói đang dùng.
+2. "Thêm gói/Sửa": tiêu đề 1–120 (không trùng khi đang dùng), mô tả ≤ 1.000, ảnh (png/jpg/webp qua khuôn `portal-assets`, hiện thẻ nhỏ), giá tham khảo tùy chọn, **1–5 dòng "dịch vụ + số buổi"** (mỗi dòng 1–100, dịch vụ đang hoạt động); "Lưu trữ" thay xóa, khôi phục được; gói lưu trữ không hiện khi bán.
+3. "Nhập từ Excel" (US-KH-21): tải mẫu → tải file ≤ 5 MB ≤ 5.000 dòng → preview đếm hợp lệ/lỗi theo dòng → xác nhận chạy nền; mỗi dòng file một dịch vụ (tên gói, mô tả, giá, tên dịch vụ, số buổi), gộp theo tên gói; trùng tên gói đang dùng → cập nhật giữ id; ảnh tải tay sau.
+4. Công bố lên app khách làm ở Cài đặt › App khách hàng (`portal.settings`, US-KH-21), không ở màn này; audit `booking.package_catalog_changed|imported` chỉ id/đếm.
+
 ## Khối 3: Theo cơ sở (bật dịch vụ, ghi đè thời lượng, US-BKG-01)
 
 ```

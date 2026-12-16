@@ -645,7 +645,7 @@ Quyết định S10 (kế hoạch S10, 05/12/2026; phạm vi do chủ dự án c
 71. **Hiển thị dữ liệu da cho khách bằng bảng `customer_clinical_visibility`** (khóa `(tenant_id, item_kind, item_id)`), vì `customer_clinical_notes` append-only và `customer_clinical_photos` không có UPDATE. **Không có dòng = nội bộ** (đóng khi thiếu): dữ liệu có trước S10 tự ẩn với khách (Q-78 mặc định); ghi chú/ảnh mới chèn dòng theo mặc định Q-78 trong cùng transaction với bản ghi gốc.
 72. **Chỉ số buổi là dữ liệu da, mã hóa.** `customer_clinical_session_metrics.metrics_enc` (JSON `{skinScore 0–100, pigmentLevel low|medium|high}` mã hóa phong bì như `body_enc`), một dòng mỗi lịch hẹn, cùng trigger `clinical_consent_guard()` như ghi chú. Zod kiểm miền giá trị trước khi mã hóa.
 73. **Đồng ý xem trong app** là `consents.kind = 'portal_clinical_view'`, `method = 'customer_app'`, `recorded_by` null khi khách tự bấm (CHECK: `method = 'customer_app'` ⇔ `recorded_by IS NULL`). Khách xem được khi **cả** `clinical_data` và `portal_clinical_view` đang `granted` (bản ghi mới nhất theo loại).
-74. **Gói liệu trình: số buổi đã dùng = tổng sổ lượt.** `customer_package_usages` append-only (lượt `auto` gắn lịch, `manual_use`, `manual_reversal` trỏ lượt bị đảo, unique mỗi lượt chỉ đảo một lần); không cột đếm ghi tay trên `customer_packages`. Trạng thái `completed` do service đặt trong cùng transaction với lượt cuối, đọc lại khi đảo. Unique `(tenant_id, appointment_id) WHERE kind = 'auto'` làm tự trừ idempotent.
+74. **Gói liệu trình nhiều dịch vụ (G1, G4, G5): đã dùng từng dòng = tổng sổ lượt của dòng đó.** Đầu gói `customer_packages` + `customer_package_items` 1–5 dòng (dịch vụ, `sessions_included` 1–100, snapshot khi bán, khóa khi đã có lượt — 409 `PACKAGE_IN_USE`); `customer_package_usages` append-only gắn `package_item_id` (lượt `auto` gắn lịch, `manual_use`, `manual_reversal` trỏ lượt bị đảo, unique mỗi lượt chỉ đảo một lần); không cột đếm ghi tay. Trạng thái `completed` do service đặt trong cùng transaction khi **mọi dòng** hết buổi, đọc lại khi đảo. Unique `(tenant_id, appointment_id) WHERE kind = 'auto'` làm tự trừ idempotent; một lịch hẹn một dịch vụ trừ đúng 1 dòng khớp dịch vụ đó; "Sắp hết" theo tổng còn lại của gói ≤ 1 (G2, A5).
 75. **Giữ chỗ và lịch từ app.** `appointment_holds.kind` thêm `portal`, cột mới `customer_id` (FK tổng hợp); CHECK: `kind = 'portal'` ⇔ `customer_id IS NOT NULL AND booking_link_id IS NULL`. `appointments.source` thêm `customer_app`. Không đổi máy trạng thái (Q-37 (a)).
 76. **(Đã bỏ, U4.)** Không có kênh `app`.
 77. **Push khách là bảng riêng** `customer_push_subscriptions` (gắn `customer_session_id`), không nới `push_subscriptions` (FK tới `users`, `user_sessions`): bộ chọn người nhận nhân viên và khách không thể lẫn.
@@ -663,6 +663,8 @@ Quyết định S15 (thiết kế S15-01, 11/12/2026; ADR 0003 M1–M23; mục 2
 86. **Tra hồ sơ bền, không gọi mạng cho mỗi tin.** Ingest chỉ chèn dòng `zalo_profile_lookups` `pending` cùng transaction tạo định danh `zalo_uid` mới; worker tra theo hạn mức và backoff, ingest không chờ kết quả (M14).
 87. **Hồ sơ tạm, chỉ gộp tự động khi sạch.** `customers.provisional` đánh dấu hồ sơ ingest tạo (M15); gộp tự động chỉ khi hồ sơ tạm còn sạch, kiểm lại dưới khóa trong transaction gộp; còn lại ghi `customer_identity_conflicts` (M18).
 88. **Thứ tự khóa định danh.** Mọi đường tìm/tạo/gộp khách theo định danh (ingest, tra hồ sơ, đồng bộ bạn bè, đăng ký app) khóa theo mục 19 "Thứ tự khóa"; unique `(tenant_id, global_id)` là chốt cuối (M17).
+89. **Catalog gói dịch vụ (G3, 16/12/2026).** `service_packages` (tên, mô tả, ảnh key `tenants/<tenant_id>/portal/…` theo khuôn quyết định 79, giá tham khảo, `archived` thay xóa) + `service_package_items` 1–5 dòng; công bố qua `portal_packages` đúng khuôn `portal_services` (quyết định 70: bảng riêng, không cột lên bảng lõi); app khách chỉ hiện gói `published`, `active`, mọi dịch vụ của gói còn `active`, giá theo `show_prices`, ảnh URL ký 1 giờ. Quản trị/import: `booking.settings` `all` (như danh mục dịch vụ, Q-40 (1a)); công bố: `portal.settings`. Bán gói chọn từ catalog snapshot dòng sang `customer_package_items`, `catalog_package_id` chỉ truy vết; sửa catalog không đổi gói đã bán.
+90. **Import catalog gói từ Excel (G3) theo khuôn S7.** `service_package_imports` như `customer_imports` (preview → confirm; file ≤ 5 MB, ≤ 5.000 dòng tại `tenants/<tenant_id>/package-imports/`, xóa sau 7 ngày; chống công thức như Q-66); mỗi dòng file một dịch vụ (tên gói, mô tả, giá tham khảo, tên dịch vụ, số buổi), gộp theo tên gói; lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active` (`lower(name)`), số buổi ngoài 1–100; trùng tên gói `active` → cập nhật định nghĩa giữ id, trùng gói `archived` → lỗi dòng; ảnh không trong file, tải tay sau. Không PII; quyền `booking.settings` `all`; audit `booking.package_catalog_imported` chỉ đếm theo kết quả.
 
 Mã audit mới S3 (chỉ id và mã, không nội dung; S3-02/S3-05 thêm vào `apps/api/src/modules/audit/audit-entry.ts`, hiện chưa có): `customer.assignee_added`, `customer.assignee_removed` (đối tượng `customer`; trường `user_id`, `kind`, `mode` = `auto` \| `manual`, `conversation_id`; S3-06a), `quick_reply.changed` (đối tượng `quick_reply`; trường `action`, `branch_id`; S3-08b), `push.subscription_changed` (id, action; không endpoint), `notification_settings.changed` (user_id, khóa đã đổi), `internal_note.deleted` (đối tượng `internal_note`; trường `conversation_id`; S3-07a), `message.recalled_viewed` (đối tượng `message`; trường `conversation_id`; S3-09b). Đổi `inbox.slaMinutes`, `push.privacyMode`, `clinical.consentTextVersion` dùng mã đã có `tenant.settings_changed`.
 
@@ -2236,9 +2238,9 @@ Giá trị mới `inventory` trong `plans.features` (text[] sẵn có); không �
 Trạng thái cuối: `completed`, `cancelled`. Chuyển sai → 409 `INVALID_TRANSITION`. Chỉ `draft` sửa được dòng/ghi chú (khác → 409 `PURCHASE_ORDER_NOT_EDITABLE`); sửa dùng `version` (409 `VERSION_CONFLICT`). Kho tổng chỉ phạm vi `all` (quyết định 60).
 
 
-## 18. App khách hàng (thiết kế, đồng bộ 07/12/2026)
+## 18. App khách hàng (thiết kế, đồng bộ 16/12/2026)
 
-**Thắng hết: `decisions/2026-12-07-customer-app-owner-answers.md` A1–A15.** Thứ tự tạo bảng theo sprint: S10-03 chỉ `portal_*`; tài khoản/proof/phiên S11-02; push S12-03; gói S13-01; chỉ số và visibility S13-03. Nguồn ưu tiên cục bộ: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 đã cập nhật; mặc định kỹ thuật từ `reports/customer-app-final-plan-2026-12-07.md` §2. Mục này **thay mọi tóm tắt/quyết định 67–80 ngoài §18 đã lỗi thời** về link đăng nhập, chat app, tự hủy và liên kết CRM. Q-78/Q-82/Q-83 đã chốt (A3–A5, A12). Chỉ là thiết kế; task ở `tasks/S10.md`…`S15.md`; số migration kiểm khi triển khai.
+**Thắng hết: `decisions/2026-12-07-customer-app-owner-answers.md` A1–A15, rồi [G1–G5](decisions/2026-12-16-multi-service-packages.md) về gói nhiều dịch vụ/catalog (16/12/2026).** Thứ tự tạo bảng theo sprint: S10-03 chỉ `portal_*`; tài khoản/proof/phiên S11-02; push S12-03; catalog gói S13-08; gói khách S13-01; chỉ số và visibility S13-03. Nguồn ưu tiên cục bộ: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 đã cập nhật; mặc định kỹ thuật từ `reports/customer-app-final-plan-2026-12-07.md` §2. Mục này **thay mọi tóm tắt/quyết định 67–80 ngoài §18 đã lỗi thời** về link đăng nhập, chat app, tự hủy và liên kết CRM. Q-78/Q-82/Q-83 đã chốt (A3–A5, A12). Chỉ là thiết kế; task ở `tasks/S10.md`…`S15.md`; số migration kiểm khi triển khai.
 
 Quy ước như mục 17: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only chỉ `created_at default clock_timestamp()`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT` trừ chỗ ghi khác), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` **không** quyền trên bảng mới; `refuse_truncate()` trên mọi bảng mới; bảng append-only thêm `refuse_update_delete()`.
 
@@ -2260,9 +2262,14 @@ erDiagram
   customer_accounts ||--o{ customer_sessions : "phiên 90 ngày"
   customer_accounts ||--o{ customer_push_subscriptions : "đúng account"
   customer_sessions ||--o{ customer_push_subscriptions : "push khách"
-  customers ||--o{ customer_packages : "gói liệu trình"
-  services ||--o{ customer_packages : "dịch vụ"
-  customer_packages ||--o{ customer_package_usages : "lượt (append-only)"
+  customers ||--o{ customer_packages : "gói đã mua"
+  service_packages ||--o{ service_package_items : "dòng dịch vụ (catalog)"
+  services ||--o{ service_package_items : "dịch vụ"
+  service_packages |o--o{ customer_packages : "chọn từ catalog (snapshot)"
+  service_packages ||--o| portal_packages : "công bố"
+  customer_packages ||--o{ customer_package_items : "dòng dịch vụ (snapshot)"
+  services ||--o{ customer_package_items : "dịch vụ"
+  customer_package_items ||--o{ customer_package_usages : "lượt (append-only)"
   appointments |o--o| customer_package_usages : "tự trừ"
   appointments ||--o| customer_clinical_session_metrics : "chỉ số buổi"
   customer_clinical_notes ||--o| customer_clinical_visibility : "hiện cho khách"
@@ -2280,7 +2287,12 @@ erDiagram
 | `customer_verification_tickets` | tenant | SELECT, INSERT; UPDATE chỉ `consumed_at`, `invalidated_at`, `updated_at`; DELETE dòng kết thúc quá 30 ngày | digest ngẫu nhiên mạnh, một lần |
 | `customer_sessions` | tenant | SELECT, INSERT; UPDATE chỉ `last_seen_at`, `revoked_at`, `revoke_reason`, `updated_at`; DELETE dòng đã thu hồi/hết hạn quá 30 ngày | trigger: thu hồi vĩnh viễn |
 | `customer_push_subscriptions` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `endpoint_enc`, `p256dh_enc`, `auth_enc`, `endpoint_bidx`, `key_version`, `last_seen_at`, `updated_at` | bindings account/session bất biến |
-| `customer_packages` | tenant | SELECT, INSERT; UPDATE cột `=`; không DELETE | |
+| `service_packages` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `description`, `image_key`, `reference_price_vnd`, `status`, `archived_at`, `sort_order`, `version`, `updated_by`, `updated_at`; không DELETE (lưu trữ = `archived`) | S13-08, G3 |
+| `service_package_items` | tenant | SELECT, INSERT; UPDATE chỉ `sessions_included`, `updated_at`; DELETE chỉ trong transaction thay bộ dòng của gói `active` (service khóa gói trước) | S13-08 |
+| `portal_packages` | tenant | SELECT, INSERT; UPDATE theo cột trừ `tenant_id`, `package_id`, `created_at`; không DELETE (gỡ công bố = `published = false`) | S13-08 |
+| `service_package_imports` | tenant | SELECT, INSERT; UPDATE chỉ cột trạng thái/đếm/`file_deleted_at`/`updated_at`; DELETE dòng kết thúc quá 7 ngày | S13-08 |
+| `customer_packages` | tenant | SELECT, INSERT; UPDATE chỉ `title`, `branch_id`, `expires_on`, `reference_price_vnd`, `internal_note`, `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | S13-01 |
+| `customer_package_items` | tenant | SELECT, INSERT; UPDATE chỉ `sessions_included`, `updated_at`; DELETE/thêm dòng chỉ khi gói chưa có lượt (service kiểm cùng transaction, sau đó 409 `PACKAGE_IN_USE`) | S13-01 |
 | `customer_package_usages` | tenant, append-only | SELECT, INSERT | `refuse_update_delete()` |
 | `customer_clinical_session_metrics` | tenant, nhạy cảm | SELECT, INSERT; UPDATE chỉ `metrics_enc`, `key_version`, `version`, `updated_by`, `updated_at` | trigger `consent_guard` như `customer_clinical_profiles` |
 | `customer_clinical_visibility` | tenant, nhạy cảm | SELECT, INSERT; UPDATE chỉ `visibility`, `updated_by`, `updated_at` | |
@@ -2390,14 +2402,61 @@ Secret 32 byte ngẫu nhiên, hạn tuyệt đối 90 ngày. Phiên hợp lệ k
 
 Như `push_subscriptions` (mục 12) nhưng `customer_account_id` + `customer_session_id` not null, FK `(tenant_id, customer_session_id, customer_account_id)` → `customer_sessions(tenant_id, id, customer_account_id)` ON DELETE CASCADE và FK `(tenant_id, customer_account_id)` → account. `endpoint_enc`, `p256dh_enc`, `auth_enc` mã hóa; `endpoint_bidx` unique `(tenant_id, endpoint_bidx)`. Chỉ lịch hẹn; kiểm lại session/account và customer sở hữu lịch lúc gửi, không audience nhân viên/campaign/tin nhắn.
 
+### `service_packages` (S13-08, catalog gói dịch vụ)
+
+| Cột | Kiểu | = | Ghi chú |
+| --- | --- | --- | --- |
+| `name` | text not null | = | 1–120; unique `(tenant_id, lower(name)) WHERE status = 'active'` |
+| `description` | text null | = | ≤ 1.000; mô tả marketing, hiển thị app khách khi công bố |
+| `image_key` | text null | = | khớp `'^tenants/' \|\| tenant_id::text \|\| '/portal/[0-9a-f-]{36}\.(png\|jpg\|webp)$'` (khuôn quyết định 79); upload qua `portal-assets` kind `package` |
+| `reference_price_vnd` | bigint null | = | CHECK ≥ 0; chỉ hiển thị theo `portal_settings.show_prices` |
+| `status` | text not null default `'active'` | = | CHECK `IN ('active','archived')` |
+| `archived_at` | timestamptz null | = | khác NULL ⇔ `status = 'archived'`; gói lưu trữ bất biến |
+| `sort_order` | int not null default 0 | = | |
+| `version` | int not null default 1 | = | khóa lạc quan |
+| `created_by`, `updated_by` | uuid not null | `updated_by` | FK → `users`; `created_by` bất biến |
+
+Index `(tenant_id, status, sort_order)`. Một gói 1–5 dòng `service_package_items` (G5; kiểm service + zod). Gói khách là snapshot nên sửa/lưu trữ catalog không ảnh hưởng gói đã bán.
+
+### `service_package_items` (S13-08)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `package_id` | uuid not null | FK → `service_packages` |
+| `service_id` | uuid not null | FK → `services`; chỉ dịch vụ `active` |
+| `sessions_included` | smallint not null | CHECK 1–100 |
+| `created_at`, `updated_at` | timestamptz not null default now() | chỉ `updated_at` sửa được |
+
+`UNIQUE (tenant_id, package_id, service_id)`. UPDATE chỉ `sessions_included`; DELETE/thêm dòng chỉ trong transaction thay bộ dòng của gói `active` (service khóa gói `FOR UPDATE` trước); gói `archived` không đổi.
+
+### `portal_packages` (S13-08, công bố)
+
+Như `portal_services` (khuôn quyết định 70): PK `(tenant_id, package_id)`; FK `(tenant_id, package_id)` → `service_packages` và `(tenant_id, updated_by)` → `users`, `ON DELETE RESTRICT`; cột `published bool not null default false`, `public_description text null` (≤ 1.000), `sort_order int not null default 0`, `version int not null default 1`, `updated_by uuid not null`, `created_at`/`updated_at`. Public chỉ hiện gói `published`, `status = 'active'`, **mọi** dòng dịch vụ còn `active` (dịch vụ lưu trữ ẩn cả gói); giá theo `show_prices`; ảnh trả URL ký 1 giờ.
+
+### `service_package_imports` (S13-08, khuôn `customer_imports`)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `status` | text not null default `previewed` | CHECK `IN ('previewed','running','completed','failed','expired')`; xác nhận mới chạy |
+| `file_key`, `file_bytes` | text, int not null | CHECK tiền tố `tenants/<tenant_id>/package-imports/`; ≤ 5 MB |
+| `row_count` | int not null | ≤ 5.000 |
+| `preview_valid`, `preview_duplicate`, `preview_invalid` | int not null | đếm theo dòng file |
+| `processed_rows`, `created_count`, `updated_count`, `invalid_count` | int not null default 0 | đếm khi chạy |
+| `errors` | jsonb not null default `[]` | `[{row, code}]`, ≤ 256 KB |
+| `failure_code` | text null | như `customer_imports` |
+| `file_expires_at` | timestamptz not null | `created_at + 7 ngày`; xóa file sau khi hết/done |
+| `file_deleted_at`, `completed_at`, `version` | | như `customer_imports` |
+
+Import chỉ định nghĩa gói, không PII. Mỗi dòng file một dịch vụ: `Tên gói, Mô tả, Giá tham khảo, Tên dịch vụ, Số buổi`; các dòng cùng `Tên gói` gộp thành một gói. Lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active` trong tenant (đối chiếu `lower(name)`), số buổi ngoài 1–100, giá âm. Trùng `Tên gói` với gói `active` → cập nhật định nghĩa (giữ id, thay bộ dòng); trùng tên gói `archived` → dòng lỗi. Ảnh không trong file, tải tay từng gói sau. Chống công thức như Q-66. Quyền `booking.settings` `all`; audit `booking.package_catalog_imported` (chỉ đếm theo kết quả).
+
 ### `customer_packages` (S13-01)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
 | `customer_id` | uuid not null | | FK → `customers` |
-| `service_id` | uuid not null | | FK → `services`; không đổi khi đã có lượt (API 409 `PACKAGE_IN_USE`) |
-| `branch_id` | uuid null | | FK → `branches`; null = mọi cơ sở |
-| `total_sessions` | smallint not null | | CHECK 1–100 |
+| `title` | text not null | = | 1–120; tên hiển thị (chép từ catalog khi chọn gói mẫu, hoặc nhập tay) |
+| `catalog_package_id` | uuid null | | FK → `service_packages`; chỉ truy vết, dòng dịch vụ là snapshot không đọc lại catalog |
+| `branch_id` | uuid null | = | FK → `branches`; null = mọi cơ sở |
 | `expires_on` | date null | = | ngày VN |
 | `reference_price_vnd` | bigint null | = | CHECK ≥ 0; chỉ hiển thị (D7), không tính tiền |
 | `internal_note` | text null | = | ≤ 500; không trả cho app khách |
@@ -2406,20 +2465,32 @@ Như `push_subscriptions` (mục 12) nhưng `customer_account_id` + `customer_se
 | `version` | int not null default 1 | = | |
 | `created_by` | uuid not null | | FK → `users` |
 
-Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, service_id) WHERE status = 'active'`.
+Index `(tenant_id, customer_id, status)`. Tổng số buổi của gói = `SUM(sessions_included)` của các dòng, không có cột tổng ghi tay (G1).
+
+### `customer_package_items` (S13-01, snapshot dòng dịch vụ)
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `package_id` | uuid not null | FK → `customer_packages` |
+| `service_id` | uuid not null | FK → `services`; chỉ dịch vụ `active` lúc bán |
+| `sessions_included` | smallint not null | CHECK 1–100 |
+| `created_at`, `updated_at` | timestamptz not null default now() | chỉ `updated_at` sửa được |
+
+`UNIQUE (tenant_id, package_id, service_id)`; `UNIQUE (tenant_id, package_id, id)` làm đích FK tổng hợp của sổ lượt; 1–5 dòng mỗi gói (G5). UPDATE chỉ `sessions_included`; DELETE/thêm dòng chỉ khi gói **chưa có lượt nào** (service kiểm cùng transaction, sau đó mọi thay đổi dòng trả 409 `PACKAGE_IN_USE`). Tạo từ catalog: snapshot các dòng (được chỉnh số buổi trước khi lưu cho custom 4+6, G1); tạo tay: nhập dòng trực tiếp.
 
 ### `customer_package_usages` (S13-01, append-only)
 
 | Cột | Kiểu | Ghi chú |
 | --- | --- | --- |
 | `package_id` | uuid not null | FK → `customer_packages` |
+| `package_item_id` | uuid not null | FK tổng hợp `(tenant_id, package_id, package_item_id)` → `customer_package_items(tenant_id, package_id, id)` |
 | `kind` | text not null | CHECK `IN ('auto','manual_use','manual_reversal')` |
 | `appointment_id` | uuid null | FK → `appointments`; bắt buộc khi `auto`; unique `(tenant_id, appointment_id) WHERE kind = 'auto'` (quyết định 74) |
 | `reverses_usage_id` | uuid null | bắt buộc khi `manual_reversal`; unique `(tenant_id, reverses_usage_id)` |
 | `reason` | text null | bắt buộc khi `manual_*` (≤ 300) |
 | `actor_user_id` | uuid null | null khi `auto` |
 
-Đã dùng = số lượt `auto` + `manual_use` − số lượt `manual_reversal`; service kiểm 0 ≤ đã dùng ≤ `total_sessions` sau khi khóa dòng gói (`SELECT … FOR UPDATE`).
+Đã dùng của một dòng = số lượt `auto` + `manual_use` − `manual_reversal` có `package_item_id` của dòng; còn lại của gói = `SUM(sessions_included − đã dùng)` trên các dòng (G1). Service khóa dòng gói (`SELECT … FOR UPDATE`) rồi các dòng dịch vụ theo id tăng, kiểm `0 ≤ đã dùng ≤ sessions_included` từng dòng; gói hết **mọi** dòng → `completed` cùng transaction, tính lại khi đảo lượt. "Sắp hết" khi tổng còn lại của gói ≤ 1 (G2, A5). Một lịch hẹn một dịch vụ (G4) trừ đúng 1 dòng: khớp `item.service_id` với dịch vụ của lịch, gói `active`, còn hạn, còn buổi, đúng cơ sở (gói `branch_id` null hoặc bằng cơ sở lịch); nhiều gói khớp → hạn gần nhất trước (`expires_on ASC NULLS LAST`), rồi gói tạo trước, rồi dòng tạo trước.
 
 ### `customer_clinical_session_metrics` (S13-03)
 
@@ -2446,7 +2517,8 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-03, -04 | như trên, `branch_opening_hours`, `branch_services` | `GET public/home`, `public/branches`, `public/services`, `public/slots`, `public/manifest` | Trang chủ công khai, cơ sở, dịch vụ |
 | US-KH-05…07 (được U6–U9 thay hợp đồng) | `customer_accounts`, `customer_credentials`, `customer_verification_codes`, `customer_verification_tickets`, `customer_sessions` | `POST auth/start`, `auth/verify`, `auth/register`, `auth/login`, `auth/reset`, `auth/logout`; staff: `POST /api/customers/:id/portal/code`, `POST /api/customers/:id/portal/revoke`, `GET /api/customers/:id/portal` | SĐT/mật khẩu, đăng ký/reset, mã/QR quầy |
 | US-KH-08 | đọc `appointments`, `customer_packages` | `GET me/home` | Trang chủ |
-| US-KH-09…11 | `customer_packages`, `customer_package_usages` | `/api/customers/:id/packages*` (nhân viên) | Hồ sơ khách › Liệu trình |
+| US-KH-09…11 | `customer_packages`, `customer_package_items`, `customer_package_usages` | `/api/customers/:id/packages*` (nhân viên) | Hồ sơ khách › Liệu trình |
+| US-KH-21 | `service_packages`, `service_package_items`, `portal_packages`, `service_package_imports` | `/api/service-packages*` (nhân viên), `PUT /api/portal-settings/packages/:id`, `GET public/packages` | Cài đặt › Đặt lịch › Gói dịch vụ; app khách › Gói dịch vụ |
 | US-KH-12, -13 | + `customer_clinical_*`, `consents` | `GET me/packages`, `GET me/packages/:id`, `GET me/packages/:id/clinical`, `POST me/consents` | Liệu trình, chi tiết, đồng ý |
 | US-KH-14 | `customer_clinical_session_metrics`, `customer_clinical_visibility` | `/api/customers/:id/clinical/*` (nhân viên, mở rộng) | Hồ sơ khách › Da/sức khỏe |
 | US-KH-15, -16 (U5) | `appointments`, `appointment_holds` | `GET me/appointments`, `POST me/holds`, `POST me/appointments`, `POST me/appointments/:id/accept-proposal` | Lịch hẹn, đặt lịch; không tự hủy |
