@@ -24,7 +24,6 @@ export function PortalCard({ customerId }: Readonly<{ customerId: string }>) {
   if (
     !canInvite ||
     status.isPending ||
-    status.isError ||
     status.data === undefined ||
     status.data.state !== 'available'
   ) {

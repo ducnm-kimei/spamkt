@@ -244,6 +244,26 @@ describe('counter code dialog', () => {
     expect(within(dialog).queryByText('111 111')).toBeNull();
   });
 
+  it('keeps the card and the open code dialog when a status refetch fails', async () => {
+    let failStatus = false;
+    const calls = setup({
+      portal: () => (failStatus ? problem(500, 'INTERNAL_ERROR') : json(statusOf())),
+      code: () => json(codeOf('123456'), 201),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderCard(client);
+    const dialog = await openCodeDialog();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
+    expect(await within(dialog).findByText('123 456')).toBeTruthy();
+    failStatus = true;
+    await act(() => client.invalidateQueries({ queryKey: ['customers', 'portal', ID] }));
+    await waitFor(() => expect(portalReads(calls).length).toBeGreaterThan(1));
+    expect(screen.getByRole('heading', { name: 'App khách hàng' })).toBeTruthy();
+    const openDialog = screen.getByRole('dialog', { name: 'Mã xác minh tại quầy' });
+    expect(openDialog.hasAttribute('open')).toBe(true);
+    expect(within(openDialog).getByText('123 456')).toBeTruthy();
+  });
+
   it('drops the code on close and reopen, and never caches or stores it', async () => {
     setup({ code: () => json(codeOf('123456'), 201) });
     window.localStorage.setItem('seed', 'x');
