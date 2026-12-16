@@ -15,7 +15,12 @@ import { PortalSettingsService } from './portal-settings.service.js';
 import { PortalAssetsController } from './portal-assets.controller.js';
 import { PortalAssetsService } from './portal-assets.service.js';
 import { CustomerAuthController } from './auth/customer-auth.controller.js';
-import { CustomerAuthService } from './auth/customer-auth.service.js';
+import { CustomerAuthService, PORTAL_PROOF_KEY } from './auth/customer-auth.service.js';
+import {
+  NoopAuthStartDispatcher,
+  PORTAL_AUTH_START_DISPATCHER,
+} from './auth/auth-start-dispatcher.js';
+import { customerProofKey } from './auth/customer-proof-crypto.js';
 import { CustomerSessionGuard } from './auth/customer-session.guard.js';
 import { PortalAuthLimiter } from './auth/portal-auth-limiter.js';
 
@@ -37,6 +42,12 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PasswordService,
     CustomerAuthService,
     CustomerSessionGuard,
+    { provide: PORTAL_AUTH_START_DISPATCHER, useClass: NoopAuthStartDispatcher },
+    {
+      provide: PORTAL_PROOF_KEY,
+      inject: [API_CONFIG],
+      useFactory: (config: ApiConfig) => customerProofKey(config.auth!.jwtSecret),
+    },
     {
       provide: PORTAL_PUBLIC_REDIS,
       inject: [API_CONFIG],

@@ -5,11 +5,17 @@
 // a transaction id is assigned on every path, so every refusal commits with a WAL flush. Failure
 // counters and the lockout commit with the refusal (login returns 'invalid', it never throws inside
 // the transaction). The phone is never logged or audited.
+import type { KeyObject } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  API_ERROR_CODES,
   maskPhone,
   normalizePhone,
+  PORTAL_AUTH_ERROR_CODES,
   type PortalAuthLoginRequest,
+  type PortalAuthStartRequest,
+  type PortalAuthStartResponse,
+  type PortalAuthVerifyRequest,
   type PortalMeResponse,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
@@ -17,6 +23,7 @@ import { type ApiConfig, API_CONFIG } from '../../../platform/config/config.modu
 import { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { Sensitive } from '../../../platform/crypto/sensitive.js';
 import { withTenant } from '../../../platform/db/index.js';
+import { AppException } from '../../../platform/errors/problem.filter.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
 import { clearExpiredLock, isLocked, nextFailureState } from '../../auth/credentials.repository.js';
 import { ARGON2_SLOTS } from '../../auth/login.service.js';
@@ -30,13 +37,26 @@ import {
   recordLoginFailure,
   recordLoginSuccess,
 } from './customer-credentials.repository.js';
+import {
+  PORTAL_AUTH_START_DISPATCHER,
+  type PortalAuthStartDispatcher,
+} from './auth-start-dispatcher.js';
 import { accountPhoneBinding, newSecretToken } from './customer-proof-crypto.js';
+import { verifyCode } from './customer-proof.repository.js';
+import { PortalAuthLimiter, PortalAuthLimiterError } from './portal-auth-limiter.js';
 import { insertSession, revokeSession } from './customer-session.repository.js';
 import type { CustomerPrincipal } from './customer-session.guard.js';
 
 /** Target of the row lock and the UPDATE when there is no account or credential (matches no row). */
 const SENTINEL_ACCOUNT_ID = '00000000-0000-0000-0000-000000000000';
 const UNCHANGED_SENTINEL = { failedCount: 0, lockedUntil: null, lockoutLevel: 0 } as const;
+
+/** Provider token of the HMAC key of proof-code digests (customerProofKey of the auth secret). */
+export const PORTAL_PROOF_KEY = Symbol('PORTAL_PROOF_KEY');
+
+export type VerifyOutcome =
+  | { ok: true; ticket: string; purpose: 'register' | 'reset'; expiresAt: string }
+  | { ok: false; retryAfter: number };
 
 @Injectable()
 export class CustomerAuthService {
@@ -45,6 +65,9 @@ export class CustomerAuthService {
     @Inject(PasswordService) private readonly passwords: PasswordService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(API_CONFIG) private readonly config: ApiConfig,
+    @Inject(PortalAuthLimiter) private readonly limiter: PortalAuthLimiter,
+    @Inject(PORTAL_AUTH_START_DISPATCHER) private readonly dispatcher: PortalAuthStartDispatcher,
+    @Inject(PORTAL_PROOF_KEY) private readonly proofKey: KeyObject,
   ) {}
 
   /** 404 PORTAL_UNAVAILABLE unless the tenant's portal is available now. */
@@ -132,6 +155,88 @@ export class CustomerAuthService {
       });
       return { token };
     });
+  }
+
+  /**
+   * The neutral answer of auth/start: always 'accepted' once the request is well formed, the portal
+   * is available and the limiter answered. All three limits are always evaluated; the dispatcher
+   * runs only when none refused and is never awaited, so neither the body nor the timing tells
+   * whether an account exists or a limit was hit. Sends nothing itself and never calls Zalo.
+   */
+  async start(
+    tenantId: string,
+    ip: string | undefined,
+    input: PortalAuthStartRequest,
+  ): Promise<PortalAuthStartResponse> {
+    const e164 = normalizePhone(input.phone);
+    if (e164 === undefined) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    await this.gate(tenantId);
+    if (!ip) throw new PortalAuthLimiterError();
+    const admitted = await Promise.all([
+      this.limiter.admit(tenantId, 'start', {
+        kind: 'phone',
+        phoneE164: e164,
+        purpose: input.purpose,
+      }),
+      this.limiter.admit(tenantId, 'start', { kind: 'ip', ip }),
+      this.limiter.admit(tenantId, 'start', { kind: 'tenant' }),
+    ]);
+    if (admitted.every((a) => a.ok)) {
+      try {
+        this.dispatcher.dispatch({
+          tenantId,
+          phone: new Sensitive(e164),
+          purpose: input.purpose,
+        });
+      } catch {
+        // The answer must not depend on the dispatcher.
+      }
+    }
+    return { status: 'accepted' };
+  }
+
+  /**
+   * Exchanges a proof code for a one-time ticket. Limits: per IP, then per phone. A refused limit
+   * returns its retryAfter. A wrong code of any kind is one PORTAL_PROOF_INVALID, thrown after the
+   * transaction committed so the failure counters persist.
+   */
+  async verify(
+    tenantId: string,
+    ip: string | undefined,
+    input: PortalAuthVerifyRequest,
+  ): Promise<VerifyOutcome> {
+    const e164 = normalizePhone(input.phone);
+    if (e164 === undefined) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    await this.gate(tenantId);
+    if (!ip) throw new PortalAuthLimiterError();
+    const byIp = await this.limiter.admit(tenantId, 'verify', { kind: 'ip', ip });
+    if (!byIp.ok) return { ok: false, retryAfter: byIp.retryAfter };
+    const byPhone = await this.limiter.admit(tenantId, 'verify', {
+      kind: 'phone',
+      phoneE164: e164,
+      purpose: input.purpose,
+    });
+    if (!byPhone.ok) return { ok: false, retryAfter: byPhone.retryAfter };
+    const proved = await withTenant(tenantId, async (tx) => {
+      const hex = await this.crypto.blindIndex(tx, tenantId, new Sensitive(e164), 'phone');
+      if (hex === null) return undefined; // no phone index yet: no code can exist, nothing to write
+      return verifyCode(tx, {
+        tenantId,
+        phoneBidx: Buffer.from(hex, 'hex'),
+        purpose: input.purpose,
+        code: input.code,
+        key: this.proofKey,
+        audit: this.audit,
+      });
+    });
+    if (proved === undefined)
+      throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+    return {
+      ok: true,
+      ticket: proved.ticket,
+      purpose: input.purpose,
+      expiresAt: proved.expiresAt.toISOString(),
+    };
   }
 
   async logout(tenantId: string, principal: CustomerPrincipal): Promise<void> {

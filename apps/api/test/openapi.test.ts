@@ -429,6 +429,8 @@ describe('OpenAPI generation', () => {
       '/portal-settings/services/{serviceId}',
       '/portal/auth/login',
       '/portal/auth/logout',
+      '/portal/auth/start',
+      '/portal/auth/verify',
       '/portal/me',
       '/portal/public/branches',
       '/portal/public/branches/{id}',
@@ -1483,6 +1485,8 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/dev/push/test', 'post'],
       ['/portal/auth/login', 'post'],
       ['/portal/auth/logout', 'post'],
+      ['/portal/auth/start', 'post'],
+      ['/portal/auth/verify', 'post'],
       ['/portal/me', 'get'],
     ] as const) {
       expect(op(path, method)?.security).toBeUndefined();
