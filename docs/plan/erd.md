@@ -2670,7 +2670,7 @@ Số migration kiểm trên `origin/dev` khi viết (mới nhất hiện tại: 
 
 ## 20. Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), 16/12/2026)
 
-Migration 0106 (S19-01a); API đơn (tạo/hủy/danh sách) có từ S19-03; API thu/đảo có từ S19-04; API báo cáo doanh thu có từ S19-05a; báo cáo công nợ chưa có API. Quy ước như mục 17/18/19: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only/bất biến chỉ `created_at`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT`), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền; `refuse_truncate()` mọi bảng, bảng append-only thêm `refuse_update_delete()`. Tiền là `bigint` VND; không lưu mã giao dịch ngoài, không PII trong log/audit/outbox.
+Migration 0106 (S19-01a); API đơn (tạo/hủy/danh sách) có từ S19-03; API thu/đảo có từ S19-04; API báo cáo doanh thu và công nợ có từ S19-05. Quy ước như mục 17/18/19: `id uuid` PK UUID v7, `tenant_id uuid not null`, `UNIQUE (tenant_id, id)`, `created_at`/`updated_at timestamptz not null default now()` (bảng append-only/bất biến chỉ `created_at`), FK tổng hợp bắt đầu bằng `tenant_id` (`ON DELETE RESTRICT`), ENABLE + FORCE RLS + policy `tenant_isolation` **trong cùng migration**, GRANT tường minh cho `spa_app`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền; `refuse_truncate()` mọi bảng, bảng append-only thêm `refuse_update_delete()`. Tiền là `bigint` VND; không lưu mã giao dịch ngoài, không PII trong log/audit/outbox.
 
 ```mermaid
 erDiagram

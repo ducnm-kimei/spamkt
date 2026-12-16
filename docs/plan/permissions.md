@@ -732,7 +732,7 @@ Brief không sửa.
 
 ### 7.14 Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), đồng bộ 16/12/2026)
 
-Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). S19-01 đã thêm hai quyền vào §2, §3.7, danh mục và template, grant cho tenant cũ qua migration 0106; route đơn (tạo/hủy/danh sách) có từ S19-03; route thu/đảo có từ S19-04; API báo cáo doanh thu có từ S19-05a; báo cáo công nợ chưa triển khai.
+Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). S19-01 đã thêm hai quyền vào §2, §3.7, danh mục và template, grant cho tenant cũ qua migration 0106; route đơn (tạo/hủy/danh sách) có từ S19-03; route thu/đảo có từ S19-04; hai route báo cáo doanh thu và công nợ có từ S19-05.
 
 **1. Quyền mới (S19-01, R3).**
 
