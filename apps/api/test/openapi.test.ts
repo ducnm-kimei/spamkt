@@ -427,6 +427,9 @@ describe('OpenAPI generation', () => {
       '/portal-settings/assets/remove',
       '/portal-settings/branches/{branchId}',
       '/portal-settings/services/{serviceId}',
+      '/portal/auth/login',
+      '/portal/auth/logout',
+      '/portal/me',
       '/portal/public/branches',
       '/portal/public/branches/{id}',
       '/portal/public/home',
@@ -1478,6 +1481,9 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/auth/otp/resend', 'post'],
       ['/auth/credential-token/consume', 'post'],
       ['/dev/push/test', 'post'],
+      ['/portal/auth/login', 'post'],
+      ['/portal/auth/logout', 'post'],
+      ['/portal/me', 'get'],
     ] as const) {
       expect(op(path, method)?.security).toBeUndefined();
       expect(op(path, method)).toHaveProperty(['x-route-access'], 'public');
