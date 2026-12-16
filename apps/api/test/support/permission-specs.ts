@@ -312,6 +312,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /conversations/:id/quick-replies': { kind: 'conversation' },
   // S3-08b: quick replies; created at the caller's first branch (chain-wide: q1), unique title.
   'GET /customers': { kind: 'none' },
+  // S18-07a: bulk lookup; unknown or out-of-scope ids are omitted with 200, so no foreignBody.
+  'POST /customers/lookup': { kind: 'none', body: () => ({ ids: [uuidv7()] }) },
   'GET /customers/:id': { kind: 'customer' }, // S3-10b
   // S4-07a: appointment reads. List and pending count are authenticated routes whose services
   // re-check appointment.view / appointment.approve; detail uses a random UUID and must be 404

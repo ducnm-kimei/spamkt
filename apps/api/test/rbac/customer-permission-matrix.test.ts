@@ -1,10 +1,11 @@
 // S3-20c (brief §14 gate for S3; permissions.md §2, §5, §7.1 item 2h, §8; US-CUS-02/04/07/09;
 // erd.md decisions 29-30; CLAUDE.md invariants 1, 2, 7, 8): every customer READ route (a mounted
-// route whose @RequirePermission is customer.* and whose verb is GET, plus the two POSTs that change
-// no business data: the full phone reveal and the signed photo URL; discover() reads the metadata
-// of the real app) x every actor of support/customer-world.ts x every fixed customer. The expected
-// outcome comes from the INDEPENDENT model support/customer-access.ts (documents + fixture
-// assignees, consent and merge state), never from production code:
+// route whose @RequirePermission is customer.* and whose verb is GET, plus the three POSTs that
+// change no business data: the full phone reveal, the signed photo URL and the bulk lookup
+// (S18-07a); discover() reads the metadata of the real app) x every actor of
+// support/customer-world.ts x every fixed customer. The expected outcome comes from the INDEPENDENT
+// model support/customer-access.ts (documents + fixture assignees, consent and merge state), never
+// from production code:
 //   403 PERMISSION_DENIED  the permission is not held at any scope (random id: the check precedes
 //                          any lookup; skin/health also needs customer.view, §7.1 item 2h)
 //   2xx                    held and the model reaches the customer
@@ -1121,6 +1122,48 @@ describe('lists and definitions', () => {
         bad.push(`${cell.route} ${actor.key}: an id outside the fixture world listed`);
       if (allMarkers(world).some((m) => out.text.includes(m)))
         bad.push(`${cell.route} ${actor.key}: a skin/health marker listed`);
+    }
+    expect(bad).toEqual([]);
+  }, 300_000);
+
+  it('POST /customers/lookup (every fixed id): 403 without customer.view, else exactly the visible ones, masked', async () => {
+    const row = rowOf('POST /customers/lookup');
+    expect(row).toBeDefined();
+    const spec = specOf(row!);
+    const ids = world.customers.map((c) => c.id);
+    // The request must hold the boundary rows: another tenant's and a merged customer.
+    expect(world.customers.some((c) => c.tenant === 'b')).toBe(true);
+    expect(world.customers.some((c) => c.merged)).toBe(true);
+    expect(ids.length).toBeLessThanOrEqual(200);
+    const keyOf = new Map(world.customers.map((c) => [c.id, c.key]));
+    const hidden = new Set(
+      world.customers.filter((c) => c.tenant === 'b' || c.merged).map((c) => c.id),
+    );
+    const bad: string[] = [];
+    for (const actor of world.cw.actors) {
+      const token = await tokenOf(world.cw.a, actor.userId);
+      const cell = { route: row!.route, who: actor.key, cust: '*' };
+      const want = deniedFor(matrix, spec, actor) ? DENIED : okOf(row!, spec);
+      const out = await callRoute(server, row!, world.cw.a.host, token, undefined, { ids });
+      check(bad, cell, want, out, true);
+      leaks(bad, cell, spec, out, world);
+      if (out.status !== 200) continue;
+      const { items } = json(out.text) as { items: { id: string; phone: string | null }[] };
+      // Request order; an omitted or extra id changes the list.
+      const expected = world.customers
+        .filter((c) => customerVisible(matrix, 'a', actor, customerSeenBy(c, actor.key)))
+        .map((c) => c.key)
+        .join(',');
+      const actual = items.map((i) => keyOf.get(i.id) ?? 'unknown').join(',');
+      if (actual !== expected)
+        bad.push(`${cell.route} ${actor.key}: expected [${expected}], got [${actual}]`);
+      if (items.some((i) => hidden.has(i.id)))
+        bad.push(`${cell.route} ${actor.key}: a tenant B or merged customer returned`);
+      // decorate() gives every unmerged fixture customer a phone: present, never in full.
+      if (items.some((i) => i.phone === null))
+        bad.push(`${cell.route} ${actor.key}: a phone is missing`);
+      if (phoneForms.some((p) => out.text.includes(p)))
+        bad.push(`${cell.route} ${actor.key}: a full fixture phone returned`);
     }
     expect(bad).toEqual([]);
   }, 300_000);
