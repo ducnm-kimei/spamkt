@@ -50,7 +50,7 @@ Chụp ảnh đối chiếu với lệnh:
 make ui-shots ARGS="--routes <ids> --require-auth"
 ```
 
-Cần stack dev đã dựng và có dữ liệu: `make up`, `make migrate`, `SEED_ALLOW=dev make seed`. Mặc định chụp 1280 px và 390 px, cả chế độ sáng và tối; thêm `--widths 768` khi chụp lịch.
+Cần stack dev của worktree đã dựng và có dữ liệu (`make ui-shots` từ chối project Compose `spamkt`, nên dùng stack dev của worktree): `make up`, `make migrate`, `SEED_ALLOW=dev make seed`. Trang cần đăng nhập cần đặt `UI_SHOTS_EMAIL` và `UI_SHOTS_PASSWORD` trong môi trường (chủ demo đã kích hoạt; xem `docs/plan/workflow/commands.md` mục ui-shots). Mặc định chụp 1280 px và 390 px, cả chế độ sáng và tối; `--widths` thay thế danh sách mặc định, nên khi chụp lịch dùng `--widths 1280,768,390`.
 
 - Ảnh chụp để trong `.ui-shots/`, không commit vào git.
 - PR ghi bảng route × chiều rộng × chế độ màu kèm đường dẫn ảnh cục bộ; `gh` không đính được ảnh nên cách này lệch DoD §7, chủ dự án tự xem hoặc đính ảnh sau.
