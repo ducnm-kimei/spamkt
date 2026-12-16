@@ -755,6 +755,9 @@ describe('route access metadata', () => {
           'GET /reports/revenue': 'permission:report.view', // S19-05a
           'GET /reports/customer-debt': 'permission:report.view', // S19-05b
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
+          'GET /customers/:id/portal': 'permission:customer.view', // S11-06a
+          'POST /customers/:id/portal/code': 'permission:customer.portal_invite',
+          'POST /customers/:id/portal/revoke': 'permission:customer.portal_invite',
           'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
           'POST /customers/:id/consents': 'permission:customer.clinical.note',
           'GET /customers/:id/clinical': 'permission:customer.clinical.view', // S3-12e

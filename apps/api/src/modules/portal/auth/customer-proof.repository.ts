@@ -337,6 +337,20 @@ export async function readRegisterProof(
 }
 
 /**
+ * True when a register ticket was invalidated (not used, not expired) and its phone now has an
+ * account: a same-phone register won meanwhile. Call only after peekTicket accepted the ticket in
+ * the same request, so a ticket already superseded on arrival stays PORTAL_PROOF_INVALID.
+ */
+export async function registerTicketSuperseded(tx: Tx, digest: Buffer): Promise<boolean> {
+  const { rows } = await tx.execute(sql`SELECT 1 FROM customer_verification_tickets AS t
+     WHERE t.tenant_id = ${TENANT} AND t.token_digest = ${digest} AND t.purpose = 'register'
+       AND t.consumed_at IS NULL AND t.invalidated_at IS NOT NULL AND t.expires_at > now()
+       AND EXISTS (SELECT 1 FROM customer_accounts AS a
+         WHERE a.tenant_id = t.tenant_id AND a.phone_bidx = t.phone_bidx)`);
+  return rows.length > 0;
+}
+
+/**
  * Consumes a live `register` ticket by the digest of its secret: false when it is unknown, used,
  * expired, invalidated, of another purpose or tenant. The single guarded UPDATE is the race
  * arbiter. Other live register codes and tickets of the same phone are invalidated, so an older

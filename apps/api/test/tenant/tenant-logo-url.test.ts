@@ -25,8 +25,14 @@ const profileWith = async (createReadUrl: () => Promise<string>) => {
     } as unknown as BrandingStorage,
   );
   return (
-    service as unknown as { project(r: typeof row): Promise<{ logoUrl: string | null }> }
-  ).project(row);
+    service as unknown as {
+      project(
+        r: typeof row,
+        warnings: [],
+        brand: string | null,
+      ): Promise<{ logoUrl: string | null }>;
+    }
+  ).project(row, [], null);
 };
 
 describe('logoUrl signing', () => {

@@ -1,7 +1,7 @@
 // PATCH /api/tenant (S1-12b) over HTTP (runtime wiring: no OTP channel) and through TenantService with
 // an available fake channel: the four authorization cases, strict body, only changed keys audited, no-op
 // writes, unrelated settings kept, atomic refusal of a mixed request, audit content.
-import { contrastRatio } from '@spamkt/shared';
+import { contrastRatio, tenantSettingsUpdateRequestSchema } from '@spamkt/shared';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { tenants, userBranchRoles } from '../../src/db/schema/index.js';
@@ -232,7 +232,7 @@ describe('TenantService with an available OTP channel', () => {
   it('concurrent name and color updates both survive', async () => {
     await Promise.all([
       svc().update(actor(), { name: 'Song song' }),
-      svc().update(actor(), { brandColor: 'violet' }),
+      svc().update(actor(), tenantSettingsUpdateRequestSchema.parse({ brandColor: 'violet' })),
     ]);
     expect(await stored(tenantA)).toMatchObject({
       name: 'Song song',
