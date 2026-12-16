@@ -1,0 +1,187 @@
+-- S19-01a (T5): replay the real S19 backfill as spa_migrator, always rolled back.
+-- Old owners (subtransaction xmin), manager and Sale get exactly the 2 billing grants; doctor,
+-- technician, custom Sale clones and domain-less tenants stay untouched. Check revision/cache
+-- invalidation, restored context and owner protection, replay idempotency and provisioning parity.
+\set ON_ERROR_STOP 1
+\set VERBOSITY terse
+\set backfill `sed -n '/^DO \$\$/,/^END \$\$;/p' apps/api/db/migrations/*_s19_customer_orders_payments.sql`
+BEGIN;
+
+DO $setup$
+DECLARE
+	t uuid;
+	label text;
+BEGIN
+	IF current_user <> 'spa_migrator' THEN
+		RAISE EXCEPTION 'customer-billing-grant suite must run as spa_migrator, not %', current_user;
+	END IF;
+	FOREACH label IN ARRAY ARRAY['a', 'b', 'c'] LOOP
+		t := gen_random_uuid();
+		PERFORM set_config('test.' || label, t::text, true);
+		PERFORM set_config('app.tenant_id', t::text, true);
+		INSERT INTO tenants (id, tenant_id, name, slug) VALUES (t, t, 'S1901a ' || label, 's-' || replace(t::text, '-', ''));
+		IF label <> 'c' THEN
+			INSERT INTO tenant_domains (id, tenant_id, hostname, is_default)
+				VALUES (gen_random_uuid(), t, 's-' || replace(t::text, '-', '') || '.test.invalid', true);
+		END IF;
+	END LOOP;
+END $setup$;
+
+SELECT set_config('app.tenant_id', current_setting('test.a'), true);
+SAVEPOINT owner_a;
+INSERT INTO roles (id, tenant_id, name, system_key, is_system)
+	VALUES (gen_random_uuid(), current_setting('test.a')::uuid, 'Owner', 'owner', true);
+RELEASE SAVEPOINT owner_a;
+ALTER TABLE public.role_permissions DISABLE TRIGGER protect_owner;
+INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+	SELECT tenant_id, id, 'chat.view', 'all' FROM roles WHERE system_key = 'owner';
+ALTER TABLE public.role_permissions ENABLE TRIGGER protect_owner;
+INSERT INTO roles (id, tenant_id, name, system_key, is_system)
+	SELECT gen_random_uuid(), current_setting('test.a')::uuid, k, k, true
+	FROM unnest(ARRAY['manager', 'sale', 'doctor', 'technician']) AS k;
+INSERT INTO roles (id, tenant_id, name) VALUES (gen_random_uuid(), current_setting('test.a')::uuid, 'Sale phụ');
+INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+	SELECT tenant_id, id, 'customer.view', 'assigned' FROM roles WHERE name = 'Sale phụ';
+INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+	SELECT tenant_id, id, 'chat.queue', 'branch' FROM roles WHERE system_key = 'manager';
+
+SELECT set_config('app.tenant_id', current_setting('test.b'), true);
+SAVEPOINT owner_b;
+INSERT INTO roles (id, tenant_id, name, system_key, is_system)
+	VALUES (gen_random_uuid(), current_setting('test.b')::uuid, 'Owner', 'owner', true);
+RELEASE SAVEPOINT owner_b;
+INSERT INTO roles (id, tenant_id, name, system_key, is_system)
+	VALUES (gen_random_uuid(), current_setting('test.b')::uuid, 'manager', 'manager', true);
+SELECT set_config('app.tenant_id', current_setting('test.c'), true);
+INSERT INTO roles (id, tenant_id, name, system_key, is_system)
+	VALUES (gen_random_uuid(), current_setting('test.c')::uuid, 'manager', 'manager', true);
+
+DO $before$
+DECLARE
+	label text;
+BEGIN
+	FOREACH label IN ARRAY ARRAY['a', 'b', 'c'] LOOP
+		PERFORM set_config('app.tenant_id', current_setting('test.' || label), true);
+		PERFORM public.rbac_revision_lock_current();
+		PERFORM set_config('test.rev_' || label, (SELECT revision FROM rbac_revisions)::text, true);
+	END LOOP;
+	PERFORM set_config('app.tenant_id', current_setting('test.a'), true);
+	BEGIN
+		INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+			SELECT tenant_id, id, 'customer.order', 'all' FROM roles WHERE system_key = 'owner';
+		RAISE EXCEPTION 'owner insert before backfill was not refused';
+	EXCEPTION WHEN insufficient_privilege THEN NULL;
+	END;
+END $before$;
+
+SELECT :'backfill' \gexec
+
+DO $check1$
+DECLARE
+	label text;
+	got text;
+	expected text;
+	rev bigint;
+	t uuid;
+	missing integer;
+BEGIN
+	IF current_setting('app.tenant_id', true) IS DISTINCT FROM current_setting('test.a') THEN
+		RAISE EXCEPTION 'tenant context was not restored';
+	END IF;
+	IF (SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.role_permissions'::regclass AND tgname = 'protect_owner') IS DISTINCT FROM 'O'::"char" THEN
+		RAISE EXCEPTION 'protect_owner was not re-enabled';
+	END IF;
+	FOREACH label IN ARRAY ARRAY['a', 'b', 'c'] LOOP
+		PERFORM set_config('app.tenant_id', current_setting('test.' || label), true);
+		SELECT string_agg(coalesce(ro.system_key, ro.name) || ':' || p.permission_key || '=' || p.scope, ',' ORDER BY coalesce(ro.system_key, ro.name) COLLATE "C", p.permission_key COLLATE "C") INTO got
+			FROM role_permissions p JOIN roles ro ON ro.tenant_id = p.tenant_id AND ro.id = p.role_id;
+		expected := CASE label
+			WHEN 'a' THEN 'Sale phụ:customer.view=assigned,manager:chat.queue=branch,manager:customer.order=all,manager:customer.payment=all,owner:chat.view=all,owner:customer.order=all,owner:customer.payment=all,sale:customer.order=assigned,sale:customer.payment=assigned'
+			WHEN 'b' THEN 'manager:customer.order=all,manager:customer.payment=all,owner:customer.order=all,owner:customer.payment=all'
+			ELSE NULL END;
+		IF got IS DISTINCT FROM expected THEN RAISE EXCEPTION 'tenant % grants after run 1: %', label, got; END IF;
+		PERFORM set_config('test.grants_' || label, coalesce(got, ''), true);
+		SELECT revision INTO rev FROM rbac_revisions;
+		IF label <> 'c' AND rev <= current_setting('test.rev_' || label)::bigint THEN
+			RAISE EXCEPTION 'tenant % revision did not advance', label;
+		END IF;
+		IF label = 'c' AND rev IS DISTINCT FROM current_setting('test.rev_c')::bigint THEN
+			RAISE EXCEPTION 'domain-less tenant revision changed';
+		END IF;
+		PERFORM set_config('test.rev2_' || label, rev::text, true);
+		PERFORM set_config('test.count_' || label, (SELECT count(*) FROM role_permissions)::text, true);
+	END LOOP;
+	-- Every domain-bearing tenant, including any pre-existing fixtures, has the exact new grants.
+	FOR t IN SELECT DISTINCT d.tenant_id FROM tenant_domains AS d LOOP
+		PERFORM set_config('app.tenant_id', t::text, true);
+		SELECT count(*) INTO missing FROM roles AS r
+			CROSS JOIN (VALUES ('customer.order'), ('customer.payment')) AS g(permission_key)
+			WHERE r.is_system AND r.system_key IN ('owner', 'manager', 'sale')
+			AND NOT EXISTS (SELECT 1 FROM role_permissions AS p WHERE p.tenant_id = r.tenant_id AND p.role_id = r.id
+				AND p.permission_key = g.permission_key
+				AND p.scope = CASE r.system_key WHEN 'sale' THEN 'assigned' ELSE 'all' END);
+		IF missing <> 0 THEN RAISE EXCEPTION 'tenant % lacks % billing grants', t, missing; END IF;
+	END LOOP;
+	PERFORM set_config('app.tenant_id', current_setting('test.a'), true);
+	BEGIN
+		INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+			SELECT tenant_id, id, 'customer.export', 'all' FROM roles WHERE system_key = 'owner';
+		RAISE EXCEPTION 'owner insert after backfill was not refused';
+	EXCEPTION WHEN insufficient_privilege THEN NULL;
+	END;
+END $check1$;
+
+SELECT :'backfill' \gexec
+
+DO $check2$
+DECLARE
+	label text;
+	got text;
+BEGIN
+	IF current_setting('app.tenant_id', true) IS DISTINCT FROM current_setting('test.a') THEN
+		RAISE EXCEPTION 'tenant context was not restored on replay';
+	END IF;
+	IF (SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.role_permissions'::regclass AND tgname = 'protect_owner') IS DISTINCT FROM 'O'::"char" THEN
+		RAISE EXCEPTION 'protect_owner was not re-enabled on replay';
+	END IF;
+	FOREACH label IN ARRAY ARRAY['a', 'b', 'c'] LOOP
+		PERFORM set_config('app.tenant_id', current_setting('test.' || label), true);
+		SELECT string_agg(coalesce(ro.system_key, ro.name) || ':' || p.permission_key || '=' || p.scope, ',' ORDER BY coalesce(ro.system_key, ro.name) COLLATE "C", p.permission_key COLLATE "C") INTO got
+			FROM role_permissions p JOIN roles ro ON ro.tenant_id = p.tenant_id AND ro.id = p.role_id;
+		IF coalesce(got, '') IS DISTINCT FROM current_setting('test.grants_' || label)
+			OR (SELECT count(*) FROM role_permissions) <> current_setting('test.count_' || label)::bigint THEN
+			RAISE EXCEPTION 'tenant % grants changed on replay', label;
+		END IF;
+		IF (SELECT revision FROM rbac_revisions) IS DISTINCT FROM current_setting('test.rev2_' || label)::bigint THEN
+			RAISE EXCEPTION 'tenant % revision changed on replay', label;
+		END IF;
+	END LOOP;
+END $check2$;
+
+DO $provision$
+DECLARE
+	src text := (SELECT p.prosrc FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+		WHERE n.nspname = 'public' AND p.proname = 'provision_tenant');
+	line text;
+BEGIN
+	IF src IS NULL THEN RAISE EXCEPTION 'provision_tenant is missing'; END IF;
+	IF (SELECT count(*) FROM regexp_matches(src, 'customer\.order', 'g')) <> 3
+		OR (SELECT count(*) FROM regexp_matches(src, 'customer\.payment', 'g')) <> 3 THEN
+		RAISE EXCEPTION 'provision_tenant billing template counts are wrong';
+	END IF;
+	FOREACH line IN ARRAY string_to_array(src, E'\n') LOOP
+		IF line ~ '^\s*"(owner|manager)":' AND (position('"customer.order":"all"' IN line) = 0
+			OR position('"customer.payment":"all"' IN line) = 0) THEN
+			RAISE EXCEPTION 'owner/manager template lacks billing all grants';
+		END IF;
+		IF line ~ '^\s*"sale":' AND (position('"customer.order":"assigned"' IN line) = 0
+			OR position('"customer.payment":"assigned"' IN line) = 0) THEN
+			RAISE EXCEPTION 'sale template billing grants are wrong';
+		END IF;
+		IF line ~ '^\s*"(doctor|technician)":' AND line ~ '(customer\.order|customer\.payment)' THEN
+			RAISE EXCEPTION 'doctor/technician template grants billing permissions';
+		END IF;
+	END LOOP;
+END $provision$;
+
+ROLLBACK;

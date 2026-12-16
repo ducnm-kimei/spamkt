@@ -781,6 +781,47 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S19-01a, migration 0106: no DELETE; only the order state columns are updatable, items are
+    // immutable and payments append-only; created_at is server-stamped.
+    'public.customer_orders': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['id', 'tenant_id', 'customer_id', 'branch_id', 'created_by'],
+        UPDATE: ['status', 'cancel_reason', 'version', 'updated_at'],
+      },
+    },
+    'public.customer_order_items': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'order_id',
+          'kind',
+          'service_id',
+          'customer_package_id',
+          'unit_price_vnd',
+        ],
+      },
+    },
+    'public.customer_payments': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'order_id',
+          'branch_id',
+          'amount_vnd',
+          'method',
+          'kind',
+          'reverses_payment_id',
+          'reason',
+          'actor_user_id',
+        ],
+      },
+    },
     // S8-04c, migration 0083: balance projection and lot metadata are readable only; movement triggers own all writes.
     'public.stock_lots': { table: ['SELECT'] },
     'public.stock_balances': { table: ['SELECT'] },

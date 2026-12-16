@@ -35,6 +35,8 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `customer.export` | all | — (mặc định tắt) | — | — | — |
 | `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | all | — | assigned | — |
 | `customer.package` (gói liệu trình, A4) | all | all | — | assigned | — |
+| `customer.order` (tạo/hủy đơn dịch vụ, gói của khách; T5) | all | all | — | assigned | — |
+| `customer.payment` (ghi thu/đảo thu tại quầy; T5) | all | all | — | assigned | — |
 | `conversation.delete` | all | — | — | — | — |
 | `appointment.approve` | all | branch | — | — | — |
 | `appointment.create` | all | branch | — | assigned (nháp) | — |
@@ -68,7 +70,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | --- | --- |
    | `all` | `tenant.settings`, `subscription.manage` |
    | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
-   | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `appointment.create`, `inventory.consume` |
+   | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `customer.order`, `customer.payment`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
    | `own` | `shift.register` |
@@ -84,6 +86,8 @@ Mục 2 và 3 đã cập nhật theo quyết định của chủ dự án ngày 
 Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`, Quản lý `branch`), `customer.portal_invite` và `customer.package` (Chủ sở hữu `all`, Quản lý `branch`, Sale `assigned`); tenant đã có nhận grant qua migration 0085; custom role không tự nhận; S15-06 đã đổi Quản lý sang `all` (A12, migration 0095).
 
 Ngày 11/12/2026 (S15-06a, ADR 0003 M6 / A12 / M19): Quản lý giữ 7 quyền `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package` ở `all` (xem và phục vụ mọi khách của tenant; dữ liệu da/sức khỏe vẫn cần đồng ý và audit mỗi lần xem; SĐT đầy đủ vẫn audit). `customer.import`, `customer.export` vẫn tắt; `portal.settings`, `channel.connect` giữ `branch`. Tenant đã có nhận qua migration 0095 (dòng `branch` nâng lên `all`, dòng thiếu được thêm); custom role, kể cả bản nhân bản Quản lý, không đổi.
+
+Ngày 16/12/2026 (S19-01, T5): thêm `customer.order` và `customer.payment` (Chủ sở hữu `all`, Quản lý `all`, Sale `assigned`, Bác sỹ/KTV tắt; phạm vi `assigned`/`branch`/`all`); tenant đã có nhận grant qua migration 0106; custom role, kể cả bản nhân bản, không đổi.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
@@ -728,7 +732,7 @@ Brief không sửa.
 
 ### 7.14 Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), đồng bộ 16/12/2026)
 
-Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). **Chưa có trong §2/danh mục/template** — S19-01 thêm quyền + migration grant (khuôn `0085`/`0093`) và cập nhật §2, §3.7 trong cùng PR (test so bảng); route chưa triển khai.
+Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). S19-01 đã thêm hai quyền vào §2, §3.7, danh mục và template, grant cho tenant cũ qua migration 0106; route chưa triển khai.
 
 **1. Quyền mới (S19-01, R3).**
 

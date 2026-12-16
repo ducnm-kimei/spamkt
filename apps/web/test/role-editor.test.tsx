@@ -93,6 +93,8 @@ describe('role editor', { timeout: 30_000 }, () => {
     await radio('Xem kho: Cơ sở');
     await radio('Xuất kho: Được chỉ định');
     await radio('Quản lý kho: Cơ sở');
+    await radio('Tạo / hủy đơn dịch vụ: Cơ sở');
+    await radio('Ghi thu / đảo thu: Cơ sở');
     expect((await radio('Quản lý kho: Toàn chuỗi')).disabled).toBe(false);
     expect(screen.queryByText(/Phase 2/)).toBeNull();
     expect(screen.queryByRole('radio', { name: /Kết nối Zalo/ })).toBeNull();

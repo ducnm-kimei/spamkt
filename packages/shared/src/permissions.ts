@@ -91,6 +91,10 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'customer.portal_invite': p('customer', ASSIGNED),
   /** Manage customer treatment packages (A4, permissions.md §7.12). */
   'customer.package': p('customer', ASSIGNED),
+  /** Create or cancel a customer's service/package orders (T5, permissions.md §7.14). */
+  'customer.order': p('customer', ASSIGNED),
+  /** Record or reverse customer payments at the counter (T5, permissions.md §7.14). */
+  'customer.payment': p('customer', ASSIGNED),
   'conversation.delete': p('conversation', BRANCH, SENSITIVE),
   'appointment.approve': p('appointment', BRANCH),
   'appointment.create': p('appointment', ASSIGNED),

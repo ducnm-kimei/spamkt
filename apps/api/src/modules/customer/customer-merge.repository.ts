@@ -40,6 +40,9 @@ export const CUSTOMER_LINKS = {
   campaign_enrollments: 'lineage',
   // S15-09a / ADR 0003 M16: conflict rows keep their original customer ids.
   customer_identity_conflicts: 'lineage',
+  // S19-01a: orders and the payment ledger keep the profile they were recorded on.
+  customer_orders: 'lineage',
+  customer_payments: 'lineage',
   customer_merges: 'history',
   customers: 'self',
 } as const satisfies Record<string, 'move' | 'union' | 'lineage' | 'history' | 'self'>;

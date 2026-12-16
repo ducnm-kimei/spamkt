@@ -1161,6 +1161,34 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reason',
           'tenant_id',
         ]),
+        // S19-01a, migration 0106: orders (state columns updatable), immutable items, payment ledger.
+        ...insert('customer_orders', ['id', 'tenant_id', 'customer_id', 'branch_id', 'created_by']),
+        ...insert('customer_order_items', [
+          'id',
+          'tenant_id',
+          'order_id',
+          'kind',
+          'service_id',
+          'customer_package_id',
+          'unit_price_vnd',
+        ]),
+        ...insert('customer_payments', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'order_id',
+          'branch_id',
+          'amount_vnd',
+          'method',
+          'kind',
+          'reverses_payment_id',
+          'reason',
+          'actor_user_id',
+        ]),
+        ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
+          col: `customer_orders.${c}`,
+          privileges: 'UPDATE',
+        })),
         // S8-04b, migration 0082: append-only stock movements, no server-stamped created_at.
         ...insert('stock_movements', [
           'appointment_id',
