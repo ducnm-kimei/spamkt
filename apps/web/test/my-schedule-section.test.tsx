@@ -206,6 +206,47 @@ describe('my schedule section', () => {
     expect(log.filter((c) => c.path === '/me/schedule').length).toBeGreaterThanOrEqual(2);
   });
 
+  it('keeps shift hours visible next to a half-day approved leave', async () => {
+    const half = {
+      id: uid(80),
+      branchId: B,
+      startsAt: at(today, '13:00'),
+      endsAt: at(today, '17:00'),
+      allDay: false,
+      status: 'approved',
+      version: 1,
+    };
+    script(me, () => json({ days: weeklyDays(), timeOff: [half] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    const region = await screen.findByRole('region');
+    expect(await within(region).findByText('08:00–17:00')).toBeTruthy();
+    expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
+  });
+
+  it('shows pending leave with the shift hours', async () => {
+    script(me, () =>
+      json({ days: weeklyDays(), timeOff: [{ ...request(4, 0, 'pending'), allDay: true }] }),
+    );
+    renderScreen(<MyScheduleSection me={me as never} />);
+    const region = await screen.findByRole('region');
+    expect(await within(region).findByText('08:00–17:00')).toBeTruthy();
+    expect(within(region).getByText('Nghỉ chờ duyệt')).toBeTruthy();
+  });
+
+  it('keeps the leave request action when the schedule fails to load', async () => {
+    script(me, () => problem(500, 'INTERNAL'));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    expect(await screen.findByText('Không tải được ca làm của bạn.')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Xin nghỉ' })).toHaveLength(1);
+  });
+
+  it('keeps the leave request action while the schedule is loading', async () => {
+    script(me, () => new Promise<Response>(() => {}) as never);
+    renderScreen(<MyScheduleSection me={me as never} />);
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Xin nghỉ' })).toHaveLength(1);
+  });
+
   it('opens the leave dialog with shift.register', async () => {
     script(me, () => json({ days: [], timeOff: [] }));
     renderScreen(<MyScheduleSection me={me as never} />);

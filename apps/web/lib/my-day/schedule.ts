@@ -96,12 +96,16 @@ export function shiftWeek(
   const column = weekdayIndex(selected);
   const same = target.cells[column];
   if (same?.inWindow) return same.date;
-  let best: { date: string; gap: number } | null = null;
-  target.cells.forEach((cell, i) => {
+  let bestDate: string | null = null;
+  let bestGap = Infinity;
+  for (const [i, cell] of target.cells.entries()) {
     const gap = Math.abs(i - column);
-    if (cell.inWindow && (!best || gap < best.gap)) best = { date: cell.date, gap };
-  });
-  return (best as { date: string } | null)?.date ?? null;
+    if (cell.inWindow && gap < bestGap) {
+      bestDate = cell.date;
+      bestGap = gap;
+    }
+  }
+  return bestDate;
 }
 
 export function isEmptyRow(row: ScheduleRow, busy: ReadonlySet<string>): boolean {

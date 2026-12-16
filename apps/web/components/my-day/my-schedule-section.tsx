@@ -83,6 +83,25 @@ export function MyScheduleSection({
   const canRegister = can(me, 'shift.register');
   const canSeeAll = canRegister || can(me, 'shift.manage');
 
+  const actions =
+    (canRegister && branch) || (canRegister && needsPicker) ? (
+      <div className="flex flex-wrap items-center gap-3">
+        {canRegister && branch ? (
+          <Button className="min-h-11" onClick={() => setDialog(true)}>
+            {t('requestLeave')}
+          </Button>
+        ) : null}
+        {canRegister && needsPicker ? (
+          <Link
+            className="inline-flex min-h-11 items-center rounded-md border border-line px-4 text-sm font-medium"
+            href="/lich-lam-viec/nghi"
+          >
+            {t('requestLeave')}
+          </Link>
+        ) : null}
+      </div>
+    ) : null;
+
   let body;
   if (query.isError) {
     body = (
@@ -123,48 +142,31 @@ export function MyScheduleSection({
           aria-labelledby="my-schedule-detail"
           className="flex flex-col gap-2 rounded-control border border-line p-3"
         >
-          <h3 id="my-schedule-detail" className="text-base font-semibold">
+          <h3 id="my-schedule-detail" aria-live="polite" className="text-base font-semibold">
             {t('detailTitle', { day: dayLongLabel(selected) })}
           </h3>
-          {selectedRow?.leave === 'approved' ? (
-            <p className="flex flex-wrap items-center gap-2 text-sm">
-              {t('onLeaveDay')}
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {selectedRow?.leave === 'approved' ? <span>{t('onLeaveDay')}</span> : null}
+            {selectedRow && selectedRow.ranges.length > 0 ? (
+              <ul className="flex flex-col gap-1">
+                {selectedRow.ranges.map((range) => (
+                  <li key={range}>{range}</li>
+                ))}
+              </ul>
+            ) : selectedRow?.leave === 'approved' ? null : (
+              <span className="text-muted-foreground">{t('noShiftSelected')}</span>
+            )}
+            {selectedRow?.leave === 'approved' ? (
               <Badge tone="success">{t('leaveApproved')}</Badge>
-            </p>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              {selectedRow && selectedRow.ranges.length > 0 ? (
-                <ul className="flex flex-col gap-1">
-                  {selectedRow.ranges.map((range) => (
-                    <li key={range}>{range}</li>
-                  ))}
-                </ul>
-              ) : (
-                <span className="text-muted-foreground">{t('noShiftSelected')}</span>
-              )}
-              {selectedRow?.leave === 'pending' ? (
-                <Badge tone="warning">{t('leavePending')}</Badge>
-              ) : null}
-            </div>
-          )}
+            ) : null}
+            {selectedRow?.leave === 'pending' ? (
+              <Badge tone="warning">{t('leavePending')}</Badge>
+            ) : null}
+          </div>
           {selected === today && todayAppointments > 0 ? (
             <p className="text-sm">{t('appointmentsToday', { count: todayAppointments })}</p>
           ) : null}
-          <div className="flex flex-wrap items-center gap-3">
-            {canRegister && branch ? (
-              <Button className="min-h-11" onClick={() => setDialog(true)}>
-                {t('requestLeave')}
-              </Button>
-            ) : null}
-            {canRegister && needsPicker ? (
-              <Link
-                className="inline-flex min-h-11 items-center rounded-md border border-line px-4 text-sm font-medium"
-                href="/lich-lam-viec/nghi"
-              >
-                {t('requestLeave')}
-              </Link>
-            ) : null}
-          </div>
+          {actions}
         </div>
         {allEmpty ? (
           <p className="text-sm text-muted-foreground">{t('allEmpty')}</p>
@@ -218,6 +220,7 @@ export function MyScheduleSection({
       </h2>
       <p className="text-sm text-muted-foreground">{t('scheduleHint')}</p>
       {body}
+      {data ? null : actions}
       {dialog && branch ? (
         <TimeOffDialog
           userId={me.user.id}

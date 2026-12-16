@@ -92,8 +92,8 @@ export function ScheduleWeekStrip({
           else {
             if (row && row.ranges.length > 0)
               parts.push(t('chipShifts', { count: row.ranges.length }));
-            if (row?.leave === 'approved') parts.push(t('leaveApproved').toLowerCase());
-            if (row?.leave === 'pending') parts.push(t('leavePending').toLowerCase());
+            if (row?.leave === 'approved') parts.push(t('chipLeaveApproved'));
+            if (row?.leave === 'pending') parts.push(t('chipLeavePending'));
             if (appointments > 0) parts.push(t('chipAppointments', { count: appointments }));
             if (parts.length === 0) parts.push(t('chipEmpty'));
           }
@@ -108,7 +108,6 @@ export function ScheduleWeekStrip({
               aria-pressed={isSelected}
               aria-current={date === today ? 'date' : undefined}
               aria-label={t('dayChip', {
-                weekday,
                 day: dayLongLabel(date),
                 summary: parts.join(', '),
               })}
