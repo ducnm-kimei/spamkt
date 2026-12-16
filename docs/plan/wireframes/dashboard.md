@@ -64,6 +64,7 @@ Brief: §8, §9, §10 · Story: US-SHF-10, US-SHF-11, US-BKG-21, US-CMP-23 · Va
 14. Hàng metric gọn lấy đúng các thẻ/số dashboard hiện có (không thêm số mới). Hai panel đặt cạnh nhau trên PC.
 15. **Ưu tiên xử lý** chỉ dựng từ dữ liệu dashboard đã trả (`GET /dashboard` các thẻ + thông báo tồn kho), thứ tự cố định, chỉ dòng count > 0, tối đa 5 dòng, không bịa số. Mỗi dòng tự ẩn nếu thiếu quyền của nó (dòng duyệt/chờ duyệt cần cả `appointment.view` + `appointment.approve`); không còn dòng nào thì ẩn panel.
 16. **Lịch tiếp theo**: lịch hôm nay trạng thái `confirmed`/`checked_in`/`in_progress`, sắp theo giờ bắt đầu, qua `GET /appointments` hiện có (cần `appointment.view`, server lọc phạm vi); tên/SĐT theo DTO đã che và phạm vi người xem; không thêm endpoint/trường mới; thiếu `appointment.view` thì ẩn panel (không hiện số 0 giả). Bấm dòng mở chi tiết; ngoài phạm vi → 404.
+17. **Doanh thu thu hôm nay (S20-02, [T4](../decisions/2026-12-16-customer-orders-payments.md))**: đặt vào đúng vị trí "Doanh thu dự kiến" của demo nhưng đổi nhãn; tổng thu − đảo hôm nay theo phạm vi người dùng, chỉ với `customer.payment`; bấm mở Báo cáo › Doanh thu; thiếu quyền thì thẻ không hiện (không số 0 giả). Mở lại Q-29 ở đúng phần này — tiền thu thật, không ước tính theo giá lịch.
 
 ## Báo cáo (PC)
 
@@ -92,9 +93,10 @@ Brief: §8, §9, §10 · Story: US-SHF-10, US-SHF-11, US-BKG-21, US-CMP-23 · Va
 11. Giờ làm thực tế là tổng `check-in → hoàn thành` của lịch hoàn thành; giờ ca là tổng thời lượng ca trong khoảng đã chọn. Nhóm theo ngày/người làm chỉ trong phạm vi quyền.
 12. Tỉ lệ vắng = `no_show / (completed + no_show)`. Lịch theo trạng thái dùng các nhóm không trùng nhau; khách duy nhất là số đếm, không có danh sách cá nhân.
 
-S7 thêm đúng ô “Lịch từ campaign” vào Tổng quan và Báo cáo (US-CMP-23, Q-65 (1a)); các giới hạn doanh thu/kho theo Q-29 (a), Q-30 (a).
+S7 thêm đúng ô “Lịch từ campaign” vào Tổng quan và Báo cáo (US-CMP-23, Q-65 (1a)); các giới hạn doanh thu/kho theo Q-29 (a), Q-30 (a) — doanh thu **thật theo sổ thu** mở lại ở S20-02 ([T4](../decisions/2026-12-16-customer-orders-payments.md)), kho vẫn không có báo cáo.
 
 13. Số lịch phát sinh + số đã hoàn thành trong khoảng ngày/cơ sở đã chọn, hiển thị giờ VN; Tổng quan mặc định hôm nay. Chỉ cộng campaign mà `campaign.create` hoặc `campaign.approve` phủ cơ sở (Q-65 (1a), `permissions.md` §7.8); thiếu quyền thì trường `campaignBookings` vắng khỏi phản hồi và ô không render. `report.view` vẫn cần để mở Báo cáo, riêng quyền này không đủ xem ô. Tính lịch qua link có mã campaign, tạo trong 7 ngày từ tin chứa link (Q-63 (a)); chỉ số tổng hợp. Theo ô trong demo `Dashboard.tsx` (`Reports`); khác demo: thêm số hoàn thành và ô tại Tổng quan theo US-CMP-23.
+14. **Doanh thu theo thu + công nợ cuối kỳ (S20-02, [T4](../decisions/2026-12-16-customer-orders-payments.md))**: khối "Doanh thu" (tổng thu − đảo trong khoảng đã chọn, nhóm theo cơ sở thu) và "Công nợ cuối kỳ" (tổng nợ khách trong phạm vi, chỉ số, không tên khách — danh sách tên ở màn khách nợ của CRM, US-CUS-19); cần `report.view`, bộ lọc ngày/cơ sở như cũ; lọc nhân viên thu theo `customer.payment` phủ cơ sở.
 
 ## Mobile 390 px (≤ 40 cột)
 

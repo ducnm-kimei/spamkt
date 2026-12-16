@@ -726,6 +726,30 @@ Sửa danh sách ghi audit `channel_account.branches_changed` (chỉ id, cờ m�
 
 Brief không sửa.
 
+### 7.14 Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), đồng bộ 16/12/2026)
+
+Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). **Chưa có trong §2/danh mục/template** — S19-01 thêm quyền + migration grant (khuôn `0085`/`0093`) và cập nhật §2, §3.7 trong cùng PR (test so bảng); route chưa triển khai.
+
+**1. Quyền mới (S19-01, R3).**
+
+| Quyền | Phạm vi | Chủ sở hữu | Quản lý | Bác sỹ | Sale | KTV | Ghi chú |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `customer.order` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | tạo/hủy đơn dịch vụ/gói của khách |
+| `customer.payment` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | ghi thu/đảo thu tại quầy |
+
+Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/công nợ theo `report.view` phủ cơ sở. Đơn/thu không theo cờ portal (đường CRM thường, không cần gói có `customer_app`).
+
+**2. Thứ tự kiểm (route nhân viên).** Thiếu quyền chức năng → 403; khách ngoài phạm vi/tenant khác → 404 cùng thân lỗi.
+
+| Route (nhân viên) | Quyền | Phạm vi / ghi chú |
+| --- | --- | --- |
+| `GET /api/customers/:id/orders`, `GET /api/customers/:id/payments`, `GET /api/customers/:id/billing` (đơn + thu + công nợ tính từ sổ) | `customer.view` | phủ khách |
+| `POST /api/customers/:id/orders` (body: `branchId`, `items` 1–20 × `{kind, serviceId?, customerPackageId?, unitPriceVnd}`), `POST …/orders/:oid/cancel` | `customer.order` | phủ khách; đơn bất biến sau tạo, hủy cần lý do (409 `ORDER_NOT_EDITABLE`); dòng `package` phải thuộc đúng khách (422 `ORDER_CUSTOMER_MISMATCH`) |
+| `POST /api/customers/:id/payments` (body: `orderId?` null = trả chung, `amountVnd` > 0, `method`, `branchId`), `POST …/payments/:pid/reverse` | `customer.payment` | phủ khách; đảo đúng một lần có lý do (409 `PAYMENT_ALREADY_REVERSED`); thu gắn đơn kiểm cùng khách qua FK tổng hợp |
+| `GET /api/reports/revenue`, `GET /api/reports/customer-debt` | `report.view` | phủ cơ sở như báo cáo lịch hẹn; tổng hợp không tên khách (danh sách khách nợ ở CRM theo `customer.view`) |
+
+**3. Audit.** Outbox cùng transaction, append-only: `customer.order_created|cancelled` (id, số dòng, tổng tính từ sổ), `customer.payment_recorded|payment_reversed` (id, `amountVnd`, `method`, `orderId` nullable; không SĐT/tên). Công nợ/doanh thu **không có cột ghi tay** (T3, T4): nợ = đơn `active` − net thu; doanh thu kỳ = thu − đảo.
+
 ## 8. Bốn ca test bắt buộc
 
 Mỗi repository/endpoint mới có test:

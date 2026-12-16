@@ -268,7 +268,7 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Cờ `customer_app_phase2` tắt (mặc định): không hàng số điểm/lượt/tiết kiệm, không nhãn hạng, không ưu đãi; tab 3 = Lịch hẹn.
-- [ ] Cờ bật: tab 3 = Đơn hàng (thẻ tổng chi tiêu, tab con Gói dịch vụ/Sản phẩm); Gói dịch vụ lấy từ gói liệu trình (giá tham khảo); phần chưa có backend (điểm, hạng, tiết kiệm, sản phẩm, tổng chi tiêu) hiện trạng thái trống/"—", **không dữ liệu giả** ở production.
+- [ ] Cờ bật: tab 3 = Đơn hàng (thẻ tổng chi tiêu từ `GET me/orders`, lịch sử thanh toán `GET me/payments` — S20-04 theo [T1–T5](../decisions/2026-12-16-customer-orders-payments.md), khách chỉ xem của chính mình; tab con Gói dịch vụ/Sản phẩm); Gói dịch vụ lấy từ gói liệu trình; điểm/hạng/tiết kiệm/sản phẩm (chưa có backend) hiện trạng thái trống/"—", **không dữ liệu giả** ở production.
 - [ ] Cờ chỉ Super Admin bật qua gói; tenant không tự bật.
 - [ ] Ảnh `make ui-shots` của các màn này dùng dữ liệu giả của công cụ (chặn API trong trình duyệt chụp), không phải dữ liệu production.
 
