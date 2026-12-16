@@ -175,6 +175,7 @@ function Frame({
         <Sidebar
           me={me}
           tenantName={tenant.data?.name}
+          tenantLogoUrl={tenant.data?.logoUrl}
           branch={branch}
           onChoose={choose}
           onLogout={onLogout}
@@ -202,6 +203,8 @@ function Frame({
         <MobileNav me={me} open={moreOpen} onOpenChange={setMoreOpen} />
         <MoreSheet
           me={me}
+          tenantName={tenant.data?.name}
+          tenantLogoUrl={tenant.data?.logoUrl}
           branch={branch}
           onChoose={choose}
           open={moreOpen}
