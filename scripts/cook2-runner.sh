@@ -511,9 +511,12 @@ wt_sessions() {
 import json, os, sys
 try: data = json.load(sys.stdin)
 except Exception: data = []
-here = os.getcwd()
+here = os.path.realpath(os.getcwd())
 for s in data:
     c = s.get("cwd") or ""
+    if not c:
+        continue
+    c = os.path.realpath(c)
     if (c == here or c.startswith(here + "/")) and s.get("kind") == "background" and s.get("id"):
         # "-" for an empty field: IFS=tab read merges empty columns and would shift status into pid
         print("\t".join([sys.argv[1], s["id"], s.get("state") or "-", s.get("status") or "-", str(s.get("pid") or "-")]))' "$d"
@@ -743,8 +746,12 @@ unpark() { parked=""; }
 other_busy() {
   claude agents --json 2>/dev/null | python3 -c '
 import json, os, sys
+here = os.path.realpath(os.getcwd())
 for s in json.load(sys.stdin):
-    if s.get("cwd") == os.getcwd() and s.get("status") == "busy" and s.get("sessionId") != sys.argv[1]:
+    c = s.get("cwd") or ""
+    if not c:
+        continue
+    if os.path.realpath(c) == here and s.get("status") == "busy" and s.get("sessionId") != sys.argv[1]:
         sys.exit(0)
 sys.exit(1)' "$SESSION"
 }
