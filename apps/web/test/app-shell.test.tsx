@@ -5,7 +5,12 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LEGACY_BRAND_COLOR_HEX, SYSTEM_ROLE_TEMPLATES, type SystemRoleKey } from '@spamkt/shared';
+import {
+  brandPalette,
+  LEGACY_BRAND_COLOR_HEX,
+  SYSTEM_ROLE_TEMPLATES,
+  type SystemRoleKey,
+} from '@spamkt/shared';
 import { AppShell } from '../components/app/app-shell';
 import { ToastProvider } from '../components/ui/toast';
 import { json } from './helpers/api-harness';
@@ -466,9 +471,13 @@ describe('demo sidebar', () => {
           : undefined,
     });
     const { unmount } = renderShell();
-    await waitFor(() => expect(document.documentElement.dataset.brand).toBe('teal'));
+    await waitFor(() => expect(document.documentElement.dataset.tenantBrand).toBe(''));
+    expect(document.documentElement.style.getPropertyValue('--tenant-brand')).toBe(
+      brandPalette(LEGACY_BRAND_COLOR_HEX.teal).light.brand,
+    );
     unmount();
-    expect(document.documentElement.dataset.brand).toBeUndefined();
+    expect(document.documentElement.dataset.tenantBrand).toBeUndefined();
+    expect(document.documentElement.style.getPropertyValue('--tenant-brand')).toBe('');
   });
 
   it('keeps the shell and page available when the tenant request fails', async () => {

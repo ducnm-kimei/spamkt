@@ -1,20 +1,55 @@
 'use client';
-import { BRAND_COLORS, type BrandColor, LEGACY_BRAND_COLOR_HEX } from '@spamkt/shared';
+import { brandPalette, type BrandPalette } from '@spamkt/shared';
 import { useEffect } from 'react';
-import { brandColors, brandShadeByColour } from '../generated/brand-colors';
+import { brandColors } from '../generated/brand-colors';
 import { brandThemeColour } from './theme';
 
-// Marks <html> with the tenant's brand colour so app/globals.css swaps the brand tokens, and sets
-// the browser chrome colour (<meta name="theme-color">, one tag per scheme) to the same shade.
-// Without a choice, or for the default pink, the attribute is absent and the pink values from
-// layout.tsx apply. Cleanup restores them when the signed-in shell unmounts, so the login pages
-// keep the default. The web app manifest keeps the default colour: it is built ahead of time with
-// the PWA icons, so the installed app's title bar stays pink until the manifest becomes per-tenant.
+// Applies the tenant's brand colour at run time (S21-05c). The palette comes from brandPalette
+// (shared package code, the same one the customer portal uses); it is set as --tenant-* variables
+// on <html>, which app/globals.css maps onto the --color-brand* tokens for light and dark under
+// [data-tenant-brand]. The browser chrome colour (<meta name="theme-color">, one tag per scheme)
+// takes the same brand shade. Without a valid colour the attribute and variables are absent and the
+// pink defaults from globals.css and layout.tsx apply. Cleanup restores them when the signed-in shell
+// unmounts, so the login pages keep the default. The web app manifest keeps the default colour: it
+// is built ahead of time with the PWA icons, so the installed app's title bar stays pink until the
+// manifest becomes per-tenant.
 const SCHEME_MEDIA = {
   light: '(prefers-color-scheme: light)',
   dark: '(prefers-color-scheme: dark)',
 } as const;
-const shades = brandShadeByColour as Partial<Record<BrandColor, { light: string; dark: string }>>;
+
+function paletteFor(brand: string | null | undefined): BrandPalette | null {
+  if (!brand) return null;
+  try {
+    return brandPalette(brand);
+  } catch {
+    return null;
+  }
+}
+
+const VARIABLES = [
+  '--tenant-brand',
+  '--tenant-brand-deep',
+  '--tenant-brand-soft',
+  '--tenant-on-brand',
+  '--tenant-brand-dark',
+  '--tenant-brand-deep-dark',
+  '--tenant-brand-soft-dark',
+  '--tenant-on-brand-dark',
+] as const;
+
+function variablesOf({ light, dark }: BrandPalette): Record<(typeof VARIABLES)[number], string> {
+  return {
+    '--tenant-brand': light.brand,
+    '--tenant-brand-deep': light.deep,
+    '--tenant-brand-soft': light.soft,
+    '--tenant-on-brand': light.onBrand,
+    '--tenant-brand-dark': dark.brand,
+    '--tenant-brand-deep-dark': dark.deep,
+    '--tenant-brand-soft-dark': dark.soft,
+    '--tenant-on-brand-dark': dark.onBrand,
+  };
+}
 
 function setThemeColour(scheme: keyof typeof SCHEME_MEDIA, colour: string): void {
   document
@@ -37,23 +72,22 @@ function syncManualThemeColour(): void {
     ?.setAttribute('content', brandThemeColour(mode, brandColors[mode].brand));
 }
 
-// TEMPORARY: replaced by brandPalette CSS variables in S21-05c. The API now sends lowercase hex;
-// until then a hex maps back to its legacy name, and any other hex means no choice (default theme).
 export function useBrandColour(brand: string | null | undefined): void {
   useEffect(() => {
     const root = document.documentElement;
-    const name: BrandColor | undefined = brand
-      ? BRAND_COLORS.find((n) => LEGACY_BRAND_COLOR_HEX[n] === brand.toLowerCase())
-      : undefined;
-    const shade = name ? shades[name] : undefined;
-    if (name) root.dataset.brand = name;
-    if (shade) {
-      setThemeColour('light', shade.light);
-      setThemeColour('dark', shade.dark);
+    const palette = paletteFor(brand);
+    if (palette) {
+      root.dataset.tenantBrand = '';
+      for (const [name, value] of Object.entries(variablesOf(palette))) {
+        root.style.setProperty(name, value);
+      }
+      setThemeColour('light', palette.light.brand);
+      setThemeColour('dark', palette.dark.brand);
     }
     syncManualThemeColour();
     return () => {
-      delete root.dataset.brand;
+      delete root.dataset.tenantBrand;
+      for (const name of VARIABLES) root.style.removeProperty(name);
       restoreDefaults();
       syncManualThemeColour();
     };
