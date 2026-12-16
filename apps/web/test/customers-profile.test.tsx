@@ -147,18 +147,39 @@ describe('customer profile shell', () => {
     expect(calls.some((c) => c.path.startsWith('/customers'))).toBe(false);
   });
 
-  it('draws five tabs, mounts one panel, and never calls /clinical or /consents', async () => {
+  it('draws six tabs, mounts one panel, and never calls /clinical or /consents', async () => {
     const calls = setup();
     render();
     await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
     const names = screen.getAllByRole('tab').map((tab) => tab.textContent);
-    expect(names).toEqual(['Tổng quan', 'Lịch sử', 'Hội thoại', 'Hồ sơ da & sức khỏe', 'Đồng ý']);
+    expect(names).toEqual([
+      'Tổng quan',
+      'Lịch sử',
+      'Hội thoại',
+      'Đơn & thu',
+      'Hồ sơ da & sức khỏe',
+      'Đồng ý',
+    ]);
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     await userEvent.click(screen.getByRole('tab', { name: 'Hồ sơ da & sức khỏe' }));
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
     // S3-18i replaced the placeholder: this viewer lacks customer.clinical.view.
     expect(await screen.findByText('Bạn không có quyền xem dữ liệu da & sức khỏe.')).toBeTruthy();
     expect(calls.some((c) => /\/clinical|\/consents/.test(c.path))).toBe(false);
+  });
+
+  it.each([
+    ['billing', 'Đơn & thu'],
+    ['x', 'Tổng quan'],
+    [undefined, 'Tổng quan'],
+  ])('initialTab %s selects %s; only the billing tab reads billing', async (initialTab, name) => {
+    const calls = setup();
+    renderScreen(<CustomerProfile id={ID} initialTab={initialTab} />);
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true');
+    const reads = () => calls.filter((c) => /\/(billing|orders|payments)$/.test(c.path));
+    if (initialTab === 'billing') await waitFor(() => expect(reads()).toHaveLength(3));
+    else expect(reads()).toHaveLength(0);
   });
 });
 
