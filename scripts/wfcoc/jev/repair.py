@@ -128,7 +128,7 @@ def publish(controller, revision, candidate, approval):
                         revised[name] = {**prior, 'depends': record['depends']}
                     else:
                         record['attempts'] = max([prior.get('attempts', 0)]+[
-                            state['jobs'][p['id']+':'+record['kind']]['attempts'] for p in lineage[phase['id']]])
+                            state['jobs'].get(p['id']+':'+record['kind'], {}).get('attempts', 0) for p in lineage[phase['id']]])
         state_before_jobs = state['jobs']
         state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status='running',
                      repair_count=state.get('repair_count', 0)+1,

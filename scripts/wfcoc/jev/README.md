@@ -233,6 +233,40 @@ publish tooling overlays. Spec/review use exact-head typed model results via dis
 an extra pinned Opus security review runs even for this R0 smoke test. A rejected spec
 can be retried read-only on the same closed/unmerged PR using `--review-closed-pr`.
 
+## Sprint task amendment and the RED checkpoint (issue #1931)
+
+Two capabilities for a task that must change *before* it spawns. Both are opt-in and byte-identical off: a sprint without
+an amendment and a phase without `red` keep exactly the previous graph, receipts and budgets (off/shadow unchanged).
+
+**Pre-spawn amendment** (`jev-commission.py amend`, `jev/amend.py`). The leader hands the complete new brief plus the
+identities it replaces (`--expect-revision`, `--expect-manifest-hash`, `--expect-plan-revision`, `--expect-brief-sha`),
+a reason and the owner decision. One state transaction: the brief is stored content-addressed (never overwritten), the sprint
+manifest is bound to it (`plan_revision` + 1), that task's brainstorm, plan and independent plan check are reset to pending
+and every other job, receipt and the partial-commission `hold-sprint-gate` stay byte-identical. The invalidated records,
+previous authorization and owner decision are appended to the immutable `amendments` history (hash-chained by `previous`).
+Authorization is cleared: the leader must authorize the hash of the re-checked plans. Refused when the revision/hash/brief
+is stale, any job is active, the task has a spawn, or the task already used `MAX_AMENDMENTS` (2). No counter is reset:
+`attempts`, `quota_attempts` and `repair_count` are kept; `attempt_base` only opens one bounded window (budget =
+`attempts - attempt_base`) so a revision whose jobs were exhausted can run at all.
+
+**RED checkpoint** (`jev/red.py`). A commissioned task may opt in (`commission --red-tasks T`, or `amend --red-checkpoint`);
+its plan then declares `red: {tests: [...], expect: [...]}` on phases that add behavior. The graph becomes
+`red_write -> red_check -> write -> ship ...`:
+
+1. `red_write`: the writer is told to write ONLY the declared tests (test paths only, no Docker/make). The receipt binds
+   head, tree snapshot and the test file hashes; non-test changes are refused.
+2. `red_check`: executed by the controller, never by a model: the fixed command `make test-red P=<tests>
+   RED_REPORT=.test-tmp/red/<run>.json` in the lane's own Compose project (never `spamkt`). Only a failing *assertion* of
+   the declared tests is a RED; infra, missing report, collection/import/syntax errors, skipped tests, a green run, foreign
+   files and a missing `expect` name are refused. The receipt binds job/run/phase, the test-only head+snapshot, the report
+   and log hashes and the Compose project; a replayed log or report is refused.
+3. `write` (implementation) opens only after a valid RED, must attest the RED tests byte-identical and cannot edit them.
+4. Existing review, merge and task/sprint gates then run the same tests green. A post-publication review repair keeps the
+   RED proof (`review_update.repair_jobs`).
+
+`scripts/wfcoc/jev-red-canary.py` proves the path on real Docker in a throwaway worktree and an isolated
+`spa-canary-*` Compose project (it refuses `spamkt`); it never touches a live target.
+
 ## Remaining milestones
 
 General production ship/finish authorization beyond the bounded one-PR demo;

@@ -4,7 +4,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import ledger
+from . import ledger, red
 from .client import Client, JevError
 from .manifest import EXTERNAL, HASH, SHA, in_scope, jobs, overlaps, validate
 from .routing import policy_hash
@@ -83,7 +83,7 @@ class Controller:
             ready = [n for n in self._view(state)["ready"] if state["jobs"][n]["kind"] not in EXTERNAL]
             if inflight:
                 ready = [n for n in ready if state['jobs'][n]['kind'] in ('brainstorm', 'plan', 'plan_check')]
-            exhausted = next((n for n in ready if state['jobs'][n]['attempts'] >= ledger.MAX_ATTEMPTS), None)
+            exhausted = next((n for n in ready if state['jobs'][n]['attempts'] - state['jobs'][n].get('attempt_base', 0) >= ledger.MAX_ATTEMPTS), None)
             if exhausted:
                 state['jobs'][exhausted]['status'] = 'needs_decision'
                 ledger.open_case(state, 'job attempt budget exhausted; plan repair cannot reset it',
@@ -237,9 +237,15 @@ class Controller:
             plan = state["jobs"][job["task"] + ":plan"].get("receipt", {})
             if receipt.get("verdict") != "approve" or receipt.get("plan_sha256") != plan.get("plan_sha256"):
                 return "plan check did not approve the exact plan artifact"
+        elif kind == "red_write":
+            return red.write_error(phase, receipt)
+        elif kind == "red_check":
+            return red.check_error(state, job, phase, receipt)
         elif kind == "write":
             if not SHA.fullmatch(receipt.get("head_sha", "")) or receipt.get("verified_light") is not True:
                 return "writer did not supply verification evidence"
+            if "red" in phase:
+                return red.implementation_error(state, phase, receipt)
         elif kind == "ship":
             if (type(receipt.get("pr")) is not int or receipt["pr"] <= 0
                     or not SHA.fullmatch(receipt.get("head_sha", ""))
@@ -399,6 +405,11 @@ class Controller:
             self.store._write(state)
             return self._view(state)
 
+    def amend_task(self, request):
+        """Pre-spawn, content-addressed amendment of one commissioned task (issue #1931); see jev/amend.py."""
+        from .amend import amend_task
+        return amend_task(self, request)
+
     def patch(self, expected_revision, manifest):
         m = validate(self.root, manifest)
         with self.store._lock():
@@ -452,7 +463,7 @@ class Controller:
                     for record in revised.values():
                         if record.get('phase') == phase['id']:
                             record['attempts'] = max([record['attempts']]+[
-                                state['jobs'][p['id']+':'+record['kind']]['attempts'] for p in ancestors])
+                                state['jobs'].get(p['id']+':'+record['kind'], {}).get('attempts', 0) for p in ancestors])
             state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status="running", case=None,
                          repair_count=state.get('repair_count', 0)+1,
                           authorization=None)

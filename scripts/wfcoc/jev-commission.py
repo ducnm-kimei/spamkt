@@ -9,6 +9,13 @@
       held (hold-sprint-gate): a partial sprint must never close the sprint.
   authorize --root . --target S11 --hash <batch hash from the runner prompt>
       Authorizes exactly the checked plan batch the leader read; a batch that changed since is refused as stale.
+  (commission also takes --red-tasks S11-03: those tasks opt in to the controller RED checkpoint, issue #1931)
+  amend --root . --target S11 --task S11-03 --brief-file new.md --expect-revision N --expect-manifest-hash H
+        --expect-plan-revision R --expect-brief-sha B --reason "..." --owner-decision "..." [--red-checkpoint]
+      Pre-spawn amendment of ONE commissioned task (issue #1931): the complete new brief is stored content-addressed and
+      bound to the revision/hashes the leader read; that task's brainstorm, plan and independent plan check are invalidated
+      (history, receipts and every attempt/repair counter are kept), authorization is cleared and must be given again for the
+      hash of the re-checked plans. Refused when stale, under an active job, or once the task has spawned.
 """
 import argparse
 import json
@@ -54,7 +61,7 @@ def footprints(values):
     return result
 
 
-def commission(root, sprint, tasks, footprint, max_lanes):
+def commission(root, sprint, tasks, footprint, max_lanes, red=()):
     source = root / 'docs/plan/tasks' / (sprint + '.md')
     text = source.read_text(encoding='utf-8')
     rows = table(text, sprint)
@@ -70,6 +77,9 @@ def commission(root, sprint, tasks, footprint, max_lanes):
     if blocked:
         raise ValueError('a commissioned task depends on an open task of this sprint that is not commissioned: '
                          + '; '.join(blocked))
+    unknown_red = sorted(set(red) - set(chosen))
+    if unknown_red:
+        raise ValueError('--red-tasks names tasks that are not commissioned: ' + ', '.join(unknown_red))
     missing = [t for t in chosen if not footprint.get(t)]
     if missing:
         raise ValueError('the leader must declare a footprint for: ' + ', '.join(missing))
@@ -85,7 +95,8 @@ def commission(root, sprint, tasks, footprint, max_lanes):
         brief.write_bytes(body)
         entries.append({'id': task, 'depends': [d for d in row['depends'] if d in chosen],
                         'brief': {'path': str(brief.relative_to(root)), 'sha256': digest(body)},
-                        'complexity': row['complexity'], 'risk': row['risk'], 'footprint': footprint[task]})
+                        'complexity': row['complexity'], 'risk': row['risk'], 'footprint': footprint[task],
+                        **({'red_checkpoint': True} if task in red else {})})
     manifest = {'schema_version': 1, 'kind': 'sprint', 'target': sprint, 'plan_revision': 1,
                 'execution_authorized': False, 'merge_mode': 'auto', 'max_lanes': max_lanes,
                 'semantic_approval': 'leader commission %s from docs/plan/tasks/%s.md: %s'
@@ -109,9 +120,35 @@ def authorize(root, sprint, plan_hash):
     return {'target': sprint, 'authorized': view['manifest']['execution_authorized']}
 
 
+def amend(root, sprint, args):
+    from jev.amend import amend_task
+    request = {'schema_version': 1, 'task': args.task, 'base_state_revision': args.expect_revision,
+               'base_manifest_hash': args.expect_manifest_hash, 'base_plan_revision': args.expect_plan_revision,
+               'base_brief_sha256': args.expect_brief_sha, 'reason': args.reason,
+               'owner_decision': args.owner_decision, 'brief': Path(args.brief_file).read_text(encoding='utf-8')}
+    if args.red_checkpoint:
+        request['red_checkpoint'] = True
+    view = amend_task(Controller(root, root / '.cook2' / sprint / 'jev'), request)
+    record = view['amendments'][-1]
+    return {'target': sprint, 'task': args.task, 'amendment': record['id'], 'plan_revision': view['manifest']['plan_revision'],
+            'manifest_hash': view['manifest_hash'], 'brief_sha256': record['new_brief']['sha256'],
+            'state_revision': view['revision'], 'authorized': False,
+            'held_sprint_gate': (root / '.cook2' / sprint / 'jev' / HOLD).exists()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('commission', 'authorize'))
+    parser.add_argument('command', choices=('commission', 'authorize', 'amend'))
+    parser.add_argument('--task', default='')
+    parser.add_argument('--brief-file')
+    parser.add_argument('--expect-revision', type=int)
+    parser.add_argument('--expect-manifest-hash', default='')
+    parser.add_argument('--expect-plan-revision', type=int)
+    parser.add_argument('--expect-brief-sha', default='')
+    parser.add_argument('--reason', default='')
+    parser.add_argument('--owner-decision', default='')
+    parser.add_argument('--red-checkpoint', action='store_true', help='amend: opt the task in to the RED checkpoint')
+    parser.add_argument('--red-tasks', default='', help='commission: comma list of tasks that opt in to the RED checkpoint')
     parser.add_argument('--root', type=Path, default=Path('.'))
     parser.add_argument('--target', required=True)
     parser.add_argument('--tasks', default='')
@@ -124,7 +161,13 @@ def main():
     root = args.root.resolve()
     if args.command == 'commission':
         tasks = [t for t in args.tasks.split(',') if t]
-        result = commission(root, args.target, tasks, footprints(args.footprint), args.max_lanes)
+        result = commission(root, args.target, tasks, footprints(args.footprint), args.max_lanes,
+                            [t for t in args.red_tasks.split(',') if t])
+    elif args.command == 'amend':
+        if (not args.task or not args.brief_file or args.expect_revision is None or args.expect_plan_revision is None):
+            raise ValueError('amend needs --task, --brief-file, --expect-revision, --expect-manifest-hash, '
+                             '--expect-plan-revision, --expect-brief-sha, --reason and --owner-decision')
+        result = amend(root, args.target, args)
     else:
         if not re.fullmatch(r'[0-9a-f]{64}', args.hash):
             raise ValueError('authorize needs --hash: the plan batch hash given in the runner prompt')

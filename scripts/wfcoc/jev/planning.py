@@ -54,6 +54,8 @@ def prepare(root, directory, task, bundle):
     if used != set(refs):
         raise ValueError('unreferenced planning content')
     m = validate(root, m)
+    if task.get('red_checkpoint') and not any('red' in p for p in m['phases']):
+        raise ValueError('this task opted in to the red checkpoint: a phase must declare "red" tests')
     prepared = {'manifest': m, 'artifacts': refs}
     file = dest/'prepared.json'
     write_json(file, prepared)
@@ -64,16 +66,40 @@ def prepare(root, directory, task, bundle):
 PLAN_REPAIRS = 2      # draft check -> revise rounds inside the plan job before the independent plan_check
 
 
-def check_request(root, brief, prepared, plan_sha256):
+def check_request(root, brief, prepared, plan_sha256, red=False):
     # The reviewer runs in a throwaway worktree at HEAD, where .cook2 does not exist: send the hash-checked text itself.
     contents = {name: reference(root, ref).read_text() for name, ref in prepared.get('artifacts', {}).items()}
+    if red:
+        jobs = ('Reject any plan that assumes a controller job/step the current workflow does not provide (the RED '
+                'checkpoint IS provided for this task: a phase "red" runs the red_write test-only stage, then the '
+                'controller-run red_check, then the implementation) or an input the commission does not supply and the '
+                'planner does not request as a blocking input. Reject a plan in which a phase that adds or changes behavior '
+                'lacks "red", whose red tests are not declared test files inside the phase scope, whose "expect" does not '
+                'name the behavior that must fail, or whose prompt tells the writer to run Docker/make or to edit the red '
+                'tests during implementation. ')
+    else:
+        jobs = ('Reject any plan that assumes a controller job/step the current workflow does not provide (for example a '
+                'task-scoped test-red checkpoint job) or an input the commission does not supply and the planner does not '
+                'request as a blocking input. ')
     return ('Independently check this task plan and all referenced prompts against the commissioned brief/current '
-            'source, CLAUDE.md and required tests/review/gates. Reject any plan that assumes a controller job/step '
-            'the current workflow does not provide (for example a task-scoped test-red checkpoint job) or an input '
-            'the commission does not supply and the planner does not request as a blocking input. '
+            'source, CLAUDE.md and required tests/review/gates. ' + jobs +
             'Return {"verdict":"approve|reject","findings":[],'
             '"plan_sha256":"' + plan_sha256 + '"}; findings lists only problems that must change (no nits).\n'
             + json.dumps({'brief': brief, 'plan': prepared, 'contents': contents}, ensure_ascii=False))
+
+
+NO_RED_GUIDANCE = ('There is no task-scoped test-red checkpoint job; test-first '
+                   'RED evidence is a task-gate/manual obligation (or a leader-run scratch worktree), never something a '
+                   'controller step will produce before a phase. ')
+RED_GUIDANCE = ('This task opted in to the controller RED checkpoint (the only extra jobs): a phase that carries '
+                '"red":{"tests":["apps/x/test/a.test.ts"],"expect":["name of a behavior that must fail"]} first runs the '
+                'test-only stage red_write (the writer writes only those test files, no Docker, no make, then stops), then '
+                'the controller itself runs exactly those files in Docker with a fixed command (red_check) and accepts only '
+                'a failing assertion of the expected behavior (a missing import, syntax error, timeout, skipped or green '
+                'test is refused), and only then runs the implementation (write), which must not change those tests. Declare '
+                '"red" on every phase that adds or changes behavior; tests must be *.test.*/*.spec.* files inside the phase '
+                'allowed_paths that compile against the EXISTING source, so the failure is an assertion, and "expect" lists '
+                'substrings of the test names that must fail. The task gate still runs those tests green afterwards. ')
 
 
 def plan_request(task, brief, brainstorm):
@@ -90,9 +116,8 @@ def plan_request(task, brief, brainstorm):
             'Per-PR verification is the light verify.sh only (gen, fmt, lint, plus migrate on schema changes); heavy '
             'tests, make up, smoke and E2E belong to the task/sprint gates, never to a phase acceptance. '
             'The controller runs only its existing jobs (brainstorm, plan, plan_check, spawn, phase, ship, finish): '
-            'never invent a new controller job or step. There is no task-scoped test-red checkpoint job; test-first '
-            'RED evidence is a task-gate/manual obligation (or a leader-run scratch worktree), never something a '
-            'controller step will produce before a phase. Any external evidence a phase needs (for example offline '
+            'never invent a new controller job or step. ' + (RED_GUIDANCE if task.get('red_checkpoint') else NO_RED_GUIDANCE) +
+            'Any external evidence a phase needs (for example offline '
             'inspection of an installed dependency) must already be supplied through the commission/brief as a '
             'referenced input with path and sha256; if it is missing, list it in plan.md as a blocking input request '
             'instead of assuming an automatic collection step.\n'
@@ -208,7 +233,7 @@ def execute(executor, state, job, run, env):
         for round_ in range(1, PLAN_REPAIRS + 1):
             try:
                 check = model(executor, 'review', check_request(executor.root, brief, read_json(reference(executor.root,
-                              prepared['plan_ref'])), prepared['plan_sha256']), run, env, task['complexity'], task['risk'],
+                              prepared['plan_ref'])), prepared['plan_sha256'], red=bool(task.get('red_checkpoint'))), run, env, task['complexity'], task['risk'],
                                name='draft-check%d' % round_)
             except QuotaExhausted:
                 raise
@@ -235,7 +260,7 @@ def execute(executor, state, job, run, env):
     if policy_hash(prepared) != planned['plan_sha256']:
         raise ValueError('prepared plan content hash mismatch')
     if kind == 'plan_check':
-        result = model(executor, 'review', check_request(executor.root, brief, prepared, planned['plan_sha256']), run, env,
+        result = model(executor, 'review', check_request(executor.root, brief, prepared, planned['plan_sha256'], red=bool(task.get('red_checkpoint'))), run, env,
                        task['complexity'], task['risk'])
         if result.get('verdict') != 'approve' or result.get('findings') != [] or result.get('plan_sha256') != planned['plan_sha256']:
             raise ValueError('independent plan content check rejected candidate')
