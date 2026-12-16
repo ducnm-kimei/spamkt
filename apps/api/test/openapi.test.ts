@@ -360,6 +360,9 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/phone/reveal',
       '/customers/{id}/phones', // S3-11b
       '/customers/{id}/phones/{identityId}',
+      '/customers/{id}/portal', // S11-06a
+      '/customers/{id}/portal/code',
+      '/customers/{id}/portal/revoke',
       '/customers/{id}/tags/{tagId}', // S3-10c
       '/customers/{id}/timeline', // S3-13a
       '/dashboard', // S5-11b

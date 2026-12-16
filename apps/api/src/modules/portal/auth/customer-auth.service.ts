@@ -66,6 +66,7 @@ import {
   peekTicket,
   readRegisterProof,
   refuseWithoutCandidates,
+  registerTicketSuperseded,
   verifyCode,
 } from './customer-proof.repository.js';
 import { PortalAuthLimiter, PortalAuthLimiterError } from './portal-auth-limiter.js';
@@ -372,8 +373,10 @@ export class CustomerAuthService {
       const termsVersion = settings?.termsVersion ?? null;
       if (termsVersion === null || termsVersion !== input.termsVersion) return { kind: 'terms' };
       const row = await readRegisterProof(tx, digest);
-      if (row === undefined)
+      if (row === undefined) {
+        if (await registerTicketSuperseded(tx, digest)) return { kind: 'exists' };
         throw new AppException(400, PORTAL_AUTH_ERROR_CODES.PORTAL_PROOF_INVALID);
+      }
       const bytes = (
         await this.crypto.decrypt(tx, tenantId, codePhoneBinding(row.codeId), row.phoneEnc)
       ).reveal();

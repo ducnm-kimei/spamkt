@@ -218,7 +218,9 @@ describe('staff portal permissions and gates', () => {
         expect(reply.status, `${key} ${route} ${id}: ${reply.text}`).toBe(404);
         const body = problemOf(reply.text);
         expect(body).toMatchObject({ status: 404, code: 'NOT_FOUND' });
-        bodies.add(JSON.stringify(body));
+        const { instance, ...rest } = body;
+        expect(instance).toBe(`/customers/:id/portal${route === 'get' ? '' : `/${route}`}`);
+        bodies.add(JSON.stringify(rest));
       }
     }
     expect(bodies.size).toBe(1);
