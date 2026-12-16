@@ -110,6 +110,13 @@ cook2_runners() {
 }
 cook2_is_task() { [[ "$1" =~ ^S[0-9]+-[0-9]+[a-zA-Z]?$ ]]; }
 cook2_is_sprint() { [[ "$1" =~ ^S[0-9]+$ ]]; }
+cook2_timeout() { # $1 seconds, then a program or script (not a shell function): GNU timeout, gtimeout, perl alarm, else unbounded
+  local s=$1; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$s" "$@"
+  elif command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV or exit 127' "$s" "$@"
+  else "$@"; fi
+}
 
 cook_account_file() { printf '%s/.cook2/account\n' "$(cook_main)"; }
 cook_account_resolve() { # acc2 | 2 | claude2 | /abs/path -> config dir path

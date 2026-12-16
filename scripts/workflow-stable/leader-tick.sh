@@ -40,9 +40,9 @@ case "$MODE" in
   --ack)  [ -f "$PEND" ] && cp "$PEND" "$ACK"; grep -qs '^OPEN ' "$PEND" && rm -f "$MAIN/.cook2/prep-opened/$S"; exit 0 ;;   # the OPEN event is one-shot
 esac
 if command -v flock >/dev/null 2>&1; then exec 9>"$B/.lock-tick-$S"; flock -n 9 || exit 0; fi
-[ -z "${COOK2_TICK_TABLE:-}" ] && timeout 20 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null
+[ -z "${COOK2_TICK_TABLE:-}" ] && cook2_timeout 20 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null
 "$HERE/sprint-board.sh" "$S" >/dev/null 2>&1 9>&-
-if [ "$MODE" = "--record" ]; then timeout 400 "$HERE/record-done.sh" "$S" >/dev/null 2>&1 9>&-; timeout 20 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null; fi
+if [ "$MODE" = "--record" ]; then cook2_timeout 400 "$HERE/record-done.sh" "$S" >/dev/null 2>&1 9>&-; cook2_timeout 20 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null; fi
 # workflow-stable pipeline (owner 25/11/2026): while sprint N runs its gate, sprint N+1 is PREPARED (brainstorm + plan only, markers in
 # <main>/.cook2/prep/<sprint>); only when sprint N is finished (green gate, every row done) does N+1 open for coding.
 NUM=${S#S}; NEXT="S$((NUM + 1))"; PREV="S$((NUM - 1))"

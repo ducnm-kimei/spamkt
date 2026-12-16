@@ -15,7 +15,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/cook2-lib.sh
 . "$HERE/../cook2-lib.sh"
 MAIN=$(cook_main); BASE=dev # spamkt has only dev; an inherited COOK2_BASE is ignored
-timeout 20 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null || exit 0
+cook2_timeout 20 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null || exit 0
 git -C "$MAIN" worktree prune 2>/dev/null
 TBL="docs/plan/tasks/$S.md"
 for c in "$MAIN"/.cook2/claims/"$S"-*; do
@@ -28,7 +28,7 @@ for c in "$MAIN"/.cook2/claims/"$S"-*; do
   mark="$MAIN/.cook2/done/$t"; [ -s "$mark" ] || continue
   read -r sha _ < "$mark"
   [ "$DRY" = 1 ] && { echo "would mark $t done (gate ${sha:0:7})"; continue; }
-  if (cd "$MAIN" && timeout 400 bash "$HERE/mark-done.sh" "$t" "$sha" 2>&1 | tail -2) \
+  if (cd "$MAIN" && cook2_timeout 400 bash "$HERE/mark-done.sh" "$t" "$sha" 2>&1 | tail -2) \
      && git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null \
      && git -C "$MAIN" show "origin/$BASE:$TBL" 2>/dev/null | grep -qE "^\| $t \| .*\| *done( |\(|\|)"; then
     "$HERE/../cook2-lanes.sh" release "$t" >/dev/null 2>&1; echo "record-done: $t recorded"

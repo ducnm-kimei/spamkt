@@ -285,6 +285,8 @@ oc_close() { # $1 short id
 
 oc_session_delete() { # $1 OpenCode session id; best effort, never blocks the runner for long
   case "$1" in ses_*) ;; *) return 0 ;; esac
+  # scripts/wfcoc tests source this file alone, without the lib
+  declare -F cook2_timeout >/dev/null || . "$SRC/scripts/cook2-lib.sh"
   # Retention is scoped to this task's registry; a corrupt registry fails closed.
   if [ -d "$PWD/.cook2/$TARGET/jev/sessions" ]; then
     python3 "$SRC/scripts/wfcoc/jev-session.py" retained --directory "$PWD/.cook2/$TARGET/jev/sessions" --sid "$1"
@@ -297,7 +299,7 @@ oc_session_delete() { # $1 OpenCode session id; best effort, never blocks the ru
     python3 "$SRC/scripts/wfcoc/jev-session.py" leader-retained --file "$leader_reg" --target "$TARGET" --sid "$1"
     [ "$?" = 1 ] || return 0
   fi
-  timeout 30 "${COOK2_OC_BIN:-opencode}" session delete "$1" </dev/null >/dev/null 2>&1 || true
+  cook2_timeout 30 "${COOK2_OC_BIN:-opencode}" session delete "$1" </dev/null >/dev/null 2>&1 || true
 }
 
 oc_sweep() { # delete the finished OpenCode sessions of this target (see the header); a .deleted marker makes it run once each

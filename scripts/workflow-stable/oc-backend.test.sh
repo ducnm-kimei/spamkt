@@ -118,6 +118,24 @@ check "oc_sweep deletes each session once" '[ "$(wc -l < "$T/deleted")" = "$n" ]
 : > "$T/deleted"; echo '{"type":"text","sessionID":"ses_kept","part":{"text":"x"}}' > "$DIR/oc/oc-101.jsonl"
 COOK2_OC_KEEP_SESSIONS=1 oc_sweep
 check "COOK2_OC_KEEP_SESSIONS=1 keeps every session" '[ ! -s "$T/deleted" ]'
+# portable timeout: hosts without GNU timeout (macOS)
+nobin="$T/nobin"; bad="$T/nobin2"; mkdir -p "$nobin" "$bad"
+for c in bash env perl sleep true false; do ln -sf "$(type -P $c)" "$nobin/$c"; done
+for c in bash env true; do ln -sf "$(type -P $c)" "$bad/$c"; done
+declare -F cook2_timeout >/dev/null || . "$SRC/scripts/cook2-lib.sh"
+check "cook2_timeout without GNU timeout runs true: rc 0" 'PATH=$nobin cook2_timeout 5 true'
+check "cook2_timeout without GNU timeout keeps the rc of false: 1" 'PATH=$nobin cook2_timeout 5 false; [ $? = 1 ]'
+t0=$SECONDS; PATH=$nobin cook2_timeout 1 sleep 20; trc=$?
+check "cook2_timeout without GNU timeout stops sleep 20 after 1 second" '[ "$trc" != 0 ] && [ $((SECONDS - t0)) -lt 6 ]'
+check "cook2_timeout without GNU timeout: unknown command gives rc 127" 'PATH=$nobin cook2_timeout 5 no-such-cmd; [ $? = 127 ]'
+check "cook2_timeout without GNU timeout and perl still runs the command" 'PATH=$bad cook2_timeout 5 true'
+: > "$T/deleted"; PATH=$nobin oc_session_delete ses_nobin
+check "oc_session_delete calls opencode without GNU timeout" 'grep -qx "session delete ses_nobin" "$T/deleted"'
+: > "$T/deleted"; PATH=$nobin oc_session_delete notses
+check "oc_session_delete ignores an id that is not ses_*" '[ ! -s "$T/deleted" ]'
+: > "$T/deleted"
+PATH=$nobin "$BASH" -c 'SRC="$1"; source "$1/scripts/workflow-stable/oc-backend.sh"; TARGET=S9; COOK2_OC_BIN="$2"; oc_session_delete ses_solo' x "$SRC" "$T/fake-opencode"
+check "oc-backend.sh sourced alone still deletes through cook2_timeout" 'grep -qx "session delete ses_solo" "$T/deleted"'
 oc_close "$sbusy"; rm -f .cook2/S9/state.json
 
 # fallback expiry

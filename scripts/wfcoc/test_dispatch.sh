@@ -3,6 +3,11 @@
 #   bash scripts/wfcoc/test_dispatch.sh   (exit 0 = pass)
 set -uo pipefail
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
+bound() { # $1 seconds, then a command: GNU timeout with --foreground -k 3, else perl alarm (macOS has no GNU timeout)
+  local s=$1; shift
+  if command -v timeout >/dev/null 2>&1; then timeout --foreground -k 3 "$s" "$@"
+  else perl -e 'alarm shift; exec @ARGV or exit 127' "$s" "$@"; fi
+}
 DISPATCH="$SRC/scripts/wfcoc/dispatch.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/wfcoc-dispatch.XXXXXX")
 trap 'rm -rf "$T"' EXIT
@@ -283,7 +288,7 @@ SH
   chmod +x "$T/alivebin/opencode"; printf '{"opencode-go":{"type":"api","key":"fixture-key"}}' > "$T/auth12.json"
   local t0 rc; t0=$(date +%s); rm -f "$T/partial.txt"
   PATH="$T/alivebin:$PATH" COOK2_OC_NOSANDBOX=1 COOK2_OC_HOLD_DIR="$T/hold12" COOK2_OC_KILL_GRACE=2 COOK2_OC_ENV_PASS="RPIDS" WFC_OC_AUTH="$T/auth12.json" WFC_TIMEOUT=25 \
-    WFC_CLAUDE_BIN="$RC" timeout --foreground -k 3 45 env -u WFC_OPENCODE_SH "$DISPATCH" code --complexity low --area logic --prompt PRIVATE_PROMPT_DO_NOT_COPY \
+    WFC_CLAUDE_BIN="$RC" bound 45 env -u WFC_OPENCODE_SH "$DISPATCH" code --complexity low --area logic --prompt PRIVATE_PROMPT_DO_NOT_COPY \
     --log "$T/rlog12" --receipts "$T/rr12" --jev-state "$T/js12" >/dev/null 2>&1; rc=$?
   local el=$(( $(date +%s) - t0 )) leaked=0 p
   sleep 1; for p in $(cat "$RPIDS"); do kill -0 "$p" 2>/dev/null && { leaked=1; kill -KILL "$p" 2>/dev/null; }; done   # fixture-owned pids only
