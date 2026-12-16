@@ -1,7 +1,10 @@
 // Customer-portal login, logout and me (S11-03b; CLAUDE.md invariants 1, 7, 8). One refusal for
 // every failed login (unknown or malformed phone, no credential, wrong password, locked), after the
-// same Argon2 work and, for every well-formed phone, the same write transaction shape (inside a process-wide slot, outside any transaction). Failure counters and the lockout commit with the refusal (login returns
-// 'invalid', it never throws inside the transaction). The phone is never logged or audited.
+// same Argon2 work (inside a process-wide slot, outside any transaction; the slot is released
+// before the write transaction) and, for every well-formed phone, the same write transaction shape:
+// a transaction id is assigned on every path, so every refusal commits with a WAL flush. Failure
+// counters and the lockout commit with the refusal (login returns 'invalid', it never throws inside
+// the transaction). The phone is never logged or audited.
 import { Inject, Injectable } from '@nestjs/common';
 import {
   maskPhone,
@@ -20,6 +23,7 @@ import { ARGON2_SLOTS } from '../../auth/login.service.js';
 import { PasswordService } from '../../auth/password.service.js';
 import { requirePortalAvailable } from '../portal-gate.js';
 import {
+  assignTransactionId,
   findLoginState,
   type LoginState,
   lockLoginState,
@@ -84,11 +88,14 @@ export class CustomerAuthService {
     // A malformed phone is already known to the caller: no database work. Every well-formed phone
     // runs the same write transaction (row lock lookup + UPDATE) on every refusal path, aimed at a
     // sentinel id when there is no account or credential, so timing does not reveal an account.
+    // A sentinel lock and UPDATE match no row and would leave the transaction without an xid (a
+    // read-only commit, no WAL flush): the xid is assigned explicitly first, on every path.
     if (e164 === undefined) return 'invalid';
     const seen = read;
     const lockedAtRead = seen !== undefined && isLocked(seen, seen.now);
     return withTenant(tenantId, async (tx) => {
       await requirePortalAvailable(tx);
+      await assignTransactionId(tx);
       const locked = await lockLoginState(tx, seen?.accountId ?? SENTINEL_ACCOUNT_ID);
       if (seen === undefined || locked === undefined) {
         await recordLoginFailure(tx, SENTINEL_ACCOUNT_ID, UNCHANGED_SENTINEL); // matches no row

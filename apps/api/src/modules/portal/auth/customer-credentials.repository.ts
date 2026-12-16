@@ -83,3 +83,14 @@ export async function recordLoginFailure(tx: Tx, accountId: string, next: Lockou
 /** Clears counters, lock and escalation after a successful login. */
 export const recordLoginSuccess = (tx: Tx, accountId: string): Promise<void> =>
   recordLoginFailure(tx, accountId, { failedCount: 0, lockedUntil: null, lockoutLevel: 0 });
+
+/**
+ * Gives the current transaction a Postgres transaction id now (`pg_current_xact_id()` assigns one
+ * when the transaction has none yet; PG ≥ 13, EXECUTE granted to PUBLIC, reads no table). A
+ * transaction with an xid writes a commit record and waits for the WAL flush on COMMIT, one without
+ * is a read-only commit. The login write transaction calls it on every path so a phone with no
+ * account (whose lock and UPDATE match no row) commits exactly like a real account's refusal.
+ */
+export async function assignTransactionId(tx: Tx): Promise<void> {
+  await tx.execute(sql`SELECT pg_current_xact_id()`);
+}

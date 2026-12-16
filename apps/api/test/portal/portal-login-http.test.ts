@@ -35,14 +35,31 @@ import { portalWorld } from './portal.fixture.js';
 
 // Pass-through spy on withTenant: records the tenant of every transaction so a test can compare
 // the database work of two refusals (the login timing must not reveal whether an account exists).
-const txSpy = vi.hoisted(() => ({ calls: [] as string[] }));
+// After the wrapped work succeeds, and still inside the same real transaction (before COMMIT), it
+// also records whether Postgres assigned that transaction an id (`txid_current_if_assigned()`,
+// which never assigns one itself): a transaction with an xid writes a commit record and flushes WAL
+// on COMMIT, one without is a read-only commit, so the two differ measurably in time.
+type TxRecord = { tenantId: string; xidAssigned?: boolean };
+const txSpy = vi.hoisted(() => ({ calls: [] as string[], txs: [] as TxRecord[] }));
 vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
   const actual = await importOriginal<{ withTenant: typeof withTenant }>();
+  const { sql: q } = await import('drizzle-orm');
+  type Work = Parameters<typeof withTenant>[1];
+  type Tx = Parameters<Work>[0];
   return {
     ...actual,
-    withTenant: ((tenantId: string, fn: never) => {
+    withTenant: ((tenantId: string, fn: Work) => {
       txSpy.calls.push(tenantId);
-      return actual.withTenant(tenantId, fn);
+      const record: TxRecord = { tenantId };
+      txSpy.txs.push(record);
+      return actual.withTenant(tenantId, async (tx: Tx) => {
+        const result = await fn(tx);
+        const { rows } = await tx.execute<{ xid: string | null }>(
+          q`SELECT txid_current_if_assigned()::text AS xid`,
+        );
+        record.xidAssigned = rows[0]!.xid !== null;
+        return result;
+      });
     }) as typeof actual.withTenant,
   };
 });
@@ -224,6 +241,29 @@ describe('login', () => {
     expect((await credentialOf(f.ta, dave.accountId)).failed_count).toBe(1);
   });
 
+  it('gives an unknown phone the same write transaction (assigned xid) as a wrong password', async () => {
+    // Timing oracle guard: a real account's refusal writes (row lock + UPDATE), so Postgres
+    // assigns an xid and COMMIT flushes WAL. An unknown phone must do the same, not a read-only
+    // commit, or the response time tells whether the phone has an account.
+    const writesOf = async (phone: string, password: string) => {
+      txSpy.txs.length = 0;
+      const reply = await login('a', phone, password);
+      expect(reply.status, reply.text).toBe(401);
+      expect(problem(reply).code).toBe('PORTAL_LOGIN_FAILED');
+      return txSpy.txs.filter((t) => t.tenantId === f.ta).map((t) => t.xidAssigned);
+    };
+    const gina = await seedAccount(f.app.get(CryptoService, { strict: false }), f.ta, {
+      phone: '0905557123',
+      password: PASSWORD,
+    });
+    const wrong = await writesOf(gina.phone, 'Wrong-password-1');
+    expect(wrong.length).toBeGreaterThan(0);
+    expect(wrong.at(-1)).toBe(true);
+    expect(await writesOf('0912345677', PASSWORD)).toEqual(wrong);
+    expect(await writesOf('0912345676', 'Wrong-password-1')).toEqual(wrong);
+    expect((await credentialOf(f.ta, gina.accountId)).failed_count).toBe(1);
+  });
+
   it('runs the same transactions for a locked account and keeps its counters unchanged', async () => {
     const erin = await seedAccount(f.app.get(CryptoService, { strict: false }), f.ta, {
       phone: '0905559123',
@@ -352,25 +392,6 @@ describe('login', () => {
     expect(problem(noIp).code).toBe('RATE_LIMIT_UNAVAILABLE');
   });
 
-  it('is a 503 while Redis is down', async () => {
-    const proxy = await startRedisFaultProxy();
-    const broken = await start({ redis: { ...config.redis, host: '127.0.0.1', port: proxy.port } });
-    try {
-      const outage = proxy.outage(3000);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      const reply = await call('a', 'POST', '/portal/auth/login', {
-        at: broken.port,
-        body: { phone: alice.phone, password: PASSWORD },
-      });
-      await outage;
-      expect(reply.status).toBe(503);
-      expect(problem(reply).code).toBe('RATE_LIMIT_UNAVAILABLE');
-    } finally {
-      await broken.server.close();
-      await proxy.close();
-    }
-  });
-
   it('is a 404 PORTAL_UNAVAILABLE without the plan (tenant C)', async () => {
     const reply = await login('c', alice.phone, PASSWORD);
     expect(reply.status).toBe(404);
@@ -481,5 +502,28 @@ describe('me, logout and the session guard', () => {
     const fresh = await login('a', alice.phone, PASSWORD);
     expect(fresh.status, fresh.text).toBe(204);
     expect((await me(tokenOf(fresh))).status).toBe(200);
+  });
+});
+
+// Last on purpose: closing a second Nest app runs DatabaseLifecycle, which closes the shared spa_app
+// pool, so any test after this one would fail with "the database pool has been closed".
+describe('login while Redis is down', () => {
+  it('is a 503 while Redis is down', async () => {
+    const proxy = await startRedisFaultProxy();
+    const broken = await start({ redis: { ...config.redis, host: '127.0.0.1', port: proxy.port } });
+    try {
+      const outage = proxy.outage(3000);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const reply = await call('a', 'POST', '/portal/auth/login', {
+        at: broken.port,
+        body: { phone: alice.phone, password: PASSWORD },
+      });
+      await outage;
+      expect(reply.status).toBe(503);
+      expect(problem(reply).code).toBe('RATE_LIMIT_UNAVAILABLE');
+    } finally {
+      await broken.server.close();
+      await proxy.close();
+    }
   });
 });
