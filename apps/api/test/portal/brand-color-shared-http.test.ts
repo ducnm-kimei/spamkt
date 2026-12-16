@@ -125,6 +125,14 @@ it('owner PUT of a colour writes tenant JSONB and portal column, auditing both w
   expect(JSON.stringify(added)).not.toContain('1f68bc');
 });
 
+it('owner PUT of the portal form propagates to home and manifest on the next request', async () => {
+  await openPortal();
+  const b = await portalBody();
+  ok(await put({ ...b, primaryColor: '#2a7f62' }));
+  expect((await home()).spa.primaryColor).toBe('#2a7f62');
+  expect((await manifest()).theme_color).toBe('#2a7f62');
+});
+
 it('owner PATCH /tenant propagates to the portal view, home and manifest and bumps the version', async () => {
   await openPortal();
   const version = (await raw(f.ta)).version!;

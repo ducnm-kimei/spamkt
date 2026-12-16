@@ -63,6 +63,7 @@ it.each([
   ['/khach/_next/static/a.js', 'no-cors', 'GET', false, undefined],
   ['/khach/x', 'navigate', 'POST', true, undefined],
   ['/api/portal/me', 'navigate', 'GET', true, undefined],
+  ['/api/portal/public/home', 'cors', 'GET', true, undefined],
   ['/', 'navigate', 'GET', true, undefined],
   ['/dat-lich/t', 'navigate', 'GET', true, undefined],
   ['https://other.example/khach/', 'navigate', 'GET', true, undefined],
