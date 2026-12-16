@@ -1,7 +1,8 @@
 'use client';
-// A private tab (treatments, appointments, account) before sign-in exists (S11): one card asking to
-// sign in, with no button or link and no figures. A closed portal shows its notice instead.
+// A private tab (treatments, appointments, account) for a guest: one card asking to sign in with
+// a single sign-in link and no figures. A closed portal shows its notice instead.
 import { CalendarDays, Sparkles, UserRound } from 'lucide-react';
+import Link from 'next/link';
 import { t } from '../lib/i18n';
 import { publicErrorKind, usePublicHome } from '../lib/portal/public';
 import { UnavailableNotice } from './customer-shell';
@@ -53,7 +54,9 @@ export function GuestTab({ tab }: Readonly<{ tab: GuestTabSegment }>) {
         {t(`guest.${tab}.title`)}
       </h2>
       <p>{t('guest.body')}</p>
-      <p className="khach-guest-soon">{t('guest.soon')}</p>
+      <Link className="khach-action" href="/dang-nhap">
+        {t('guest.signIn')}
+      </Link>
     </section>
   );
 }

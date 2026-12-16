@@ -44,7 +44,7 @@
   "guest": {
     "loading": "Đang tải",
     "body": "Đăng nhập để xem liệu trình, lịch hẹn và tài khoản của bạn.",
-    "soon": "Spa sẽ hướng dẫn bạn đăng nhập khi tính năng mở.",
+    "signIn": "Đăng nhập",
     "lieu-trinh": {
       "title": "Liệu trình của tôi"
     },
@@ -116,5 +116,40 @@
     "copy": "Sao chép link",
     "copied": "Đã sao chép",
     "copyFailed": "Không sao chép được. Hãy ghi lại: {link}"
+  },
+  "auth": {
+    "title": "Đăng nhập",
+    "login": {
+      "phone": "Số điện thoại",
+      "password": "Mật khẩu",
+      "submit": "Đăng nhập",
+      "register": "Đăng ký",
+      "reset": "Quên mật khẩu"
+    },
+    "phone": {
+      "submit": "Nhận mã Zalo",
+      "back": "Quay lại"
+    },
+    "code": {
+      "label": "Mã 6 số",
+      "submit": "Xác minh",
+      "neutral": "Nếu số hợp lệ, mã sẽ gửi qua Zalo. Bạn cũng có thể nhờ spa cấp mã tại quầy.",
+      "locked": "Đã nhập sai nhiều lần. Hãy xin mã mới.",
+      "resend": "Gửi lại mã",
+      "resendIn": "Gửi lại sau {n} giây",
+      "lockHint": "Khóa sau 5 lần sai"
+    },
+    "countdown": "Thử lại sau {n} giây",
+    "error": {
+      "phone": "Số điện thoại chưa đúng.",
+      "proof": "Mã không dùng được. Hãy xin mã mới.",
+      "login": "Số điện thoại hoặc mật khẩu chưa đúng.",
+      "session": "Bạn chưa đăng nhập.",
+      "rateLimited": "Bạn thử quá nhiều lần.",
+      "busy": "Hệ thống đang bận, hãy thử lại sau.",
+      "termsOutdated": "Điều khoản đã đổi. Hãy đọc lại và đồng ý.",
+      "registerUnavailable": "Chưa thể hoàn tất đăng ký, hãy nhờ spa hỗ trợ.",
+      "accountExists": "Số này đã có tài khoản. Hãy đăng nhập hoặc đặt lại mật khẩu."
+    }
   }
 }
