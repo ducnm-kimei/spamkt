@@ -1,16 +1,16 @@
 'use client';
 // Settings → Cài ứng dụng. On Chromium the install button first asks for confirmation in the
-// app, then opens the browser's own install prompt from that user gesture. iPhone/iPad Safari
-// has no programmatic install prompt, so the same button opens the Share › Add to Home Screen
-// steps. Zalo/Facebook web views get a copy-link prompt; an installed app shows its status.
+// app, then opens the browser's own install prompt from that user gesture. Every manual path
+// (iPhone/iPad Safari, Android without a prompt, in-app web views) opens an illustrated guide
+// with the exact control to tap in each step.
 import { Download, Share } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { Dialog } from '@/components/ui/dialog';
 import { Notice } from '@/components/ui/notice';
+import { InstallGuideDialog, type InstallGuideKind } from '@/components/settings/install-guide';
 import { installMode, type InstallMode } from '@/lib/install';
 import { installPromptStore, useInstallPrompt } from '@/lib/install-prompt';
 
@@ -30,7 +30,7 @@ export function InstallAppCard() {
   const { event, installed } = useInstallPrompt();
   const [mode, setMode] = useState<InstallMode | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideKind, setGuideKind] = useState<InstallGuideKind | null>(null);
   const [pending, setPending] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>(null);
   const [copy, setCopy] = useState<CopyState>({ kind: 'idle' });
@@ -96,21 +96,26 @@ export function InstallAppCard() {
         {mode === 'prompt' ? (
           <>
             <p className="text-sm text-ink-muted">{t('ready')}</p>
-            <Button
-              className="self-start"
-              aria-disabled={pending || undefined}
-              onClick={() => setConfirmOpen(true)}
-            >
-              <Download aria-hidden="true" />
-              {t('button')}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                className="self-start"
+                aria-disabled={pending || undefined}
+                onClick={() => setConfirmOpen(true)}
+              >
+                <Download aria-hidden="true" />
+                {t('button')}
+              </Button>
+              <Button variant="outline" onClick={() => setGuideKind('android')}>
+                {t('guideButton')}
+              </Button>
+            </div>
           </>
         ) : null}
 
         {mode === 'ios' ? (
           <>
             <p className="text-sm text-ink-muted">{t('ios')}</p>
-            <Button variant="outline" className="self-start" onClick={() => setGuideOpen(true)}>
+            <Button variant="outline" className="self-start" onClick={() => setGuideKind('ios')}>
               <Share aria-hidden="true" />
               {t('button')}
             </Button>
@@ -120,9 +125,14 @@ export function InstallAppCard() {
         {mode === 'in-app' ? (
           <>
             <p className="text-sm text-ink-muted">{t('inApp')}</p>
-            <Button variant="outline" className="self-start" onClick={() => void copyLink()}>
-              {t('copyLink')}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => void copyLink()}>
+                {t('copyLink')}
+              </Button>
+              <Button variant="ghost" onClick={() => setGuideKind('in-app')}>
+                {t('guideButton')}
+              </Button>
+            </div>
             {copy.kind === 'copied' ? (
               <Notice tone="success" live>
                 {t('copied')}
@@ -136,7 +146,18 @@ export function InstallAppCard() {
           </>
         ) : null}
 
-        {mode === 'unavailable' ? <Notice tone="info">{t('unavailable')}</Notice> : null}
+        {mode === 'unavailable' ? (
+          <>
+            <Notice tone="info">{t('unavailable')}</Notice>
+            <Button
+              variant="outline"
+              className="self-start"
+              onClick={() => setGuideKind('android')}
+            >
+              {t('guideButton')}
+            </Button>
+          </>
+        ) : null}
 
         {outcome === 'dismissed' ? (
           <Notice tone="info" live>
@@ -160,23 +181,15 @@ export function InstallAppCard() {
         onClose={() => setConfirmOpen(false)}
       />
 
-      <Dialog
-        open={guideOpen}
-        onOpenChange={setGuideOpen}
-        title={t('iosTitle')}
-        description={t('iosIntro')}
-        footer={
-          <Button variant="outline" onClick={() => setGuideOpen(false)}>
-            {t('understood')}
-          </Button>
-        }
-      >
-        <ol className="list-decimal space-y-2 pl-5 text-sm">
-          <li>{t('iosStepShare')}</li>
-          <li>{t('iosStepAdd')}</li>
-          <li>{t('iosStepDone')}</li>
-        </ol>
-      </Dialog>
+      {guideKind === null ? null : (
+        <InstallGuideDialog
+          kind={guideKind}
+          open
+          onOpenChange={(open) => {
+            if (!open) setGuideKind(null);
+          }}
+        />
+      )}
     </Card>
   );
 }
