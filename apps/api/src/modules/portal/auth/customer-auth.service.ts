@@ -42,7 +42,7 @@ import {
   type PortalAuthStartDispatcher,
 } from './auth-start-dispatcher.js';
 import { accountPhoneBinding, newSecretToken } from './customer-proof-crypto.js';
-import { verifyCode } from './customer-proof.repository.js';
+import { refuseWithoutCandidates, verifyCode } from './customer-proof.repository.js';
 import { PortalAuthLimiter, PortalAuthLimiterError } from './portal-auth-limiter.js';
 import { insertSession, revokeSession } from './customer-session.repository.js';
 import type { CustomerPrincipal } from './customer-session.guard.js';
@@ -219,7 +219,11 @@ export class CustomerAuthService {
     if (!byPhone.ok) return { ok: false, retryAfter: byPhone.retryAfter };
     const proved = await withTenant(tenantId, async (tx) => {
       const hex = await this.crypto.blindIndex(tx, tenantId, new Sensitive(e164), 'phone');
-      if (hex === null) return undefined; // no phone index yet: no code can exist, nothing to write
+      if (hex === null) {
+        // No phone index yet: no code can exist. Still the write shape of every other refusal.
+        await refuseWithoutCandidates(tx);
+        return undefined;
+      }
       return verifyCode(tx, {
         tenantId,
         phoneBidx: Buffer.from(hex, 'hex'),

@@ -37,6 +37,35 @@ import { config } from '../support/session-http.js';
 import { seedAccount, type SeededAccount } from './portal-account.fixture.js';
 import { portalWorld } from './portal.fixture.js';
 
+// Pass-through spy on withTenant: after the wrapped work succeeded, and still inside the same real
+// transaction (before COMMIT), it records whether Postgres assigned the transaction an id
+// (`txid_current_if_assigned()` never assigns one itself). A transaction with an xid writes a
+// commit record and waits for the WAL flush on COMMIT, one without is a read-only commit, so the
+// two differ measurably in time (an oracle for "a live code exists").
+type TxRecord = { tenantId: string; xidAssigned?: boolean };
+const txSpy = vi.hoisted(() => ({ txs: [] as TxRecord[] }));
+vi.mock('../../src/platform/db/index.js', async (importOriginal) => {
+  const actual = await importOriginal<{ withTenant: typeof withTenant }>();
+  const { sql: q } = await import('drizzle-orm');
+  type Work = Parameters<typeof withTenant>[1];
+  type Tx = Parameters<Work>[0];
+  return {
+    ...actual,
+    withTenant: ((tenantId: string, fn: Work) => {
+      const record: TxRecord = { tenantId };
+      txSpy.txs.push(record);
+      return actual.withTenant(tenantId, async (tx: Tx) => {
+        const result = await fn(tx);
+        const { rows } = await tx.execute<{ xid: string | null }>(
+          q`SELECT txid_current_if_assigned()::text AS xid`,
+        );
+        record.xidAssigned = rows[0]!.xid !== null;
+        return result;
+      });
+    }) as typeof actual.withTenant,
+  };
+});
+
 type World = Awaited<ReturnType<typeof portalWorld>>;
 type Server = Awaited<ReturnType<typeof createApp>>;
 const HOST = { a: 'proof-a.spa.localhost', b: 'proof-b.spa.localhost', c: 'proof-c.spa.localhost' };
@@ -322,6 +351,26 @@ describe('auth/verify', () => {
     expect(problem(right).code).toBe('PORTAL_PROOF_INVALID');
     expect((await codeRow(f.ta, id)).consumed_at).toBeNull();
     expect(await tickets(f.ta, id)).toHaveLength(0);
+  });
+
+  it('gives a refusal with no live code the same transaction write shape as a wrong code (no commit-time oracle)', async () => {
+    const livePhone = freshPhone();
+    const id = await issue(f.ta, livePhone, '135791');
+    const shapeOf = async (phone: string, purpose = 'register') => {
+      txSpy.txs.length = 0;
+      const reply = await verify('a', phone, '000000', purpose);
+      expect(reply.status, reply.text).toBe(400);
+      expect(problem(reply).code).toBe('PORTAL_PROOF_INVALID');
+      return txSpy.txs.filter((t) => t.tenantId === f.ta).map((t) => t.xidAssigned);
+    };
+    const wrong = await shapeOf(livePhone); // live code, wrong code: counter UPDATE
+    const never = await shapeOf(freshPhone()); // nothing issued
+    const otherPurpose = await shapeOf(livePhone, 'reset'); // phone known, no live code of the purpose
+    expect(wrong.at(-1)).toBe(true);
+    expect(never).toEqual(wrong);
+    expect(otherPurpose).toEqual(wrong);
+    // The sentinel write is not a failure counter: only the wrong attempt on the live code counted.
+    expect((await codeRow(f.ta, id)).failed_count).toBe(1);
   });
 
   it('answers expired, consumed, wrong-purpose, invalidated, never-issued and other-tenant codes alike', async () => {

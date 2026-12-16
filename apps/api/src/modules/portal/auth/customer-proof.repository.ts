@@ -11,6 +11,7 @@ import { Sensitive } from '../../../platform/crypto/sensitive.js';
 import type { Tx } from '../../../platform/db/index.js';
 import type { AuditWriter } from '../../audit/audit-writer.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
+import { assignTransactionId } from './customer-credentials.repository.js';
 import {
   type CustomerCodeBinding,
   codeMatches,
@@ -131,6 +132,25 @@ function bindingOf(row: CandidateRow, i: VerifyCodeInput): CustomerCodeBinding {
   };
 }
 
+const NO_CODE_ID = '00000000-0000-0000-0000-000000000000';
+
+/**
+ * The write shape of a refused verify that has no candidate row (unknown phone, no phone index
+ * yet, nothing live). A wrong code on a live code assigns a transaction id and updates a row, so
+ * its COMMIT waits for the WAL flush; a read-only transaction would commit measurably faster and
+ * tell an attacker that no live code exists (an account oracle once reset codes go only to known
+ * accounts). So the no-candidate path assigns the xid too and runs the same UPDATE aimed at the
+ * nil id, which matches no row of any tenant (tenant filter and RLS kept): no counter is written.
+ */
+export async function refuseWithoutCandidates(tx: Tx): Promise<void> {
+  await assignTransactionId(tx);
+  await tx.execute(sql`UPDATE customer_verification_codes
+       SET failed_count = failed_count + 1, updated_at = now()
+     WHERE tenant_id = ${TENANT} AND id = ${NO_CODE_ID}::uuid
+       AND consumed_at IS NULL AND invalidated_at IS NULL
+     RETURNING id, source, invalidated_at`);
+}
+
 /**
  * Consumes the live code that matches and issues a one-time ticket, or returns undefined. A wrong
  * code counts one failure on every live candidate of (phone, purpose) and the caller must RETURN
@@ -173,7 +193,10 @@ export async function verifyCode(
       return { ticket: token, expiresAt: expires instanceof Date ? expires : new Date(expires) };
     }
   }
-  if (rows.length === 0) return undefined;
+  if (rows.length === 0) {
+    await refuseWithoutCandidates(tx);
+    return undefined;
+  }
   const failed = await tx.execute<{
     id: string;
     source: Source;
