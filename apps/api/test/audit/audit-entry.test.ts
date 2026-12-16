@@ -913,34 +913,47 @@ describe('sanitizeAuditEntry', () => {
   it('requires the object id of every action that targets an object', () => {
     const optional = ['auth.login_failed'];
     for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {
-      const actor =
-        action === 'campaign.stopped' ||
-        action === 'inventory.auto_deducted' ||
-        action.startsWith('appointment_reminder.')
-          ? { kind: 'system' }
+      const anonymous =
+        action === 'portal.login_failed' ||
+        action === 'portal.proof_consumed' ||
+        action === 'portal.proof_invalidated';
+      const actor = anonymous
+        ? { kind: 'anonymous' as const }
+        : action === 'campaign.stopped' ||
+            action === 'inventory.auto_deducted' ||
+            action.startsWith('appointment_reminder.')
+          ? { kind: 'system' as const }
           : action === 'user.password_set'
             ? { kind: 'anonymous' }
-            : user();
+            : action.startsWith('portal.') && action !== 'portal.settings_changed'
+              ? { kind: 'customer' as const, id: uuidv7() }
+              : user();
       // A revocation always names its reason (which fixes the actor kind).
       const extra =
         action === 'auth.session_revoked'
           ? { after: { reason: 'self' } }
-          : action.startsWith('user_role.')
-            ? { after: { branchId: null } } // the location key is required
-            : action === 'customer.identity_changed'
-              ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
-              : action === 'inventory.auto_deducted'
-                ? {
-                    after: {
-                      appointmentId: uuidv7(),
-                      documentId: null,
-                      reasonCode: null,
-                      lineCount: 0,
-                      deductedCount: 0,
-                      pendingCount: 0,
-                    },
-                  }
-                : {};
+          : action === 'portal.login_failed'
+            ? { after: { reason: 'locked' } }
+            : action === 'portal.proof_consumed' || action === 'portal.proof_invalidated'
+              ? { after: { purpose: 'register', source: 'remote' } }
+              : action === 'portal.sessions_revoked'
+                ? { after: { reason: 'password_reset', count: 1 } }
+                : action.startsWith('user_role.')
+                  ? { after: { branchId: null } } // the location key is required
+                  : action === 'customer.identity_changed'
+                    ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
+                    : action === 'inventory.auto_deducted'
+                      ? {
+                          after: {
+                            appointmentId: uuidv7(),
+                            documentId: null,
+                            reasonCode: null,
+                            lineCount: 0,
+                            deductedCount: 0,
+                            pendingCount: 0,
+                          },
+                        }
+                      : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,

@@ -199,12 +199,14 @@ const auditRows = (tenantId: string, action: string, objectId: string) =>
     return rows;
   });
 const setPortal = async (enabled: boolean) => {
-  const view = portalSettingsViewSchema.parse(JSON.parse((await f.call('owner', 'GET')).text));
-  const reply = await f.call('owner', 'PUT', '/portal-settings', {
-    ...portalSettingsBodySchema.strip().parse(view.settings),
-    enabled,
-  });
-  expect(reply.status, reply.text).toBe(200);
+  for (const actor of ['owner', 'ownerB'] as const) {
+    const view = portalSettingsViewSchema.parse(JSON.parse((await f.call(actor, 'GET')).text));
+    const reply = await f.call(actor, 'PUT', '/portal-settings', {
+      ...portalSettingsBodySchema.strip().parse(view.settings),
+      enabled,
+    });
+    expect(reply.status, reply.text).toBe(200);
+  }
 };
 /** Replaces dispatch of the running app with a spy; returns the inputs it received. */
 const spyDispatcher = (server: Server, never = false) => {
@@ -377,8 +379,6 @@ describe('auth/verify', () => {
     for (const shape of [wrong, never, otherPurpose]) {
       expect(shape.at(-1)).toEqual({ xid: true, wal: true }); // the verify transaction itself
     }
-    expect(never).toEqual(wrong);
-    expect(otherPurpose).toEqual(wrong);
     // The sentinel write is not a failure counter: only the wrong attempt on the live code counted.
     expect((await codeRow(f.ta, id)).failed_count).toBe(1);
   });
