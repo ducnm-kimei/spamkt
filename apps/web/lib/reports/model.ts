@@ -56,6 +56,28 @@ export function campaignTotalsParams(filters: ReportFilters): {
 export const campaignTotalsAllowed = (me: Pick<Me, 'permissions'>): boolean =>
   can(me, 'campaign.create') || can(me, 'campaign.approve');
 
+/** Money reports are branch data: `own` / `assigned` alone never covers them. */
+export const reportCoversBranch = (me: Pick<Me, 'permissions'>): boolean => {
+  const scope = me.permissions['report.view'];
+  return scope !== undefined && (scope.all || scope.branchIds.length > 0);
+};
+
+export function billingBlocksAllowed(
+  me: Pick<Me, 'permissions'>,
+  branch?: string,
+): { revenue: boolean; debt: boolean } {
+  const scope = me.permissions['report.view'];
+  const revenue =
+    reportCoversBranch(me) &&
+    (!branch || scope?.all === true || scope?.branchIds.includes(branch.toLowerCase()) === true);
+  return { revenue, debt: revenue && can(me, 'customer.view') };
+}
+
+export const collectorFilterAllowed = (me: Pick<Me, 'permissions'>): boolean => {
+  const scope = me.permissions['customer.payment'];
+  return scope !== undefined && (scope.all || scope.branchIds.length > 0);
+};
+
 export const formatHours = (minutes: number): string =>
   new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 }).format(
     Math.round((minutes / 60) * 10) / 10,

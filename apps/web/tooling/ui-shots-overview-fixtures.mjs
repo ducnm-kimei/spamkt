@@ -10,6 +10,8 @@ export const OVERVIEW_FIXTURE_PATTERNS = [
   '**/api/reports/appointments**',
   '**/api/reports/response-times**',
   '**/api/reports/campaigns**',
+  '**/api/reports/revenue**',
+  '**/api/reports/customer-debt**',
   '**/api/appointments**',
 ];
 
@@ -248,6 +250,25 @@ function responseReport(url) {
   };
 }
 
+/** @param {URL} url */
+function revenueReport(url) {
+  return {
+    ...range(url),
+    timeZone: 'Asia/Ho_Chi_Minh',
+    totalVnd: 12_500_000,
+    byBranch: [
+      { ...branches[0], netVnd: 8_000_000 },
+      { ...branches[1], netVnd: 4_500_000 },
+    ],
+    byStaff: [
+      { userId: id('e101'), name: 'Kỹ thuật viên Lan mẫu', netVnd: 7_000_000 },
+      { userId: id('e102'), name: 'Bác sỹ Minh mẫu', netVnd: 5_500_000 },
+    ],
+  };
+}
+
+const customerDebtReport = { items: [], nextCursor: null, count: 3, totalDebtVnd: 4_200_000 };
+
 /** @param {string} path @param {string} method */
 export function overviewFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
@@ -264,6 +285,12 @@ export function overviewFixture(path, method) {
   }
   if (url.pathname === '/api/reports/campaigns') {
     return { status: 200, body: campaignTotalsReport };
+  }
+  if (url.pathname === '/api/reports/revenue') {
+    return { status: 200, body: revenueReport(url) };
+  }
+  if (url.pathname === '/api/reports/customer-debt') {
+    return { status: 200, body: customerDebtReport };
   }
   return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
 }

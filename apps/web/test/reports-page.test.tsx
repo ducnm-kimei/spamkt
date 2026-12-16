@@ -147,11 +147,15 @@ describe('ReportPage', () => {
   });
 
   it('shows the numbers, nothing else', async () => {
-    mockApi(() => json(full()));
+    mockApi(({ path }) =>
+      path === '/reports/appointments' ? json(full()) : problem(404, 'NOT_FOUND'),
+    );
     const { container } = renderScreen(
       <ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />,
     );
     await screen.findByText('Giờ làm thực tế');
+    // The revenue block shows its heading while loading; wait for the 404 to remove it.
+    await waitFor(() => expect(screen.queryByText('Doanh thu')).toBeNull());
     expect(screen.getByText('86')).toBeTruthy();
     expect(screen.getByText('3,2%')).toBeTruthy();
     expect(screen.getByText('Hoàn thành')).toBeTruthy();
@@ -187,7 +191,10 @@ describe('ReportPage', () => {
   it('offers a retry after a server error and keeps the filters', async () => {
     mocks.search = 'from=2026-11-01&to=2026-11-07';
     let n = 0;
-    const calls = mockApi(() => (n++ === 0 ? problem(500, 'INTERNAL') : json(full())));
+    const calls = mockApi(({ path }) => {
+      if (path !== '/reports/appointments') return problem(404, 'NOT_FOUND');
+      return n++ === 0 ? problem(500, 'INTERNAL') : json(full());
+    });
     renderScreen(<ReportPage me={meOf({ 'report.view': scope({ all: true }) })} />);
     await screen.findByText(/Không tải được dữ liệu\./);
     expect((screen.getByLabelText('Từ ngày') as HTMLInputElement).value).toBe('2026-11-01');

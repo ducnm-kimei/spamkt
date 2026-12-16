@@ -1,6 +1,7 @@
 'use client';
 
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { customerDebtReportSchema, revenueReportSchema } from '@spamkt/shared';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { campaignTotalsParams, validateRange, type ReportFilters } from './model';
@@ -37,5 +38,50 @@ export function useCampaignTotals(filters: ReportFilters, enabled: boolean) {
     staleTime: 30_000,
     retry: false,
     queryFn: () => unwrap(session.api().GET('/reports/campaigns', { params: { query: params } })),
+  });
+}
+
+export function useRevenueReport(filters: ReportFilters, enabled: boolean, permissionsKey: string) {
+  const session = useAuthSession();
+  const { from, to, branch } = filters;
+  return useQuery({
+    queryKey: ['reports', 'revenue', from ?? null, to ?? null, branch ?? null, permissionsKey],
+    enabled: enabled && validateRange(from, to) === 'ok',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () =>
+      revenueReportSchema.parse(
+        await unwrap(
+          session.api().GET('/reports/revenue', {
+            params: {
+              query: {
+                ...(from ? { from } : {}),
+                ...(to ? { to } : {}),
+                ...(branch ? { branchIds: branch } : {}),
+              },
+            },
+          }),
+        ),
+      ),
+  });
+}
+
+/** Totals only: one row is requested and the screen never reads it. */
+export function useCustomerDebt(filters: ReportFilters, enabled: boolean, permissionsKey: string) {
+  const session = useAuthSession();
+  const { from, to, branch } = filters;
+  return useQuery({
+    queryKey: ['reports', 'debt', branch ?? null, permissionsKey],
+    enabled: enabled && validateRange(from, to) === 'ok',
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () =>
+      customerDebtReportSchema.parse(
+        await unwrap(
+          session.api().GET('/reports/customer-debt', {
+            params: { query: { limit: 1, ...(branch ? { branchIds: branch } : {}) } },
+          }),
+        ),
+      ),
   });
 }

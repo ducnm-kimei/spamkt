@@ -1070,6 +1070,23 @@
       "value": "{bookings} phát sinh · {completed} đã hoàn thành",
       "range": "{from} – {to} · Giờ Việt Nam"
     },
+    "revenue": {
+      "title": "Doanh thu",
+      "range": "{from} – {to} · Giờ Việt Nam",
+      "byBranch": "Theo cơ sở thu",
+      "byStaff": "Theo nhân viên thu",
+      "branch": "Cơ sở",
+      "staff": "Nhân viên thu",
+      "amount": "Đã thu",
+      "allStaff": "Tất cả nhân viên thu",
+      "empty": "Chưa có khoản thu trong khoảng ngày này.",
+      "performerNote": "Bộ lọc “Người làm” không áp dụng cho doanh thu."
+    },
+    "debt": {
+      "title": "Công nợ cuối kỳ",
+      "count": "{count} khách đang nợ",
+      "note": "Tính đến hiện tại, không theo khoảng ngày."
+    },
     "filters": {
       "label": "Bộ lọc báo cáo",
       "from": "Từ ngày",

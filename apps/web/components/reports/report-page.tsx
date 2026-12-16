@@ -5,6 +5,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AppointmentReport } from '@spamkt/shared';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { BillingBlocks } from '@/components/reports/billing-blocks';
 import { CampaignBookingsCard } from '@/components/reports/campaign-bookings-card';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -295,6 +296,7 @@ export function ReportPage({ me }: Readonly<{ me: Me }>) {
         <Report report={data} />
       )}
       <CampaignBookingsCard me={me} filters={filters} />
+      <BillingBlocks me={me} filters={filters} rangeOk={warning === 'ok'} />
     </div>
   );
 }
