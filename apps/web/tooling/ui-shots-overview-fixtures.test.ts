@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   appointmentReportSchema,
   campaignTotalsReportSchema,
+  customerDebtReportSchema,
   dashboardResponseSchema,
   responseTimeReportSchema,
+  revenueReportSchema,
 } from '@spamkt/shared';
 import {
   OVERVIEW_FIXTURE_PATTERNS,
@@ -19,15 +21,19 @@ const paths = [
   '/api/reports/appointments',
   '/api/reports/response-times',
   '/api/reports/campaigns',
+  '/api/reports/revenue',
+  '/api/reports/customer-debt',
 ];
 
 describe('overview fixtures', () => {
-  it('lists exactly the five patterns', () => {
+  it('lists exactly the seven patterns', () => {
     expect(OVERVIEW_FIXTURE_PATTERNS).toEqual([
       '**/api/dashboard',
       '**/api/reports/appointments**',
       '**/api/reports/response-times**',
       '**/api/reports/campaigns**',
+      '**/api/reports/revenue**',
+      '**/api/reports/customer-debt**',
       '**/api/appointments**',
     ]);
   });
@@ -119,6 +125,17 @@ describe('overview fixtures', () => {
       to: REPORT_FIXTURE_TO,
       bookings: 3,
       bookingsCompleted: 2,
+    });
+  });
+
+  it('serves valid revenue and debt reports', () => {
+    const revenue = overviewFixture('/api/reports/revenue', 'GET');
+    const debt = overviewFixture('/api/reports/customer-debt?limit=1', 'GET');
+    expect(revenueReportSchema.parse(revenue.body).totalVnd).toBe(12_500_000);
+    expect(customerDebtReportSchema.parse(debt.body)).toMatchObject({
+      items: [],
+      count: 3,
+      totalDebtVnd: 4_200_000,
     });
   });
 
