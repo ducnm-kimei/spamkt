@@ -2280,7 +2280,18 @@
         "amber": "Hổ phách",
         "slate": "Xám xanh"
       },
-      "noColor": "Chưa chọn"
+      "noColor": "Chưa chọn",
+      "colorDarkened": "Màu đã được làm tối thành {color} để chữ dễ đọc."
+    },
+    "brandColor": {
+      "picker": "Chọn màu",
+      "code": "Mã màu",
+      "presets": "Màu gợi ý",
+      "invalid": "Nhập mã màu gồm # và 6 ký tự thập lục phân.",
+      "preview": "Xem trước nền sáng và nền tối",
+      "sample": "Nút mẫu",
+      "willDarken": "Màu sẽ được làm tối để chữ trắng đọc rõ: {from} → {to}",
+      "lockedHint": "Cần quyền cài đặt spa để đổi màu thương hiệu."
     },
     "branches": {
       "emptyTitle": "Một khoảng lặng nhỏ",

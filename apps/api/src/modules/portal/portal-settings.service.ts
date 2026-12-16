@@ -10,6 +10,8 @@ import { AuditWriter } from '../audit/audit-writer.js';
 import { effectiveOf, requireAllScope, requireAny } from '../booking/booking-access.js';
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import type { ScopeAccess } from '../rbac/scope-sql.js';
+import { readEffectiveBrandColor } from '../tenant/brand-color.repository.js';
+import { lockTenantProfile, updateTenantProfile } from '../tenant/tenant.repository.js';
 import { requirePortalPlan } from './portal-gate.js';
 import * as repo from './portal-settings.repository.js';
 
@@ -75,8 +77,10 @@ export class PortalSettingsService {
         return null;
       }
     };
+    const brand = await readEffectiveBrandColor(tx);
     const settings = shared.portalSettingsSchema.strip().parse({
       ...row,
+      primaryColor: brand ?? row.primaryColor,
       logoUrl: await readUrl(row.logoKey),
       coverUrl: await readUrl(row.coverKey),
     });
@@ -122,20 +126,28 @@ export class PortalSettingsService {
       const p = await effectiveOf(tx, actor.userId);
       requireAllScope(p, 'portal.settings');
       await requirePortalPlan(tx);
+      // Lock order is always tenants then portal_settings (as PATCH /tenant): no deadlock.
+      await lockTenantProfile(tx, actor.tenantId);
       const body = parse(shared.portalSettingsBodySchema, raw);
       const row = await repo.findSettings(tx, true);
       const current = row ?? (await this.defaults(tx));
       if (body.version !== current.version) throw conflict();
+      // The form shows the effective (shared) colour, so that is what a change is measured against.
+      const effective = await readEffectiveBrandColor(tx);
+      const base = { ...current, primaryColor: effective ?? current.primaryColor };
       const color = shared.darkenForWhiteText(body.primaryColor);
+      const colorChanged = color.color !== base.primaryColor;
       const values = {
         ...body,
-        primaryColor: color.color,
+        primaryColor: colorChanged ? color.color : base.primaryColor,
         logoKey: current.logoKey,
         coverKey: current.coverKey,
       };
-      const fields = shared.PORTAL_SETTINGS_FIELDS.filter((key) => current[key] !== values[key]);
+      const fields = shared.PORTAL_SETTINGS_FIELDS.filter((key) => base[key] !== values[key]);
       if (!p.isOwner && shared.PORTAL_OWNER_ONLY_FIELDS.some((key) => fields.includes(key)))
         throw new AppException(403, PERMISSION_DENIED);
+      // The colour is the spa's one colour: changing it needs tenant.settings `all` too.
+      if (colorChanged) requireAllScope(p, 'tenant.settings');
       if (fields.includes('senderChannelAccountId') && body.senderChannelAccountId !== null) {
         const sender = await repo.findSender(tx, body.senderChannelAccountId);
         if (sender === undefined) throw missing();
@@ -154,6 +166,16 @@ export class PortalSettingsService {
           : await repo.updateSettings(tx, values, body.version, actor.userId);
       if (saved === undefined) throw conflict();
       await this.record(tx, actor, 'tenant', actor.tenantId, fields, context);
+      if (colorChanged) {
+        await updateTenantProfile(tx, actor.tenantId, { brandColor: color.color });
+        await this.audit.record(tx, {
+          action: 'tenant.settings_changed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: actor.tenantId,
+          after: { settingKeys: ['brand_color'] },
+          ...(context === undefined ? {} : { context }),
+        });
+      }
       return this.view(tx, access, color.darkened ? ['PRIMARY_COLOR_DARKENED'] : []);
     });
   }
