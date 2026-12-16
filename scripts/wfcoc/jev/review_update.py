@@ -95,6 +95,15 @@ def before_writer(root, directory, state, phase, update, grant_file=None):
     return grant, tools, bound
 
 
+def repair_jobs(state, phase):
+    """Jobs a review repair resets: the phase's and the task gate. A RED checkpoint (red_write/red_check) is proof about
+    the tests, not about the code under review: it stays done, so the repair writer still has to attest those tests
+    unchanged, and the test-only stage never re-runs after publication."""
+    kept = {phase['id'] + ':red_write', phase['id'] + ':red_check'} if 'red' in phase else set()
+    return {n for n, j in state['jobs'].items()
+            if (j.get('phase') == phase['id'] or j['kind'] == 'task_gate') and n not in kept}
+
+
 def accept(controller, state, case_id, decision, now):
     case = ledger.active(state)
     if (state.get('escalated') or not case or case['id'] != case_id or not case['delivered']
@@ -119,7 +128,7 @@ def accept(controller, state, case_id, decision, now):
                 or not all(isinstance(v, str) and v.strip() for v in finding.values())
                 or not in_scope(finding['path'], phase['allowed_paths']) or pub.protected(finding['path'])):
             raise Conflict('fix needs verified findings within the approved phase footprint')
-    selected = {n for n, j in state['jobs'].items() if j.get('phase') == phase['id'] or j['kind'] == 'task_gate'}
+    selected = repair_jobs(state, phase)
     if (len(state.get('review_updates', [])) >= MAX_UPDATES
             or any(state['jobs'][n]['attempts'] >= ledger.MAX_ATTEMPTS for n in selected)):
         raise Conflict('review update or job attempt budget exhausted; escalate')

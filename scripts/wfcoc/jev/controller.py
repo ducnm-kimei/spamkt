@@ -463,7 +463,7 @@ class Controller:
                     for record in revised.values():
                         if record.get('phase') == phase['id']:
                             record['attempts'] = max([record['attempts']]+[
-                                state['jobs'][p['id']+':'+record['kind']]['attempts'] for p in ancestors])
+                                state['jobs'].get(p['id']+':'+record['kind'], {}).get('attempts', 0) for p in ancestors])
             state.update(manifest=m, manifest_hash=policy_hash(m), jobs=revised, status="running", case=None,
                          repair_count=state.get('repair_count', 0)+1,
                           authorization=None)

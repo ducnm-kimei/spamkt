@@ -401,6 +401,17 @@ class Cli(unittest.TestCase):
         self.assertEqual(after['jobs']['S9-02:brainstorm']['status'], 'pending')
         self.assertIs(after['manifest']['tasks'][0]['red_checkpoint'], True)
 
+    def test_commission_can_opt_a_task_in_to_the_red_checkpoint_and_rejects_unknown_names(self):
+        bad = self.cli('commission', '--tasks', 'S9-02', '--footprint', 'S9-02=apps/b/', '--red-tasks', 'S9-01')
+        self.assertEqual(bad.returncode, 2)
+        self.assertFalse((self.sprint / 'state.json').exists())
+        done = self.cli('commission', '--tasks', 'S9-01,S9-02', '--footprint', 'S9-01=apps/a/',
+                        '--footprint', 'S9-02=apps/b/', '--red-tasks', 'S9-02')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        tasks = {t['id']: t for t in Controller(self.root, self.sprint).read()['manifest']['tasks']}
+        self.assertIs(tasks['S9-02']['red_checkpoint'], True)
+        self.assertNotIn('red_checkpoint', tasks['S9-01'])
+
     def test_stale_expectation_exits_nonzero_and_leaves_state_alone(self):
         self.assertEqual(self.cli('commission', '--tasks', 'S9-02', '--footprint', 'S9-02=apps/b/').returncode, 0)
         before = (self.sprint / 'state.json').read_bytes()

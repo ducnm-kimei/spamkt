@@ -347,6 +347,50 @@ class Gate(unittest.TestCase):
         self.assertEqual(done['jobs']['S9-01a:write']['status'], 'starting')
 
 
+class PatchAddsRed(unittest.TestCase):
+    """A graph patch may add the checkpoint to a phase that has not started (no KeyError on the missing old red jobs)."""
+
+    def test_patch_adds_red_to_an_unstarted_phase_and_keeps_attempt_counters(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / 'prompt-a.md').write_text('approved')
+        plain = red_phase()
+        del plain['red']
+        plain['prompt']['sha256'] = digest(b'approved')
+        manifest = {'schema_version': 1, 'kind': 'task', 'target': 'S9-01', 'plan_revision': 1, 'execution_authorized': True,
+                    'semantic_approval': 'ok', 'requirements_hash': 'a' * 64, 'phases': [plain]}
+        controller = Controller(root, root / '.cook2/S9-01/jev', client=First())
+        controller.register(manifest)
+        first = controller.choose()
+        controller.complete(first['job_id'], first['run_id'], {'outcome': 'failed', 'reason': 'x'})   # attempts == 1
+        state = controller.read()
+        revised = copy.deepcopy(manifest)
+        revised['plan_revision'] = 2
+        revised['phases'][0]['red'] = dict(SPEC)
+        view = controller.patch(state['revision'], revised)
+        self.assertIn('S9-01a:red_write', view['jobs'])
+        self.assertEqual(view['jobs']['S9-01a:write']['depends'], ['S9-01a:red_check'])
+        self.assertEqual(view['jobs']['S9-01a:write']['attempts'], 1)
+        self.assertEqual(view['ready'], ['S9-01a:red_write'])
+
+
+class ReviewRepair(Gate):
+    """A post-publication review repair resets the implementation chain but never the RED proof."""
+
+    def test_repair_resets_the_phase_jobs_except_the_red_checkpoint(self):
+        from jev.review_update import repair_jobs
+        state = self.controller.read()
+        phase = state['manifest']['phases'][0]
+        selected = repair_jobs(state, phase)
+        self.assertNotIn('S9-01a:red_write', selected)
+        self.assertNotIn('S9-01a:red_check', selected)
+        self.assertEqual(selected, {'S9-01a:write', 'S9-01a:ship', 'S9-01a:spec', 'S9-01a:review', 'S9-01a:risk',
+                                    'S9-01a:security', 'S9-01a:finish', 'S9-01:task_gate'})
+        plain = {k: v for k, v in phase.items() if k != 'red'}
+        self.assertEqual(repair_jobs(state, plain), selected | {'S9-01a:red_write', 'S9-01a:red_check'})
+
+
 class ExecutorStage(unittest.TestCase):
     """Executor.check_red: fixed command, lane's own Compose project, evidence bound to the exact tree."""
 

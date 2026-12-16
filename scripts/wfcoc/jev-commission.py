@@ -9,6 +9,7 @@
       held (hold-sprint-gate): a partial sprint must never close the sprint.
   authorize --root . --target S11 --hash <batch hash from the runner prompt>
       Authorizes exactly the checked plan batch the leader read; a batch that changed since is refused as stale.
+  (commission also takes --red-tasks S11-03: those tasks opt in to the controller RED checkpoint, issue #1931)
   amend --root . --target S11 --task S11-03 --brief-file new.md --expect-revision N --expect-manifest-hash H
         --expect-plan-revision R --expect-brief-sha B --reason "..." --owner-decision "..." [--red-checkpoint]
       Pre-spawn amendment of ONE commissioned task (issue #1931): the complete new brief is stored content-addressed and
@@ -60,7 +61,7 @@ def footprints(values):
     return result
 
 
-def commission(root, sprint, tasks, footprint, max_lanes):
+def commission(root, sprint, tasks, footprint, max_lanes, red=()):
     source = root / 'docs/plan/tasks' / (sprint + '.md')
     text = source.read_text(encoding='utf-8')
     rows = table(text, sprint)
@@ -76,6 +77,9 @@ def commission(root, sprint, tasks, footprint, max_lanes):
     if blocked:
         raise ValueError('a commissioned task depends on an open task of this sprint that is not commissioned: '
                          + '; '.join(blocked))
+    unknown_red = sorted(set(red) - set(chosen))
+    if unknown_red:
+        raise ValueError('--red-tasks names tasks that are not commissioned: ' + ', '.join(unknown_red))
     missing = [t for t in chosen if not footprint.get(t)]
     if missing:
         raise ValueError('the leader must declare a footprint for: ' + ', '.join(missing))
@@ -91,7 +95,8 @@ def commission(root, sprint, tasks, footprint, max_lanes):
         brief.write_bytes(body)
         entries.append({'id': task, 'depends': [d for d in row['depends'] if d in chosen],
                         'brief': {'path': str(brief.relative_to(root)), 'sha256': digest(body)},
-                        'complexity': row['complexity'], 'risk': row['risk'], 'footprint': footprint[task]})
+                        'complexity': row['complexity'], 'risk': row['risk'], 'footprint': footprint[task],
+                        **({'red_checkpoint': True} if task in red else {})})
     manifest = {'schema_version': 1, 'kind': 'sprint', 'target': sprint, 'plan_revision': 1,
                 'execution_authorized': False, 'merge_mode': 'auto', 'max_lanes': max_lanes,
                 'semantic_approval': 'leader commission %s from docs/plan/tasks/%s.md: %s'
@@ -142,7 +147,8 @@ def main():
     parser.add_argument('--expect-brief-sha', default='')
     parser.add_argument('--reason', default='')
     parser.add_argument('--owner-decision', default='')
-    parser.add_argument('--red-checkpoint', action='store_true')
+    parser.add_argument('--red-checkpoint', action='store_true', help='amend: opt the task in to the RED checkpoint')
+    parser.add_argument('--red-tasks', default='', help='commission: comma list of tasks that opt in to the RED checkpoint')
     parser.add_argument('--root', type=Path, default=Path('.'))
     parser.add_argument('--target', required=True)
     parser.add_argument('--tasks', default='')
@@ -155,7 +161,8 @@ def main():
     root = args.root.resolve()
     if args.command == 'commission':
         tasks = [t for t in args.tasks.split(',') if t]
-        result = commission(root, args.target, tasks, footprints(args.footprint), args.max_lanes)
+        result = commission(root, args.target, tasks, footprints(args.footprint), args.max_lanes,
+                            [t for t in args.red_tasks.split(',') if t])
     elif args.command == 'amend':
         if (not args.task or not args.brief_file or args.expect_revision is None or args.expect_plan_revision is None):
             raise ValueError('amend needs --task, --brief-file, --expect-revision, --expect-manifest-hash, '
