@@ -1,7 +1,8 @@
 // Recipients of a realtime event (S2-15b; invariants 1, 2; brainstorm D6): among this instance's
 // sockets of the tenant, the users the API itself would let see the object NOW. Effective
-// permissions come from PermissionsService (checked against the RBAC version in PostgreSQL, so a
-// role change applies to the very next event), outside any transaction; then one withTenant: the
+// permissions come from PermissionsService; the tenant's RBAC version is read once per event from
+// PostgreSQL and passed to each user's check (a role change applies to the very next event; a
+// matching cache entry needs no transaction), outside any transaction; then one withTenant: the
 // live sessions (a candidate session no longer live is dead: never a recipient, cut by the caller)
 // and, one user after the other (a Tx is not concurrent), the API's own scope query. No scope logic
 // here and no filtering in JS.
@@ -23,7 +24,8 @@ export const REALTIME_MAX_CANDIDATES = 500;
 export const REALTIME_PERMISSION_CONCURRENCY = 8;
 
 export interface RecipientDeps {
-  readonly permissions: Pick<PermissionsService, 'effectivePermissions'>;
+  readonly permissions: Pick<PermissionsService, 'effectivePermissions'> &
+    Partial<Pick<PermissionsService, 'rbacVersion'>>;
   readonly logger: AppLogger;
 }
 /** Whether `userId` (with `effective`) may see the event's object, in the caller's withTenant. */
@@ -57,12 +59,13 @@ export async function liveRecipients<A extends { readonly visible: Visible }>(
   const sorted = [...candidates.keys()].sort();
   if (sorted.length > REALTIME_MAX_CANDIDATES) warnCapped(deps.logger, tenantId);
   const users = sorted.slice(0, REALTIME_MAX_CANDIDATES);
+  const version = await deps.permissions.rbacVersion?.(tenantId);
   const effective = new Map<string, EffectivePermissions>();
   let next = 0;
   const lane = async (): Promise<void> => {
     while (next < users.length) {
       const userId = users[next++]!;
-      const found = await deps.permissions.effectivePermissions(tenantId, userId);
+      const found = await deps.permissions.effectivePermissions(tenantId, userId, version);
       if (found !== undefined) effective.set(userId, found); // undefined: no such user, skipped
     }
   };
