@@ -643,6 +643,8 @@ describe('route access metadata', () => {
           'GET /customers/:id/orders': 'permission:customer.view', // S19-03b
           'POST /customers/:id/orders': 'permission:customer.order',
           'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
+          'POST /customers/:id/payments': 'permission:customer.payment', // S19-04b
+          'POST /customers/:id/payments/:pid/reverse': 'permission:customer.payment',
           'POST /appointments/:id/confirm': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/propose': 'authenticated', // service rechecks the appointment permission
           'POST /appointments/:id/reject': 'authenticated', // service rechecks the appointment permission

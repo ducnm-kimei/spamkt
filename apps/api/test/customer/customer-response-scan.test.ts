@@ -52,6 +52,9 @@ const WRITES = [
   // the read scan.
   'POST /customers/:id/orders',
   'POST /customers/:id/orders/:oid/cancel',
+  // S19-04b: payment writes answer ids, names, VND amounts and a masked reason only.
+  'POST /customers/:id/payments',
+  'POST /customers/:id/payments/:pid/reverse',
 ];
 const ALL_ROUTES = Object.entries(ROUTE_SPECS)
   .map(([route, spec]) => ({ verb: route.split(' ')[0]!, path: route.split(' ')[1]!, spec }))

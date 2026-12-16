@@ -11,6 +11,7 @@ import { ClinicalService } from './clinical/clinical.service.js';
 import { ConsentsService } from './clinical/consents.service.js';
 import { CustomerBillingController } from './billing/customer-billing.controller.js';
 import { CustomerOrderService } from './billing/customer-order.service.js';
+import { CustomerPaymentService } from './billing/customer-payment.service.js';
 import { CustomerController } from './customer.controller.js';
 import { CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
@@ -44,6 +45,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerMergeService,
     OptOutService,
     CustomerOrderService, // S19-03b: customer order routes, injects AuditWriter
+    CustomerPaymentService, // S19-04b: customer payment routes, injects AuditWriter
     DefinitionsService,
     ConsentsService, // S3-12d: consents (clinical/), injects AuditWriter
     ClinicalService, // S3-12e: audited clinical reads, injects AuditWriter and CryptoService

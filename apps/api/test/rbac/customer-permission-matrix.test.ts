@@ -457,11 +457,13 @@ type WriteCheck =
   | 'clinicalWrite'
   | 'clinicalNote'
   | 'consentRecord'
-  | 'order';
+  | 'order'
+  | 'payment';
 
 /** The permission the documents name for each write (permissions.md §2, §7.1 item 2h, §7.14;
  * US-CUS-03, 05, 06, 08, 10; S19-03b): profile, phones, tags, merge and creation with customer.edit;
- * skin/health writes and consent records with customer.clinical.note; orders with customer.order. */
+ * skin/health writes and consent records with customer.clinical.note; orders with customer.order;
+ * payments with customer.payment (S19-04b). */
 const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   create: 'customer.edit',
   edit: 'customer.edit',
@@ -471,6 +473,7 @@ const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   clinicalNote: 'customer.clinical.note',
   consentRecord: 'customer.clinical.note',
   order: 'customer.order',
+  payment: 'customer.payment',
 };
 
 /** What one call needs, built for the copy right before it. */
@@ -485,7 +488,7 @@ interface Prepared {
 interface CustomerWriteSpec {
   readonly check: WriteCheck;
   /** The second path parameter the matrix fills. */
-  readonly param?: ':identityId' | ':tagId' | ':photoId' | ':oid';
+  readonly param?: ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid';
   readonly prepare?: (w: CustomerWorld, target: CustomerFixture) => Promise<Prepared>;
   /** Status of the permitted call when it is not the handler's success status (with `note`). */
   readonly ok?: number;
@@ -593,6 +596,20 @@ async function addOrder(w: CustomerWorld, c: CustomerFixture): Promise<string> {
   return orderId;
 }
 
+/** S19-04b: one payment on `c` (SQL as spa_app). */
+async function addPayment(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const paymentId = uuidv7();
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_payments
+        (id, tenant_id, customer_id, branch_id, amount_vnd, method, kind, actor_user_id)
+      VALUES (${paymentId}, ${tenantId}, ${c.id}, ${orderBranchOf(w, c)}, 1000, 'cash',
+        'payment', ${w.cw.senders[c.tenant]})`,
+  );
+  return paymentId;
+}
+
 /** A JPEG in the Compose MinIO (bucket spamkt-test) through the real slot route, as the owner of
  * the copy's tenant (a slot is the customer's, not the user's); the confirm under test then reads
  * it. Only for a consented copy: without one the slot route answers 409. */
@@ -681,6 +698,19 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     check: 'order',
     param: ':oid',
     prepare: async (w, c) => ({ param: await addOrder(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S19-04b: customer.payment within customer.view (permissions.md §7.14); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/payments': {
+    check: 'payment',
+    prepare: async (w, c) => ({
+      body: { branchId: orderBranchOf(w, c), amountVnd: 1000, method: 'cash' },
+    }),
+  },
+  'POST /customers/:id/payments/:pid/reverse': {
+    check: 'payment',
+    param: ':pid',
+    prepare: async (w, c) => ({ param: await addPayment(w, c), body: { reason: 'Ma tran' } }),
   },
   'POST /customers/:id/phones': {
     check: 'edit',
@@ -779,11 +809,15 @@ const writeOk = (row: Row, spec: CustomerWriteSpec): Expected => ({
 const fromClinical = (o: ReturnType<typeof clinicalAccess>, ok: Expected): Expected =>
   o === 'ok' ? ok : o === 'consent_required' ? CONSENT : o === 'not_found' ? NOT_FOUND : DENIED;
 
-/** The write is refused at the permission gate (§5 -> 403, before any lookup). Skin/health and
- * orders also need customer.view (§7.1 item 2h, clinicalAccess step 1; §7.14). */
+/** The write is refused at the permission gate (§5 -> 403, before any lookup). Skin/health,
+ * orders and payments also need customer.view (§7.1 item 2h, clinicalAccess step 1; §7.14). */
 function writeDenied(m: DocMatrix, spec: CustomerWriteSpec, actor: ChatActorRef): boolean {
   const permission = WRITE_PERMISSION_OF[spec.check];
-  if (permission === 'customer.clinical.note' || permission === 'customer.order')
+  if (
+    permission === 'customer.clinical.note' ||
+    permission === 'customer.order' ||
+    permission === 'customer.payment'
+  )
     return (
       !holdsCustomerPermission(m, actor, 'customer.view') ||
       !holdsCustomerPermission(m, actor, permission)
@@ -828,8 +862,10 @@ function writeExpected(
       return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, true), ok);
     case 'consentRecord':
       return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, false), ok);
-    case 'order': {
-      // S19-03b: a merged id follows merged_into_id one hop to the kept profile (§7.14, service).
+    case 'order':
+    case 'payment': {
+      // S19-03b/S19-04b: a merged id follows merged_into_id one hop to the kept profile
+      // (§7.14, service).
       let profile = seen;
       if (cust.merged) {
         const kept = world.customers.find((c) => c.key === cust.mergedInto);
@@ -837,7 +873,7 @@ function writeExpected(
         profile = customerSeenBy(kept, actor.key);
       }
       return customerVisible(m, 'a', actor, profile) &&
-        customerReach(m, 'a', actor, profile, 'customer.order')
+        customerReach(m, 'a', actor, profile, WRITE_PERMISSION_OF[spec.check])
         ? ok
         : NOT_FOUND;
     }
@@ -875,7 +911,8 @@ async function stateOf(w: CustomerWorld, custs: readonly CustomerFixture[]): Pro
         'claims', (SELECT count(*) FROM customer_phone_claims WHERE customer_id IN (${list})),
         'optOuts', (SELECT count(*) FROM opt_out_events WHERE customer_id IN (${list})),
         'orders', (SELECT json_agg(json_build_object('id', id, 's', status, 'v', version)
-          ORDER BY id) FROM customer_orders WHERE customer_id IN (${list}))
+          ORDER BY id) FROM customer_orders WHERE customer_id IN (${list})),
+        'payments', (SELECT count(*) FROM customer_payments WHERE customer_id IN (${list}))
       )::text AS s`,
     );
     out.push(`${key}:${rowsFound[0]!.s}`);
@@ -919,9 +956,11 @@ const groupOf = (route: string) =>
         ? 'phone'
         : route.includes('/tags')
           ? 'tag'
-          : route.includes('/orders')
-            ? 'order'
-            : 'profile';
+          : route.includes('/payments')
+            ? 'payment'
+            : route.includes('/orders')
+              ? 'order'
+              : 'profile';
 
 /** Every actor x every fixed customer on a write route, each call on a fresh copy; a refused call
  * (any non-2xx: 403, 404, 409) leaves the copy (and the merge's second side) unchanged. A user
@@ -1334,7 +1373,16 @@ describe('customer and skin/health writes (S3-20d)', () => {
   });
 
   it('a refused call was checked unchanged in every write group (profile, phone, tag, merge, skin/health, create)', () => {
-    for (const group of ['profile', 'phone', 'tag', 'merge', 'clinical', 'create', 'order'])
+    for (const group of [
+      'profile',
+      'phone',
+      'tag',
+      'merge',
+      'clinical',
+      'create',
+      'order',
+      'payment',
+    ])
       expect(refusedChecked.get(group) ?? 0, group).toBeGreaterThan(0);
   });
 });
