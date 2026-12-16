@@ -295,7 +295,7 @@ describe('CustomerOrderService', () => {
       'PERMISSION_DENIED',
     );
     await expectFailure(
-      () => service.list(actorOf('ktvB'), w.k.kB, { limit: 0 }),
+      () => service.list(actorOf('chatOnly'), w.k.kB, { limit: 0 }),
       403,
       'PERMISSION_DENIED',
     );
