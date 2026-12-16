@@ -35,6 +35,7 @@
 #   22 s3-queue, 23 s3-reply, 24 s3-autoassign, 25 s3-transfer, 26 s3-mention, 27 s3-profile,
 #   28 s3-push; 30 the S4 driver setup; 31 s4-link (including bad handoff), 32 s4-hold, 33 s4-pending,
 #   34 s4-approve, 35 s4-sent, 36 s4-ktv, 37 s4-done, 38 s4-propose, 39 s4-confirm.
+#   S18-12a: s4-exact 81, s4-overlap 82.
 #   S5-13d: then the driver runs SMOKE_MODE=e2e-setup-s5 (a fresh tenant with schedule fixtures, no Zalo
 #   account) and the S5 schedule spec runs last: 40 the S5 driver setup; 41 s5-login, 42 s5-move,
 #   43 s5-refuse, 44 s5-conflict, 45 s5-own, 46 s5-noapprove. The paths of --e2e-paths include the
@@ -367,6 +368,8 @@ case "$step" in
   s4-done) code=37 ;;
   s4-propose) code=38 ;;
   s4-confirm) code=39 ;;
+  s4-exact) code=81 ;;
+  s4-overlap) code=82 ;;
   s5-setup) code=40 ;;
   s5-login) code=41 ;;
   s5-move) code=42 ;;
