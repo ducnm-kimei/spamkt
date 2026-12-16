@@ -1,0 +1,297 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BILLING_REASON_MAX,
+  MAX_PAYMENT_VND,
+  MAX_UNIT_PRICE_VND,
+  ORDER_ITEMS_MAX,
+  billingReasonSchema,
+  customerDebt,
+  debtFromTotals,
+  netCollectedVnd,
+  orderItemsSchema,
+  orderTotalVnd,
+  paymentAmountSchema,
+  periodRevenueVnd,
+  reversalRefusal,
+  vndFromText,
+} from './customer-billing.ts';
+
+const SERVICE_ID = 'a1111111-1111-4111-8111-111111111111';
+const PACKAGE_ID = 'b2222222-2222-4222-8222-222222222222';
+
+const serviceItem = (unitPriceVnd: number) => ({
+  kind: 'service' as const,
+  serviceId: SERVICE_ID,
+  unitPriceVnd,
+});
+const packageItem = (unitPriceVnd: number) => ({
+  kind: 'package' as const,
+  customerPackageId: PACKAGE_ID,
+  unitPriceVnd,
+});
+const serviceItems = (count: number) => Array.from({ length: count }, () => serviceItem(100_000));
+const activeOrder = (unitPriceVnd: number) => ({
+  status: 'active' as const,
+  items: [serviceItem(unitPriceVnd)],
+});
+const payment = (amountVnd: number) => ({ kind: 'payment' as const, amountVnd });
+const reversal = (amountVnd: number) => ({ kind: 'reversal' as const, amountVnd });
+
+describe('orderItemsSchema', () => {
+  it.each([
+    { lines: 0, ok: false },
+    { lines: 1, ok: true },
+    { lines: ORDER_ITEMS_MAX, ok: true },
+    { lines: ORDER_ITEMS_MAX + 1, ok: false },
+  ])('$lines lines -> $ok', ({ lines, ok }) => {
+    expect(orderItemsSchema.safeParse(serviceItems(lines)).success).toBe(ok);
+  });
+
+  it.each([
+    { price: 0, ok: true },
+    { price: -1, ok: false },
+    { price: 1.5, ok: false },
+    { price: MAX_UNIT_PRICE_VND, ok: true },
+    { price: MAX_UNIT_PRICE_VND + 1, ok: false },
+  ])('unit price $price -> $ok', ({ price, ok }) => {
+    expect(orderItemsSchema.safeParse([serviceItem(price)]).success).toBe(ok);
+  });
+
+  it.each([
+    { name: 'service line without serviceId', line: { kind: 'service', unitPriceVnd: 1000 } },
+    {
+      name: 'service line with customerPackageId',
+      line: {
+        kind: 'service',
+        serviceId: SERVICE_ID,
+        customerPackageId: PACKAGE_ID,
+        unitPriceVnd: 1000,
+      },
+    },
+    { name: 'unknown kind', line: { kind: 'product', serviceId: SERVICE_ID, unitPriceVnd: 1000 } },
+    {
+      name: 'extra key',
+      line: { kind: 'service', serviceId: SERVICE_ID, unitPriceVnd: 1000, note: 'x' },
+    },
+  ])('refuses $name', ({ line }) => {
+    expect(orderItemsSchema.safeParse([line]).success).toBe(false);
+  });
+
+  it('accepts a package line with customerPackageId and lowercases uuids', () => {
+    const parsed = orderItemsSchema.parse([
+      packageItem(500_000),
+      { kind: 'service', serviceId: SERVICE_ID.toUpperCase(), unitPriceVnd: 1000 },
+    ]);
+    expect(parsed).toEqual([
+      { kind: 'package', customerPackageId: PACKAGE_ID, unitPriceVnd: 500_000 },
+      { kind: 'service', serviceId: SERVICE_ID, unitPriceVnd: 1000 },
+    ]);
+  });
+});
+
+describe('paymentAmountSchema', () => {
+  it.each([
+    { amount: 0, ok: false },
+    { amount: 1, ok: true },
+    { amount: MAX_PAYMENT_VND, ok: true },
+    { amount: MAX_PAYMENT_VND + 1, ok: false },
+  ])('$amount -> $ok', ({ amount, ok }) => {
+    expect(paymentAmountSchema.safeParse(amount).success).toBe(ok);
+  });
+});
+
+describe('billingReasonSchema', () => {
+  it.each([
+    { name: 'blank', reason: '   ', ok: false },
+    { name: '300 chars', reason: 'a'.repeat(BILLING_REASON_MAX), ok: true },
+    { name: '301 chars', reason: 'a'.repeat(BILLING_REASON_MAX + 1), ok: false },
+  ])('$name -> $ok', ({ reason, ok }) => {
+    expect(billingReasonSchema.safeParse(reason).success).toBe(ok);
+  });
+
+  it('trims and counts code points', () => {
+    expect(billingReasonSchema.parse('  hello  ')).toBe('hello');
+    expect(billingReasonSchema.safeParse('😀'.repeat(BILLING_REASON_MAX)).success).toBe(true);
+    const tooLong = '😀'.repeat(BILLING_REASON_MAX + 1);
+    expect(billingReasonSchema.safeParse(tooLong).success).toBe(false);
+  });
+
+  it.each([
+    { name: 'interior NUL', reason: 'a\u0000b' },
+    { name: 'lone surrogate', reason: '\uD800' },
+  ])('refuses $name', ({ reason }) => {
+    expect(billingReasonSchema.safeParse(reason).success).toBe(false);
+  });
+});
+
+describe('totals', () => {
+  it('orderTotalVnd sums unit prices', () => {
+    expect(orderTotalVnd([])).toBe(0);
+    expect(orderTotalVnd([{ unitPriceVnd: 100_000 }, { unitPriceVnd: 250_000 }])).toBe(350_000);
+  });
+
+  it('netCollectedVnd subtracts reversals', () => {
+    expect(netCollectedVnd([payment(100_000), reversal(100_000)])).toBe(0);
+    expect(netCollectedVnd([payment(100_000), reversal(30_000)])).toBe(70_000);
+    expect(netCollectedVnd([reversal(30_000)])).toBe(-30_000);
+  });
+
+  it('throws RangeError when a sum exceeds safe integers', () => {
+    expect(() =>
+      orderTotalVnd([{ unitPriceVnd: Number.MAX_SAFE_INTEGER }, { unitPriceVnd: 1 }]),
+    ).toThrow(RangeError);
+    expect(() => netCollectedVnd([payment(Number.MAX_SAFE_INTEGER), payment(1)])).toThrow(
+      RangeError,
+    );
+  });
+
+  it('debtFromTotals gives signed debt and customer credit', () => {
+    expect(debtFromTotals(300_000, 100_000)).toEqual({
+      orderedVnd: 300_000,
+      collectedVnd: 100_000,
+      debtVnd: 200_000,
+      creditVnd: 0,
+    });
+    expect(debtFromTotals(300_000, 500_000)).toEqual({
+      orderedVnd: 300_000,
+      collectedVnd: 500_000,
+      debtVnd: -200_000,
+      creditVnd: 200_000,
+    });
+  });
+});
+
+describe('customerDebt', () => {
+  it.each([
+    {
+      name: 'active 300k, paid 100k',
+      orders: [activeOrder(300_000)],
+      entries: [payment(100_000)],
+      expected: { orderedVnd: 300_000, collectedVnd: 100_000, debtVnd: 200_000, creditVnd: 0 },
+    },
+    {
+      name: 'two orders, general payment subtracted from the sum',
+      orders: [activeOrder(200_000), activeOrder(100_000)],
+      entries: [payment(150_000)],
+      expected: { orderedVnd: 300_000, collectedVnd: 150_000, debtVnd: 150_000, creditVnd: 0 },
+    },
+    {
+      name: 'overpay: active 300k, paid 500k',
+      orders: [activeOrder(300_000)],
+      entries: [payment(500_000)],
+      expected: {
+        orderedVnd: 300_000,
+        collectedVnd: 500_000,
+        debtVnd: -200_000,
+        creditVnd: 200_000,
+      },
+    },
+    {
+      name: 'cancelled order still in the array, paid 100k, no other order',
+      orders: [{ status: 'cancelled' as const, items: [serviceItem(300_000)] }],
+      entries: [payment(100_000)],
+      expected: { orderedVnd: 0, collectedVnd: 100_000, debtVnd: -100_000, creditVnd: 100_000 },
+    },
+    {
+      name: 'payment 100k and its reversal 100k',
+      orders: [],
+      entries: [payment(100_000), reversal(100_000)],
+      expected: { orderedVnd: 0, collectedVnd: 0, debtVnd: 0, creditVnd: 0 },
+    },
+    {
+      name: 'no orders, no entries',
+      orders: [],
+      entries: [],
+      expected: { orderedVnd: 0, collectedVnd: 0, debtVnd: 0, creditVnd: 0 },
+    },
+  ])('$name', ({ orders, entries, expected }) => {
+    expect(customerDebt(orders, entries)).toEqual(expected);
+  });
+});
+
+describe('periodRevenueVnd', () => {
+  it.each([
+    { at: '2026-12-09T16:59:59.999999Z', included: false },
+    { at: '2026-12-09T17:00:00Z', included: true },
+    { at: '2026-12-10T16:59:59.999999Z', included: true },
+    { at: '2026-12-10T17:00:00Z', included: false },
+  ])('Vietnam day 2026-12-10: $at included = $included', ({ at, included }) => {
+    const entries = [{ ...payment(100_000), createdAt: at }];
+    expect(periodRevenueVnd(entries, '2026-12-10', '2026-12-10')).toBe(included ? 100_000 : 0);
+  });
+
+  it('sums only entries inside the Vietnam day boundaries', () => {
+    const entries = [
+      { ...payment(700_000), createdAt: '2026-12-09T16:59:59.999999Z' },
+      { ...payment(100_000), createdAt: '2026-12-09T17:00:00Z' },
+      { ...payment(50_000), createdAt: '2026-12-10T16:59:59.999999Z' },
+      { ...payment(900_000), createdAt: '2026-12-10T17:00:00Z' },
+    ];
+    expect(periodRevenueVnd(entries, '2026-12-10', '2026-12-10')).toBe(150_000);
+  });
+
+  it('includes both boundary days for a multi-day range', () => {
+    const entries = [
+      { ...payment(100_000), createdAt: '2026-12-09T17:00:00Z' },
+      { ...payment(200_000), createdAt: '2026-12-11T16:59:59Z' },
+      { ...payment(400_000), createdAt: '2026-12-11T17:00:00Z' },
+    ];
+    expect(periodRevenueVnd(entries, '2026-12-10', '2026-12-11')).toBe(300_000);
+  });
+
+  it('a reversal dated in the period, payment before it, gives negative revenue', () => {
+    const entries = [
+      { ...payment(100_000), createdAt: '2026-12-09T10:00:00Z' },
+      { ...reversal(100_000), createdAt: '2026-12-10T03:00:00Z' },
+    ];
+    expect(periodRevenueVnd(entries, '2026-12-10', '2026-12-10')).toBe(-100_000);
+  });
+
+  it('returns 0 when from is after to', () => {
+    const entries = [{ ...payment(100_000), createdAt: '2026-12-10T03:00:00Z' }];
+    expect(periodRevenueVnd(entries, '2026-12-11', '2026-12-10')).toBe(0);
+  });
+
+  it.each([
+    { name: 'invalid from day before the from > to return', from: '2026-13-40', to: '2026-12-10' },
+    { name: 'invalid to day', from: '2026-12-10', to: '2026-12-32' },
+  ])('throws RangeError for $name', ({ from, to }) => {
+    expect(() => periodRevenueVnd([], from, to)).toThrow(RangeError);
+  });
+
+  it.each([
+    { name: 'invalid timestamp', at: 'not-a-timestamp' },
+    { name: 'timezone-less timestamp', at: '2026-12-10T03:00:00' },
+    { name: 'non-UTC offset timestamp', at: '2026-12-10T03:00:00+07:00' },
+  ])('rejects $name', ({ at }) => {
+    const entries = [{ ...payment(100_000), createdAt: at }];
+    expect(() => periodRevenueVnd(entries, '2026-12-10', '2026-12-10')).toThrow(RangeError);
+  });
+});
+
+describe('reversalRefusal', () => {
+  it.each([
+    { kind: 'payment' as const, reversed: false, expected: null },
+    { kind: 'payment' as const, reversed: true, expected: 'PAYMENT_ALREADY_REVERSED' },
+    { kind: 'reversal' as const, reversed: false, expected: 'PAYMENT_NOT_REVERSIBLE' },
+    { kind: 'reversal' as const, reversed: true, expected: 'PAYMENT_NOT_REVERSIBLE' },
+  ])('$kind, alreadyReversed=$reversed -> $expected', ({ kind, reversed, expected }) => {
+    expect(reversalRefusal(kind, reversed)).toBe(expected);
+  });
+});
+
+describe('vndFromText', () => {
+  it.each([
+    { text: '0', expected: 0 },
+    { text: '-5', expected: -5 },
+    { text: '1.5', expected: null },
+    { text: '', expected: null },
+    { text: '9007199254740993', expected: null },
+  ])('$text', ({ text, expected }) => {
+    if (expected === null) {
+      expect(() => vndFromText(text)).toThrow(RangeError);
+    } else {
+      expect(vndFromText(text)).toBe(expected);
+    }
+  });
+});
