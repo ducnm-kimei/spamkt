@@ -22,7 +22,7 @@ export type CampaignDeferReason = 'outside_window' | 'window_closed' | 'unfriend
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 86_400_000;
 export const WINDOW_CLOSED_RETRY_MS = 3_600_000;
-export const UNFRIENDED_LIMIT = { perHour: 3, perDay: 25 } as const;
+export const UNFRIENDED_LIMIT = { perHour: 150, perDay: 100_000 } as const; // Owner 16/12/2026: raised from 3/25; no daily cap in practice.
 
 const toMin = (hm: string): number => parseHm(hm);
 

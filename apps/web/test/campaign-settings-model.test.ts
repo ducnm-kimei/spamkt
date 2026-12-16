@@ -34,10 +34,10 @@ describe('options', () => {
     }
   });
   it('every end option is valid and nothing outside is', () => {
-    expect(END_OPTIONS).toHaveLength(24);
+    expect(END_OPTIONS).toHaveLength(26);
     for (const v of END_OPTIONS)
       expect(ok({ sendWindowStart: '08:00', sendWindowEnd: v })).toBe(true);
-    for (const v of ['08:00', '20:30']) {
+    for (const v of ['08:00', '21:30']) {
       expect(END_OPTIONS).not.toContain(v);
       expect(ok({ sendWindowEnd: v })).toBe(false);
     }
@@ -60,7 +60,7 @@ describe('helpers', () => {
     expect(withCurrent(START_OPTIONS, '09:00')).toEqual(START_OPTIONS);
   });
   it('endOptionsAfter keeps only later times', () => {
-    expect(endOptionsAfter('19:30', '20:00')).toEqual(['20:00']);
+    expect(endOptionsAfter('19:30', '20:00')).toEqual(['20:00', '20:30', '21:00']);
     const list = endOptionsAfter('08:00', '08:00');
     expect(list).not.toContain('08:00');
     expect(list).toContain('08:30');

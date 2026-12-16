@@ -36,7 +36,7 @@ const settings = (over: Record<string, unknown> = {}) => ({
   maxPerCustomer7d: 2,
   autoPauseErrorPct: 10,
   approvalRequired: true,
-  unfriendedLimit: { perHour: 3, perDay: 25 },
+  unfriendedLimit: { perHour: 150, perDay: 100_000 },
   ...over,
 });
 function setup(
@@ -65,7 +65,7 @@ describe('campaign settings page', () => {
       await field('Tự tạm dừng khi lỗi vượt'),
     ];
     expect([start.value, end.value, per.value, pct.value]).toEqual(['08:00', '20:00', '2', '10']);
-    expect([count(start), count(end), count(per), count(pct)]).toEqual([24, 24, 2, 6]);
+    expect([count(start), count(end), count(per), count(pct)]).toEqual([24, 26, 2, 6]);
   });
 
   it('saves only the changed key and toasts', async () => {
@@ -94,7 +94,11 @@ describe('campaign settings page', () => {
     await userEvent.selectOptions(await field('Từ'), '19:30');
     const end = await field('Đến');
     expect(end.value).toBe('20:00');
-    expect([...end.querySelectorAll('option')].map((o) => o.value)).toEqual(['20:00']);
+    expect([...end.querySelectorAll('option')].map((o) => o.value)).toEqual([
+      '20:00',
+      '20:30',
+      '21:00',
+    ]);
   });
 
   it('shows a 422 and keeps the draft', async () => {
@@ -153,12 +157,11 @@ describe('campaign settings page', () => {
       await screen.findByRole('heading', { name: 'Hạn mức mỗi tài khoản Zalo' })
     ).closest('div')!.parentElement!;
     expect(
-      within(card).getByText('Khách chưa kết bạn: tối đa 3 tin/giờ, 25 tin/ngày.'),
+      within(card).getByText('Khách chưa kết bạn: tối đa 150 tin/giờ, không giới hạn theo ngày.'),
     ).toBeTruthy();
     const note = within(card).getByText(/chỉ để xem/);
     expect(note.textContent).toMatch(/cách nhau ít nhất 2 giây/);
     expect(note.textContent).not.toMatch(/PoC/);
-    expect(within(card).queryByText(/không giới hạn/)).toBeNull();
     expect(card.querySelector('input,select,button')).toBeNull();
   });
 

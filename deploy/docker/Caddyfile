@@ -11,9 +11,16 @@
 # /platform/*) on that host only, and no tenant route there.
 {
 	auto_https off
+	servers  {
+		trusted_proxies static private_ranges
+	}
 }
 
-http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost {
+http://media-ispa.spa-co.shop {
+	reverse_proxy minio:9000
+}
+
+http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http://*.spa-co.shop {
 	@probe path /healthz /readyz
 	handle @probe {
 		reverse_proxy api:3000
@@ -24,7 +31,7 @@ http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost {
 		reverse_proxy api:3000
 	}
 	@platformKhach {
-		host admin.spa.localhost
+		host admin.spa.localhost admin-ispa.spa-co.shop
 		path /khach /khach/*
 	}
 	handle @platformKhach {

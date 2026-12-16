@@ -67,7 +67,7 @@ describe('send limits are per Zalo account (A16, Q-49 (b))', () => {
     expect(ZALO_SEND_LIMITS.lookupsPerHour).toBe(30);
     for (const k of ['sendsPerHour', 'sendsPerDay', 'perHour', 'perDay'])
       expect(ZALO_SEND_LIMITS).not.toHaveProperty(k);
-    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 3, perDay: 25 });
+    expect(UNFRIENDED_LIMIT).toEqual({ perHour: 150, perDay: 100_000 });
   });
 
   it('a fresh account: the first send and the first quota pass at once', async () => {
@@ -95,11 +95,11 @@ describe('send limits are per Zalo account (A16, Q-49 (b))', () => {
     expect((await send(s, 'q3-campaign')).ok).toBe(false); // S itself is still inside its gap
   });
 
-  it('quota on a shared account: 3 across both campaigns pass, the 4th waits; R is untouched', async () => {
+  it('quota on a shared account: 150 across both campaigns pass, the 151st waits; R is untouched', async () => {
     const s = account();
     const r = account();
-    for (const campaign of ['q1-campaign', 'q3-campaign', 'q1-campaign'] as const)
-      expect(await quota(s, campaign)).toEqual({ ok: true });
+    for (let i = 0; i < UNFRIENDED_LIMIT.perHour; i++)
+      expect(await quota(s, i % 2 ? 'q3-campaign' : 'q1-campaign')).toEqual({ ok: true });
     const [, oldest] = await redis.zrange(campaignKeyOf(s), '0', '0', 'WITHSCORES');
     await expectWait(await quota(s, 'q3-campaign'), Number(oldest), HOUR);
     expect(await redis.zcard(campaignKeyOf(s))).toBe(UNFRIENDED_LIMIT.perHour);

@@ -25,6 +25,31 @@ describe('validateCampaignTemplate', () => {
     expect(code('Chào } x')).toBe('TEMPLATE_VARIABLE_INVALID');
     expect(code('Gọi 0912 345 678')).toBe('TEMPLATE_CONTAINS_PHONE');
   });
+  // Digits of separate offers, hours and addresses must not add up to one phone number.
+  it('allows a promotion with many ordinary numbers', () => {
+    const promo = [
+      'Doctor.P đã mở cửa trở lại, mời khách iu đặt lịch 💕',
+      'Ưu đãi: ',
+      '- 20% dịch vụ triệt lông buổi lẻ ',
+      '- 10% dịch vụ triệt lông liệu trình',
+      '- 20% dịch vụ chăm sóc da cơ bản, peel',
+      '- 15% các dịch vụ còn lại',
+      'Giờ hoạt động: 17:30-21:00 và linh động theo lịch đăng hàng tuần',
+      'Địa chỉ: Đường Hải Âu 8B, căn 10',
+      'Mã căn: HA10-SP.8B-10',
+      'Link gg map: https://maps.app.goo.gl/N8gWhhC9JwUmPARX6?g_st=ic',
+    ].join('\n');
+    expect(code(promo)).toBe('ok');
+  });
+  it.each([
+    'Ưu đãi 20%\nHotline: 0901 234 567',
+    'Gọi 090a123b4567',
+    '090\u3164\u3164123\u3164\u31644567',
+    '0901\n234\n567',
+    'LH +1234 5678 nhé',
+  ])('still rejects a phone in %j', (text) => {
+    expect(code(text)).toBe('TEMPLATE_CONTAINS_PHONE');
+  });
   it('rendered too long', () => {
     // 66 tokens fit in 1000 chars; 13 * 320 > 4000, 12 * 320 = 3840
     expect(code('{link_dat_lich}'.repeat(66))).toBe('TEMPLATE_RENDERED_TOO_LONG');

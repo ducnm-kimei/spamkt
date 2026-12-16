@@ -155,7 +155,7 @@ describe('decideRecipient', () => {
   it('unfriended quota', () => {
     const hourly = (n: number) => Array.from({ length: n }, (_, i) => NOW - 30 * 60_000 + i * 1000);
     const u = (recentSendsMs: number[], extra = {}) =>
-      decideRecipient({ ...base, unfriended: { recentSendsMs, ...extra } });
+      decideRecipient({ ...base, unfriended: { recentSendsMs, perHour: 3, perDay: 25, ...extra } });
     expect(u(hourly(2)).action).toBe('send');
     expect(u(hourly(3))).toEqual({
       action: 'defer',
