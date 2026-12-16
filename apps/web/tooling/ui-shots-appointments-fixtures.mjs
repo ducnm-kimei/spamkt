@@ -9,6 +9,7 @@ export const APPOINTMENTS_FIXTURE_PATTERNS = [
 
 /** @param {string} suffix */
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
+export const APPOINTMENT_CONFIRMED_FIXTURE_ID = id('a504');
 const branchId = id('a599');
 const serviceIds = [id('a551'), id('a552')];
 export const FIXTURE_PERFORMERS = {
@@ -103,6 +104,10 @@ const extraAppointments = [
 
 const allAppointments = [...dayAppointments, ...extraAppointments];
 const pendingAppointment = dayAppointments[0];
+const confirmedAppointment = dayAppointments.find(
+  (item) => item.id === APPOINTMENT_CONFIRMED_FIXTURE_ID,
+);
+if (!confirmedAppointment) throw new Error('UI_SHOTS_CONFIRMED_APPOINTMENT_NOT_FOUND');
 const history = [
   {
     actorKind: 'system',
@@ -190,6 +195,40 @@ const resources = [
   },
 ];
 
+/** @param {string} date */
+function availability(date) {
+  const performers = Object.values(FIXTURE_PERFORMERS).map(({ id: userId, name }) => ({
+    userId,
+    name,
+  }));
+  /** @type {Array<[string, boolean]>} */
+  const times = [
+    ['09:00', true],
+    ['09:15', false],
+    ['10:00', true],
+    ['10:15', true],
+  ];
+  const slots = times.map(([time, free]) => {
+    const startsAt = `${date}T${time}:00+07:00`;
+    const endsAt = new Date(Date.parse(startsAt) + 60 * 60_000).toISOString();
+    return {
+      startsAt,
+      endsAt,
+      free,
+      performers: performers.map((performer) => ({ ...performer, free })),
+    };
+  });
+  return {
+    slots,
+    reason: null,
+    performers,
+    overlapOverrideAllowed: true,
+    startMode: 'exact',
+    exactStartAllowed: true,
+    slotStepMinutes: 15,
+  };
+}
+
 /** @param {string} path @param {string} method */
 export function appointmentsFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
@@ -234,6 +273,22 @@ export function appointmentsFixture(path, method) {
         history,
       },
     };
+  }
+  if (url.pathname === `/api/appointments/${APPOINTMENT_CONFIRMED_FIXTURE_ID}`) {
+    return {
+      status: 200,
+      body: {
+        ...confirmedAppointment,
+        allowedActions: ['edit', 'cancel'],
+        history,
+        reminders: [],
+      },
+    };
+  }
+  if (url.pathname === '/api/appointments/availability') {
+    const date = url.searchParams.get('date');
+    if (date) return { status: 200, body: availability(date) };
+    return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
   }
   return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
 }

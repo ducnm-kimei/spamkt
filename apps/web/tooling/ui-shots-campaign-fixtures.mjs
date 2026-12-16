@@ -9,6 +9,7 @@ export const CAMPAIGN_FIXTURE_PATTERNS = [
   '**/api/tenant/campaign',
   '**/api/channel-accounts/health**',
   '**/api/customer-tags',
+  '**/api/customers/lookup',
 ];
 
 const CREATED_AT = '2026-11-02T01:00:00.000Z';
@@ -114,9 +115,20 @@ const segments = [
     branchId: null,
     filter: { tagIdsAny: [id('c502')], sale: { kind: 'has_sale' } },
   },
+  {
+    id: id('c203'),
+    name: 'Khách mẫu chọn tay',
+    branchId: id('d101'),
+    filterVersion: 2,
+    filter: {
+      stages: ['dormant'],
+      includeCustomerIds: [id('c701'), id('c702')],
+      excludeCustomerIds: [id('c703')],
+    },
+  },
 ].map((item) => ({
-  ...item,
   filterVersion: 1,
+  ...item,
   status: 'active',
   version: 1,
   createdAt: CREATED_AT,
@@ -234,6 +246,9 @@ function campaignReport(item) {
 
 const preview = {
   total: 128,
+  includedAdded: 2,
+  excludedRemoved: 2,
+  remaining: 128,
   afterExclusions: 103,
   exclusions: [
     { reason: 'opted_out', count: 6 },
@@ -278,6 +293,24 @@ export function campaignFixture(path, method) {
   const pathname = url.pathname;
   if (pathname === '/api/segments/preview' && method === 'POST') {
     return { status: 200, body: preview };
+  }
+  if (pathname === '/api/customers/lookup' && method === 'POST') {
+    /** @type {Array<[string, string, string]>} */
+    const rows = [
+      ['c701', 'A', '09xx xxx 001'],
+      ['c702', 'B', '09xx xxx 002'],
+      ['c703', 'C', '09xx xxx 003'],
+    ];
+    return {
+      status: 200,
+      body: {
+        items: rows.map(([suffix, letter, phone]) => ({
+          id: id(suffix),
+          name: `Khách mẫu ${letter}`,
+          phone,
+        })),
+      },
+    };
   }
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   const notFound = { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };

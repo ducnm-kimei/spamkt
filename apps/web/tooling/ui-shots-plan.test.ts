@@ -10,6 +10,7 @@ import {
   INBOX_FIXTURE_CONVERSATION_ID,
 } from './ui-shots-fixtures.mjs';
 import {
+  APPOINTMENT_CONFIRMED_FIXTURE_ID,
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
@@ -272,8 +273,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a).
-    expect(shots).toHaveLength(560);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots.
+    expect(shots).toHaveLength(576);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -683,6 +684,7 @@ describe('ui-shots planner', () => {
           'lich-hen-cho-duyet',
           'lich-hen-chi-tiet',
           'lich-hen-form',
+          'lich-hen-form-gio-chinh-xac',
           'lich-hen-xuat-vat-tu',
           'lich-cua-toi-xuat-vat-tu',
           'lich-lam-viec-ngay',
@@ -699,7 +701,10 @@ describe('ui-shots planner', () => {
           'campaign-drip',
           'campaign-bao-cao',
           'campaign-segment',
+          'campaign-segment-chon-tay',
           'cai-dat-campaign',
+          'cai-dat-dat-lich-ky-nang',
+          'cai-dat-dat-lich-nang-cao',
           'khach-nhap',
           'khach-xuat',
           'ho-so-campaign',
@@ -757,7 +762,35 @@ describe('ui-shots planner', () => {
       });
       expect(new URL(productPath, 'http://product.test').pathname).toBe('/lich-hen');
     }
-    expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(6);
+    expect(routes.filter((route) => route.id.startsWith('lich-hen-'))).toHaveLength(7);
+  });
+
+  it.each([
+    [
+      'lich-hen-form-gio-chinh-xac',
+      `/lich-hen?tab=ngay&date=${APPOINTMENTS_FIXTURE_DATE}&id=${APPOINTMENT_CONFIRMED_FIXTURE_ID}`,
+      'appointments',
+      [{ side: 'product', role: 'button', name: '^Sửa lịch' }],
+    ],
+    ['cai-dat-dat-lich-ky-nang', '/cai-dat/dat-lich#booking-setup-skills', 'settings', []],
+    [
+      'cai-dat-dat-lich-nang-cao',
+      '/cai-dat/dat-lich',
+      'settings',
+      [{ side: 'product', selector: 'summary:has-text("Nâng cao: tin nhắn tự động")' }],
+    ],
+  ] as const)('registers the S18-12b product-only route %s', (id, productPath, fixture, steps) => {
+    expect(routes.find((route) => route.id === id)).toMatchObject({
+      productPath,
+      demoHash: null,
+      auth: 'tenant',
+      fixture,
+      steps,
+      note: 'không có trong demo; dữ liệu giả',
+    });
+    const shots = planShots(parseArgs(['--routes', id], credentials));
+    expect(shots).toHaveLength(4);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
   });
 
   it('plans the appointment materials detail product-only with its read-only fixture', () => {
@@ -866,6 +899,13 @@ describe('ui-shots planner', () => {
     [
       'campaign-segment',
       '/campaign/segment?sua=0199f000-0000-7000-8000-00000000c201',
+      null,
+      [{ side: 'product', role: 'button', name: '^Xem số khách' }],
+      'không có trong demo; dữ liệu giả',
+    ],
+    [
+      'campaign-segment-chon-tay',
+      '/campaign/segment?sua=0199f000-0000-7000-8000-00000000c203',
       null,
       [{ side: 'product', role: 'button', name: '^Xem số khách' }],
       'không có trong demo; dữ liệu giả',

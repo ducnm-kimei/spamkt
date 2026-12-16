@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import {
   campaignReportSchema,
   campaignSettingsSchema,
+  customerLookupSchema,
   parseSegmentFilter,
   SEGMENT_PREVIEW_REASONS,
   type CampaignDto,
@@ -55,7 +56,7 @@ function read<T>(path: string, method = 'GET'): T {
 }
 
 describe('ui-shots campaign fixture', () => {
-  it('exports stable ids and exactly the five interception patterns in order', () => {
+  it('exports stable ids and exactly the six interception patterns in order', () => {
     expect(CAMPAIGN_FIXTURE_ID).toBe(id('c101'));
     expect(SEGMENT_FIXTURE_ID).toBe(id('c201'));
     expect(CAMPAIGN_FIXTURE_PATTERNS).toEqual([
@@ -64,6 +65,7 @@ describe('ui-shots campaign fixture', () => {
       '**/api/tenant/campaign',
       '**/api/channel-accounts/health**',
       '**/api/customer-tags',
+      '**/api/customers/lookup',
     ]);
   });
 
@@ -337,7 +339,7 @@ describe('ui-shots campaign fixture', () => {
 
   it('returns active segments with valid filters and matching sample tags', () => {
     const { items } = read<{ items: SegmentDto[] }>(segmentsPath);
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
     expect(read<{ items: SegmentDto[] }>(`${segmentsPath}?status=active`).items).toEqual(items);
     expect(read<{ items: SegmentDto[] }>(`${segmentsPath}?status=archived`).items).toEqual([]);
     expect(items[0]).toMatchObject({
@@ -355,6 +357,17 @@ describe('ui-shots campaign fixture', () => {
       id: id('c202'),
       branchId: null,
       filter: { tagIdsAny: [id('c502')], sale: { kind: 'has_sale' } },
+    });
+    expect(items[2]).toMatchObject({
+      id: id('c203'),
+      name: 'Khách mẫu chọn tay',
+      branchId: id('d101'),
+      filterVersion: 2,
+      filter: {
+        stages: ['dormant'],
+        includeCustomerIds: [id('c701'), id('c702')],
+        excludeCustomerIds: [id('c703')],
+      },
     });
     const tags = read<{ items: { id: string; name: string; color: string }[] }>(
       '/api/customer-tags',
@@ -389,9 +402,13 @@ describe('ui-shots campaign fixture', () => {
           'updatedAt',
         ].sort(),
       );
-      expect(item).toMatchObject({ status: 'active', filterVersion: 1, version: 1 });
+      expect(item).toMatchObject({
+        status: 'active',
+        filterVersion: item.id === id('c203') ? 2 : 1,
+        version: 1,
+      });
       expect(item.name).toContain('mẫu');
-      expect(parseSegmentFilter(1, item.filter).ok).toBe(true);
+      expect(parseSegmentFilter(item.filterVersion, item.filter).ok).toBe(true);
       expect(read<SegmentDto>(`${segmentsPath}/${item.id}`)).toEqual(item);
       for (const tagId of [
         ...((item.filter.tagIdsAny ?? []) as string[]),
@@ -405,6 +422,9 @@ describe('ui-shots campaign fixture', () => {
     const preview = read<SegmentPreviewDto>(`${segmentsPath}/preview`, 'POST');
     expect(preview).toEqual({
       total: 128,
+      includedAdded: 2,
+      excludedRemoved: 2,
+      remaining: 128,
       afterExclusions: 103,
       exclusions: [
         { reason: 'opted_out', count: 6 },
@@ -423,6 +443,26 @@ describe('ui-shots campaign fixture', () => {
       preview.total - preview.afterExclusions,
     );
     for (const item of preview.exclusions) expect(SEGMENT_PREVIEW_REASONS).toContain(item.reason);
+  });
+
+  it('reconciles the preview customer id overrides into the remaining count', () => {
+    const preview = read<SegmentPreviewDto>(`${segmentsPath}/preview`, 'POST');
+    expect(preview.total + preview.includedAdded - preview.excludedRemoved).toBe(preview.remaining);
+  });
+
+  it('returns schema-valid masked lookup items for the selected segment customers', () => {
+    const body = read<{ items: Array<{ id: string; name: string; phone: string | null }> }>(
+      '/api/customers/lookup',
+      'POST',
+    );
+    expect(customerLookupSchema.parse(body)).toEqual(body);
+    expect(body.items).toEqual([
+      { id: id('c701'), name: 'Khách mẫu A', phone: '09xx xxx 001' },
+      { id: id('c702'), name: 'Khách mẫu B', phone: '09xx xxx 002' },
+      { id: id('c703'), name: 'Khách mẫu C', phone: '09xx xxx 003' },
+    ]);
+    for (const item of body.items)
+      expect(customerLookupSchema.safeParse({ items: [item] }).success).toBe(true);
   });
 
   it('returns valid settings and the stricter unfriended limits', () => {

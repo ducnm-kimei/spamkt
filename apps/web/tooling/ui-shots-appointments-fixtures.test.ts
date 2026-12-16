@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
+  APPOINTMENT_CONFIRMED_FIXTURE_ID,
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_PATTERNS,
   APPOINTMENTS_FIXTURE_DATE,
@@ -148,6 +149,67 @@ describe('ui-shots appointments fixture', () => {
     expect(response('/api/appointments/unknown').body).toEqual({ code: 'UI_SHOTS_NOT_FOUND' });
   });
 
+  it('returns the confirmed appointment detail with edit and cancel actions', () => {
+    const detail = response(`/api/appointments/${APPOINTMENT_CONFIRMED_FIXTURE_ID}`).body as {
+      status: string;
+      allowedActions: string[];
+      history: Array<Record<string, unknown>>;
+      reminders: unknown[];
+    };
+    expect(detail).toMatchObject({
+      status: 'confirmed',
+      allowedActions: ['edit', 'cancel'],
+      reminders: [],
+    });
+    expect(detail.allowedActions).toContain('edit');
+    expect(detail.history).toHaveLength(2);
+  });
+
+  it('returns exact-start availability slots for a requested date', () => {
+    const result = response(`/api/appointments/availability?date=${APPOINTMENTS_FIXTURE_DATE}`);
+    expect(result.status).toBe(200);
+    const body = result.body as {
+      slots: Array<{
+        startsAt: string;
+        endsAt: string;
+        free: boolean;
+        performers: Array<{ userId: string; name: string; free: boolean }>;
+      }>;
+      reason: string | null;
+      performers: Array<{ userId: string; name: string }>;
+      overlapOverrideAllowed: boolean;
+      startMode: string;
+      exactStartAllowed: boolean;
+      slotStepMinutes: number;
+    };
+    expect(body).toMatchObject({
+      reason: null,
+      overlapOverrideAllowed: true,
+      startMode: 'exact',
+      exactStartAllowed: true,
+      slotStepMinutes: 15,
+    });
+    expect(body.performers).toHaveLength(2);
+    expect(body.slots).toHaveLength(4);
+    expect(body.slots.filter((slot) => !slot.free)).toHaveLength(1);
+    expect(body.slots.map((slot) => slot.startsAt)).toEqual([
+      `${APPOINTMENTS_FIXTURE_DATE}T09:00:00+07:00`,
+      `${APPOINTMENTS_FIXTURE_DATE}T09:15:00+07:00`,
+      `${APPOINTMENTS_FIXTURE_DATE}T10:00:00+07:00`,
+      `${APPOINTMENTS_FIXTURE_DATE}T10:15:00+07:00`,
+    ]);
+    expect(body.slots.map((slot) => slot.free)).toEqual([true, false, true, true]);
+    for (const slot of body.slots) {
+      expect(slot.startsAt.startsWith(APPOINTMENTS_FIXTURE_DATE)).toBe(true);
+      expect(Date.parse(slot.endsAt) - Date.parse(slot.startsAt)).toBe(60 * 60_000);
+      expect(slot.performers).toHaveLength(2);
+      expect(slot.performers.every((performer) => performer.free === slot.free)).toBe(true);
+      for (const performer of slot.performers) {
+        expect(body.performers).toContainEqual({ userId: performer.userId, name: performer.name });
+      }
+    }
+  });
+
   it.each([
     ['/api/branches/any-branch/services', 'services'],
     ['/api/branches/another-branch/resources', 'resources'],
@@ -170,6 +232,7 @@ describe('ui-shots appointments fixture', () => {
     ['/api/appointments', 'POST'],
     [`/api/appointments/${APPOINTMENT_FIXTURE_ID}`, 'PATCH'],
     [`/api/appointments/${APPOINTMENT_FIXTURE_ID}/confirm`, 'POST'],
+    ['/api/appointments/availability', 'POST'],
   ])('rejects writes with a fixed read-only response: %s %s', (path, method) => {
     expect(response(path, method)).toEqual({
       status: 409,
@@ -194,6 +257,8 @@ describe('ui-shots appointments fixture', () => {
       range('2026-11-02T17:00:00.000Z', '2026-11-04T17:00:00.000Z'),
       '/api/appointments?tab=pending',
       `/api/appointments/${APPOINTMENT_FIXTURE_ID}`,
+      `/api/appointments/${APPOINTMENT_CONFIRMED_FIXTURE_ID}`,
+      `/api/appointments/availability?date=${APPOINTMENTS_FIXTURE_DATE}`,
       '/api/branches/b/services',
       '/api/branches/b/resources',
     ];
@@ -211,6 +276,8 @@ describe('ui-shots appointments fixture', () => {
       range('2026-11-02T17:00:00.000Z', '2026-11-04T17:00:00.000Z'),
       '/api/appointments?tab=pending',
       `/api/appointments/${APPOINTMENT_FIXTURE_ID}`,
+      `/api/appointments/${APPOINTMENT_CONFIRMED_FIXTURE_ID}`,
+      `/api/appointments/availability?date=${APPOINTMENTS_FIXTURE_DATE}`,
       '/api/branches/b/services',
       '/api/branches/b/resources',
     ];
