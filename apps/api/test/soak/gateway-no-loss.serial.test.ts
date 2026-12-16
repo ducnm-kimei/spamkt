@@ -410,8 +410,9 @@ it(
       await vi.waitFor(
         async () => {
           expect(await rows(), 'rows').toEqual({ n: N, ids: N });
-          expect(await pending(), `pending (${await pendingDetail()})`).toBe(0);
           expect(await undelivered(), 'undelivered').toBe(0);
+          const p = await pending();
+          expect(p, p === 0 ? 'pending' : `pending (${await pendingDetail()})`).toBe(0);
         },
         { timeout: STAGE_MS, interval: 200 },
       );
