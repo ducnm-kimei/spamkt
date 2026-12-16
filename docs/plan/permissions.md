@@ -732,7 +732,7 @@ Brief không sửa.
 
 ### 7.14 Đơn dịch vụ và thu chi của khách (thiết kế S19, [T1–T5](decisions/2026-12-16-customer-orders-payments.md), đồng bộ 16/12/2026)
 
-Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). S19-01 đã thêm hai quyền vào §2, §3.7, danh mục và template, grant cho tenant cũ qua migration 0106; route chưa triển khai.
+Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự án chốt 16/12/2026); `erd.md` §20 (quyết định 91–94). S19-01 đã thêm hai quyền vào §2, §3.7, danh mục và template, grant cho tenant cũ qua migration 0106; route đơn/thu chưa triển khai; hai route báo cáo có từ S19-05.
 
 **1. Quyền mới (S19-01, R3).**
 
@@ -750,7 +750,7 @@ Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/côn
 | `GET /api/customers/:id/orders`, `GET /api/customers/:id/payments`, `GET /api/customers/:id/billing` (đơn + thu + công nợ tính từ sổ) | `customer.view` | phủ khách |
 | `POST /api/customers/:id/orders` (body: `branchId`, `items` 1–20 × `{kind, serviceId?, customerPackageId?, unitPriceVnd}`), `POST …/orders/:oid/cancel` | `customer.order` | phủ khách; đơn bất biến sau tạo, hủy cần lý do (409 `ORDER_NOT_EDITABLE`); dòng `package` phải thuộc đúng khách (422 `ORDER_CUSTOMER_MISMATCH`) |
 | `POST /api/customers/:id/payments` (body: `orderId?` null = trả chung, `amountVnd` > 0, `method`, `branchId`), `POST …/payments/:pid/reverse` | `customer.payment` | phủ khách; đảo đúng một lần có lý do (409 `PAYMENT_ALREADY_REVERSED`); thu gắn đơn kiểm cùng khách qua FK tổng hợp |
-| `GET /api/reports/revenue`, `GET /api/reports/customer-debt` | `report.view` | phủ cơ sở như báo cáo lịch hẹn; tổng hợp không tên khách (danh sách khách nợ ở CRM theo `customer.view`) |
+| `GET /api/reports/revenue`, `GET /api/reports/customer-debt` | `report.view` (công nợ thêm `customer.view`) | phủ cơ sở; công nợ = khách `customer.view` ∩ cơ sở `report.view` (chỉ `own` → rỗng); trường tổng không tên khách; danh sách nợ có tên (che số), không SĐT |
 
 **3. Audit.** Outbox cùng transaction, append-only: `customer.order_created|cancelled` (id, số dòng, tổng tính từ sổ), `customer.payment_recorded|payment_reversed` (id, `amountVnd`, `method`, `orderId` nullable; không SĐT/tên). Công nợ/doanh thu **không có cột ghi tay** (T3, T4): nợ = đơn `active` − net thu; doanh thu kỳ = thu − đảo.
 

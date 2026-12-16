@@ -5,6 +5,8 @@ import { Controller, Get, Header, Inject, Req } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
 import {
   API_ERROR_CODES,
+  type CustomerDebtReport,
+  customerDebtReportQuerySchema,
   REVENUE_REPORT_DEFAULT_DAYS,
   REVENUE_REPORT_MAX_DAYS,
   REVENUE_REPORT_MAX_ROWS,
@@ -48,10 +50,34 @@ export class RevenueReportDto implements RevenueReport {
   byStaff!: RevenueReportStaffDto[];
 }
 
+export class CustomerDebtItemDto {
+  @ApiProperty({ format: 'uuid' }) customerId!: string;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Masked name; null when unnamed; never a phone number.',
+  })
+  name!: string | null;
+  @ApiProperty({ type: 'integer', minimum: 1 }) debtVnd!: number;
+}
+
+export class CustomerDebtReportDto implements CustomerDebtReport {
+  @ApiProperty({ type: [CustomerDebtItemDto], maxItems: 50 })
+  items!: CustomerDebtItemDto[];
+  @ApiProperty({ type: String, nullable: true })
+  nextCursor!: string | null;
+  @ApiProperty({ type: 'integer', minimum: 0 })
+  count!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 })
+  totalDebtVnd!: number;
+}
+
 export const BILLING_REPORT_MODELS = {
   RevenueReportBranchDto,
   RevenueReportStaffDto,
   RevenueReportDto,
+  CustomerDebtItemDto,
+  CustomerDebtReportDto,
 };
 
 @ApiTags('reports')
@@ -91,5 +117,49 @@ export class BillingReportController {
     if (!query.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
     const access = scopeAccessOf(req, 'report.view', branchFilter);
     return guarded(this.billing.revenue(actorOf(req), access, query.data));
+  }
+
+  @Get('customer-debt')
+  @RequirePermission('report.view')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'getCustomerDebtReport',
+    summary: 'Customers with a positive current balance, largest debt first.',
+    description:
+      'Current debt: active orders minus net payments, no date range. Needs customer.view within the branches of report.view; report.view own scope answers empty. Names are masked (never a phone number). Pages may shift while the ledger changes.',
+  })
+  @ApiQuery({
+    name: 'cursor',
+    required: false,
+    schema: { type: 'string', minLength: 1, maxLength: 200 },
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    description: 'Page size (default 30).',
+    schema: { type: 'integer', minimum: 1, maximum: 50, default: 30 },
+  })
+  @ApiQuery({
+    name: 'branchIds',
+    required: false,
+    description: 'Comma-separated branch ids (or repeated); only narrows the scope.',
+    schema: { type: 'string' },
+  })
+  @ApiOkResponse({ type: CustomerDebtReportDto })
+  @ApiProblemResponse(
+    400,
+    `Unknown key, malformed cursor or limit (${API_ERROR_CODES.BAD_REQUEST}), or malformed branchIds (${INVALID_BRANCH_FILTER}).`,
+  )
+  @ApiProblemResponse(401, 'Not signed in (AUTH_UNAUTHENTICATED).')
+  @ApiProblemResponse(403, 'Missing report.view or customer.view (PERMISSION_DENIED).')
+  async getCustomerDebtReport(@Req() req: Request): Promise<CustomerDebtReport> {
+    const raw = (req.query ?? {}) as Record<string, unknown>;
+    const branchFilter = parseBranchFilter(raw);
+    const { branchIds: _ignored, ...rest } = raw;
+    void _ignored;
+    const query = customerDebtReportQuerySchema.safeParse(rest);
+    if (!query.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    const access = scopeAccessOf(req, 'report.view', branchFilter);
+    return guarded(this.billing.customerDebt(actorOf(req), access, query.data));
   }
 }

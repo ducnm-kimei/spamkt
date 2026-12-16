@@ -1939,6 +1939,19 @@ export interface components {
       /** @enum {string} */
       status: 'new' | 'open' | 'waiting' | 'done';
     };
+    CustomerDebtItemDto: {
+      /** Format: uuid */
+      customerId: string;
+      debtVnd: number;
+      /** @description Masked name; null when unnamed; never a phone number. */
+      name: string | null;
+    };
+    CustomerDebtReportDto: {
+      count: number;
+      items: components['schemas']['CustomerDebtItemDto'][];
+      nextCursor: string | null;
+      totalDebtVnd: number;
+    };
     CustomerDetailDto: {
       /** @description Phones in the text masked without customer.phone.full. */
       address: string | null;

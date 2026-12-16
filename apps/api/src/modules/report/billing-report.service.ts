@@ -4,6 +4,10 @@
 import { Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
+  type CustomerDebtReport,
+  type CustomerDebtReportQuery,
+  customerDebtReportSchema,
+  debtReportBranchFilter,
   REVENUE_REPORT_DEFAULT_DAYS,
   REVENUE_REPORT_MAX_DAYS,
   REVENUE_REPORT_TIME_ZONE as TZ,
@@ -15,8 +19,16 @@ import {
 import { sql } from 'drizzle-orm';
 import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
-import { revenueByBranchAndStaff } from '../customer/billing/customer-billing-reports.repository.js';
+import { nameOf } from '../chat/content-mask.js';
+import {
+  decodeDebtCursor,
+  debtorsPage,
+  revenueByBranchAndStaff,
+} from '../customer/billing/customer-billing-reports.repository.js';
+import { customerAccessOf } from '../customer/customer-scope.js';
+import { permissionsOf } from '../customer/customer.service.js';
 import type { ScopeAccess } from '../rbac/scope-sql.js';
+import { debtorNames } from './debtor-names.repository.js';
 
 const DAY_MS = 86_400_000;
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
@@ -46,6 +58,36 @@ export class BillingReportService {
         timeZone: TZ,
         totalVnd: result.totalVnd,
         ...summarizeRevenue(result.rows),
+      });
+    });
+  }
+
+  async customerDebt(
+    actor: { tenantId: string; userId: string },
+    access: ScopeAccess,
+    query: CustomerDebtReportQuery,
+  ): Promise<CustomerDebtReport> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const customerAccess = customerAccessOf(
+        await permissionsOf(tx, actor.userId),
+        actor.userId,
+        debtReportBranchFilter(access.scope, access.branchFilter),
+      );
+      const after = query.cursor === undefined ? undefined : decodeDebtCursor(query.cursor);
+      if (query.cursor !== undefined && after === undefined) {
+        throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      }
+      const page = await debtorsPage(tx, customerAccess, { after, limit: query.limit });
+      const names = await debtorNames(
+        tx,
+        page.items.map((item) => item.customerId),
+      );
+      return customerDebtReportSchema.parse({
+        ...page,
+        items: page.items.map((item) => ({
+          ...item,
+          name: nameOf(names.get(item.customerId) ?? null, false),
+        })),
       });
     });
   }
