@@ -113,7 +113,8 @@ export const isCustomerReadRoute = (r: RouteLike): boolean =>
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   (verbOf(r) === 'GET' || CUSTOMER_READ_POSTS.has(r.route)) &&
   !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
-  !CUSTOMER_EXPORT_ROUTES.has(r.route);
+  !CUSTOMER_EXPORT_ROUTES.has(r.route) &&
+  !CUSTOMER_PORTAL_ROUTES.has(r.route);
 
 /** Mounted customer read routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerSpecs = (
@@ -167,14 +168,23 @@ export const CUSTOMER_EXPORT_ROUTES: ReadonlySet<string> = new Set([
   'GET /customers/exports/:id/download',
 ]);
 
+/** S11-06a: the staff portal routes are checked by the generic permission matrix and
+ * test/portal/portal-staff-http.test.ts, not customer-profile matrix cells. */
+export const CUSTOMER_PORTAL_ROUTES: ReadonlySet<string> = new Set([
+  'GET /customers/:id/portal',
+  'POST /customers/:id/portal/code',
+  'POST /customers/:id/portal/revoke',
+]);
+
 /** A mounted customer route (read or write): permission customer.* or a path under /customer*,
- * the settings, import and export routes aside. */
+ * the settings, import, export and portal routes aside. */
 export const isCustomerRoute = (r: RouteLike): boolean =>
   (r.permission?.startsWith('customer.') === true ||
     (r.route.split(' ')[1] ?? '').startsWith('/customer')) &&
   !CUSTOMER_SETTINGS_ROUTES.has(r.route) &&
   !CUSTOMER_IMPORT_ROUTES.has(r.route) &&
-  !CUSTOMER_EXPORT_ROUTES.has(r.route);
+  !CUSTOMER_EXPORT_ROUTES.has(r.route) &&
+  !CUSTOMER_PORTAL_ROUTES.has(r.route);
 
 /** Mounted customer routes without an entry in `specs` (a new route turns the matrix red). */
 export const missingCustomerRoutes = (

@@ -126,6 +126,7 @@ describe('audit action catalogue', () => {
       'inventory.warehouse_changed',
       'message.recalled_viewed',
       'notification_settings.changed',
+      'portal.code_issued', // S11-06a
       'portal.login', // S11-03a
       'portal.login_failed',
       'portal.logout',
@@ -306,6 +307,32 @@ describe('sanitizeAuditEntry', () => {
         rejection({ ...entry, after: { reason, count: 1 } });
       rejection({ ...entry, after: { count: 1 } });
       rejection({ ...entry, after: { reason: 'logout', count: 1 } });
+    });
+    it('records portal.code_issued by a staff user with purpose, counter source and customer id', () => {
+      const customerId = uuidv7();
+      const after = { purpose: 'register', source: 'counter', customerId };
+      const entry = {
+        action: 'portal.code_issued',
+        actor: user(),
+        objectId: uuidv7(),
+        after,
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'customer_proof',
+        actor: entry.actor,
+        after,
+      });
+      expect(sanitizeAuditEntry({ ...entry, after: { ...after, purpose: 'reset' } }).action).toBe(
+        'portal.code_issued',
+      );
+      rejection({ ...entry, actor: customer() });
+      rejection({ ...entry, actor: { kind: 'anonymous' } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+      rejection({ ...entry, after: { ...after, extra: true } });
+      rejection({ ...entry, after: { ...after, source: 'remote' } });
+      rejection({ ...entry, after: { ...after, phone: SENTINELS.phone } });
+      rejection({ ...entry, after: { purpose: 'register', source: 'counter' } });
+      rejection({ ...entry, objectId: undefined });
     });
     it.each([
       ['user', 'staff'],
@@ -973,7 +1000,9 @@ describe('sanitizeAuditEntry', () => {
           ? { kind: 'system' as const }
           : action === 'user.password_set'
             ? { kind: 'anonymous' }
-            : action.startsWith('portal.') && action !== 'portal.settings_changed'
+            : action.startsWith('portal.') &&
+                action !== 'portal.settings_changed' &&
+                action !== 'portal.code_issued'
               ? { kind: 'customer' as const, id: uuidv7() }
               : user();
       // A revocation always names its reason (which fixes the actor kind).
@@ -998,22 +1027,30 @@ describe('sanitizeAuditEntry', () => {
                     }
                   : action === 'portal.sessions_revoked'
                     ? { after: { reason: 'password_reset', count: 1 } }
-                    : action.startsWith('user_role.')
-                      ? { after: { branchId: null } } // the location key is required
-                      : action === 'customer.identity_changed'
-                        ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
-                        : action === 'inventory.auto_deducted'
-                          ? {
-                              after: {
-                                appointmentId: uuidv7(),
-                                documentId: null,
-                                reasonCode: null,
-                                lineCount: 0,
-                                deductedCount: 0,
-                                pendingCount: 0,
-                              },
-                            }
-                          : {};
+                    : action === 'portal.code_issued'
+                      ? {
+                          after: {
+                            purpose: 'register',
+                            source: 'counter',
+                            customerId: uuidv7(),
+                          },
+                        }
+                      : action.startsWith('user_role.')
+                        ? { after: { branchId: null } } // the location key is required
+                        : action === 'customer.identity_changed'
+                          ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
+                          : action === 'inventory.auto_deducted'
+                            ? {
+                                after: {
+                                  appointmentId: uuidv7(),
+                                  documentId: null,
+                                  reasonCode: null,
+                                  lineCount: 0,
+                                  deductedCount: 0,
+                                  pendingCount: 0,
+                                },
+                              }
+                            : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,

@@ -58,6 +58,7 @@ import {
 import {
   CUSTOMER_PERMISSION_OF,
   CUSTOMER_IMPORT_ROUTES,
+  CUSTOMER_PORTAL_ROUTES,
   CUSTOMER_READ_ROUTE_SPECS,
   type CustomerRouteSpec,
   CUSTOMER_SETTINGS_ROUTES,
@@ -1178,6 +1179,23 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
         route: 'POST /customers/imports/:id/confirm',
         permission: 'customer.import',
       }),
+    ).toBe(false);
+  });
+
+  it('the portal staff routes outside the matrix are mounted and declare their permissions (S11-06a)', () => {
+    const portal = tenantRows.filter((r) => CUSTOMER_PORTAL_ROUTES.has(r.route));
+    expect(portal.map((r) => r.route).sort()).toEqual([...CUSTOMER_PORTAL_ROUTES].sort());
+    const permissionOf: Record<string, string> = {
+      'GET /customers/:id/portal': 'customer.view',
+      'POST /customers/:id/portal/code': 'customer.portal_invite',
+      'POST /customers/:id/portal/revoke': 'customer.portal_invite',
+    };
+    for (const r of portal) {
+      expect(r.permission).toBe(permissionOf[r.route]);
+      expect(r.access).toBe('permission');
+    }
+    expect(
+      isCustomerRoute({ route: 'GET /customers/:id/portal', permission: 'customer.view' }),
     ).toBe(false);
   });
 
