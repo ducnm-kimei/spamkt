@@ -38,7 +38,7 @@ SYNTAX_TEST = "import { it } from 'vitest';\nit('clamps above the upper bound', 
 IMPORT_TEST = ("import { expect, it } from 'vitest';\nimport { nothing } from './does-not-exist-%(m)s';\n\n"
                "it('clamps above the upper bound', () => {\n  expect(nothing).toBe(1);\n});\n")
 SKIP_TEST = ("import { expect, it } from 'vitest';\nimport { clamp } from './%(m)s';\n\n"
-             "it.skip('clamps above the upper bound', () => {\n  expect(clamp(15, 0, 10)).toBe(10);\n});\n")
+             "it('clamps above the upper bound', { skip: true }, () => {\n  expect(clamp(15, 0, 10)).toBe(10);\n});\n")
 
 
 def git(root, *args):
