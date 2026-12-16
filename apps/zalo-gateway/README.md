@@ -221,3 +221,9 @@ Chạy chế độ DB ở dev (nghiệm thu S2-20): `make up`, `make migrate`, l
 - Không đặt `CRYPTO_MASTER_KEY*`: service `zalo-gateway` không nhận các biến crypto (`*crypto-env` chỉ cấp cho `api`, `worker`, `seed`, `platform-admin`), nên gateway dùng khóa dev dựng sẵn `DEV_MASTER_KEY` (`packages/shared/src/crypto/master-key.ts`). api nhận các biến này: đặt khóa riêng thì khóa của tenant được bọc bằng khóa khác và gateway không giải được phiên.
 
 Cấu hình production ở `deploy/server/README.md`.
+
+## Mã xác minh cổng khách (S11-04)
+
+- Mẫu câu cố định của tin mã xác minh nằm ở `packages/shared/src/portal-code-message.ts` (`renderPortalCodeMessage`); mọi chỗ gửi mã phải dùng đúng mẫu này.
+- Gateway che 6 chữ số của mọi sự kiện có câu mẫu trong `Ingress.snapshot()`, **trước** khi ghi raw (echo của tin vừa gửi, trích dẫn, lịch sử, dead letter), bất kể echo tới trước hay sau kết quả gửi.
+- Mã không bao giờ vào Redis, log hay DB dạng rõ; lệnh gửi mã chỉ mang phong bì đã mã hóa (`zaloVerifyRequestSchema`).
