@@ -1,6 +1,6 @@
 # KH — App khách hàng (PWA `/khach/`)
 
-Brief: §1, §4–8, §10, §13 · **Nguồn chuẩn: [U1–U16](../decisions/2026-12-07-customer-app-unified.md)** (thay D1–D12 và brief §1 riêng phần PWA) > [ADR 0002](../adr/0002-customer-app.md) · Sprint: S10–S14 · Mẫu: [`docs/design/customer-app/`](../../design/customer-app/README.md) (trừ tab Tin nhắn) · ERD: `erd.md` §18 · Quyền: `permissions.md` §7.12 · Wireframe: [`customer-app.md`](../wireframes/customer-app.md), [`customer-app-staff.md`](../wireframes/customer-app-staff.md) · Trạng thái: thiết kế · Cập nhật: 2026-12-07
+Brief: §1, §4–8, §10, §13 · **Nguồn chuẩn: [U1–U16](../decisions/2026-12-07-customer-app-unified.md)** (thay D1–D12 và brief §1 riêng phần PWA) > [ADR 0002](../adr/0002-customer-app.md) > [G1–G5](../decisions/2026-12-16-multi-service-packages.md) (gói nhiều dịch vụ/catalog, 16/12/2026) · Sprint: S10–S14 · Mẫu: [`docs/design/customer-app/`](../../design/customer-app/README.md) (trừ tab Tin nhắn) · ERD: `erd.md` §18 · Quyền: `permissions.md` §7.12 · Wireframe: [`customer-app.md`](../wireframes/customer-app.md), [`customer-app-staff.md`](../wireframes/customer-app-staff.md) · Trạng thái: thiết kế · Cập nhật: 2026-12-16
 
 Quy ước chung:
 - App ở `https://<spa>.spa-co.shop/khach/` (dev `http://<tenant>.spa.localhost/khach/`). **Tenant chỉ theo Host đã kiểm**; mọi tham số spa/tenant từ client bị bỏ qua (U1).
@@ -131,27 +131,28 @@ Quy ước chung:
 
 ## US-KH-09: Nhân viên quản lý gói liệu trình trong hồ sơ khách
 
-**Là** Sale/Quản lý có quyền, **tôi muốn** tạo gói liệu trình cho khách (dịch vụ, số buổi, hạn dùng, giá tham khảo), **để** theo dõi số buổi còn lại mà không cần hệ thống thu tiền (U11, grant chi tiết Q-82 chưa xác nhận).
+**Là** Sale/Quản lý có quyền, **tôi muốn** tạo gói liệu trình nhiều dịch vụ cho khách (chọn từ catalog hoặc nhập tay, số buổi từng dịch vụ, hạn dùng, giá tham khảo), **để** theo dõi số buổi còn lại mà không cần hệ thống thu tiền (U11; G1, G3, G5).
 
 **Tiêu chí nghiệm thu**
-- [ ] Tạo: dịch vụ đang hoạt động, số buổi 1–100, hạn dùng (tùy chọn, ≥ hôm nay giờ VN), cơ sở (một cơ sở hoặc mọi cơ sở), giá tham khảo (tùy chọn, chỉ hiển thị), ghi chú nội bộ (≤ 500, không hiện cho khách). Cần `customer.package` phủ khách.
-- [ ] Sửa hạn dùng, giá tham khảo, ghi chú (dùng `version`); không sửa dịch vụ/số buổi khi đã có lượt dùng (409 `PACKAGE_IN_USE`); hủy gói có lý do (trạng thái `cancelled`, giữ lịch sử).
-- [ ] Chỉnh tay: "Trừ 1 buổi" (lý do bắt buộc) và "Hoàn 1 buổi" (đảo đúng một lượt, lý do bắt buộc); không hoàn quá số đã dùng; ghi lượt append-only, không sửa/xóa lượt.
+- [ ] Tạo: tiêu đề (chép từ catalog hoặc nhập tay), **1–5 dịch vụ đang hoạt động** (G5), mỗi dòng số buổi 1–100, hạn dùng (tùy chọn, ≥ hôm nay giờ VN), cơ sở (một cơ sở hoặc mọi cơ sở), giá tham khảo (tùy chọn, chỉ hiển thị), ghi chú nội bộ (≤ 500, không hiện cho khách). Chọn gói từ catalog (US-KH-21) → snapshot các dòng, được chỉnh số buổi trước khi lưu (custom 4+6, G1); gói nhập tay nhập dòng trực tiếp. Cần `customer.package` phủ khách.
+- [ ] Sửa hạn dùng, giá tham khảo, ghi chú, tiêu đề (dùng `version`); dịch vụ/số buổi từng dòng **không đổi khi đã có lượt dùng** (409 `PACKAGE_IN_USE`); hủy gói có lý do (trạng thái `cancelled`, giữ lịch sử).
+- [ ] Chỉnh tay: "Trừ 1 buổi" (chọn dòng dịch vụ, lý do bắt buộc) và "Hoàn 1 buổi" (đảo đúng một lượt của đúng dòng, lý do bắt buộc); không hoàn quá số đã dùng của dòng; ghi lượt append-only, không sửa/xóa lượt.
 - [ ] Không có trường số tiền đã trả, công nợ, thanh toán.
-- [ ] Hồ sơ khách: tab/mục "Liệu trình" (đang dùng, đã xong, hết hạn, đã hủy), tiến độ x/y, lịch sử lượt (lịch hẹn, ngày, tự động/tay, người). Xem cần `customer.view` phủ khách.
+- [ ] Hồ sơ khách: tab/mục "Liệu trình" (đang dùng, đã xong, hết hạn, đã hủy), tiến độ **từng dòng dịch vụ x/y + tổng gói**, lịch sử lượt (lịch hẹn, ngày, tự động/tay, dòng dịch vụ, người). Xem cần `customer.view` phủ khách.
 - [ ] Ngoài phạm vi → 404; thiếu quyền → 403; tenant khác → 404. Audit `customer.package_created|updated|cancelled|adjusted`.
 
 **Ưu tiên:** Must · **Ước lượng:** M
 
 ## US-KH-10: Tự trừ buổi khi lịch hoàn thành
 
-**Là** Quản lý, **tôi muốn** mỗi lịch hẹn hoàn thành của dịch vụ trong gói tự trừ 1 buổi, **để** không phải trừ tay (U11).
+**Là** Quản lý, **tôi muốn** mỗi lịch hẹn hoàn thành tự trừ 1 buổi của đúng dòng dịch vụ trong gói, **để** không phải trừ tay (U11; G1, G4).
 
 **Tiêu chí nghiệm thu**
-- [ ] Given khách có gói `active` còn buổi, còn hạn, cùng dịch vụ (và cùng cơ sở nếu gói gắn cơ sở) When lịch chuyển Hoàn thành Then một lượt tự trừ gắn `appointment_id`; gói hết buổi → `completed`.
-- [ ] Nhiều gói phù hợp → gói hạn gần nhất trước (không hạn sau cùng), rồi gói tạo trước.
+- [ ] Given khách có gói `active` còn buổi, còn hạn, có dòng dịch vụ khớp dịch vụ của lịch (và cùng cơ sở nếu gói gắn cơ sở) When lịch chuyển Hoàn thành Then một lượt tự trừ gắn `appointment_id` và `package_item_id`; gói hết **mọi** dòng → `completed`.
+- [ ] Một lịch hẹn một dịch vụ (G4) trừ đúng 1 dòng; dòng khác dịch vụ không trừ; dòng hết buổi → gói kế tiếp cùng dịch vụ.
+- [ ] Nhiều gói phù hợp → gói hạn gần nhất trước (không hạn sau cùng), rồi gói tạo trước, rồi dòng tạo trước.
 - [ ] Sự kiện `appointment.completed` tới hai lần → một lượt (unique `(tenant_id, appointment_id)`).
-- [ ] Không gói phù hợp → không làm gì, không lỗi. Gói hết hạn → không trừ.
+- [ ] Không gói/dòng nào khớp → không làm gì, không lỗi. Gói hết hạn → không trừ.
 - [ ] Handler ghép vào chỗ ghép `appointment.completed` hiện có (campaign, kho): lỗi gói không làm hỏng campaign/kho và ngược lại; payload sự kiện không đổi; test campaign và kho giữ nguyên kỳ vọng.
 - [ ] Worker tắt lúc phát sự kiện → đối soát 48 giờ theo tenant trừ bù (chỉ lịch hoàn thành sau mốc triển khai, không trừ bù lịch cũ).
 - [ ] Lịch không đổi `version`; chạy trong `withTenant`; tenant khác không bị chạm.
@@ -163,7 +164,7 @@ Quy ước chung:
 **Là** Sale có quyền, **tôi muốn** thấy khách sắp hết buổi hoặc sắp hết hạn gói, **để** tư vấn gia hạn (U11).
 
 **Tiêu chí nghiệm thu**
-- [ ] Given gói `active` còn ≤ 1 buổi Then hiện "Sắp hết" trong hồ sơ/danh sách/app (A5); còn 2 buổi thì không, kể cả sắp tới hạn ngày.
+- [ ] Given gói `active` còn ≤ 1 buổi **tổng các dòng** (G2) Then hiện "Sắp hết" trong hồ sơ/danh sách/app (A5); còn 2 buổi thì không, kể cả sắp tới hạn ngày hay một dòng riêng đã hết.
 - [ ] Không tự gửi tin Zalo hay push quảng cáo (U13).
 - [ ] Hết hạn còn buổi → trạng thái hiển thị "Hết hạn" (tính theo ngày giờ VN), không trừ tiếp.
 
@@ -171,10 +172,10 @@ Quy ước chung:
 
 ## US-KH-12: Khách xem liệu trình và tiến độ
 
-**Là** khách, **tôi muốn** xem các gói liệu trình, số buổi đã làm/còn lại, buổi tiếp theo, **để** theo dõi quá trình điều trị.
+**Là** khách, **tôi muốn** xem các gói liệu trình, số buổi đã làm/còn lại theo từng dịch vụ, buổi tiếp theo, **để** theo dõi quá trình điều trị (G1).
 
 **Tiêu chí nghiệm thu**
-- [ ] Tab Liệu trình: thẻ tổng (gói đang có, buổi đã làm, buổi còn lại); thẻ từng gói (dịch vụ, nhóm, nhãn Đang dùng/Xong/Hết hạn/Sắp hết, tiến độ, buổi tới).
+- [ ] Tab Liệu trình: thẻ tổng (gói đang có, buổi đã làm, buổi còn lại); thẻ từng gói (tiêu đề, nhãn Đang dùng/Xong/Hết hạn/Sắp hết theo **tổng gói** (G2), hạn dùng, buổi tới) kèm **tiến độ từng dòng dịch vụ x/y**.
 - [ ] Chi tiết gói: dòng thời gian buổi đã làm (ngày, tên dịch vụ của lịch), buổi sắp tới (lịch đã đặt cùng dịch vụ, giờ, cơ sở, lời nhắc chung của spa), buổi chưa làm "Buổi N".
 - [ ] Gói đã hủy không hiện; giá tham khảo và ghi chú nội bộ của gói không hiện ở tab này.
 - [ ] Phần không phải dữ liệu da (tiến độ, ngày) hiện **không cần** đồng ý dữ liệu da.
@@ -284,9 +285,22 @@ Quy ước chung:
 
 **Ưu tiên:** Should · **Ước lượng:** S
 
+## US-KH-21: Catalog gói dịch vụ — quản trị, ảnh, import Excel, công bố app khách
+
+**Là** Chủ sở hữu/Quản lý có quyền, **tôi muốn** định nghĩa gói dịch vụ bán sẵn (tên, mô tả, ảnh, giá tham khảo, 1–5 dịch vụ kèm số buổi), **để** nhân viên chọn nhanh khi bán gói cho khách và khách xem gói trên app (G3).
+
+**Tiêu chí nghiệm thu**
+- [ ] Quản trị trong Cài đặt › Đặt lịch › Gói dịch vụ: cần `booking.settings` `all` (Q-40 (1a), như danh mục dịch vụ); tên 1–120 không trùng khi đang dùng, mô tả ≤ 1.000, ảnh (png/jpg/webp, khuôn `portal-assets`), giá tham khảo tùy chọn, 1–5 dòng dịch vụ `active` kèm số buổi 1–100; lưu trữ thay xóa (`archived`), khôi phục được.
+- [ ] Import từ file `.xlsx` (tải mẫu, preview → confirm, ≤ 5 MB, ≤ 5.000 dòng, chống công thức như import khách S7): mỗi dòng file một dịch vụ (tên gói, mô tả, giá, tên dịch vụ, số buổi), gộp theo tên gói; lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active`, số buổi ngoài 1–100; trùng tên gói `active` → cập nhật định nghĩa giữ id; ảnh không trong file, tải tay sau. Audit `booking.package_catalog_imported` chỉ đếm theo kết quả.
+- [ ] Công bố lên app khách trong Cài đặt › App khách hàng: cần `portal.settings`, đúng khuôn công bố dịch vụ (`portal_packages`: `published`, mô tả công khai, thứ tự); khách chỉ thấy gói `active` đã công bố có **mọi** dịch vụ còn `active`; giá theo cờ hiện giá của spa.
+- [ ] App khách (chưa đăng nhập cũng xem được): mục "Gói dịch vụ" trên trang chủ + trang danh sách/chi tiết (ảnh, mô tả, các dịch vụ kèm số buổi, giá tham khảo nếu bật); ảnh URL ký 1 giờ; không có nút mua/thanh toán.
+- [ ] Chọn gói từ catalog khi bán (US-KH-09): snapshot tiêu đề + giá + các dòng sang gói khách, chỉnh được trước khi lưu; sửa/lưu trữ catalog sau đó không đổi gói đã bán.
+
+**Ưu tiên:** Must · **Ước lượng:** L
+
 ## Ngoài phạm vi S10–S14
 
-Thanh toán, công nợ, bán sản phẩm, tích điểm thật (Phase 2); OTP SMS; AI; app native; chat app; realtime Socket.IO cho khách; khách sửa hồ sơ; nhân viên gỡ liên kết V1; kế hoạch từng buổi của gói; link đặt lịch chung không xác minh (Q-38).
+Thanh toán, công nợ, bán sản phẩm, tích điểm thật (Phase 2); OTP SMS; AI; app native; chat app; realtime Socket.IO cho khách; khách sửa hồ sơ; nhân viên gỡ liên kết V1; kế hoạch từng buổi của gói; gói dùng chung không cố định tỉ lệ (pool, G1); hơn 5 dịch vụ trong một gói (G5); một buổi làm nhiều dịch vụ (G4); link đặt lịch chung không xác minh (Q-38).
 
 ## Truy vết kiểm chứng tương lai (không phải test đã chạy)
 
@@ -302,10 +316,10 @@ S10-27 sở hữu định nghĩa task; không giả định tên file test đã 
 | US-KH-06 | S11: counter proof 15 phút một lần, cấp lại/revoke/status và 4 ca scope |
 | US-KH-07 | S11: phiên 90 ngày, logout/reset/gộp/cutoff, 401 và tách guard nhân viên |
 | US-KH-08 | S13: home chỉ đúng khách, contact shortcut, lịch/gói trống không dữ liệu giả |
-| US-KH-09 | S13: quyền/scope gói, version, append-only chỉnh/đảo buổi, không thanh toán |
-| US-KH-10 | S13: replay completion một lượt, chọn hạn gần nhất, đối soát/cô lập handler |
-| US-KH-11 | S13: biên ngưỡng đã xác nhận, hết hạn giờ VN, không gửi quảng cáo |
-| US-KH-12 | S13: tiến độ từ ledger, khách khác 404, không lộ ghi chú/giá nội bộ |
+| US-KH-09 | S13: quyền/scope gói, 1–5 dòng dịch vụ, version, append-only chỉnh/đảo buổi theo dòng, không thanh toán |
+| US-KH-10 | S13: replay completion một lượt, khớp dịch vụ của lịch với đúng dòng, chọn hạn gần nhất, đối soát/cô lập handler |
+| US-KH-11 | S13: biên ngưỡng tổng gói (G2), hết hạn giờ VN, không gửi quảng cáo |
+| US-KH-12 | S13: tiến độ từng dòng từ ledger, khách khác 404, không lộ ghi chú/giá nội bộ |
 | US-KH-13 | S13: linked ownership + dual consent, audit mỗi view/rollback, ảnh ký ≤ 300 giây/no-store |
 | US-KH-14 | S13: clinical scope/consent, chỉ số mã hóa, internal/visibility chưa chốt không trả |
 | US-KH-15 | S12: proposal version/khả dụng, chỉ chủ lịch chấp nhận, không self-cancel, token hồi quy |
@@ -314,6 +328,7 @@ S10-27 sở hữu định nghĩa task; không giả định tên file test đã 
 | US-KH-18 | S12: recipient/privacy/session revoke, sender lỗi/quota → Chưa báo khách, push không thay trạng thái Zalo |
 | US-KH-19 | S13: cờ tenant bật/tắt, Phase 2 trống, không backend bán hàng/dữ liệu giả |
 | US-KH-20 | S11–S13: tab Account, masked phone/password/reset, push/consent/logout và unlinked |
+| US-KH-21 | S13-08: quyền `booking.settings`/`portal.settings`, ảnh khuôn portal-assets, import preview/confirm cập nhật giữ id, công bố ẩn khi dịch vụ lưu trữ, snapshot khi bán |
 
 | Biên dữ liệu / lỗi (test tương lai S11–S14) | Kỳ vọng |
 | --- | --- |
