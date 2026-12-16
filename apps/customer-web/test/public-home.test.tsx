@@ -39,6 +39,7 @@ function homeFixture(overrides: Partial<PublicHomeData> = {}): PublicHomeData {
       intro: 'Giới thiệu ngắn của spa.',
       primaryColor,
       showPrices: true,
+      termsVersion: null,
       logoUrl: null,
       coverUrl: null,
     },

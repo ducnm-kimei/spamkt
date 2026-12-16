@@ -8,10 +8,11 @@ export async function publicSettings(tx: Tx) {
     intro: string | null;
     primary_color: string;
     show_prices: boolean;
+    terms_version: string | null;
     logo_key: string | null;
     cover_key: string | null;
   }>(
-    sql`SELECT display_name, intro, primary_color, show_prices, logo_key, cover_key FROM portal_settings`,
+    sql`SELECT display_name, intro, primary_color, show_prices, terms_version, logo_key, cover_key FROM portal_settings`,
   );
   return rows[0];
 }

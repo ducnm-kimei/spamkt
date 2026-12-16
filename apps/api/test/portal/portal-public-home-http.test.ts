@@ -224,3 +224,24 @@ it('uses trusted proxy IPs and keeps the platform host unavailable', async () =>
   expect(platform.status).toBe(404);
   expect(JSON.parse(platform.text).code).toBe('NOT_FOUND');
 });
+
+it('exposes the portal terms version scoped to its tenant', async () => {
+  expect(home(await read()).spa.termsVersion).toBeNull();
+  await update({ termsVersion: 'draft-1' });
+  const value = home(await read());
+  expect(value.spa.termsVersion).toBe('draft-1');
+  expect((await read('home', 'ownerB')).status).toBe(404);
+  const hinted = home(
+    await read(`home?spaId=${f.tb}&tenantId=${f.tb}`, 'owner', {
+      'x-tenant-id': f.tb,
+      'x-spa-id': f.tb,
+    }),
+  );
+  expect(hinted).toEqual(value);
+  expect(hinted.spa.termsVersion).toBe('draft-1');
+  await update({ enabled: false });
+  const closed = await read();
+  expect(closed.status, closed.text).toBe(404);
+  expect(JSON.parse(closed.text).code).toBe('PORTAL_UNAVAILABLE');
+  await update({ enabled: true });
+});

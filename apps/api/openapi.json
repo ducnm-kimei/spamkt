@@ -47662,6 +47662,12 @@
                         },
                         "showPrices": {
                           "type": "boolean"
+                        },
+                        "termsVersion": {
+                          "maxLength": 50,
+                          "minLength": 1,
+                          "nullable": true,
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -47670,7 +47676,8 @@
                         "primaryColor",
                         "logoUrl",
                         "coverUrl",
-                        "showPrices"
+                        "showPrices",
+                        "termsVersion"
                       ],
                       "type": "object"
                     }

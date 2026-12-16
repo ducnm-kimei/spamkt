@@ -9,6 +9,7 @@ export const portalPublicHomeSchema = z.strictObject({
     logoUrl: z.url().nullable(),
     coverUrl: z.url().nullable(),
     showPrices: z.boolean(),
+    termsVersion: z.string().min(1).max(50).nullable(),
   }),
   branches: z.array(
     z.strictObject({ id: z.uuid(), name: z.string(), address: z.string().nullable() }),
