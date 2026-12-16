@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MyScheduleSection } from '../components/my-day/my-schedule-section';
 import {
   json,
@@ -28,13 +28,19 @@ const me = {
 const viewOnly = { ...ownerMe, permissions: { 'shift.view': ALL } };
 
 beforeAll(() => polyfillDialog());
+// 2026-11-16 is a Monday; 03:00Z is 10:00 in Asia/Ho_Chi_Minh.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-16T03:00:00Z'));
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const B = uid(2);
-const today = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+const today = '2026-11-16';
 const addDays = (date: string, n: number) =>
   new Date(Date.parse(date) + n * 86_400_000).toISOString().slice(0, 10);
 const at = (date: string, time: string) => new Date(`${date}T${time}:00+07:00`).toISOString();
@@ -66,14 +72,22 @@ function script(who: unknown, schedule: () => Response) {
   });
 }
 
+const chip = (name: RegExp | string) => screen.getByRole('button', { name });
+const strip = () => screen.getByRole('group', { name: 'Chọn ngày' });
+const weekLabel = () => screen.getByText(/^Tuần \d/).textContent;
+
 describe('my schedule section', () => {
-  it('shows 14 rows with hours', async () => {
+  it('shows a 7-day strip and only the selected day hours', async () => {
     script(me, () => json({ days: weeklyDays(), timeOff: [] }));
     renderScreen(<MyScheduleSection me={me as never} />);
-    expect(await screen.findAllByText('08:00–17:00')).toHaveLength(14);
+    expect(await screen.findAllByText('08:00–17:00')).toHaveLength(1);
+    expect(within(strip()).getAllByRole('button')).toHaveLength(7);
+    const todayChip = within(strip()).getAllByRole('button')[0]!;
+    expect(todayChip.getAttribute('aria-pressed')).toBe('true');
+    expect(todayChip.getAttribute('aria-current')).toBe('date');
   });
 
-  it('shows leave chips and the three statuses', async () => {
+  it('shows leave on the selected day and the three statuses', async () => {
     script(me, () =>
       json({
         days: weeklyDays(),
@@ -81,18 +95,102 @@ describe('my schedule section', () => {
       }),
     );
     renderScreen(<MyScheduleSection me={me as never} />);
-    expect(await screen.findByText('Nghỉ đã duyệt')).toBeTruthy();
-    expect(screen.getByText('Nghỉ chờ duyệt')).toBeTruthy();
+    const leaveChip = await screen.findByRole('button', { name: /nghỉ đã duyệt/ });
+    fireEvent.click(leaveChip);
+    const region = screen.getByRole('region');
+    expect(within(region).getByText('Bạn nghỉ ngày này')).toBeTruthy();
+    expect(within(region).getByText('Nghỉ đã duyệt')).toBeTruthy();
     expect(screen.getByText('Đã duyệt')).toBeTruthy();
     expect(screen.getByText('Chờ duyệt')).toBeTruthy();
     expect(screen.getByText('Bị từ chối')).toBeTruthy();
   });
 
-  it('empty data says so', async () => {
+  it('empty data shows one summary line and no per-day rows', async () => {
     script(me, () => json({ days: [], timeOff: [] }));
     renderScreen(<MyScheduleSection me={me as never} />);
     expect(await screen.findByText('Bạn chưa có yêu cầu nghỉ nào.')).toBeTruthy();
-    expect(screen.getAllByText('Không có ca')).toHaveLength(14);
+    expect(screen.getAllByText('14 ngày tới chưa có ca hay lịch hẹn.')).toHaveLength(1);
+    expect(screen.queryByText(/: không có ca$/)).toBeNull();
+    expect(within(screen.getByRole('region')).getByText('Chưa xếp ca')).toBeTruthy();
+  });
+
+  it('lists empty runs of 3 days or more only', async () => {
+    const days = [0, 5, 7, 10].map((i) => weeklyDays()[i]!);
+    script(me, () => json({ days, timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    expect(await screen.findByText('17–20/11: không có ca')).toBeTruthy();
+    expect(screen.getByText('27–29/11: không có ca')).toBeTruthy();
+    expect(screen.queryByText(/^22\/11/)).toBeNull();
+    expect(screen.queryByText(/^24–25\/11/)).toBeNull();
+  });
+
+  it('counts today appointments on the chip and the detail', async () => {
+    script(me, () => json({ days: [], timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} todayAppointments={2} />);
+    expect(await screen.findByText('2 lịch hẹn hôm nay, xem ở trên')).toBeTruthy();
+    expect(chip(/2 lịch hẹn/).getAttribute('aria-current')).toBe('date');
+    expect(screen.queryByText('14 ngày tới chưa có ca hay lịch hẹn.')).toBeNull();
+    const others = within(strip())
+      .getAllByRole('button')
+      .filter((b) => b.getAttribute('aria-current') !== 'date');
+    expect(others.some((b) => /lịch hẹn/.test(b.getAttribute('aria-label') ?? ''))).toBe(false);
+  });
+
+  it('navigates weeks inside the 14-day window', async () => {
+    script(me, () => json({ days: weeklyDays(), timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    await screen.findAllByText('08:00–17:00');
+    const prev = screen.getByRole('button', { name: 'Tuần trước' }) as HTMLButtonElement;
+    const next = screen.getByRole('button', { name: 'Tuần sau' }) as HTMLButtonElement;
+    expect(prev.disabled).toBe(true);
+    const first = weekLabel();
+    fireEvent.click(next);
+    expect(weekLabel()).not.toBe(first);
+    expect(next.disabled).toBe(true);
+    expect(prev.disabled).toBe(false);
+  });
+
+  it('disables chips outside the window', async () => {
+    vi.setSystemTime(new Date('2026-12-16T03:00:00Z'));
+    script(me, () => json({ days: [], timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    await screen.findByText('Bạn chưa có yêu cầu nghỉ nào.');
+    const buttons = within(strip()).getAllByRole('button') as HTMLButtonElement[];
+    expect(buttons.filter((b) => b.disabled)).toHaveLength(2);
+    expect(buttons[0]!.getAttribute('aria-label')).toContain('ngoài 14 ngày tới');
+  });
+
+  it('shows "Hôm nay" only away from today and returns to it', async () => {
+    script(me, () => json({ days: [], timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    await screen.findByText('Bạn chưa có yêu cầu nghỉ nào.');
+    expect(screen.queryByRole('button', { name: 'Hôm nay' })).toBeNull();
+    fireEvent.click(within(strip()).getAllByRole('button')[2]!);
+    expect(within(strip()).getAllByRole('button')[2]!.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Hôm nay' }));
+    expect(within(strip()).getAllByRole('button')[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'Hôm nay' })).toBeNull();
+  });
+
+  it('uses the Asia/Ho_Chi_Minh date for today', async () => {
+    vi.setSystemTime(new Date('2026-11-22T17:30:00Z'));
+    script(me, () => json({ days: [], timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    await screen.findByText('Bạn chưa có yêu cầu nghỉ nào.');
+    const selected = within(strip())
+      .getAllByRole('button')
+      .find((b) => b.getAttribute('aria-pressed') === 'true');
+    expect(selected?.getAttribute('aria-label')).toContain('23/11');
+  });
+
+  it('keeps the strip inside 390px: seven columns, no horizontal scroll', async () => {
+    script(me, () => json({ days: [], timeOff: [] }));
+    renderScreen(<MyScheduleSection me={me as never} />);
+    await screen.findByText('Bạn chưa có yêu cầu nghỉ nào.');
+    const cls = strip().className;
+    expect(cls).toContain('grid-cols-7');
+    expect(cls).toContain('min-w-0');
+    expect(cls).not.toMatch(/overflow-x/);
   });
 
   it('shows an error and retries', async () => {
@@ -111,7 +209,11 @@ describe('my schedule section', () => {
   it('opens the leave dialog with shift.register', async () => {
     script(me, () => json({ days: [], timeOff: [] }));
     renderScreen(<MyScheduleSection me={me as never} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Xin nghỉ' }));
+    const button = await screen.findByRole('button', { name: 'Xin nghỉ' });
+    expect(within(screen.getByRole('region')).getByRole('button', { name: 'Xin nghỉ' })).toBe(
+      button,
+    );
+    fireEvent.click(button);
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Xem tất cả yêu cầu' })).toBeTruthy();
   });
@@ -143,6 +245,7 @@ describe('my schedule section', () => {
     script(two, () => json({ days, timeOff: [] }));
     renderScreen(<MyScheduleSection me={two as never} />);
     const link = await screen.findByRole('link', { name: 'Xin nghỉ' });
+    expect(within(screen.getByRole('region')).getByRole('link', { name: 'Xin nghỉ' })).toBe(link);
     expect(link.getAttribute('href')).toBe('/lich-lam-viec/nghi');
     expect(screen.queryByRole('button', { name: 'Xin nghỉ' })).toBeNull();
   });
