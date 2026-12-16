@@ -10,7 +10,7 @@ The binding is renewed (a fresh session from the durable sprint state) only when
 
 * ``unbound``      - nothing was recorded yet;
 * ``incompatible`` - provider, model, OpenCode version or account/data directory changed;
-* ``missing``      - ``opencode export`` no longer knows the SID;
+* ``missing``      - ``opencode session export`` (2.x) / ``opencode export`` (1.x) no longer knows the SID;
 * ``calls``        - the cumulative model-call budget of the retained session is used up;
 * ``context``      - its context reached the configured renewal limit.
 

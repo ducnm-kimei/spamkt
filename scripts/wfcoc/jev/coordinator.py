@@ -10,8 +10,13 @@ from .artifacts import write_json
 from .controller import Controller
 from .executor import Executor
 from .jobs import Supervisor, safe_env
-from .sessions import MAX_PACKET_BYTES, SessionRegistry, data_identity
+from .sessions import MAX_PACKET_BYTES, SessionRegistry, data_identity, native_session_exists
 from .engine import settings
+
+
+def session_exists(sid, version):
+    """Probe one retained native SID with the PATH binary this module launches."""
+    return native_session_exists(sid, version, 'opencode')
 
 
 def native_route(root, cfg, target=None):
@@ -452,10 +457,8 @@ def wake(root, directory, wait=0):
             break
     # Probe only this retained SID. A missing local session is reseeded on demand;
     # duplicate wake claims still reconcile the original supervised run.
-    def exists(sid):
-        return subprocess.run(['opencode', 'export', sid], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=30).returncode == 0
-    decision = registry.decide_wake(case['id'], case['plan_revision'], compat, packet, exists=exists)
+    decision = registry.decide_wake(case['id'], case['plan_revision'], compat, packet,
+                                    exists=lambda sid: session_exists(sid, version))
     run_id = decision['wake_id']
     supervisor = Supervisor(root, directory/'coordinator-jobs')
     run = directory/'coordinator-jobs'/run_id
