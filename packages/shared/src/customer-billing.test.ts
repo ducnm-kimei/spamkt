@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   BILLING_REASON_MAX,
+  CUSTOMER_ORDER_ERROR_CODES,
   MAX_PAYMENT_VND,
   MAX_UNIT_PRICE_VND,
   ORDER_ITEMS_MAX,
+  ORDER_PAGE_DEFAULT,
+  ORDER_PAGE_MAX,
   billingReasonSchema,
+  cancelCustomerOrderBodySchema,
+  createCustomerOrderBodySchema,
   customerDebt,
+  customerOrderListQuerySchema,
   debtFromTotals,
   netCollectedVnd,
   orderItemsSchema,
@@ -18,6 +24,7 @@ import {
 
 const SERVICE_ID = 'a1111111-1111-4111-8111-111111111111';
 const PACKAGE_ID = 'b2222222-2222-4222-8222-222222222222';
+const BRANCH_ID = 'c3333333-3333-4333-8333-333333333333';
 
 const serviceItem = (unitPriceVnd: number) => ({
   kind: 'service' as const,
@@ -86,6 +93,102 @@ describe('orderItemsSchema', () => {
       { kind: 'package', customerPackageId: PACKAGE_ID, unitPriceVnd: 500_000 },
       { kind: 'service', serviceId: SERVICE_ID, unitPriceVnd: 1000 },
     ]);
+  });
+});
+
+describe('CUSTOMER_ORDER_ERROR_CODES and paging', () => {
+  it('uses each key as its own code and exposes order page bounds', () => {
+    expect(CUSTOMER_ORDER_ERROR_CODES).toEqual({
+      BRANCH_UNAVAILABLE: 'BRANCH_UNAVAILABLE',
+      ORDER_SERVICE_UNAVAILABLE: 'ORDER_SERVICE_UNAVAILABLE',
+      ORDER_CUSTOMER_MISMATCH: 'ORDER_CUSTOMER_MISMATCH',
+      ORDER_NOT_EDITABLE: 'ORDER_NOT_EDITABLE',
+    });
+    expect(ORDER_PAGE_DEFAULT).toBe(30);
+    expect(ORDER_PAGE_MAX).toBe(50);
+  });
+});
+
+describe('createCustomerOrderBodySchema', () => {
+  const createBody = (lines: number, unitPriceVnd = 100_000) => ({
+    branchId: BRANCH_ID,
+    items: serviceItems(lines).map((line) => ({ ...line, unitPriceVnd })),
+  });
+
+  it.each([
+    { name: '1 line at 0 VND', lines: 1, price: 0, ok: true },
+    {
+      name: '20 lines at max price',
+      lines: ORDER_ITEMS_MAX,
+      price: MAX_UNIT_PRICE_VND,
+      ok: true,
+    },
+    { name: '0 lines', lines: 0, price: 1_000, ok: false },
+    { name: '21 lines', lines: ORDER_ITEMS_MAX + 1, price: 1_000, ok: false },
+  ])('$name -> $ok', ({ lines, price, ok }) => {
+    expect(createCustomerOrderBodySchema.safeParse(createBody(lines, price)).success).toBe(ok);
+  });
+
+  it.each([
+    { name: 'negative price', price: -1 },
+    { name: 'fractional price', price: 1.5 },
+    { name: 'price above int32', price: MAX_UNIT_PRICE_VND + 1 },
+  ])('rejects $name', ({ price }) => {
+    expect(createCustomerOrderBodySchema.safeParse(createBody(1, price)).success).toBe(false);
+  });
+
+  it('rejects an extra key and a malformed branchId, and lowercases uuid fields', () => {
+    expect(createCustomerOrderBodySchema.safeParse({ ...createBody(1), extra: true }).success).toBe(
+      false,
+    );
+    expect(
+      createCustomerOrderBodySchema.safeParse({ ...createBody(1), branchId: 'bad' }).success,
+    ).toBe(false);
+    const parsed = createCustomerOrderBodySchema.parse({
+      branchId: BRANCH_ID.toUpperCase(),
+      items: [{ kind: 'service', serviceId: SERVICE_ID.toUpperCase(), unitPriceVnd: 0 }],
+    });
+    expect(parsed.branchId).toBe(BRANCH_ID);
+    expect(parsed.items[0]).toEqual({ kind: 'service', serviceId: SERVICE_ID, unitPriceVnd: 0 });
+  });
+});
+
+describe('cancelCustomerOrderBodySchema', () => {
+  it.each([
+    { name: '300 characters', body: { reason: 'a'.repeat(BILLING_REASON_MAX) }, ok: true },
+    { name: 'blank reason', body: { reason: '   ' }, ok: false },
+    { name: '301 characters', body: { reason: 'a'.repeat(BILLING_REASON_MAX + 1) }, ok: false },
+    { name: 'NUL in reason', body: { reason: 'a\u0000b' }, ok: false },
+    { name: 'extra key', body: { reason: 'ok', extra: true }, ok: false },
+    { name: 'missing reason', body: {}, ok: false },
+  ])('$name -> $ok', ({ body, ok }) => {
+    expect(cancelCustomerOrderBodySchema.safeParse(body).success).toBe(ok);
+  });
+});
+
+describe('customerOrderListQuerySchema', () => {
+  it('defaults to the order page size and coerces a numeric string limit', () => {
+    const parsed = customerOrderListQuerySchema.parse({});
+    expect(parsed.limit).toBe(ORDER_PAGE_DEFAULT);
+    expect(parsed.cursor).toBeUndefined();
+    expect(customerOrderListQuerySchema.parse({ limit: String(ORDER_PAGE_MAX) }).limit).toBe(
+      ORDER_PAGE_MAX,
+    );
+    expect(customerOrderListQuerySchema.parse({ cursor: 'abc', limit: '1' })).toEqual({
+      cursor: 'abc',
+      limit: 1,
+    });
+  });
+
+  it.each([
+    { name: 'zero', query: { limit: 0 } },
+    { name: 'above the max', query: { limit: ORDER_PAGE_MAX + 1 } },
+    { name: 'non-numeric', query: { limit: 'x' } },
+    { name: 'array', query: { limit: ['1', '2'] } },
+    { name: 'extra key', query: { limit: 10, extra: true } },
+    { name: 'cursor above 200 characters', query: { cursor: 'a'.repeat(201) } },
+  ])('rejects $name', ({ query }) => {
+    expect(customerOrderListQuerySchema.safeParse(query).success).toBe(false);
   });
 });
 

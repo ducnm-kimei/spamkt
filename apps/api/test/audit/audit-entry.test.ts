@@ -100,6 +100,8 @@ describe('audit action catalogue', () => {
       'customer.imported', // S7-14b
       'customer.merged',
       'customer.opt_out_changed',
+      'customer.order_cancelled', // S19-03a
+      'customer.order_created', // S19-03a
       'customer.phone_viewed',
       'customer.tag_added',
       'customer.tag_removed',
@@ -1157,6 +1159,41 @@ it('accepts use_shifts in the branch booking settings audit', () => {
       after,
     }).after,
   ).toEqual(after);
+});
+
+describe('customer order audit actions (S19-03a)', () => {
+  it('records ids, counts and total only, rejecting reason and system actors', () => {
+    const customerId = uuidv7();
+    const branchId = uuidv7();
+    const totalVnd = 20 * 2_147_483_647;
+    const cases = [
+      {
+        action: 'customer.order_created' as const,
+        after: { customerId, branchId, itemCount: 20, totalVnd },
+      },
+      {
+        action: 'customer.order_cancelled' as const,
+        after: { status: 'cancelled', customerId, itemCount: 20, totalVnd },
+      },
+    ];
+    for (const { action, after } of cases) {
+      const entry = { action, actor: user(), objectId: uuidv7(), after };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'customer_order',
+        after,
+      });
+      rejection({ ...entry, after: { ...after, reason: 'Goi 0912345678' } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+      rejection({ ...entry, after: { ...after, totalVnd: -1 } });
+      rejection({ ...entry, after: { ...after, itemCount: -1 } });
+    }
+    rejection({
+      action: 'customer.order_cancelled',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { status: 'refunded', customerId, itemCount: 1, totalVnd: 0 },
+    });
+  });
 });
 
 describe('shift roster audit action (S5-05b)', () => {

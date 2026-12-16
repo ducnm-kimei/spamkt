@@ -3,6 +3,9 @@
 // or phone is selected: only branch, staff and service names. Lineage rows keep their original
 // customer_id and are read through customerLineage.
 import {
+  type CustomerOrder,
+  type CustomerOrderItem,
+  type CustomerOrderList,
   type CustomerOrderStatus,
   type CustomerPaymentKind,
   type CustomerPaymentMethod,
@@ -10,8 +13,9 @@ import {
   debtFromTotals,
   vndFromText,
 } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
+import { foundInScope, scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import type { CustomerAccess } from '../customer-scope.js';
 import { resolveBillingCustomer } from './customer-billing.repository.js';
@@ -60,28 +64,22 @@ export interface OrderLineItem {
   readonly unitPriceVnd: number;
 }
 
-export async function listOrders(
-  tx: Tx,
-  access: CustomerAccess,
-  customerId: string,
-  query: BillingListQuery,
-) {
-  const kept = await resolveBillingCustomer(tx, access, customerId);
-  const after = query.after
-    ? sql`AND (o.created_at, o.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
-    : sql``;
-  const { rows } = await tx.execute<{
-    id: string;
-    branchId: string;
-    branchName: string;
-    status: CustomerOrderStatus;
-    cancelReason: string | null;
-    version: number;
-    createdBy: string;
-    createdByName: string | null;
-    createdAt: string;
-    totalVnd: string;
-  }>(sql`
+type OrderRow = {
+  id: string;
+  branchId: string;
+  branchName: string;
+  status: CustomerOrderStatus;
+  cancelReason: string | null;
+  version: number;
+  createdBy: string;
+  createdByName: string | null;
+  createdAt: string;
+  totalVnd: string;
+};
+
+/** Shared order SELECT + line loading + mapping for the list and a single post-write read. */
+async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<CustomerOrderList> {
+  const { rows } = await tx.execute<OrderRow>(sql`
     SELECT o.id::text AS "id", o.branch_id::text AS "branchId", b.name AS "branchName",
            o.status AS "status", o.cancel_reason AS "cancelReason", o.version AS "version",
            o.created_by::text AS "createdBy", u.full_name AS "createdByName",
@@ -93,12 +91,11 @@ export async function listOrders(
       JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = o.branch_id
       LEFT JOIN users u ON u.tenant_id = current_setting('app.tenant_id')::uuid AND u.id = o.created_by
      WHERE o.tenant_id = current_setting('app.tenant_id')::uuid
-       AND o.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
-       ${after}
+       AND (${filter})
      ORDER BY o.created_at DESC, o.id DESC
-     LIMIT ${query.limit + 1}`);
-  const page = rows.slice(0, query.limit);
-  const linesByOrder = new Map<string, OrderLineItem[]>();
+     LIMIT ${limit + 1}`);
+  const page = rows.slice(0, limit);
+  const linesByOrder = new Map<string, CustomerOrderItem[]>();
   for (const row of page) linesByOrder.set(row.id, []);
   const ids = page.map((row) => row.id);
   if (ids.length > 0) {
@@ -132,7 +129,7 @@ export async function listOrders(
       });
     }
   }
-  const items = page.map((row) => ({
+  const items: CustomerOrder[] = page.map((row) => ({
     id: row.id,
     branchId: row.branchId,
     branchName: row.branchName,
@@ -145,12 +142,38 @@ export async function listOrders(
     totalVnd: vndFromText(row.totalVnd),
     items: linesByOrder.get(row.id)!,
   }));
-  const last = page[page.length - 1];
+  const last = items[items.length - 1];
   return {
     items,
-    nextCursor:
-      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+    nextCursor: rows.length > limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
   };
+}
+
+export async function listOrders(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+  query: BillingListQuery,
+): Promise<CustomerOrderList> {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  const after = query.after
+    ? sql`AND (o.created_at, o.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  return loadOrderPage(
+    tx,
+    sql`o.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) ${after}`,
+    query.limit,
+  );
+}
+
+/**
+ * The stored order with its lines, tenant-pinned. No access check: call it only after a scoped
+ * write in the same transaction. Unknown or malformed ids throw the scoped 404.
+ */
+export async function readOrder(tx: Tx, orderId: string): Promise<CustomerOrder> {
+  if (!UUID.test(orderId)) throw scopedNotFound();
+  const { items } = await loadOrderPage(tx, sql`o.id = ${orderId}`, 1);
+  return foundInScope(items);
 }
 
 export async function listPayments(

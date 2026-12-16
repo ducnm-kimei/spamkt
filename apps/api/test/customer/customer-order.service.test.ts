@@ -1,0 +1,590 @@
+// S19-03a: create/cancel/list customer orders through CustomerOrderService against real spa_app/RLS
+// in withTenant. Covers scoped permissions (403/404), tenant isolation, merged lineage, 422/409
+// refusals, phone masking, same-transaction audit/outbox and rollback when audit fails.
+import { maskPhonesInText } from '@spamkt/shared';
+import { type SQL, sql } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import { CustomerOrderService } from '../../src/modules/customer/billing/customer-order.service.js';
+import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { AppException } from '../../src/platform/errors/problem.filter.js';
+import { buildProfileWorld, type Key, type ProfileWorld } from './customer-profile-fixture.js';
+
+let w: ProfileWorld;
+let service: CustomerOrderService;
+let serviceId: string;
+let archivedServiceId: string;
+let archivedBranchId: string;
+
+type Counts = { orders: number; items: number; audits: number; outbox: number };
+type AuditRow = {
+  id: string;
+  outbox_event_id: string;
+  action: string;
+  actor_kind: string;
+  actor_id: string;
+  object_type: string;
+  object_id: string;
+  before: unknown;
+  after: unknown;
+};
+type OutboxRow = {
+  id: string;
+  event_type: string;
+  payload_version: number;
+  payload: unknown;
+};
+type OrderRow = { status: string; version: number; cancel_reason: string | null };
+
+const actorOf = (key: Key, tenantId = w.ta) => ({
+  tenantId,
+  userId: w.actors[key].userId,
+});
+const serviceItem = (unitPriceVnd: number) => ({
+  kind: 'service' as const,
+  serviceId,
+  unitPriceVnd,
+});
+const orderBody = (overrides: { branchId?: string; items?: unknown[] } = {}) => ({
+  branchId: w.B,
+  items: [serviceItem(100_000)],
+  ...overrides,
+});
+
+async function failure(run: () => Promise<unknown>): Promise<AppException> {
+  try {
+    await run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(AppException);
+    if (!(error instanceof AppException)) throw error;
+    return error;
+  }
+  throw new Error('EXPECTED_FAILURE');
+}
+
+async function expectFailure(run: () => Promise<unknown>, status: number, code: string) {
+  const error = await failure(run);
+  expect(error.getStatus()).toBe(status);
+  expect(error.code).toBe(code);
+}
+
+async function query<T extends Record<string, unknown>>(statement: SQL) {
+  return withTenant(w.ta, async (tx) => (await tx.execute<T>(statement)).rows);
+}
+
+async function counts(): Promise<Counts> {
+  const [row] = await query<Counts>(sql`SELECT
+    (SELECT count(*)::int FROM customer_orders) AS "orders",
+    (SELECT count(*)::int FROM customer_order_items) AS "items",
+    (SELECT count(*)::int FROM audit_logs) AS "audits",
+    (SELECT count(*)::int FROM outbox_events) AS "outbox"`);
+  return row!;
+}
+
+beforeAll(async () => {
+  w = await buildProfileWorld('customer-order');
+  service = new CustomerOrderService(new AuditWriter());
+  serviceId = uuidv7();
+  archivedServiceId = uuidv7();
+  archivedBranchId = uuidv7();
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${serviceId}, ${w.ta}, ${`Order service ${serviceId}`}, 30, 0)`);
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes,
+        cleanup_minutes, status, archived_at)
+      VALUES (${archivedServiceId}, ${w.ta}, ${`Archived ${archivedServiceId}`}, 30, 0,
+        'archived', now())`);
+    await tx.execute(sql`INSERT INTO branches (id, tenant_id, name, status, archived_at)
+      VALUES (${archivedBranchId}, ${w.ta}, ${`Archived branch ${archivedBranchId}`},
+        'archived', now())`);
+    await tx.execute(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+      SELECT tenant_id, role_id, 'customer.order', 'branch'
+      FROM user_branch_roles
+      WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId}`);
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await w?.server.app.close();
+  await closeDatabase();
+});
+
+describe('CustomerOrderService', () => {
+  it.each(['owner', 'mgrB'] as const)(
+    '%s creates and cancels an order (versions 1 then 2, total = sum)',
+    async (key) => {
+      const created = await service.create(actorOf(key), w.k.kB, {
+        branchId: w.B,
+        items: [serviceItem(150_000), serviceItem(50_000)],
+      });
+      expect(created.status).toBe('active');
+      expect(created.version).toBe(1);
+      expect(created.cancelReason).toBeNull();
+      expect(created.totalVnd).toBe(200_000);
+      expect(created.items).toHaveLength(2);
+      expect(created.branchId).toBe(w.B);
+      expect(created.createdBy).toBe(w.actors[key].userId);
+
+      const cancelled = await service.cancel(actorOf(key), w.k.kB, created.id, {
+        reason: 'Customer request',
+      });
+      expect(cancelled.status).toBe('cancelled');
+      expect(cancelled.version).toBe(2);
+      expect(cancelled.cancelReason).toBe('Customer request');
+      expect(cancelled.totalVnd).toBe(200_000);
+    },
+  );
+
+  it('lets saleB create and cancel on the assigned kSale, but not on kB', async () => {
+    const created = await service.create(actorOf('saleB'), w.k.kSale, orderBody());
+    expect(created.status).toBe('active');
+    const cancelled = await service.cancel(actorOf('saleB'), w.k.kSale, created.id, {
+      reason: 'Done',
+    });
+    expect(cancelled.version).toBe(2);
+    expect(cancelled.status).toBe('cancelled');
+
+    await expectFailure(
+      () => service.create(actorOf('saleB'), w.k.kB, orderBody()),
+      404,
+      'NOT_FOUND',
+    );
+    await expectFailure(
+      () => service.cancel(actorOf('saleB'), w.k.kB, created.id, { reason: 'Nope' }),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it.each(['ktvB', 'doctor'] as const)('%s cannot create or cancel (403)', async (key) => {
+    await expectFailure(
+      () => service.create(actorOf(key), w.k.kB, orderBody()),
+      403,
+      'PERMISSION_DENIED',
+    );
+    await expectFailure(
+      () => service.cancel(actorOf(key), w.k.kB, uuidv7(), { reason: 'Nope' }),
+      403,
+      'PERMISSION_DENIED',
+    );
+  });
+
+  it('lets ktvB list the assigned kB, but gets 404 for kC', async () => {
+    const listed = await service.list(actorOf('ktvB'), w.k.kB, { limit: 10 });
+    expect(Array.isArray(listed.items)).toBe(true);
+    await expectFailure(
+      () => service.list(actorOf('ktvB'), w.k.kC, { limit: 10 }),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('editB (branch) creates only for kB at branch B', async () => {
+    const ok = await service.create(actorOf('editB'), w.k.kB, {
+      branchId: w.B,
+      items: [serviceItem(100_000)],
+    });
+    expect(ok.branchId).toBe(w.B);
+    await expectFailure(
+      () =>
+        service.create(actorOf('editB'), w.k.kB, {
+          branchId: w.C,
+          items: [serviceItem(100_000)],
+        }),
+      404,
+      'NOT_FOUND',
+    );
+    await expectFailure(
+      () =>
+        service.create(actorOf('editB'), w.k.kC, {
+          branchId: w.B,
+          items: [serviceItem(100_000)],
+        }),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
+  it('returns 404 for tenant A ids from tenant B, kForeign and bad customer ids', async () => {
+    const orderInA = await service.create(actorOf('owner'), w.k.kB, orderBody());
+    const foreignActor = actorOf('ownerT2', w.tb);
+    await expectFailure(() => service.create(foreignActor, w.k.kB, orderBody()), 404, 'NOT_FOUND');
+    await expectFailure(() => service.list(foreignActor, w.k.kB, {}), 404, 'NOT_FOUND');
+    await expectFailure(
+      () => service.cancel(foreignActor, w.k.kB, orderInA.id, { reason: 'Nope' }),
+      404,
+      'NOT_FOUND',
+    );
+    await expectFailure(
+      () => service.create(actorOf('owner'), w.k.kForeign, orderBody()),
+      404,
+      'NOT_FOUND',
+    );
+    await expectFailure(() => service.list(actorOf('owner'), w.k.kForeign, {}), 404, 'NOT_FOUND');
+    await expectFailure(
+      () => service.cancel(actorOf('owner'), w.k.kForeign, orderInA.id, { reason: 'Nope' }),
+      404,
+      'NOT_FOUND',
+    );
+    for (const bad of ['bad', uuidv7()]) {
+      await expectFailure(
+        () => service.create(actorOf('owner'), bad, orderBody()),
+        404,
+        'NOT_FOUND',
+      );
+      await expectFailure(() => service.list(actorOf('owner'), bad, {}), 404, 'NOT_FOUND');
+    }
+  });
+
+  it('kMerged follows to kB for create, list and cancel', async () => {
+    const created = await service.create(actorOf('owner'), w.k.kMerged, orderBody());
+    const [row] = await query<{ customer_id: string }>(
+      sql`SELECT customer_id FROM customer_orders WHERE id = ${created.id}`,
+    );
+    expect(row?.customer_id).toBe(w.k.kB);
+    const viaMerged = await service.list(actorOf('owner'), w.k.kMerged, { limit: 50 });
+    expect(viaMerged.items.map((order) => order.id)).toContain(created.id);
+    const viaKept = await service.list(actorOf('owner'), w.k.kB, { limit: 50 });
+    expect(viaKept.items.map((order) => order.id)).toContain(created.id);
+    const cancelled = await service.cancel(actorOf('owner'), w.k.kMerged, created.id, {
+      reason: 'Merged cancel',
+    });
+    expect(cancelled.version).toBe(2);
+    expect(cancelled.status).toBe('cancelled');
+  });
+
+  it('rejects invalid bodies and queries with 400, but permissions win over validation', async () => {
+    const twentyOne = Array.from({ length: 21 }, () => serviceItem(1_000));
+    for (const body of [
+      { branchId: w.B, items: [] },
+      { branchId: w.B, items: twentyOne },
+      { branchId: w.B, items: [serviceItem(1_000)], extra: true },
+      { branchId: 'bad', items: [serviceItem(1_000)] },
+      {},
+      null,
+    ]) {
+      await expectFailure(() => service.create(actorOf('owner'), w.k.kB, body), 400, 'BAD_REQUEST');
+    }
+    await expectFailure(
+      () => service.cancel(actorOf('owner'), w.k.kB, uuidv7(), { reason: '   ' }),
+      400,
+      'BAD_REQUEST',
+    );
+    await expectFailure(
+      () => service.cancel(actorOf('owner'), w.k.kB, uuidv7(), { reason: 'ok', extra: 1 }),
+      400,
+      'BAD_REQUEST',
+    );
+    for (const invalidQuery of [{ limit: 0 }, { limit: 51 }, { limit: 'x' }, { extra: true }]) {
+      await expectFailure(
+        () => service.list(actorOf('owner'), w.k.kB, invalidQuery),
+        400,
+        'BAD_REQUEST',
+      );
+    }
+    const badBody = { branchId: 'bad', items: [] };
+    await expectFailure(
+      () => service.create(actorOf('ktvB'), w.k.kB, badBody),
+      403,
+      'PERMISSION_DENIED',
+    );
+    await expectFailure(
+      () => service.cancel(actorOf('ktvB'), w.k.kB, 'bad', { reason: '   ' }),
+      403,
+      'PERMISSION_DENIED',
+    );
+    await expectFailure(
+      () => service.list(actorOf('ktvB'), w.k.kB, { limit: 0 }),
+      403,
+      'PERMISSION_DENIED',
+    );
+  });
+
+  it('maps repo refusals to 422 codes and writes nothing', async () => {
+    const before = await counts();
+    const cases: [unknown, number, string][] = [
+      [
+        {
+          branchId: w.B,
+          items: [{ kind: 'package', customerPackageId: uuidv7(), unitPriceVnd: 100_000 }],
+        },
+        422,
+        'ORDER_CUSTOMER_MISMATCH',
+      ],
+      [
+        {
+          branchId: w.B,
+          items: [{ kind: 'service', serviceId: archivedServiceId, unitPriceVnd: 1_000 }],
+        },
+        422,
+        'ORDER_SERVICE_UNAVAILABLE',
+      ],
+      [
+        {
+          branchId: w.B,
+          items: [{ kind: 'service', serviceId: uuidv7(), unitPriceVnd: 1_000 }],
+        },
+        422,
+        'ORDER_SERVICE_UNAVAILABLE',
+      ],
+      [{ branchId: archivedBranchId, items: [serviceItem(1_000)] }, 422, 'BRANCH_UNAVAILABLE'],
+      [{ branchId: uuidv7(), items: [serviceItem(1_000)] }, 422, 'BRANCH_UNAVAILABLE'],
+    ];
+    for (const [body, status, code] of cases) {
+      await expectFailure(() => service.create(actorOf('owner'), w.k.kB, body), status, code);
+    }
+    expect(await counts()).toEqual(before);
+  });
+
+  it('refuses a second cancel with 409 ORDER_NOT_EDITABLE', async () => {
+    const created = await service.create(actorOf('owner'), w.k.kB, orderBody());
+    const first = await service.cancel(actorOf('owner'), w.k.kB, created.id, {
+      reason: 'First',
+    });
+    expect(first.status).toBe('cancelled');
+    await expectFailure(
+      () => service.cancel(actorOf('owner'), w.k.kB, created.id, { reason: 'Second' }),
+      409,
+      'ORDER_NOT_EDITABLE',
+    );
+    const [row] = await query<OrderRow>(
+      sql`SELECT status, version, cancel_reason FROM customer_orders WHERE id = ${created.id}`,
+    );
+    expect(row).toEqual({ status: 'cancelled', version: 2, cancel_reason: 'First' });
+  });
+
+  it('returns 404 for unknown, malformed or another customer order ids', async () => {
+    const other = await service.create(actorOf('owner'), w.k.kC, orderBody({ branchId: w.C }));
+    for (const orderId of [uuidv7(), 'bad', other.id]) {
+      await expectFailure(
+        () => service.cancel(actorOf('owner'), w.k.kB, orderId, { reason: 'Nope' }),
+        404,
+        'NOT_FOUND',
+      );
+    }
+  });
+
+  it('stores the raw cancel reason and returns it masked in responses and lists', async () => {
+    const raw = 'Goi 0912345678';
+    const created = await service.create(actorOf('owner'), w.k.kB, orderBody());
+    const cancelled = await service.cancel(actorOf('owner'), w.k.kB, created.id, { reason: raw });
+    const masked = maskPhonesInText(raw);
+    expect(masked).not.toContain('0912345678');
+    expect(cancelled.cancelReason).toBe(masked);
+    expect(JSON.stringify(cancelled)).not.toContain('0912345678');
+    const [row] = await query<{ cancel_reason: string }>(
+      sql`SELECT cancel_reason FROM customer_orders WHERE id = ${created.id}`,
+    );
+    expect(row?.cancel_reason).toBe(raw);
+    const listed = await service.list(actorOf('owner'), w.k.kB, { limit: 50 });
+    const item = listed.items.find((order) => order.id === created.id);
+    expect(item?.cancelReason).toBe(masked);
+    expect(JSON.stringify(listed)).not.toContain('0912345678');
+  });
+
+  it('writes one audit and outbox row per create/cancel with exact payloads and no reason', async () => {
+    const reason = 'Goi 0912345678';
+    const before = await counts();
+    const created = await service.create(actorOf('owner'), w.k.kB, {
+      branchId: w.B,
+      items: [serviceItem(100_000), serviceItem(200_000)],
+    });
+    const afterCreate = await counts();
+    expect(afterCreate.audits - before.audits).toBe(1);
+    expect(afterCreate.outbox - before.outbox).toBe(1);
+    await service.cancel(actorOf('owner'), w.k.kB, created.id, { reason });
+    const afterCancel = await counts();
+    expect(afterCancel.audits - afterCreate.audits).toBe(1);
+    expect(afterCancel.outbox - afterCreate.outbox).toBe(1);
+
+    const createdAudits = await query<AuditRow>(
+      sql`SELECT id, outbox_event_id, action, actor_kind, actor_id, object_type, object_id,
+          before, after FROM audit_logs
+        WHERE object_id = ${created.id} AND action = 'customer.order_created'`,
+    );
+    expect(createdAudits).toHaveLength(1);
+    const createdAudit = createdAudits[0]!;
+    expect(createdAudit).toMatchObject({
+      action: 'customer.order_created',
+      actor_kind: 'user',
+      actor_id: w.actors.owner.userId,
+      object_type: 'customer_order',
+      object_id: created.id,
+    });
+    expect(createdAudit.before).toBeNull();
+    expect(createdAudit.after).toEqual({
+      customerId: w.k.kB,
+      branchId: w.B,
+      itemCount: 2,
+      totalVnd: 300_000,
+    });
+
+    const cancelledAudits = await query<AuditRow>(
+      sql`SELECT id, outbox_event_id, action, actor_kind, actor_id, object_type, object_id,
+          before, after FROM audit_logs
+        WHERE object_id = ${created.id} AND action = 'customer.order_cancelled'`,
+    );
+    expect(cancelledAudits).toHaveLength(1);
+    const cancelledAudit = cancelledAudits[0]!;
+    expect(cancelledAudit).toMatchObject({
+      action: 'customer.order_cancelled',
+      actor_kind: 'user',
+      actor_id: w.actors.owner.userId,
+      object_type: 'customer_order',
+      object_id: created.id,
+    });
+    expect(cancelledAudit.before).toEqual({ status: 'active' });
+    expect(cancelledAudit.after).toEqual({
+      status: 'cancelled',
+      customerId: w.k.kB,
+      itemCount: 2,
+      totalVnd: 300_000,
+    });
+    for (const audit of [createdAudit, cancelledAudit]) {
+      expect(JSON.stringify(audit)).not.toContain('0912345678');
+      expect(JSON.stringify(audit)).not.toContain('Goi');
+    }
+
+    const createdEvents = await query<OutboxRow>(
+      sql`SELECT id, event_type, payload_version, payload FROM outbox_events
+        WHERE id = ${createdAudit.outbox_event_id}`,
+    );
+    expect(createdEvents).toHaveLength(1);
+    expect(createdEvents[0]).toMatchObject({
+      event_type: 'audit.customer.order_created',
+      payload_version: 1,
+    });
+    expect(createdEvents[0]!.payload).toEqual({
+      action: 'customer.order_created',
+      actor: { kind: 'user', id: w.actors.owner.userId },
+      object: { type: 'customer_order', id: created.id },
+      before: null,
+      after: {
+        customerId: w.k.kB,
+        branchId: w.B,
+        itemCount: 2,
+        totalVnd: 300_000,
+      },
+    });
+
+    const cancelledEvents = await query<OutboxRow>(
+      sql`SELECT id, event_type, payload_version, payload FROM outbox_events
+        WHERE id = ${cancelledAudit.outbox_event_id}`,
+    );
+    expect(cancelledEvents).toHaveLength(1);
+    expect(cancelledEvents[0]).toMatchObject({
+      event_type: 'audit.customer.order_cancelled',
+      payload_version: 1,
+    });
+    expect(cancelledEvents[0]!.payload).toEqual({
+      action: 'customer.order_cancelled',
+      actor: { kind: 'user', id: w.actors.owner.userId },
+      object: { type: 'customer_order', id: created.id },
+      before: { status: 'active' },
+      after: {
+        status: 'cancelled',
+        customerId: w.k.kB,
+        itemCount: 2,
+        totalVnd: 300_000,
+      },
+    });
+    for (const event of [...createdEvents, ...cancelledEvents]) {
+      expect(JSON.stringify(event.payload)).not.toContain('0912345678');
+      expect(JSON.stringify(event.payload)).not.toContain('Goi');
+    }
+  });
+
+  it('rolls back the order write when the audit writer records the call then throws', async () => {
+    let attempts = 0;
+    const failing = {
+      record: async (): Promise<never> => {
+        attempts += 1;
+        throw new Error('AUDIT_STUB');
+      },
+    } as unknown as AuditWriter;
+    const failingService = new CustomerOrderService(failing);
+
+    const beforeCreate = await counts();
+    await expect(failingService.create(actorOf('owner'), w.k.kB, orderBody())).rejects.toThrow(
+      'AUDIT_STUB',
+    );
+    expect(attempts).toBe(1);
+    expect(await counts()).toEqual(beforeCreate);
+
+    const created = await service.create(actorOf('owner'), w.k.kB, orderBody());
+    const beforeCancel = await counts();
+    await expect(
+      failingService.cancel(actorOf('owner'), w.k.kB, created.id, { reason: 'Rollback' }),
+    ).rejects.toThrow('AUDIT_STUB');
+    expect(attempts).toBe(2);
+    expect(await counts()).toEqual(beforeCancel);
+    const [row] = await query<OrderRow>(
+      sql`SELECT status, version, cancel_reason FROM customer_orders WHERE id = ${created.id}`,
+    );
+    expect(row).toEqual({ status: 'active', version: 1, cancel_reason: null });
+  });
+
+  it('lists newest first with a cursor, includes cancelled orders and rejects a bad cursor', async () => {
+    const customerId = uuidv7();
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
+        VALUES (${customerId}, ${w.ta}, 'manual')`),
+    );
+    const orderIds: string[] = [];
+    for (const price of [100_000, 200_000, 300_000]) {
+      const order = await service.create(actorOf('owner'), customerId, {
+        branchId: w.B,
+        items: [serviceItem(price)],
+      });
+      orderIds.push(order.id);
+    }
+    await service.cancel(actorOf('owner'), customerId, orderIds[1]!, { reason: 'Cancel middle' });
+
+    const all = await service.list(actorOf('owner'), customerId, { limit: 50 });
+    expect(all.items).toHaveLength(3);
+    expect(all.nextCursor).toBeNull();
+    const expected = [...all.items].sort((a, b) =>
+      a.createdAt === b.createdAt
+        ? b.id.localeCompare(a.id)
+        : b.createdAt.localeCompare(a.createdAt),
+    );
+    expect(all.items.map((item) => item.id)).toEqual(expected.map((item) => item.id));
+    expect(all.items.find((item) => item.id === orderIds[1])?.status).toBe('cancelled');
+
+    const first = await service.list(actorOf('owner'), customerId, { limit: 2 });
+    expect(first.items).toHaveLength(2);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await service.list(actorOf('owner'), customerId, {
+      cursor: first.nextCursor!,
+      limit: 2,
+    });
+    expect(second.items).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+    expect([...first.items, ...second.items].map((item) => item.id)).toEqual(
+      all.items.map((item) => item.id),
+    );
+
+    await expectFailure(
+      () => service.list(actorOf('owner'), customerId, { cursor: 'not-a-cursor' }),
+      400,
+      'BAD_REQUEST',
+    );
+  });
+
+  it('denies saleB create after customer.order is deleted (403)', async () => {
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`DELETE FROM role_permissions
+        WHERE tenant_id = ${w.ta} AND permission_key = 'customer.order'
+          AND role_id = (
+            SELECT role_id FROM user_branch_roles
+            WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.saleB.userId}
+          )`),
+    );
+    await expectFailure(
+      () => service.create(actorOf('saleB'), w.k.kSale, orderBody()),
+      403,
+      'PERMISSION_DENIED',
+    );
+  });
+});

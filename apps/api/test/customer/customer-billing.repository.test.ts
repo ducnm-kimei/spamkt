@@ -390,6 +390,7 @@ describe('customer billing writes', () => {
       version: 2,
       itemCount: 2,
       totalVnd: 200_000,
+      customerId: w.kB,
     });
     const [cancelledRow] = await query<{
       status: string;
@@ -728,7 +729,13 @@ describe('customer billing writes', () => {
         reason: 'Customer changed mind',
       }),
     );
-    expect(cancelled).toEqual({ ok: true, version: 2, itemCount: 1, totalVnd: 100_000 });
+    expect(cancelled).toEqual({
+      ok: true,
+      version: 2,
+      itemCount: 1,
+      totalVnd: 100_000,
+      customerId: w.kept,
+    });
     const [orderRow] = await query<{ customer_id: string; status: string }>(
       w,
       sql`SELECT customer_id, status FROM customer_orders WHERE id = ${orderId}`,
