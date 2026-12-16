@@ -110,6 +110,7 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   'GET /portal/public/slots': { status: 404 },
   'POST /portal/auth/login': { status: 400, body: {} },
   'POST /portal/auth/logout': { status: 401 },
+  'POST /portal/auth/register': { status: 400, body: {} },
   'POST /portal/auth/reset': { status: 400, body: {} },
   'POST /portal/auth/start': { status: 400, body: {} },
   'POST /portal/auth/verify': { status: 400, body: {} },

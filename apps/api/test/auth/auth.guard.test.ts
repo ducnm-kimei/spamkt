@@ -660,6 +660,7 @@ describe('route access metadata', () => {
           'GET /portal/public/slots': 'public',
           'POST /portal/auth/login': 'public',
           'POST /portal/auth/logout': 'public',
+          'POST /portal/auth/register': 'public',
           'POST /portal/auth/reset': 'public',
           'POST /portal/auth/start': 'public',
           'POST /portal/auth/verify': 'public',

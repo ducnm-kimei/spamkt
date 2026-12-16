@@ -2363,6 +2363,8 @@ Sender chỉ dùng cho mã xác minh (thông báo lịch theo A15), chọn từ 
 | `customer_id` | uuid not null | FK `(tenant_id, customer_id)` → `customers(tenant_id, id)` |
 | `terms_accepted_at`, `terms_version` | timestamptz not null, text not null | đồng ý điều khoản (A6), bất biến |
 
+Đăng ký (S11-05): account, credentials, tiêu ticket, định danh còn thiếu và phiên trong một transaction; chủ hồ sơ theo SĐT → UID trên tài khoản gửi → `globalId` → tạo mới (`customer_app`, không phải nguồn campaign khách mới). Định danh trỏ hai hồ sơ: ghi `customer_identity_conflicts`, 409 trung tính, không tiêu ticket, không gộp/ghi đè/mở phiên. Họ tên chỉ ghi khi tạo hồ sơ mới. Đổi SĐT trong CRM không đổi `customer_id` của account (A11).
+
 Index `(tenant_id, customer_id)`. Liên kết theo A1/A17: hồ sơ giữ SĐT đã xác minh → hồ sơ có `zalo_uid` lookup trả trên tài khoản gửi → hồ sơ cùng `globalId` đã xác minh trong tenant (hợp đồng S15-14) → tạo customer nguồn `customer_app` + identities; thêm định danh thiếu, account và tiêu ticket cùng transaction, xử lý đồng thời bằng cùng cơ chế khóa/unique với tin vào. Các định danh đã có phải trỏ cùng hồ sơ giữ lại (`merged_into_id`); xung đột không tự gộp/ghi đè/cấp phiên. SĐT không hợp lệ bị từ chối; không ghi đè account đã có. V1 không có nhân viên gỡ liên kết.
 
 
@@ -2644,7 +2646,7 @@ RLS ENABLE + FORCE + `tenant_isolation`. CHECK `customer_id <> other_customer_id
 
 Áp cho mọi đường tìm/tạo/gộp khách theo định danh: ingest, tra hồ sơ, đồng bộ bạn bè S15-15, đăng ký app S11 (M17):
 
-1. Dòng `channel_accounts` của UID (khóa ingest hiện có, `apps/api/src/modules/channel/inbound/ingest.ts:41-58`), chỉ trên đường ingest.
+1. Dòng `channel_accounts` của UID (khóa ingest hiện có, `apps/api/src/modules/channel/inbound/ingest.ts:41-58`), trên đường ingest (`FOR NO KEY UPDATE`) và đăng ký app S11-05 (`FOR SHARE`, chỉ khi proof có sender; hai đăng ký không chặn nhau).
 2. `pg_advisory_xact_lock(hashtextextended('cgid:' || tenant_id || ':' || global_id, 0))`.
 3. `pg_advisory_xact_lock(hashtextextended('cphone:' || tenant_id || ':' || encode(phone_bidx, 'hex'), 0))`.
 4. `customers` `FOR UPDATE` theo id tăng dần, sau khi theo `merged_into_id`.
