@@ -4974,6 +4974,7 @@
       "remaining": "Còn lại {time}",
       "expired": "Mã đã hết hạn. Tạo mã mới nếu cần.",
       "link": "Link app khách",
+      "qrLabel": "QR mở app khách hàng (không chứa mã xác minh)",
       "againTitle": "Tạo mã mới?",
       "againBody": "Tạo mã mới sẽ vô hiệu mã cũ."
     },

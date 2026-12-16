@@ -14,8 +14,9 @@ import {
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.module.js';
+import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { lockAccount } from '../../src/modules/channel/inbound/ingest.js';
 import { findOrCreateCustomer } from '../../src/modules/chat/inbound/thread.repository.js';
 import { phoneBlindIndex } from '../../src/modules/customer/customer-write.service.js';
@@ -750,6 +751,28 @@ describe('auth/register: unusable tickets and bad bodies', () => {
 });
 
 describe('auth/register: concurrency', () => {
+  it('answers ACCOUNT_EXISTS when another register of the phone commits while this one hashes', async () => {
+    const phone = freshPhone();
+    const [t1, t2] = [await ticketFor({ phone }), await ticketFor({ phone })];
+    const passwords = app.get(PasswordService, { strict: false });
+    const hash = passwords.hash.bind(passwords);
+    let winner: Reply | undefined;
+    const spy = vi.spyOn(passwords, 'hash').mockImplementationOnce(async (password) => {
+      winner = await register('a', t1); // nested call uses the real hash (mockImplementationOnce)
+      return hash(password);
+    });
+    try {
+      const loser = await register('a', t2);
+      expect(winner?.status).toBe(204);
+      expect(loser.status, loser.text).toBe(409);
+      expect(problem(loser).code).toBe('PORTAL_ACCOUNT_EXISTS');
+      expect(cookieOf(loser)).toBeUndefined();
+      expect(await accountsOfPhone(f.ta, phone)).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 30_000);
+
   it('lets one of two registers of the same phone (two tickets) win; the other is ACCOUNT_EXISTS', async () => {
     const phone = freshPhone();
     const [t1, t2] = [await ticketFor({ phone }), await ticketFor({ phone })];
