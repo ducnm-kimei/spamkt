@@ -2340,7 +2340,10 @@
         "type": "Chỉ nhận ảnh PNG, JPEG hoặc WebP.",
         "size": "Ảnh lớn hơn 1 MiB.",
         "invalid": "Ảnh không hợp lệ hoặc quá lớn.",
-        "upload": "Không tải ảnh lên được. Thử lại.",
+        "unreachable": "Không kết nối được tới kho lưu trữ ảnh (mạng hoặc cấu hình CORS). Thử lại, nếu vẫn lỗi hãy báo quản trị.",
+        "rejected": "Kho lưu trữ từ chối ảnh này. Chọn ảnh PNG, JPEG hoặc WebP tối đa 1 MiB rồi thử lại.",
+        "storageServer": "Kho lưu trữ đang lỗi. Thử lại sau ít phút.",
+        "storageDown": "Kho lưu trữ ảnh chưa sẵn sàng. Báo quản trị kiểm tra cấu hình kho.",
         "generic": "Chưa cập nhật được logo. Thử lại sau ít phút."
       }
     }
