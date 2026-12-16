@@ -171,6 +171,7 @@ describe('counter code dialog', () => {
     [true, 'Đặt lại mật khẩu', 'reset'],
   ] as const)('derives purpose from hasAccount=%s', async (hasAccount, purposeText, purpose) => {
     const calls = setup({ portal: () => json(statusOf({ hasAccount })) });
+    renderCard();
     const dialog = await openCodeDialog();
     expect(within(dialog).getByText(purposeText)).toBeTruthy();
     expect(within(dialog).getByText(PHONE.masked)).toBeTruthy();
@@ -181,6 +182,7 @@ describe('counter code dialog', () => {
 
   it('uses a select for several phones and sends the chosen identity', async () => {
     const calls = setup({ portal: () => json(statusOf({ phones: [PHONE, OTHER_PHONE] })) });
+    renderCard();
     const dialog = await openCodeDialog();
     const select = within(dialog).getByLabelText('SĐT đã kiểm');
     expect(select.tagName).toBe('SELECT');
@@ -195,6 +197,7 @@ describe('counter code dialog', () => {
 
   it('warns and blocks create when the customer has no phone', async () => {
     const calls = setup({ portal: () => json(statusOf({ phones: [] })) });
+    renderCard();
     const dialog = await openCodeDialog();
     expect(within(dialog).getByText('Hồ sơ chưa có SĐT hợp lệ nên chưa cấp được mã.')).toBeTruthy();
     const create = within(dialog).getByRole('button', { name: 'Tạo mã' });
@@ -206,6 +209,7 @@ describe('counter code dialog', () => {
 
   it('shows the formatted code once, focuses it and links to the app without the code', async () => {
     setup({ code: () => json(codeOf('123456'), 201) });
+    renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
     expect(await within(dialog).findByText('123 456')).toBeTruthy();
@@ -226,6 +230,7 @@ describe('counter code dialog', () => {
     const calls = setup({
       code: (_c, n) => json(codeOf(n === 1 ? '111111' : '222222'), 201),
     });
+    renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
     expect(await within(dialog).findByText('111 111')).toBeTruthy();
@@ -336,6 +341,7 @@ describe('counter code dialog', () => {
     ['PORTAL_CODE_NOT_APPLICABLE', 'Trạng thái tài khoản app không cho cấp mã này.'],
   ] as const)('maps 409 %s', async (code, sentence) => {
     setup({ code: () => problem(409, code) });
+    renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
     expect(await within(dialog).findByText(sentence)).toBeTruthy();
@@ -343,6 +349,7 @@ describe('counter code dialog', () => {
 
   it('maps 429', async () => {
     setup({ code: () => problem(429, 'TOO_MANY_REQUESTS') });
+    renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
     expect(await within(dialog).findByText('Cấp mã quá nhiều lần. Thử lại sau.')).toBeTruthy();
@@ -352,6 +359,7 @@ describe('counter code dialog', () => {
     const calls = setup({
       code: () => problem(status, status === 403 ? 'PERMISSION_DENIED' : 'NOT_FOUND'),
     });
+    renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
     expect(await within(dialog).findByText('App khách hàng hiện không dùng được.')).toBeTruthy();
