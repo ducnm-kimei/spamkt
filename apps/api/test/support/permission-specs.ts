@@ -437,6 +437,8 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   'GET /reports/response-times': { kind: 'none' },
   // S5-11a: aggregates; out of scope is not counted (200). Cases: test/report/appointment-report-http.test.ts.
   'GET /reports/appointments': { kind: 'none' },
+  // S19-05a: cash-basis revenue aggregates; out of scope is not counted (200). Cases: test/report/revenue-report-http.test.ts.
+  'GET /reports/revenue': { kind: 'none' },
   'GET /reports/campaigns': {
     kind: 'none',
     anyOf: ['campaign.create', 'campaign.approve'],

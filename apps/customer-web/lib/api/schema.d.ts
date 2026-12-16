@@ -3500,6 +3500,32 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
+    RevenueReportBranchDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description VND; may be negative (reversals). */
+      netVnd: number;
+    };
+    RevenueReportDto: {
+      byBranch: components['schemas']['RevenueReportBranchDto'][];
+      byStaff: components['schemas']['RevenueReportStaffDto'][];
+      /** Format: date */
+      from: string;
+      /** @enum {string} */
+      timeZone: 'Asia/Ho_Chi_Minh';
+      /** Format: date */
+      to: string;
+      /** @description VND; may be negative (reversals). */
+      totalVnd: number;
+    };
+    RevenueReportStaffDto: {
+      name: string;
+      /** @description VND; may be negative (reversals). */
+      netVnd: number;
+      /** Format: uuid */
+      userId: string;
+    };
     /** @description Without basedOnRoleId, grants are required (an empty array is explicit). With it, omitted grants copy the source (owner cannot be cloned) and supplied grants replace them. System-only permissions are refused (422). */
     RoleCreateRequestDto: {
       /**

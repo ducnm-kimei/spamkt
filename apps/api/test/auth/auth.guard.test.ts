@@ -746,6 +746,7 @@ describe('route access metadata', () => {
           'GET /customers/:id/timeline': 'permission:customer.view', // S3-13a
           'GET /reports/response-times': 'permission:report.view', // S3-16e
           'GET /reports/appointments': 'permission:report.view', // S5-11a
+          'GET /reports/revenue': 'permission:report.view', // S19-05a
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
           'POST /customers/:id/consents': 'permission:customer.clinical.note',
