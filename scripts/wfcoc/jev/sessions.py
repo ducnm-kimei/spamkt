@@ -40,6 +40,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 
 MAX_PACKET_BYTES = 9 * 1024
@@ -47,6 +48,8 @@ SUFFIX = ".session.json"
 COMPAT_KEYS = ("backend", "provider", "model", "version", "data_dir_identity")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 _SID = re.compile(r"ses_[A-Za-z0-9]{6,64}")
+PROBE_TIMEOUT = 30
+_VERSION = re.compile(r"(?<![0-9])([0-9]+)\.[0-9]+")
 _SECRET_KEY = re.compile(r"token|cookie|password|passwd|secret|api[_-]?key|_enc$|credential", re.I)
 _SECRET_VALUE = re.compile(r"bearer\s+\S{8,}|\bsk-[A-Za-z0-9_-]{16,}|-----BEGIN", re.I)
 
@@ -57,6 +60,36 @@ class SessionError(ValueError):
 
 class Conflict(SessionError):
     """Valid input that the current lifecycle state does not permit."""
+
+
+def export_commands(sid, version=None):
+    """Ordered argv tails that export one native session: 2.x ``session export``, 1.x ``export``.
+
+    1.x may exit 0 on an unknown ``session`` subcommand, so a parsed 1.x version never uses it. An unparsed
+    version tries 2.x first, then 1.x.
+    """
+    match = _VERSION.search(version) if isinstance(version, str) else None
+    new, old = ["session", "export", sid], ["export", sid]
+    if not match:
+        return [new, old]
+    return [new] if int(match.group(1)) >= 2 else [old]
+
+
+def native_session_exists(sid, version=None, binary="opencode", timeout=PROBE_TIMEOUT):
+    """True only when the local OpenCode store can export ``sid``; the export itself is discarded."""
+    try:
+        validate_sid(sid)
+    except SessionError:
+        return False
+    for tail in export_commands(sid, version):
+        try:
+            run = subprocess.run([binary, *tail], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, timeout=timeout)
+        except (OSError, subprocess.SubprocessError):
+            return False   # an unreadable local store cannot prove the session exists: renew on demand
+        if run.returncode == 0:
+            return True
+    return False
 
 
 def validate_ident(value, what):

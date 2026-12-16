@@ -16,14 +16,13 @@ import argparse
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 sys.dont_write_bytecode = True   # trusted helper (review B2): never trust or write bytecode kept beside writer-reachable sources;
 sys.pycache_prefix = '/dev/null'  # /dev/null cannot hold a cache, so every module is compiled from the (protected) source
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # trusted siblings, never the worktree cwd
 from jev.leader import LeaderError, LeaderRegistry
-from jev.sessions import all_retained_ids, data_identity
+from jev.sessions import all_retained_ids, data_identity, native_session_exists
 
 
 def events(path):
@@ -55,13 +54,8 @@ def compat(provider, model, version, account):
             "data_dir_identity": account or data_identity(provider)}
 
 
-def probe(sid):
-    binary = os.environ.get("COOK2_OC_BIN") or "opencode"
-    try:
-        return subprocess.run([binary, "export", sid], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False   # an unreadable local store cannot prove the session exists: renew on demand
+def probe(sid, version):
+    return native_session_exists(sid, version, os.environ.get("COOK2_OC_BIN") or "opencode")
 
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -82,7 +76,7 @@ for name in ("leader-retained", "leader-plan", "leader-bind", "leader-account", 
         s.add_argument("--version", required=True)
         s.add_argument("--max-calls", type=int, default=100)
         s.add_argument("--context-limit", type=int, default=120000)
-        s.add_argument("--no-probe", action="store_true", help="skip the opencode export check")
+        s.add_argument("--no-probe", action="store_true", help="skip the native session export probe")
     if name == "leader-account":
         s.add_argument("--turn", required=True)
         s.add_argument("--events", required=True)
@@ -108,7 +102,7 @@ try:
     if a.command == "leader-plan":
         registry = LeaderRegistry(a.file, a.target, max_calls=a.max_calls, context_limit=a.context_limit)
         decision = registry.plan(compat(a.provider, a.model, a.version, None),
-                                 exists=None if a.no_probe else probe)
+                                 exists=None if a.no_probe else (lambda sid: probe(sid, a.version)))
         print(decision["action"], decision["sid"] or decision["reason"])
         sys.exit(0)
 except (OSError, ValueError, LeaderError) as exc:
