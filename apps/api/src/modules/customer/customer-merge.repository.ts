@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { customers } from '../../db/schema/index.js';
 import type { Tx } from '../../platform/db/index.js';
 import { mergeAssignees } from '../chat/assignees/assignee-writes.js';
+import { revokeSessions } from '../portal/auth/customer-session.repository.js';
 import { scopePredicate } from '../rbac/scope-sql.js';
 import { CUSTOMER_RESOURCE, type CustomerAccess, customerScopeWhere } from './customer-scope.js';
 
@@ -163,6 +164,13 @@ export async function applyMerge(
   // channel_contacts (move): preserve the account-scoped friend row and exclusion choice.
   await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
+  // The merged profile's app sessions end here: a session must not outlive its profile (the guard
+  // also refuses it through merged_into_id). Not part of `moved`: its shape is fixed.
+  const revokedSessions = await revokeSessions(tx, {
+    where: { customerId: mergedId },
+    reason: 'merged',
+    actor: actor.kind === 'user' ? { kind: 'user', id: actor.userId } : { kind: 'system' },
+  });
   // customer_accounts (move): the app login and its credentials follow the kept profile.
   await tx.execute(sql`UPDATE customer_accounts SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
@@ -196,5 +204,5 @@ export async function applyMerge(
     VALUES (${mergeId}, current_setting('app.tenant_id')::uuid, ${keptId}, ${mergedId},
       ${actor.kind}, ${actor.kind === 'user' ? actor.userId : null}::uuid,
       ${JSON.stringify(moved)}::jsonb)`);
-  return { mergeId, moved };
+  return { mergeId, moved, revokedSessions };
 }

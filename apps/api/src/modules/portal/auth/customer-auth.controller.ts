@@ -19,6 +19,7 @@ import {
   PORTAL_SESSION_COOKIE,
   PORTAL_SESSION_TTL_SECONDS,
   portalAuthLoginRequestSchema,
+  portalAuthResetRequestSchema,
   portalAuthStartRequestSchema,
   portalAuthStartResponseSchema,
   portalAuthVerifyRequestSchema,
@@ -178,6 +179,43 @@ export class CustomerAuthController {
       throw new AppException(429, 'RATE_LIMITED');
     }
     return { ticket: outcome.ticket, purpose: outcome.purpose, expiresAt: outcome.expiresAt };
+  }
+
+  @Post('auth/reset')
+  @Public()
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalAuthReset',
+    summary:
+      'Set a new password with a reset ticket; revokes every session of the account (no login).',
+  })
+  @ApiBody({ schema: schema(portalAuthResetRequestSchema) })
+  @ApiNoContentResponse({ description: 'Password changed; every session of the account revoked.' })
+  @ApiProblemResponse(400, 'BAD_REQUEST, PORTAL_PROOF_INVALID: every unusable ticket, alike.')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  async reset(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
+    const tenantId = tenantIdOf(req);
+    if (tenantId === undefined) throw unavailable();
+    const body = portalAuthResetRequestSchema.safeParse(req.body);
+    if (!body.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+    let refused;
+    try {
+      refused = await guarded(this.service.reset(tenantId, req.ip, body.data));
+    } catch (error) {
+      if (error instanceof PortalAuthLimiterError)
+        throw new AppException(503, 'RATE_LIMIT_UNAVAILABLE');
+      throw error;
+    }
+    if (refused !== undefined) {
+      res.setHeader('Retry-After', String(refused.retryAfter));
+      throw new AppException(429, 'RATE_LIMITED');
+    }
   }
 
   @Post('auth/logout')
