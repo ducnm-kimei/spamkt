@@ -1,6 +1,7 @@
 # Khung app: sidebar, topbar, điều hướng dưới, bottom sheet
 
 Mục đích: khung chung của mọi màn sau đăng nhập trên host của spa (PC và PWA điện thoại). Vai trò: mọi nhân viên; mục menu hiện theo quyền trong `/api/me` (chỉ hiển thị, API vẫn kiểm; bất biến 2). Story: US-TEN (đăng nhập, chọn cơ sở), US-CH-07 (thanh cảnh báo Zalo). **Chuẩn hình ảnh:** `docs/design/demo/src/main.tsx` (`menu`, `Layout`), `docs/design/demo/src/index.css` (`.sidebar`, `.topbar`, `.mobile-nav`, `.modal`); đối chiếu `docs/plan/reports/ui-demo-gap.md` mục 3, 4. Task: S3-00b. Wireframe màn khác chỉ vẽ **vùng nội dung** bên phải sidebar, dưới topbar.
+Khối thương hiệu + chọn cơ sở (S21-03): xem [sidebar-brand.md](sidebar-brand.md).
 
 ## PC (≥ 761 px; sidebar 236 px, 212 px khi 761–1350 px)
 
