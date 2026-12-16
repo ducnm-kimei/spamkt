@@ -30224,6 +30224,7 @@ export interface operations {
               logoUrl: string | null;
               primaryColor: string;
               showPrices: boolean;
+              termsVersion: string | null;
             };
           };
         };

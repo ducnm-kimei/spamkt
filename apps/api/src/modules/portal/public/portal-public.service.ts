@@ -97,6 +97,7 @@ export class PortalPublicService {
           intro: text(settings.intro),
           primaryColor: brand ?? settings.primary_color,
           showPrices: settings.show_prices,
+          termsVersion: settings.terms_version,
           logoUrl: await this.readUrl(tenantId, settings.logo_key),
           coverUrl: await this.readUrl(tenantId, settings.cover_key),
         },

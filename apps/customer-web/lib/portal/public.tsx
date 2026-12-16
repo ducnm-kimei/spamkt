@@ -17,6 +17,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    readonly retryAfterSeconds?: number,
   ) {
     super(`Portal request failed: ${status} ${code}`);
   }
@@ -77,24 +78,42 @@ export function portalClient(fetchImpl?: typeof fetch) {
   return client;
 }
 
-/** The data of a successful call, or an ApiError; a problem body is kept only as its code. */
-export async function call<T>(run: () => Promise<FetchResult<T>>): Promise<T> {
+function retryAfterOf(response: Response): number | undefined {
+  if (response.status !== 429 && response.status !== 503) return undefined;
+  const header = response.headers.get('retry-after');
+  if (header === null || !/^\d+$/.test(header)) return undefined;
+  const seconds = Number(header);
+  return seconds >= 1 && seconds <= 3600 ? seconds : undefined;
+}
+
+async function requestResult<T>(run: () => Promise<FetchResult<T>>): Promise<FetchResult<T>> {
   let result: FetchResult<T>;
   try {
     result = await run();
   } catch (error) {
     throw error instanceof ApiError ? error : new ApiError(0, NETWORK_ERROR);
   }
-  const { data, error, response } = result;
-  if (!response.ok) {
-    const parsed = problemSchema.safeParse(error);
+  if (!result.response.ok) {
+    const parsed = problemSchema.safeParse(result.error);
     throw new ApiError(
-      response.status,
-      parsed.success ? parsed.data.code : `HTTP_${response.status}`,
+      result.response.status,
+      parsed.success ? parsed.data.code : `HTTP_${result.response.status}`,
+      retryAfterOf(result.response),
     );
   }
+  return result;
+}
+
+/** The data of a successful call, or an ApiError; a problem body is kept only as its code. */
+export async function call<T>(run: () => Promise<FetchResult<T>>): Promise<T> {
+  const { data, response } = await requestResult(run);
   if (data === undefined) throw new ApiError(response.status, INVALID_RESPONSE);
   return data;
+}
+
+/** A call whose success has no body (204); failures surface the same ApiError as `call`. */
+export async function callVoid(run: () => Promise<FetchResult<unknown>>): Promise<void> {
+  await requestResult(run);
 }
 
 /** Cache keys of the public portal: one per view, none per tenant (the Host already decided it). */

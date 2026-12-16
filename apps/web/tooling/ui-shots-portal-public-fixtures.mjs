@@ -26,6 +26,7 @@ const brandA = {
     logoUrl: svg('#b6457f', 'Logo'),
     coverUrl: svg('#8a3462', 'Bìa'),
     showPrices: true,
+    termsVersion: null,
   },
   branches: [
     { id: PORTAL_FIXTURE_BRANCH_ID, name: 'Cơ sở mẫu 1', address: 'Địa chỉ mẫu 1' },
@@ -63,6 +64,7 @@ const brandB = {
     logoUrl: svg('#1f6f5c', 'Logo'),
     coverUrl: null,
     showPrices: false,
+    termsVersion: null,
   },
   branches: [{ id: PORTAL_FIXTURE_BRANCH_ID, name: 'Cơ sở mẫu', address: 'Địa chỉ mẫu' }],
   services: [
