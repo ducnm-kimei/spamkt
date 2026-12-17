@@ -1,4 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import type { PhoneLookupResult } from '@spamkt/shared';
+import { processNoticeLookup } from '../../src/modules/booking/appointment-notice-lookup.job.js';
 import { v5 as uuidv5 } from 'uuid';
 import {
   listReminders,
@@ -712,4 +715,64 @@ it('leaves a reminder already handed to the send queue untouched by a later opt-
   expect(reminder.messageId).not.toBeNull();
   expect(reminder.status).not.toBe('skipped');
   expect(await sendCount(a)).toEqual({ messages: 1, jobs: 1 });
+});
+
+// S12-02b: a due reminder with a phone and no thread waits for the lookup job.
+async function lookupCase() {
+  const a = await appointment();
+  await withTenant(f.tenant, async (tx) => {
+    await tx.execute(sql`DELETE FROM conversations WHERE customer_id=${a.customer}`);
+    await tx.execute(sql`INSERT INTO customer_identities(id,tenant_id,customer_id,kind,value,value_bidx)
+      VALUES (${uuid()},${f.tenant},${a.customer},'phone',${`+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`},${randomBytes(32)})`);
+  });
+  await run(a);
+  await run(a, due);
+  return a;
+}
+const lookupJobs = async (a: Appointment) =>
+  (await state(a)).jobs.filter((j) => j.payload.type === 'appointment.notice_lookup');
+const lookupStub = (status: 'found' | 'not_found') => async (i: Record<string, unknown>) =>
+  ({
+    ...i,
+    status,
+    ...(status === 'found' ? { uid: `uid-${uuid()}`, globalId: null } : {}),
+  }) as PhoneLookupResult;
+const lookupNow = (a: Appointment, status: 'found' | 'not_found', reminderId: string) =>
+  processNoticeLookup(
+    (fn) => withTenant(f.tenant, fn),
+    lookupStub(status) as never,
+    { appointmentId: a.id, kind: 'reminder_24h', reminderId, reasonCode: null },
+    { tenantId: f.tenant, attempt: 1 },
+  );
+
+it('a due reminder with a phone and no thread enqueues one lookup job and stays queued', async () => {
+  const a = await lookupCase();
+  const s = await state(a);
+  expect(s.messages).toEqual([]);
+  expect(s.reminders[0]).toMatchObject({ status: 'queued', reason: null, messageId: null });
+  const jobs = await lookupJobs(a);
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0]!.payload.jobId).toBe(
+    uuidv5(`${s.reminders[0]!.id.toLowerCase()}/reminder-lookup`, uuidv5.URL),
+  );
+  await run(a, due);
+  expect(await lookupJobs(a)).toHaveLength(1);
+  expect((await state(a)).reminders[0]).toMatchObject({ status: 'queued', messageId: null });
+});
+it('after the lookup finds the customer the next scan queues one reminder message', async () => {
+  const a = await lookupCase();
+  const id = (await state(a)).reminders[0]!.id;
+  expect(await lookupNow(a, 'found', id)).toBe('done');
+  await run(a, due);
+  const s = await state(a);
+  expect(s.messages).toHaveLength(1);
+  expect(s.reminders[0]!.messageId).toBe((s.messages[0] as { id: string }).id);
+});
+it('after the lookup finds nothing the reminder is skipped as no_conversation', async () => {
+  const a = await lookupCase();
+  const id = (await state(a)).reminders[0]!.id;
+  expect(await lookupNow(a, 'not_found', id)).toBe('not_notified');
+  const s = await state(a);
+  expect(s.reminders[0]).toMatchObject({ status: 'skipped', reason: 'no_conversation' });
+  expect(s.messages).toEqual([]);
 });
