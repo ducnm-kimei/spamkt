@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // @vitest-environment-options { "url": "http://localhost/" }
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
@@ -132,7 +132,9 @@ it('one click prompts once and posts once, a double click too', async () => {
     expect((b as HTMLButtonElement).disabled).toBe(false);
     return b;
   });
-  await userEvent.dblClick(button);
+  // Two rapid clicks before the first enable's mocked awaits resolve: the in-flight action is reused.
+  fireEvent.click(button);
+  fireEvent.click(button);
   await screen.findByText('Đã bật thông báo lịch hẹn.');
   expect(requestPermission).toHaveBeenCalledTimes(1);
   expect(methods().filter((m) => m === 'POST')).toHaveLength(1);
