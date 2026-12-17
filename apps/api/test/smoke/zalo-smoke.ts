@@ -93,6 +93,7 @@ import { CUSTOMER_EXPORT_HEADERS } from '../../src/modules/customer/customer-exp
 import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { writeXlsx } from '../../src/platform/xlsx/write.js';
 import { inventoryE2eFixture } from './inventory-e2e.fixture.js';
+import { s12E2eFixture } from './s12-e2e.fixture.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
@@ -104,6 +105,7 @@ import {
   S7_ADVANCE_EXIT,
   S7_VERIFY_EXIT,
   S8_SETUP_EXIT,
+  S12_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
@@ -133,7 +135,8 @@ type Step =
   | 's7-setup'
   | 's7-advance'
   | 's7-verify'
-  | 's8-setup';
+  | 's8-setup'
+  | 's12-setup';
 
 class StepError extends Error {
   constructor(
@@ -1209,6 +1212,49 @@ async function setupS8(
   writeHandoff('s8-setup', data);
 }
 
+/** e2e-setup-s12: the S4 fixtures plus the customer-app tenant data (branch 2, portal on, customers, a second tenant). */
+async function setupS12(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's12-setup';
+  let s4: Awaited<ReturnType<typeof setupS4>>;
+  try {
+    s4 = await setupS4(host, token, ctx, false);
+  } catch (err) {
+    if (err instanceof StepError && err.step === 's4-setup') throw new StepError(S, err.reason);
+    throw err;
+  }
+  const other = await setupTenant();
+  const otherLogin = await loginOwner(other.host, other.tenant.activation.token, other.email);
+  const data = await s12E2eFixture(
+    {
+      tenantId: ctx.tenantId,
+      host,
+      accountId: ctx.accountId,
+      branchId: ctx.branchId,
+      controlDir: CONTROL_DIR,
+      other: {
+        tenantId: other.tenant.tenantId,
+        host: other.host,
+        owner: { login: other.email, password: otherLogin.password },
+      },
+    },
+    (method, path, body, status = 200) =>
+      expectStatus(S, call(host, method, path, body, token), status),
+    (assignment, name) => createStaff(host, token, assignment, name, S),
+    s4,
+  );
+  say('e2e setup S12', `branches ${data.branch1.id}, ${data.branch2.id}`);
+  writeHandoff(S, data);
+}
+
 /** 10 lookup: the core client asks the gateway for a synthetic number on the run's account. */
 async function checkLookup(dir: string, account: { tenantId: string; channelAccountId: string }) {
   const phone = '+16502530000';
@@ -1411,7 +1457,7 @@ async function run(): Promise<boolean> {
   const { tenant, email, host } = await setupTenant({
     campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
     inventory: MODE === 'e2e-setup-s8',
-    customerApp: MODE === '',
+    customerApp: MODE === '' || MODE === 'e2e-setup-s12',
   });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
@@ -1447,6 +1493,17 @@ async function run(): Promise<boolean> {
     say('qr');
     const dir = await scanConnected(host, token, accountId);
     say('connected');
+
+    if (MODE === 'e2e-setup-s12') {
+      await setupS12(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false;
+    }
 
     if (MODE === 'e2e-setup-s3') {
       await setupS3(host, token, {
@@ -1616,7 +1673,12 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S8_SETUP_EXIT) {
+  if (setupExitCode === S12_SETUP_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at s12-setup: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S8_SETUP_EXIT) {
     process.stderr.write('smoke-zalo: FAILED at s8-setup: driver error\n');
     process.exitCode = setupExitCode;
   } else if (

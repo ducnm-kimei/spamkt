@@ -48,6 +48,7 @@
 #   63 s6-campaign, 64 s6-approve, 65 s6-send, 66 s6-reply, 67 s6-stop, 68 s6-label.
 #   S7-20c: 70 S7 setup; 71 s7-login, 72 s7-campaign, 73 s7-approve, 74 s7-complete,
 #   75 s7-send, 76 s7-reply, 77 s7-import, 78 s7-export; 79 advance watcher, 80 XLSX verify.
+#   S12-06a: 110 S12 setup (111-123 arrive with the spec).
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
 #   no secrets).
@@ -121,6 +122,7 @@ S5B_HANDOFF=
 S6_HANDOFF=
 S7_HANDOFF=
 S8_HANDOFF=
+S12_HANDOFF=
 S7_WATCHER_PID=
 S7_ADVANCE_CONTAINER="${project}-s7-advance"
 RECORD=
@@ -151,6 +153,7 @@ cleanup() {
       "$S4_HANDOFF" "$S4_HANDOFF.tmp" "$S5_HANDOFF" "$S5_HANDOFF.tmp" "$S5B_HANDOFF" "$S5B_HANDOFF.tmp" \
       "$S6_HANDOFF" "$S6_HANDOFF.tmp" "$S7_HANDOFF" "$S7_HANDOFF.tmp" \
       "$S8_HANDOFF" "$S8_HANDOFF.tmp" \
+      "$S12_HANDOFF" "$S12_HANDOFF.tmp" \
       "${S7_HANDOFF%.json}-import.xlsx" "${S7_HANDOFF%.json}-import.xlsx.tmp" \
       "${S7_HANDOFF%.json}-export.xlsx" "${S7_HANDOFF%.json}-export.xlsx.tmp" \
       "${S7_HANDOFF%.json}-advance.req" "${S7_HANDOFF%.json}-advance.req.tmp" \
@@ -225,6 +228,7 @@ S5B_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s5b.json
 S6_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s6.json
 S7_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s7.json
 S8_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s8.json
+S12_HANDOFF=/zalodata/scripted-zca/e2e/$RUN_ID-s12.json
 RECORD=/zalodata/scripted-zca/e2e/push-$RUN_ID.jsonl
 
 # S3-20h (D8, D9): the recording e2e worker replaces the dev worker before any device exists.
@@ -328,6 +332,17 @@ if [ "$rc" -ne 0 ]; then
   fail 90 "e2e step s8-setup"
 fi
 
+log "e2e setup S12: a fresh customer-app tenant, branch 2 without a Zalo account, two customer phones"
+driver -e SMOKE_MODE=e2e-setup-s12 -e SMOKE_HANDOFF="$S12_HANDOFF"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  $COMPOSE run --rm --build --no-deps -e E2E_S3_CLEANUP_ONLY=1 \
+    -e E2E_S3_HANDOFF="$S3_HANDOFF" \
+    -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" \
+    e2e-zalo s3-inbox-flow.spec.mjs || log "S3 cleanup failed after S12 setup failure"
+  fail 110 "e2e step s12-setup"
+fi
+
 log "e2e: the browser through Caddy (scripts/e2e-zalo/)"
 E2E_OUT=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo.XXXXXX") || fail 1 "cannot create a temporary file"
 $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
@@ -335,6 +350,7 @@ $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
   -e E2E_S6_HANDOFF="$S6_HANDOFF" \
   -e E2E_S7_HANDOFF="$S7_HANDOFF" \
   -e E2E_S8_HANDOFF="$S8_HANDOFF" \
+  -e E2E_S12_HANDOFF="$S12_HANDOFF" \
   -e E2E_PUSH_RECORD="$RECORD" \
   -e E2E_STEP_TIMEOUT_S="${E2E_STEP_TIMEOUT_S:-${SMOKE_STEP_TIMEOUT_S:-60}}" \
   -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo \
@@ -424,6 +440,7 @@ case "$step" in
   s8-complete) code=97 ;;
   s8-dashboard) code=98 ;;
   s8-navigation) code=99 ;;
+  s12-setup) code=110 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"
