@@ -2287,6 +2287,7 @@ describe('customer clinical metrics and visibility audit actions (S13-03a)', () 
   it.each([
     ['customer.clinical_metrics_saved', metrics],
     ['customer.clinical_metrics_saved', { ...metrics, action: 'updated' }],
+    ['customer.clinical_metrics_saved', { appointmentId, action: 'created' }], // keys are optional in every audit action; only unknown keys and wrong types are refused
     ['customer.clinical_visibility_changed', visibility],
     [
       'customer.clinical_visibility_changed',
@@ -2302,7 +2303,7 @@ describe('customer clinical metrics and visibility audit actions (S13-03a)', () 
     ['customer.clinical_metrics_saved', { ...metrics, action: 'deleted' }],
     ['customer.clinical_metrics_saved', { ...metrics, skinScore: 80 }],
     ['customer.clinical_metrics_saved', { ...metrics, appointmentId: 'a1' }],
-    ['customer.clinical_metrics_saved', { appointmentId, action: 'created' }],
+    ['customer.clinical_metrics_saved', { ...metrics, metricsId: 'm1' }],
     ['customer.clinical_visibility_changed', { ...visibility, itemKind: 'profile' }],
     ['customer.clinical_visibility_changed', { ...visibility, to: 'public' }],
     ['customer.clinical_visibility_changed', { ...visibility, itemId: 'p1' }],
