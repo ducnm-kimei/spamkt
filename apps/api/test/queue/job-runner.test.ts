@@ -95,6 +95,20 @@ describe('short transaction job runner', () => {
       attempts,
     );
   });
+  it.each([
+    [0, 1],
+    [2, 3],
+  ])('passes the 1-based attempt number (attemptsMade=%i -> %i)', async (made, attempt) => {
+    await execute(
+      {
+        async run(_data, job) {
+          expect(job.attempt).toBe(attempt);
+        },
+      },
+      made,
+      8,
+    );
+  });
   it('runs outside a transaction and opens two independent tenant transactions', async () => {
     const ids: string[] = [];
     await execute({
