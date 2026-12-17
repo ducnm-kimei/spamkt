@@ -197,7 +197,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
   test.setTimeout(30 * STEP_MS + 60_000);
   const contexts = [];
   let h, record, dir, sentFile, manager, saleA, ktv, otherKtv, pageA, pageB, stubA, stubB;
-  let appointmentId, sentBefore, bookKey, bookBody, otherHash, passwordA;
+  let appointmentId, sentBefore, noZaloBase, bookKey, bookBody, otherHash, passwordA;
   const registered = [];
   const holdPosts = [], apptPosts = [];
   const at = (path) => `http://${h.host}${path}`;
@@ -404,6 +404,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
     });
 
     await step('s12-propose', async (detail) => {
+      const sentBaseA = sentCount(sentFile, h.customers.a.uid);
       const booked = await detail('book-a', () => bookViaApi(pageA, h.branch1.id, 1));
       const id = booked.id;
       const day = vietnamDay(1);
@@ -425,8 +426,9 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('proposal-dialog-closed', () => expect(dialog).toBeHidden(wait));
       const open = async (page) => {
         await page.goto(at('/khach/lich-hen'));
-        await expect(page.getByText(/Spa đề xuất /).first()).toBeVisible(wait);
-        await page.getByRole('button', { name: 'Xem', exact: true }).first().click();
+        const item = page.getByRole('listitem').filter({ hasText: /Spa đề xuất / });
+        await expect(item).toHaveCount(1, wait);
+        await item.getByRole('button', { name: /^Xem/ }).click();
         await expect(page.getByRole('button', { name: 'Đồng ý giờ mới', exact: true })).toBeVisible(wait);
       };
       await detail('a-proposal-visible', () => open(pageA));
@@ -438,7 +440,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('a-accept-status', async () => expect((await accepted).status()).toBeLessThan(300));
       await detail('a-confirmed-badge', async () => {
         await pageA.goto(at('/khach/lich-hen'));
-        await expect(listBadges(pageA, 'Đã xác nhận')).toHaveCount(1, wait);
+        await expect(listBadges(pageA, 'Đã xác nhận')).toHaveCount(2, wait);
       });
       const stale = pageA2.waitForResponse((res) => new URL(res.url()).pathname.endsWith(`/appointments/${id}/accept-proposal`) &&
         res.request().method() === 'POST', wait);
@@ -447,9 +449,10 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('a2-stale-notice', () => expect(pageA2.getByText(/^(Đề xuất đã thay đổi\. Đã tải lại danh sách\.|Đề xuất đã hết hạn\.)$/)).toBeVisible(wait));
       await detail('a2-one-confirmed', async () => {
         await pageA2.goto(at('/khach/lich-hen'));
-        await expect(listBadges(pageA2, 'Đã xác nhận')).toHaveCount(1, wait);
+        await expect(listBadges(pageA2, 'Đã xác nhận')).toHaveCount(2, wait);
         await expect(listBadges(pageA2, 'Đề xuất giờ khác')).toHaveCount(0);
       });
+      await detail('zalo-notices-settled', () => expect.poll(() => sentCount(sentFile, h.customers.a.uid), wait).toBe(sentBaseA + 2));
       await detail('proposed-push-once', () => expect.poll(() => pushFor(id, 'appointment_proposed').length, wait).toBe(1));
       const others = [stubB.hash, h.endpointHash, otherHash, ...registered];
       await detail('proposed-push-a-only', () => {
@@ -466,6 +469,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       const ownerSheet = () => owner.getByRole('dialog', { name: h.serviceName, exact: true });
       await detail('owner-open-sheet', () => owner.goto(at(`/lich-hen?date=${vietnamDay(2)}&id=${id}`)));
       const before = sentCount(sentFile, h.customers.a.uid);
+      noZaloBase = before;
       await detail('open-dialog', () => ownerSheet().getByRole('button', { name: 'Duyệt', exact: true }).click());
       const dialog = owner.getByRole('dialog', { name: 'Duyệt lịch hẹn', exact: true });
       await detail('pick-performer', () => dialog.getByRole('radio', { name: h.ktv2.name, exact: true }).check());
@@ -485,7 +489,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('label-after-push', () => expect(ownerSheet().getByText('Chưa báo khách', { exact: false })).toBeVisible(wait));
       await detail('a-list-confirmed', async () => {
         await pageA.goto(at('/khach/lich-hen'));
-        await expect(listBadges(pageA, 'Đã xác nhận')).toHaveCount(2, wait);
+        await expect(listBadges(pageA, 'Đã xác nhận')).toHaveCount(3, wait);
       });
     }, 3 * STEP_MS);
 
@@ -504,16 +508,6 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
         await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
       };
       const bookedB = await detail('book-b', () => bookViaApi(pageB, h.branch1.id, 3));
-      await detail('reject-b', () => rejectAs(bookedB.id, vietnamDay(3)));
-      await detail('b-history', async () => {
-        await history(pageB);
-        await expect(listBadges(pageB, 'Từ chối')).toHaveCount(1, wait);
-      });
-      await detail('rejected-push-b-once', () => expect.poll(() => pushFor(bookedB.id, 'appointment_rejected').length, wait).toBe(1));
-      await detail('rejected-push-b-only', () => {
-        expect(pushFor(bookedB.id, 'appointment_rejected')[0].endpoint).toBe(stubB.hash);
-        expect(pushFor(bookedB.id, ...PUSH_KINDS).filter((p) => p.endpoint !== stubB.hash)).toHaveLength(0);
-      });
       const bookedA = await detail('book-a', () => bookViaApi(pageA, h.branch1.id, 4));
       const countA = () => pushLines(record).filter((p) => p.endpoint === stubA.hash && PUSH_KINDS.includes(p.kind)).length;
       const countBefore = countA();
@@ -521,7 +515,18 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('logout-204', () => expect(out.status).toBe(204));
       await detail('me-401', async () => expect((await inPage(pageA, 'GET', '/api/portal/me')).status).toBe(401));
       await detail('reject-a', () => rejectAs(bookedA.id, vietnamDay(4)));
+      await detail('rejected-zalo-notice-a', () => expect.poll(() => sentCount(sentFile, h.customers.a.uid), wait).toBe(noZaloBase + 1));
+      await detail('reject-b', () => rejectAs(bookedB.id, vietnamDay(3)));
+      await detail('rejected-push-b-once', () => expect.poll(() => pushFor(bookedB.id, 'appointment_rejected').length, wait).toBe(1));
+      await detail('rejected-push-b-only', () => {
+        expect(pushFor(bookedB.id, 'appointment_rejected')[0].endpoint).toBe(stubB.hash);
+        expect(pushFor(bookedB.id, ...PUSH_KINDS).filter((p) => p.endpoint !== stubB.hash)).toHaveLength(0);
+      });
       await detail('no-push-after-logout', () => expect(countA()).toBe(countBefore));
+      await detail('b-history', async () => {
+        await history(pageB);
+        await expect(listBadges(pageB, 'Từ chối')).toHaveCount(1, wait);
+      });
       await detail('relogin', async () => {
         await pageA.goto(at('/khach/dang-nhap'));
         await pageA.getByLabel('Số điện thoại', { exact: true }).fill(h.customers.a.phone);
@@ -547,6 +552,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       const message = saleA.getByRole('log', { name: 'Tin nhắn', exact: true })
         .locator('[data-slot="message"]').filter({ hasText: '/dat-lich/' }).last();
       await detail('link-sent', () => expect(message.getByText('Đã gửi', { exact: true })).toBeVisible(wait));
+      await detail('no-zalo-send-after-link', () => expect(sentCount(sentFile, h.customers.a.uid)).toBe(noZaloBase + 1));
       const text = await detail('link-text', () => message.locator('p').filter({ hasText: '/dat-lich/' }).textContent());
       const href = /\/dat-lich\/[A-Za-z0-9_-]+/.exec(text ?? '')?.[0];
       await detail('link-present', () => expect(Boolean(href)).toBe(true));
