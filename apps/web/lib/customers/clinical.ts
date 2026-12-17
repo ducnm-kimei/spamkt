@@ -3,7 +3,13 @@
 // its tab is open, never kept (gcTime 0), never refetched behind the user (each read is an audit
 // row) and removed from the cache when the tab closes. The cache is memory-only (query-provider).
 import { CLINICAL_ERROR_CODES, DISPLAY_TIME_ZONE, type CustomerConsents } from '@spamkt/shared';
-import type { ClinicalNoteCreate, ClinicalProfile, ClinicalProfilePatch } from '@spamkt/shared';
+import type {
+  ClinicalMetricsPut,
+  ClinicalNoteCreate,
+  ClinicalProfile,
+  ClinicalProfilePatch,
+  ClinicalVisibilityPut,
+} from '@spamkt/shared';
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { useEffect } from 'react';
@@ -156,11 +162,36 @@ export function useOlderClinicalNotes(id: string, cursor: string | null) {
   });
 }
 
-export type ClinicalWriteProblem = 'conflict' | 'noConsent' | 'forbidden' | 'failed';
+/** S13-03c: one started session's metrics (PUT; optimistic `version`, 0 = first save). */
+export function useSaveSessionMetrics(id: string) {
+  const session = useAuthSession();
+  return useClinicalWrite(
+    id,
+    ({ appointmentId, ...body }: ClinicalMetricsPut & { appointmentId: string }) =>
+      unwrap(
+        session.api().PUT('/customers/{id}/clinical/sessions/{appointmentId}/metrics', {
+          params: { path: { id, appointmentId } },
+          body,
+        }),
+      ),
+  );
+}
+/** S13-03c: whether a note or a photo shows to the customer in their app. */
+export function useSetClinicalVisibility(id: string) {
+  const session = useAuthSession();
+  return useClinicalWrite(id, (body: ClinicalVisibilityPut) =>
+    unwrap(
+      session.api().PUT('/customers/{id}/clinical/visibility', { body, params: { path: { id } } }),
+    ),
+  );
+}
+
+export type ClinicalWriteProblem = 'conflict' | 'noConsent' | 'notStarted' | 'forbidden' | 'failed';
 /** The sentence of a failed write, never the text sent. */
 export function clinicalWriteProblem(error: unknown): ClinicalWriteProblem {
   if (!(error instanceof ApiError)) return 'failed';
   if (error.code === 'VERSION_CONFLICT') return 'conflict';
   if (error.code === 'CONSENT_REQUIRED') return 'noConsent';
+  if (error.code === CLINICAL_ERROR_CODES.SESSION_NOT_STARTED) return 'notStarted';
   return error.status === 403 || error.status === 404 ? 'forbidden' : 'failed';
 }
