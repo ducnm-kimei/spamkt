@@ -1948,6 +1948,40 @@ export interface paths {
     patch: operations['updateCustomerClinicalProfile'];
     trace?: never;
   };
+  '/customers/{id}/clinical/sessions/{appointmentId}/metrics': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** @description Creates (version 0) or edits (the version read) the skin score and pigment level of one session of the kept customer’s merge lineage (an appointment checked in or later). Values are encrypted; needs a granted clinical_data consent; one metrics audit row (ids only). The answer carries no values. */
+    put: operations['saveCustomerClinicalSessionMetrics'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/customers/{id}/clinical/visibility': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** @description Shows a note or photo of the kept customer’s merge lineage to the customer in the app, or keeps it internal. Needs a granted clinical_data consent; a change writes one visibility audit row, the same value again writes nothing (changed: false). */
+    put: operations['setCustomerClinicalVisibility'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/consents': {
     parameters: {
       query?: never;
@@ -5577,6 +5611,39 @@ export interface components {
       /** Format: uuid */
       nextCursor: string | null;
     };
+    ClinicalMetricsDto: {
+      /** Format: uuid */
+      appointmentId: string;
+      /**
+       * Format: uuid
+       * @description The customer it was recorded for.
+       */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      pigmentLevel: 'low' | 'medium' | 'high';
+      /** @description Decrypted. */
+      skinScore: number;
+      /** Format: date-time */
+      updatedAt: string;
+      updatedBy: components['schemas']['ConsentRecorderDto'];
+      version: number;
+    };
+    ClinicalMetricsPutDto: {
+      /** @enum {string} */
+      pigmentLevel: 'low' | 'medium' | 'high';
+      skinScore: number;
+      /** @description The version read; 0: first save. */
+      version: number;
+    };
+    ClinicalMetricsWriteDto: {
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
+    };
     ClinicalNoteCreateDto: {
       /** @description Trimmed; 1..4000 code points, no NUL. Stored encrypted. */
       body: string;
@@ -5589,6 +5656,11 @@ export interface components {
       kind: 'doctor_note' | 'session_note';
     };
     ClinicalNoteDto: {
+      /**
+       * Format: uuid
+       * @description The session it belongs to.
+       */
+      appointmentId: string | null;
       author: components['schemas']['ConsentRecorderDto'];
       /** @description Decrypted. */
       body: string;
@@ -5605,6 +5677,11 @@ export interface components {
       id: string;
       /** @enum {string} */
       kind: 'doctor_note' | 'session_note';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClinicalNoteWriteDto: {
       /** Format: date-time */
@@ -5617,6 +5694,11 @@ export interface components {
       nextCursor: string | null;
     };
     ClinicalPhotoCreateDto: {
+      /**
+       * Format: uuid
+       * @description The session (an appointment checked in or later) the photo belongs to.
+       */
+      appointmentId?: string | null;
       /** @enum {string} */
       kind: 'before' | 'after';
       /**
@@ -5628,6 +5710,11 @@ export interface components {
       uploadId: string;
     };
     ClinicalPhotoMetaDto: {
+      /**
+       * Format: uuid
+       * @description The session it belongs to.
+       */
+      appointmentId: string | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -5641,6 +5728,11 @@ export interface components {
       /** Format: date */
       takenOn: string | null;
       uploadedBy: components['schemas']['ConsentRecorderDto'];
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClinicalPhotoUploadDto: {
       /**
@@ -5726,6 +5818,30 @@ export interface components {
        * @enum {string}
        */
       title: 'clinical_record_updated';
+    };
+    ClinicalVisibilityPutDto: {
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      itemKind: 'note' | 'photo';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
+    };
+    ClinicalVisibilityWriteDto: {
+      /** @description false: the item already had that value; nothing was written. */
+      changed: boolean;
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      itemKind: 'note' | 'photo';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClosureDto: {
       date: string;
@@ -6263,6 +6379,7 @@ export interface components {
       customerId: string;
       /** @description Merged customers’, read-only. */
       mergedProfiles: components['schemas']['ClinicalProfileDto'][];
+      metrics: components['schemas']['ClinicalMetricsDto'][];
       notes: components['schemas']['ClinicalNoteDto'][];
       /** @description For GET …/clinical/notes. */
       notesNextCursor: string | null;
@@ -20197,6 +20314,191 @@ export interface operations {
         };
       };
       /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). VERSION_CONFLICT: the profile changed since it was read. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  saveCustomerClinicalSessionMetrics: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+        appointmentId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalMetricsPutDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalMetricsWriteDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also an appointment outside the customer's merge lineage or malformed. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). SESSION_NOT_STARTED: the appointment is not checked in. VERSION_CONFLICT: the metrics changed since they were read. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  setCustomerClinicalVisibility: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ClinicalVisibilityPutDto'];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClinicalVisibilityWriteDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.clinical.note or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.clinical.note at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Another tenant's, merged, out of scope, or malformed (NOT_FOUND, same body). Also an item outside the customer's merge lineage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED: no granted clinical_data consent in force (none, or withdrawn). */
       409: {
         headers: {
           [name: string]: unknown;

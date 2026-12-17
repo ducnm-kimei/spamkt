@@ -494,6 +494,126 @@ describe('DELETE /customers/:id/clinical/photos/:photoId', () => {
   });
 });
 
+// S13-03b (A3): a photo may name its session (appointmentId: an appointment of the customer's merge
+// lineage, checked in or later) and gets its visibility row from the owner switch
+// (portal_settings.clinical_default_photos_visible; no settings row: the shared default, customer).
+let sessionService: string | undefined;
+let sessionSlot = 0;
+async function appointmentOf(customerId: string, status = 'completed') {
+  if (sessionService === undefined) {
+    sessionService = uuidv7();
+    await inTenant(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${sessionService}::uuid, ${w.ta}::uuid, 'Treatment', 30, 0)`);
+    await inTenant(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${w.ta}::uuid, ${w.B}::uuid, ${sessionService}::uuid)`);
+  }
+  const id = uuidv7();
+  const day = `${(sessionSlot += 1)} days`;
+  await inTenant(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+      performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+    VALUES (${id}::uuid, ${w.ta}::uuid, ${customerId}::uuid, ${w.B}::uuid, ${sessionService}::uuid,
+      ${w.actors.doctor.userId}::uuid, now() + ${day}::interval,
+      now() + ${day}::interval + interval '30 minutes',
+      now() + ${day}::interval + interval '30 minutes', ${status}, 'staff',
+      ${w.actors.owner.userId}::uuid)`);
+  return id;
+}
+const visibilityRows = (customerId: string) =>
+  inTenant<{ itemId: string; visibility: string; updatedBy: string }>(sql`SELECT
+      item_id::text AS "itemId", visibility, updated_by::text AS "updatedBy"
+    FROM customer_clinical_visibility WHERE item_kind = 'photo'
+      AND customer_id = ${customerId}::uuid`);
+const appointmentColumn = async (photoId: string) =>
+  (
+    await inTenant<{ appointmentId: string | null }>(sql`SELECT appointment_id::text
+      AS "appointmentId" FROM customer_clinical_photos WHERE id = ${photoId}::uuid`)
+  )[0]?.appointmentId;
+
+describe('photo session and default visibility', () => {
+  it('names its appointment, also a merged child’s; the meta and the row carry it', async () => {
+    const id = await consented();
+    const appt = await appointmentOf(id);
+    const s = await uploaded('doctor', id);
+    const meta = created(
+      await confirm('doctor', id, { uploadId: s.uploadId, kind: 'before', appointmentId: appt }),
+    );
+    expect(meta.appointmentId).toBe(appt);
+    expect(await appointmentColumn(meta.id)).toBe(appt);
+    const second = await uploaded('doctor', id);
+    const plain = created(
+      await confirm('doctor', id, {
+        uploadId: second.uploadId,
+        kind: 'after',
+        appointmentId: null,
+      }),
+    );
+    expect(plain.appointmentId).toBeNull();
+    const child = await appointmentOf(w.k.kMerged);
+    const viaChild = created(
+      await confirm('owner', w.k.kB, {
+        uploadId: (await uploaded('owner', w.k.kB)).uploadId,
+        kind: 'before',
+        appointmentId: child,
+      }),
+    );
+    expect(viaChild.appointmentId).toBe(child);
+  });
+
+  it('404 for an unknown or another customer’s appointment, 409 SESSION_NOT_STARTED before check-in; upload gone, no row', async () => {
+    const id = await consented();
+    const other = await appointmentOf(await freshCustomer());
+    const pending = await appointmentOf(id, 'pending');
+    for (const [appointmentId, expected] of [
+      [uuidv7(), '404 NOT_FOUND'],
+      [other, '404 NOT_FOUND'],
+      [pending, '409 SESSION_NOT_STARTED'],
+    ] as const) {
+      const s = await uploaded('owner', id);
+      expect(
+        codeOf(await confirm('owner', id, { uploadId: s.uploadId, kind: 'before', appointmentId })),
+      ).toBe(expected);
+    }
+    expect(await photoRows(id)).toEqual([]);
+    expect(await visibilityRows(id)).toEqual([]);
+    expect(await objectsUnder(id)).toEqual([]);
+    expect(
+      codeOf(
+        await confirm('owner', id, {
+          uploadId: uuidv7(),
+          kind: 'before',
+          appointmentId: 'not-a-uuid',
+        }),
+      ),
+    ).toBe('400 BAD_REQUEST');
+  });
+
+  it('the visibility row follows the switch: no row, false, true; meta and read agree', async () => {
+    const author = w.actors.owner.userId;
+    const photoVisibility = async () => {
+      const id = await consented();
+      const meta = created(
+        await confirm('owner', id, {
+          uploadId: (await uploaded('owner', id)).uploadId,
+          kind: 'before',
+        }),
+      );
+      const rows = await visibilityRows(id);
+      expect(rows).toEqual([{ itemId: meta.id, visibility: meta.visibility, updatedBy: author }]);
+      const read = await request(w, 'owner', 'GET', `/customers/${id}/clinical`);
+      expect(json(read.text).photos).toMatchObject([{ id: meta.id, visibility: meta.visibility }]);
+      return meta.visibility;
+    };
+    expect(await photoVisibility()).toBe('customer');
+    await inTenant(sql`INSERT INTO portal_settings (tenant_id, display_name, enabled, updated_by,
+        clinical_default_photos_visible)
+      VALUES (${w.ta}::uuid, 'Spa', false, ${w.actors.owner.userId}::uuid, false)`);
+    expect(await photoVisibility()).toBe('internal');
+    await inTenant(sql`UPDATE portal_settings SET clinical_default_photos_visible = true
+      WHERE tenant_id = ${w.ta}::uuid`);
+    expect(await photoVisibility()).toBe('customer');
+  });
+});
+
 describe('consent', () => {
   it('409 CONSENT_REQUIRED on all four routes without a consent and after a withdrawal', async () => {
     const none = await freshCustomer();
@@ -542,6 +662,7 @@ describe('response hygiene', () => {
       spy.mockRestore();
     }
     expect(await photoRows(id)).toEqual([]);
+    expect(await visibilityRows(id)).toEqual([]);
     expect(await objectsUnder(id)).toEqual([]);
   });
 

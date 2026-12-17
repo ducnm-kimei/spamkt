@@ -1352,6 +1352,39 @@ export interface components {
       /** Format: uuid */
       nextCursor: string | null;
     };
+    ClinicalMetricsDto: {
+      /** Format: uuid */
+      appointmentId: string;
+      /**
+       * Format: uuid
+       * @description The customer it was recorded for.
+       */
+      customerId: string;
+      /** Format: uuid */
+      id: string;
+      /** @enum {string} */
+      pigmentLevel: 'low' | 'medium' | 'high';
+      /** @description Decrypted. */
+      skinScore: number;
+      /** Format: date-time */
+      updatedAt: string;
+      updatedBy: components['schemas']['ConsentRecorderDto'];
+      version: number;
+    };
+    ClinicalMetricsPutDto: {
+      /** @enum {string} */
+      pigmentLevel: 'low' | 'medium' | 'high';
+      skinScore: number;
+      /** @description The version read; 0: first save. */
+      version: number;
+    };
+    ClinicalMetricsWriteDto: {
+      /** Format: uuid */
+      id: string;
+      /** Format: date-time */
+      updatedAt: string;
+      version: number;
+    };
     ClinicalNoteCreateDto: {
       /** @description Trimmed; 1..4000 code points, no NUL. Stored encrypted. */
       body: string;
@@ -1364,6 +1397,11 @@ export interface components {
       kind: 'doctor_note' | 'session_note';
     };
     ClinicalNoteDto: {
+      /**
+       * Format: uuid
+       * @description The session it belongs to.
+       */
+      appointmentId: string | null;
       author: components['schemas']['ConsentRecorderDto'];
       /** @description Decrypted. */
       body: string;
@@ -1380,6 +1418,11 @@ export interface components {
       id: string;
       /** @enum {string} */
       kind: 'doctor_note' | 'session_note';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClinicalNoteWriteDto: {
       /** Format: date-time */
@@ -1392,6 +1435,11 @@ export interface components {
       nextCursor: string | null;
     };
     ClinicalPhotoCreateDto: {
+      /**
+       * Format: uuid
+       * @description The session (an appointment checked in or later) the photo belongs to.
+       */
+      appointmentId?: string | null;
       /** @enum {string} */
       kind: 'before' | 'after';
       /**
@@ -1403,6 +1451,11 @@ export interface components {
       uploadId: string;
     };
     ClinicalPhotoMetaDto: {
+      /**
+       * Format: uuid
+       * @description The session it belongs to.
+       */
+      appointmentId: string | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */
@@ -1416,6 +1469,11 @@ export interface components {
       /** Format: date */
       takenOn: string | null;
       uploadedBy: components['schemas']['ConsentRecorderDto'];
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClinicalPhotoUploadDto: {
       /**
@@ -1501,6 +1559,30 @@ export interface components {
        * @enum {string}
        */
       title: 'clinical_record_updated';
+    };
+    ClinicalVisibilityPutDto: {
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      itemKind: 'note' | 'photo';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
+    };
+    ClinicalVisibilityWriteDto: {
+      /** @description false: the item already had that value; nothing was written. */
+      changed: boolean;
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      itemKind: 'note' | 'photo';
+      /**
+       * @description Shown to the customer in the app, or internal (no stored row = internal).
+       * @enum {string}
+       */
+      visibility: 'customer' | 'internal';
     };
     ClosureDto: {
       date: string;
@@ -2038,6 +2120,7 @@ export interface components {
       customerId: string;
       /** @description Merged customers’, read-only. */
       mergedProfiles: components['schemas']['ClinicalProfileDto'][];
+      metrics: components['schemas']['ClinicalMetricsDto'][];
       notes: components['schemas']['ClinicalNoteDto'][];
       /** @description For GET …/clinical/notes. */
       notesNextCursor: string | null;

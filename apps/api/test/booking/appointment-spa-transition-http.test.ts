@@ -59,6 +59,11 @@ const state = () =>
         sql`SELECT customer_id,appointment_id,branch_id,body_enc FROM customer_clinical_notes WHERE appointment_id=${id}`,
       )
     ).rows,
+    visibility: (
+      await tx.execute(
+        sql`SELECT v.customer_id,v.visibility FROM customer_clinical_visibility v JOIN customer_clinical_notes n ON n.tenant_id=v.tenant_id AND n.id=v.item_id WHERE v.item_kind='note' AND n.appointment_id=${id}`,
+      )
+    ).rows,
   }));
 beforeAll(async () => {
   f = await fixture();
@@ -252,6 +257,10 @@ it.each(['saved', 'permission', 'consent', 'branch'] as const)(
       const saved = await state();
       expect(saved.row).toEqual([{ status: 'completed', version: 2 }]);
       expect(saved.notes).toHaveLength(mode === 'saved' ? 1 : 0);
+      // S13-03b: the session note gets its visibility row (no portal settings: internal).
+      expect(saved.visibility).toEqual(
+        mode === 'saved' ? [{ customer_id: f.customer, visibility: 'internal' }] : [],
+      );
       if (mode === 'saved')
         expect(saved.notes[0]).toMatchObject({
           appointment_id: id,

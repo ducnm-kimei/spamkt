@@ -56,8 +56,8 @@ export class PortalSettingsService {
       visitReminderText: null,
       consentTextVersion: null,
       termsVersion: null,
-      clinicalDefaultPhotosVisible: true,
-      clinicalDefaultNotesVisible: false,
+      clinicalDefaultPhotosVisible: shared.CLINICAL_DEFAULT_VISIBILITY.photos,
+      clinicalDefaultNotesVisible: shared.CLINICAL_DEFAULT_VISIBILITY.notes,
       logoKey: null,
       coverKey: null,
     };
