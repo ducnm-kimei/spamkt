@@ -522,6 +522,23 @@ describe('AuditWriter.record (S0-07b)', () => {
             out.push({ action, id });
             continue;
           }
+          if (action === 'customer.consent_granted' || action === 'customer.consent_withdrawn') {
+            // S13-04a: the customer records the portal clinical-view consent on themselves.
+            const objectId = realV7();
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'customer' as const, id: objectId },
+              objectId,
+              after: {
+                consentId: realV7(),
+                kind: 'portal_clinical_view' as const,
+                method: 'customer_app' as const,
+                textVersion: 'v1',
+              },
+            });
+            out.push({ action, id });
+            continue;
+          }
           if (action === 'appointment.requested') {
             // S12-01b: only the customer actor may request an appointment from the portal.
             const { id } = await writer.record(tx, {

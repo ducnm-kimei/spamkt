@@ -1090,76 +1090,92 @@ describe('sanitizeAuditEntry', () => {
         action === 'portal.proof_consumed' ||
         action === 'portal.proof_invalidated' ||
         action === 'portal.register_conflict';
+      // S13-04a: the portal clinical-view consent is recorded by the customer on themselves.
+      const customerConsent =
+        action === 'customer.consent_granted' || action === 'customer.consent_withdrawn';
+      const customerActorId = uuidv7();
       const actor = anonymous
         ? { kind: 'anonymous' as const }
-        : action === 'appointment.requested'
-          ? { kind: 'customer' as const, id: uuidv7() }
-          : action === 'campaign.stopped' ||
-              action === 'inventory.auto_deducted' ||
-              action === 'customer.package_auto_used' ||
-              action.startsWith('appointment_reminder.')
-            ? { kind: 'system' as const }
-            : action === 'user.password_set'
-              ? { kind: 'anonymous' }
-              : action.startsWith('portal.') &&
-                  action !== 'portal.settings_changed' &&
-                  action !== 'portal.code_issued'
-                ? { kind: 'customer' as const, id: uuidv7() }
-                : user();
+        : customerConsent
+          ? { kind: 'customer' as const, id: customerActorId }
+          : action === 'appointment.requested'
+            ? { kind: 'customer' as const, id: uuidv7() }
+            : action === 'campaign.stopped' ||
+                action === 'inventory.auto_deducted' ||
+                action === 'customer.package_auto_used' ||
+                action.startsWith('appointment_reminder.')
+              ? { kind: 'system' as const }
+              : action === 'user.password_set'
+                ? { kind: 'anonymous' }
+                : action.startsWith('portal.') &&
+                    action !== 'portal.settings_changed' &&
+                    action !== 'portal.code_issued'
+                  ? { kind: 'customer' as const, id: uuidv7() }
+                  : user();
       // A revocation always names its reason (which fixes the actor kind).
       const extra =
         action === 'auth.session_revoked'
           ? { after: { reason: 'self' } }
-          : action === 'appointment.requested'
-            ? { after: { source: 'customer_app' } }
-            : action === 'portal.login_failed'
-              ? { after: { reason: 'locked' } }
-              : action === 'portal.proof_consumed' || action === 'portal.proof_invalidated'
-                ? { after: { purpose: 'register', source: 'remote' } }
-                : action === 'portal.register_conflict'
-                  ? { after: { reason: 'uid_other', source: 'remote' } }
-                  : action === 'portal.push_subscription_changed'
-                    ? { after: { action: 'registered' } }
-                    : action === 'portal.registered'
-                      ? {
-                          after: {
-                            via: 'created',
-                            source: 'remote',
-                            phoneAdded: true,
-                            uidAdded: true,
-                            globalIdAdded: false,
-                          },
-                        }
-                      : action === 'portal.sessions_revoked'
-                        ? { after: { reason: 'password_reset', count: 1 } }
-                        : action === 'portal.code_issued'
-                          ? {
-                              after: {
-                                purpose: 'register',
-                                source: 'counter',
-                                customerId: uuidv7(),
-                              },
-                            }
-                          : action.startsWith('user_role.')
-                            ? { after: { branchId: null } } // the location key is required
-                            : action === 'customer.identity_changed'
-                              ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
-                              : action === 'inventory.auto_deducted'
+          : customerConsent
+            ? {
+                after: {
+                  consentId: uuidv7(),
+                  kind: 'portal_clinical_view',
+                  method: 'customer_app',
+                  textVersion: 'v1',
+                },
+              }
+            : action === 'appointment.requested'
+              ? { after: { source: 'customer_app' } }
+              : action === 'portal.login_failed'
+                ? { after: { reason: 'locked' } }
+                : action === 'portal.proof_consumed' || action === 'portal.proof_invalidated'
+                  ? { after: { purpose: 'register', source: 'remote' } }
+                  : action === 'portal.register_conflict'
+                    ? { after: { reason: 'uid_other', source: 'remote' } }
+                    : action === 'portal.push_subscription_changed'
+                      ? { after: { action: 'registered' } }
+                      : action === 'portal.registered'
+                        ? {
+                            after: {
+                              via: 'created',
+                              source: 'remote',
+                              phoneAdded: true,
+                              uidAdded: true,
+                              globalIdAdded: false,
+                            },
+                          }
+                        : action === 'portal.sessions_revoked'
+                          ? { after: { reason: 'password_reset', count: 1 } }
+                          : action === 'portal.code_issued'
+                            ? {
+                                after: {
+                                  purpose: 'register',
+                                  source: 'counter',
+                                  customerId: uuidv7(),
+                                },
+                              }
+                            : action.startsWith('user_role.')
+                              ? { after: { branchId: null } } // the location key is required
+                              : action === 'customer.identity_changed'
                                 ? {
-                                    after: {
-                                      appointmentId: uuidv7(),
-                                      documentId: null,
-                                      reasonCode: null,
-                                      lineCount: 0,
-                                      deductedCount: 0,
-                                      pendingCount: 0,
-                                    },
+                                    after: { action: 'added', kind: 'phone', identityId: uuidv7() },
                                   }
-                                : {};
+                                : action === 'inventory.auto_deducted'
+                                  ? {
+                                      after: {
+                                        appointmentId: uuidv7(),
+                                        documentId: null,
+                                        reasonCode: null,
+                                        lineCount: 0,
+                                        deductedCount: 0,
+                                        pendingCount: 0,
+                                      },
+                                    }
+                                  : {};
       rejection({ action, actor, ...extra });
-      expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
-        action,
-      );
+      const objectId = customerConsent ? customerActorId : uuidv7();
+      expect(sanitizeAuditEntry({ action, actor, objectId, ...extra }).action).toBe(action);
     }
     const failed = { action: 'auth.login_failed', actor: { kind: 'anonymous' } };
     expect(sanitizeAuditEntry(failed).objectId).toBeNull();

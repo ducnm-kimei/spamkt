@@ -75,7 +75,10 @@ export function clinicalSeeds(w: BookingWorld) {
         [itemId, w.f.ta, id, w.f.svc],
       );
       if (status === 'cancelled')
-        await client.query(`UPDATE customer_packages SET status = 'cancelled' WHERE id = $1`, [id]);
+        await client.query(
+          `UPDATE customer_packages SET status = 'cancelled', cancel_reason = 'gate test' WHERE id = $1`,
+          [id],
+        );
     });
     return { id, itemId };
   };
