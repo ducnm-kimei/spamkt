@@ -91,6 +91,10 @@ import { campaignBookingProgressSubscriptions } from '../../modules/campaign/cam
 import { inventoryAutoDeductSubscription } from '../../modules/inventory/auto-deduct.consumer.js';
 import { INVENTORY_ALERT_HANDLERS } from '../../modules/inventory/inventory-alert.job.js';
 import { INVENTORY_RECONCILE_HANDLERS } from '../../modules/inventory/inventory-reconcile.job.js';
+import {
+  CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
+  customerPackageAutoUseSubscription,
+} from '../../modules/customer/packages/customer-package-auto-use.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
@@ -131,6 +135,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...TOKEN_CLEANUP_HANDLERS,
       ...HOLD_CLEANUP_HANDLERS,
       ...INVENTORY_RECONCILE_HANDLERS,
+      ...CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
       ...INVENTORY_ALERT_HANDLERS,
     },
     concurrency: 1,
@@ -196,6 +201,12 @@ export const WORKER_SUBSCRIPTIONS: readonly EventSubscription[] = [
             inventoryAutoDeductSubscription.handle({
               ...event,
               data: inventoryAutoDeductSubscription.schema.parse(event.data),
+            }),
+          ),
+          Promise.resolve().then(() =>
+            customerPackageAutoUseSubscription.handle({
+              ...event,
+              data: customerPackageAutoUseSubscription.schema.parse(event.data),
             }),
           ),
         ]);

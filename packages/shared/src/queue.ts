@@ -68,6 +68,15 @@ export const JOB_CATALOGUE = {
       }),
     },
   },
+  // S13-01c: one tenant-scoped hourly catch-up of customer package auto-uses (48 h window).
+  'customer_package.reconcile': {
+    queue: 'maintenance',
+    data: {
+      1: z.strictObject({
+        slot: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3])$/),
+      }),
+    },
+  },
   // S8-13d: one tenant-scoped daily inventory alert.
   'inventory.alert': {
     queue: 'maintenance',

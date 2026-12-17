@@ -74,6 +74,13 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customers/:id/orders': { target: 'customer', check: 'view', followsMerge: true },
   // S13-01b: one package, read with customer.view coverage only (permissions.md §7.12).
   'GET /customers/:id/packages/:pid': { target: 'customer', check: 'view', followsMerge: true },
+  // S13-01c: the package list and the usage list of one package, read like the single package.
+  'GET /customers/:id/packages': { target: 'customer', check: 'view', followsMerge: true },
+  'GET /customers/:id/packages/:pid/usages': {
+    target: 'customer',
+    check: 'view',
+    followsMerge: true,
+  },
   // S20-01a: the payment list and the debt summary, read like the order list.
   'GET /customers/:id/payments': { target: 'customer', check: 'view', followsMerge: true },
   'GET /customers/:id/billing': { target: 'customer', check: 'view', followsMerge: true },

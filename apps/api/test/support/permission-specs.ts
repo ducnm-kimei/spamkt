@@ -699,6 +699,30 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :pid is no package (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
   },
+  // S13-01c: package list, usages, manual use and reversal. callRoute fills :id only, so the
+  // literal :pid (and :uid) is no package or usage (404 NOT_FOUND after the permission, plan and
+  // scope gates). Cases: test/customer/customer-packages-http.test.ts.
+  'GET /customers/:id/packages': { kind: 'customer' },
+  'GET /customers/:id/packages/:pid/usages': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid is no package (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+  },
+  'POST /customers/:id/packages/:pid/usages': {
+    kind: 'customer',
+    body: () => ({ itemId: uuidv7(), reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid is no package (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+  },
+  'POST /customers/:id/packages/:pid/usages/:uid/reverse': {
+    kind: 'customer',
+    body: () => ({ reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid and :uid are no package or usage (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+  },
   // S19-04b: the payment routes (permissions.md §7.14). The fresh order id is no order of the
   // customer (422 ORDER_CUSTOMER_MISMATCH after the permission and scope gates); callRoute fills
   // :id only, so the literal :pid is no payment (404 NOT_FOUND). Four cases:

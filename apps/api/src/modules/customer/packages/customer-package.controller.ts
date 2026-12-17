@@ -10,7 +10,9 @@ import {
   ApiOperation,
   ApiParam,
   ApiProperty,
+  ApiQuery,
   ApiTags,
+  type SchemaObject,
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
 import type { Request } from 'express';
@@ -28,6 +30,8 @@ const NOT_FOUND = `Unknown, another customer's, out of scope, another tenant's o
 const PORTAL_OFF = `The plan does not include the customer app (${shared.PORTAL_ERROR_CODES.PORTAL_DISABLED}).`;
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
 const PID_PARAM = { name: 'pid', schema: { type: 'string', format: 'uuid' } } as const;
+const UID_PARAM = { name: 'uid', schema: { type: 'string', format: 'uuid' } } as const;
+const query = (name: string, schema: SchemaObject) => ({ name, required: false, schema });
 
 export class CustomerPackageItemDto implements shared.CustomerPackageItem {
   @ApiProperty(UUID) id!: string;
@@ -149,9 +153,67 @@ export class CancelCustomerPackageBodyDto {
   version!: number;
 }
 
+export class CustomerPackageListDto implements shared.CustomerPackageList {
+  @ApiProperty({ type: [CustomerPackageDto], maxItems: shared.CUSTOMER_PACKAGE_PAGE_MAX })
+  items!: CustomerPackageDto[];
+  @ApiProperty({ type: String, nullable: true, maxLength: 200 })
+  nextCursor!: string | null;
+}
+
+export class CustomerPackageUsageDto implements shared.CustomerPackageUsage {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty(UUID) itemId!: string;
+  @ApiProperty() serviceName!: string;
+  @ApiProperty({ enum: [...shared.CUSTOMER_PACKAGE_USAGE_KINDS] })
+  kind!: shared.CustomerPackageUsage['kind'];
+  @ApiProperty({ ...UUID, type: String, nullable: true }) appointmentId!: string | null;
+  @ApiProperty({ ...UUID, type: String, nullable: true }) reversesUsageId!: string | null;
+  @ApiProperty({ description: 'A reversal row gives this session back.' }) reversed!: boolean;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Raw reason stored; phones masked in the answer.',
+  })
+  reason!: string | null;
+  @ApiProperty({ ...UUID, type: String, nullable: true }) actorUserId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) actorName!: string | null;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+}
+
+export class CustomerPackageUsageListDto implements shared.CustomerPackageUsageList {
+  @ApiProperty({ type: [CustomerPackageUsageDto], maxItems: shared.CUSTOMER_PACKAGE_PAGE_MAX })
+  items!: CustomerPackageUsageDto[];
+  @ApiProperty({ type: String, nullable: true, maxLength: 200 })
+  nextCursor!: string | null;
+}
+
+export class UseCustomerPackageBodyDto {
+  @ApiProperty({ ...UUID, description: 'A line of this package.' }) itemId!: string;
+  @ApiProperty({
+    minLength: 1,
+    maxLength: shared.BILLING_REASON_MAX,
+    description: 'Trimmed; 1-300 characters.',
+  })
+  reason!: string;
+}
+
+export class ReverseCustomerPackageUsageBodyDto {
+  @ApiProperty({
+    minLength: 1,
+    maxLength: shared.BILLING_REASON_MAX,
+    description: 'Trimmed; 1-300 characters.',
+  })
+  reason!: string;
+}
+
 export const CUSTOMER_PACKAGE_MODELS = {
   CustomerPackageItemDto,
   CustomerPackageDto,
+  CustomerPackageListDto,
+  CustomerPackageUsageDto,
+  CustomerPackageUsageListDto,
+  UseCustomerPackageBodyDto,
+  ReverseCustomerPackageUsageBodyDto,
   CustomerPackageItemInputDto,
   CreateCustomerPackageBodyDto,
   UpdateCustomerPackageBodyDto,
@@ -278,6 +340,139 @@ export class CustomerPackageController {
     scopeAccessOf(req, 'customer.package');
     return guarded(
       this.packages.cancel(actorOf(req), id, pid, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Get(':id/packages')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'listCustomerPackages',
+    description:
+      'Packages of the customer, newest first, cancelled included, at most 50 per page; needs customer coverage only; a merged id is followed one step.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiQuery(query('cursor', { type: 'string', maxLength: 200 }))
+  @ApiQuery(
+    query('limit', {
+      type: 'integer',
+      minimum: 1,
+      maximum: shared.CUSTOMER_PACKAGE_PAGE_MAX,
+      default: shared.CUSTOMER_PACKAGE_PAGE_DEFAULT,
+    }),
+  )
+  @ApiOkResponse({ type: CustomerPackageListDto })
+  @ApiProblemResponse(400, `Invalid query or cursor (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, `Missing customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`)
+  @ApiProblemResponse(404, NOT_FOUND)
+  async listCustomerPackages(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.CustomerPackageList> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.packages.list(actorOf(req), id, req.query));
+  }
+
+  @Get(':id/packages/:pid/usages')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'listCustomerPackageUsages',
+    description:
+      'Uses and reversals of one package, newest first, at most 50 per page. Reasons keep phones masked in text.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiQuery(query('cursor', { type: 'string', maxLength: 200 }))
+  @ApiQuery(
+    query('limit', {
+      type: 'integer',
+      minimum: 1,
+      maximum: shared.CUSTOMER_PACKAGE_PAGE_MAX,
+      default: shared.CUSTOMER_PACKAGE_PAGE_DEFAULT,
+    }),
+  )
+  @ApiOkResponse({ type: CustomerPackageUsageListDto })
+  @ApiProblemResponse(400, `Invalid query or cursor (${shared.API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, `Missing customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`)
+  @ApiProblemResponse(404, NOT_FOUND)
+  async listCustomerPackageUsages(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+  ): Promise<shared.CustomerPackageUsageList> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.packages.listUsages(actorOf(req), id, pid, req.query));
+  }
+
+  @Post(':id/packages/:pid/usages')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.package')
+  @ApiOperation({
+    operationId: 'useCustomerPackageSession',
+    description:
+      'Takes one session of a line by hand, with a reason (stored raw, returned with phones masked); the last session completes the package; not idempotent.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiBody({ type: UseCustomerPackageBodyDto })
+  @ApiCreatedResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    `Missing customer.package or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, `${C.PACKAGE_NOT_ACTIVE}, ${C.PACKAGE_EXHAUSTED}`)
+  async useCustomerPackageSession(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+  ): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.package');
+    return guarded(
+      this.packages.use(actorOf(req), id, pid, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post(':id/packages/:pid/usages/:uid/reverse')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.package')
+  @ApiOperation({
+    operationId: 'reverseCustomerPackageUsage',
+    description:
+      'Gives back the session of one use with a reversal row and a reason; a reversal itself cannot be reversed; allowed on an expired or completed package.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiParam(UID_PARAM)
+  @ApiBody({ type: ReverseCustomerPackageUsageBodyDto })
+  @ApiCreatedResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    `Missing customer.package or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    409,
+    `${C.PACKAGE_NOT_ACTIVE}, ${C.PACKAGE_USAGE_NOT_REVERSIBLE}, ${C.PACKAGE_USAGE_ALREADY_REVERSED}`,
+  )
+  async reverseCustomerPackageUsage(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+    @Param('uid') uid: string,
+  ): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.package');
+    return guarded(
+      this.packages.reverse(actorOf(req), id, pid, uid, req.body as unknown, auditContextOf(req)),
     );
   }
 }
