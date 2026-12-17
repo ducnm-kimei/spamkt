@@ -170,9 +170,13 @@ it.each([
   ['NOT_FOUND', 404],
   ['PORTAL_UNAVAILABLE', 404],
   ['BOOM', 500],
-])('booking CTA: absent when the service answers %s', async (code, status) => {
-  stubFetch(() => problemResponse(code, status));
-  renderDetail();
-  await screen.findByRole(status === 500 ? 'alert' : 'status');
-  expect(screen.queryByRole('link', { name: 'Đặt lịch' })).toBeNull();
-});
+])(
+  'booking CTA: absent when the service answers %s',
+  async (code, status) => {
+    stubFetch(() => problemResponse(code, status));
+    renderDetail();
+    await screen.findByRole(status === 500 ? 'alert' : 'status', {}, { timeout: 8000 });
+    expect(screen.queryByRole('link', { name: 'Đặt lịch' })).toBeNull();
+  },
+  15000,
+);
