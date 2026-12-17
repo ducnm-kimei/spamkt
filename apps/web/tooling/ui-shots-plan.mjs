@@ -537,6 +537,31 @@ export const routes = Object.freeze(
       note: 'không có trong demo; dữ liệu giả; tab Liệu trình, lỗi tải',
     },
     {
+      id: 'ho-so-tao-goi',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [
+        { side: 'product', selector: '[role=tab]:has-text("Liệu trình")' },
+        { side: 'product', selector: 'button:has-text("Tạo gói")' },
+        { side: 'product', selector: 'button:has-text("Thêm dịch vụ")' },
+      ],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại tạo gói liệu trình',
+    },
+    {
+      id: 'ho-so-sua-goi',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [
+        { side: 'product', selector: '[role=tab]:has-text("Liệu trình")' },
+        { side: 'product', selector: 'button:has-text("Sửa")' },
+      ],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại sửa gói liệu trình',
+    },
+    {
       id: 'khach-dang-no',
       productPath: '/khach-hang',
       demoHash: null,

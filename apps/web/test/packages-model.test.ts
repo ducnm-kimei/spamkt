@@ -1,6 +1,15 @@
 // S13-02a: pure helpers of the "Liệu trình" tab.
 import { describe, expect, it } from 'vitest';
-import { matchesFilter, packageDay, progressPercent } from '../lib/packages/model';
+import {
+  canEditPackage,
+  createBody,
+  matchesFilter,
+  packageDay,
+  progressPercent,
+  updateBody,
+  type CustomerPackage,
+  type PackageForm,
+} from '../lib/packages/model';
 
 const STATUSES = ['active', 'near_empty', 'expired', 'completed', 'cancelled'] as const;
 
@@ -31,5 +40,78 @@ describe('progressPercent', () => {
 describe('packageDay', () => {
   it('formats a calendar day without a time zone shift', () => {
     expect(packageDay('2027-03-31')).toBe('31/03/2027');
+  });
+});
+
+describe('createBody / updateBody (S13-02b)', () => {
+  const A = '01900000-0000-7000-8000-00000000000a';
+  const B = '01900000-0000-7000-8000-00000000000b';
+  const form = (over: Partial<PackageForm> = {}): PackageForm => ({
+    title: ' Gói 10 ',
+    branchId: '',
+    expiresOn: '',
+    price: '',
+    note: '',
+    items: [{ serviceId: A, sessions: '4' }],
+    ...over,
+  });
+  const line = (n: number) => ({
+    serviceId: `01900000-0000-7000-8000-0000000000${10 + n}`,
+    sessions: '1',
+  });
+
+  it('is null when the form is invalid', () => {
+    expect(createBody(form({ title: '  ' }))).toBeNull();
+    expect(createBody(form({ items: [0, 1, 2, 3, 4, 5].map(line) }))).toBeNull();
+    expect(createBody(form({ items: [line(1), line(1)] }))).toBeNull();
+    for (const sessions of ['0', '101', '1.5', '']) {
+      expect(createBody(form({ items: [{ serviceId: A, sessions }] }))).toBeNull();
+    }
+    expect(createBody(form({ price: 'abc' }))).toBeNull();
+  });
+
+  it('empty optionals become null', () => {
+    expect(createBody(form())).toEqual({
+      title: 'Gói 10',
+      branchId: null,
+      expiresOn: null,
+      referencePriceVnd: null,
+      internalNote: null,
+      items: [{ serviceId: A, sessionsIncluded: 4 }],
+    });
+  });
+
+  const pkg = {
+    title: 'Gói 10',
+    branchId: null,
+    expiresOn: null,
+    referencePriceVnd: null,
+    internalNote: null,
+    version: 3,
+    items: [{ serviceId: A, sessionsIncluded: 4 }],
+  } as unknown as CustomerPackage;
+
+  it('sends only the changed fields plus version', () => {
+    expect(updateBody(pkg, form({ title: 'Mới' }), false)).toEqual({ version: 3, title: 'Mới' });
+    expect(updateBody(pkg, form(), false)).toBeNull();
+    expect(updateBody(pkg, form({ title: '' }), false)).toBeNull();
+  });
+
+  it('items only when unlocked', () => {
+    const items = [{ serviceId: B, sessions: '4' }];
+    expect(updateBody(pkg, form({ items }), true)).toBeNull();
+    expect(updateBody(pkg, form({ title: 'Mới', items }), true)).toEqual({
+      version: 3,
+      title: 'Mới',
+    });
+    expect(updateBody(pkg, form({ items }), false)).toEqual({
+      version: 3,
+      items: [{ serviceId: B, sessionsIncluded: 4 }],
+    });
+  });
+
+  it('canEditPackage refuses a cancelled package', () => {
+    expect(canEditPackage({ status: 'active' })).toBe(true);
+    expect(canEditPackage({ status: 'cancelled' })).toBe(false);
   });
 });
