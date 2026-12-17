@@ -1,10 +1,12 @@
 import { evaluateSlot, utcMsToLocal } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
+import { z } from 'zod';
 import type { Tx } from '../../platform/db/index.js';
 import type { AuditWriter } from '../audit/audit-writer.js';
 import { loadAvailabilityInput } from './availability.repository.js';
+import { customerLineage } from '../customer/customer-merge.repository.js';
 import { applyTransition, loadForTransition } from './appointment-transition.repository.js';
-import { fail } from './appointment-write.repository.js';
+import { fail, type Row } from './appointment-write.repository.js';
 import { lockFrame, releaseBookingHold } from './hold.repository.js';
 import { assertStartAllowed } from './start-mode.js';
 
@@ -26,6 +28,21 @@ export async function confirmProposal(tx: Tx, audit: AuditWriter, linkId: string
       AND a.proposed_ends_at IS NOT NULL`)
   ).rows[0];
   if (!proposal) throw fail(404, 'BOOKING_LINK_INVALID');
+  const confirmed = await confirmProposalOf(tx, audit, row, proposal, { kind: 'anonymous' });
+  return { status: confirmed.status, startsAt: confirmed.startsAt };
+}
+
+type ProposalActor = { kind: 'anonymous' } | { kind: 'customer'; id: string };
+
+/** Confirms the proposed frame of a locked `proposed` appointment. The caller has checked who may
+ * confirm (a live proposal link, or the owning portal customer) and passes the proposal frame. */
+async function confirmProposalOf(
+  tx: Tx,
+  audit: AuditWriter,
+  row: Row,
+  proposal: { startsAt: string; endsAt: string },
+  actor: ProposalActor,
+) {
   const held = (
     await tx.execute<{
       performerUserId: string | null;
@@ -87,7 +104,7 @@ export async function confirmProposal(tx: Tx, audit: AuditWriter, linkId: string
     row: updated,
     to: 'confirmed',
     version: row.version,
-    actor: { kind: 'anonymous' },
+    actor,
     allocation: {
       performerUserId: performer ?? frame.suggestedPerformerId,
       resourceId: resource ?? frame.suggestedResourceId,
@@ -99,8 +116,46 @@ export async function confirmProposal(tx: Tx, audit: AuditWriter, linkId: string
     sql`UPDATE appointments SET proposed_starts_at=NULL,proposed_ends_at=NULL,proposed_expires_at=NULL WHERE id=${row.id}`,
   );
   await releaseBookingHold(tx, row.id, 'proposal');
+  // Every live proposal link of the appointment dies with the confirmation.
   await tx.execute(
-    sql`UPDATE booking_links SET revoked_at=clock_timestamp() WHERE id=${linkId} AND purpose='proposal'`,
+    sql`UPDATE booking_links SET revoked_at=clock_timestamp()
+      WHERE appointment_id=${row.id} AND purpose='proposal' AND revoked_at IS NULL`,
   );
-  return { status: 'confirmed' as const, startsAt: new Date(saved.startsAt).toISOString() };
+  return {
+    status: 'confirmed' as const,
+    startsAt: new Date(saved.startsAt).toISOString(),
+    version: saved.version,
+  };
+}
+
+/** S12-01b: the owning portal customer (or a customer merged into them) accepts a proposal. */
+export async function confirmProposalForCustomer(
+  tx: Tx,
+  audit: AuditWriter,
+  input: { appointmentId: string; customerId: string; version: number },
+) {
+  if (!z.uuid().safeParse(input.appointmentId).success) throw fail(404, 'NOT_FOUND');
+  const row = await loadForTransition(
+    tx,
+    input.appointmentId,
+    sql`a.customer_id = ANY(${customerLineage(sql`${input.customerId}::uuid`)})`,
+  );
+  if (!row) throw fail(404, 'NOT_FOUND');
+  if (row.status !== 'proposed' || row.version !== input.version)
+    throw fail(409, 'VERSION_CONFLICT');
+  const proposal = (
+    await tx.execute<{ startsAt: string | null; endsAt: string | null; expired: boolean }>(sql`
+    SELECT proposed_starts_at AS "startsAt",proposed_ends_at AS "endsAt",
+      coalesce(proposed_expires_at<=clock_timestamp(),false) AS expired
+    FROM appointments WHERE id=${row.id}`)
+  ).rows[0];
+  if (!proposal?.startsAt || !proposal.endsAt) throw fail(409, 'VERSION_CONFLICT');
+  if (proposal.expired) throw fail(409, 'PROPOSAL_EXPIRED');
+  return confirmProposalOf(
+    tx,
+    audit,
+    row,
+    { startsAt: proposal.startsAt, endsAt: proposal.endsAt },
+    { kind: 'customer', id: input.customerId },
+  );
 }
