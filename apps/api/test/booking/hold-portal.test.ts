@@ -319,7 +319,8 @@ it('refuses a hold of another customer, another tenant or an expired hold withou
   await expect(portalConvert(f, otherTenantHold.id, 'portal-key-0000005')).rejects.toMatchObject({
     code: 'HOLD_EXPIRED',
   });
-  const own = await portalHold(f);
+  // The slot at f.startsAt is legitimately still held by the other customer: use another free slot.
+  const own = await portalHold(f, f.customerId, f.startsAt + 2 * 3_600_000);
   await asOwnerTenant(f.tenantId, (client) =>
     client.query(
       `UPDATE appointment_holds SET created_at = now() - interval '2 minutes',
