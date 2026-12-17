@@ -290,5 +290,29 @@
       "iphone": "iPhone: Cài đặt → Thông báo → chọn app.",
       "desktop": "Máy tính: ổ khóa cạnh địa chỉ → Cài đặt trang → Thông báo."
     }
+  },
+  "treatments": {
+    "loading": "Đang tải liệu trình",
+    "loadingMore": "Đang tải thêm",
+    "listLabel": "Danh sách liệu trình",
+    "empty": "Bạn chưa có liệu trình nào. Spa sẽ thêm khi bạn mua gói.",
+    "summary": {
+      "label": "Tổng quan liệu trình",
+      "active": "Gói đang dùng",
+      "done": "Đã làm",
+      "left": "Còn lại"
+    },
+    "status": {
+      "active": "Đang dùng",
+      "near_empty": "Sắp hết",
+      "completed": "Xong",
+      "expired": "Hết hạn"
+    },
+    "progress": "{used}/{total} buổi",
+    "progressLabel": "Tiến độ {title}: đã làm {used} trên {total} buổi",
+    "item": "{name} {used}/{total}",
+    "expires": "Hạn {date}",
+    "next": "Buổi tới {date}",
+    "more": "Xem thêm"
   }
 }
