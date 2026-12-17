@@ -779,6 +779,9 @@ describe('route access metadata', () => {
           'GET /customers/:id/clinical/notes': 'permission:customer.clinical.view',
           'PATCH /customers/:id/clinical/profile': 'permission:customer.clinical.note', // S3-12f
           'POST /customers/:id/clinical/notes': 'permission:customer.clinical.note',
+          'PUT /customers/:id/clinical/sessions/:appointmentId/metrics':
+            'permission:customer.clinical.note', // S13-03b
+          'PUT /customers/:id/clinical/visibility': 'permission:customer.clinical.note',
           'POST /customers/:id/clinical/photos/uploads': 'permission:customer.clinical.note', // S3-12h
           'POST /customers/:id/clinical/photos': 'permission:customer.clinical.note',
           'POST /customers/:id/clinical/photos/:photoId/url': 'permission:customer.clinical.view',

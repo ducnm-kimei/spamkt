@@ -3,11 +3,15 @@
 // sealed (the service opens them); photo rows carry metadata only. Staff names are unmasked here.
 // S3-12f: the profile write (locked, optimistic version) and the append-only note insert.
 import {
+  CLINICAL_DEFAULT_VISIBILITY,
   CLINICAL_ERROR_CODES,
+  type CLINICAL_ITEM_KINDS,
   type CLINICAL_NOTE_KINDS,
+  type ClinicalMetrics,
   type ClinicalNote,
   type ClinicalPhotoMeta,
   type ClinicalProfile,
+  type ClinicalVisibilityPut,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -55,6 +59,11 @@ export async function findProfiles(tx: Tx, lineage: SQL): Promise<ProfileRow[]> 
   return rows;
 }
 
+// The item's visibility to the customer: no row means internal (S13-03b).
+const VISIBILITY_JOIN = (alias: string, kind: 'note' | 'photo') =>
+  sql.raw(`LEFT JOIN customer_clinical_visibility v ON v.tenant_id = ${alias}.tenant_id
+      AND v.item_kind = '${kind}' AND v.item_id = ${alias}.id`);
+
 export type NoteRow = Omit<ClinicalNote, 'body'> & { bodyEnc: Buffer; at: string };
 /** Up to `limit + 1` notes of the lineage after `cursor`, newest first (created_at, id DESC). */
 export async function listNotes(
@@ -70,8 +79,9 @@ export async function listNotes(
   const { rows } = await tx.execute<NoteRow>(sql`SELECT n.id::text AS "id",
       n.customer_id::text AS "customerId", n.kind AS "kind", n.body_enc AS "bodyEnc",
       n.branch_id::text AS "branchId", ${staff(sql`n.author_user_id`)} AS "author",
+      n.appointment_id::text AS "appointmentId", COALESCE(v.visibility, 'internal') AS "visibility",
       ${iso(sql`n.created_at`)} AS "createdAt", ${iso(sql`n.created_at`, sql.raw('US'))} AS "at"
-    FROM customer_clinical_notes n WHERE n.customer_id = ANY(${lineage}) AND ${after}
+    FROM customer_clinical_notes n ${VISIBILITY_JOIN('n', 'note')} WHERE n.customer_id = ANY(${lineage}) AND ${after}
     ORDER BY n.created_at DESC, n.id DESC LIMIT ${limit + 1}`);
   return rows;
 }
@@ -85,8 +95,9 @@ export async function listPhotoMeta(
   const { rows } = await tx.execute<ClinicalPhotoMeta>(sql`SELECT f.id::text AS "id",
       f.customer_id::text AS "customerId", f.kind AS "kind", f.mime_type AS "mimeType",
       f.size_bytes AS "sizeBytes", to_char(f.taken_on, 'YYYY-MM-DD') AS "takenOn",
-      ${staff(sql`f.uploaded_by`)} AS "uploadedBy", ${iso(sql`f.created_at`)} AS "createdAt"
-    FROM customer_clinical_photos f WHERE f.customer_id = ANY(${lineage})
+      ${staff(sql`f.uploaded_by`)} AS "uploadedBy", f.appointment_id::text AS "appointmentId",
+      COALESCE(v.visibility, 'internal') AS "visibility", ${iso(sql`f.created_at`)} AS "createdAt"
+    FROM customer_clinical_photos f ${VISIBILITY_JOIN('f', 'photo')} WHERE f.customer_id = ANY(${lineage})
     ORDER BY f.created_at DESC, f.id DESC LIMIT ${limit}`);
   return rows;
 }
@@ -173,4 +184,138 @@ export async function insertNote(
       ${row.authorUserId}::uuid, ${row.appointmentId ?? null}::uuid)
     RETURNING ${iso(sql`created_at`)} AS "createdAt"`);
   return rows[0]!.createdAt;
+}
+
+// S13-03b: one appointment's encrypted session metrics (one row per appointment, optimistic version).
+export type MetricsRow = Omit<ClinicalMetrics, 'skinScore' | 'pigmentLevel'> & {
+  metricsEnc: Buffer;
+};
+/** The newest `limit` metrics rows of the lineage, sealed (the service opens them). */
+export async function listMetrics(tx: Tx, lineage: SQL, limit: number): Promise<MetricsRow[]> {
+  const { rows } = await tx.execute<MetricsRow>(sql`SELECT m.id::text AS "id",
+      m.customer_id::text AS "customerId", m.appointment_id::text AS "appointmentId",
+      m.version AS "version", m.metrics_enc AS "metricsEnc", ${staff(sql`m.updated_by`)} AS "updatedBy",
+      ${iso(sql`m.updated_at`)} AS "updatedAt"
+    FROM customer_clinical_session_metrics m WHERE m.customer_id = ANY(${lineage})
+    ORDER BY m.updated_at DESC, m.id DESC LIMIT ${limit}`);
+  return rows;
+}
+
+export type LockedMetrics = { id: string; customerId: string; version: number };
+/** The metrics row of `appointmentId`, locked FOR UPDATE until COMMIT; undefined without one. */
+export async function lockMetrics(
+  tx: Tx,
+  appointmentId: string,
+): Promise<LockedMetrics | undefined> {
+  const { rows } = await tx.execute<LockedMetrics>(sql`SELECT m.id::text AS "id",
+      m.customer_id::text AS "customerId", m.version AS "version"
+    FROM customer_clinical_session_metrics m
+    WHERE m.appointment_id = ${appointmentId}::uuid FOR UPDATE`);
+  return rows[0];
+}
+
+export type MetricsSealed = { id: string; metricsEnc: Buffer; keyVersion: number; userId: string };
+/** First metrics of an appointment (version 1); a concurrent first one: VERSION_CONFLICT. */
+export async function insertMetrics(
+  tx: Tx,
+  row: MetricsSealed & { customerId: string; appointmentId: string },
+): Promise<ProfileWritten> {
+  const { rows } =
+    await tx.execute<ProfileWritten>(sql`INSERT INTO customer_clinical_session_metrics
+      (id, tenant_id, customer_id, appointment_id, metrics_enc, key_version, recorded_by, updated_by)
+    VALUES (${row.id}::uuid, current_setting('app.tenant_id')::uuid, ${row.customerId}::uuid,
+      ${row.appointmentId}::uuid, ${row.metricsEnc}, ${row.keyVersion}, ${row.userId}::uuid,
+      ${row.userId}::uuid)
+    ON CONFLICT ON CONSTRAINT customer_clinical_session_metrics_appointment_key DO NOTHING
+    RETURNING id::text AS "id", version AS "version", ${iso(sql`updated_at`)} AS "updatedAt"`);
+  if (rows[0] === undefined) throw versionConflict();
+  return rows[0];
+}
+
+/** Rewrites the sealed metrics of `row.id` at `expectedVersion` (else VERSION_CONFLICT). */
+export async function updateMetrics(
+  tx: Tx,
+  row: MetricsSealed,
+  expectedVersion: number,
+): Promise<ProfileWritten> {
+  const { rows } = await tx.execute<ProfileWritten>(sql`UPDATE customer_clinical_session_metrics
+    SET metrics_enc = ${row.metricsEnc}, key_version = ${row.keyVersion}, version = version + 1,
+      updated_at = now(), updated_by = ${row.userId}::uuid
+    WHERE id = ${row.id}::uuid AND version = ${expectedVersion}
+    RETURNING id::text AS "id", version AS "version", ${iso(sql`updated_at`)} AS "updatedAt"`);
+  if (rows[0] === undefined) throw versionConflict();
+  return rows[0];
+}
+
+type ItemKind = (typeof CLINICAL_ITEM_KINDS)[number];
+type Visibility = ClinicalVisibilityPut['visibility'];
+const ITEM_TABLE = { note: 'customer_clinical_notes', photo: 'customer_clinical_photos' } as const;
+
+/** The customer a note or photo of the lineage belongs to; undefined when not of the lineage. */
+export async function itemCustomer(
+  tx: Tx,
+  lineage: SQL,
+  kind: ItemKind,
+  itemId: string,
+): Promise<string | undefined> {
+  const { rows } = await tx.execute<{ customerId: string }>(sql`SELECT i.customer_id::text
+      AS "customerId" FROM ${sql.raw(ITEM_TABLE[kind])} i
+    WHERE i.id = ${itemId}::uuid AND i.customer_id = ANY(${lineage})`);
+  return rows[0]?.customerId;
+}
+
+/** The item's stored visibility, locked FOR UPDATE until COMMIT; undefined without a row. */
+export async function lockVisibility(
+  tx: Tx,
+  kind: ItemKind,
+  itemId: string,
+): Promise<Visibility | undefined> {
+  const { rows } = await tx.execute<{ visibility: Visibility }>(sql`SELECT v.visibility
+      AS "visibility" FROM customer_clinical_visibility v
+    WHERE v.item_kind = ${kind} AND v.item_id = ${itemId}::uuid FOR UPDATE`);
+  return rows[0]?.visibility;
+}
+
+/** Sets the item's visibility (insert, or update the existing row; its customer stays). */
+export async function upsertVisibility(
+  tx: Tx,
+  row: {
+    itemKind: ItemKind;
+    itemId: string;
+    customerId: string;
+    visibility: Visibility;
+    userId: string;
+  },
+): Promise<void> {
+  await tx.execute(sql`INSERT INTO customer_clinical_visibility
+      (tenant_id, item_kind, item_id, customer_id, visibility, updated_by)
+    VALUES (current_setting('app.tenant_id')::uuid, ${row.itemKind}, ${row.itemId}::uuid,
+      ${row.customerId}::uuid, ${row.visibility}, ${row.userId}::uuid)
+    ON CONFLICT (tenant_id, item_kind, item_id) DO UPDATE
+    SET visibility = EXCLUDED.visibility, updated_by = EXCLUDED.updated_by, updated_at = now()`);
+}
+
+/** The visibility row of a note or photo just recorded, from the tenant's portal default switch
+ * (no settings row: the shared default). Answers the stored visibility. */
+export async function insertDefaultVisibility(
+  tx: Tx,
+  row: { itemKind: ItemKind; itemId: string; customerId: string; userId: string },
+): Promise<Visibility> {
+  const column = sql.raw(
+    row.itemKind === 'photo' ? 'clinical_default_photos_visible' : 'clinical_default_notes_visible',
+  );
+  const fallback =
+    row.itemKind === 'photo'
+      ? CLINICAL_DEFAULT_VISIBILITY.photos
+      : CLINICAL_DEFAULT_VISIBILITY.notes;
+  const { rows } = await tx.execute<{
+    visibility: Visibility;
+  }>(sql`INSERT INTO customer_clinical_visibility
+      (tenant_id, item_kind, item_id, customer_id, visibility, updated_by)
+    SELECT current_setting('app.tenant_id')::uuid, ${row.itemKind}::text, ${row.itemId}::uuid,
+      ${row.customerId}::uuid,
+      CASE WHEN COALESCE((SELECT s.${column} FROM portal_settings s), ${fallback}::boolean)
+        THEN 'customer' ELSE 'internal' END, ${row.userId}::uuid
+    RETURNING visibility AS "visibility"`);
+  return rows[0]!.visibility;
 }

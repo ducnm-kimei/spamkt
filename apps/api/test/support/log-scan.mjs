@@ -20,10 +20,13 @@ export const CLINICAL_KEYS = Object.freeze([
   'body',
   'contraindications',
   'mergedProfiles',
+  'metrics',
   'notes',
   'photos',
+  'pigmentLevel',
   'profile',
   'skinCondition',
+  'skinScore',
 ]);
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;

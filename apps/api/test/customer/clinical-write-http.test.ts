@@ -84,8 +84,15 @@ const allChanged = async () =>
 const clinicalRows = async () =>
   (
     await inTenant<{ n: number }>(sql`SELECT (SELECT count(*) FROM customer_clinical_notes)
-      + (SELECT count(*) FROM customer_clinical_profiles) AS n`)
+      + (SELECT count(*) FROM customer_clinical_profiles)
+      + (SELECT count(*) FROM customer_clinical_visibility) AS n`)
   )[0]!.n;
+const visibilityOf = async (itemId: string) =>
+  (
+    await inTenant<{ visibility: string; customerId: string; updatedBy: string }>(sql`SELECT
+        visibility, customer_id::text AS "customerId", updated_by::text AS "updatedBy"
+      FROM customer_clinical_visibility WHERE item_kind = 'note' AND item_id = ${itemId}::uuid`)
+  )[0];
 
 async function freshCustomer() {
   const id = uuidv7();
@@ -454,6 +461,74 @@ describe('notes', () => {
       expect(reply.headers['cache-control']).toBe('no-store');
     }
     expect([await clinicalRows(), await allChanged()]).toEqual([rows, audits]);
+  });
+});
+
+// S13-03b (A3): a new note gets its visibility row from the tenant's owner switch
+// (portal_settings.clinical_default_notes_visible); no settings row means internal.
+describe('default visibility of a new note', () => {
+  it('no settings row, then the switch true, then false: internal, customer, internal', async () => {
+    const author = w.actors.doctor.userId;
+    const noteVisibility = async () => {
+      const id = await consented();
+      const made = noteOk(await addNote('doctor', id, noteBody()));
+      const row = await visibilityOf(made.id);
+      expect(row?.customerId).toBe(id);
+      expect(row?.updatedBy).toBe(author);
+      expect(clinicalOfNote(await clinicalOf(id), made.id)).toBe(row?.visibility);
+      return row?.visibility;
+    };
+    expect(await noteVisibility()).toBe('internal');
+    await inTenant(sql`INSERT INTO portal_settings (tenant_id, display_name, enabled, updated_by,
+        clinical_default_notes_visible)
+      VALUES (${w.ta}::uuid, 'Spa', false, ${w.actors.owner.userId}::uuid, true)`);
+    expect(await noteVisibility()).toBe('customer');
+    await inTenant(sql`UPDATE portal_settings SET clinical_default_notes_visible = false
+      WHERE tenant_id = ${w.ta}::uuid`);
+    expect(await noteVisibility()).toBe('internal');
+  });
+});
+const clinicalOfNote = (got: CustomerClinical, noteId: string) =>
+  got.notes.find((n) => n.id === noteId)?.visibility;
+
+// Staff cannot record the customer's own consent kinds or methods through the staff route.
+describe('staff consent recording stays clinical_data / staff_attested', () => {
+  it('extra kind or method fields are 400; a recorded row is clinical_data, staff_attested, by the caller', async () => {
+    const reply = await request(w, 'owner', 'PATCH', '/tenant', { consentTextVersion: 'v1' });
+    expect(reply.status, reply.text).toBe(200);
+    const id = await freshCustomer();
+    const count = async () =>
+      (
+        await inTenant<{ n: number }>(sql`SELECT count(*)::int AS n FROM consents
+          WHERE customer_id = ${id}::uuid`)
+      )[0]!.n;
+    for (const extra of [
+      { kind: 'portal_clinical_view' },
+      { kind: 'clinical_data' },
+      { method: 'customer_app' },
+      { method: 'staff_attested' },
+    ])
+      expect(
+        codeOf(
+          await request(w, 'owner', 'POST', `/customers/${id}/consents`, {
+            status: 'granted',
+            branchId: w.B,
+            ...extra,
+          }),
+        ),
+        JSON.stringify(extra),
+      ).toBe('400 BAD_REQUEST');
+    expect(await count()).toBe(0);
+    const ok = await request(w, 'doctor', 'POST', `/customers/${id}/consents`, {
+      status: 'granted',
+      branchId: w.B,
+    });
+    expect(ok.status, ok.text).toBe(201);
+    const rows = await inTenant<{ kind: string; method: string; by: string }>(sql`SELECT kind,
+        method, recorded_by::text AS "by" FROM consents WHERE customer_id = ${id}::uuid`);
+    expect(rows).toEqual([
+      { kind: 'clinical_data', method: 'staff_attested', by: w.actors.doctor.userId },
+    ]);
   });
 });
 

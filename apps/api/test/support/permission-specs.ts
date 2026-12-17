@@ -518,6 +518,23 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'CONSENT_REQUIRED',
     note: 'no consent in the matrix world; four cases: test/customer/clinical-write-http.test.ts',
   },
+  // S13-03b: metrics and visibility need customer.view ∩ customer.clinical.note and a granted
+  // consent, checked before the appointment or item; none in the matrix world (callRoute fills :id
+  // only; the literal :appointmentId is never looked up): 409 CONSENT_REQUIRED.
+  'PUT /customers/:id/clinical/sessions/:appointmentId/metrics': {
+    kind: 'customer',
+    body: () => ({ version: 0, skinScore: 80, pigmentLevel: 'low' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-metrics-http.test.ts',
+  },
+  'PUT /customers/:id/clinical/visibility': {
+    kind: 'customer',
+    body: () => ({ itemKind: 'note', itemId: uuidv7(), visibility: 'customer' }),
+    ok: 409,
+    okCode: 'CONSENT_REQUIRED',
+    note: 'no consent in the matrix world; four cases: test/customer/clinical-visibility-http.test.ts',
+  },
   // S3-12h: photo routes need customer.view ∩ customer.clinical.note (.view for the URL) and a
   // granted consent, checked before the photo; none in the matrix world: 409 CONSENT_REQUIRED
   // (callRoute fills :id only; the literal :photoId is never looked up).

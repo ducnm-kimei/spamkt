@@ -10,7 +10,7 @@
 // kB's conversation detail/messages/notes/assignees, the tenant's audit_logs and outbox_events,
 // an owner socket's realtime frames (the clinical outbox rows are published like the relay would,
 // no relay: not a serial suite) and the error bodies. Last, every consent/clinical route has its
-// ROUTE_SPECS entry and its auth.guard.test.ts row (10 routes).
+// ROUTE_SPECS entry and its auth.guard.test.ts row (12 routes).
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
@@ -62,6 +62,8 @@ const CLINICAL_ROUTES = [
   'GET /customers/:id/clinical/notes',
   'PATCH /customers/:id/clinical/profile',
   'POST /customers/:id/clinical/notes',
+  'PUT /customers/:id/clinical/sessions/:appointmentId/metrics',
+  'PUT /customers/:id/clinical/visibility',
   'POST /customers/:id/clinical/photos/uploads',
   'POST /customers/:id/clinical/photos',
   'POST /customers/:id/clinical/photos/:photoId/url',
@@ -405,7 +407,7 @@ describe('clinical leak scan', () => {
 });
 
 describe('route matrix', () => {
-  it('every consent and clinical route has a ROUTE_SPECS entry (10 routes)', () => {
+  it('every consent and clinical route has a ROUTE_SPECS entry (12 routes)', () => {
     const listed = Object.keys(ROUTE_SPECS).filter((r) =>
       /^[A-Z]+ \/customers\/:id\/(consents|clinical)(\/|$)/.test(r),
     );

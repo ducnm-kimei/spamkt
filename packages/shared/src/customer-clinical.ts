@@ -127,6 +127,10 @@ export const clinicalNoteSchema = z.strictObject({
   body: clinicalText,
   branchId: z.uuid(),
   author: staffSchema,
+  /** The appointment session it belongs to; null for a note not linked to one. */
+  appointmentId: z.uuid().nullable(),
+  /** Shown to the customer in the app or kept internal (no row = internal). */
+  visibility: z.enum(CLINICAL_VISIBILITIES),
   createdAt: z.iso.datetime(),
 });
 export type ClinicalNote = z.infer<typeof clinicalNoteSchema>;
@@ -139,9 +143,27 @@ export const clinicalPhotoMetaSchema = z.strictObject({
   sizeBytes: z.int().min(1),
   takenOn: z.iso.date().nullable(),
   uploadedBy: staffSchema,
+  appointmentId: z.uuid().nullable(),
+  visibility: z.enum(CLINICAL_VISIBILITIES),
   createdAt: z.iso.datetime(),
 });
 export type ClinicalPhotoMeta = z.infer<typeof clinicalPhotoMetaSchema>;
+/** What is encrypted into metrics_enc (S13-03a). */
+export const clinicalMetricsValueSchema = z.strictObject({
+  skinScore: z.int().min(0).max(100),
+  pigmentLevel: z.enum(PIGMENT_LEVELS),
+});
+export type ClinicalMetricsValue = z.infer<typeof clinicalMetricsValueSchema>;
+/** One appointment's session metrics, decrypted (S13-03b). */
+export const clinicalMetricsSchema = clinicalMetricsValueSchema.extend({
+  id: z.uuid(),
+  customerId: z.uuid(),
+  appointmentId: z.uuid(),
+  version: z.int().min(1),
+  updatedBy: staffSchema,
+  updatedAt: z.iso.datetime(),
+});
+export type ClinicalMetrics = z.infer<typeof clinicalMetricsSchema>;
 /** The clinical record of a kept customer and its merge lineage, behind a granted consent. */
 export const customerClinicalSchema = z.strictObject({
   customerId: z.uuid(),
@@ -152,6 +174,7 @@ export const customerClinicalSchema = z.strictObject({
   notes: z.array(clinicalNoteSchema).max(CLINICAL_NOTES_PAGE),
   notesNextCursor: z.string().nullable(),
   photos: z.array(clinicalPhotoMetaSchema).max(CLINICAL_PHOTOS_LIST_MAX),
+  metrics: z.array(clinicalMetricsSchema).max(CLINICAL_METRICS_MAX),
 });
 export type CustomerClinical = z.infer<typeof customerClinicalSchema>;
 export const clinicalNotesPageSchema = z.strictObject({
@@ -236,6 +259,8 @@ export const clinicalPhotoCreateSchema = z.strictObject({
     .refine((d) => d <= todayInVietnam())
     .nullable()
     .optional(),
+  /** The session (appointment) the photo belongs to; checked in or later. */
+  appointmentId: z.uuid().nullable().optional(),
 });
 export type ClinicalPhotoCreate = z.input<typeof clinicalPhotoCreateSchema>;
 export const clinicalPhotoUrlSchema = z.strictObject({
@@ -247,11 +272,6 @@ export type ClinicalPhotoUrl = z.infer<typeof clinicalPhotoUrlSchema>;
 
 // S13-03a: the contract of one session's metrics and of the per-item visibility. The value is what is
 // encrypted into metrics_enc; the PUT body adds the optimistic version (0 = first save).
-export const clinicalMetricsValueSchema = z.strictObject({
-  skinScore: z.int().min(0).max(100),
-  pigmentLevel: z.enum(PIGMENT_LEVELS),
-});
-export type ClinicalMetricsValue = z.infer<typeof clinicalMetricsValueSchema>;
 export const clinicalMetricsPutSchema = clinicalMetricsValueSchema.extend({
   version: z.int().min(0).max(2147483647),
 });
@@ -262,3 +282,15 @@ export const clinicalVisibilityPutSchema = z.strictObject({
   visibility: z.enum(CLINICAL_VISIBILITIES),
 });
 export type ClinicalVisibilityPut = z.infer<typeof clinicalVisibilityPutSchema>;
+/** PUT answer: ids, version and instant only, never the values. */
+export const clinicalMetricsWriteSchema = z.strictObject({
+  id: z.uuid(),
+  version: z.int().min(1),
+  updatedAt: z.iso.datetime(),
+});
+export type ClinicalMetricsWrite = z.infer<typeof clinicalMetricsWriteSchema>;
+/** PUT visibility answer; `changed` false when the item already had that value (nothing written). */
+export const clinicalVisibilityWriteSchema = clinicalVisibilityPutSchema.extend({
+  changed: z.boolean(),
+});
+export type ClinicalVisibilityWrite = z.infer<typeof clinicalVisibilityWriteSchema>;

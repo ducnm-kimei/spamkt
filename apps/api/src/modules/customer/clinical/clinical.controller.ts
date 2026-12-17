@@ -3,6 +3,7 @@
 // service reloads permissions and scopes in its transaction. Every route is no-store.
 // S3-12e: the audited clinical reads (profile, notes, photo metadata), one audit row per answer.
 // S3-12f: the clinical writes (profile edit, note), answered without clinical text.
+// S13-03b: session metrics and per-item customer visibility (PUT, no clinical text answered).
 // S3-12h: before/after photos; no answer but the upload slot and the signed URL names an object.
 import {
   applyDecorators,
@@ -15,6 +16,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Req,
 } from '@nestjs/common';
 import {
@@ -88,6 +90,12 @@ export class ConsentRecordBodyDto implements shared.ConsentRecordBody {
   })
   branchId!: string;
 }
+const VISIBILITY = {
+  enum: [...shared.CLINICAL_VISIBILITIES],
+  description: 'Shown to the customer in the app, or internal (no stored row = internal).',
+} as const;
+const PIGMENT = { enum: [...shared.PIGMENT_LEVELS] } as const;
+const SCORE = { type: 'integer', minimum: 0, maximum: 100 } as const;
 const TEXT = { type: String, nullable: true, minLength: 1, description: 'Decrypted.' } as const;
 class ClinicalProfileDto implements shared.ClinicalProfile {
   @ApiProperty(UUID) id!: string;
@@ -106,6 +114,14 @@ class ClinicalNoteDto implements shared.ClinicalNote {
   @ApiProperty({ minLength: 1, description: TEXT.description }) body!: string;
   @ApiProperty(UUID) branchId!: string;
   @ApiProperty({ type: ConsentRecorderDto }) author!: ConsentRecorderDto;
+  @ApiProperty({
+    ...UUID,
+    type: String,
+    nullable: true,
+    description: 'The session it belongs to.',
+  })
+  appointmentId!: string | null;
+  @ApiProperty(VISIBILITY) visibility!: shared.ClinicalNote['visibility'];
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
 }
 class ClinicalPhotoMetaDto implements shared.ClinicalPhotoMeta {
@@ -116,7 +132,25 @@ class ClinicalPhotoMetaDto implements shared.ClinicalPhotoMeta {
   @ApiProperty({ type: 'integer', minimum: 1 }) sizeBytes!: number;
   @ApiProperty({ type: String, format: 'date', nullable: true }) takenOn!: string | null;
   @ApiProperty({ type: ConsentRecorderDto }) uploadedBy!: ConsentRecorderDto;
+  @ApiProperty({
+    ...UUID,
+    type: String,
+    nullable: true,
+    description: 'The session it belongs to.',
+  })
+  appointmentId!: string | null;
+  @ApiProperty(VISIBILITY) visibility!: shared.ClinicalPhotoMeta['visibility'];
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
+}
+class ClinicalMetricsDto implements shared.ClinicalMetrics {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ ...UUID, description: 'The customer it was recorded for.' }) customerId!: string;
+  @ApiProperty(UUID) appointmentId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
+  @ApiProperty({ ...SCORE, description: 'Decrypted.' }) skinScore!: number;
+  @ApiProperty(PIGMENT) pigmentLevel!: shared.ClinicalMetrics['pigmentLevel'];
+  @ApiProperty({ type: ConsentRecorderDto }) updatedBy!: ConsentRecorderDto;
+  @ApiProperty({ format: 'date-time' }) updatedAt!: string;
 }
 export class CustomerClinicalDto implements shared.CustomerClinical {
   @ApiProperty({ ...UUID, description: 'The kept customer.' }) customerId!: string;
@@ -132,6 +166,8 @@ export class CustomerClinicalDto implements shared.CustomerClinical {
   notesNextCursor!: string | null;
   @ApiProperty({ type: [ClinicalPhotoMetaDto], maxItems: shared.CLINICAL_PHOTOS_LIST_MAX })
   photos!: ClinicalPhotoMetaDto[];
+  @ApiProperty({ type: [ClinicalMetricsDto], maxItems: shared.CLINICAL_METRICS_MAX })
+  metrics!: ClinicalMetricsDto[];
 }
 export class ClinicalNotesPageDto implements shared.ClinicalNotesPage {
   @ApiProperty({ type: [ClinicalNoteDto], maxItems: shared.CLINICAL_NOTES_PAGE })
@@ -174,6 +210,30 @@ export class ClinicalNoteWriteDto implements shared.ClinicalNoteWrite {
   @ApiProperty(UUID) id!: string;
   @ApiProperty({ format: 'date-time' }) createdAt!: string;
 }
+export class ClinicalMetricsPutDto implements shared.ClinicalMetricsPut {
+  @ApiProperty({ type: 'integer', minimum: 0, description: 'The version read; 0: first save.' })
+  version!: number;
+  @ApiProperty(SCORE) skinScore!: number;
+  @ApiProperty(PIGMENT) pigmentLevel!: shared.ClinicalMetricsPut['pigmentLevel'];
+}
+export class ClinicalMetricsWriteDto implements shared.ClinicalMetricsWrite {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
+  @ApiProperty({ format: 'date-time' }) updatedAt!: string;
+}
+export class ClinicalVisibilityPutDto implements shared.ClinicalVisibilityPut {
+  @ApiProperty({ enum: [...shared.CLINICAL_ITEM_KINDS] })
+  itemKind!: shared.ClinicalVisibilityPut['itemKind'];
+  @ApiProperty(UUID) itemId!: string;
+  @ApiProperty(VISIBILITY) visibility!: shared.ClinicalVisibilityPut['visibility'];
+}
+export class ClinicalVisibilityWriteDto
+  extends ClinicalVisibilityPutDto
+  implements shared.ClinicalVisibilityWrite
+{
+  @ApiProperty({ description: 'false: the item already had that value; nothing was written.' })
+  changed!: boolean;
+}
 const DATE = { type: String, format: 'date', nullable: true } as const;
 export class ClinicalPhotoUploadRequestDto implements shared.ClinicalPhotoUploadRequest {
   @ApiProperty({ enum: [...shared.CLINICAL_PHOTO_TYPES], description: 'Declared only.' })
@@ -198,6 +258,14 @@ export class ClinicalPhotoCreateDto implements shared.ClinicalPhotoCreate {
   kind!: shared.ClinicalPhotoCreate['kind'];
   @ApiProperty({ ...DATE, required: false, description: 'Not after today (Asia/Ho_Chi_Minh).' })
   takenOn?: string | null;
+  @ApiProperty({
+    ...UUID,
+    type: String,
+    nullable: true,
+    required: false,
+    description: 'The session (an appointment checked in or later) the photo belongs to.',
+  })
+  appointmentId?: string | null;
 }
 export class ClinicalPhotoUrlDto implements shared.ClinicalPhotoUrl {
   @ApiProperty(UUID) photoId!: string;
@@ -222,6 +290,11 @@ export const CLINICAL_MODELS = {
   ClinicalPhotoUploadDto,
   ClinicalPhotoCreateDto,
   ClinicalPhotoUrlDto,
+  ClinicalMetricsDto, // S13-03b
+  ClinicalMetricsPutDto,
+  ClinicalMetricsWriteDto,
+  ClinicalVisibilityPutDto,
+  ClinicalVisibilityWriteDto,
 };
 
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
@@ -370,6 +443,74 @@ export class ClinicalController {
     scopeAccessOf(req, 'customer.clinical.note');
     return guarded(
       this.clinical.patchProfile(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Put(':id/clinical/sessions/:appointmentId/metrics')
+  @HttpCode(200)
+  @RequirePermission('customer.clinical.note')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'saveCustomerClinicalSessionMetrics',
+    description:
+      'Creates (version 0) or edits (the version read) the skin score and pigment level of one session of the kept customer’s merge lineage (an appointment checked in or later). Values are encrypted; needs a granted clinical_data consent; one metrics audit row (ids only). The answer carries no values.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam({ name: 'appointmentId', schema: { type: 'string', format: 'uuid' } })
+  @ApiBody({ type: ClinicalMetricsPutDto })
+  @ApiOkResponse({ type: ClinicalMetricsWriteDto })
+  @ApiProblemResponse(400, BAD_BODY)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NOTE_DENIED)
+  @ApiProblemResponse(
+    404,
+    `${NOT_FOUND} Also an appointment outside the customer's merge lineage or malformed.`,
+  )
+  @ApiProblemResponse(
+    409,
+    `${CONSENT_REQUIRED} ${C.SESSION_NOT_STARTED}: the appointment is not checked in. ${C.VERSION_CONFLICT}: the metrics changed since they were read.`,
+  )
+  async putMetrics(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('appointmentId') appointmentId: string,
+  ): Promise<shared.ClinicalMetricsWrite> {
+    scopeAccessOf(req, 'customer.clinical.note');
+    return guarded(
+      this.clinical.putMetrics(
+        actorOf(req),
+        id,
+        appointmentId,
+        req.body as unknown,
+        auditContextOf(req),
+      ),
+    );
+  }
+
+  @Put(':id/clinical/visibility')
+  @HttpCode(200)
+  @RequirePermission('customer.clinical.note')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'setCustomerClinicalVisibility',
+    description:
+      'Shows a note or photo of the kept customer’s merge lineage to the customer in the app, or keeps it internal. Needs a granted clinical_data consent; a change writes one visibility audit row, the same value again writes nothing (changed: false).',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: ClinicalVisibilityPutDto })
+  @ApiOkResponse({ type: ClinicalVisibilityWriteDto })
+  @ApiProblemResponse(400, BAD_BODY)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NOTE_DENIED)
+  @ApiProblemResponse(404, `${NOT_FOUND} Also an item outside the customer's merge lineage.`)
+  @ApiProblemResponse(409, CONSENT_REQUIRED)
+  async setVisibility(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.ClinicalVisibilityWrite> {
+    scopeAccessOf(req, 'customer.clinical.note');
+    return guarded(
+      this.clinical.setVisibility(actorOf(req), id, req.body as unknown, auditContextOf(req)),
     );
   }
 
