@@ -456,6 +456,7 @@ describe('OpenAPI generation', () => {
       '/portal/me/appointments/{id}',
       '/portal/me/appointments/{id}/accept-proposal',
       '/portal/me/holds',
+      '/portal/me/push-subscriptions', // S12-03b
       '/portal/public/branches',
       '/portal/public/branches/{id}',
       '/portal/public/home',
