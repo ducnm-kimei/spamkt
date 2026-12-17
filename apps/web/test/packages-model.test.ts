@@ -2,10 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   canEditPackage,
+  canReversePackage,
+  canUseSession,
   createBody,
   matchesFilter,
   packageDay,
   progressPercent,
+  reversibleUsages,
   updateBody,
   type CustomerPackage,
   type PackageForm,
@@ -113,5 +116,36 @@ describe('createBody / updateBody (S13-02b)', () => {
   it('canEditPackage refuses a cancelled package', () => {
     expect(canEditPackage({ status: 'active' })).toBe(true);
     expect(canEditPackage({ status: 'cancelled' })).toBe(false);
+  });
+});
+
+describe('session actions (S13-02c)', () => {
+  it.each([
+    ['active', true],
+    ['near_empty', true],
+    ['expired', false],
+    ['completed', false],
+    ['cancelled', false],
+  ] as const)('canUseSession %s is %s', (displayStatus, expected) => {
+    expect(canUseSession({ displayStatus })).toBe(expected);
+  });
+
+  it('canReversePackage needs a used session and a package that is not cancelled', () => {
+    expect(canReversePackage({ status: 'active', usedSessions: 1 })).toBe(true);
+    expect(canReversePackage({ status: 'active', usedSessions: 0 })).toBe(false);
+    expect(canReversePackage({ status: 'cancelled', usedSessions: 3 })).toBe(false);
+  });
+
+  it('reversibleUsages keeps only unreversed original usages', () => {
+    const row = (kind: string, reversed = false, reversesUsageId: string | null = null) =>
+      ({ kind, reversed, reversesUsageId }) as never;
+    const list = [
+      row('auto'),
+      row('manual_use'),
+      row('manual_reversal'),
+      row('auto', true),
+      row('manual_use', false, 'x'),
+    ];
+    expect(reversibleUsages(list)).toEqual([list[0], list[1]]);
   });
 });

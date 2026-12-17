@@ -562,6 +562,42 @@ export const routes = Object.freeze(
       note: 'không có trong demo; dữ liệu giả; hộp thoại sửa gói liệu trình',
     },
     {
+      id: 'ho-so-tru-buoi',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [
+        { side: 'product', selector: '[role=tab]:has-text("Liệu trình")' },
+        { side: 'product', selector: 'button:has-text("Trừ 1 buổi")' },
+      ],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại trừ 1 buổi',
+    },
+    {
+      id: 'ho-so-hoan-buoi',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [
+        { side: 'product', selector: '[role=tab]:has-text("Liệu trình")' },
+        { side: 'product', selector: 'button:has-text("Hoàn 1 buổi")' },
+      ],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại hoàn 1 buổi',
+    },
+    {
+      id: 'ho-so-huy-goi',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [
+        { side: 'product', selector: '[role=tab]:has-text("Liệu trình")' },
+        { side: 'product', selector: 'button:has-text("Hủy gói")' },
+      ],
+      note: 'không có trong demo; dữ liệu giả; hộp thoại hủy gói',
+    },
+    {
       id: 'khach-dang-no',
       productPath: '/khach-hang',
       demoHash: null,
