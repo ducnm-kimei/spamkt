@@ -167,16 +167,37 @@ async function register(page, at, customer, code) {
   await page.getByLabel('Mã 6 số', { exact: false }).fill(digits);
   await page.getByRole('button', { name: 'Xác minh', exact: true }).click();
   await page.getByLabel('Họ và tên', { exact: true }).fill('Khách E2E');
-  await page.getByLabel('Mật khẩu', { exact: true }).fill(`E2e-${randomBytes(6).toString('hex')}Aa1`);
+  const password = `E2e-${randomBytes(6).toString('hex')}Aa1`;
+  await page.getByLabel('Mật khẩu', { exact: true }).fill(password);
   await page.getByRole('checkbox', { name: 'Tôi đồng ý với điều khoản', exact: false }).check();
   await page.getByRole('button', { name: 'Đăng ký', exact: true }).click();
+  return password;
+}
+
+const hhmm = (iso) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })
+  .format(new Date(iso));
+const publicResponse = (page, suffix, method) => page.waitForResponse((res) =>
+  new URL(res.url()).pathname.endsWith(suffix) && res.request().method() === method, wait);
+async function openSlots(page, url, serviceName, date) {
+  await page.goto(url);
+  await page.getByRole('radio', { name: serviceName, exact: false }).check();
+  const loaded = publicResponse(page, '/slots', 'GET');
+  await page.getByRole('button', { name: 'Tiếp tục', exact: true }).click();
+  let response = await loaded;
+  if (date && await page.getByLabel('Ngày đặt lịch', { exact: true }).inputValue() !== date) {
+    const changed = publicResponse(page, '/slots', 'GET');
+    await page.getByLabel('Ngày đặt lịch', { exact: true }).fill(date);
+    response = await changed;
+  }
+  expect(response.status()).toBe(200);
+  return (await response.json()).slots;
 }
 
 test('S12 customer app: sign in, book, approval, notice, push and isolation', async ({ browser }) => {
-  test.setTimeout(15 * STEP_MS + 60_000);
+  test.setTimeout(30 * STEP_MS + 60_000);
   const contexts = [];
   let h, record, dir, sentFile, manager, saleA, ktv, otherKtv, pageA, pageB, stubA, stubB;
-  let appointmentId, sentBefore, bookKey, bookBody, otherHash;
+  let appointmentId, sentBefore, noZaloBase, bookKey, bookBody, otherHash, passwordA;
   const registered = [];
   const holdPosts = [], apptPosts = [];
   const at = (path) => `http://${h.host}${path}`;
@@ -184,6 +205,20 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
   const pushes = (...kinds) => pushLines(record).filter((l) => kinds.includes(l.kind) &&
     (l.appointmentId ?? l.conversationId) === appointmentId);
   const customerPushes = () => pushes(...PUSH_KINDS);
+  const pushFor = (id, ...kinds) => pushLines(record).filter((l) => kinds.includes(l.kind) &&
+    (l.appointmentId ?? l.conversationId) === id);
+  /** Customer-authenticated booking through the real endpoints (same cookie as the page). */
+  async function bookViaApi(page, branchId, dayOffset) {
+    const res = await inPage(page, 'GET', `/api/portal/public/slots?branch=${branchId}&service=${h.serviceId}&date=${vietnamDay(dayOffset)}`);
+    const slot = ahead(res.body?.slots ?? [])[0];
+    if (!slot) throw new Error('slot');
+    const hold = await inPage(page, 'POST', '/api/portal/me/holds', { body: { branchId, serviceId: h.serviceId, startsAt: slot.startsAt } });
+    if (hold.status >= 300 || !hold.body?.holdId) throw new Error('hold');
+    const made = await inPage(page, 'POST', '/api/portal/me/appointments',
+      { body: { holdId: hold.body.holdId, serviceId: h.serviceId }, headers: { 'idempotency-key': randomUUID() } });
+    if (made.status >= 300 || !UUID.test(made.body?.id)) throw new Error('appointment');
+    return { id: made.body.id, startsAt: slot.startsAt };
+  }
   const listBadges = (page, label) => page.getByText(label, { exact: true });
   const watch = (page) => page.on('request', (req) => {
     if (req.method() !== 'POST') return;
@@ -219,7 +254,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       otherHash = await detail('other-owner-device', () => registerDevice({ host: h.other.host }, h.other.owner));
       await detail('warm-up-a', () => pageA.goto(at('/khach/')));
       await detail('warm-up-b', () => pageB.goto(at('/khach/')));
-      await detail('register-a', () => register(pageA, at, h.customers.a, () => portalCode(dir, h.customers.a.uid)));
+      passwordA = await detail('register-a', () => register(pageA, at, h.customers.a, () => portalCode(dir, h.customers.a.uid)));
       await detail('register-b', () => register(pageB, at, h.customers.b, () => portalCode(dir, h.customers.b.uid)));
       await detail('code-line-is-b', () => {
         const lines = jsonl(join(dir, 'portal-codes.jsonl')).map((l) => JSON.parse(l));
@@ -367,6 +402,204 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       const list = await detail('other-owner-list', () => api(h.other.host, 'GET', '/appointments', undefined, otherToken));
       await detail('other-owner-list-clean', () => expect((list.body?.items ?? []).map((i) => i.id)).not.toContain(appointmentId));
     });
+
+    await step('s12-propose', async (detail) => {
+      const sentBaseA = sentCount(sentFile, h.customers.a.uid);
+      const booked = await detail('book-a', () => bookViaApi(pageA, h.branch1.id, 1));
+      const id = booked.id;
+      const day = vietnamDay(1);
+      const original = hhmm(booked.startsAt);
+      const pageA2 = await detail('a2-page', () => pageA.context().newPage());
+      pageA2.setDefaultTimeout(STEP_MS);
+      await detail('a2-open', () => pageA2.goto(at('/khach/lich-hen')));
+      await detail('manager-open-sheet', () => manager.goto(at(`/lich-hen?date=${day}&id=${id}`)));
+      await detail('propose-action', () => sheet(manager).getByRole('button', { name: 'Đề xuất giờ', exact: true }).click());
+      const dialog = manager.getByRole('dialog', { name: 'Đề xuất giờ khác', exact: true });
+      await detail('proposal-performer', () => dialog.getByRole('combobox', { name: 'Người làm', exact: true }).selectOption({ label: h.ktv.name }));
+      const alt = dialog.getByRole('button', { name: /^\d{2}:\d{2}$/ }).filter({ hasNotText: new RegExp(`^${original}$`) }).first();
+      await detail('proposal-slot', () => alt.click());
+      const proposedTime = (await detail('proposal-slot-time', () => alt.innerText())).trim();
+      const proposed = manager.waitForResponse((res) => new URL(res.url()).pathname.endsWith(`/appointments/${id}/propose`) &&
+        res.request().method() === 'POST', wait);
+      await detail('send-proposal', () => dialog.getByRole('button', { name: 'Gửi đề xuất', exact: true }).click());
+      await detail('proposal-status', async () => expect((await proposed).status()).toBe(200));
+      await detail('proposal-dialog-closed', () => expect(dialog).toBeHidden(wait));
+      const open = async (page) => {
+        await page.goto(at('/khach/lich-hen'));
+        const item = page.getByRole('listitem').filter({ hasText: /Spa đề xuất / });
+        await expect(item).toHaveCount(1, wait);
+        await item.getByRole('button', { name: /^Xem/ }).click();
+        await expect(page.getByRole('button', { name: 'Đồng ý giờ mới', exact: true })).toBeVisible(wait);
+      };
+      await detail('a-proposal-visible', () => open(pageA));
+      await detail('a-proposal-time', () => expect(pageA.getByText(proposedTime, { exact: false }).first()).toBeVisible(wait));
+      await detail('a2-proposal-visible', () => open(pageA2));
+      const accepted = pageA.waitForResponse((res) => new URL(res.url()).pathname.endsWith(`/appointments/${id}/accept-proposal`) &&
+        res.request().method() === 'POST', wait);
+      await detail('a-accept', () => pageA.getByRole('button', { name: 'Đồng ý giờ mới', exact: true }).click());
+      await detail('a-accept-status', async () => expect((await accepted).status()).toBeLessThan(300));
+      await detail('a-confirmed-badge', async () => {
+        await pageA.goto(at('/khach/lich-hen'));
+        await expect(listBadges(pageA, 'Đã xác nhận')).toHaveCount(2, wait);
+      });
+      const stale = pageA2.waitForResponse((res) => new URL(res.url()).pathname.endsWith(`/appointments/${id}/accept-proposal`) &&
+        res.request().method() === 'POST', wait);
+      await detail('a2-stale-accept', () => pageA2.getByRole('button', { name: 'Đồng ý giờ mới', exact: true }).click());
+      await detail('a2-stale-refused', async () => expect((await stale).status()).toBeGreaterThanOrEqual(400));
+      await detail('a2-stale-notice', () => expect(pageA2.getByText(/^(Đề xuất đã thay đổi\. Đã tải lại danh sách\.|Đề xuất đã hết hạn\.)$/)).toBeVisible(wait));
+      await detail('a2-one-confirmed', async () => {
+        await pageA2.goto(at('/khach/lich-hen'));
+        await expect(listBadges(pageA2, 'Đã xác nhận')).toHaveCount(2, wait);
+        await expect(listBadges(pageA2, 'Đề xuất giờ khác')).toHaveCount(0);
+      });
+      await detail('zalo-notices-settled', () => expect.poll(() => sentCount(sentFile, h.customers.a.uid), wait).toBe(sentBaseA + 2));
+      await detail('proposed-push-once', () => expect.poll(() => pushFor(id, 'appointment_proposed').length, wait).toBe(1));
+      const others = [stubB.hash, h.endpointHash, otherHash, ...registered];
+      await detail('proposed-push-a-only', () => {
+        expect(pushFor(id, 'appointment_proposed')[0].endpoint).toBe(stubA.hash);
+        expect(pushLines(record).filter((p) => others.includes(p.endpoint) && PUSH_KINDS.includes(p.kind))).toHaveLength(0);
+      });
+    }, 3 * STEP_MS);
+
+    await step('s12-nonotice', async (detail) => {
+      const booked = await detail('book-a', () => bookViaApi(pageA, h.branch2.id, 2));
+      const id = booked.id;
+      const owner = await detail('owner-context', () => personPage(browser, contexts));
+      await detail('owner-login', () => logIn(owner, at, h.owner));
+      const ownerSheet = () => owner.getByRole('dialog', { name: h.serviceName, exact: true });
+      await detail('owner-open-sheet', () => owner.goto(at(`/lich-hen?date=${vietnamDay(2)}&id=${id}`)));
+      const before = sentCount(sentFile, h.customers.a.uid);
+      noZaloBase = before;
+      await detail('open-dialog', () => ownerSheet().getByRole('button', { name: 'Duyệt', exact: true }).click());
+      const dialog = owner.getByRole('dialog', { name: 'Duyệt lịch hẹn', exact: true });
+      await detail('pick-performer', () => dialog.getByRole('radio', { name: h.ktv2.name, exact: true }).check());
+      await detail('confirm', () => dialog.getByRole('button', { name: 'Xác nhận duyệt', exact: true }).click());
+      await detail('dialog-closed', () => expect(dialog).toBeHidden(wait));
+      await detail('label-after-reload', () => expect(async () => {
+        await owner.reload();
+        await expect(ownerSheet().getByText('Chưa báo khách', { exact: false })).toBeVisible({ timeout: 3000 });
+      }).toPass({ timeout: STEP_MS }));
+      await detail('label-stays', async () => {
+        await owner.reload();
+        await expect(ownerSheet().getByText('Chưa báo khách', { exact: false })).toBeVisible(wait);
+      });
+      await detail('confirmed-push-once', () => expect.poll(() => pushFor(id, 'appointment_confirmed').length, wait).toBe(1));
+      await detail('confirmed-push-a', () => expect(pushFor(id, 'appointment_confirmed')[0].endpoint).toBe(stubA.hash));
+      await detail('no-zalo-send', () => expect(sentCount(sentFile, h.customers.a.uid)).toBe(before));
+      await detail('label-after-push', () => expect(ownerSheet().getByText('Chưa báo khách', { exact: false })).toBeVisible(wait));
+      await detail('a-list-confirmed', async () => {
+        await pageA.goto(at('/khach/lich-hen'));
+        await expect(listBadges(pageA, 'Đã xác nhận')).toHaveCount(3, wait);
+      });
+    }, 3 * STEP_MS);
+
+    await step('s12-reject', async (detail) => {
+      const rejectAs = async (id, day) => {
+        await manager.goto(at(`/lich-hen?date=${day}&id=${id}`));
+        await sheet(manager).getByRole('button', { name: 'Từ chối', exact: true }).click();
+        const dialog = manager.getByRole('dialog', { name: 'Từ chối yêu cầu', exact: true });
+        await dialog.getByRole('radio', { name: 'Dịch vụ tạm ngưng hoặc hết chỗ', exact: false }).check();
+        await dialog.getByRole('button', { name: 'Từ chối', exact: true }).click();
+        await expect(dialog).toBeHidden(wait);
+        await expect(sheet(manager).getByText('Từ chối', { exact: true }).first()).toBeVisible(wait);
+      };
+      const history = async (page) => {
+        await page.goto(at('/khach/lich-hen'));
+        await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
+      };
+      const bookedB = await detail('book-b', () => bookViaApi(pageB, h.branch1.id, 3));
+      const bookedA = await detail('book-a', () => bookViaApi(pageA, h.branch1.id, 4));
+      const countA = () => pushLines(record).filter((p) => p.endpoint === stubA.hash && PUSH_KINDS.includes(p.kind)).length;
+      const countBefore = countA();
+      const out = await detail('logout', () => inPage(pageA, 'POST', '/api/portal/auth/logout'));
+      await detail('logout-204', () => expect(out.status).toBe(204));
+      await detail('me-401', async () => expect((await inPage(pageA, 'GET', '/api/portal/me')).status).toBe(401));
+      await detail('reject-a', () => rejectAs(bookedA.id, vietnamDay(4)));
+      await detail('rejected-zalo-notice-a', () => expect.poll(() => sentCount(sentFile, h.customers.a.uid), wait).toBe(noZaloBase + 1));
+      await detail('reject-b', () => rejectAs(bookedB.id, vietnamDay(3)));
+      await detail('rejected-push-b-once', () => expect.poll(() => pushFor(bookedB.id, 'appointment_rejected').length, wait).toBe(1));
+      await detail('rejected-push-b-only', () => {
+        expect(pushFor(bookedB.id, 'appointment_rejected')[0].endpoint).toBe(stubB.hash);
+        expect(pushFor(bookedB.id, ...PUSH_KINDS).filter((p) => p.endpoint !== stubB.hash)).toHaveLength(0);
+      });
+      await detail('no-push-after-logout', () => expect(countA()).toBe(countBefore));
+      await detail('b-history', async () => {
+        await history(pageB);
+        await expect(listBadges(pageB, 'Từ chối')).toHaveCount(1, wait);
+      });
+      await detail('relogin', async () => {
+        await pageA.goto(at('/khach/dang-nhap'));
+        await pageA.getByLabel('Số điện thoại', { exact: true }).fill(h.customers.a.phone);
+        await pageA.getByLabel('Mật khẩu', { exact: true }).fill(passwordA);
+        await pageA.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+        await expect(pageA).not.toHaveURL(/dang-nhap/, wait);
+      });
+      await detail('a-history', async () => {
+        await history(pageA);
+        await expect(listBadges(pageA, 'Từ chối')).toHaveCount(1, wait);
+      });
+      await detail('no-push-after-relogin', () => expect(countA()).toBe(countBefore));
+    }, 4 * STEP_MS);
+
+    await step('s12-token', async (detail) => {
+      await detail('open-inbox', () => saleA.goto(at('/hop-chat')));
+      const thread = saleA.getByRole('link').filter({ hasText: 'e2e S4 inbound ' });
+      await detail('thread-count', () => expect(thread).toHaveCount(1, wait));
+      await detail('open-thread', () => thread.click());
+      await detail('link-button', () => saleA.getByRole('button', { name: 'Gửi link đặt lịch', exact: true }).click());
+      await detail('link-confirm', () => saleA.getByRole('dialog', { name: 'Gửi link đặt lịch?', exact: true })
+        .getByRole('button', { name: 'Gửi link', exact: true }).click());
+      const message = saleA.getByRole('log', { name: 'Tin nhắn', exact: true })
+        .locator('[data-slot="message"]').filter({ hasText: '/dat-lich/' }).last();
+      await detail('link-sent', () => expect(message.getByText('Đã gửi', { exact: true })).toBeVisible(wait));
+      await detail('no-zalo-send-after-link', () => expect(sentCount(sentFile, h.customers.a.uid)).toBe(noZaloBase + 1));
+      const text = await detail('link-text', () => message.locator('p').filter({ hasText: '/dat-lich/' }).textContent());
+      const href = /\/dat-lich\/[A-Za-z0-9_-]+/.exec(text ?? '')?.[0];
+      await detail('link-present', () => expect(Boolean(href)).toBe(true));
+      const bookingUrl = new URL(href, at('/')).href;
+      const anon = await detail('anonymous-context', () => personPage(browser, contexts));
+      const day = vietnamDay(5);
+      const slots = ahead(await detail('open-slots', () => openSlots(anon, bookingUrl, h.serviceName, day)));
+      await detail('two-slots', () => expect(slots.length).toBeGreaterThan(1));
+      const [x, y] = slots;
+      const pendingRows = manager.getByRole('tabpanel').getByRole('link').filter({ hasText: h.serviceName });
+      const pendingBefore = await detail('pending-before', async () => {
+        await manager.goto(at('/lich-hen'));
+        await manager.getByRole('tab', { name: /^Chờ duyệt/ }).click();
+        await expect(manager.getByRole('tabpanel')).toBeVisible(wait);
+        return pendingRows.count();
+      });
+      const hold = await detail('portal-hold', () => inPage(pageA, 'POST', '/api/portal/me/holds',
+        { body: { branchId: h.branch1.id, serviceId: h.serviceId, startsAt: x.startsAt } }));
+      await detail('portal-hold-status', () => expect(hold.status).toBeLessThan(300));
+      await detail('click-x', () => anon.getByRole('button', { name: hhmm(x.startsAt), exact: true }).click());
+      await detail('x-refused', () => expect(anon.getByText('Giờ này vừa có người đặt, chọn giờ khác.', { exact: true })).toBeVisible(wait));
+      await detail('click-y', () => anon.getByRole('button', { name: hhmm(y.startsAt), exact: true }).click());
+      await detail('contact-name', () => anon.getByLabel('Tên', { exact: true }).fill('Khách E2E token'));
+      await detail('contact-phone', () => anon.getByLabel('Số điện thoại', { exact: true }).fill(`090${Date.now().toString().slice(-7)}`));
+      await detail('consent', () => anon.getByRole('checkbox', { name: /^Tôi đồng ý cung cấp thông tin để / }).check());
+      const submitted = publicResponse(anon, '/requests', 'POST');
+      await detail('submit', () => anon.getByRole('button', { name: 'Xác nhận đặt lịch', exact: true }).click());
+      await detail('submit-201', async () => expect((await submitted).status()).toBe(201));
+      await detail('receipt', () => expect(anon.getByText('Chờ nhân viên xác nhận', { exact: true })).toBeVisible(wait));
+      const own = await detail('portal-submit', () => inPage(pageA, 'POST', '/api/portal/me/appointments',
+        { body: { holdId: hold.body?.holdId, serviceId: h.serviceId }, headers: { 'idempotency-key': randomUUID() } }));
+      await detail('portal-submit-status', () => expect(own.status).toBeLessThan(300));
+      await detail('manager-two-new', async () => {
+        await manager.reload();
+        await manager.getByRole('tab', { name: /^Chờ duyệt/ }).click();
+        await expect(pendingRows).toHaveCount(pendingBefore + 2, wait);
+      });
+      await detail('a-only-own', async () => {
+        await pageA.goto(at('/khach/lich-hen'));
+        await expect(listBadges(pageA, 'Chờ duyệt')).toHaveCount(1, wait);
+      });
+      await detail('b-none', async () => {
+        await pageB.goto(at('/khach/lich-hen'));
+        await expect(pageB.getByText('Bạn chưa có lịch sắp tới.', { exact: true })).toBeVisible(wait);
+        await expect(listBadges(pageB, 'Chờ duyệt')).toHaveCount(0);
+      });
+    }, 3 * STEP_MS);
     } finally {
     for (const context of contexts) await context.close().catch(() => undefined);
     if (h) await cleanup(h);

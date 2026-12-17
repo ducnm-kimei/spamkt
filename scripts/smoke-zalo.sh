@@ -49,7 +49,8 @@
 #   S7-20c: 70 S7 setup; 71 s7-login, 72 s7-campaign, 73 s7-approve, 74 s7-complete,
 #   75 s7-send, 76 s7-reply, 77 s7-import, 78 s7-export; 79 advance watcher, 80 XLSX verify.
 #   S12-06a: 110 S12 setup; S12-06b: 111 s12-login, 112 s12-push-optin, 113 s12-book, 114 s12-pending,
-#   115 s12-approve, 116 s12-status, 117 s12-notice, 118 s12-push, 119 s12-deeplink (customer app spec).
+#   115 s12-approve, 116 s12-status, 117 s12-notice, 118 s12-push, 119 s12-deeplink (customer app spec);
+#   S12-06c: 120 s12-propose, 121 s12-nonotice, 122 s12-reject, 123 s12-token.
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
 #   no secrets).
@@ -65,7 +66,7 @@ SCRIPTED_DIR=/data/scripted-zca
 SEAMS='^(apps/zalo-gateway/|apps/api/src/modules/(campaign|channel|chat)/|apps/api/src/platform/queue/worker\.module\.ts$|packages/shared/src/(messaging|zalo-streams|channel-accounts)\.ts$)'
 if [ "${1:-}" = --seams ]; then printf '%s\n' "$SEAMS"; exit 0; fi
 # The UI of the Zalo flow and the e2e itself (one source of truth for cook2 verify.sh).
-E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|settings/shifts|shifts|my-day|campaign|customers)/|lib/(channel|inbox|appointments|public-booking|booking|shift|shifts|my-day|campaign|customers)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|lich-cua-toi|campaign|khach-hang|cai-dat/(kenh-zalo|dat-lich|ca-lam|campaign))|dat-lich)/|messages/vi\.json$)|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
+E2E_PATHS='^(apps/web/(components/(channel|inbox|appointments|public-booking|settings/booking|settings/shifts|shifts|my-day|campaign|customers)/|lib/(channel|inbox|appointments|public-booking|booking|shift|shifts|my-day|campaign|customers)/|app/(\(main\)/\(app\)/(hop-chat|lich-hen|lich-lam-viec|lich-cua-toi|campaign|khach-hang|cai-dat/(kenh-zalo|dat-lich|ca-lam|campaign))|dat-lich)/|messages/vi\.json$)|apps/customer-web/(app|components|lib)/|apps/customer-web/messages/vi\.json$|scripts/e2e-zalo/|deploy/docker/e2e-zalo\.Dockerfile$)'
 if [ "${1:-}" = --e2e-paths ]; then printf '%s\n' "$E2E_PATHS"; exit 0; fi
 E2E=
 case "${1:-}" in
@@ -465,6 +466,10 @@ case "$step" in
   s12-notice) code=117 ;;
   s12-push) code=118 ;;
   s12-deeplink) code=119 ;;
+  s12-propose) code=120 ;;
+  s12-nonotice) code=121 ;;
+  s12-reject) code=122 ;;
+  s12-token) code=123 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"
