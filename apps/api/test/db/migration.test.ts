@@ -1249,6 +1249,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'blocked_until',
           'booking_link_id',
           'branch_id',
+          'customer_id',
           'ends_at',
           'expires_at',
           'id',
@@ -3436,6 +3437,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S15-05a: booking_links_conversation_fk re-created on (tenant_id, conversation_id); owner SELECT
   // revoked/restored around validation, as in 0070.
   '0094_s15_booking_link_conversation_fk.sql': ['booking_links_conversation_fk'],
+  // S12-01a: FK of the new nullable appointment_holds.customer_id (NULL on every row) to customers;
+  // SELECT revoked/restored around validation, as in 0056.
+  '0107_s12_portal_booking.sql': ['appointment_holds_customer_fk'],
   // S15-08a: campaigns_channel_account_fk re-created on (tenant_id, channel_account_id), and
   // campaign_recipients_campaign_fk on (tenant_id, campaign_id) plus the new
   // campaign_recipients_campaign_account_fk to campaign_channel_accounts (backfilled in the same

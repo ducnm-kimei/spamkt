@@ -750,6 +750,13 @@
       "when": 1794240000027,
       "tag": "0106_s19_customer_orders_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1794240000028,
+      "tag": "0107_s12_portal_booking",
+      "breakpoints": true
     }
   ]
 }
