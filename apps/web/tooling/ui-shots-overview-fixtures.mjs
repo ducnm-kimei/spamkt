@@ -92,6 +92,7 @@ const dashboard = {
     unacknowledged: 4,
     campaignBookings: { bookings: 3, completed: 2 },
     inventory: { lowStock: 3, expiring: 2 },
+    revenueToday: 12_500_000,
   },
 };
 

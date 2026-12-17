@@ -49,6 +49,7 @@ describe('overview fixtures', () => {
       bookings: 3,
       completed: 2,
     });
+    expect(dashboardResponseSchema.parse(res.body).cards.revenueToday).toBe(12_500_000);
   });
 
   it('serves four overview appointments with three visible statuses and no phone', () => {

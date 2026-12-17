@@ -175,7 +175,8 @@
         "label": "Lịch từ campaign",
         "action": "Xem campaign",
         "completed": "{count} đã hoàn thành"
-      }
+      },
+      "revenueToday": { "label": "Doanh thu thu hôm nay", "action": "Mở báo cáo doanh thu" }
     },
     "priority": {
       "title": "Ưu tiên xử lý",
