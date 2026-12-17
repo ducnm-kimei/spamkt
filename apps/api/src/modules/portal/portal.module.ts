@@ -11,6 +11,9 @@ import { PortalPublicController } from './public/portal-public.controller.js';
 import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
+import { BookingModule } from '../booking/booking.module.js';
+import { PortalBookingController } from './booking/portal-booking.controller.js';
+import { PortalBookingService } from './booking/portal-booking.service.js';
 import { PortalSettingsController } from './portal-settings.controller.js';
 import { PortalSettingsService } from './portal-settings.service.js';
 import { PortalAssetsController } from './portal-assets.controller.js';
@@ -31,13 +34,14 @@ import { PortalAuthLimiter } from './auth/portal-auth-limiter.js';
 const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
 
 @Module({
-  imports: [AuditModule, RbacModule, CryptoModule, ChannelModule],
+  imports: [AuditModule, RbacModule, CryptoModule, ChannelModule, BookingModule],
   controllers: [
     PortalSettingsController,
     PortalAssetsController,
     PortalPublicController,
     CustomerAuthController,
     CustomerPortalStaffController,
+    PortalBookingController,
   ],
   providers: [
     PortalSettingsService,
@@ -47,6 +51,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PasswordService,
     CustomerAuthService,
     CustomerPortalStaffService,
+    PortalBookingService,
     CustomerSessionGuard,
     {
       provide: PORTAL_AUTH_START_DISPATCHER,

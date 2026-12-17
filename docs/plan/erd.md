@@ -2538,7 +2538,7 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-21 | `service_packages`, `service_package_items`, `portal_packages`, `service_package_imports` | `/api/service-packages*` (nhân viên), `PUT /api/portal-settings/packages/:id`, `GET public/packages` | Cài đặt › Đặt lịch › Gói dịch vụ; app khách › Gói dịch vụ |
 | US-KH-12, -13 | + `customer_clinical_*`, `consents` | `GET me/packages`, `GET me/packages/:id`, `GET me/packages/:id/clinical`, `POST me/consents` | Liệu trình, chi tiết, đồng ý |
 | US-KH-14 | `customer_clinical_session_metrics`, `customer_clinical_visibility` | `/api/customers/:id/clinical/*` (nhân viên, mở rộng) | Hồ sơ khách › Da/sức khỏe |
-| US-KH-15, -16 (U5) | `appointments`, `appointment_holds` | `GET me/appointments`, `POST me/holds`, `POST me/appointments`, `POST me/appointments/:id/accept-proposal` | Lịch hẹn, đặt lịch; không tự hủy |
+| US-KH-15, -16 (U5) | `appointments`, `appointment_holds` | `GET me/appointments`, `GET me/appointments/:id`, `POST me/holds`, `POST me/appointments`, `POST me/appointments/:id/accept-proposal` | Lịch hẹn, đặt lịch; không tự hủy |
 | US-KH-17 (U4 thay thế) | liên hệ cơ sở đã công bố | không route chat | Gọi/mở Zalo ngoài app |
 | US-KH-18 | `customer_push_subscriptions` | `POST me/push-subscriptions`, `DELETE me/push-subscriptions` | Tài khoản |
 | US-KH-19 | `plans.features`, `customer_orders`, `customer_payments` | `GET me/home` (cờ), `GET me/orders`, `GET me/payments` | Đơn hàng, hero |
