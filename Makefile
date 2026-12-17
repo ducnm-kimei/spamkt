@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-usage wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test wfcoc-jev-default
 
@@ -534,6 +534,10 @@ wfcoc-jev-bg: ## make wfcoc-jev detached from this terminal, output in .cook2/ma
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-bg T=S6 [MERGE=owner]" && exit 1)
 	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),model,code_model)" >/dev/null
 	@$(MAKE) --no-print-directory wfcoc-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wfcoc-usage: ## Token/cost per role and model plus leader wake-ups of a target, from numeric receipts: make wfcoc-usage T=S21 [ROOT=<sprint worktree>]
+	@test -n "$(T)" || (echo "usage: make wfcoc-usage T=S21 [ROOT=../spamkt-cook2-s21]" && exit 1)
+	@python3 scripts/wfcoc/usage-report.py $(T) --root "$(or $(ROOT),.)" --main-root .
 
 wfcoc-status: ## Same view as cook2-status (T=S6)
 	@$(MAKE) --no-print-directory cook2-status T=$(T)

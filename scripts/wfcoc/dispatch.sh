@@ -120,6 +120,12 @@ if [ -z "$LOGF" ]; then
 fi
 mkdir -p "$(dirname "$LOGF")" || die "cannot create the log directory for $LOGF"
 LOGF="$(cd "$(dirname "$LOGF")" && pwd)/$(basename "$LOGF")"
+# Token accounting is on by default for a real run inside a sprint (read it with scripts/wfcoc/usage-report.py <target>).
+# Numbers only, never prompts or prose (jev/receipts.py); an explicit --receipts/WFC_RECEIPTS_DIR wins. Absolute here because
+# a review changes directory below.
+if [ -z "$RECEIPTS" ] && [ -z "$DRY" ] && [ -n "${COOK2_SPRINT:-}" ] && [ -d ".cook2/$COOK2_SPRINT" ]; then
+  RECEIPTS="$PWD/.cook2/$COOK2_SPRINT/usage-receipts"
+fi
 cleanup() {
   [ -z "${USAGE_LOG:-}" ] || rm -f "$USAGE_LOG"
   [ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"
