@@ -14,6 +14,8 @@ một điểm an toàn; thiếu số liệu thì không gửi request worker. C�
 khi request lớn hoặc có các lượt đang chạy. Hoàn tất request thì thu hồi phần giữ chỗ thừa theo
 chi phí Go thực báo; thiếu số liệu kết quả hoặc process chết thì giữ cận trên để không chi quá mức.
 
+**Cửa sổ 5 giờ (chủ dự án chốt 18/12/2026):** `/v1/usage` có thêm đồng hồ `rolling`; worker cũng dừng khi `rolling.percent` + 1 điểm an toàn vượt 90 hoặc `status` khác `ok`, để leader luôn còn 10% của cửa sổ 5 giờ. Chia sẻ giữ lại chỉnh bằng `WFC_GO_RESERVE_PCT` (mặc định 10, chỉ tăng được, không thấp hơn 10). Đồng hồ 5 giờ không có số chi phí Go quy đổi nên không cộng thêm phần giữ chỗ cục bộ; proxy đọc lại đồng hồ trước mỗi request (request đang bay cùng lúc có thể vượt vài điểm). Thiếu đồng hồ `rolling` thì không gửi request worker.
+
 Chạm ngưỡng trả receipt `kind=reserve`, được wfcoc xử lý như hết phần quota dành cho worker để
 chuyển route/hỏi chọn model. Trạng thái chặn worker được kiểm tra lại sau một phút. Nó **không** ghi hold toàn provider: leader vẫn dùng được 10% dự phòng.
 Số liệu giữ chỗ nằm ngoài worktree tại `~/.cache/workflow-stable/go-reserve/`, tách theo chu kỳ tuần, không lưu key/prompt/nội dung trả lời. Chốt này kiểm soát traffic do wrapper điều
