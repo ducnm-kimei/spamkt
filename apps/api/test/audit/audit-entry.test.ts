@@ -98,6 +98,8 @@ describe('audit action catalogue', () => {
       'customer.clinical_viewed',
       'customer.clinical_visibility_changed', // S13-03a
       'customer.consent_changed',
+      'customer.consent_granted', // S13-04a
+      'customer.consent_withdrawn', // S13-04a
       'customer.created',
       'customer.exported',
       'customer.identity_changed',
@@ -2350,4 +2352,41 @@ describe('opt-out event (S6-06a)', () => {
   ])('rejects %j', (after, actor) => {
     rejection(entry(after, actor));
   });
+});
+
+describe('portal consent audit actions (S13-04a)', () => {
+  const after = () => ({
+    consentId: uuidv7(),
+    kind: 'portal_clinical_view',
+    method: 'customer_app',
+    textVersion: 'system-v1',
+  });
+  const entry = (action: string, id = uuidv7()) => ({
+    action,
+    actor: { kind: 'customer' as const, id },
+    objectId: id,
+    after: after(),
+  });
+
+  it.each(['customer.consent_granted', 'customer.consent_withdrawn'])(
+    "accepts the customer's own object on %s",
+    (action) => {
+      const e = entry(action);
+      expect(sanitizeAuditEntry(e)).toMatchObject({ objectType: 'customer', after: e.after });
+    },
+  );
+
+  it.each(['customer.consent_granted', 'customer.consent_withdrawn'])(
+    'rejects another object, other actors, other values and extra keys on %s',
+    (action) => {
+      const e = entry(action);
+      rejection({ ...e, objectId: uuidv7() });
+      for (const actor of [user(), { kind: 'system' }, { kind: 'anonymous' }])
+        rejection({ ...e, actor });
+      rejection({ ...e, after: { ...e.after, kind: 'clinical_data' } });
+      rejection({ ...e, after: { ...e.after, method: 'staff_attested' } });
+      rejection({ ...e, after: { ...e.after, textVersion: 'free text' } });
+      rejection({ ...e, after: { ...e.after, status: 'granted' } });
+    },
+  );
 });

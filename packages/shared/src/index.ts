@@ -102,6 +102,7 @@ export * from './portal-public.ts';
 export * from './portal-auth.ts';
 export * from './portal-staff.ts';
 export * from './portal-booking.ts';
+export * from './portal-clinical.ts';
 export * from './campaign-api.ts';
 export * from './campaign-report.ts';
 export * from './campaign-continuous.ts';

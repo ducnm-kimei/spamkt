@@ -455,6 +455,7 @@ describe('OpenAPI generation', () => {
       '/portal/me/appointments',
       '/portal/me/appointments/{id}',
       '/portal/me/appointments/{id}/accept-proposal',
+      '/portal/me/consents', // S13-04a
       '/portal/me/holds',
       '/portal/me/push-subscriptions', // S12-03b
       '/portal/public/branches',
@@ -1524,6 +1525,8 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/portal/me/appointments', 'post'],
       ['/portal/me/appointments/{id}', 'get'],
       ['/portal/me/appointments/{id}/accept-proposal', 'post'],
+      ['/portal/me/consents', 'get'],
+      ['/portal/me/consents', 'post'],
       ['/portal/me/holds', 'post'],
     ] as const) {
       expect(op(path, method)?.security).toBeUndefined();

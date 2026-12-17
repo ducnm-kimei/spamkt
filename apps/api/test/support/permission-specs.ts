@@ -119,6 +119,8 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   'GET /portal/me/appointments/:id': { status: 401 },
   'POST /portal/me/appointments': { status: 401 },
   'POST /portal/me/appointments/:id/accept-proposal': { status: 401 },
+  'GET /portal/me/consents': { status: 401 },
+  'POST /portal/me/consents': { status: 401 },
   'POST /portal/me/holds': { status: 401 },
   'POST /portal/me/push-subscriptions': { status: 401 },
   'GET /portal/me/push-subscriptions': { status: 401 },

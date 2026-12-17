@@ -14,6 +14,8 @@ import { RbacModule } from '../rbac/rbac.module.js';
 import { BookingModule } from '../booking/booking.module.js';
 import { PortalBookingController } from './booking/portal-booking.controller.js';
 import { PortalBookingService } from './booking/portal-booking.service.js';
+import { PortalClinicalController } from './clinical/portal-clinical.controller.js';
+import { PortalClinicalService } from './clinical/portal-clinical.service.js';
 import { PortalSettingsController } from './portal-settings.controller.js';
 import { PortalSettingsService } from './portal-settings.service.js';
 import { PortalAssetsController } from './portal-assets.controller.js';
@@ -44,6 +46,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     CustomerAuthController,
     CustomerPortalStaffController,
     PortalBookingController,
+    PortalClinicalController,
     PortalPushController,
   ],
   providers: [
@@ -55,6 +58,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     CustomerAuthService,
     CustomerPortalStaffService,
     PortalBookingService,
+    PortalClinicalService,
     CustomerPushService,
     CustomerSessionGuard,
     {
