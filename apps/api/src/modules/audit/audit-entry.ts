@@ -644,7 +644,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   }),
   'appointment.status_changed': define(
     'appointment',
-    [userActor, systemActor, anonymousActor],
+    [userActor, systemActor, anonymousActor, customerActor],
     REQUIRED,
     {
       from: z.enum(APPOINTMENT_STATUSES),
@@ -660,6 +660,10 @@ export const AUDIT_ACTIONS = Object.freeze({
         .optional(),
     },
   ),
+  // S12-01b: a portal customer requested an appointment (the link-token twin is appointment.created).
+  'appointment.requested': define('appointment', [customerActor], REQUIRED, {
+    source: z.literal('customer_app'),
+  }),
   'appointment.updated': define('appointment', BY_USER, REQUIRED, {
     fieldCodes: z
       .array(z.enum(['starts_at', 'performer', 'resource', 'internal_note']))
@@ -876,6 +880,7 @@ function contradicts(d: {
     customerId?: unknown;
     purpose?: unknown;
     source?: unknown;
+    from?: unknown;
     to?: unknown;
   };
 }): boolean {
@@ -883,6 +888,10 @@ function contradicts(d: {
     // A customer revokes sessions only by resetting their own password (S11-03a).
     if (d.action.startsWith('portal.'))
       return d.action === 'portal.sessions_revoked' && d.after?.reason !== 'password_reset';
+    // S12-01b: a portal customer requests an appointment and accepts a proposal, nothing else.
+    if (d.action === 'appointment.requested') return d.after?.source !== 'customer_app';
+    if (d.action === 'appointment.status_changed')
+      return d.after?.from !== 'proposed' || d.after?.to !== 'confirmed';
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   }
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;

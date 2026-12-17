@@ -42,11 +42,16 @@ export async function lockFrame(
 export async function releaseBookingHold(
   tx: Tx,
   ownerId: string,
-  kind: 'booking' | 'proposal' = 'booking',
+  kind: 'booking' | 'proposal' | 'portal' = 'booking',
 ): Promise<void> {
+  const owner =
+    kind === 'booking'
+      ? sql`booking_link_id = ${ownerId}::uuid`
+      : kind === 'portal'
+        ? sql`customer_id = ${ownerId}::uuid`
+        : sql`appointment_id = ${ownerId}::uuid`;
   await tx.execute(sql`UPDATE appointment_holds SET released_at = clock_timestamp(), updated_at = clock_timestamp()
-    WHERE kind = ${kind} AND ${kind === 'booking' ? sql`booking_link_id = ${ownerId}::uuid` : sql`appointment_id = ${ownerId}::uuid`}
-      AND released_at IS NULL`);
+    WHERE kind = ${kind} AND ${owner} AND released_at IS NULL`);
 }
 
 export async function deleteExpiredHolds(

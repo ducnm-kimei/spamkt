@@ -21,7 +21,11 @@ type Input = {
   row: Row;
   to: AppointmentStatus;
   version: number;
-  actor: { kind: 'user'; id: string } | { kind: 'system' } | { kind: 'anonymous' };
+  actor:
+    | { kind: 'user'; id: string }
+    | { kind: 'system' }
+    | { kind: 'anonymous' }
+    | { kind: 'customer'; id: string };
   reasonCode?: (typeof TRANSITION_REASON_CODES)[number];
   reason?: string;
   allocation?: {

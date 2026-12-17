@@ -60,6 +60,7 @@ describe('audit action catalogue', () => {
       'appointment.acknowledged',
       'appointment.created', // S4-07b
       'appointment.overlap_override', // S18-02b
+      'appointment.requested', // S12-01b
       'appointment.status_changed', // S4-08a
       'appointment.updated',
       'appointment_reminder.queued',
@@ -984,6 +985,70 @@ describe('sanitizeAuditEntry', () => {
     });
   });
 
+  describe('portal booking audit (S12-01b)', () => {
+    const customer = () => ({ kind: 'customer' as const, id: uuidv7() });
+    const requested = (actor: unknown, after: unknown = { source: 'customer_app' }) => ({
+      action: 'appointment.requested',
+      actor,
+      objectId: uuidv7(),
+      after,
+    });
+
+    it('records appointment.requested by a customer with source customer_app only', () => {
+      expect(sanitizeAuditEntry(requested(customer()))).toMatchObject({
+        objectType: 'appointment',
+        actor: { kind: 'customer' },
+        after: { source: 'customer_app' },
+      });
+    });
+
+    it.each([
+      ['user', user()],
+      ['anonymous', { kind: 'anonymous' }],
+      ['system', { kind: 'system' }],
+    ])('rejects appointment.requested by a %s actor', (_name, actor) => {
+      rejection(requested(actor));
+    });
+
+    it.each([
+      ['staff source', { source: 'staff' }],
+      ['no source', {}],
+      ['an extra key', { source: 'customer_app', customerName: 'Private customer' }],
+    ])('rejects appointment.requested with %s', (_name, after) => {
+      rejection(requested(customer(), after));
+    });
+
+    it('lets a customer confirm only a proposal (proposed -> confirmed)', () => {
+      const changed = (from: string, to: string) => ({
+        action: 'appointment.status_changed',
+        actor: customer(),
+        objectId: uuidv7(),
+        after: { from, to },
+      });
+      expect(sanitizeAuditEntry(changed('proposed', 'confirmed')).after).toEqual({
+        from: 'proposed',
+        to: 'confirmed',
+      });
+      rejection(changed('pending', 'confirmed'));
+      rejection(changed('proposed', 'cancelled'));
+    });
+
+    it.each(['appointment.created', 'appointment.updated'])(
+      'still refuses %s by a customer',
+      (action) => {
+        rejection({
+          action,
+          actor: customer(),
+          objectId: uuidv7(),
+          after:
+            action === 'appointment.created'
+              ? { source: 'booking_link' }
+              : { fieldCodes: ['starts_at'] },
+        });
+      },
+    );
+  });
+
   it('requires the object id of every action that targets an object', () => {
     const optional = ['auth.login_failed'];
     for (const action of AUDIT_ACTION_NAMES.filter((a) => !optional.includes(a))) {
@@ -994,63 +1059,67 @@ describe('sanitizeAuditEntry', () => {
         action === 'portal.register_conflict';
       const actor = anonymous
         ? { kind: 'anonymous' as const }
-        : action === 'campaign.stopped' ||
-            action === 'inventory.auto_deducted' ||
-            action.startsWith('appointment_reminder.')
-          ? { kind: 'system' as const }
-          : action === 'user.password_set'
-            ? { kind: 'anonymous' }
-            : action.startsWith('portal.') &&
-                action !== 'portal.settings_changed' &&
-                action !== 'portal.code_issued'
-              ? { kind: 'customer' as const, id: uuidv7() }
-              : user();
+        : action === 'appointment.requested'
+          ? { kind: 'customer' as const, id: uuidv7() }
+          : action === 'campaign.stopped' ||
+              action === 'inventory.auto_deducted' ||
+              action.startsWith('appointment_reminder.')
+            ? { kind: 'system' as const }
+            : action === 'user.password_set'
+              ? { kind: 'anonymous' }
+              : action.startsWith('portal.') &&
+                  action !== 'portal.settings_changed' &&
+                  action !== 'portal.code_issued'
+                ? { kind: 'customer' as const, id: uuidv7() }
+                : user();
       // A revocation always names its reason (which fixes the actor kind).
       const extra =
         action === 'auth.session_revoked'
           ? { after: { reason: 'self' } }
-          : action === 'portal.login_failed'
-            ? { after: { reason: 'locked' } }
-            : action === 'portal.proof_consumed' || action === 'portal.proof_invalidated'
-              ? { after: { purpose: 'register', source: 'remote' } }
-              : action === 'portal.register_conflict'
-                ? { after: { reason: 'uid_other', source: 'remote' } }
-                : action === 'portal.registered'
-                  ? {
-                      after: {
-                        via: 'created',
-                        source: 'remote',
-                        phoneAdded: true,
-                        uidAdded: true,
-                        globalIdAdded: false,
-                      },
-                    }
-                  : action === 'portal.sessions_revoked'
-                    ? { after: { reason: 'password_reset', count: 1 } }
-                    : action === 'portal.code_issued'
-                      ? {
-                          after: {
-                            purpose: 'register',
-                            source: 'counter',
-                            customerId: uuidv7(),
-                          },
-                        }
-                      : action.startsWith('user_role.')
-                        ? { after: { branchId: null } } // the location key is required
-                        : action === 'customer.identity_changed'
-                          ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
-                          : action === 'inventory.auto_deducted'
-                            ? {
-                                after: {
-                                  appointmentId: uuidv7(),
-                                  documentId: null,
-                                  reasonCode: null,
-                                  lineCount: 0,
-                                  deductedCount: 0,
-                                  pendingCount: 0,
-                                },
-                              }
-                            : {};
+          : action === 'appointment.requested'
+            ? { after: { source: 'customer_app' } }
+            : action === 'portal.login_failed'
+              ? { after: { reason: 'locked' } }
+              : action === 'portal.proof_consumed' || action === 'portal.proof_invalidated'
+                ? { after: { purpose: 'register', source: 'remote' } }
+                : action === 'portal.register_conflict'
+                  ? { after: { reason: 'uid_other', source: 'remote' } }
+                  : action === 'portal.registered'
+                    ? {
+                        after: {
+                          via: 'created',
+                          source: 'remote',
+                          phoneAdded: true,
+                          uidAdded: true,
+                          globalIdAdded: false,
+                        },
+                      }
+                    : action === 'portal.sessions_revoked'
+                      ? { after: { reason: 'password_reset', count: 1 } }
+                      : action === 'portal.code_issued'
+                        ? {
+                            after: {
+                              purpose: 'register',
+                              source: 'counter',
+                              customerId: uuidv7(),
+                            },
+                          }
+                        : action.startsWith('user_role.')
+                          ? { after: { branchId: null } } // the location key is required
+                          : action === 'customer.identity_changed'
+                            ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
+                            : action === 'inventory.auto_deducted'
+                              ? {
+                                  after: {
+                                    appointmentId: uuidv7(),
+                                    documentId: null,
+                                    reasonCode: null,
+                                    lineCount: 0,
+                                    deductedCount: 0,
+                                    pendingCount: 0,
+                                  },
+                                }
+                              : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,
