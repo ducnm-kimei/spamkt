@@ -1,8 +1,12 @@
 // S13-02a: pure helpers of the "Liệu trình" tab. "Sắp hết" is never recomputed here: the server
 // sends displayStatus.
+import { createCustomerPackageBodySchema } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
+import { parseVnd } from '@/lib/billing/mutations';
 
 export type CustomerPackage = components['schemas']['CustomerPackageDto'];
+type CreateCustomerPackageBodyDto = components['schemas']['CreateCustomerPackageBodyDto'];
+type UpdateCustomerPackageBodyDto = components['schemas']['UpdateCustomerPackageBodyDto'];
 export type PackageUsage = components['schemas']['CustomerPackageUsageDto'];
 
 export const PACKAGE_FILTERS = ['active', 'done', 'all'] as const;
@@ -23,4 +27,65 @@ export function progressPercent(used: number, total: number): number {
 export function packageDay(day: string): string {
   const [y, m, d] = day.split('-');
   return `${d}/${m}/${y}`;
+}
+
+export const canEditPackage = (pkg: Pick<CustomerPackage, 'status'>) => pkg.status !== 'cancelled';
+
+/** The form as typed: every field is text, `branchId` `''` is every branch. */
+export interface PackageForm {
+  title: string;
+  branchId: string;
+  expiresOn: string;
+  price: string;
+  note: string;
+  items: { serviceId: string; sessions: string }[];
+}
+
+/** The create body, or null when the form is not valid (nothing is sent). */
+export function createBody(form: PackageForm): CreateCustomerPackageBodyDto | null {
+  const referencePriceVnd = form.price.trim() === '' ? null : parseVnd(form.price);
+  if (form.price.trim() !== '' && referencePriceVnd === null) return null;
+  const items: { serviceId: string; sessionsIncluded: number }[] = [];
+  for (const line of form.items) {
+    if (!/^\d+$/.test(line.sessions.trim())) return null;
+    items.push({ serviceId: line.serviceId, sessionsIncluded: Number(line.sessions.trim()) });
+  }
+  const parsed = createCustomerPackageBodySchema.safeParse({
+    title: form.title,
+    branchId: form.branchId || null,
+    expiresOn: form.expiresOn || null,
+    referencePriceVnd,
+    internalNote: form.note || null,
+    items,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+/** Only the changed fields plus `version`; null when invalid or nothing changed. */
+export function updateBody(
+  pkg: CustomerPackage,
+  form: PackageForm,
+  itemsLocked: boolean,
+): UpdateCustomerPackageBodyDto | null {
+  const next = createBody(form);
+  if (next === null) return null;
+  const changed: Record<string, unknown> = {};
+  if (next.title !== pkg.title) changed.title = next.title;
+  if ((next.branchId ?? null) !== pkg.branchId) changed.branchId = next.branchId ?? null;
+  if ((next.expiresOn ?? null) !== pkg.expiresOn) changed.expiresOn = next.expiresOn ?? null;
+  if ((next.referencePriceVnd ?? null) !== pkg.referencePriceVnd) {
+    changed.referencePriceVnd = next.referencePriceVnd ?? null;
+  }
+  if ((next.internalNote ?? null) !== pkg.internalNote) {
+    changed.internalNote = next.internalNote ?? null;
+  }
+  const before = pkg.items.map((i) => ({
+    serviceId: i.serviceId,
+    sessionsIncluded: i.sessionsIncluded,
+  }));
+  if (!itemsLocked && JSON.stringify(next.items) !== JSON.stringify(before)) {
+    changed.items = next.items;
+  }
+  if (Object.keys(changed).length === 0) return null;
+  return { version: pkg.version, ...changed } as UpdateCustomerPackageBodyDto;
 }

@@ -66,6 +66,7 @@ export function BillingDialog<TBody>({
   mutation,
   buildBody,
   onClose,
+  errorText,
   children,
 }: Readonly<{
   title: string;
@@ -78,6 +79,8 @@ export function BillingDialog<TBody>({
   /** Null when the form is not valid: nothing is sent. */
   buildBody: () => TBody | null;
   onClose: () => void;
+  /** Overrides the billing error texts (the package dialogs have their own). */
+  errorText?: (error: unknown) => string;
   children: ReactNode;
 }>) {
   const t = useTranslations('customers.billing');
@@ -106,7 +109,7 @@ export function BillingDialog<TBody>({
         onClose();
         toast({ title: savedTitle, kind: 'info' });
       },
-      onError: (e) => setError(t(`errors.${billingErrorKey(e)}`)),
+      onError: (e) => setError(errorText ? errorText(e) : t(`errors.${billingErrorKey(e)}`)),
       onSettled: () => {
         sending.current = false;
       },
