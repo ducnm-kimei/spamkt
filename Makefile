@@ -527,14 +527,16 @@ wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2
 .PHONY: wfcoc-jev wfcoc-jev-bg
 # Jev is OFF by default (make wfcoc-jev-default MODE=off). These two targets switch the slice of Jev that only chooses
 # models (scopes model,code_model) on for ONE target, then run the ordinary wfcoc flow. No controller scopes.
+# The commas of a literal would split the arguments of $(or ...), so the default scopes live in a variable.
+JEV_OPTIN_SCOPES := model,code_model
 wfcoc-jev: ## wfcoc with Jev model selection on for this target only: T=S6|S6-11 [MERGE=owner] [SCOPES=model,code_model]
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev T=S6|S6-11 [MERGE=owner]" && exit 1)
-	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),model,code_model)" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),$(JEV_OPTIN_SCOPES))" >/dev/null
 	@$(MAKE) --no-print-directory wfcoc T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 wfcoc-jev-bg: ## make wfcoc-jev detached from this terminal, output in .cook2/make-cook2-<T>.out
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-bg T=S6 [MERGE=owner]" && exit 1)
-	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),model,code_model)" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),$(JEV_OPTIN_SCOPES))" >/dev/null
 	@$(MAKE) --no-print-directory wfcoc-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
 
 wfcoc-usage: ## Token/cost per role and model plus leader wake-ups of a target, from numeric receipts: make wfcoc-usage T=S21 [ROOT=<sprint worktree>]
