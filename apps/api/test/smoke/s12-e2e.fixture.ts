@@ -124,7 +124,7 @@ export async function s12E2eFixture<B extends object>(
   const lookups = Object.fromEntries(
     [a, b].map((c) => [`84${c.phone.slice(1)}`, { uid: c.uid, globalId: c.globalId }]),
   );
-  writeFileSync(`${file}.tmp`, JSON.stringify(lookups), { mode: 0o600 });
+  writeFileSync(`${file}.tmp`, JSON.stringify(lookups), { mode: 0o644 });
   renameSync(`${file}.tmp`, file);
 
   return {

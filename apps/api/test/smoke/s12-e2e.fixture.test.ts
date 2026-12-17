@@ -123,7 +123,7 @@ describe('s12E2eFixture', () => {
     expect(a.uid).not.toBe(b.uid);
     expect(a.phone.startsWith('0900')).toBe(true);
     expect(lookups[`84${a.phone.slice(1)}`]?.uid).toBe(a.uid);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(file).mode & 0o777).toBe(0o644);
   });
 
   it('keeps every base key and returns another tenant', async () => {
