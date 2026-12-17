@@ -61,7 +61,7 @@ async function account(id: string, branch: string) {
       VALUES (${id},${f.tenant},${branch},'zalo_personal',${f.actors.owner.userId})`),
   );
 }
-const phoneOf = () => `0${Math.floor(900000000 + Math.random() * 99999999)}`;
+const phoneOf = () => `+8490${Math.floor(1000000 + Math.random() * 8999999)}`;
 async function customer(opts: { phone?: string | null; mergedInto?: string | null } = {}) {
   const id = uuid();
   const mergedInto = opts.mergedInto ?? null;
@@ -185,8 +185,8 @@ it('found with a globalId: recorded for the account, the CRM customer is not sil
   const other = await customer();
   const g = `g-${uuid()}`;
   await inTenant((tx) =>
-    tx.execute(sql`INSERT INTO customer_global_ids(id,tenant_id,customer_id,global_id,channel_account_id)
-      VALUES (${uuid()},${f.tenant},${other},${g},${Z3})`),
+    tx.execute(sql`INSERT INTO customer_global_ids(tenant_id,global_id,customer_id,source_channel_account_id)
+      VALUES (${f.tenant},${g},${other},${Z3})`),
   );
   const a = await appointment(k, B1);
   expect(await run(stub(found('uid-g', g)).fn, data(a))).toBe('done');
@@ -202,7 +202,9 @@ it('found with a globalId: recorded for the account, the CRM customer is not sil
       WHERE customer_id IN (${k},${other}) OR other_customer_id IN (${k},${other})`,
   );
   expect(g1.some((r) => r.c === other)).toBe(true);
-  expect(conflicts[0]!.n).toBeGreaterThanOrEqual(0);
+  expect(g1.some((r) => r.c === k)).toBe(false);
+  expect(conflicts[0]!.n).toBeGreaterThanOrEqual(1);
+  expect(await uidsOf(k)).toEqual([{ acc: Z1, value: 'uid-g' }]);
 });
 
 it.each(['not_found', 'blocked'])('%s: no message, flag true, not_notified', async (s) => {
@@ -221,7 +223,7 @@ it.each(['rate_limited', 'failed', 'not_connected'])(
     const l = stub(status(s));
     for (const attempt of [1, 2]) {
       expect(await run(l.fn, data(a), attempt)).toBe('retry');
-      expect(await flagOf(a)).toBe(false);
+      expect(await flagOf(a)).toBe(true); // pending lookup keeps the flag (plan decision 1)
       expect(await messagesOf(a)).toHaveLength(0);
     }
     const handlers = createNoticeLookupHandlers(l.fn);
@@ -281,6 +283,61 @@ it('no phone: no lookup, flag true', async () => {
   expect(await run(l.fn, data(a))).toBe('not_notified');
   expect(l.calls).toHaveLength(0);
   expect(await flagOf(a)).toBe(true);
+});
+
+it('the phone changes during the lookup: first run retries, no identity bound', async () => {
+  const k = await customer();
+  const a = await appointment(k, B1);
+  const calls: string[] = [];
+  const fn: NoticeLookupFn = async (i) => {
+    calls.push(i.phone);
+    await inTenant((tx) =>
+      tx.execute(sql`UPDATE customer_identities SET value=${phoneOf()}, value_bidx=${randomBytes(32)}
+        WHERE customer_id=${k} AND kind='phone'`),
+    );
+    return { ...i, status: 'found', uid: 'uid-old', globalId: null } as PhoneLookupResult;
+  };
+  expect(await run(fn, data(a), 1)).toBe('retry');
+  expect(await uidsOf(k)).toHaveLength(0);
+  expect(await messagesOf(a)).toHaveLength(0);
+  expect(await flagOf(a)).toBe(true);
+  const l = stub(found('uid-new'));
+  expect(await run(l.fn, data(a), 2)).toBe('done');
+  expect(l.calls[0]!.phone).not.toBe(calls[0]);
+  expect(await uidsOf(k)).toEqual([{ acc: Z1, value: 'uid-new' }]);
+});
+
+it('a concurrent ingest takes the uid during the lookup: no raw 23505, not_notified', async () => {
+  const k = await customer();
+  const rival = await customer();
+  const a = await appointment(k, B1);
+  const fn: NoticeLookupFn = async (i) => {
+    await uidIdentity(Z1, rival, 'uid-rival');
+    return { ...i, status: 'found', uid: 'uid-rival', globalId: null } as PhoneLookupResult;
+  };
+  expect(await run(fn, data(a))).toBe('not_notified');
+  expect(await uidsOf(k)).toHaveLength(0);
+  expect(await flagOf(a)).toBe(true);
+});
+
+it('active branch without a default account: no lookup, flag true', async () => {
+  const k = await customer();
+  const a = await appointment(k, B1);
+  await inTenant((tx) =>
+    tx.execute(sql`UPDATE channel_account_branches SET is_default=false
+      WHERE branch_id=${B1} AND is_default`),
+  );
+  try {
+    const l = stub(found('x'));
+    expect(await run(l.fn, data(a))).toBe('not_notified');
+    expect(l.calls).toHaveLength(0);
+    expect(await flagOf(a)).toBe(true);
+  } finally {
+    await inTenant((tx) =>
+      tx.execute(sql`UPDATE channel_account_branches SET is_default=true
+        WHERE branch_id=${B1} AND channel_account_id=${Z1}`),
+    );
+  }
 });
 
 it('status changed meanwhile, or another tenant: stale, no lookup, no write', async () => {

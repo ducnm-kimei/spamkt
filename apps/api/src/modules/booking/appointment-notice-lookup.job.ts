@@ -167,7 +167,9 @@ export async function processNoticeLookup(
 ): Promise<NoticeLookupOutcome> {
   // tx1: decide whether a lookup is needed at all.
   const first = await inTenant(
-    async (tx): Promise<NoticeLookupOutcome | { accountId: string; phone: string }> => {
+    async (
+      tx,
+    ): Promise<NoticeLookupOutcome | { accountId: string; phone: string; customerId: string }> => {
       const head = await readHead(tx, data);
       if (head === undefined) return 'stale';
       if (await hasThread(tx, data)) return 'done';
@@ -176,7 +178,7 @@ export async function processNoticeLookup(
         await fail(tx, data);
         return 'not_notified';
       }
-      return { accountId: target.accountId, phone: target.phone };
+      return { accountId: target.accountId, phone: target.phone, customerId: target.customerId };
     },
   );
   if (typeof first === 'string') return first;
@@ -209,6 +211,12 @@ export async function processNoticeLookup(
       await fail(tx, data);
       return 'not_notified';
     }
+    // The customer or the phone changed during the lookup: the uid belongs to the old phone.
+    if (target.customerId !== first.customerId || target.phone !== first.phone) {
+      if (context.attempt < NOTICE_LOOKUP_MAX_ATTEMPTS) return 'retry';
+      await fail(tx, data);
+      return 'not_notified';
+    }
     if (result.status === 'not_found' || result.status === 'blocked') {
       await fail(tx, data);
       return 'not_notified';
@@ -220,33 +228,56 @@ export async function processNoticeLookup(
       }
       return 'retry';
     }
-    const eff = target.customerId;
-    await tx.execute(sql`SELECT id FROM customers WHERE id = ${eff}::uuid FOR NO KEY UPDATE`);
-    const owner = (
-      await tx.execute<{ id: string }>(sql`SELECT COALESCE(c.merged_into_id, c.id)::text AS id
-        FROM customer_identities ci
-        JOIN customers c ON c.tenant_id = ci.tenant_id AND c.id = ci.customer_id
-        WHERE ci.channel_account_id = ${first.accountId}::uuid AND ci.kind = 'zalo_uid'
-          AND ci.value = ${result.uid}
-        LIMIT 1`)
-    ).rows[0];
-    if (owner !== undefined && owner.id !== eff) {
+    // The uid owner on this account (effective customer), or undefined.
+    const uidOwner = async () =>
+      (
+        await tx.execute<{ id: string }>(sql`SELECT COALESCE(c.merged_into_id, c.id)::text AS id
+          FROM customer_identities ci
+          JOIN customers c ON c.tenant_id = ci.tenant_id AND c.id = ci.customer_id
+          WHERE ci.channel_account_id = ${first.accountId}::uuid AND ci.kind = 'zalo_uid'
+            AND ci.value = ${result.uid}
+          LIMIT 1`)
+      ).rows[0]?.id;
+    const early = await uidOwner();
+    if (early !== undefined && early !== target.customerId) {
       await fail(tx, data);
       return 'not_notified';
     }
-    if (owner === undefined) {
-      await tx.execute(sql`INSERT INTO customer_identities
-        (id, tenant_id, customer_id, kind, value, channel_account_id)
-        VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${eff}::uuid,
-          'zalo_uid', ${result.uid}, ${first.accountId}::uuid)`);
-    }
+    // applyGlobalId first: it takes the g advisory lock and then the customer locks itself, so we
+    // hold no customer lock yet (it may merge a clean provisional owner into the g owner).
+    let eff = target.customerId;
     if (result.globalId !== null) {
-      await applyGlobalId(tx, {
-        globalId: result.globalId,
-        accountId: first.accountId,
-        uidOwner: eff,
-        audit: new AuditWriter(),
-      });
+      eff = (
+        await applyGlobalId(tx, {
+          globalId: result.globalId,
+          accountId: first.accountId,
+          uidOwner: eff,
+          audit: new AuditWriter(),
+        })
+      ).customerId;
+    }
+    // Lock the effective customer; follow a merge that happened meanwhile until stable.
+    for (let hops = 0; ; hops += 1) {
+      const row = (
+        await tx.execute<{ merged: string | null }>(sql`SELECT merged_into_id::text AS merged
+          FROM customers WHERE id = ${eff}::uuid FOR NO KEY UPDATE`)
+      ).rows[0];
+      if (row === undefined || hops > 8) {
+        await fail(tx, data);
+        return 'not_notified';
+      }
+      if (row.merged === null) break;
+      eff = row.merged;
+    }
+    await tx.execute(sql`INSERT INTO customer_identities
+      (id, tenant_id, customer_id, kind, value, channel_account_id)
+      VALUES (${uuidv7()}, current_setting('app.tenant_id')::uuid, ${eff}::uuid,
+        'zalo_uid', ${result.uid}, ${first.accountId}::uuid)
+      ON CONFLICT (tenant_id, channel_account_id, value) WHERE kind = 'zalo_uid' DO NOTHING`);
+    const owner = await uidOwner();
+    if (owner !== eff) {
+      await fail(tx, data);
+      return 'not_notified';
     }
     if (isReminder(data)) return 'done'; // the 60 s reminder loop queues it
     if (!(await hasThread(tx, data))) {
