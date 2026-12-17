@@ -115,6 +115,15 @@ export const CUSTOMER_UPDATED_FIELDS = [
   'custom_fields',
 ] as const;
 const customerColumn = z.enum(CUSTOMER_UPDATED_FIELDS);
+// S13-01a: what a package edit changed (names only).
+export const CUSTOMER_PACKAGE_UPDATED_FIELDS = [
+  'title',
+  'branch_id',
+  'expires_on',
+  'reference_price_vnd',
+  'internal_note',
+  'items',
+] as const;
 // S4-05c: service catalogue columns and per-branch service columns (service.changed).
 export const SERVICE_CHANGED_FIELDS = [
   'name',
@@ -619,6 +628,34 @@ export const AUDIT_ACTIONS = Object.freeze({
     amountVnd: z.int().min(1),
     method: z.enum(CUSTOMER_PAYMENT_METHODS),
     reversesPaymentId: uuid,
+  }),
+  // S13-01a: customer packages; ids, counts and codes only, never a title, note or reason.
+  'customer.package_created': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    branchId: uuid.nullable(),
+    itemCount: count,
+    totalSessions: count,
+  }),
+  'customer.package_updated': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    fields: z.array(z.enum(CUSTOMER_PACKAGE_UPDATED_FIELDS)).min(1).max(6).refine(distinct),
+  }),
+  'customer.package_cancelled': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+  }),
+  'customer.package_adjusted': define('customer_package', BY_USER, REQUIRED, {
+    customerId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    kind: z.enum(['manual_use', 'manual_reversal']),
+    reversesUsageId: uuid.nullable(),
+  }),
+  'customer.package_auto_used': define('customer_package', [systemActor], REQUIRED, {
+    appointmentId: uuid,
+    customerId: uuid,
+    itemId: uuid,
+    usageId: uuid,
+    completed: flag,
   }),
   // S3-10d: field names and fixed codes only, never a name, address, birth date or custom value.
   // `fields`: the columns that changed, in a fixed order; tier/stage only when they changed.

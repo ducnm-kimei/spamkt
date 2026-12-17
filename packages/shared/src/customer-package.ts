@@ -1,0 +1,202 @@
+// S13-01a: customer service packages and the per-item usage ledger (migration 0108, erd.md §18).
+// Contract and derived totals only: no DB or API here.
+import { z } from 'zod';
+import { isWellFormedText } from './auth.ts';
+import { billingReasonSchema, MAX_PAYMENT_VND } from './customer-billing.ts';
+
+export const CUSTOMER_PACKAGE_STATUSES = ['active', 'completed', 'cancelled'] as const;
+export const CUSTOMER_PACKAGE_DISPLAY_STATUSES = [
+  'active',
+  'near_empty',
+  'expired',
+  'completed',
+  'cancelled',
+] as const;
+export const CUSTOMER_PACKAGE_USAGE_KINDS = ['auto', 'manual_use', 'manual_reversal'] as const;
+
+export type CustomerPackageStatus = (typeof CUSTOMER_PACKAGE_STATUSES)[number];
+export type CustomerPackageDisplayStatus = (typeof CUSTOMER_PACKAGE_DISPLAY_STATUSES)[number];
+export type CustomerPackageUsageKind = (typeof CUSTOMER_PACKAGE_USAGE_KINDS)[number];
+
+export const CUSTOMER_PACKAGE_PAGE_DEFAULT = 30;
+export const CUSTOMER_PACKAGE_PAGE_MAX = 50;
+export const PACKAGE_ITEMS_MAX = 5;
+export const PACKAGE_SESSIONS_MAX = 100;
+
+export const CUSTOMER_PACKAGE_ERROR_CODES = {
+  PACKAGE_IN_USE: 'PACKAGE_IN_USE',
+  PACKAGE_EXHAUSTED: 'PACKAGE_EXHAUSTED',
+  PACKAGE_NOT_ACTIVE: 'PACKAGE_NOT_ACTIVE',
+  PACKAGE_USAGE_ALREADY_REVERSED: 'PACKAGE_USAGE_ALREADY_REVERSED',
+  PACKAGE_USAGE_NOT_REVERSIBLE: 'PACKAGE_USAGE_NOT_REVERSIBLE',
+  PACKAGE_SERVICE_UNAVAILABLE: 'PACKAGE_SERVICE_UNAVAILABLE',
+  BRANCH_UNAVAILABLE: 'BRANCH_UNAVAILABLE',
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+} as const;
+
+const uuid = z.uuid().transform((id) => id.toLowerCase());
+const text = z
+  .string()
+  .refine((s) => !s.includes('\u0000') && isWellFormedText(s), 'NUL or lone surrogate')
+  .transform((s) => s.trim());
+// Code points, as PostgreSQL char_length counts them.
+const lengthBetween = (min: number, max: number) =>
+  text.refine((s) => {
+    const length = [...s].length;
+    return length >= min && length <= max;
+  }, `${min}-${max} characters`);
+
+const title = lengthBetween(1, 120);
+const internalNote = lengthBetween(0, 500).transform((s) => (s === '' ? null : s));
+const referencePriceVnd = z.int().min(0).max(MAX_PAYMENT_VND);
+const version = z.int().min(1);
+const items = z
+  .array(
+    z.strictObject({
+      serviceId: uuid,
+      sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
+    }),
+  )
+  .min(1)
+  .max(PACKAGE_ITEMS_MAX)
+  .refine(
+    (list) => new Set(list.map((item) => item.serviceId)).size === list.length,
+    'duplicate service',
+  );
+
+const fields = {
+  title,
+  branchId: uuid.nullable().optional(),
+  expiresOn: z.iso.date().nullable().optional(),
+  referencePriceVnd: referencePriceVnd.nullable().optional(),
+  internalNote: internalNote.nullable().optional(),
+  items,
+};
+
+export const createCustomerPackageBodySchema = z.strictObject(fields);
+export const updateCustomerPackageBodySchema = z
+  .strictObject({
+    ...fields,
+    title: title.optional(),
+    items: items.optional(),
+    version,
+  })
+  .refine(
+    (body) => Object.keys(fields).some((key) => body[key as keyof typeof fields] !== undefined),
+    'nothing to change',
+  );
+export const cancelCustomerPackageBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+  version,
+});
+export const useCustomerPackageBodySchema = z.strictObject({
+  itemId: uuid,
+  reason: billingReasonSchema,
+});
+export const reverseCustomerPackageUsageBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+});
+export const customerPackageListQuerySchema = z.strictObject({
+  cursor: z.string().max(200).optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(CUSTOMER_PACKAGE_PAGE_MAX)
+    .default(CUSTOMER_PACKAGE_PAGE_DEFAULT),
+});
+
+export const customerPackageItemSchema = z.strictObject({
+  id: z.uuid(),
+  serviceId: z.uuid(),
+  serviceName: z.string(),
+  sessionsIncluded: z.int().min(1),
+  used: z.int().min(0),
+  remaining: z.int().min(0),
+});
+export const customerPackageSchema = z.strictObject({
+  id: z.uuid(),
+  title: z.string(),
+  branchId: z.uuid().nullable(),
+  branchName: z.string().nullable(),
+  expiresOn: z.iso.date().nullable(),
+  referencePriceVnd: z.int().min(0).nullable(),
+  internalNote: z.string().nullable(),
+  status: z.enum(CUSTOMER_PACKAGE_STATUSES),
+  displayStatus: z.enum(CUSTOMER_PACKAGE_DISPLAY_STATUSES),
+  cancelReason: z.string().nullable(),
+  version: z.int(),
+  createdBy: z.uuid(),
+  createdByName: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+  totalSessions: z.int().min(0),
+  usedSessions: z.int().min(0),
+  remainingSessions: z.int().min(0),
+  nearEmpty: z.boolean(),
+  items: z.array(customerPackageItemSchema),
+});
+export const customerPackageListSchema = z.strictObject({
+  items: z.array(customerPackageSchema).max(CUSTOMER_PACKAGE_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
+export const customerPackageUsageSchema = z.strictObject({
+  id: z.uuid(),
+  itemId: z.uuid(),
+  serviceName: z.string(),
+  kind: z.enum(CUSTOMER_PACKAGE_USAGE_KINDS),
+  appointmentId: z.uuid().nullable(),
+  reversesUsageId: z.uuid().nullable(),
+  reversed: z.boolean(),
+  reason: z.string().nullable(),
+  actorUserId: z.uuid().nullable(),
+  actorName: z.string().nullable(),
+  createdAt: z.iso.datetime(),
+});
+export const customerPackageUsageListSchema = z.strictObject({
+  items: z.array(customerPackageUsageSchema).max(CUSTOMER_PACKAGE_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
+
+export type CreateCustomerPackageBody = z.infer<typeof createCustomerPackageBodySchema>;
+export type UpdateCustomerPackageBody = z.infer<typeof updateCustomerPackageBodySchema>;
+export type CustomerPackageItem = z.infer<typeof customerPackageItemSchema>;
+export type CustomerPackage = z.infer<typeof customerPackageSchema>;
+export type CustomerPackageList = z.infer<typeof customerPackageListSchema>;
+export type CustomerPackageUsage = z.infer<typeof customerPackageUsageSchema>;
+export type CustomerPackageUsageList = z.infer<typeof customerPackageUsageListSchema>;
+
+export interface CustomerPackageSummary {
+  totalSessions: number;
+  usedSessions: number;
+  remainingSessions: number;
+  nearEmpty: boolean;
+  displayStatus: CustomerPackageDisplayStatus;
+}
+
+/** Totals over the item lines; `expiresOn` and `vnToday` are Vietnam calendar days (YYYY-MM-DD).
+ * Display precedence: cancelled > completed > expired > near_empty (total remaining <= 1) > active. */
+export function summarizeCustomerPackage(input: {
+  status: CustomerPackageStatus;
+  expiresOn: string | null;
+  vnToday: string;
+  items: readonly { sessionsIncluded: number; used: number }[];
+}): CustomerPackageSummary {
+  let totalSessions = 0;
+  let usedSessions = 0;
+  for (const item of input.items) {
+    totalSessions += item.sessionsIncluded;
+    usedSessions += item.used;
+  }
+  const remainingSessions = totalSessions - usedSessions;
+  const expired = input.expiresOn !== null && input.expiresOn < input.vnToday;
+  const nearEmpty = input.status === 'active' && !expired && remainingSessions <= 1;
+  const displayStatus =
+    input.status !== 'active'
+      ? input.status
+      : expired
+        ? 'expired'
+        : nearEmpty
+          ? 'near_empty'
+          : 'active';
+  return { totalSessions, usedSessions, remainingSessions, nearEmpty, displayStatus };
+}

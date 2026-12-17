@@ -1,0 +1,294 @@
+-- S13-01a: exact owner-side catalog and ACL, CHECK / FK / unique refusals, the two guards,
+-- append-only and TRUNCATE guards of customer_packages, customer_package_items and
+-- customer_package_usages, and the order line FK of migration 0108. Runs as spa_migrator (FORCE RLS
+-- applies: app.tenant_id is set per tenant), always rolled back.
+\set ON_ERROR_STOP 1
+\set VERBOSITY terse
+BEGIN;
+
+DO $catalog$
+DECLARE
+	r record;
+	got text;
+	col text;
+	role_name text;
+	priv text;
+	want boolean;
+BEGIN
+	IF current_user <> 'spa_migrator' THEN
+		RAISE EXCEPTION 'customer-packages suite must run as spa_migrator, not %', current_user;
+	END IF;
+	FOR r IN SELECT * FROM (VALUES
+		('customer_packages',
+			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,title:text:t:,catalog_package_id:uuid:f:,branch_id:uuid:f:,expires_on:date:f:,reference_price_vnd:bigint:f:,internal_note:text:f:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
+			'SELECT',
+			'id,tenant_id,customer_id,title,catalog_package_id,branch_id,expires_on,reference_price_vnd,internal_note,created_by',
+			'title,branch_id,expires_on,reference_price_vnd,internal_note,status,cancel_reason,version,updated_at',
+			'no_truncate:refuse_truncate'),
+		('customer_package_items',
+			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
+			'SELECT,DELETE',
+			'id,tenant_id,package_id,service_id,sessions_included',
+			'sessions_included,updated_at',
+			'items_guard:customer_package_items_guard,no_truncate:refuse_truncate'),
+		('customer_package_usages',
+			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,package_item_id:uuid:t:,kind:text:t:,appointment_id:uuid:f:,reverses_usage_id:uuid:f:,reason:text:f:,actor_user_id:uuid:f:,created_at:timestamp with time zone:t:clock_timestamp()',
+			'SELECT',
+			'id,tenant_id,package_id,package_item_id,kind,appointment_id,reverses_usage_id,reason,actor_user_id',
+			'',
+			'append_only:refuse_update_delete,no_truncate:refuse_truncate,usage_guard:customer_package_usage_guard')
+	) AS v(tbl, cols, tab, ins, upd, triggers) LOOP
+		IF NOT EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('public.' || r.tbl)
+			AND relrowsecurity AND relforcerowsecurity AND pg_get_userbyid(relowner) = 'spa_migrator') THEN
+			RAISE EXCEPTION '% owner/RLS differs', r.tbl;
+		END IF;
+		SELECT string_agg(polname || ':' || polcmd::text || ':' || polpermissive::text || ':' || polroles::regrole[]::text || ':' ||
+				pg_get_expr(polqual, polrelid) || ':' || pg_get_expr(polwithcheck, polrelid), ';') INTO got
+			FROM pg_policy WHERE polrelid = to_regclass('public.' || r.tbl);
+		IF got IS DISTINCT FROM 'tenant_isolation:*:true:{-}:(tenant_id = (current_setting(''app.tenant_id''::text))::uuid):(tenant_id = (current_setting(''app.tenant_id''::text))::uuid)' THEN
+			RAISE EXCEPTION '% policy: %', r.tbl, got;
+		END IF;
+		SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text::char(1)
+				|| ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), ''), ',' ORDER BY a.attnum) INTO got
+			FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+			WHERE a.attrelid = to_regclass('public.' || r.tbl) AND a.attnum > 0 AND NOT a.attisdropped;
+		IF got IS DISTINCT FROM r.cols THEN RAISE EXCEPTION '% columns: %', r.tbl, got; END IF;
+		SELECT string_agg(t.tgname || ':' || p.proname, ',' ORDER BY t.tgname COLLATE "C") INTO got
+			FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+			WHERE t.tgrelid = to_regclass('public.' || r.tbl) AND NOT t.tgisinternal AND t.tgenabled = 'O';
+		IF got IS DISTINCT FROM r.triggers THEN RAISE EXCEPTION '% triggers: %', r.tbl, got; END IF;
+		FOREACH role_name IN ARRAY ARRAY['spa_app', 'spa_platform', 'spa_gateway', 'spa_relay'] LOOP
+			FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
+				want := role_name = 'spa_app' AND priv = ANY (string_to_array(r.tab, ','));
+				IF has_table_privilege(role_name, 'public.' || r.tbl, priv) IS DISTINCT FROM want THEN
+					RAISE EXCEPTION '% table privilege % of % differs', r.tbl, priv, role_name;
+				END IF;
+			END LOOP;
+			FOR col IN SELECT attname::text FROM pg_attribute
+				WHERE attrelid = to_regclass('public.' || r.tbl) AND attnum > 0 AND NOT attisdropped LOOP
+				FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'] LOOP
+					want := role_name = 'spa_app' AND (priv = 'SELECT'
+						OR (priv = 'INSERT' AND col = ANY (string_to_array(r.ins, ',')))
+						OR (priv = 'UPDATE' AND col = ANY (string_to_array(r.upd, ','))));
+					IF has_column_privilege(role_name, 'public.' || r.tbl, col, priv) IS DISTINCT FROM want THEN
+						RAISE EXCEPTION '%.% column privilege % of % differs', r.tbl, col, priv, role_name;
+					END IF;
+				END LOOP;
+			END LOOP;
+		END LOOP;
+		IF EXISTS (SELECT FROM pg_class c, aclexplode(c.relacl) x WHERE c.oid = to_regclass('public.' || r.tbl) AND x.grantee = 0)
+			OR EXISTS (SELECT FROM pg_attribute a, aclexplode(a.attacl) x
+				WHERE a.attrelid = to_regclass('public.' || r.tbl) AND x.grantee = 0) THEN
+			RAISE EXCEPTION '% has a PUBLIC ACL', r.tbl;
+		END IF;
+	END LOOP;
+	FOR r IN SELECT * FROM (VALUES ('customer_package_usage_guard'), ('customer_package_items_guard')) AS v(fn) LOOP
+		IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || r.fn || '()')
+				AND NOT p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, public']
+				AND p.proacl IS NOT NULL)
+			OR EXISTS (SELECT FROM pg_proc p, aclexplode(p.proacl) x
+				WHERE p.oid = to_regprocedure('public.' || r.fn || '()') AND x.grantee = 0) THEN
+			RAISE EXCEPTION 'function % differs', r.fn;
+		END IF;
+	END LOOP;
+	IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname = 'customer_order_items_package_fk'
+		AND conrelid = 'public.customer_order_items'::regclass AND contype = 'f' AND convalidated
+		AND confrelid = 'public.customer_packages'::regclass AND confdeltype = 'r') THEN
+		RAISE EXCEPTION 'customer_order_items_package_fk differs';
+	END IF;
+	SELECT pg_get_expr(indpred, indrelid) INTO got FROM pg_index
+		WHERE indexrelid = to_regclass('public.customer_order_items_package_idx');
+	IF got IS DISTINCT FROM '(customer_package_id IS NOT NULL)' THEN
+		RAISE EXCEPTION 'customer_order_items_package_idx: %', got;
+	END IF;
+END $catalog$;
+
+DO $setup$
+DECLARE
+	t uuid;
+	label text;
+	k text;
+BEGIN
+	FOREACH label IN ARRAY ARRAY['a', 'b'] LOOP
+		t := gen_random_uuid();
+		PERFORM set_config('test.' || label, t::text, true);
+		PERFORM set_config('app.tenant_id', t::text, true);
+		INSERT INTO tenants (id, tenant_id, name, slug) VALUES (t, t, 'S1301a ' || label, 's-' || replace(t::text, '-', ''));
+		FOREACH k IN ARRAY ARRAY['branch', 'user', 'customer', 'service', 'service2', 'appointment', 'package', 'item'] LOOP
+			PERFORM set_config('test.' || k || '_' || label, gen_random_uuid()::text, true);
+		END LOOP;
+		INSERT INTO branches (id, tenant_id, name)
+			VALUES (current_setting('test.branch_' || label)::uuid, t, 'Branch');
+		INSERT INTO users (id, tenant_id, full_name, email, status)
+			VALUES (current_setting('test.user_' || label)::uuid, t, 'User', label || '-' || t || '@example.test', 'active');
+		INSERT INTO customers (id, tenant_id, source) VALUES (current_setting('test.customer_' || label)::uuid, t, 'manual');
+		INSERT INTO services (id, tenant_id, name, duration_minutes)
+			VALUES (current_setting('test.service_' || label)::uuid, t, 'Service', 30),
+				(current_setting('test.service2_' || label)::uuid, t, 'Service 2', 30);
+		INSERT INTO branch_services (tenant_id, branch_id, service_id)
+			VALUES (t, current_setting('test.branch_' || label)::uuid, current_setting('test.service_' || label)::uuid);
+		INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+			VALUES (t, current_setting('test.branch_' || label)::uuid, current_setting('test.user_' || label)::uuid);
+		INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
+				starts_at, ends_at, blocked_until, status, source, created_by)
+			VALUES (current_setting('test.appointment_' || label)::uuid, t,
+				current_setting('test.customer_' || label)::uuid, current_setting('test.branch_' || label)::uuid,
+				current_setting('test.service_' || label)::uuid, current_setting('test.user_' || label)::uuid,
+				now() - interval '1 hour', now(), now(), 'completed', 'staff', current_setting('test.user_' || label)::uuid);
+		INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+			VALUES (current_setting('test.package_' || label)::uuid, t, current_setting('test.customer_' || label)::uuid,
+				'Package', current_setting('test.user_' || label)::uuid);
+		INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
+			VALUES (current_setting('test.item_' || label)::uuid, t, current_setting('test.package_' || label)::uuid,
+				current_setting('test.service_' || label)::uuid, 3);
+	END LOOP;
+END $setup$;
+
+DO $rules$
+DECLARE
+	a uuid := current_setting('test.a')::uuid;
+	br uuid := current_setting('test.branch_a')::uuid;
+	us uuid := current_setting('test.user_a')::uuid;
+	cu uuid := current_setting('test.customer_a')::uuid;
+	svc uuid := current_setting('test.service_a')::uuid;
+	svc2 uuid := current_setting('test.service2_a')::uuid;
+	appt uuid := current_setting('test.appointment_a')::uuid;
+	pkg uuid := current_setting('test.package_a')::uuid;
+	item uuid := current_setting('test.item_a')::uuid;
+	one uuid := gen_random_uuid();
+	one_item uuid := gen_random_uuid();
+	unused uuid := gen_random_uuid();
+	ord uuid := gen_random_uuid();
+	used_id uuid := gen_random_uuid();
+	manual_id uuid := gen_random_uuid();
+	reversal_id uuid := gen_random_uuid();
+	only_id uuid := gen_random_uuid();
+	pkg_sql text;
+	item_sql text;
+	use_sql text;
+	order_sql text;
+	set_sql text;
+	r record;
+	got text;
+	got_constraint text;
+BEGIN
+	PERFORM set_config('app.tenant_id', a::text, true);
+	-- customer_id, title, branch_id, price, note, created_by
+	pkg_sql := format('INSERT INTO customer_packages (id, tenant_id, customer_id, title, branch_id, reference_price_vnd, internal_note, created_by)
+		VALUES (gen_random_uuid(), %L, %%L, %%L, %%L, %%L, %%L, %%L)', a);
+	-- package_id, service_id, sessions
+	item_sql := format('INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
+		VALUES (gen_random_uuid(), %L, %%L, %%L, %%s)', a);
+	-- id, package_id, item_id, kind, appointment_id, reverses_usage_id, reason, actor
+	use_sql := format('INSERT INTO customer_package_usages (tenant_id, id, package_id, package_item_id, kind, appointment_id, reverses_usage_id, reason, actor_user_id)
+		VALUES (%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L)', a);
+	order_sql := format('INSERT INTO customer_order_items (id, tenant_id, order_id, kind, customer_package_id, unit_price_vnd)
+		VALUES (gen_random_uuid(), %L, %L, ''package'', %%L, 1)', a, ord);
+	set_sql := format('UPDATE customer_packages SET %%s WHERE id = %L', pkg);
+
+	INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+		VALUES (one, a, cu, repeat('x', 120), us), (unused, a, cu, 'Unused', us);
+	INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
+		VALUES (one_item, a, one, svc, 1), (gen_random_uuid(), a, unused, svc, 100);
+	INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by) VALUES (ord, a, cu, br, us);
+	EXECUTE format(order_sql, pkg);
+	-- pkg (3 sessions): one auto use, two manual uses, one of them reversed. one (1 session): used up.
+	EXECUTE format(use_sql, used_id, pkg, item, 'auto', appt, NULL, NULL, NULL);
+	EXECUTE format(use_sql, manual_id, pkg, item, 'manual_use', NULL, NULL, repeat('x', 300), us);
+	EXECUTE format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, 'why', us);
+	EXECUTE format(use_sql, reversal_id, pkg, item, 'manual_reversal', NULL, manual_id, 'why', us);
+	EXECUTE format(use_sql, only_id, one, one_item, 'manual_use', NULL, NULL, 'why', us);
+
+	-- name, state, constraint (NULL: any), statement
+	FOR r IN SELECT * FROM (VALUES
+		('blank title', '23514', NULL, format(pkg_sql, cu, '  ', NULL, NULL, NULL, us)),
+		('long title', '23514', NULL, format(pkg_sql, cu, repeat('x', 121), NULL, NULL, NULL, us)),
+		('negative price', '23514', NULL, format(pkg_sql, cu, 't', NULL, -1, NULL, us)),
+		('long note', '23514', NULL, format(pkg_sql, cu, 't', NULL, NULL, repeat('x', 501), us)),
+		('unknown status', '23514', NULL, format(set_sql, 'status = ''paid''')),
+		('cancelled without reason', '23514', NULL, format(set_sql, 'status = ''cancelled''')),
+		('active with reason', '23514', NULL, format(set_sql, 'cancel_reason = ''why''')),
+		('blank cancel reason', '23514', NULL, format(set_sql, 'status = ''cancelled'', cancel_reason = '' ''')),
+		('long cancel reason', '23514', NULL, format(set_sql, 'status = ''cancelled'', cancel_reason = repeat(''x'', 301)')),
+		('version 0', '23514', NULL, format(set_sql, 'version = 0')),
+		('customer of another tenant', '23503', NULL, format(pkg_sql, current_setting('test.customer_b'), 't', NULL, NULL, NULL, us)),
+		('branch of another tenant', '23503', NULL, format(pkg_sql, cu, 't', current_setting('test.branch_b'), NULL, NULL, us)),
+		('creator of another tenant', '23503', NULL, format(pkg_sql, cu, 't', NULL, NULL, NULL, current_setting('test.user_b'))),
+		('0 sessions', '23514', NULL, format(item_sql, unused, svc2, 0)),
+		('101 sessions', '23514', NULL, format(item_sql, unused, svc2, 101)),
+		('duplicate service', '23505', NULL, format(item_sql, unused, svc, 1)),
+		('service of another tenant', '23503', NULL, format(item_sql, unused, current_setting('test.service_b'), 1)),
+		('package of another tenant', '23503', NULL, format(item_sql, current_setting('test.package_b'), svc2, 1)),
+		('unknown kind', '23514', NULL, format(use_sql, gen_random_uuid(), unused, (SELECT id FROM customer_package_items WHERE package_id = unused), 'refund', NULL, NULL, 'why', us)),
+		('auto without appointment', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'auto', NULL, NULL, NULL, NULL)),
+		('auto with actor', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'auto', appt, NULL, NULL, us)),
+		('auto with reason', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'auto', appt, NULL, 'why', NULL)),
+		('manual without actor', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, 'why', NULL)),
+		('manual without reason', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, NULL, us)),
+		('manual with appointment', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', appt, NULL, 'why', us)),
+		('manual with reverses', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, used_id, 'why', us)),
+		('reversal without original', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'manual_reversal', NULL, NULL, 'why', us)),
+		('blank reason', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, '  ', us)),
+		('long reason', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, repeat('x', 301), us)),
+		('item of another package', '23503', NULL, format(use_sql, gen_random_uuid(), pkg, one_item, 'manual_use', NULL, NULL, 'why', us)),
+		('second auto of an appointment', '23505', 'customer_package_usages_auto_key', format(use_sql, gen_random_uuid(), pkg, item, 'auto', appt, NULL, NULL, NULL)),
+		('second reversal', '23505', 'customer_package_usages_reverses_key', format(use_sql, gen_random_uuid(), pkg, item, 'manual_reversal', NULL, manual_id, 'again', us)),
+		('over the cap', '23514', 'customer_package_usage_cap', format(use_sql, gen_random_uuid(), one, one_item, 'manual_use', NULL, NULL, 'why', us)),
+		('reversal with nothing used', '23514', 'customer_package_usage_cap', format(use_sql, gen_random_uuid(), unused, (SELECT id FROM customer_package_items WHERE package_id = unused), 'manual_reversal', NULL, only_id, 'why', us)),
+		('reversal of a reversal', '23514', 'customer_package_reversal_of_reversal', format(use_sql, gen_random_uuid(), pkg, item, 'manual_reversal', NULL, reversal_id, 'why', us)),
+		('update lines in use', '23514', 'customer_package_items_in_use', format('UPDATE customer_package_items SET sessions_included = 9 WHERE id = %L', item)),
+		('delete lines in use', '23514', 'customer_package_items_in_use', format('DELETE FROM customer_package_items WHERE id = %L', item)),
+		('add a line in use', '23514', 'customer_package_items_in_use', format(item_sql, pkg, svc2, 1)),
+		('unknown order package', '23503', 'customer_order_items_package_fk', format(order_sql, gen_random_uuid())),
+		('order package of another tenant', '23503', 'customer_order_items_package_fk', format(order_sql, current_setting('test.package_b'))),
+		('update usages', '42501', NULL, 'UPDATE customer_package_usages SET reason = ''x'''),
+		('delete usages', '42501', NULL, 'DELETE FROM customer_package_usages'),
+		('truncate packages', '42501', NULL, 'TRUNCATE customer_packages CASCADE'),
+		('truncate items', '42501', NULL, 'TRUNCATE customer_package_items CASCADE'),
+		('truncate usages', '42501', NULL, 'TRUNCATE customer_package_usages')
+	) AS v(name, state, con, stmt) LOOP
+		got := 'accepted';
+		got_constraint := NULL;
+		BEGIN
+			EXECUTE r.stmt;
+		EXCEPTION WHEN OTHERS THEN
+			got := SQLSTATE;
+			GET STACKED DIAGNOSTICS got_constraint = CONSTRAINT_NAME;
+		END;
+		IF got <> r.state OR (r.con IS NOT NULL AND got_constraint IS DISTINCT FROM r.con) THEN
+			RAISE EXCEPTION '%: expected % %, got % %', r.name, r.state, r.con, got, got_constraint;
+		END IF;
+	END LOOP;
+
+	-- Unused lines stay editable; a completed or cancelled package takes no new use.
+	UPDATE customer_package_items SET sessions_included = 2, updated_at = now() WHERE package_id = unused;
+	DELETE FROM customer_package_items WHERE package_id = unused;
+	UPDATE customer_packages SET status = 'completed' WHERE id = pkg;
+	BEGIN
+		EXECUTE format(use_sql, gen_random_uuid(), pkg, item, 'manual_use', NULL, NULL, 'why', us);
+		RAISE EXCEPTION 'completed package took a use';
+	EXCEPTION WHEN check_violation THEN
+		GET STACKED DIAGNOSTICS got_constraint = CONSTRAINT_NAME;
+		IF got_constraint <> 'customer_package_not_active' THEN RAISE; END IF;
+	END;
+	-- A completed package still gives a session back.
+	EXECUTE format(use_sql, gen_random_uuid(), pkg, item, 'manual_reversal', NULL, used_id, 'why', us);
+	UPDATE customer_packages SET status = 'cancelled', cancel_reason = 'why' WHERE id = one;
+	BEGIN
+		EXECUTE format(use_sql, gen_random_uuid(), one, one_item, 'manual_reversal', NULL, only_id, 'why', us);
+		RAISE EXCEPTION 'cancelled package took a reversal';
+	EXCEPTION WHEN check_violation THEN
+		GET STACKED DIAGNOSTICS got_constraint = CONSTRAINT_NAME;
+		IF got_constraint <> 'customer_package_not_active' THEN RAISE; END IF;
+	END;
+
+	-- FORCE RLS: context b sees nothing of a.
+	PERFORM set_config('app.tenant_id', current_setting('test.b'), true);
+	IF EXISTS (SELECT FROM customer_packages WHERE tenant_id = a)
+		OR EXISTS (SELECT FROM customer_package_items WHERE tenant_id = a)
+		OR EXISTS (SELECT FROM customer_package_usages WHERE tenant_id = a) THEN
+		RAISE EXCEPTION 'tenant b reads rows of tenant a';
+	END IF;
+END $rules$;
+
+ROLLBACK;

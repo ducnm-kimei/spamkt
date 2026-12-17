@@ -1,0 +1,120 @@
+// S13-01a: customer package contract and the derived totals.
+import { describe, expect, it } from 'vitest';
+import {
+  cancelCustomerPackageBodySchema,
+  createCustomerPackageBodySchema,
+  customerPackageListQuerySchema,
+  summarizeCustomerPackage,
+  updateCustomerPackageBodySchema,
+  type CustomerPackageDisplayStatus,
+  type CustomerPackageStatus,
+} from './customer-package.ts';
+
+const A = '01900000-0000-7000-8000-00000000000a';
+const B = '01900000-0000-7000-8000-00000000000b';
+const TODAY = '2026-12-17';
+const item = (sessionsIncluded: number, used: number) => ({ sessionsIncluded, used });
+
+type Case = [
+  string,
+  CustomerPackageStatus,
+  string | null,
+  { sessionsIncluded: number; used: number }[],
+  number,
+  boolean,
+  CustomerPackageDisplayStatus,
+];
+
+describe('summarizeCustomerPackage', () => {
+  it.each<Case>([
+    ['two left is active', 'active', null, [item(10, 8)], 2, false, 'active'],
+    ['one left is near empty', 'active', null, [item(10, 9)], 1, true, 'near_empty'],
+    [
+      'used-up item, two left in total',
+      'active',
+      null,
+      [item(2, 2), item(3, 1)],
+      2,
+      false,
+      'active',
+    ],
+    ['used-up item, one left', 'active', null, [item(2, 2), item(3, 2)], 1, true, 'near_empty'],
+    ['expiry today is not expired', 'active', TODAY, [item(5, 0)], 5, false, 'active'],
+    ['expired yesterday', 'active', '2026-12-16', [item(5, 0)], 5, false, 'expired'],
+    ['expired beats near empty', 'active', '2026-12-16', [item(5, 4)], 1, false, 'expired'],
+    ['completed beats expired', 'completed', '2026-12-16', [item(5, 5)], 0, false, 'completed'],
+    ['cancelled beats all', 'cancelled', '2026-12-16', [item(5, 4)], 1, false, 'cancelled'],
+  ])('%s', (_name, status, expiresOn, items, remaining, nearEmpty, displayStatus) => {
+    const total = items.reduce((sum, i) => sum + i.sessionsIncluded, 0);
+    expect(summarizeCustomerPackage({ status, expiresOn, vnToday: TODAY, items })).toEqual({
+      totalSessions: total,
+      usedSessions: total - remaining,
+      remainingSessions: remaining,
+      nearEmpty,
+      displayStatus,
+    });
+  });
+});
+
+describe('customer package bodies', () => {
+  const line = (serviceId: string, sessionsIncluded: number) => ({ serviceId, sessionsIncluded });
+  const create = { title: ' Gói 10 buổi ', items: [line(A, 10)] };
+
+  it('trims the title, lowercases ids and empties a blank note to null', () => {
+    expect(
+      createCustomerPackageBodySchema.parse({
+        ...create,
+        branchId: B.toUpperCase(),
+        internalNote: '  ',
+        items: [line(A.toUpperCase(), 1)],
+      }),
+    ).toEqual({ title: 'Gói 10 buổi', branchId: B, internalNote: null, items: [line(A, 1)] });
+  });
+
+  it('accepts null for the optional fields', () => {
+    const nulls = { branchId: null, expiresOn: null, referencePriceVnd: null, internalNote: null };
+    expect(createCustomerPackageBodySchema.safeParse({ ...create, ...nulls }).success).toBe(true);
+  });
+
+  const six = Array.from({ length: 6 }, (_, i) =>
+    line(`01900000-0000-7000-8000-00000000000${i}`, 1),
+  );
+  it.each<[string, object]>([
+    ['six items', { items: six }],
+    ['no item', { items: [] }],
+    ['a duplicate service', { items: [line(A, 1), line(A.toUpperCase(), 2)] }],
+    ['zero sessions', { items: [line(A, 0)] }],
+    ['101 sessions', { items: [line(A, 101)] }],
+    ['1.5 sessions', { items: [line(A, 1.5)] }],
+    ['a blank title', { title: '  ' }],
+    ['a long title', { title: 'x'.repeat(121) }],
+    ['a long note', { internalNote: 'x'.repeat(501) }],
+    ['a bad date', { expiresOn: '2026-02-30' }],
+    ['a negative price', { referencePriceVnd: -1 }],
+    ['an unknown key', { status: 'active' }],
+  ])('refuses %s', (_name, over) => {
+    expect(createCustomerPackageBodySchema.safeParse({ ...create, ...over }).success).toBe(false);
+  });
+
+  it('patches need a version and at least one field', () => {
+    const ok = (body: object) => updateCustomerPackageBodySchema.safeParse(body).success;
+    expect(ok({ version: 1, title: 'New' })).toBe(true);
+    expect(ok({ version: 1, branchId: null })).toBe(true);
+    expect(ok({ version: 1 })).toBe(false);
+    expect(ok({ title: 'New' })).toBe(false);
+    expect(ok({ version: 0, title: 'New' })).toBe(false);
+    expect(ok({ version: 1, title: 'New', status: 'cancelled' })).toBe(false);
+  });
+
+  it('cancel needs a reason and a version; the list page is bounded', () => {
+    expect(cancelCustomerPackageBodySchema.safeParse({ reason: 'x', version: 1 }).success).toBe(
+      true,
+    );
+    expect(cancelCustomerPackageBodySchema.safeParse({ reason: ' ', version: 1 }).success).toBe(
+      false,
+    );
+    expect(cancelCustomerPackageBodySchema.safeParse({ reason: 'x' }).success).toBe(false);
+    expect(customerPackageListQuerySchema.parse({})).toEqual({ limit: 30 });
+    expect(customerPackageListQuerySchema.safeParse({ limit: '51' }).success).toBe(false);
+  });
+});
