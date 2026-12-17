@@ -1271,7 +1271,7 @@ const s12Spec = () => {
   return readFileSync(file, 'utf8');
 };
 const S12_STEP_NAMES = ['s12-login', 's12-push-optin', 's12-book', 's12-pending', 's12-approve',
-  's12-status', 's12-notice', 's12-push', 's12-deeplink'];
+  's12-status', 's12-notice', 's12-push', 's12-deeplink', 's12-propose', 's12-nonotice', 's12-reject', 's12-token'];
 
 test('S12 spec static: imports, forbidden constructs and console literals', () => {
   const spec = s12Spec();
@@ -1282,9 +1282,10 @@ test('S12 spec static: imports, forbidden constructs and console literals', () =
     assert.match(match[2], /^e2e-zalo: ((detail|FAILED at|ok) |S12 cleanup failed \()/, match[2]);
 });
 
-test('S12 step map: nine steps in order map to 111-119 and unknown to 1', () => {
+test('S12 step map: thirteen steps in order map to 111-123 and unknown to 1', () => {
   const names = [...s12Spec().matchAll(/await step\('(s12-[a-z-]+)'/g)].map((m) => m[1]);
   assert.deepEqual(names, S12_STEP_NAMES);
+  assert.equal(new Set(names).size, 13);
   const mapping = source.slice(source.indexOf('case "$step" in'));
   for (const [index, name] of [...S12_STEP_NAMES, 's12-bogus'].entries()) {
     const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
@@ -1314,6 +1315,37 @@ const s12Handoff = () => ({ ...handoff(), serviceId: id(8), branch1: { id: id(9)
   branch2: { id: id(10), name: 'Branch 2' }, ktv2: person(11),
   customers: { a: { phone: '0900000001', uid: 'uid-a' }, b: { phone: '0900000002', uid: 'uid-b' } },
   other: { tenantId: id(12), host: 'other.spa.localhost', owner: { login: 'o@example.invalid', password: 'test-only-password' } } });
+
+test('S12 gate paths: customer app code selects the browser gate, tests and assets do not', () => {
+  const result = spawnSync('sh', ['scripts/smoke-zalo.sh', '--e2e-paths'], { encoding: 'utf8' });
+  assert.equal(result.status, 0);
+  const paths = new RegExp(result.stdout.trim());
+  for (const file of ['apps/customer-web/components/booking-flow.tsx', 'apps/customer-web/lib/portal/booking.ts',
+    'apps/customer-web/app/dat-lich/page.tsx', 'apps/customer-web/messages/vi.json'])
+    assert.ok(paths.test(file), `browser gate must include ${file}`);
+  for (const file of ['apps/customer-web/test/booking-flow.test.tsx', 'apps/customer-web/public/icon.png',
+    'apps/web/components/customer/x.tsx', 'apps/api/src/modules/campaign/x.ts'])
+    assert.equal(paths.test(file), false, file);
+});
+
+test('S12 spec static: bookViaApi only in the 06c steps, distinct days 1-4, day 5 for the token link', () => {
+  const spec = s12Spec();
+  assert.doesNotMatch(spec, /\.(skip|only)\(|waitForTimeout/);
+  const calls = [...spec.matchAll(/bookViaApi\(([^)]*)\)/g)].map((m) => m[1]);
+  const defIndex = spec.indexOf('async function bookViaApi(');
+  assert.ok(defIndex > 0, 'bookViaApi helper is missing');
+  const used = [];
+  for (const match of spec.matchAll(/bookViaApi\((\w+), ([\w.]+), (\d+)\)/g)) {
+    const at = match.index;
+    if (at === defIndex + 'async function '.length) continue;
+    const before = [...spec.slice(0, at).matchAll(/await step\('(s12-[a-z-]+)'/g)].at(-1)?.[1];
+    assert.ok(['s12-propose', 's12-nonotice', 's12-reject', 's12-token'].includes(before), `bookViaApi in ${before}`);
+    used.push(Number(match[3]));
+  }
+  assert.ok(calls.length >= 4);
+  assert.deepEqual([...used].sort(), [1, 2, 3, 4]);
+  assert.equal(spec.match(/vietnamDay\(5\)/g)?.length, 1, 'day 5 belongs to the token step only');
+});
 
 test('S12 handoff: a valid file reads, every invalid one throws and the file is always removed', () => {
   const removed = [];
