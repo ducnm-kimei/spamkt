@@ -2306,10 +2306,10 @@ erDiagram
 | `customer_verification_tickets` | tenant | SELECT, INSERT; UPDATE chỉ `consumed_at`, `invalidated_at`, `updated_at`; DELETE dòng kết thúc quá 30 ngày | digest ngẫu nhiên mạnh, một lần |
 | `customer_sessions` | tenant | SELECT, INSERT; UPDATE chỉ `last_seen_at`, `revoked_at`, `revoke_reason`, `updated_at`; DELETE dòng đã thu hồi/hết hạn quá 30 ngày | trigger: thu hồi vĩnh viễn |
 | `customer_push_subscriptions` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `endpoint_enc`, `p256dh_enc`, `auth_enc`, `endpoint_bidx`, `key_version`, `last_seen_at`, `updated_at` | bindings account/session bất biến |
-| `service_packages` | tenant | SELECT, INSERT; UPDATE chỉ `name`, `description`, `image_key`, `reference_price_vnd`, `status`, `archived_at`, `sort_order`, `version`, `updated_by`, `updated_at`; không DELETE (lưu trữ = `archived`) | S13-08, G3 |
-| `service_package_items` | tenant | SELECT, INSERT; UPDATE chỉ `sessions_included`, `updated_at`; DELETE chỉ trong transaction thay bộ dòng của gói `active` (service khóa gói trước) | S13-08 |
-| `portal_packages` | tenant | SELECT, INSERT; UPDATE theo cột trừ `tenant_id`, `package_id`, `created_at`; không DELETE (gỡ công bố = `published = false`) | S13-08 |
-| `service_package_imports` | tenant | SELECT, INSERT; UPDATE chỉ cột trạng thái/đếm/`file_deleted_at`/`updated_at`; DELETE dòng kết thúc quá 7 ngày | S13-08 |
+| `service_packages` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `name`, `description`, `reference_price_vnd`, `sort_order`, `created_by`, `updated_by` (ảnh, trạng thái, phiên bản đặt sau khi tạo); UPDATE chỉ `name`, `description`, `image_key`, `reference_price_vnd`, `status`, `archived_at`, `sort_order`, `version`, `updated_by`, `updated_at`; không DELETE (lưu trữ = `archived`); trigger `archived_guard` | S13-08a (0111), G3 |
+| `service_package_items` | tenant | SELECT, DELETE; INSERT chỉ `id`, `tenant_id`, `package_id`, `service_id`, `sessions_included`; UPDATE chỉ `sessions_included`, `updated_at`; trigger `items_guard` khóa dòng gói `FOR UPDATE` rồi kiểm (gói `archived` không đổi dòng, dịch vụ phải `active`, tối đa 5 dòng) | S13-08a (0111) |
+| `portal_packages` | tenant | SELECT, INSERT; UPDATE chỉ `published`, `public_description`, `sort_order`, `version`, `updated_by`, `updated_at`; không DELETE (gỡ công bố = `published = false`) | S13-08a (0111) |
+| `service_package_imports` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `created_by`, `file_key`, `file_bytes`, `row_count`, `preview_valid`, `preview_duplicate`, `preview_invalid`, `errors`, `file_expires_at`; UPDATE chỉ `confirmed_by`, `confirmed_at`, `status`, `processed_rows`, `created_count`, `updated_count`, `invalid_count`, `errors`, `failure_code`, `file_deleted_at`, `completed_at`, `version`, `updated_at`; không DELETE (như `customer_imports`) | S13-08a (0111) |
 | `customer_packages` | tenant | SELECT, INSERT; UPDATE chỉ `title`, `branch_id`, `expires_on`, `reference_price_vnd`, `internal_note`, `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | S13-01 |
 | `customer_package_items` | tenant | SELECT, INSERT; UPDATE chỉ `sessions_included`, `updated_at`; DELETE/thêm dòng chỉ khi gói chưa có lượt (service kiểm cùng transaction, sau đó 409 `PACKAGE_IN_USE`) | S13-01 |
 | `customer_package_usages` | tenant, append-only | SELECT, INSERT | `refuse_update_delete()` |
@@ -2438,6 +2438,15 @@ Endpoint và khóa không bao giờ vào log, audit, DTO hay payload job. Chỉ 
 
 ### `service_packages` (S13-08, catalog gói dịch vụ)
 
+Bốn bảng catalog có từ migration 0111 (S13-08a): mỗi bảng `id uuid` PK (trừ `portal_packages`, PK `(tenant_id, package_id)`), `UNIQUE (tenant_id, id)` (trừ `portal_packages`), FK tổng hợp `tenant_id` đứng đầu `ON DELETE RESTRICT`, FORCE RLS + `tenant_isolation`, `no_truncate`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền. Ràng buộc đặt tên `<bảng>_<nội dung>` (ví dụ `service_packages_name_text`: 1–120 ký tự và `name = btrim(name)`; `service_packages_image_key_format`; `service_packages_archived_pair`; `service_package_items_sessions_range`). Index duy nhất `service_packages_name_key (tenant_id, lower(name)) WHERE status = 'active'` (gói lưu trữ giữ tên cũ; khôi phục vào tên đang bị giữ → 23505).
+
+**Guard trong DB** (`SECURITY INVOKER`, `search_path` cố định; lỗi `23514`, tên ràng buộc = thông điệp):
+
+- `archived_guard` (BEFORE UPDATE trên `service_packages`): gói `archived` chỉ được khôi phục (`status = 'active'`, `archived_at` NULL, `name`, `description`, `image_key`, `reference_price_vnd`, `sort_order` không đổi; `version`, `updated_by`, `updated_at` được đổi); còn lại `service_package_archived`.
+- `items_guard` (BEFORE INSERT/UPDATE/DELETE trên `service_package_items`): khóa dòng gói `FOR UPDATE` (không thấy gói: để khóa ngoại trả lời); gói `archived` → `service_package_archived`; chỉ INSERT: dịch vụ (khóa `FOR SHARE`) không `active` → `service_package_item_service_inactive`, đã có 5 dòng → `service_package_items_cap`.
+
+`customer_packages.catalog_package_id` có FK và index từ cùng migration (chủ bảng bị thu `SELECT` quanh lúc thêm FK, như 0108).
+
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
 | `name` | text not null | = | 1–120; unique `(tenant_id, lower(name)) WHERE status = 'active'` |
@@ -2475,13 +2484,13 @@ Như `portal_services` (khuôn quyết định 70): PK `(tenant_id, package_id)`
 | `file_key`, `file_bytes` | text, int not null | CHECK tiền tố `tenants/<tenant_id>/package-imports/`; ≤ 5 MB |
 | `row_count` | int not null | ≤ 5.000 |
 | `preview_valid`, `preview_duplicate`, `preview_invalid` | int not null | đếm theo dòng file |
-| `processed_rows`, `created_count`, `updated_count`, `invalid_count` | int not null default 0 | đếm khi chạy |
+| `processed_rows`, `created_count`, `updated_count`, `invalid_count` | int not null default 0 | đếm khi chạy (`updated_count` thay `duplicate_count` của `customer_imports`: gói trùng tên được cập nhật) |
 | `errors` | jsonb not null default `[]` | `[{row, code}]`, ≤ 256 KB |
 | `failure_code` | text null | như `customer_imports` |
 | `file_expires_at` | timestamptz not null | `created_at + 7 ngày`; xóa file sau khi hết/done |
 | `file_deleted_at`, `completed_at`, `version` | | như `customer_imports` |
 
-Import chỉ định nghĩa gói, không PII. Mỗi dòng file một dịch vụ: `Tên gói, Mô tả, Giá tham khảo, Tên dịch vụ, Số buổi`; các dòng cùng `Tên gói` gộp thành một gói. Lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active` trong tenant (đối chiếu `lower(name)`), số buổi ngoài 1–100, giá âm. Trùng `Tên gói` với gói `active` → cập nhật định nghĩa (giữ id, thay bộ dòng); trùng tên gói `archived` → dòng lỗi. Ảnh không trong file, tải tay từng gói sau. Chống công thức như Q-66. Quyền `booking.settings` `all`; audit `booking.package_catalog_imported` (chỉ đếm theo kết quả).
+Xác nhận chạy **đồng bộ** trong một request (không hàng đợi nền, không index `one_running`; `branch_ids` không có vì gói thuộc tenant); `file_key` khớp `'^tenants/' || tenant_id::text || '/package-imports/[0-9a-f-]{36}\.xlsx$'`; ràng buộc `service_package_imports_*` như `customer_imports_*`. Import chỉ định nghĩa gói, không PII. Mỗi dòng file một dịch vụ: `Tên gói, Mô tả, Giá tham khảo, Tên dịch vụ, Số buổi`; các dòng cùng `Tên gói` gộp thành một gói. Lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active` trong tenant (đối chiếu `lower(name)`), số buổi ngoài 1–100, giá âm. Trùng `Tên gói` với gói `active` → cập nhật định nghĩa (giữ id, thay bộ dòng); trùng tên gói `archived` → dòng lỗi. Ảnh không trong file, tải tay từng gói sau. Chống công thức như Q-66. Quyền `booking.settings` `all`; audit `booking.package_catalog_imported` (chỉ đếm theo kết quả).
 
 ### Gói của khách: migration 0108 (S13-01a)
 
@@ -2492,7 +2501,7 @@ Ba bảng dưới có từ migration 0108: `id uuid` PK, `UNIQUE (tenant_id, id)
 - `usage_guard` (BEFORE INSERT trên sổ lượt): `customer_package_not_active` (gói `cancelled`, hoặc lượt không phải đảo khi gói khác `active`), `customer_package_usage_cap` (vượt số buổi của dòng, hoặc đảo khi đã dùng ≤ 0), `customer_package_reversal_of_reversal`.
 - `items_guard` (BEFORE INSERT/UPDATE/DELETE trên dòng dịch vụ): `customer_package_items_in_use` khi gói đã có lượt.
 
-Migration này cũng trả nợ 0106: FK `customer_order_items_package_fk (tenant_id, customer_package_id)` → `customer_packages` và index một phần `customer_order_items_package_idx`. `catalog_package_id` **chưa có FK và index**: thêm cùng bảng `service_packages` (S13-08).
+Migration này cũng trả nợ 0106: FK `customer_order_items_package_fk (tenant_id, customer_package_id)` → `customer_packages` và index một phần `customer_order_items_package_idx`. `catalog_package_id` có FK `customer_packages_catalog_package_fk` và index một phần `customer_packages_catalog_idx` từ migration 0111 (S13-08a), cùng lúc có bảng `service_packages`.
 
 Lõi sổ lượt: `modules/customer/packages/customer-package-ledger.repository.ts` (khóa dòng gói rồi các dòng dịch vụ theo id). Trừ tự động tính hạn theo ngày VN của thời điểm hoàn thành, chỉ dùng gói tạo trước thời điểm đó, và chỉ một lần cho mỗi lịch.
 
@@ -2502,7 +2511,7 @@ Lõi sổ lượt: `modules/customer/packages/customer-package-ledger.repository
 | --- | --- | --- | --- |
 | `customer_id` | uuid not null | | FK → `customers` |
 | `title` | text not null | = | 1–120; tên hiển thị (chép từ catalog khi chọn gói mẫu, hoặc nhập tay) |
-| `catalog_package_id` | uuid null | | FK → `service_packages` (**thêm ở S13-08**); chỉ truy vết, dòng dịch vụ là snapshot không đọc lại catalog |
+| `catalog_package_id` | uuid null | | FK `(tenant_id, catalog_package_id)` → `service_packages(tenant_id, id)` ON DELETE RESTRICT (`customer_packages_catalog_package_fk`) và index một phần `customer_packages_catalog_idx (tenant_id, catalog_package_id) WHERE catalog_package_id IS NOT NULL`, **thêm ở migration 0111 (S13-08a)**; chỉ truy vết, dòng dịch vụ là snapshot không đọc lại catalog |
 | `branch_id` | uuid null | = | FK → `branches`; null = mọi cơ sở |
 | `expires_on` | date null | = | ngày VN |
 | `reference_price_vnd` | bigint null | = | CHECK ≥ 0; chỉ hiển thị (D7), không tính tiền |

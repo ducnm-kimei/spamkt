@@ -148,6 +148,16 @@ export const SERVICE_CHANGED_FIELDS = [
   'branch_cleanup_minutes',
 ] as const;
 const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
+// S13-08a: service package catalogue columns (booking.package_catalog_changed); names only.
+export const SERVICE_PACKAGE_CHANGED_FIELDS = [
+  'name',
+  'description',
+  'image_key',
+  'reference_price_vnd',
+  'sort_order',
+  'status',
+  'items',
+] as const;
 export const PRODUCT_CHANGED_FIELDS = [
   'code',
   'name',
@@ -493,6 +503,19 @@ export const AUDIT_ACTIONS = Object.freeze({
     action: defChange,
     fieldCodes: z.array(serviceColumn).min(1).max(SERVICE_CHANGED_FIELDS.length).refine(distinct),
     branchId: uuid,
+  }),
+  // S13-08a: the service package catalogue; objectId the package. Column codes only, never a name,
+  // description, price or image key.
+  'booking.package_catalog_changed': define('service_package', BY_USER, REQUIRED, {
+    action: z.enum(['created', 'updated', 'archived', 'restored', 'image_changed']),
+    fieldCodes: z.array(z.enum(SERVICE_PACKAGE_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
+  }),
+  // objectId the import; counts by outcome only, no row, name or file key.
+  'booking.package_catalog_imported': define('service_package_import', BY_USER, REQUIRED, {
+    status: z.enum(['completed', 'failed']),
+    created: count,
+    updated: count,
+    invalid: count,
   }),
   'inventory.product_changed': define('product', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),

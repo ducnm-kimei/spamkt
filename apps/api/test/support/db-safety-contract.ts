@@ -876,6 +876,88 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S13-08a, migration 0111: the service package catalogue. Packages and imports have no DELETE; a
+    // package's image_key, status and archived_at are updatable only, never insertable.
+    'public.service_packages': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'name',
+          'description',
+          'reference_price_vnd',
+          'sort_order',
+          'created_by',
+          'updated_by',
+        ],
+        UPDATE: [
+          'name',
+          'description',
+          'image_key',
+          'reference_price_vnd',
+          'status',
+          'archived_at',
+          'sort_order',
+          'version',
+          'updated_by',
+          'updated_at',
+        ],
+      },
+    },
+    'public.service_package_items': {
+      table: ['SELECT', 'DELETE'],
+      columns: {
+        INSERT: ['id', 'tenant_id', 'package_id', 'service_id', 'sessions_included'],
+        UPDATE: ['sessions_included', 'updated_at'],
+      },
+    },
+    'public.portal_packages': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'published',
+          'public_description',
+          'sort_order',
+          'version',
+          'updated_by',
+          'updated_at',
+        ],
+      },
+    },
+    'public.service_package_imports': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'created_by',
+          'file_key',
+          'file_bytes',
+          'row_count',
+          'preview_valid',
+          'preview_duplicate',
+          'preview_invalid',
+          'errors',
+          'file_expires_at',
+        ],
+        UPDATE: [
+          'confirmed_by',
+          'confirmed_at',
+          'status',
+          'processed_rows',
+          'created_count',
+          'updated_count',
+          'invalid_count',
+          'errors',
+          'failure_code',
+          'file_deleted_at',
+          'completed_at',
+          'version',
+          'updated_at',
+        ],
+      },
+    },
     // S13-03a, migration 0109: session metrics and per-item visibility; no DELETE, and the customer,
     // appointment and item keys are never updatable.
     'public.customer_clinical_session_metrics': {
