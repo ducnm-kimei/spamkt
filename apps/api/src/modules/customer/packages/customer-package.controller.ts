@@ -1,0 +1,283 @@
+// S13-01b: staff routes for customer packages (create, read, edit, cancel). The guard gates the
+// route permission; the service reloads permissions and scope in its transaction, checks the
+// portal plan, parses the body and answers the scoped 404, 400, 409 and 422. Audit and masking stay
+// in the service. Every route is no-store.
+import { Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Req } from '@nestjs/common';
+import {
+  ApiBody,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiProperty,
+  ApiTags,
+} from '@nestjs/swagger';
+import * as shared from '@spamkt/shared';
+import type { Request } from 'express';
+import { guarded } from '../../../platform/http/request.js';
+import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
+import { RequirePermission } from '../../../platform/security/route-access.js';
+import { actorOf, auditContextOf } from '../../auth/me-sessions.controller.js';
+import { scopeAccessOf } from '../../rbac/permission.guard.js';
+import { CustomerPackageService } from './customer-package.service.js';
+
+const UUID = { format: 'uuid' } as const;
+const C = shared.CUSTOMER_PACKAGE_ERROR_CODES;
+const BAD = `Invalid body (${shared.API_ERROR_CODES.BAD_REQUEST}).`;
+const NOT_FOUND = `Unknown, another customer's, out of scope, another tenant's or malformed (${shared.API_ERROR_CODES.NOT_FOUND}, same body).`;
+const PORTAL_OFF = `The plan does not include the customer app (${shared.PORTAL_ERROR_CODES.PORTAL_DISABLED}).`;
+const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
+const PID_PARAM = { name: 'pid', schema: { type: 'string', format: 'uuid' } } as const;
+
+export class CustomerPackageItemDto implements shared.CustomerPackageItem {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty(UUID) serviceId!: string;
+  @ApiProperty() serviceName!: string;
+  @ApiProperty({ type: 'integer', minimum: 1 }) sessionsIncluded!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) used!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) remaining!: number;
+}
+
+export class CustomerPackageDto implements shared.CustomerPackage {
+  @ApiProperty(UUID) id!: string;
+  @ApiProperty({ description: 'Raw title stored; phones masked in the answer.' }) title!: string;
+  @ApiProperty({ ...UUID, type: String, nullable: true }) branchId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) branchName!: string | null;
+  @ApiProperty({ type: String, format: 'date', nullable: true }) expiresOn!: string | null;
+  @ApiProperty({ type: 'integer', minimum: 0, nullable: true }) referencePriceVnd!: number | null;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Raw note stored; phones masked in the answer.',
+  })
+  internalNote!: string | null;
+  @ApiProperty({ enum: [...shared.CUSTOMER_PACKAGE_STATUSES] })
+  status!: shared.CustomerPackage['status'];
+  @ApiProperty({ enum: [...shared.CUSTOMER_PACKAGE_DISPLAY_STATUSES] })
+  displayStatus!: shared.CustomerPackage['displayStatus'];
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Raw reason stored; phones masked in the answer.',
+  })
+  cancelReason!: string | null;
+  @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
+  @ApiProperty(UUID) createdBy!: string;
+  @ApiProperty({ type: String, nullable: true }) createdByName!: string | null;
+  @ApiProperty({ format: 'date-time' }) createdAt!: string;
+  @ApiProperty({ type: 'integer', minimum: 0 }) totalSessions!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) usedSessions!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) remainingSessions!: number;
+  @ApiProperty() nearEmpty!: boolean;
+  @ApiProperty({ type: [CustomerPackageItemDto] }) items!: CustomerPackageItemDto[];
+}
+
+export class CustomerPackageItemInputDto {
+  @ApiProperty(UUID) serviceId!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.PACKAGE_SESSIONS_MAX })
+  sessionsIncluded!: number;
+}
+
+export class CreateCustomerPackageBodyDto {
+  @ApiProperty({ minLength: 1, maxLength: 120, description: 'Trimmed; 1-120 characters.' })
+  title!: string;
+  @ApiProperty({ ...UUID, type: String, required: false, nullable: true })
+  branchId?: string | null;
+  @ApiProperty({
+    type: String,
+    format: 'date',
+    required: false,
+    nullable: true,
+    description: 'Not before today in Asia/Ho_Chi_Minh.',
+  })
+  expiresOn?: string | null;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_PAYMENT_VND,
+    required: false,
+    nullable: true,
+  })
+  referencePriceVnd?: number | null;
+  @ApiProperty({ type: String, maxLength: 500, required: false, nullable: true })
+  internalNote?: string | null;
+  @ApiProperty({
+    type: [CustomerPackageItemInputDto],
+    minItems: 1,
+    maxItems: shared.PACKAGE_ITEMS_MAX,
+    description: 'One line per service; no duplicate service.',
+  })
+  items!: CustomerPackageItemInputDto[];
+}
+
+export class UpdateCustomerPackageBodyDto {
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'The version being edited.' })
+  version!: number;
+  @ApiProperty({ minLength: 1, maxLength: 120, required: false }) title?: string;
+  @ApiProperty({ ...UUID, type: String, required: false, nullable: true })
+  branchId?: string | null;
+  @ApiProperty({ type: String, format: 'date', required: false, nullable: true })
+  expiresOn?: string | null;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: shared.MAX_PAYMENT_VND,
+    required: false,
+    nullable: true,
+  })
+  referencePriceVnd?: number | null;
+  @ApiProperty({ type: String, maxLength: 500, required: false, nullable: true })
+  internalNote?: string | null;
+  @ApiProperty({
+    type: [CustomerPackageItemInputDto],
+    required: false,
+    minItems: 1,
+    maxItems: shared.PACKAGE_ITEMS_MAX,
+    description: 'Replaces the lines; refused once any session was used or reversed.',
+  })
+  items?: CustomerPackageItemInputDto[];
+}
+
+export class CancelCustomerPackageBodyDto {
+  @ApiProperty({
+    minLength: 1,
+    maxLength: shared.BILLING_REASON_MAX,
+    description: 'Trimmed; 1-300 characters.',
+  })
+  reason!: string;
+  @ApiProperty({ type: 'integer', minimum: 1, description: 'The version being cancelled.' })
+  version!: number;
+}
+
+export const CUSTOMER_PACKAGE_MODELS = {
+  CustomerPackageItemDto,
+  CustomerPackageDto,
+  CustomerPackageItemInputDto,
+  CreateCustomerPackageBodyDto,
+  UpdateCustomerPackageBodyDto,
+  CancelCustomerPackageBodyDto,
+};
+
+@ApiTags('customers')
+@Controller('customers')
+export class CustomerPackageController {
+  constructor(@Inject(CustomerPackageService) private readonly packages: CustomerPackageService) {}
+
+  @Post(':id/packages')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.package')
+  @ApiOperation({
+    operationId: 'createCustomerPackage',
+    description:
+      'Creates a multi-service package (1-5 lines) for the customer; a merged id is followed one step; not idempotent.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: CreateCustomerPackageBodyDto })
+  @ApiCreatedResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(
+    400,
+    `${BAD} Also 0 or 6 lines, a duplicate service, sessions outside 1..${shared.PACKAGE_SESSIONS_MAX} or an expiry before today.`,
+  )
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    `Missing customer.package or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(422, `${C.BRANCH_UNAVAILABLE}, ${C.PACKAGE_SERVICE_UNAVAILABLE}`)
+  async create(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.package');
+    return guarded(
+      this.packages.create(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Get(':id/packages/:pid')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.view')
+  @ApiOperation({
+    operationId: 'getCustomerPackage',
+    description:
+      'One package with per-line used and remaining sessions; needs customer coverage only, not the package branch; a merged id is followed one step.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiOkResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, `Missing customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`)
+  @ApiProblemResponse(404, NOT_FOUND)
+  async read(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+  ): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.view');
+    return guarded(this.packages.read(actorOf(req), id, pid));
+  }
+
+  @Patch(':id/packages/:pid')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.package')
+  @ApiOperation({
+    operationId: 'updateCustomerPackage',
+    description:
+      'Edits the package at the given version; only changed fields count (nothing changed: no write, audit or version bump). Replacing the lines is refused once a session was used or reversed.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiBody({ type: UpdateCustomerPackageBodyDto })
+  @ApiOkResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(400, `${BAD} Also nothing to change or an expiry before today.`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    `Missing customer.package or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, `${C.PACKAGE_NOT_ACTIVE}, ${C.VERSION_CONFLICT}, ${C.PACKAGE_IN_USE}`)
+  @ApiProblemResponse(422, `${C.BRANCH_UNAVAILABLE}, ${C.PACKAGE_SERVICE_UNAVAILABLE}`)
+  async update(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+  ): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.package');
+    return guarded(
+      this.packages.update(actorOf(req), id, pid, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post(':id/packages/:pid/cancel')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.package')
+  @ApiOperation({
+    operationId: 'cancelCustomerPackage',
+    description:
+      'Cancels a package with a reason (stored raw, returned with phones masked); a cancelled package answers 409 PACKAGE_NOT_ACTIVE.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiParam(PID_PARAM)
+  @ApiBody({ type: CancelCustomerPackageBodyDto })
+  @ApiOkResponse({ type: CustomerPackageDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    `Missing customer.package or customer.view (PERMISSION_DENIED), or ${PORTAL_OFF}`,
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(409, `${C.PACKAGE_NOT_ACTIVE}, ${C.VERSION_CONFLICT}`)
+  async cancel(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+  ): Promise<shared.CustomerPackage> {
+    scopeAccessOf(req, 'customer.package');
+    return guarded(
+      this.packages.cancel(actorOf(req), id, pid, req.body as unknown, auditContextOf(req)),
+    );
+  }
+}

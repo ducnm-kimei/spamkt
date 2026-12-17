@@ -21,6 +21,7 @@ export type CustomerPermission =
   | 'customer.clinical.view'
   | 'customer.clinical.note'
   | 'customer.order'
+  | 'customer.package'
   | 'customer.payment';
 
 /** A customer as the fixture built it: assignees named by actor key (or any other label). */

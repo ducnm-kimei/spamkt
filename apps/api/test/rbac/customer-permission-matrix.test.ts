@@ -459,12 +459,13 @@ type WriteCheck =
   | 'clinicalNote'
   | 'consentRecord'
   | 'order'
+  | 'package'
   | 'payment';
 
 /** The permission the documents name for each write (permissions.md §2, §7.1 item 2h, §7.14;
  * US-CUS-03, 05, 06, 08, 10; S19-03b): profile, phones, tags, merge and creation with customer.edit;
  * skin/health writes and consent records with customer.clinical.note; orders with customer.order;
- * payments with customer.payment (S19-04b). */
+ * packages with customer.package (S13-01b); payments with customer.payment (S19-04b). */
 const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   create: 'customer.edit',
   edit: 'customer.edit',
@@ -474,6 +475,7 @@ const WRITE_PERMISSION_OF: Record<WriteCheck, CustomerPermission> = {
   clinicalNote: 'customer.clinical.note',
   consentRecord: 'customer.clinical.note',
   order: 'customer.order',
+  package: 'customer.package',
   payment: 'customer.payment',
 };
 
@@ -597,6 +599,26 @@ async function addOrder(w: CustomerWorld, c: CustomerFixture): Promise<string> {
   return orderId;
 }
 
+/** S13-01b: one active package with a single service line on `c` (SQL as spa_app). */
+async function addPackage(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const packageId = uuidv7();
+  const serviceId = await addService(w, c);
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, branch_id, created_by)
+      VALUES (${packageId}, ${tenantId}, ${c.id}, 'Ma tran', ${orderBranchOf(w, c)},
+        ${w.cw.senders[c.tenant]})`,
+  );
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO customer_package_items
+        (id, tenant_id, package_id, service_id, sessions_included)
+      VALUES (${uuidv7()}, ${tenantId}, ${packageId}, ${serviceId}, 5)`,
+  );
+  return packageId;
+}
+
 /** S19-04b: one payment on `c` (SQL as spa_app). */
 async function addPayment(w: CustomerWorld, c: CustomerFixture): Promise<string> {
   const tenantId = tenantIdOf(w, c);
@@ -699,6 +721,34 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     check: 'order',
     param: ':oid',
     prepare: async (w, c) => ({ param: await addOrder(w, c), body: { reason: 'Ma tran' } }),
+  },
+  // S13-01b: customer.package within customer.view (permissions.md §7.12); a merged copy follows
+  // merged_into_id one hop and uses the kept fixture's branch.
+  'POST /customers/:id/packages': {
+    check: 'package',
+    prepare: async (w, c) => ({
+      body: {
+        title: 'Ma tran',
+        branchId: orderBranchOf(w, c),
+        items: [{ serviceId: await addService(w, c), sessionsIncluded: 3 }],
+      },
+    }),
+  },
+  'PATCH /customers/:id/packages/:pid': {
+    check: 'package',
+    param: ':pid',
+    prepare: async (w, c) => ({
+      param: await addPackage(w, c),
+      body: { version: 1, title: 'Ma tran moi' },
+    }),
+  },
+  'POST /customers/:id/packages/:pid/cancel': {
+    check: 'package',
+    param: ':pid',
+    prepare: async (w, c) => ({
+      param: await addPackage(w, c),
+      body: { version: 1, reason: 'Ma tran' },
+    }),
   },
   // S19-04b: customer.payment within customer.view (permissions.md §7.14); a merged copy follows
   // merged_into_id one hop and uses the kept fixture's branch.
@@ -811,12 +861,13 @@ const fromClinical = (o: ReturnType<typeof clinicalAccess>, ok: Expected): Expec
   o === 'ok' ? ok : o === 'consent_required' ? CONSENT : o === 'not_found' ? NOT_FOUND : DENIED;
 
 /** The write is refused at the permission gate (§5 -> 403, before any lookup). Skin/health,
- * orders and payments also need customer.view (§7.1 item 2h, clinicalAccess step 1; §7.14). */
+ * orders, packages and payments also need customer.view (§7.1 item 2h, clinicalAccess step 1; §7.14). */
 function writeDenied(m: DocMatrix, spec: CustomerWriteSpec, actor: ChatActorRef): boolean {
   const permission = WRITE_PERMISSION_OF[spec.check];
   if (
     permission === 'customer.clinical.note' ||
     permission === 'customer.order' ||
+    permission === 'customer.package' ||
     permission === 'customer.payment'
   )
     return (
@@ -864,8 +915,9 @@ function writeExpected(
     case 'consentRecord':
       return fromClinical(clinicalRecordAccess(m, 'a', actor, seen, cust.primary, false), ok);
     case 'order':
+    case 'package':
     case 'payment': {
-      // S19-03b/S19-04b: a merged id follows merged_into_id one hop to the kept profile
+      // S19-03b/S13-01b/S19-04b: a merged id follows merged_into_id one hop to the kept profile
       // (§7.14, service).
       let profile = seen;
       if (cust.merged) {
@@ -913,6 +965,9 @@ async function stateOf(w: CustomerWorld, custs: readonly CustomerFixture[]): Pro
         'optOuts', (SELECT count(*) FROM opt_out_events WHERE customer_id IN (${list})),
         'orders', (SELECT json_agg(json_build_object('id', id, 's', status, 'v', version)
           ORDER BY id) FROM customer_orders WHERE customer_id IN (${list})),
+        'packages', (SELECT json_agg(json_build_object('id', id, 's', status, 'v', version,
+          't', title, 'n', (SELECT count(*) FROM customer_package_items WHERE package_id = p.id))
+          ORDER BY id) FROM customer_packages p WHERE customer_id IN (${list})),
         'payments', (SELECT count(*) FROM customer_payments WHERE customer_id IN (${list}))
       )::text AS s`,
     );
@@ -959,9 +1014,11 @@ const groupOf = (route: string) =>
           ? 'tag'
           : route.includes('/payments')
             ? 'payment'
-            : route.includes('/orders')
-              ? 'order'
-              : 'profile';
+            : route.includes('/packages')
+              ? 'package'
+              : route.includes('/orders')
+                ? 'order'
+                : 'profile';
 
 /** Every actor x every fixed customer on a write route, each call on a fresh copy; a refused call
  * (any non-2xx: 403, 404, 409) leaves the copy (and the merge's second side) unchanged. A user
@@ -1399,6 +1456,7 @@ describe('customer and skin/health writes (S3-20d)', () => {
       'clinical',
       'create',
       'order',
+      'package',
       'payment',
     ])
       expect(refusedChecked.get(group) ?? 0, group).toBeGreaterThan(0);
