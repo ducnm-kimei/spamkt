@@ -91,3 +91,11 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 - **Prompt truyền qua argv** cho `claude -p`/`opencode.sh`; diff review rất lớn có thể vượt giới hạn đối số của hệ điều hành (nhất là macOS). Chia nhỏ hoặc dùng prompt file khi gặp.
 - Đổi target về `workflow-stable`: `WFC_FLOW=0 make wf T=<target>` (xoá `flow`, `orchestrator`, `implementer`, `oc-model` do wfcoc đặt và ép Claude). `rm .cook2/<target>/flow` một mình **không đủ** vì còn marker OpenCode; `WFC_FLOW=0` không kèm `make wf` chỉ sạch cho lần chạy sau, phiên hiện tại vẫn mở OpenCode từ marker cũ.
 - **Commit/merge wfcoc trước khi chạy trên worktree mới:** khi `origin/dev` chưa có `scripts/wfcoc`/`.claude/skills/wfcoc`, vòng copy của runner thêm chúng vào `.git/info/exclude` **dùng chung**, khiến file mới bị ignore trở lại. Landing wfcoc lên `origin/dev` (qua PR) thì vòng copy thấy đã có và không thêm exclude.
+
+## 8. Target Jev: một task một PR, mỗi phase một commit (17/12/2026)
+
+Chỉ target `make wfcoc-jev` (config Jev `active`). Phase commit lên nhánh task `cook2/<task>`, một PR cho cả task, review một lần
+(Sonnet trên diff gộp; reviewer Opus ghim chỉ đọc file vùng nhạy cảm), cổng đỏ/review không đạt sửa bằng commit mới trên cùng nhánh và chỉ
+review phần delta. Không áp dụng trần 8 file/400 dòng (phase) và 15 file/600 dòng (PR); ngưỡng mềm 1500 dòng chỉ chia lượt review. Luật cụ thể:
+`scripts/wfcoc/orchestrator-addendum.md` §J; helper và test: `scripts/wfcoc/jev/task-pr.sh`, `scripts/wfcoc/test_task_pr.sh`.
+Chưa chạy thật: thử trên một task nhỏ trước khi dùng cho sprint.

@@ -551,6 +551,7 @@ wfcoc-test: ## Tests of the wfcoc router, dispatcher and code wrapper (host pyth
 	@python3 -m unittest discover -s scripts/wfcoc -p 'test_*.py'
 	@bash scripts/wfcoc/test_dispatch.sh
 	@bash scripts/wfcoc/test_phase_wfcoc.sh
+	@bash scripts/wfcoc/test_task_pr.sh
 
 .PHONY: wfcoc-jev-test wfcoc-jev-config wfcoc-jev-status
 
