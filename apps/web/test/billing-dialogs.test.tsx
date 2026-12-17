@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // S20-01c; invariants 2, 7: the order and payment dialogs against a scripted API.
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BillingTab } from '../components/billing/billing-tab';
@@ -45,7 +45,7 @@ const services = [
 interface Options {
   permissions?: string[];
   orders?: unknown[];
-  post?: () => Response;
+  post?: () => Response | Promise<Response>;
   catalog?: () => Response;
 }
 function setup(options: Options = {}) {
@@ -198,6 +198,28 @@ describe('payment dialog', () => {
     await submit('Ghi thu');
     expect(await dialog().findByText(message)).toBeTruthy();
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  });
+});
+
+describe('while the POST is in flight', () => {
+  it('Cancel, × and Escape keep the dialog open; it closes with a toast when saved', async () => {
+    let resolve!: (response: Response) => void;
+    const calls = setup({ post: () => new Promise<Response>((r) => (resolve = r)) });
+    await openPayment(0);
+    await submit('Ghi thu');
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    await submit('Hủy');
+    await submit('Đóng');
+    const element = screen.getByRole('dialog') as HTMLDialogElement;
+    // Escape: `cancel` is refused; a close the browser forces anyway is undone.
+    expect(fireEvent(element, new Event('cancel', { cancelable: true }))).toBe(false);
+    act(() => element.close());
+    expect(element.open).toBe(true);
+    await submit('Ghi thu');
+    expect(posts(calls)).toHaveLength(1);
+    await act(async () => resolve(json({}, 201)));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('Đã ghi thu')).toBeTruthy();
   });
 });
 

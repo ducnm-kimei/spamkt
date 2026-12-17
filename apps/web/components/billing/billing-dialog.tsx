@@ -87,6 +87,11 @@ export function BillingDialog<TBody>({
   const sending = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Closing while the POST is in flight would drop its toast or error and invite a second POST.
+  const close = () => {
+    if (!sending.current && !mutation.isPending) onClose();
+  };
+
   const submit = () => {
     if (disabled || sending.current) return;
     const body = buildBody();
@@ -112,14 +117,15 @@ export function BillingDialog<TBody>({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) close();
       }}
+      dismissible={!mutation.isPending}
       title={title}
       description={description}
       dismissOnBackdrop={false}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" aria-disabled={mutation.isPending} onClick={close}>
             {common('cancel')}
           </Button>
           <Button disabled={disabled} aria-disabled={mutation.isPending} onClick={submit}>

@@ -2,7 +2,7 @@
 // S20-01c; US S19/S20: a new order of 1–20 service lines. The price is a snapshot at sale time:
 // prefilled from the catalog, editable, 0 allowed. Package lines are not offered here.
 import { MAX_UNIT_PRICE_VND, ORDER_ITEMS_MAX } from '@spamkt/shared';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   BillingDialog,
@@ -36,6 +36,7 @@ export function CreateOrderDialog({
   const services = useServiceOptions();
   const branch = useBranchChoice();
   const nextKey = useRef(1);
+  const priceId = useId();
   const [rows, setRows] = useState<Row[]>([{ key: 0, serviceId: '', price: '' }]);
 
   const update = (key: number, patch: Partial<Row>) =>
@@ -94,9 +95,12 @@ export function CreateOrderDialog({
                 </option>
               ))}
             </SelectField>
+            <label htmlFor={`${priceId}-${row.key}`} className="-mb-1 text-sm font-medium">
+              {t('order.price', { no: index + 1 })}
+            </label>
             <div className="flex items-center gap-2">
               <Input
-                aria-label={t('order.price', { no: index + 1 })}
+                id={`${priceId}-${row.key}`}
                 inputMode="numeric"
                 value={row.price}
                 onChange={(e) => update(row.key, { price: e.target.value })}
