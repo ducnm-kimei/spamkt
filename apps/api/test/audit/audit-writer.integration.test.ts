@@ -522,6 +522,34 @@ describe('AuditWriter.record (S0-07b)', () => {
             out.push({ action, id });
             continue;
           }
+          if (action === 'appointment.requested') {
+            // S12-01b: only the customer actor may request an appointment from the portal.
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'customer' as const, id: realV7() },
+              objectId: realV7(),
+              after: { source: 'customer_app' as const },
+            });
+            out.push({ action, id });
+            continue;
+          }
+          if (action === 'customer.package_auto_used') {
+            // S13-01a: only the system actor records an automatic package usage.
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'system' as const },
+              objectId: realV7(),
+              after: {
+                appointmentId: realV7(),
+                customerId: realV7(),
+                itemId: realV7(),
+                usageId: realV7(),
+                completed: true,
+              },
+            });
+            out.push({ action, id });
+            continue;
+          }
           if (action === 'inventory.auto_deducted') {
             const objectId = realV7();
             const { id } = await writer.record(tx, {
