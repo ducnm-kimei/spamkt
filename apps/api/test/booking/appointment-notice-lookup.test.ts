@@ -291,10 +291,14 @@ it('the phone changes during the lookup: first run retries, no identity bound', 
   const calls: string[] = [];
   const fn: NoticeLookupFn = async (i) => {
     calls.push(i.phone);
-    await inTenant((tx) =>
-      tx.execute(sql`UPDATE customer_identities SET value=${phoneOf()}, value_bidx=${randomBytes(32)}
-        WHERE customer_id=${k} AND kind='phone'`),
-    );
+    // spa_app has no UPDATE on value/value_bidx: replace the identity (DELETE + INSERT)
+    await inTenant(async (tx) => {
+      await tx.execute(
+        sql`DELETE FROM customer_identities WHERE customer_id=${k} AND kind='phone'`,
+      );
+      await tx.execute(sql`INSERT INTO customer_identities(id,tenant_id,customer_id,kind,value,value_bidx)
+        VALUES (${uuid()},${f.tenant},${k},'phone',${phoneOf()},${randomBytes(32)})`);
+    });
     return { ...i, status: 'found', uid: 'uid-old', globalId: null } as PhoneLookupResult;
   };
   expect(await run(fn, data(a), 1)).toBe('retry');
