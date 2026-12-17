@@ -158,6 +158,7 @@ DECLARE
 	one uuid := gen_random_uuid();
 	one_item uuid := gen_random_uuid();
 	unused uuid := gen_random_uuid();
+	unused_item uuid := gen_random_uuid();
 	ord uuid := gen_random_uuid();
 	used_id uuid := gen_random_uuid();
 	manual_id uuid := gen_random_uuid();
@@ -189,7 +190,7 @@ BEGIN
 	INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
 		VALUES (one, a, cu, repeat('x', 120), us), (unused, a, cu, 'Unused', us);
 	INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
-		VALUES (one_item, a, one, svc, 1), (gen_random_uuid(), a, unused, svc, 100);
+		VALUES (one_item, a, one, svc, 1), (unused_item, a, unused, svc, 100);
 	INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by) VALUES (ord, a, cu, br, us);
 	EXECUTE format(order_sql, pkg);
 	-- pkg (3 sessions): one auto use, two manual uses, one of them reversed. one (1 session): used up.
@@ -199,7 +200,8 @@ BEGIN
 	EXECUTE format(use_sql, reversal_id, pkg, item, 'manual_reversal', NULL, manual_id, 'why', us);
 	EXECUTE format(use_sql, only_id, one, one_item, 'manual_use', NULL, NULL, 'why', us);
 
-	-- name, state, constraint (NULL: any), statement
+	-- name, state, constraint (NULL: any), statement. No subquery on a package table in this list: the loop's
+	-- open cursor would hold the table and turn the TRUNCATE refusals into 55006.
 	FOR r IN SELECT * FROM (VALUES
 		('blank title', '23514', NULL, format(pkg_sql, cu, '  ', NULL, NULL, NULL, us)),
 		('long title', '23514', NULL, format(pkg_sql, cu, repeat('x', 121), NULL, NULL, NULL, us)),
@@ -219,7 +221,7 @@ BEGIN
 		('duplicate service', '23505', NULL, format(item_sql, unused, svc, 1)),
 		('service of another tenant', '23503', NULL, format(item_sql, unused, current_setting('test.service_b'), 1)),
 		('package of another tenant', '23503', NULL, format(item_sql, current_setting('test.package_b'), svc2, 1)),
-		('unknown kind', '23514', NULL, format(use_sql, gen_random_uuid(), unused, (SELECT id FROM customer_package_items WHERE package_id = unused), 'refund', NULL, NULL, 'why', us)),
+		('unknown kind', '23514', NULL, format(use_sql, gen_random_uuid(), unused, unused_item, 'refund', NULL, NULL, 'why', us)),
 		('auto without appointment', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'auto', NULL, NULL, NULL, NULL)),
 		('auto with actor', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'auto', appt, NULL, NULL, us)),
 		('auto with reason', '23514', NULL, format(use_sql, gen_random_uuid(), pkg, item, 'auto', appt, NULL, 'why', NULL)),
@@ -234,7 +236,7 @@ BEGIN
 		('second auto of an appointment', '23505', 'customer_package_usages_auto_key', format(use_sql, gen_random_uuid(), pkg, item, 'auto', appt, NULL, NULL, NULL)),
 		('second reversal', '23505', 'customer_package_usages_reverses_key', format(use_sql, gen_random_uuid(), pkg, item, 'manual_reversal', NULL, manual_id, 'again', us)),
 		('over the cap', '23514', 'customer_package_usage_cap', format(use_sql, gen_random_uuid(), one, one_item, 'manual_use', NULL, NULL, 'why', us)),
-		('reversal with nothing used', '23514', 'customer_package_usage_cap', format(use_sql, gen_random_uuid(), unused, (SELECT id FROM customer_package_items WHERE package_id = unused), 'manual_reversal', NULL, only_id, 'why', us)),
+		('reversal with nothing used', '23514', 'customer_package_usage_cap', format(use_sql, gen_random_uuid(), unused, unused_item, 'manual_reversal', NULL, only_id, 'why', us)),
 		('reversal of a reversal', '23514', 'customer_package_reversal_of_reversal', format(use_sql, gen_random_uuid(), pkg, item, 'manual_reversal', NULL, reversal_id, 'why', us)),
 		('update lines in use', '23514', 'customer_package_items_in_use', format('UPDATE customer_package_items SET sessions_included = 9 WHERE id = %L', item)),
 		('delete lines in use', '23514', 'customer_package_items_in_use', format('DELETE FROM customer_package_items WHERE id = %L', item)),
