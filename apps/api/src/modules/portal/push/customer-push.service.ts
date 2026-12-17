@@ -46,11 +46,12 @@ export class CustomerPushService {
   async register(principal: CustomerPrincipal, input: PushSubscribeRequest): Promise<void> {
     const { tenantId } = principal;
     await withTenant(tenantId, async (tx) => {
-      // Lock order: account -> session -> subscription (same as the repository's comment).
-      await repo.lockAccount(tx, principal.accountId);
+      // Lock order: session -> account -> subscription (same as the repository's comment; customer
+      // merge locks the session before the account, so the reverse order would deadlock).
       if (!(await repo.lockLiveSession(tx, principal.sessionId, principal.accountId))) {
         throw new AppException(401, PORTAL_AUTH_ERROR_CODES.PORTAL_SESSION_INVALID);
       }
+      await repo.lockAccount(tx, principal.accountId);
       const value = new Sensitive(input.subscription.endpoint);
       let hex = await this.crypto.blindIndex(tx, tenantId, value, 'customer_push_endpoint');
       if (hex === null) {

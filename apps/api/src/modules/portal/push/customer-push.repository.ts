@@ -1,7 +1,7 @@
 // S12-03b: a customer's Web Push devices (CLAUDE.md invariants 1, 2, 7; erd.md §18). Raw SQL on
 // purpose: spa_app holds column grants on customer_push_subscriptions, so a Drizzle insert (which
 // lists every column) is refused (42501). Every statement filters on the tenant of the transaction
-// as well as RLS and runs inside the caller's withTenant. Lock order: account -> session -> subscription.
+// as well as RLS and runs inside the caller's withTenant. Lock order: session -> account -> subscription.
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { LIVE_SESSION_SQL } from '../auth/customer-session.repository.js';

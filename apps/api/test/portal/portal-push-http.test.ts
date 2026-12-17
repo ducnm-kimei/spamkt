@@ -368,13 +368,12 @@ describe('POST /portal/me/push-subscriptions', () => {
 
   it('serializes concurrent registrations of two sessions of one account at the device cap', async () => {
     const first = await newUser();
-    const second = await newUser('a', first.accountId, first.customerId);
-    for (let n = 0; n < 8; n++) {
+    for (let n = 0; n < 10; n++) {
       const other = await newUser('a', first.accountId, first.customerId);
       expect((await subscribe(other)).status).toBe(204);
     }
-    expect((await subscribe(first)).status).toBe(204);
-    expect(await subsOfAccount(first)).toHaveLength(9);
+    expect(await subsOfAccount(first)).toHaveLength(10);
+    const second = await newUser('a', first.accountId, first.customerId);
     const replies = await Promise.all([subscribe(first), subscribe(second)]);
     expect(replies.map((r) => r.status)).toEqual([204, 204]);
     expect(await subsOfAccount(first)).toHaveLength(10);
