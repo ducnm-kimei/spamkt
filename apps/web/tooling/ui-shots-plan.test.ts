@@ -737,6 +737,9 @@ describe('ui-shots planner', () => {
           'ho-so-don-thu',
           'ho-so-tao-don',
           'ho-so-thu-tien',
+          'ho-so-lieu-trinh',
+          'ho-so-lieu-trinh-trong',
+          'ho-so-lieu-trinh-loi',
           'khach-dang-no',
           'ho-so-app-khach',
           'ho-so-app-khach-ma',
@@ -983,6 +986,21 @@ describe('ui-shots planner', () => {
     ['ho-so-don-thu', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     ['ho-so-tao-don', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     ['ho-so-thu-tien', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    ['ho-so-lieu-trinh', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
+    [
+      'ho-so-lieu-trinh-trong',
+      '/khach-hang/0199f000-0000-7000-8000-00000000e102',
+      null,
+      null,
+      'product',
+    ],
+    [
+      'ho-so-lieu-trinh-loi',
+      '/khach-hang/0199f000-0000-7000-8000-00000000e103',
+      null,
+      null,
+      'product',
+    ],
     ['khach-dang-no', '/khach-hang', null, null, 'product'],
   ] as const)('plans the customer route (%s)', (id, productPath, demoHash, _name, side) => {
     const route = routes.find((item) => item.id === id);

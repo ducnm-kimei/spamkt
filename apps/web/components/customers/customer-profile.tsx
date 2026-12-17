@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { PackagesTab } from '@/components/packages/packages-tab';
 import { BillingTab } from '@/components/billing/billing-tab';
 import { ClinicalTab } from '@/components/customers/clinical-tab';
 import { ConsentTab } from '@/components/customers/consent-tab';
@@ -26,7 +27,15 @@ import { ApiError } from '@/lib/api/client';
 import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerSummary } from '@/lib/inbox/customer';
 
-const TABS = ['overview', 'history', 'conversations', 'billing', 'clinical', 'consent'] as const;
+const TABS = [
+  'overview',
+  'history',
+  'conversations',
+  'packages',
+  'billing',
+  'clinical',
+  'consent',
+] as const;
 type TabKey = (typeof TABS)[number];
 
 export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initialTab?: string }>) {
@@ -112,6 +121,8 @@ export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initi
           <TimelineTab customerId={profile.id} />
         ) : tab === 'conversations' ? (
           <ConversationsTab conversations={profile.conversations} />
+        ) : tab === 'packages' ? (
+          <PackagesTab customerId={profile.id} />
         ) : tab === 'billing' ? (
           <BillingTab
             customerId={profile.id}
