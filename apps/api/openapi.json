@@ -6208,6 +6208,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "revenueToday": {
+            "description": "VND collected today; may be negative (reversals).",
+            "type": "integer"
+          },
           "timeOffPending": {
             "minimum": 0,
             "type": "integer"

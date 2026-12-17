@@ -1,5 +1,5 @@
 // S5-11b: dashboard cards. One card per permission; a card without its permission is absent
-// from the response (never 0). Only counts: no names, phones, texts or health data.
+// from the response (never 0). Only counts and money totals: no names, phones, texts or health data.
 import { z } from 'zod';
 import type { Permission } from './permissions.ts';
 
@@ -16,6 +16,7 @@ export const DASHBOARD_CARDS = {
   autoPausedCampaigns: ['campaign.create', 'campaign.approve'],
   campaignBookings: ['campaign.create', 'campaign.approve'],
   inventory: ['inventory.view', 'inventory.manage'],
+  revenueToday: 'customer.payment',
 } as const satisfies Record<string, Permission | readonly Permission[]>;
 
 export type DashboardCardKey = keyof typeof DASHBOARD_CARDS;
@@ -48,6 +49,8 @@ export const dashboardResponseSchema = z.strictObject({
     autoPausedCampaigns: count.optional(),
     campaignBookings: z.strictObject({ bookings: count, completed: count }).optional(),
     inventory: z.strictObject({ lowStock: count, expiring: count }).optional(),
+    // VND collected today, reversals subtracted: may be negative.
+    revenueToday: z.int().optional(),
   }),
 });
 

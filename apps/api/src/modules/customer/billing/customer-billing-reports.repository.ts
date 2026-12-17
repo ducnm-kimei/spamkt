@@ -1,6 +1,6 @@
 // S19-02c: revenue by branch and original collector, and the scoped debtor page over the billing
 // ledger. Runs in the caller's withTenant; RLS applies and every table is tenant-pinned.
-import { localDayUtcRange, vndFromText } from '@spamkt/shared';
+import { localDayUtcRange, type Scope, vndFromText } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { type ScopeAccess, scopePredicate } from '../../rbac/scope-sql.js';
@@ -66,6 +66,41 @@ export async function revenueByBranchAndStaff(
     netVnd: vndFromText(row.netVnd),
   }));
   return { totalVnd: items.reduce((sum, row) => sum + row.netVnd, 0), rows: items };
+}
+
+/**
+ * S20-02b: scalar subquery, net VND collected in [start, end). Undefined without customer.payment.
+ * The report.view branches win when there are any; else the scope of customer.payment (`assigned`
+ * follows a merged customer to its surviving profile).
+ */
+export function collectedRevenueSql(
+  access: { userId: string; payment: Scope | undefined; report: Scope | undefined },
+  window: { start: string; end: string },
+): SQL | undefined {
+  const { userId, payment, report } = access;
+  if (!payment) return undefined;
+  let where: SQL;
+  if (report && (report.all || report.branchIds.length > 0)) {
+    where = scopePredicate({ branchId: sql`p.branch_id` }, { userId, scope: report });
+  } else if (payment.all || payment.branchIds.length > 0 || payment.assigned) {
+    const assignedTo = (id: string) => sql`EXISTS (
+      SELECT 1 FROM customers c
+        JOIN customer_assignees a
+          ON a.tenant_id = current_setting('app.tenant_id')::uuid
+         AND a.customer_id = coalesce(c.merged_into_id, c.id)
+       WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
+         AND c.id = p.customer_id AND a.user_id = ${id}::uuid)`;
+    where = scopePredicate({ branchId: sql`p.branch_id`, assignedTo }, { userId, scope: payment });
+  } else {
+    return undefined;
+  }
+  return sql`SELECT coalesce(sum(CASE WHEN p.kind = 'payment' THEN p.amount_vnd
+                                      ELSE -p.amount_vnd END), 0)::float8
+      FROM customer_payments p
+     WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+       AND p.created_at >= ${window.start}::timestamptz
+       AND p.created_at < ${window.end}::timestamptz
+       AND ${where}`;
 }
 
 export interface DebtorCursor {
