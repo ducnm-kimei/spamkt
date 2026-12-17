@@ -1,4 +1,5 @@
 // Fake signed-in customer-app responses for screenshots only; never imported by product runtime code.
+import { createECDH } from 'node:crypto';
 import { portalPublicFixture } from './ui-shots-portal-public-fixtures.mjs';
 
 export const PORTAL_ME_FIXTURE_PATTERNS = [
@@ -14,6 +15,8 @@ const B = id('d002');
 const C = id('d003');
 const D = id('d004');
 const E = id('d005');
+
+const VAPID_PUBLIC_KEY = createECDH('prime256v1').generateKeys('base64url');
 
 const proposal = {
   startsAt: '2026-12-14T03:00:00Z',
@@ -49,7 +52,7 @@ function item(itemId, status, serviceName, startsAt, prop) {
 }
 
 /**
- * @param {'guest' | 'book' | 'taken' | 'empty'} variant
+ * @param {'guest' | 'book' | 'taken' | 'empty' | 'account'} variant
  * @param {string} path
  * @param {string} method
  * @param {unknown} [body]
@@ -62,6 +65,21 @@ export function portalMeFixture(variant, path, method, body) {
   }
   if (variant === 'guest') {
     return { status: 401, body: { code: 'PORTAL_SESSION_INVALID' } };
+  }
+  if (variant === 'account') {
+    if (pathname === '/api/portal/me' && method === 'GET') {
+      return {
+        status: 200,
+        body: {
+          account: { phoneMasked: '09xx xxx 123', termsVersion: 'v1' },
+          customer: { displayName: 'Khách mẫu' },
+        },
+      };
+    }
+    if (pathname === '/api/portal/me/push-subscriptions' && method === 'GET') {
+      return { status: 200, body: { subscribed: false, vapidPublicKey: VAPID_PUBLIC_KEY } };
+    }
+    return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
   }
   const query = new URL(path, 'http://ui-shots.local').searchParams;
   if (pathname === '/api/portal/me' && method === 'GET') {

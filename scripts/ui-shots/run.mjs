@@ -153,6 +153,11 @@ const fixtures = {
     handler: (url, method, body) =>
       portalMeFixture('empty', url.pathname + url.search, method, body),
   },
+  portalMeAccount: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('account', url.pathname + url.search, method, body),
+  },
   portalBrandA: {
     patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
     handler: (url, method) => portalPublicFixture('brandA', url.pathname + url.search, method),

@@ -132,6 +132,17 @@ describe('ui-shots planner', () => {
     },
   );
 
+  it('has the S12-05c Account notification route', () => {
+    const route = routes.find((item) => item.id === 'khach-tai-khoan-thong-bao');
+    expect(route).toMatchObject({
+      productPath: '/khach/tai-khoan',
+      auth: 'none',
+      fixture: 'portalMeAccount',
+      steps: [],
+    });
+    expect(route?.fixture?.startsWith('portal')).toBe(true);
+  });
+
   it('opens the register form on the khach-dang-ky screenshot route', () => {
     expect(routes.find((item) => item.id === 'khach-dang-ky')?.steps).toEqual([
       { side: 'product', role: 'button', name: '^Đăng ký' },
@@ -288,8 +299,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots).
-    expect(shots).toHaveLength(636);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots.
+    expect(shots).toHaveLength(636 + 4);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',

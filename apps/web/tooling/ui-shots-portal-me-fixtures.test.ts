@@ -4,13 +4,15 @@ import {
   portalAppointmentListSchema,
   portalAppointmentSchema,
   portalHoldResponseSchema,
+  decodeBase64Url,
   portalMeResponseSchema,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
+import { portalPublicFixture } from './ui-shots-portal-public-fixtures.mjs';
 import { PORTAL_ME_FIXTURE_PATTERNS, portalMeFixture } from './ui-shots-portal-me-fixtures.mjs';
 
 const me = '/api/portal/me';
-type Variant = 'guest' | 'book' | 'taken' | 'empty';
+type Variant = 'guest' | 'book' | 'taken' | 'empty' | 'account';
 const call = (variant: Variant, path: string, method = 'GET', body?: unknown) =>
   portalMeFixture(variant, path, method, body);
 
@@ -52,5 +54,34 @@ describe('ui-shots portal me fixture', () => {
 
   it('empty returns an empty list', () => {
     expect(call('empty', `${me}/appointments`).body).toEqual({ items: [], nextCursor: null });
+  });
+
+  it('account matches the schema and exposes an unsubscribed push status', () => {
+    const meResult = call('account', me);
+    expect(meResult.status).toBe(200);
+    expect(portalMeResponseSchema.parse(meResult.body)).toBeTruthy();
+    const status = call('account', `${me}/push-subscriptions`);
+    expect(status.status).toBe(200);
+    const body = status.body as { subscribed: boolean; vapidPublicKey: string };
+    expect(body.subscribed).toBe(false);
+    expect(body.vapidPublicKey).toHaveLength(87);
+    const bytes = decodeBase64Url(body.vapidPublicKey);
+    expect(bytes).toHaveLength(65);
+    expect(bytes?.[0]).toBe(4);
+  });
+
+  it('account delegates public paths and 404s anything else', () => {
+    expect(call('account', '/api/portal/public/home')).toEqual(
+      portalPublicFixture('brandA', '/api/portal/public/home', 'GET'),
+    );
+    for (const [path, method] of [
+      [`${me}/appointments`, 'GET'],
+      [me, 'POST'],
+      [`${me}/push-subscriptions`, 'DELETE'],
+    ] as const) {
+      const result = call('account', path, method);
+      expect(result.status).toBe(404);
+      expect(result.body).toEqual({ code: 'UI_SHOTS_NOT_FOUND' });
+    }
   });
 });
