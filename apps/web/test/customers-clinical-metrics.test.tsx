@@ -311,11 +311,12 @@ describe('saving the metrics of a session', () => {
 
   it('409 CONSENT_REQUIRED: the record leaves the cache and the consents are read again', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    client.setQueryData([...CLINICAL_KEY(ID), 'record'], { customerId: ID });
-    client.setQueryData(CONSENT_KEY(ID), { customerId: ID });
     setup({ put: () => problem(409, 'CONSENT_REQUIRED') });
     renderScreen(<ClinicalRecord record={record()} />, client);
     const form = await formOf(FACIAL_FORM);
+    // Seeded after the render: <SignedIn> resets the query cache when it mounts.
+    client.setQueryData([...CLINICAL_KEY(ID), 'record'], { customerId: ID });
+    client.setQueryData(CONSENT_KEY(ID), { customerId: ID });
     fill(form, '70', 'low');
     await save(form);
     await waitFor(() =>
