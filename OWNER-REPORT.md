@@ -198,3 +198,8 @@
 - **PR chính:** S11-01 #1886/#1888/#1891; S11-02 #1893–#1896/#1911; S11-03 #2011/#2013/#2022/#2026/#2032/#2037; S11-04 #2068/#2077/#2088/#2094; S11-05 #2047/#2056/#2063/#2099; S11-06 #2110/#2119/#2126/#2131/#2137; S11-07 #2106/#2108/#2116/#2120/#2139; S11-08 #2145/#2148/#2152/#2156; sửa cổng #1883 (S11-09), #1900 (S11-10), #2071/#2092 (S11-11), #2123/#2127/#2132 (S11-12), #2169/#2176 (S11-13); kèm các PR docs bảng task/cổng.
 - **Ghi chú:** `e2e-zalo` có một lần đỏ ở `s4-setup` do driver chọn nhầm conversation group khi history pull tới sau tin trực tiếp (`apps/api/test/smoke/zalo-smoke.ts`), lần chạy kế tiếp qua; ghi lại để theo dõi nếu tái diễn. S11-13 giữ nguyên code.
 - **Còn lại:** các sprint app khách tiếp theo (S12…) vẫn theo thứ tự; cờ app khách spa thật tắt tới UAT/pilot S14.
+
+
+## S13-08 (brainstorm 17/12/2026) — chờ chủ dự án chốt tách task
+
+- Brainstorm xong (`S13-08`): ước ≈3350 dòng viết tay > giới hạn 3 PR × 600 dòng (1800) của S13/agent-workflow §2a. Đề xuất tách: S13-08 giữ backend 3 PR (08a migration+contracts, 08b CRUD+ảnh API, 08c import Excel API); task mới cho công bố + public API + customer-web (2 PR); task mới cho staff web UI (2 PR). S13-10 đã dùng cho task sửa cổng openapi, nên task mới sẽ là S13-11/S13-12. Không có câu hỏi `open-questions.md` nào chặn. **Cần chủ dự án chốt tách trước khi lập plan/chạy code.**
