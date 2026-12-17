@@ -130,7 +130,7 @@ BEGIN
 			VALUES (t, current_setting('test.branch_' || label)::uuid, current_setting('test.user_' || label)::uuid);
 	END LOOP;
 	-- One customer and one past appointment (own time slot) per key; tenant b only needs 'x'.
-	FOREACH k IN ARRAY ARRAY['a:c', 'a:none', 'a:wd', 'a:app', 'a:late', 'a:o', 'a:p', 'a:ch', 'b:x'] LOOP
+	FOREACH k IN ARRAY ARRAY['a:c', 'a:none', 'a:wd', 'a:app', 'a:late', 'a:o', 'a:p', 'a:ch', 'a:mc', 'a:mk', 'b:x'] LOOP
 		label := split_part(k, ':', 1);
 		t := current_setting('test.' || label)::uuid;
 		PERFORM set_config('app.tenant_id', t::text, true);
@@ -165,6 +165,8 @@ DECLARE
 	c_o uuid := current_setting('test.cust_o')::uuid;
 	c_p uuid := current_setting('test.cust_p')::uuid;
 	c_ch uuid := current_setting('test.cust_ch')::uuid;
+	c_mc uuid := current_setting('test.cust_mc')::uuid;
+	c_mk uuid := current_setting('test.cust_mk')::uuid;
 	ap_c uuid := current_setting('test.appt_c')::uuid;
 	ap_none uuid := current_setting('test.appt_none')::uuid;
 	ap_wd uuid := current_setting('test.appt_wd')::uuid;
@@ -172,6 +174,7 @@ DECLARE
 	ap_late uuid := current_setting('test.appt_late')::uuid;
 	ap_o uuid := current_setting('test.appt_o')::uuid;
 	ap_ch uuid := current_setting('test.appt_ch')::uuid;
+	ap_mc uuid := current_setting('test.appt_mc')::uuid;
 	env constant bytea := decode(repeat('ab', 40), 'hex');
 	env_min constant bytea := decode(repeat('ab', 33), 'hex');
 	env_max constant bytea := decode(repeat('ab', 16416), 'hex');
@@ -180,6 +183,8 @@ DECLARE
 	note_c uuid := gen_random_uuid();
 	note_o uuid := gen_random_uuid();
 	photo_c uuid := gen_random_uuid();
+	note_mc uuid := gen_random_uuid();
+	photo_mc uuid := gen_random_uuid();
 	metrics_sql text;
 	visibility_sql text;
 	photo_sql text;
@@ -215,6 +220,16 @@ BEGIN
 	-- An app consent row: no staff recorder, and it never counts as clinical_data consent.
 	EXECUTE format(consent_sql, c_app, 'portal_clinical_view', 'customer_app', NULL);
 	UPDATE customers SET merged_into_id = c_p, merged_at = now() WHERE id = c_ch;
+	-- Merged-away fixture: c_mc has its own consent, a metrics row, a note and a photo; it is then merged
+	-- into c_mk, which holds the only live consent (a later grant). Rows keep customer_id = c_mc.
+	EXECUTE format(consent_sql, c_mc, 'clinical_data', 'staff_attested', us);
+	EXECUTE format(metrics_sql, c_mc, ap_mc, env);
+	INSERT INTO customer_clinical_notes (id, tenant_id, customer_id, branch_id, kind, body_enc, key_version, author_user_id)
+		VALUES (note_mc, a, c_mc, br, 'doctor_note', env, 1, us);
+	INSERT INTO customer_clinical_photos (id, tenant_id, customer_id, kind, storage_key, mime_type, size_bytes, uploaded_by)
+		VALUES (photo_mc, a, c_mc, 'before', 'tenants/' || a || '/clinical/' || c_mc || '/p.jpg', 'image/jpeg', 10, us);
+	UPDATE customers SET merged_into_id = c_mk, merged_at = now() WHERE id = c_mc;
+	EXECUTE format(consent_sql, c_mk, 'clinical_data', 'staff_attested', us);
 
 	-- Metrics: own appointment, the merged child's appointment on the kept customer, envelope limits.
 	EXECUTE format(metrics_sql, c, ap_c, env);
@@ -231,6 +246,19 @@ BEGIN
 	UPDATE customer_clinical_session_metrics SET version = version + 1, updated_at = now() WHERE customer_id = c_late;
 	GET DIAGNOSTICS n = ROW_COUNT;
 	IF n <> 1 THEN RAISE EXCEPTION 'metrics version UPDATE after withdrawal row count %', n; END IF;
+
+	-- A merged-away customer's metrics stay on its customer_id and can be corrected while the kept
+	-- customer's lineage consent is granted.
+	UPDATE customer_clinical_session_metrics SET metrics_enc = env_min, key_version = 2, version = version + 1,
+		updated_by = us, updated_at = now() WHERE customer_id = c_mc;
+	GET DIAGNOSTICS n = ROW_COUNT;
+	IF n <> 1 THEN RAISE EXCEPTION 'merged-away metrics UPDATE with kept consent row count %', n; END IF;
+	-- Visibility of a pre-merge note and photo is filed on the kept customer.
+	EXECUTE format(visibility_sql, 'note', note_mc, c_mk, 'customer');
+	EXECUTE format(visibility_sql, 'photo', photo_mc, c_mk, 'internal');
+	-- Withdrawal on the kept customer freezes the merged-away envelope.
+	INSERT INTO consents (id, tenant_id, customer_id, branch_id, kind, status, text_version, method, recorded_by)
+		VALUES (gen_random_uuid(), a, c_mk, br, 'clinical_data', 'withdrawn', 'v1', 'staff_attested', us);
 
 	-- Items: notes and a photo of c, a note of o; photos with the own appointment, the merged child's
 	-- appointment and no appointment.
@@ -256,6 +284,8 @@ BEGIN
 		('metrics after a withdrawal', '23514', NULL, format(metrics_sql, c_wd, ap_wd, env)),
 		('metrics with only the app consent', '23514', NULL, format(metrics_sql, c_app, ap_app, env)),
 		('metrics for a merged customer', '23514', NULL, format(metrics_sql, c_ch, ap_ch, env)),
+		('metrics envelope update of a merged-away customer after the kept withdrawal', '23514', NULL, format('UPDATE customer_clinical_session_metrics SET metrics_enc = %L WHERE customer_id = %L', env, c_mc)),
+		('metrics insert for a merged-away customer', '23514', NULL, format(metrics_sql, c_mc, ap_mc, env)),
 		('metrics on another customer''s appointment', '23514', NULL, format(metrics_sql, c, ap_o, env)),
 		('metrics on an unknown appointment', '23503', NULL, format(metrics_sql, c, gen_random_uuid(), env)),
 		('metrics envelope of 32 bytes', '23514', 'customer_clinical_session_metrics_metrics_envelope', format(metrics_sql, c_o, current_setting('test.appt_o'), env_short)),
@@ -266,6 +296,8 @@ BEGIN
 		('metrics row of another tenant', '42501', NULL, format('INSERT INTO customer_clinical_session_metrics (id, tenant_id, customer_id, appointment_id, metrics_enc, key_version, recorded_by, updated_by)
 			VALUES (gen_random_uuid(), %L, %L, %L, %L, 1, %L, %L)', b, current_setting('test.cust_x'), current_setting('test.appt_x'), env, current_setting('test.user_b'), current_setting('test.user_b'))),
 		('visibility of another customer''s item', '23514', NULL, format(visibility_sql, 'note', note_o, c, 'customer')),
+		('visibility of a merged-away note on an unrelated customer', '23514', NULL, format(visibility_sql, 'note', note_mc, c, 'customer')),
+		('visibility of a merged-away photo on an unrelated customer', '23514', NULL, format(visibility_sql, 'photo', photo_mc, c, 'customer')),
 		('visibility of a missing note', '23503', NULL, format(visibility_sql, 'note', gen_random_uuid(), c, 'customer')),
 		('visibility of a missing photo', '23503', NULL, format(visibility_sql, 'photo', gen_random_uuid(), c, 'customer')),
 		('visibility of a photo under the note kind', '23503', NULL, format(visibility_sql, 'note', photo_c, c, 'customer')),

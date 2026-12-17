@@ -7,8 +7,11 @@
 --     spa_gateway, spa_platform and spa_relay get nothing.
 -- (b) Guards (SECURITY INVOKER, search_path pg_catalog): clinical_appointment_guard() (metrics and
 --     photos: the appointment belongs to the customer or to a profile merged into it),
---     clinical_visibility_guard() (the note or photo exists and belongs to the same customer),
---     and clinical_consent_guard() (0051) now also guards metrics INSERT and UPDATE OF metrics_enc.
+--     clinical_visibility_guard() (the note or photo exists and belongs to the customer or to a
+--     profile merged into it), and clinical_consent_guard() (0051, REPLACED here) now also guards
+--     metrics INSERT and UPDATE OF metrics_enc; a metrics UPDATE of a merged-away customer is
+--     checked against the kept customer's lineage consent (original customer_id stays on the row).
+--     Rolling back 0109 must restore the 0051 definition of clinical_consent_guard().
 -- (c) customer_clinical_photos.appointment_id (nullable) with the tenant-leading composite FK to
 --     appointments (the 0057 pattern: the owner's SELECT is revoked around the FK so validation does
 --     not join FORCE RLS tables without a tenant) and a partial index. Every existing row is NULL.
@@ -132,7 +135,8 @@ END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION public.clinical_appointment_guard() FROM PUBLIC;
 --> statement-breakpoint
--- The item must exist (23503) and belong to the same customer (23514); the kind is the CHECK's.
+-- The item must exist (23503) and belong to the same customer or to a customer merged into it
+-- (one level, as clinical_appointment_guard) (23514); the kind is the CHECK's.
 CREATE FUNCTION public.clinical_visibility_guard() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
 	owner_id uuid;
@@ -149,13 +153,60 @@ BEGIN
 	IF NOT FOUND THEN
 		RAISE EXCEPTION 'clinical visibility item does not exist' USING ERRCODE = '23503';
 	END IF;
-	IF owner_id IS DISTINCT FROM NEW.customer_id THEN
+	IF owner_id IS DISTINCT FROM NEW.customer_id AND NOT EXISTS (
+		SELECT FROM public.customers AS c
+			WHERE c.tenant_id = NEW.tenant_id AND c.id = owner_id AND c.merged_into_id = NEW.customer_id) THEN
 		RAISE EXCEPTION 'clinical visibility item belongs to another customer' USING ERRCODE = '23514';
 	END IF;
 	RETURN NEW;
 END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION public.clinical_visibility_guard() FROM PUBLIC;
+--> statement-breakpoint
+-- clinical_consent_guard() is REPLACED here (same signature, SECURITY INVOKER, search_path
+-- pg_catalog, owner spa_migrator, no EXECUTE for PUBLIC). Behaviour is unchanged for notes, photos,
+-- profiles and for INSERT on metrics: a merged customer is refused (23514) and a customer needs the
+-- latest clinical_data consent of its lineage granted. The one new case is UPDATE on
+-- customer_clinical_session_metrics for a row whose customer was merged away: the row keeps the
+-- original customer_id, so the guard checks the kept customer (one level: it must not be merged
+-- itself, else fail closed) and the latest clinical_data consent of the kept lineage (kept + the
+-- customers merged into it). Without it the metrics of a merged-away customer could never be
+-- corrected (a replacement row hits the unique appointment key).
+-- ROLLBACK of 0109 must restore the original clinical_consent_guard() body from migration 0051
+-- (CREATE OR REPLACE with that definition) before the trigger consent_guard on the metrics table is
+-- dropped with the table.
+CREATE OR REPLACE FUNCTION "public"."clinical_consent_guard"() RETURNS trigger
+ LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE parent uuid; kept_parent uuid; root uuid; latest text;
+BEGIN
+ SELECT c.merged_into_id INTO parent FROM "public"."customers" c
+  WHERE c.tenant_id = NEW.tenant_id AND c.id = NEW.customer_id FOR SHARE;
+ IF NOT FOUND THEN RETURN NEW; END IF;
+ root := NEW.customer_id;
+ IF parent IS NOT NULL THEN
+  IF TG_TABLE_NAME = 'customer_clinical_session_metrics' AND TG_OP = 'UPDATE' THEN
+   SELECT k.merged_into_id INTO kept_parent FROM "public"."customers" k
+    WHERE k.tenant_id = NEW.tenant_id AND k.id = parent FOR SHARE;
+   IF NOT FOUND OR kept_parent IS NOT NULL THEN
+    RAISE EXCEPTION '% may not be written for a merged customer', TG_TABLE_NAME USING ERRCODE = '23514';
+   END IF;
+   root := parent;
+  ELSE
+   RAISE EXCEPTION '% may not be written for a merged customer', TG_TABLE_NAME USING ERRCODE = '23514';
+  END IF;
+ END IF;
+ SELECT k.status INTO latest FROM "public"."consents" k
+  WHERE k.tenant_id = NEW.tenant_id AND k.kind = 'clinical_data'
+   AND k.customer_id IN (SELECT root UNION ALL
+    SELECT c.id FROM "public"."customers" c WHERE c.tenant_id = NEW.tenant_id AND c.merged_into_id = root)
+  ORDER BY k.created_at DESC, k.id DESC LIMIT 1;
+ IF latest IS DISTINCT FROM 'granted' THEN
+  RAISE EXCEPTION '% needs a granted clinical_data consent', TG_TABLE_NAME USING ERRCODE = '23514';
+ END IF;
+ RETURN NEW;
+END $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "public"."clinical_consent_guard"() FROM PUBLIC;
 --> statement-breakpoint
 CREATE TRIGGER "appointment_guard" BEFORE INSERT ON "public"."customer_clinical_session_metrics" FOR EACH ROW EXECUTE FUNCTION public.clinical_appointment_guard();
 --> statement-breakpoint
