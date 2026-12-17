@@ -28,9 +28,9 @@ export interface BookingDraft {
 }
 
 export type BookingAction =
-  | { type: 'restore'; draft: BookingDraft }
+  | { type: 'restore'; draft: BookingDraft; today?: string }
   | { type: 'branch'; id: string }
-  | { type: 'service'; id: string | null }
+  | { type: 'service'; id: string | null; today?: string }
   | { type: 'date'; date: string }
   | { type: 'time'; startsAt: string }
   | { type: 'held'; hold: BookingHold; key: string }
@@ -57,13 +57,17 @@ export function reduce(state: BookingState, action: BookingAction): BookingState
   switch (action.type) {
     case 'restore': {
       const { branchId, serviceId, startsAt } = action.draft;
-      const keepTime = serviceId !== undefined && startsAt !== undefined;
+      const time =
+        serviceId !== undefined && startsAt !== undefined && !Number.isNaN(Date.parse(startsAt))
+          ? startsAt
+          : null;
       return {
         ...initialBooking,
         branchId: branchId ?? null,
         serviceId: serviceId ?? null,
-        startsAt: keepTime ? startsAt : null,
-        date: keepTime ? vnDate(startsAt) : null,
+        startsAt: time,
+        date:
+          time !== null ? vnDate(time) : serviceId !== undefined ? (action.today ?? null) : null,
       };
     }
     case 'branch':
@@ -78,7 +82,12 @@ export function reduce(state: BookingState, action: BookingAction): BookingState
       };
     case 'service':
       if (action.id === state.serviceId) return state;
-      return { ...state, serviceId: action.id, ...NO_SLOT };
+      return {
+        ...state,
+        serviceId: action.id,
+        date: action.id === null ? state.date : (state.date ?? action.today ?? null),
+        ...NO_SLOT,
+      };
     case 'date':
       if (action.date === state.date) return state;
       return { ...state, date: action.date, ...NO_SLOT };
