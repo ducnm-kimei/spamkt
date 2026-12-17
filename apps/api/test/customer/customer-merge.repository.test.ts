@@ -134,7 +134,15 @@ async function fixture() {
       VALUES (${enrollmentCampaignId},${tenantId},${b},${account2},'Synthetic continuous campaign',
         'event','{"type":"new_customer"}','[{"delayDays":0,"template":"Synthetic template"}]',${u1})`);
     const envelope = Buffer.alloc(40, 0xab);
+    // Portal holds need an active performer at branch b (appointment_holds_performer_fk).
+    await tx.execute(sql`INSERT INTO branch_performers (tenant_id,branch_id,user_id)
+      VALUES (${tenantId},${b},${u1}) ON CONFLICT DO NOTHING`);
     for (const id of [k, m, child]) {
+      // S12-01a: one open portal hold per customer (lineage table, open_customer_key is per customer).
+      await tx.execute(sql`INSERT INTO appointment_holds
+        (id,tenant_id,kind,customer_id,branch_id,performer_user_id,starts_at,ends_at,blocked_until,expires_at)
+        VALUES (${uuidv7()},${tenantId},'portal',${id},${b},${u1},now(),now() + interval '30 minutes',
+          now() + interval '30 minutes',now() + interval '10 minutes')`);
       await tx.execute(sql`INSERT INTO customer_verification_codes
         (id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,customer_id,
          code_digest,digest_key_version,expires_at,resend_after)
