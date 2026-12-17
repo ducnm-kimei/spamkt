@@ -22,7 +22,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[]}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -900,6 +900,70 @@ export const routes = Object.freeze(
       fixture: 'portalOff',
       steps: [],
       note: 'không có trong demo/mẫu; wireframe §11; dữ liệu giả',
+    },
+    {
+      id: 'khach-dat-lich',
+      productPath: `/khach/dat-lich`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeGuest',
+      steps: [{ side: 'product', selector: 'input[type="radio"]' }],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'khach-dat-lich-dang-nhap',
+      productPath: `/khach/dat-lich`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeGuest',
+      steps: [
+        { side: 'product', selector: 'input[type="radio"]' },
+        { side: 'product', selector: 'input[name="khach-slot"]' },
+      ],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'khach-dat-lich-giu-cho',
+      productPath: `/khach/dat-lich`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeBook',
+      steps: [
+        { side: 'product', selector: 'input[type="radio"]' },
+        { side: 'product', selector: 'input[name="khach-slot"]' },
+      ],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'khach-dat-lich-het-cho',
+      productPath: `/khach/dat-lich`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeTaken',
+      steps: [
+        { side: 'product', selector: 'input[type="radio"]' },
+        { side: 'product', selector: 'input[name="khach-slot"]' },
+        { side: 'product', role: 'button', name: '^Đặt lịch$' },
+      ],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'khach-lich-hen-danh-sach',
+      productPath: `/khach/lich-hen`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeBook',
+      steps: [],
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
+    },
+    {
+      id: 'khach-lich-hen-trong',
+      productPath: `/khach/lich-hen`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeEmpty',
+      steps: [],
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
     },
   ]).map((route) => {
     for (const step of route.steps ?? []) validateShotStep(step);

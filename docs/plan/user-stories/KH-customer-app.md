@@ -227,7 +227,7 @@ Quy ước chung:
 **Là** khách, **tôi muốn** chọn dịch vụ, cơ sở, giờ khi chưa đăng nhập và chỉ đăng nhập khi bấm đặt, **để** đặt nhanh (U5).
 
 **Tiêu chí nghiệm thu**
-- [ ] Chưa đăng nhập: chọn cơ sở công bố → dịch vụ công bố có ở cơ sở → ngày → giờ trống (`/api/portal/public/slots`, không giữ chỗ). Bản nháp trong `sessionStorage` (`khach:draft`), không dữ liệu cá nhân.
+- [ ] Chưa đăng nhập: chọn cơ sở công bố → dịch vụ công bố có ở cơ sở → ngày → giờ trống (`/api/portal/public/slots`, không giữ chỗ). Bản nháp trong `sessionStorage` (`khach:booking-draft:v1` (chỉ branchId, serviceId, startsAt, savedAt; không ghi chú)), không dữ liệu cá nhân.
 - [ ] Bấm "Đặt lịch" → đăng nhập (US-KH-05) → quay lại bản nháp → server kiểm phiên + ownership customer hợp lệ + công bố + khả dụng **trước giữ chỗ** 15 phút loại `portal` → xác nhận (ghi chú ≤ 500) → Chờ duyệt, nguồn `customer_app`, push nhân viên theo quyền; chưa xác lập ownership không được giữ/gửi.
 - [ ] Giờ vừa bị lấy → 409 `SLOT_TAKEN`, app hiện giờ khác; dịch vụ/cơ sở bị gỡ công bố → 404 và xóa nháp.
 - [ ] Idempotency-Key: bấm hai lần → một lịch. Hai khách cùng giờ cuối → một người thắng (Postgres thật).

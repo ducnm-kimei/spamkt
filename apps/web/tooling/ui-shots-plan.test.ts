@@ -288,8 +288,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots).
-    expect(shots).toHaveLength(612);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots).
+    expect(shots).toHaveLength(636);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
