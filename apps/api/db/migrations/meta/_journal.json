@@ -771,6 +771,13 @@
       "when": 1794240000030,
       "tag": "0109_s13_clinical_metrics_visibility",
       "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1794240000031,
+      "tag": "0110_s12_customer_push_subscriptions",
+      "breakpoints": true
     }
   ]
 }
