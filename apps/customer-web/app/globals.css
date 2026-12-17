@@ -741,3 +741,28 @@ body {
   background: var(--color-warning-soft);
   color: var(--color-warning);
 }
+
+.khach-steps {
+  display: flex;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  color: var(--color-ink-muted);
+}
+
+.khach-steps [aria-current='step'] {
+  color: var(--color-brand);
+  font-weight: 600;
+}
+
+textarea.khach-field {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 96px;
+  font: inherit;
+}
+
+.khach-clock {
+  font-variant-numeric: tabular-nums;
+}

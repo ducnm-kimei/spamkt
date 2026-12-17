@@ -4,6 +4,7 @@
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { t } from '../lib/i18n';
+import { saveDraft } from '../lib/return-flow';
 import { call, formatVnd, portalClient, publicErrorKind } from '../lib/portal/public';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
 
@@ -34,6 +35,18 @@ function ServiceContent({ service }: Readonly<{ service: PublicService }>) {
           <p className="khach-description">{service.publicDescription}</p>
         )}
       </section>
+      <Link
+        className="khach-action"
+        href="/dat-lich"
+        onClick={() =>
+          saveDraft({
+            serviceId: service.id,
+            branchId: service.branches.length === 1 ? service.branches[0]!.id : undefined,
+          })
+        }
+      >
+        {t('booking.cta')}
+      </Link>
       {service.branches.length > 0 && (
         <section aria-labelledby="khach-co-tai">
           <h2 className="khach-section-title" id="khach-co-tai">

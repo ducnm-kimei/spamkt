@@ -116,10 +116,6 @@ function ServiceChoice({ state, dispatch }: Props) {
   useEffect(() => {
     if (failure === 'notFound') dispatch({ type: 'failed', kind: 'notFound' });
   }, [failure, dispatch]);
-  useEffect(() => {
-    if (state.serviceId !== null && known && state.date === null)
-      dispatch({ type: 'date', date: dayStrip(Date.now(), 1)[0]! });
-  }, [state.serviceId, known, state.date, dispatch]);
 
   if (branch.isPending) return <Skeleton label={t('branch.loading')} />;
   if (failure === 'unavailable') return <UnavailableNotice />;
@@ -136,7 +132,9 @@ function ServiceChoice({ state, dispatch }: Props) {
             <input
               checked={state.serviceId === service.id}
               name="khach-service"
-              onChange={() => dispatch({ type: 'service', id: service.id })}
+              onChange={() =>
+                dispatch({ type: 'service', id: service.id, today: dayStrip(Date.now(), 1)[0] })
+              }
               type="radio"
               value={service.id}
             />

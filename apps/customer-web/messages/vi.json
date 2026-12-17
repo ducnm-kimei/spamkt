@@ -191,6 +191,29 @@
       "network": "Không gửi được. Kiểm tra mạng rồi thử lại.",
       "server": "Không gửi được. Hãy thử lại.",
       "generic": "Không thể đặt lịch lúc này. Hãy liên hệ spa."
+    },
+    "cta": "Đặt lịch",
+    "stepsLabel": "Các bước đặt lịch",
+    "steps": {
+      "service": "Dịch vụ",
+      "time": "Giờ",
+      "confirm": "Xác nhận"
+    },
+    "summary": "Tóm tắt lịch hẹn",
+    "note": "Ghi chú cho spa",
+    "noteCount": "{n}/500",
+    "submit": "Đặt lịch",
+    "sending": "Đang gửi…",
+    "holding": "Đang giữ chỗ…",
+    "signIn": "Đăng nhập để đặt",
+    "clock": "Giữ chỗ còn {time}",
+    "clockOneMinute": "Còn 1 phút giữ chỗ",
+    "clockExpired": "Giữ chỗ đã hết",
+    "retry": "Thử lại",
+    "viewAppointments": "Xem lịch hẹn",
+    "done": {
+      "title": "Đã gửi yêu cầu",
+      "body": "Chờ spa xác nhận."
     }
   },
   "appointments": {

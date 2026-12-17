@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 // @vitest-environment-options { "url": "http://localhost/" }
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import ServicePage from '../app/dich-vu/[id]/page';
 import { ServiceDetail } from '../components/service-detail';
+import { clearDraft, loadDraft } from '../lib/return-flow';
 import { PortalQueryProvider } from '../lib/portal/public';
 import type { paths } from '../lib/api/schema';
 
@@ -104,7 +105,7 @@ it('shows the reference price, the description and the branches offering it', as
   expect(screen.getByRole('link', { name: 'Quay lại' }).getAttribute('href')).toBe('/');
 
   expect(screen.queryByRole('button', { name: /Đặt lịch/ })).toBeNull();
-  expect(screen.queryByRole('link', { name: /Đặt lịch/ })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Đặt lịch' }).getAttribute('href')).toBe('/dat-lich');
 });
 
 it('hides the price, description, category and branches the API does not return', async () => {
@@ -139,4 +140,39 @@ it('shows a number-free skeleton while pending', () => {
   stubFetch(() => new Promise<Response>(() => undefined));
   renderDetail();
   expect(screen.getByRole('status').textContent).not.toMatch(/\d/);
+});
+
+it('booking CTA: saves the service and the only branch, then links to /dat-lich', async () => {
+  clearDraft();
+  stubFetch(() =>
+    jsonResponse(serviceFixture({ branches: [{ id: uid(1), name: 'Cơ sở Quận 1' }] })),
+  );
+  renderDetail();
+  const link = await screen.findByRole('link', { name: 'Đặt lịch' });
+  expect(link.getAttribute('href')).toBe('/dat-lich');
+  fireEvent.click(link);
+  expect(loadDraft()).toMatchObject({ serviceId: uid(5), branchId: uid(1) });
+  clearDraft();
+});
+
+it('booking CTA: with several branches saves only the service', async () => {
+  clearDraft();
+  stubFetch(() => jsonResponse(serviceFixture()));
+  renderDetail();
+  fireEvent.click(await screen.findByRole('link', { name: 'Đặt lịch' }));
+  const draft = loadDraft();
+  expect(draft?.serviceId).toBe(uid(5));
+  expect(draft?.branchId).toBeUndefined();
+  clearDraft();
+});
+
+it.each([
+  ['NOT_FOUND', 404],
+  ['PORTAL_UNAVAILABLE', 404],
+  ['BOOM', 500],
+])('booking CTA: absent when the service answers %s', async (code, status) => {
+  stubFetch(() => problemResponse(code, status));
+  renderDetail();
+  await screen.findByRole(status === 500 ? 'alert' : 'status');
+  expect(screen.queryByRole('link', { name: 'Đặt lịch' })).toBeNull();
 });

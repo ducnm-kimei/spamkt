@@ -20,6 +20,7 @@ import {
   useBranches,
   type PublicBranchDetail,
 } from '../lib/portal/public';
+import { saveDraft } from '../lib/return-flow';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
 
 type WeekdayKey = '1' | '2' | '3' | '4' | '5' | '6' | '7';
@@ -189,6 +190,13 @@ function BranchContent({ branch }: Readonly<{ branch: PublicBranchDetail }>) {
           </div>
         )}
       </section>
+      <Link
+        className="khach-action"
+        href="/dat-lich"
+        onClick={() => saveDraft({ branchId: branch.id })}
+      >
+        {t('booking.cta')}
+      </Link>
       {branch.services.length > 0 && (
         <section aria-labelledby="khach-dich-vu-co-so">
           <h2 className="khach-section-title" id="khach-dich-vu-co-so">

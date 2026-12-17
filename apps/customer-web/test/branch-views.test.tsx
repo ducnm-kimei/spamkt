@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // @vitest-environment-options { "url": "http://localhost/" }
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import BranchesPage from '../app/co-so/[[...id]]/page';
 import { BranchDetail, BranchList } from '../components/branch-views';
+import { clearDraft, loadDraft } from '../lib/return-flow';
 import { PortalQueryProvider, type PublicBranchDetail } from '../lib/portal/public';
 
 const { notFound } = vi.hoisted(() => ({
@@ -177,4 +178,28 @@ it('offers a retry on another failure', async () => {
   stubFetch(() => problemResponse('RATE_LIMITED', 429));
   withProvider(<BranchDetail id={uid(1)} />);
   expect(await screen.findByRole('button', { name: 'Thử lại' })).toBeTruthy();
+});
+
+it('booking CTA: links to /dat-lich and saves only the branch', async () => {
+  clearDraft();
+  stubFetch(() => jsonResponse(detailFixture()));
+  withProvider(<BranchDetail id={uid(1)} />);
+  const link = await screen.findByRole('link', { name: 'Đặt lịch' });
+  expect(link.getAttribute('href')).toBe('/dat-lich');
+  fireEvent.click(link);
+  const draft = loadDraft();
+  expect(draft?.branchId).toBe(uid(1));
+  expect(draft?.serviceId).toBeUndefined();
+  clearDraft();
+});
+
+it.each([
+  ['NOT_FOUND', 404],
+  ['PORTAL_UNAVAILABLE', 404],
+  ['BOOM', 500],
+])('booking CTA: absent when the branch answers %s', async (code, status) => {
+  stubFetch(() => problemResponse(code, status));
+  withProvider(<BranchDetail id={uid(1)} />);
+  await screen.findByRole(status === 500 ? 'alert' : 'status', {}, { timeout: 4000 });
+  expect(screen.queryByRole('link', { name: 'Đặt lịch' })).toBeNull();
 });
