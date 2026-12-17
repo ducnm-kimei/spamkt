@@ -98,7 +98,8 @@ const state = (a: Appointment, tenant = f.tenant) =>
       }>(sql`
     SELECT payload FROM outbox_events WHERE event_type='queue.job' AND
     (payload->'data'->>'appointmentId'=${a.id} OR payload->'data'->>'messageId' IN
-      (SELECT outbound_message_id::text FROM appointment_reminders WHERE appointment_id=${a.id}))`)
+      (SELECT outbound_message_id::text FROM appointment_reminders WHERE appointment_id=${a.id}))
+    AND payload->>'type' <> 'customer_push.appointment'`)
     ).rows,
   }));
 const seedPendingRows = (a: Appointment) =>

@@ -24,6 +24,7 @@ import { recordOverlapOverride, resolveOverlap } from './appointment-overlap.js'
 import * as repo from './appointment-write.repository.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
+import { enqueueCustomerPush } from '../portal/push/customer-push.job.js';
 import { skipPendingReminders } from './appointment-reminder.repository.js';
 type Actor = { tenantId: string; userId: string };
 function parse<T extends z.ZodType>(schema: T, raw: unknown): z.output<T> {
@@ -196,8 +197,10 @@ export class AppointmentWriteService {
       if (codes.includes('starts_at')) {
         const startsAt = new Date(row.startsAt).toISOString();
         await skipPendingReminders(tx, row.id, 'rescheduled', startsAt);
-        if (row.status === 'confirmed')
+        if (row.status === 'confirmed') {
           await enqueueAppointmentReminder(tx, row.id, startsAt, row.version);
+          await enqueueCustomerPush(tx, row.id, 'appointment_rescheduled', String(row.version));
+        }
       }
       if (
         row.performerUserId !== null &&

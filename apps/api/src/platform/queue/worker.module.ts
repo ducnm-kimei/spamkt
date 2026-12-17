@@ -47,6 +47,7 @@ import { ExportStorage } from '../storage/export-storage.js';
 // S3-15d2 (US-PUSH-03,05; brainstorm §3.6; invariants 1,2,4,7): use the d1 runner.
 import { CryptoModule } from '../crypto/crypto.module.js';
 import { CryptoService } from '../crypto/crypto.service.js';
+import { createCustomerPushHandlers } from '../../modules/portal/push/customer-push.job.js';
 import { createPushDeliveryHandlers } from '../../modules/push/push-delivery.js';
 import type { PushTransport } from '../../modules/push/push-transport.js';
 import { PermissionsService } from '../../modules/rbac/permissions.service.js';
@@ -468,14 +469,21 @@ export class WorkerRuntime implements OnModuleDestroy {
       redis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
       registrations.push({
         queue: 'push',
-        handlers: createPushDeliveryHandlers({
-          config,
-          permissions,
-          crypto: this.crypto,
-          redis,
-          logger: this.appLogger,
-          transport: options.push.transport,
-        }),
+        handlers: {
+          ...createPushDeliveryHandlers({
+            config,
+            permissions,
+            crypto: this.crypto,
+            redis,
+            logger: this.appLogger,
+            transport: options.push.transport,
+          }),
+          ...createCustomerPushHandlers({
+            config,
+            crypto: this.crypto,
+            transport: options.push.transport,
+          }),
+        },
         concurrency: 4,
       });
     }

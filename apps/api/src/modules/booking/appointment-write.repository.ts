@@ -2,6 +2,7 @@ import { enqueuePendingOverdue } from './appointment-jobs.repository.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { queueAppointmentNotice } from './appointment-notice.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
+import { enqueueCustomerPush } from '../portal/push/customer-push.job.js';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import {
@@ -189,6 +190,7 @@ export async function emitCreated(tx: Tx, row: Row) {
         `${row.performerUserId}:${row.version}`,
       );
     await queueAppointmentNotice(tx, { appointmentId: row.id, kind: 'confirmed' });
+    await enqueueCustomerPush(tx, row.id, 'appointment_confirmed', String(row.version));
     await enqueueAppointmentReminder(tx, row.id, row.startsAt, row.version);
   }
 }
