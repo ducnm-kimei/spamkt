@@ -766,3 +766,21 @@ textarea.khach-field {
 .khach-clock {
   font-variant-numeric: tabular-nums;
 }
+
+.khach-push {
+  display: grid;
+  gap: 12px;
+}
+
+.khach-push-steps {
+  margin: 0;
+  padding-left: 22px;
+  display: grid;
+  gap: 6px;
+}
+
+.khach-push-note {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 0.875rem;
+}
