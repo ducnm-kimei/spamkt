@@ -15,6 +15,7 @@ const B = id('d002');
 const C = id('d003');
 const D = id('d004');
 const E = id('d005');
+export const PORTAL_ME_PACKAGE_ID = id('d101');
 
 const VAPID_PUBLIC_KEY = createECDH('prime256v1').generateKeys('base64url');
 
@@ -51,8 +52,112 @@ function item(itemId, status, serviceName, startsAt, prop) {
   };
 }
 
+/** @param {string} pid @param {string} title @param {string} displayStatus @param {number} used @param {number} total @param {string | null} expiresOn @param {string | null} nextSessionAt @param {unknown[]} items */
+function pack(pid, title, displayStatus, used, total, expiresOn, nextSessionAt, items) {
+  return {
+    id: pid,
+    title,
+    displayStatus,
+    branchName: 'Cơ sở mẫu 1',
+    expiresOn,
+    nextSessionAt,
+    totalSessions: total,
+    usedSessions: used,
+    remainingSessions: total - used,
+    items,
+  };
+}
+
+/** @param {string} iid @param {string} serviceName @param {number} used @param {number} total */
+function pkgItem(iid, serviceName, used, total) {
+  return { id: iid, serviceName, sessionsIncluded: total, used, remaining: total - used };
+}
+
+const packages = [
+  pack(
+    id('d101'),
+    'Trị nám Melasma 10 buổi',
+    'active',
+    6,
+    10,
+    '2027-03-31',
+    '2026-12-20T07:30:00Z',
+    [pkgItem(id('d111'), 'Chăm sóc da', 4, 6), pkgItem(id('d112'), 'Điều trị nám', 2, 4)],
+  ),
+  pack(id('d102'), 'Trẻ hóa HIFU 5 buổi', 'near_empty', 4, 5, null, null, [
+    pkgItem(id('d121'), 'HIFU', 4, 5),
+  ]),
+  pack(id('d103'), 'Gội đầu dưỡng sinh 3 buổi', 'completed', 3, 3, null, null, [
+    pkgItem(id('d131'), 'Gội đầu dưỡng sinh', 3, 3),
+  ]),
+  pack(id('d104'), 'Triệt lông 6 buổi', 'expired', 2, 6, '2026-11-30', null, [
+    pkgItem(id('d141'), 'Triệt lông', 2, 6),
+  ]),
+];
+
+/** Six done sessions (4 + 2), newest first, mixing automatic and manual deductions. */
+const packageSessions = [
+  ['d201', '2026-12-16T03:00:00Z', 'Chăm sóc da', 'auto'],
+  ['d202', '2026-12-09T03:00:00Z', 'Điều trị nám', 'manual'],
+  ['d203', '2026-12-02T03:00:00Z', 'Chăm sóc da', 'auto'],
+  ['d204', '2026-11-25T03:00:00Z', 'Chăm sóc da', 'auto'],
+  ['d205', '2026-11-18T03:00:00Z', 'Điều trị nám', 'auto'],
+  ['d206', '2026-11-11T03:00:00Z', 'Chăm sóc da', 'manual'],
+].map(([sid, at, serviceName, source]) => ({ id: id(String(sid)), at, serviceName, source }));
+
 /**
- * @param {'guest' | 'book' | 'taken' | 'empty' | 'account'} variant
+ * @param {string} variant
+ * @param {string} pathname
+ * @returns {{status: number, body: unknown} | null}
+ */
+function packagesFixture(variant, pathname) {
+  if (pathname === '/api/portal/me/packages') {
+    if (variant === 'treatmentsError') return { status: 500, body: { code: 'UI_SHOTS_ERROR' } };
+    if (variant === 'treatmentsEmpty') {
+      return {
+        status: 200,
+        body: {
+          summary: { activeCount: 0, usedSessions: 0, totalSessions: 0 },
+          items: [],
+          nextCursor: null,
+        },
+      };
+    }
+    return {
+      status: 200,
+      body: {
+        summary: { activeCount: 2, usedSessions: 10, totalSessions: 15 },
+        items: packages,
+        nextCursor: null,
+      },
+    };
+  }
+  const detail = new RegExp(`^/api/portal/me/packages/${PORTAL_ME_PACKAGE_ID}(/sessions)?$`).exec(
+    pathname,
+  );
+  if (detail === null || variant !== 'treatments') return null;
+  if (detail[1] !== undefined) {
+    return { status: 200, body: { items: packageSessions, nextCursor: null } };
+  }
+  return {
+    status: 200,
+    body: {
+      ...packages[0],
+      upcoming: [
+        {
+          id: id('d301'),
+          startsAt: '2026-12-20T07:30:00Z',
+          serviceName: 'Điều trị nám',
+          branchName: 'Cơ sở mẫu 1',
+        },
+      ],
+      reminderText: 'Vui lòng đến trước giờ hẹn 10 phút và không trang điểm.',
+    },
+  };
+}
+
+/**
+ * @param {'guest' | 'book' | 'taken' | 'empty' | 'account' | 'treatments' | 'treatmentsEmpty' | 'treatmentsError'} variant
  * @param {string} path
  * @param {string} method
  * @param {unknown} [body]
@@ -90,6 +195,10 @@ export function portalMeFixture(variant, path, method, body) {
         customer: { displayName: 'Khách mẫu' },
       },
     };
+  }
+  if (method === 'GET' && variant.startsWith('treatments')) {
+    const found = packagesFixture(variant, pathname);
+    if (found !== null) return found;
   }
   if (pathname === '/api/portal/me/holds' && method === 'POST') {
     const startsAt = /** @type {{startsAt?: string} | undefined} */ (body)?.startsAt;

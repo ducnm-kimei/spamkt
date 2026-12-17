@@ -6,13 +6,29 @@ import {
   portalHoldResponseSchema,
   decodeBase64Url,
   portalMeResponseSchema,
+  portalPackageDetailSchema,
+  portalPackageListSchema,
+  portalPackageSessionListSchema,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import { portalPublicFixture } from './ui-shots-portal-public-fixtures.mjs';
-import { PORTAL_ME_FIXTURE_PATTERNS, portalMeFixture } from './ui-shots-portal-me-fixtures.mjs';
+import {
+  PORTAL_ME_FIXTURE_PATTERNS,
+  PORTAL_ME_PACKAGE_ID,
+  portalMeFixture,
+} from './ui-shots-portal-me-fixtures.mjs';
 
 const me = '/api/portal/me';
-type Variant = 'guest' | 'book' | 'taken' | 'empty' | 'account';
+const id404 = '0199f000-0000-7000-8000-00000000ffff';
+type Variant =
+  | 'guest'
+  | 'book'
+  | 'taken'
+  | 'empty'
+  | 'account'
+  | 'treatments'
+  | 'treatmentsEmpty'
+  | 'treatmentsError';
 const call = (variant: Variant, path: string, method = 'GET', body?: unknown) =>
   portalMeFixture(variant, path, method, body);
 
@@ -83,5 +99,30 @@ describe('ui-shots portal me fixture', () => {
       expect(result.status).toBe(404);
       expect(result.body).toEqual({ code: 'UI_SHOTS_NOT_FOUND' });
     }
+  });
+
+  it('treatments match the shared package schemas', () => {
+    const list = portalPackageListSchema.parse(call('treatments', `${me}/packages?limit=20`).body);
+    expect(list.items.map((item) => item.displayStatus)).toEqual([
+      'active',
+      'near_empty',
+      'completed',
+      'expired',
+    ]);
+    const path = `${me}/packages/${PORTAL_ME_PACKAGE_ID}`;
+    const detail = portalPackageDetailSchema.parse(call('treatments', path).body);
+    expect(detail.upcoming).toHaveLength(1);
+    const sessions = portalPackageSessionListSchema.parse(
+      call('treatments', `${path}/sessions?limit=20`).body,
+    );
+    expect(sessions.items).toHaveLength(detail.items.reduce((sum, item) => sum + item.used, 0));
+    expect(new Set(sessions.items.map((row) => row.source))).toEqual(new Set(['auto', 'manual']));
+    expect(call('treatments', `${me}/packages/${id404}`).status).toBe(404);
+  });
+
+  it('treatmentsEmpty is an empty list and treatmentsError is a 500', () => {
+    const empty = portalPackageListSchema.parse(call('treatmentsEmpty', `${me}/packages`).body);
+    expect(empty.items).toEqual([]);
+    expect(call('treatmentsError', `${me}/packages`).status).toBe(500);
   });
 });

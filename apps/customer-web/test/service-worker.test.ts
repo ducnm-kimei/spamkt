@@ -65,6 +65,7 @@ function dispatch(req: Request) {
 }
 it.each([
   ['/khach/lich-hen', 'navigate', 'GET', true, 'navigate'],
+  ['/khach/lieu-trinh/0199f000-0000-7000-8000-00000000d101', 'navigate', 'GET', true, 'navigate'],
   ['/khach/_next/static/a.js', 'no-cors', 'GET', true, 'static'],
   ['/khach/_next/static/a.js', 'no-cors', 'GET', false, undefined],
   ['/khach/x', 'navigate', 'POST', true, undefined],

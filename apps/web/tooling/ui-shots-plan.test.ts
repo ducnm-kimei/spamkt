@@ -16,6 +16,7 @@ import {
 } from './ui-shots-appointments-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
+import { PORTAL_ME_PACKAGE_ID } from './ui-shots-portal-me-fixtures.mjs';
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
 const credentials = { UI_SHOTS_EMAIL: 'owner@example.test', UI_SHOTS_PASSWORD: 'fake-secret-42' };
@@ -114,6 +115,25 @@ describe('ui-shots planner', () => {
     ['khach-dang-ky', '/khach/dang-nhap', 'không có trong demo'],
     ['khach-dieu-khoan', '/khach/dieu-khoan', 'không có trong demo'],
   ] as const;
+
+  it.each([
+    ['khach-lieu-trinh-danh-sach', '/khach/lieu-trinh', 'portalMeTreatments'],
+    ['khach-lieu-trinh-trong', '/khach/lieu-trinh', 'portalMeTreatmentsEmpty'],
+    ['khach-lieu-trinh-loi', '/khach/lieu-trinh', 'portalMeTreatmentsError'],
+    [
+      'khach-lieu-trinh-chi-tiet',
+      `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`,
+      'portalMeTreatments',
+    ],
+  ] as const)('registers the treatments screenshot route %s', (id, productPath, fixture) => {
+    expect(routes.find((item) => item.id === id)).toMatchObject({
+      productPath,
+      demoHash: null,
+      auth: 'none',
+      fixture,
+      steps: [],
+    });
+  });
 
   it.each(customerAppRoutes)(
     'registers the public customer app route %s',

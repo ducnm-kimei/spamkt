@@ -313,6 +313,22 @@
     "item": "{name} {used}/{total}",
     "expires": "Hạn {date}",
     "next": "Buổi tới {date}",
-    "more": "Xem thêm"
+    "more": "Xem thêm",
+    "back": "Quay lại danh sách liệu trình",
+    "loadingDetail": "Đang tải chi tiết liệu trình",
+    "notFound": "Không tìm thấy liệu trình này",
+    "notFoundBack": "Về danh sách liệu trình",
+    "timeline": "Dòng thời gian",
+    "timelineEmpty": "Chưa có buổi nào được ghi nhận.",
+    "timelineError": "Không tải được dòng thời gian.",
+    "sourceAuto": "tự động",
+    "sourceManual": "trừ tay",
+    "moreSessions": "Xem thêm buổi đã làm",
+    "upcoming": "Buổi sắp tới",
+    "upcomingAt": "{date} {time} · {branch}",
+    "upcomingEmpty": "Chưa có lịch hẹn cho buổi tiếp theo.",
+    "remaining": "Chưa làm",
+    "remainingOne": "Buổi {n} · {name}",
+    "remainingRange": "Buổi {from}–{to} · {name}"
   }
 }
