@@ -9,6 +9,30 @@ trap 'rm -rf "$T"' EXIT
 fail=0
 check() { if "$1"; then printf 'ok      %s\n' "$1"; else printf 'FAIL    %s\n' "$1"; fail=1; fi; }
 
+# GNU `timeout` is absent on macOS unless coreutils is installed. Used as: timeout [--foreground] [-k GRACE] SECS CMD...
+# Fallback: gtimeout, else a small perl wrapper with the same exit codes (124 on expiry, TERM then KILL after GRACE).
+if ! command -v timeout >/dev/null 2>&1; then
+  if command -v gtimeout >/dev/null 2>&1; then
+    timeout() { gtimeout "$@"; }
+  else
+    timeout() {
+      local grace=0
+      while [ $# -gt 0 ]; do
+        case "$1" in --foreground) shift ;; -k) grace=$2; shift 2 ;; *) break ;; esac
+      done
+      local secs=$1; shift
+      perl -e 'my ($secs, $grace, @cmd) = @ARGV; my $pid = fork(); die "fork: $!" unless defined $pid;
+        if (!$pid) { exec @cmd or exit 127 }
+        my $expired = 0;
+        $SIG{ALRM} = sub { $expired = 1; kill "TERM", $pid; $SIG{ALRM} = sub { kill "KILL", $pid }; alarm $grace if $grace > 0 };
+        alarm $secs;
+        my $got; do { $got = waitpid($pid, 0) } while ($got < 0 && $!{EINTR});
+        exit 124 if $expired;
+        exit(($? & 127) ? 128 + ($? & 127) : $? >> 8)' "$secs" "$grace" "$@"
+    }
+  fi
+fi
+
 MARK="$T/mark"; export MARK
 WFC_CLAUDE_BIN="$T/fake-claude"; WFC_OPENCODE_SH="$T/fake-opencode.sh"; WFC_OC_AUTH="$T/none.json"
 # The assertions below are written against the repo scripts/wfcoc/policy.json; an ambient override (the runner exports
