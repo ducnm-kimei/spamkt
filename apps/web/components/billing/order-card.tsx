@@ -1,0 +1,127 @@
+'use client';
+// S20-01b: one order with its linked payment history, and the payment list it shares with the
+// general payments. Read only. Until every payment page is read no sum is shown, never a 0.
+import { useTranslations } from 'use-intl';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+import { formatVnd } from '@/lib/booking/services';
+import {
+  billingDate,
+  orderMoney,
+  orderNo,
+  type CustomerOrder,
+  type CustomerPayment,
+} from '@/lib/billing/model';
+
+export function PaymentList({ payments }: Readonly<{ payments: readonly CustomerPayment[] }>) {
+  const t = useTranslations('customers.billing.payments');
+  return (
+    <ul className="flex flex-col gap-2 text-sm">
+      {payments.map((payment) => {
+        const reversal = payment.kind === 'reversal';
+        return (
+          <li key={payment.id} className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>{billingDate(payment.createdAt)}</span>
+              {reversal ? <Badge tone="warning">{t('reversal')}</Badge> : null}
+              <span>{t(`method.${payment.method}`)}</span>
+              <span className="font-semibold">
+                {reversal ? '−' : ''}
+                {formatVnd(payment.amountVnd)}
+              </span>
+              {payment.actorName ? (
+                <span className="text-ink-muted">{payment.actorName}</span>
+              ) : null}
+              <span className="text-ink-muted">{payment.branchName}</span>
+              {payment.reversed ? <Badge>{t('reversed')}</Badge> : null}
+            </div>
+            {reversal && payment.reason ? (
+              <p className="break-words text-ink-muted">
+                {t('reason', { reason: payment.reason })}
+              </p>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function OrderCard({
+  order,
+  linked,
+  complete,
+}: Readonly<{ order: CustomerOrder; linked: readonly CustomerPayment[]; complete: boolean }>) {
+  const t = useTranslations('customers.billing.order');
+  const active = order.status === 'active';
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle className="text-base break-words">
+          {t('title', {
+            no: orderNo(order.id),
+            date: billingDate(order.createdAt),
+            branch: order.branchName,
+          })}
+        </CardTitle>
+        <Badge tone={active ? 'success' : 'neutral'}>{t(`status.${order.status}`)}</Badge>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <ul className="flex flex-col gap-1">
+          {order.items.map((item) => (
+            <li key={item.id} className="flex items-start justify-between gap-3">
+              <span className="flex min-w-0 flex-wrap items-center gap-2 break-words">
+                {item.serviceName ?? t('service')}
+                {item.kind === 'package' ? <Badge tone="brand">{t('package')}</Badge> : null}
+              </span>
+              <span className="shrink-0">{formatVnd(item.unitPriceVnd)}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="text-right font-semibold">
+          {t('total', { amount: formatVnd(order.totalVnd) })}
+        </p>
+        {!active && order.cancelReason ? (
+          <p className="text-sm break-words text-ink-muted">
+            {t('cancelReason', { reason: order.cancelReason })}
+          </p>
+        ) : null}
+        {complete ? (
+          <OrderMoney order={order} linked={linked} />
+        ) : (
+          <div role="status">
+            <span className="sr-only">{t('paymentsLoading')}</span>
+            <Skeleton className="h-10" />
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function OrderMoney({
+  order,
+  linked,
+}: Readonly<{ order: CustomerOrder; linked: readonly CustomerPayment[] }>) {
+  const t = useTranslations('customers.billing.order');
+  const { collectedVnd, remainingVnd } = orderMoney(order, linked);
+  return (
+    <div className="flex flex-col gap-2 border-t border-line pt-3">
+      {linked.length > 0 ? <PaymentList payments={linked} /> : null}
+      <p className="flex flex-wrap justify-between gap-2 font-semibold">
+        <span>{t('collected', { amount: formatVnd(collectedVnd) })}</span>
+        {order.status === 'active' ? (
+          <span>
+            {remainingVnd > 0
+              ? t('remaining', { amount: formatVnd(remainingVnd) })
+              : remainingVnd === 0
+                ? t('paidInFull')
+                : t('overpaid', { amount: formatVnd(-remainingVnd) })}
+          </span>
+        ) : null}
+      </p>
+      <p className="text-xs text-ink-muted">{t('linkedHint')}</p>
+    </div>
+  );
+}

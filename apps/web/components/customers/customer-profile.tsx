@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ForbiddenPage } from '@/components/app/status-page';
+import { BillingTab } from '@/components/billing/billing-tab';
 import { ClinicalTab } from '@/components/customers/clinical-tab';
 import { ConsentTab } from '@/components/customers/consent-tab';
 import { ConversationsTab } from '@/components/customers/conversations-tab';
@@ -25,15 +26,15 @@ import { ApiError } from '@/lib/api/client';
 import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerSummary } from '@/lib/inbox/customer';
 
-const TABS = ['overview', 'history', 'conversations', 'clinical', 'consent'] as const;
+const TABS = ['overview', 'history', 'conversations', 'billing', 'clinical', 'consent'] as const;
 type TabKey = (typeof TABS)[number];
 
-export function CustomerProfile({ id }: Readonly<{ id: string }>) {
+export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initialTab?: string }>) {
   const t = useTranslations('customers');
   const router = useRouter();
   const panelId = useId();
   const me = useMe();
-  const [tab, setTab] = useState<TabKey>('overview');
+  const [tab, setTab] = useState<TabKey>(TABS.find((k) => k === initialTab) ?? 'overview');
   const canView = me.data !== undefined && can(me.data, 'customer.view');
   const summary = useCustomerSummary(id, canView);
   const keptId = summary.data?.id;
@@ -111,6 +112,8 @@ export function CustomerProfile({ id }: Readonly<{ id: string }>) {
           <TimelineTab customerId={profile.id} />
         ) : tab === 'conversations' ? (
           <ConversationsTab conversations={profile.conversations} />
+        ) : tab === 'billing' ? (
+          <BillingTab customerId={profile.id} />
         ) : tab === 'consent' ? (
           <ConsentTab customerId={profile.id} />
         ) : tab === 'clinical' ? (

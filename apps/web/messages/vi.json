@@ -4578,8 +4578,43 @@
       "overview": "Tổng quan",
       "history": "Lịch sử",
       "conversations": "Hội thoại",
+      "billing": "Đơn & thu",
       "clinical": "Hồ sơ da & sức khỏe",
       "consent": "Đồng ý"
+    },
+    "billing": {
+      "loading": "Đang tải đơn và khoản thu",
+      "loadError": "Không tải được đơn và khoản thu.",
+      "retry": "Thử lại",
+      "loadMore": "Xem thêm đơn",
+      "emptyTitle": "Chưa có đơn nào",
+      "empty": "Đơn bán dịch vụ và gói liệu trình của khách sẽ hiện ở đây.",
+      "debt": {
+        "current": "Công nợ hiện tại: {amount}",
+        "credit": "Khách dư {amount}",
+        "unpaid": "({count} đơn chưa thu hết)"
+      },
+      "order": {
+        "title": "Đơn {no} · {date} · {branch}",
+        "status": { "active": "Hiệu lực", "cancelled": "Đã hủy" },
+        "service": "Dịch vụ",
+        "package": "Gói liệu trình",
+        "total": "Tổng: {amount}",
+        "cancelReason": "Lý do hủy: {reason}",
+        "collected": "Đã thu {amount}",
+        "remaining": "Còn nợ {amount}",
+        "paidInFull": "Đã thu đủ",
+        "overpaid": "Thu thừa {amount}",
+        "linkedHint": "Chỉ tính khoản thu gắn đơn này",
+        "paymentsLoading": "Đang tải khoản thu"
+      },
+      "payments": {
+        "general": "Thu trả chung",
+        "reversal": "Đảo thu",
+        "reversed": "Đã đảo",
+        "reason": "Lý do: {reason}",
+        "method": { "cash": "Tiền mặt", "transfer": "Chuyển khoản", "card": "Thẻ" }
+      }
     },
     "gender": {
       "male": "Nam",
