@@ -87,6 +87,19 @@ export const JOB_CATALOGUE = {
     queue: 'reminder',
     data: { 1: z.strictObject({ appointmentId: uuid, startsAt: z.iso.datetime() }) },
   },
+  // S12-02a: ids and enums only (invariant 7): no phone, uid or text. Looks the customer's phone up
+  // on the branch default account when there is no Zalo thread for a notice/reminder.
+  'appointment.notice_lookup': {
+    queue: 'reminder',
+    data: {
+      1: z.strictObject({
+        appointmentId: uuid,
+        kind: z.enum(['received', 'confirmed', 'rejected', 'reminder_24h', 'reminder_2h']),
+        reminderId: uuid.nullable(),
+        reasonCode: z.enum(['customer_request', 'unavailable', 'other']).nullable(),
+      }),
+    },
+  },
   // S3-16b (US-INB-14; brainstorm §3.3; invariants 1, 7): conversation id only. Its worker comes
   // in S3-16c; until then the job waits in the `reminder` queue.
   'sla.check': { queue: 'reminder', data: { 1: jobData({ conversationId: uuid }) } },

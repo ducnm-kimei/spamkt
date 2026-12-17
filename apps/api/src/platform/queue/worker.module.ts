@@ -60,6 +60,8 @@ import { createAppointmentNotifyHandlers } from '../../modules/booking/appointme
 import { createCampaignNotifyHandlers } from '../../modules/campaign/campaign-notify.js';
 import { createShiftNotifyHandlers } from '../../modules/shift/shift-notify.js';
 import { PENDING_OVERDUE_HANDLERS } from '../../modules/booking/appointment-overdue.job.js';
+import { createNoticeLookupHandlers } from '../../modules/booking/appointment-notice-lookup.job.js';
+import { requestPhoneLookup } from '../../modules/channel/phone-lookup.client.js';
 import { APPOINTMENT_REMINDER_HANDLERS } from '../../modules/booking/appointment-reminder.job.js';
 import { CAMPAIGN_DISPATCH_HANDLERS } from '../../modules/campaign/campaign-dispatch.job.js';
 import { CAMPAIGN_TICK_HANDLERS } from '../../modules/campaign/campaign-tick.job.js';
@@ -176,6 +178,20 @@ export function mergeMaintenanceHandlers(
   return merged;
 }
 
+/** Adds handlers to the registration of `queue` (any queue); no registration = unchanged. */
+export function mergeQueueHandlers(
+  registrations: readonly WorkerRegistration[],
+  queue: QueueName,
+  handlers: JobHandlers,
+): WorkerRegistration[] {
+  const merged = [...registrations];
+  const index = merged.findIndex((registration) => registration.queue === queue);
+  if (index < 0) return merged;
+  const current = merged[index]!;
+  merged[index] = { ...current, handlers: { ...current.handlers, ...handlers } };
+  return merged;
+}
+
 /** The pub/sub subscriptions of the production worker (S1-16m). S6-10c stops campaigns on tenant
  * suspension or channel down; S7-08b/c enroll running campaigns from appointment/customer events;
  * S7-10a attributes message.received replies after ingest commits.
@@ -249,6 +265,7 @@ export class WorkerRuntime implements OnModuleDestroy {
   private deadLetters: DeadLetterWatch | undefined;
   private redis: Redis | undefined;
   private pushRedis: Redis | undefined;
+  private lookupRedis: Redis | undefined;
   private pushPermissionRedis: Redis | undefined;
   private exportLockRedis: Redis | undefined;
   private exportStorage: ExportStorage | undefined;
@@ -414,7 +431,14 @@ export class WorkerRuntime implements OnModuleDestroy {
       ...createFilePurgeHandlers(importStorage, exportPurgeRunner),
       ...CUSTOMER_IMPORT_HANDLERS(importStorage, this.crypto),
     };
-    const registrations = mergeMaintenanceHandlers(options.registrations, customerHandlers);
+    const lookupRedis = new Redis({ ...redisOptions(config.redis), maxRetriesPerRequest: 1 });
+    this.lookupRedis = lookupRedis;
+    lookupRedis.on('error', (error: unknown) => logger.warn('redis.error', { err: error }));
+    const registrations = mergeQueueHandlers(
+      mergeMaintenanceHandlers(options.registrations, customerHandlers),
+      'reminder',
+      createNoticeLookupHandlers((i) => requestPhoneLookup(lookupRedis, i).then((r) => r.result)),
+    );
     if (config.storage === undefined) {
       logger.warn('worker.customer_export_disabled', { code: 'STORAGE_MISSING' });
     }
@@ -541,6 +565,8 @@ export class WorkerRuntime implements OnModuleDestroy {
     this.exportStorage?.onModuleDestroy();
     this.exportStorage = undefined;
     this.pushRedis?.disconnect();
+    this.lookupRedis?.disconnect();
+    this.lookupRedis = undefined;
     this.pushPermissionRedis?.disconnect();
     this.pushRedis = this.pushPermissionRedis = undefined;
     this.importStorage?.onModuleDestroy(); // after the workers: no purge is in flight
