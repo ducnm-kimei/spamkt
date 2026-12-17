@@ -33,7 +33,10 @@ export function orderMoney(order: CustomerOrder, linked: readonly CustomerPaymen
   return { collectedVnd, remainingVnd: order.totalVnd - collectedVnd };
 }
 
-/** Null when it cannot be told: something not loaded, or general money not tied to any order. */
+/**
+ * Null when it cannot be told: something not loaded, or money the server's debt nets across
+ * orders (general payments, money left on a cancelled order, an overpaid active order).
+ */
 export function unpaidOrderCount(
   orders: readonly CustomerOrder[],
   payments: readonly CustomerPayment[],
@@ -42,10 +45,15 @@ export function unpaidOrderCount(
   if (!loaded.orders || !loaded.payments) return null;
   const { byOrder, general } = splitPayments(payments);
   if (netCollectedVnd(general) !== 0) return null;
-  return orders.filter(
-    (order) =>
-      order.status === 'active' && orderMoney(order, byOrder.get(order.id) ?? []).remainingVnd > 0,
-  ).length;
+  let unpaid = 0;
+  for (const order of orders) {
+    const { collectedVnd, remainingVnd } = orderMoney(order, byOrder.get(order.id) ?? []);
+    if (order.status === 'cancelled') {
+      if (collectedVnd !== 0) return null;
+    } else if (remainingVnd < 0) return null;
+    else if (remainingVnd > 0) unpaid += 1;
+  }
+  return unpaid;
 }
 
 export const canReverse = (payment: CustomerPayment) =>

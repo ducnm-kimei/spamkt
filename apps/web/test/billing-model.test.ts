@@ -71,4 +71,16 @@ describe('billing model', () => {
     expect(unpaidOrderCount([order], [], { ...loaded, payments: false })).toBeNull();
     expect(unpaidOrderCount([order], [payment({ orderId: null })], loaded)).toBeNull();
   });
+
+  it('does not count when a cancelled order still holds money', () => {
+    const cancelled: CustomerOrder = { ...order, id: 'o2', status: 'cancelled' };
+    const paid = payment({ orderId: 'o2', amountVnd: 300_000 });
+    expect(unpaidOrderCount([cancelled, order], [paid], loaded)).toBeNull();
+  });
+
+  it('does not count when an active order is overpaid', () => {
+    const other: CustomerOrder = { ...order, id: 'o2' };
+    const over = payment({ amountVnd: 400_000 });
+    expect(unpaidOrderCount([order, other], [over], loaded)).toBeNull();
+  });
 });
