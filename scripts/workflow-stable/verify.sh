@@ -18,7 +18,8 @@
 # `scripts/smoke-zalo.sh --seams`): seams each side otherwise tests only with fakes. Full logs stay in <W>; only a short
 # excerpt is printed and kept in <W>/verify-<code>.txt, ready to hand to Codex. A catalog gate failure in
 # make migrate rebuilds this project's database once before it counts as red.
-# Last line: VERIFY: pass | VERIFY: fail <stage>. Exit: 0 pass, 1 red, 2 the stack did not start.
+# Last line: VERIFY: pass | VERIFY: fail <stage>. Exit: 0 pass, 1 red, 2 the stack did not start or the network flaked
+# (the light-mode steps retry a network flake twice first; phase.sh does not hand exit 2 to the implementer).
 set -uo pipefail
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
@@ -40,6 +41,7 @@ red() { # $1 stage, $2 log, $3 exit code
   } > "$OUT"
   [ "$(wc -l < "$OUT")" -gt 1 ] || { strip < "$2" | tail -40 | cut -c1-300 >> "$OUT"; }
   head -30 "$OUT"
+  if cook2_net_flake "$2"; then echo "VERIFY: fail $1 (network, not the code)"; exit 2; fi
   echo "VERIFY: fail $1"
   exit "$3"
 }
@@ -60,7 +62,7 @@ if [ "${COOK2_VERIFY_LIGHT:-0}" = 1 ]; then
   base=$(git merge-base "origin/$COOK2_BASE" HEAD 2>/dev/null) || base=""
   changed=$( { [ -n "$base" ] && git diff --name-only "$base"; git ls-files --others --exclude-standard; } )
   if [ -z "$base" ] || printf '%s\n' "$changed" | grep -E '^apps/api/(db/|src/db/)' > /dev/null; then
-    if ! make migrate >> "$GEN" 2>&1; then
+    if ! cook2_net_retry "$GEN" append make migrate; then
       grep -q 'catalog-gate:' "$GEN" || red migrate "$GEN" 1
       echo "catalog gate red: rebuilding database of $COMPOSE_PROJECT_NAME once"
       docker compose down -v --remove-orphans >> "$GEN" 2>&1
@@ -68,10 +70,10 @@ if [ "${COOK2_VERIFY_LIGHT:-0}" = 1 ]; then
     fi
     echo "migrate: ok"
   fi
-  make gen >> "$GEN" 2>&1 || red gen "$GEN" 1
+  cook2_net_retry "$GEN" append make gen || red gen "$GEN" 1
   # Prettier needs no service: the tools container without Postgres/Redis/MinIO (TOOLS_NODEPS), so nothing else starts.
-  make fmt TOOLS='$(TOOLS_NODEPS)' > "$W/fmt-$CODE.log" 2>&1 || red fmt "$W/fmt-$CODE.log" 1
-  make -o hooks-test lint TOOLS='$(TOOLS_NODEPS)' > "$W/lint-$CODE.log" 2>&1 || red lint "$W/lint-$CODE.log" 1
+  cook2_net_retry "$W/fmt-$CODE.log" trunc make fmt TOOLS='$(TOOLS_NODEPS)' || red fmt "$W/fmt-$CODE.log" 1
+  cook2_net_retry "$W/lint-$CODE.log" trunc make -o hooks-test lint TOOLS='$(TOOLS_NODEPS)' || red lint "$W/lint-$CODE.log" 1
   echo "lint: ok"
   rm -f "$OUT"
   echo "VERIFY: pass (light: gen, fmt, lint$( [ -n "$base" ] && printf '%s\n' "$changed" | grep -qE '^apps/api/(db/|src/db/)' && echo ', migrate'))"

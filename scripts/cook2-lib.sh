@@ -27,6 +27,14 @@ wfcoc_jev_wt() { # $1 target -> dedicated candidate-trial worktree
   local m; m=$(cook_main) || return 1
   printf '%s/%s-wfcoc-jev-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
 }
+wfcoc_carry_jev_config() { # $1 main checkout, $2 control worktree, $3 target -> 0 when a config was copied
+  # `make wfcoc-jev T=<t>` writes the target's Jev config in the checkout where make runs, but the runner works in its own
+  # control worktree (../<checkout>-cook2-<t>) and reads the config there: without this copy Jev stayed off (17/12/2026,
+  # S22-01). Only when the worktree has none, so a config made there by hand wins.
+  local src="$1/.cook2/$3/jev/config.json" dst="$2/.cook2/$3/jev/config.json"
+  [ "$1" != "$2" ] && [ -f "$src" ] && [ ! -e "$dst" ] || return 1
+  mkdir -p "$(dirname "$dst")" && cp "$src" "$dst"
+}
 cook2_trial_marker() { # $1 worktree, $2 target -> trial ownership, even without a valid grant
   [ -f "$1/.cook2/$2/trial/config.json" ] || grep -qs '"mode": *"trial"' "$1/.cook2/$2/jev/publication-registration.json"
 }
