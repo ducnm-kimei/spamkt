@@ -557,7 +557,7 @@ for (const [step, code] of [['s4-exact', 81], ['s4-overlap', 82], ['s4-confirm',
 
 test('the S6 campaign spec precedes S7 in the browser command', () => {
   const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
-  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.match(browser, /s5-leave-flow\.spec\.mjs\s+s6-campaign-flow\.spec\.mjs\s+\\?\s*s7-campaign-flow\.spec\.mjs\s+s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+\\?\s*s12-customer-booking\.spec\.mjs\s+>"\$E2E_OUT"/);
 });
 
 const campaignSpec = () => readFileSync(new URL('./s6-campaign-flow.spec.mjs', import.meta.url), 'utf8');
@@ -967,7 +967,7 @@ test('S8 shell setup follows S7 and forwards its handoff to the appended browser
   const browser = source.slice(browserAt, source.indexOf('case "$step" in'));
   assert.ok(browser.includes('-e E2E_S8_HANDOFF="$S8_HANDOFF"'));
   assert.match(browser, /zalo-connect-reply\.spec\.mjs s3-inbox-flow\.spec\.mjs s4-booking-flow\.spec\.mjs/);
-  assert.match(browser, /s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.match(browser, /s7-customer-flow\.spec\.mjs\s+\\?\s*s8-inventory-flow\.spec\.mjs\s+\\?\s*s12-customer-booking\.spec\.mjs\s+>"\$E2E_OUT"/);
 });
 
 test('failed S8 setup cleans S3 before mapped exit 90', () => {
@@ -1262,4 +1262,81 @@ test('S12 run() sets up after the connection and keeps the account', async () =>
   });
   assert.equal(await run(), false);
   assert.deepEqual(calls, ['tenant', 'login', 'connect', 'qr', 'connected', 's12']);
+});
+
+// S12-06b: the customer-app browser spec (static checks only; the browser runs at the sprint gate).
+const s12Spec = () => {
+  const file = new URL('./s12-customer-booking.spec.mjs', import.meta.url);
+  assert.ok(existsSync(file), 'S12 customer booking spec is missing');
+  return readFileSync(file, 'utf8');
+};
+const S12_STEP_NAMES = ['s12-login', 's12-push-optin', 's12-book', 's12-pending', 's12-approve',
+  's12-status', 's12-notice', 's12-push', 's12-deeplink'];
+
+test('S12 spec static: imports, forbidden constructs and console literals', () => {
+  const spec = s12Spec();
+  for (const match of spec.matchAll(/^import [^;]*? from '([^']+)';/gm))
+    assert.ok(match[1].startsWith('node:') || match[1] === '@playwright/test', match[1]);
+  for (const bad of ['.skip(', '.only(', 'test.fixme', 'waitForTimeout']) assert.ok(!spec.includes(bad), bad);
+  for (const match of spec.matchAll(/console\.log\((['`])([^'`]*)\1/g))
+    assert.match(match[2], /^e2e-zalo: ((detail|FAILED at|ok) |S12 cleanup failed \()/, match[2]);
+});
+
+test('S12 step map: nine steps in order map to 111-119 and unknown to 1', () => {
+  const names = [...s12Spec().matchAll(/await step\('(s12-[a-z-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(names, S12_STEP_NAMES);
+  const mapping = source.slice(source.indexOf('case "$step" in'));
+  for (const [index, name] of [...S12_STEP_NAMES, 's12-bogus'].entries()) {
+    const result = spawnSync('sh', ['-c', `fail() { exit "$1"; }\n${mapping}`], {
+      env: { ...process.env, step: name }, encoding: 'utf8',
+    });
+    assert.equal(result.status, name === 's12-bogus' ? 1 : 111 + index, name);
+  }
+});
+
+test('S12 browser command appends the spec after S8 and before the output redirect', () => {
+  const browser = source.slice(source.indexOf('log "e2e: the browser'), source.indexOf('case "$step" in'));
+  assert.match(browser, /s8-inventory-flow\.spec\.mjs\s+\\?\s*s12-customer-booking\.spec\.mjs\s+>"\$E2E_OUT"/);
+  assert.ok(browser.includes('-e E2E_S12_HANDOFF="$S12_HANDOFF"'));
+});
+
+function readS12Handoff(data, { removed = [] } = {}) {
+  const spec = s12Spec();
+  const code = spec.slice(spec.indexOf('const isPerson ='), spec.indexOf('function recordFile()'));
+  return vm.runInNewContext(`${code}\ntakeHandoff();`, {
+    UUID: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    HANDOFF_DIR: '/zalodata/scripted-zca/e2e/', ROOT_DOMAIN: 'spa.localhost', resolve: (file) => file,
+    process: { env: { E2E_S12_HANDOFF: '/zalodata/scripted-zca/e2e/test-s12.json' } },
+    readFileSync: () => JSON.stringify(data), rmSync: (file) => removed.push(file),
+  });
+}
+const s12Handoff = () => ({ ...handoff(), serviceId: id(8), branch1: { id: id(9), name: 'Branch 1' },
+  branch2: { id: id(10), name: 'Branch 2' }, ktv2: person(11),
+  customers: { a: { phone: '0900000001', uid: 'uid-a' }, b: { phone: '0900000002', uid: 'uid-b' } },
+  other: { tenantId: id(12), host: 'other.spa.localhost', owner: { login: 'o@example.invalid', password: 'test-only-password' } } });
+
+test('S12 handoff: a valid file reads, every invalid one throws and the file is always removed', () => {
+  const removed = [];
+  assert.equal(readS12Handoff(s12Handoff(), { removed }).customers.a.uid, 'uid-a');
+  assert.equal(removed.length, 1);
+  const bad = [];
+  const same = s12Handoff(); same.customers.b.phone = same.customers.a.phone; bad.push(same);
+  const sameUid = s12Handoff(); sameUid.customers.b.uid = 'uid-a'; bad.push(sameUid);
+  const host = s12Handoff(); host.other.host = host.host; bad.push(host);
+  const noBranch = s12Handoff(); delete noBranch.branch2; bad.push(noBranch);
+  const root = s12Handoff(); root.host = 'e2e.example.com'; bad.push(root);
+  const hash = s12Handoff(); hash.endpointHash = 'xyz'; bad.push(hash);
+  for (const data of bad) {
+    const gone = [];
+    assert.throws(() => readS12Handoff(data, { removed: gone }), /S12 handoff file is missing or invalid/);
+    assert.equal(gone.length, 1, 'rmSync must run on invalid data too');
+  }
+});
+
+test('S12 spec asserts the boundaries: one booking POST, idempotent replay, isolation and no extra send', () => {
+  const spec = s12Spec();
+  for (const part of ["expect(apptPosts).toHaveLength(1)", "expect(replay.body?.id).toBe(appointmentId)",
+    "'idempotency-key'", "expect([401, 404]).toContain(crossRes.status)", "'cancel-404'", "'b-detail-404'",
+    "'no-extra-send'", 'Chưa báo khách', 'allow', 'portal-codes.jsonl', 'lookups.json'])
+    assert.ok(spec.includes(part), part);
 });
