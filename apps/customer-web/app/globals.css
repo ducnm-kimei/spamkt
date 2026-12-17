@@ -683,3 +683,61 @@ body {
   cursor: default;
   text-decoration: none;
 }
+
+/* Booking slot picker and appointment status tones. */
+.khach-slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+
+.khach-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.khach-slot input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.khach-slot:has(input:checked) {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+  color: var(--color-brand-deep);
+  font-weight: 600;
+}
+
+.khach-slot:has(input:focus-visible) {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.khach-tone-soon {
+  background: var(--color-brand-soft);
+  color: var(--color-brand-deep);
+}
+
+.khach-tone-ok {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.khach-tone-done {
+  background: var(--color-line);
+  color: var(--color-ink-muted);
+}
+
+.khach-tone-warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
