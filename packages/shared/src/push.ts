@@ -39,6 +39,12 @@ export const pushDeviceListSchema = z.strictObject({
   items: z.array(pushDeviceSchema).max(PUSH_DEVICE_MAX),
   vapidPublicKey: z.string().length(87).nullable(),
 });
+// S12-03b: the customer portal's push state: the VAPID public key and whether THIS session has a device.
+export const customerPushStatusSchema = z.strictObject({
+  vapidPublicKey: z.string().length(87).nullable(),
+  subscribed: z.boolean(),
+});
+export type CustomerPushStatus = z.infer<typeof customerPushStatusSchema>;
 export type PushDevice = z.infer<typeof pushDeviceSchema>;
 export type PushDeviceList = z.infer<typeof pushDeviceListSchema>;
 export type PushSubscribeRequest = z.infer<typeof pushSubscribeRequestSchema>;

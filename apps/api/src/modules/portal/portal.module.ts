@@ -20,6 +20,8 @@ import { PortalAssetsController } from './portal-assets.controller.js';
 import { PortalAssetsService } from './portal-assets.service.js';
 import { CustomerAuthController } from './auth/customer-auth.controller.js';
 import { CustomerAuthService, PORTAL_PROOF_KEY } from './auth/customer-auth.service.js';
+import { PortalPushController } from './push/portal-push.controller.js';
+import { CustomerPushService } from './push/customer-push.service.js';
 import { CustomerPortalStaffController } from './staff/customer-portal-staff.controller.js';
 import { CustomerPortalStaffService } from './staff/customer-portal-staff.service.js';
 import { PORTAL_AUTH_START_DISPATCHER } from './auth/auth-start-dispatcher.js';
@@ -42,6 +44,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     CustomerAuthController,
     CustomerPortalStaffController,
     PortalBookingController,
+    PortalPushController,
   ],
   providers: [
     PortalSettingsService,
@@ -52,6 +55,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     CustomerAuthService,
     CustomerPortalStaffService,
     PortalBookingService,
+    CustomerPushService,
     CustomerSessionGuard,
     {
       provide: PORTAL_AUTH_START_DISPATCHER,

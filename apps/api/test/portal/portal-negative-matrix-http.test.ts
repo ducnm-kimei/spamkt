@@ -3,6 +3,7 @@
 // that no other suite pins: a code on the wrong phone, a ticket on the wrong route or tenant, a
 // password on the wrong account, a session on the wrong tenant or state. Synthetic phones, codes,
 // tickets and passwords only; assertion messages carry labels, never a secret.
+import { randomBytes } from 'node:crypto';
 import {
   maskPhone,
   normalizePhone,
@@ -21,6 +22,7 @@ import type { Reply } from '../support/http.js';
 import { seedAccount, seedExpiredSession, seedSession } from './portal-account.fixture.js';
 import {
   bodyOf,
+  call,
   freshPhone,
   issueCodeRow,
   login,
@@ -601,6 +603,85 @@ describe('G5 session state × /logout', () => {
       expect(await auditCount(f.tb, 'portal.logout'), state).toBe(auditBeforeB);
       refusals.push(reply);
       expect(new Set(refusals.map(bodyOf)).size, state).toBe(1);
+    },
+  );
+});
+
+const pushCount = (tenantId: string) =>
+  rowsOf<{ n: number }>(
+    tenantId,
+    sql`SELECT count(*)::int AS n FROM customer_push_subscriptions`,
+  ).then((rows) => rows[0]!.n);
+
+describe('G7 session state × push routes (S12-03b)', () => {
+  const PUSH = '/portal/me/push-subscriptions';
+  const routes = [
+    ['POST', 'portalPushSubscribe', { body: {} }],
+    ['DELETE', 'portalPushUnsubscribe', {}],
+    ['GET', 'portalPushStatus', {}],
+  ] as const;
+  const refusals: Reply[] = [];
+  it.each(SESSION_STATES)(
+    '%s is refused on every push route without a push row change',
+    async (state) => {
+      const account = await seedAccount(crypto, f.ta, { phone: freshPhone(), password: OLD });
+      let cookie: string | undefined;
+      if (state === 'revoked by staff revoke') {
+        const session = await seedSession(f.ta, account.accountId);
+        await withTenant(f.ta, (tx) =>
+          tx.execute(sql`INSERT INTO customer_push_subscriptions
+            (id, tenant_id, customer_account_id, customer_session_id, endpoint_enc, p256dh_enc,
+             auth_enc, key_version, endpoint_bidx)
+            VALUES (${uuidv7()}::uuid, ${f.ta}::uuid, ${account.accountId}::uuid,
+              ${session.sessionId}::uuid, ${randomBytes(40)}, ${randomBytes(40)},
+              ${randomBytes(40)}, 1, ${randomBytes(32)})`),
+        );
+        expect(await pushCount(f.ta), 'seeded device').toBeGreaterThanOrEqual(1);
+        const before = await pushCount(f.ta);
+        const revoke = await f.call(
+          'owner',
+          'POST',
+          `/customers/${account.customerId}/portal/revoke`,
+          {},
+        );
+        expect(revoke.status, 'staff revoke').toBe(200);
+        expect(await pushCount(f.ta), 'staff revoke deletes the device').toBe(before - 1);
+        cookie = session.token;
+      } else if (state === 'expired') {
+        cookie = await seedExpiredSession(f.ta, account.accountId);
+      } else if (state === 'merged-away customer') {
+        const kept = await seedCustomer(f.ta, 'Kept profile');
+        const session = await seedSession(f.ta, account.accountId);
+        await withTenant(f.ta, (tx) =>
+          applyMerge(tx, {
+            keptId: kept,
+            mergedId: account.customerId,
+            actor: { kind: 'system' },
+          }),
+        );
+        cookie = session.token;
+      } else if (state === 'duplicate cookie') {
+        const session = await seedSession(f.ta, account.accountId);
+        cookie = `${session.token}; ${PORTAL_SESSION_COOKIE}=${session.token}`;
+      } else if (state === 'malformed') {
+        await seedSession(f.ta, account.accountId);
+        cookie = 'short';
+      } else {
+        await seedSession(f.ta, account.accountId);
+        cookie = undefined;
+      }
+      const before = { a: await pushCount(f.ta), b: await pushCount(f.tb) };
+      for (const [method, label, extra] of routes) {
+        const reply = await call('a', method, PUSH, {
+          ...(cookie === undefined ? {} : { cookie }),
+          ...extra,
+        });
+        expect(reply.status, `${state} ${label}`).toBe(401);
+        expect(problem(reply).code, `${state} ${label}`).toBe('PORTAL_SESSION_INVALID');
+        refusals.push(reply);
+      }
+      expect(new Set(refusals.map(bodyOf)).size, state).toBe(1);
+      expect({ a: await pushCount(f.ta), b: await pushCount(f.tb) }, state).toEqual(before);
     },
   );
 });

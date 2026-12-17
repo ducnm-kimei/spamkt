@@ -203,6 +203,15 @@ export const AUDIT_ACTIONS = Object.freeze({
   // No phone, code, ticket, token or password ever appears: ids and closed enums only.
   'portal.login': define('customer_account', [customerActor], REQUIRED),
   'portal.logout': define('customer_account', [customerActor], REQUIRED),
+  // S12-03b: objectId is the customer push subscription; ids and the closed enum only (no endpoint or keys).
+  'portal.push_subscription_changed': define(
+    'customer_push_subscription',
+    [customerActor],
+    REQUIRED,
+    {
+      action: z.enum(['registered', 'removed']),
+    },
+  ),
   'portal.password_reset': define('customer_account', [customerActor], REQUIRED),
   'portal.login_failed': define('customer_account', [anonymousActor], REQUIRED, {
     reason: z.enum(['locked']),
