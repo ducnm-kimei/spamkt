@@ -62,6 +62,17 @@ async function seedPhoto(customerId: string) {
       ${w.actors.doctor.userId}::uuid)`);
   return id;
 }
+/** A note written by a customer who is merged into `keptId` afterwards (the guard forbids writing for a merged one). */
+async function seedMergedChildNote(keptId: string) {
+  const child = uuidv7();
+  await inTenant(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+    VALUES (${child}::uuid, ${w.ta}::uuid, 'manual', 'Khach gop')`);
+  await consent(child, 'granted');
+  const note = await seedNote(child);
+  await inTenant(sql`UPDATE customers SET merged_into_id = ${keptId}::uuid, merged_at = now()
+    WHERE id = ${child}::uuid`);
+  return { child, note };
+}
 const consent = (customerId: string, status: 'granted' | 'withdrawn') =>
   inTenant(sql`INSERT INTO consents (id, tenant_id, customer_id, branch_id, kind, status,
       text_version, method, recorded_by) VALUES (${uuidv7()}::uuid, ${w.ta}::uuid,
@@ -95,6 +106,7 @@ beforeAll(async () => {
   w = await buildProfileWorld('clinical-visibility');
   crypto = w.server.app.get(CryptoService);
   await consent(w.k.kB, 'granted');
+  await consent(w.k.kC, 'granted');
 }, 120_000);
 afterAll(async () => {
   await w?.server.app.close();
@@ -146,10 +158,10 @@ describe('PUT /customers/:id/clinical/visibility access', () => {
   });
 
   it("a merged child's note is the kept customer's; the row keeps the child's id", async () => {
-    const note = await seedNote(w.k.kMerged);
+    const { child, note } = await seedMergedChildNote(w.k.kB);
     const reply = await put('owner', w.k.kB, set('note', note, 'customer'));
     expect(reply.status, reply.text).toBe(200);
-    expect((await visibilityRow(note))?.customerId).toBe(w.k.kMerged);
+    expect((await visibilityRow(note))?.customerId).toBe(child);
   });
 });
 
