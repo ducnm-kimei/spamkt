@@ -82,6 +82,13 @@ const settle = async (client: QueryClient) => {
   await waitFor(() => expect(client.isFetching()).toBe(0));
 };
 
+// The block swaps its whole <section> when it goes from loading to error, so re-read it each time.
+const findRetry = (title: string) =>
+  waitFor(() => {
+    const section = screen.getByRole('heading', { name: title }).closest('section') as HTMLElement;
+    return within(section).getByRole('button', { name: 'Thử lại' });
+  });
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -203,9 +210,7 @@ describe('billing blocks on ReportPage', () => {
     let n = 0;
     const calls = mockAll(() => (n++ === 0 ? bad() : json(revenue())));
     renderScreen(<ReportPage me={meOf({ 'report.view': ALL })} />);
-    const heading = await screen.findByRole('heading', { name: 'Doanh thu' });
-    const section = heading.closest('section') as HTMLElement;
-    fireEvent.click(await within(section).findByRole('button', { name: 'Thử lại' }));
+    fireEvent.click(await findRetry('Doanh thu'));
     await screen.findByText('12.500.000đ');
     expect(callsTo(calls, '/reports/revenue')).toHaveLength(2);
   });
@@ -214,9 +219,7 @@ describe('billing blocks on ReportPage', () => {
     let n = 0;
     const calls = mockAll(undefined, () => (n++ === 0 ? problem(500, 'INTERNAL') : json(debt())));
     renderScreen(<ReportPage me={full()} />);
-    const heading = await screen.findByRole('heading', { name: 'Công nợ cuối kỳ' });
-    const section = heading.closest('section') as HTMLElement;
-    fireEvent.click(await within(section).findByRole('button', { name: 'Thử lại' }));
+    fireEvent.click(await findRetry('Công nợ cuối kỳ'));
     await screen.findByText('4.200.000đ');
     expect(callsTo(calls, '/reports/customer-debt')).toHaveLength(2);
   });
