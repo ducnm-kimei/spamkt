@@ -522,6 +522,19 @@ wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2
 	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "wfcoc $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
 
+.PHONY: wfcoc-jev wfcoc-jev-bg
+# Jev is OFF by default (make wfcoc-jev-default MODE=off). These two targets switch the slice of Jev that only chooses
+# models (scopes model,code_model) on for ONE target, then run the ordinary wfcoc flow. No controller scopes.
+wfcoc-jev: ## wfcoc with Jev model selection on for this target only: T=S6|S6-11 [MERGE=owner] [SCOPES=model,code_model]
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev T=S6|S6-11 [MERGE=owner]" && exit 1)
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),model,code_model)" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wfcoc-jev-bg: ## make wfcoc-jev detached from this terminal, output in .cook2/make-cook2-<T>.out
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev-bg T=S6 [MERGE=owner]" && exit 1)
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),model,code_model)" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
 wfcoc-status: ## Same view as cook2-status (T=S6)
 	@$(MAKE) --no-print-directory cook2-status T=$(T)
 
