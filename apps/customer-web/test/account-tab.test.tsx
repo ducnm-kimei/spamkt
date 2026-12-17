@@ -31,11 +31,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function stubFetch(me: () => Response) {
+function stubFetch(
+  me: () => Response,
+  home: () => Response = () => problem(404, 'PORTAL_UNAVAILABLE'),
+) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: Request | string) => {
       const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('/portal/public/home')) return home();
       if (url.includes('/portal/me/push-subscriptions'))
         return json({ subscribed: false, vapidPublicKey: null });
       if (url.includes('/portal/me')) return me();
@@ -61,7 +65,10 @@ it('shows the name, the masked phone and the notification card when signed in', 
 });
 
 it('shows the guest card on 401, no notification card', async () => {
-  stubFetch(() => problem(401, 'PORTAL_SESSION_INVALID'));
+  stubFetch(
+    () => problem(401, 'PORTAL_SESSION_INVALID'),
+    () => json({}),
+  );
   renderTab();
   expect(await screen.findByText('Đăng nhập')).toBeTruthy();
   expect(screen.queryByText('Thông báo lịch hẹn')).toBeNull();
