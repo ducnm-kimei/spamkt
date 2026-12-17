@@ -14,6 +14,8 @@ describe('smoke setup modes', () => {
     ['e2e-advance-s7', true],
     ['e2e-verify-s7', true],
     ['e2e-setup-s8', true],
+    ['e2e-setup-s12', true],
+    ['e2e-setup-s13', false],
     ['unknown', false],
   ] as const)('accepts mode %j: %s', (mode, expected) => {
     expect(isSmokeMode(mode)).toBe(expected);
@@ -29,6 +31,7 @@ describe('smoke setup modes', () => {
     ['e2e-advance-s7', 79],
     ['e2e-verify-s7', 80],
     ['e2e-setup-s8', 90],
+    ['e2e-setup-s12', 110],
   ] as const)('maps %s setup failures to exit %i', (mode, exitCode) => {
     expect(setupFailureExitCode(mode)).toBe(exitCode);
   });
