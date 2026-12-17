@@ -222,9 +222,34 @@ it('DELETE 500 keeps it on and shows disableFailed', async () => {
     toJSON: () => ({}),
   };
   deleteStatus = 500;
+  statusBody = { subscribed: true, vapidPublicKey: KEY };
   renderCard();
   await userEvent.click(await screen.findByRole('button', { name: 'Tắt thông báo' }));
   expect(await screen.findByText('Chưa tắt được thông báo.')).toBeTruthy();
+  expect(screen.getByText('Đang bật trên thiết bị này')).toBeTruthy();
+});
+
+it('browser subscription without a server registration shows off and a tap re-registers it', async () => {
+  setupBrowser();
+  permission = 'granted';
+  subscription = {
+    unsubscribe: vi.fn(async () => true),
+    options: { applicationServerKey: null },
+    toJSON: () => ({ endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }),
+  };
+  statusBody = { subscribed: false, vapidPublicKey: KEY };
+  renderCard();
+  const button = await waitFor(async () => {
+    const b = await enableButton();
+    expect((b as HTMLButtonElement).disabled).toBe(false);
+    return b;
+  });
+  expect(screen.getByText('Đang tắt trên thiết bị này')).toBeTruthy();
+  expect(screen.queryByText('Đang bật trên thiết bị này')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Tắt thông báo' })).toBeNull();
+  await userEvent.click(button);
+  await screen.findByText('Đã bật thông báo lịch hẹn.');
+  expect(methods().filter((m) => m === 'POST')).toHaveLength(1);
   expect(screen.getByText('Đang bật trên thiết bị này')).toBeTruthy();
 });
 

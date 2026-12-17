@@ -40,8 +40,13 @@ async function result(run: () => Promise<void>, notFoundIsOk: boolean): Promise<
   }
 }
 
+export interface PushStatus {
+  subscribed: boolean;
+  vapidPublicKey: string | null;
+}
+
 export function pushApi(fetchImpl?: typeof fetch): PushApi & {
-  status(): Promise<{ vapidPublicKey: string | null }>;
+  status(): Promise<PushStatus>;
 } {
   return {
     status() {
@@ -157,6 +162,16 @@ export function usePushControl() {
   const key = status.data?.vapidPublicKey ?? null;
   const keyMissing = status.isSuccess && key === null;
 
+  // The server is the source of truth for this session; mirror a successful write into the cache.
+  const setServerSubscribed = useCallback(
+    (subscribed: boolean): void => {
+      queryClient.setQueryData<PushStatus>(PUSH_STATUS_KEY, (old) =>
+        old === undefined ? old : { ...old, subscribed },
+      );
+    },
+    [queryClient],
+  );
+
   const signedOut = useCallback(async () => {
     await unsubscribeBrowser(readyRef.current);
     await queryClient.resetQueries({ queryKey: ME_KEY });
@@ -170,6 +185,7 @@ export function usePushControl() {
     // No await before actions.enable: the permission prompt must be the first await of the tap.
     void actions.enable(key).then(async (outcome) => {
       if (outcome === 'enabled') {
+        setServerSubscribed(true);
         setBrowser((b) => (b === null ? b : { ...b, subscribed: true, invite: false }));
         setNotice('enabled');
       } else if (outcome === 'permission_denied') {
@@ -185,7 +201,7 @@ export function usePushControl() {
       }
       setPending(null);
     });
-  }, [key, pending, read, signedOut]);
+  }, [key, pending, read, signedOut, setServerSubscribed]);
 
   const disable = useCallback((): void => {
     const actions = actionsRef.current;
@@ -194,6 +210,7 @@ export function usePushControl() {
     setNotice(null);
     void actions.disable().then(async (outcome) => {
       if (outcome === 'disabled') {
+        setServerSubscribed(false);
         setBrowser((b) => (b === null ? b : { ...b, subscribed: false }));
         setNotice('disabled');
       } else {
@@ -202,7 +219,7 @@ export function usePushControl() {
       }
       setPending(null);
     });
-  }, [pending, signedOut]);
+  }, [pending, signedOut, setServerSubscribed]);
 
   const dismiss = useCallback((): void => {
     const storage = readStorage();
@@ -222,7 +239,7 @@ export function usePushControl() {
   else
     view = {
       kind: 'ready',
-      subscribed: browser.subscribed,
+      subscribed: browser.subscribed && status.data?.subscribed === true,
       canEnable: key !== null && !keyMissing,
       pending,
       invite: browser.invite,
