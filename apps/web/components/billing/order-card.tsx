@@ -1,6 +1,7 @@
 'use client';
 // S20-01b: one order with its linked payment history, and the payment list it shares with the
 // general payments. Until every payment page is read no sum is shown, never a 0.
+import { useId } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,21 +10,33 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { formatVnd } from '@/lib/booking/services';
 import {
   billingDate,
+  canReverse,
   orderMoney,
   orderNo,
   type CustomerOrder,
   type CustomerPayment,
 } from '@/lib/billing/model';
 
-export function PaymentList({ payments }: Readonly<{ payments: readonly CustomerPayment[] }>) {
+export function PaymentList({
+  payments,
+  onReverse,
+}: Readonly<{
+  payments: readonly CustomerPayment[];
+  /** Absent without `customer.payment`. */
+  onReverse?: (payment: CustomerPayment) => void;
+}>) {
   const t = useTranslations('customers.billing.payments');
+  const baseId = useId();
   return (
     <ul className="flex flex-col gap-2 text-sm">
       {payments.map((payment) => {
         const reversal = payment.kind === 'reversal';
         return (
           <li key={payment.id} className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <div
+              id={`${baseId}-${payment.id}`}
+              className="flex flex-wrap items-center gap-x-2 gap-y-1"
+            >
               <span>{billingDate(payment.createdAt)}</span>
               {reversal ? <Badge tone="warning">{t('reversal')}</Badge> : null}
               <span>{t(`method.${payment.method}`)}</span>
@@ -42,6 +55,16 @@ export function PaymentList({ payments }: Readonly<{ payments: readonly Customer
                 {t('reason', { reason: payment.reason })}
               </p>
             ) : null}
+            {onReverse && canReverse(payment) ? (
+              <Button
+                variant="outline"
+                className="self-start"
+                aria-describedby={`${baseId}-${payment.id}`}
+                onClick={() => onReverse(payment)}
+              >
+                {t('reverse')}
+              </Button>
+            ) : null}
           </li>
         );
       })}
@@ -54,19 +77,25 @@ export function OrderCard({
   linked,
   complete,
   onPay,
+  onCancel,
+  onReverse,
 }: Readonly<{
   order: CustomerOrder;
   linked: readonly CustomerPayment[];
   complete: boolean;
   /** Absent without `customer.payment`. Gets the amount to suggest, 0 while unknown. */
   onPay?: (suggestedVnd: number) => void;
+  /** Absent without `customer.order`. */
+  onCancel?: () => void;
+  onReverse?: (payment: CustomerPayment) => void;
 }>) {
   const t = useTranslations('customers.billing.order');
+  const titleId = useId();
   const active = order.status === 'active';
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="text-base break-words">
+        <CardTitle id={titleId} className="text-base break-words">
           {t('title', {
             no: orderNo(order.id),
             date: billingDate(order.createdAt),
@@ -96,21 +125,29 @@ export function OrderCard({
           </p>
         ) : null}
         {complete ? (
-          <OrderMoney order={order} linked={linked} />
+          <OrderMoney order={order} linked={linked} onReverse={onReverse} />
         ) : (
           <div role="status">
             <span className="sr-only">{t('paymentsLoading')}</span>
             <Skeleton className="h-10" />
           </div>
         )}
-        {active && onPay ? (
-          <Button
-            variant="outline"
-            className="self-start"
-            onClick={() => onPay(complete ? orderMoney(order, linked).remainingVnd : 0)}
-          >
-            {t('pay')}
-          </Button>
+        {active && (onPay || onCancel) ? (
+          <div className="flex flex-wrap gap-2">
+            {onPay ? (
+              <Button
+                variant="outline"
+                onClick={() => onPay(complete ? orderMoney(order, linked).remainingVnd : 0)}
+              >
+                {t('pay')}
+              </Button>
+            ) : null}
+            {onCancel ? (
+              <Button variant="outline" aria-describedby={titleId} onClick={onCancel}>
+                {t('cancel')}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </CardContent>
     </Card>
@@ -120,12 +157,17 @@ export function OrderCard({
 function OrderMoney({
   order,
   linked,
-}: Readonly<{ order: CustomerOrder; linked: readonly CustomerPayment[] }>) {
+  onReverse,
+}: Readonly<{
+  order: CustomerOrder;
+  linked: readonly CustomerPayment[];
+  onReverse?: (payment: CustomerPayment) => void;
+}>) {
   const t = useTranslations('customers.billing.order');
   const { collectedVnd, remainingVnd } = orderMoney(order, linked);
   return (
     <div className="flex flex-col gap-2 border-t border-line pt-3">
-      {linked.length > 0 ? <PaymentList payments={linked} /> : null}
+      {linked.length > 0 ? <PaymentList payments={linked} onReverse={onReverse} /> : null}
       <p className="flex flex-wrap justify-between gap-2 font-semibold">
         <span>{t('collected', { amount: formatVnd(collectedVnd) })}</span>
         {order.status === 'active' ? (

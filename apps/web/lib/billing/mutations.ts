@@ -9,6 +9,8 @@ import { BILLING_KEYS } from '@/lib/billing/queries';
 
 type OrderBody = components['schemas']['CreateCustomerOrderBodyDto'];
 type PaymentBody = components['schemas']['RecordCustomerPaymentBodyDto'];
+type CancelBody = components['schemas']['CancelCustomerOrderBodyDto'];
+type ReverseBody = components['schemas']['ReverseCustomerPaymentBodyDto'];
 
 /** Whole dong, optionally grouped by "." or " ". Anything else is null, never a rounded amount. */
 export function parseVnd(text: string): number | null {
@@ -72,5 +74,29 @@ export function useRecordPayment(id: string) {
   const session = useAuthSession();
   return useBillingMutation(id, (body: PaymentBody) =>
     unwrap(session.api().POST('/customers/{id}/payments', { params: { path: { id } }, body })),
+  );
+}
+
+export function useCancelOrder(id: string) {
+  const session = useAuthSession();
+  return useBillingMutation(id, ({ orderId, reason }: CancelBody & { orderId: string }) =>
+    unwrap(
+      session.api().POST('/customers/{id}/orders/{oid}/cancel', {
+        params: { path: { id, oid: orderId } },
+        body: { reason },
+      }),
+    ),
+  );
+}
+
+export function useReversePayment(id: string) {
+  const session = useAuthSession();
+  return useBillingMutation(id, ({ paymentId, reason }: ReverseBody & { paymentId: string }) =>
+    unwrap(
+      session.api().POST('/customers/{id}/payments/{pid}/reverse', {
+        params: { path: { id, pid: paymentId } },
+        body: { reason },
+      }),
+    ),
   );
 }
