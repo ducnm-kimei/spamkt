@@ -719,12 +719,27 @@ it('leaves a reminder already handed to the send queue untouched by a later opt-
 
 // S12-02b: a due reminder with a phone and no thread waits for the lookup job.
 async function lookupCase() {
-  const a = await appointment();
+  const id = uuid(),
+    customer = uuid(),
+    account = uuid();
   await withTenant(f.tenant, async (tx) => {
-    await tx.execute(sql`DELETE FROM conversations WHERE customer_id=${a.customer}`);
+    await tx.execute(sql`UPDATE tenants SET settings=jsonb_set(settings,'{booking}',
+      ${JSON.stringify({ reminders: { reminder_24h: true, reminder_2h: true }, messageTemplates: { reminder_24h: privateText } })}::jsonb)`);
+    // The branch needs an active default account; unset any earlier default so the branch_link trigger marks this one.
+    await tx.execute(
+      sql`UPDATE channel_account_branches SET is_default=false WHERE branch_id=${f.branch} AND is_default`,
+    );
+    await tx.execute(sql`INSERT INTO channel_accounts(id,tenant_id,branch_id,kind,created_by)
+      VALUES (${account},${f.tenant},${f.branch},'zalo_personal',${f.actors.owner.userId})`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${customer},${f.tenant},'manual',${privateName + ' 0987654321'})`);
     await tx.execute(sql`INSERT INTO customer_identities(id,tenant_id,customer_id,kind,value,value_bidx)
-      VALUES (${uuid()},${f.tenant},${a.customer},'phone',${`+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`},${randomBytes(32)})`);
+      VALUES (${uuid()},${f.tenant},${customer},'phone',${`+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`},${randomBytes(32)})`);
+    await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until)
+      VALUES (${id},${f.tenant},${customer},${f.branch},${f.service},${f.actors.staff.userId},'confirmed','staff',${f.actors.owner.userId},
+      ${start}::timestamptz,${start}::timestamptz+interval '30 minutes',${start}::timestamptz+interval '35 minutes')`);
   });
+  const a = { id, startsAt: start, customer };
   await run(a);
   await run(a, due);
   return a;
