@@ -95,3 +95,34 @@ it('shows appointments to a signed-in customer on lich-hen', async () => {
   );
   expect(await screen.findByText('Bạn chưa có lịch sắp tới.')).toBeTruthy();
 });
+
+it('shows the empty treatments text to a signed-in customer on lieu-trinh', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL((input as Request).url).pathname;
+      const ok = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      if (path.endsWith('/portal/me')) {
+        return ok({ account: { phoneMasked: '09xx xxx 123', termsVersion: 'v1' }, customer: null });
+      }
+      if (path.endsWith('/portal/me/packages')) {
+        return ok({
+          items: [],
+          nextCursor: null,
+          summary: { activeCount: 0, totalSessions: 0, usedSessions: 0 },
+        });
+      }
+      return ok({ branches: [] });
+    }),
+  );
+  render(
+    <PortalQueryProvider>
+      {await TabPage({ params: Promise.resolve({ tab: 'lieu-trinh' }) })}
+    </PortalQueryProvider>,
+  );
+  expect(await screen.findByText(/Bạn chưa có liệu trình nào/)).toBeTruthy();
+});
