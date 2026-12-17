@@ -48,7 +48,8 @@
 #   63 s6-campaign, 64 s6-approve, 65 s6-send, 66 s6-reply, 67 s6-stop, 68 s6-label.
 #   S7-20c: 70 S7 setup; 71 s7-login, 72 s7-campaign, 73 s7-approve, 74 s7-complete,
 #   75 s7-send, 76 s7-reply, 77 s7-import, 78 s7-export; 79 advance watcher, 80 XLSX verify.
-#   S12-06a: 110 S12 setup (111-123 arrive with the spec).
+#   S12-06a: 110 S12 setup; S12-06b: 111 s12-login, 112 s12-push-optin, 113 s12-book, 114 s12-pending,
+#   115 s12-approve, 116 s12-status, 117 s12-notice, 118 s12-push, 119 s12-deeplink (customer app spec).
 #   Always afterwards: handoffs and the push record removed, the e2e worker removed and the dev
 #   worker started again (also after a failure, with the e2e worker's last log lines printed: codes,
 #   no secrets).
@@ -114,6 +115,7 @@ fi
 
 E2E_OUT=
 E2E_COMPOSE_OVERRIDE=
+E2E_VAPID_KEY_FILE=
 HANDOFF=
 S3_HANDOFF=
 S4_HANDOFF=
@@ -164,8 +166,9 @@ cleanup() {
   fi
   $COMPOSE --profile zalo rm -sf zalo-gateway >/dev/null 2>&1 || true
   if [ -n "$E2E_COMPOSE_OVERRIDE" ]; then
-    rm -f "$E2E_COMPOSE_OVERRIDE"
+    rm -f "$E2E_COMPOSE_OVERRIDE" "$E2E_VAPID_KEY_FILE"
     E2E_COMPOSE_OVERRIDE=
+    E2E_VAPID_KEY_FILE=
     COMPOSE_FILE=$STACK_FILES
     $COMPOSE up -d --no-deps --wait --force-recreate api >/dev/null 2>&1 ||
       printf 'smoke-zalo: could not restore API with base Compose configuration\n' >&2
@@ -177,9 +180,20 @@ trap 'exit 1' INT TERM
 
 if [ -n "$E2E" ]; then
   E2E_COMPOSE_OVERRIDE=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo-compose.XXXXXX") || fail 1 "cannot create a temporary Compose override"
+  # Throwaway TEST-ONLY VAPID key pair (never a real one): the customer app shows "Bật thông báo" only
+  # when the API has push configured.
+  E2E_VAPID_KEY_FILE=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo-vapid.XXXXXX") || fail 1 "cannot create a temporary VAPID key file"
+  chmod 600 "$E2E_VAPID_KEY_FILE"
+  printf '%s' 'IyomgWWWVKBcSt-BzePiNTOKDIk-8b6fTLhYMo2gfe8' >"$E2E_VAPID_KEY_FILE" ||
+    fail 1 "cannot write the temporary VAPID key file"
   # Signed download URLs must use the endpoint reachable from the browser container.
-  printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000' >"$E2E_COMPOSE_OVERRIDE" ||
-    fail 1 "cannot write the temporary Compose override"
+  {
+    printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000'
+    printf '%s\n' '      PUSH_VAPID_PUBLIC_KEY: BI_4cUUNgH72D-CHe75LwV_zSfnt0pLa8luQjF3N-ZqhpRPLcl3n4yUwZuEwY9h9zOtIh8nwdQCgFFO6VD2JMOc'
+    printf '%s\n' '      PUSH_VAPID_SUBJECT: mailto:e2e@spamkt.vn' '      PUSH_VAPID_PRIVATE_KEY_FILE: /run/secrets/e2e_push_vapid_key'
+    printf '%s\n' '    secrets: [e2e_push_vapid_key]' 'secrets:' '  e2e_push_vapid_key:'
+    printf '%s\n' "    file: $E2E_VAPID_KEY_FILE"
+  } >"$E2E_COMPOSE_OVERRIDE" || fail 1 "cannot write the temporary Compose override"
   COMPOSE_FILE="$STACK_FILES:$E2E_COMPOSE_OVERRIDE"
   export COMPOSE_FILE
 fi
@@ -356,7 +370,8 @@ $COMPOSE run --rm --build --no-deps -e E2E_HANDOFF="$HANDOFF" \
   -e TENANT_ROOT_DOMAIN="${TENANT_ROOT_DOMAIN:-spa.localhost}" e2e-zalo \
   zalo-connect-reply.spec.mjs s3-inbox-flow.spec.mjs s4-booking-flow.spec.mjs \
   s5-schedule-flow.spec.mjs s5-leave-flow.spec.mjs s6-campaign-flow.spec.mjs \
-  s7-campaign-flow.spec.mjs s7-customer-flow.spec.mjs s8-inventory-flow.spec.mjs >"$E2E_OUT" 2>&1
+  s7-campaign-flow.spec.mjs s7-customer-flow.spec.mjs s8-inventory-flow.spec.mjs \
+  s12-customer-booking.spec.mjs >"$E2E_OUT" 2>&1
 rc=$?
 cat "$E2E_OUT"
 if [ "$rc" -eq 0 ]; then
@@ -441,6 +456,15 @@ case "$step" in
   s8-dashboard) code=98 ;;
   s8-navigation) code=99 ;;
   s12-setup) code=110 ;;
+  s12-login) code=111 ;;
+  s12-push-optin) code=112 ;;
+  s12-book) code=113 ;;
+  s12-pending) code=114 ;;
+  s12-approve) code=115 ;;
+  s12-status) code=116 ;;
+  s12-notice) code=117 ;;
+  s12-push) code=118 ;;
+  s12-deeplink) code=119 ;;
   *) code=1 step="${step:-unknown}" ;;
 esac
 fail "$code" "e2e step $step"
