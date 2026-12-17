@@ -170,5 +170,41 @@
     "unavailable": "Điều khoản chưa sẵn sàng.",
     "version": "Phiên bản {v}",
     "read": "Đọc điều khoản"
+  },
+  "booking": {
+    "title": "Đặt lịch",
+    "branch": "Cơ sở",
+    "service": "Dịch vụ",
+    "slotsLabel": "Giờ còn trống",
+    "noSlots": "Hết chỗ trong ngày",
+    "nextDay": "Xem ngày kế",
+    "loadingSlots": "Đang tải giờ trống",
+    "notice": {
+      "needLogin": "Vui lòng đăng nhập để tiếp tục.",
+      "slotTaken": "Giờ này vừa có người đặt. Hãy chọn giờ khác.",
+      "holdExpired": "Giữ chỗ đã hết. Hãy chọn lại giờ.",
+      "tooManyPending": "Bạn đã có 3 yêu cầu đang chờ spa duyệt.",
+      "notFound": "Dịch vụ hoặc cơ sở này không còn.",
+      "stepMismatch": "Giờ này không còn phù hợp.",
+      "conflict": "Lịch đã thay đổi. Hãy chọn lại giờ.",
+      "rateLimited": "Thao tác quá nhanh. Thử lại sau {seconds} giây.",
+      "network": "Không gửi được. Kiểm tra mạng rồi thử lại.",
+      "server": "Không gửi được. Hãy thử lại.",
+      "generic": "Không thể đặt lịch lúc này. Hãy liên hệ spa."
+    }
+  },
+  "appointments": {
+    "status": {
+      "pending": "Chờ duyệt",
+      "proposed": "Đề xuất giờ khác",
+      "confirmed": "Đã xác nhận",
+      "checked_in": "Đã đến",
+      "in_progress": "Đang làm",
+      "completed": "Hoàn thành",
+      "rejected": "Từ chối",
+      "cancelled": "Đã hủy",
+      "no_show": "Vắng mặt",
+      "unknown": "Đang cập nhật"
+    }
   }
 }
