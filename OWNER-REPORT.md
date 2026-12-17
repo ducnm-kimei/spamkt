@@ -189,3 +189,12 @@
 - **Cổng task đỏ phát sinh:** S19-02 (3 ca RLS gateway có sẵn, S19-06 sửa), S19-05/S19-03/S19-04 (7 ca `my-schedule-section` không thuộc code S19, S19-07 sửa), S19-08 (1 ca test race mới spy nhầm `PasswordService`, S19-08b sửa). Không có task nào bị đánh dấu `done` khi cổng còn đỏ.
 - **So sánh baseline:** không có số token đo được của luồng `/cook` cũ cho cùng cỡ task (n/a); chi phí Claude đo được cho brainstorm/plan/review/code fallback của cả sprint khoảng 33 USD (xem metrics từng lane), phần code chính chạy OpenCode Go không có USD.
 - **Còn lại/ghi chú:** các follow-up nhỏ đã mở issue riêng (#2015, #2020, #2024, #2028, #2046, #2054, #2066, #2128…); PREP S20 đã lập xong 4 task (S20-01…04) và chờ `OPEN S20` sau khi S19 đóng.
+
+## S11 (đóng sprint, 17/12/2026) — báo cáo cuối
+
+- **Kết quả:** 13/13 task `done` (S11-01…S11-08 + 5 task sửa cổng S11-09…S11-13); mọi PR code/sửa lỗi đã merge vào `dev` qua cổng PR, cổng task nhẹ từng task xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** cổng đầy đủ trên `dev` `0e192937` xanh `gen-check`, `lint`, `migrate`, `make test`, `web-check`, `build-images`, `smoke-zalo`, đỏ ở `e2e-zalo` (3 spec S3/S4/S6); S11-13 không tái hiện được (E2E cô lập trên `d0c055b6`: `e2e-zalo` 11/11, `e2e-khach` 4/4). Chạy lại bán phần trên `50c6d29a`: `e2e-khach` 4/4; `e2e-zalo` lần đầu lỗi hạ tầng Docker Hub ở `s7-setup`, chạy lại trên `50c6d29a` **xanh 11/11** (6m, log `.cook2/S11/e2e-rerun6.log`).
+- **Chấp nhận đóng:** chủ dự án chốt 17/12/2026 chấp nhận kết quả gộp (các bước trên `0e192937` + E2E trên `50c6d29a`; không chạy lại toàn bộ cổng sprint theo chỉ thị trước đó). Sprint đóng theo quyết định này; không có lần chạy full `sprint-gate.sh` cuối nào ghi `sprint-gate.json` chính thức.
+- **PR chính:** S11-01 #1886/#1888/#1891; S11-02 #1893–#1896/#1911; S11-03 #2011/#2013/#2022/#2026/#2032/#2037; S11-04 #2068/#2077/#2088/#2094; S11-05 #2047/#2056/#2063/#2099; S11-06 #2110/#2119/#2126/#2131/#2137; S11-07 #2106/#2108/#2116/#2120/#2139; S11-08 #2145/#2148/#2152/#2156; sửa cổng #1883 (S11-09), #1900 (S11-10), #2071/#2092 (S11-11), #2123/#2127/#2132 (S11-12), #2169/#2176 (S11-13); kèm các PR docs bảng task/cổng.
+- **Ghi chú:** `e2e-zalo` có một lần đỏ ở `s4-setup` do driver chọn nhầm conversation group khi history pull tới sau tin trực tiếp (`apps/api/test/smoke/zalo-smoke.ts`), lần chạy kế tiếp qua; ghi lại để theo dõi nếu tái diễn. S11-13 giữ nguyên code.
+- **Còn lại:** các sprint app khách tiếp theo (S12…) vẫn theo thứ tự; cờ app khách spa thật tắt tới UAT/pilot S14.

@@ -1,6 +1,6 @@
 # Kế hoạch sprint Phase 1
 
-Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4), 2026-11-24 (S6), 2026-11-26 (S7), 2026-11-27 (đóng S6), 2026-12-01 (thêm S8 kho; sprint Hoàn thiện đổi số thành S9), 2026-12-07 (app khách S10…S14 theo U1–U16 và báo cáo cuối), 2026-12-09 (đóng S16), 2026-12-17 (đóng S19)
+Brief: §1, §14 · Trạng thái: nháp · Cập nhật: 2026-11-08 (chuẩn hình ảnh theo demo), 2026-11-14 (S4), 2026-11-24 (S6), 2026-11-26 (S7), 2026-11-27 (đóng S6), 2026-12-01 (thêm S8 kho; sprint Hoàn thiện đổi số thành S9), 2026-12-07 (app khách S10…S14 theo U1–U16 và báo cáo cuối), 2026-12-09 (đóng S16), 2026-12-17 (đóng S19, đóng S11)
 
 Code do Claude + Codex thực hiện tự động theo `docs/plan/workflow/agent-workflow.md`; chủ dự án duyệt PR và điều khiển từ app Claude. **Sprint là nhóm task theo thứ tự**, chạy bằng `make cook T=<sprint>`; task chi tiết của từng sprint ở `docs/plan/tasks/<sprint>.md` (S0 đã có). Mốc thời gian thật phụ thuộc tốc độ duyệt PR nhạy cảm và PoC với spa thật.
 
@@ -32,6 +32,7 @@ Story ID cấp theo skill `user-story` (S1…S8 đã có; S9 cấp khi viết st
 
 **Đóng S16 (09/12/2026):** 3/3 task `done`; cổng sprint xanh trên `dev` `d8c2ce8` (`make test`, web-check, web-build, build-images, smoke-zalo).
 **Đóng S19 (17/12/2026):** 9/9 task `done` (5 task chính + 4 task sửa cổng S19-06…S19-09); cổng sprint xanh trên `dev` `ee4a369` (`gen-check`, `lint`, `migrate`, `make test` — Vitest 996 file/25.114 ca xanh, test-sql, test-migrate-gate — `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo`, `e2e-khach`); chi tiết và số đo ở `OWNER-REPORT.md` mục S19.
+**Đóng S11 (17/12/2026):** 13/13 task `done` (S11-01…S11-08 + 5 task sửa cổng S11-09…S11-13); chủ dự án chấp nhận kết quả gộp: các bước không-E2E xanh trên `dev` `0e192937` (`gen-check`, `lint`, `migrate`, `make test`, `web-check`, `build-images`, `smoke-zalo`) và E2E xanh trên `50c6d29a` (`e2e-khach` 4/4, `e2e-zalo` 11/11); chi tiết ở `OWNER-REPORT.md` mục S11.
 **Mở lại S16 (09/12/2026):** thêm S16-04…S16-09 theo [C1–C6](decisions/2026-12-09-staff-schedule.md) (lịch làm việc nhân viên, mặc định đi làm, nghỉ phép tự đăng ký, cài đặt theo bước).
 
 **Bổ sung 07/12 (file task S10–S15 đã viết, thay các câu "S10-27 sẽ viết" bên dưới):** [trả lời bổ sung A1–A17](decisions/2026-12-07-customer-app-owner-answers.md) thắng U1–U16; thứ tự app khách: S10 (song song S15) → S11 → S12 → S13 → S14. Hạn mức và liên kết mới chỉ có hiệu lực runtime sau S15-13/14; Q-01 vẫn thiếu số đo an toàn, Q-49 (b) vẫn áp quota chưa kết bạn cho mọi khách campaign.
