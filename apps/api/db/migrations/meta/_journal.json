@@ -757,6 +757,13 @@
       "when": 1794240000028,
       "tag": "0107_s12_portal_booking",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1794240000029,
+      "tag": "0108_s13_customer_packages",
+      "breakpoints": true
     }
   ]
 }

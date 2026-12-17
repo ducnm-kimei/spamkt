@@ -7,7 +7,7 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "NODE_OPTIONS=--max-old-space-size=4096 tsc -p tsconfig.json",
     "test": "vitest run --config ../../vitest.config.ts --project @spamkt/api --project @spamkt/api:serial",
     "gen": "node --conditions=@spamkt/source --import @swc-node/register/esm-register src/platform/openapi/generate.ts && prettier --write openapi.json",
     "dev": "node --conditions=@spamkt/source --import @swc-node/register/esm-register --watch src/main.ts",

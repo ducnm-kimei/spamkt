@@ -503,6 +503,8 @@ describe('billing read lists and balance', () => {
     const activeId = await seedOrder(w, w.kB, w.B, 100_000);
     const packageId = uuidv7();
     await withTenant(w.tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+        VALUES (${packageId}, ${w.tenantId}, ${w.kB}, 'Package', ${w.sale})`);
       await tx.execute(sql`INSERT INTO customer_order_items
         (id, tenant_id, order_id, kind, service_id, unit_price_vnd)
         VALUES (${uuidv7()}, ${w.tenantId}, ${activeId}, 'service', ${w.archivedServiceId}, 50000)`);

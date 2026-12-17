@@ -79,10 +79,11 @@ BEGIN
 			RAISE EXCEPTION '% has a PUBLIC ACL', r.tbl;
 		END IF;
 	END LOOP;
-	-- customer_packages does not exist yet: the column carries no FK (added by a later migration).
-	IF EXISTS (SELECT FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
-		WHERE c.conrelid = 'public.customer_order_items'::regclass AND c.contype = 'f' AND a.attname = 'customer_package_id') THEN
-		RAISE EXCEPTION 'customer_package_id has a foreign key';
+	-- Migration 0108 (S13-01a) added the FK once customer_packages existed.
+	IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.customer_order_items'::regclass
+		AND conname = 'customer_order_items_package_fk' AND contype = 'f'
+		AND confrelid = 'public.customer_packages'::regclass) THEN
+		RAISE EXCEPTION 'customer_package_id has no foreign key';
 	END IF;
 END $catalog$;
 
@@ -123,6 +124,7 @@ DECLARE
 	svc uuid := gen_random_uuid();
 	pay uuid := gen_random_uuid();
 	other_pay uuid := gen_random_uuid();
+	pkg uuid := gen_random_uuid();
 	item_sql text;
 	pay_sql text;
 	order_sql text;
@@ -134,6 +136,8 @@ BEGIN
 	INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes, resource_kind)
 		VALUES (svc, a, 'Service', 30, 15, 'room');
 	INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by) VALUES (other_order, a, other, br, us);
+	INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+		VALUES (pkg, a, cu, 'Package', us);
 	-- kind, service_id, customer_package_id, unit_price_vnd
 	item_sql := format('INSERT INTO customer_order_items (id, tenant_id, order_id, kind, service_id, customer_package_id, unit_price_vnd)
 		VALUES (gen_random_uuid(), %L, %L, %%L, %%L, %%L, %%s)', a, ord);
@@ -142,9 +146,9 @@ BEGIN
 		id, customer_id, order_id, amount_vnd, method, kind, reverses_payment_id, reason)
 		VALUES (%L, %L, %L, %%L, %%L, %%L, %%s, %%L, %%L, %%L, %%L)', a, br, us);
 
-	-- Accepted: price 0, a package line without any package row, a payment with no order.
+	-- Accepted: price 0, a package line, a payment with no order.
 	EXECUTE format(item_sql, 'service', svc, NULL, 0);
-	EXECUTE format(item_sql, 'package', NULL, gen_random_uuid(), 500000);
+	EXECUTE format(item_sql, 'package', NULL, pkg, 500000);
 	EXECUTE format(pay_sql, pay, cu, NULL, 1000, 'cash', 'payment', NULL, NULL);
 	EXECUTE format(pay_sql, other_pay, other, other_order, 1000, 'transfer', 'payment', NULL, NULL);
 
@@ -154,6 +158,7 @@ BEGIN
 		('service with package', '23514', format(item_sql, 'service', svc, gen_random_uuid(), 1)),
 		('package without package', '23514', format(item_sql, 'package', NULL, NULL, 1)),
 		('package with service', '23514', format(item_sql, 'package', svc, gen_random_uuid(), 1)),
+		('unknown order package', '23503', format(item_sql, 'package', NULL, gen_random_uuid(), 1)),
 		('unknown item kind', '23514', format(item_sql, 'product', NULL, NULL, 1)),
 		('negative price', '23514', format(item_sql, 'service', svc, NULL, -1)),
 		('amount 0', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 0, 'cash', 'payment', NULL, NULL)),

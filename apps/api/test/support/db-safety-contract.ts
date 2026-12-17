@@ -822,6 +822,59 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    // S13-01a, migration 0108: state columns of the package and the session count of a line are
+    // updatable, lines are deletable (the guard freezes used packages), usages are append-only.
+    'public.customer_packages': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'title',
+          'catalog_package_id',
+          'branch_id',
+          'expires_on',
+          'reference_price_vnd',
+          'internal_note',
+          'created_by',
+        ],
+        UPDATE: [
+          'title',
+          'branch_id',
+          'expires_on',
+          'reference_price_vnd',
+          'internal_note',
+          'status',
+          'cancel_reason',
+          'version',
+          'updated_at',
+        ],
+      },
+    },
+    'public.customer_package_items': {
+      table: ['SELECT', 'DELETE'],
+      columns: {
+        INSERT: ['id', 'tenant_id', 'package_id', 'service_id', 'sessions_included'],
+        UPDATE: ['sessions_included', 'updated_at'],
+      },
+    },
+    'public.customer_package_usages': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'package_id',
+          'package_item_id',
+          'kind',
+          'appointment_id',
+          'reverses_usage_id',
+          'reason',
+          'actor_user_id',
+        ],
+      },
+    },
     // S8-04c, migration 0083: balance projection and lot metadata are readable only; movement triggers own all writes.
     'public.stock_lots': { table: ['SELECT'] },
     'public.stock_balances': { table: ['SELECT'] },

@@ -1189,6 +1189,38 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `customer_orders.${c}`,
           privileges: 'UPDATE',
         })),
+        // S13-01a, migration 0108: packages, their service lines and the append-only usage ledger.
+        ...insert('customer_packages', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'catalog_package_id',
+          'created_by',
+        ]),
+        ...['title', 'branch_id', 'expires_on', 'reference_price_vnd', 'internal_note'].map(
+          (c) => ({
+            col: `customer_packages.${c}`,
+            privileges: 'INSERT,UPDATE',
+          }),
+        ),
+        ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
+          col: `customer_packages.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...insert('customer_package_items', ['id', 'tenant_id', 'package_id', 'service_id']),
+        { col: 'customer_package_items.sessions_included', privileges: 'INSERT,UPDATE' },
+        { col: 'customer_package_items.updated_at', privileges: 'UPDATE' },
+        ...insert('customer_package_usages', [
+          'id',
+          'tenant_id',
+          'package_id',
+          'package_item_id',
+          'kind',
+          'appointment_id',
+          'reverses_usage_id',
+          'reason',
+          'actor_user_id',
+        ]),
         // S8-04b, migration 0082: append-only stock movements, no server-stamped created_at.
         ...insert('stock_movements', [
           'appointment_id',
@@ -3440,6 +3472,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S12-01a: FK of the new nullable appointment_holds.customer_id (NULL on every row) to customers;
   // SELECT revoked/restored around validation, as in 0056.
   '0107_s12_portal_booking.sql': ['appointment_holds_customer_fk'],
+  // S13-01a: the 0106 debt, FK of customer_order_items.customer_package_id (NULL on every row the API
+  // wrote) to the new customer_packages; SELECT revoked/restored around validation, as in 0056.
+  '0108_s13_customer_packages.sql': ['customer_order_items_package_fk'],
   // S15-08a: campaigns_channel_account_fk re-created on (tenant_id, channel_account_id), and
   // campaign_recipients_campaign_fk on (tenant_id, campaign_id) plus the new
   // campaign_recipients_campaign_account_fk to campaign_channel_accounts (backfilled in the same

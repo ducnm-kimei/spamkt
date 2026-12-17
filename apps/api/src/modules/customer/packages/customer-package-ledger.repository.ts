@@ -1,0 +1,258 @@
+// S13-01a: core of the per-item usage ledger of customer packages (migration 0108, erd.md §18).
+// Runs in the caller's withTenant; the caller checks permission and scope. Raw SQL with explicit
+// columns (spa_app column grants). Lock order: package row, then its item rows by id. No
+// appointment writes; audit entries are the caller's.
+import { CUSTOMER_PACKAGE_ERROR_CODES, type CustomerPackageStatus } from '@spamkt/shared';
+import { sql, type SQL } from 'drizzle-orm';
+import { v7 as uuidv7 } from 'uuid';
+import { z } from 'zod';
+import type { Tx } from '../../../platform/db/index.js';
+import { customerLineage } from '../customer-merge.repository.js';
+
+const uuid = z.uuid();
+const tenant = sql`current_setting('app.tenant_id')::uuid`;
+const vnDate = (at: SQL) => sql`(${at} AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
+
+const list = async <T extends Record<string, unknown>>(tx: Tx, q: SQL) =>
+  (await tx.execute<T>(q)).rows;
+
+/** Sessions used of one item: uses minus reversals. `itemId` must not reference an alias `u`. */
+export const usedSessionsSql = (itemId: SQL) => sql`(SELECT (
+    count(*) FILTER (WHERE u.kind <> 'manual_reversal')
+    - count(*) FILTER (WHERE u.kind = 'manual_reversal'))::int
+  FROM customer_package_usages u
+  WHERE u.tenant_id = ${tenant} AND u.package_item_id = ${itemId})`;
+
+export type LockedPackage = {
+  id: string;
+  customerId: string;
+  branchId: string | null;
+  status: CustomerPackageStatus;
+  version: number;
+  /** expires_on is before today in Vietnam. */
+  expired: boolean;
+};
+
+export async function lockPackage(tx: Tx, id: string): Promise<LockedPackage | undefined> {
+  if (!uuid.safeParse(id).success) return undefined;
+  const [row] = await list<LockedPackage>(
+    tx,
+    sql`SELECT id, customer_id AS "customerId", branch_id AS "branchId", status, version,
+        coalesce(expires_on < ${vnDate(sql`clock_timestamp()`)}, false) AS expired
+      FROM customer_packages WHERE id = ${id} FOR UPDATE`,
+  );
+  return row;
+}
+
+export type LockedItem = {
+  id: string;
+  serviceId: string;
+  sessionsIncluded: number;
+  used: number;
+};
+
+/** Item rows locked by id, then counted in a second statement: its snapshot sees the usages that
+ * committed while the locks were awaited. */
+export async function lockItems(tx: Tx, packageId: string): Promise<LockedItem[]> {
+  await tx.execute(sql`SELECT id FROM customer_package_items WHERE package_id = ${packageId}
+    ORDER BY id FOR UPDATE`);
+  return list<LockedItem>(
+    tx,
+    sql`SELECT i.id, i.service_id AS "serviceId", i.sessions_included AS "sessionsIncluded",
+        ${usedSessionsSql(sql`i.id`)} AS used
+      FROM customer_package_items i WHERE i.package_id = ${packageId} ORDER BY i.id`,
+  );
+}
+
+/** completed when every item is used up, else active; version + 1. A cancelled package is left. */
+export async function settleStatus(
+  tx: Tx,
+  packageId: string,
+): Promise<CustomerPackageStatus | undefined> {
+  const [row] = await list<{ status: CustomerPackageStatus }>(
+    tx,
+    sql`UPDATE customer_packages p SET status = CASE WHEN EXISTS (
+          SELECT 1 FROM customer_package_items i WHERE i.package_id = p.id
+            AND ${usedSessionsSql(sql`i.id`)} < i.sessions_included)
+        THEN 'active' ELSE 'completed' END,
+        version = p.version + 1, updated_at = now()
+      WHERE p.id = ${packageId} AND p.status <> 'cancelled' RETURNING p.status`,
+  );
+  return row?.status;
+}
+
+export type UseRefusal =
+  'PACKAGE_NOT_FOUND' | 'ITEM_NOT_FOUND' | 'PACKAGE_NOT_ACTIVE' | 'PACKAGE_EXHAUSTED';
+export type ReverseRefusal =
+  | 'PACKAGE_NOT_FOUND'
+  | 'USAGE_NOT_FOUND'
+  | 'PACKAGE_NOT_ACTIVE'
+  | 'PACKAGE_USAGE_NOT_REVERSIBLE'
+  | 'PACKAGE_USAGE_ALREADY_REVERSED';
+export type LedgerResult<Code> =
+  { ok: true; usageId: string; itemId: string } | { ok: false; code: Code };
+
+const refuse = <Code>(code: Code) => ({ ok: false as const, code });
+
+export async function useSession(
+  tx: Tx,
+  input: { packageId: string; itemId: string; reason: string; actorUserId: string },
+): Promise<LedgerResult<UseRefusal>> {
+  const pkg = await lockPackage(tx, input.packageId);
+  if (!pkg) return refuse('PACKAGE_NOT_FOUND');
+  if (pkg.status === 'cancelled') return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
+  const wanted = input.itemId.toLowerCase();
+  const item = (await lockItems(tx, pkg.id)).find((i) => i.id === wanted);
+  if (!item) return refuse('ITEM_NOT_FOUND');
+  if (item.used >= item.sessionsIncluded) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_EXHAUSTED);
+  }
+  if (pkg.expired) return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
+  const usageId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_package_usages
+    (id, tenant_id, package_id, package_item_id, kind, reason, actor_user_id)
+    VALUES (${usageId}, ${tenant}, ${pkg.id}, ${item.id}, 'manual_use', ${input.reason},
+      ${input.actorUserId})`);
+  await settleStatus(tx, pkg.id);
+  return { ok: true, usageId, itemId: item.id };
+}
+
+/** Allowed on an expired or completed package: it only gives a session back. */
+export async function reverseUsage(
+  tx: Tx,
+  input: { packageId: string; usageId: string; reason: string; actorUserId: string },
+): Promise<LedgerResult<ReverseRefusal>> {
+  const pkg = await lockPackage(tx, input.packageId);
+  if (!pkg) return refuse('PACKAGE_NOT_FOUND');
+  if (pkg.status === 'cancelled') return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_NOT_ACTIVE);
+  if (!uuid.safeParse(input.usageId).success) return refuse('USAGE_NOT_FOUND');
+  await lockItems(tx, pkg.id);
+  const [original] = await list<{ itemId: string; kind: string; reversed: boolean }>(
+    tx,
+    sql`SELECT o.package_item_id AS "itemId", o.kind, EXISTS (
+        SELECT 1 FROM customer_package_usages r WHERE r.reverses_usage_id = o.id) AS reversed
+      FROM customer_package_usages o WHERE o.id = ${input.usageId} AND o.package_id = ${pkg.id}`,
+  );
+  if (!original) return refuse('USAGE_NOT_FOUND');
+  if (original.kind === 'manual_reversal') {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_USAGE_NOT_REVERSIBLE);
+  }
+  if (original.reversed) {
+    return refuse(CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_USAGE_ALREADY_REVERSED);
+  }
+  const usageId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_package_usages
+    (id, tenant_id, package_id, package_item_id, kind, reverses_usage_id, reason, actor_user_id)
+    VALUES (${usageId}, ${tenant}, ${pkg.id}, ${original.itemId}, 'manual_reversal',
+      ${input.usageId}, ${input.reason}, ${input.actorUserId})`);
+  await settleStatus(tx, pkg.id);
+  return { ok: true, usageId, itemId: original.itemId };
+}
+
+/** `FROM … WHERE` of the (package p, item i) pairs that can take a session of this service. The
+ * arguments must not reference the aliases c, p, i or u. */
+export function packageMatchSql(input: {
+  customerId: SQL;
+  serviceId: SQL;
+  branchId: SQL;
+  completedAt: SQL;
+}): SQL {
+  const { customerId, serviceId, branchId, completedAt } = input;
+  return sql`FROM customer_packages p
+    JOIN customer_package_items i ON i.tenant_id = p.tenant_id AND i.package_id = p.id
+    WHERE p.tenant_id = ${tenant}
+      AND p.customer_id = ANY (${customerLineage(customerId)})
+      AND i.service_id = ${serviceId}
+      AND p.status = 'active'
+      AND p.created_at <= ${completedAt}
+      AND (p.branch_id IS NULL OR p.branch_id = ${branchId})
+      AND (p.expires_on IS NULL OR p.expires_on >= ${vnDate(completedAt)})
+      AND ${usedSessionsSql(sql`i.id`)} < i.sessions_included`;
+}
+
+export type AutoUsageResult =
+  | { status: 'skipped' | 'already' | 'no_match' }
+  | {
+      status: 'used';
+      usageId: string;
+      packageId: string;
+      itemId: string;
+      customerId: string;
+      completed: boolean;
+    };
+
+/** Takes one session for a completed appointment, once (unique per appointment): the package that
+ * expires first, then the oldest. Safe to replay. */
+export async function applyAutoUsage(tx: Tx, appointmentId: string): Promise<AutoUsageResult> {
+  if (!uuid.safeParse(appointmentId).success) return { status: 'skipped' };
+  const [appointment] = await list<{
+    status: string;
+    serviceId: string;
+    branchId: string;
+    customerId: string;
+  }>(
+    tx,
+    sql`SELECT a.status, a.service_id AS "serviceId", a.branch_id AS "branchId",
+        coalesce(c.merged_into_id, c.id) AS "customerId"
+      FROM appointments a
+      JOIN customers c ON c.tenant_id = a.tenant_id AND c.id = a.customer_id
+      WHERE a.id = ${appointmentId}`,
+  );
+  if (appointment?.status !== 'completed') return { status: 'skipped' };
+
+  const alreadyUsed = async () =>
+    (
+      await list(
+        tx,
+        sql`SELECT 1 AS one FROM customer_package_usages
+          WHERE appointment_id = ${appointmentId} AND kind = 'auto'`,
+      )
+    ).length > 0;
+  if (await alreadyUsed()) return { status: 'already' };
+
+  const match = packageMatchSql({
+    customerId: sql`${appointment.customerId}::uuid`,
+    serviceId: sql`${appointment.serviceId}::uuid`,
+    branchId: sql`${appointment.branchId}::uuid`,
+    // Stays in SQL: a JS Date would drop the microseconds.
+    completedAt: sql`(SELECT min(h.created_at) FROM appointment_status_history h
+      WHERE h.appointment_id = ${appointmentId} AND h.to_status = 'completed')`,
+  });
+  const candidates = await list<{ packageId: string }>(
+    tx,
+    sql`SELECT p.id AS "packageId" ${match}
+      ORDER BY p.expires_on ASC NULLS LAST, p.created_at, i.created_at, p.id, i.id`,
+  );
+  for (const { packageId } of candidates) {
+    if (!(await lockPackage(tx, packageId))) continue;
+    await lockItems(tx, packageId);
+    if (await alreadyUsed()) return { status: 'already' };
+    // Matched again under the locks: the last session may be gone.
+    const [item] = await list<{ itemId: string }>(
+      tx,
+      sql`SELECT i.id AS "itemId" ${match} AND p.id = ${packageId}
+        ORDER BY i.created_at, i.id LIMIT 1`,
+    );
+    if (!item) continue;
+    const [inserted] = await list<{ id: string }>(
+      tx,
+      sql`INSERT INTO customer_package_usages
+        (id, tenant_id, package_id, package_item_id, kind, appointment_id)
+        VALUES (${uuidv7()}, ${tenant}, ${packageId}, ${item.itemId}, 'auto', ${appointmentId})
+        ON CONFLICT (tenant_id, appointment_id) WHERE kind = 'auto' DO NOTHING
+        RETURNING id`,
+    );
+    if (!inserted) return { status: 'already' };
+    const settled = await settleStatus(tx, packageId);
+    return {
+      status: 'used',
+      usageId: inserted.id,
+      packageId,
+      itemId: item.itemId,
+      customerId: appointment.customerId,
+      completed: settled === 'completed',
+    };
+  }
+  // A concurrent run of the same completion may have taken the last session before the search.
+  return { status: (await alreadyUsed()) ? 'already' : 'no_match' };
+}

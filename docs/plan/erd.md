@@ -2466,13 +2466,26 @@ Như `portal_services` (khuôn quyết định 70): PK `(tenant_id, package_id)`
 
 Import chỉ định nghĩa gói, không PII. Mỗi dòng file một dịch vụ: `Tên gói, Mô tả, Giá tham khảo, Tên dịch vụ, Số buổi`; các dòng cùng `Tên gói` gộp thành một gói. Lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active` trong tenant (đối chiếu `lower(name)`), số buổi ngoài 1–100, giá âm. Trùng `Tên gói` với gói `active` → cập nhật định nghĩa (giữ id, thay bộ dòng); trùng tên gói `archived` → dòng lỗi. Ảnh không trong file, tải tay từng gói sau. Chống công thức như Q-66. Quyền `booking.settings` `all`; audit `booking.package_catalog_imported` (chỉ đếm theo kết quả).
 
+### Gói của khách: migration 0108 (S13-01a)
+
+Ba bảng dưới có từ migration 0108: `id uuid` PK, `UNIQUE (tenant_id, id)`, FK tổng hợp `tenant_id` đứng đầu `ON DELETE RESTRICT`, FORCE RLS + `tenant_isolation`, `no_truncate`; `spa_platform`, `spa_gateway`, `spa_relay` không quyền. Quyền `spa_app`: `customer_packages` SELECT, INSERT (trừ `status`, `cancel_reason`, `version`, mốc thời gian), UPDATE `title`, `branch_id`, `expires_on`, `reference_price_vnd`, `internal_note`, `status`, `cancel_reason`, `version`, `updated_at`; `customer_package_items` SELECT, DELETE, INSERT (trừ mốc thời gian), UPDATE `sessions_included`, `updated_at`; `customer_package_usages` SELECT, INSERT (trừ `created_at`), trigger `append_only`.
+
+**Guard trong DB** (`SECURITY INVOKER`, cả hai khóa dòng gói `FOR UPDATE` trước; lỗi `23514`, tên ràng buộc = thông điệp):
+
+- `usage_guard` (BEFORE INSERT trên sổ lượt): `customer_package_not_active` (gói `cancelled`, hoặc lượt không phải đảo khi gói khác `active`), `customer_package_usage_cap` (vượt số buổi của dòng, hoặc đảo khi đã dùng ≤ 0), `customer_package_reversal_of_reversal`.
+- `items_guard` (BEFORE INSERT/UPDATE/DELETE trên dòng dịch vụ): `customer_package_items_in_use` khi gói đã có lượt.
+
+Migration này cũng trả nợ 0106: FK `customer_order_items_package_fk (tenant_id, customer_package_id)` → `customer_packages` và index một phần `customer_order_items_package_idx`. `catalog_package_id` **chưa có FK và index**: thêm cùng bảng `service_packages` (S13-08).
+
+Lõi sổ lượt: `modules/customer/packages/customer-package-ledger.repository.ts` (khóa dòng gói rồi các dòng dịch vụ theo id). Trừ tự động tính hạn theo ngày VN của thời điểm hoàn thành, chỉ dùng gói tạo trước thời điểm đó, và chỉ một lần cho mỗi lịch.
+
 ### `customer_packages` (S13-01)
 
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
 | `customer_id` | uuid not null | | FK → `customers` |
 | `title` | text not null | = | 1–120; tên hiển thị (chép từ catalog khi chọn gói mẫu, hoặc nhập tay) |
-| `catalog_package_id` | uuid null | | FK → `service_packages`; chỉ truy vết, dòng dịch vụ là snapshot không đọc lại catalog |
+| `catalog_package_id` | uuid null | | FK → `service_packages` (**thêm ở S13-08**); chỉ truy vết, dòng dịch vụ là snapshot không đọc lại catalog |
 | `branch_id` | uuid null | = | FK → `branches`; null = mọi cơ sở |
 | `expires_on` | date null | = | ngày VN |
 | `reference_price_vnd` | bigint null | = | CHECK ≥ 0; chỉ hiển thị (D7), không tính tiền |
@@ -2714,7 +2727,7 @@ erDiagram
 | `unit_price_vnd` | bigint not null | CHECK ≥ 0; snapshot lúc bán, không đọc lại danh mục/gói sau đó |
 | `created_at` | timestamptz not null default now() | |
 
-Index `(tenant_id, order_id)`. CHECK `(kind = 'service') = (service_id IS NOT NULL AND customer_package_id IS NULL)` và `(kind = 'package') = (customer_package_id IS NOT NULL AND service_id IS NULL)`. Mỗi dòng 1 đơn vị; mua nhiều buổi trước = gói (S13), không có "dịch vụ số lượng > 1". 1–20 dòng mỗi đơn (kiểm service + zod). Trigger `append_only` chặn UPDATE/DELETE cả với chủ bảng. **Thứ tự migration với S13-01:** cột `customer_package_id` + CHECK có từ migration 0106; FK `(tenant_id, customer_package_id)` → `customer_packages` **và index** của cột thêm ở migration đầu tiên chạy sau khi bảng `customer_packages` đã có.
+Index `(tenant_id, order_id)`. CHECK `(kind = 'service') = (service_id IS NOT NULL AND customer_package_id IS NULL)` và `(kind = 'package') = (customer_package_id IS NOT NULL AND service_id IS NULL)`. Mỗi dòng 1 đơn vị; mua nhiều buổi trước = gói (S13), không có "dịch vụ số lượng > 1". 1–20 dòng mỗi đơn (kiểm service + zod). Trigger `append_only` chặn UPDATE/DELETE cả với chủ bảng. **Thứ tự migration với S13-01:** cột `customer_package_id` + CHECK có từ migration 0106; FK `(tenant_id, customer_package_id)` → `customer_packages` **và index** của cột thêm ở migration 0108 (S13-01a).
 
 ### `customer_payments` (S19-01, append-only)
 

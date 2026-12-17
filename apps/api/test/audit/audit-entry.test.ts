@@ -104,6 +104,11 @@ describe('audit action catalogue', () => {
       'customer.opt_out_changed',
       'customer.order_cancelled', // S19-03a
       'customer.order_created', // S19-03a
+      'customer.package_adjusted', // S13-01a
+      'customer.package_auto_used', // S13-01a
+      'customer.package_cancelled', // S13-01a
+      'customer.package_created', // S13-01a
+      'customer.package_updated', // S13-01a
       'customer.payment_recorded', // S19-04a
       'customer.payment_reversed', // S19-04a
       'customer.phone_viewed',
@@ -1063,6 +1068,7 @@ describe('sanitizeAuditEntry', () => {
           ? { kind: 'customer' as const, id: uuidv7() }
           : action === 'campaign.stopped' ||
               action === 'inventory.auto_deducted' ||
+              action === 'customer.package_auto_used' ||
               action.startsWith('appointment_reminder.')
             ? { kind: 'system' as const }
             : action === 'user.password_set'
@@ -1357,6 +1363,62 @@ describe('customer order audit actions (S19-03a)', () => {
       objectId: uuidv7(),
       after: { status: 'refunded', customerId, itemCount: 1, totalVnd: 0 },
     });
+  });
+});
+
+describe('customer package audit actions (S13-01a)', () => {
+  it('records ids, counts and codes only, rejecting reason, title and the wrong actor', () => {
+    const customerId = uuidv7();
+    const itemId = uuidv7();
+    const usageId = uuidv7();
+    const system = { kind: 'system' as const };
+    const cases = [
+      {
+        action: 'customer.package_created' as const,
+        actor: user(),
+        other: system,
+        after: { customerId, branchId: null, itemCount: 2, totalSessions: 10 },
+      },
+      {
+        action: 'customer.package_updated' as const,
+        actor: user(),
+        other: system,
+        after: { customerId, fields: ['title', 'items'] },
+      },
+      {
+        action: 'customer.package_cancelled' as const,
+        actor: user(),
+        other: system,
+        after: { customerId },
+      },
+      {
+        action: 'customer.package_adjusted' as const,
+        actor: user(),
+        other: system,
+        after: { customerId, itemId, usageId, kind: 'manual_use', reversesUsageId: null },
+      },
+      {
+        action: 'customer.package_auto_used' as const,
+        actor: system,
+        other: user(),
+        after: { appointmentId: uuidv7(), customerId, itemId, usageId, completed: true },
+      },
+    ];
+    for (const { action, actor, other, after } of cases) {
+      const entry = { action, actor, objectId: uuidv7(), after };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_package', after });
+      rejection({ ...entry, after: { ...after, reason: 'Goi 0912345678' } });
+      rejection({ ...entry, after: { ...after, title: 'Goi 10 buoi' } });
+      rejection({ ...entry, actor: other });
+    }
+    for (const fields of [[], ['title', 'title'], ['cancel_reason']]) {
+      rejection({
+        action: 'customer.package_updated',
+        actor: user(),
+        objectId: uuidv7(),
+        after: { customerId, fields },
+      });
+    }
   });
 });
 
