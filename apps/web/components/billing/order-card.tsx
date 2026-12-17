@@ -1,8 +1,9 @@
 'use client';
 // S20-01b: one order with its linked payment history, and the payment list it shares with the
-// general payments. Read only. Until every payment page is read no sum is shown, never a 0.
+// general payments. Until every payment page is read no sum is shown, never a 0.
 import { useTranslations } from 'use-intl';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatVnd } from '@/lib/booking/services';
@@ -52,7 +53,14 @@ export function OrderCard({
   order,
   linked,
   complete,
-}: Readonly<{ order: CustomerOrder; linked: readonly CustomerPayment[]; complete: boolean }>) {
+  onPay,
+}: Readonly<{
+  order: CustomerOrder;
+  linked: readonly CustomerPayment[];
+  complete: boolean;
+  /** Absent without `customer.payment`. Gets the amount to suggest, 0 while unknown. */
+  onPay?: (suggestedVnd: number) => void;
+}>) {
   const t = useTranslations('customers.billing.order');
   const active = order.status === 'active';
   return (
@@ -95,6 +103,15 @@ export function OrderCard({
             <Skeleton className="h-10" />
           </div>
         )}
+        {active && onPay ? (
+          <Button
+            variant="outline"
+            className="self-start"
+            onClick={() => onPay(complete ? orderMoney(order, linked).remainingVnd : 0)}
+          >
+            {t('pay')}
+          </Button>
+        ) : null}
       </CardContent>
     </Card>
   );

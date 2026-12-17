@@ -29,6 +29,9 @@ export interface DialogProps {
   footer?: ReactNode;
   /** Close on a click outside the panel (default true). */
   dismissOnBackdrop?: boolean;
+  /** False while the dialog must stay up (e.g. a request in flight): Escape is refused, and a
+   * close the browser forces anyway is undone. The parent still ignores `onOpenChange(false)`. */
+  dismissible?: boolean;
   className?: string;
 }
 
@@ -40,6 +43,7 @@ export function Dialog({
   children,
   footer,
   dismissOnBackdrop = true,
+  dismissible = true,
   className,
 }: Readonly<DialogProps>) {
   const t = useTranslations('common');
@@ -60,7 +64,16 @@ export function Dialog({
   // another (e.g. the materials dialog inside the appointment sheet) never closes the outer one.
   const handleClose = (event: SyntheticEvent<HTMLDialogElement>) => {
     event.stopPropagation();
+    // Browsers may close on a repeated Escape or a back gesture even after `cancel` was refused.
+    if (!dismissible && open) {
+      ref.current?.showModal();
+      return;
+    }
     onOpenChange(false);
+  };
+  const handleCancel = (event: SyntheticEvent<HTMLDialogElement>) => {
+    event.stopPropagation();
+    if (!dismissible) event.preventDefault();
   };
   const handleBackdrop = (event: MouseEvent<HTMLDialogElement>) => {
     // The panel's padding is inside the element too; only a click on the ::backdrop targets the
@@ -75,6 +88,7 @@ export function Dialog({
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       onClose={handleClose}
+      onCancel={handleCancel}
       onClick={handleBackdrop}
       className={cn(
         'm-auto w-[calc(100%-2rem)] max-w-md rounded-dialog shadow-dialog border border-line bg-surface-raised p-0 text-ink',

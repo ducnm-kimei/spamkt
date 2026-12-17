@@ -4,7 +4,15 @@ import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BillingTab } from '../components/billing/billing-tab';
-import { json, mockApi, problem, renderScreen, uid, type Call } from './helpers/api-harness';
+import {
+  json,
+  mockApi,
+  ownerMe,
+  problem,
+  renderScreen,
+  uid,
+  type Call,
+} from './helpers/api-harness';
 
 afterEach(() => {
   cleanup();
@@ -62,6 +70,7 @@ interface Options {
 }
 function setup(options: Options = {}) {
   const calls = mockApi((c) => {
+    if (c.path === '/me') return json(ownerMe);
     if (c.path === `/customers/${ID}/billing`)
       return (
         options.summary?.() ??
@@ -71,7 +80,7 @@ function setup(options: Options = {}) {
     if (c.path === `/customers/${ID}/payments`) return options.payments?.(c) ?? page([]);
     return undefined;
   });
-  renderScreen(<BillingTab customerId={ID} />);
+  renderScreen(<BillingTab customerId={ID} customerName="Chị Hà" />);
   return calls;
 }
 const text = () => document.body.textContent ?? '';

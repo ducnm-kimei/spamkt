@@ -4607,7 +4607,8 @@
         "paidInFull": "Đã thu đủ",
         "overpaid": "Thu thừa {amount}",
         "linkedHint": "Chỉ tính khoản thu gắn đơn này",
-        "paymentsLoading": "Đang tải khoản thu"
+        "paymentsLoading": "Đang tải khoản thu",
+        "pay": "Thu tiền"
       },
       "payments": {
         "general": "Thu trả chung",
@@ -4615,6 +4616,49 @@
         "reversed": "Đã đảo",
         "reason": "Lý do: {reason}",
         "method": { "cash": "Tiền mặt", "transfer": "Chuyển khoản", "card": "Thẻ" }
+      },
+      "form": {
+        "branch": "Cơ sở",
+        "noBranch": "Bạn chưa được gán cơ sở nào nên không ghi được.",
+        "order": {
+          "title": "Tạo đơn",
+          "customer": "Khách: {name}",
+          "service": "Dịch vụ dòng {no}",
+          "pickService": "Chọn dịch vụ",
+          "price": "Giá dòng {no} (đ)",
+          "remove": "Xóa",
+          "removeLine": "Xóa dòng {no}",
+          "addLine": "Thêm dòng",
+          "total": "Tổng: {amount}",
+          "submit": "Tạo đơn",
+          "saved": "Đã tạo đơn",
+          "invalid": "Mỗi dòng cần một dịch vụ và giá là số nguyên từ 0.",
+          "catalogError": "Không tải được danh mục dịch vụ nên chưa tạo được đơn."
+        },
+        "payment": {
+          "title": "Thu tiền",
+          "amount": "Số tiền (đ)",
+          "method": "Phương thức",
+          "order": "Gắn đơn",
+          "general": "Trả chung",
+          "orderOption": "Đơn {no} · {total}",
+          "submit": "Ghi thu",
+          "saved": "Đã ghi thu",
+          "invalid": "Nhập số tiền là số nguyên lớn hơn 0."
+        }
+      },
+      "errors": {
+        "forbidden": "Bạn không có quyền làm việc này.",
+        "notFound": "Không tìm thấy dữ liệu. Tải lại trang rồi thử lại.",
+        "invalid": "Dữ liệu chưa hợp lệ.",
+        "BRANCH_UNAVAILABLE": "Cơ sở này không dùng được.",
+        "ORDER_SERVICE_UNAVAILABLE": "Có dịch vụ không còn bán.",
+        "ORDER_CUSTOMER_MISMATCH": "Đơn không thuộc khách này.",
+        "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được.",
+        "PAYMENT_ALREADY_REVERSED": "Khoản thu này đã được đảo.",
+        "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được.",
+        "unknown": "Chưa rõ đã lưu hay chưa. Kiểm tra danh sách trước khi gửi lại.",
+        "generic": "Không lưu được. Thử lại."
       }
     },
     "gender": {
