@@ -158,6 +158,21 @@ const fixtures = {
     handler: (url, method, body) =>
       portalMeFixture('account', url.pathname + url.search, method, body),
   },
+  portalMeTreatments: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('treatments', url.pathname + url.search, method, body),
+  },
+  portalMeTreatmentsEmpty: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('treatmentsEmpty', url.pathname + url.search, method, body),
+  },
+  portalMeTreatmentsError: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('treatmentsError', url.pathname + url.search, method, body),
+  },
   portalBrandA: {
     patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
     handler: (url, method) => portalPublicFixture('brandA', url.pathname + url.search, method),
@@ -359,6 +374,7 @@ async function capture(browser, shot, out) {
     if (shot.side === 'demo' && shot.id === 'login') {
       await page.locator('input[autocomplete="current-password"]').fill('');
     }
+    if (route.waitFor !== undefined) await page.locator(route.waitFor).first().waitFor();
     await page.addStyleTag({
       content:
         '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}',

@@ -853,3 +853,37 @@ textarea.khach-field {
   margin: 0;
   color: var(--color-ink-muted);
 }
+
+.khach-timeline {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.khach-timeline > li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.khach-timeline-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--color-brand);
+  border-radius: 50%;
+  background: var(--color-brand-soft);
+  font-size: 12px;
+}
+
+.khach-timeline-todo {
+  padding: 0 12px;
+  border: 1px dashed var(--color-line);
+  border-radius: 12px;
+}

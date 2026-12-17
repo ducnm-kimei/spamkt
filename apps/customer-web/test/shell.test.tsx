@@ -16,6 +16,7 @@ afterEach(() => {
 it.each([
   ['/', 'home'],
   ['/lieu-trinh', 'treatments'],
+  ['/lieu-trinh/0199f000-0000-7000-8000-00000000d101', 'treatments'],
   ['/lich-hen', 'appointments'],
   ['/lich-hen/abc', 'appointments'],
   ['/tai-khoan', 'account'],

@@ -9,6 +9,7 @@ import {
   APPOINTMENT_FIXTURE_ID,
   APPOINTMENTS_FIXTURE_DATE,
 } from './ui-shots-appointments-fixtures.mjs';
+import { PORTAL_ME_PACKAGE_ID } from './ui-shots-portal-me-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
 import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
@@ -26,7 +27,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[], waitFor?: string}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -1054,6 +1055,43 @@ export const routes = Object.freeze(
       demoHash: null,
       auth: 'none',
       fixture: 'portalMeEmpty',
+      steps: [],
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
+    },
+    {
+      id: 'khach-lieu-trinh-danh-sach',
+      productPath: '/khach/lieu-trinh',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeTreatments',
+      steps: [],
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
+    },
+    {
+      id: 'khach-lieu-trinh-trong',
+      productPath: '/khach/lieu-trinh',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeTreatmentsEmpty',
+      steps: [],
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
+    },
+    {
+      id: 'khach-lieu-trinh-loi',
+      productPath: '/khach/lieu-trinh',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeTreatmentsError',
+      steps: [],
+      waitFor: '.khach-card[role="alert"]',
+      note: 'app khách, đối chiếu mockup.html bằng mắt',
+    },
+    {
+      id: 'khach-lieu-trinh-chi-tiet',
+      productPath: `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeTreatments',
       steps: [],
       note: 'app khách, đối chiếu mockup.html bằng mắt',
     },
