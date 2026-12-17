@@ -1,6 +1,7 @@
 # This server only (mounted by compose.tunnel.yaml over deploy/docker/Caddyfile): the dev routing plus
 # the hostnames of the Cloudflare Tunnel that reaches Caddy. Keep the routes in step with Caddyfile.
-# Hostnames come from .env, none is written here:
+# Hostnames come from .env, none is written here. An unset variable falls back to a `.invalid` name
+# (never resolves) so it can not turn a site into a catch-all; compose.tunnel.yaml also refuses to start:
 #   PLATFORM_HOST        Super Admin host (also read by api and web)
 #   TUNNEL_ROOT_DOMAIN   tenants are <slug>.TUNNEL_ROOT_DOMAIN
 #   MEDIA_HOST           browser-facing object storage host (same host as STORAGE_PUBLIC_ENDPOINT)
@@ -14,18 +15,22 @@
 }
 
 # The dev hosts stay: the container healthcheck sends Host: spa.localhost.
-http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http://{$TUNNEL_ROOT_DOMAIN}, http://*.{$TUNNEL_ROOT_DOMAIN} {
+http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http://{$TUNNEL_ROOT_DOMAIN:tunnel.invalid}, http://*.{$TUNNEL_ROOT_DOMAIN:tunnel.invalid} {
 	@probe path /healthz /readyz
 	handle @probe {
-		reverse_proxy api:3000
+		reverse_proxy api:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
 	}
 	@api path /api /api/*
 	handle @api {
 		uri strip_prefix /api
-		reverse_proxy api:3000
+		reverse_proxy api:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
 	}
 	@platformKhach {
-		host admin.spa.localhost {$PLATFORM_HOST}
+		host admin.spa.localhost {$PLATFORM_HOST:admin.invalid}
 		path /khach /khach/*
 	}
 	handle @platformKhach {
@@ -33,15 +38,26 @@ http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http:/
 	}
 	@khach path /khach /khach/*
 	handle @khach {
-		reverse_proxy customer-web:3000
+		reverse_proxy customer-web:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
 	}
 	handle {
-		reverse_proxy web:3000
+		reverse_proxy web:3000 {
+			header_up X-Forwarded-Host {http.request.host}
+		}
 	}
 }
 
 # Presigned URLs are signed for this host, so Host is kept. CORS is MinIO's own. An exact name beats
 # the wildcard above.
-http://{$MEDIA_HOST} {
-	reverse_proxy minio:9000
+http://{$MEDIA_HOST:media.invalid} {
+	# Only the S3 API is for browsers; never the admin API.
+	@minioAdmin path /minio/admin /minio/admin/*
+	handle @minioAdmin {
+		respond 404
+	}
+	handle {
+		reverse_proxy minio:9000
+	}
 }

@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const caddy = readFileSync(new URL('../deploy/docker/Caddyfile', import.meta.url), 'utf8');
+const tunnel = readFileSync(
+  new URL('../deploy/docker/Caddyfile.tunnel', import.meta.url),
+  'utf8',
+);
 const makefile = readFileSync(new URL('../Makefile', import.meta.url), 'utf8');
 const compose = readFileSync(new URL('../compose.yaml', import.meta.url), 'utf8');
 
@@ -56,5 +60,40 @@ describe('customer web dev routing', () => {
     expect(service).not.toContain('PLATFORM_HOST');
     expect(service).not.toContain('environment:');
     expect(compose).toMatch(/customer-web: \{ condition: service_healthy \}/);
+  });
+});
+
+// deploy/docker/Caddyfile.tunnel repeats the dev routes for a server behind a tunnel: the same
+// invariants must hold there, and no hostname may be written into the file.
+describe('tunnel Caddyfile routing', () => {
+  it('keeps the same route order and /khach rules as the dev file', () => {
+    expect(tunnel).toMatch(/handle @khach\s*\{\s*reverse_proxy customer-web:3000/);
+    expect(tunnel).not.toMatch(/\bhandle_path\b/);
+    expect(tunnel).not.toMatch(/strip_prefix\s+\/khach/);
+    const markers = ['@probe', '@api', '@platformKhach', '@khach', 'handle {'];
+    const positions = markers.map((marker) => tunnel.indexOf(marker));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
+
+  it('rejects the customer route on the platform host', () => {
+    expect(tunnel).toMatch(
+      /@platformKhach\s*\{\s*host admin\.spa\.localhost \{\$PLATFORM_HOST:[^}]+\}\s*path \/khach \/khach\/\*\s*\}/,
+    );
+    expect(tunnel).toMatch(/handle @platformKhach\s*\{\s*respond 404\s*\}/);
+  });
+
+  it('takes every hostname from the environment, with a never-matching fallback', () => {
+    expect(tunnel).not.toMatch(/http:\/\/[^\s{]*spa-co\.shop/);
+    for (const name of ['PLATFORM_HOST', 'TUNNEL_ROOT_DOMAIN', 'MEDIA_HOST']) {
+      expect(tunnel).toContain(`{$${name}:`);
+      expect(tunnel).not.toMatch(new RegExp(`\\{\\$${name}\\}`));
+    }
+    expect(tunnel).toMatch(/\.invalid\}/);
+  });
+
+  it('proxies the media host to MinIO but never its admin API', () => {
+    expect(tunnel).toMatch(/@minioAdmin path \/minio\/admin \/minio\/admin\/\*\s*handle @minioAdmin\s*\{\s*respond 404/);
+    expect(tunnel).toMatch(/reverse_proxy minio:9000/);
   });
 });
