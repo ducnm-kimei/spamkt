@@ -147,7 +147,7 @@ describe('customer profile shell', () => {
     expect(calls.some((c) => c.path.startsWith('/customers'))).toBe(false);
   });
 
-  it('draws six tabs, mounts one panel, and never calls /clinical or /consents', async () => {
+  it('draws seven tabs, mounts one panel, and never calls /clinical or /consents', async () => {
     const calls = setup();
     render();
     await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
@@ -156,6 +156,7 @@ describe('customer profile shell', () => {
       'Tổng quan',
       'Lịch sử',
       'Hội thoại',
+      'Liệu trình',
       'Đơn & thu',
       'Hồ sơ da & sức khỏe',
       'Đồng ý',
@@ -170,17 +171,24 @@ describe('customer profile shell', () => {
 
   it.each([
     ['billing', 'Đơn & thu'],
+    ['packages', 'Liệu trình'],
     ['x', 'Tổng quan'],
     [undefined, 'Tổng quan'],
-  ])('initialTab %s selects %s; only the billing tab reads billing', async (initialTab, name) => {
-    const calls = setup();
-    renderScreen(<CustomerProfile id={ID} initialTab={initialTab} />);
-    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
-    expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true');
-    const reads = () => calls.filter((c) => /\/(billing|orders|payments)$/.test(c.path));
-    if (initialTab === 'billing') await waitFor(() => expect(reads()).toHaveLength(3));
-    else expect(reads()).toHaveLength(0);
-  });
+  ])(
+    'initialTab %s selects %s; only the billing and packages tabs read their data',
+    async (initialTab, name) => {
+      const calls = setup();
+      renderScreen(<CustomerProfile id={ID} initialTab={initialTab} />);
+      await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+      expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true');
+      const reads = () => calls.filter((c) => /\/(billing|orders|payments)$/.test(c.path));
+      const packageReads = () => calls.filter((c) => /\/packages$/.test(c.path));
+      if (initialTab === 'billing') await waitFor(() => expect(reads()).toHaveLength(3));
+      else expect(reads()).toHaveLength(0);
+      if (initialTab === 'packages') await waitFor(() => expect(packageReads()).toHaveLength(1));
+      else expect(packageReads()).toHaveLength(0);
+    },
+  );
 });
 
 describe('phone reveal', () => {

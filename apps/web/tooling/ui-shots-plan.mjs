@@ -14,7 +14,11 @@ import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consu
 import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
 import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
 import { CAMPAIGN_FIXTURE_ID, SEGMENT_FIXTURE_ID } from './ui-shots-campaign-fixtures.mjs';
-import { CUSTOMER_FIXTURE_ID } from './ui-shots-customers-fixtures.mjs';
+import {
+  CUSTOMER_EMPTY_FIXTURE_ID,
+  CUSTOMER_ERROR_FIXTURE_ID,
+  CUSTOMER_FIXTURE_ID,
+} from './ui-shots-customers-fixtures.mjs';
 import {
   PORTAL_FIXTURE_BRANCH_ID,
   PORTAL_FIXTURE_SERVICE_ID,
@@ -504,6 +508,33 @@ export const routes = Object.freeze(
         { side: 'product', selector: 'button:has-text("Thu tiền")' },
       ],
       note: 'không có trong demo; dữ liệu giả; hộp thoại thu tiền',
+    },
+    {
+      id: 'ho-so-lieu-trinh',
+      productPath: `/khach-hang/${CUSTOMER_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [{ side: 'product', selector: '[role=tab]:has-text("Liệu trình")' }],
+      note: 'không có trong demo; dữ liệu giả; tab Liệu trình',
+    },
+    {
+      id: 'ho-so-lieu-trinh-trong',
+      productPath: `/khach-hang/${CUSTOMER_EMPTY_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [{ side: 'product', selector: '[role=tab]:has-text("Liệu trình")' }],
+      note: 'không có trong demo; dữ liệu giả; tab Liệu trình, chưa có gói',
+    },
+    {
+      id: 'ho-so-lieu-trinh-loi',
+      productPath: `/khach-hang/${CUSTOMER_ERROR_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [{ side: 'product', selector: '[role=tab]:has-text("Liệu trình")' }],
+      note: 'không có trong demo; dữ liệu giả; tab Liệu trình, lỗi tải',
     },
     {
       id: 'khach-dang-no',

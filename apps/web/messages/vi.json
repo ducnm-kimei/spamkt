@@ -4653,9 +4653,48 @@
       "overview": "Tổng quan",
       "history": "Lịch sử",
       "conversations": "Hội thoại",
+      "packages": "Liệu trình",
       "billing": "Đơn & thu",
       "clinical": "Hồ sơ da & sức khỏe",
       "consent": "Đồng ý"
+    },
+    "packages": {
+      "loading": "Đang tải liệu trình",
+      "loadError": "Không tải được liệu trình.",
+      "retry": "Thử lại",
+      "emptyTitle": "Chưa có gói liệu trình",
+      "empty": "Gói liệu trình của khách sẽ hiện ở đây.",
+      "emptyFilter": "Không có gói nào trong mục này.",
+      "filter": { "label": "Lọc gói", "active": "Đang dùng", "done": "Đã xong", "all": "Tất cả" },
+      "status": {
+        "active": "Đang dùng",
+        "near_empty": "Đang dùng",
+        "expired": "Hết hạn",
+        "completed": "Hoàn thành",
+        "cancelled": "Đã hủy"
+      },
+      "nearEmpty": "Sắp hết",
+      "line": "{service} {used}/{total}",
+      "summary": "Tổng còn {remaining}/{total} buổi",
+      "progress": "Đã dùng {used}/{total} buổi",
+      "expires": "Hạn {date}",
+      "noExpiry": "Không hạn",
+      "branch": { "all": "Mọi cơ sở" },
+      "price": "Giá tham khảo {amount}",
+      "createdBy": "Tạo bởi {name}, {date}",
+      "createdOn": "Tạo ngày {date}",
+      "note": "Ghi chú: {note}",
+      "cancelReason": "Lý do hủy: {reason}",
+      "usages": {
+        "toggle": "Lượt dùng",
+        "loading": "Đang tải lượt dùng",
+        "loadError": "Không tải được lượt dùng.",
+        "empty": "Chưa có lượt nào.",
+        "more": "Xem thêm lượt",
+        "reversed": "Đã hoàn",
+        "reason": "Lý do: {reason}",
+        "kind": { "auto": "Tự động", "manual_use": "Trừ tay", "manual_reversal": "Hoàn" }
+      }
     },
     "billing": {
       "loading": "Đang tải đơn và khoản thu",
