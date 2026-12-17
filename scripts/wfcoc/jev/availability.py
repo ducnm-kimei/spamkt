@@ -18,6 +18,7 @@ provider: the trusted source names no account) unavailable, until an explicit ``
 actionable ones (never-downgrade/pinned/last-candidate quota, timeout needing reconciliation) stay ``pending``.
 """
 import argparse
+import datetime
 import json
 import math
 import os
@@ -25,9 +26,11 @@ from pathlib import Path
 import re
 import sys
 import time
+import zoneinfo
 
 HOLD_S = 300 * 60
 RESERVE_RECHECK_S = 60
+RESET_MARGIN_S = 60   # a hold taken from the provider's own reset time ends one minute after it
 MAX_HOLD_S = 24 * 3600
 CLASSES = ("quota", "transient", "timeout", "execution")
 REASONS = ("usage_limit", "rate_limited", "server_error", "network", "time_limit", "no_route", "exit_nonzero", "error", "leader_reserve")
@@ -56,6 +59,35 @@ def classify_message(status, text):
     if NETWORK.search(text):
         return "transient", "network"
     return "execution", "error"
+
+
+RESET = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)?\s*\(([A-Za-z]+(?:/[A-Za-z0-9_+-]+)+|UTC)\)", re.I)
+
+
+def parse_reset(text, now):
+    """Epoch of the next reset a provider names in its own error message ("... resets 5pm (Asia/Saigon)"), else None.
+
+    Only called on the message of a trusted error result. The hold used to be a flat 300 minutes, which kept a route out for
+    hours after the provider's own reset (S22-01, 17/12/2026: Sonnet held until 19:46 for a 17:00 reset)."""
+    m = RESET.search(text) if isinstance(text, str) else None
+    if not m:
+        return None
+    hour, minute, meridiem = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower()
+    if meridiem:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridiem == "pm" else 0)
+    if hour > 23 or minute > 59:
+        return None
+    try:
+        tz = zoneinfo.ZoneInfo(m.group(4))
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+    local = datetime.datetime.fromtimestamp(now, tz)
+    when = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if when.timestamp() <= now:
+        when += datetime.timedelta(days=1)
+    return when.timestamp()
 
 
 def _objects(text):
@@ -90,7 +122,12 @@ def claude_failure(stdout_text):
     status = final.get("api_error_status")
     status = status if type(status) is int else None
     cls, reason = classify_message(status, final.get("result"))
-    return {"failure_class": cls, "reason": reason, "http_status": status}
+    found = {"failure_class": cls, "reason": reason, "http_status": status}
+    if cls == "quota":
+        reset = parse_reset(final.get("result"), time.time())
+        if reset is not None:
+            found["reset_at"] = reset
+    return found
 
 
 def opencode_failure(path):
@@ -190,8 +227,13 @@ def record(state_dir, run_id, attempt, fact, now=None):
         payload["http_status"] = status
     if cls == "quota":
         reserve = reason == "leader_reserve"
-        payload["expires_at"] = now + (RESERVE_RECHECK_S if reserve else HOLD_S)
-        payload["expiry_source"] = "reserve_recheck" if reserve else "default_hold"
+        reset = fact.get("reset_at")
+        if reserve:
+            payload["expires_at"], payload["expiry_source"] = now + RESERVE_RECHECK_S, "reserve_recheck"
+        elif type(reset) in (int, float) and math.isfinite(reset) and now < reset <= now + MAX_HOLD_S:
+            payload["expires_at"], payload["expiry_source"] = reset + RESET_MARGIN_S, "provider_reset"
+        else:
+            payload["expires_at"], payload["expiry_source"] = now + HOLD_S, "default_hold"
     reconcile = bool(fact.get("reconcile_required")) or cls == "timeout"
     if reconcile:
         payload["reconcile_required"] = True
@@ -210,6 +252,39 @@ def record(state_dir, run_id, attempt, fact, now=None):
         state["events"][event_id] = {"payload": payload, "status": "pending" if actionable else "acked"}
         store._write(state)
     return "recorded"
+
+
+def clear(state_dir, provider, model=None, now=None):
+    """Expire the unexpired usage-limit holds of `provider` (optionally one `model`); returns how many were cleared.
+
+    For the owner who has fixed the cause (a new login, a topped-up plan): a hold records a provider message, never an
+    account, so it outlives the account change. A leader-reserve hold is a different mechanism and is left alone."""
+    from .state import Store
+    if not isinstance(provider, str) or not IDENT.fullmatch(provider) or (model is not None and not IDENT.fullmatch(str(model))):
+        raise ValueError("invalid provider or model")
+    now = float(time.time() if now is None else now)
+    store = Store(state_dir)
+    cleared = 0
+    with store._lock():
+        state = store._read()
+        for event in state.get("events", {}).values():
+            p = event.get("payload") if isinstance(event, dict) else None
+            if (not isinstance(p, dict) or p.get("kind") != "model_availability" or p.get("failure_class") != "quota"
+                    or p.get("provider") != provider or (model is not None and p.get("model") != model)
+                    or p.get("reason") == "leader_reserve"):
+                continue
+            seen = p.get("observed_at")
+            if type(seen) not in (int, float) or not math.isfinite(seen):
+                continue
+            until = p.get("expires_at")
+            if type(until) not in (int, float) or not math.isfinite(until):
+                until = seen + HOLD_S
+            if min(max(until, seen), seen + MAX_HOLD_S) > now:
+                p["expires_at"], p["expiry_source"] = seen, "cleared_by_owner"
+                cleared += 1
+        if cleared:
+            store._write(state)
+    return cleared
 
 
 def unavailable(state_dir, now):
@@ -279,12 +354,17 @@ def main(argv=None):
     c.add_argument("--rc", type=int, required=True)
     c.add_argument("--stdout-file")
     c.add_argument("--failure-file")
+    k = sub.add_parser("clear")
+    k.add_argument("--state-dir", required=True)
+    k.add_argument("--provider", required=True)
+    k.add_argument("--model")
     r = sub.add_parser("record")
     for key in ("state-dir", "run-id", "provider", "backend", "model", "role", "class"):
         r.add_argument("--" + key, required=True)
     r.add_argument("--attempt", type=int, required=True)
     r.add_argument("--reason", default="")
     r.add_argument("--http-status", default="")
+    r.add_argument("--reset-at", default="")
     for key in ("never-downgrade", "pinned", "blocked", "reconcile"):
         r.add_argument("--" + key, choices=("0", "1"), default="0")
     args = p.parse_args(argv)
@@ -296,13 +376,19 @@ def main(argv=None):
         return 0
     if args.command == "classify":
         got = classify_attempt(args.backend, args.rc, args.stdout_file, args.failure_file)
-        print(got["failure_class"], got["reason"] or "-", got["http_status"] if got["http_status"] is not None else "-")
+        print(got["failure_class"], got["reason"] or "-", got["http_status"] if got["http_status"] is not None else "-",
+              int(got["reset_at"]) if got.get("reset_at") else "-")
+        return 0
+    if args.command == "clear":
+        print(clear(args.state_dir, args.provider, args.model))
         return 0
     status = int(args.http_status) if args.http_status.isdigit() else None
     fact = {"provider": args.provider, "backend": args.backend, "model": args.model, "role": args.role,
             "failure_class": getattr(args, "class"), "reason": args.reason or None, "http_status": status,
             "never_downgrade": args.never_downgrade == "1", "pinned": args.pinned == "1", "blocked": args.blocked == "1",
             "reconcile_required": args.reconcile == "1"}
+    if args.reset_at.isdigit():
+        fact["reset_at"] = float(args.reset_at)
     print(record(args.state_dir, args.run_id, args.attempt, fact))
     return 0
 

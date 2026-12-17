@@ -14,7 +14,17 @@ from .routing import eligible, ordinary_routes, policy_hash
 from .state import Store
 
 SUPPORTED_SCOPES = {"model", "code_model", "phase", "leader", "planning_return"}
+MIN_CONFIDENCE = 0.5   # WFC_JEV_MIN_CONFIDENCE overrides; below it Jev's pick is treated as an abstention (router default)
 REASONS = {"abstain": "abstained", "unavailable": "Jev unavailable or invalid", "invalid": "Jev unavailable or invalid"}
+
+
+def _below_floor(response):
+    try:
+        floor = float(os.environ.get("WFC_JEV_MIN_CONFIDENCE", MIN_CONFIDENCE))
+    except ValueError:
+        floor = MIN_CONFIDENCE
+    confidence = response.get("confidence")
+    return type(confidence) in (int, float) and confidence < floor
 
 
 def settings(directory):
@@ -134,6 +144,9 @@ def _resolve_run(policy, opts, client_factory=None, clock=None):
                                          "Do not always choose the cheapest model. Abstain if evidence is insufficient.")
                 failure = None if response.get("choice") in choices else (
                     "abstain" if response.get("choice") == "ABSTAIN" else "invalid")
+                if failure is None and _below_floor(response):
+                    # S22-01, 17/12/2026: Jev sent a UI task to Sonnet at confidence 0.42, against the router's Flash.
+                    failure, detail = "abstain", "low_confidence"
             except JevError as exc:
                 failure, detail = "unavailable", str(exc)  # static client messages; never key or response content
             ledger.record_request(directory, "model_assessment", request_id, now, task_id=task, stage=role,

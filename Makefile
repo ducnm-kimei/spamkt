@@ -283,6 +283,7 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	bash scripts/workflow-stable/leader-tick.test.sh
 	bash scripts/workflow-stable/net-retry.test.sh
 	bash scripts/wfcoc/jev-config-carry.test.sh
+	bash scripts/cook2-account.test.sh
 	bash scripts/workflow-stable/opencode.test.sh
 	bash scripts/wfcoc/test_dispatch.sh
 	bash scripts/wfcoc/test_phase_wfcoc.sh
@@ -556,6 +557,11 @@ wfcoc-test: ## Tests of the wfcoc router, dispatcher and code wrapper (host pyth
 wfcoc-jev-test: ## Jev state/context/API/model-routing tests (host helpers, fake external models only)
 	@python3 -m unittest discover -s scripts/wfcoc -p 'test_jev*.py'
 
+.PHONY: wfcoc-quota-recover
+wfcoc-quota-recover: ## After fixing a quota stop (new login, top-up, reset): expire the provider's holds and put the target's step back: T=S22-01 [PROVIDER=claude]
+	@test -n "$(T)" || (echo "usage: make wfcoc-quota-recover T=S22-01 [PROVIDER=claude]" && exit 1)
+	@python3 -I scripts/wfcoc/quota-recover.py $(T) --root "$(COOK2_WT)" --provider "$(or $(PROVIDER),claude)"
+
 wfcoc-jev-config: ## Configure target-local Jev: MODE=off|shadow|active [SCOPES=...] [COORDINATOR=openai_sol]
 	@test -n "$(T)" || (echo "usage: make wfcoc-jev-config T=S6-11 MODE=shadow [SCOPES=model,code_model]" && exit 1)
 	@python3 scripts/wfcoc/jev-cli.py configure --state-dir ".cook2/$(T)/jev" --mode "$(or $(MODE),off)" $(if $(SCOPES),--scopes "$(SCOPES)") $(if $(PROFILES),--profiles "$(PROFILES)") $(if $(COORDINATOR),--coordinator-profile "$(COORDINATOR)")
@@ -604,7 +610,7 @@ cook2-board: ## Sprint board of the lanes (T=S6): running, hung, waiting for the
 	@test -n "$(T)" || (echo "usage: make cook2-board T=S6 [HEAL=1]" && exit 1)
 	@scripts/workflow-stable/sprint-board.sh $(T) $(if $(HEAL),--heal)
 
-cook2-account: ## Pinned Claude account of this repo, each live cook2 runner with its account, paused runs
+cook2-account: ## Pinned Claude account of this repo (warns when this shell is another login), each live cook2 runner with its account, paused runs
 	@scripts/cook2-account.sh status
 
 cook2-pause: ## Stop every cook2 runner and session of this repo, keep worktrees/PRs/state (continue with cook2-switch)

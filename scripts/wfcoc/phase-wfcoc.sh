@@ -148,13 +148,13 @@ eff = pick.get("effort"); bud = pick.get("max_budget_usd"); tmo = pick.get("time
 print(eff if eff else "-", bud if bud is not None else "-", tmo if tmo else "-")' "$1" "$2"
 }
 
-CLASS=execution; REASON=-; HSTATUS=-
+CLASS=execution; REASON=-; HSTATUS=-; RESETAT=-
 classify_attempt() { # $1 backend $2 rc $3 claude result file (may be empty) $4 failure record file (may be empty)
   local words
   # phase.sh's own rc 4 is a failed verify after the writer finished: never evidence about the provider
   if [ "$2" != 4 ] && words=$("$PY" -I "$HERE/jev/availability.py" classify --backend "$1" --rc "$2" ${3:+--stdout-file "$3"} ${4:+--failure-file "$4"} 2>/dev/null) \
-      && read -r CLASS REASON HSTATUS <<< "$words" && [ -n "$CLASS" ]; then return 0; fi
-  REASON=-; HSTATUS=-
+      && read -r CLASS REASON HSTATUS RESETAT <<< "$words" && [ -n "$CLASS" ]; then return 0; fi
+  REASON=-; HSTATUS=-; RESETAT=-
   case "$2" in 0) CLASS=success ;; 124) CLASS=timeout ;; *) CLASS=execution ;; esac
 }
 report_failure() { # $1 blocked: the durable fact first, before any switch; fails closed when Jev is enabled
@@ -162,6 +162,7 @@ report_failure() { # $1 blocked: the durable fact first, before any switch; fail
   "$PY" -I "$HERE/jev/availability.py" record --state-dir "$JEV_DIR" --run-id "$RUN_ID" --attempt "$attempt" \
     --provider "$provider" --backend "$backend" --model "$model" --role code --class "$CLASS" \
     --reason "$([ "$REASON" = - ] || echo "$REASON")" --http-status "$([ "$HSTATUS" = - ] || echo "$HSTATUS")" \
+    --reset-at "$([ "${RESETAT:--}" = - ] || echo "$RESETAT")" \
     --never-downgrade "$NEVER" --pinned "$PINNED" --blocked "$1" --reconcile "$reconcile" >/dev/null 2>&1
 }
 

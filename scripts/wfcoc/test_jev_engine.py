@@ -88,6 +88,37 @@ class ModelEngine(unittest.TestCase):
         self.assertEqual(len(failures), 1, "failed/unknown-usage API attempts must remain visible")
         self.assertEqual(json.loads(failures[0].read_text())["failure_class"], "unavailable")
 
+    def test_low_confidence_choice_is_an_abstention_and_keeps_the_router_default(self):
+        self.configure("active")   # S22-01, 17/12/2026: Jev sent a UI task to Sonnet at confidence 0.42, router said Flash
+
+        class Unsure:
+            def choose(self, *args):
+                return {"source": "jev", "choice": "claude_sonnet55", "model": "jev-test", "confidence": 0.42,
+                        "usage": {"input_tokens": 50, "output_tokens": 4}, "probabilities": {}}
+
+        result = resolve_run(self.policy, self.opts, Unsure)
+        self.assertEqual(result["model"], "deepseek-v4.1-flash")
+        self.assertEqual(result["jev"]["status"], "fallback")
+        record = json.loads(next((self.root / "state" / "requests").glob("*.json")).read_text())
+        self.assertEqual((record["failure_class"], record["reason"]), ("abstain", "low_confidence"))
+        self.assertEqual(list((self.root / "state" / "assessments").glob("*.json")), [], "no usable assessment is cached")
+
+    def test_confident_choice_is_applied_and_the_floor_is_overridable(self):
+        self.configure("active")
+        result = resolve_run(self.policy, self.opts, self.client)   # FakeClient: confidence 0.7 -> GLM
+        self.assertEqual(result["jev"]["status"], "active")
+        self.assertEqual(result["jev"]["profile_id"], "go_glm53")
+        def fresh(name):   # a failed assessment is cached negatively per state dir, so each case gets its own
+            d = self.root / name
+            d.mkdir()
+            (d / "config.json").write_text((self.root / "state" / "config.json").read_text())
+            return {**self.opts, "state_dir": str(d)}
+
+        with patch.dict(os.environ, {"WFC_JEV_MIN_CONFIDENCE": "0.9"}):
+            self.assertEqual(resolve_run(self.policy, fresh("high"), self.client)["jev"]["status"], "fallback")
+        with patch.dict(os.environ, {"WFC_JEV_MIN_CONFIDENCE": "banana"}):   # unparsable: the default floor, not a crash
+            self.assertEqual(resolve_run(self.policy, fresh("junk"), self.client)["jev"]["status"], "active")
+
     def test_compulsory_opus_and_review_uses_policy_chain_without_jev(self):
         self.configure("active")
         result = resolve_run(self.policy, {**self.opts, "fix_round": "2"}, self.client)
