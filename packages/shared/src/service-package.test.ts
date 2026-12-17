@@ -1,0 +1,215 @@
+// S13-08a: service package catalogue contracts (migration 0111, erd.md §18).
+import { describe, expect, it } from 'vitest';
+import {
+  SERVICE_PACKAGE_ERROR_CODES,
+  SERVICE_PACKAGE_IMPORT_HEADERS,
+  SERVICE_PACKAGE_IMPORT_ROW_ERRORS,
+  servicePackageCreateSchema,
+  servicePackageImportPreviewSchema,
+  servicePackageImportStatusSchema,
+  servicePackageListSchema,
+  servicePackageSchema,
+  servicePackageUpdateSchema,
+} from './index.ts';
+import { MAX_PAYMENT_VND } from './customer-billing.ts';
+
+const serviceA = '0198b0f0-0000-7000-8000-00000000000A';
+const serviceB = '0198b0f0-0000-7000-8000-00000000000b';
+const id = '0198b0f0-0000-7000-8000-000000000001';
+const at = '2026-12-18T03:00:00.000Z';
+const line = (serviceId: string, sessionsIncluded = 5) => ({ serviceId, sessionsIncluded });
+const create = (over: Record<string, unknown> = {}) => ({
+  name: 'Goi cham soc da',
+  items: [line(serviceA)],
+  ...over,
+});
+
+describe('servicePackageCreateSchema', () => {
+  it('trims text, lowercases service ids and maps an empty description to null', () => {
+    const parsed = servicePackageCreateSchema.parse(
+      create({ name: '  Goi 10 buoi  ', description: '   ', items: [line(serviceA, 10)] }),
+    );
+    expect(parsed.name).toBe('Goi 10 buoi');
+    expect(parsed.description).toBeNull();
+    expect(parsed.items).toEqual([{ serviceId: serviceA.toLowerCase(), sessionsIncluded: 10 }]);
+  });
+
+  it('accepts a null description, price 0 and the largest price', () => {
+    expect(servicePackageCreateSchema.safeParse(create({ description: null })).success).toBe(true);
+    expect(servicePackageCreateSchema.safeParse(create({ referencePriceVnd: 0 })).success).toBe(
+      true,
+    );
+    expect(
+      servicePackageCreateSchema.safeParse(create({ referencePriceVnd: MAX_PAYMENT_VND })).success,
+    ).toBe(true);
+    expect(servicePackageCreateSchema.safeParse(create({ referencePriceVnd: null })).success).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ['no item', { items: [] }],
+    [
+      'six items',
+      {
+        items: Array.from({ length: 6 }, (_, i) => line(`0198b0f0-0000-7000-8000-00000000010${i}`)),
+      },
+    ],
+    ['a duplicate service', { items: [line(serviceA), line(serviceA.toLowerCase())] }],
+    ['0 sessions', { items: [line(serviceA, 0)] }],
+    ['101 sessions', { items: [line(serviceA, 101)] }],
+    ['1.5 sessions', { items: [line(serviceA, 1.5)] }],
+    ['a blank name', { name: '   ' }],
+    ['an empty name', { name: '' }],
+    ['a 121 character name', { name: 'a'.repeat(121) }],
+    ['a 1001 character description', { description: 'a'.repeat(1001) }],
+    ['a negative price', { referencePriceVnd: -1 }],
+    ['a price over the maximum', { referencePriceVnd: MAX_PAYMENT_VND + 1 }],
+    ['an unknown key', { status: 'archived' }],
+    ['an unknown key (image)', { imageKey: 'tenants/x/portal/y.png' }],
+    ['a non-uuid service', { items: [line('not-a-uuid')] }],
+  ])('refuses %s', (_label, over) => {
+    expect(servicePackageCreateSchema.safeParse(create(over)).success).toBe(false);
+  });
+
+  it('accepts 120 characters, 1000 characters, 5 items and 100 sessions', () => {
+    const items = Array.from({ length: 5 }, (_, i) =>
+      line(`0198b0f0-0000-7000-8000-00000000010${i}`, 100),
+    );
+    expect(
+      servicePackageCreateSchema.safeParse(
+        create({ name: 'a'.repeat(120), description: 'b'.repeat(1000), items }),
+      ).success,
+    ).toBe(true);
+  });
+});
+
+describe('servicePackageUpdateSchema', () => {
+  it('refuses a body with nothing but the version', () => {
+    expect(servicePackageUpdateSchema.safeParse({ version: 1 }).success).toBe(false);
+  });
+
+  it('refuses a missing or invalid version', () => {
+    expect(servicePackageUpdateSchema.safeParse({ name: 'A' }).success).toBe(false);
+    expect(servicePackageUpdateSchema.safeParse({ name: 'A', version: 0 }).success).toBe(false);
+  });
+
+  it('refuses a status change mixed with another field', () => {
+    expect(
+      servicePackageUpdateSchema.safeParse({ version: 1, status: 'archived', name: 'A' }).success,
+    ).toBe(false);
+    expect(servicePackageUpdateSchema.safeParse({ version: 1, status: 'deleted' }).success).toBe(
+      false,
+    );
+  });
+
+  it('accepts a status change alone and partial edits', () => {
+    expect(servicePackageUpdateSchema.safeParse({ version: 2, status: 'archived' }).success).toBe(
+      true,
+    );
+    expect(servicePackageUpdateSchema.safeParse({ version: 2, status: 'active' }).success).toBe(
+      true,
+    );
+    const parsed = servicePackageUpdateSchema.parse({
+      version: 3,
+      name: ' B ',
+      description: '',
+      referencePriceVnd: null,
+      items: [line(serviceB, 3)],
+    });
+    expect(parsed).toMatchObject({ name: 'B', description: null, referencePriceVnd: null });
+    expect(servicePackageUpdateSchema.safeParse({ version: 1, sortOrder: 4 }).success).toBe(true);
+  });
+
+  it('refuses unknown keys and invalid lines', () => {
+    expect(servicePackageUpdateSchema.safeParse({ version: 1, imageKey: 'x' }).success).toBe(false);
+    expect(
+      servicePackageUpdateSchema.safeParse({ version: 1, items: [line(serviceA, 0)] }).success,
+    ).toBe(false);
+  });
+});
+
+describe('response schemas', () => {
+  const pkg = {
+    id,
+    name: 'Goi',
+    description: null,
+    referencePriceVnd: 100000,
+    sortOrder: 0,
+    status: 'active',
+    hasImage: false,
+    imageUrl: null,
+    version: 1,
+    items: [{ serviceId: id, serviceName: 'Facial', serviceStatus: 'active', sessionsIncluded: 5 }],
+    updatedAt: at,
+  };
+  it('parses a package and a list, and refuses extra keys', () => {
+    expect(servicePackageSchema.safeParse(pkg).success).toBe(true);
+    expect(servicePackageSchema.safeParse({ ...pkg, imageKey: 'k' }).success).toBe(false);
+    expect(servicePackageListSchema.safeParse({ items: [pkg] }).success).toBe(true);
+  });
+});
+
+describe('import contracts', () => {
+  const preview = {
+    id,
+    status: 'previewed',
+    rowCount: 3,
+    valid: 1,
+    duplicate: 1,
+    invalid: 1,
+    errors: [{ row: 3, code: 'service_not_found' }],
+    fileExpiresAt: at,
+  };
+  const status = {
+    id,
+    status: 'completed',
+    rowCount: 3,
+    preview: { valid: 1, duplicate: 1, invalid: 1 },
+    processedRows: 3,
+    created: 1,
+    updated: 1,
+    invalid: 1,
+    errors: [{ row: 3, code: 'package_skipped' }],
+    failureCode: null,
+    createdAt: at,
+    confirmedAt: at,
+    completedAt: at,
+    fileExpiresAt: at,
+  };
+  it('has the template headers and closed codes', () => {
+    expect(SERVICE_PACKAGE_IMPORT_HEADERS).toEqual([
+      'Tên gói',
+      'Mô tả',
+      'Giá tham khảo',
+      'Tên dịch vụ',
+      'Số buổi',
+    ]);
+    expect(new Set(SERVICE_PACKAGE_IMPORT_ROW_ERRORS).size).toBe(
+      SERVICE_PACKAGE_IMPORT_ROW_ERRORS.length,
+    );
+    for (const [key, value] of Object.entries(SERVICE_PACKAGE_ERROR_CODES)) {
+      expect(value).toBe(key);
+    }
+  });
+  it('parses the preview and the status and refuses a phone or an unknown code', () => {
+    expect(servicePackageImportPreviewSchema.safeParse(preview).success).toBe(true);
+    expect(servicePackageImportStatusSchema.safeParse(status).success).toBe(true);
+    expect(
+      servicePackageImportPreviewSchema.safeParse({
+        ...preview,
+        errors: [{ row: 2, code: 'service_not_found', phoneMasked: '09xx xxx 123' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      servicePackageImportStatusSchema.safeParse({
+        ...status,
+        errors: [{ row: 2, code: 'phone_exists' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      servicePackageImportStatusSchema.safeParse({ ...status, status: 'running', created: -1 })
+        .success,
+    ).toBe(false);
+  });
+});

@@ -70,6 +70,8 @@ describe('audit action catalogue', () => {
       'auth.login_succeeded',
       'auth.logout',
       'auth.session_revoked',
+      'booking.package_catalog_changed', // S13-08a
+      'booking.package_catalog_imported', // S13-08a
       'booking_link.created', // S4-09a
       'branch.archived',
       'branch.booking_defaults_applied', // S16-11b
@@ -1465,6 +1467,56 @@ describe('customer package audit actions (S13-01a)', () => {
         after: { customerId, fields },
       });
     }
+  });
+});
+
+describe('service package catalogue audit actions (S13-08a)', () => {
+  it('records codes and counts only, rejecting a name, a key and the wrong actor', () => {
+    const cases = [
+      {
+        action: 'booking.package_catalog_changed' as const,
+        after: { action: 'updated', fieldCodes: ['name', 'items'] },
+      },
+      {
+        action: 'booking.package_catalog_changed' as const,
+        after: { action: 'image_changed', fieldCodes: ['image_key'] },
+      },
+      {
+        action: 'booking.package_catalog_imported' as const,
+        after: { status: 'completed', created: 2, updated: 1, invalid: 0 },
+      },
+    ];
+    for (const { action, after } of cases) {
+      const entry = { action, actor: user(), objectId: uuidv7(), after };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType:
+          action === 'booking.package_catalog_changed'
+            ? 'service_package'
+            : 'service_package_import',
+        after,
+      });
+      rejection({ ...entry, after: { ...after, name: 'Goi 10 buoi' } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+    }
+    const changed = {
+      action: 'booking.package_catalog_changed',
+      actor: user(),
+      objectId: uuidv7(),
+    };
+    for (const after of [
+      { action: 'deleted', fieldCodes: ['name'] },
+      { action: 'updated', fieldCodes: [] },
+      { action: 'updated', fieldCodes: ['name', 'name'] },
+      { action: 'updated', fieldCodes: ['price_vnd'] },
+    ]) {
+      rejection({ ...changed, after });
+    }
+    rejection({
+      action: 'booking.package_catalog_imported',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { status: 'running', created: 0, updated: 0, invalid: 0 },
+    });
   });
 });
 
