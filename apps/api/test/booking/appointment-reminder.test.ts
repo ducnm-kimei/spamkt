@@ -723,7 +723,7 @@ async function lookupCase() {
   await withTenant(f.tenant, async (tx) => {
     await tx.execute(sql`DELETE FROM conversations WHERE customer_id=${a.customer}`);
     await tx.execute(sql`INSERT INTO customer_identities(id,tenant_id,customer_id,kind,value,value_bidx)
-      VALUES (${uuid()},${f.tenant},${a.customer},'phone',${`09${Math.floor(Math.random() * 1e8)}`},${randomBytes(32)})`);
+      VALUES (${uuid()},${f.tenant},${a.customer},'phone',${`+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`},${randomBytes(32)})`);
   });
   await run(a);
   await run(a, due);

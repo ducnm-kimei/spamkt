@@ -352,7 +352,7 @@ it('a proposal links and notifies the conversation the resolver picks (preferred
 async function phone(cust: string) {
   await inTenant((tx) =>
     tx.execute(sql`INSERT INTO customer_identities(id,tenant_id,customer_id,kind,value,value_bidx)
-      VALUES (${uuid()},${f.tenant},${cust},'phone',${`09${Math.floor(Math.random() * 1e8)}`},${randomBytes(32)})`),
+      VALUES (${uuid()},${f.tenant},${cust},'phone',${`+8490${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`},${randomBytes(32)})`),
   );
 }
 const defer = (id: string, tenant = f.tenant) =>
@@ -410,7 +410,7 @@ it('confirmed notice with phone and no chat enqueues one lookup job, no message,
   expect(await flagOf(a.id)).toBe(false);
   const jobs = await lookupJobs(a.id);
   expect(new Set(jobs.map((j) => j.payload.jobId ?? JSON.stringify(j.payload))).size).toBe(1);
-  expect(JSON.stringify(jobs[0]!.payload)).not.toMatch(/Notice target|uid-|\b09\d{8}\b/);
+  expect(JSON.stringify(jobs[0]!.payload)).not.toMatch(/Notice target|uid-|\+84\d{7,}|\b09\d{8}\b/);
 });
 
 it('rejected notice carries the reason code into the job; unknown text is other', async () => {
