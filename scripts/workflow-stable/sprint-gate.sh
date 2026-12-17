@@ -19,6 +19,12 @@
 # Exit 3: green, but the red mark stays because this head does not contain the failing sha. The sprint must not be
 #        closed and no task of the next sprint may start.
 # Exit 75: the sprint gate of the same sprint is already running (this machine): nothing was run; wait for that pid.
+# Resume (owner decision 18/12/2026): the heavy steps (the Vitest shards test-shard-1..3 and test-tail, build-images, smoke-zalo,
+#        e2e-zalo, e2e-khach) that were green stay green: the next run, on a newer head, runs only the steps that were red or not
+#        reached (it stops at the first red, so it resumes at that shard). gen-check, lint, migrate and web-check always rerun on the
+#        new head. Ledger: <main checkout>/.cook/sprint-gate-units-<sprint> ("<step> <sha>"); a carried step is dropped when the
+#        fix since its sha touched shared ground (GLOBAL_PATHS below) or the sha is not an ancestor. The sprint is green when every
+#        step is green; sprint-gate.json lists what was carried and from which sha. COOK2_GATE_FRESH=1 ignores the ledger.
 # cook-local-ci.sh comes from origin/$COOK2_BASE, never from this checkout. One run at a time (the CI lock); its test
 # steps hold the machine-wide heavy lock shared with workshopman-crm (scripts/cook-heavy.sh; sprint gate only, 16/11/2026), labelled <task>.
 set -uo pipefail
@@ -54,8 +60,25 @@ if [ ! -f "$red" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$s
     echo "OK sprint gate $T ${sha:0:7} (docs/process only since the last green gate ${last:0:7}: no CI)"; exit 0
   fi
 fi
+# Shared ground: a fix touching it can break a step that was green, so a carried step is not trusted across it.
+GLOBAL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|packages/shared/|vitest\.config\.ts|tsconfig[^/]*\.json|scripts/cook-local-ci\.sh|apps/api/test/(support|setup)/)'
+units="$main/.cook/sprint-gate-units-$T"; units_out="$W/sprint-gate-units.out"; units_carry="$W/sprint-gate-units.carry"
+: > "$units_carry"; rm -f "$units_out"
+if [ -s "$units" ] && [ -z "${COOK2_GATE_FRESH:-}" ]; then
+  while read -r u usha; do
+    [ -n "$u" ] || continue
+    git merge-base --is-ancestor "$usha" "$sha" 2>/dev/null || { echo "sprint gate $T: $u (green on ${usha:0:7}) is not on this head: runs again"; continue; }
+    if git diff --name-only "$usha" "$sha" | grep -qE "$GLOBAL_PATHS"; then
+      echo "sprint gate $T: $u (green on ${usha:0:7}): shared files changed since, runs again"; continue
+    fi
+    echo "$u $usha" >> "$units_carry"
+  done < "$units"
+  [ ! -s "$units_carry" ] || echo "sprint gate $T: resuming, not run again: $(awk '{printf "%s(%s) ", $1, substr($2,1,7)}' "$units_carry")"
+fi
 echo "sprint gate $T: heavy CI (make test, build-images, E2E smoke, browser E2E) on $COOK2_BASE ${sha:0:7}…"
-COOK_HEAVY_LABEL="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
+COOK_CI_UNITS_FILE="$units_carry" COOK_CI_UNITS_OUT="$units_out" COOK_HEAVY_LABEL="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
+# Keep what is green so far (also after an infra failure): the next run resumes there. Green overall: the ledger is removed below.
+if [ $rc -ne 0 ] && [ -s "$units_out" ]; then mkdir -p "$main/.cook"; cp "$units_out" "$units"; fi
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
@@ -68,9 +91,10 @@ if [ $rc -eq 0 ]; then
     else why="the failing sha ${failed:0:7} is unknown here: check by hand, then delete $red"; fi
     echo "GREEN sprint gate $T ${sha:0:7}, but the red mark stays: $why"; exit 3
   fi
-  rm -f "$red"
+  rm -f "$red" "$units"
   echo "$sha" > "$main/.cook/sprint-gate-green"
-  printf '{"task":"%s","sha":"%s","ok":true,"at":"%s"}\n' "$T" "$sha" "$(date -u +%FT%TZ)" > "$W/sprint-gate.json"
+  carried=$(awk -v s="$sha" '$2 != s {printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, substr($2,1,12)}' "$units_out" 2>/dev/null)
+  printf '{"task":"%s","sha":"%s","ok":true,"carried":{%s},"at":"%s"}\n' "$T" "$sha" "$carried" "$(date -u +%FT%TZ)" > "$W/sprint-gate.json"
   echo "OK sprint gate $T ${sha:0:7}"; exit 0
 fi
 # Red make test whose Vitest never reached its summary line: the suite did not run to the end (Docker, memory,
@@ -83,7 +107,8 @@ fi
 # "=== test lane <n> (...) exit <rc> ===", and a red lane without its own summary adds "== test lane <n> stopped before
 # Vitest finished". Infra only when EVERY red lane stopped that way: a lane with real failures beside a stopped one is a result.
 ci_log="$main/.cook/local-ci/$sha.log"
-if grep -qE '^make test: [1-9][0-9]*$' "$W/sprint-gate.log"; then
+# A Vitest shard (test-shard-N) is judged like make test; test-tail (test-sql, test-migrate-gate) has no Vitest summary of its own.
+if grep -qE '^make (test|test-shard-[0-9]+): [1-9][0-9]*$' "$W/sprint-gate.log"; then
   red_lanes=$(grep -cE '^=== test lane [0-9]+ .* exit [1-9][0-9]* ===$' "$ci_log" 2>/dev/null); red_lanes=${red_lanes:-0}
   stopped=$(grep -cE '^== test lane [0-9]+ stopped before Vitest finished$' "$ci_log" 2>/dev/null); stopped=${stopped:-0}
   if [ "$red_lanes" -gt 0 ] && [ "$stopped" -eq "$red_lanes" ]; then

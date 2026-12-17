@@ -164,9 +164,9 @@ test-suite: test-db
 	$(RUN_TEST_SQL)
 	$(MAKE) --no-print-directory test-migrate-gate
 
-sprint-gate: ## Heavy level: make sprint-gate S=S3 [MODE=normal|parallel] (whole make test, build-images, E2E smoke on origin/dev). parallel (the automated flow's default) pauses this repo's other cook2 runners, runs the tests as two lanes on their own CPU sets (scripts/cpuset-guard.sh, pinned during the gate only), then resumes the runners
-	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3 [MODE=normal|parallel]"; exit 2; }
-	bash scripts/workflow-stable/sprint-gate-run.sh $(S) $(or $(MODE),normal)
+sprint-gate: ## Heavy level: make sprint-gate S=S3 [MODE=parallel|normal] (whole make test, build-images, E2E smoke on origin/dev). parallel (the automated flow's default) pauses this repo's other cook2 runners, runs the tests as two lanes on their own CPU sets (scripts/cpuset-guard.sh, pinned during the gate only), then resumes the runners
+	@test -n "$(S)" || { echo "usage: make sprint-gate S=S3 [MODE=parallel|normal]"; exit 2; }
+	bash scripts/workflow-stable/sprint-gate-run.sh $(S) $(or $(MODE),parallel)
 
 sprint-clean: ## End-of-sprint Docker cleanup of the sprint's lane stacks (the green sprint gate runs it): make sprint-clean S=S10 [ARGS=--dry-run]
 	@test -n "$(S)" || { echo "usage: make sprint-clean S=S10 [ARGS=--dry-run]"; exit 2; }
