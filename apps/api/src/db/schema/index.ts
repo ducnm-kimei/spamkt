@@ -6459,6 +6459,66 @@ export const customerSessions = pgTable(
   ],
 ).enableRLS();
 
+// S12-03a, migration 0110; erd.md §18. A customer's Web Push device bound to the customer session
+// that registered it (deleting the session cascades). Endpoint and keys are envelope-encrypted and
+// found by endpoint_bidx; they never reach logs, audit or DTOs. spa_app: SELECT, INSERT, DELETE;
+// UPDATE only of the endpoint/keys/key_version/last_seen_at/updated_at columns. Use raw sql with
+// explicit columns (column grants).
+export const customerPushSubscriptions = pgTable(
+  'customer_push_subscriptions',
+  {
+    id: id(),
+    tenantId: uuid('tenant_id').notNull(),
+    customerAccountId: uuid('customer_account_id').notNull(),
+    customerSessionId: uuid('customer_session_id').notNull(),
+    endpointEnc: bytea('endpoint_enc').notNull(),
+    p256dhEnc: bytea('p256dh_enc').notNull(),
+    authEnc: bytea('auth_enc').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    endpointBidx: bytea('endpoint_bidx').notNull(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('customer_push_subscriptions_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('customer_push_subscriptions_endpoint_key').on(t.tenantId, t.endpointBidx),
+    check(
+      'customer_push_subscriptions_endpoint_envelope',
+      sql`octet_length(${t.endpointEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_push_subscriptions_p256dh_envelope',
+      sql`octet_length(${t.p256dhEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_push_subscriptions_auth_envelope',
+      sql`octet_length(${t.authEnc}) BETWEEN 33 AND 16416`,
+    ),
+    check(
+      'customer_push_subscriptions_endpoint_bidx_length',
+      sql`octet_length(${t.endpointBidx})=32`,
+    ),
+    check('customer_push_subscriptions_key_version_positive', sql`${t.keyVersion}>=1`),
+    foreignKey({
+      name: 'customer_push_subscriptions_session_fk',
+      columns: [t.tenantId, t.customerSessionId, t.customerAccountId],
+      foreignColumns: [
+        customerSessions.tenantId,
+        customerSessions.id,
+        customerSessions.customerAccountId,
+      ],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'customer_push_subscriptions_account_fk',
+      columns: [t.tenantId, t.customerAccountId],
+      foreignColumns: [customerAccounts.tenantId, customerAccounts.id],
+    }).onDelete('restrict'),
+    index('customer_push_subscriptions_session_idx').on(t.tenantId, t.customerSessionId),
+    index('customer_push_subscriptions_account_idx').on(t.tenantId, t.customerAccountId),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S11-02b, migration 0103; erd.md §18. Write raw sql with explicit columns (column grants);
 // compute expires_at in SQL (now() + interval), never from an application clock. Immutable
 // encrypted phone/server bindings, HMAC code digest only; never log/serialize these rows.

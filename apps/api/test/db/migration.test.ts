@@ -594,6 +594,33 @@ describe('migrations 0000-0003: tenant tables', () => {
           privileges: 'SELECT,UPDATE',
         })),
         { col: 'customer_sessions.created_at', privileges: 'SELECT' },
+        // S12-03a, migration 0110: endpoint/keys envelopes stay encrypted; bindings are immutable.
+        ...[
+          'id',
+          'tenant_id',
+          'customer_account_id',
+          'customer_session_id',
+          'endpoint_enc',
+          'p256dh_enc',
+          'auth_enc',
+          'key_version',
+          'endpoint_bidx',
+          'last_seen_at',
+        ].map((c) => ({
+          col: `customer_push_subscriptions.${c}`,
+          privileges: [
+            'endpoint_enc',
+            'p256dh_enc',
+            'auth_enc',
+            'key_version',
+            'endpoint_bidx',
+            'last_seen_at',
+          ].includes(c)
+            ? 'INSERT,SELECT,UPDATE'
+            : 'INSERT,SELECT',
+        })),
+        { col: 'customer_push_subscriptions.created_at', privileges: 'SELECT' },
+        { col: 'customer_push_subscriptions.updated_at', privileges: 'SELECT,UPDATE' },
         // S10-03, migration 0087: column-only publication grants; identity and creation time stay fixed.
         ...[
           'portal_settings.enabled',

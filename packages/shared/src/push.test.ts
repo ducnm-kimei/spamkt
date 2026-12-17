@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { DEV_PUSH_ERROR_CODES } from './dev-push.ts';
 import { NOTIFICATION_KINDS, PUSH_SETTING_KINDS } from './index.ts';
 import {
+  APPOINTMENT_PUSH_KINDS,
+  CAMPAIGN_PUSH_KINDS,
+  CUSTOMER_PUSH_KINDS,
   PUSH_ERROR_CODES,
   NOTIFICATION_SETTINGS_DEFAULTS,
   notificationSettingsSchema,
@@ -242,5 +245,26 @@ describe('push opened contract', () => {
   });
   it('exports a stable unavailable code', () => {
     expect(PUSH_ERROR_CODES.METRIC_UNAVAILABLE).toBe('PUSH_METRIC_UNAVAILABLE');
+  });
+});
+
+describe('customer push kinds (S12-03a)', () => {
+  it('is exactly the six customer appointment kinds', () => {
+    expect([...CUSTOMER_PUSH_KINDS]).toEqual([
+      'appointment_confirmed',
+      'appointment_rescheduled',
+      'appointment_proposed',
+      'appointment_rejected',
+      'appointment_cancelled',
+      'appointment_reminder',
+    ]);
+  });
+  it('shares no kind with the staff, setting or campaign lists', () => {
+    const others = new Set<string>([
+      ...APPOINTMENT_PUSH_KINDS,
+      ...PUSH_SETTING_KINDS,
+      ...CAMPAIGN_PUSH_KINDS,
+    ]);
+    expect(CUSTOMER_PUSH_KINDS.filter((kind) => others.has(kind))).toEqual([]);
   });
 });

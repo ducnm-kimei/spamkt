@@ -236,6 +236,8 @@ Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không 
 
 Test âm bắt buộc (S2-03, S2-05, S2-07, S2-18): `spa_app` `SELECT session_enc` → 42501; `spa_gateway` không đọc `messages`, `customers`, `conversations`, `channel_events_raw`, `audit_logs`, không ghi cột trạng thái; `spa_platform` không đọc `channel_accounts`, `messages`, `customers`, `conversations`, `channel_events_raw`; không ai ngoài `spa_platform` đọc `platform_channel_health`. S3-02, S3-05: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền nào trên 8 bảng S3 ở trên (`customer_assignee_events`, `internal_notes`, `internal_note_mentions`, `quick_replies`, `notifications`, `conversation_response_events`, `push_subscriptions`, `user_notification_settings`; test catalog âm cho từng bảng); `spa_app` UPDATE `internal_notes.body`, `customer_assignees` → 42501. S3-03, S3-04, S3-11: tương tự cho 10 bảng khách/da/sức khỏe (`customer_notes`, `customer_tag_defs`, `customer_tags`, `customer_field_defs`, `customer_merges`, `customer_phone_claims`, `consents`, `customer_clinical_profiles`, `customer_clinical_notes`, `customer_clinical_photos`); `spa_platform` SELECT bảng da/sức khỏe → 42501; `spa_app` UPDATE/DELETE `consents`, `customer_clinical_notes`, `customer_merges`, `customer_phone_claims` → lỗi; `spa_app` INSERT `customer_phone_claims.created_at` → 42501; `spa_app` UPDATE `customer_identities.value`/`value_bidx`, `customer_field_defs.key` → 42501; `spa_app` DELETE `customer_identities` dòng `zalo_uid` → 42501; đổi `conversations.customer_id` sang khách không phải `merged_into_id` → lỗi trigger. S15-09a: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền trên `zalo_profile_lookups`, `customer_identity_conflicts`; `spa_app` UPDATE cột định danh, DELETE/TRUNCATE cả hai bảng → 42501; thiếu `app.tenant_id` thì SELECT lỗi. S15-14a: `spa_gateway`, `spa_platform`, `spa_relay` không có quyền trên `customer_global_ids`; `spa_app` UPDATE `global_id`/`source_channel_account_id`, DELETE/TRUNCATE → 42501; trùng `(tenant_id, global_id)` → 23505; đổi `customer_id` sang khách không phải `merged_into_id` → lỗi trigger; `customer_merges` `actor_kind = 'system'` kèm `actor_user_id`, hoặc `user` không kèm → 23514.
 
+S12-03a (migration 0110): `spa_gateway`, `spa_platform`, `spa_relay` không có quyền nào trên `customer_push_subscriptions`; `spa_app` UPDATE `id`, `tenant_id`, `customer_account_id`, `customer_session_id`, `created_at` → 42501, TRUNCATE (cả chủ bảng) → 42501.
+
 S15-15a: `spa_gateway` DELETE, SELECT/UPDATE `customer_id`, UPDATE `excluded_at` → 42501; `spa_app` INSERT/DELETE → 42501; `spa_platform`, `spa_relay` none.
 
 ### 2.2 Bảng S4: Dịch vụ & lịch (S4-01a; migration từ 0052, S4-02, S4-03)
@@ -2419,7 +2421,20 @@ Secret 32 byte ngẫu nhiên, hạn tuyệt đối 90 ngày. Phiên hợp lệ k
 
 ### `customer_push_subscriptions` (S12-03)
 
-Như `push_subscriptions` (mục 12) nhưng `customer_account_id` + `customer_session_id` not null, FK `(tenant_id, customer_session_id, customer_account_id)` → `customer_sessions(tenant_id, id, customer_account_id)` ON DELETE CASCADE và FK `(tenant_id, customer_account_id)` → account. `endpoint_enc`, `p256dh_enc`, `auth_enc` mã hóa; `endpoint_bidx` unique `(tenant_id, endpoint_bidx)`. Chỉ lịch hẹn; kiểm lại session/account và customer sở hữu lịch lúc gửi, không audience nhân viên/campaign/tin nhắn.
+Đã triển khai migration **0110** (S12-03a, chỉ schema). Có `id uuid` PK, `tenant_id uuid not null`, `created_at`, `updated_at timestamptz not null default now()`. RLS ENABLE + FORCE, policy `tenant_isolation`; quyền cột tại §2.6, ghi SQL thô với cột tường minh. Như `push_subscriptions` (mục 12) nhưng gắn phiên và tài khoản khách, không có `user_id`/`platform`/`device_label`/đếm lỗi.
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `customer_account_id` | uuid not null | FK `(tenant_id, customer_account_id)` → `customer_accounts(tenant_id, id)` ON DELETE RESTRICT |
+| `customer_session_id` | uuid not null | FK `(tenant_id, customer_session_id, customer_account_id)` → `customer_sessions(tenant_id, id, customer_account_id)` ON DELETE CASCADE: xóa phiên (sau 30 ngày giữ lại) kéo theo thiết bị; cặp phiên–tài khoản sai → 23503 |
+| `endpoint_enc`, `p256dh_enc`, `auth_enc` | bytea not null | phong bì mã hóa, CHECK `octet_length BETWEEN 33 AND 16416` |
+| `key_version` | integer not null | CHECK `>= 1` |
+| `endpoint_bidx` | bytea not null | blind index, CHECK đúng 32 byte; unique `(tenant_id, endpoint_bidx)`: cùng thiết bị đăng ký lại thì cập nhật dòng cũ |
+| `last_seen_at` | timestamptz not null default now() | lần thiết bị đăng ký/làm mới gần nhất |
+
+Ràng buộc `customer_push_subscriptions_pkey`, `_tenant_id_id_key`, `_endpoint_key`, `_session_fk`, `_account_fk`, `_endpoint_envelope`, `_p256dh_envelope`, `_auth_envelope`, `_endpoint_bidx_length`, `_key_version_positive`. Index `_session_idx (tenant_id, customer_session_id)`, `_account_idx (tenant_id, customer_account_id)`. Trigger `keys_final` dùng `refuse_column_change('id','tenant_id','customer_account_id','customer_session_id','created_at')` chặn đổi bindings cả chủ bảng (42501); `no_truncate` dùng `refuse_truncate()`. Quyền: `spa_app` DELETE cấp bảng; SELECT mọi cột; INSERT mọi cột trừ `created_at`, `updated_at`; UPDATE chỉ `endpoint_enc`, `p256dh_enc`, `auth_enc`, `endpoint_bidx`, `key_version`, `last_seen_at`, `updated_at`. `spa_gateway`, `spa_platform`, `spa_relay` không có quyền nào.
+
+Endpoint và khóa không bao giờ vào log, audit, DTO hay payload job. Chỉ lịch hẹn: job `customer_push.appointment` chỉ mang `appointmentId` + `kind` thuộc danh sách đóng `CUSTOMER_PUSH_KINDS` (`appointment_confirmed`, `appointment_rescheduled`, `appointment_proposed`, `appointment_rejected`, `appointment_cancelled`, `appointment_reminder`), không thuộc danh sách push nhân viên. Kiểm lại session/account còn hợp lệ và customer sở hữu lịch hẹn lúc gửi; không audience nhân viên/campaign/tin nhắn. Audit đăng ký/gỡ thiết bị: mã `portal.push_subscription_changed` (id thiết bị, không endpoint).
 
 ### `service_packages` (S13-08, catalog gói dịch vụ)
 
@@ -2555,7 +2570,7 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-14 | `customer_clinical_session_metrics`, `customer_clinical_visibility` | `/api/customers/:id/clinical/*` (nhân viên, mở rộng) | Hồ sơ khách › Da/sức khỏe |
 | US-KH-15, -16 (U5) | `appointments`, `appointment_holds` | `GET me/appointments`, `GET me/appointments/:id`, `POST me/holds`, `POST me/appointments`, `POST me/appointments/:id/accept-proposal` | Lịch hẹn, đặt lịch; không tự hủy |
 | US-KH-17 (U4 thay thế) | liên hệ cơ sở đã công bố | không route chat | Gọi/mở Zalo ngoài app |
-| US-KH-18 | `customer_push_subscriptions` | `POST me/push-subscriptions`, `DELETE me/push-subscriptions` | Tài khoản |
+| US-KH-18 | `customer_push_subscriptions` | `POST me/push-subscriptions`, `DELETE me/push-subscriptions`, `GET me/push-subscriptions` (khóa công khai VAPID + `subscribed`) | Tài khoản |
 | US-KH-19 | `plans.features`, `customer_orders`, `customer_payments` | `GET me/home` (cờ), `GET me/orders`, `GET me/payments` | Đơn hàng, hero |
 | US-KH-20 | `customer_accounts`; `customers`, `customer_identities` của hồ sơ liên kết | `GET me` | Tài khoản |
 

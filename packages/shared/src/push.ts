@@ -90,6 +90,17 @@ export const APPOINTMENT_PUSH_KINDS = [
   'appointment_assigned',
   'appointment_proposal_failed',
 ] as const;
+// S12-03a: customer-facing appointment push kinds (portal Web Push). Closed list, ids and kind
+// only in jobs and payloads; never part of a staff, setting or campaign list.
+export const CUSTOMER_PUSH_KINDS = [
+  'appointment_confirmed',
+  'appointment_rescheduled',
+  'appointment_proposed',
+  'appointment_rejected',
+  'appointment_cancelled',
+  'appointment_reminder',
+] as const;
+export type CustomerPushKind = (typeof CUSTOMER_PUSH_KINDS)[number];
 // S3-15e2; US-PUSH-05, -07; brainstorm §3.9; invariants 1, 7, 10: no identity fields.
 export const pushOpenedRequestSchema = z.strictObject({ kind: z.enum(PUSH_SETTING_KINDS) });
 export type PushOpenedRequest = z.infer<typeof pushOpenedRequestSchema>;

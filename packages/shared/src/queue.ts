@@ -7,7 +7,7 @@
 // catalogue fixes each type's queue kind and, per version, its data: a strict object of ids and
 // codes only (no free text, phone or content). The payload never names a queue, prefix or options.
 import { z } from 'zod';
-import { CAMPAIGN_PUSH_KINDS, SHIFT_PUSH_KINDS } from './push.ts';
+import { CAMPAIGN_PUSH_KINDS, CUSTOMER_PUSH_KINDS, SHIFT_PUSH_KINDS } from './push.ts';
 
 /** Outbox event type of a job, and the version of the envelope stored in its payload. */
 export const JOB_EVENT_TYPE = 'queue.job';
@@ -47,6 +47,11 @@ export const JOB_CATALOGUE = {
   'push.deliver': { queue: 'push', data: { 1: jobData({ messageId: uuid }) } },
   // S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 7): notification id only.
   'push.notify': { queue: 'push', data: { 1: jobData({ notificationId: uuid }) } },
+  // S12-03a (US-KH-18): customer appointment push; ids and kind only, no name, phone or content.
+  'customer_push.appointment': {
+    queue: 'push',
+    data: { 1: jobData({ appointmentId: uuid, kind: z.enum(CUSTOMER_PUSH_KINDS) }) },
+  },
   'campaign.dispatch': { queue: 'campaign', data: { 1: jobData({ campaignId: uuid }) } },
   // S7-07c (erd.md decision 51): one tenant-scoped hourly tick for a continuous campaign version.
   'campaign.tick': {
