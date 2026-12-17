@@ -189,7 +189,7 @@ export async function processAppointmentReminders(
         await record(tx, id, r);
         continue;
       }
-      if (notice.reason === 'replayed') continue;
+      if (notice.reason === 'replayed' || notice.reason === 'pending_lookup') continue;
       reason = notice.reason === 'channel_removed' ? 'channel_removed' : 'no_conversation';
     }
     await tx.execute(sql`UPDATE appointment_reminders SET status='skipped',reason_code=${reason},

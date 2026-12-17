@@ -105,6 +105,7 @@ async function hasThread(tx: Tx, data: NoticeLookupData): Promise<boolean> {
     const result = await queueAppointmentNotice(tx, {
       appointmentId: data.appointmentId,
       kind: data.kind as 'received' | 'confirmed' | 'rejected',
+      noLookup: true,
       ...(data.kind === 'rejected'
         ? { reason: rejectNoticeReason(data.reasonCode ?? undefined) }
         : {}),
