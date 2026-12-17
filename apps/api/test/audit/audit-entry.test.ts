@@ -256,7 +256,8 @@ describe('sanitizeAuditEntry', () => {
       rejection({ ...entry, actor: { kind: 'system' } });
       rejection({ ...entry, after: { action: 'evicted' } });
       rejection({ ...entry, after: { action: 'registered', endpoint: 'https://push.example/x' } });
-      rejection({ ...entry, after: undefined });
+      // before/after keys are optional for every audit action (partial strict object): omitted is valid.
+      expect(sanitizeAuditEntry({ ...entry, after: undefined }).after).toBeNull();
       rejection({ ...entry, objectId: undefined });
     });
     it('records a locked login failure by an anonymous caller and nothing else', () => {
