@@ -35,6 +35,7 @@ export const CUSTOMER_LINKS = {
   customer_clinical_photos: 'lineage',
   appointments: 'lineage', // S4-03: customer_id is immutable (trigger), read through customerLineage
   booking_links: 'lineage', // S4-04
+  appointment_holds: 'lineage', // S12-01a: portal hold keeps original customer_id (temporary row), read through customerLineage
   campaign_recipients: 'lineage', // S6-04: rows keep their profile; feed and send read the lineage
   // S7-03a, ERD 42/43/52: merge preserves original profiles without moving/stopping enrollments.
   // The later S7 feeder checks the whole merge chain and stops duplicate enrollments with merged.
