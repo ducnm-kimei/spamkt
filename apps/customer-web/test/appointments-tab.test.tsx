@@ -2,7 +2,8 @@
 // @vitest-environment-options { "url": "http://localhost/" }
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { AppointmentsTab } from '../components/appointments-tab';
 import type { paths } from '../lib/api/schema';
@@ -302,8 +303,11 @@ it('a network error on accept keeps the button and shows no confirmation', async
   );
   await user.click(await screen.findByRole('button', { name: 'Đồng ý giờ mới' }));
   expect(await screen.findByText('Chưa gửi được. Hãy thử lại.')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Đồng ý giờ mới' })).toBeTruthy();
-  expect(screen.queryByText('Đã xác nhận')).toBeNull();
+  const dialog = document.querySelector('dialog[open]') as HTMLElement;
+  expect(dialog).toBeTruthy();
+  expect(within(dialog).getByText('Chưa gửi được. Hãy thử lại.')).toBeTruthy();
+  expect(within(dialog).getByRole('button', { name: 'Đồng ý giờ mới' })).toBeTruthy();
+  expect(within(dialog).queryByText('Đã xác nhận')).toBeNull();
 });
 
 it('a list 401 falls back to the sign-in card with no appointment text', async () => {
@@ -334,8 +338,10 @@ it('says the spa has no published contact when the branch is not published', asy
   world.branches = [];
   mount();
   await user.click(await screen.findByRole('button', { name: 'Xem: Dịch vụ 1' }));
-  expect(await screen.findByText('Spa chưa công bố liên hệ')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Gọi/Mở Zalo' })).toBeNull();
+  await waitFor(() => expect(document.querySelector('dialog[open]')).toBeTruthy());
+  const dialog = document.querySelector('dialog[open]') as HTMLElement;
+  expect(await within(dialog).findByText('Spa chưa công bố liên hệ')).toBeTruthy();
+  expect(within(dialog).queryByRole('button', { name: 'Gọi/Mở Zalo' })).toBeNull();
 });
 
 it('offers no cancel or reschedule anywhere', async () => {
@@ -354,7 +360,11 @@ it('offers no cancel or reschedule anywhere', async () => {
   await user.click(await screen.findByRole('button', { name: 'Xem: Dịch vụ 2' }));
   const names = [...container.querySelectorAll('button,a')].map((el) => el.textContent ?? '');
   expect(names.join('|')).not.toMatch(/hủy|đổi giờ/i);
-  const schema = readFileSync(new URL('../lib/api/schema.d.ts', import.meta.url), 'utf8');
+  const schemaPath = ['lib/api/schema.d.ts', 'apps/customer-web/lib/api/schema.d.ts']
+    .map((p) => resolve(process.cwd(), p))
+    .find((p) => existsSync(p));
+  expect(schemaPath).toBeTruthy();
+  const schema = readFileSync(schemaPath as string, 'utf8');
   expect(schema).not.toMatch(/appointments\/\{id\}\/(cancel|reschedule)/);
 });
 

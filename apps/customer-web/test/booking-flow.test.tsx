@@ -275,19 +275,23 @@ it.each([
 ])(
   '%s %s goes back to step 2, refreshes slots and the next hold has a new key',
   async (where, code, text) => {
-    if (where === 'hold') {
-      world.hold = () => problem(code, 409);
-      saveDraft({ branchId: B, serviceId: S, startsAt: START });
-      mount();
-    } else {
-      const button = await atStep3();
+    saveDraft({ branchId: B, serviceId: S });
+    mount();
+    await waitFor(() => expect(count('/portal/public/slots', 'GET').length).toBeGreaterThan(0));
+    const before = count('/portal/public/slots', 'GET').length;
+    if (where === 'hold') world.hold = () => problem(code, 409);
+    fireEvent.click(await screen.findByRole('radio', { name: /\d/ }));
+    if (where === 'submit') {
+      const button = await submitButton();
       await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
       world.appt = () => problem(code, 409);
       fireEvent.click(button);
     }
     expect((await screen.findByRole('alert')).textContent).toContain(text);
     expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('Giờ');
-    await waitFor(() => expect(count('/portal/public/slots', 'GET').length).toBeGreaterThan(1));
+    await waitFor(() =>
+      expect(count('/portal/public/slots', 'GET').length).toBeGreaterThan(before),
+    );
     world.hold = () =>
       json({ holdId: uid(77), startsAt: START, endsAt: END, expiresAt: world.expiresAt() });
     world.appt = () => json(appointment, 201);

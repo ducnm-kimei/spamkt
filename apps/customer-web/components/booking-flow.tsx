@@ -70,7 +70,9 @@ function BookingFlowInner() {
       if (kind === 'rateLimited') {
         const seconds =
           error instanceof ApiError ? (error.retryAfterSeconds ?? DEFAULT_RETRY_SECONDS) : 0;
-        setRetryAt(Date.now() + seconds * 1000);
+        const at = Date.now();
+        setNow(at);
+        setRetryAt(at + seconds * 1000);
       }
     },
     [queryClient, router],
@@ -100,8 +102,8 @@ function BookingFlowInner() {
     if (!ready) return;
     if (state.done) return clearDraft();
     const draft = draftOf(state);
-    if (Object.keys(draft).length === 0) clearDraft();
-    else saveDraft(draft);
+    if (draft.serviceId !== undefined || draft.startsAt !== undefined) saveDraft(draft);
+    else clearDraft();
   }, [ready, state]);
 
   // The server hold is taken when step 3 opens for a signed-in customer, once per selection. A
@@ -156,6 +158,13 @@ function BookingFlowInner() {
       if (exact !== undefined) clearTimeout(exact);
     };
   }, [ticking, expiresAt]);
+
+  // Re-enable retry exactly when Retry-After expires, not on the next shared tick.
+  useEffect(() => {
+    if (retryAt === null) return;
+    const id = setTimeout(() => setNow(Date.now()), Math.max(0, retryAt - Date.now()));
+    return () => clearTimeout(id);
+  }, [retryAt]);
 
   const prevRemaining = useRef<number | null>(null);
   useEffect(() => {
