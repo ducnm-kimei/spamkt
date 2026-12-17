@@ -2727,6 +2727,23 @@
         "required": ["reason"],
         "type": "object"
       },
+      "CancelCustomerPackageBodyDto": {
+        "properties": {
+          "reason": {
+            "description": "Trimmed; 1-300 characters.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "description": "The version being cancelled.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["reason", "version"],
+        "type": "object"
+      },
       "CancelTimeOffDto": {
         "properties": {
           "version": {
@@ -4461,6 +4478,49 @@
         "required": ["kind", "unitPriceVnd"],
         "type": "object"
       },
+      "CreateCustomerPackageBodyDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "expiresOn": {
+            "description": "Not before today in Asia/Ho_Chi_Minh.",
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "internalNote": {
+            "maxLength": 500,
+            "nullable": true,
+            "type": "string"
+          },
+          "items": {
+            "description": "One line per service; no duplicate service.",
+            "items": {
+              "$ref": "#/components/schemas/CustomerPackageItemInputDto"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          },
+          "referencePriceVnd": {
+            "maximum": 42949672940,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "title": {
+            "description": "Trimmed; 1-120 characters.",
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": ["title", "items"],
+        "type": "object"
+      },
       "CreateCustomerTagBodyDto": {
         "properties": {
           "color": {
@@ -5868,6 +5928,158 @@
           }
         },
         "required": ["items", "nextCursor"],
+        "type": "object"
+      },
+      "CustomerPackageDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "branchName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "cancelReason": {
+            "description": "Raw reason stored; phones masked in the answer.",
+            "nullable": true,
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdBy": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "createdByName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "displayStatus": {
+            "enum": ["active", "near_empty", "expired", "completed", "cancelled"],
+            "type": "string"
+          },
+          "expiresOn": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "internalNote": {
+            "description": "Raw note stored; phones masked in the answer.",
+            "nullable": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerPackageItemDto"
+            },
+            "type": "array"
+          },
+          "nearEmpty": {
+            "type": "boolean"
+          },
+          "referencePriceVnd": {
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "remainingSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "enum": ["active", "completed", "cancelled"],
+            "type": "string"
+          },
+          "title": {
+            "description": "Raw title stored; phones masked in the answer.",
+            "type": "string"
+          },
+          "totalSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usedSessions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "branchId",
+          "branchName",
+          "expiresOn",
+          "referencePriceVnd",
+          "internalNote",
+          "status",
+          "displayStatus",
+          "cancelReason",
+          "version",
+          "createdBy",
+          "createdByName",
+          "createdAt",
+          "totalSessions",
+          "usedSessions",
+          "remainingSessions",
+          "nearEmpty",
+          "items"
+        ],
+        "type": "object"
+      },
+      "CustomerPackageItemDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "remaining": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "serviceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "serviceName": {
+            "type": "string"
+          },
+          "sessionsIncluded": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "used": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["id", "serviceId", "serviceName", "sessionsIncluded", "used", "remaining"],
+        "type": "object"
+      },
+      "CustomerPackageItemInputDto": {
+        "properties": {
+          "serviceId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sessionsIncluded": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["serviceId", "sessionsIncluded"],
         "type": "object"
       },
       "CustomerPaymentDto": {
@@ -11883,6 +12095,52 @@
           },
           "version": {
             "description": "Version last read.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": ["version"],
+        "type": "object"
+      },
+      "UpdateCustomerPackageBodyDto": {
+        "properties": {
+          "branchId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "expiresOn": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "internalNote": {
+            "maxLength": 500,
+            "nullable": true,
+            "type": "string"
+          },
+          "items": {
+            "description": "Replaces the lines; refused once any session was used or reversed.",
+            "items": {
+              "$ref": "#/components/schemas/CustomerPackageItemInputDto"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "type": "array"
+          },
+          "referencePriceVnd": {
+            "maximum": 42949672940,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "version": {
+            "description": "The version being edited.",
             "minimum": 1,
             "type": "integer"
           }
@@ -30105,6 +30363,541 @@
         "summary": "",
         "tags": ["customers"],
         "x-permission": "customer.order",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/packages": {
+      "post": {
+        "description": "Creates a multi-service package (1-5 lines) for the customer; a merged id is followed one step; not idempotent.",
+        "operationId": "createCustomerPackage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomerPackageBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPackageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST). Also 0 or 6 lines, a duplicate service, sessions outside 1..100 or an expiry before today."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BRANCH_UNAVAILABLE, PACKAGE_SERVICE_UNAVAILABLE"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.package",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/packages/{pid}": {
+      "get": {
+        "description": "One package with per-line used and remaining sessions; needs customer coverage only, not the package branch; a merged id is followed one step.",
+        "operationId": "getCustomerPackage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPackageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.view",
+        "x-route-access": "permission"
+      },
+      "patch": {
+        "description": "Edits the package at the given version; only changed fields count (nothing changed: no write, audit or version bump). Replacing the lines is refused once a session was used or reversed.",
+        "operationId": "updateCustomerPackage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomerPackageBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPackageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST). Also nothing to change or an expiry before today."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PACKAGE_NOT_ACTIVE, VERSION_CONFLICT, PACKAGE_IN_USE"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BRANCH_UNAVAILABLE, PACKAGE_SERVICE_UNAVAILABLE"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.package",
+        "x-route-access": "permission"
+      }
+    },
+    "/customers/{id}/packages/{pid}/cancel": {
+      "post": {
+        "description": "Cancels a package with a reason (stored raw, returned with phones masked); a cancelled package answers 409 PACKAGE_NOT_ACTIVE.",
+        "operationId": "cancelCustomerPackage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelCustomerPackageBodyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerPackageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Invalid body (BAD_REQUEST)."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.package or customer.view (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unknown, another customer's, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PACKAGE_NOT_ACTIVE, VERSION_CONFLICT"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["customers"],
+        "x-permission": "customer.package",
         "x-route-access": "permission"
       }
     },

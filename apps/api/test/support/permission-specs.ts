@@ -665,6 +665,40 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     note: 'callRoute fills :id only; the literal :oid is no order (404 after the permission and scope gates). Four cases: test/customer/customer-orders-http.test.ts.',
   },
+  // S13-01b: the package routes (permissions.md §7.12). The fresh service id is no service (422
+  // PACKAGE_SERVICE_UNAVAILABLE after the permission, plan and scope gates); callRoute fills :id
+  // only, so the literal :pid is no package (404 NOT_FOUND). Cases: test/customer/customer-packages-http.test.ts.
+  'POST /customers/:id/packages': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => ({
+      title: 'Matrix',
+      branchId: branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1,
+      items: [{ serviceId: uuidv7(), sessionsIncluded: 1 }],
+    }),
+    ok: 422,
+    okCode: 'PACKAGE_SERVICE_UNAVAILABLE',
+    note: 'fresh service id is no service (422 PACKAGE_SERVICE_UNAVAILABLE after the permission and scope gates); cases: test/customer/customer-packages-http.test.ts',
+  },
+  'GET /customers/:id/packages/:pid': {
+    kind: 'customer',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid is no package (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+  },
+  'PATCH /customers/:id/packages/:pid': {
+    kind: 'customer',
+    body: () => ({ version: 1, title: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid is no package (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+  },
+  'POST /customers/:id/packages/:pid/cancel': {
+    kind: 'customer',
+    body: () => ({ version: 1, reason: 'Matrix' }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :pid is no package (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+  },
   // S19-04b: the payment routes (permissions.md §7.14). The fresh order id is no order of the
   // customer (422 ORDER_CUSTOMER_MISMATCH after the permission and scope gates); callRoute fills
   // :id only, so the literal :pid is no payment (404 NOT_FOUND). Four cases:

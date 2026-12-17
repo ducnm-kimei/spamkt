@@ -1224,6 +1224,12 @@ export interface components {
       /** @description Trimmed; 1-300 characters. */
       reason: string;
     };
+    CancelCustomerPackageBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+      /** @description The version being cancelled. */
+      version: number;
+    };
     CancelTimeOffDto: {
       version: number;
     };
@@ -1888,6 +1894,21 @@ export interface components {
       serviceId?: string;
       unitPriceVnd: number;
     };
+    CreateCustomerPackageBodyDto: {
+      /** Format: uuid */
+      branchId?: string | null;
+      /**
+       * Format: date
+       * @description Not before today in Asia/Ho_Chi_Minh.
+       */
+      expiresOn?: string | null;
+      internalNote?: string | null;
+      /** @description One line per service; no duplicate service. */
+      items: components['schemas']['CustomerPackageItemInputDto'][];
+      referencePriceVnd?: number | null;
+      /** @description Trimmed; 1-120 characters. */
+      title: string;
+    };
     CreateCustomerTagBodyDto: {
       /** @enum {string} */
       color: 'rose' | 'amber' | 'emerald' | 'sky' | 'violet' | 'slate' | 'orange' | 'teal';
@@ -2363,6 +2384,52 @@ export interface components {
     CustomerOrderListDto: {
       items: components['schemas']['CustomerOrderDto'][];
       nextCursor: string | null;
+    };
+    CustomerPackageDto: {
+      /** Format: uuid */
+      branchId: string | null;
+      branchName: string | null;
+      /** @description Raw reason stored; phones masked in the answer. */
+      cancelReason: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string;
+      createdByName: string | null;
+      /** @enum {string} */
+      displayStatus: 'active' | 'near_empty' | 'expired' | 'completed' | 'cancelled';
+      /** Format: date */
+      expiresOn: string | null;
+      /** Format: uuid */
+      id: string;
+      /** @description Raw note stored; phones masked in the answer. */
+      internalNote: string | null;
+      items: components['schemas']['CustomerPackageItemDto'][];
+      nearEmpty: boolean;
+      referencePriceVnd: number | null;
+      remainingSessions: number;
+      /** @enum {string} */
+      status: 'active' | 'completed' | 'cancelled';
+      /** @description Raw title stored; phones masked in the answer. */
+      title: string;
+      totalSessions: number;
+      usedSessions: number;
+      version: number;
+    };
+    CustomerPackageItemDto: {
+      /** Format: uuid */
+      id: string;
+      remaining: number;
+      /** Format: uuid */
+      serviceId: string;
+      serviceName: string;
+      sessionsIncluded: number;
+      used: number;
+    };
+    CustomerPackageItemInputDto: {
+      /** Format: uuid */
+      serviceId: string;
+      sessionsIncluded: number;
     };
     CustomerPaymentDto: {
       actorName: string | null;
@@ -4526,6 +4593,19 @@ export interface components {
       options?: string[];
       sortOrder?: number;
       /** @description Version last read. */
+      version: number;
+    };
+    UpdateCustomerPackageBodyDto: {
+      /** Format: uuid */
+      branchId?: string | null;
+      /** Format: date */
+      expiresOn?: string | null;
+      internalNote?: string | null;
+      /** @description Replaces the lines; refused once any session was used or reversed. */
+      items?: components['schemas']['CustomerPackageItemInputDto'][];
+      referencePriceVnd?: number | null;
+      title?: string;
+      /** @description The version being edited. */
       version: number;
     };
     UpdateCustomerTagBodyDto: {

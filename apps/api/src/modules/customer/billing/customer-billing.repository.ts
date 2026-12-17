@@ -36,7 +36,7 @@ export interface BillingWriteAccess {
 export function billingWriteAccessOf(
   effective: shared.EffectivePermissions,
   userId: string,
-  permission: 'customer.order' | 'customer.payment',
+  permission: 'customer.order' | 'customer.package' | 'customer.payment',
 ): BillingWriteAccess {
   const customer = customerAccessOf(effective, userId);
   const write = shared.scopeOf(effective, permission);
@@ -72,20 +72,22 @@ export async function resolveBillingCustomer(
 }
 
 /** The customer must be in the write scope for this branch; the branch part only counts when the
- * branch is in the write scope (else dropped, fail closed). 404 otherwise. */
-async function requireWritable(
+ * branch is in the write scope (else dropped, fail closed). `null` (a record with no branch) does
+ * not narrow the scope. 404 otherwise. */
+export async function requireWritable(
   tx: Tx,
   access: BillingWriteAccess,
   kept: string,
-  branchId: string,
+  branchId: string | null,
 ): Promise<void> {
   const { write } = access;
-  const narrowed: shared.Scope = write.all
-    ? write
-    : {
-        ...write,
-        branchIds: write.branchIds.includes(branchId.toLowerCase()) ? write.branchIds : [],
-      };
+  const narrowed: shared.Scope =
+    write.all || branchId === null
+      ? write
+      : {
+          ...write,
+          branchIds: write.branchIds.includes(branchId.toLowerCase()) ? write.branchIds : [],
+        };
   const rows = await list<{ id: string }>(
     tx,
     sql`SELECT customers.id FROM customers WHERE customers.id = ${kept}
@@ -94,7 +96,7 @@ async function requireWritable(
   if (rows.length === 0) throw scopedNotFound();
 }
 
-async function branchAvailable(tx: Tx, branchId: string): Promise<boolean> {
+export async function branchAvailable(tx: Tx, branchId: string): Promise<boolean> {
   if (!uuid.safeParse(branchId).success) return false;
   const rows = await list<{ id: string }>(
     tx,

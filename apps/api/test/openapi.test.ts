@@ -110,6 +110,7 @@ import { ASSIGNEE_MODELS } from '../src/modules/chat/assignees/assignees.control
 import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
+import { CUSTOMER_PACKAGE_MODELS } from '../src/modules/customer/packages/customer-package.controller.js';
 import { CUSTOMER_BILLING_MODELS } from '../src/modules/customer/billing/customer-billing.controller.js';
 import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
 import { APPOINTMENT_MODELS } from '../src/modules/booking/appointments.controller.js';
@@ -356,6 +357,9 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/opt-out',
       '/customers/{id}/orders', // S19-03b
       '/customers/{id}/orders/{oid}/cancel',
+      '/customers/{id}/packages', // S13-01b
+      '/customers/{id}/packages/{pid}',
+      '/customers/{id}/packages/{pid}/cancel',
       '/customers/{id}/payments', // S19-04b
       '/customers/{id}/payments/{pid}/reverse',
       '/customers/{id}/phone/reveal',
@@ -919,6 +923,7 @@ describe('pagination schemas', () => {
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
         ...Object.keys(CUSTOMER_BILLING_MODELS), // S19-03b
+        ...Object.keys(CUSTOMER_PACKAGE_MODELS), // S13-01b
         'CustomerImportPreviewDto',
         'CustomerImportRowErrorDto',
         'CustomerImportStatusDto',

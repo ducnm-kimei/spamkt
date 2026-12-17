@@ -643,6 +643,10 @@ describe('route access metadata', () => {
           'GET /customers/:id/orders': 'permission:customer.view', // S19-03b
           'POST /customers/:id/orders': 'permission:customer.order',
           'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
+          'POST /customers/:id/packages': 'permission:customer.package', // S13-01b
+          'GET /customers/:id/packages/:pid': 'permission:customer.view',
+          'PATCH /customers/:id/packages/:pid': 'permission:customer.package',
+          'POST /customers/:id/packages/:pid/cancel': 'permission:customer.package',
           'GET /customers/:id/payments': 'permission:customer.view', // S20-01a
           'GET /customers/:id/billing': 'permission:customer.view',
           'POST /customers/:id/payments': 'permission:customer.payment', // S19-04b
