@@ -70,3 +70,29 @@ export function useCustomerPayments(id: string) {
   }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
   return { ...query, complete: query.isSuccess && !hasNextPage };
 }
+
+const DEBTORS_PAGE = 30;
+
+/** S20-01d; US-CUS-19: customers in debt, largest first. An empty `branchId` means every branch. */
+export function useDebtors(branchId: string) {
+  const session = useAuthSession();
+  return useInfiniteQuery({
+    // The billing mutations invalidate ['customers', 'debtors'].
+    queryKey: ['customers', 'debtors', branchId] as const,
+    retry: false,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      unwrap(
+        session.api().GET('/reports/customer-debt', {
+          params: {
+            query: {
+              limit: DEBTORS_PAGE,
+              ...(pageParam ? { cursor: pageParam } : {}),
+              ...(branchId ? { branchIds: branchId } : {}),
+            },
+          },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor,
+  });
+}
