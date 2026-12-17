@@ -812,6 +812,8 @@ describe('migrations 0000-0003: tenant tables', () => {
         ].map((c) => ({ col: `user_notification_settings.${c}`, privileges: 'UPDATE' })),
         // S3-04b, migration 0047.
         ...insert('customer_clinical_photos', [
+          // S13-03a, migration 0109.
+          'appointment_id',
           'customer_id',
           'id',
           'kind',
@@ -1221,6 +1223,34 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reason',
           'actor_user_id',
         ]),
+        // S13-03a, migration 0109: encrypted session metrics (no DELETE, no UPDATE of the customer or
+        // appointment) and the per-item visibility (no DELETE, no UPDATE of the item key).
+        ...insert('customer_clinical_session_metrics', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'appointment_id',
+          'recorded_by',
+        ]),
+        ...['metrics_enc', 'key_version', 'updated_by'].map((c) => ({
+          col: `customer_clinical_session_metrics.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
+        ...['version', 'updated_at'].map((c) => ({
+          col: `customer_clinical_session_metrics.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...insert('customer_clinical_visibility', [
+          'tenant_id',
+          'item_kind',
+          'item_id',
+          'customer_id',
+        ]),
+        ...['visibility', 'updated_by'].map((c) => ({
+          col: `customer_clinical_visibility.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
+        { col: 'customer_clinical_visibility.updated_at', privileges: 'UPDATE' },
         // S8-04b, migration 0082: append-only stock movements, no server-stamped created_at.
         ...insert('stock_movements', [
           'appointment_id',
@@ -3475,6 +3505,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S13-01a: the 0106 debt, FK of customer_order_items.customer_package_id (NULL on every row the API
   // wrote) to the new customer_packages; SELECT revoked/restored around validation, as in 0056.
   '0108_s13_customer_packages.sql': ['customer_order_items_package_fk'],
+  // S13-03a: the FK of the new nullable customer_clinical_photos.appointment_id (NULL on every row) to
+  // appointments; SELECT revoked/restored around validation, as in 0057.
+  '0109_s13_clinical_metrics_visibility.sql': ['customer_clinical_photos_appointment_fk'],
   // S15-08a: campaigns_channel_account_fk re-created on (tenant_id, channel_account_id), and
   // campaign_recipients_campaign_fk on (tenant_id, campaign_id) plus the new
   // campaign_recipients_campaign_account_fk to campaign_channel_accounts (backfilled in the same

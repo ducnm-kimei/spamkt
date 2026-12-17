@@ -23,6 +23,8 @@ export const CLINICAL_ERROR_CODES = {
   PHOTO_NOT_UPLOADED: 'PHOTO_NOT_UPLOADED',
   /** 415 photo confirm: the uploaded bytes are not an accepted image (checked by content). */
   PHOTO_INVALID: 'PHOTO_INVALID',
+  /** 409 session metrics (S13-03): the appointment has not been checked in yet. */
+  SESSION_NOT_STARTED: 'SESSION_NOT_STARTED',
 } as const satisfies Record<string, ErrorCode>;
 export type ClinicalErrorCode = (typeof CLINICAL_ERROR_CODES)[keyof typeof CLINICAL_ERROR_CODES];
 
@@ -37,7 +39,21 @@ export const CLINICAL_PROFILE_FIELDS = [
   'contraindications',
 ] as const;
 /** What one audited clinical read shows (customer.clinical_viewed `sections`). */
-export const CLINICAL_SECTIONS = ['profile', 'notes', 'photos', 'photo'] as const;
+export const CLINICAL_SECTIONS = ['profile', 'notes', 'photos', 'photo', 'metrics'] as const;
+
+// S13-03a: per-session metrics and per-item visibility to the customer (customer_clinical_session_metrics,
+// customer_clinical_visibility; migration 0109). Values are encrypted at rest and never audited.
+/** customer_clinical_visibility.item_kind (migration 0109 CHECK). */
+export const CLINICAL_ITEM_KINDS = ['note', 'photo'] as const;
+/** customer_clinical_visibility.visibility; no row means `internal`. */
+export const CLINICAL_VISIBILITIES = ['customer', 'internal'] as const;
+export const PIGMENT_LEVELS = ['low', 'medium', 'high'] as const;
+/** Appointment statuses whose session accepts metrics. */
+export const CLINICAL_SESSION_STATUSES = ['checked_in', 'in_progress', 'completed'] as const;
+/** Most metrics rows answered for one customer. */
+export const CLINICAL_METRICS_MAX = 50;
+/** What a new item defaults to when staff record it (the stored default of a missing row stays internal). */
+export const CLINICAL_DEFAULT_VISIBILITY = { photos: true, notes: false } as const;
 
 export const CONSENT_TEXT_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 export const consentTextVersionSchema = z.string().regex(CONSENT_TEXT_VERSION_PATTERN);
@@ -228,3 +244,21 @@ export const clinicalPhotoUrlSchema = z.strictObject({
   expiresAt: z.iso.datetime(),
 });
 export type ClinicalPhotoUrl = z.infer<typeof clinicalPhotoUrlSchema>;
+
+// S13-03a: the contract of one session's metrics and of the per-item visibility. The value is what is
+// encrypted into metrics_enc; the PUT body adds the optimistic version (0 = first save).
+export const clinicalMetricsValueSchema = z.strictObject({
+  skinScore: z.int().min(0).max(100),
+  pigmentLevel: z.enum(PIGMENT_LEVELS),
+});
+export type ClinicalMetricsValue = z.infer<typeof clinicalMetricsValueSchema>;
+export const clinicalMetricsPutSchema = clinicalMetricsValueSchema.extend({
+  version: z.int().min(0).max(2147483647),
+});
+export type ClinicalMetricsPut = z.infer<typeof clinicalMetricsPutSchema>;
+export const clinicalVisibilityPutSchema = z.strictObject({
+  itemKind: z.enum(CLINICAL_ITEM_KINDS),
+  itemId: z.uuid(),
+  visibility: z.enum(CLINICAL_VISIBILITIES),
+});
+export type ClinicalVisibilityPut = z.infer<typeof clinicalVisibilityPutSchema>;

@@ -403,6 +403,19 @@ export const AUDIT_ACTIONS = Object.freeze({
     itemId: uuid,
     fields: z.array(z.enum(CLINICAL_PROFILE_FIELDS)).min(1).max(3).refine(distinct),
   }),
+  // S13-03a: one appointment's session metrics saved (values never logged: ids and codes only).
+  'customer.clinical_metrics_saved': define('customer', BY_USER, REQUIRED, {
+    appointmentId: uuid,
+    metricsId: uuid,
+    action: z.enum(['created', 'updated']),
+  }),
+  // S13-03a: a note or photo shown to / hidden from the customer in the app (ids and codes only).
+  'customer.clinical_visibility_changed': define('customer', BY_USER, REQUIRED, {
+    itemKind: z.enum(['note', 'photo']),
+    itemId: uuid,
+    from: z.enum(['customer', 'internal']),
+    to: z.enum(['customer', 'internal']),
+  }),
   'customer.phone_viewed': define('customer', BY_USER, REQUIRED),
   /** A message page shown with phones unmasked (text, sender names, file names): one per page. */
   'conversation.phone_viewed': define('conversation', BY_USER, REQUIRED),

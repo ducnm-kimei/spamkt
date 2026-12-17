@@ -32,8 +32,9 @@ BEGIN
  FOREACH role IN ARRAY ARRAY['spa_app', 'spa_platform', 'spa_relay', 'spa_gateway'] LOOP
   IF has_function_privilege(role, fn, 'EXECUTE') THEN RAISE EXCEPTION '% may EXECUTE the guard', role; END IF;
  END LOOP;
- -- Exactly three consent_guard triggers: BEFORE ROW; notes/photos INSERT only (tgtype 7);
- -- profiles INSERT OR UPDATE OF the three envelope columns (tgtype 23).
+ -- Exactly four consent_guard triggers: BEFORE ROW; notes/photos INSERT only (tgtype 7);
+ -- profiles INSERT OR UPDATE OF the three envelope columns and session metrics INSERT OR UPDATE OF
+ -- metrics_enc (tgtype 23; S13-03a, migration 0109).
  SELECT string_agg(rel.relname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text
    || ':' || t.tgenabled::text || ':' || COALESCE((SELECT string_agg(a.attname, '+' ORDER BY a.attname COLLATE "C")
      FROM unnest(t.tgattr::int2[]) AS col(num) JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = col.num), '-'),
@@ -42,10 +43,11 @@ BEGIN
   WHERE t.tgname = 'consent_guard' AND NOT t.tgisinternal AND rel.relnamespace = 'public'::regnamespace;
  IF got IS DISTINCT FROM 'customer_clinical_notes:clinical_consent_guard():7:O:-,'
    'customer_clinical_photos:clinical_consent_guard():7:O:-,'
-   'customer_clinical_profiles:clinical_consent_guard():23:O:allergies_enc+contraindications_enc+skin_condition_enc'
+   'customer_clinical_profiles:clinical_consent_guard():23:O:allergies_enc+contraindications_enc+skin_condition_enc,'
+   'customer_clinical_session_metrics:clinical_consent_guard():23:O:metrics_enc'
  THEN RAISE EXCEPTION 'consent_guard triggers are %', got; END IF;
  SELECT count(*) INTO n FROM pg_trigger WHERE tgfoid = fn;
- IF n <> 3 THEN RAISE EXCEPTION 'clinical_consent_guard() fires from % triggers', n; END IF;
+ IF n <> 4 THEN RAISE EXCEPTION 'clinical_consent_guard() fires from % triggers', n; END IF;
 
  PERFORM set_config('app.tenant_id', tn::text, true);
  INSERT INTO tenants (id,tenant_id,name,slug) VALUES (tn,tn,'Test','s-' || replace(tn::text,'-',''));

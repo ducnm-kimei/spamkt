@@ -395,6 +395,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT', 'DELETE'],
       columns: {
         INSERT: [
+          'appointment_id', // S13-03a, migration 0109
           'customer_id',
           'id',
           'kind',
@@ -873,6 +874,31 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'reason',
           'actor_user_id',
         ],
+      },
+    },
+    // S13-03a, migration 0109: session metrics and per-item visibility; no DELETE, and the customer,
+    // appointment and item keys are never updatable.
+    'public.customer_clinical_session_metrics': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'appointment_id',
+          'metrics_enc',
+          'key_version',
+          'recorded_by',
+          'updated_by',
+        ],
+        UPDATE: ['metrics_enc', 'key_version', 'version', 'updated_by', 'updated_at'],
+      },
+    },
+    'public.customer_clinical_visibility': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['tenant_id', 'item_kind', 'item_id', 'customer_id', 'visibility', 'updated_by'],
+        UPDATE: ['visibility', 'updated_by', 'updated_at'],
       },
     },
     // S8-04c, migration 0083: balance projection and lot metadata are readable only; movement triggers own all writes.
@@ -1629,6 +1655,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
   // internal_notes, internal_note_mentions, quick_replies, notifications, customer_merges,
   // customer_tag_defs, customer_tags, customer_field_defs, customer_notes, consents,
   // customer_clinical_notes, customer_clinical_profiles, customer_clinical_photos,
+  // customer_clinical_session_metrics, customer_clinical_visibility,
   // push_subscriptions, user_notification_settings, customer_phone_claims, services,
   // branch_services, resources, branch_opening_hours, branch_closures, branch_booking_settings,
   // branch_performers, staff_skills, appointments, appointment_reminders, appointment_status_history,
