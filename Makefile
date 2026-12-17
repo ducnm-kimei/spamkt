@@ -39,7 +39,7 @@ NEED_PROJECT = @test -n "$(PROJECT)" || { echo "make: cannot determine the Compo
 # that already holds it (the sprint tier of local CI) runs at once. Phase tests (make test-paths) and the PR/task tiers do not take it (16/11/2026). Label: COOK_HEAVY_LABEL, else the Compose project.
 HEAVY = bash scripts/cook-heavy.sh "$(or $(COOK_HEAVY_LABEL),$(PROJECT),make):$@"
 
-.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
+.PHONY: help cpuset-free workflow-stable workflow-stable-bg workflow-stable-oc workflow-stable-ocfull wf wfoc wfcoc wfcoc-bg wfcoc-status wfcoc-usage wfcoc-test workflow-stable-fallback cook2-check cook2-status cook2-lanes cook2-board cook2-account cook2-pause cook2-switch up down restart logs ps shell psql test test-suite test-db test-sql test-migrate-gate test-paths test-red sprint-gate sprint-clean preview preview-admin preview-seed preview-down preview-clean lint fmt gen gen-check migrate catalog-gate audit-partitions audit-partitions-check channel-health-reconcile outbox-replay seed web-check web-test hooks-test web-build build-images ui-shots smoke-zalo e2e-zalo e2e-khach zalo-spike zalo-logs zalo-token zalo-reset zalo-replay-dead clean
 
 .PHONY: customer-web-test wfcoc-jev-default
 
@@ -521,6 +521,23 @@ wfcoc-bg: ## make wfcoc detached from this terminal, output in .cook2/make-cook2
 	@$(COOK2_AWAKE); \
 	nohup perl -MPOSIX -e 'setsid; exec @ARGV or die "exec $$ARGV[0]: $$!\n"' "$$@" env WFC_FLOW=1 COOK2_ORCH=opencode COOK2_IMPLEMENTER=opencode $(if $(ORCH_MODEL)$(ORCH_PROVIDER),COOK2_OC_ORCH_MODEL="$(ORCH_MODEL)" COOK2_OC_ORCH_PROVIDER="$(ORCH_PROVIDER)") $(if $(TRIAL_GRANT),WFC_TRIAL_GRANT="$(TRIAL_GRANT)") $(if $(JEV_TASKS),JEV_TASKS="$(JEV_TASKS)") scripts/cook2-runner.sh $(T) $(or $(MERGE),auto) > .cook2/make-cook2-$(T).out 2>&1 < /dev/null &
 	@echo "wfcoc $(T) started; make cook2-status T=$(T), stop with make cook2-stop T=$(T)"
+
+.PHONY: wfcoc-jev wfcoc-jev-bg
+# Jev is OFF by default (make wfcoc-jev-default MODE=off). These two targets switch the slice of Jev that only chooses
+# models (scopes model,code_model) on for ONE target, then run the ordinary wfcoc flow. No controller scopes.
+wfcoc-jev: ## wfcoc with Jev model selection on for this target only: T=S6|S6-11 [MERGE=owner] [SCOPES=model,code_model]
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev T=S6|S6-11 [MERGE=owner]" && exit 1)
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),model,code_model)" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wfcoc-jev-bg: ## make wfcoc-jev detached from this terminal, output in .cook2/make-cook2-<T>.out
+	@test -n "$(T)" || (echo "usage: make wfcoc-jev-bg T=S6 [MERGE=owner]" && exit 1)
+	@$(MAKE) --no-print-directory wfcoc-jev-config T=$(T) MODE=active SCOPES="$(or $(SCOPES),model,code_model)" >/dev/null
+	@$(MAKE) --no-print-directory wfcoc-bg T=$(T) $(if $(MERGE),MERGE=$(MERGE))
+
+wfcoc-usage: ## Token/cost per role and model plus leader wake-ups of a target, from numeric receipts: make wfcoc-usage T=S21 [ROOT=<sprint worktree>]
+	@test -n "$(T)" || (echo "usage: make wfcoc-usage T=S21 [ROOT=../spamkt-cook2-s21]" && exit 1)
+	@python3 scripts/wfcoc/usage-report.py $(T) --root "$(or $(ROOT),.)" --main-root .
 
 wfcoc-status: ## Same view as cook2-status (T=S6)
 	@$(MAKE) --no-print-directory cook2-status T=$(T)
