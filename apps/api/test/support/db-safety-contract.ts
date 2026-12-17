@@ -1298,6 +1298,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'blocked_until',
           'booking_link_id',
           'branch_id',
+          'customer_id',
           'ends_at',
           'expires_at',
           'id',

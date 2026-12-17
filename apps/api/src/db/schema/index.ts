@@ -4139,7 +4139,7 @@ export const APPOINTMENT_STATUSES = [
   'cancelled',
   'no_show',
 ] as const;
-export const APPOINTMENT_SOURCES = ['booking_link', 'staff'] as const;
+export const APPOINTMENT_SOURCES = ['booking_link', 'staff', 'customer_app'] as const;
 export const APPOINTMENT_ACTOR_KINDS = ['user', 'customer', 'system'] as const;
 const performerFk = (
   name: string,
@@ -4307,6 +4307,9 @@ export const appointments = pgTable(
     uniqueIndex('appointments_idempotency_key')
       .on(t.tenantId, t.bookingLinkId, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
+    uniqueIndex('appointments_customer_app_idempotency_key')
+      .on(t.tenantId, t.customerId, t.idempotencyKey)
+      .where(sql`${t.source} = 'customer_app' AND ${t.idempotencyKey} IS NOT NULL`),
     index('appointments_service_idx').on(t.tenantId, t.serviceId),
     index('appointments_preferred_performer_idx')
       .on(t.tenantId, t.preferredPerformerUserId)
@@ -4436,7 +4439,7 @@ export const appointmentStatusHistory = pgTable(
 // S6-04b, migration 0070 (erd.md decision 47): campaign_id (INSERT only) ties a 'booking' link to a
 // campaign of the same tenant and branch.
 export const BOOKING_LINK_PURPOSES = ['booking', 'proposal'] as const;
-export const APPOINTMENT_HOLD_KINDS = ['booking', 'proposal'] as const;
+export const APPOINTMENT_HOLD_KINDS = ['booking', 'proposal', 'portal'] as const;
 
 export const bookingLinks = pgTable(
   'booking_links',
@@ -4531,6 +4534,7 @@ export const appointmentHolds = pgTable(
     branchId: uuid('branch_id').notNull(),
     resourceId: uuid('resource_id'),
     performerUserId: uuid('performer_user_id').notNull(),
+    customerId: uuid('customer_id'),
     startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
     endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
     blockedUntil: timestamp('blocked_until', { withTimezone: true }).notNull(),
@@ -4550,12 +4554,16 @@ export const appointmentHolds = pgTable(
       sql`(${t.kind} = 'proposal') = (${t.appointmentId} IS NOT NULL)`,
     ),
     check(
+      'appointment_holds_kind_customer',
+      sql`(${t.kind} = 'portal') = (${t.customerId} IS NOT NULL)`,
+    ),
+    check(
       'appointment_holds_time_order',
       sql`${t.startsAt} < ${t.endsAt} AND ${t.endsAt} <= ${t.blockedUntil}`,
     ),
     check(
       'appointment_holds_expiry_window',
-      sql`${t.expiresAt} > ${t.createdAt} AND ${t.expiresAt} <= ${t.createdAt} + CASE ${t.kind} WHEN 'booking' THEN interval '15 minutes' ELSE interval '24 hours' END`,
+      sql`${t.expiresAt} > ${t.createdAt} AND ${t.expiresAt} <= ${t.createdAt} + CASE ${t.kind} WHEN 'booking' THEN interval '15 minutes' WHEN 'portal' THEN interval '15 minutes' ELSE interval '24 hours' END`,
     ),
     foreignKey({
       name: 'appointment_holds_booking_link_fk',
@@ -4566,6 +4574,11 @@ export const appointmentHolds = pgTable(
       name: 'appointment_holds_appointment_fk',
       columns: [t.tenantId, t.appointmentId, t.branchId],
       foreignColumns: [appointments.tenantId, appointments.id, appointments.branchId],
+    }),
+    foreignKey({
+      name: 'appointment_holds_customer_fk',
+      columns: [t.tenantId, t.customerId],
+      foreignColumns: [customers.tenantId, customers.id],
     }),
     branchFk('appointment_holds_branch_fk', t),
     foreignKey({
@@ -4580,6 +4593,9 @@ export const appointmentHolds = pgTable(
     uniqueIndex('appointment_holds_open_proposal_key')
       .on(t.tenantId, t.appointmentId)
       .where(sql`${t.kind} = 'proposal' AND ${t.releasedAt} IS NULL`),
+    uniqueIndex('appointment_holds_open_customer_key')
+      .on(t.tenantId, t.customerId)
+      .where(sql`${t.kind} = 'portal' AND ${t.releasedAt} IS NULL`),
     index('appointment_holds_performer_idx').on(t.tenantId, t.performerUserId, t.startsAt),
     index('appointment_holds_resource_idx')
       .on(t.tenantId, t.resourceId, t.startsAt)
