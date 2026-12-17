@@ -14,6 +14,8 @@
 	}
 }
 
+# Every reverse_proxy below sets X-Forwarded-Host: once the proxy in front is trusted Caddy would pass a
+# client-sent value through (the API and web read only Host, so it is defence in depth).
 # The dev hosts stay: the container healthcheck sends Host: spa.localhost.
 http://spa.localhost, http://admin.spa.localhost, http://*.spa.localhost, http://{$TUNNEL_ROOT_DOMAIN:tunnel.invalid}, http://*.{$TUNNEL_ROOT_DOMAIN:tunnel.invalid} {
 	@probe path /healthz /readyz

@@ -2,10 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const caddy = readFileSync(new URL('../deploy/docker/Caddyfile', import.meta.url), 'utf8');
-const tunnel = readFileSync(
-  new URL('../deploy/docker/Caddyfile.tunnel', import.meta.url),
-  'utf8',
-);
+const tunnel = readFileSync(new URL('../deploy/docker/Caddyfile.tunnel', import.meta.url), 'utf8');
 const makefile = readFileSync(new URL('../Makefile', import.meta.url), 'utf8');
 const compose = readFileSync(new URL('../compose.yaml', import.meta.url), 'utf8');
 
@@ -70,10 +67,38 @@ describe('tunnel Caddyfile routing', () => {
     expect(tunnel).toMatch(/handle @khach\s*\{\s*reverse_proxy customer-web:3000/);
     expect(tunnel).not.toMatch(/\bhandle_path\b/);
     expect(tunnel).not.toMatch(/strip_prefix\s+\/khach/);
-    const markers = ['@probe', '@api', '@platformKhach', '@khach', 'handle {'];
+    // The order of the `handle` blocks decides which route wins: compare them, not the matchers.
+    const markers = [
+      'handle @probe {',
+      'handle @api {',
+      'handle @platformKhach {',
+      'handle @khach {',
+      'handle {',
+    ];
     const positions = markers.map((marker) => tunnel.indexOf(marker));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
+
+  it('trusts the private proxy in front of it, so the https scheme survives', () => {
+    // Without it Caddy rewrites X-Forwarded-Proto to http and the API refuses every write (403).
+    expect(tunnel).toMatch(/servers\s*\{\s*trusted_proxies static private_ranges\s*\}/);
+  });
+
+  it('opens no site but the dev hosts and ones named by an environment variable', () => {
+    const addresses = tunnel
+      .split('\n')
+      .filter((line) => /^\S.*\{$/.test(line) && !line.startsWith('#') && line !== '{')
+      .flatMap((line) =>
+        line
+          .slice(0, -1)
+          .trim()
+          .split(/\s*,\s*/),
+      );
+    expect(addresses.length).toBeGreaterThan(0);
+    const allowed =
+      /^http:\/\/(\*\.)?(spa\.localhost|admin\.spa\.localhost|\{\$[A-Z_]+:[a-z.]+\.invalid\})$/;
+    for (const address of addresses) expect(address).toMatch(allowed);
   });
 
   it('rejects the customer route on the platform host', () => {
@@ -93,7 +118,9 @@ describe('tunnel Caddyfile routing', () => {
   });
 
   it('proxies the media host to MinIO but never its admin API', () => {
-    expect(tunnel).toMatch(/@minioAdmin path \/minio\/admin \/minio\/admin\/\*\s*handle @minioAdmin\s*\{\s*respond 404/);
+    expect(tunnel).toMatch(
+      /@minioAdmin path \/minio\/admin \/minio\/admin\/\*\s*handle @minioAdmin\s*\{\s*respond 404/,
+    );
     expect(tunnel).toMatch(/reverse_proxy minio:9000/);
   });
 });
