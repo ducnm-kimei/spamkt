@@ -8,12 +8,14 @@ import {
   CLINICAL_PHOTO_KINDS,
   CLINICAL_PHOTO_MAX,
   CLINICAL_PHOTO_MAX_BYTES,
+  CLINICAL_SESSION_STATUSES,
   DISPLAY_TIME_ZONE,
   type ClinicalPhotoMeta,
 } from '@spamkt/shared';
 import { Plus } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { ClinicalVisibilityToggle } from '@/components/customers/clinical-visibility-toggle';
 import { SELECT_CLASS } from '@/components/customers/custom-field-input';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -22,6 +24,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
+import { useCustomerSessions } from '@/lib/appointments/customer';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
 import { clinicalDay, useOnConsentGone } from '@/lib/customers/clinical';
@@ -52,6 +55,16 @@ function UploadForm({
   const [file, setFile] = useState<File | null>(null);
   const [kind, setKind] = useState<Kind>('before');
   const [takenOn, setTakenOn] = useState('');
+  const [appointmentId, setAppointmentId] = useState('');
+  // The session list only helps; when it cannot be read the select stays empty and the upload works.
+  const me = useMe();
+  const appointments = useCustomerSessions(
+    customerId,
+    me.data !== undefined && can(me.data, 'appointment.view'),
+  );
+  const sessions = (appointments.data ?? []).filter((a) =>
+    (CLINICAL_SESSION_STATUSES as readonly string[]).includes(a.status),
+  );
   const [problem, setProblem] = useState<PhotoProblem | 'type' | 'size' | 'noFile' | null>(null);
 
   const choose = (picked: File | undefined) => {
@@ -65,7 +78,12 @@ function UploadForm({
     if (!file) return setProblem('noFile');
     setProblem(null);
     upload.mutate(
-      { file, kind, takenOn: takenOn === '' ? null : takenOn },
+      {
+        file,
+        kind,
+        takenOn: takenOn === '' ? null : takenOn,
+        appointmentId: appointmentId === '' ? null : appointmentId,
+      },
       {
         onSuccess: () => {
           upload.reset();
@@ -125,6 +143,24 @@ function UploadForm({
             onChange={(event) => setTakenOn(event.target.value)}
           />
         </div>
+      </div>
+      <div className="flex flex-col gap-1">
+        <label htmlFor={`${ids}-appointment`} className="text-sm font-medium">
+          {t('appointment')}
+        </label>
+        <select
+          id={`${ids}-appointment`}
+          value={appointmentId}
+          className={SELECT_CLASS}
+          onChange={(event) => setAppointmentId(event.target.value)}
+        >
+          <option value="">{t('appointmentNone')}</option>
+          {sessions.map((a) => (
+            <option key={a.id} value={a.id}>
+              {clinicalDay(a.startsAt)} · {a.serviceName}
+            </option>
+          ))}
+        </select>
       </div>
       {problem !== null ? (
         <Notice tone="danger" live>
@@ -213,8 +249,16 @@ export function ClinicalPhotos({
                     by: p.uploadedBy.name ?? t('unknownUser'),
                   })}
                 </span>
+                {p.appointmentId ? <Badge tone="neutral">{t('appointmentBadge')}</Badge> : null}
               </div>
               <div className="flex flex-wrap gap-2">
+                <ClinicalVisibilityToggle
+                  customerId={customerId}
+                  itemKind="photo"
+                  itemId={p.id}
+                  visibility={p.visibility}
+                  label={label(p)}
+                />
                 <Button
                   variant="outline"
                   aria-label={t('viewLabel', { photo: label(p) })}

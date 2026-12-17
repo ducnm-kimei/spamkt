@@ -1651,6 +1651,15 @@
         "connect": "Kết nối Zalo",
         "ownerOnly": "Chỉ Chủ sở hữu chọn tài khoản gửi mã"
       },
+      "clinicalDefaults": {
+        "title": "Mặc định hiển thị với khách",
+        "hint": "Mặc định cho ảnh và ghi chú mới: khách có xem được trong ứng dụng hay không. Từng mục vẫn đổi riêng được.",
+        "photos": "Ảnh mới: khách xem được",
+        "notes": "Ghi chú mới: khách xem được",
+        "on": "khách xem được",
+        "off": "chỉ nội bộ",
+        "ownerOnly": "Chỉ Chủ sở hữu đổi mặc định hiển thị với khách. Hiện tại: ảnh mới {photos}, ghi chú mới {notes}."
+      },
       "errors": {
         "disabled": "Gói của spa chưa có App khách hàng.",
         "phone": "SĐT công khai không hợp lệ.",
@@ -4552,6 +4561,9 @@
         "fileHint": "JPEG, PNG hoặc HEIC, tối đa {max} MB.",
         "kindLabel": "Loại ảnh",
         "takenOn": "Ngày chụp",
+        "appointment": "Buổi làm (không bắt buộc)",
+        "appointmentNone": "Không gắn buổi nào",
+        "appointmentBadge": "Gắn buổi làm",
         "submit": "Tải lên",
         "cancel": "Hủy",
         "uploaded": "Đã tải ảnh lên.",
@@ -4579,7 +4591,47 @@
         "error": {
           "conflict": "Hồ sơ da vừa được người khác sửa.",
           "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "notStarted": "Buổi làm chưa bắt đầu nên chưa ghi được.",
           "forbidden": "Bạn không có quyền ghi cho khách này.",
+          "failed": "Chưa lưu được. Hãy thử lại."
+        }
+      },
+      "visibility": {
+        "customer": "Khách xem được",
+        "internal": "Chỉ nội bộ",
+        "toggle": "Hiển thị với khách của {item}: {state}",
+        "noteLabel": "{kind} ngày {date}",
+        "error": {
+          "conflict": "Mục này vừa được người khác đổi. Hãy thử lại.",
+          "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "notStarted": "Buổi làm chưa bắt đầu nên chưa đổi được.",
+          "forbidden": "Bạn không có quyền đổi hiển thị mục này.",
+          "failed": "Chưa đổi được. Hãy thử lại."
+        }
+      },
+      "metrics": {
+        "title": "Chỉ số da theo buổi làm",
+        "loading": "Đang tải các buổi làm…",
+        "empty": "Chưa có buổi nào đã bắt đầu.",
+        "listError": "Không tải được danh sách buổi làm.",
+        "formLabel": "Chỉ số da buổi {session}",
+        "score": "Điểm da (0-100)",
+        "pigment": "Mức sắc tố",
+        "pigmentUnselected": "Chọn mức",
+        "pigmentLevel": {
+          "low": "Thấp",
+          "medium": "Trung bình",
+          "high": "Cao"
+        },
+        "readOnly": "{date} · điểm da {score} · sắc tố {pigment}",
+        "save": "Lưu chỉ số",
+        "saved": "Đã lưu chỉ số da.",
+        "error": {
+          "invalid": "Nhập điểm da là số nguyên từ 0 đến 100 và chọn mức sắc tố.",
+          "conflict": "Chỉ số buổi này vừa được người khác sửa. Đã tải lại, hãy kiểm tra rồi lưu lại.",
+          "noConsent": "Khách chưa đồng ý xử lý dữ liệu sức khỏe. Vui lòng cập nhật tại thẻ Đồng ý.",
+          "notStarted": "Buổi làm chưa bắt đầu nên chưa ghi chỉ số được.",
+          "forbidden": "Bạn không có quyền ghi chỉ số cho khách này.",
           "failed": "Chưa lưu được. Hãy thử lại."
         }
       },

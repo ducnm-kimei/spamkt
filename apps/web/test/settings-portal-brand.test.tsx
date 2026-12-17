@@ -258,3 +258,70 @@ describe('brand form', () => {
     ).toBe(true);
   });
 });
+
+describe('clinical visibility defaults (S13-03c)', () => {
+  const PHOTOS = 'Ảnh mới: khách xem được';
+  const NOTES = 'Ghi chú mới: khách xem được';
+  const allBody = Object.fromEntries(PORTAL_SETTINGS_FIELDS.map((key) => [key, settings[key]]));
+
+  it('the owner sees both switches with the stored values and changes only the one toggled', async () => {
+    const calls = setup((c) => json({ ...view, settings: { ...settings, ...c.body, version: 4 } }));
+    const photos = (await screen.findByLabelText(PHOTOS)) as HTMLInputElement;
+    const notes = screen.getByLabelText(NOTES) as HTMLInputElement;
+    expect(photos.checked).toBe(true);
+    expect(notes.checked).toBe(false);
+    fireEvent.click(notes);
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({
+        ...allBody,
+        version: 3,
+        clinicalDefaultNotesVisible: true,
+      }),
+    );
+  });
+
+  it('a non-owner sees no switch, only the stored values as text, and the PUT keeps them', async () => {
+    const calls = mockApi((c) => {
+      if (c.path === '/me') return json({ ...owner, isOwner: false });
+      if (c.path === '/portal-settings') return json(view);
+      return undefined;
+    });
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.change(await screen.findByLabelText('Tên hiển thị'), {
+      target: { value: 'Spa Mới' },
+    });
+    expect(screen.queryByLabelText(PHOTOS)).toBeNull();
+    expect(screen.queryByLabelText(NOTES)).toBeNull();
+    expect(
+      screen.getByText(
+        'Chỉ Chủ sở hữu đổi mặc định hiển thị với khách. Hiện tại: ảnh mới khách xem được, ghi chú mới chỉ nội bộ.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu thay đổi' }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === 'PUT')?.body).toMatchObject({
+        clinicalDefaultPhotosVisible: true,
+        clinicalDefaultNotesVisible: false,
+      }),
+    );
+  });
+
+  it('without portal.settings all scope the switches are disabled', async () => {
+    mockApi((c) => {
+      if (c.path === '/me')
+        return json({
+          ...owner,
+          permissions: {
+            ...owner.permissions,
+            'portal.settings': { all: false, branchIds: [uid(2)], assigned: false, own: false },
+          },
+        });
+      if (c.path === '/portal-settings') return json(view);
+      return undefined;
+    });
+    renderScreen(<PortalSettingsPage />);
+    expect(((await screen.findByLabelText(PHOTOS)) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText(NOTES) as HTMLInputElement).disabled).toBe(true);
+  });
+});
