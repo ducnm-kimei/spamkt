@@ -299,7 +299,7 @@ BEGIN
   ('UPDATE appointment_status_history SET reason = ''x'' WHERE appointment_id = $1', '42501'),
   ('DELETE FROM appointment_status_history WHERE appointment_id = $1', '42501'),
   -- Include both campaign FK descendants so PostgreSQL reaches the no_truncate guard.
-    ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, appointment_reminders, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages', '42501'),
+    ('TRUNCATE appointments, appointment_status_history, customer_clinical_notes, booking_links, appointment_holds, appointment_reminders, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics', '42501'),
   ('TRUNCATE appointments CASCADE', '42501'),
   ('TRUNCATE appointment_status_history', '42501')
  ) AS v(s, c) LOOP

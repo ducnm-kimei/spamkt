@@ -33,6 +33,8 @@ export const CUSTOMER_LINKS = {
   customer_clinical_profiles: 'lineage',
   customer_clinical_notes: 'lineage',
   customer_clinical_photos: 'lineage',
+  customer_clinical_session_metrics: 'lineage', // S13-03a: rows keep their customer, read through the lineage
+  customer_clinical_visibility: 'lineage', // S13-03a
   appointments: 'lineage', // S4-03: customer_id is immutable (trigger), read through customerLineage
   booking_links: 'lineage', // S4-04
   appointment_holds: 'lineage', // S12-01a: portal hold keeps original customer_id (temporary row), read through customerLineage

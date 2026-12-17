@@ -437,7 +437,7 @@ BEGIN
  -- TRUNCATE guards for every role (42501); the statement names every referencing table.
  FOR stmt IN SELECT * FROM (VALUES
   ('TRUNCATE appointment_holds'),
-   ('TRUNCATE booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages'),
+   ('TRUNCATE booking_links, appointment_holds, appointments, appointment_reminders, appointment_status_history, customer_clinical_notes, campaign_enrollments, campaign_recipients, stock_documents, stock_auto_deduction_claims, stock_pending_issues, stock_pending_issue_resolutions, stock_movements, customer_package_usages, customer_clinical_photos, customer_clinical_session_metrics'),
   ('TRUNCATE booking_links CASCADE')
  ) AS v(s) LOOP
   BEGIN

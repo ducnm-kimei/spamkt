@@ -94,7 +94,9 @@ describe('audit action catalogue', () => {
       'customer.assignee_added',
       'customer.assignee_removed',
       'customer.clinical_changed',
+      'customer.clinical_metrics_saved', // S13-03a
       'customer.clinical_viewed',
+      'customer.clinical_visibility_changed', // S13-03a
       'customer.consent_changed',
       'customer.created',
       'customer.exported',
@@ -2241,6 +2243,60 @@ describe('consent and clinical events (S3-12c)', () => {
       for (const actor of [{ kind: 'system' }, { kind: 'anonymous' }, { kind: 'gateway' }])
         rejection(entry(action, {}, actor));
       rejection({ action, actor: user(), after: {} });
+    },
+  );
+});
+
+describe('customer clinical metrics and visibility audit actions (S13-03a)', () => {
+  const appointmentId = uuidv7();
+  const metricsId = uuidv7();
+  const itemId = uuidv7();
+  const metrics = { appointmentId, metricsId, action: 'created' };
+  const visibility = { itemKind: 'photo', itemId, from: 'internal', to: 'customer' };
+  const entry = (action: string, after: unknown, actor: unknown = user()) => ({
+    action,
+    actor,
+    objectId: uuidv7(),
+    after,
+  });
+  it.each([
+    ['customer.clinical_metrics_saved', metrics],
+    ['customer.clinical_metrics_saved', { ...metrics, action: 'updated' }],
+    ['customer.clinical_visibility_changed', visibility],
+    [
+      'customer.clinical_visibility_changed',
+      { ...visibility, itemKind: 'note', to: 'internal', from: 'customer' },
+    ],
+  ])('%s keeps ids and codes %j', (action, after) => {
+    expect(sanitizeAuditEntry(entry(action, after))).toMatchObject({
+      objectType: 'customer',
+      after,
+    });
+  });
+  it.each([
+    ['customer.clinical_metrics_saved', { ...metrics, action: 'deleted' }],
+    ['customer.clinical_metrics_saved', { ...metrics, skinScore: 80 }],
+    ['customer.clinical_metrics_saved', { ...metrics, appointmentId: 'a1' }],
+    ['customer.clinical_metrics_saved', { appointmentId, action: 'created' }],
+    ['customer.clinical_visibility_changed', { ...visibility, itemKind: 'profile' }],
+    ['customer.clinical_visibility_changed', { ...visibility, to: 'public' }],
+    ['customer.clinical_visibility_changed', { ...visibility, itemId: 'p1' }],
+    ['customer.clinical_visibility_changed', { ...visibility, body: SENTINELS.clinical }],
+  ])('%s rejects %j', (action, after) => {
+    rejection(entry(action, after));
+  });
+  it.each(['customer.clinical_metrics_saved', 'customer.clinical_visibility_changed'])(
+    '%s is written by a user, on a customer',
+    (action) => {
+      const after = action === 'customer.clinical_metrics_saved' ? metrics : visibility;
+      for (const actor of [
+        { kind: 'system' },
+        { kind: 'anonymous' },
+        { kind: 'gateway' },
+        { kind: 'customer', id: uuidv7() },
+      ])
+        rejection(entry(action, after, actor));
+      rejection({ action, actor: user(), after });
     },
   );
 });
