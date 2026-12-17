@@ -281,6 +281,8 @@ hooks-test: ## Tests of the guard hook (.claude/hooks/guard.py), pr_risk.py, the
 	bash scripts/workflow-stable/phase.test.sh
 	bash scripts/workflow-stable/oc-backend.test.sh
 	bash scripts/workflow-stable/leader-tick.test.sh
+	bash scripts/workflow-stable/net-retry.test.sh
+	bash scripts/wfcoc/jev-config-carry.test.sh
 	bash scripts/workflow-stable/opencode.test.sh
 	bash scripts/wfcoc/test_dispatch.sh
 	bash scripts/wfcoc/test_phase_wfcoc.sh

@@ -157,3 +157,27 @@ cook2_metric() { # $1 task, $2 line
   [ -f "$w/metrics.md" ] || printf '# Số đo %s\n\n' "$1" > "$w/metrics.md"
   printf '%s\n' "$2" >> "$w/metrics.md"
 }
+
+# A check that failed only because the network flaked (Docker Hub or the npm registry did not answer in time) is not a
+# code failure: it must not open a paid fix round. 14/12/2026, S13-01b: `make lint` died with "TLS handshake timeout" on
+# registry-1.docker.io and an automatic Sonnet round was spent only to answer "I changed nothing". A heap OOM is NOT
+# listed: it can be caused by the code (a type that explodes tsc), so it stays a normal red.
+cook2_net_flake() { # $1 log -> 0 when the log shows a network flake
+  perl -pe 's/\e\[[0-9;?]*[a-zA-Z]//g' < "$1" | grep -qE \
+    'TLS handshake timeout|failed to resolve source metadata|registry-1\.docker\.io.*(timeout|EOF|refused|reset)|i/o timeout|connection reset by peer|no such host|Temporary failure in name resolution|EAI_AGAIN|ETIMEDOUT|ECONNRESET|dial tcp .*: (connect|i/o)'
+}
+# cook2_net_retry <log> <append|trunc> <cmd...>: run the command; when it fails and its output shows a network flake, run it
+# again (COOK2_NET_RETRIES, default 2, COOK2_NET_RETRY_SLEEP seconds apart, default 20). The log gets the last attempt.
+cook2_net_retry() {
+  local log=$1 mode=$2 tries=${COOK2_NET_RETRIES:-2} n=0 tmp rc
+  shift 2
+  while :; do
+    tmp=$(mktemp)
+    "$@" > "$tmp" 2>&1; rc=$?
+    if [ "$mode" = append ]; then cat "$tmp" >> "$log"; else cat "$tmp" > "$log"; fi
+    if [ "$rc" -eq 0 ] || ! cook2_net_flake "$tmp" || [ "$n" -ge "$tries" ]; then rm -f "$tmp"; return "$rc"; fi
+    rm -f "$tmp"; n=$((n + 1))
+    echo "verify: network flake in '$*', retry $n/$tries in ${COOK2_NET_RETRY_SLEEP:-20}s" >&2
+    sleep "${COOK2_NET_RETRY_SLEEP:-20}"
+  done
+}
