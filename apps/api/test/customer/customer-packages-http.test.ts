@@ -135,10 +135,10 @@ beforeAll(async () => {
   ];
   await withTenant(w.ta, async (tx) => {
     await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes,
-        cleanup_minutes, status) VALUES
-      (${services[0]}, ${w.ta}, 'Massage', 30, 0, 'active'),
-      (${services[1]}, ${w.ta}, 'Facial', 30, 0, 'active'),
-      (${archivedService}, ${w.ta}, 'Old', 30, 0, 'archived')`);
+        cleanup_minutes, status, archived_at) VALUES
+      (${services[0]}, ${w.ta}, 'Massage', 30, 0, 'active', NULL),
+      (${services[1]}, ${w.ta}, 'Facial', 30, 0, 'active', NULL),
+      (${archivedService}, ${w.ta}, 'Old', 30, 0, 'archived', now())`);
     await tx.execute(sql`INSERT INTO branches (id, tenant_id, name, status, archived_at)
       VALUES (${archivedBranch}, ${w.ta}, 'Closed', 'archived', now())`);
     // editB also manages packages, but only at branch B.
@@ -261,24 +261,32 @@ describe('customer package routes', () => {
   it("another tenant, another customer's package and malformed ids give the same 404 body", async () => {
     const pkg = await made();
     const change = { version: 1, title: 'X' };
-    const misses = [
-      await get('ownerT2', w.k.kB, pkg.id),
-      await get('owner', w.k.kForeign, pkg.id),
-      await get('owner', w.k.kC, pkg.id),
-      await get('owner', w.k.kB, 'not-a-uuid'),
-      await get('owner', 'not-a-uuid', pkg.id),
-      await get('owner', w.k.kB, uuidv7()),
-      await patch('ownerT2', w.k.kB, pkg.id, change),
-      await patch('owner', w.k.kC, pkg.id, change),
-      await cancel('ownerT2', w.k.kB, pkg.id),
-      await cancel('owner', w.k.kC, pkg.id),
-      await cancel('owner', w.k.kB, 'not-a-uuid'),
-      await create('ownerT2', w.k.kB),
-      await create('owner', w.k.kForeign),
+    // One body per route: the problem `instance` is the route template.
+    const groups = [
+      [
+        await get('ownerT2', w.k.kB, pkg.id),
+        await get('owner', w.k.kForeign, pkg.id),
+        await get('owner', w.k.kC, pkg.id),
+        await get('owner', w.k.kB, 'not-a-uuid'),
+        await get('owner', 'not-a-uuid', pkg.id),
+        await get('owner', w.k.kB, uuidv7()),
+      ],
+      [
+        await patch('ownerT2', w.k.kB, pkg.id, change),
+        await patch('owner', w.k.kC, pkg.id, change),
+      ],
+      [
+        await cancel('ownerT2', w.k.kB, pkg.id),
+        await cancel('owner', w.k.kC, pkg.id),
+        await cancel('owner', w.k.kB, 'not-a-uuid'),
+      ],
+      [await create('ownerT2', w.k.kB), await create('owner', w.k.kForeign)],
     ];
-    for (const reply of misses) expect(reply.status, reply.text).toBe(404);
-    const bodies = misses.map((reply) => problemOf(reply.text));
-    for (const other of bodies.slice(1)) expect(other).toEqual(bodies[0]);
+    for (const misses of groups) {
+      for (const reply of misses) expect(reply.status, reply.text).toBe(404);
+      const bodies = misses.map((reply) => problemOf(reply.text));
+      for (const other of bodies.slice(1)) expect(other).toEqual(bodies[0]);
+    }
     expect(parsed(await get('owner', w.k.kB, pkg.id)).version).toBe(1);
   });
 
@@ -525,19 +533,26 @@ describe('customer package list and usage routes', () => {
     const pkg = await made();
     expect(codeOf(await listPackages('chatOnly', w.k.kB))).toBe('403 PERMISSION_DENIED');
     expect(codeOf(await listUsages('chatOnly', w.k.kB, pkg.id))).toBe('403 PERMISSION_DENIED');
-    const misses = [
-      await listPackages('saleB', w.k.kB),
-      await listPackages('ownerT2', w.k.kB),
-      await listPackages('owner', 'not-a-uuid'),
-      await listUsages('saleB', w.k.kB, pkg.id),
-      await listUsages('ownerT2', w.k.kB, pkg.id),
-      await listUsages('owner', w.k.kC, pkg.id),
-      await listUsages('owner', w.k.kB, 'not-a-uuid'),
-      await listUsages('owner', w.k.kB, uuidv7()),
+    // One body per route: the problem `instance` is the route template.
+    const groups = [
+      [
+        await listPackages('saleB', w.k.kB),
+        await listPackages('ownerT2', w.k.kB),
+        await listPackages('owner', 'not-a-uuid'),
+      ],
+      [
+        await listUsages('saleB', w.k.kB, pkg.id),
+        await listUsages('ownerT2', w.k.kB, pkg.id),
+        await listUsages('owner', w.k.kC, pkg.id),
+        await listUsages('owner', w.k.kB, 'not-a-uuid'),
+        await listUsages('owner', w.k.kB, uuidv7()),
+      ],
     ];
-    for (const reply of misses) expect(reply.status, reply.text).toBe(404);
-    const bodies = misses.map((reply) => problemOf(reply.text));
-    for (const other of bodies.slice(1)) expect(other).toEqual(bodies[0]);
+    for (const misses of groups) {
+      for (const reply of misses) expect(reply.status, reply.text).toBe(404);
+      const bodies = misses.map((reply) => problemOf(reply.text));
+      for (const other of bodies.slice(1)) expect(other).toEqual(bodies[0]);
+    }
     expect((await listPackages('ktvB', w.k.kB)).status).toBe(200);
   });
 
