@@ -10,7 +10,7 @@ import { PUSH_DISMISS_KEY } from '../lib/push/support';
 
 const NOW = 1_800_000_000_000;
 const KEY =
-  'BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5f';
+  'BHsrL-xSJ_948KMU7f-RksocyMSMK-0vcHg5q74P5eVWbxCRgv0QWXq4G7Mebuy1PIAouuflbOUQnE1m6Y8-MQ0';
 const IPHONE =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 const ZALO =
