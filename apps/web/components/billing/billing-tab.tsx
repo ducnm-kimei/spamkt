@@ -1,19 +1,31 @@
 'use client';
-// S20-01b; invariants 2, 7: the read-only "Đơn & thu" tab. Any failed read (403, 404, other) hides
+// S20-01b, S20-01c; invariants 2, 7: the "Đơn & thu" tab. Any failed read (403, 404, other) hides
 // every amount: no partial or fake zero figures.
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { CreateOrderDialog } from '@/components/billing/create-order-dialog';
 import { OrderCard, PaymentList } from '@/components/billing/order-card';
+import { PaymentDialog } from '@/components/billing/payment-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
+import { can, useMe } from '@/lib/auth/use-me';
 import { splitPayments, unpaidOrderCount } from '@/lib/billing/model';
 import { useCustomerBilling, useCustomerOrders, useCustomerPayments } from '@/lib/billing/queries';
 import { formatVnd } from '@/lib/booking/services';
 
-export function BillingTab({ customerId }: Readonly<{ customerId: string }>) {
+type OpenDialog =
+  { kind: 'order' } | { kind: 'payment'; orderId: string | null; suggestedVnd: number };
+
+export function BillingTab({
+  customerId,
+  customerName,
+}: Readonly<{ customerId: string; customerName: string }>) {
   const t = useTranslations('customers.billing');
+  const me = useMe();
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const summary = useCustomerBilling(customerId);
   const orders = useCustomerOrders(customerId);
   const payments = useCustomerPayments(customerId);
@@ -54,6 +66,15 @@ export function BillingTab({ customerId }: Readonly<{ customerId: string }>) {
     payments: payments.complete,
   });
   const { debtVnd, creditVnd } = summary.data;
+  // Display only: the API checks each write again.
+  const canPay = me.data !== undefined && can(me.data, 'customer.payment');
+  const pay = (orderId: string | null, suggestedVnd: number) =>
+    setDialog({ kind: 'payment', orderId, suggestedVnd });
+  const createButton =
+    me.data && can(me.data, 'customer.order') ? (
+      <Button onClick={() => setDialog({ kind: 'order' })}>{t('form.order.title')}</Button>
+    ) : null;
+  const empty = payments.complete && list.length === 0 && !orders.hasNextPage;
 
   return (
     <div className="flex flex-col gap-4">
@@ -67,14 +88,21 @@ export function BillingTab({ customerId }: Readonly<{ customerId: string }>) {
           {creditVnd <= 0 && unpaid !== null && unpaid > 0 ? (
             <p className="text-sm text-ink-muted">{t('debt.unpaid', { count: unpaid })}</p>
           ) : null}
+          {canPay ? (
+            <Button variant="outline" className="ml-auto" onClick={() => pay(null, debtVnd)}>
+              {t('order.pay')}
+            </Button>
+          ) : null}
         </CardContent>
       </Card>
+      {!empty && createButton ? <div className="flex justify-end">{createButton}</div> : null}
       {list.map((order) => (
         <OrderCard
           key={order.id}
           order={order}
           linked={byOrder.get(order.id) ?? []}
           complete={payments.complete}
+          onPay={canPay ? (suggestedVnd) => pay(order.id, suggestedVnd) : undefined}
         />
       ))}
       {orders.hasNextPage ? (
@@ -98,8 +126,24 @@ export function BillingTab({ customerId }: Readonly<{ customerId: string }>) {
           </CardContent>
         </Card>
       ) : null}
-      {payments.complete && list.length === 0 && !orders.hasNextPage ? (
-        <EmptyState title={t('emptyTitle')} description={t('empty')} />
+      {empty ? (
+        <EmptyState title={t('emptyTitle')} description={t('empty')} actions={createButton} />
+      ) : null}
+      {dialog?.kind === 'order' ? (
+        <CreateOrderDialog
+          customerId={customerId}
+          customerName={customerName}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === 'payment' ? (
+        <PaymentDialog
+          customerId={customerId}
+          orders={list}
+          orderId={dialog.orderId}
+          suggestedVnd={dialog.suggestedVnd}
+          onClose={() => setDialog(null)}
+        />
       ) : null}
     </div>
   );
