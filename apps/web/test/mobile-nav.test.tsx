@@ -120,7 +120,7 @@ describe('mobile navigation', () => {
       'owner',
       [
         'Tổng quan',
-        'Hộp chat Zalo',
+        'Inbox',
         'Khách hàng',
         'Lịch hẹn',
         'Lịch của tôi',
@@ -137,7 +137,7 @@ describe('mobile navigation', () => {
       'manager',
       [
         'Tổng quan',
-        'Hộp chat Zalo',
+        'Inbox',
         'Khách hàng',
         'Lịch hẹn',
         'Lịch của tôi',
@@ -191,9 +191,7 @@ describe('mobile navigation', () => {
     const more = screen.getByRole('button', { name: 'Thêm' });
     await userEvent.click(more);
     // Current-route links must also dismiss the sheet without waiting for navigation.
-    await userEvent.click(
-      within(screen.getByRole('dialog')).getByRole('link', { name: 'Hộp chat Zalo' }),
-    );
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('link', { name: 'Inbox' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     await userEvent.click(more);
     pathname = '/tai-khoan';
