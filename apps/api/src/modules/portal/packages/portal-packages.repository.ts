@@ -4,7 +4,6 @@
 // reason, actor, creator or appointment id of a done session.
 import {
   maskPhonesInText,
-  PORTAL_APPOINTMENT_TAB_STATUSES,
   type CustomerPackageStatus,
   type PortalPackage,
   type PortalPackageSession,
@@ -30,10 +29,12 @@ const rowsOf = async <T extends Record<string, unknown>>(tx: Tx, q: SQL) =>
 const live = sql`p.status = 'active' AND (p.expires_on IS NULL OR p.expires_on >= ${vnToday})`;
 const lineage = (customerId: string) => customerLineage(sql`${customerId}::uuid`);
 
-/** Future, upcoming-status appointments of the customer that a line of package `p` with sessions
+/** Future, booked (confirmed/checked-in/in-progress) appointments of the customer that a line of package `p` with sessions
  * left can serve (same service, package branch if it has one). */
+const UPCOMING_BOOKED = ['confirmed', 'checked_in', 'in_progress'] as const;
 const upcomingWhere = (customerId: string) => {
-  const statuses = PORTAL_APPOINTMENT_TAB_STATUSES.upcoming.map((s) => sql`${s}`);
+  // Booked visits only: pending/proposed show a time that may still change (US-KH-12).
+  const statuses = UPCOMING_BOOKED.map((s) => sql`${s}`);
   return sql`a.tenant_id = ${tenant} AND a.customer_id = ANY (${lineage(customerId)})
     AND a.status IN (${sql.join(statuses, sql`, `)}) AND a.starts_at > now()
     AND (p.branch_id IS NULL OR a.branch_id = p.branch_id)

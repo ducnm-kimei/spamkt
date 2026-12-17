@@ -188,6 +188,72 @@ describe('timeline', () => {
   });
 });
 
+describe('upcoming and nextSessionAt', () => {
+  it('only booked, future, own, same-branch visits of a line with sessions left', async () => {
+    const u = await w.newUser();
+    const other = await w.newUser();
+    const x = await seeds.extras();
+    const pk = await seeds.pack(u.customerId, { included: 3, branchId: w.f.branchA });
+    const empty = await seeds.pack(u.customerId, { included: 1, serviceId: x.serviceId });
+    await seeds.manualUse(empty, 'seed');
+    const later = await seeds.futureAppointment(u.customerId, { hours: 2000, status: 'confirmed' });
+    const soon = await seeds.futureAppointment(u.customerId, { hours: 1000, status: 'confirmed' });
+    const hidden = [
+      await seeds.futureAppointment(u.customerId, { hours: 1100, status: 'pending' }),
+      await seeds.futureAppointment(u.customerId, { hours: 1200, status: 'proposed' }),
+      await seeds.futureAppointment(u.customerId, { hours: 1300, status: 'completed' }),
+      await seeds.futureAppointment(u.customerId, {
+        hours: 1400,
+        status: 'confirmed',
+        branchId: x.branchId,
+      }),
+      await seeds.futureAppointment(u.customerId, {
+        hours: 1500,
+        status: 'confirmed',
+        serviceId: x.serviceId,
+      }),
+      await seeds.futureAppointment(other.customerId, { hours: 1600, status: 'confirmed' }),
+    ];
+    const detail = json<{ upcoming: { id: string; startsAt: string }[] }>(
+      await get(u, `/${pk.id}`),
+    );
+    expect(detail.upcoming.map((a) => a.id)).toEqual([soon, later]);
+    for (const id of hidden) expect(detail.upcoming.map((a) => a.id)).not.toContain(id);
+    const list = json<{ items: { id: string; nextSessionAt: string | null }[] }>(await get(u, ''));
+    expect(list.items.find((i) => i.id === pk.id)?.nextSessionAt).toBe(
+      detail.upcoming[0]!.startsAt,
+    );
+    expect(list.items.find((i) => i.id === empty.id)?.nextSessionAt).toBeNull();
+  });
+});
+
+describe('sessions paging', () => {
+  it('a limit=1 walk returns every done session once and ends with a null cursor', async () => {
+    const u = await w.newUser();
+    const pk = await seeds.pack(u.customerId, { included: 5 });
+    const used = [
+      await seeds.manualUse(pk, 's1'),
+      await seeds.manualUse(pk, 's2'),
+      await seeds.autoUse(pk, await seeds.appointment(u.customerId)),
+    ];
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const page: { items: { id: string }[]; nextCursor: string | null } = json(
+        await get(u, `/${pk.id}/sessions?limit=1${cursor ? `&cursor=${cursor}` : ''}`),
+      );
+      expect(page.items.length).toBeLessThanOrEqual(1);
+      ids.push(...page.items.map((i) => i.id));
+      cursor = page.nextCursor;
+      pages += 1;
+    } while (cursor && pages < 10);
+    expect(cursor).toBeNull();
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.sort()).toEqual([...used].sort());
+  });
+});
+
 describe('leak guard', () => {
   it('no price, note, reason, creator or appointment id in any body', async () => {
     const u = await w.newUser();

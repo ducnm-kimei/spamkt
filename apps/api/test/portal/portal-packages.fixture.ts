@@ -1,6 +1,8 @@
 // S13-05a: seeds for the portal package API over bookingWorld(). Rows are written as the owner role
 // (asOwnerTenant) like portal-clinical.fixture.ts; appointments and auto usages reuse clinicalSeeds.
+import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
+import { withTenant } from '../../src/platform/db/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import type { BookingWorld } from './portal-booking.fixture.js';
 import { clinicalSeeds } from './portal-clinical.fixture.js';
@@ -14,6 +16,8 @@ export type PackSeed = {
   internalNote?: string;
   referencePriceVnd?: number;
   cancelReason?: string;
+  branchId?: string;
+  serviceId?: string;
 };
 
 export function packageSeeds(w: BookingWorld) {
@@ -28,8 +32,8 @@ export function packageSeeds(w: BookingWorld) {
     await asOwnerTenant(w.f.ta, async (client) => {
       await client.query(
         `INSERT INTO customer_packages
-           (id, tenant_id, customer_id, title, created_by, internal_note, reference_price_vnd, expires_on)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, ${seed.expiresOnSql ?? 'NULL'})`,
+           (id, tenant_id, customer_id, title, created_by, internal_note, reference_price_vnd, branch_id, expires_on)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${seed.expiresOnSql ?? 'NULL'})`,
         [
           id,
           w.f.ta,
@@ -38,12 +42,13 @@ export function packageSeeds(w: BookingWorld) {
           w.f.actors.owner.userId,
           seed.internalNote ?? null,
           seed.referencePriceVnd ?? null,
+          seed.branchId ?? null,
         ],
       );
       await client.query(
         `INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
          VALUES ($1, $2, $3, $4, $5)`,
-        [itemId, w.f.ta, id, w.f.svc, seed.included ?? 10],
+        [itemId, w.f.ta, id, seed.serviceId ?? w.f.svc, seed.included ?? 10],
       );
       return undefined;
     });
@@ -66,7 +71,7 @@ export function packageSeeds(w: BookingWorld) {
       client.query(
         `INSERT INTO customer_package_usages
            (id, tenant_id, package_id, package_item_id, kind, reason, actor_user_id)
-         VALUES ($1, $2, $3, $4, 'manual', $5, $6)`,
+         VALUES ($1, $2, $3, $4, 'manual_use', $5, $6)`,
         [id, w.f.ta, pk.id, pk.itemId, reason, w.f.actors.owner.userId],
       ),
     );
@@ -86,5 +91,50 @@ export function packageSeeds(w: BookingWorld) {
     return id;
   };
 
-  return { ...base, pack, setStatus, manualUse, reverse };
+  /** A future appointment `hours` from now (distinct hours per performer: no overlap). */
+  const futureAppointment = async (
+    customerId: string,
+    o: { hours: number; status: string; branchId?: string; serviceId?: string },
+  ): Promise<string> => {
+    const id = uuid();
+    const proposed = o.status === 'proposed';
+    await withTenant(w.f.ta, (tx) =>
+      tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+          performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by,
+          proposed_starts_at, proposed_ends_at, proposed_expires_at)
+        VALUES (${id}::uuid, ${w.f.ta}::uuid, ${customerId}::uuid,
+          ${o.branchId ?? w.f.branchA}::uuid, ${o.serviceId ?? w.f.svc}::uuid,
+          ${w.f.actors.tech.userId}::uuid, now() + ${`${o.hours} hours`}::interval,
+          now() + ${`${o.hours} hours`}::interval + interval '30 minutes',
+          now() + ${`${o.hours} hours`}::interval + interval '30 minutes', ${o.status}, 'staff',
+          ${w.f.actors.owner.userId}::uuid,
+          ${proposed ? sql`now() + ${`${o.hours + 1} hours`}::interval` : sql`NULL::timestamptz`},
+          ${proposed ? sql`now() + ${`${o.hours + 1} hours`}::interval + interval '30 minutes'` : sql`NULL::timestamptz`},
+          ${proposed ? sql`now() + interval '1 hour'` : sql`NULL::timestamptz`})`),
+    );
+    return id;
+  };
+
+  /** A second branch and a second service of tenant A (not attached to the portal catalog). */
+  const extras = async () => {
+    const branchId = uuid();
+    const serviceId = uuid();
+    await withTenant(w.f.ta, async (tx) => {
+      await tx.execute(
+        sql`INSERT INTO branches (id, tenant_id, name) VALUES (${branchId}::uuid, ${w.f.ta}::uuid, 'Other branch')`,
+      );
+      await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes)
+        VALUES (${serviceId}::uuid, ${w.f.ta}::uuid, 'Other service', 30)`);
+      // appointments FKs: (branch, service) in branch_services and (branch, performer) in branch_performers.
+      await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id) VALUES
+        (${w.f.ta}::uuid, ${branchId}::uuid, ${w.f.svc}::uuid),
+        (${w.f.ta}::uuid, ${branchId}::uuid, ${serviceId}::uuid),
+        (${w.f.ta}::uuid, ${w.f.branchA}::uuid, ${serviceId}::uuid)`);
+      await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+        VALUES (${w.f.ta}::uuid, ${branchId}::uuid, ${w.f.actors.tech.userId}::uuid)`);
+    });
+    return { branchId, serviceId };
+  };
+
+  return { ...base, pack, setStatus, manualUse, reverse, futureAppointment, extras };
 }
