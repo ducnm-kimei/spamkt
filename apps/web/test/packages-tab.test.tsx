@@ -39,7 +39,9 @@ function pkg(spec: Spec) {
     used,
     remaining: sessionsIncluded - used,
   }));
-  const status = spec.status ?? 'active';
+  // The server stores 'completed' once every line is used up (ledger repository).
+  const usedUp = items.every((item) => item.remaining === 0);
+  const status = spec.status ?? (usedUp ? 'completed' : 'active');
   const expiresOn = spec.expiresOn ?? null;
   return {
     id: uid(300 + seq),

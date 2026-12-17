@@ -270,6 +270,9 @@ describe('reverse one usage', () => {
 
 describe('buttons', () => {
   const names = ['Trừ 1 buổi', 'Hoàn 1 buổi', 'Sửa', 'Hủy gói'];
+  // A finished, expired or cancelled package is hidden by the default "Đang dùng" filter.
+  const showAll = async () =>
+    userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
   const shown = async () => {
     await screen.findByText('Gói 5 buổi');
     return names.filter((n) => screen.queryByRole('button', { name: n }));
@@ -287,17 +290,19 @@ describe('buttons', () => {
 
   it('completed: no "Trừ 1 buổi"', async () => {
     setup({ packages: [pkg({ usedA: 2 })].map((p) => ({ ...p, displayStatus: 'completed' })) });
+    await showAll();
     expect(await shown()).toEqual(['Hoàn 1 buổi', 'Sửa', 'Hủy gói']);
   });
 
   it('expired: no "Trừ 1 buổi"', async () => {
     setup({ packages: [pkg({ expiresOn: '2026-12-01' })] });
+    await showAll();
     expect(await shown()).toEqual(['Hoàn 1 buổi', 'Sửa', 'Hủy gói']);
   });
 
   it('cancelled: none', async () => {
     setup({ packages: [pkg({ status: 'cancelled' })] });
-    await screen.findByRole('button', { name: 'Tất cả' }).then((b) => userEvent.click(b));
+    await showAll();
     expect(await shown()).toEqual([]);
   });
 

@@ -251,8 +251,8 @@ describe('permissions', () => {
 
   it('a cancelled package has no "Sửa"', async () => {
     setup({ packages: [pkg({ status: 'cancelled' })] });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tất cả' }));
     await screen.findByText('Gói 10 buổi');
-    await userEvent.click(screen.getByRole('button', { name: 'Tất cả' }));
     expect(screen.getAllByRole('button', { name: 'Tạo gói' }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Sửa' })).toBeNull();
   });
