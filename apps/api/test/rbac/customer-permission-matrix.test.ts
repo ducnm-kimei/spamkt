@@ -111,6 +111,8 @@ const specOf = (row: Row) => CUSTOMER_READ_ROUTE_SPECS[row.route]!;
 let world: CustomerWorld;
 /** The photo written for each consented fixture customer (customer id -> photo id). */
 const photos = new Map<string, string>();
+/** One package per fixture customer (customer id -> package id; merged keys follow the kept one). */
+const packages = new Map<string, string>();
 /** Fixture phones (E.164 and national forms), in memory only: never logged nor in the ledger. */
 const phoneForms: string[] = [];
 /** Tag and field definitions written per tenant (the definition lists). */
@@ -145,14 +147,24 @@ async function tokenOf(tenant: TenantWorld, userId: string): Promise<string> {
   return token;
 }
 
-/** `row` with `:photoId` filled (callRoute fills :id and :sessionId only). */
-const withPhoto = (row: Row, photoId: string | undefined): Row =>
-  photoId === undefined
-    ? row
-    : { ...row, r: { ...row.r, path: row.r.path.replace(':photoId', photoId) } };
+/** `row` with `:photoId` and `:pid` filled (callRoute fills :id and :sessionId only). */
+const withReadParams = (
+  row: Row,
+  photoId: string | undefined,
+  packageId: string | undefined,
+): Row => {
+  let path = row.r.path;
+  if (photoId !== undefined) path = path.replace(':photoId', photoId);
+  if (packageId !== undefined) path = path.replace(':pid', packageId);
+  return path === row.r.path ? row : { ...row, r: { ...row.r, path } };
+};
 const photoParamOf = (spec: CustomerRouteSpec, cust: CustomerFixture | undefined) =>
   spec.photoParam
     ? ((cust === undefined ? undefined : photos.get(cust.id)) ?? uuidv7())
+    : undefined;
+const packageParamOf = (spec: CustomerRouteSpec, cust: CustomerFixture | undefined) =>
+  spec.packageParam
+    ? ((cust === undefined ? undefined : packages.get(cust.id)) ?? uuidv7())
     : undefined;
 
 /** The functional permission is missing at every scope (§5 -> 403, before any lookup). Skin/health
@@ -216,7 +228,11 @@ async function ensureBaseline(row: Row, spec: CustomerRouteSpec, w: CustomerWorl
   if (baseline404.has(row.route)) return;
   const owner = w.cw.actors.find((x) => x.key === 'owner')!;
   const token = await tokenOf(w.cw.a, owner.userId);
-  const filled = withPhoto(row, photoParamOf(spec, undefined));
+  const filled = withReadParams(
+    row,
+    photoParamOf(spec, undefined),
+    packageParamOf(spec, undefined),
+  );
   const out = await callRoute(server, filled, w.cw.a.host, token, { id: uuidv7() }, spec.body?.());
   if (out.status !== 404) throw new Error(`BASELINE_NOT_404 ${row.route} ${out.status}`);
   baseline404.set(row.route, bodyOf404(out.text));
@@ -308,7 +324,11 @@ async function customerCases(
     if (deniedFor(m, spec, actor)) {
       const cell = { route: row.route, who: actor.key, cust: '-' };
       const before = audited === undefined ? undefined : await auditSnapshot(w, audited, undefined);
-      const filled = withPhoto(row, photoParamOf(spec, undefined));
+      const filled = withReadParams(
+        row,
+        photoParamOf(spec, undefined),
+        packageParamOf(spec, undefined),
+      );
       const out = await callRoute(
         server,
         filled,
@@ -330,7 +350,7 @@ async function customerCases(
       const want = customerExpected(m, w, row, spec, actor, cust);
       const cell = { route: row.route, who: actor.key, cust: cust.key };
       const before = audited === undefined ? undefined : await auditSnapshot(w, audited, cust);
-      const filled = withPhoto(row, photoParamOf(spec, cust));
+      const filled = withReadParams(row, photoParamOf(spec, cust), packageParamOf(spec, cust));
       const out = await callRoute(
         server,
         filled,
@@ -439,6 +459,14 @@ async function decorate(w: CustomerWorld): Promise<void> {
         photos.set(cust.id, photoId);
       }
     });
+    for (const cust of w.customers.filter((c) => c.tenant === key && !c.merged)) {
+      packages.set(cust.id, await addPackage(w, cust));
+    }
+    for (const cust of w.customers.filter((c) => c.tenant === key && c.merged)) {
+      const kept = w.customers.find((c) => c.key === cust.mergedInto);
+      const keptPackage = kept === undefined ? undefined : packages.get(kept.id);
+      if (keptPackage !== undefined) packages.set(cust.id, keptPackage);
+    }
   }
 }
 
