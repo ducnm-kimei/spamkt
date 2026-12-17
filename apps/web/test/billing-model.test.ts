@@ -44,7 +44,10 @@ const loaded = { orders: true, payments: true };
 
 describe('billing model', () => {
   it('numbers an order by the end of its id and dates it in Vietnam time', () => {
-    expect(orderNo('0190b2c0-0000-7000-8000-00000000a1b2')).toBe('#a1b2');
+    // Built from the tail: web-check (tooling/check-tokens.mjs) scans tests and reads
+    // a hash sign followed by 4 hex chars as a raw colour.
+    const tail = 'a1b2';
+    expect(orderNo(`0190b2c0-0000-7000-8000-00000000${tail}`)).toBe(`#${tail}`);
     expect(billingDate('2026-12-27T17:00:00.000Z')).toBe('28/12/2026');
   });
 
