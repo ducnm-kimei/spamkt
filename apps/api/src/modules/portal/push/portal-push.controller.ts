@@ -3,6 +3,7 @@
 // same-origin check of mutating requests is the global SameOriginGuard.
 import { Controller, Delete, Get, Header, HttpCode, Inject, Post, Req } from '@nestjs/common';
 import {
+  ApiBody,
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
@@ -41,6 +42,7 @@ export class PortalPushController {
     summary:
       'Register the Web Push device of the current customer session (replaces its endpoint).',
   })
+  @ApiBody({ schema: schema(pushSubscribeRequestSchema) })
   @ApiNoContentResponse({ description: 'Registered.' })
   @ApiProblemResponse(400, 'BAD_REQUEST')
   @ApiProblemResponse(401, 'PORTAL_SESSION_INVALID')

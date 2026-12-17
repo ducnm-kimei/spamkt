@@ -46,6 +46,8 @@ export class CustomerPushService {
   async register(principal: CustomerPrincipal, input: PushSubscribeRequest): Promise<void> {
     const { tenantId } = principal;
     await withTenant(tenantId, async (tx) => {
+      // Lock order: account -> session -> subscription (same as the repository's comment).
+      await repo.lockAccount(tx, principal.accountId);
       if (!(await repo.lockLiveSession(tx, principal.sessionId, principal.accountId))) {
         throw new AppException(401, PORTAL_AUTH_ERROR_CODES.PORTAL_SESSION_INVALID);
       }
@@ -92,6 +94,7 @@ export class CustomerPushService {
         };
         if (found !== undefined) await repo.updateSubscription(tx, id, row);
         else if (!(await repo.insertSubscription(tx, row))) continue;
+        await repo.deleteBySessionExcept(tx, principal.sessionId, id);
         await repo.evictBeyond(tx, principal.accountId, PUSH_DEVICE_MAX, id);
         await this.changed(tx, principal, id, 'registered');
         return;

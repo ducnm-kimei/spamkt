@@ -50919,6 +50919,50 @@
       "post": {
         "operationId": "portalPushSubscribe",
         "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "subscription": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "endpoint": {
+                        "type": "string"
+                      },
+                      "expirationTime": {
+                        "minimum": 0,
+                        "nullable": true,
+                        "type": "number"
+                      },
+                      "keys": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "auth": {
+                            "maxLength": 30,
+                            "type": "string"
+                          },
+                          "p256dh": {
+                            "maxLength": 100,
+                            "type": "string"
+                          }
+                        },
+                        "required": ["p256dh", "auth"],
+                        "type": "object"
+                      }
+                    },
+                    "required": ["endpoint", "keys"],
+                    "type": "object"
+                  }
+                },
+                "required": ["subscription"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {
             "description": "Registered."

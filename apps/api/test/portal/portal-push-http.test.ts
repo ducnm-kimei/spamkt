@@ -14,6 +14,7 @@ import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { revokeSession } from '../../src/modules/portal/auth/customer-session.repository.js';
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
+import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { withTenant } from '../../src/platform/db/index.js';
 import { send } from '../support/http.js';
 import { config } from '../support/session-http.js';
@@ -322,20 +323,61 @@ describe('POST /portal/me/push-subscriptions', () => {
   });
 
   it('keeps the 10 newest devices of the account when an 11th registers', async () => {
-    const u = await newUser();
+    const first = await newUser();
     const ids: string[] = [];
     for (let n = 0; n < 11; n++) {
+      // One device per session: a session's new endpoint replaces its old one.
+      const u = n === 0 ? first : await newUser('a', first.accountId, first.customerId);
       expect((await subscribe(u)).status).toBe(204);
       const known = new Set(ids);
       const added = (await subsOfAccount(u)).map((r) => r.id).filter((id) => !known.has(id));
       expect(added.length, `registration ${n}`).toBeGreaterThanOrEqual(1);
       ids.push(...added.filter((id) => !known.has(id)));
     }
-    const rows = await subsOfAccount(u);
+    const rows = await subsOfAccount(first);
     expect(rows).toHaveLength(10);
     const left = new Set(rows.map((r) => r.id));
     expect(left.has(ids[ids.length - 1]!), 'newest kept').toBe(true);
     expect(left.has(ids[0]!), 'oldest evicted').toBe(false);
+  });
+
+  it('a new endpoint of the same session replaces its old row: one row, one audit per call', async () => {
+    const u = await newUser();
+    const one = { subscription: subscription() };
+    const two = { subscription: subscription() };
+    expect((await subscribe(u, one)).status).toBe(204);
+    const oldBidx = (await subsOfSession(u))[0]!.endpoint_bidx;
+    expect((await subscribe(u, two)).status).toBe(204);
+    const rows = await subsOfSession(u);
+    expect(rows).toHaveLength(1);
+    const hex = await withTenant(u.tenantId, (tx) =>
+      crypto.blindIndex(
+        tx,
+        u.tenantId,
+        new Sensitive(two.subscription.endpoint),
+        'customer_push_endpoint',
+      ),
+    );
+    expect(rows[0]!.endpoint_bidx.equals(Buffer.from(hex!, 'hex'))).toBe(true);
+    expect(rows[0]!.endpoint_bidx.equals(oldBidx)).toBe(false);
+    expect(await subsOf(u.tenantId, sql`endpoint_bidx = ${oldBidx}`)).toHaveLength(0);
+    const audits = (await auditRows(u.tenantId)).filter((a) => a.row.includes(u.customerId));
+    expect(audits.filter((a) => a.after?.action === 'registered')).toHaveLength(2);
+    expect(audits.filter((a) => a.after?.action === 'removed')).toHaveLength(0);
+  });
+
+  it('serializes concurrent registrations of two sessions of one account at the device cap', async () => {
+    const first = await newUser();
+    const second = await newUser('a', first.accountId, first.customerId);
+    for (let n = 0; n < 8; n++) {
+      const other = await newUser('a', first.accountId, first.customerId);
+      expect((await subscribe(other)).status).toBe(204);
+    }
+    expect((await subscribe(first)).status).toBe(204);
+    expect(await subsOfAccount(first)).toHaveLength(9);
+    const replies = await Promise.all([subscribe(first), subscribe(second)]);
+    expect(replies.map((r) => r.status)).toEqual([204, 204]);
+    expect(await subsOfAccount(first)).toHaveLength(10);
   });
 });
 

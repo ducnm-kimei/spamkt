@@ -1,7 +1,7 @@
 // S12-03b: a customer's Web Push devices (CLAUDE.md invariants 1, 2, 7; erd.md §18). Raw SQL on
 // purpose: spa_app holds column grants on customer_push_subscriptions, so a Drizzle insert (which
 // lists every column) is refused (42501). Every statement filters on the tenant of the transaction
-// as well as RLS and runs inside the caller's withTenant. Lock order: session -> subscription.
+// as well as RLS and runs inside the caller's withTenant. Lock order: account -> session -> subscription.
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { LIVE_SESSION_SQL } from '../auth/customer-session.repository.js';
@@ -17,6 +17,14 @@ export interface CustomerSubscriptionRow {
   authEnc: Buffer;
   keyVersion: number;
   endpointBidx: Buffer;
+}
+
+/** Serializes registrations of one account (the staff flow locks the owner row first): eviction
+ * deletes rows of the account's other sessions, so two concurrent ones must not interleave. */
+export async function lockAccount(tx: Tx, accountId: string): Promise<void> {
+  await tx.execute(sql`
+    SELECT id FROM customer_accounts
+     WHERE tenant_id = ${TENANT} AND id = ${accountId}::uuid FOR NO KEY UPDATE`);
 }
 
 /** True when the session is live (same predicate as the guard) and belongs to the account; takes a
@@ -82,6 +90,18 @@ export async function updateSubscription(
            auth_enc = ${row.authEnc}, endpoint_bidx = ${row.endpointBidx},
            key_version = ${row.keyVersion}, last_seen_at = now(), updated_at = now()
      WHERE tenant_id = ${TENANT} AND id = ${id}::uuid`);
+}
+
+/** Removes the other devices of this session (a new endpoint replaces the old one). */
+export async function deleteBySessionExcept(
+  tx: Tx,
+  sessionId: string,
+  keepId: string,
+): Promise<void> {
+  await tx.execute(sql`
+    DELETE FROM customer_push_subscriptions
+     WHERE tenant_id = ${TENANT} AND customer_session_id = ${sessionId}::uuid
+       AND id <> ${keepId}::uuid`);
 }
 
 /** Removes every device of this session; returns the ids removed. */
