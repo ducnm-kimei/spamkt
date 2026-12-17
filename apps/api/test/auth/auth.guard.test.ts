@@ -687,6 +687,7 @@ describe('route access metadata', () => {
           'GET /portal/me/consents': 'public',
           'POST /portal/me/consents': 'public',
           'POST /portal/me/holds': 'public',
+          'GET /portal/me/packages/:id/clinical': 'public',
           'POST /portal/me/push-subscriptions': 'public',
           'GET /portal/me/push-subscriptions': 'public',
           'DELETE /portal/me/push-subscriptions': 'public',

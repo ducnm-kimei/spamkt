@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   PORTAL_CLINICAL_ERROR_CODES,
   PORTAL_CONSENT_DEFAULT_TEXT_VERSION,
+  PORTAL_CLINICAL_LIMITS,
+  portalClinicalViewSchema,
   portalConsentBodySchema,
   portalConsentsSchema,
   portalConsentTextVersion,
@@ -84,5 +86,87 @@ describe('portalConsentsSchema', () => {
 describe('PORTAL_CLINICAL_ERROR_CODES', () => {
   it('names the stale-label code', () => {
     expect(PORTAL_CLINICAL_ERROR_CODES.CONSENT_TEXT_CHANGED).toBe('CONSENT_TEXT_CHANGED');
+  });
+});
+
+describe('portalClinicalViewSchema', () => {
+  const id = '0192f3a0-0000-7000-8000-000000000001';
+  const at = '2026-12-01T03:00:00.000Z';
+  const photo = {
+    id,
+    kind: 'before',
+    takenOn: '2026-12-01',
+    createdAt: at,
+    url: 'https://files.example.test/p.jpg?X-Amz-Expires=300',
+    expiresAt: at,
+  };
+  const session = (over: Record<string, unknown> = {}) => ({
+    appointmentId: id,
+    startsAt: at,
+    metrics: { skinScore: 70, pigmentLevel: 'low' },
+    notes: [{ id, kind: 'session_note', body: 'ok', createdAt: at }],
+    photos: [photo],
+    ...over,
+  });
+  const view = (over: Record<string, unknown> = {}) => ({
+    packageId: id,
+    profile: null,
+    sessions: [],
+    ...over,
+  });
+
+  it('accepts an empty view and a full session', () => {
+    expect(portalClinicalViewSchema.safeParse(view()).success).toBe(true);
+    expect(
+      portalClinicalViewSchema.safeParse(
+        view({
+          profile: { skinCondition: 'a', allergies: null, contraindications: null, updatedAt: at },
+          sessions: [session()],
+        }),
+      ).success,
+    ).toBe(true);
+  });
+  it('caps the sessions', () => {
+    const many = Array.from({ length: PORTAL_CLINICAL_LIMITS.sessions + 1 }, () => session());
+    expect(portalClinicalViewSchema.safeParse(view({ sessions: many })).success).toBe(false);
+  });
+  it.each([
+    ['top level', view({ customerId: id })],
+    ['session', view({ sessions: [session({ visibility: 'customer' })] })],
+    [
+      'note',
+      view({
+        sessions: [
+          session({ notes: [{ id, kind: 'session_note', body: 'x', createdAt: at, author: 'n' }] }),
+        ],
+      }),
+    ],
+    ['photo', view({ sessions: [session({ photos: [{ ...photo, storageKey: 'k' }] })] })],
+    [
+      'profile',
+      view({
+        profile: {
+          skinCondition: null,
+          allergies: null,
+          contraindications: null,
+          updatedAt: at,
+          version: 1,
+        },
+      }),
+    ],
+  ])('rejects an extra key at the %s level', (_level, body) => {
+    expect(portalClinicalViewSchema.safeParse(body).success).toBe(false);
+  });
+  it('rejects a non-URL url and a skin score above 100', () => {
+    expect(
+      portalClinicalViewSchema.safeParse(
+        view({ sessions: [session({ photos: [{ ...photo, url: 'not a url' }] })] }),
+      ).success,
+    ).toBe(false);
+    expect(
+      portalClinicalViewSchema.safeParse(
+        view({ sessions: [session({ metrics: { skinScore: 101, pigmentLevel: 'low' } })] }),
+      ).success,
+    ).toBe(false);
   });
 });

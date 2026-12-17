@@ -206,6 +206,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal/me/packages/{id}/clinical': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The signed-in customer clinical view of one package (skin profile and, per session, the metrics, notes and photos marked for the customer); needs both consents. */
+    get: operations['portalPackageClinical'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal/me/push-subscriptions': {
     parameters: {
       query?: never;
@@ -6075,6 +6092,109 @@ export interface operations {
       };
       /** @description START_NOT_ON_STEP */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPackageClinical: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            /** Format: uuid */
+            packageId: string;
+            profile: {
+              allergies: string | null;
+              contraindications: string | null;
+              skinCondition: string | null;
+              /** Format: date-time */
+              updatedAt: string;
+            } | null;
+            sessions: {
+              /** Format: uuid */
+              appointmentId: string;
+              metrics: {
+                /** @enum {string} */
+                pigmentLevel: 'low' | 'medium' | 'high';
+                skinScore: number;
+              } | null;
+              notes: {
+                body: string;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: 'doctor_note' | 'session_note';
+              }[];
+              photos: {
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: date-time */
+                expiresAt: string;
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: 'before' | 'after';
+                /** Format: date */
+                takenOn: string | null;
+                /** Format: uri */
+                url: string;
+              }[];
+              /** Format: date-time */
+              startsAt: string;
+            }[];
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description CONSENT_REQUIRED */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

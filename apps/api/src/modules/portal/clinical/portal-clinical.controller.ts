@@ -1,9 +1,13 @@
 // S13-04a: portal customer consent routes (session cookie only, never the staff JWT). The tenant
 // comes from the Host and the customer from the session; nothing in the path or body names a
-// customer.
-import { Body, Controller, Get, Header, HttpCode, Inject, Post, Req } from '@nestjs/common';
+// customer. S13-04b adds the package clinical view.
+import { Body, Controller, Get, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
 import { ApiBody, ApiOkResponse, ApiOperation, ApiTags, type SchemaObject } from '@nestjs/swagger';
-import { portalConsentBodySchema, portalConsentsSchema } from '@spamkt/shared';
+import {
+  portalClinicalViewSchema,
+  portalConsentBodySchema,
+  portalConsentsSchema,
+} from '@spamkt/shared';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { guarded } from '../../../platform/http/request.js';
@@ -55,5 +59,23 @@ export class PortalClinicalController {
   @ApiProblemResponse(409, 'CONSENT_TEXT_CHANGED, CONSENT_TEXT_NOT_CONFIGURED, CONFLICT')
   record(@Req() req: Request, @Body() body: unknown) {
     return guarded(this.service.recordConsent(customerPrincipalOf(req)!, body));
+  }
+
+  @Get('packages/:id/clinical')
+  @Public()
+  @CustomerSession()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalPackageClinical',
+    summary:
+      'The signed-in customer clinical view of one package (skin profile and, per session, the metrics, notes and photos marked for the customer); needs both consents.',
+  })
+  @ApiOkResponse({ schema: schema(portalClinicalViewSchema) })
+  @ApiProblemResponse(401, 'PORTAL_SESSION_INVALID')
+  @ApiProblemResponse(403, 'CONSENT_REQUIRED')
+  @ApiProblemResponse(404, 'NOT_FOUND, PORTAL_UNAVAILABLE')
+  clinical(@Req() req: Request, @Param('id') id: string) {
+    return guarded(this.service.view(customerPrincipalOf(req)!, id));
   }
 }

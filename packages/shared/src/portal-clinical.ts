@@ -4,8 +4,11 @@
 // version that was granted). Clinical content never appears here.
 import { z } from 'zod';
 import {
+  CLINICAL_NOTE_KINDS,
+  CLINICAL_PHOTO_KINDS,
   CONSENT_STATUSES,
   CONSENT_TEXT_VERSION_PATTERN,
+  clinicalMetricsValueSchema,
   consentTextVersionSchema,
 } from './customer-clinical.ts';
 import type { ErrorCode } from './errors.ts';
@@ -55,3 +58,57 @@ export function portalConsentTextVersion(stored: string | null): string | null {
   if (stored === null) return PORTAL_CONSENT_DEFAULT_TEXT_VERSION;
   return CONSENT_TEXT_VERSION_PATTERN.test(stored) ? stored : null;
 }
+
+/** Caps of GET /portal/me/packages/:id/clinical: bound the read, the signing and the audit ids. */
+export const PORTAL_CLINICAL_LIMITS = {
+  sessions: 100,
+  notes: 50,
+  photos: 100,
+  metrics: 50,
+} as const;
+
+/**
+ * S13-04b: a package's clinical view for the signed-in customer: their skin profile and, per package
+ * session, metrics, notes and photos the clinic marked `customer`. Nothing else crosses: no
+ * visibility, staff, branch, customer id, version, storage key or size.
+ */
+export const portalClinicalViewSchema = z.strictObject({
+  packageId: z.uuid(),
+  profile: z
+    .strictObject({
+      skinCondition: z.string().nullable(),
+      allergies: z.string().nullable(),
+      contraindications: z.string().nullable(),
+      updatedAt: z.iso.datetime(),
+    })
+    .nullable(),
+  sessions: z
+    .array(
+      z.strictObject({
+        appointmentId: z.uuid(),
+        startsAt: z.iso.datetime(),
+        metrics: clinicalMetricsValueSchema.nullable(),
+        notes: z.array(
+          z.strictObject({
+            id: z.uuid(),
+            kind: z.enum(CLINICAL_NOTE_KINDS),
+            body: z.string(),
+            createdAt: z.iso.datetime(),
+          }),
+        ),
+        photos: z.array(
+          z.strictObject({
+            id: z.uuid(),
+            kind: z.enum(CLINICAL_PHOTO_KINDS),
+            takenOn: z.iso.date().nullable(),
+            createdAt: z.iso.datetime(),
+            /** A signed read URL valid for at most 300 seconds. */
+            url: z.url(),
+            expiresAt: z.iso.datetime(),
+          }),
+        ),
+      }),
+    )
+    .max(PORTAL_CLINICAL_LIMITS.sessions),
+});
+export type PortalClinicalView = z.infer<typeof portalClinicalViewSchema>;
