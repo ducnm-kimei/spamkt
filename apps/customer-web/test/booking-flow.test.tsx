@@ -160,6 +160,54 @@ it('guest at step 3 sees the summary and a login link and takes no hold', async 
   expect(loadDraft()).toMatchObject({ branchId: B, serviceId: S, startsAt: START });
 });
 
+it('a failed /me (500) shows an alert with retry, no login link and no hold', async () => {
+  world.me = () => problem('INTERNAL', 500);
+  saveDraft({ branchId: B, serviceId: S, startsAt: START });
+  mount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Không tải được');
+  expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: /Đăng nhập/ })).toBeNull();
+  expect(count('/portal/me/holds')).toHaveLength(0);
+  world.me = () => json({ id: uid(30), displayName: 'Khách' });
+  fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+  await waitFor(() => expect(count('/portal/me/holds')).toHaveLength(1));
+});
+
+it('a 401 /me is a guest: one request, login link, no retry', async () => {
+  world.me = () => problem('UNAUTHENTICATED', 401);
+  saveDraft({ branchId: B, serviceId: S, startsAt: START });
+  mount();
+  await screen.findByRole('link', { name: 'Đăng nhập để đặt' });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  expect(count('/portal/me', 'GET')).toHaveLength(1);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('a stored draft with a past startsAt returns to the time step', async () => {
+  saveDraft({ branchId: B, serviceId: S, startsAt: '2026-12-16T03:00:00.000Z' });
+  mount();
+  expect((await screen.findByRole('heading', { level: 2 })).textContent).toBe('Giờ');
+  expect(count('/portal/me/holds')).toHaveLength(0);
+});
+
+it('the note box caps at 500 characters and a 501 count shows an alert', async () => {
+  const button = (await atStep3()) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  const box = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(box.maxLength).toBe(500);
+  expect(box.getAttribute('aria-invalid')).toBeNull();
+  fireEvent.change(box, { target: { value: 'a'.repeat(501) } });
+  expect(box.getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByRole('alert').textContent).toContain('quá dài');
+  expect(box.getAttribute('aria-describedby')).toContain('khach-note-error');
+});
+
 it('restores a draft, takes exactly one hold and shows the clock', async () => {
   const button = await atStep3();
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));

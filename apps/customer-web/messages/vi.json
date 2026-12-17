@@ -202,6 +202,7 @@
     "summary": "Tóm tắt lịch hẹn",
     "note": "Ghi chú cho spa",
     "noteCount": "{n}/500",
+    "noteTooLong": "Ghi chú quá dài, hãy rút gọn.",
     "submit": "Đặt lịch",
     "sending": "Đang gửi…",
     "holding": "Đang giữ chỗ…",

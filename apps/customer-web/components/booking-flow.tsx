@@ -10,7 +10,7 @@ import { canSubmit, currentStep, draftOf, initialBooking, reduce } from '../lib/
 import { clockAnnouncement, dayStrip, holdRemainingMs, isHoldExpired } from '../lib/booking/time';
 import { t } from '../lib/i18n';
 import { secondsLeft } from '../lib/portal/auth-flow';
-import { createHold, submitRequest, useMe } from '../lib/portal/booking';
+import { createHold, isUnauthenticated, submitRequest, useMe } from '../lib/portal/booking';
 import { ApiError, usePublicHome } from '../lib/portal/public';
 import { clearDraft, loadDraft, saveDraft } from '../lib/return-flow';
 import { BookingConfirm, BookingNotice } from './booking-confirm';
@@ -40,11 +40,13 @@ function BookingFlowInner() {
   const [announce, setAnnounce] = useState<string>('');
   const holdIdRef = useRef<string | null>(null);
   const holdKeyRef = useRef<string | null>(null);
+  const holdSeqRef = useRef(0);
   const inflightRef = useRef(false);
   const stepRef = useRef<HTMLDivElement>(null);
 
   const step = currentStep(state);
   const signedIn = me.isSuccess;
+  const meFailed = me.isError && !isUnauthenticated(me.error);
   const selectionKey = `${state.branchId}|${state.serviceId}|${state.startsAt}`;
 
   const fail = useCallback(
@@ -76,13 +78,20 @@ function BookingFlowInner() {
 
   const holdMutation = useMutation({ mutationFn: createHold, retry: false });
   const submitMutation = useMutation({ mutationFn: submitRequest, retry: false });
-  const mutateHold = holdMutation.mutate;
+  const mutateHold = holdMutation.mutateAsync;
 
   // Restore the draft once, and only then let the save effect run so it cannot wipe it.
   useEffect(() => {
     const draft = loadDraft();
     if (draft !== null && (draft.branchId || draft.serviceId || draft.startsAt)) {
-      dispatch({ type: 'restore', draft, today: dayStrip(Date.now(), 1)[0] });
+      // A time already past is dropped, so the customer picks again instead of landing on step 3.
+      const { startsAt, ...rest } = draft;
+      const past = startsAt !== undefined && Date.parse(startsAt) <= Date.now();
+      dispatch({
+        type: 'restore',
+        draft: past || startsAt === undefined ? rest : draft,
+        today: dayStrip(Date.now(), 1)[0],
+      });
     }
     setReady(true);
   }, []);
@@ -95,29 +104,43 @@ function BookingFlowInner() {
     else saveDraft(draft);
   }, [ready, state]);
 
-  // The server hold is taken when step 3 opens for a signed-in customer, once per selection.
+  // The server hold is taken when step 3 opens for a signed-in customer, once per selection. A
+  // changed selection drops the old hold key and invalidates the request in flight, so coming back
+  // to an earlier choice takes a new hold and only the newest request may record its result.
   useEffect(() => {
-    if (!ready || step !== 3 || !signedIn || state.hold !== null || state.notice !== null) return;
+    if (!ready) return;
+    if (holdKeyRef.current !== null && holdKeyRef.current !== selectionKey) {
+      holdKeyRef.current = null;
+      holdIdRef.current = null;
+      holdSeqRef.current += 1;
+    }
+    if (step !== 3 || !signedIn || state.hold !== null || state.notice !== null) return;
     if (holdKeyRef.current === selectionKey) return;
     holdKeyRef.current = selectionKey;
     holdIdRef.current = null;
+    holdSeqRef.current += 1;
+    const seq = holdSeqRef.current;
     const { branchId, serviceId, startsAt } = state;
-    mutateHold(
-      { branchId: branchId!, serviceId: serviceId!, startsAt: startsAt! },
-      {
-        onSuccess: (hold) => {
-          if (holdKeyRef.current !== selectionKey) return;
-          holdIdRef.current = hold.holdId;
-          dispatch({
-            type: 'held',
-            hold: { startsAt: hold.startsAt, endsAt: hold.endsAt, expiresAt: hold.expiresAt },
-            key: crypto.randomUUID(),
-          });
-        },
-        onError: fail,
+    mutateHold({ branchId: branchId!, serviceId: serviceId!, startsAt: startsAt! }).then(
+      (hold) => {
+        if (holdSeqRef.current !== seq) return;
+        holdIdRef.current = hold.holdId;
+        dispatch({
+          type: 'held',
+          hold: { startsAt: hold.startsAt, endsAt: hold.endsAt, expiresAt: hold.expiresAt },
+          key: crypto.randomUUID(),
+        });
+      },
+      (error: unknown) => {
+        if (holdSeqRef.current !== seq) return;
+        fail(error);
       },
     );
   }, [ready, step, signedIn, state, selectionKey, mutateHold, fail]);
+
+  useEffect(() => {
+    if (retryAt !== null && now >= retryAt) setRetryAt(null);
+  }, [retryAt, now]);
 
   // One tick a second while a hold or a retry wait is visible, and one at the exact expiry.
   const expiresAt = state.hold?.expiresAt ?? null;
@@ -185,6 +208,7 @@ function BookingFlowInner() {
 
   const retryHold = () => {
     holdKeyRef.current = null;
+    holdSeqRef.current += 1;
     setRetryAt(null);
     dispatch({ type: 'dismiss' });
   };
@@ -198,6 +222,15 @@ function BookingFlowInner() {
     body =
       me.isPending && step === 3 ? (
         <Skeleton />
+      ) : meFailed && step === 3 ? (
+        <section className="khach-card" role="alert">
+          <p>
+            <strong>{t('errors.generic')}</strong>
+          </p>
+          <button className="khach-action" onClick={() => void me.refetch()} type="button">
+            {t('errors.retry')}
+          </button>
+        </section>
       ) : (
         <BookingConfirm
           dispatch={dispatch}

@@ -3,12 +3,21 @@
 // place that maps the generated request and response shapes of /portal/me/holds and appointments.
 import { useQuery } from '@tanstack/react-query';
 import { portalAuth } from './auth';
-import { call, portalClient } from './public';
+import { ApiError, call, portalClient, shouldRetryQuery } from './public';
 
 export const ME_KEY = ['portal', 'me'] as const;
 
+/** A 401 is the answer "not signed in", never retried; other failures follow the shared policy. */
+export function isUnauthenticated(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401;
+}
+
 export function useMe() {
-  return useQuery({ queryKey: ME_KEY, queryFn: () => portalAuth().me() });
+  return useQuery({
+    queryKey: ME_KEY,
+    queryFn: () => portalAuth().me(),
+    retry: (count, error) => !isUnauthenticated(error) && shouldRetryQuery(count, error),
+  });
 }
 
 export interface HoldInput {

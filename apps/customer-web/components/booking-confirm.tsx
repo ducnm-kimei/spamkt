@@ -4,7 +4,7 @@
 import Link from 'next/link';
 import type { Dispatch } from 'react';
 import { bookingNoticeKey, type BookingErrorKind } from '../lib/booking/errors';
-import { canSubmit, type BookingAction, type BookingState } from '../lib/booking/state';
+import { canSubmit, NOTE_MAX, type BookingAction, type BookingState } from '../lib/booking/state';
 import { dayLabel, formatClock, holdRemainingMs, vnDate, vnTime } from '../lib/booking/time';
 import { t } from '../lib/i18n';
 import { useBranch, useBranches } from '../lib/portal/public';
@@ -131,13 +131,22 @@ export function BookingConfirm({
       <div>
         <label htmlFor="khach-note">{t('booking.note')}</label>
         <textarea
-          aria-describedby="khach-note-count"
+          aria-describedby={
+            noteLength > NOTE_MAX ? 'khach-note-count khach-note-error' : 'khach-note-count'
+          }
+          aria-invalid={noteLength > NOTE_MAX ? true : undefined}
           className="khach-field"
           id="khach-note"
+          maxLength={NOTE_MAX}
           onChange={(event) => dispatch({ type: 'note', note: event.target.value })}
           value={state.note}
         />
         <p id="khach-note-count">{t('booking.noteCount', { n: noteLength })}</p>
+        {noteLength > NOTE_MAX && (
+          <p id="khach-note-error" role="alert">
+            {t('booking.noteTooLong')}
+          </p>
+        )}
       </div>
       {state.notice !== null && state.notice !== 'needLogin' && (
         <BookingNotice
