@@ -1,4 +1,5 @@
 import { notFound } from 'next/navigation';
+import { AccountTab } from '../../components/account-tab';
 import { AppointmentsTab } from '../../components/appointments-tab';
 import { CustomerShell } from '../../components/customer-shell';
 import { GuestTab } from '../../components/guest-tab';
@@ -18,7 +19,13 @@ export default async function TabPage({ params }: { params: Promise<{ tab: strin
 
   return (
     <CustomerShell title={t(selected.labelKey)}>
-      {selected.segment === 'lich-hen' ? <AppointmentsTab /> : <GuestTab tab={selected.segment} />}
+      {selected.segment === 'lich-hen' ? (
+        <AppointmentsTab />
+      ) : selected.segment === 'tai-khoan' ? (
+        <AccountTab />
+      ) : (
+        <GuestTab tab={selected.segment} />
+      )}
     </CustomerShell>
   );
 }

@@ -250,5 +250,45 @@
       "no_show": "Vắng mặt",
       "unknown": "Đang cập nhật"
     }
+  },
+  "push": {
+    "title": "Thông báo lịch hẹn",
+    "intro": "Nhận thông báo khi spa duyệt, đổi, hủy lịch hoặc nhắc giờ hẹn. Không gửi quảng cáo.",
+    "privacyNote": "Màn hình khóa có thể chỉ hiện nội dung chung chung.",
+    "on": "Đang bật trên thiết bị này",
+    "off": "Đang tắt trên thiết bị này",
+    "enable": "Bật thông báo",
+    "enabling": "Đang bật…",
+    "disable": "Tắt thông báo",
+    "disabling": "Đang tắt…",
+    "later": "Để sau",
+    "inviteTitle": "Bật thông báo để không lỡ lịch hẹn",
+    "inviteBody": "Bạn đã cài app. Bấm nút để bật thông báo.",
+    "enabled": "Đã bật thông báo lịch hẹn.",
+    "disabled": "Đã tắt thông báo.",
+    "dismissed": "Bạn chưa cho phép thông báo.",
+    "failed": "Chưa bật được thông báo. Lịch hẹn vẫn xem trong app.",
+    "disableFailed": "Chưa tắt được thông báo.",
+    "notConfigured": "Thông báo chưa sẵn sàng ở spa này.",
+    "recheck": "Tôi đã mở lại",
+    "batteryWarning": "Tiết kiệm pin có thể làm thông báo trễ.",
+    "body": {
+      "ready": "Trình duyệt sẽ hỏi quyền thông báo. Chọn Cho phép.",
+      "ios_install": "iPhone cần iOS 16.4 trở lên và app ở Màn hình chính. Làm 3 bước:",
+      "in_app": "Đang mở trong Zalo/Facebook. Mở bằng Safari hoặc Chrome.",
+      "denied": "Thông báo đang bị chặn. Cho phép lại trong cài đặt:",
+      "unsupported": "Thiết bị hoặc trình duyệt này chưa hỗ trợ thông báo đẩy. Bạn vẫn xem lịch hẹn trong app.",
+      "insecure": "Trang chưa chạy HTTPS nên chưa bật được."
+    },
+    "steps": {
+      "share": "Bấm Chia sẻ trong Safari.",
+      "add": "Chọn Thêm vào Màn hình chính.",
+      "open": "Mở app từ Màn hình chính."
+    },
+    "deniedHow": {
+      "android": "Android (Chrome): ổ khóa cạnh địa chỉ → Quyền → Thông báo.",
+      "iphone": "iPhone: Cài đặt → Thông báo → chọn app.",
+      "desktop": "Máy tính: ổ khóa cạnh địa chỉ → Cài đặt trang → Thông báo."
+    }
   }
 }
