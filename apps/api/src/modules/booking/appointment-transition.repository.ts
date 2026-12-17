@@ -9,6 +9,7 @@ import type { TRANSITION_REASON_CODES } from './appointment-transition-dto.js';
 import { queueAppointmentNotice, rejectNoticeReason } from './appointment-notice.js';
 import { enqueueAppointmentNotify } from './appointment-notify.js';
 import { enqueueAppointmentReminder } from './appointment-reminder.job.js';
+import { enqueueCustomerPushForStatus } from '../portal/push/customer-push.job.js';
 import { skipPendingReminders } from './appointment-reminder.repository.js';
 export async function loadForTransition(tx: Tx, id: string, scope: SQL) {
   return (
@@ -90,6 +91,7 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
       kind: to,
       ...(to === 'rejected' ? { reason: rejectNoticeReason(reasonCode) } : {}),
     });
+  await enqueueCustomerPushForStatus(tx, row.id, to, saved.version);
   if (to === 'confirmed')
     await enqueueAppointmentReminder(tx, row.id, saved.startsAt, saved.version);
   await audit.record(tx, {

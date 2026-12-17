@@ -294,6 +294,10 @@ it('POST pending enqueues once on retry, confirmed enqueues assignment and remin
     `${confirmedId}/notify/appointment_assigned/${f.actors.staff.userId}:${json(confirmed.text).version}`,
     uuidv5.URL,
   );
+  const customerPushJobId = uuidv5(
+    `${confirmedId.toLowerCase()}/customer-push/appointment_confirmed/${json(confirmed.text).version}`,
+    uuidv5.URL,
+  );
   const reminderJobId = uuidv5(
     `${confirmedId.toLowerCase()}/reminder/${json(confirmed.text).startsAt}/${json(confirmed.text).version}`,
     uuidv5.URL,
@@ -317,6 +321,16 @@ it('POST pending enqueues once on retry, confirmed enqueues assignment and remin
         version: 1,
         jobId: assignedJobId,
         data: { appointmentId: confirmedId, kind: 'appointment_assigned' },
+      },
+    },
+    {
+      id: customerPushJobId,
+      payload: {
+        tenantId: f.tenant,
+        type: 'customer_push.appointment',
+        version: 1,
+        jobId: customerPushJobId,
+        data: { appointmentId: confirmedId, kind: 'appointment_confirmed' },
       },
     },
     {
