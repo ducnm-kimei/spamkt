@@ -6,6 +6,7 @@ export const CUSTOMER_FIXTURE_PATTERNS = [
   '**/api/customers**',
   '**/api/customer-fields**',
   '**/api/customer-tags**',
+  '**/api/reports/customer-debt**',
 ];
 
 const CREATED_AT = '2026-10-20T01:00:00.000Z';
@@ -80,6 +81,78 @@ const portalStatus = {
   phones: [{ identityId: id('e702'), masked: '09xx xxx 123' }],
 };
 
+/** @param {number} index */
+const customerAt = (index) => /** @type {typeof customers[number]} */ (customers[index]);
+const debtors = [
+  { customerId: customerAt(0).id, name: customerAt(0).name, debtVnd: 4_500_000 },
+  { customerId: customerAt(2).id, name: customerAt(2).name, debtVnd: 2_000_000 },
+  { customerId: customerAt(1).id, name: null, debtVnd: 900_000 },
+];
+
+const branch = { branchId: id('e901'), branchName: 'Cơ sở mẫu' };
+const staff = { id: sale.userId, name: sale.name };
+
+/** @param {string} suffix @param {object} line @param {number} totalVnd */
+const order = (suffix, line, totalVnd) => ({
+  id: id(suffix),
+  ...branch,
+  status: 'active',
+  cancelReason: null,
+  version: 1,
+  createdBy: staff.id,
+  createdByName: staff.name,
+  createdAt: CREATED_AT,
+  totalVnd,
+  items: [line],
+});
+const orders = [
+  order(
+    'a1b2',
+    {
+      id: id('e911'),
+      kind: 'package',
+      serviceId: id('e921'),
+      serviceName: 'Liệu trình trẻ hóa mẫu',
+      customerPackageId: id('e931'),
+      unitPriceVnd: 18_500_000,
+    },
+    18_500_000,
+  ),
+  order(
+    'c3d4',
+    {
+      id: id('e912'),
+      kind: 'service',
+      serviceId: id('e922'),
+      serviceName: 'Peel da sinh học',
+      customerPackageId: null,
+      unitPriceVnd: 1_850_000,
+    },
+    1_850_000,
+  ),
+];
+
+/** @param {string} suffix @param {string} orderId @param {number} amountVnd @param {'cash' | 'transfer' | 'card'} method */
+const payment = (suffix, orderId, amountVnd, method) => ({
+  id: id(suffix),
+  orderId: id(orderId),
+  ...branch,
+  amountVnd,
+  method,
+  kind: 'payment',
+  reversesPaymentId: null,
+  reason: null,
+  actorUserId: staff.id,
+  actorName: staff.name,
+  createdAt: AS_OF,
+  reversed: false,
+});
+const payments = [
+  payment('e941', 'a1b2', 8_000_000, 'cash'),
+  payment('e942', 'a1b2', 6_000_000, 'transfer'),
+  payment('e943', 'c3d4', 1_850_000, 'card'),
+];
+
 /** @param {string} path @param {string} method */
 export function customersFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
@@ -103,6 +176,13 @@ export function customersFixture(path, method) {
   if (pathname === '/api/customers') {
     return { status: 200, body: { items: customers, nextCursor: null } };
   }
+  if (pathname === '/api/reports/customer-debt') {
+    const totalDebtVnd = debtors.reduce((sum, one) => sum + one.debtVnd, 0);
+    return {
+      status: 200,
+      body: { items: debtors, nextCursor: null, count: debtors.length, totalDebtVnd },
+    };
+  }
   if (pathname === '/api/customers/duplicates') return { status: 200, body: { items: [] } };
   if (pathname === '/api/customer-fields') return { status: 200, body: { items: [] } };
   if (pathname === '/api/customer-tags') {
@@ -119,6 +199,24 @@ export function customersFixture(path, method) {
     const kinds = url.searchParams.get('kinds');
     const items = kinds === null || kinds === 'campaign' ? timeline : [];
     return { status: 200, body: { items, nextCursor: null } };
+  }
+  const billed = item.id === CUSTOMER_FIXTURE_ID;
+  if (match[2] === 'orders') {
+    return { status: 200, body: { items: billed ? orders : [], nextCursor: null } };
+  }
+  if (match[2] === 'payments') {
+    return { status: 200, body: { items: billed ? payments : [], nextCursor: null } };
+  }
+  if (match[2] === 'billing') {
+    return {
+      status: 200,
+      body: {
+        orderedVnd: billed ? 20_350_000 : 0,
+        collectedVnd: billed ? 15_850_000 : 0,
+        debtVnd: billed ? 4_500_000 : 0,
+        creditVnd: 0,
+      },
+    };
   }
   if (match[2] === 'appointments') return { status: 200, body: { items: [], nextCursor: null } };
   return notFound;

@@ -1,5 +1,11 @@
 // @vitest-environment node
-import { campaignItemSchema } from '@spamkt/shared';
+import {
+  campaignItemSchema,
+  customerDebtReportSchema,
+  customerOrderListSchema,
+  customerPaymentListSchema,
+  debtSummarySchema,
+} from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   CUSTOMER_FIXTURE_ID,
@@ -72,6 +78,20 @@ describe('ui-shots customers fixture', () => {
     expect(JSON.stringify(code.body)).not.toMatch(PHONE);
   });
 
+  it('serves fake billing bodies that match the shared schemas', () => {
+    const get = (path: string) => {
+      const result = customersFixture(path, 'GET');
+      expect(result.status).toBe(200);
+      expect(JSON.stringify(result.body)).not.toMatch(PHONE);
+      return result.body;
+    };
+    const base = `/api/customers/${CUSTOMER_FIXTURE_ID}`;
+    customerDebtReportSchema.parse(get('/api/reports/customer-debt?limit=30'));
+    customerOrderListSchema.parse(get(`${base}/orders?limit=30`));
+    customerPaymentListSchema.parse(get(`${base}/payments?limit=50`));
+    debtSummarySchema.parse(get(`${base}/billing`));
+  });
+
   it('is read only and returns 404 for anything unknown', () => {
     expect(customersFixture('/api/customers/imports', 'POST').status).toBe(409);
     expect(customersFixture('/api/customers/exports', 'POST').status).toBe(409);
@@ -89,5 +109,6 @@ describe('ui-shots customers fixture', () => {
 
   it('declares the routes it intercepts', () => {
     expect(CUSTOMER_FIXTURE_PATTERNS).toContain('**/api/customers**');
+    expect(CUSTOMER_FIXTURE_PATTERNS).toContain('**/api/reports/customer-debt**');
   });
 });

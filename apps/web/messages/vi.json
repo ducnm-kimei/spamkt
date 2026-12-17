@@ -4226,6 +4226,27 @@
         "generic": "Chưa lưu được. Thử lại sau."
       }
     },
+    "debtors": {
+      "viewGroup": "Chế độ xem",
+      "views": {
+        "all": "Tất cả khách",
+        "debtors": "Đang nợ"
+      },
+      "branch": "Cơ sở",
+      "allBranches": "Tất cả cơ sở",
+      "aria": "Khách đang nợ",
+      "columns": {
+        "customer": "Khách",
+        "debt": "Công nợ"
+      },
+      "view": "Xem đơn & thu",
+      "footer": "{count} khách đang nợ · Tổng nợ {total}",
+      "loadMore": "Xem thêm",
+      "loading": "Đang tải khách đang nợ",
+      "loadError": "Không tải được danh sách đang nợ.",
+      "emptyTitle": "Không có khách đang nợ",
+      "empty": "Khách còn nợ tiền đơn sẽ hiện ở đây."
+    },
     "unnamed": "Khách chưa có tên",
     "source": {
       "zalo": "Zalo",
