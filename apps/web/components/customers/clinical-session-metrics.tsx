@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
-import { useCustomerUpcoming } from '@/lib/appointments/customer';
+import { useCustomerSessions } from '@/lib/appointments/customer';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
   clinicalDay,
@@ -131,7 +131,7 @@ export function ClinicalSessionMetrics({
     me.data !== undefined &&
     can(me.data, 'appointment.view') &&
     can(me.data, 'customer.clinical.note');
-  const appointments = useCustomerUpcoming(customerId, canEdit);
+  const appointments = useCustomerSessions(customerId, canEdit);
   const sessions = (appointments.data ?? [])
     .filter((item) => isSession(item.status))
     .sort((a, b) => Date.parse(b.startsAt) - Date.parse(a.startsAt));

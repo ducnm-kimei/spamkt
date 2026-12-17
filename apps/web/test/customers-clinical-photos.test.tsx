@@ -347,6 +347,26 @@ describe('uploading a photo', () => {
     expect(confirm?.body).toMatchObject({ appointmentId: null });
   });
 
+  it('follows the cursor: a started session on a later page is offered too', async () => {
+    const { calls } = setup({
+      me: scheduler,
+      route: (c) => {
+        if (c.path !== `/customers/${ID}/appointments`) return undefined;
+        return new URLSearchParams(c.search).get('cursor') === 'p2'
+          ? json({ items: [sessionRow(SESSION, 'completed')], nextCursor: null })
+          : json({ items: [sessionRow(uid(61), 'pending')], nextCursor: 'p2' });
+      },
+    });
+    renderScreen(<CustomerProfile id={ID} />);
+    await openClinical();
+    await userEvent.click(screen.getByRole('button', { name: 'Tải ảnh' }));
+    const select = await screen.findByLabelText('Buổi làm (không bắt buộc)');
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(2));
+    expect(calls.filter((c) => c.path === `/customers/${ID}/appointments`).length).toBeGreaterThan(
+      1,
+    );
+  });
+
   it('an unreadable session list leaves the select empty and the upload still works', async () => {
     const { calls } = setup({
       me: scheduler,

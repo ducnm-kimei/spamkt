@@ -24,7 +24,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
-import { useCustomerUpcoming } from '@/lib/appointments/customer';
+import { useCustomerSessions } from '@/lib/appointments/customer';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
 import { clinicalDay, useOnConsentGone } from '@/lib/customers/clinical';
@@ -58,7 +58,7 @@ function UploadForm({
   const [appointmentId, setAppointmentId] = useState('');
   // The session list only helps; when it cannot be read the select stays empty and the upload works.
   const me = useMe();
-  const appointments = useCustomerUpcoming(
+  const appointments = useCustomerSessions(
     customerId,
     me.data !== undefined && can(me.data, 'appointment.view'),
   );

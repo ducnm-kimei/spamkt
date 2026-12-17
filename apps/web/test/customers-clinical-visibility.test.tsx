@@ -2,10 +2,12 @@
 // S13-03c; invariants 2, 7: the toggle "Khách xem được / Chỉ nội bộ" on every note and photo. It
 // shows what the API said, sends the other value, locks while it runs and never repeats the note.
 import type { CustomerClinical } from '@spamkt/shared';
+import { QueryClient } from '@tanstack/react-query';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClinicalRecord } from '../components/customers/clinical-record';
+import { CLINICAL_KEY } from '../lib/customers/clinical';
 import {
   json,
   mockApi,
@@ -155,6 +157,32 @@ describe('the toggle on a note', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toBe(sentence);
     expect(alert.textContent).not.toContain(SECRET);
+  });
+});
+
+describe('a version conflict', () => {
+  it('409 VERSION_CONFLICT reads the record again once', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refetch = vi.spyOn(client, 'refetchQueries');
+    setup({ put: () => problem(409, 'VERSION_CONFLICT') });
+    renderScreen(<ClinicalRecord record={record()} />, client);
+    await userEvent.click(await noteToggle('Chỉ nội bộ'));
+    await screen.findByRole('alert');
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(refetch).toHaveBeenCalledWith({
+      queryKey: [...CLINICAL_KEY(ID), 'record'],
+      type: 'active',
+    });
+  });
+
+  it('a 500 does not read the record again', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refetch = vi.spyOn(client, 'refetchQueries');
+    setup({ put: () => problem(500, 'INTERNAL') });
+    renderScreen(<ClinicalRecord record={record()} />, client);
+    await userEvent.click(await noteToggle('Chỉ nội bộ'));
+    await screen.findByRole('alert');
+    expect(refetch).not.toHaveBeenCalled();
   });
 });
 

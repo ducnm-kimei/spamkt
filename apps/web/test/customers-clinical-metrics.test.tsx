@@ -97,14 +97,14 @@ interface Options {
   me?: unknown;
   sessions?: unknown[];
   /** Answers the session list instead of `sessions`. */
-  list?: () => Response;
+  list?: (c: Call) => Response;
   put?: (c: Call) => Response;
 }
 function setup(options: Options = {}) {
   return mockApi((c) => {
     if (c.path === '/me') return json(options.me ?? writer);
     if (c.path === `/customers/${ID}/appointments`)
-      return options.list?.() ?? json({ items: options.sessions ?? SESSIONS, nextCursor: null });
+      return options.list?.(c) ?? json({ items: options.sessions ?? SESSIONS, nextCursor: null });
     if (c.method === 'PUT' && c.path.startsWith(`/customers/${ID}/clinical/sessions/`))
       return (
         options.put?.(c) ?? json({ id: uid(91), version: 1, updatedAt: '2026-10-08T00:00:00.000Z' })
@@ -156,6 +156,32 @@ describe('the sessions listed', () => {
     expect(await screen.findByText('Không tải được danh sách buổi làm.')).toBeTruthy();
     expect(anyForm()).toHaveLength(0);
     expect(screen.getByRole('heading', { name: 'Chỉ số da theo buổi làm' })).toBeTruthy();
+  });
+
+  it('follows the cursor: a started session on a later page still has its form', async () => {
+    const calls = setup({
+      list: (c) =>
+        new URLSearchParams(c.search).get('cursor') === 'p2'
+          ? json({ items: [SESSIONS[0], SESSIONS[1]], nextCursor: null })
+          : json({ items: [SESSIONS[2], SESSIONS[3]], nextCursor: 'p2' }),
+    });
+    renderScreen(<ClinicalRecord record={record()} />);
+    await formOf(FACIAL_FORM);
+    await formOf(PEEL_FORM);
+    expect(anyForm()).toHaveLength(2);
+    const lists = calls.filter((c) => c.path === `/customers/${ID}/appointments`);
+    expect(lists).toHaveLength(2);
+    expect(new URLSearchParams(lists[0]?.search).get('limit')).toBe('50');
+  });
+
+  it('a cursor that never ends stops at the cap and lists each session once', async () => {
+    const calls = setup({ list: () => json({ items: [SESSIONS[0]], nextCursor: 'again' }) });
+    renderScreen(<ClinicalRecord record={record()} />);
+    await formOf(FACIAL_FORM);
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === `/customers/${ID}/appointments`)).toHaveLength(20),
+    );
+    expect(anyForm()).toHaveLength(1);
   });
 
   it('a session of a merged customer (listed under the kept one) works the same', async () => {
@@ -253,6 +279,34 @@ describe('saving the metrics of a session', () => {
     await save(form);
     expect(await within(form).findByText(sentence)).toBeTruthy();
     expect(within(form).getByRole('alert').textContent).not.toContain('73');
+  });
+
+  it('409 VERSION_CONFLICT reads the record again (once), not on other errors', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refetch = vi.spyOn(client, 'refetchQueries');
+    setup({ put: () => problem(409, 'VERSION_CONFLICT') });
+    renderScreen(<ClinicalRecord record={record([metricsRow(FACIAL)])} />, client);
+    const form = await formOf(FACIAL_FORM);
+    fill(form, '70', 'low');
+    await save(form);
+    await within(form).findByRole('alert');
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(refetch).toHaveBeenCalledWith({
+      queryKey: [...CLINICAL_KEY(ID), 'record'],
+      type: 'active',
+    });
+  });
+
+  it('a 500 does not read the record again', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refetch = vi.spyOn(client, 'refetchQueries');
+    setup({ put: () => problem(500, 'INTERNAL') });
+    renderScreen(<ClinicalRecord record={record()} />, client);
+    const form = await formOf(FACIAL_FORM);
+    fill(form, '70', 'low');
+    await save(form);
+    await within(form).findByRole('alert');
+    expect(refetch).not.toHaveBeenCalled();
   });
 
   it('409 CONSENT_REQUIRED: the record leaves the cache and the consents are read again', async () => {

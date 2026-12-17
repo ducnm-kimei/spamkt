@@ -111,19 +111,33 @@ export function useOnConsentGone(id: string) {
   };
 }
 
-export function useClinicalWrite<T>(id: string, write: (body: T) => Promise<unknown>) {
+export function useClinicalWrite<T>(
+  id: string,
+  write: (body: T) => Promise<unknown>,
+  options: { reloadOnConflict?: boolean } = {},
+) {
   const client = useQueryClient();
   const onConsentGone = useOnConsentGone(id);
+  // Every clinical query goes stale but only the record is read again: older note pages fold
+  // away with their cursor rather than being read (and audited) again.
+  const reloadRecord = async () => {
+    await client.invalidateQueries({ queryKey: CLINICAL_KEY(id), refetchType: 'none' });
+    await client.refetchQueries({ queryKey: [...CLINICAL_KEY(id), 'record'], type: 'active' });
+  };
   return useMutation({
     mutationFn: write,
     gcTime: 0,
-    // Every clinical query goes stale but only the record is read again: older note pages fold
-    // away with their cursor rather than being read (and audited) again.
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: CLINICAL_KEY(id), refetchType: 'none' });
-      await client.refetchQueries({ queryKey: [...CLINICAL_KEY(id), 'record'], type: 'active' });
+    onSuccess: reloadRecord,
+    onError: async (error: unknown) => {
+      await onConsentGone(error);
+      // Opt-in: someone else changed it first, read the record once so the next save sends its version.
+      if (
+        options.reloadOnConflict &&
+        error instanceof ApiError &&
+        error.code === 'VERSION_CONFLICT'
+      )
+        await reloadRecord();
     },
-    onError: onConsentGone,
   });
 }
 export function useUpdateClinicalProfile(id: string) {
@@ -174,15 +188,21 @@ export function useSaveSessionMetrics(id: string) {
           body,
         }),
       ),
+    { reloadOnConflict: true },
   );
 }
 /** S13-03c: whether a note or a photo shows to the customer in their app. */
 export function useSetClinicalVisibility(id: string) {
   const session = useAuthSession();
-  return useClinicalWrite(id, (body: ClinicalVisibilityPut) =>
-    unwrap(
-      session.api().PUT('/customers/{id}/clinical/visibility', { body, params: { path: { id } } }),
-    ),
+  return useClinicalWrite(
+    id,
+    (body: ClinicalVisibilityPut) =>
+      unwrap(
+        session
+          .api()
+          .PUT('/customers/{id}/clinical/visibility', { body, params: { path: { id } } }),
+      ),
+    { reloadOnConflict: true },
   );
 }
 
