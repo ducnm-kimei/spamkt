@@ -750,6 +750,28 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
       body: { version: 1, reason: 'Ma tran' },
     }),
   },
+  // S13-01c: manual use takes a session of the package's line; reversal's :uid stays literal (no
+  // usage, 404 after the gates), so only the gates and the unchanged-on-refusal rule are checked.
+  'POST /customers/:id/packages/:pid/usages': {
+    check: 'package',
+    param: ':pid',
+    prepare: async (w, c) => {
+      const packageId = await addPackage(w, c);
+      const [item] = await inTenantOf<{ id: string }>(
+        tenantIdOf(w, c),
+        sql`SELECT id FROM customer_package_items WHERE package_id = ${packageId}`,
+      );
+      return { param: packageId, body: { itemId: item!.id, reason: 'Ma tran' } };
+    },
+  },
+  'POST /customers/:id/packages/:pid/usages/:uid/reverse': {
+    check: 'package',
+    param: ':pid',
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'callRoute fills :id only; the literal :uid is no usage (404 after the permission and scope gates). Cases: test/customer/customer-packages-http.test.ts.',
+    prepare: async (w, c) => ({ param: await addPackage(w, c), body: { reason: 'Ma tran' } }),
+  },
   // S19-04b: customer.payment within customer.view (permissions.md §7.14); a merged copy follows
   // merged_into_id one hop and uses the kept fixture's branch.
   'POST /customers/:id/payments': {

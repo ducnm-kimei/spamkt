@@ -4,7 +4,9 @@
 // customer app 403, out of scope / another tenant / another customer's package 404. No external
 // service.
 import {
+  customerPackageListSchema,
   customerPackageSchema,
+  customerPackageUsageListSchema,
   PLAN_FEATURE_CUSTOMER_APP,
   type CustomerPackage,
 } from '@spamkt/shared';
@@ -52,6 +54,34 @@ const get = (key: Key, customerId: string, packageId: string) =>
   request(w, key, 'GET', `${base(customerId)}/${packageId}`);
 const patch = (key: Key, customerId: string, packageId: string, changes: unknown) =>
   request(w, key, 'PATCH', `${base(customerId)}/${packageId}`, changes);
+const listPackages = (key: Key, customerId: string, query = '') =>
+  request(w, key, 'GET', `${base(customerId)}${query}`);
+const usagesOf = (customerId: string, packageId: string) =>
+  `${base(customerId)}/${packageId}/usages`;
+const listUsages = (key: Key, customerId: string, packageId: string, query = '') =>
+  request(w, key, 'GET', `${usagesOf(customerId, packageId)}${query}`);
+const useSession = (
+  key: Key,
+  customerId: string,
+  pkg: CustomerPackage,
+  over: Record<string, unknown> = {},
+) =>
+  request(w, key, 'POST', usagesOf(customerId, pkg.id), {
+    itemId: pkg.items[0]!.id,
+    reason: 'Dung tay',
+    ...over,
+  });
+const reverseUsage = (
+  key: Key,
+  customerId: string,
+  packageId: string,
+  usageId: string,
+  over: Record<string, unknown> = {},
+) =>
+  request(w, key, 'POST', `${usagesOf(customerId, packageId)}/${usageId}/reverse`, {
+    reason: 'Nhap nham',
+    ...over,
+  });
 const cancel = (
   key: Key,
   customerId: string,
@@ -437,6 +467,310 @@ describe('customer package routes', () => {
       title: pkg.title,
       status: 'active',
       version: 1,
+    });
+  });
+});
+
+describe('customer package list and usage routes', () => {
+  const usageIds = async (packageId: string) =>
+    (
+      await inTenant<{ id: string }>(
+        sql`SELECT id FROM customer_package_usages WHERE package_id = ${packageId}
+          ORDER BY created_at, id`,
+      )
+    ).map((row) => row.id);
+  const usageCount = async (packageId: string) => (await usageIds(packageId)).length;
+
+  it('lists newest first with limit=1 paging: no gap, no repeat, last cursor null, cancelled shown', async () => {
+    const first = await made();
+    const second = await made();
+    const third = await made();
+    await cancel('owner', w.k.kB, second.id);
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const query = `?limit=1${cursor === null ? '' : `&cursor=${cursor}`}`;
+      const reply = await listPackages('owner', w.k.kB, query);
+      expect(reply.status, reply.text).toBe(200);
+      expect(reply.headers['cache-control']).toBe('no-store');
+      const page = customerPackageListSchema.parse(json(reply.text));
+      expect(page.items.length).toBeLessThanOrEqual(1);
+      seen.push(...page.items.map((item) => item.id));
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    const stored = await inTenant<{ id: string }>(
+      sql`SELECT id FROM customer_packages WHERE customer_id = ${w.k.kB}
+        ORDER BY created_at DESC, id DESC`,
+    );
+    expect(seen).toEqual(stored.map((row) => row.id));
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen.indexOf(third.id)).toBeLessThan(seen.indexOf(second.id));
+    expect(seen.indexOf(second.id)).toBeLessThan(seen.indexOf(first.id));
+    const all = customerPackageListSchema.parse(
+      json((await listPackages('owner', w.k.kB, '?limit=50')).text),
+    );
+    expect(all.items.find((item) => item.id === second.id)?.status).toBe('cancelled');
+  });
+
+  it.each(['?cursor=not-a-cursor', '?limit=51', '?limit=0', '?foo=1'])(
+    'list and usages refuse the query %s with 400',
+    async (query) => {
+      const pkg = await made();
+      expect(codeOf(await listPackages('owner', w.k.kB, query))).toBe('400 BAD_REQUEST');
+      expect(codeOf(await listUsages('owner', w.k.kB, pkg.id, query))).toBe('400 BAD_REQUEST');
+    },
+  );
+
+  it('list and usages need customer.view and a customer in scope; other tenants and customers are 404', async () => {
+    const pkg = await made();
+    expect(codeOf(await listPackages('chatOnly', w.k.kB))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await listUsages('chatOnly', w.k.kB, pkg.id))).toBe('403 PERMISSION_DENIED');
+    const misses = [
+      await listPackages('saleB', w.k.kB),
+      await listPackages('ownerT2', w.k.kB),
+      await listPackages('owner', 'not-a-uuid'),
+      await listUsages('saleB', w.k.kB, pkg.id),
+      await listUsages('ownerT2', w.k.kB, pkg.id),
+      await listUsages('owner', w.k.kC, pkg.id),
+      await listUsages('owner', w.k.kB, 'not-a-uuid'),
+      await listUsages('owner', w.k.kB, uuidv7()),
+    ];
+    for (const reply of misses) expect(reply.status, reply.text).toBe(404);
+    const bodies = misses.map((reply) => problemOf(reply.text));
+    for (const other of bodies.slice(1)) expect(other).toEqual(bodies[0]);
+    expect((await listPackages('ktvB', w.k.kB)).status).toBe(200);
+  });
+
+  it('a plan without the customer app answers 403 PORTAL_DISABLED on the new routes', async () => {
+    const pkg = await made();
+    await setPlan(barePlanId);
+    try {
+      const replies = [
+        await listPackages('owner', w.k.kB),
+        await listUsages('owner', w.k.kB, pkg.id),
+        await useSession('owner', w.k.kB, pkg),
+        await reverseUsage('owner', w.k.kB, pkg.id, uuidv7()),
+      ];
+      for (const reply of replies) expect(codeOf(reply)).toBe('403 PORTAL_DISABLED');
+    } finally {
+      await setPlan(planId);
+    }
+  });
+
+  it('usages show reversed, the actor name and the reason with phones masked', async () => {
+    const phone = '0912345678';
+    const pkg = await made();
+    parsed(await useSession('owner', w.k.kB, pkg, { reason: `Goi ${phone}` }), 201);
+    const [usage] = customerPackageUsageListSchema.parse(
+      json((await listUsages('owner', w.k.kB, pkg.id)).text),
+    ).items;
+    expect(usage).toMatchObject({
+      itemId: pkg.items[0]!.id,
+      serviceName: 'Massage',
+      kind: 'manual_use',
+      appointmentId: null,
+      reversesUsageId: null,
+      reversed: false,
+      actorUserId: w.actors.owner.userId,
+    });
+    const [owner] = await inTenant<{ name: string }>(
+      sql`SELECT full_name AS name FROM users WHERE id = ${w.actors.owner.userId}`,
+    );
+    expect(usage!.actorName).toBe(owner!.name);
+    expect(usage!.reason).toContain('xxx');
+    const reversal = await reverseUsage('owner', w.k.kB, pkg.id, usage!.id);
+    expect(reversal.status, reversal.text).toBe(201);
+    const reply = await listUsages('owner', w.k.kB, pkg.id);
+    expect(reply.text).not.toContain(phone);
+    const page = customerPackageUsageListSchema.parse(json(reply.text));
+    expect(page.nextCursor).toBeNull();
+    expect(page.items).toMatchObject([
+      { kind: 'manual_reversal', reversesUsageId: usage!.id, reversed: false },
+      { id: usage!.id, kind: 'manual_use', reversed: true },
+    ]);
+    const paged = customerPackageUsageListSchema.parse(
+      json((await listUsages('owner', w.k.kB, pkg.id, '?limit=1')).text),
+    );
+    expect(paged.items).toHaveLength(1);
+    expect(paged.nextCursor).not.toBeNull();
+  });
+
+  it('owner and an assigned Sale take a session (201, used + 1, version + 1, audit without the reason)', async () => {
+    const pkg = await made();
+    const used = parsed(await useSession('owner', w.k.kB, pkg, { reason: 'Ly do rieng' }), 201);
+    expect(used).toMatchObject({ usedSessions: 1, remainingSessions: 4, version: 2 });
+    expect(used.items[0]).toMatchObject({ used: 1, remaining: 4 });
+    const [usageId] = await usageIds(pkg.id);
+    const rows = await audits(pkg.id);
+    expect(rows.map((row) => row.action)).toEqual([
+      'customer.package_created',
+      'customer.package_adjusted',
+    ]);
+    expect(rows[1]).toMatchObject({
+      objectType: 'customer_package',
+      after: {
+        customerId: w.k.kB,
+        itemId: pkg.items[0]!.id,
+        usageId,
+        kind: 'manual_use',
+        reversesUsageId: null,
+      },
+    });
+    expect(JSON.stringify(rows[1]!.after)).not.toContain('Ly do rieng');
+
+    const mine = parsed(await create('saleB', w.k.kSale, { branchId: w.B }), 201);
+    expect(parsed(await useSession('saleB', w.k.kSale, mine), 201)).toMatchObject({
+      usedSessions: 1,
+      version: 2,
+    });
+  });
+
+  it('use refuses a view-only user, a Sale on an unassigned customer, a branch editor on another branch and a revoked permission', async () => {
+    const pkg = await made();
+    const atC = await made(w.k.kB, { branchId: w.C });
+    expect(codeOf(await useSession('ktvB', w.k.kB, pkg))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await useSession('saleB', w.k.kB, pkg))).toBe('404 NOT_FOUND');
+    expect(codeOf(await useSession('ownerT2', w.k.kB, pkg))).toBe('404 NOT_FOUND');
+    expect(codeOf(await useSession('owner', w.k.kC, pkg))).toBe('404 NOT_FOUND');
+    expect(codeOf(await useSession('editB', w.k.kB, atC))).toBe('404 NOT_FOUND');
+    expect(await usageCount(pkg.id)).toBe(0);
+    expect(await usageCount(atC.id)).toBe(0);
+
+    await inTenant(sql`DELETE FROM role_permissions WHERE tenant_id = ${w.ta}
+      AND permission_key = 'customer.package' AND role_id IN (SELECT role_id FROM user_branch_roles
+        WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId})`);
+    try {
+      expect(codeOf(await useSession('editB', w.k.kB, pkg))).toBe('403 PERMISSION_DENIED');
+    } finally {
+      await inTenant(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+        SELECT ${w.ta}, role_id, 'customer.package', 'branch' FROM user_branch_roles
+        WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId}`);
+    }
+    expect(await usageCount(pkg.id)).toBe(0);
+  });
+
+  it("use refuses another package's line (404), a bad body (400), an exhausted, cancelled or expired package (409)", async () => {
+    const pkg = await made(w.k.kB, { items: [line(services[0], 1)] });
+    const other = await made();
+    expect(codeOf(await useSession('owner', w.k.kB, pkg, { itemId: other.items[0]!.id }))).toBe(
+      '404 NOT_FOUND',
+    );
+    expect(codeOf(await useSession('owner', w.k.kB, pkg, { itemId: uuidv7() }))).toBe(
+      '404 NOT_FOUND',
+    );
+    for (const over of [{ reason: '' }, { itemId: 'x' }, { extra: 1 }])
+      expect(codeOf(await useSession('owner', w.k.kB, pkg, over))).toBe('400 BAD_REQUEST');
+    // The last session completes the package; one more is exhausted.
+    expect(parsed(await useSession('owner', w.k.kB, pkg), 201)).toMatchObject({
+      status: 'completed',
+      remainingSessions: 0,
+    });
+    expect(codeOf(await useSession('owner', w.k.kB, pkg))).toBe('409 PACKAGE_EXHAUSTED');
+
+    const cancelled = await made();
+    await cancel('owner', w.k.kB, cancelled.id);
+    expect(codeOf(await useSession('owner', w.k.kB, cancelled))).toBe('409 PACKAGE_NOT_ACTIVE');
+    const expired = await made();
+    await inTenant(sql`UPDATE customer_packages SET expires_on = ${PAST} WHERE id = ${expired.id}`);
+    expect(codeOf(await useSession('owner', w.k.kB, expired))).toBe('409 PACKAGE_NOT_ACTIVE');
+    expect(await usageCount(other.id)).toBe(0);
+    expect(await usageCount(cancelled.id)).toBe(0);
+    expect(await usageCount(expired.id)).toBe(0);
+  });
+
+  it('two concurrent uses of the last session: one 201, one 409', async () => {
+    const pkg = await made(w.k.kB, { items: [line(services[0], 1)] });
+    const replies = await Promise.all([
+      useSession('owner', w.k.kB, pkg),
+      useSession('owner', w.k.kB, pkg),
+    ]);
+    expect(replies.map((reply) => reply.status).sort()).toEqual([201, 409]);
+    expect(await usageCount(pkg.id)).toBe(1);
+    expect(parsed(await get('owner', w.k.kB, pkg.id))).toMatchObject({ usedSessions: 1 });
+  });
+
+  it('reverse gives the session back (completed -> active); again, or a reversal of a reversal, is 409', async () => {
+    const pkg = await made(w.k.kB, { items: [line(services[0], 1)] });
+    parsed(await useSession('owner', w.k.kB, pkg), 201);
+    const [usageId] = await usageIds(pkg.id);
+    const back = parsed(await reverseUsage('owner', w.k.kB, pkg.id, usageId!), 201);
+    expect(back).toMatchObject({ status: 'active', usedSessions: 0, remainingSessions: 1 });
+    expect(back.version).toBe(3);
+    const ids = await usageIds(pkg.id);
+    expect(ids).toHaveLength(2);
+    expect(codeOf(await reverseUsage('owner', w.k.kB, pkg.id, usageId!))).toBe(
+      '409 PACKAGE_USAGE_ALREADY_REVERSED',
+    );
+    expect(codeOf(await reverseUsage('owner', w.k.kB, pkg.id, ids[1]!))).toBe(
+      '409 PACKAGE_USAGE_NOT_REVERSIBLE',
+    );
+    expect(await usageCount(pkg.id)).toBe(2);
+    const rows = await audits(pkg.id);
+    expect(rows[rows.length - 1]).toMatchObject({
+      action: 'customer.package_adjusted',
+      after: {
+        customerId: w.k.kB,
+        itemId: pkg.items[0]!.id,
+        usageId: ids[1],
+        kind: 'manual_reversal',
+        reversesUsageId: usageId,
+      },
+    });
+    expect(JSON.stringify(rows[rows.length - 1]!.after)).not.toContain('Nhap nham');
+  });
+
+  it('reverse refuses a usage of another package (404), a bad body (400), no permission (403), another tenant (404) and a cancelled package (409)', async () => {
+    const pkg = await made();
+    const other = await made();
+    parsed(await useSession('owner', w.k.kB, pkg), 201);
+    parsed(await useSession('owner', w.k.kB, other), 201);
+    const [usageId] = await usageIds(pkg.id);
+    const [otherUsage] = await usageIds(other.id);
+    expect(codeOf(await reverseUsage('owner', w.k.kB, pkg.id, otherUsage!))).toBe('404 NOT_FOUND');
+    expect(codeOf(await reverseUsage('owner', w.k.kB, pkg.id, uuidv7()))).toBe('404 NOT_FOUND');
+    expect(codeOf(await reverseUsage('owner', w.k.kB, pkg.id, 'not-a-uuid'))).toBe('404 NOT_FOUND');
+    expect(codeOf(await reverseUsage('owner', w.k.kB, pkg.id, usageId!, { reason: '' }))).toBe(
+      '400 BAD_REQUEST',
+    );
+    expect(codeOf(await reverseUsage('owner', w.k.kB, pkg.id, usageId!, { version: 1 }))).toBe(
+      '400 BAD_REQUEST',
+    );
+    expect(codeOf(await reverseUsage('ktvB', w.k.kB, pkg.id, usageId!))).toBe(
+      '403 PERMISSION_DENIED',
+    );
+    expect(codeOf(await reverseUsage('saleB', w.k.kB, pkg.id, usageId!))).toBe('404 NOT_FOUND');
+    expect(codeOf(await reverseUsage('ownerT2', w.k.kB, pkg.id, usageId!))).toBe('404 NOT_FOUND');
+    expect(codeOf(await reverseUsage('owner', w.k.kC, pkg.id, usageId!))).toBe('404 NOT_FOUND');
+    expect(await usageCount(pkg.id)).toBe(1);
+    await cancel('owner', w.k.kB, other.id, { reason: 'Huy', version: 2 });
+    expect(codeOf(await reverseUsage('owner', w.k.kB, other.id, otherUsage!))).toBe(
+      '409 PACKAGE_NOT_ACTIVE',
+    );
+  });
+
+  it('an audit failure on use or reverse is 500 and writes nothing', async () => {
+    const pkg = await made();
+    parsed(await useSession('owner', w.k.kB, pkg), 201);
+    const [usageId] = await usageIds(pkg.id);
+    const original = AuditWriter.prototype.record;
+    const spy = vi.spyOn(AuditWriter.prototype, 'record').mockImplementation(function (
+      this: AuditWriter,
+      ...args: Parameters<AuditWriter['record']>
+    ) {
+      if (args[1].action.startsWith('customer.package_')) throw new Error('AUDIT_DOWN');
+      return original.apply(this, args);
+    });
+    try {
+      expect((await useSession('owner', w.k.kB, pkg)).status).toBe(500);
+      expect((await reverseUsage('owner', w.k.kB, pkg.id, usageId!)).status).toBe(500);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await usageCount(pkg.id)).toBe(1);
+    expect(parsed(await get('owner', w.k.kB, pkg.id))).toMatchObject({
+      usedSessions: 1,
+      version: 2,
     });
   });
 });

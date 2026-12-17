@@ -56,6 +56,10 @@ const WRITES = [
   'POST /customers/:id/packages',
   'PATCH /customers/:id/packages/:pid',
   'POST /customers/:id/packages/:pid/cancel',
+  // S13-01c: manual use and reversal answer the package (ids, counts, masked texts) only; both
+  // package lists join the read scan.
+  'POST /customers/:id/packages/:pid/usages',
+  'POST /customers/:id/packages/:pid/usages/:uid/reverse',
   // S19-04b: payment writes answer ids, names, VND amounts and a masked reason only.
   'POST /customers/:id/payments',
   'POST /customers/:id/payments/:pid/reverse',

@@ -3,7 +3,7 @@
 // package row first, then its items (ledger order). Scope failures throw, business refusals return
 // { ok: false, code }. Texts are stored and returned raw: the service masks phones.
 import * as shared from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { z } from 'zod';
 import type { Tx } from '../../../platform/db/index.js';
@@ -15,9 +15,20 @@ import {
   requireWritable,
   resolveBillingCustomer,
 } from '../billing/customer-billing.repository.js';
+import {
+  type BillingListQuery,
+  encodeBillingCursor,
+} from '../billing/customer-billing-read.repository.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import type { CustomerAccess } from '../customer-scope.js';
-import { lockItems, usedSessionsSql } from './customer-package-ledger.repository.js';
+import {
+  lockItems,
+  reverseUsage,
+  type ReverseRefusal,
+  type UseRefusal,
+  useSession,
+  usedSessionsSql,
+} from './customer-package-ledger.repository.js';
 
 const uuid = z.uuid();
 const tenant = sql`current_setting('app.tenant_id')::uuid`;
@@ -225,49 +236,65 @@ type ReadRow = Omit<LockedRow, 'referencePriceVnd'> & {
   items: Omit<shared.CustomerPackageItem, 'remaining'>[];
 };
 
-/** One package of a customer already resolved in `customer.view`. One statement, so the header and
- * the lines come from the same snapshot. No package-branch check (permissions.md §7.12). */
+export type ManualUsageResult =
+  | { ok: true; packageId: string; customerId: string; usageId: string; itemId: string }
+  | { ok: false; code: UseRefusal | ReverseRefusal };
+
+/** Packages of a customer already resolved in `customer.view`, newest first. One statement, so
+ * the header and the lines come from the same snapshot. `filter` narrows after the lineage
+ * condition. No package-branch check (permissions.md §7.12). */
+async function selectPackages(
+  tx: Tx,
+  kept: string,
+  filter: SQL,
+  limit: number,
+): Promise<shared.CustomerPackage[]> {
+  const rows = await list<ReadRow>(
+    tx,
+    sql`SELECT p.id, p.title, p.branch_id AS "branchId", b.name AS "branchName",
+        p.expires_on::text AS "expiresOn",
+        p.reference_price_vnd::text AS "referencePriceVnd", p.internal_note AS "internalNote",
+        p.status, p.cancel_reason AS "cancelReason", p.version, p.created_by AS "createdBy",
+        author.full_name AS "createdByName",
+        to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+        (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS "vnToday",
+        (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceId', i.service_id,
+            'serviceName', s.name, 'sessionsIncluded', i.sessions_included,
+            'used', ${usedSessionsSql(sql`i.id`)}) ORDER BY i.created_at, i.id), '[]'::json)
+          FROM customer_package_items i
+          JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+          WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items
+      FROM customer_packages p
+      LEFT JOIN branches b ON b.tenant_id = p.tenant_id AND b.id = p.branch_id
+      LEFT JOIN users author ON author.tenant_id = p.tenant_id AND author.id = p.created_by
+      WHERE p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
+        AND (${filter})
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT ${limit}`,
+  );
+  return rows.map((row) => {
+    const { vnToday, items, referencePriceVnd, ...header } = row;
+    return {
+      ...header,
+      referencePriceVnd: referencePriceVnd === null ? null : shared.vndFromText(referencePriceVnd),
+      ...shared.summarizeCustomerPackage({
+        status: header.status,
+        expiresOn: header.expiresOn,
+        vnToday,
+        items,
+      }),
+      items: items.map((item) => ({ ...item, remaining: item.sessionsIncluded - item.used })),
+    };
+  });
+}
+
 async function loadPackage(
   tx: Tx,
   kept: string,
   packageId: string,
 ): Promise<shared.CustomerPackage> {
   if (!uuid.safeParse(packageId).success) throw scopedNotFound();
-  const row = foundInScope(
-    await list<ReadRow>(
-      tx,
-      sql`SELECT p.id, p.title, p.branch_id AS "branchId", b.name AS "branchName",
-          p.expires_on::text AS "expiresOn",
-          p.reference_price_vnd::text AS "referencePriceVnd", p.internal_note AS "internalNote",
-          p.status, p.cancel_reason AS "cancelReason", p.version, p.created_by AS "createdBy",
-          author.full_name AS "createdByName",
-          to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
-          (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS "vnToday",
-          (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceId', i.service_id,
-              'serviceName', s.name, 'sessionsIncluded', i.sessions_included,
-              'used', ${usedSessionsSql(sql`i.id`)}) ORDER BY i.created_at, i.id), '[]'::json)
-            FROM customer_package_items i
-            JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
-            WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items
-        FROM customer_packages p
-        LEFT JOIN branches b ON b.tenant_id = p.tenant_id AND b.id = p.branch_id
-        LEFT JOIN users author ON author.tenant_id = p.tenant_id AND author.id = p.created_by
-        WHERE p.id = ${packageId}
-          AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})`,
-    ),
-  );
-  const { vnToday, items, referencePriceVnd, ...header } = row;
-  return {
-    ...header,
-    referencePriceVnd: referencePriceVnd === null ? null : shared.vndFromText(referencePriceVnd),
-    ...shared.summarizeCustomerPackage({
-      status: header.status,
-      expiresOn: header.expiresOn,
-      vnToday,
-      items,
-    }),
-    items: items.map((item) => ({ ...item, remaining: item.sessionsIncluded - item.used })),
-  };
+  return foundInScope(await selectPackages(tx, kept, sql`p.id = ${packageId}`, 1));
 }
 
 export async function readPackage(
@@ -278,4 +305,132 @@ export async function readPackage(
 ): Promise<shared.CustomerPackage> {
   const kept = await resolveBillingCustomer(tx, access, customerId);
   return loadPackage(tx, kept, packageId);
+}
+
+const afterCursor = (column: SQL, idColumn: SQL, after: BillingListQuery['after']) =>
+  after ? sql`AND (${column}, ${idColumn}) < (${after.at}::timestamptz, ${after.id}::uuid)` : sql``;
+
+/** Newest first, cancelled included; a merged id is followed one step. */
+export async function listPackages(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+  query: BillingListQuery,
+): Promise<{ items: shared.CustomerPackage[]; nextCursor: string | null }> {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  const rows = await selectPackages(
+    tx,
+    kept,
+    sql`true ${afterCursor(sql`p.created_at`, sql`p.id`, query.after)}`,
+    query.limit + 1,
+  );
+  const items = rows.slice(0, query.limit);
+  const last = items[items.length - 1];
+  return {
+    items,
+    nextCursor:
+      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
+}
+
+type UsageRow = Omit<shared.CustomerPackageUsage, 'reversed'> & { reversed: boolean };
+
+/** Usages of one package of the customer, newest first (uses and reversals). */
+export async function listUsages(
+  tx: Tx,
+  access: CustomerAccess,
+  customerId: string,
+  packageId: string,
+  query: BillingListQuery,
+): Promise<{ items: shared.CustomerPackageUsage[]; nextCursor: string | null }> {
+  const kept = await resolveBillingCustomer(tx, access, customerId);
+  if (!uuid.safeParse(packageId).success) throw scopedNotFound();
+  foundInScope(
+    await list<{ id: string }>(
+      tx,
+      sql`SELECT id FROM customer_packages WHERE id = ${packageId}
+        AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})`,
+    ),
+  );
+  const rows = await list<UsageRow>(
+    tx,
+    sql`SELECT u.id, u.package_item_id AS "itemId", s.name AS "serviceName", u.kind,
+        u.appointment_id AS "appointmentId", u.reverses_usage_id AS "reversesUsageId",
+        EXISTS (SELECT 1 FROM customer_package_usages r
+          WHERE r.tenant_id = u.tenant_id AND r.reverses_usage_id = u.id) AS "reversed",
+        u.reason, u.actor_user_id AS "actorUserId", actor.full_name AS "actorName",
+        to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"
+      FROM customer_package_usages u
+      JOIN customer_package_items i ON i.tenant_id = u.tenant_id AND i.id = u.package_item_id
+      JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+      LEFT JOIN users actor ON actor.tenant_id = u.tenant_id AND actor.id = u.actor_user_id
+      WHERE u.tenant_id = ${tenant} AND u.package_id = ${packageId}
+        ${afterCursor(sql`u.created_at`, sql`u.id`, query.after)}
+      ORDER BY u.created_at DESC, u.id DESC
+      LIMIT ${query.limit + 1}`,
+  );
+  const items = rows.slice(0, query.limit);
+  const last = items[items.length - 1];
+  return {
+    items,
+    nextCursor:
+      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
+}
+
+/** One manual session of a line of the package. */
+export async function useManual(
+  tx: Tx,
+  access: BillingWriteAccess,
+  customerId: string,
+  packageId: string,
+  input: { itemId: string; reason: string },
+): Promise<ManualUsageResult> {
+  const kept = await resolveBillingCustomer(tx, access.customer, customerId);
+  const current = await lockOwnPackage(tx, kept, packageId);
+  await requireWritable(tx, access, kept, current.branchId);
+  const result = await useSession(tx, {
+    packageId: current.id,
+    itemId: input.itemId,
+    reason: input.reason,
+    actorUserId: access.customer.userId,
+  });
+  return result.ok
+    ? {
+        ok: true,
+        packageId: current.id,
+        customerId: kept,
+        usageId: result.usageId,
+        itemId: result.itemId,
+      }
+    : result;
+}
+
+/** Gives back the session of one usage with a reversal row. */
+export async function reverseManual(
+  tx: Tx,
+  access: BillingWriteAccess,
+  customerId: string,
+  packageId: string,
+  usageId: string,
+  input: { reason: string },
+): Promise<ManualUsageResult> {
+  const kept = await resolveBillingCustomer(tx, access.customer, customerId);
+  const current = await lockOwnPackage(tx, kept, packageId);
+  await requireWritable(tx, access, kept, current.branchId);
+  const result = await reverseUsage(tx, {
+    packageId: current.id,
+    usageId,
+    reason: input.reason,
+    actorUserId: access.customer.userId,
+  });
+  return result.ok
+    ? {
+        ok: true,
+        packageId: current.id,
+        customerId: kept,
+        usageId: result.usageId,
+        itemId: result.itemId,
+      }
+    : result;
 }

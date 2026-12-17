@@ -8,19 +8,27 @@ import { type Tx, withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
+import { scopedNotFound } from '../../rbac/scope-sql.js';
 import { requirePortalPlan } from '../../portal/portal-gate.js';
 import {
   type BillingWriteAccess,
   billingWriteAccessOf,
 } from '../billing/customer-billing.repository.js';
+import { decodeBillingCursor } from '../billing/customer-billing-read.repository.js';
 import { customerAccessOf } from '../customer-scope.js';
 import { permissionsOf } from '../customer.service.js';
+import { armPackageReconcile } from './customer-package-auto-use.js';
 import {
   cancelPackage,
   insertPackage,
+  listPackages,
+  listUsages,
+  type ManualUsageResult,
   type PackageRefusal,
   readPackage,
+  reverseManual,
   updatePackage,
+  useManual,
 } from './customer-package.repository.js';
 
 type Actor = { tenantId: string; userId: string };
@@ -42,6 +50,18 @@ function refusal(code: PackageRefusal): AppException {
       return new AppException(409, CODES.VERSION_CONFLICT);
     case 'PACKAGE_IN_USE':
       return new AppException(409, CODES.PACKAGE_IN_USE);
+  }
+}
+
+/** Refusals of a manual use or reversal: a missing package, line or usage is the scoped 404. */
+function manualRefusal(code: Extract<ManualUsageResult, { ok: false }>['code']): AppException {
+  switch (code) {
+    case 'PACKAGE_NOT_FOUND':
+    case 'ITEM_NOT_FOUND':
+    case 'USAGE_NOT_FOUND':
+      return scopedNotFound();
+    default:
+      return new AppException(409, CODES[code]);
   }
 }
 
@@ -97,6 +117,7 @@ export class CustomerPackageService {
         },
         ...withContext(context),
       });
+      await armPackageReconcile(tx);
       return this.answer(tx, access, result.customerId, result.packageId);
     });
   }
@@ -131,6 +152,7 @@ export class CustomerPackageService {
           after: { customerId: result.customerId, fields: result.fields },
           ...withContext(context),
         });
+        if (result.fields.includes('expires_on')) await armPackageReconcile(tx);
       }
       return this.answer(tx, access, result.customerId, result.packageId);
     });
@@ -156,6 +178,114 @@ export class CustomerPackageService {
         after: { customerId: result.customerId },
         ...withContext(context),
       });
+      return this.answer(tx, access, result.customerId, result.packageId);
+    });
+  }
+
+  async list(
+    actor: Actor,
+    customerId: string,
+    rawQuery: unknown,
+  ): Promise<shared.CustomerPackageList> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = customerAccessOf(effective, actor.userId);
+      await requirePortalPlan(tx);
+      const parsed = shared.customerPackageListQuerySchema.safeParse(rawQuery);
+      if (!parsed.success) throw badRequest();
+      const { cursor, limit } = parsed.data;
+      const after = cursor === undefined ? undefined : decodeBillingCursor(cursor);
+      if (cursor !== undefined && after === undefined) throw badRequest();
+      const page = await listPackages(tx, access, customerId, { after, limit });
+      return shared.customerPackageListSchema.parse({
+        items: page.items.map(present),
+        nextCursor: page.nextCursor,
+      });
+    });
+  }
+
+  async listUsages(
+    actor: Actor,
+    customerId: string,
+    packageId: string,
+    rawQuery: unknown,
+  ): Promise<shared.CustomerPackageUsageList> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const effective = await permissionsOf(tx, actor.userId);
+      const access = customerAccessOf(effective, actor.userId);
+      await requirePortalPlan(tx);
+      const parsed = shared.customerPackageListQuerySchema.safeParse(rawQuery);
+      if (!parsed.success) throw badRequest();
+      const { cursor, limit } = parsed.data;
+      const after = cursor === undefined ? undefined : decodeBillingCursor(cursor);
+      if (cursor !== undefined && after === undefined) throw badRequest();
+      const page = await listUsages(tx, access, customerId, packageId, { after, limit });
+      return shared.customerPackageUsageListSchema.parse({
+        items: page.items.map((usage) => ({ ...usage, reason: masked(usage.reason) })),
+        nextCursor: page.nextCursor,
+      });
+    });
+  }
+
+  async use(
+    actor: Actor,
+    customerId: string,
+    packageId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerPackage> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const access = await this.writeAccess(tx, actor.userId);
+      const parsed = shared.useCustomerPackageBodySchema.safeParse(rawBody ?? {});
+      if (!parsed.success) throw badRequest();
+      const result = await useManual(tx, access, customerId, packageId, parsed.data);
+      if (!result.ok) throw manualRefusal(result.code);
+      await this.audit.record(tx, {
+        action: 'customer.package_adjusted',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: result.packageId,
+        after: {
+          customerId: result.customerId,
+          itemId: result.itemId,
+          usageId: result.usageId,
+          kind: 'manual_use',
+          reversesUsageId: null,
+        },
+        ...withContext(context),
+      });
+      return this.answer(tx, access, result.customerId, result.packageId);
+    });
+  }
+
+  async reverse(
+    actor: Actor,
+    customerId: string,
+    packageId: string,
+    usageId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerPackage> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const access = await this.writeAccess(tx, actor.userId);
+      const parsed = shared.reverseCustomerPackageUsageBodySchema.safeParse(rawBody ?? {});
+      if (!parsed.success) throw badRequest();
+      const result = await reverseManual(tx, access, customerId, packageId, usageId, parsed.data);
+      if (!result.ok) throw manualRefusal(result.code);
+      await this.audit.record(tx, {
+        action: 'customer.package_adjusted',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: result.packageId,
+        after: {
+          customerId: result.customerId,
+          itemId: result.itemId,
+          usageId: result.usageId,
+          kind: 'manual_reversal',
+          reversesUsageId: usageId.toLowerCase(),
+        },
+        ...withContext(context),
+      });
+      // A reversal can make an expired-or-not package usable again for the 48 h catch-up.
+      await armPackageReconcile(tx);
       return this.answer(tx, access, result.customerId, result.packageId);
     });
   }

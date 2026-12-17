@@ -2431,6 +2431,36 @@ export interface components {
       serviceId: string;
       sessionsIncluded: number;
     };
+    CustomerPackageListDto: {
+      items: components['schemas']['CustomerPackageDto'][];
+      nextCursor: string | null;
+    };
+    CustomerPackageUsageDto: {
+      actorName: string | null;
+      /** Format: uuid */
+      actorUserId: string | null;
+      /** Format: uuid */
+      appointmentId: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: uuid */
+      itemId: string;
+      /** @enum {string} */
+      kind: 'auto' | 'manual_use' | 'manual_reversal';
+      /** @description Raw reason stored; phones masked in the answer. */
+      reason: string | null;
+      /** @description A reversal row gives this session back. */
+      reversed: boolean;
+      /** Format: uuid */
+      reversesUsageId: string | null;
+      serviceName: string;
+    };
+    CustomerPackageUsageListDto: {
+      items: components['schemas']['CustomerPackageUsageDto'][];
+      nextCursor: string | null;
+    };
     CustomerPaymentDto: {
       actorName: string | null;
       /** Format: uuid */
@@ -3800,6 +3830,10 @@ export interface components {
       /** Format: uuid */
       userId: string;
     };
+    ReverseCustomerPackageUsageBodyDto: {
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
+    };
     ReverseCustomerPaymentBodyDto: {
       /** @description Trimmed; 1-300 characters. */
       reason: string;
@@ -4640,6 +4674,15 @@ export interface components {
     UpdateWarehouseBodyDto: {
       expectedVersion: number;
       name: string;
+    };
+    UseCustomerPackageBodyDto: {
+      /**
+       * Format: uuid
+       * @description A line of this package.
+       */
+      itemId: string;
+      /** @description Trimmed; 1-300 characters. */
+      reason: string;
     };
     WarehouseDto: {
       /** Format: date-time */

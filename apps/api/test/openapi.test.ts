@@ -360,6 +360,8 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/packages', // S13-01b
       '/customers/{id}/packages/{pid}',
       '/customers/{id}/packages/{pid}/cancel',
+      '/customers/{id}/packages/{pid}/usages', // S13-01c
+      '/customers/{id}/packages/{pid}/usages/{uid}/reverse',
       '/customers/{id}/payments', // S19-04b
       '/customers/{id}/payments/{pid}/reverse',
       '/customers/{id}/phone/reveal',
