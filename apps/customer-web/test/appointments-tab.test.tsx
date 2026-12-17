@@ -53,7 +53,7 @@ const proposed = item(2, {
   proposal: {
     startsAt: '2026-12-12T02:00:00Z',
     endsAt: '2026-12-12T03:00:00Z',
-    expiresAt: '2026-12-11T02:00:00Z',
+    expiresAt: '2099-12-11T02:00:00Z',
   },
 });
 const branches = [
@@ -222,6 +222,63 @@ it('a 404 closes the dialog with the not-found notice path and refetches', async
   await waitFor(() => expect(lists().length).toBeGreaterThan(before));
 });
 
+it('a 404 PORTAL_UNAVAILABLE closes the dialog and shows the closed-portal notice', async () => {
+  const user = userEvent.setup();
+  world.accept = () => problem('PORTAL_UNAVAILABLE', 404);
+  mount();
+  await user.click(await screen.findByRole('button', { name: 'Xem: Dịch vụ 2' }));
+  world.list = () => problem('PORTAL_UNAVAILABLE', 404);
+  await user.click(await screen.findByRole('button', { name: 'Đồng ý giờ mới' }));
+  await waitFor(() => expect(document.querySelector('dialog')!.hasAttribute('open')).toBe(false));
+  expect(await screen.findByText('App của spa chưa mở.')).toBeTruthy();
+  expect(screen.queryByText('Không tìm thấy lịch này.')).toBeNull();
+});
+
+it('a 409 PROPOSAL_EXPIRED shows the expired notice, refetches and does not retry', async () => {
+  const user = userEvent.setup();
+  world.accept = () => problem('PROPOSAL_EXPIRED', 409);
+  mount();
+  await user.click(await screen.findByRole('button', { name: 'Xem: Dịch vụ 2' }));
+  const before = lists().length;
+  await user.click(await screen.findByRole('button', { name: 'Đồng ý giờ mới' }));
+  expect(await screen.findByText('Đề xuất đã hết hạn.')).toBeTruthy();
+  await waitFor(() => expect(lists().length).toBeGreaterThan(before));
+  expect(posts()).toHaveLength(1);
+});
+
+it('an already expired proposal cannot be accepted and says so', async () => {
+  const user = userEvent.setup();
+  world.list = () =>
+    json({
+      items: [
+        {
+          ...proposed,
+          proposal: { ...proposed.proposal!, expiresAt: '2020-01-01T00:00:00Z' },
+        },
+      ],
+      nextCursor: null,
+    });
+  mount();
+  await user.click(await screen.findByRole('button', { name: 'Xem: Dịch vụ 2' }));
+  expect(await screen.findByText('Đề xuất đã hết hạn.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Đồng ý giờ mới' })).toBeNull();
+});
+
+it('accepting updates the cache at once, before a slow refetch finishes', async () => {
+  const user = userEvent.setup();
+  mount();
+  await screen.findByText('Dịch vụ 2');
+  const view = screen.getByRole('button', { name: 'Xem: Dịch vụ 2' });
+  await user.click(view);
+  world.list = () => new Response(new ReadableStream({ start: () => undefined }));
+  await user.click(await screen.findByRole('button', { name: 'Đồng ý giờ mới' }));
+  await waitFor(() => expect(document.querySelector('dialog')!.hasAttribute('open')).toBe(false));
+  expect(screen.queryByText('Đề xuất giờ khác')).toBeNull();
+  expect(screen.queryByText(/Spa đề xuất/)).toBeNull();
+  expect(screen.getAllByText('Đã xác nhận').length).toBeGreaterThan(0);
+  expect(document.activeElement).toBe(view);
+});
+
 it('a 401 on accept sends the customer to sign in', async () => {
   const user = userEvent.setup();
   world.accept = () => problem('PORTAL_SESSION_INVALID', 401);
@@ -278,6 +335,7 @@ it('says the spa has no published contact when the branch is not published', asy
   mount();
   await user.click(await screen.findByRole('button', { name: 'Xem: Dịch vụ 1' }));
   expect(await screen.findByText('Spa chưa công bố liên hệ')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Gọi/Mở Zalo' })).toBeNull();
 });
 
 it('offers no cancel or reschedule anywhere', async () => {

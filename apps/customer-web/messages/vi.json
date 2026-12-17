@@ -234,6 +234,7 @@
     "accept": "Đồng ý giờ mới",
     "accepting": "Đang gửi…",
     "proposalChanged": "Đề xuất đã thay đổi. Đã tải lại danh sách.",
+    "proposalExpired": "Đề xuất đã hết hạn.",
     "notFound": "Không tìm thấy lịch này.",
     "acceptFailed": "Chưa gửi được. Hãy thử lại.",
     "hint": "Muốn đổi hoặc hủy? Hãy gọi hoặc mở Zalo của spa.",

@@ -10,9 +10,10 @@ import { bookingErrorKind } from '../lib/booking/errors';
 import { t } from '../lib/i18n';
 import { appointmentStatusView, whenOf } from '../lib/portal/appointment-view';
 import { ME_KEY, isUnauthenticated, useMe } from '../lib/portal/booking';
-import { call, portalClient, useBranches, type PublicBranch } from '../lib/portal/public';
+import { ApiError, call, portalClient, useBranches, type PublicBranch } from '../lib/portal/public';
 import { clearDraft } from '../lib/return-flow';
 import { ContactSheet } from './contact-sheet';
+import { UnavailableNotice } from './customer-shell';
 import { GuestTab } from './guest-tab';
 
 type AppointmentTab = 'upcoming' | 'history';
@@ -56,6 +57,16 @@ function Loading() {
     </div>
   );
 }
+
+function isExpired(expiresAt: string): boolean {
+  const at = Date.parse(expiresAt);
+  return !Number.isNaN(at) && at <= Date.now();
+}
+
+type ListData = {
+  pages: { items: Item[]; nextCursor?: string | null }[];
+  pageParams: unknown[];
+};
 
 function branchOf(branches: readonly PublicBranch[], item: Item): PublicBranch[] {
   return branches.filter((branch) => branch.name === item.branchName);
@@ -119,8 +130,29 @@ function AppointmentDialog({
           body: { version: target.version },
         }),
       ),
-    onSuccess: () => {
+    onSuccess: (data, target) => {
       setNotice(null);
+      queryClient.setQueriesData<ListData>({ queryKey: LIST_KEY }, (old) =>
+        old === undefined
+          ? old
+          : {
+              ...old,
+              pages: old.pages.map((page) => ({
+                ...page,
+                items: page.items.map((entry) =>
+                  entry.id === target.id
+                    ? {
+                        ...entry,
+                        status: data.status,
+                        version: data.version,
+                        startsAt: data.startsAt,
+                        proposal: null,
+                      }
+                    : entry,
+                ),
+              })),
+            },
+      );
       void queryClient.invalidateQueries({ queryKey: LIST_KEY });
       dialogRef.current?.close();
     },
@@ -131,12 +163,22 @@ function AppointmentDialog({
         void queryClient.resetQueries({ queryKey: ME_KEY });
         return;
       }
+      if (error instanceof ApiError && error.code === 'PROPOSAL_EXPIRED') {
+        setNotice(t('appointments.proposalExpired'));
+        void queryClient.invalidateQueries({ queryKey: LIST_KEY });
+        return;
+      }
+      if (kind === 'unavailable') {
+        void queryClient.invalidateQueries({ queryKey: LIST_KEY });
+        dialogRef.current?.close();
+        return;
+      }
       if (kind === 'conflict' || kind === 'slotTaken') {
         setNotice(t('appointments.proposalChanged'));
         void queryClient.invalidateQueries({ queryKey: LIST_KEY });
         return;
       }
-      if (kind === 'notFound' || kind === 'unavailable') {
+      if (kind === 'notFound') {
         setNotice(t('appointments.notFound'));
         void queryClient.invalidateQueries({ queryKey: LIST_KEY });
         dialogRef.current?.close();
@@ -177,25 +219,32 @@ function AppointmentDialog({
                   {t('appointments.proposal', { when: whenText(item.proposal.startsAt) })}
                 </strong>
               </p>
-              <button
-                className="khach-action"
-                disabled={accept.isPending}
-                onClick={() => accept.mutate({ id: item.id, version: item.version })}
-                type="button"
-              >
-                {accept.isPending ? t('appointments.accepting') : t('appointments.accept')}
-              </button>
+              {isExpired(item.proposal.expiresAt) ? (
+                <p role="status">{t('appointments.proposalExpired')}</p>
+              ) : (
+                <button
+                  className="khach-action"
+                  disabled={accept.isPending}
+                  onClick={() => accept.mutate({ id: item.id, version: item.version })}
+                  type="button"
+                >
+                  {accept.isPending ? t('appointments.accepting') : t('appointments.accept')}
+                </button>
+              )}
             </section>
           )}
           <p aria-live="polite" role="status">
             {notice}
           </p>
-          <div className="khach-actions">
-            <button className="khach-action" onClick={onContact} type="button">
-              {t('appointments.contact')}
-            </button>
-          </div>
-          {!hasContact && <p>{t('appointments.noContact')}</p>}
+          {hasContact ? (
+            <div className="khach-actions">
+              <button className="khach-action" onClick={onContact} type="button">
+                {t('appointments.contact')}
+              </button>
+            </div>
+          ) : (
+            <p>{t('appointments.noContact')}</p>
+          )}
           <p className="khach-sheet-hint">{t('appointments.hint')}</p>
         </>
       )}
@@ -216,7 +265,7 @@ function AppointmentList() {
   const items = useMemo(() => {
     const all = (query.data?.pages ?? []).flatMap((page) => page.items);
     const sign = tab === 'upcoming' ? 1 : -1;
-    return [...all].sort((a, b) => sign * a.startsAt.localeCompare(b.startsAt));
+    return [...all].sort((a, b) => sign * (Date.parse(a.startsAt) - Date.parse(b.startsAt)));
   }, [query.data, tab]);
   const selected = items.find((item) => item.id === selectedId) ?? null;
   const unauthenticated = query.isError && isUnauthenticated(query.error);
@@ -234,6 +283,8 @@ function AppointmentList() {
   let body;
   if (unauthenticated) {
     body = <Loading />;
+  } else if (query.isError && bookingErrorKind(query.error) === 'unavailable') {
+    body = <UnavailableNotice />;
   } else if (query.isPending) {
     body = <Loading />;
   } else if (query.isError) {
