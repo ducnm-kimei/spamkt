@@ -242,7 +242,8 @@
       "title": "Không gian làm việc"
     },
     "logoTagline": "SPA MARKETING",
-    "logoHome": "spamkt, về trang đầu",
+    "logoHome": "{name}, về trang đầu",
+    "logoHomeNoName": "Về trang đầu",
     "workspace": "Không gian làm việc",
     "profile": {
       "open": "Mở menu tài khoản",
@@ -254,7 +255,7 @@
     "mainNav": "Menu chính",
     "nav": {
       "overview": "Tổng quan",
-      "inbox": "Hộp chat Zalo",
+      "inbox": "Inbox",
       "customers": "Khách hàng",
       "appointments": "Lịch hẹn",
       "myDay": "Lịch của tôi",
@@ -2960,7 +2961,7 @@
     "pick": "Chọn một hội thoại để bắt đầu chăm sóc khách hàng.",
     "heading": {
       "eyebrow": "Kết nối và chăm sóc",
-      "title": "Hộp chat Zalo"
+      "title": "Inbox"
     },
     "welcome": {
       "title": "Mỗi lời hỏi thăm đều có ý nghĩa."
