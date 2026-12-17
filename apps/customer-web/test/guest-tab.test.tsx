@@ -59,7 +59,7 @@ it.each([
   const links = within(card!).getAllByRole('link');
   expect(links).toHaveLength(1);
   expect(links[0]!.textContent).toBe('Đăng nhập');
-  expect(links[0]!.getAttribute('href')).toMatch(/\/dang-nhap$/);
+  expect(links[0]!.getAttribute('href')).toMatch(new RegExp(`/dang-nhap\\?tiep-tuc=/${tab}$`));
   expect(within(card!).queryAllByRole('button')).toHaveLength(0);
   expect(card!.textContent).not.toMatch(/\d/);
 });

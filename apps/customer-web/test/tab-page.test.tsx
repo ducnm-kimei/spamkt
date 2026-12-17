@@ -9,7 +9,11 @@ const { notFound } = vi.hoisted(() => ({
     throw new Error('NEXT_NOT_FOUND');
   }),
 }));
-vi.mock('next/navigation', () => ({ usePathname: () => '/', notFound }));
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/',
+  useRouter: () => ({ replace: vi.fn() }),
+  notFound,
+}));
 
 const unavailable = () =>
   new Response(
@@ -65,4 +69,29 @@ it('rejects an unsupported tab with notFound', async () => {
     'NEXT_NOT_FOUND',
   );
   expect(notFound).toHaveBeenCalledOnce();
+});
+
+it('shows appointments to a signed-in customer on lich-hen', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL((input as Request).url).pathname;
+      const ok = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      if (path.endsWith('/portal/me')) {
+        return ok({ account: { phoneMasked: '09xx xxx 123', termsVersion: 'v1' }, customer: null });
+      }
+      if (path.endsWith('/portal/me/appointments')) return ok({ items: [], nextCursor: null });
+      return ok({ branches: [] });
+    }),
+  );
+  render(
+    <PortalQueryProvider>
+      {await TabPage({ params: Promise.resolve({ tab: 'lich-hen' }) })}
+    </PortalQueryProvider>,
+  );
+  expect(await screen.findByText('Bạn chưa có lịch sắp tới.')).toBeTruthy();
 });

@@ -54,7 +54,7 @@ export function GuestTab({ tab }: Readonly<{ tab: GuestTabSegment }>) {
         {t(`guest.${tab}.title`)}
       </h2>
       <p>{t('guest.body')}</p>
-      <Link className="khach-action" href="/dang-nhap">
+      <Link className="khach-action" href={`/dang-nhap?tiep-tuc=/${tab}`}>
         {t('guest.signIn')}
       </Link>
     </section>
