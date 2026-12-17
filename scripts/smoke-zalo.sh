@@ -115,6 +115,7 @@ fi
 
 E2E_OUT=
 E2E_COMPOSE_OVERRIDE=
+E2E_VAPID_KEY_FILE=
 HANDOFF=
 S3_HANDOFF=
 S4_HANDOFF=
@@ -165,8 +166,9 @@ cleanup() {
   fi
   $COMPOSE --profile zalo rm -sf zalo-gateway >/dev/null 2>&1 || true
   if [ -n "$E2E_COMPOSE_OVERRIDE" ]; then
-    rm -f "$E2E_COMPOSE_OVERRIDE"
+    rm -f "$E2E_COMPOSE_OVERRIDE" "$E2E_VAPID_KEY_FILE"
     E2E_COMPOSE_OVERRIDE=
+    E2E_VAPID_KEY_FILE=
     COMPOSE_FILE=$STACK_FILES
     $COMPOSE up -d --no-deps --wait --force-recreate api >/dev/null 2>&1 ||
       printf 'smoke-zalo: could not restore API with base Compose configuration\n' >&2
@@ -178,9 +180,20 @@ trap 'exit 1' INT TERM
 
 if [ -n "$E2E" ]; then
   E2E_COMPOSE_OVERRIDE=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo-compose.XXXXXX") || fail 1 "cannot create a temporary Compose override"
+  # Throwaway TEST-ONLY VAPID key pair (never a real one): the customer app shows "Bật thông báo" only
+  # when the API has push configured.
+  E2E_VAPID_KEY_FILE=$(mktemp "${TMPDIR:-/tmp}/e2e-zalo-vapid.XXXXXX") || fail 1 "cannot create a temporary VAPID key file"
+  chmod 600 "$E2E_VAPID_KEY_FILE"
+  printf '%s' 'IyomgWWWVKBcSt-BzePiNTOKDIk-8b6fTLhYMo2gfe8' >"$E2E_VAPID_KEY_FILE" ||
+    fail 1 "cannot write the temporary VAPID key file"
   # Signed download URLs must use the endpoint reachable from the browser container.
-  printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000' >"$E2E_COMPOSE_OVERRIDE" ||
-    fail 1 "cannot write the temporary Compose override"
+  {
+    printf '%s\n' 'services:' '  api:' '    environment:' '      STORAGE_PUBLIC_ENDPOINT: http://minio:9000'
+    printf '%s\n' '      PUSH_VAPID_PUBLIC_KEY: BI_4cUUNgH72D-CHe75LwV_zSfnt0pLa8luQjF3N-ZqhpRPLcl3n4yUwZuEwY9h9zOtIh8nwdQCgFFO6VD2JMOc'
+    printf '%s\n' '      PUSH_VAPID_SUBJECT: mailto:e2e@spamkt.vn' '      PUSH_VAPID_PRIVATE_KEY_FILE: /run/secrets/e2e_push_vapid_key'
+    printf '%s\n' '    secrets: [e2e_push_vapid_key]' 'secrets:' '  e2e_push_vapid_key:'
+    printf '%s\n' "    file: $E2E_VAPID_KEY_FILE"
+  } >"$E2E_COMPOSE_OVERRIDE" || fail 1 "cannot write the temporary Compose override"
   COMPOSE_FILE="$STACK_FILES:$E2E_COMPOSE_OVERRIDE"
   export COMPOSE_FILE
 fi

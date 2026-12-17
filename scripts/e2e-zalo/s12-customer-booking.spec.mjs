@@ -69,7 +69,7 @@ function pushLines(file) {
   return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter((line) => line.trim())
     .map((line) => JSON.parse(line)) : [];
 }
-const step = async (name, fn) => {
+const step = async (name, fn, timeout = STEP_MS) => {
   let label = 'setup', reported = false;
   const report = () => {
     if (!reported) { reported = true; console.log(`e2e-zalo: detail ${name} ${label}`); }
@@ -82,7 +82,7 @@ const step = async (name, fn) => {
     }
   };
   try {
-    await test.step(name, () => fn(detail), { timeout: STEP_MS });
+    await test.step(name, () => fn(detail), { timeout });
   } catch {
     report(); // Also diagnose an outer step timeout without logging twice on an inner failure.
     console.log(`e2e-zalo: FAILED at ${name}`);
@@ -124,16 +124,18 @@ function installStub(context, stub) {
     const g = globalThis;
     g.__s12Asked = 0;
     const b64 = (v) => Uint8Array.from(atob(v.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)).buffer;
-    Object.defineProperty(g.Notification, 'permission', { configurable: true, get: () => 'granted' });
-    g.Notification.requestPermission = async () => { g.__s12Asked += 1; return 'granted'; };
+    let permission = 'default';
+    let current = null;
+    Object.defineProperty(g.Notification, 'permission', { configurable: true, get: () => permission });
+    g.Notification.requestPermission = async () => { g.__s12Asked += 1; permission = 'granted'; return 'granted'; };
     const subscription = {
       endpoint: s.endpoint,
       expirationTime: null,
       getKey: (name) => b64(name === 'auth' ? s.auth : s.p256dh),
       toJSON: () => ({ endpoint: s.endpoint, expirationTime: null, keys: { p256dh: s.p256dh, auth: s.auth } }),
     };
-    g.PushManager.prototype.subscribe = async () => subscription;
-    g.PushManager.prototype.getSubscription = async () => null;
+    g.PushManager.prototype.subscribe = async () => { current = subscription; return subscription; };
+    g.PushManager.prototype.getSubscription = async () => current;
   }, stub);
 }
 /** Same-origin fetch inside a customer page (Chromium resolves the tenant host; APIRequestContext does not). */
@@ -159,7 +161,10 @@ async function register(page, at, customer, code) {
   await page.getByRole('button', { name: 'Đăng ký', exact: true }).click();
   await page.getByLabel('Số điện thoại', { exact: true }).fill(customer.phone);
   await page.getByRole('button', { name: 'Nhận mã Zalo', exact: true }).click();
-  await page.getByLabel('Mã 6 số', { exact: false }).fill(await code());
+  let digits = '';
+  await expect.poll(() => { try { digits = code(); return true; } catch { return false; } },
+    { timeout: STEP_MS, intervals: [500, 1000] }).toBe(true);
+  await page.getByLabel('Mã 6 số', { exact: false }).fill(digits);
   await page.getByRole('button', { name: 'Xác minh', exact: true }).click();
   await page.getByLabel('Họ và tên', { exact: true }).fill('Khách E2E');
   await page.getByLabel('Mật khẩu', { exact: true }).fill(`E2e-${randomBytes(6).toString('hex')}Aa1`);
@@ -168,7 +173,7 @@ async function register(page, at, customer, code) {
 }
 
 test('S12 customer app: sign in, book, approval, notice, push and isolation', async ({ browser }) => {
-  test.setTimeout(13 * STEP_MS + 60_000);
+  test.setTimeout(15 * STEP_MS + 60_000);
   const contexts = [];
   let h, record, dir, sentFile, manager, saleA, ktv, otherKtv, pageA, pageB, stubA, stubB;
   let appointmentId, sentBefore, bookKey, bookBody, otherHash;
@@ -216,14 +221,18 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('warm-up-b', () => pageB.goto(at('/khach/')));
       await detail('register-a', () => register(pageA, at, h.customers.a, () => portalCode(dir, h.customers.a.uid)));
       await detail('register-b', () => register(pageB, at, h.customers.b, () => portalCode(dir, h.customers.b.uid)));
-      await detail('code-line-is-b', () => expect(portalCode(dir, h.customers.b.uid)).toMatch(/^\d{6}$/));
+      await detail('code-line-is-b', () => {
+        const lines = jsonl(join(dir, 'portal-codes.jsonl')).map((l) => JSON.parse(l));
+        expect(lines.some((m) => m.threadId === h.customers.b.uid)).toBe(true);
+        expect(portalCode(dir, h.customers.b.uid)).toMatch(/^\d{6}$/);
+      });
       rmSync(join(dir, 'portal-codes.jsonl'), { force: true });
       for (const [page, label] of [[pageA, 'a'], [pageB, 'b']]) {
         await detail(`${label}-list`, () => page.goto(at('/khach/lich-hen')));
         await detail(`${label}-signed-in`, () => expect(page.getByRole('link', { name: 'Đăng nhập', exact: true })).toHaveCount(0, wait));
         await detail(`${label}-empty-list`, () => expect(page.getByText('Bạn chưa có lịch sắp tới.', { exact: true })).toBeVisible(wait));
       }
-    });
+    }, 3 * STEP_MS);
 
     await step('s12-push-optin', async (detail) => {
       for (const [page, label] of [[pageA, 'a'], [pageB, 'b']]) {
@@ -256,8 +265,8 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('open-book', () => pageA.goto(at('/khach/dat-lich')));
       await detail('pick-branch', () => pageA.getByRole('radio', { name: h.branch1.name, exact: false }).check());
       await detail('pick-service', () => pageA.getByRole('radio', { name: h.serviceName, exact: false }).check());
-      await detail('pick-day', () => pageA.getByRole('button', { name: new RegExp(`^Thứ .*\\b0?${d}/0?${m}\\b`) }).click());
-      await detail('pick-slot', () => pageA.getByRole('button', { name: time, exact: true }).click());
+      await detail('pick-day', () => pageA.getByRole('button', { name: new RegExp(`^(CN|T[2-7]) ${d}/${m}$`) }).click());
+      await detail('pick-slot', () => pageA.getByRole('radio', { name: time, exact: true }).check());
       await detail('confirm-heading', () => expect(pageA.getByRole('heading', { name: 'Xác nhận', exact: false })).toBeVisible(wait));
       await detail('note', () => pageA.getByLabel('Ghi chú cho spa', { exact: false }).fill('Ghi chú E2E S12'));
       await detail('double-submit', () => pageA.getByRole('button', { name: 'Đặt lịch', exact: true }).dblclick());
