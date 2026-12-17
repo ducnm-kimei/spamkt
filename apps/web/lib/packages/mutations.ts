@@ -63,3 +63,45 @@ export function useUpdatePackage(id: string) {
     ),
   );
 }
+
+export function useCancelPackage(id: string) {
+  const session = useAuthSession();
+  return usePackageMutation(
+    id,
+    ({ packageId, reason, version }: { packageId: string; reason: string; version: number }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/cancel', {
+          params: { path: { id, pid: packageId } },
+          body: { reason, version },
+        }),
+      ),
+  );
+}
+
+export function useUsePackageSession(id: string) {
+  const session = useAuthSession();
+  return usePackageMutation(
+    id,
+    ({ packageId, itemId, reason }: { packageId: string; itemId: string; reason: string }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/usages', {
+          params: { path: { id, pid: packageId } },
+          body: { itemId, reason },
+        }),
+      ),
+  );
+}
+
+export function useReverseUsage(id: string) {
+  const session = useAuthSession();
+  return usePackageMutation(
+    id,
+    ({ packageId, usageId, reason }: { packageId: string; usageId: string; reason: string }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/packages/{pid}/usages/{uid}/reverse', {
+          params: { path: { id, pid: packageId, uid: usageId } },
+          body: { reason },
+        }),
+      ),
+  );
+}

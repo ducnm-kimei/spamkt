@@ -4695,6 +4695,27 @@
         "reason": "Lý do: {reason}",
         "kind": { "auto": "Tự động", "manual_use": "Trừ tay", "manual_reversal": "Hoàn" }
       },
+      "actions": { "use": "Trừ 1 buổi", "reverse": "Hoàn 1 buổi", "cancel": "Hủy gói" },
+      "reason": {
+        "label": "Lý do",
+        "invalid": "Chọn đủ thông tin và nhập lý do."
+      },
+      "use": {
+        "title": "Trừ 1 buổi",
+        "line": "Dịch vụ",
+        "lineOption": "{service} (còn {remaining})",
+        "confirm": "Xác nhận trừ",
+        "saved": "Đã trừ 1 buổi"
+      },
+      "reverse": {
+        "title": "Hoàn 1 buổi",
+        "pick": "Chọn lượt cần hoàn",
+        "row": "{date} · {kind} · {service}",
+        "none": "Không có lượt nào để hoàn.",
+        "confirm": "Xác nhận hoàn",
+        "saved": "Đã hoàn 1 buổi"
+      },
+      "cancel": { "title": "Hủy gói", "confirm": "Xác nhận hủy", "saved": "Đã hủy gói" },
       "form": {
         "create": "Tạo gói",
         "edit": "Sửa",
@@ -4731,9 +4752,9 @@
         "PACKAGE_SERVICE_UNAVAILABLE": "Có dịch vụ không còn dùng được.",
         "BRANCH_UNAVAILABLE": "Cơ sở này không dùng được.",
         "VERSION_CONFLICT": "Gói vừa được sửa ở nơi khác. Đóng hộp thoại và mở lại.",
-        "PACKAGE_EXHAUSTED": "Gói đã hết buổi.",
-        "PACKAGE_USAGE_ALREADY_REVERSED": "Lượt dùng này đã được hoàn.",
-        "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt dùng này không hoàn được."
+        "PACKAGE_EXHAUSTED": "Dòng này đã hết buổi.",
+        "PACKAGE_USAGE_ALREADY_REVERSED": "Lượt này đã được hoàn.",
+        "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được."
       }
     },
     "billing": {

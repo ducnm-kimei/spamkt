@@ -2,6 +2,11 @@
 // S13-02a; invariants 2, 7: the read-only "Liệu trình" tab. Any failed read hides every number.
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
+import {
+  CancelPackageDialog,
+  ReverseSessionDialog,
+  UseSessionDialog,
+} from '@/components/packages/package-action-dialogs';
 import { PackageCard } from '@/components/packages/package-card';
 import { PackageFormDialog } from '@/components/packages/package-form-dialog';
 import { Button } from '@/components/ui/button';
@@ -11,6 +16,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
   canEditPackage,
+  canReversePackage,
+  canUseSession,
   matchesFilter,
   PACKAGE_FILTERS,
   type CustomerPackage,
@@ -25,18 +32,30 @@ export function PackagesTab({ customerId }: Readonly<{ customerId: string }>) {
   const canWrite = me.data !== undefined && can(me.data, 'customer.package');
   const [filter, setFilter] = useState<PackageFilter>('active');
   const [dialog, setDialog] = useState<
-    { kind: 'create' } | { kind: 'edit'; pkg: CustomerPackage } | null
+    | { kind: 'create' }
+    | { kind: 'edit' | 'cancel' | 'use' | 'reverse'; pkg: CustomerPackage }
+    | null
   >(null);
   const createButton = canWrite ? (
     <Button onClick={() => setDialog({ kind: 'create' })}>{t('form.create')}</Button>
   ) : null;
-  const dialogs = dialog ? (
-    <PackageFormDialog
-      customerId={customerId}
-      pkg={dialog.kind === 'edit' ? dialog.pkg : undefined}
-      onClose={() => setDialog(null)}
-    />
-  ) : null;
+  const close = () => setDialog(null);
+  let dialogs = null;
+  if (dialog?.kind === 'cancel') {
+    dialogs = <CancelPackageDialog customerId={customerId} pkg={dialog.pkg} onClose={close} />;
+  } else if (dialog?.kind === 'use') {
+    dialogs = <UseSessionDialog customerId={customerId} pkg={dialog.pkg} onClose={close} />;
+  } else if (dialog?.kind === 'reverse') {
+    dialogs = <ReverseSessionDialog customerId={customerId} pkg={dialog.pkg} onClose={close} />;
+  } else if (dialog) {
+    dialogs = (
+      <PackageFormDialog
+        customerId={customerId}
+        pkg={dialog.kind === 'edit' ? dialog.pkg : undefined}
+        onClose={close}
+      />
+    );
+  }
 
   if (packages.isError) {
     return (
@@ -96,17 +115,26 @@ export function PackagesTab({ customerId }: Readonly<{ customerId: string }>) {
             key={pkg.id}
             customerId={customerId}
             pkg={pkg}
-            actions={(titleId) =>
-              canWrite && canEditPackage(pkg) ? (
+            actions={(titleId) => {
+              if (!canWrite) return null;
+              const button = (kind: 'use' | 'reverse' | 'edit' | 'cancel', label: string) => (
                 <Button
                   variant="outline"
                   aria-describedby={titleId}
-                  onClick={() => setDialog({ kind: 'edit', pkg })}
+                  onClick={() => setDialog({ kind, pkg })}
                 >
-                  {t('form.edit')}
+                  {label}
                 </Button>
-              ) : null
-            }
+              );
+              return (
+                <>
+                  {canUseSession(pkg) ? button('use', t('actions.use')) : null}
+                  {canReversePackage(pkg) ? button('reverse', t('actions.reverse')) : null}
+                  {canEditPackage(pkg) ? button('edit', t('form.edit')) : null}
+                  {canEditPackage(pkg) ? button('cancel', t('actions.cancel')) : null}
+                </>
+              );
+            }}
           />
         ))
       )}

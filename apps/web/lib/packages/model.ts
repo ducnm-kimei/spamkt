@@ -31,6 +31,24 @@ export function packageDay(day: string): string {
 
 export const canEditPackage = (pkg: Pick<CustomerPackage, 'status'>) => pkg.status !== 'cancelled';
 
+/** "Trừ 1 buổi" only on a live package. */
+export const canUseSession = (pkg: Pick<CustomerPackage, 'displayStatus'>) =>
+  pkg.displayStatus === 'active' || pkg.displayStatus === 'near_empty';
+
+/** "Hoàn 1 buổi" needs a session that was used and a package that is not cancelled. */
+export const canReversePackage = (pkg: Pick<CustomerPackage, 'status' | 'usedSessions'>) =>
+  pkg.status !== 'cancelled' && pkg.usedSessions > 0;
+
+/** Usages that can still be reversed: not a reversal row, not reversed, not a reversal itself. */
+export const reversibleUsages = <
+  T extends Pick<PackageUsage, 'kind' | 'reversed' | 'reversesUsageId'>,
+>(
+  list: T[],
+): T[] =>
+  list.filter(
+    (u) => u.kind !== 'manual_reversal' && !u.reversed && (u.reversesUsageId ?? null) === null,
+  );
+
 /** The form as typed: every field is text, `branchId` `''` is every branch. */
 export interface PackageForm {
   title: string;
