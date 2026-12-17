@@ -519,7 +519,7 @@ interface Prepared {
 interface CustomerWriteSpec {
   readonly check: WriteCheck;
   /** The second path parameter the matrix fills. */
-  readonly param?: ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid';
+  readonly param?: ':identityId' | ':tagId' | ':photoId' | ':oid' | ':pid' | ':appointmentId';
   readonly prepare?: (w: CustomerWorld, target: CustomerFixture) => Promise<Prepared>;
   /** Status of the permitted call when it is not the handler's success status (with `note`). */
   readonly ok?: number;
@@ -580,6 +580,36 @@ async function addPhoto(w: CustomerWorld, c: CustomerFixture): Promise<string> {
       VALUES (${id}, ${tenantId}, ${c.id}, 'before',
         ${`tenants/${tenantId}/clinical/${c.id}/${id}.jpg`}, 'image/jpeg', 2048,
         ${w.cw.senders[c.tenant]})`,
+  );
+  return id;
+}
+
+let sessionDay = 0;
+/** S13-03b: a completed appointment of `c` (unmerged) at its branch, performed by the tenant owner (SQL as spa_app).
+ * The FK appointments_performer_fk needs the branch_performers row; each call takes its own day slot. */
+async function addSession(w: CustomerWorld, c: CustomerFixture): Promise<string> {
+  const tenantId = tenantIdOf(w, c);
+  const owner = w.cw.senders[c.tenant];
+  const serviceId = await addService(w, c);
+  const id = uuidv7();
+  const day = `${(sessionDay += 1)} days`;
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${tenantId}, ${c.branchId}, ${serviceId})`,
+  );
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+      VALUES (${tenantId}, ${c.branchId}, ${owner}) ON CONFLICT DO NOTHING`,
+  );
+  await inTenantOf(
+    tenantId,
+    sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
+        performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by)
+      VALUES (${id}, ${tenantId}, ${c.id}, ${c.branchId}, ${serviceId}, ${owner},
+        now() + ${day}::interval, now() + ${day}::interval + interval '30 minutes',
+        now() + ${day}::interval + interval '30 minutes', 'completed', 'staff', ${owner})`,
   );
   return id;
 }
@@ -894,6 +924,27 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
     param: ':photoId',
     prepare: async (w, c) => ({ param: c.consent ? await addPhoto(w, c) : uuidv7() }),
   },
+  // S13-03b: same gate as PATCH clinical/profile (writable + consent). A consented, unmerged copy gets a real
+  // completed appointment (200); any other copy a random id: the 404 (merged/scope) and the 409 CONSENT_REQUIRED come first.
+  'PUT /customers/:id/clinical/sessions/:appointmentId/metrics': {
+    check: 'clinicalWrite',
+    param: ':appointmentId',
+    prepare: async (w, c) => ({
+      param: c.consent && !c.merged ? await addSession(w, c) : uuidv7(),
+      body: { version: 0, skinScore: 80, pigmentLevel: 'low' },
+    }),
+  },
+  // A real photo of a consented, unmerged copy (the 0051 trigger refuses a photo otherwise); others a random id.
+  'PUT /customers/:id/clinical/visibility': {
+    check: 'clinicalWrite',
+    prepare: async (w, c) => ({
+      body: {
+        itemKind: 'photo',
+        itemId: c.consent && !c.merged ? await addPhoto(w, c) : uuidv7(),
+        visibility: 'customer',
+      },
+    }),
+  },
 };
 
 const writeRows = tenantRows.filter((r) => r.route in CUSTOMER_WRITE_ROUTE_SPECS);
@@ -1009,6 +1060,8 @@ async function stateOf(w: CustomerWorld, custs: readonly CustomerFixture[]): Pro
           WHERE customer_id IN (${list})),
         'notes', (SELECT count(*) FROM customer_clinical_notes WHERE customer_id IN (${list})),
         'photos', (SELECT count(*) FROM customer_clinical_photos WHERE customer_id IN (${list})),
+        'metrics', (SELECT count(*) FROM customer_clinical_session_metrics WHERE customer_id IN (${list})),
+        'visibility', (SELECT count(*) FROM customer_clinical_visibility WHERE customer_id IN (${list})),
         'merges', (SELECT count(*) FROM customer_merges
           WHERE kept_customer_id IN (${list}) OR merged_customer_id IN (${list})),
         'claims', (SELECT count(*) FROM customer_phone_claims WHERE customer_id IN (${list})),
