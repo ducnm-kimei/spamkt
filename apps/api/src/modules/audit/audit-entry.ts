@@ -103,6 +103,13 @@ const assigneeFields = {
   mode: z.enum(['auto', 'manual']),
   conversationId: uuid,
 };
+// S13-04a: a portal customer grants or withdraws their own portal_clinical_view consent.
+const portalConsentFields = {
+  consentId: uuid,
+  kind: z.enum(['portal_clinical_view']),
+  method: z.enum(['customer_app']),
+  textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
+};
 const defChange = z.enum(['created', 'updated', 'archived', 'restored']);
 // S3-10d: the editable customer columns (PATCH /customers/:id), in their audit order.
 export const CUSTOMER_UPDATED_FIELDS = [
@@ -398,6 +405,9 @@ export const AUDIT_ACTIONS = Object.freeze({
     textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
     branchId: uuid,
   }),
+  // S13-04a: the portal customer's own consent (objectId = actor id); ids and codes only.
+  'customer.consent_granted': define('customer', [customerActor], REQUIRED, portalConsentFields),
+  'customer.consent_withdrawn': define('customer', [customerActor], REQUIRED, portalConsentFields),
   // S6-06a (Q-51 (a)): opt-out or opt-in of the kept profile; ids and codes only, never message text.
   'customer.opt_out_changed': define('customer', [userActor, systemActor], REQUIRED, {
     action: z.enum(['opted_out', 'opted_in']),
@@ -951,6 +961,8 @@ function contradicts(d: {
     if (d.action === 'appointment.requested') return d.after?.source !== 'customer_app';
     if (d.action === 'appointment.status_changed')
       return d.after?.from !== 'proposed' || d.after?.to !== 'confirmed';
+    if (d.action === 'customer.consent_granted' || d.action === 'customer.consent_withdrawn')
+      return d.objectId !== d.actor.id;
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   }
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
