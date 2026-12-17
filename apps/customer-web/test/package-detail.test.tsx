@@ -164,6 +164,26 @@ it('shows a timeline alert when only the sessions request fails, keeping the res
   expect(screen.getByText('Chăm sóc da 4/6')).toBeTruthy();
 }, 15000);
 
+it('trang 2 lỗi vẫn giữ trang 1', async () => {
+  world.sessions = (cursor) =>
+    cursor === null
+      ? json({ items: [row(1, '2026-12-16T03:00:00Z', 'auto')], nextCursor: 'c1' })
+      : problem('INTERNAL', 500);
+  const view = mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Xem thêm buổi đã làm' }));
+  expect(
+    await screen.findByText('Không tải được dòng thời gian.', {}, { timeout: 8000 }),
+  ).toBeTruthy();
+  expect(view.container.querySelectorAll('ol.khach-timeline li')).toHaveLength(1);
+  expect(screen.getByText(/16\/12 Chăm sóc da/)).toBeTruthy();
+}, 15000);
+
+it('shows the empty timeline notice when there are no sessions', async () => {
+  world.sessions = () => json({ items: [], nextCursor: null });
+  mount();
+  expect(await screen.findByText('Chưa có buổi nào được ghi nhận.')).toBeTruthy();
+});
+
 it('shows the upcoming appointment and the spa reminder', async () => {
   world.detail = () =>
     json(

@@ -27,7 +27,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[]}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[], waitFor?: string}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -1083,6 +1083,7 @@ export const routes = Object.freeze(
       auth: 'none',
       fixture: 'portalMeTreatmentsError',
       steps: [],
+      waitFor: '.khach-card[role="alert"]',
       note: 'app khách, đối chiếu mockup.html bằng mắt',
     },
     {

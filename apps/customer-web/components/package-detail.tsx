@@ -24,7 +24,7 @@ function Timeline({ id }: Readonly<{ id: string }>) {
       <h2 className="khach-section-title" id="khach-timeline-t">
         {t('treatments.timeline')}
       </h2>
-      {query.isError ? (
+      {query.isError && (
         <div className="khach-card" role="alert">
           <p>
             <strong>{t('treatments.timelineError')}</strong>
@@ -33,12 +33,13 @@ function Timeline({ id }: Readonly<{ id: string }>) {
             {t('errors.retry')}
           </button>
         </div>
-      ) : query.isPending ? (
+      )}
+      {query.isPending ? (
         <div aria-label={t('treatments.loadingDetail')} className="khach-skeleton" role="status">
           <div aria-hidden="true" className="khach-skeleton-block" />
         </div>
       ) : rows.length === 0 ? (
-        <p className="khach-description">{t('treatments.timelineEmpty')}</p>
+        !query.isError && <p className="khach-description">{t('treatments.timelineEmpty')}</p>
       ) : (
         <ol className="khach-timeline">
           {rows.map((row) => (
@@ -54,7 +55,7 @@ function Timeline({ id }: Readonly<{ id: string }>) {
           ))}
         </ol>
       )}
-      {query.hasNextPage && (
+      {query.hasNextPage && rows.length > 0 && (
         <button
           className="khach-action"
           disabled={query.isFetchingNextPage}
@@ -116,7 +117,7 @@ function Remaining({ pkg }: Readonly<{ pkg: Detail }>) {
           const from = item.used + 1;
           const to = item.sessionsIncluded;
           return (
-            <li className="khach-timeline-item khach-timeline-todo" key={item.id}>
+            <li className="khach-timeline-todo" key={item.id}>
               {from === to
                 ? t('treatments.remainingOne', { n: from, name: item.serviceName })
                 : t('treatments.remainingRange', { from, to, name: item.serviceName })}

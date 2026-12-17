@@ -374,6 +374,7 @@ async function capture(browser, shot, out) {
     if (shot.side === 'demo' && shot.id === 'login') {
       await page.locator('input[autocomplete="current-password"]').fill('');
     }
+    if (route.waitFor !== undefined) await page.locator(route.waitFor).first().waitFor();
     await page.addStyleTag({
       content:
         '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}',
