@@ -35,12 +35,9 @@ export async function insertSession(
   return rows[0]!.id;
 }
 
-/** The live session of a cookie digest, or undefined: unknown, revoked, expired, the tenant not
+/** The live session matching `match`, or undefined: unknown, revoked, expired, the tenant not
  * active or cut off after the session began, or the customer merged into another. */
-export async function resolveSession(
-  tx: Tx,
-  tokenDigest: Buffer,
-): Promise<ResolvedPortalSession | undefined> {
+async function resolveWhere(tx: Tx, match: SQL): Promise<ResolvedPortalSession | undefined> {
   const { rows } = await tx.execute<{
     id: string;
     customer_account_id: string;
@@ -52,7 +49,7 @@ export async function resolveSession(
       JOIN customers AS cu ON (cu.tenant_id, cu.id) = (a.tenant_id, a.customer_id)
       JOIN tenants AS t ON t.id = s.tenant_id
      WHERE s.tenant_id = ${TENANT}
-       AND s.token_digest = ${tokenDigest}
+       AND ${match}
        AND s.revoked_at IS NULL
        AND s.expires_at > now()
        AND t.status = 'active'
@@ -63,6 +60,20 @@ export async function resolveSession(
     ? undefined
     : { sessionId: row.id, accountId: row.customer_account_id, customerId: row.customer_id };
 }
+
+/** The live session of a cookie digest, or undefined. */
+export const resolveSession = (
+  tx: Tx,
+  tokenDigest: Buffer,
+): Promise<ResolvedPortalSession | undefined> =>
+  resolveWhere(tx, sql`s.token_digest = ${tokenDigest}`);
+
+/** The live session with this id (S12-01c: a write re-checks the guard's session inside its own
+ * transaction), or undefined under the same conditions as resolveSession. */
+export const resolveSessionById = (
+  tx: Tx,
+  sessionId: string,
+): Promise<ResolvedPortalSession | undefined> => resolveWhere(tx, sql`s.id = ${sessionId}::uuid`);
 
 /** Records activity at most every 5 minutes (a read path must not write on every request). */
 export async function touchSession(tx: Tx, sessionId: string): Promise<void> {

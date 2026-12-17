@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import {
   insertSession,
   resolveSession,
+  resolveSessionById,
   revokeSession,
   revokeSessions,
   touchSession,
@@ -150,6 +151,49 @@ describe('customer session repository', () => {
       ),
     ).toBe(0);
     expect((await resolve(a.tenantId, s.tokenDigest))?.sessionId).toBe(s.sessionId);
+  });
+
+  it('resolveSessionById applies the same conditions as the cookie digest', async () => {
+    const byId = (tenantId: string, id: string) =>
+      withTenant(tenantId, (tx) => resolveSessionById(tx, id));
+    const w = await world();
+    const live = await open(w.tenantId, w.accountId);
+    expect(await byId(w.tenantId, live.sessionId)).toEqual({
+      sessionId: live.sessionId,
+      accountId: w.accountId,
+      customerId: w.customerId,
+    });
+    expect(await byId(w.tenantId, uuidv7())).toBeUndefined();
+    expect(await byId((await world()).tenantId, live.sessionId)).toBeUndefined();
+
+    const revoked = await open(w.tenantId, w.accountId);
+    await withTenant(w.tenantId, (tx) => revokeSession(tx, revoked.sessionId, 'logout'));
+    expect(await byId(w.tenantId, revoked.sessionId)).toBeUndefined();
+
+    const expiredId = uuidv7();
+    await asOwnerTenant(w.tenantId, (c) =>
+      c.query(
+        `INSERT INTO customer_sessions (id, tenant_id, customer_account_id, token_digest, created_at, expires_at)
+         VALUES ($1, $2, $3, $4, now() - interval '91 days', now() - interval '1 day')`,
+        [expiredId, w.tenantId, w.accountId, digest()],
+      ),
+    );
+    expect(await byId(w.tenantId, expiredId)).toBeUndefined();
+
+    await sleep(5);
+    await setTenantStatus(w.tenantId, 'suspended');
+    expect(await byId(w.tenantId, live.sessionId)).toBeUndefined();
+    await setTenantStatus(w.tenantId, 'active');
+    expect(await byId(w.tenantId, live.sessionId)).toBeUndefined();
+
+    const m = await world();
+    const merged = await open(m.tenantId, m.accountId);
+    const kept = await newCustomer(m.tenantId);
+    await withTenant(m.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET merged_into_id = ${kept}::uuid, merged_at = now()
+        WHERE id = ${m.customerId}::uuid`),
+    );
+    expect(await byId(m.tenantId, merged.sessionId)).toBeUndefined();
   });
 
   it('touches last_seen_at at most every five minutes', async () => {
