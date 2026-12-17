@@ -196,9 +196,11 @@ describe('consents required', () => {
     '403 CONSENT_REQUIRED with %s: nothing read, signed or audited',
     async (_label, staff, portal) => {
       const u = await w.newUser();
-      if (staff) await seeds.staffConsent(u.customerId);
+      // The staff consent is granted first so the guard trigger lets the items be seeded.
+      await seeds.staffConsent(u.customerId);
       if (portal) await seeds.portalConsent(u, 'granted');
       const pk = await visible(u);
+      if (!staff) await seeds.staffConsent(u.customerId, 'withdrawn');
       const reply = await view(u, pk.id);
       expect(reply.status, reply.text).toBe(403);
       expect(code(reply)).toBe('CONSENT_REQUIRED');
