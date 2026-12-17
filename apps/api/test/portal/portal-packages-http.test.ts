@@ -1,0 +1,211 @@
+// S13-05a: GET /portal/me/packages, /:id and /:id/sessions over real HTTP + database (CLAUDE.md
+// invariants 1, 2, 7): own packages only (merged profiles included), no price / note / reason /
+// actor / appointment id in any body, an identical 404 for foreign, unknown and malformed ids.
+import {
+  portalPackageDetailSchema,
+  portalPackageListSchema,
+  portalPackageSessionListSchema,
+} from '@spamkt/shared';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { applyMerge } from '../../src/modules/customer/customer-merge.repository.js';
+import { withTenant } from '../../src/platform/db/index.js';
+import type { Reply } from '../support/http.js';
+import {
+  type BookingWorld,
+  bookingWorld,
+  json,
+  type PortalUser,
+} from './portal-booking.fixture.js';
+import type { PortalHost } from './portal-flow.fixture.js';
+import { mark } from './portal-clinical.fixture.js';
+import { packageSeeds } from './portal-packages.fixture.js';
+
+let w: BookingWorld;
+let seeds: ReturnType<typeof packageSeeds>;
+beforeAll(async () => {
+  w = await bookingWorld({ logs: [] });
+  seeds = packageSeeds(w);
+});
+afterAll(async () => {
+  await w?.close();
+});
+
+const get = (u: PortalUser, path: string, host: PortalHost = u.host) =>
+  w.call(host, 'GET', `/portal/me/packages${path}`, { cookie: u.cookie });
+const code = (reply: Reply) => json<{ code: string }>(reply).code;
+const notFound = (reply: Reply) => {
+  const { status } = reply;
+  const { code: c, title, detail } = json<Record<string, unknown>>(reply);
+  return { status, code: c, title, detail };
+};
+const today = `(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
+
+describe('contract and headers', () => {
+  it('401 without a cookie on the three routes; 200 with no-store and no-referrer', async () => {
+    const u = await w.newUser();
+    const pk = await seeds.pack(u.customerId);
+    for (const path of ['', `/${pk.id}`, `/${pk.id}/sessions`]) {
+      const anon = await w.call(u.host, 'GET', `/portal/me/packages${path}`);
+      expect(anon.status).toBe(401);
+      expect(code(anon)).toBe('PORTAL_SESSION_INVALID');
+      const ok = await get(u, path);
+      expect(ok.status).toBe(200);
+      expect(ok.headers['cache-control']).toContain('no-store');
+      expect(ok.headers['referrer-policy']).toBe('no-referrer');
+    }
+    portalPackageListSchema.parse(json(await get(u, '')));
+    portalPackageDetailSchema.parse(json(await get(u, `/${pk.id}`)));
+    portalPackageSessionListSchema.parse(json(await get(u, `/${pk.id}/sessions`)));
+  });
+
+  it('no packages: zero summary and an empty page', async () => {
+    const u = await w.newUser();
+    expect(json(await get(u, ''))).toEqual({
+      summary: { activeCount: 0, usedSessions: 0, totalSessions: 0 },
+      items: [],
+      nextCursor: null,
+    });
+  });
+});
+
+describe('ownership', () => {
+  it('foreign, unknown and malformed ids are the same 404; another tenant Host never serves A', async () => {
+    const a = await w.newUser();
+    const b = await w.newUser();
+    const pk = await seeds.pack(a.customerId);
+    const foreign = await get(b, `/${pk.id}`);
+    expect(foreign.status).toBe(404);
+    const unknown = await get(b, `/${'0190a000-0000-7000-8000-00000000ffff'}`);
+    const malformed = await get(b, '/abc');
+    expect(notFound(unknown)).toEqual(notFound(foreign));
+    expect(notFound(malformed)).toEqual(notFound(foreign));
+    expect((await get(b, `/${pk.id}/sessions`)).status).toBe(404);
+    expect([401, 404]).toContain((await get(a, `/${pk.id}`, 'b')).status);
+  });
+
+  it('a limit=1 walk returns each own package once and the same summary', async () => {
+    const a = await w.newUser();
+    const b = await w.newUser();
+    const own = [await seeds.pack(a.customerId), await seeds.pack(a.customerId)];
+    const own3 = await seeds.pack(a.customerId);
+    await seeds.pack(b.customerId);
+    const ids: string[] = [];
+    const summaries: unknown[] = [];
+    let cursor: string | null = null;
+    do {
+      const reply = await get(a, `?limit=1${cursor ? `&cursor=${cursor}` : ''}`);
+      const page = json<{ summary: unknown; items: { id: string }[]; nextCursor: string | null }>(
+        reply,
+      );
+      ids.push(...page.items.map((i) => i.id));
+      summaries.push(page.summary);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(ids.sort()).toEqual([...own, own3].map((p) => p.id).sort());
+    expect(new Set(summaries.map((s) => JSON.stringify(s))).size).toBe(1);
+  });
+
+  it('a malformed cursor is 422 BAD_REQUEST', async () => {
+    const u = await w.newUser();
+    const reply = await get(u, '?cursor=not-a-cursor');
+    expect(reply.status).toBe(422);
+    expect(code(reply)).toBe('BAD_REQUEST');
+  });
+
+  it('a merged profile package shows under the kept customer', async () => {
+    const kept = await w.newUser();
+    const merged = await w.newUser();
+    const pk = await seeds.pack(merged.customerId);
+    await withTenant(w.f.ta, (tx) =>
+      applyMerge(tx, {
+        keptId: kept.customerId,
+        mergedId: merged.customerId,
+        actor: { kind: 'system' },
+      }),
+    );
+    const page = json<{ items: { id: string }[] }>(await get(kept, ''));
+    expect(page.items.map((i) => i.id)).toContain(pk.id);
+  });
+});
+
+describe('status and progress', () => {
+  it('cancelled is absent and 404; expiry is by the Vietnam day', async () => {
+    const u = await w.newUser();
+    const cancelled = await seeds.pack(u.customerId);
+    await seeds.setStatus(cancelled.id, 'cancelled');
+    const lastDay = await seeds.pack(u.customerId, { expiresOnSql: today });
+    const expired = await seeds.pack(u.customerId, { expiresOnSql: `${today} - 1` });
+    const list = json<{ items: { id: string; displayStatus: string }[] }>(await get(u, ''));
+    expect(list.items.find((i) => i.id === cancelled.id)).toBeUndefined();
+    expect((await get(u, `/${cancelled.id}`)).status).toBe(404);
+    expect(list.items.find((i) => i.id === lastDay.id)?.displayStatus).toBe('active');
+    const gone = json<{ displayStatus: string; upcoming: unknown[] }>(
+      await get(u, `/${expired.id}`),
+    );
+    expect(gone.displayStatus).toBe('expired');
+    expect(gone.upcoming).toEqual([]);
+  });
+
+  it('remaining 2 / 1 / 0 and a completed package; completed is not in the summary', async () => {
+    const u = await w.newUser();
+    const two = await seeds.pack(u.customerId, { included: 2 });
+    const one = await seeds.pack(u.customerId, { included: 1 });
+    const zero = await seeds.pack(u.customerId, { included: 1 });
+    await seeds.manualUse(zero, 'seed');
+    const done = await seeds.pack(u.customerId, { included: 1 });
+    await seeds.manualUse(done, 'seed');
+    await seeds.setStatus(done.id, 'completed');
+    const status = async (id: string) =>
+      json<{ displayStatus: string }>(await get(u, `/${id}`)).displayStatus;
+    expect(await status(two.id)).toBe('active');
+    expect(await status(one.id)).toBe('near_empty');
+    expect(await status(zero.id)).toBe('near_empty');
+    expect(await status(done.id)).toBe('completed');
+    const { summary } = json<{
+      summary: { activeCount: number; usedSessions: number; totalSessions: number };
+    }>(await get(u, ''));
+    expect(summary).toEqual({ activeCount: 3, usedSessions: 1, totalSessions: 4 });
+  });
+});
+
+describe('timeline', () => {
+  it('nets a reversal, hides it, and tells auto from manual with the right time', async () => {
+    const u = await w.newUser();
+    const pk = await seeds.pack(u.customerId, { included: 5 });
+    const appt = await seeds.appointment(u.customerId);
+    await seeds.autoUse(pk, appt);
+    const kept = await seeds.manualUse(pk, 'seed-keep');
+    const undone = await seeds.manualUse(pk, 'seed-undo');
+    await seeds.reverse(pk, undone, 'seed-reversal');
+    const detail = json<{ usedSessions: number }>(await get(u, `/${pk.id}`));
+    const page = json<{ items: { id: string; source: string; at: string }[] }>(
+      await get(u, `/${pk.id}/sessions`),
+    );
+    expect(page.items).toHaveLength(detail.usedSessions);
+    expect(page.items.map((i) => i.id)).toContain(kept);
+    expect(page.items.map((i) => i.id)).not.toContain(undone);
+    expect(page.items.map((i) => i.source).sort()).toEqual(['auto', 'manual']);
+  });
+});
+
+describe('leak guard', () => {
+  it('no price, note, reason, creator or appointment id in any body', async () => {
+    const u = await w.newUser();
+    const leak = mark('LEAK');
+    const pk = await seeds.pack(u.customerId, {
+      internalNote: leak,
+      referencePriceVnd: 123456789,
+    });
+    const appt = await seeds.appointment(u.customerId);
+    await seeds.autoUse(pk, appt);
+    await seeds.manualUse(pk, leak);
+    const bodies = [
+      (await get(u, '')).text,
+      (await get(u, `/${pk.id}`)).text,
+      (await get(u, `/${pk.id}/sessions`)).text,
+    ].join('\n');
+    expect(bodies).not.toContain(leak);
+    expect(bodies).not.toContain('123456789');
+    expect(bodies).not.toContain(appt);
+  });
+});

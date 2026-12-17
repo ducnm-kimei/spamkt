@@ -641,6 +641,7 @@ Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (c�
 | `POST auth/logout` | account guard + session hợp lệ; thu hồi đúng phiên vĩnh viễn |
 | `GET me` | account guard, 401 `PORTAL_SESSION_INVALID` nếu phiên hết hạn/thu hồi/cutoff; trả thông tin tối thiểu của hồ sơ đã liên kết, SĐT che |
 | `GET me/home`, `me/packages`, `me/packages/:id`, `me/appointments`, `me/appointments/:id` | account guard + customer ownership đã liên kết ở server; lọc mọi truy vấn theo customer đó, khác khách/tenant → 404 |
+| `GET me/packages/:id/sessions` | như `me/packages/:id`: phiên khách + ownership theo customer (kể cả hồ sơ đã gộp); chỉ buổi đã dùng (không lý do, người thao tác, giá, ghi chú); khác khách/tenant hoặc id lạ → 404 |
 | `GET me/packages/:id/clinical`, `POST me/consents` | guard + linked customer; clinical cần cả `clinical_data` và `portal_clinical_view` granted; thiếu → 403 `CONSENT_REQUIRED`; consent app chỉ tác động `portal_clinical_view` của chính khách |
 | `GET me/consents` | guard + linked customer; trả trạng thái `portal_clinical_view` mới nhất, `clinical_data` đã cấp chưa, nhãn văn bản hiện hành; không audit |
 | `POST me/consents` (S13-04a) | như trên; idempotent: lặp lại trạng thái hiện tại trả 200, không ghi dòng `consents` và không audit; thay đổi thật = 1 dòng `consents` (`customer_app`, `recorded_by` NULL) + 1 audit actor `customer`, cùng transaction; `textVersion` lệch nhãn hiện hành → 409 `CONSENT_TEXT_CHANGED`; tenant chưa có nhãn hợp lệ → 409 `CONSENT_TEXT_NOT_CONFIGURED` (rút lại vẫn được) |

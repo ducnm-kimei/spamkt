@@ -17,6 +17,8 @@ import { PortalBookingController } from './booking/portal-booking.controller.js'
 import { PortalBookingService } from './booking/portal-booking.service.js';
 import { PortalClinicalController } from './clinical/portal-clinical.controller.js';
 import { PortalClinicalService } from './clinical/portal-clinical.service.js';
+import { PortalPackagesController } from './packages/portal-packages.controller.js';
+import { PortalPackagesService } from './packages/portal-packages.service.js';
 import { PortalSettingsController } from './portal-settings.controller.js';
 import { PortalSettingsService } from './portal-settings.service.js';
 import { PortalAssetsController } from './portal-assets.controller.js';
@@ -48,6 +50,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     CustomerPortalStaffController,
     PortalBookingController,
     PortalClinicalController,
+    PortalPackagesController,
     PortalPushController,
   ],
   providers: [
@@ -61,6 +64,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     CustomerPortalStaffService,
     PortalBookingService,
     PortalClinicalService,
+    PortalPackagesService,
     CustomerPushService,
     CustomerSessionGuard,
     {

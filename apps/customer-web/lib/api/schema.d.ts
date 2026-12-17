@@ -206,6 +206,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal/me/packages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** The signed-in customer packages (newest first) with a summary of the live ones. */
+    get: operations['portalPackageList'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/packages/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** One package of the signed-in customer: progress per item, upcoming appointments and the reminder text. */
+    get: operations['portalPackageGet'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal/me/packages/{id}/clinical': {
     parameters: {
       query?: never;
@@ -215,6 +249,23 @@ export interface paths {
     };
     /** The signed-in customer clinical view of one package (skin profile and, per session, the metrics, notes and photos marked for the customer); needs both consents. */
     get: operations['portalPackageClinical'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/me/packages/{id}/sessions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Timeline of the done sessions of one package, newest first (cursor paged). */
+    get: operations['portalPackageSessions'];
     put?: never;
     post?: never;
     delete?: never;
@@ -6112,6 +6163,177 @@ export interface operations {
       };
     };
   };
+  portalPackageList: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              branchName: string | null;
+              /** @enum {string} */
+              displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
+              /** Format: date */
+              expiresOn: string | null;
+              /** Format: uuid */
+              id: string;
+              items: {
+                /** Format: uuid */
+                id: string;
+                remaining: number;
+                serviceName: string;
+                sessionsIncluded: number;
+                used: number;
+              }[];
+              /** Format: date-time */
+              nextSessionAt: string | null;
+              remainingSessions: number;
+              title: string;
+              totalSessions: number;
+              usedSessions: number;
+            }[];
+            nextCursor: string | null;
+            summary: {
+              activeCount: number;
+              totalSessions: number;
+              usedSessions: number;
+            };
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BAD_REQUEST */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPackageGet: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branchName: string | null;
+            /** @enum {string} */
+            displayStatus: 'active' | 'near_empty' | 'expired' | 'completed';
+            /** Format: date */
+            expiresOn: string | null;
+            /** Format: uuid */
+            id: string;
+            items: {
+              /** Format: uuid */
+              id: string;
+              remaining: number;
+              serviceName: string;
+              sessionsIncluded: number;
+              used: number;
+            }[];
+            /** Format: date-time */
+            nextSessionAt: string | null;
+            remainingSessions: number;
+            reminderText: string | null;
+            title: string;
+            totalSessions: number;
+            upcoming: {
+              branchName: string;
+              /** Format: uuid */
+              id: string;
+              serviceName: string;
+              /** Format: date-time */
+              startsAt: string;
+            }[];
+            usedSessions: number;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   portalPackageClinical: {
     parameters: {
       query?: never;
@@ -6195,6 +6417,79 @@ export interface operations {
       };
       /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPackageSessions: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              /** Format: date-time */
+              at: string;
+              /** Format: uuid */
+              id: string;
+              serviceName: string;
+              /** @enum {string} */
+              source: 'auto' | 'manual';
+            }[];
+            nextCursor: string | null;
+          };
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND, PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BAD_REQUEST */
+      422: {
         headers: {
           [name: string]: unknown;
         };
