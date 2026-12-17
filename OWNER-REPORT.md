@@ -202,4 +202,6 @@
 
 ## S13-08 (brainstorm 17/12/2026) — chờ chủ dự án chốt tách task
 
+- **Đã quyết (17/12/2026, chủ dự án trong phiên leader S13): đồng ý tách.** S13-08 giữ backend 3 PR (08a migration+contracts, 08b CRUD+ảnh API, 08c import Excel API); **S13-14** (công bố + public API + customer-web, 2 PR); **S13-15** (staff web UI, 2 PR). Đã cập nhật `docs/plan/tasks/S13.md`; các mặc định U1–U8 trong brainstorm §4 được planner áp dụng (trừ khi chủ dự án đổi).
+
 - Brainstorm xong (`S13-08`): ước ≈3350 dòng viết tay > giới hạn 3 PR × 600 dòng (1800) của S13/agent-workflow §2a. Đề xuất tách: S13-08 giữ backend 3 PR (08a migration+contracts, 08b CRUD+ảnh API, 08c import Excel API); task mới cho công bố + public API + customer-web (2 PR); task mới cho staff web UI (2 PR). S13-10 đã dùng cho task sửa cổng openapi, nên task mới sẽ là S13-11/S13-12. Không có câu hỏi `open-questions.md` nào chặn. **Cần chủ dự án chốt tách trước khi lập plan/chạy code.**
