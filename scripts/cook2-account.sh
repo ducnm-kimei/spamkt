@@ -50,6 +50,7 @@ case "$cmd" in
   status)
     pin=$(cat "$(cook_account_file)" 2>/dev/null)
     echo "pinned account: ${pin:-none (Claude default config dir)}"
+    cook2_account_login_note "$pin"
     rows=$(runners); bad=0
     if [ -z "$rows" ]; then echo "live runners: none"; else
       echo "live runners:"

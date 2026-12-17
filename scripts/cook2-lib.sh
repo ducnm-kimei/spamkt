@@ -27,6 +27,25 @@ wfcoc_jev_wt() { # $1 target -> dedicated candidate-trial worktree
   local m; m=$(cook_main) || return 1
   printf '%s/%s-wfcoc-jev-%s\n' "$(dirname "$m")" "$(basename "$m")" "$(cook_lower "$1")"
 }
+cook2_login_fp() { # $1 Claude config dir, or empty for this shell's default -> the login's expiry stamp ("-": not logged in)
+  # `claude auth status` is local (no model call). The stamp tells two logins apart without printing who they are.
+  ( cd /tmp && if [ -n "$1" ]; then CLAUDE_CONFIG_DIR=$1 claude auth status; else claude auth status; fi ) 2>/dev/null \
+    | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin); print((d.get("loggedIn") and d.get("loginExpiresAt")) or "-")
+except Exception:
+    print("-")'
+}
+cook2_account_login_note() { # $1 pinned config dir -> a warning when this shell is signed in as another login than the pin
+  # S22-01, 17/12/2026: /login in an interactive session reached the default login, the runners kept the pinned dir (the old,
+  # exhausted account) and every lane got "5-hour limit" for an hour. A lane always uses the pin.
+  local pin=$1 mine theirs
+  [ -n "$pin" ] || return 0
+  theirs=$(cook2_login_fp "$pin"); mine=$(cook2_login_fp "")
+  [ "$theirs" != - ] && [ "$mine" != - ] && [ "$theirs" != "$mine" ] || return 0
+  echo "WARNING: the pinned account ($pin) is a different login than this shell's. A /login done here does not reach the runners."
+  echo "         Sign in on the pin:  CLAUDE_CONFIG_DIR=$pin claude   (then /login)    or re-pin: scripts/cook2-account.sh switch <account>"
+}
 wfcoc_carry_jev_config() { # $1 main checkout, $2 control worktree, $3 target -> 0 when a config was copied
   # `make wfcoc-jev T=<t>` writes the target's Jev config in the checkout where make runs, but the runner works in its own
   # control worktree (../<checkout>-cook2-<t>) and reads the config there: without this copy Jev stayed off (17/12/2026,
