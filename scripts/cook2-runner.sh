@@ -310,11 +310,15 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
   # runner counted as an abnormal end until the third one stopped the leader: only for a marker that opens its line
   # (⏺ or ** bold allowed; no backtick, no list marker - or *) and a note without backticks, so a line explaining the rule is not taken.
   # Same for a note in parentheses ("COOK_RESULT: stopped (luồng đang chạy: S15-13)", the leader's habit, S15 11/12/2026: read as
-  # an abnormal end, it opened a fresh leader session instead of parking).
+  # an abnormal end, it opened a fresh leader session instead of parking). A `stopped` note in parentheses may also carry backticks
+  # ("COOK_RESULT: stopped (đang chạy: S21-01 — lane `cook2-S21-01`)", S21 17/12/2026: read as an abnormal end, the runner waited
+  # 5 minutes and opened a fresh leader session that lost the whole sprint context): a wrongly taken `stopped` only parks the
+  # leader, while `done` keeps rejecting backticks so a line that merely explains the rule cannot end a sprint.
   grep -v '^[[:space:]]*$' "$1" | tail -n 15 \
     | sed -nE -e 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' \
         -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' \
-        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? \([^`()]*\)[.[:space:]]*$/\3/p' | tail -1
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? \([^`()]*\)[.[:space:]]*$/\3/p' \
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: stopped(\*\*|__)? \([^()]*\)[.[:space:]]*$/stopped/p' | tail -1
 }
 
 oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
