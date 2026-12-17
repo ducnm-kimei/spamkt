@@ -23,7 +23,7 @@ import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { LOGO_CONTENT_TYPES, PORTAL_ASSET_MAX_BYTES, type PortalAssetKind } from '@spamkt/shared';
+import { LOGO_CONTENT_TYPES, PORTAL_IMAGE_MAX_BYTES, type PortalImageKind } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { API_CONFIG, type ApiConfig, type ApiStorageConfig } from '../config/config.module.js';
 import { AppException } from '../errors/problem.filter.js';
@@ -128,7 +128,7 @@ export class BrandingStorage {
       throw new BrandingKeyError();
   }
 
-  async createPortalUpload(tenantId: string, kind: PortalAssetKind, contentType: LogoContentType) {
+  async createPortalUpload(tenantId: string, kind: PortalImageKind, contentType: LogoContentType) {
     const key = `${portalPrefix(tenantId)}uploads/${uuidv7()}`;
     const config = this.require();
     if (!LOGO_CONTENT_TYPES.includes(contentType)) throw new BrandingContentTypeError();
@@ -139,7 +139,7 @@ export class BrandingStorage {
         Key: key,
         Expires: UPLOAD_EXPIRY_SECONDS,
         Fields: { 'Content-Type': contentType },
-        Conditions: [['content-length-range', 1, PORTAL_ASSET_MAX_BYTES[kind]]],
+        Conditions: [['content-length-range', 1, PORTAL_IMAGE_MAX_BYTES[kind]]],
       });
       return {
         ...post,

@@ -2,6 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   SERVICE_PACKAGE_ERROR_CODES,
+  SERVICE_PACKAGE_IMAGE_MAX_BYTES,
+  SERVICE_PACKAGE_IMAGE_MIN_HEIGHT,
+  SERVICE_PACKAGE_IMAGE_MIN_WIDTH,
+  SERVICE_PACKAGE_STATUSES,
+  servicePackageImageAssociateSchema,
+  servicePackageImageRemoveSchema,
+  servicePackageImageUploadRequestSchema,
   SERVICE_PACKAGE_IMPORT_HEADERS,
   SERVICE_PACKAGE_IMPORT_ROW_ERRORS,
   servicePackageCreateSchema,
@@ -211,5 +218,40 @@ describe('import contracts', () => {
       servicePackageImportStatusSchema.safeParse({ ...status, status: 'running', created: -1 })
         .success,
     ).toBe(false);
+  });
+});
+
+describe('service package image contracts (S13-08b)', () => {
+  it('pins the status list and the image limits', () => {
+    expect([...SERVICE_PACKAGE_STATUSES]).toEqual(['active', 'archived']);
+    expect(SERVICE_PACKAGE_IMAGE_MAX_BYTES).toBe(3 * 1024 * 1024);
+    expect([SERVICE_PACKAGE_IMAGE_MIN_WIDTH, SERVICE_PACKAGE_IMAGE_MIN_HEIGHT]).toEqual([600, 400]);
+  });
+
+  it('accepts only the three image types, and no extra key', () => {
+    for (const contentType of ['image/png', 'image/jpeg', 'image/webp'])
+      expect(servicePackageImageUploadRequestSchema.safeParse({ contentType }).success).toBe(true);
+    for (const body of [
+      { contentType: 'image/gif' },
+      { contentType: 'image/png', kind: 'logo' },
+      {},
+    ])
+      expect(servicePackageImageUploadRequestSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('checks the associate and remove bodies', () => {
+    const ok = { uploadKey: 'tenants/x/portal/uploads/y', version: 1 };
+    expect(servicePackageImageAssociateSchema.safeParse(ok).success).toBe(true);
+    for (const body of [
+      { ...ok, version: 0 },
+      { ...ok, version: 1.5 },
+      { ...ok, uploadKey: 'k'.repeat(201) },
+      { ...ok, extra: 1 },
+      { version: 1 },
+    ])
+      expect(servicePackageImageAssociateSchema.safeParse(body).success).toBe(false);
+    expect(servicePackageImageRemoveSchema.safeParse({ version: 2 }).success).toBe(true);
+    for (const body of [{}, { version: 0 }, { version: 1, uploadKey: 'x' }])
+      expect(servicePackageImageRemoveSchema.safeParse(body).success).toBe(false);
   });
 });
