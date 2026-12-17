@@ -9,6 +9,7 @@ import { PortalPublicLimiter } from './public/portal-public-limiter.js';
 import { PortalPublicService } from './public/portal-public.service.js';
 import { PortalPublicController } from './public/portal-public.controller.js';
 import { BrandingStorage } from '../../platform/storage/branding-storage.js';
+import { ClinicalStorage } from '../../platform/storage/clinical-storage.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { BookingModule } from '../booking/booking.module.js';
@@ -53,6 +54,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PortalSettingsService,
     PortalAssetsService,
     BrandingStorage,
+    ClinicalStorage,
     PortalPublicService,
     PasswordService,
     CustomerAuthService,

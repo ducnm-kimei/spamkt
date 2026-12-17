@@ -37,9 +37,9 @@ export interface PortalUser {
 export const json = <T = Record<string, unknown>>(reply: Reply) => JSON.parse(reply.text) as T;
 export const keyOf = () => `key-${uuid()}`;
 
-export async function bookingWorld() {
+export async function bookingWorld(opts: { logs?: string[] } = {}) {
   const f = await portalWorld();
-  const { server, port } = await startPortalApp(f);
+  const { server, port } = await startPortalApp(f, opts);
   const crypto = f.app.get(CryptoService, { strict: false });
   const holds = new HoldService();
   const tenantOf = (host: PortalHost) => ({ a: f.ta, b: f.tb, c: f.tc })[host];
