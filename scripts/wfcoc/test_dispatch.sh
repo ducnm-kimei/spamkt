@@ -183,6 +183,16 @@ t_rec_logic_failure_with_limit_prose_is_not_quota() {   # test failure whose log
   FAKE_C=logic_fail disp brainstorm --complexity low --prompt x --log "$T/rlog2" --receipts "$T/rr2" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ "$(n_claude)" = 1 ] && no_oc && [ "$(rcls "$T/rr2")" = execution ]
 }
+t_receipts_default_beside_a_cook2_log() {   # a leader gives --log .cook2/<target>/..., no COOK2_SPRINT and no --receipts
+  rm -f "$MARK"; rm -rf "$T/proj"; mkdir -p "$T/proj/.cook2/S22-01"
+  FAKE_C=prose_ok disp brainstorm --complexity low --prompt x --log "$T/proj/.cook2/S22-01/wfcoc-brainstorm.log" >/dev/null 2>&1; local rc=$?
+  [ $rc -eq 0 ] && [ "$(rcls "$T/proj/.cook2/S22-01/usage-receipts")" = success ]
+}
+t_receipts_not_invented_for_a_plain_log() {   # a log outside any .cook2/<target>/ directory keeps accounting off
+  rm -f "$MARK"; rm -rf "$T/plain"; mkdir -p "$T/plain"
+  FAKE_C=prose_ok disp brainstorm --complexity low --prompt x --log "$T/plain/wfcoc.log" >/dev/null 2>&1; local rc=$?
+  [ $rc -eq 0 ] && [ ! -e "$T/plain/usage-receipts" ]
+}
 t_rec_structured_quota_json_still_falls_back() {   # GUARD: claude's own result line is trusted structured evidence
   rm -f "$MARK"; rm -rf "$T/rr3"
   FAKE_C=quota_json disp brainstorm --complexity low --prompt x --log "$T/rlog3" --receipts "$T/rr3" >/dev/null 2>&1; local rc=$?
@@ -404,5 +414,7 @@ check t_openai_oauth_fallback_runs_without_unrelated_api_key
 check t_jev_key_file_reaches_resolve_not_the_model
 check t_jev_key_file_override_is_passed_and_hidden_from_the_model
 check t_ambient_policy_file_ignored
+check t_receipts_default_beside_a_cook2_log
+check t_receipts_not_invented_for_a_plain_log
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }

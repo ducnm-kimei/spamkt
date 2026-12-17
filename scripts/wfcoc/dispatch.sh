@@ -126,6 +126,11 @@ LOGF="$(cd "$(dirname "$LOGF")" && pwd)/$(basename "$LOGF")"
 if [ -z "$RECEIPTS" ] && [ -z "$DRY" ] && [ -n "${COOK2_SPRINT:-}" ] && [ -d ".cook2/$COOK2_SPRINT" ]; then
   RECEIPTS="$PWD/.cook2/$COOK2_SPRINT/usage-receipts"
 fi
+# A leader passes --log .cook2/<target>/wfcoc-<role>.log without COOK2_SPRINT (S22-01, 17/12/2026: three real runs, no receipt):
+# the log already says which target directory this run belongs to.
+if [ -z "$RECEIPTS" ] && [ -z "$DRY" ]; then
+  case "$LOGF" in */.cook2/*/*) RECEIPTS="$(dirname "$LOGF")/usage-receipts" ;; esac
+fi
 cleanup() {
   [ -z "${USAGE_LOG:-}" ] || rm -f "$USAGE_LOG"
   [ -z "${FAIL_LOG:-}" ] || rm -f "$FAIL_LOG"
