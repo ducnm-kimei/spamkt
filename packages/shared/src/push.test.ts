@@ -6,6 +6,7 @@ import {
   APPOINTMENT_PUSH_KINDS,
   CAMPAIGN_PUSH_KINDS,
   CUSTOMER_PUSH_KINDS,
+  customerPushStatusSchema,
   PUSH_ERROR_CODES,
   NOTIFICATION_SETTINGS_DEFAULTS,
   notificationSettingsSchema,
@@ -266,5 +267,34 @@ describe('customer push kinds (S12-03a)', () => {
       ...CAMPAIGN_PUSH_KINDS,
     ]);
     expect(CUSTOMER_PUSH_KINDS.filter((kind) => others.has(kind))).toEqual([]);
+  });
+});
+
+describe('customer push status contract (S12-03b)', () => {
+  const key = randomBytes(65).toString('base64url');
+  it('accepts a 87-character VAPID key or null with the subscribed flag', () => {
+    expect(key).toHaveLength(87);
+    expect(customerPushStatusSchema.parse({ vapidPublicKey: key, subscribed: true })).toEqual({
+      vapidPublicKey: key,
+      subscribed: true,
+    });
+    expect(
+      customerPushStatusSchema.safeParse({ vapidPublicKey: null, subscribed: false }).success,
+    ).toBe(true);
+  });
+  it('refuses an extra key, a wrong key length and a missing field', () => {
+    for (const bad of [
+      { vapidPublicKey: key, subscribed: true, endpoint: 'https://push.example/x' },
+      { vapidPublicKey: key.slice(1), subscribed: true },
+      { vapidPublicKey: `${key}A`, subscribed: true },
+      { vapidPublicKey: key },
+      { subscribed: true },
+      { vapidPublicKey: key, subscribed: 'yes' },
+    ]) {
+      expect(
+        customerPushStatusSchema.safeParse(bad).success,
+        JSON.stringify(Object.keys(bad)),
+      ).toBe(false);
+    }
   });
 });

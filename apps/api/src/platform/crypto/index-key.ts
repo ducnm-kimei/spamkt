@@ -14,7 +14,7 @@ import { keyCheckValue } from './key-provider.js';
 import type { TenantIndexKeyRecord, WrappedIndexKeyMaterial } from './tenant-key.repository.js';
 
 /** Domain of a blind index; each purpose derives its own key, so indexes never compare across. */
-export type BlindIndexPurpose = 'phone' | 'push_endpoint'; // S3-14a, ERD decision 25.
+export type BlindIndexPurpose = 'phone' | 'push_endpoint' | 'customer_push_endpoint'; // S3-14a, S12-03b, ERD decision 25.
 /** Envelope key_version of a wrapped index root: one root per tenant, never rotated. */
 const INDEX_KEY_VERSION = 1;
 /**

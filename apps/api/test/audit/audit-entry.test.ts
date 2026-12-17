@@ -141,6 +141,7 @@ describe('audit action catalogue', () => {
       'portal.password_reset',
       'portal.proof_consumed',
       'portal.proof_invalidated',
+      'portal.push_subscription_changed', // S12-03b
       'portal.register_conflict', // S11-05a
       'portal.registered',
       'portal.sessions_revoked',
@@ -236,6 +237,28 @@ describe('sanitizeAuditEntry', () => {
         rejection({ action, actor, objectId: uuidv7(), after: { phone: SENTINELS.phone } });
       },
     );
+    it('records portal.push_subscription_changed by the customer with the closed action only (S12-03b)', () => {
+      const entry = {
+        action: 'portal.push_subscription_changed',
+        actor: customer(),
+        objectId: uuidv7(),
+        after: { action: 'registered' },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'customer_push_subscription',
+        after: { action: 'registered' },
+      });
+      expect(sanitizeAuditEntry({ ...entry, after: { action: 'removed' } }).after).toEqual({
+        action: 'removed',
+      });
+      rejection({ ...entry, actor: user() });
+      rejection({ ...entry, actor: { kind: 'anonymous' } });
+      rejection({ ...entry, actor: { kind: 'system' } });
+      rejection({ ...entry, after: { action: 'evicted' } });
+      rejection({ ...entry, after: { action: 'registered', endpoint: 'https://push.example/x' } });
+      rejection({ ...entry, after: undefined });
+      rejection({ ...entry, objectId: undefined });
+    });
     it('records a locked login failure by an anonymous caller and nothing else', () => {
       const entry = {
         action: 'portal.login_failed',
@@ -1092,42 +1115,44 @@ describe('sanitizeAuditEntry', () => {
                 ? { after: { purpose: 'register', source: 'remote' } }
                 : action === 'portal.register_conflict'
                   ? { after: { reason: 'uid_other', source: 'remote' } }
-                  : action === 'portal.registered'
-                    ? {
-                        after: {
-                          via: 'created',
-                          source: 'remote',
-                          phoneAdded: true,
-                          uidAdded: true,
-                          globalIdAdded: false,
-                        },
-                      }
-                    : action === 'portal.sessions_revoked'
-                      ? { after: { reason: 'password_reset', count: 1 } }
-                      : action === 'portal.code_issued'
-                        ? {
-                            after: {
-                              purpose: 'register',
-                              source: 'counter',
-                              customerId: uuidv7(),
-                            },
-                          }
-                        : action.startsWith('user_role.')
-                          ? { after: { branchId: null } } // the location key is required
-                          : action === 'customer.identity_changed'
-                            ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
-                            : action === 'inventory.auto_deducted'
-                              ? {
-                                  after: {
-                                    appointmentId: uuidv7(),
-                                    documentId: null,
-                                    reasonCode: null,
-                                    lineCount: 0,
-                                    deductedCount: 0,
-                                    pendingCount: 0,
-                                  },
-                                }
-                              : {};
+                  : action === 'portal.push_subscription_changed'
+                    ? { after: { action: 'registered' } }
+                    : action === 'portal.registered'
+                      ? {
+                          after: {
+                            via: 'created',
+                            source: 'remote',
+                            phoneAdded: true,
+                            uidAdded: true,
+                            globalIdAdded: false,
+                          },
+                        }
+                      : action === 'portal.sessions_revoked'
+                        ? { after: { reason: 'password_reset', count: 1 } }
+                        : action === 'portal.code_issued'
+                          ? {
+                              after: {
+                                purpose: 'register',
+                                source: 'counter',
+                                customerId: uuidv7(),
+                              },
+                            }
+                          : action.startsWith('user_role.')
+                            ? { after: { branchId: null } } // the location key is required
+                            : action === 'customer.identity_changed'
+                              ? { after: { action: 'added', kind: 'phone', identityId: uuidv7() } }
+                              : action === 'inventory.auto_deducted'
+                                ? {
+                                    after: {
+                                      appointmentId: uuidv7(),
+                                      documentId: null,
+                                      reasonCode: null,
+                                      lineCount: 0,
+                                      deductedCount: 0,
+                                      pendingCount: 0,
+                                    },
+                                  }
+                                : {};
       rejection({ action, actor, ...extra });
       expect(sanitizeAuditEntry({ action, actor, objectId: uuidv7(), ...extra }).action).toBe(
         action,

@@ -598,7 +598,15 @@ describe('AuditWriter.record (S0-07b)', () => {
                         }
                       : action === 'portal.sessions_revoked'
                         ? { actor, after: { reason: 'staff' as const, count: 1 } }
-                        : { actor: { kind: 'customer' as const, id: realV7() }, after: undefined };
+                        : action === 'portal.push_subscription_changed'
+                          ? {
+                              actor: { kind: 'customer' as const, id: realV7() },
+                              after: { action: 'registered' as const },
+                            }
+                          : {
+                              actor: { kind: 'customer' as const, id: realV7() },
+                              after: undefined,
+                            };
             const { id } = await writer.record(tx, {
               action,
               objectId: realV7(),

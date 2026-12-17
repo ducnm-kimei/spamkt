@@ -13,6 +13,13 @@ import { AuditWriter } from '../../audit/audit-writer.js';
 const audit = new AuditWriter();
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
 
+/** A live session: aliases `s` customer_sessions, `cu` customers, `t` tenants (S12-03b: shared with the push API). */
+export const LIVE_SESSION_SQL = sql`s.revoked_at IS NULL
+       AND s.expires_at > now()
+       AND t.status = 'active'
+       AND (t.session_cutoff_at IS NULL OR s.created_at > t.session_cutoff_at)
+       AND cu.merged_into_id IS NULL`;
+
 export type PortalSessionRevokeReason =
   'logout' | 'staff' | 'password_reset' | 'merged' | 'tenant_cutoff';
 
@@ -50,11 +57,7 @@ async function resolveWhere(tx: Tx, match: SQL): Promise<ResolvedPortalSession |
       JOIN tenants AS t ON t.id = s.tenant_id
      WHERE s.tenant_id = ${TENANT}
        AND ${match}
-       AND s.revoked_at IS NULL
-       AND s.expires_at > now()
-       AND t.status = 'active'
-       AND (t.session_cutoff_at IS NULL OR s.created_at > t.session_cutoff_at)
-       AND cu.merged_into_id IS NULL`);
+       AND ${LIVE_SESSION_SQL}`);
   const row = rows[0];
   return row === undefined
     ? undefined
@@ -94,6 +97,10 @@ export async function revokeSession(
     UPDATE customer_sessions
        SET revoked_at = now(), revoke_reason = ${reason}, updated_at = now()
      WHERE tenant_id = ${TENANT} AND id = ${sessionId}::uuid AND revoked_at IS NULL`);
+  // S12-03b: a push device dies with its session (the revoking flow audits; no row of its own).
+  await tx.execute(sql`
+    DELETE FROM customer_push_subscriptions
+     WHERE tenant_id = ${TENANT} AND customer_session_id = ${sessionId}::uuid`);
   return result.rowCount === 1;
 }
 
@@ -144,6 +151,16 @@ export async function revokeSessions(
          sql`, `,
        )})
      RETURNING id, customer_account_id`);
+  if (revoked.rows.length > 0) {
+    // S12-03b: the push devices of exactly the sessions this call revoked (portal.sessions_revoked covers them).
+    await tx.execute(sql`
+      DELETE FROM customer_push_subscriptions
+       WHERE tenant_id = ${TENANT}
+         AND customer_session_id IN (${sql.join(
+           revoked.rows.map((r) => sql`${r.id}::uuid`),
+           sql`, `,
+         )})`);
+  }
   const perAccount = new Map<string, number>();
   for (const row of revoked.rows) {
     perAccount.set(row.customer_account_id, (perAccount.get(row.customer_account_id) ?? 0) + 1);
