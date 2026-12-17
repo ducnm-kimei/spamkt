@@ -553,7 +553,7 @@ describe('demo sidebar', () => {
     expect(screen.getByRole('complementary')).toBeTruthy();
     expect(
       within(screen.getByRole('complementary'))
-        .getByRole('link', { name: 'spamkt, về trang đầu' })
+        .getByRole('link', { name: 'Về trang đầu' })
         .getAttribute('href'),
     ).toBe('/');
     expect(screen.getByRole('contentinfo').textContent).toBe('Được chăm chút bởi spamkt');
