@@ -45,6 +45,7 @@ const services = [
 interface Options {
   permissions?: string[];
   orders?: unknown[];
+  payments?: unknown[];
   post?: () => Response | Promise<Response>;
   catalog?: () => Response;
 }
@@ -58,7 +59,8 @@ function setup(options: Options = {}) {
       return json({ orderedVnd: 0, collectedVnd: 0, debtVnd: 700_000, creditVnd: 0 });
     if (c.path === `/customers/${ID}/orders`)
       return json({ items: options.orders ?? [order()], nextCursor: null });
-    if (c.path === `/customers/${ID}/payments`) return json({ items: [], nextCursor: null });
+    if (c.path === `/customers/${ID}/payments`)
+      return json({ items: options.payments ?? [], nextCursor: null });
     return undefined;
   });
   renderScreen(<BillingTab customerId={ID} customerName="Chị Hà" />);
@@ -243,5 +245,137 @@ describe('permissions', () => {
     // findByRole throws if there is more than the debt card's button.
     await userEvent.click(await screen.findByRole('button', { name: 'Thu tiền' }));
     expect(dialog().queryByRole('option', { name: /^Đơn #/ })).toBeNull();
+  });
+});
+
+const LINKED = uid(40);
+const GENERAL = uid(41);
+const payment = (over: Record<string, unknown> = {}) => ({
+  id: LINKED,
+  orderId: ORDER,
+  branchId: BRANCH,
+  branchName: 'Cơ sở Q1',
+  kind: 'payment',
+  method: 'cash',
+  amountVnd: 200_000,
+  reversed: false,
+  reason: null,
+  actorName: null,
+  createdAt: '2026-12-27T17:00:00.000Z',
+  ...over,
+});
+const both = [payment(), payment({ id: GENERAL, orderId: null, amountVnd: 100_000 })];
+const buttons = (name: string) => screen.queryAllByRole('button', { name });
+
+/** `index` picks among same-named buttons; the order's "Đảo" comes before the general one. */
+async function openReason(name: 'Hủy đơn' | 'Đảo', index = 0) {
+  await screen.findByText('Đã thu 200.000đ');
+  await waitFor(() => expect(buttons(name).length).toBeGreaterThan(index));
+  await userEvent.click(buttons(name)[index]!);
+}
+
+const REASON_CASES = [
+  ['Hủy đơn', 0, `/customers/${ID}/orders/${ORDER}/cancel`, 'Xác nhận hủy', 'Đã hủy đơn'],
+  ['Đảo', 0, `/customers/${ID}/payments/${LINKED}/reverse`, 'Xác nhận đảo', 'Đã đảo khoản thu'],
+  ['Đảo', 1, `/customers/${ID}/payments/${GENERAL}/reverse`, 'Xác nhận đảo', 'Đã đảo khoản thu'],
+] as const;
+
+describe('cancel order and reverse payment', () => {
+  it.each(['', '   '])('reason %j sends nothing and keeps the dialog', async (reason) => {
+    const calls = setup({ payments: both });
+    await openReason('Hủy đơn');
+    fill('Lý do', reason);
+    await submit('Xác nhận hủy');
+    expect(dialog().getByRole('alert')).toBeTruthy();
+    expect(posts(calls)).toHaveLength(0);
+  });
+
+  it.each(REASON_CASES)(
+    '%s #%i: one POST with the trimmed reason, then a toast',
+    async (name, index, path, confirm, saved) => {
+      const calls = setup({ payments: both });
+      await openReason(name, index);
+      fill('Lý do', '  Nhập nhầm  ');
+      const button = dialog().getByRole('button', { name: confirm });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(posts(calls)).toHaveLength(1);
+      expect(posts(calls)[0]!.path).toBe(path);
+      expect(posts(calls)[0]!.body).toEqual({ reason: 'Nhập nhầm' });
+      expect(await screen.findByText(saved)).toBeTruthy();
+    },
+  );
+
+  it.each([
+    ['Hủy đơn', 'Xác nhận hủy', 409, 'ORDER_NOT_EDITABLE', /không còn sửa được/],
+    ['Đảo', 'Xác nhận đảo', 404, 'NOT_FOUND', /Không tìm thấy dữ liệu/],
+    ['Đảo', 'Xác nhận đảo', 422, 'PAYMENT_NOT_REVERSIBLE', /không đảo được/],
+    ['Đảo', 'Xác nhận đảo', 500, 'INTERNAL', /Chưa rõ đã lưu hay chưa/],
+  ] as const)(
+    '%s (%s) %i %s: message, dialog stays, billing refetched',
+    async (name, confirm, status, code, message) => {
+      const calls = setup({ payments: both, post: () => problem(status, code) });
+      await openReason(name);
+      const reads = () => calls.filter((c) => c.path === `/customers/${ID}/billing`).length;
+      const before = reads();
+      fill('Lý do', 'Nhập nhầm');
+      await submit(confirm);
+      expect(await dialog().findByText(message)).toBeTruthy();
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    },
+  );
+
+  it.each(REASON_CASES)(
+    '%s #%i: cannot be closed or sent twice while in flight',
+    async (name, index, _path, confirm) => {
+      let resolve!: (response: Response) => void;
+      const calls = setup({
+        payments: both,
+        post: () => new Promise<Response>((r) => (resolve = r)),
+      });
+      await openReason(name, index);
+      fill('Lý do', 'Nhập nhầm');
+      await submit(confirm);
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      await submit('Hủy');
+      await submit('Đóng');
+      const element = screen.getByRole('dialog') as HTMLDialogElement;
+      expect(fireEvent(element, new Event('cancel', { cancelable: true }))).toBe(false);
+      act(() => element.close());
+      expect(element.open).toBe(true);
+      await submit(confirm);
+      expect(posts(calls)).toHaveLength(1);
+      await act(async () => resolve(json({}, 201)));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    },
+  );
+
+  it.each([
+    [[], { 'Tạo đơn': 0, 'Thu tiền': 0, 'Hủy đơn': 0, Đảo: 0 }],
+    [['customer.payment'], { 'Tạo đơn': 0, 'Thu tiền': 2, 'Hủy đơn': 0, Đảo: 2 }],
+    [['customer.order'], { 'Tạo đơn': 1, 'Thu tiền': 0, 'Hủy đơn': 1, Đảo: 0 }],
+  ])('view plus %j shows %j', async (extra, expected) => {
+    setup({ permissions: ['customer.view', ...extra], payments: both });
+    await screen.findByText('Đã thu 200.000đ');
+    await waitFor(() => {
+      for (const [name, count] of Object.entries(expected))
+        expect(buttons(name)).toHaveLength(count);
+    });
+  });
+
+  it('no cancel on a cancelled order, no reverse on reversed or reversal rows', async () => {
+    setup({
+      orders: [order({ status: 'cancelled' })],
+      payments: [
+        payment({ reversed: true }),
+        payment({ id: uid(42), kind: 'reversal', reason: 'Nhầm' }),
+      ],
+    });
+    await screen.findByText('Đã thu 0đ');
+    // Only the debt card's "Thu tiền" is left; it also shows the permissions have loaded.
+    await waitFor(() => expect(buttons('Thu tiền')).toHaveLength(1));
+    expect(buttons('Hủy đơn')).toHaveLength(0);
+    expect(buttons('Đảo')).toHaveLength(0);
   });
 });

@@ -6,18 +6,27 @@ import { useTranslations } from 'use-intl';
 import { CreateOrderDialog } from '@/components/billing/create-order-dialog';
 import { OrderCard, PaymentList } from '@/components/billing/order-card';
 import { PaymentDialog } from '@/components/billing/payment-dialog';
+import { CancelOrderDialog, ReversePaymentDialog } from '@/components/billing/reason-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { can, useMe } from '@/lib/auth/use-me';
-import { splitPayments, unpaidOrderCount } from '@/lib/billing/model';
+import {
+  splitPayments,
+  unpaidOrderCount,
+  type CustomerOrder,
+  type CustomerPayment,
+} from '@/lib/billing/model';
 import { useCustomerBilling, useCustomerOrders, useCustomerPayments } from '@/lib/billing/queries';
 import { formatVnd } from '@/lib/booking/services';
 
 type OpenDialog =
-  { kind: 'order' } | { kind: 'payment'; orderId: string | null; suggestedVnd: number };
+  | { kind: 'order' }
+  | { kind: 'payment'; orderId: string | null; suggestedVnd: number }
+  | { kind: 'cancel'; order: CustomerOrder }
+  | { kind: 'reverse'; payment: CustomerPayment };
 
 export function BillingTab({
   customerId,
@@ -70,10 +79,13 @@ export function BillingTab({
   const canPay = me.data !== undefined && can(me.data, 'customer.payment');
   const pay = (orderId: string | null, suggestedVnd: number) =>
     setDialog({ kind: 'payment', orderId, suggestedVnd });
-  const createButton =
-    me.data && can(me.data, 'customer.order') ? (
-      <Button onClick={() => setDialog({ kind: 'order' })}>{t('form.order.title')}</Button>
-    ) : null;
+  const canOrder = me.data !== undefined && can(me.data, 'customer.order');
+  const reverse = canPay
+    ? (payment: CustomerPayment) => setDialog({ kind: 'reverse', payment })
+    : undefined;
+  const createButton = canOrder ? (
+    <Button onClick={() => setDialog({ kind: 'order' })}>{t('form.order.title')}</Button>
+  ) : null;
   const empty = payments.complete && list.length === 0 && !orders.hasNextPage;
 
   return (
@@ -103,6 +115,8 @@ export function BillingTab({
           linked={byOrder.get(order.id) ?? []}
           complete={payments.complete}
           onPay={canPay ? (suggestedVnd) => pay(order.id, suggestedVnd) : undefined}
+          onCancel={canOrder ? () => setDialog({ kind: 'cancel', order }) : undefined}
+          onReverse={reverse}
         />
       ))}
       {orders.hasNextPage ? (
@@ -122,7 +136,7 @@ export function BillingTab({
             <CardTitle className="text-base">{t('payments.general')}</CardTitle>
           </CardHeader>
           <CardContent>
-            <PaymentList payments={general} />
+            <PaymentList payments={general} onReverse={reverse} />
           </CardContent>
         </Card>
       ) : null}
@@ -142,6 +156,20 @@ export function BillingTab({
           orders={list}
           orderId={dialog.orderId}
           suggestedVnd={dialog.suggestedVnd}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === 'cancel' ? (
+        <CancelOrderDialog
+          customerId={customerId}
+          orderId={dialog.order.id}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === 'reverse' ? (
+        <ReversePaymentDialog
+          customerId={customerId}
+          paymentId={dialog.payment.id}
           onClose={() => setDialog(null)}
         />
       ) : null}
