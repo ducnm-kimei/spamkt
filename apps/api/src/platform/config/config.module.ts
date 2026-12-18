@@ -192,8 +192,21 @@ function parsePortalLimits(raw: string | undefined): PortalPublicRateLimits {
   }
 }
 
+function parseBrandLimits(raw: string | undefined): PortalPublicRateLimits {
+  try {
+    return Object.freeze(
+      portalLimits.parse(
+        raw === undefined ? { ip: { max: 300, windowSeconds: 60 } } : JSON.parse(raw),
+      ),
+    );
+  } catch {
+    throw new ConfigError([], ['BRAND_PUBLIC_RATE_LIMITS']);
+  }
+}
+
 export interface ApiConfig {
   readonly portalPublicRateLimits?: PortalPublicRateLimits;
+  readonly brandPublicRateLimits?: PortalPublicRateLimits;
   readonly bookingPublicRateLimits?: BookingPublicRateLimits;
   readonly channel: ApiChannelConfig;
   readonly nodeEnv: NodeEnv;
@@ -544,6 +557,7 @@ function parseApiConfig(env: Env): ApiConfig {
   return Object.freeze({
     bookingPublicRateLimits: parseBookingLimits(effective.BOOKING_PUBLIC_RATE_LIMITS),
     portalPublicRateLimits: parsePortalLimits(effective.PORTAL_PUBLIC_RATE_LIMITS),
+    brandPublicRateLimits: parseBrandLimits(effective.BRAND_PUBLIC_RATE_LIMITS),
     nodeEnv,
     channel,
     pushDelivery,
