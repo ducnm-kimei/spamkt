@@ -65,7 +65,10 @@ describe('package catalogue panel states', () => {
   it('shows forbidden on a 403 list and retries', async () => {
     const calls = setup({ loadError: () => problem(403, 'FORBIDDEN') });
     await screen.findByText('Bạn không có quyền quản lý gói dịch vụ.');
-    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    const card = screen
+      .getByRole('heading', { level: 3, name: /^Gói dịch vụ \(/ })
+      .closest<HTMLElement>('[data-slot="card"]')!;
+    fireEvent.click(within(card).getByRole('button', { name: 'Thử lại' }));
     await waitFor(() => expect(pkgGets(calls)).toHaveLength(2));
   });
 
@@ -90,7 +93,7 @@ describe('package catalogue panel states', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Lưu trữ gói?' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu trữ' }));
     await screen.findByText('Gói vừa được người khác sửa. Hãy tải lại.');
-    fireEvent.click(screen.getByRole('button', { name: 'Tải lại trang' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tải lại' }));
     await waitFor(() => expect(pkgGets(calls)).toHaveLength(2));
     expect(pkgPatches(calls)).toHaveLength(1);
   });

@@ -37,6 +37,7 @@ const save = (dialog: HTMLElement) =>
 
 describe('package form rows', () => {
   it('starts with one default row and labelled fields', async () => {
+    setup();
     const dialog = await openNew();
     for (const label of ['Tên gói', 'Mô tả gói', 'Dịch vụ 1', 'Số buổi 1'])
       expect(within(dialog).getByLabelText(label)).toBeTruthy();
@@ -49,6 +50,7 @@ describe('package form rows', () => {
   });
 
   it('caps at 5 rows and hides chosen services from other rows', async () => {
+    setup();
     const dialog = await openNew();
     type('Dịch vụ 1', uid(40));
     for (let i = 0; i < 4; i++)
@@ -202,7 +204,7 @@ describe('package form edit', () => {
     type('Tên gói', 'Đổi 1');
     save(dialog);
     await screen.findByText('Gói vừa được người khác sửa. Hãy tải lại.');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Tải lại trang' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Tải lại' }));
     await waitFor(() => expect(pkgGets(calls).length).toBeGreaterThan(1));
     await waitFor(() =>
       expect(screen.queryByText('Gói vừa được người khác sửa. Hãy tải lại.')).toBeNull(),
@@ -227,7 +229,7 @@ describe('package form edit', () => {
     type('Tên gói', 'X');
     save(dialog);
     await screen.findByText('Gói vừa được người khác sửa. Hãy tải lại.');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Tải lại trang' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Tải lại' }));
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'Sửa gói dịch vụ' })).toBeNull(),
     );
