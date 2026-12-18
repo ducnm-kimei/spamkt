@@ -342,8 +342,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots).
-    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots).
+    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
@@ -709,6 +709,36 @@ describe('ui-shots planner', () => {
       routes.find((route) => route.id === 'inbox-panel')?.steps,
     );
     expect(planShots(parseArgs(['--routes', 'inbox-appointments'], credentials))).toHaveLength(8);
+    const panel = { side: 'both', role: 'button', name: '^Thông tin khách', maxWidth: 1100 };
+    const open = { side: 'product', role: 'button', name: '^Gửi mã app khách' };
+    const send = { side: 'product', role: 'button', name: '^Gửi mã$' };
+    const view = { side: 'product', role: 'button', name: '^Xem mã$' };
+    const portalRoutes = [
+      ['inbox-portal-code', 'inbox', [panel, open]],
+      ['inbox-portal-code-sent', 'inbox', [panel, open, send]],
+      ['inbox-portal-code-reveal', 'inbox', [panel, open, send, view]],
+    ] as const;
+    for (const [id, fixture, steps] of portalRoutes) {
+      expect(routes.find((route) => route.id === id)).toMatchObject({
+        productPath: `/hop-chat/${fixtureId}`,
+        demoHash: null,
+        auth: 'tenant',
+        fixture,
+        steps,
+        note: 'không có trong demo; dữ liệu giả',
+      });
+      expect(planShots(parseArgs(['--routes', id], credentials))).toHaveLength(4);
+    }
+    const codeSteps = routes.find((route) => route.id === 'ho-so-app-khach-ma')?.steps ?? [];
+    expect(routes.find((route) => route.id === 'ho-so-app-khach-xem-ma')).toMatchObject({
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'customers',
+      steps: [...codeSteps, view],
+    });
+    expect(planShots(parseArgs(['--routes', 'ho-so-app-khach-xem-ma'], credentials))).toHaveLength(
+      4,
+    );
     expect(routes.find((route) => route.id === 'cai-dat-dat-lich')).toMatchObject({
       productPath: '/cai-dat/dat-lich',
       demoHash: null,
@@ -729,6 +759,10 @@ describe('ui-shots planner', () => {
           'inbox-thread',
           'inbox-panel',
           'inbox-appointments',
+          'inbox-portal-code',
+          'inbox-portal-code-sent',
+          'inbox-portal-code-reveal',
+          'ho-so-app-khach-xem-ma',
           'cai-dat-dat-lich',
           'kho-san-pham',
           'kho-ton',
@@ -1031,6 +1065,13 @@ describe('ui-shots planner', () => {
     ['ho-so-app-khach', '/khach-hang/0199f000-0000-7000-8000-00000000e101', null, null, 'product'],
     [
       'ho-so-app-khach-ma',
+      '/khach-hang/0199f000-0000-7000-8000-00000000e101',
+      null,
+      null,
+      'product',
+    ],
+    [
+      'ho-so-app-khach-xem-ma',
       '/khach-hang/0199f000-0000-7000-8000-00000000e101',
       null,
       null,

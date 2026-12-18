@@ -64,6 +64,7 @@ interface Options {
   portal?: (c: Call) => Response | undefined;
   code?: (c: Call, n: number) => Response | undefined;
   revoke?: (c: Call) => Response | undefined;
+  reveal?: (c: Call) => Response | undefined;
 }
 
 function setup(options: Options = {}) {
@@ -76,6 +77,7 @@ function setup(options: Options = {}) {
       codes += 1;
       return options.code ? options.code(c, codes) : json(codeOf(CODE_ID_1), 201);
     }
+    if (c.method === 'POST' && c.path.endsWith('/reveal')) return options.reveal?.(c);
     if (c.method === 'POST' && c.path === REVOKE_PATH)
       return options.revoke ? options.revoke(c) : json({ revoked: 2 });
     return undefined;
@@ -217,8 +219,12 @@ describe('counter code dialog', () => {
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
     expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
-    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByText('XXXXXX')));
-    expect(within(dialog).getByText('Một lần, hạn 15 phút; đóng là ẩn.')).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(dialog).getByText('XXXXXX').closest('p')),
+    );
+    expect(
+      within(dialog).getByText('Mã quầy hạn 15 phút. Mã chỉ hiện khi người có quyền bấm Xem mã.'),
+    ).toBeTruthy();
     expect(within(dialog).getByText('Mã này liên kết đúng hồ sơ đang mở.')).toBeTruthy();
     expect(within(dialog).getByText('Link app khách')).toBeTruthy();
     const link = within(dialog).getByRole('link', {
@@ -372,5 +378,97 @@ describe('counter code dialog', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
     expect(await within(dialog).findByText('App khách hàng hiện không dùng được.')).toBeTruthy();
     await waitFor(() => expect(portalReads(calls).length).toBeGreaterThan(1));
+  });
+});
+
+describe('portal code reveal in the dialog (S24-03b2)', () => {
+  const REVEAL_PATH = `/customers/${ID}/portal/code/${CODE_ID_1}/reveal`;
+  const REVEALED = '482913';
+  const viewerOwner = meWith({
+    'customer.portal_invite': SCOPE,
+    'customer.view': SCOPE,
+    'customer.portal_code_view': SCOPE,
+  });
+  const revealCalls = (calls: Call[]) => calls.filter((c) => c.path === REVEAL_PATH);
+  const reveal = () =>
+    json({ code: REVEALED, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  const issue = async (dialog: HTMLElement) => {
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
+    await within(dialog).findByText('XXXXXX');
+  };
+
+  it('offers Xem mã only with customer.portal_code_view and calls nothing before the click', async () => {
+    const calls = setup({ me: viewerOwner, reveal });
+    renderCard();
+    const dialog = await openCodeDialog();
+    await issue(dialog);
+    const open = await within(dialog).findByRole('button', { name: 'Xem mã' });
+    expect(revealCalls(calls)).toEqual([]);
+    expect(dialog.textContent).not.toMatch(/\d{6}/);
+    await userEvent.click(open);
+    expect(await within(dialog).findByText(REVEALED)).toBeTruthy();
+    expect(within(dialog).getByText('XXXXXX')).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Sao chép mã' })).toBeTruthy();
+    expect(revealCalls(calls)).toHaveLength(1);
+  });
+
+  it('shows no Xem mã and makes no reveal call without the permission', async () => {
+    const calls = setup({ reveal });
+    renderCard();
+    const dialog = await openCodeDialog();
+    await issue(dialog);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(within(dialog).queryByRole('button', { name: 'Xem mã' })).toBeNull();
+    expect(revealCalls(calls)).toEqual([]);
+  });
+
+  it('forgets the revealed code when the dialog closes and reopens', async () => {
+    setup({ me: viewerOwner, reveal });
+    renderCard();
+    let dialog = await openCodeDialog();
+    await issue(dialog);
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Xem mã' }));
+    await within(dialog).findByText(REVEALED);
+    act(() => (dialog as HTMLDialogElement).close());
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Mã xác minh tại quầy' })).toBeNull(),
+    );
+    dialog = await openCodeDialog();
+    expect(dialog.textContent).not.toContain(REVEALED);
+    expect(within(dialog).queryByText('XXXXXX')).toBeNull();
+  });
+
+  it.each([
+    [409, 'PORTAL_CODE_UNAVAILABLE', 'Mã đã hết hạn hoặc đã được thay.'],
+    [403, 'PERMISSION_DENIED', 'Bạn không có quyền xem mã hoặc mã không còn tồn tại.'],
+  ] as const)('shows a message and no code on reveal %s', async (status, code, sentence) => {
+    setup({ me: viewerOwner, reveal: () => problem(status, code) });
+    renderCard();
+    const dialog = await openCodeDialog();
+    await issue(dialog);
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Xem mã' }));
+    expect(await within(dialog).findByText(sentence)).toBeTruthy();
+    expect(dialog.textContent).not.toContain(REVEALED);
+  });
+
+  it('drops the revealed code and Xem mã with the result after 15 minutes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const base = new Date('2026-11-03T02:00:00.000Z').getTime();
+    vi.setSystemTime(base);
+    setup({
+      me: viewerOwner,
+      code: () =>
+        json({ ...codeOf(CODE_ID_1), expiresAt: new Date(base + 15 * 60_000).toISOString() }, 201),
+      reveal: () => json({ code: REVEALED, expiresAt: new Date(base + 15 * 60_000).toISOString() }),
+    });
+    renderCard();
+    const dialog = await openCodeDialog();
+    await issue(dialog);
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Xem mã' }));
+    await within(dialog).findByText(REVEALED);
+    vi.setSystemTime(base + 15 * 60_000 + 1000);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    await waitFor(() => expect(screen.queryByText(REVEALED)).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Xem mã' })).toBeNull();
   });
 });
