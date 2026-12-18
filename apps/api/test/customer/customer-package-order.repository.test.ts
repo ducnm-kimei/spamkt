@@ -18,7 +18,13 @@ import { createTestTenant } from '../support/tenant-fixture.js';
 afterAll(closeDatabase);
 
 const all = verifiedScope({ all: true, branchIds: [], assigned: false, own: false });
-const none = verifiedScope({ all: false, branchIds: [], assigned: false, own: false });
+// A valid but non-covering scope: a branch id that exists in no world (an empty scope is no grant).
+const none = verifiedScope({
+  all: false,
+  branchIds: ['01900000-0000-7000-8000-00000000000a'],
+  assigned: false,
+  own: false,
+});
 const pkgItem = (customerPackageId: string, unitPriceVnd = 300_000) => ({
   kind: 'package' as const,
   customerPackageId,

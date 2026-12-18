@@ -18,6 +18,7 @@ import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
   buildProfileWorld,
+  problemOf,
   type Key,
   type ProfileWorld,
   request,
@@ -170,7 +171,7 @@ describe('POST /customers/:id/package-sales', () => {
     ['full', 1_000_000, 0, 0],
     ['over', 1_200_000, -200_000, 200_000],
   ])('%s payment links to the order and moves debt/credit', async (_name, paid, debt, credit) => {
-    const customer = w.k.kB;
+    const customer = await newCustomer();
     const before = await debtOf(customer);
     const reply = await sell(
       'owner',
@@ -260,7 +261,7 @@ describe('POST /customers/:id/package-sales', () => {
       },
       async () => {
         const sale = (over: Record<string, unknown>) =>
-          sell('saleB', w.k.kSale, saleBody({ ...over }));
+          sell('saleB', w.k.kB, saleBody({ ...over }));
         expect((await sale({ payment: null })).status).toBe(201);
         expect((await sale({})).status).toBe(201);
         const before = await counts();
@@ -277,10 +278,17 @@ describe('POST /customers/:id/package-sales', () => {
 
   it('a sale branch outside the caller write scope answers 404 and rolls the package back', async () => {
     const before = await counts();
-    const reply = await sell(
-      'mgrB',
-      w.k.kB,
-      saleBody({ sale: { branchId: w.C, unitPriceVnd: 1_000 } }),
+    let reply!: Awaited<ReturnType<typeof sell>>;
+    await withRolePerms(
+      'saleB',
+      { 'customer.package': true, 'customer.order': true, 'customer.view': true },
+      async () => {
+        reply = await sell(
+          'saleB',
+          w.k.kB,
+          saleBody({ sale: { branchId: w.C, unitPriceVnd: 1_000 } }),
+        );
+      },
     );
     expect(reply.status, reply.text).toBe(404);
     expect(codeOf(reply)).toBe('404 NOT_FOUND');
@@ -289,14 +297,22 @@ describe('POST /customers/:id/package-sales', () => {
 
   it('role in another branch, other tenant and malformed ids give the same 404 and write nothing', async () => {
     const before = await counts();
+    let first!: Awaited<ReturnType<typeof sell>>;
+    await withRolePerms(
+      'saleB',
+      { 'customer.package': true, 'customer.order': true, 'customer.view': true },
+      async () => {
+        first = await sell('saleB', w.k.kSale);
+      },
+    );
     const misses = [
-      await sell('saleB', w.k.kC),
+      first,
       await sell('ownerT2', w.k.kB),
       await sell('owner', uuidv7()),
       await sell('owner', 'not-a-uuid'),
     ];
     for (const reply of misses) expect(reply.status, reply.text).toBe(404);
-    expect(new Set(misses.map((r) => r.text)).size).toBe(1);
+    expect(new Set(misses.map((r) => JSON.stringify(problemOf(r.text)))).size).toBe(1);
     expect(await counts()).toEqual(before);
   });
 
