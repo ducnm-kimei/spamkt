@@ -18,6 +18,7 @@ describe('leakPattern', () => {
     expect(re('123456').test('1234567')).toBe(false);
     expect(re('123456').test('x0123456')).toBe(false);
     expect(re('123456').test('00000000-0000-4000-8000-123456789012')).toBe(false);
+    expect(re('123456').test('a123456b')).toBe(false);
   });
   it('throws for anything but six digits', () => {
     expect(() => leakPattern('12345')).toThrow();
@@ -64,6 +65,7 @@ type Opts = {
   leaks?: number;
   fewCodes?: boolean;
   unmasked?: number;
+  anchored?: number;
   throwAtSettings?: boolean;
   deleteThrows?: boolean;
 };
@@ -84,7 +86,7 @@ function fake(o: Opts = {}) {
       line('uid-2', '333333') + line('uid-2', '444444'),
     );
   const calls: string[] = [];
-  const sender = { id: '' };
+  const sender = { id: handoff.accountA1, version: 1 };
   let uidX = '';
   const io: S24VerifyIo = {
     controlDir: dir,
@@ -100,7 +102,7 @@ function fake(o: Opts = {}) {
       expect(codes.length).toBe(5);
       return o.leaks ?? 0;
     },
-    maskedEchoes: async () => ({ anchored: 1, unmasked: o.unmasked ?? 0 }),
+    maskedEchoes: async () => ({ anchored: o.anchored ?? 5, unmasked: o.unmasked ?? 0 }),
     call: async (host, method, path, body, token) => {
       calls.push(`${method} ${host === handoff.host ? 'A' : 'B'} ${path}`);
       const b = (body ?? {}) as Record<string, string>;
@@ -108,11 +110,26 @@ function fake(o: Opts = {}) {
         return { status: 200, body: { accessToken: `t-${host}` }, cookies: [] };
       if (path === '/portal-settings' && method === 'GET') {
         if (o.throwAtSettings) throw new Error('boom');
-        return { status: 200, body: { settings }, cookies: [] };
+        return {
+          status: 200,
+          body: {
+            settings: { ...settings, version: sender.version, senderChannelAccountId: sender.id },
+          },
+          cookies: [],
+        };
       }
       if (path === '/portal-settings') {
+        if ((body as { version?: number }).version !== sender.version)
+          return { status: 409, body: null, cookies: [] };
         sender.id = b.senderChannelAccountId ?? '';
-        return { status: 200, body: { settings }, cookies: [] };
+        sender.version += 1;
+        return {
+          status: 200,
+          body: {
+            settings: { ...settings, version: sender.version, senderChannelAccountId: sender.id },
+          },
+          cookies: [],
+        };
       }
       if (path === '/portal/auth/start') {
         uidX = JSON.parse(
@@ -132,12 +149,12 @@ function fake(o: Opts = {}) {
       return { status: o.crossStatus ?? 404, body: null, cookies: [] };
     },
   };
-  return { io, calls, dir, d1, d2 };
+  return { io, calls, dir, d1, d2, sender };
 }
 
 describe('runS24Verify', () => {
   it('runs login, K5b, cross-tenant calls, leak scan, cleanup in order', async () => {
-    const { io, calls, dir, d1, d2 } = fake();
+    const { io, calls, dir, d1, d2, sender } = fake();
     await runS24Verify(handoff, io);
     const idx = (re: RegExp) => calls.findIndex((c) => re.test(c));
     expect(calls.slice(0, 2)).toEqual(['POST A /auth/login', 'POST B /auth/login']);
@@ -151,6 +168,8 @@ describe('runS24Verify', () => {
     expect(existsSync(join(d2, 'lookups.json'))).toBe(false);
     expect(existsSync(join(dir, 'allow', handoff.tenantId))).toBe(false);
     expect(existsSync(join(dir, 'allow', handoff.other.tenantId))).toBe(false);
+    expect(sender.id).toBe(handoff.accountA1);
+    expect(sender.version).toBe(3);
   });
 
   it('throws when a tenant B call is not 404, or K5b misbehaves', async () => {
@@ -165,6 +184,7 @@ describe('runS24Verify', () => {
     expect((err as Error).message).not.toMatch(/\d{6}/);
     await expect(runS24Verify(handoff, fake({ fewCodes: true, leaks: 0 }).io)).rejects.toThrow();
     await expect(runS24Verify(handoff, fake({ unmasked: 1 }).io)).rejects.toThrow('unmasked');
+    await expect(runS24Verify(handoff, fake({ anchored: 4 }).io)).rejects.toThrow('timeout');
   });
 
   it('cleans up after a failure and a failing DELETE does not block the rest', async () => {

@@ -23,10 +23,10 @@ export interface S24VerifyIo extends Pick<
   maskedEchoes: (tenantId: string) => Promise<{ anchored: number; unmasked: number }>;
 }
 
-/** Postgres regex: the code as a whole run of digits (never inside a longer number or a uuid). */
+/** Postgres regex: the code as a whole run of digits (never next to another digit or hex digit: longer numbers, uuids). */
 export function leakPattern(code: string): string {
   if (!/^\d{6}$/.test(code)) throw new Error('leak pattern shape');
-  return `(^|[^0-9])${code}([^0-9]|$)`;
+  return `(^|[^0-9A-Fa-f])${code}([^0-9A-Fa-f]|$)`;
 }
 
 const fail = (code: string): never => {
@@ -53,9 +53,9 @@ export async function runS24Verify(h: S24Handoff, io: S24VerifyIo): Promise<void
   };
   const tokenA = await login('owner A login', h.host, h.owner);
   const tokenB = await login('owner B login', h.other.host, h.other.owner);
-  let original: unknown;
+  let restore: unknown;
   let moved = false;
-  const putSender = (settings: unknown, sender: string) => {
+  const putSender = async (settings: unknown, sender: string) => {
     const parsed = portalSettingsBodySchema.strip().safeParse(settings);
     const current = parsed.success ? parsed.data : fail('K5b settings shape');
     return io.call(
@@ -74,9 +74,13 @@ export async function runS24Verify(h: S24Handoff, io: S24VerifyIo): Promise<void
       io.call(h.host, 'GET', '/portal-settings', undefined, tokenA),
       200,
     );
-    original = (view.body as { settings?: unknown } | null)?.settings;
+    const original = (view.body as { settings?: unknown } | null)?.settings;
+    restore = original;
     moved = true;
-    await expectStatus('K5b sender A2', putSender(original, h.accountA2), 200);
+    const moveReply = await expectStatus('K5b sender A2', putSender(original, h.accountA2), 200);
+    // the PUT raised the settings version: the restore must carry the new one
+    const after = (moveReply.body as { settings?: unknown } | null)?.settings;
+    if (after !== undefined) restore = after;
     const uidX = `s24-${randomBytes(6).toString('hex')}`;
     writeLookups(d2, { [digitsOf(h.p1.phone)]: { uid: uidX, globalId: `g-${uidX}` } });
     await expectStatus(
@@ -119,18 +123,20 @@ export async function runS24Verify(h: S24Handoff, io: S24VerifyIo): Promise<void
     // Leak scan: no portal code in the raw events, messages or audit logs; our echoes are masked.
     const codes = [...codeLines(d1), ...codeLines(d2)].map((c) => c.code);
     if (codes.length < 5) fail('too few codes to scan');
-    if ((await io.leakCount(A, codes)) !== 0) fail('code found in the stored data');
+    // wait until every code has its masked echo stored, then check: otherwise the scan can run
+    // before the echo of the last code exists
     await io.until<{ ok: true }>(async () => {
       const e = await io.maskedEchoes(A);
-      return e.anchored >= 1 ? { ok: true } : 'no masked echo yet';
+      return e.anchored >= codes.length ? { ok: true } : 'no masked echo yet';
     }, 15_000);
     if ((await io.maskedEchoes(A)).unmasked !== 0) fail('unmasked echo stored');
+    if ((await io.leakCount(A, codes)) !== 0) fail('code found in the stored data');
     io.say('s24 leak scan', `${codes.length} codes`);
   } finally {
-    // Best effort, each step on its own: put the sender back (only the sender is protected from
-    // removal), remove both accounts, the control files and the allowlists.
-    if (moved && original !== undefined)
-      await putSender(original, h.accountA1).catch(() => undefined);
+    // Best effort, each step on its own: put the sender back, remove both accounts, the control
+    // files and the allowlists.
+    if (moved && restore !== undefined)
+      await putSender(restore, h.accountA1).catch(() => undefined);
     for (const id of [h.accountA2, h.accountA1])
       await io
         .call(h.host, 'DELETE', `/channel-accounts/${id}`, undefined, tokenA)
