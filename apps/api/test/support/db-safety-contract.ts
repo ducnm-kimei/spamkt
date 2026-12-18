@@ -1063,6 +1063,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'created_at',
           'updated_at',
           'lookup_at',
+          'code_enc',
         ],
         INSERT: [
           'id',
@@ -1083,8 +1084,9 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'expires_at',
           'resend_after',
           'lookup_at',
+          'code_enc',
         ],
-        UPDATE: ['failed_count', 'consumed_at', 'invalidated_at', 'updated_at'],
+        UPDATE: ['failed_count', 'consumed_at', 'invalidated_at', 'code_enc', 'updated_at'],
       },
     },
     'public.customer_verification_tickets': {

@@ -182,6 +182,8 @@ export const JOB_CATALOGUE = {
     queue: 'maintenance',
     data: { 1: z.strictObject({ kind: z.enum(['import', 'export', 'package_import']), id: uuid }) },
   },
+  // Nulls the stored counter code (code_enc) of one verification code once it has expired (S24-03a).
+  'portal.code_scrub': { queue: 'maintenance', data: { 1: z.strictObject({ codeId: uuid }) } },
   'message.send': {
     queue: 'send',
     data: { 1: jobData({ messageId: uuid, priority: z.enum(['manual', 'reminder', 'campaign']) }) },

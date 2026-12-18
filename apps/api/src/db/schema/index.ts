@@ -673,10 +673,10 @@ export const auditLogs = pgTable(
 // customize, S1-14); the database additionally protects the owner role (migration 0015).
 export const SYSTEM_ROLE_KEYS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
 export const OWNER_ROLE_KEY = 'owner';
-/** The one permission held only by the owner and manager system roles (migration 0093 trigger;
- * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the key the trigger protects
+/** The permissions held only by the owner and manager system roles (migration 0093 / 0113 trigger;
+ * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the keys the trigger protects
  * (a test checks both). */
-export const SYSTEM_ONLY_PERMISSION = 'channel.connect';
+export const SYSTEM_ONLY_PERMISSIONS = ['channel.connect', 'customer.portal_code_view'] as const;
 // Same values and order as PERMISSION_SCOPES in @spamkt/shared (a test checks it); kept here so
 // drizzle-kit loads the schema without the workspace package.
 export const ROLE_PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
@@ -6546,6 +6546,8 @@ export const customerVerificationCodes = pgTable(
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
     invalidatedAt: timestamp('invalidated_at', { withTimezone: true }),
     lookupAt: timestamp('lookup_at', { withTimezone: true }),
+    // S24-03a1: envelope of the 6 digits, counter codes only, nulled on every terminal state (0113).
+    codeEnc: bytea('code_enc'),
     ...timestamps(),
   },
   (t) => [
@@ -6592,6 +6594,14 @@ export const customerVerificationCodes = pgTable(
       sql`${t.purpose}<>'reset' OR ${t.customerAccountId} IS NOT NULL`,
     ),
     check('customer_verification_codes_code_digest_length', sql`octet_length(${t.codeDigest})=32`),
+    check(
+      'customer_verification_codes_code_enc_envelope',
+      sql`${t.codeEnc} IS NULL OR octet_length(${t.codeEnc}) BETWEEN 33 AND 128`,
+    ),
+    check(
+      'customer_verification_codes_code_enc_shape',
+      sql`${t.codeEnc} IS NULL OR (${t.source}='counter' AND ${t.consumedAt} IS NULL AND ${t.invalidatedAt} IS NULL)`,
+    ),
     check('customer_verification_codes_digest_key_version_positive', sql`${t.digestKeyVersion}>=1`),
     check(
       'customer_verification_codes_lookup_uid_length',

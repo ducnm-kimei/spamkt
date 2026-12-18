@@ -2,14 +2,14 @@
 // invariants 1-3). Tenant-isolated under FORCE RLS: tenant A never reads, changes or deletes tenant
 // B's roles or grants, and cannot write rows for B. spa_app creates, deletes, renames roles and
 // changes grant scopes only; the owner triggers hold for it too (owner role and its grants
-// immutable, channel.connect system-only: owner and manager). spa_platform has no privilege on either table. Owner-side
+// immutable, channel.connect and customer.portal_code_view system-only: owner and manager). spa_platform has no privilege on either table. Owner-side
 // catalog, constraint and trigger matrix: test/db/roles-permissions.test.sql.
 import { PERMISSION_CATALOGUE, PERMISSION_SCOPES } from '@spamkt/shared';
 import { asc, eq, sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  SYSTEM_ONLY_PERMISSION,
+  SYSTEM_ONLY_PERMISSIONS,
   OWNER_ROLE_KEY,
   ROLE_PERMISSION_SCOPES,
   rolePermissions,
@@ -32,7 +32,7 @@ async function tenantWithRoles(name = 'Spa roles') {
     ]);
     await tx.insert(rolePermissions).values([
       { tenantId, roleId: ownerId, permissionKey: 'chat.view', scope: 'all' },
-      { tenantId, roleId: ownerId, permissionKey: SYSTEM_ONLY_PERMISSION, scope: 'all' },
+      { tenantId, roleId: ownerId, permissionKey: SYSTEM_ONLY_PERMISSIONS[0], scope: 'all' },
       { tenantId, roleId: customId, permissionKey: 'chat.view', scope: 'assigned' },
     ]);
   });
@@ -62,7 +62,7 @@ describe('schema constants match @spamkt/shared', () => {
     const systemOnly = Object.entries(PERMISSION_CATALOGUE)
       .filter(([, definition]) => definition.systemOnly)
       .map(([key]) => key);
-    expect(systemOnly).toEqual([SYSTEM_ONLY_PERMISSION]);
+    expect(systemOnly).toEqual([...SYSTEM_ONLY_PERMISSIONS]);
     // Every permission key the trigger names (quoted dotted literals in its body).
     const [fn] = await onFreshConnection((q) =>
       q(
@@ -178,7 +178,7 @@ describe('roles / role_permissions as spa_app', () => {
     expect(await snapshot(a.tenantId)).toEqual(before);
   });
 
-  it.each([
+  it.each<readonly [string, (a: Ids) => SQL]>([
     [
       'rename the owner role',
       (a: Ids) => sql`UPDATE roles SET name = 'Boss' WHERE id = ${a.ownerId}`,
@@ -192,11 +192,14 @@ describe('roles / role_permissions as spa_app', () => {
       'delete an owner grant',
       (a: Ids) => sql`DELETE FROM role_permissions WHERE role_id = ${a.ownerId}`,
     ],
-    [
-      'grant the system-only permission to a custom role',
-      (a: Ids) => sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
-                        VALUES (${a.tenantId}, ${a.customId}, ${SYSTEM_ONLY_PERMISSION}, 'branch')`,
-    ],
+    ...SYSTEM_ONLY_PERMISSIONS.map(
+      (key) =>
+        [
+          `grant the system-only permission ${key} to a custom role`,
+          (a: Ids) => sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+                        VALUES (${a.tenantId}, ${a.customId}, ${key}, 'all')`,
+        ] as const,
+    ),
     // Column grants: no system key, provenance or key changes at all.
     [
       'promote a custom role (system_key)',

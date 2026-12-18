@@ -568,6 +568,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `customer_verification_codes.${c}`,
           privileges: 'SELECT,UPDATE',
         })),
+        { col: 'customer_verification_codes.code_enc', privileges: 'INSERT,SELECT,UPDATE' },
         { col: 'customer_verification_codes.created_at', privileges: 'SELECT' },
         ...[
           'id',

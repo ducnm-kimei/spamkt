@@ -93,6 +93,7 @@ import { messageReceivedReplySubscription } from '../../modules/campaign/campaig
 import { campaignBookingProgressSubscriptions } from '../../modules/campaign/campaign-report-progress.consumer.js';
 import { inventoryAutoDeductSubscription } from '../../modules/inventory/auto-deduct.consumer.js';
 import { INVENTORY_ALERT_HANDLERS } from '../../modules/inventory/inventory-alert.job.js';
+import { CODE_SCRUB_HANDLERS } from '../../modules/portal/auth/code-scrub.job.js';
 import { INVENTORY_RECONCILE_HANDLERS } from '../../modules/inventory/inventory-reconcile.job.js';
 import {
   CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
@@ -140,6 +141,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...INVENTORY_RECONCILE_HANDLERS,
       ...CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
       ...INVENTORY_ALERT_HANDLERS,
+      ...CODE_SCRUB_HANDLERS,
     },
     concurrency: 1,
   },
