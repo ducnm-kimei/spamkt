@@ -4,6 +4,7 @@ const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
 export const PORTAL_PUBLIC_FIXTURE_PATTERNS = ['**/api/portal/public/**'];
 export const PORTAL_FIXTURE_BRANCH_ID = id('c001');
 export const PORTAL_FIXTURE_SERVICE_ID = id('c101');
+export const PORTAL_FIXTURE_PACKAGE_ID = id('c301');
 
 /** @param {string} fill @param {string} label */
 const svg = (fill, label) =>
@@ -55,6 +56,35 @@ const brandA = {
       referencePriceVnd: 700000,
     },
   ],
+  packages: [
+    {
+      id: PORTAL_FIXTURE_PACKAGE_ID,
+      name: 'Gói chăm da mẫu',
+      description: 'Mô tả mẫu của gói.',
+      imageUrl: svg('#b6457f', 'Gói'),
+      referencePriceVnd: 5000000,
+      items: [
+        { serviceName: 'Dịch vụ mẫu A', sessionsIncluded: 10 },
+        { serviceName: 'Dịch vụ mẫu B', sessionsIncluded: 2 },
+      ],
+    },
+    {
+      id: id('c302'),
+      name: 'Gói thư giãn mẫu',
+      description: 'Mô tả mẫu của gói.',
+      imageUrl: null,
+      referencePriceVnd: 3000000,
+      items: [{ serviceName: 'Dịch vụ mẫu C', sessionsIncluded: 5 }],
+    },
+    {
+      id: id('c303'),
+      name: 'Gói trẻ hóa mẫu',
+      description: null,
+      imageUrl: svg('#b6457f', 'Gói'),
+      referencePriceVnd: 4200000,
+      items: [{ serviceName: 'Dịch vụ mẫu A', sessionsIncluded: 6 }],
+    },
+  ],
 };
 const brandB = {
   spa: {
@@ -76,16 +106,27 @@ const brandB = {
     },
     { id: id('c102'), name: 'Dịch vụ mẫu B', category: null, durationMinutes: 45 },
   ],
+  packages: [
+    {
+      id: PORTAL_FIXTURE_PACKAGE_ID,
+      name: 'Gói chăm da mẫu',
+      description: 'Mô tả mẫu của gói.',
+      imageUrl: svg('#b6457f', 'Gói'),
+      items: [{ serviceName: 'Dịch vụ mẫu A', sessionsIncluded: 10 }],
+    },
+  ],
 };
 const empty = {
   spa: { ...brandB.spa, displayName: 'Spa mẫu trống', coverUrl: null },
   branches: [],
   services: [],
+  packages: [],
 };
 
 /**
  * @typedef {{ id: string; name: string; category: string | null; durationMinutes: number; referencePriceVnd?: number }} FixtureService
- * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl' | 'termsVersion'> & { coverUrl: string | null; termsVersion: string | null }; branches: typeof brandA.branches; services: FixtureService[] }} FixtureBrand
+ * @typedef {{ id: string; name: string; description: string | null; imageUrl: string | null; referencePriceVnd?: number; items: { serviceName: string; sessionsIncluded: number }[] }} FixturePackage
+ * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl' | 'termsVersion'> & { coverUrl: string | null; termsVersion: string | null }; branches: typeof brandA.branches; services: FixtureService[]; packages: FixturePackage[] }} FixtureBrand
  */
 /** @param {FixtureBrand} data */
 const build = (data, phase2 = false) => {
@@ -93,6 +134,9 @@ const build = (data, phase2 = false) => {
   const strip = (/** @type {FixtureService} */ service) =>
     spa.showPrices ? service : { ...service, referencePriceVnd: undefined };
   const services = data.services.map(strip);
+  const packages = data.packages.map((pack) =>
+    spa.showPrices ? pack : { ...pack, referencePriceVnd: undefined },
+  );
   const groups = [...new Set(services.map((service) => service.category))].map((category) => ({
     category,
     services: services
@@ -115,6 +159,7 @@ const build = (data, phase2 = false) => {
     },
     branches: branches.map(branchSummary),
     services,
+    packages,
     detail: (/** @type {typeof branches[number]} */ branch) => ({
       ...branchSummary(branch),
       openingHours: hours,
@@ -177,6 +222,12 @@ export function portalPublicFixture(variant, path, method) {
       exactStartAllowed: false,
       slotStepMinutes: 15,
     });
+  }
+  if (pathname === '/api/portal/public/packages') return ok({ packages: data.packages });
+  const packageMatch = /^\/api\/portal\/public\/packages\/([^/]+)$/.exec(pathname);
+  if (packageMatch) {
+    const pack = data.packages.find((one) => one.id === packageMatch[1]);
+    return pack ? ok(pack) : notFound;
   }
   const branchMatch = /^\/api\/portal\/public\/branches\/([^/]+)$/.exec(pathname);
   if (branchMatch) {

@@ -22,6 +22,7 @@ import {
 } from './ui-shots-customers-fixtures.mjs';
 import {
   PORTAL_FIXTURE_BRANCH_ID,
+  PORTAL_FIXTURE_PACKAGE_ID,
   PORTAL_FIXTURE_SERVICE_ID,
 } from './ui-shots-portal-public-fixtures.mjs';
 
@@ -1000,6 +1001,51 @@ export const routes = Object.freeze(
       fixture: 'portalBrandA',
       steps: [],
       note: 'không có trong demo/mẫu; wireframe §3; dữ liệu giả',
+    },
+    {
+      id: 'khach-goi-dich-vu',
+      productPath: '/khach/goi-dich-vu',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; dữ liệu giả',
+    },
+    {
+      id: 'khach-goi-dich-vu-trong',
+      productPath: '/khach/goi-dich-vu',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalEmpty',
+      steps: [],
+      note: 'không có trong demo/mẫu; dữ liệu giả',
+    },
+    {
+      id: 'khach-goi-dich-vu-loi',
+      productPath: '/khach/goi-dich-vu',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalError',
+      steps: [],
+      note: 'không có trong demo/mẫu; dữ liệu giả',
+    },
+    {
+      id: 'khach-goi-dich-vu-chi-tiet',
+      productPath: `/khach/goi-dich-vu/${PORTAL_FIXTURE_PACKAGE_ID}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; dữ liệu giả',
+    },
+    {
+      id: 'khach-goi-dich-vu-khong-co',
+      productPath: '/khach/goi-dich-vu/0199f000-0000-7000-8000-00000000ffff',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalBrandA',
+      steps: [],
+      note: 'không có trong demo/mẫu; dữ liệu giả',
     },
     {
       id: 'khach-chua-dang-nhap',

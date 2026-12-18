@@ -16,6 +16,7 @@ import {
 } from './ui-shots-appointments-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
+import { PORTAL_FIXTURE_PACKAGE_ID } from './ui-shots-portal-public-fixtures.mjs';
 import { PORTAL_ME_PACKAGE_ID } from './ui-shots-portal-me-fixtures.mjs';
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
@@ -339,11 +340,48 @@ describe('ui-shots planner', () => {
     expect(shots.every((shot) => shot.side === 'product')).toBe(true);
   });
 
+  it('plans 20 public package shots for the customer app (S14-02a)', () => {
+    const packageRoutes = [
+      ['khach-goi-dich-vu', '/khach/goi-dich-vu', 'portalBrandA'],
+      ['khach-goi-dich-vu-trong', '/khach/goi-dich-vu', 'portalEmpty'],
+      ['khach-goi-dich-vu-loi', '/khach/goi-dich-vu', 'portalError'],
+      [
+        'khach-goi-dich-vu-chi-tiet',
+        `/khach/goi-dich-vu/${PORTAL_FIXTURE_PACKAGE_ID}`,
+        'portalBrandA',
+      ],
+      [
+        'khach-goi-dich-vu-khong-co',
+        '/khach/goi-dich-vu/0199f000-0000-7000-8000-00000000ffff',
+        'portalBrandA',
+      ],
+    ] as const;
+    for (const [routeId, productPath, fixture] of packageRoutes) {
+      expect(routes.find((route) => route.id === routeId)).toMatchObject({
+        productPath,
+        demoHash: null,
+        auth: 'none',
+        fixture,
+      });
+    }
+    const ids = packageRoutes.map(([routeId]) => routeId).join(',');
+    const shots = planShots(parseArgs(['--routes', ids, '--require-auth'], credentials));
+    expect(shots).toHaveLength(20);
+    expect(
+      shots.every((shot) => shot.side === 'product' && !('skipped' in shot && shot.skipped)),
+    ).toBe(true);
+    expect(new Set(shots.map((shot) => shot.file)).size).toBe(20);
+    const small = planShots(
+      parseArgs(['--routes', ids, '--widths', '390', '--modes', 'dark'], credentials),
+    );
+    expect(small).toHaveLength(5);
+  });
+
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots).
-    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots).
+    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',
