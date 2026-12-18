@@ -33,7 +33,10 @@ type Variant =
   | 'treatmentsError'
   | 'consent'
   | 'clinicalLocked'
-  | 'clinical';
+  | 'clinical'
+  | 'home'
+  | 'homePhase2'
+  | 'accountPhase2';
 const call = (variant: Variant, path: string, method = 'GET', body?: unknown) =>
   portalMeFixture(variant, path, method, body);
 
@@ -161,5 +164,36 @@ describe('ui-shots portal me fixture', () => {
     const empty = portalPackageListSchema.parse(call('treatmentsEmpty', `${me}/packages`).body);
     expect(empty.items).toEqual([]);
     expect(call('treatmentsError', `${me}/packages`).status).toBe(500);
+  });
+
+  describe('member home and phase 2 variants (S13-07c)', () => {
+    it.each(['home', 'homePhase2'] as const)('%s serves me, upcoming and packages', (variant) => {
+      const meBody = call(variant, me);
+      expect(meBody.status).toBe(200);
+      expect(portalMeResponseSchema.safeParse(meBody.body).success).toBe(true);
+      expect(JSON.stringify(meBody.body)).toContain('09xx xxx 123');
+      const upcoming = call(variant, `${me}/appointments?tab=upcoming&limit=20`);
+      expect(portalAppointmentListSchema.safeParse(upcoming.body).success).toBe(true);
+      const packages = call(variant, `${me}/packages?limit=20`);
+      expect(portalPackageListSchema.safeParse(packages.body).success).toBe(true);
+    });
+
+    it('flags phase2 off for home and on for homePhase2 and accountPhase2', () => {
+      const flag = (variant: Variant) =>
+        (call(variant, '/api/portal/public/home').body as { features?: { phase2?: boolean } })
+          .features?.phase2;
+      expect(flag('home')).toBe(false);
+      expect(flag('homePhase2')).toBe(true);
+      expect(flag('accountPhase2')).toBe(true);
+    });
+
+    it('accountPhase2 answers like the account variant', () => {
+      expect(call('accountPhase2', me)).toEqual(call('account', me));
+      expect(call('accountPhase2', `${me}/push-subscriptions`).status).toBe(200);
+    });
+
+    it('guest stays 401', () => {
+      expect(call('guest', me).status).toBe(401);
+    });
   });
 });

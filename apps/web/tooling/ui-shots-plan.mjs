@@ -27,7 +27,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[], waitFor?: string}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalMeHome' | 'portalMeHomePhase2' | 'portalMeAccountPhase2' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[], waitFor?: string}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -1132,6 +1132,42 @@ export const routes = Object.freeze(
       fixture: 'portalMeAccount',
       steps: [],
       waitFor: '.khach-consent-row',
+      note: 'app khách, dữ liệu giả',
+    },
+    {
+      id: 'khach-trang-chu-dang-nhap',
+      productPath: '/khach/',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeHome',
+      steps: [],
+      note: 'app khách, dữ liệu giả',
+    },
+    {
+      id: 'khach-trang-chu-phase2',
+      productPath: '/khach/',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeHomePhase2',
+      steps: [],
+      note: 'app khách, dữ liệu giả',
+    },
+    {
+      id: 'khach-don-hang-phase2',
+      productPath: '/khach/don-hang',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeHomePhase2',
+      steps: [],
+      note: 'app khách, dữ liệu giả',
+    },
+    {
+      id: 'khach-tai-khoan-phase2',
+      productPath: '/khach/tai-khoan',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeAccountPhase2',
+      steps: [],
       note: 'app khách, dữ liệu giả',
     },
     {
