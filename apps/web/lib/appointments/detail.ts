@@ -120,6 +120,9 @@ export function useAppointmentMutation(id: string) {
                 version,
                 performerUserId: input.performerUserId,
                 resourceId: input.resourceId,
+                ...(input.overrideReasonCode
+                  ? { overrideOverlap: true as const, overrideReasonCode: input.overrideReasonCode }
+                  : {}),
               },
             }),
           );
