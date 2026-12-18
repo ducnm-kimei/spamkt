@@ -4634,7 +4634,9 @@ export interface components {
       settings: components['schemas']['TenantSettingsDto'];
       /** @description Immutable. */
       slug: string;
-      warnings: 'BRAND_COLOR_DARKENED'[];
+      warnings: (
+        'BRAND_COLOR_DARKENED' | 'LOGO_TOO_SMALL' | 'LOGO_NOT_SQUARE' | 'LOGO_LOW_CONTRAST'
+      )[];
     };
     TenantSettingsDto: {
       brandColor: string | null;
