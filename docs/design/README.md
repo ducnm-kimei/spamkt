@@ -79,3 +79,19 @@ Mặc định chụp cả sáng và tối; thêm `--only product` nếu chỉ c�
 - Chỉ `khach-cong-trang-chu` chạy được khi chưa có thông tin đăng nhập (`auth: none`); thiếu thông tin thì bỏ `--require-auth` để các route tenant bị bỏ qua thay vì báo lỗi.
 - Ảnh ở `.ui-shots/s21-07/` (không vào git); PR ghi bảng route × 1280/390 × sáng/tối kèm đường dẫn cục bộ.
 - Màu thương hiệu app nhân viên là một giá trị chung với cổng khách (S21-05, Q-87 mặc định (a)); ảnh `settings` dùng màu mặc định của tenant demo.
+
+## S23: favicon, icon cài app, hướng dẫn cài lại
+
+S23 cho mỗi spa favicon, manifest và icon thông báo theo logo riêng; ảnh chụp bằng ui-shots, ảnh không vào git.
+
+| Màn | Route ui-shots | Trong demo? | Dữ liệu |
+| --- | --- | --- | --- |
+| Favicon tab của web nhân viên (S23-03a) | `tong-quan` (xem tab trình duyệt) | Không | tenant của stack seed; có logo thì favicon là logo, không thì icon mặc định |
+| Favicon tab của `/dat-lich/<token>` | `dat-lich` | Không | fixture lịch hẹn của spa có logo |
+| Favicon tab của `/khach/` | `khach-cong-trang-chu` | Không | fixture `portalBrandA`, không cần đăng nhập |
+| Màn Cài ứng dụng, có ghi chú icon đã cài đổi chậm (S23-03b) | chưa có route ui-shots (trang `/cai-dat/ung-dung`) | Không | không fixture, stack seed |
+| Cài đặt logo, có ghi chú icon đã cài đổi chậm (S23-03b) | `settings` | Có (`#/settings`), demo không có ghi chú | stack seed; cần một logo đã tải lên |
+
+Lệnh: `make ui-shots ARGS="--routes tong-quan,khach-cong-trang-chu,settings --widths 1280,390 --out .ui-shots/s23-03"`. Favicon nằm ở tab nên ảnh chụp trang không thấy; kiểm bằng `make e2e-khach` (đổi logo spa A thì favicon và icon manifest của A đổi, của B không đổi).
+
+- Icon của app đã cài trên điện thoại (màn hình chính, thông báo) chỉ kiểm tay: iOS/Android đổi icon chậm hoặc phải cài lại; không có test tự động.
