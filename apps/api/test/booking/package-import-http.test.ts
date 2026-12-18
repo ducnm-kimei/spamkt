@@ -292,7 +292,7 @@ describe('service package import', () => {
       const file = workbook([[name, '', '', svc.name, '2']]);
       for (const key of ['chatOnly', 'mgrA'] as const) {
         // A JSON content type would be 422 content_type had the body been read: 403 comes first.
-        expect(codeOf(await upload(key, file, 'application/json')), key).toBe(
+        expect(codeOf(await upload(key, Buffer.from('{}'), 'application/json')), key).toBe(
           '403 PERMISSION_DENIED',
         );
         expect(codeOf(await call(key, 'GET', `${BASE}/template`)), key).toBe(
@@ -402,7 +402,7 @@ describe('service package import', () => {
           await upload('owner', workbook([['G', '', '', 'S', '1']], ['A', 'B', 'C', 'D', 'E'])),
         ),
       ).toBe('422 IMPORT_FILE_INVALID');
-      const wrongType = await upload('owner', workbook([]), 'application/json');
+      const wrongType = await upload('owner', Buffer.from('{}'), 'application/json');
       expect(problemOf(wrongType.text)).toMatchObject({
         code: 'IMPORT_FILE_INVALID',
         detail: 'content_type',
