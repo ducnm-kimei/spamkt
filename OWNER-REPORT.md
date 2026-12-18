@@ -250,3 +250,10 @@
 - **Chấp nhận đóng:** chủ dự án chỉ đạo 18/12/2026 không chạy lại full cổng sprint S13, chỉ chạy lại các phần từng đỏ; kết quả gộp xanh nên đóng S13. `.cook2/S13/sprint-gate.json` ghi `ok:true` kèm `scope` nêu rõ kết quả gộp (không phải green full); dấu đỏ `b8a08c0` đã gỡ.
 - **Chưa kiểm trên `2d4ede1` (do chỉ đạo không chạy lại full):** toàn bộ `make test` (các file còn lại), `test-sql`, `test-migrate-gate`, `web-check`, `build-images`, `smoke-zalo`. Trên `b8a08c0` các bước này cũng chưa chạy vì cổng dừng ở `make test`.
 - **Còn lại:** PREP S14 đã lập xong S14-01…S14-04, chờ `OPEN S14` sau khi S13 đóng.
+
+
+## S14-01 (blocked, 18/12/2026) — chờ S9 production
+
+- Task S14-01 (`Ghép route/image khách vào production`) bị `blocked`: trên `origin/dev` `0057b143` chưa có S9 production (không có `docs/plan/tasks/S9.md`; `deploy/server/` chỉ có README + systemd, chưa có compose/Caddyfile production; không thấy PR/nhánh S9). S9 là điều kiện đầu của S14.
+- Đã làm: brainstorm + kế hoạch 2 phase + 2 prompt (`S14-01a`, `S14-01b`) lưu ở `.cook2/lanes/S14-01-state/`. Chưa có PR code, chưa đụng production. S14-03 (phụ thuộc S14-01, S14-02) chưa mở.
+- Cần bạn quyết: làm/merge S9 production trước, hay chỉ định cách khác cho S14-01; xong thì báo để mở lại S14-01 từ kế hoạch có sẵn.
