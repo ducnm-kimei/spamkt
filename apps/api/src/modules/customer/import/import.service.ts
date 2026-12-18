@@ -93,7 +93,7 @@ export function readBoundedBody(req: Request): Promise<Uint8Array> {
 }
 
 /** `reason`, or `reason@R<row>C<column>` when the reader names a cell (never its text). */
-const xlsxDetail = (error: XlsxError) =>
+export const xlsxDetail = (error: XlsxError) =>
   error.row !== undefined && error.column !== undefined
     ? `${error.reason}@R${error.row}C${error.column}`
     : error.reason;
