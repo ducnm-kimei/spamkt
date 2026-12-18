@@ -3,6 +3,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -84,20 +85,19 @@ it('consentReturnPath accepts only a uuid', () => {
 });
 
 it('the /dong-y server page calls consentReturnPath from a server-safe module', () => {
-  const dir = new URL('../', import.meta.url);
   const useClient = /^\s*['"]use client['"]/m;
-  const page = readFileSync(new URL('app/dong-y/page.tsx', dir), 'utf8');
+  const page = readFileSync(join(__dirname, '..', 'app/dong-y/page.tsx'), 'utf8');
   expect(page).not.toMatch(useClient);
   expect(page).toMatch(
     /import\s*\{[^}]*\bconsentReturnPath\b[^}]*\}\s*from\s*'\.\.\/\.\.\/lib\/portal\/consent-return'/,
   );
-  const helper = readFileSync(new URL('lib/portal/consent-return.ts', dir), 'utf8');
+  const helper = readFileSync(join(__dirname, '..', 'lib/portal/consent-return.ts'), 'utf8');
   expect(helper).not.toMatch(useClient);
-  const clinical = readFileSync(new URL('lib/portal/clinical.ts', dir), 'utf8');
+  const clinical = readFileSync(join(__dirname, '..', 'lib/portal/clinical.ts'), 'utf8');
   expect(clinical).not.toMatch(/consentReturnPath/);
 });
 
 it('clinical.ts uses no browser storage and no console', () => {
-  const src = readFileSync(new URL('../lib/portal/clinical.ts', import.meta.url), 'utf8');
+  const src = readFileSync(join(__dirname, '..', 'lib/portal/clinical.ts'), 'utf8');
   expect(src).not.toMatch(/localStorage|sessionStorage|console\./);
 });
