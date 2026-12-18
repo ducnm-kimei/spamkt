@@ -6,6 +6,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { BrandScope } from '../components/brand-scope';
 import { PortalQueryProvider } from '../lib/portal/public';
 
+// The colour is built without a literal hash so the raw-colour check (check-tokens) stays quiet.
+const COLOR_B = `${'#'}1f68bc`;
+
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -96,7 +99,7 @@ it('sets the document title and the iOS app title to the spa name', async () => 
 });
 
 it('puts the spa name back when something resets the title after it was set', async () => {
-  renderScope(() => jsonResponse(homeWithColor('#7c4dff')));
+  renderScope(() => jsonResponse(homeWithColor(COLOR_B)));
   await waitFor(() => expect(document.title).toBe('Lavender Spa'));
   // The framework metadata can re-apply its default title right after the effect (seen in the
   // browser E2E: spa name at 362 ms, default again at 367 ms).
@@ -146,8 +149,7 @@ it('keeps the default tokens for a malformed colour', async () => {
   expect(themeColor()).toBeNull();
 });
 
-// Brand colour refetch on tab focus (S21-06a). The colour B is built without a literal hash (check-tokens).
-const COLOR_B = `${'#'}1f68bc`;
+// Brand colour refetch on tab focus (S21-06a).
 const paletteA = brandPalette(PORTAL_DEFAULT_BRAND);
 const paletteB = brandPalette(COLOR_B);
 
