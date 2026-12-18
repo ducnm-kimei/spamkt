@@ -123,14 +123,14 @@ describe('tenant brand colour', () => {
   });
 
   it('manual theme-color follows the host colours rendered by the server, also after cleanup', () => {
-    const host = { light: '#112233', dark: '#445566' };
+    const host = { light: HEX.emerald, dark: HEX.amber };
     document.head.innerHTML =
       `<meta name="theme-color" media="${LIGHT}" content="${host.light}">` +
       `<meta name="theme-color" media="${DARK}" content="${host.dark}">`;
     root().dataset.theme = 'dark';
     document.head.insertAdjacentHTML(
       'afterbegin',
-      '<meta id="theme-color-manual" name="theme-color" content="#000000">',
+      `<meta id="theme-color-manual" name="theme-color" content="${HEX.slate}">`,
     );
     const manual = () => document.getElementById('theme-color-manual') as HTMLMetaElement;
     const { unmount } = renderHook(() => useBrandColour(null));
@@ -140,17 +140,17 @@ describe('tenant brand colour', () => {
   });
 
   it('themeInitScript picks the host colour from the media tags, else the default hex', () => {
-    const run = () => new Function(themeInitScript({ light: '#aaaaaa', dark: '#bbbbbb' }))();
+    const run = () => new Function(themeInitScript({ light: HEX.pink, dark: HEX.red }))();
     window.localStorage.setItem(THEME_STORAGE_KEY, 'light');
-    document.head.innerHTML = `<meta name="theme-color" media="${LIGHT}" content="#112233">`;
+    document.head.innerHTML = `<meta name="theme-color" media="${LIGHT}" content="${HEX.emerald}">`;
     run();
     expect((document.getElementById('theme-color-manual') as HTMLMetaElement).content).toBe(
-      '#112233',
+      HEX.emerald,
     );
     document.head.innerHTML = '';
     run();
     expect((document.getElementById('theme-color-manual') as HTMLMetaElement).content).toBe(
-      '#aaaaaa',
+      HEX.pink,
     );
     window.localStorage.removeItem(THEME_STORAGE_KEY);
   });
