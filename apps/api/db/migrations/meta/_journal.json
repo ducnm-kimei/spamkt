@@ -785,6 +785,13 @@
       "when": 1794240000032,
       "tag": "0111_s13_service_package_catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1794240000033,
+      "tag": "0112_s24_customer_code_lookup_at",
+      "breakpoints": true
     }
   ]
 }

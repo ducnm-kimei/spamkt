@@ -1062,6 +1062,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'invalidated_at',
           'created_at',
           'updated_at',
+          'lookup_at',
         ],
         INSERT: [
           'id',
@@ -1081,6 +1082,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'digest_key_version',
           'expires_at',
           'resend_after',
+          'lookup_at',
         ],
         UPDATE: ['failed_count', 'consumed_at', 'invalidated_at', 'updated_at'],
       },

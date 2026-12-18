@@ -11,10 +11,10 @@ BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
  FOR r IN SELECT * FROM (VALUES
   ('customer_verification_codes',
-   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after,failed_count,consumed_at,invalidated_at,created_at,updated_at',
-   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after',
+   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after,failed_count,consumed_at,invalidated_at,created_at,updated_at,lookup_at',
+   'id,tenant_id,phone_enc,phone_bidx,key_version,purpose,source,issued_by,sender_channel_account_id,lookup_uid,lookup_global_id,customer_account_id,customer_id,code_digest,digest_key_version,expires_at,resend_after,lookup_at',
    'failed_count,consumed_at,invalidated_at,updated_at',6,
-   'account_fk,code_digest_length,consumed_after_created,consumed_in_time,counter_shape,customer_fk,digest_key_version_positive,failed_count_invalidates,failed_count_range,invalidated_after_created,issued_by_fk,key_version_positive,lifetime,lookup_global_id_length,lookup_uid_length,phone_bidx_length,phone_envelope,pkey,proof_key,purpose,remote_shape,resend_window,reset_account,sender_fk,single_outcome,source,tenant_id_id_key'),
+   'account_fk,code_digest_length,consumed_after_created,consumed_in_time,counter_shape,customer_fk,digest_key_version_positive,failed_count_invalidates,failed_count_range,invalidated_after_created,issued_by_fk,key_version_positive,lifetime,lookup_at_shape,lookup_global_id_length,lookup_uid_length,phone_bidx_length,phone_envelope,pkey,proof_key,purpose,remote_shape,resend_window,reset_account,sender_fk,single_outcome,source,tenant_id_id_key'),
   ('customer_verification_tickets',
    'id,tenant_id,verification_code_id,purpose,phone_bidx,token_digest,expires_at,consumed_at,invalidated_at,created_at,updated_at',
    'id,tenant_id,verification_code_id,purpose,phone_bidx,token_digest,expires_at',
@@ -131,7 +131,7 @@ BEGIN
    stmt := format('UPDATE %I SET %I=%s',r.tbl,col.attname,CASE col.atttypid
     WHEN 'uuid'::regtype THEN 'gen_random_uuid()' WHEN 'bytea'::regtype THEN 'decode(repeat(''05'',32),''hex'')'
     WHEN 'integer'::regtype THEN '2' WHEN 'text'::regtype THEN '''changed'''
-    ELSE format('%I + interval ''1 second''',col.attname) END);
+    ELSE format('coalesce(%I, now()) + interval ''1 second''',col.attname) END);
    BEGIN EXECUTE stmt; RAISE EXCEPTION 'expected binding refusal: %',stmt;
    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   END LOOP;

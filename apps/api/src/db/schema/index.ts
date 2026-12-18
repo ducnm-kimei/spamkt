@@ -6519,7 +6519,7 @@ export const customerPushSubscriptions = pgTable(
   ],
 ).enableRLS();
 
-// S11-02b, migration 0103; erd.md §18. Write raw sql with explicit columns (column grants);
+// S11-02b, migration 0103 (lookup_at: 0112, S24-01); erd.md §18. Write raw sql with explicit columns (column grants);
 // compute expires_at in SQL (now() + interval), never from an application clock. Immutable
 // encrypted phone/server bindings, HMAC code digest only; never log/serialize these rows.
 export const customerVerificationCodes = pgTable(
@@ -6545,6 +6545,7 @@ export const customerVerificationCodes = pgTable(
     failedCount: integer('failed_count').notNull().default(0),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
     invalidatedAt: timestamp('invalidated_at', { withTimezone: true }),
+    lookupAt: timestamp('lookup_at', { withTimezone: true }),
     ...timestamps(),
   },
   (t) => [
@@ -6603,6 +6604,10 @@ export const customerVerificationCodes = pgTable(
     check(
       'customer_verification_codes_lifetime',
       sql`${t.expiresAt}>${t.createdAt} AND ${t.expiresAt}<=${t.createdAt}+CASE ${t.source} WHEN 'remote' THEN interval '5 minutes' ELSE interval '15 minutes' END`,
+    ),
+    check(
+      'customer_verification_codes_lookup_at_shape',
+      sql`${t.lookupAt} IS NULL OR (${t.source}='remote' AND ${t.lookupUid} IS NOT NULL AND ${t.lookupAt}<=${t.createdAt} AND ${t.lookupAt}>=${t.createdAt}-interval '90 days')`,
     ),
     check(
       'customer_verification_codes_resend_window',
