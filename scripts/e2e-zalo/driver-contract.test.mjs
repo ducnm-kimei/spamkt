@@ -482,7 +482,7 @@ test('setup modes map driver failures to their reserved exit codes', () => {
   const handler = driver.slice(driver.lastIndexOf('} catch (err) {') + 2, driver.lastIndexOf('} finally {') + 1);
   for (const [mode, code] of [['e2e-setup-s3', 20], ['e2e-setup-s4', 30], ['e2e-setup-s5', 40],
     ['e2e-setup-s5b', 50], ['e2e-setup-s6', 60], ['e2e-setup-s7', 70],
-    ['e2e-advance-s7', 79], ['e2e-verify-s7', 80], ['e2e-setup-s8', 90], ['e2e-setup-s12', 110], ['e2e-setup-s24', 140], ['e2e-run-s24', 141]]) {
+    ['e2e-advance-s7', 79], ['e2e-verify-s7', 80], ['e2e-setup-s8', 90], ['e2e-setup-s12', 110], ['e2e-setup-s24', 140], ['e2e-run-s24', 141], ['e2e-verify-s24', 142]]) {
     for (const failure of [new Error('private failure details'), { step: 'login', reason: 'HTTP 500' }]) {
       const process = { exitCode: undefined, stderr: { write: () => undefined } };
       const context = vm.createContext({ process, Error, failure,

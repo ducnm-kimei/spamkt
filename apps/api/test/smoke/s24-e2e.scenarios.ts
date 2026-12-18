@@ -16,7 +16,7 @@ type Reply = { status: number; body: unknown; cookies: string[] };
 export interface S24ScenarioIo {
   call: (
     host: string,
-    method: 'GET' | 'POST' | 'PUT',
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     body?: unknown,
     token?: string,

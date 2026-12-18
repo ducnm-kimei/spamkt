@@ -17,6 +17,8 @@ function run({
   gatewayCode = 0,
   setupCode = 0,
   runCode = 0,
+  verifyCode = 0,
+  logsOut = '',
   psOut = '',
   fakeSdk = '/data/scripted-zca',
   realGateway = false,
@@ -34,12 +36,14 @@ esac
 case "$1" in
   config) printf '%s' "${configOut}" ;;
   ps) printf '%s' "${psOut}" ;;
+  logs) printf '%s' "${logsOut}" ;;
   exec) printf '%s' "${fakeSdk}" ;;
   up) case "$*" in *zalo-gateway*) exit ${gatewayCode} ;; esac; exit ${upCode} ;;
   run) case "$*" in
     *public.spec.mjs*|*brand.spec.mjs*) exit ${browserCode} ;;
     *e2e-setup-s24*) exit ${setupCode} ;;
     *e2e-run-s24*) exit ${runCode} ;;
+    *e2e-verify-s24*) exit ${verifyCode} ;;
   esac ;;
 esac
 exit 0
@@ -140,6 +144,35 @@ test('does not run the S24 scenarios when the setup fails', () => {
   const { status, argv } = run({ configOut: 'name: spa-x\n', setupCode: 1 });
   assert.equal(status, 12);
   assert.doesNotMatch(argv, /e2e-run-s24/);
+});
+
+test('exits 15 when the S24 isolation checks fail and still removes the gateway', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', verifyCode: 1 });
+  assert.equal(status, 15);
+  assert.match(argv, /rm -sf zalo-gateway/);
+});
+
+test('runs setup, scenarios and verify in that order; verify is skipped when the scenarios fail', () => {
+  const ok = run({ configOut: 'name: spa-x\n' }).argv.split('\n');
+  const at = (re) => ok.findIndex((l) => re.test(l));
+  assert.ok(at(/e2e-setup-s24/) < at(/e2e-run-s24/) && at(/e2e-run-s24/) < at(/e2e-verify-s24/));
+  const bad = run({ configOut: 'name: spa-x\n', runCode: 1 });
+  assert.equal(bad.status, 13);
+  assert.doesNotMatch(bad.argv, /e2e-verify-s24/);
+});
+
+test('exits 101 when a log holds a portal code sentence with six digits, 0 without', () => {
+  const leak = run({
+    configOut: 'name: spa-x\n',
+    logsOut: 'x xác minh tài khoản khách hàng của bạn là 123456. y',
+  });
+  assert.equal(leak.status, 101);
+  assert.match(leak.argv, /rm -sf zalo-gateway/);
+  const clean = run({
+    configOut: 'name: spa-x\n',
+    logsOut: 'xác minh tài khoản khách hàng của bạn là ******',
+  });
+  assert.equal(clean.status, 0);
 });
 
 const SPECS = ['public.spec.mjs', 'sw.spec.mjs', 'closed.spec.mjs', 'brand.spec.mjs'];
