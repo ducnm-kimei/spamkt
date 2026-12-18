@@ -256,7 +256,7 @@ function clinicalFixture(variant, pathname, method) {
 }
 
 /**
- * @param {'guest' | 'book' | 'taken' | 'empty' | 'account' | 'treatments' | 'treatmentsEmpty' | 'treatmentsError' | 'consent' | 'clinicalLocked' | 'clinical'} variant
+ * @param {'guest' | 'book' | 'taken' | 'empty' | 'account' | 'treatments' | 'treatmentsEmpty' | 'treatmentsError' | 'consent' | 'clinicalLocked' | 'clinical' | 'home' | 'homePhase2' | 'accountPhase2'} variant
  * @param {string} path
  * @param {string} method
  * @param {unknown} [body]
@@ -265,12 +265,15 @@ function clinicalFixture(variant, pathname, method) {
 export function portalMeFixture(variant, path, method, body) {
   const pathname = new URL(path, 'http://ui-shots.local').pathname;
   if (pathname.startsWith('/api/portal/public/')) {
-    return portalPublicFixture('brandA', path, method);
+    const phase2 = variant === 'homePhase2' || variant === 'accountPhase2';
+    return portalPublicFixture(phase2 ? 'brandAPhase2' : 'brandA', path, method);
   }
+  const kind =
+    variant === 'accountPhase2' ? 'account' : variant === 'homePhase2' ? 'home' : variant;
   if (variant === 'guest') {
     return { status: 401, body: { code: 'PORTAL_SESSION_INVALID' } };
   }
-  if (variant === 'account') {
+  if (kind === 'account') {
     if (pathname === '/api/portal/me' && method === 'GET') {
       return {
         status: 200,
@@ -283,7 +286,7 @@ export function portalMeFixture(variant, path, method, body) {
     if (pathname === '/api/portal/me/push-subscriptions' && method === 'GET') {
       return { status: 200, body: { subscribed: false, vapidPublicKey: VAPID_PUBLIC_KEY } };
     }
-    const found = clinicalFixture(variant, pathname, method);
+    const found = clinicalFixture(kind, pathname, method);
     if (found !== null) return found;
     return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
   }
@@ -298,14 +301,17 @@ export function portalMeFixture(variant, path, method, body) {
     };
   }
   if (method === 'GET') {
-    const found = clinicalFixture(variant, pathname, method);
+    const found = clinicalFixture(kind, pathname, method);
     if (found !== null) return found;
   }
   if (
     method === 'GET' &&
-    (variant.startsWith('treatments') || variant === 'clinicalLocked' || variant === 'clinical')
+    (kind.startsWith('treatments') ||
+      kind === 'clinicalLocked' ||
+      kind === 'clinical' ||
+      kind === 'home')
   ) {
-    const found = packagesFixture(variant, pathname);
+    const found = packagesFixture(kind, pathname);
     if (found !== null) return found;
   }
   if (pathname === '/api/portal/me/holds' && method === 'POST') {
@@ -322,11 +328,11 @@ export function portalMeFixture(variant, path, method, body) {
     };
   }
   if (pathname === '/api/portal/me/appointments' && method === 'POST') {
-    if (variant === 'taken') return { status: 409, body: { code: 'SLOT_TAKEN' } };
+    if (kind === 'taken') return { status: 409, body: { code: 'SLOT_TAKEN' } };
     return { status: 201, body: lists.upcoming[0] };
   }
   if (pathname === '/api/portal/me/appointments' && method === 'GET') {
-    if (variant === 'empty') return { status: 200, body: { items: [], nextCursor: null } };
+    if (kind === 'empty') return { status: 200, body: { items: [], nextCursor: null } };
     const tab = query.get('tab') === 'history' ? 'history' : 'upcoming';
     return { status: 200, body: { items: lists[tab], nextCursor: null } };
   }

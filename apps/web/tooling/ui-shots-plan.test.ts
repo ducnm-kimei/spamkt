@@ -144,6 +144,10 @@ describe('ui-shots planner', () => {
     ],
     ['khach-lieu-trinh-da', `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`, 'portalMeClinical'],
     ['khach-tai-khoan-dong-y', '/khach/tai-khoan', 'portalMeAccount'],
+    ['khach-trang-chu-dang-nhap', '/khach/', 'portalMeHome'],
+    ['khach-trang-chu-phase2', '/khach/', 'portalMeHomePhase2'],
+    ['khach-don-hang-phase2', '/khach/don-hang', 'portalMeHomePhase2'],
+    ['khach-tai-khoan-phase2', '/khach/tai-khoan', 'portalMeAccountPhase2'],
   ] as const)('registers the consent screenshot route %s', (id, productPath, fixture) => {
     expect(routes.find((item) => item.id === id)).toMatchObject({
       productPath,

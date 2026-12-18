@@ -158,6 +158,21 @@ const fixtures = {
     handler: (url, method, body) =>
       portalMeFixture('account', url.pathname + url.search, method, body),
   },
+  portalMeHome: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('home', url.pathname + url.search, method, body),
+  },
+  portalMeHomePhase2: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('homePhase2', url.pathname + url.search, method, body),
+  },
+  portalMeAccountPhase2: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('accountPhase2', url.pathname + url.search, method, body),
+  },
   portalMeTreatments: {
     patterns: PORTAL_ME_FIXTURE_PATTERNS,
     handler: (url, method, body) =>

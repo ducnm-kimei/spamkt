@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { preload } from 'react-dom';
 import Home from '../app/page';
+import { HomeGate } from '../components/member-home';
 import { PublicHome } from '../components/public-home';
 import {
   PortalQueryProvider,
@@ -342,7 +343,11 @@ it('preloads the home API in parallel with the client bundle', () => {
     as: 'fetch',
     crossOrigin: 'anonymous',
   });
-  expect(element.type).toBe(PublicHome);
+  expect(preload).toHaveBeenCalledWith('/api/portal/me', {
+    as: 'fetch',
+    crossOrigin: 'anonymous',
+  });
+  expect(element.type).toBe(HomeGate);
 });
 
 const catalogPackage = (n: number) => ({

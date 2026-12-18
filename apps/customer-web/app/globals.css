@@ -963,3 +963,60 @@ textarea.khach-field {
   margin: 0;
   padding-left: 1.25rem;
 }
+
+.khach-member-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius-hero);
+  background: linear-gradient(135deg, var(--color-brand), var(--color-brand-deep));
+  color: var(--color-on-brand);
+}
+
+.khach-member-hero h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.khach-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--color-brand-soft);
+  color: var(--color-brand-deep);
+  font-weight: 700;
+}
+
+.khach-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.khach-shortcuts a,
+.khach-shortcuts button {
+  display: grid;
+  place-items: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 6px 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.khach-note {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: 0.875rem;
+}
