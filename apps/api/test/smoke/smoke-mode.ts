@@ -10,6 +10,7 @@ export const S8_SETUP_EXIT = 90;
 export const S12_SETUP_EXIT = 110;
 export const S24_SETUP_EXIT = 140;
 export const S24_RUN_EXIT = 141;
+export const S24_VERIFY_EXIT = 142;
 
 const SETUP_FAILURE_EXIT_CODES = {
   'e2e-setup-s3': S3_SETUP_EXIT,
@@ -24,6 +25,7 @@ const SETUP_FAILURE_EXIT_CODES = {
   'e2e-setup-s12': S12_SETUP_EXIT,
   'e2e-setup-s24': S24_SETUP_EXIT,
   'e2e-run-s24': S24_RUN_EXIT,
+  'e2e-verify-s24': S24_VERIFY_EXIT,
 } as const;
 
 export type SmokeMode = '' | 'e2e-setup' | keyof typeof SETUP_FAILURE_EXIT_CODES;

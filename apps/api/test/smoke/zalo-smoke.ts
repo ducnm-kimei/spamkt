@@ -95,6 +95,7 @@ import { writeXlsx } from '../../src/platform/xlsx/write.js';
 import { inventoryE2eFixture } from './inventory-e2e.fixture.js';
 import { s12E2eFixture } from './s12-e2e.fixture.js';
 import { parseS24Handoff, s24E2eFixture } from './s24-e2e.fixture.js';
+import { leakPattern, runS24Verify } from './s24-e2e.isolation.js';
 import { runS24Scenarios } from './s24-e2e.scenarios.js';
 import {
   isSmokeMode,
@@ -109,6 +110,7 @@ import {
   S8_SETUP_EXIT,
   S12_SETUP_EXIT,
   S24_SETUP_EXIT,
+  S24_VERIFY_EXIT,
   S24_RUN_EXIT,
   setupFailureExitCode,
   type SmokeMode,
@@ -142,7 +144,8 @@ type Step =
   | 's8-setup'
   | 's12-setup'
   | 's24-setup'
-  | 's24-run';
+  | 's24-run'
+  | 's24-verify';
 
 class StepError extends Error {
   constructor(
@@ -1501,6 +1504,54 @@ async function checkAccount(
   }
 }
 
+/** e2e-verify-s24: K5b, cross-tenant staff calls, the leak scan and the cleanup. */
+async function verifyS24() {
+  const h = parseS24Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+  try {
+    await runS24Verify(h, {
+      call,
+      codeOfUid: async (tenantId, uid) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ lookupAt: string | null; sender: string; purpose: string }>(sql`
+            SELECT lookup_at::text AS "lookupAt", sender_channel_account_id::text AS sender, purpose
+            FROM customer_verification_codes WHERE lookup_uid = ${uid}
+            ORDER BY created_at DESC, id DESC LIMIT 1`),
+        );
+        return r.rows[0];
+      },
+      leakCount: async (tenantId, codes) => {
+        let total = 0;
+        for (const code of codes) {
+          const p = leakPattern(code);
+          const r = await withTenant(tenantId, (tx) =>
+            tx.execute<{ n: number }>(sql`
+              SELECT (SELECT count(*) FROM channel_events_raw WHERE payload::text ~ ${p})::int
+                + (SELECT count(*) FROM messages m WHERE m::text ~ ${p})::int
+                + (SELECT count(*) FROM audit_logs a WHERE a::text ~ ${p})::int AS n`),
+          );
+          total += r.rows[0]?.n ?? 0;
+        }
+        return total;
+      },
+      maskedEchoes: async (tenantId) => {
+        const r = await withTenant(tenantId, (tx) =>
+          tx.execute<{ anchored: number; unmasked: number }>(sql`
+            SELECT count(*)::int AS anchored,
+              (count(*) FILTER (WHERE payload::text NOT LIKE ${`%${PORTAL_CODE_MASK}%`}))::int AS unmasked
+            FROM channel_events_raw WHERE payload::text LIKE ${`%${PORTAL_CODE_ANCHOR}%`}`),
+        );
+        return r.rows[0] ?? { anchored: 0, unmasked: 0 };
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      until: (probe, ms) => until('s24-verify', probe, ms),
+      say,
+      controlDir: CONTROL_DIR,
+    });
+  } catch (e) {
+    throw new StepError('s24-verify', e instanceof Error ? e.message : 'error');
+  }
+}
+
 /** Resolves `true` after all the smoke steps, `false` after an e2e setup alone. */
 /** e2e-run-s24: the S24 API scenarios against the stack the setup built (SDK is the fake one). */
 async function runS24() {
@@ -1563,6 +1614,10 @@ async function run(): Promise<boolean> {
   }
   if (MODE === 'e2e-run-s24') {
     await runS24();
+    return false;
+  }
+  if (MODE === 'e2e-verify-s24') {
+    await verifyS24();
     return false;
   }
   const { tenant, email, host } = await setupTenant({
@@ -1795,9 +1850,13 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S24_SETUP_EXIT || setupExitCode === S24_RUN_EXIT) {
+  if (
+    setupExitCode === S24_SETUP_EXIT ||
+    setupExitCode === S24_RUN_EXIT ||
+    setupExitCode === S24_VERIFY_EXIT
+  ) {
     process.stderr.write(
-      `smoke-zalo: FAILED at ${setupExitCode === S24_RUN_EXIT ? 's24-run' : 's24-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+      `smoke-zalo: FAILED at ${setupExitCode === S24_VERIFY_EXIT ? 's24-verify' : setupExitCode === S24_RUN_EXIT ? 's24-run' : 's24-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
     );
     process.exitCode = setupExitCode;
   } else if (setupExitCode === S12_SETUP_EXIT) {
