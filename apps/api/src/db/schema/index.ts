@@ -6716,8 +6716,8 @@ export const customerVerificationTickets = pgTable(
 // customer orders, immutable order lines and the append-only payment ledger. spa_app holds SELECT
 // and column-level INSERT/UPDATE grants only (no DELETE anywhere; no UPDATE on items or payments):
 // write these tables with raw SQL and explicit column lists, never Drizzle insert() (it names every
-// column and fails 42501). customer_order_items.customer_package_id has no foreign key yet
-// (customer_packages does not exist); its FK and index arrive with the first migration after it.
+// column and fails 42501). customer_order_items.customer_package_id FK and partial index
+// exist since migration 0108 (S13-01, raw SQL; customer_packages has no Drizzle table here).
 export const customerOrders = pgTable(
   'customer_orders',
   {

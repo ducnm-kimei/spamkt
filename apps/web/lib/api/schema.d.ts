@@ -7108,6 +7108,7 @@ export interface components {
       id: string;
       /** @enum {string} */
       kind: 'service' | 'package';
+      packageTitle: string | null;
       /** Format: uuid */
       serviceId: string | null;
       serviceName: string | null;
@@ -21712,6 +21713,15 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
+      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
         headers: {
@@ -21721,7 +21731,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH */
+      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE */
       422: {
         headers: {
           [name: string]: unknown;

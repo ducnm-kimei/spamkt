@@ -62,6 +62,7 @@ export interface OrderLineItem {
   readonly serviceId: string | null;
   readonly serviceName: string | null;
   readonly customerPackageId: string | null;
+  readonly packageTitle: string | null;
   readonly unitPriceVnd: number;
 }
 
@@ -107,15 +108,18 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
       serviceId: string | null;
       serviceName: string | null;
       customerPackageId: string | null;
+      packageTitle: string | null;
       unitPriceVnd: string;
     }>(sql`
       SELECT i.order_id::text AS "orderId", i.id::text AS "id", i.kind AS "kind",
              i.service_id::text AS "serviceId", s.name AS "serviceName",
-             i.customer_package_id::text AS "customerPackageId",
+             i.customer_package_id::text AS "customerPackageId", cp.title AS "packageTitle",
              i.unit_price_vnd::text AS "unitPriceVnd"
         FROM customer_order_items i
         LEFT JOIN services s
           ON s.tenant_id = current_setting('app.tenant_id')::uuid AND s.id = i.service_id
+        LEFT JOIN customer_packages cp
+          ON cp.tenant_id = current_setting('app.tenant_id')::uuid AND cp.id = i.customer_package_id
        WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
          AND i.order_id = ANY (${sql.param(ids)}::uuid[])
        ORDER BY i.order_id, i.id`);
@@ -126,6 +130,7 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
         serviceId: line.serviceId,
         serviceName: line.serviceName,
         customerPackageId: line.customerPackageId,
+        packageTitle: line.packageTitle,
         unitPriceVnd: vndFromText(line.unitPriceVnd),
       });
     }

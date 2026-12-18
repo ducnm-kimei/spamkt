@@ -588,3 +588,28 @@ describe('CustomerOrderService', () => {
     );
   });
 });
+
+describe('CustomerOrderService package lines (S20-03a)', () => {
+  it('masks a phone inside the package title in the answer', async () => {
+    const packageId = uuidv7();
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
+        VALUES (${packageId}, ${w.ta}, ${w.k.kB}, 'Combo 0912345678', ${w.actors.owner.userId})`),
+    );
+    const created = await service.create(actorOf('owner'), w.k.kB, {
+      branchId: w.B,
+      items: [{ kind: 'package', customerPackageId: packageId, unitPriceVnd: 100_000 }],
+    });
+    expect(created.items[0]!.packageTitle).toBe(maskPhonesInText('Combo 0912345678'));
+    expect(created.items[0]!.packageTitle).not.toContain('0912345678');
+    await expectFailure(
+      () =>
+        service.create(actorOf('owner'), w.k.kB, {
+          branchId: w.B,
+          items: [{ kind: 'package', customerPackageId: packageId, unitPriceVnd: 100_000 }],
+        }),
+      409,
+      'ORDER_PACKAGE_ALREADY_SOLD',
+    );
+  });
+});

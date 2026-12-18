@@ -555,6 +555,7 @@ describe('billing read lists and balance', () => {
           serviceId: null,
           serviceName: null,
           customerPackageId: packageId,
+          packageTitle: 'Package',
           unitPriceVnd: 20_000,
         }),
       ]),

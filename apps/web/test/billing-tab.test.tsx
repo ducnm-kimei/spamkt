@@ -39,6 +39,7 @@ const order = (over: Record<string, unknown> = {}) => ({
       serviceId: uid(31),
       serviceName: 'Peel da',
       customerPackageId: null,
+      packageTitle: null,
       unitPriceVnd: 500_000,
     },
   ],

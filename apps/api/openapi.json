@@ -6076,6 +6076,10 @@
             "enum": ["service", "package"],
             "type": "string"
           },
+          "packageTitle": {
+            "nullable": true,
+            "type": "string"
+          },
           "serviceId": {
             "format": "uuid",
             "nullable": true,
@@ -6090,7 +6094,15 @@
             "type": "integer"
           }
         },
-        "required": ["id", "kind", "serviceId", "serviceName", "customerPackageId", "unitPriceVnd"],
+        "required": [
+          "id",
+          "kind",
+          "serviceId",
+          "serviceName",
+          "customerPackageId",
+          "packageTitle",
+          "unitPriceVnd"
+        ],
         "type": "object"
       },
       "CustomerOrderListDto": {
@@ -31139,6 +31151,16 @@
             },
             "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order."
+          },
           "415": {
             "content": {
               "application/problem+json": {
@@ -31157,7 +31179,7 @@
                 }
               }
             },
-            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH"
+            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE"
           },
           "503": {
             "content": {

@@ -109,7 +109,12 @@ export type InsertOrderResult =
   | { ok: true; orderId: string; customerId: string; totalVnd: number }
   | {
       ok: false;
-      code: 'BRANCH_UNAVAILABLE' | 'SERVICE_UNAVAILABLE' | 'ORDER_CUSTOMER_MISMATCH';
+      code:
+        | 'BRANCH_UNAVAILABLE'
+        | 'SERVICE_UNAVAILABLE'
+        | 'ORDER_CUSTOMER_MISMATCH'
+        | 'PACKAGE_UNAVAILABLE'
+        | 'PACKAGE_ALREADY_SOLD';
     };
 
 export async function insertOrder(
@@ -122,18 +127,42 @@ export async function insertOrder(
   await requireWritable(tx, access, kept, input.branchId);
   if (!(await branchAvailable(tx, input.branchId)))
     return { ok: false, code: 'BRANCH_UNAVAILABLE' };
-  if (items.some((item) => item.kind === 'package'))
-    return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+  const packageLines = items.filter(
+    (item): item is Extract<shared.OrderItemInput, { kind: 'package' }> => item.kind === 'package',
+  );
+  const packageIds = packageLines.map((line) => line.customerPackageId);
+  if (packageIds.length > 0) {
+    if (new Set(packageIds).size !== packageIds.length)
+      return { ok: false, code: 'PACKAGE_ALREADY_SOLD' };
+    const owned = await list<{ id: string; status: string }>(
+      tx,
+      sql`SELECT id, status FROM customer_packages WHERE id = ANY (${sql.param(packageIds)}::uuid[])
+        AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) ORDER BY id FOR UPDATE`,
+    );
+    if (owned.length !== packageIds.length) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+    if (owned.some((row) => row.status === 'cancelled'))
+      return { ok: false, code: 'PACKAGE_UNAVAILABLE' };
+    const sold = await list<{ id: string }>(
+      tx,
+      sql`SELECT i.id FROM customer_order_items i
+        JOIN customer_orders o ON o.tenant_id = i.tenant_id AND o.id = i.order_id
+        WHERE i.customer_package_id = ANY (${sql.param(packageIds)}::uuid[]) AND o.status = 'active'
+        LIMIT 1`,
+    );
+    if (sold.length > 0) return { ok: false, code: 'PACKAGE_ALREADY_SOLD' };
+  }
   const serviceLines = items.filter(
     (item): item is Extract<shared.OrderItemInput, { kind: 'service' }> => item.kind === 'service',
   );
   const serviceIds = [...new Set(serviceLines.map((line) => line.serviceId))];
-  const active = await list<{ id: string }>(
-    tx,
-    sql`SELECT id FROM services WHERE id = ANY (${sql.param(serviceIds)}::uuid[])
-      AND status = 'active' ORDER BY id FOR SHARE`,
-  );
-  if (active.length !== serviceIds.length) return { ok: false, code: 'SERVICE_UNAVAILABLE' };
+  if (serviceIds.length > 0) {
+    const active = await list<{ id: string }>(
+      tx,
+      sql`SELECT id FROM services WHERE id = ANY (${sql.param(serviceIds)}::uuid[])
+        AND status = 'active' ORDER BY id FOR SHARE`,
+    );
+    if (active.length !== serviceIds.length) return { ok: false, code: 'SERVICE_UNAVAILABLE' };
+  }
   const orderId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
     VALUES (${orderId}, current_setting('app.tenant_id')::uuid, ${kept}, ${input.branchId},
@@ -144,6 +173,13 @@ export async function insertOrder(
       (id, tenant_id, order_id, kind, service_id, unit_price_vnd)
       VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'service',
         ${line.serviceId}, ${line.unitPriceVnd})`);
+  }
+  for (const line of packageLines) {
+    const itemId = uuidv7();
+    await tx.execute(sql`INSERT INTO customer_order_items
+      (id, tenant_id, order_id, kind, customer_package_id, unit_price_vnd)
+      VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'package',
+        ${line.customerPackageId}, ${line.unitPriceVnd})`);
   }
   return { ok: true, orderId, customerId: kept, totalVnd: shared.orderTotalVnd(items) };
 }
