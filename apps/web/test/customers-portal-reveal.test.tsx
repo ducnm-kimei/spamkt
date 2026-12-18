@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { QueryClient } from '@tanstack/react-query';
+import { act, cleanup, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+import { MaskedCode, PortalCodeReveal } from '../components/customers/portal-code-reveal';
+import { json, mockApi, ownerMe, problem, renderScreen, uid } from './helpers/api-harness';
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const CID = uid(70);
+const CODE_ID = uid(90);
+const REVEAL = `/customers/${CID}/portal/code/${CODE_ID}/reveal`;
+const SCOPE = { all: true, branchIds: [], assigned: false, own: false };
+const CODE = '482913';
+
+function setup({
+  permissions = ['customer.portal_code_view'],
+  reveal = () => json({ code: CODE, expiresAt: '2026-11-02T02:46:00.000Z' }),
+  active = true,
+}: {
+  permissions?: string[];
+  reveal?: () => Response | Promise<Response>;
+  active?: boolean;
+} = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const calls = mockApi((call) => {
+    if (call.path === '/me') {
+      return json({
+        ...ownerMe,
+        permissions: Object.fromEntries(permissions.map((key) => [key, SCOPE])),
+      });
+    }
+    if (call.path === REVEAL && call.method === 'POST') return reveal();
+    return undefined;
+  });
+  const view = (on: boolean) => <PortalCodeReveal customerId={CID} codeId={CODE_ID} active={on} />;
+  const rendered = renderScreen(view(active), client);
+  return { calls, client, view, rendered };
+}
+
+it('MaskedCode hides the mask from assistive tech and says the code is hidden', () => {
+  renderScreen(<MaskedCode masked="XXXXXX" />);
+  expect(screen.getByText('XXXXXX').getAttribute('aria-hidden')).toBe('true');
+  expect(screen.getByText('Mã đã ẩn').className).toContain('sr-only');
+});
+
+it('renders nothing without customer.portal_code_view', async () => {
+  const { calls } = setup({ permissions: ['chat.send'] });
+  await waitFor(() => expect(calls.some((c) => c.path === '/me')).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByRole('button', { name: 'Xem mã' })).toBeNull();
+});
+
+it('shows no digits before the click, then the code, and keeps it out of cache and storage', async () => {
+  const user = userEvent.setup();
+  const { client } = setup();
+  const open = await screen.findByRole('button', { name: 'Xem mã' });
+  expect(document.body.innerHTML).not.toMatch(/\d{6}/);
+  await user.click(open);
+  expect(await screen.findByText(CODE)).toBeTruthy();
+  expect(
+    JSON.stringify(
+      client
+        .getQueryCache()
+        .getAll()
+        .map((q) => q.state.data),
+    ),
+  ).not.toContain(CODE);
+  expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(CODE);
+  expect(window.location.href).not.toContain(CODE);
+});
+
+it('hides the code after 30 s and leaves no timer behind', async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  setup();
+  const open = await screen.findByRole('button', { name: 'Xem mã' });
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  await user.click(open);
+  await vi.waitFor(() => expect(screen.getByText(CODE)).toBeTruthy());
+  act(() => void vi.advanceTimersByTime(29_999));
+  expect(screen.getByText(CODE)).toBeTruthy();
+  act(() => void vi.advanceTimersByTime(1));
+  expect(screen.queryByText(CODE)).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('clears its timer on unmount', async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const { rendered } = setup();
+  const open = await screen.findByRole('button', { name: 'Xem mã' });
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  await user.click(open);
+  await vi.waitFor(() => expect(screen.getByText(CODE)).toBeTruthy());
+  rendered.unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('ignores a response that arrives after active turned false', async () => {
+  const user = userEvent.setup();
+  let release: (r: Response) => void = () => undefined;
+  const pending = new Promise<Response>((resolve) => (release = resolve));
+  const { rendered, view } = setup({ reveal: () => pending });
+  await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
+  rendered.rerender(view(false));
+  await act(async () => release(json({ code: CODE, expiresAt: '2026-11-02T02:46:00.000Z' })));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.queryByText(CODE)).toBeNull();
+});
+
+it('409 CODE_UNAVAILABLE shows the message and never the code', async () => {
+  const user = userEvent.setup();
+  setup({ reveal: () => problem(409, 'PORTAL_CODE_UNAVAILABLE') });
+  await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
+  expect(await screen.findByText('Mã đã hết hạn hoặc đã được thay.')).toBeTruthy();
+  expect(document.body.innerHTML).not.toContain(CODE);
+});
+
+it('copies the code to the clipboard and the toast does not contain it', async () => {
+  const user = userEvent.setup();
+  setup();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
+  await user.click(await screen.findByRole('button', { name: 'Sao chép mã' }));
+  expect(writeText).toHaveBeenCalledWith(CODE);
+  const toast = await screen.findByText('Đã chép mã');
+  expect(toast.textContent).not.toContain(CODE);
+});
+
+it('reports a clipboard failure', async () => {
+  const user = userEvent.setup();
+  setup();
+  const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
+  await user.click(await screen.findByRole('button', { name: 'Sao chép mã' }));
+  expect(await screen.findByText('Không chép được mã')).toBeTruthy();
+});
+
+it('"Ẩn mã" hides the code', async () => {
+  const user = userEvent.setup();
+  setup();
+  await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
+  await screen.findByText(CODE);
+  await user.click(screen.getByRole('button', { name: 'Ẩn mã' }));
+  expect(screen.queryByText(CODE)).toBeNull();
+});

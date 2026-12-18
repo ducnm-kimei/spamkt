@@ -5405,7 +5405,40 @@
       "notApplicable": "Trạng thái tài khoản app không cho cấp mã này.",
       "limited": "Cấp mã quá nhiều lần. Thử lại sau.",
       "unavailable": "App khách hàng hiện không dùng được.",
-      "generic": "Không thực hiện được. Thử lại."
+      "generic": "Không thực hiện được. Thử lại.",
+      "limitedAfter": "Gửi mã quá nhiều lần. Thử lại sau {seconds} giây.",
+      "mismatch": "Hội thoại đã đổi khách. Mở lại rồi thử lại.",
+      "notEligible": "Chỉ gửi mã trong hội thoại 1-1 đã gắn khách.",
+      "channelUnavailable": "Zalo chưa kết nối. Thử lại sau.",
+      "codeUnavailable": "Mã đã hết hạn hoặc đã được thay."
+    },
+    "send": {
+      "button": "Gửi mã app khách",
+      "title": "Gửi mã app khách?",
+      "body": "Hệ thống gửi mã qua Zalo cho {name}. Bạn không thấy mã.",
+      "confirm": "Gửi mã",
+      "sent": "Đã gửi mã",
+      "notSent": "Chưa gửi được, thử lại",
+      "unknown": "Chưa chắc đã gửi. Hãy hỏi khách hoặc nhờ Quản lý xem mã.",
+      "retry": "Thử lại",
+      "expires": "Hạn 5 phút, hết hạn lúc {time}."
+    },
+    "reveal": {
+      "button": "Xem mã",
+      "copy": "Sao chép mã",
+      "copied": "Đã chép mã",
+      "copyFailed": "Không chép được mã",
+      "hide": "Ẩn mã",
+      "masked": "Mã đã ẩn"
+    },
+    "phoneForm": {
+      "label": "Số điện thoại khách",
+      "hint": "SĐT do khách khai, chưa xác minh",
+      "empty": "Hồ sơ chưa có SĐT. Nhập SĐT để gửi mã.",
+      "save": "Lưu SĐT",
+      "needEdit": "Hãy nhờ người có quyền sửa khách thêm SĐT.",
+      "exists": "SĐT này đã có ở hồ sơ khác.",
+      "invalid": "Số điện thoại không hợp lệ."
     }
   }
 }
