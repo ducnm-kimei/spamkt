@@ -360,6 +360,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'PORTAL_UNAVAILABLE',
     note: 'portal disabled in the matrix world; four cases: test/portal/portal-staff-http.test.ts',
   },
+  // S24-03a2: the audited reveal of a counter code; callRoute fills :id only, so :codeId is a literal
+  // and the portal gate answers first. Cases: test/portal/portal-code-reveal-http.test.ts.
+  'POST /customers/:id/portal/code/:codeId/reveal': {
+    kind: 'customer',
+    allOf: ['customer.view'],
+    body: () => ({}),
+    ok: 404,
+    okCode: 'PORTAL_UNAVAILABLE',
+    note: 'portal disabled in the matrix world; cases: test/portal/portal-code-reveal-http.test.ts',
+  },
   'POST /customers/:id/portal/revoke': {
     kind: 'customer',
     allOf: ['customer.view'],

@@ -797,6 +797,7 @@ describe('route access metadata', () => {
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /customers/:id/portal': 'permission:customer.view', // S11-06a
           'POST /customers/:id/portal/code': 'permission:customer.portal_invite',
+          'POST /customers/:id/portal/code/:codeId/reveal': 'permission:customer.portal_code_view', // S24-03a2
           'POST /customers/:id/portal/revoke': 'permission:customer.portal_invite',
           'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
           'POST /customers/:id/consents': 'permission:customer.clinical.note',

@@ -69,13 +69,15 @@ describe('ui-shots customers fixture', () => {
     const code = customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code`, 'POST');
     expect(code.status).toBe(201);
     const body = code.body as {
-      code: string;
+      codeId: string;
+      masked: string;
       purpose: string;
       expiresAt: string;
       phoneMasked: string;
     };
     expect(body).toMatchObject({
-      code: '000000',
+      codeId: '00000000-0000-7000-8000-0000000000c1',
+      masked: 'XXXXXX',
       purpose: 'register',
       phoneMasked: '09xx xxx 123',
     });

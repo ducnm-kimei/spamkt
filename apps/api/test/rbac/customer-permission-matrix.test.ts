@@ -1348,6 +1348,7 @@ describe('customer route coverage: every customer route, reads and writes (S3-20
     const permissionOf: Record<string, string> = {
       'GET /customers/:id/portal': 'customer.view',
       'POST /customers/:id/portal/code': 'customer.portal_invite',
+      'POST /customers/:id/portal/code/:codeId/reveal': 'customer.portal_code_view',
       'POST /customers/:id/portal/revoke': 'customer.portal_invite',
     };
     for (const r of portal) {

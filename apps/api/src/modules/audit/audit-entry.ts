@@ -268,6 +268,18 @@ export const AUDIT_ACTIONS = Object.freeze({
     purpose: z.enum(['register', 'reset']),
     source: z.enum(['counter']),
     customerId: uuid,
+    // S24-03a2: who asked for the code. 'conversation' (S24-03c) names the chat and the confirming user.
+    origin: z.enum(['customer', 'conversation']),
+    conversationId: uuid.optional(),
+    confirmedBy: uuid.optional(),
+  }),
+  // S24-03a2: a holder of customer.portal_code_view read the retained counter code. objectId: the
+  // customer_verification_codes row; the code itself never appears.
+  'portal.code_revealed': define('customer_proof', BY_USER, REQUIRED, { customerId: uuid }),
+  // S24-03a2: the counter code was handed to the customer through the conversation (S24-03c).
+  'portal.code_delivered': define('customer_proof', BY_USER, REQUIRED, {
+    origin: z.enum(['conversation']),
+    delivery: z.enum(['sent', 'not_sent', 'unknown']),
   }),
   'shift.changed': define('branch', BY_USER, REQUIRED, {
     mode: z.enum(SHIFT_CHANGE_MODES),
@@ -973,6 +985,9 @@ function contradicts(d: {
     customerId?: unknown;
     purpose?: unknown;
     source?: unknown;
+    origin?: unknown;
+    conversationId?: unknown;
+    confirmedBy?: unknown;
     from?: unknown;
     to?: unknown;
   };
@@ -992,7 +1007,14 @@ function contradicts(d: {
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
   if (d.action === 'portal.code_issued') {
     const a = d.after;
-    return a?.purpose === undefined || a.source === undefined || a.customerId === undefined;
+    return (
+      a?.purpose === undefined ||
+      a.source === undefined ||
+      a.customerId === undefined ||
+      a.origin === undefined ||
+      (a.origin === 'conversation' &&
+        (a.conversationId === undefined || a.confirmedBy === undefined))
+    );
   }
   if (d.action === 'appointment.status_changed' && d.actor.kind === 'anonymous')
     return d.after?.to !== 'confirmed';

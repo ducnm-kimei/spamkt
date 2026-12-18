@@ -6,7 +6,11 @@ export const PORTAL_STAFF_ERROR_CODES = {
   PORTAL_CUSTOMER_NO_PHONE: 'PORTAL_CUSTOMER_NO_PHONE',
   PORTAL_PHONE_REQUIRED: 'PORTAL_PHONE_REQUIRED',
   PORTAL_CODE_NOT_APPLICABLE: 'PORTAL_CODE_NOT_APPLICABLE',
+  PORTAL_CODE_UNAVAILABLE: 'PORTAL_CODE_UNAVAILABLE',
 } as const;
+
+// S24-03a2: the issue reply never carries the code; Owner/Manager read it through the audited reveal.
+export const PORTAL_STAFF_CODE_MASKED = 'XXXXXX' as const;
 
 export const PORTAL_STAFF_STATES = ['available', 'disabled', 'suspended'] as const;
 export type PortalStaffState = (typeof PORTAL_STAFF_STATES)[number];
@@ -29,10 +33,16 @@ export const portalStaffCodeBodySchema = z.strictObject({
 });
 
 export const portalStaffCodeSchema = z.strictObject({
-  code: z.string().regex(/^\d{6}$/),
+  codeId: uuid,
   purpose,
   expiresAt: z.iso.datetime(),
+  masked: z.literal(PORTAL_STAFF_CODE_MASKED),
   phoneMasked: z.string(),
+});
+
+export const portalStaffCodeRevealSchema = z.strictObject({
+  code: z.string().regex(/^\d{6}$/),
+  expiresAt: z.iso.datetime(),
 });
 
 export const portalStaffRevokeSchema = z.strictObject({
@@ -42,4 +52,5 @@ export const portalStaffRevokeSchema = z.strictObject({
 export type PortalStaffStatus = z.infer<typeof portalStaffStatusSchema>;
 export type PortalStaffCodeBody = z.infer<typeof portalStaffCodeBodySchema>;
 export type PortalStaffCode = z.infer<typeof portalStaffCodeSchema>;
+export type PortalStaffCodeReveal = z.infer<typeof portalStaffCodeRevealSchema>;
 export type PortalStaffRevoke = z.infer<typeof portalStaffRevokeSchema>;
