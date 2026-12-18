@@ -1,6 +1,7 @@
 'use client';
 
 import { useTranslations } from 'use-intl';
+import { customerLabel } from '@/lib/appointments/customer-label';
 import { AppointmentConsumption } from '@/components/appointments/appointment-consumption';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,6 +36,7 @@ export function AppointmentCard({
 }>) {
   const t = useTranslations('myDay');
   const status = useTranslations('appointments.status');
+  const unnamed = useTranslations('appointments')('unnamedCustomer');
   return (
     <li id={`appointment-${appointment.id}`} aria-current={focused ? 'true' : undefined}>
       <Card className={focused ? 'ring-2 ring-brand' : undefined}>
@@ -50,7 +52,7 @@ export function AppointmentCard({
             {appointment.resourceName ? ` · ${appointment.resourceName}` : ''}
           </p>
           <p className="text-sm text-muted-foreground">
-            {appointment.customer.name}
+            {customerLabel(appointment.customer.name, unnamed)}
             {appointment.contactPhoneE164 ? ` · ${appointment.contactPhoneE164}` : ''}
           </p>
           <div className="flex flex-wrap items-center gap-2">

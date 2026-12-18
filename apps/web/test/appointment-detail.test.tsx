@@ -94,6 +94,14 @@ describe('appointment detail', () => {
     expect(within(dialog).queryByRole('button', { name: 'Ghi vật tư đã dùng' })).toBeNull();
   });
 
+  it('shows a placeholder for a customer with no name at all', async () => {
+    mockApi(() => json({ ...appointment, customer: { id: uid(8), name: '' } }));
+    renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);
+    expect(
+      (await screen.findByRole('link', { name: 'Khách chưa có tên' })).getAttribute('href'),
+    ).toBe(`/khach-hang/${uid(8)}`);
+  });
+
   it('shows edit only with its callback and renders customer link, notes and history safely', async () => {
     mockApi(() =>
       json({

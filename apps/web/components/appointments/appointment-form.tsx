@@ -4,6 +4,7 @@ import type { OverlapOverrideReasonCode } from '@spamkt/shared';
 import { LoaderCircle } from 'lucide-react';
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import { customerLabel } from '@/lib/appointments/customer-label';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -68,6 +69,7 @@ export function AppointmentForm({
 }>) {
   const t = useTranslations('appointments.form');
   const detail = useTranslations('appointments.detail');
+  const unnamed = useTranslations('appointments')('unnamedCustomer');
   const { toast } = useToast();
   const formId = useId();
   const save = useSaveAppointment();
@@ -345,7 +347,7 @@ export function AppointmentForm({
           >
             {original ? (
               <Field label={t('customer')}>
-                <Input readOnly value={original.customer.name ?? t('guest')} />
+                <Input readOnly value={customerLabel(original.customer.name, unnamed)} />
               </Field>
             ) : (
               <CustomerPicker me={me} value={customer} onChange={setCustomer} />
