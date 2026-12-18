@@ -16,6 +16,7 @@ function run({
   browserCode = 0,
   gatewayCode = 0,
   setupCode = 0,
+  runCode = 0,
   psOut = '',
   fakeSdk = '/data/scripted-zca',
   realGateway = false,
@@ -38,6 +39,7 @@ case "$1" in
   run) case "$*" in
     *public.spec.mjs*|*brand.spec.mjs*) exit ${browserCode} ;;
     *e2e-setup-s24*) exit ${setupCode} ;;
+    *e2e-run-s24*) exit ${runCode} ;;
   esac ;;
 esac
 exit 0
@@ -83,7 +85,11 @@ test('exits 3 when the stack does not come up', () => {
 });
 
 test('refuses a running real-SDK gateway before bringing anything up', () => {
-  const { status, argv } = run({ configOut: 'name: spa-x\n', psOut: 'abc123\n', realGateway: true });
+  const { status, argv } = run({
+    configOut: 'name: spa-x\n',
+    psOut: 'abc123\n',
+    realGateway: true,
+  });
   assert.equal(status, 2);
   assert.doesNotMatch(argv, /^up /m);
 });
@@ -97,7 +103,12 @@ test('starts the stack, then the fake-SDK gateway, then the S24 setup driver', (
   const setup = lines.findIndex((l) => /SMOKE_MODE=e2e-setup-s24/.test(l));
   const portal = lines.findIndex((l) => /portal-e2e/.test(l));
   assert.ok(stack >= 0 && stack < gateway && gateway < setup, 'order');
-  assert.ok(portal >= 0 && gateway < portal && portal < setup, 'gateway before the portal-e2e driver');
+  assert.ok(
+    portal >= 0 && gateway < portal && portal < setup,
+    'gateway before the portal-e2e driver',
+  );
+  const scenarios = lines.findIndex((l) => /SMOKE_MODE=e2e-run-s24/.test(l));
+  assert.ok(scenarios > setup, 'scenarios run after the setup');
   assert.match(lines[setup], /SMOKE_HANDOFF=\/zalodata\/scripted-zca\/e2e\/khach-/);
   assert.match(argv, /rm -sf zalo-gateway/);
 });
@@ -117,6 +128,18 @@ test('exits 12 when the S24 setup fails and still removes the gateway and contro
   assert.match(argv, /rm -sf zalo-gateway/);
   assert.match(argv, /--entrypoint sh /);
   assert.doesNotMatch(argv, /spec\.mjs'/);
+});
+
+test('exits 13 when the S24 scenarios fail and still removes the gateway', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', runCode: 1 });
+  assert.equal(status, 13);
+  assert.match(argv, /rm -sf zalo-gateway/);
+});
+
+test('does not run the S24 scenarios when the setup fails', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', setupCode: 1 });
+  assert.equal(status, 12);
+  assert.doesNotMatch(argv, /e2e-run-s24/);
 });
 
 const SPECS = ['public.spec.mjs', 'sw.spec.mjs', 'closed.spec.mjs', 'brand.spec.mjs'];
@@ -167,5 +190,8 @@ test('exits 11 when the browser run fails, still removes the handoff, and starts
 });
 
 test('defaults CHANNEL_ACCOUNTS_PER_BRANCH to 2 for the S24 two-account scenarios', () => {
-  assert.match(readFileSync(SCRIPT, 'utf8'), /export CHANNEL_ACCOUNTS_PER_BRANCH=\$\{CHANNEL_ACCOUNTS_PER_BRANCH:-2\}/);
+  assert.match(
+    readFileSync(SCRIPT, 'utf8'),
+    /export CHANNEL_ACCOUNTS_PER_BRANCH=\$\{CHANNEL_ACCOUNTS_PER_BRANCH:-2\}/,
+  );
 });
