@@ -116,6 +116,15 @@ it.each([
   expect(screen.queryByRole('button')).toBeNull();
 });
 
+it('still lets the customer withdraw a granted view consent when the spa clinical consent is off', async () => {
+  const { posts } = setup(() => res(200, consents('granted', false)));
+  expect(await screen.findByText('Đã đồng ý')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Rút lại' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rút đồng ý' }));
+  expect(await screen.findByText('Đã rút đồng ý')).toBeTruthy();
+  expect(posts).toEqual([{ kind: 'portal_clinical_view', status: 'withdrawn' }]);
+});
+
 it.each([
   ['404', () => res(404, { code: 'PORTAL_UNAVAILABLE' })],
   ['wrong shape', () => res(200, {})],

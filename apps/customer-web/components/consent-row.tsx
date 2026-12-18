@@ -23,15 +23,15 @@ export function ConsentRow() {
 
   let state: string;
   let action: ReactNode = null;
-  if (!data.clinicalDataGranted) {
-    state = t('accountConsent.needSpa');
-  } else if (status === 'granted') {
+  if (status === 'granted') {
     state = t('accountConsent.granted');
     action = confirming ? null : (
       <button className="khach-action" onClick={() => setConfirming(true)} type="button">
         {t('accountConsent.withdraw')}
       </button>
     );
+  } else if (!data.clinicalDataGranted) {
+    state = t('accountConsent.needSpa');
   } else {
     state = t(status === 'withdrawn' ? 'accountConsent.withdrawn' : 'accountConsent.none');
     action = <Link href="/dong-y">{t('accountConsent.agree')}</Link>;
