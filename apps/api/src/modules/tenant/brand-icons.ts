@@ -62,7 +62,7 @@ export async function renderIconSet(
       (meta.orientation ?? 1) >= 5 ? [meta.height, meta.width] : [meta.width, meta.height];
     if (!w || !h || w > MAX_SIDE || h > MAX_SIDE) return null;
     const warnings: LogoIconWarning[] = [];
-    if (Math.min(w, h) < MIN_GOOD_SIDE) warnings.push('LOGO_TOO_SMALL');
+    if (Math.max(w, h) < MIN_GOOD_SIDE) warnings.push('LOGO_TOO_SMALL');
     if (w !== h) warnings.push('LOGO_NOT_SQUARE');
 
     const small = await open()
