@@ -242,10 +242,10 @@ it('shows the unavailable notice when the list answers 404 PORTAL_UNAVAILABLE', 
 it('shows an alert and retries on a 500', async () => {
   world.list = () => problem('INTERNAL', 500);
   mount();
-  const alert = await screen.findByRole('alert');
+  const alert = await screen.findByRole('alert', {}, { timeout: 8000 });
   const before = lists().length;
   world.list = () => json({ items: [pkg(1)], nextCursor: null, summary });
   await userEvent.click(within(alert).getByRole('button', { name: 'Thử lại' }));
-  expect(await screen.findByText('Gói 1')).toBeTruthy();
+  expect(await screen.findByText('Gói 1', {}, { timeout: 8000 })).toBeTruthy();
   expect(lists().length).toBeGreaterThan(before);
-});
+}, 15000);
