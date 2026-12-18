@@ -611,6 +611,7 @@ describe('@spamkt/logger', () => {
         ...[
           'LOG',
           'LOG_CONFIG_REASONS',
+          'LOG_DISPATCH_OUTCOMES',
           'LOG_EVENTS',
           'LOG_LEVELS',
           'REQUEST_ID',

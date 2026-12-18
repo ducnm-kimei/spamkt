@@ -192,8 +192,10 @@ type CodeRow = {
   customer_account_id: string | null;
   invalidated_at: Date | null;
   consumed_at: Date | null;
-  lookup_at: Date | null;
-  created_at: Date;
+  lookup_at: string | null;
+  created_at: string;
+  lookup_ms: number | null;
+  created_ms: number;
   lookup_text: string | null;
   life_s: number;
 };
@@ -203,6 +205,8 @@ const codeRows = (tenantId: string, national: string) =>
     const { rows } = await tx.execute<CodeRow>(sql`SELECT id, source, purpose,
       sender_channel_account_id, lookup_uid, lookup_global_id, customer_account_id, invalidated_at,
       consumed_at, lookup_at, created_at, lookup_at::text AS lookup_text,
+      (EXTRACT(EPOCH FROM lookup_at) * 1000)::float8 AS lookup_ms,
+      (EXTRACT(EPOCH FROM created_at) * 1000)::float8 AS created_ms,
       EXTRACT(EPOCH FROM (expires_at - created_at))::float8 AS life_s FROM customer_verification_codes WHERE phone_bidx = ${bidx} ORDER BY id`);
     return rows;
   });
@@ -264,8 +268,8 @@ describe('a found phone that is sent', () => {
       consumed_at: null,
     });
     // S24-01: a real findUser answered, so the DB clock is stored as the evidence time.
-    expect(row.lookup_at).not.toBeNull();
-    expect(row.lookup_at!.getTime()).toBeLessThanOrEqual(row.created_at.getTime());
+    expect(row.lookup_ms).not.toBeNull();
+    expect(row.lookup_ms!).toBeLessThanOrEqual(row.created_ms);
     expect(seen.delivered).toHaveLength(1);
     const delivered = seen.delivered[0]!;
     expect(delivered).toMatchObject({
@@ -677,7 +681,7 @@ describe('reusing a proven uid', () => {
     expect(seen.lookups).toHaveLength(reused ? 0 : 1);
     expect((await open(f.ta, seen.delivered[0]!)).uid).toBe(reused ? seeded : lookedUp.uid);
     const row = (await codeRows(f.ta, national)).at(-1)!;
-    if (!reused) expect(Date.now() - row.lookup_at!.getTime()).toBeLessThan(60_000);
+    if (!reused) expect(Date.now() - row.lookup_ms!).toBeLessThan(60_000);
     expect(sinceRecords(before)).toEqual([reused]);
   });
 
@@ -746,7 +750,7 @@ describe('reusing a proven uid', () => {
     expect(rows).toHaveLength(2);
     expect((await open(f.ta, second.seen.delivered[0]!)).uid).toBe(second.lookedUp.uid);
     expect(rows[1]!.lookup_uid).toBe(second.lookedUp.uid);
-    expect(Date.now() - rows[1]!.lookup_at!.getTime()).toBeLessThan(60_000);
+    expect(Date.now() - rows[1]!.lookup_ms!).toBeLessThan(60_000);
     expect(rows[1]!.lookup_text).not.toBe(rows[0]!.lookup_text);
   });
 
