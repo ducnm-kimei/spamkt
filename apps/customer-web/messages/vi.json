@@ -350,5 +350,34 @@
     "backToTreatments": "Về liệu trình",
     "textChanged": "Văn bản đồng ý vừa được cập nhật. Vui lòng đọc lại rồi chọn lại.",
     "recordError": "Chưa lưu được lựa chọn của bạn. Vui lòng thử lại."
+  },
+  "clinical": {
+    "title": "Ảnh và chỉ số da",
+    "loading": "Đang tải dữ liệu da",
+    "locked": "Dữ liệu da đang khóa. Bạn cần đồng ý để xem ảnh và chỉ số.",
+    "unlock": "Xem ảnh và chỉ số da",
+    "consentsError": "Không kiểm tra được quyền xem dữ liệu da.",
+    "error": "Không tải được dữ liệu da.",
+    "empty": "Spa chưa chia sẻ dữ liệu da nào cho bạn.",
+    "profile": "Hồ sơ da",
+    "skinCondition": "Tình trạng da",
+    "allergies": "Dị ứng",
+    "contraindications": "Chống chỉ định",
+    "sessionAt": "Buổi ngày {date}",
+    "skinScore": "Điểm da: {score}/100",
+    "pigment": "Sắc tố: {level}",
+    "pigmentLevel": {
+      "low": "thấp",
+      "medium": "trung bình",
+      "high": "cao"
+    },
+    "photoBefore": "Ảnh trước buổi ngày {date}",
+    "photoAfter": "Ảnh sau buổi ngày {date}",
+    "photoExpired": "Ảnh đã hết hạn",
+    "photoReload": "Tải lại ảnh",
+    "viewerClose": "Đóng",
+    "viewerRefreshing": "Đang làm mới ảnh…",
+    "concealed": "Dữ liệu da đã được ẩn khi bạn rời màn hình.",
+    "reveal": "Xem lại"
   }
 }

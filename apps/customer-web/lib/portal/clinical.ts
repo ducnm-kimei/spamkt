@@ -3,6 +3,7 @@
 // browser storage or logs; clinical data lives only in the query cache and is purged on withdrawal.
 import type { PortalConsentBody } from '@spamkt/shared';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useState } from 'react';
 import { call, portalClient } from './public';
 
 export const CLINICAL_KEY = ['portal', 'me', 'clinical'] as const;
@@ -42,4 +43,36 @@ export async function purgeClinicalViews(qc: QueryClient) {
 export async function purgeClinicalCache(qc: QueryClient) {
   await qc.cancelQueries({ queryKey: CLINICAL_KEY });
   qc.removeQueries({ queryKey: CLINICAL_KEY });
+}
+
+/** The customer's skin data of one package. Every call writes an audit entry: no prefetch, no polling. */
+export function useClinical(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: clinicalViewKey(id),
+    enabled,
+    queryFn: () =>
+      call(() =>
+        portalClient().GET('/portal/me/packages/{id}/clinical', { params: { path: { id } } }),
+      ),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** Hides the view and runs `onConceal` when the tab is hidden; `reveal` shows it again. */
+export function useConcealOnHide(onConceal: () => void): [boolean, () => void] {
+  const [concealed, setConcealed] = useState(false);
+  useEffect(() => {
+    const onChange = () => {
+      if (document.visibilityState === 'hidden') {
+        setConcealed(true);
+        onConceal();
+      }
+    };
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, [onConceal]);
+  const reveal = useCallback(() => setConcealed(false), []);
+  return [concealed, reveal];
 }
