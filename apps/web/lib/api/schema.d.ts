@@ -3498,6 +3498,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal-settings/packages/{packageId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['putPortalPackage'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal-settings/services/{serviceId}': {
     parameters: {
       query?: never;
@@ -3867,6 +3883,40 @@ export interface paths {
     };
     /** View the public spa web app manifest. */
     get: operations['portalPublicManifest'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/public/packages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List published service packages. */
+    get: operations['portalPublicPackages'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/portal/public/packages/{id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** View a published service package. */
+    get: operations['portalPublicPackage'];
     put?: never;
     post?: never;
     delete?: never;
@@ -30643,6 +30693,17 @@ export interface operations {
               version: number;
               zaloUrl: string | null;
             }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
             services: {
               category: string | null;
               name: string;
@@ -30760,6 +30821,17 @@ export interface operations {
               sortOrder: number;
               version: number;
               zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
             }[];
             services: {
               category: string | null;
@@ -30992,6 +31064,17 @@ export interface operations {
               version: number;
               zaloUrl: string | null;
             }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
             services: {
               category: string | null;
               name: string;
@@ -31108,6 +31191,17 @@ export interface operations {
               sortOrder: number;
               version: number;
               zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
             }[];
             services: {
               category: string | null;
@@ -31230,6 +31324,17 @@ export interface operations {
               version: number;
               zaloUrl: string | null;
             }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
             services: {
               category: string | null;
               name: string;
@@ -31341,6 +31446,155 @@ export interface operations {
       };
     };
   };
+  putPortalPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        packageId: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          publicDescription?: string | null;
+          published: boolean;
+          sortOrder: number;
+          version: number;
+        };
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            branches: {
+              /** Format: uuid */
+              branchId: string;
+              name: string;
+              publicPhoneE164: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+              zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
+            }[];
+            services: {
+              category: string | null;
+              name: string;
+              publicDescription: string | null;
+              published: boolean;
+              /** Format: uuid */
+              serviceId: string;
+              sortOrder: number;
+              version: number;
+            }[];
+            settings: {
+              clinicalDefaultNotesVisible: boolean;
+              clinicalDefaultPhotosVisible: boolean;
+              consentTextVersion: string | null;
+              /** Format: uri */
+              coverUrl: string | null;
+              displayName: string;
+              enabled: boolean;
+              intro: string | null;
+              /** Format: uri */
+              logoUrl: string | null;
+              primaryColor: string;
+              /** Format: uuid */
+              senderChannelAccountId: string | null;
+              showPrices: boolean;
+              termsVersion: string | null;
+              version: number;
+              visitReminderText: string | null;
+            };
+            warnings: 'PRIMARY_COLOR_DARKENED'[];
+          };
+        };
+      };
+      /** @description BAD_REQUEST. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PERMISSION_DENIED or PORTAL_DISABLED; all scope required. Not a same-origin request (FORBIDDEN). The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description NOT_FOUND: missing or archived package in this tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description VERSION_CONFLICT. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   putPortalService: {
     parameters: {
       query?: never;
@@ -31376,6 +31630,17 @@ export interface operations {
               sortOrder: number;
               version: number;
               zaloUrl: string | null;
+            }[];
+            packages: {
+              blockedByArchivedService: boolean;
+              itemCount: number;
+              name: string;
+              /** Format: uuid */
+              packageId: string;
+              publicDescription: string | null;
+              published: boolean;
+              sortOrder: number;
+              version: number;
             }[];
             services: {
               category: string | null;
@@ -33564,6 +33829,134 @@ export interface operations {
         };
       };
       /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPublicPackages: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            packages: {
+              description: string | null;
+              /** Format: uuid */
+              id: string;
+              /** Format: uri */
+              imageUrl: string | null;
+              items: {
+                serviceName: string;
+                sessionsIncluded: number;
+              }[];
+              name: string;
+              referencePriceVnd?: number;
+            }[];
+          };
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMITED */
+      429: {
+        headers: {
+          /** @description Seconds until admission. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalPublicPackage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            description: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uri */
+            imageUrl: string | null;
+            items: {
+              serviceName: string;
+              sessionsIncluded: number;
+            }[];
+            name: string;
+            referencePriceVnd?: number;
+          };
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, NOT_FOUND Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;

@@ -89,10 +89,14 @@ export class PortalSettingsService {
     const services = (await repo.listServices(tx)).map((service) =>
       shared.portalServicePublicationSchema.strip().parse(service),
     );
+    const packages = (await repo.listPackages(tx)).map((row) =>
+      shared.portalPackagePublicationSchema.parse(row),
+    );
     return shared.portalSettingsViewSchema.parse({
       settings,
       branches: await repo.listBranches(tx, access),
       services,
+      packages,
       warnings,
     });
   }
@@ -100,7 +104,7 @@ export class PortalSettingsService {
   private record(
     tx: Tx,
     actor: Actor,
-    target: 'tenant' | 'branch' | 'service',
+    target: 'tenant' | 'branch' | 'service' | 'package',
     targetId: string,
     fields: readonly string[],
     context?: AuditContext,
@@ -247,6 +251,35 @@ export class PortalSettingsService {
       )
         throw conflict();
       await this.record(tx, actor, 'service', serviceId, fields, context);
+      return this.view(tx, access);
+    });
+  }
+
+  putPackage(actor: Actor, packageId: string, raw: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      requireAllScope(p, 'portal.settings');
+      await requirePortalPlan(tx);
+      const current = await repo.findPackage(tx, packageId);
+      if (current === undefined) throw missing();
+      const body = parse(shared.portalPackageBodySchema, raw);
+      if (body.version !== current.version) throw conflict();
+      const values = {
+        published: body.published,
+        sortOrder: body.sortOrder,
+        publicDescription:
+          body.publicDescription === undefined ? current.publicDescription : body.publicDescription,
+      };
+      const fields = (['published', 'publicDescription', 'sortOrder'] as const).filter(
+        (key) => current[key] !== values[key],
+      );
+      const access = accessOf(actor, p);
+      if (fields.length === 0) return this.view(tx, access);
+      if (
+        (await repo.upsertPackage(tx, packageId, values, body.version, actor.userId)) === undefined
+      )
+        throw conflict();
+      await this.record(tx, actor, 'package', packageId, fields, context);
       return this.view(tx, access);
     });
   }

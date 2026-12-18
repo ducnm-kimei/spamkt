@@ -54,6 +54,46 @@ export async function publishedServices(tx: Tx, id?: string) {
   return rows;
 }
 
+const PUBLISHED_PACKAGE_SELECT = sql`SELECT p.id, p.name, p.description, pp.public_description, p.image_key,
+  p.reference_price_vnd::float8 AS reference_price_vnd
+  FROM portal_packages pp JOIN service_packages p ON p.tenant_id = pp.tenant_id AND p.id = pp.package_id
+  WHERE pp.published AND p.status = 'active'
+    AND EXISTS (SELECT 1 FROM service_package_items i WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM service_package_items i
+      JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+      WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id AND s.status <> 'active')`;
+export async function publishedPackages(tx: Tx, id?: string) {
+  if (id !== undefined && !isUuid(id)) return [];
+  const { rows } = await tx.execute<{
+    id: string;
+    name: string;
+    description: string | null;
+    public_description: string | null;
+    image_key: string | null;
+    reference_price_vnd: number | null;
+  }>(sql`${PUBLISHED_PACKAGE_SELECT}
+    ${id === undefined ? sql`` : sql`AND p.id = ${id.toLowerCase()}::uuid`}
+    ORDER BY pp.sort_order, lower(p.name), p.id`);
+  return rows;
+}
+export async function publishedPackage(tx: Tx, id: string) {
+  if (!isUuid(id)) return undefined;
+  return (await publishedPackages(tx, id.toLowerCase()))[0];
+}
+export async function packageItems(tx: Tx, ids: string[]) {
+  if (ids.length === 0) return [];
+  const { rows } = await tx.execute<{
+    package_id: string;
+    service_name: string;
+    sessions_included: number;
+  }>(sql`SELECT i.package_id, s.name AS service_name, i.sessions_included
+    FROM service_package_items i
+    JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+    WHERE i.package_id = ANY(${ids}::uuid[])
+    ORDER BY i.package_id, lower(s.name), s.id`);
+  return rows;
+}
+
 export async function publishedBranch(tx: Tx, id: string) {
   if (!isUuid(id)) return undefined;
   return (await publishedBranches(tx, id.toLowerCase()))[0];

@@ -111,6 +111,7 @@ const view: PortalView = {
   },
   branches: [branch],
   services: [service],
+  packages: [],
   warnings: [],
 };
 afterEach(() => {
