@@ -116,11 +116,16 @@ it('shows hours, closures, contact and services, today in bold', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   // Monday 07/12/2026, 10:00 in Vietnam.
   vi.setSystemTime(new Date('2026-12-07T10:00:00+07:00'));
-  const urls = stubFetch(() => jsonResponse(detailFixture()));
+  const urls = stubFetch((url) =>
+    url.endsWith('/api/portal/public/home') ? jsonResponse({}) : jsonResponse(detailFixture()),
+  );
   withProvider(<BranchDetail id={uid(1)} />);
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Cơ sở Quận 1' })).toBeTruthy();
-  expect(urls).toEqual([`http://localhost/api/portal/public/branches/${uid(1)}`]);
+  expect(urls.filter((u) => !u.endsWith('/api/portal/public/home'))).toEqual([
+    `http://localhost/api/portal/public/branches/${uid(1)}`,
+  ]);
+  expect(urls).toContain('http://localhost/api/portal/public/home');
   expect(screen.getByText('123 Nguyễn Huệ, Q.1, TP.HCM')).toBeTruthy();
 
   const today = screen.getByText('T2–T7');

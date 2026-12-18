@@ -39,11 +39,12 @@ function pkg(overrides: Partial<PublicPackage> = {}): PublicPackage {
   };
 }
 
-function stubFetch(handler: () => Response | Promise<Response>) {
+function stubFetch(handler: (url: string) => Response | Promise<Response>) {
   const urls: string[] = [];
   const fn = vi.fn(async (input: RequestInfo | URL) => {
-    urls.push(input instanceof Request ? input.url : String(input));
-    return handler();
+    const url = input instanceof Request ? input.url : String(input);
+    urls.push(url);
+    return handler(url);
   });
   vi.stubGlobal('fetch', fn);
   return { urls, fn };
@@ -141,11 +142,16 @@ it('list: cards link to the detail with summary, image or fallback and price onl
 });
 
 it('detail: shows items, description, the booking link and no buy or contact action', async () => {
-  const { urls } = stubFetch(() => jsonResponse(pkg()));
+  const { urls } = stubFetch((url) =>
+    url.endsWith('/api/portal/public/home') ? jsonResponse({}) : jsonResponse(pkg()),
+  );
   renderDetail();
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Gói Glow' })).toBeTruthy();
-  expect(urls).toEqual([`http://localhost/api/portal/public/packages/${uid(1)}`]);
+  expect(urls.filter((u) => !u.endsWith('/api/portal/public/home'))).toEqual([
+    `http://localhost/api/portal/public/packages/${uid(1)}`,
+  ]);
+  expect(urls).toContain('http://localhost/api/portal/public/home');
   expect(screen.getByText('10 buổi Facial')).toBeTruthy();
   expect(screen.getByText('2 buổi Massage')).toBeTruthy();
   expect(screen.getByText('Chăm da trọn gói.')).toBeTruthy();
