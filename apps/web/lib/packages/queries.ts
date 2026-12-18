@@ -16,10 +16,11 @@ export const PACKAGE_KEYS = {
 };
 
 /** Every page is read, so the tab never shows a partial list. */
-export function useCustomerPackages(id: string) {
+export function useCustomerPackages(id: string, options: { enabled?: boolean } = {}) {
   const session = useAuthSession();
   const query = useInfiniteQuery({
     queryKey: PACKAGE_KEYS.list(id),
+    enabled: options.enabled ?? true,
     retry: false,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>

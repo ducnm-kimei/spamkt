@@ -334,6 +334,7 @@ Tab mới cạnh "Liệu trình" (S13); xem theo `customer.view`, thao tác theo
 2. "Thu tiền" từ card nợ = trả chung (không chọn đơn); từ một đơn = gắn sẵn đơn đó. Đảo thu mở từ lịch sử thu, đúng một phiếu, lý do bắt buộc.
 3. Hủy đơn cần lý do (đơn bất biến, giữ dòng lịch sử); nút chỉ hiện với `customer.order`, thu/đảo với `customer.payment`.
 4. Tạo đơn: dòng "Dịch vụ" lấy giá đề xuất từ danh mục (chỉnh được), dòng "Gói của khách" chép giá từ gói — snapshot lúc bán (T1); sau S13-01, bán gói tạo gói + đơn cùng luồng (S20-03).
+5. Không thanh toán online, không bán sản phẩm quầy (T1); thiếu `customer.view` thì tab ẩn, không số 0 giả.
 
 Hộp thoại "Tạo gói liệu trình" (S20-03c), thêm hai khối dưới "Ghi chú nội bộ", chỉ khi tạo gói mới:
 
@@ -355,4 +356,3 @@ Hộp thoại "Tạo gói liệu trình" (S20-03c), thêm hai khối dưới "Gh
 - "Tạo đơn" mặc định bật; giá bán chép từ giá tham khảo cho tới khi người dùng sửa tay (sau đó không bị ghi đè). Bỏ chọn thì chỉ tạo gói như cũ.
 - "Thu tiền ngay" mặc định tắt, chỉ hiện khi "Tạo đơn" bật; số tiền chép từ giá bán, tối thiểu 1.
 - Hủy đơn có dòng gói: "Gói liệu trình không bị hủy theo đơn."; hủy gói: "Đơn và tiền đã thu không tự hoàn."
-5. Không thanh toán online, không bán sản phẩm quầy (T1); thiếu `customer.view` thì tab ẩn, không số 0 giả.

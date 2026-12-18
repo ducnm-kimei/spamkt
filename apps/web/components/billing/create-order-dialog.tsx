@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
 import { parseVnd, useCreateOrder, useServiceOptions } from '@/lib/billing/mutations';
+import { can, useMe } from '@/lib/auth/use-me';
 import { formatVnd } from '@/lib/booking/services';
 import { useCustomerPackages } from '@/lib/packages/queries';
 
@@ -59,11 +60,15 @@ export function CreateOrderDialog({
   const branch = useBranchChoice();
   const nextKey = useRef(1);
   const priceId = useId();
-  const packages = useCustomerPackages(customerId);
+  const me = useMe();
+  const canViewPackages = me.data !== undefined && can(me.data, 'customer.view');
+  const [rows, setRows] = useState<Row[]>([newRow(0, 'service')]);
+  const hasPackageRow = rows.some((r) => r.kind === 'package');
+  const packages = useCustomerPackages(customerId, { enabled: hasPackageRow && canViewPackages });
+  const packagesReady = packages.isSuccess && packages.complete;
   const sellable = (packages.data?.pages ?? [])
     .flatMap((page) => page.items)
     .filter((pkg) => pkg.status !== 'cancelled');
-  const [rows, setRows] = useState<Row[]>([newRow(0, 'service')]);
 
   const update = (key: number, patch: Partial<Row>) =>
     setRows((all) => all.map((row) => (row.key === key ? { ...row, ...patch } : row)));
@@ -134,6 +139,7 @@ export function CreateOrderDialog({
               <SelectField
                 label={t('order.package', { no: index + 1 })}
                 value={row.packageId}
+                disabled={!packagesReady}
                 onChange={(e) => pickPackage(row.key, e.target.value)}
               >
                 <option value="">{t('order.pickPackage')}</option>
@@ -185,12 +191,22 @@ export function CreateOrderDialog({
           <Button variant="outline" onClick={() => addRow('service')}>
             {t('order.addLine')}
           </Button>
-          <Button variant="outline" onClick={() => addRow('package')}>
-            {t('order.addPackageLine')}
-          </Button>
+          {canViewPackages ? (
+            <Button variant="outline" onClick={() => addRow('package')}>
+              {t('order.addPackageLine')}
+            </Button>
+          ) : null}
         </div>
       ) : null}
-      {rows.some((r) => r.kind === 'package') && sellable.length === 0 ? (
+      {hasPackageRow && packages.isError ? (
+        <Notice tone="danger" live>
+          {t('order.packagesError')}
+        </Notice>
+      ) : null}
+      {hasPackageRow && !packages.isError && !packagesReady ? (
+        <Notice tone="info">{t('order.packagesLoading')}</Notice>
+      ) : null}
+      {hasPackageRow && packagesReady && sellable.length === 0 ? (
         <Notice tone="info">{t('order.noPackages')}</Notice>
       ) : null}
       {total !== null ? (

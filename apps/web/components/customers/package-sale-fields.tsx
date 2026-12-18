@@ -81,6 +81,7 @@ export function PackageSaleFields({ state }: Readonly<{ state: PackageSaleState 
   if (!state.canOrder) return null;
   return (
     <fieldset className="flex min-w-0 flex-col gap-3 rounded-control border border-line p-3">
+      <legend className="sr-only">{t('order')}</legend>
       <label className="flex items-center gap-2 text-sm font-medium">
         <input
           type="checkbox"

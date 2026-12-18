@@ -43,6 +43,7 @@ const services = [{ id: S1, name: 'Peel da', priceVnd: 300_000 }];
 interface Options {
   permissions?: string[];
   packages?: unknown[];
+  packagesFail?: boolean;
   orders?: unknown[];
   post?: () => Response | Promise<Response>;
 }
@@ -53,7 +54,9 @@ function setup(tab: 'packages' | 'billing', options: Options = {}) {
     if (c.path === '/me') return json({ ...ownerMe, permissions });
     if (c.path === '/services') return json({ items: services });
     if (c.path === `/customers/${ID}/packages`)
-      return json({ items: options.packages ?? [], nextCursor: null });
+      return options.packagesFail
+        ? problem(500, 'INTERNAL')
+        : json({ items: options.packages ?? [], nextCursor: null });
     if (c.path === `/customers/${ID}/billing`)
       return json({ orderedVnd: 0, collectedVnd: 0, debtVnd: 0, creditVnd: 0 });
     if (c.path === `/customers/${ID}/orders`)
@@ -199,6 +202,37 @@ describe('package dialog: order and payment blocks', () => {
     expect(posts(calls)[0]!.body).toEqual(PACKAGE_BODY);
   });
 
+  it('unchecking "Tạo đơn" hides the payment block and its fields', async () => {
+    setup('packages');
+    await openCreate();
+    await userEvent.click(dialog().getByLabelText('Thu tiền ngay'));
+    expect(dialog().getByLabelText('Số tiền thu (đ)')).toBeTruthy();
+    await userEvent.click(dialog().getByLabelText('Tạo đơn'));
+    expect(dialog().queryByLabelText('Thu tiền ngay')).toBeNull();
+    expect(dialog().queryByLabelText('Số tiền thu (đ)')).toBeNull();
+    expect(dialog().queryByLabelText('Phương thức')).toBeNull();
+  });
+
+  it('a manual payment amount is not overwritten by a later price change', async () => {
+    setup('packages');
+    await openCreate();
+    fillValid();
+    await userEvent.click(dialog().getByLabelText('Thu tiền ngay'));
+    fill('Số tiền thu (đ)', '3000000');
+    fill('Giá bán (đ)', '15000000');
+    expect(input('Số tiền thu (đ)').value).toBe('3000000');
+  });
+
+  it('sends the chosen sale branch', async () => {
+    const calls = setup('packages');
+    await openCreate();
+    fillValid();
+    fill('Cơ sở bán', uid(3));
+    await submit();
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect((posts(calls)[0]!.body as { sale: { branchId: string } }).sale.branchId).toBe(uid(3));
+  });
+
   it('a double click on Save sends one request', async () => {
     let resolve!: (response: Response) => void;
     const calls = setup('packages', { post: () => new Promise<Response>((r) => (resolve = r)) });
@@ -245,7 +279,14 @@ describe('order dialog: package line', () => {
     await openOrder();
     expect(dialog().getByLabelText('Gói của khách dòng 2')).toBeTruthy();
     expect(dialog().queryByRole('option', { name: 'Gói 10 buổi' })).toBeNull();
-    expect(dialog().getByText('Khách chưa có gói nào còn bán được.')).toBeTruthy();
+    expect(await dialog().findByText('Khách chưa có gói nào còn bán được.')).toBeTruthy();
+  });
+
+  it('shows an error, never "no packages", when the packages fail to load', async () => {
+    setup('billing', { packagesFail: true });
+    await openOrder();
+    expect(await dialog().findByText('Không tải được gói của khách.')).toBeTruthy();
+    expect(dialog().queryByText('Khách chưa có gói nào còn bán được.')).toBeNull();
   });
 
   it('does not list a cancelled package', async () => {

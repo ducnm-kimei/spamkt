@@ -4965,6 +4965,8 @@
           "package": "Gói của khách dòng {no}",
           "pickPackage": "Chọn gói",
           "noPackages": "Khách chưa có gói nào còn bán được.",
+          "packagesError": "Không tải được gói của khách.",
+          "packagesLoading": "Đang tải gói của khách…",
           "total": "Tổng: {amount}",
           "submit": "Tạo đơn",
           "saved": "Đã tạo đơn",
