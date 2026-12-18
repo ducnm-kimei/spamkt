@@ -19,7 +19,7 @@
 #      staff). The EXIT trap removes the gateway and the control files.
 # Exit codes: 0 passed; 2 refused (project unknown, the owner's `spamkt`, or a real-SDK zalo-gateway
 # running in the project); 3 stack or migrations failed; 4 the fake-SDK gateway did not start;
-# 10 driver setup failed; 11 the browser spec failed; 12 the S24 driver setup failed; 1 anything else.
+# 10 driver setup failed; 11 the browser spec failed; 12 the S24 driver setup failed; 13 the S24 API scenarios failed; 1 anything else.
 set -u
 # The S24 scenarios connect two Zalo accounts (A1, A2) on one branch; the API default is 1.
 export CHANNEL_ACCOUNTS_PER_BRANCH=${CHANNEL_ACCOUNTS_PER_BRANCH:-2}
@@ -114,4 +114,6 @@ s24driver() {
 }
 log "driver: S24 data (two Zalo accounts, customers, staff)"
 s24driver e2e-setup-s24 || fail 12 "S24 driver setup failed"
+log "driver: S24 API scenarios (K1, K2, K5a, lookup quota)"
+s24driver e2e-run-s24 || fail 13 "S24 API scenarios failed"
 log "passed"

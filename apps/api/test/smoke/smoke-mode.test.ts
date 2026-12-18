@@ -16,6 +16,7 @@ describe('smoke setup modes', () => {
     ['e2e-setup-s8', true],
     ['e2e-setup-s12', true],
     ['e2e-setup-s24', true],
+    ['e2e-run-s24', true],
     ['e2e-setup-s13', false],
     ['unknown', false],
   ] as const)('accepts mode %j: %s', (mode, expected) => {
@@ -34,6 +35,7 @@ describe('smoke setup modes', () => {
     ['e2e-setup-s8', 90],
     ['e2e-setup-s12', 110],
     ['e2e-setup-s24', 140],
+    ['e2e-run-s24', 141],
   ] as const)('maps %s setup failures to exit %i', (mode, exitCode) => {
     expect(setupFailureExitCode(mode)).toBe(exitCode);
   });
