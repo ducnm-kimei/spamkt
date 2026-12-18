@@ -15,8 +15,8 @@ import {
 import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { withTenant } from '../../src/platform/db/index.js';
-import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { config } from '../support/session-http.js';
+import { seedCounterCode } from './counter-code.fixture.js';
 import { portalWorld } from './portal.fixture.js';
 
 type World = Awaited<ReturnType<typeof portalWorld>>;
@@ -153,17 +153,15 @@ describe('readRetainedCode', () => {
     expect(await read(other, live)).toBeUndefined();
     expect(await read(customerId, uuidv7())).toBeUndefined();
 
-    const expired = await counter(customerId, code(), { retainCode: true });
-    await asOwnerTenant(f.ta, (client) =>
-      client.query(
-        `UPDATE customer_verification_codes
-           SET created_at = now() - interval '20 minutes', updated_at = now() - interval '20 minutes',
-               resend_after = now() - interval '20 minutes',
-               expires_at = now() - interval '5 minutes'
-         WHERE id = $1`,
-        [expired],
-      ),
-    );
+    // The table refuses UPDATE of expires_at, so the expired, still-retained row is inserted.
+    const expired = await seedCounterCode({
+      tenantId: f.ta,
+      customerId,
+      issuedBy: f.actors.owner.userId,
+      ageMinutes: 20,
+      lifetimeMinutes: 5,
+      retained: true,
+    });
     expect(await read(customerId, expired)).toBe('gone');
 
     const replaced = await counter(customerId, code(), { retainCode: true });

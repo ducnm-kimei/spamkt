@@ -13,6 +13,7 @@ import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { send, type Reply } from '../support/http.js';
 import { assertNoSecrets } from '../support/secret-scan.js';
 import { codeOf, json } from '../support/session-http.js';
+import { seedCounterCode } from './counter-code.fixture.js';
 import { portalStaffWorld, TERMS, type PortalStaffWorld } from './portal-staff.fixture.js';
 
 let w: PortalStaffWorld;
@@ -75,15 +76,15 @@ const setAccount = (id: string, assignments: string) =>
   );
 
 /** A customer with one phone and a 1-1 (or other) thread on the account of branch B. */
-async function fresh(name: string, opts: { thread?: 'user' | 'group'; customer?: boolean } = {}) {
+async function fresh(name: string, opts: { thread?: 'user' | 'group'; account?: string } = {}) {
   const customer = await w.makeCustomerWithPhone(freshPhone(), name);
   const conversationId = uuidv7();
   const threadId = `thr-${uuidv7()}`;
   await withTenant(w.ta, (tx) =>
     tx.execute(sql`INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id,
         customer_id, thread_type, thread_id, status, status_at, last_message_at)
-      VALUES (${conversationId}::uuid, ${w.ta}::uuid, ${w.B}::uuid, ${accB}::uuid,
-        ${opts.customer === false ? null : customer.customerId}::uuid, ${opts.thread ?? 'user'},
+      VALUES (${conversationId}::uuid, ${w.ta}::uuid, ${w.B}::uuid, ${opts.account ?? accB}::uuid,
+        ${opts.thread === 'group' ? null : customer.customerId}::uuid, ${opts.thread ?? 'user'},
         ${threadId}, 'open', now(), now())`),
   );
   const body = (extra: Record<string, unknown> = {}) => ({
@@ -96,16 +97,7 @@ async function fresh(name: string, opts: { thread?: 'user' | 'group'; customer?:
     payload: unknown = body(),
     id: string = conversationId,
   ) => w.call(key, 'POST', `/conversations/${id}/portal-code`, payload);
-  /** The 60-second resend window would block the next call of the limit tests. */
-  const skipResend = () =>
-    asOwnerTenant(w.ta, (client) =>
-      client.query(
-        `UPDATE customer_verification_codes SET resend_after = created_at
-         WHERE customer_id = $1 AND source = 'counter'`,
-        [customer.customerId],
-      ),
-    );
-  return { ...customer, conversationId, threadId, body, post, skipResend };
+  return { ...customer, conversationId, threadId, body, post };
 }
 const issueOk = async (c: Awaited<ReturnType<typeof fresh>>) => {
   deliver.mockImplementation(async (input) => sentOutcome(input));
@@ -207,16 +199,32 @@ describe('POST /conversations/:id/portal-code', () => {
     expect(issued).toMatchObject({ masked: 'XXXXXX', delivery: 'sent' });
   });
 
-  it('refuses a thread that is not a 1-1 chat of a known customer', async () => {
+  it('refuses a group thread; the database cannot hold a 1-1 thread without a customer', async () => {
     deliver = spyDeliver();
     const group = await fresh('Group thread', { thread: 'group' });
-    const noCustomer = await fresh('No customer', { customer: false });
-    for (const c of [group, noCustomer]) {
-      const reply = await c.post();
-      expect(codeOf(reply), reply.text).toBe('409 PORTAL_CONVERSATION_NOT_ELIGIBLE');
-      expect(await codeCount(c.customerId)).toBe(0);
-    }
+    const reply = await group.post();
+    expect(codeOf(reply), reply.text).toBe('409 PORTAL_CONVERSATION_NOT_ELIGIBLE');
+    expect(await codeCount(group.customerId)).toBe(0);
     expect(deliver).not.toHaveBeenCalled();
+    // CHECK conversations_customer_matches_thread: (thread_type = 'user') = (customer_id IS NOT NULL).
+    // The service's null-customer branch is therefore defence in depth.
+    for (const [threadType, customerId] of [
+      ['user', null],
+      ['group', group.customerId],
+    ] as const)
+      await expect(
+        asOwnerTenant(w.ta, (client) =>
+          client.query(
+            `INSERT INTO conversations (id, tenant_id, branch_id, channel_account_id, customer_id,
+               thread_type, thread_id, status, status_at, last_message_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', now(), now())`,
+            [uuidv7(), w.ta, w.B, accB, customerId, threadType, `thr-${uuidv7()}`],
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'conversations_customer_matches_thread',
+      });
   });
 
   it('refuses another customer than the conversation one and sends nothing', async () => {
@@ -244,11 +252,7 @@ describe('POST /conversations/:id/portal-code', () => {
   it('refuses an account that cannot send now: qr_required, stopped or removed', async () => {
     deliver = spyDeliver();
     const c = await fresh('Channel down');
-    const states = [
-      "session_state = 'qr_required'",
-      "desired_state = 'stopped'",
-      "lifecycle = 'removed', removed_at = now(), desired_state = 'stopped'",
-    ];
+    const states = ["session_state = 'qr_required'", "desired_state = 'stopped'"];
     try {
       for (const state of states) {
         await setAccount(accB, state);
@@ -266,6 +270,21 @@ describe('POST /conversations/:id/portal-code', () => {
       );
     }
     expect(await codeCount(c.customerId)).toBe(0);
+
+    // `removed` is final (the database refuses removed -> active), so it gets its own account and
+    // the file-shared accB stays active for the other cases.
+    const gone = uuidv7();
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`INSERT INTO channel_accounts (id, tenant_id, branch_id, kind, created_by)
+        VALUES (${gone}::uuid, ${w.ta}::uuid, ${w.B}::uuid, 'zalo_personal',
+          ${w.actors.owner.userId}::uuid)`),
+    );
+    await setAccount(gone, "session_state = 'connected', desired_state = 'running'");
+    const onGone = await fresh('Channel removed', { account: gone });
+    await setAccount(gone, "lifecycle = 'removed', removed_at = now(), desired_state = 'stopped'");
+    const removed = await onGone.post();
+    expect(codeOf(removed), removed.text).toBe('409 PORTAL_CHANNEL_UNAVAILABLE');
+    expect(await codeCount(onGone.customerId)).toBe(0);
     expect(deliver).not.toHaveBeenCalled();
   });
 
@@ -456,25 +475,39 @@ describe('POST /conversations/:id/portal-code', () => {
     );
   });
 
-  it('limits the 2nd code within 60 seconds and the 6th per customer per hour', async () => {
+  it('limits the 2nd code within 60 seconds', async () => {
     deliver = spyDeliver();
-    const c = await fresh('Customer limit');
+    const c = await fresh('Resend window');
     await issueOk(c);
     const quick = await c.post();
     expect(codeOf(quick)).toBe('429 TOO_MANY_REQUESTS');
     expect(retryAfterOf(quick)).toBeGreaterThanOrEqual(1);
     expect(retryAfterOf(quick)).toBeLessThanOrEqual(60);
-    for (let i = 1; i < 5; i += 1) {
-      await c.skipResend();
-      const reply = await c.post();
-      expect(reply.status, reply.text).toBe(201);
-    }
-    await c.skipResend();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(await codeCount(c.customerId)).toBe(1);
+  });
+
+  it('limits the 6th code per customer per hour with a Retry-After beyond the resend window', async () => {
+    deliver = spyDeliver();
+    const c = await fresh('Hour limit');
+    // Four older codes (10 minutes ago, replaced) by another user, so the 60-second window is clear
+    // and the owner's per-user counter stays clean; the 5th code is the one issued now.
+    for (let i = 0; i < 4; i += 1)
+      await seedCounterCode({
+        tenantId: w.ta,
+        customerId: c.customerId,
+        issuedBy: w.actors.saleB.userId,
+        ageMinutes: 10,
+        invalidated: true,
+      });
+    await issueOk(c);
     const sixth = await c.post();
     expect(codeOf(sixth)).toBe('429 TOO_MANY_REQUESTS');
-    retryAfterOf(sixth);
+    // the hour limit waits far longer than the 60-second resend window
+    expect(retryAfterOf(sixth)).toBeGreaterThan(60);
     expect(sixth.text).not.toContain(c.phone);
-    expect(deliver).toHaveBeenCalledTimes(5);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(await codeCount(c.customerId)).toBe(5);
   });
 
   it('limits the tenant to 200 counter codes an hour (the 201st is refused)', async () => {
@@ -497,18 +530,13 @@ describe('POST /conversations/:id/portal-code', () => {
         [issued.codeId, other],
       ),
     );
-    try {
-      const next = await fresh('Tenant limit next');
-      deliver.mockClear();
-      const reply = await next.post();
-      expect(codeOf(reply), reply.text).toBe('429 TOO_MANY_REQUESTS');
-      retryAfterOf(reply);
-      expect(deliver).not.toHaveBeenCalled();
-      expect(await codeCount(next.customerId)).toBe(0);
-    } finally {
-      await asOwnerTenant(w.ta, (client) =>
-        client.query('DELETE FROM customer_verification_codes WHERE issued_by = $1::uuid', [other]),
-      );
-    }
+    // The rows stay: delete_guard refuses DELETE of codes that ended less than 30 days ago.
+    const next = await fresh('Tenant limit next');
+    deliver.mockClear();
+    const reply = await next.post();
+    expect(codeOf(reply), reply.text).toBe('429 TOO_MANY_REQUESTS');
+    retryAfterOf(reply);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await codeCount(next.customerId)).toBe(0);
   });
 });
