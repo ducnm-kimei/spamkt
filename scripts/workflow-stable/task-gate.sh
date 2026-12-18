@@ -68,7 +68,7 @@ if [ -n "$FILES" ] && ! grep -qvE "$PROCESS_ONLY" <<< "$FILES" && [ ! -f "$RED/$
 fi
 last=$(cat "$main/.cook/task-gate-green" 2>/dev/null)
 echo "task gate $T: light local CI on $COOK2_BASE ${sha:0:7} ($(wc -l <<< "${FILES:-}" | tr -d ' ') files of the task's commits)…"
-COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_TIER=task COOK_CI_FILES="$FILES" COOK_CI_SINCE="$last" \
+COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_LOGTAG="$T" COOK_CI_TIER=task COOK_CI_FILES="$FILES" COOK_CI_SINCE="$last" \
   bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
@@ -92,7 +92,7 @@ fi
 # Red make test-task whose Vitest never reached its summary line: the suite did not run to the end (Docker, memory,
 # timeout), not a regression. grep on the file itself, not a pipe: under pipefail grep -q closing early could SIGPIPE the
 # writer and invert the test. The summary line is " Test Files  ..." with colour codes around it but not inside the words.
-ci_log="$main/.cook/local-ci/$sha.log"
+ci_log="$main/.cook/local-ci/$sha-$T.log"
 if grep -qE '^make test-task: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
   tail -15 "$W/task-gate.log"; echo "task gate $T: make test-task stopped before Vitest finished (infra): not marked, run it again"; exit 2
 fi

@@ -55,7 +55,7 @@ if [ ! -f "$red" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$s
   fi
 fi
 echo "sprint gate $T: heavy CI (make test, build-images, E2E smoke, browser E2E) on $COOK2_BASE ${sha:0:7}…"
-COOK_HEAVY_LABEL="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
+COOK_HEAVY_LABEL="$T" COOK_CI_LOGTAG="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
@@ -82,7 +82,7 @@ fi
 # Parallel test step (sprint-gate-run.sh parallel, COOK_CI_PARALLEL=1): the log holds two lanes, each closed by
 # "=== test lane <n> (...) exit <rc> ===", and a red lane without its own summary adds "== test lane <n> stopped before
 # Vitest finished". Infra only when EVERY red lane stopped that way: a lane with real failures beside a stopped one is a result.
-ci_log="$main/.cook/local-ci/$sha.log"
+ci_log="$main/.cook/local-ci/$sha-$T.log"
 if grep -qE '^make test: [1-9][0-9]*$' "$W/sprint-gate.log"; then
   red_lanes=$(grep -cE '^=== test lane [0-9]+ .* exit [1-9][0-9]* ===$' "$ci_log" 2>/dev/null); red_lanes=${red_lanes:-0}
   stopped=$(grep -cE '^== test lane [0-9]+ stopped before Vitest finished$' "$ci_log" 2>/dev/null); stopped=${stopped:-0}
