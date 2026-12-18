@@ -6,9 +6,9 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withTenant } from '../../src/platform/db/index.js';
-import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { send } from '../support/http.js';
 import { codeOf, json } from '../support/session-http.js';
+import { seedCounterCode } from './counter-code.fixture.js';
 import { portalStaffWorld, type PortalStaffWorld } from './portal-staff.fixture.js';
 
 let w: PortalStaffWorld;
@@ -41,8 +41,14 @@ const fresh = async (name: string) => {
 };
 const auditRows = (codeId: string) =>
   withTenant(w.ta, async (tx) => {
-    const { rows } = await tx.execute<{ objectId: string; actorId: string; text: string }>(sql`
-      SELECT object_id::text AS "objectId", actor_id::text AS "actorId", audit_logs::text AS text
+    const { rows } = await tx.execute<{
+      objectId: string;
+      actorId: string;
+      customerId: string | null;
+      text: string;
+    }>(sql`
+      SELECT object_id::text AS "objectId", actor_id::text AS "actorId",
+        after->>'customerId' AS "customerId", audit_logs::text AS text
       FROM audit_logs WHERE action = 'portal.code_revealed' AND object_id = ${codeId}::uuid`);
     return rows;
   });
@@ -64,6 +70,8 @@ describe('POST /customers/:id/portal/code/:codeId/reveal', () => {
 
     const rows = await auditRows(issued.codeId);
     expect(rows).toHaveLength(2);
+    // Q-88: every view is audited with the customer id.
+    expect(rows.map((r) => r.customerId)).toEqual([c.customerId, c.customerId]);
     expect(new Set(rows.map((r) => r.actorId))).toEqual(
       new Set([w.actors.owner.userId, w.actors.mgrB.userId]),
     );
@@ -124,16 +132,17 @@ describe('POST /customers/:id/portal/code/:codeId/reveal', () => {
     const next = await c.issue('owner');
     expect(codeOf(await c.reveal('owner', old.codeId))).toBe('409 PORTAL_CODE_UNAVAILABLE');
     expect((await c.reveal('owner', next.codeId)).status).toBe(200);
-    await asOwnerTenant(w.ta, (client) =>
-      client.query(
-        `UPDATE customer_verification_codes
-           SET created_at = now() - interval '20 minutes', updated_at = now() - interval '20 minutes',
-               resend_after = now() - interval '20 minutes', expires_at = now() - interval '5 minutes'
-         WHERE id = $1`,
-        [next.codeId],
-      ),
-    );
-    expect(codeOf(await c.reveal('owner', next.codeId))).toBe('409 PORTAL_CODE_UNAVAILABLE');
+    // The table refuses UPDATE of expires_at, so the expired, still-retained row is inserted.
+    const expired = await seedCounterCode({
+      tenantId: w.ta,
+      customerId: c.customerId,
+      issuedBy: w.actors.owner.userId,
+      ageMinutes: 20,
+      lifetimeMinutes: 5,
+      retained: true,
+    });
+    expect(codeOf(await c.reveal('owner', expired))).toBe('409 PORTAL_CODE_UNAVAILABLE');
     expect(await auditRows(old.codeId)).toHaveLength(0);
+    expect(await auditRows(expired)).toHaveLength(0);
   });
 });
