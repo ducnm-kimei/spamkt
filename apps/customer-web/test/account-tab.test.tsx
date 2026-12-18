@@ -42,6 +42,13 @@ function stubFetch(
       if (url.includes('/portal/public/home')) return home();
       if (url.includes('/portal/me/push-subscriptions'))
         return json({ subscribed: false, vapidPublicKey: null });
+      if (url.includes('/portal/me/consents'))
+        return json({
+          portalClinicalView: null,
+          clinicalDataGranted: true,
+          clinicalViewAllowed: false,
+          currentTextVersion: 'system-v1',
+        });
       if (url.includes('/portal/me')) return me();
       return problem(404, 'PORTAL_UNAVAILABLE');
     }),
@@ -62,6 +69,22 @@ it('shows the name, the masked phone and the notification card when signed in', 
   expect(await screen.findByText('Lan')).toBeTruthy();
   expect(screen.getByText('09xx xxx 123')).toBeTruthy();
   expect(await screen.findByText('Thông báo lịch hẹn')).toBeTruthy();
+});
+
+it('shows the skin data consent row when signed in, not for guests', async () => {
+  stubFetch(() =>
+    json({ account: { phoneMasked: '09xx xxx 123' }, customer: { displayName: 'Lan' } }),
+  );
+  renderTab();
+  expect(await screen.findByText('Xem dữ liệu da')).toBeTruthy();
+  cleanup();
+  stubFetch(
+    () => problem(401, 'PORTAL_SESSION_INVALID'),
+    () => json({}),
+  );
+  renderTab();
+  expect(await screen.findByText('Đăng nhập')).toBeTruthy();
+  expect(screen.queryByText('Xem dữ liệu da')).toBeNull();
 });
 
 it('shows the guest card on 401, no notification card', async () => {

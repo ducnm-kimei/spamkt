@@ -3,6 +3,8 @@ import {
   portalAcceptProposalResponseSchema,
   portalAppointmentListSchema,
   portalAppointmentSchema,
+  portalClinicalViewSchema,
+  portalConsentsSchema,
   portalHoldResponseSchema,
   decodeBase64Url,
   portalMeResponseSchema,
@@ -28,7 +30,10 @@ type Variant =
   | 'account'
   | 'treatments'
   | 'treatmentsEmpty'
-  | 'treatmentsError';
+  | 'treatmentsError'
+  | 'consent'
+  | 'clinicalLocked'
+  | 'clinical';
 const call = (variant: Variant, path: string, method = 'GET', body?: unknown) =>
   portalMeFixture(variant, path, method, body);
 
@@ -99,6 +104,38 @@ describe('ui-shots portal me fixture', () => {
       expect(result.status).toBe(404);
       expect(result.body).toEqual({ code: 'UI_SHOTS_NOT_FOUND' });
     }
+  });
+
+  it('clinical matches the schemas and keeps photos inline', () => {
+    const view = portalClinicalViewSchema.parse(
+      call('clinical', `${me}/packages/${PORTAL_ME_PACKAGE_ID}/clinical`).body,
+    );
+    expect(view.packageId).toBe(PORTAL_ME_PACKAGE_ID);
+    const urls = view.sessions.flatMap((session) => session.photos.map((photo) => photo.url));
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.every((url) => url.startsWith('data:'))).toBe(true);
+    const consents = portalConsentsSchema.parse(call('clinical', `${me}/consents`).body);
+    expect(consents.clinicalViewAllowed).toBe(true);
+  });
+
+  it('clinicalLocked answers the clinical view with 403 and consents not allowed', () => {
+    const locked = call('clinicalLocked', `${me}/packages/${PORTAL_ME_PACKAGE_ID}/clinical`);
+    expect(locked.status).toBe(403);
+    expect(locked.body).toEqual({ code: 'CONSENT_REQUIRED' });
+    const consents = portalConsentsSchema.parse(call('clinicalLocked', `${me}/consents`).body);
+    expect(consents.clinicalViewAllowed).toBe(false);
+  });
+
+  it('consent answers the consents with a valid not-yet-granted body', () => {
+    const consents = portalConsentsSchema.parse(call('consent', `${me}/consents`).body);
+    expect(consents.portalClinicalView).toBeNull();
+    expect(consents.clinicalDataGranted).toBe(true);
+  });
+
+  it('account serves granted consents and still 404s unknown paths', () => {
+    const consents = portalConsentsSchema.parse(call('account', `${me}/consents`).body);
+    expect(consents.portalClinicalView?.status).toBe('granted');
+    expect(call('account', `${me}/unknown`).status).toBe(404);
   });
 
   it('treatments match the shared package schemas', () => {

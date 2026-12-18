@@ -135,7 +135,8 @@ function packagesFixture(variant, pathname) {
   const detail = new RegExp(`^/api/portal/me/packages/${PORTAL_ME_PACKAGE_ID}(/sessions)?$`).exec(
     pathname,
   );
-  if (detail === null || variant !== 'treatments') return null;
+  if (detail === null || !['treatments', 'clinicalLocked', 'clinical'].includes(variant))
+    return null;
   if (detail[1] !== undefined) {
     return { status: 200, body: { items: packageSessions, nextCursor: null } };
   }
@@ -156,8 +157,106 @@ function packagesFixture(variant, pathname) {
   };
 }
 
+const SVG_PHOTO =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='300'%3E%3Crect width='240' height='300' fill='%23f1dbe7'/%3E%3C/svg%3E";
+
 /**
- * @param {'guest' | 'book' | 'taken' | 'empty' | 'account' | 'treatments' | 'treatmentsEmpty' | 'treatmentsError'} variant
+ * Consent and clinical-view responses of the S13-06 screens.
+ * @param {string} variant
+ * @param {string} pathname
+ * @param {string} method
+ * @returns {{status: number, body: unknown} | null}
+ */
+function clinicalFixture(variant, pathname, method) {
+  if (method !== 'GET') return null;
+  if (pathname === '/api/portal/me/consents') {
+    if (variant === 'consent' || variant === 'clinicalLocked') {
+      return {
+        status: 200,
+        body: {
+          portalClinicalView: null,
+          clinicalDataGranted: true,
+          clinicalViewAllowed: false,
+          currentTextVersion: 'v2',
+        },
+      };
+    }
+    if (variant === 'clinical' || variant === 'account') {
+      return {
+        status: 200,
+        body: {
+          portalClinicalView: {
+            status: 'granted',
+            textVersion: 'v2',
+            recordedAt: '2026-12-01T03:00:00Z',
+          },
+          clinicalDataGranted: true,
+          clinicalViewAllowed: true,
+          currentTextVersion: 'v2',
+        },
+      };
+    }
+    return null;
+  }
+  if (pathname !== `/api/portal/me/packages/${PORTAL_ME_PACKAGE_ID}/clinical`) return null;
+  if (variant === 'clinicalLocked') return { status: 403, body: { code: 'CONSENT_REQUIRED' } };
+  if (variant !== 'clinical') return null;
+  return {
+    status: 200,
+    body: {
+      packageId: PORTAL_ME_PACKAGE_ID,
+      profile: {
+        skinCondition: 'Da khô, nhạy cảm nhẹ',
+        allergies: 'Không',
+        contraindications: 'Tránh tẩy da chết mạnh',
+        updatedAt: '2026-12-01T03:00:00Z',
+      },
+      sessions: [
+        {
+          appointmentId: id('d201'),
+          startsAt: '2026-12-16T03:00:00Z',
+          metrics: { skinScore: 78, pigmentLevel: 'medium' },
+          notes: [
+            {
+              id: id('d401'),
+              kind: 'session_note',
+              body: 'Da đáp ứng tốt, giữ chu kỳ 7 ngày.',
+              createdAt: '2026-12-16T04:00:00Z',
+            },
+          ],
+          photos: [
+            {
+              id: id('d501'),
+              kind: 'before',
+              takenOn: '2026-12-16',
+              createdAt: '2026-12-16T03:10:00Z',
+              url: SVG_PHOTO,
+              expiresAt: '2099-01-01T00:00:00Z',
+            },
+            {
+              id: id('d502'),
+              kind: 'after',
+              takenOn: '2026-12-16',
+              createdAt: '2026-12-16T04:00:00Z',
+              url: SVG_PHOTO,
+              expiresAt: '2099-01-01T00:00:00Z',
+            },
+          ],
+        },
+        {
+          appointmentId: id('d202'),
+          startsAt: '2026-12-09T03:00:00Z',
+          metrics: { skinScore: 70, pigmentLevel: 'high' },
+          notes: [],
+          photos: [],
+        },
+      ],
+    },
+  };
+}
+
+/**
+ * @param {'guest' | 'book' | 'taken' | 'empty' | 'account' | 'treatments' | 'treatmentsEmpty' | 'treatmentsError' | 'consent' | 'clinicalLocked' | 'clinical'} variant
  * @param {string} path
  * @param {string} method
  * @param {unknown} [body]
@@ -184,6 +283,8 @@ export function portalMeFixture(variant, path, method, body) {
     if (pathname === '/api/portal/me/push-subscriptions' && method === 'GET') {
       return { status: 200, body: { subscribed: false, vapidPublicKey: VAPID_PUBLIC_KEY } };
     }
+    const found = clinicalFixture(variant, pathname, method);
+    if (found !== null) return found;
     return { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
   }
   const query = new URL(path, 'http://ui-shots.local').searchParams;
@@ -196,7 +297,14 @@ export function portalMeFixture(variant, path, method, body) {
       },
     };
   }
-  if (method === 'GET' && variant.startsWith('treatments')) {
+  if (method === 'GET') {
+    const found = clinicalFixture(variant, pathname, method);
+    if (found !== null) return found;
+  }
+  if (
+    method === 'GET' &&
+    (variant.startsWith('treatments') || variant === 'clinicalLocked' || variant === 'clinical')
+  ) {
     const found = packagesFixture(variant, pathname);
     if (found !== null) return found;
   }

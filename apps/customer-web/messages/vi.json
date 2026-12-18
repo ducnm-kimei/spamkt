@@ -342,6 +342,20 @@
     "remainingOne": "Buổi {n} · {name}",
     "remainingRange": "Buổi {from}–{to} · {name}"
   },
+  "accountConsent": {
+    "label": "Xem dữ liệu da",
+    "granted": "Đã đồng ý",
+    "withdrawn": "Đã rút đồng ý",
+    "none": "Chưa đồng ý",
+    "needSpa": "Cần spa xác nhận",
+    "withdraw": "Rút lại",
+    "agree": "Đồng ý xem",
+    "confirmTitle": "Rút đồng ý xem dữ liệu da?",
+    "confirmBody": "Bạn sẽ không xem được ảnh và chỉ số da cho đến khi đồng ý lại.",
+    "confirmYes": "Rút đồng ý",
+    "confirmNo": "Giữ nguyên",
+    "error": "Chưa rút được đồng ý. Vui lòng thử lại."
+  },
   "consent": {
     "title": "Xem ảnh và chỉ số da",
     "loading": "Đang tải",
