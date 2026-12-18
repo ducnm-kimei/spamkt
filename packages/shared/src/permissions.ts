@@ -89,6 +89,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'customer.export': p('customer', BRANCH, SENSITIVE),
   /** Issue customer-app codes/QRs at the counter (A4, permissions.md §7.12). */
   'customer.portal_invite': p('customer', ASSIGNED),
+  /** Show a counter code's 6 digits again while it is live (S24-03a, permissions.md §7.12); owner and manager only. */
+  'customer.portal_code_view': p('customer', ALL, { systemOnly: true, sensitive: true }),
   /** Manage customer treatment packages (A4, permissions.md §7.12). */
   'customer.package': p('customer', ASSIGNED),
   /** Create or cancel a customer's service/package orders (T5, permissions.md §7.14). */

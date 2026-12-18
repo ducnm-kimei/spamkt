@@ -789,3 +789,72 @@ describe('S24-01 lookup_at and findReusableLookup', () => {
     expect((await find(w, bidx))?.globalId).toBeNull();
   });
 });
+
+describe('S24-03a1 code_enc lifecycle under spa_app', () => {
+  const stored = () => ({ code_enc: sql`${randomBytes(40)}` });
+  const codeEnc = async (w: World, id: SQL) =>
+    (
+      await exec(
+        w,
+        sql`SELECT code_enc IS NOT NULL AS has FROM customer_verification_codes WHERE id=${id}`,
+      )
+    ).rows;
+
+  it('stores the envelope on a live counter code and keeps it through a non-terminal update', async () => {
+    const w = await world();
+    const c = code(w, { ...counter(w), ...stored() });
+    await addCode(w, c);
+    expect(await codeEnc(w, c.id!)).toEqual([{ has: true }]);
+    await exec(w, sql`UPDATE customer_verification_codes SET failed_count=1 WHERE id=${c.id!}`);
+    expect(await codeEnc(w, c.id!)).toEqual([{ has: true }]);
+  });
+
+  it.each([
+    ['consumed', 'consumed_at=now()'],
+    ['invalidated', 'invalidated_at=now()'],
+    ['fifth failed attempt', 'failed_count=5'],
+  ])('nulls code_enc when the code is %s', async (_name, assignment) => {
+    const w = await world();
+    const c = code(w, { ...counter(w), ...stored() });
+    await addCode(w, c);
+    await exec(
+      w,
+      sql`UPDATE customer_verification_codes SET ${sql.raw(assignment)} WHERE id=${c.id!}`,
+    );
+    expect(await codeEnc(w, c.id!)).toEqual([{ has: false }]);
+  });
+
+  it('refuses setting code_enc by UPDATE, but lets the scrub job clear it (edge: NULL again is a no-op)', async () => {
+    const w = await world();
+    const live = code(w, { ...counter(w), ...stored() });
+    const bare = code(w, { ...counter(w), phone_bidx: sql`${randomBytes(32)}` });
+    await addCode(w, live);
+    await addCode(w, bare);
+    for (const id of [live.id!, bare.id!])
+      expect(
+        await sqlState(
+          exec(
+            w,
+            sql`UPDATE customer_verification_codes SET code_enc=${randomBytes(40)} WHERE id=${id}`,
+          ),
+        ),
+      ).toBe('42501');
+    await exec(w, sql`UPDATE customer_verification_codes SET code_enc=NULL WHERE id=${live.id!}`);
+    await exec(w, sql`UPDATE customer_verification_codes SET code_enc=NULL WHERE id=${live.id!}`);
+    expect(await codeEnc(w, live.id!)).toEqual([{ has: false }]);
+  });
+
+  it.each<[string, (w: World) => Values]>([
+    ['a remote code', () => stored()],
+    ['a 32-byte envelope', (w) => ({ ...counter(w), code_enc: sql`${randomBytes(32)}` })],
+    ['a 129-byte envelope', (w) => ({ ...counter(w), code_enc: sql`${randomBytes(129)}` })],
+  ])('refuses code_enc on %s (check violation)', async (_name, over) => {
+    const w = await world();
+    expect(await sqlState(addCode(w, code(w, over(w))))).toBe('23514');
+  });
+
+  it.each([33, 128])('accepts a %i-byte envelope on a counter code', async (size) => {
+    const w = await world();
+    await addCode(w, code(w, { ...counter(w), code_enc: sql`${randomBytes(size)}` }));
+  });
+});

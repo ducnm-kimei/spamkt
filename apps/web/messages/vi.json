@@ -2560,6 +2560,7 @@
       "import": "Nhập khách hàng",
       "export": "Xuất danh sách khách",
       "portal_invite": "Cấp mã app khách tại quầy",
+      "portal_code_view": "Xem mã app khách",
       "package": "Quản lý gói liệu trình",
       "order": "Tạo / hủy đơn dịch vụ",
       "payment": "Ghi thu / đảo thu"

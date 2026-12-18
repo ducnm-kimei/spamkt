@@ -37,6 +37,7 @@ const DOCUMENTED = [
   'customer.import',
   'customer.export',
   'customer.portal_invite',
+  'customer.portal_code_view',
   'customer.package',
   'customer.order',
   'customer.payment',
@@ -88,6 +89,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'customer.view': ['assigned', 'branch', 'all'],
   'customer.edit': ['assigned', 'branch', 'all'],
   'customer.portal_invite': ['assigned', 'branch', 'all'],
+  'customer.portal_code_view': ['all'],
   'customer.package': ['assigned', 'branch', 'all'],
   'customer.order': ['assigned', 'branch', 'all'],
   'customer.payment': ['assigned', 'branch', 'all'],
@@ -141,8 +143,22 @@ describe('permission catalogue', () => {
     expect(permissionScopeSchema.safeParse('tenant').success).toBe(false);
   });
 
-  it('keeps channel.connect as the only system-only permission', () => {
-    expect(named('systemOnly')).toEqual(['channel.connect']);
+  it('keeps channel.connect and customer.portal_code_view as the only system-only permissions', () => {
+    expect(named('systemOnly')).toEqual(['channel.connect', 'customer.portal_code_view']);
+  });
+
+  it('refuses customer.portal_code_view on a custom role grant at every scope, including all (S24-03a1)', () => {
+    expect(isValidPermissionScope('customer.portal_code_view', 'all')).toBe(true);
+    for (const scope of PERMISSION_SCOPES) {
+      expect(
+        customRoleGrantSchema.safeParse({ permission: 'customer.portal_code_view', scope }).success,
+        scope,
+      ).toBe(false);
+    }
+    expect(
+      permissionGrantSchema.safeParse({ permission: 'customer.portal_code_view', scope: 'all' })
+        .success,
+    ).toBe(true);
   });
 
   it('has chat.queue and channel.view as delegable, non-sensitive Phase 1 permissions at branch/all (P-03 (a), Q-24 (a))', () => {
@@ -262,6 +278,7 @@ describe('permission catalogue', () => {
         'customer.export',
         'customer.import',
         'customer.phone.full',
+        'customer.portal_code_view',
       ].sort(),
     );
   });

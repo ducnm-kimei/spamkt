@@ -34,6 +34,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `customer.import` (nhập khách từ Excel; Q-66) | all | — (mặc định tắt) | — | — | — |
 | `customer.export` | all | — (mặc định tắt) | — | — | — |
 | `customer.portal_invite` (cấp mã/QR app khách tại quầy, A4) | all | all | — | assigned | — |
+| `customer.portal_code_view` (xem lại 6 chữ số của mã app khách còn hiệu lực, S24-03a; chỉ role hệ thống) | all | all | — | — | — |
 | `customer.package` (gói liệu trình, A4) | all | all | — | assigned | — |
 | `customer.order` (tạo/hủy đơn dịch vụ, gói của khách; T5) | all | all | — | assigned | — |
 | `customer.payment` (ghi thu/đảo thu tại quầy; T5) | all | all | — | assigned | — |
@@ -68,7 +69,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
 
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
-   | `all` | `tenant.settings`, `subscription.manage` |
+   | `all` | `tenant.settings`, `subscription.manage`, `customer.portal_code_view` |
    | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `customer.order`, `customer.payment`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
@@ -609,6 +610,7 @@ Nguồn: `decisions/2026-12-07-customer-app-unified.md` U1–U16 > ADR 0002 cậ
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `portal.settings` | `branch`, `all` | `all` | `branch` | — | — | — | toàn tenant cần `all`; công bố/liên hệ cơ sở cần phủ cơ sở; sender thêm kiểm Owner |
 | `customer.portal_invite` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | cấp mã/QR tại quầy, thu hồi phiên; phủ khách như `customer.view`; không link đăng nhập |
+| `customer.portal_code_view` | `all` | `all` | `all` | — | — | — | xem lại 6 chữ số mã quầy còn hiệu lực (S24-03a); `systemOnly` + `sensitive`: chỉ Chủ sở hữu và Quản lý (trigger `role_permissions_protect_owner`, migration 0113; Quản lý chỉ `all`), custom role không giữ được; cột `code_enc` bị xóa khi mã dùng/hủy/hết hạn |
 | `customer.package` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | tạo/sửa/hủy/chỉnh tay gói; xem gói theo `customer.view` |
 
 Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (có sẵn). Khi triển khai grant được chốt: tenant cũ qua migration (mẫu `0078_s8_inventory_manage_grant.sql`), tenant mới qua `provision_tenant`; custom role không tự đổi; chống leo thang/xóa cache như §6. Không nới quyền platform/gateway. Catalog gói dịch vụ (S13-08, G3) **không thêm quyền mới**: quản trị/import dùng `booking.settings` (`all`, như danh mục dịch vụ Q-40 (1a)); công bố dùng `portal.settings`; bán/chỉnh gói khách giữ `customer.package`.
