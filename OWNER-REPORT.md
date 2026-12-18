@@ -205,3 +205,12 @@
 - **Đã quyết (17/12/2026, chủ dự án trong phiên leader S13): đồng ý tách.** S13-08 giữ backend 3 PR (08a migration+contracts, 08b CRUD+ảnh API, 08c import Excel API); **S13-14** (công bố + public API + customer-web, 2 PR); **S13-15** (staff web UI, 2 PR). Đã cập nhật `docs/plan/tasks/S13.md`; các mặc định U1–U8 trong brainstorm §4 được planner áp dụng (trừ khi chủ dự án đổi).
 
 - Brainstorm xong (`S13-08`): ước ≈3350 dòng viết tay > giới hạn 3 PR × 600 dòng (1800) của S13/agent-workflow §2a. Đề xuất tách: S13-08 giữ backend 3 PR (08a migration+contracts, 08b CRUD+ảnh API, 08c import Excel API); task mới cho công bố + public API + customer-web (2 PR); task mới cho staff web UI (2 PR). S13-10 đã dùng cho task sửa cổng openapi, nên task mới sẽ là S13-11/S13-12. Không có câu hỏi `open-questions.md` nào chặn. **Cần chủ dự án chốt tách trước khi lập plan/chạy code.**
+
+## S12 (đóng sprint, 18/12/2026) — báo cáo cuối
+
+- **Kết quả:** 6/6 task `done` (S12-01…S12-06).
+- **Cổng sprint:** không có lần chạy `sprint-gate.sh` nào xanh trọn. Lần cuối script ghi nhận là đỏ trên `e6dfb9d` (`test-sql`), đã sửa ở #2284. Lượt trên `8d2a09c` bị dừng theo chỉ thị chủ dự án để chỉ chạy các bước còn lại.
+- **Đã xanh:** `lint`, `migrate`, Vitest (578 + 471 file) trên `e6dfb9d`; `gen-check`, `test-sql`, `test-migrate-gate`, `web-check`, `build-images`, `smoke-zalo`, `e2e-khach` trên `8d2a09c`; `e2e-zalo` 12/12 trên `8d2a09c` kèm bản sửa ở #2299.
+- **Chấp nhận đóng:** chủ dự án chốt 18/12/2026.
+- **PR sửa cổng:** #2283, #2284 (đã merge); #2299 (chưa merge: cổng xếp R3, cần review `high` + security review). Chưa merge thì `e2e-zalo` trên `dev` còn đỏ ở kịch bản đặt lịch S12.
+- **Chưa kiểm:** code S13 đã vào `dev` sau `8d2a09c`.
