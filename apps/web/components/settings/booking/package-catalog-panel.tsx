@@ -18,12 +18,14 @@ import {
 } from '@/lib/booking/package-catalog';
 import { formatVnd } from '@/lib/booking/services';
 import { PackageForm } from './package-form';
+import { PackageImportDialog } from './package-import-dialog';
 
 export function PackageCatalogPanel() {
   const t = useTranslations('settings.booking.packages');
   const booking = useTranslations('settings.booking');
   const list = usePackageCatalog();
   const [status, setStatus] = useState('active');
+  const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<ServicePackageDto | 'new' | null>(null);
   const statusId = useId();
   const items = list.data ?? [];
@@ -39,6 +41,9 @@ export function PackageCatalogPanel() {
             onClick={() => setEditing('new')}
           >
             {t('add')}
+          </Button>
+          <Button variant="outline" disabled={!list.data} onClick={() => setImporting(true)}>
+            {t('import.open')}
           </Button>
           {active >= SERVICE_PACKAGE_MAX ? (
             <p className="text-sm text-ink-muted">{t('limit', { max: SERVICE_PACKAGE_MAX })}</p>
@@ -89,6 +94,9 @@ export function PackageCatalogPanel() {
             </li>
           ))}
         </ul>
+        {importing ? (
+          <PackageImportDialog open onOpenChange={(open) => setImporting(open)} />
+        ) : null}
         {editing ? (
           <PackageForm
             pkg={editing === 'new' ? undefined : editing}

@@ -40,8 +40,10 @@ export type PortalView =
   operations['putPortalBranch']['responses'][200]['content']['application/json'];
 export type PortalBranchRow = PortalView['branches'][number];
 export type PortalServiceRow = PortalView['services'][number];
+export type PortalPackageRow = PortalView['packages'][number];
 type BranchBody = operations['putPortalBranch']['requestBody']['content']['application/json'];
 type ServiceBody = operations['putPortalService']['requestBody']['content']['application/json'];
+type PackageBody = operations['putPortalPackage']['requestBody']['content']['application/json'];
 
 export const portalReloadError = (error: unknown): ApiError | null =>
   error instanceof ApiError && (error.status === 409 || error.status === 404) ? error : null;
@@ -104,6 +106,17 @@ export function useUpdatePortalService() {
       session
         .api()
         .PUT('/portal-settings/services/{serviceId}', { params: { path: { serviceId } }, body }),
+    ),
+  );
+}
+
+export function useUpdatePortalPackage() {
+  const session = useAuthSession();
+  return usePublicationMutation(({ packageId, ...body }: PackageBody & { packageId: string }) =>
+    unwrap(
+      session
+        .api()
+        .PUT('/portal-settings/packages/{packageId}', { params: { path: { packageId } }, body }),
     ),
   );
 }
