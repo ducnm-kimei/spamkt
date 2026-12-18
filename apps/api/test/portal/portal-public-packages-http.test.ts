@@ -22,6 +22,7 @@ const hidden = {
 const foreign = uuid();
 const svcZ = uuid();
 const svcA = uuid();
+const svcBlocked = uuid();
 const internal = 'Internal text call 0901 234 567';
 const read = (route: string, actor: 'owner' | 'ownerB' = 'owner') =>
   f.call(actor, 'GET', `/portal/public/${route}`, undefined, { authorization: '' });
@@ -52,23 +53,31 @@ const publish = async (id: string, extra: Record<string, unknown> = {}) => {
 };
 const seed = async (
   tenant: string,
+  creator: string,
   id: string,
   name: string,
   options: {
-    status?: string;
     services: [string, number][];
     price?: number | null;
     description?: string;
   },
 ) =>
   withTenant(tenant, async (tx) => {
-    await tx.execute(sql`INSERT INTO service_packages (id, tenant_id, name, description, status, reference_price_vnd)
+    await tx.execute(sql`INSERT INTO service_packages (id, tenant_id, name, description, reference_price_vnd, created_by, updated_by)
       VALUES (${id}::uuid, ${tenant}::uuid, ${name}, ${options.description ?? internal},
-        ${options.status ?? 'active'}, ${options.price ?? null})`);
+        ${options.price ?? null}, ${creator}::uuid, ${creator}::uuid)`);
     for (const [serviceId, sessions] of options.services)
       await tx.execute(sql`INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
         VALUES (${uuid()}::uuid, ${tenant}::uuid, ${id}::uuid, ${serviceId}::uuid, ${sessions})`);
   });
+const packageStatus = (id: string, value: 'active' | 'archived') =>
+  withTenant(f.ta, (tx) =>
+    tx.execute(
+      value === 'active'
+        ? sql`UPDATE service_packages SET status = 'active', archived_at = NULL WHERE id = ${id}::uuid`
+        : sql`UPDATE service_packages SET status = 'archived', archived_at = now() WHERE id = ${id}::uuid`,
+    ),
+  );
 const status = (id: string, value: string) =>
   withTenant(f.ta, (tx) =>
     tx.execute(
@@ -89,28 +98,34 @@ beforeAll(async () => {
     for (const [id, name] of [
       [svcZ, 'Zeta service'],
       [svcA, 'alpha service'],
+      [svcBlocked, 'Blocked service'],
     ] as const)
       await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
         VALUES (${id}::uuid, ${f.ta}::uuid, ${name}, 30, 0)`);
   });
-  await seed(f.ta, ok, 'Package ok', {
+  const owner = f.actors.owner.userId;
+  await seed(f.ta, owner, ok, 'Package ok', {
     services: [
       [svcZ, 2],
       [svcA, 5],
     ],
     price: 900000,
   });
-  await seed(f.ta, hidden.unpublished, 'Unpublished', { services: [[svcA, 1]] });
-  await seed(f.ta, hidden.archived, 'Archived', { status: 'archived', services: [[svcA, 1]] });
-  await seed(f.ta, hidden.blocked, 'Blocked', {
+  await seed(f.ta, owner, hidden.unpublished, 'Unpublished', { services: [[svcA, 1]] });
+  await seed(f.ta, owner, hidden.archived, 'Archived', { services: [[svcA, 1]] });
+  await seed(f.ta, owner, hidden.blocked, 'Blocked', {
     services: [
       [svcA, 1],
-      [f.svcArchived, 1],
+      [svcBlocked, 1],
     ],
   });
-  await seed(f.ta, hidden.empty, 'Empty', { services: [] });
-  await seed(f.tb, foreign, 'Foreign', { services: [[f.foreignService, 1]] });
+  await seed(f.ta, owner, hidden.empty, 'Empty', { services: [] });
+  await seed(f.tb, f.actors.ownerB.userId, foreign, 'Foreign', {
+    services: [[f.foreignService, 1]],
+  });
   for (const id of [ok, hidden.archived, hidden.blocked, hidden.empty]) await publish(id);
+  await packageStatus(hidden.archived, 'archived');
+  await status(svcBlocked, 'archived');
 });
 afterAll(async () => {
   await f?.close();
@@ -133,27 +148,19 @@ it('hides every other case behind one identical 404', async () => {
 });
 
 it('shows a package again once its archived service or the package is restored', async () => {
-  await status(f.svcArchived, 'active');
+  await status(svcBlocked, 'active');
   try {
     const list = portalPublicPackageListSchema.parse(body(await read('packages')));
     expect(list.packages.map((p) => p.id)).toContain(hidden.blocked);
   } finally {
-    await status(f.svcArchived, 'archived');
+    await status(svcBlocked, 'archived');
   }
   await gone(`packages/${hidden.blocked}`);
-  await withTenant(f.ta, (tx) =>
-    tx.execute(
-      sql`UPDATE service_packages SET status = 'active' WHERE id = ${hidden.archived}::uuid`,
-    ),
-  );
+  await packageStatus(hidden.archived, 'active');
   expect(portalPublicPackageSchema.parse(body(await read(`packages/${hidden.archived}`))).id).toBe(
     hidden.archived,
   );
-  await withTenant(f.ta, (tx) =>
-    tx.execute(
-      sql`UPDATE service_packages SET status = 'archived' WHERE id = ${hidden.archived}::uuid`,
-    ),
-  );
+  await packageStatus(hidden.archived, 'archived');
   await gone(`packages/${hidden.archived}`);
 });
 

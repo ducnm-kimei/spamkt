@@ -82,6 +82,7 @@ export async function publishedPackage(tx: Tx, id: string) {
 }
 export async function packageItems(tx: Tx, ids: string[]) {
   if (ids.length === 0) return [];
+  const pkgIds = sql.param(ids);
   const { rows } = await tx.execute<{
     package_id: string;
     service_name: string;
@@ -89,7 +90,7 @@ export async function packageItems(tx: Tx, ids: string[]) {
   }>(sql`SELECT i.package_id, s.name AS service_name, i.sessions_included
     FROM service_package_items i
     JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
-    WHERE i.package_id = ANY(${ids}::uuid[])
+    WHERE i.package_id = ANY(${pkgIds}::uuid[])
     ORDER BY i.package_id, lower(s.name), s.id`);
   return rows;
 }

@@ -34,33 +34,50 @@ const rows = (tenant: string) =>
       )
     ).rows,
   }));
-const seedPackage = (
+const seedPackage = async (
   tx: Parameters<Parameters<typeof withTenant>[1]>[0],
   tenant: string,
+  creator: string,
   id: string,
   name: string,
   status: 'active' | 'archived',
   services: string[],
-) =>
-  (async () => {
-    await tx.execute(sql`INSERT INTO service_packages (id, tenant_id, name, description, status)
-      VALUES (${id}::uuid, ${tenant}::uuid, ${name}, ${description}, ${status})`);
-    for (const serviceId of services)
-      await tx.execute(sql`INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
-        VALUES (${uuid()}::uuid, ${tenant}::uuid, ${id}::uuid, ${serviceId}::uuid, 3)`);
-  })();
+) => {
+  await tx.execute(sql`INSERT INTO service_packages (id, tenant_id, name, description, created_by, updated_by)
+    VALUES (${id}::uuid, ${tenant}::uuid, ${name}, ${description}, ${creator}::uuid, ${creator}::uuid)`);
+  for (const serviceId of services)
+    await tx.execute(sql`INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+      VALUES (${uuid()}::uuid, ${tenant}::uuid, ${id}::uuid, ${serviceId}::uuid, 3)`);
+  if (status === 'archived')
+    await tx.execute(
+      sql`UPDATE service_packages SET status = 'archived', archived_at = now() WHERE id = ${id}::uuid`,
+    );
+};
 
 beforeAll(async () => {
   f = await portalWorld();
+  const blockedService = uuid();
+  const owner = f.actors.owner.userId;
   await withTenant(f.ta, async (tx) => {
-    await seedPackage(tx, f.ta, pkg, 'Package one', 'active', [f.svc]);
-    await seedPackage(tx, f.ta, pkgArchived, 'Package archived', 'archived', [f.svc]);
-    await seedPackage(tx, f.ta, pkgBlocked, 'Package blocked', 'active', [f.svc, f.svcArchived]);
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${blockedService}::uuid, ${f.ta}::uuid, 'Soon archived service', 30, 0)`);
+    await seedPackage(tx, f.ta, owner, pkg, 'Package one', 'active', [f.svc]);
+    await seedPackage(tx, f.ta, owner, pkgArchived, 'Package archived', 'archived', [f.svc]);
+    await seedPackage(tx, f.ta, owner, pkgBlocked, 'Package blocked', 'active', [
+      f.svc,
+      blockedService,
+    ]);
+    await tx.execute(
+      sql`UPDATE services SET status = 'archived', archived_at = now() WHERE id = ${blockedService}::uuid`,
+    );
   });
   await withTenant(f.tb, (tx) =>
-    seedPackage(tx, f.tb, pkgForeign, 'Foreign package', 'active', [f.foreignService]),
+    seedPackage(tx, f.tb, f.actors.ownerB.userId, pkgForeign, 'Foreign package', 'active', [
+      f.foreignService,
+    ]),
   );
 });
+
 afterAll(async () => {
   await f?.close();
 });
@@ -149,7 +166,7 @@ it('validates the body, versions, no-op saves, description handling and audit', 
   const { audit } = await rows(f.ta);
   expect(JSON.stringify(audit)).not.toContain(text);
   expect(audit).toContainEqual({
-    after: { target: 'package', targetId: pkg, fields: ['published', 'sort_order'] },
+    after: { target: 'package', targetId: pkg, fields: ['sort_order'] },
   });
 });
 
