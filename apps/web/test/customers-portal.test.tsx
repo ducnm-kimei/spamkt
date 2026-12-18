@@ -47,8 +47,12 @@ const statusOf = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const codeOf = (code: string, over: Record<string, unknown> = {}, expiresInMs = 15 * 60_000) => ({
-  code,
+const CODE_ID_1 = '018f3a2b-4c5d-7e6f-8a9b-c1d2e3f4a5b6';
+const CODE_ID_2 = '018f3a2b-4c5d-7e6f-8a9b-c2d3e4f5a6b7';
+
+const codeOf = (codeId: string, over: Record<string, unknown> = {}, expiresInMs = 15 * 60_000) => ({
+  codeId,
+  masked: 'XXXXXX',
   purpose: 'register',
   expiresAt: new Date(Date.now() + expiresInMs).toISOString(),
   phoneMasked: PHONE.masked,
@@ -70,7 +74,7 @@ function setup(options: Options = {}) {
       return options.portal ? options.portal(c) : json(statusOf());
     if (c.method === 'POST' && c.path === CODE_PATH) {
       codes += 1;
-      return options.code ? options.code(c, codes) : json(codeOf('000000'), 201);
+      return options.code ? options.code(c, codes) : json(codeOf(CODE_ID_1), 201);
     }
     if (c.method === 'POST' && c.path === REVOKE_PATH)
       return options.revoke ? options.revoke(c) : json({ revoked: 2 });
@@ -207,15 +211,13 @@ describe('counter code dialog', () => {
     expect(codeCalls(calls)).toEqual([]);
   });
 
-  it('shows the formatted code once, focuses it and links to the app without the code', async () => {
-    setup({ code: () => json(codeOf('123456'), 201) });
+  it('shows the masked code, focuses it and links to the app without any code', async () => {
+    setup({ code: () => json(codeOf(CODE_ID_1), 201) });
     renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
-    expect(await within(dialog).findByText('123 456')).toBeTruthy();
-    await waitFor(() =>
-      expect(document.activeElement).toBe(within(dialog).getByLabelText('123456')),
-    );
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByText('XXXXXX')));
     expect(within(dialog).getByText('Một lần, hạn 15 phút; đóng là ẩn.')).toBeTruthy();
     expect(within(dialog).getByText('Mã này liên kết đúng hồ sơ đang mở.')).toBeTruthy();
     expect(within(dialog).getByText('Link app khách')).toBeTruthy();
@@ -223,61 +225,62 @@ describe('counter code dialog', () => {
       name: `${window.location.origin}/khach/`,
     });
     expect(link.getAttribute('href')).toBe(`${window.location.origin}/khach/`);
-    expect(link.textContent).not.toContain('123456');
+    expect(link.textContent).not.toMatch(/\d{6}/);
+    expect(dialog.textContent).not.toMatch(/\d{6}/);
   });
 
   it('asks before replacing a code; cancel sends nothing and confirm posts again', async () => {
     const calls = setup({
-      code: (_c, n) => json(codeOf(n === 1 ? '111111' : '222222'), 201),
+      code: (_c, n) => json(codeOf(n === 1 ? CODE_ID_1 : CODE_ID_2), 201),
     });
     renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
-    expect(await within(dialog).findByText('111 111')).toBeTruthy();
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã mới' }));
     const cancelDialog = await screen.findByRole('dialog', { name: 'Tạo mã mới?' });
     expect(within(cancelDialog).getByText('Tạo mã mới sẽ vô hiệu mã cũ.')).toBeTruthy();
     await userEvent.click(within(cancelDialog).getByRole('button', { name: 'Hủy' }));
     expect(codeCalls(calls)).toHaveLength(1);
-    expect(within(dialog).getByText('111 111')).toBeTruthy();
+    expect(within(dialog).getByText('XXXXXX')).toBeTruthy();
 
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã mới' }));
     const sure = await screen.findByRole('dialog', { name: 'Tạo mã mới?' });
     await userEvent.click(within(sure).getByRole('button', { name: 'Tạo mã mới' }));
     await waitFor(() => expect(codeCalls(calls)).toHaveLength(2));
-    expect(await within(dialog).findByText('222 222')).toBeTruthy();
-    expect(within(dialog).queryByText('111 111')).toBeNull();
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/\d{6}/);
   });
 
   it('keeps the card and the open code dialog when a status refetch fails', async () => {
     let failStatus = false;
     const calls = setup({
       portal: () => (failStatus ? problem(500, 'INTERNAL_ERROR') : json(statusOf())),
-      code: () => json(codeOf('123456'), 201),
+      code: () => json(codeOf(CODE_ID_1), 201),
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderCard(client);
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
-    expect(await within(dialog).findByText('123 456')).toBeTruthy();
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
     failStatus = true;
     await act(() => client.invalidateQueries({ queryKey: ['customers', 'portal', ID] }));
     await waitFor(() => expect(portalReads(calls).length).toBeGreaterThan(1));
     expect(screen.getByRole('heading', { name: 'App khách hàng' })).toBeTruthy();
     const openDialog = screen.getByRole('dialog', { name: 'Mã xác minh tại quầy' });
     expect(openDialog.hasAttribute('open')).toBe(true);
-    expect(within(openDialog).getByText('123 456')).toBeTruthy();
+    expect(within(openDialog).getByText('XXXXXX')).toBeTruthy();
   });
 
   it('drops the code on close and reopen, and never caches or stores it', async () => {
-    setup({ code: () => json(codeOf('123456'), 201) });
+    setup({ code: () => json(codeOf(CODE_ID_1), 201) });
     window.localStorage.setItem('seed', 'x');
     window.sessionStorage.setItem('seed', 'x');
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderCard(client);
     let dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
-    expect(await within(dialog).findByText('123 456')).toBeTruthy();
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
 
     const cached = JSON.stringify([
       ...client
@@ -289,23 +292,22 @@ describe('counter code dialog', () => {
         .getAll()
         .map((mutation) => mutation.state),
     ]);
-    expect(cached).not.toContain('123456');
-    expect(cached).not.toContain('123 456');
+    expect(cached).not.toMatch(/\d{6}/);
     const local = JSON.stringify({ ...window.localStorage });
     const session = JSON.stringify({ ...window.sessionStorage });
-    expect(local).not.toContain('123456');
-    expect(session).not.toContain('123456');
-    expect(window.location.href).not.toContain('123456');
+    expect(local).not.toMatch(/\d{6}/);
+    expect(session).not.toMatch(/\d{6}/);
+    expect(window.location.href).not.toMatch(/\d{6}/);
 
     act(() => (dialog as HTMLDialogElement).close());
-    await waitFor(() => expect(screen.queryByText('123 456')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('XXXXXX')).toBeNull());
     dialog = await openCodeDialog();
-    expect(within(dialog).queryByText('123 456')).toBeNull();
+    expect(within(dialog).queryByText('XXXXXX')).toBeNull();
 
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
-    expect(await within(dialog).findByText('123 456')).toBeTruthy();
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Đóng' }));
-    await waitFor(() => expect(screen.queryByText('123 456')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('XXXXXX')).toBeNull());
   });
 
   it('expires the code after 15 minutes and announces the warning', async () => {
@@ -316,7 +318,7 @@ describe('counter code dialog', () => {
       code: () =>
         json(
           {
-            ...codeOf('123456'),
+            ...codeOf(CODE_ID_1),
             expiresAt: new Date(base + 15 * 60_000).toISOString(),
           },
           201,
@@ -325,12 +327,12 @@ describe('counter code dialog', () => {
     renderCard();
     const dialog = await openCodeDialog();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Tạo mã' }));
-    expect(await within(dialog).findByText('123 456')).toBeTruthy();
+    expect(await within(dialog).findByText('XXXXXX')).toBeTruthy();
     expect(within(dialog).getByText('Còn lại 15:00')).toBeTruthy();
 
     vi.setSystemTime(base + 15 * 60_000 + 1000);
     await act(() => vi.advanceTimersByTimeAsync(1000));
-    await waitFor(() => expect(screen.queryByText('123 456')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('XXXXXX')).toBeNull());
     const notice = await screen.findByRole('status');
     expect(notice.textContent).toContain('Mã đã hết hạn. Tạo mã mới nếu cần.');
   });

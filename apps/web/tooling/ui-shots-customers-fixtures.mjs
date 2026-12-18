@@ -274,7 +274,8 @@ export function customersFixture(path, method) {
     return {
       status: 201,
       body: {
-        code: '000000',
+        codeId: '00000000-0000-7000-8000-0000000000c1',
+        masked: 'XXXXXX',
         purpose: 'register',
         expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
         phoneMasked: '09xx xxx 123',

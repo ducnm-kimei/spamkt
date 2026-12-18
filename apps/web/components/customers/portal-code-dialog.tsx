@@ -33,10 +33,6 @@ function errorKeyOf(error: unknown): ErrorKey {
   return 'generic';
 }
 
-function formatCode(code: string): string {
-  return `${code.slice(0, 3)} ${code.slice(3)}`;
-}
-
 function clock(seconds: number): string {
   const whole = Math.max(0, Math.ceil(seconds));
   const minutes = Math.floor(whole / 60);
@@ -182,10 +178,9 @@ export function PortalCodeDialog({
             <p
               ref={codeRef}
               tabIndex={-1}
-              aria-label={result.code}
-              className="font-mono text-3xl font-bold tracking-widest text-ink select-all"
+              className="font-mono text-3xl font-bold tracking-widest text-ink"
             >
-              {formatCode(result.code)}
+              {result.masked}
             </p>
             <p className="text-sm text-ink-muted">{t('dialog.once')}</p>
             <p className="text-sm text-ink-muted">{t('dialog.linked')}</p>

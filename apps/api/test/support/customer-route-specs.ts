@@ -193,6 +193,7 @@ export const CUSTOMER_EXPORT_ROUTES: ReadonlySet<string> = new Set([
 export const CUSTOMER_PORTAL_ROUTES: ReadonlySet<string> = new Set([
   'GET /customers/:id/portal',
   'POST /customers/:id/portal/code',
+  'POST /customers/:id/portal/code/:codeId/reveal',
   'POST /customers/:id/portal/revoke',
 ]);
 

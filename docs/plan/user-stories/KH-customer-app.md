@@ -92,11 +92,12 @@ Quy ước chung:
 
 **Tiêu chí nghiệm thu**
 - [ ] Nút trong hồ sơ khách khi gói có `customer_app`, tenant bật, người dùng có `customer.portal_invite` phủ khách. Thiếu quyền → nút ẩn, API 403; khách ngoài phạm vi → 404.
-- [ ] Mã/QR một lần, hạn 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope; hiện secret một lần, cấp lại vô hiệu proof cũ; đăng ký bằng mã quầy liên kết đúng hồ sơ cấp mã, không tạo phiên trực tiếp.
+- [ ] Mã/QR một lần, hạn 15 phút, bound tenant/SĐT/purpose/hồ sơ/issuer đã kiểm scope; cấp lại vô hiệu proof cũ; đăng ký bằng mã quầy liên kết đúng hồ sơ cấp mã, không tạo phiên trực tiếp.
+- [ ] Màn cấp mã chỉ hiện `XXXXXX`, Sale/người cấp không bao giờ thấy 6 chữ số; QR chỉ mở app khách (link công khai, không chứa mã). Chủ sở hữu và Quản lý (`customer.portal_code_view`) xem 6 chữ số qua nút "Xem mã" (giao diện S24-03b), mỗi lần xem ghi audit `portal.code_revealed` (không chứa mã); mã đã dùng/thay/hết hạn → 409 `PORTAL_CODE_UNAVAILABLE`.
 - [ ] Trạng thái app/lần đăng nhập cần `customer.view` phủ khách; cấp mã và thu hồi cùng cần `customer.portal_invite` phủ khách; thiếu quyền → 403, ngoài khách/cơ sở/tenant → 404.
 - [ ] "Đăng xuất app khách": thu hồi mọi phiên của khách; phiên bị thu hồi gọi API → 401 ngay.
 - [ ] Hồ sơ hiện "Đã dùng app" + lần đăng nhập gần nhất (không thiết bị/IP).
-- [ ] Audit `portal.code_issued`, `portal.sessions_revoked` chỉ id/trạng thái; không mã/QR/secret. V1 không nút/API nhân viên gỡ liên kết.
+- [ ] Audit `portal.code_issued` (kèm `origin`), `portal.code_revealed`, `portal.sessions_revoked` chỉ id/trạng thái; không mã/QR/secret. V1 không nút/API nhân viên gỡ liên kết.
 
 **Ưu tiên:** Must · **Ước lượng:** M
 

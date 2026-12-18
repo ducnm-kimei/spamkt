@@ -588,7 +588,9 @@ describe('AuditWriter.record (S0-07b)', () => {
           if (
             action.startsWith('portal.') &&
             action !== 'portal.settings_changed' &&
-            action !== 'portal.code_issued'
+            action !== 'portal.code_issued' &&
+            action !== 'portal.code_revealed' &&
+            action !== 'portal.code_delivered'
           ) {
             // S11-03a: customer-portal actions carry their own actor kinds and closed-enum fields.
             const proof = { purpose: 'reset' as const, source: 'remote' as const };
@@ -644,8 +646,13 @@ describe('AuditWriter.record (S0-07b)', () => {
                         purpose: 'register' as const,
                         source: 'counter' as const,
                         customerId: realV7(),
+                        origin: 'customer' as const,
                       }
-                    : undefined;
+                    : action === 'portal.code_revealed'
+                      ? { customerId: realV7() }
+                      : action === 'portal.code_delivered'
+                        ? { origin: 'conversation' as const, delivery: 'sent' as const }
+                        : undefined;
           const who = action === 'user.password_set' ? { kind: 'anonymous' } : actor;
           const entry = { action, actor: who, objectId: realV7(), after } as Parameters<
             typeof writer.record

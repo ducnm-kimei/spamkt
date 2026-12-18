@@ -4,6 +4,7 @@ import {
   PORTAL_STAFF_ERROR_CODES,
   PORTAL_STAFF_STATES,
   portalStaffCodeBodySchema,
+  portalStaffCodeRevealSchema,
   portalStaffCodeSchema,
   portalStaffRevokeSchema,
   portalStaffStatusSchema,
@@ -25,6 +26,7 @@ describe('portal staff contracts', () => {
       PORTAL_CUSTOMER_NO_PHONE: 'PORTAL_CUSTOMER_NO_PHONE',
       PORTAL_PHONE_REQUIRED: 'PORTAL_PHONE_REQUIRED',
       PORTAL_CODE_NOT_APPLICABLE: 'PORTAL_CODE_NOT_APPLICABLE',
+      PORTAL_CODE_UNAVAILABLE: 'PORTAL_CODE_UNAVAILABLE',
     });
     expect(PORTAL_STAFF_STATES).toEqual(['available', 'disabled', 'suspended']);
   });
@@ -69,23 +71,37 @@ describe('portal staff contracts', () => {
       expect(portalStaffCodeBodySchema.safeParse(bad).success).toBe(false);
   });
 
-  it('accepts a six-digit code response only', () => {
+  it('accepts the masked issue reply only, never a code', () => {
     const code = {
-      code: '012345',
+      codeId: uuidv7(),
       purpose: 'register',
       expiresAt: '2026-12-17T03:19:05.000Z',
+      masked: 'XXXXXX',
       phoneMasked: '09xx xxx 321',
     };
     expect(portalStaffCodeSchema.parse(code)).toEqual(code);
     for (const bad of [
-      { ...code, code: '12345' },
-      { ...code, code: '1234567' },
-      { ...code, code: '12345a' },
+      { ...code, code: '012345' },
+      { ...code, masked: '123456' },
+      { ...code, codeId: 'not-a-uuid' },
       { ...code, purpose: 'login' },
       { ...code, expiresAt: 'tomorrow' },
       { ...code, extra: true },
     ])
       expect(portalStaffCodeSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('accepts a six-digit reveal reply only', () => {
+    const reveal = { code: '012345', expiresAt: '2026-12-17T03:19:05.000Z' };
+    expect(portalStaffCodeRevealSchema.parse(reveal)).toEqual(reveal);
+    for (const bad of [
+      { ...reveal, code: '12345' },
+      { ...reveal, code: '1234567' },
+      { ...reveal, code: '12345a' },
+      { ...reveal, expiresAt: 'tomorrow' },
+      { ...reveal, extra: true },
+    ])
+      expect(portalStaffCodeRevealSchema.safeParse(bad).success).toBe(false);
   });
 
   it('accepts a non-negative integer revoked count only', () => {

@@ -11,6 +11,7 @@ import { Sensitive } from '../../../platform/crypto/sensitive.js';
 import type { Tx } from '../../../platform/db/index.js';
 import type { AuditWriter } from '../../audit/audit-writer.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
+import { armCodeScrub } from './code-scrub.job.js';
 import { assignTransactionId } from './customer-credentials.repository.js';
 import {
   type CustomerCodeBinding,
@@ -23,6 +24,10 @@ import {
 const TENANT = sql`current_setting('app.tenant_id')::uuid`;
 type Purpose = 'register' | 'reset';
 type Source = 'remote' | 'counter';
+
+/** Where the encrypted counter code of a code row is stored (S24-03a): the AAD binding of code_enc. */
+export const codeSecretBinding = (id: string): string =>
+  `customer_verification_codes.code_enc:${id}`;
 
 /** How long a real findUser result may back a code's lookup_uid (S24-01, migration 0112). */
 export const VERIFIED_UID_MAX_AGE_DAYS = 90;
@@ -49,6 +54,10 @@ export interface IssueCodeInput {
   readonly lookupAt?: LookupAtInput;
   readonly customerAccountId?: string;
   readonly customerId?: string;
+  /** Minutes the code lives; default 5 for remote and 15 for counter. A remote code is always 5. */
+  readonly lifetimeMinutes?: 5 | 15;
+  /** Counter codes only: also store the code encrypted (`code_enc`) for the audited reveal. */
+  readonly retainCode?: boolean;
 }
 
 /**
@@ -62,6 +71,10 @@ export async function issueCode(
   key: KeyObject,
   i: IssueCodeInput,
 ): Promise<string> {
+  const minutes = i.lifetimeMinutes ?? (i.source === 'remote' ? 5 : 15);
+  if (i.retainCode === true && i.source !== 'counter')
+    throw new TypeError('retainCode: counter only');
+  if (i.source === 'remote' && minutes !== 5) throw new TypeError('a remote code lives 5 minutes');
   const e164 = i.phoneE164.reveal();
   const bidx = await phoneBlindIndex(crypto, tx, i.tenantId, e164);
   await tx.execute(sql`UPDATE customer_verification_codes
@@ -91,7 +104,13 @@ export async function issueCode(
     },
     i.code,
   );
-  const lifetime = i.source === 'remote' ? '5 minutes' : '15 minutes';
+  const lifetime = `${minutes} minutes`;
+  let codeEnc: Buffer | undefined;
+  if (i.retainCode === true) {
+    const raw = Buffer.from(i.code);
+    codeEnc = await crypto.encrypt(tx, i.tenantId, codeSecretBinding(id), new Sensitive(raw));
+    raw.fill(0);
+  }
   const lookupAt =
     i.lookupAt === undefined
       ? sql`NULL`
@@ -101,13 +120,50 @@ export async function issueCode(
   await tx.execute(sql`INSERT INTO customer_verification_codes
     (id, tenant_id, phone_enc, phone_bidx, key_version, purpose, source, issued_by,
      sender_channel_account_id, lookup_uid, lookup_global_id, customer_account_id, customer_id,
-     code_digest, digest_key_version, expires_at, resend_after, lookup_at)
+     code_digest, digest_key_version, expires_at, resend_after, lookup_at, code_enc)
     VALUES (${id}::uuid, ${i.tenantId}::uuid, ${enc}, ${bidx}, 1, ${i.purpose}, ${i.source},
       ${i.issuedBy ?? null}::uuid, ${i.senderChannelAccountId ?? null}::uuid,
       ${i.lookupUid ?? null}, ${i.lookupGlobalId ?? null}, ${i.customerAccountId ?? null}::uuid,
       ${i.customerId ?? null}::uuid, ${digest}, 1, now() + ${lifetime}::interval,
-      now() + interval '60 seconds', ${lookupAt})`);
+      now() + interval '60 seconds', ${lookupAt}, ${codeEnc ?? null}::bytea)`);
+  if (codeEnc !== undefined) await armCodeScrub(tx, i.tenantId, id);
   return id;
+}
+
+export type RetainedCode = { id: string; code: string; expiresAt: Date };
+
+/**
+ * The retained counter code of one customer's live code row (S24-03a). undefined: no such counter
+ * code for this customer in this tenant. 'gone': consumed, invalidated, expired or already scrubbed.
+ * Never logs or audits the code; the caller audits the reveal.
+ */
+export async function readRetainedCode(
+  tx: Tx,
+  crypto: CryptoService,
+  tenantId: string,
+  customerId: string,
+  codeId: string,
+): Promise<RetainedCode | 'gone' | undefined> {
+  const { rows } = await tx.execute<{
+    code_enc: Buffer | null;
+    expires_at: Date | string;
+    live: boolean;
+    open: boolean;
+  }>(sql`SELECT code_enc, expires_at, expires_at > now() AS live,
+           (consumed_at IS NULL AND invalidated_at IS NULL) AS open
+      FROM customer_verification_codes
+     WHERE tenant_id = ${TENANT} AND id = ${codeId}::uuid AND customer_id = ${customerId}::uuid
+       AND source = 'counter'`);
+  const row = rows[0];
+  if (row === undefined) return undefined;
+  if (!row.open || !row.live || row.code_enc === null) return 'gone';
+  const secret = await crypto.decrypt(tx, tenantId, codeSecretBinding(codeId), row.code_enc);
+  const buf = secret.reveal();
+  const code = buf.toString('utf8');
+  buf.fill(0);
+  if (!/^\d{6}$/.test(code)) throw new Error('PORTAL_CODE_CORRUPT');
+  const expiresAt = row.expires_at instanceof Date ? row.expires_at : new Date(row.expires_at);
+  return { id: codeId, code, expiresAt };
 }
 
 /**

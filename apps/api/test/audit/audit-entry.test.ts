@@ -138,7 +138,9 @@ describe('audit action catalogue', () => {
       'inventory.warehouse_changed',
       'message.recalled_viewed',
       'notification_settings.changed',
+      'portal.code_delivered', // S24-03a2
       'portal.code_issued', // S11-06a
+      'portal.code_revealed', // S24-03a2
       'portal.login', // S11-03a
       'portal.login_failed',
       'portal.logout',
@@ -347,7 +349,7 @@ describe('sanitizeAuditEntry', () => {
     });
     it('records portal.code_issued by a staff user with purpose, counter source and customer id', () => {
       const customerId = uuidv7();
-      const after = { purpose: 'register', source: 'counter', customerId };
+      const after = { purpose: 'register', source: 'counter', customerId, origin: 'customer' };
       const entry = {
         action: 'portal.code_issued',
         actor: user(),
@@ -369,7 +371,48 @@ describe('sanitizeAuditEntry', () => {
       rejection({ ...entry, after: { ...after, source: 'remote' } });
       rejection({ ...entry, after: { ...after, phone: SENTINELS.phone } });
       rejection({ ...entry, after: { purpose: 'register', source: 'counter' } });
+      rejection({ ...entry, after: { purpose: 'register', source: 'counter', customerId } });
       rejection({ ...entry, objectId: undefined });
+    });
+    it('requires the chat and confirming user when portal.code_issued comes from a conversation', () => {
+      const customerId = uuidv7();
+      const base = { purpose: 'register', source: 'counter', customerId, origin: 'conversation' };
+      const entry = {
+        action: 'portal.code_issued',
+        actor: user(),
+        objectId: uuidv7(),
+        after: { ...base, conversationId: uuidv7(), confirmedBy: uuidv7() },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_proof' });
+      rejection({ ...entry, after: base });
+      rejection({ ...entry, after: { ...base, conversationId: uuidv7() } });
+      rejection({ ...entry, after: { ...base, confirmedBy: uuidv7() } });
+    });
+    it('records portal.code_revealed by a staff user with the customer id only', () => {
+      const after = { customerId: uuidv7() };
+      const entry = { action: 'portal.code_revealed', actor: user(), objectId: uuidv7(), after };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_proof', after });
+      rejection({ ...entry, after: { ...after, code: '123456' } });
+      rejection({ ...entry, after: {} });
+      rejection({ ...entry, actor: customer() });
+      rejection({ ...entry, actor: { kind: 'anonymous' } });
+      rejection({ ...entry, objectId: undefined });
+    });
+    it('records portal.code_delivered with origin and delivery state', () => {
+      const entry = {
+        action: 'portal.code_delivered',
+        actor: user(),
+        objectId: uuidv7(),
+        after: { origin: 'conversation', delivery: 'sent' },
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_proof' });
+      for (const delivery of ['not_sent', 'unknown'])
+        expect(sanitizeAuditEntry({ ...entry, after: { ...entry.after, delivery } }).action).toBe(
+          'portal.code_delivered',
+        );
+      rejection({ ...entry, after: { origin: 'conversation', delivery: 'queued' } });
+      rejection({ ...entry, after: { origin: 'customer', delivery: 'sent' } });
+      rejection({ ...entry, actor: customer() });
     });
     it.each([
       ['user', 'staff'],
@@ -1112,7 +1155,9 @@ describe('sanitizeAuditEntry', () => {
                 ? { kind: 'anonymous' }
                 : action.startsWith('portal.') &&
                     action !== 'portal.settings_changed' &&
-                    action !== 'portal.code_issued'
+                    action !== 'portal.code_issued' &&
+                    action !== 'portal.code_revealed' &&
+                    action !== 'portal.code_delivered'
                   ? { kind: 'customer' as const, id: uuidv7() }
                   : user();
       // A revocation always names its reason (which fixes the actor kind).
@@ -1156,26 +1201,35 @@ describe('sanitizeAuditEntry', () => {
                                   purpose: 'register',
                                   source: 'counter',
                                   customerId: uuidv7(),
+                                  origin: 'customer',
                                 },
                               }
-                            : action.startsWith('user_role.')
-                              ? { after: { branchId: null } } // the location key is required
-                              : action === 'customer.identity_changed'
-                                ? {
-                                    after: { action: 'added', kind: 'phone', identityId: uuidv7() },
-                                  }
-                                : action === 'inventory.auto_deducted'
-                                  ? {
-                                      after: {
-                                        appointmentId: uuidv7(),
-                                        documentId: null,
-                                        reasonCode: null,
-                                        lineCount: 0,
-                                        deductedCount: 0,
-                                        pendingCount: 0,
-                                      },
-                                    }
-                                  : {};
+                            : action === 'portal.code_revealed'
+                              ? { after: { customerId: uuidv7() } }
+                              : action === 'portal.code_delivered'
+                                ? { after: { origin: 'conversation', delivery: 'sent' } }
+                                : action.startsWith('user_role.')
+                                  ? { after: { branchId: null } } // the location key is required
+                                  : action === 'customer.identity_changed'
+                                    ? {
+                                        after: {
+                                          action: 'added',
+                                          kind: 'phone',
+                                          identityId: uuidv7(),
+                                        },
+                                      }
+                                    : action === 'inventory.auto_deducted'
+                                      ? {
+                                          after: {
+                                            appointmentId: uuidv7(),
+                                            documentId: null,
+                                            reasonCode: null,
+                                            lineCount: 0,
+                                            deductedCount: 0,
+                                            pendingCount: 0,
+                                          },
+                                        }
+                                      : {};
       rejection({ action, actor, ...extra });
       const objectId = customerConsent ? customerActorId : uuidv7();
       expect(sanitizeAuditEntry({ action, actor, objectId, ...extra }).action).toBe(action);

@@ -166,6 +166,18 @@ export async function portalStaffWorld() {
       },
     );
 
+  // S24-03a2: the issue reply no longer carries the code; read it back through the audited reveal.
+  const revealCode = async (key: StaffActor, customerId: string, codeId: string) => {
+    const reply = await call(
+      key,
+      'POST',
+      `/customers/${customerId}/portal/code/${codeId}/reveal`,
+      {},
+    );
+    if (reply.status !== 200) throw new Error(`reveal ${reply.status}: ${reply.text}`);
+    return (JSON.parse(reply.text) as { code: string }).code;
+  };
+
   return {
     world,
     app,
@@ -186,6 +198,7 @@ export async function portalStaffWorld() {
     },
     call,
     callAs,
+    revealCode,
     createStaff,
     makeCustomerWithPhone,
     setPortalEnabled,

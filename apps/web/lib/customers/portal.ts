@@ -22,8 +22,9 @@ export interface PortalCodeBody {
 }
 
 export interface PortalCodeResult {
-  code: string;
+  codeId: string;
   expiresAt: string;
+  masked: string;
   phoneMasked: string;
   purpose: 'register' | 'reset';
 }
