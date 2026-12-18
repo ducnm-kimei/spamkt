@@ -10,13 +10,16 @@
 // never a password, token or email. Printed on failure: the step and an HTTP status/problem code.
 // Exit codes: 0 ok, 10 any failure.
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { PLAN_FEATURE_CUSTOMER_APP } from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { PlatformTenantsService } from '../../src/modules/platform/tenants/tenants.service.js';
+import { loadApiConfig } from '../../src/platform/config/config.module.js';
 import { closeDatabase } from '../../src/platform/db/index.js';
+import { BrandingStorage } from '../../src/platform/storage/branding-storage.js';
+import { putUploadObject, realImage } from '../support/branding-fixture.js';
 import {
   createProvisionedTenant,
   createTestPlan,
@@ -38,6 +41,9 @@ const API_HOST = env('SMOKE_API_HOST', 'caddy');
 const API_PORT = Number(env('SMOKE_API_PORT', '80'));
 const ROOT_DOMAIN = env('TENANT_ROOT_DOMAIN', 'spa.localhost');
 const HANDOFF = env('PORTAL_HANDOFF', '');
+const STEP = process.env.PORTAL_STEP ?? 'setup';
+const config = loadApiConfig({ ...process.env, NODE_ENV: 'test' });
+const storage = new BrandingStorage(config);
 
 interface Reply {
   status: number;
@@ -245,6 +251,11 @@ async function setupTenant(label: string, planId: string, withHidden: boolean) {
     );
   };
   return {
+    host,
+    email,
+    password,
+    tenantId: tenant.tenantId,
+    token,
     view: {
       tenantId: tenant.tenantId,
       host,
@@ -258,61 +269,144 @@ async function setupTenant(label: string, planId: string, withHidden: boolean) {
   };
 }
 
-function writeHandoff(data: object) {
+function writeHandoff(data: object, file = HANDOFF, tmpFlag: 'wx' | 'w' = 'wx') {
   const inside = '/zalodata/e2e-khach/';
-  if (!isAbsolute(HANDOFF) || resolve(HANDOFF) !== HANDOFF || !HANDOFF.startsWith(inside))
+  if (!isAbsolute(file) || resolve(file) !== file || !file.startsWith(inside))
     throw new StepError('handoff', `PORTAL_HANDOFF must be a file under ${inside}`);
   try {
-    mkdirSync(dirname(HANDOFF), { recursive: true });
-    writeFileSync(`${HANDOFF}.tmp`, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
-    renameSync(`${HANDOFF}.tmp`, HANDOFF);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(`${file}.tmp`, JSON.stringify(data), { mode: 0o600, flag: tmpFlag });
+    renameSync(`${file}.tmp`, file);
   } catch {
     throw new StepError('handoff', 'cannot write the handoff file');
   }
 }
 
-try {
-  const planId = await createTestPlan(3, 10, { features: [PLAN_FEATURE_CUSTOMER_APP] });
-  const a = (await setupTenant('a', planId, true)).view;
-  const b = (await setupTenant('b', planId, false)).view;
+const sortedKeys = async (tenantId: string) =>
+  (await storage.listBranding(tenantId)).map((e) => e.key).sort();
 
-  // Three more tenants, each open first (setupTenant checked `home` 200), then closed one way each.
-  const off = await setupTenant('off', planId, false);
-  const noplan = await setupTenant('noplan', planId, false);
-  const suspended = await setupTenant('suspended', planId, false);
-  const { config, service: provisioning } = testProvisionService({
-    TENANT_ROOT_DOMAIN: ROOT_DOMAIN,
-  });
-  const platform = new PlatformTenantsService(provisioning, {
-    ...config,
-    tenantRootDomain: ROOT_DOMAIN,
-  });
-  const admin = { adminId: await createTestPlatformAdmin(), ip: null, requestId: uuidv7() };
-  await off.switchOff();
-  const barePlanId = await createTestPlan(3, 10, { features: [] });
-  await platform
-    .changeSubscription(noplan.view.tenantId, { planId: barePlanId }, admin)
-    .catch((err: { code?: string }) => {
-      throw new StepError('noplan-close', err.code ?? 'error');
+/** Puts a fresh logo image in storage and attaches it as the tenant's logo through the HTTP API. */
+async function attachLogo(
+  label: string,
+  host: string,
+  tenantId: string,
+  token: string,
+  rgb: [number, number, number],
+) {
+  const key = await putUploadObject(config, storage, tenantId, await realImage(600, 600, rgb));
+  await expectStatus(`${label}-logo`, call(host, 'POST', '/tenant/logo', { key }, token), 200);
+}
+
+async function logoChange() {
+  let owner: {
+    host: string;
+    email: string;
+    password: string;
+    tenantId: string;
+    before: { a: string[]; b: string[]; bTenantId: string };
+  };
+  try {
+    owner = JSON.parse(readFileSync(`${HANDOFF}.owner`, 'utf8'));
+  } catch {
+    throw new StepError('logo-handoff', 'unreadable owner handoff');
+  }
+  const login = await expectStatus(
+    'a-login',
+    call(owner.host, 'POST', '/auth/login', { identifier: owner.email, password: owner.password }),
+    200,
+  );
+  const token = login.accessToken;
+  if (typeof token !== 'string') throw new StepError('a-login', 'no access token');
+  await attachLogo('a', owner.host, owner.tenantId, token, [200, 40, 40]);
+  let now: string[] = [];
+  for (let i = 0; i < 20; i += 1) {
+    now = await sortedKeys(owner.tenantId);
+    if (now.length === 6) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  if (now.length !== 6) throw new StepError('logo-change', `A has ${now.length} branding objects`);
+  if (now.some((k) => owner.before.a.includes(k)))
+    throw new StepError('logo-change', 'an old A object remains');
+  const bNow = await sortedKeys(owner.before.bTenantId);
+  if (JSON.stringify(bNow) !== JSON.stringify(owner.before.b))
+    throw new StepError('logo-change', 'B objects changed');
+  process.stdout.write('e2e-khach: ok logo-change\n');
+}
+
+try {
+  if (STEP === 'logo') {
+    await logoChange();
+  } else {
+    const planId = await createTestPlan(3, 10, { features: [PLAN_FEATURE_CUSTOMER_APP] });
+    const aSetup = await setupTenant('a', planId, true);
+    const a = aSetup.view;
+    const bFull = await setupTenant('b', planId, false);
+    const b = bFull.view;
+    const aFull = aSetup;
+
+    await attachLogo('a', aFull.host, aFull.tenantId, aFull.token, [31, 104, 188]);
+    await attachLogo('b', bFull.host, bFull.tenantId, bFull.token, [20, 160, 80]);
+    const before = { a: await sortedKeys(a.tenantId), b: await sortedKeys(b.tenantId) };
+    for (const [id, list] of [
+      [a.tenantId, before.a],
+      [b.tenantId, before.b],
+    ] as const) {
+      if (list.length !== 6 || !list.every((k) => k.startsWith(`tenants/${id}/branding/`)))
+        throw new StepError('logo-setup', 'expected 6 branding objects');
+    }
+    writeHandoff(
+      {
+        host: aFull.host,
+        email: aFull.email,
+        password: aFull.password,
+        tenantId: aFull.tenantId,
+        before: { ...before, bTenantId: b.tenantId },
+      },
+      `${HANDOFF}.owner`,
+    );
+
+    // Three more tenants, each open first (setupTenant checked `home` 200), then closed one way each.
+    const off = await setupTenant('off', planId, false);
+    const noplan = await setupTenant('noplan', planId, false);
+    const suspended = await setupTenant('suspended', planId, false);
+    const { config, service: provisioning } = testProvisionService({
+      TENANT_ROOT_DOMAIN: ROOT_DOMAIN,
     });
-  await platform
-    .suspend(suspended.view.tenantId, { ...admin, requestId: uuidv7() })
-    .catch((err: { code?: string }) => {
-      throw new StepError('suspended-close', err.code ?? 'error');
+    const platform = new PlatformTenantsService(provisioning, {
+      ...config,
+      tenantRootDomain: ROOT_DOMAIN,
     });
-  const closedView = ({ view: t }: { view: typeof a }) => ({
-    host: t.host,
-    spaName: t.spaName,
-    serviceName: t.serviceName,
-    serviceId: t.serviceId,
-    branchId: t.branchId,
-  });
-  writeHandoff({
-    a,
-    b,
-    closed: { off: closedView(off), noplan: closedView(noplan), suspended: closedView(suspended) },
-  });
-  process.stdout.write('e2e-khach: ok setup (two open tenants, three closed)\n');
+    const admin = { adminId: await createTestPlatformAdmin(), ip: null, requestId: uuidv7() };
+    await off.switchOff();
+    const barePlanId = await createTestPlan(3, 10, { features: [] });
+    await platform
+      .changeSubscription(noplan.view.tenantId, { planId: barePlanId }, admin)
+      .catch((err: { code?: string }) => {
+        throw new StepError('noplan-close', err.code ?? 'error');
+      });
+    await platform
+      .suspend(suspended.view.tenantId, { ...admin, requestId: uuidv7() })
+      .catch((err: { code?: string }) => {
+        throw new StepError('suspended-close', err.code ?? 'error');
+      });
+    const closedView = ({ view: t }: { view: typeof a }) => ({
+      host: t.host,
+      spaName: t.spaName,
+      serviceName: t.serviceName,
+      serviceId: t.serviceId,
+      branchId: t.branchId,
+    });
+    writeHandoff({
+      a,
+      b,
+      closed: {
+        off: closedView(off),
+        noplan: closedView(noplan),
+        suspended: closedView(suspended),
+      },
+    });
+    process.stdout.write('e2e-khach: ok setup (two open tenants, three closed)\n');
+  }
 } catch (err) {
   process.stderr.write(
     err instanceof StepError

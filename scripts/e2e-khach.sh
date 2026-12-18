@@ -7,9 +7,12 @@
 #      three closed ones (app switched off, plan without the customer app, suspended) through the real
 #      provisioning + HTTP API and leaves a handoff file on the zalodata volume;
 #   3. one `e2e-zalo` run (`--workers=1`) of the Playwright specs scripts/e2e-khach/public.spec.mjs,
-#      sw.spec.mjs (staff and customer service workers side by side) and closed.spec.mjs (the three
-#      closed states answer alike) against Caddy. The specs only read the handoff; the EXIT trap
-#      removes it.
+#      sw.spec.mjs (staff and customer service workers side by side), closed.spec.mjs (the three
+#      closed states answer alike) and brand.spec.mjs (BRAND_PHASE=before: favicon and manifest icon
+#      of each spa) against Caddy. The specs only read the handoff; the EXIT trap removes it;
+#   4. the driver again (PORTAL_STEP=logo): spa A changes its logo, old logo and icon set must be
+#      gone from storage, B's untouched; then a second browser run of brand.spec.mjs
+#      (BRAND_PHASE=after): A's icons changed, B's did not.
 # Exit codes: 0 passed; 2 refused (project unknown or the owner's `spamkt`); 3 stack or migrations
 # failed; 10 driver setup failed; 11 the browser spec failed; 1 anything else.
 set -u
@@ -31,7 +34,7 @@ HANDOFF=/zalodata/e2e-khach/$(date +%s)-$$.json
 cleanup() {
   status=$?
   $COMPOSE run --rm --no-deps -v "${project}_zalodata:/zalodata" --entrypoint rm e2e-zalo \
-    -f "$HANDOFF" "$HANDOFF.tmp" >/dev/null 2>&1 || true
+    -f "$HANDOFF" "$HANDOFF.tmp" "$HANDOFF.owner" "$HANDOFF.brand" >/dev/null 2>&1 || true
   exit "$status"
 }
 trap cleanup EXIT
@@ -43,17 +46,32 @@ $MAKE --no-print-directory migrate TOOLS_BUILD="$TOOLS_BUILD" >/dev/null || fail
 
 log "driver: two tenants through the real HTTP API"
 $COMPOSE run --rm $TOOLS_BUILD -v "${project}_zalodata:/zalodata" \
-  -e DB_NAME=spamkt -e REDIS_DB=0 -e TENANT_ROOT_DOMAIN="$ROOT_DOMAIN" \
+  -e DB_NAME=spamkt -e REDIS_DB=0 -e STORAGE_BUCKET="${STORAGE_BUCKET:-spamkt-dev}" -e TENANT_ROOT_DOMAIN="$ROOT_DOMAIN" \
   -e SMOKE_API_HOST=caddy -e SMOKE_API_PORT=80 -e PORTAL_HANDOFF="$HANDOFF" \
   tools sh -c 'cd apps/api && exec node --conditions=@spamkt/source --import @swc-node/register/esm-register test/smoke/portal-e2e.ts' ||
   fail 10 "driver setup failed"
 
 # Mounts as positional arguments: the checkout path may hold spaces.
 set --
-for spec in public.spec.mjs sw.spec.mjs closed.spec.mjs; do
+for spec in public.spec.mjs sw.spec.mjs closed.spec.mjs brand.spec.mjs; do
   set -- "$@" -v "$(pwd)/scripts/e2e-khach/$spec:/opt/e2e-zalo/$spec:ro"
 done
-log "browser: the public customer app, service workers and closed states through Caddy"
+log "browser: the public customer app, service workers, closed states and brand icons through Caddy"
 $COMPOSE run --rm --build --no-deps -e PORTAL_HANDOFF="$HANDOFF" -e TENANT_ROOT_DOMAIN="$ROOT_DOMAIN" \
-  "$@" e2e-zalo public.spec.mjs sw.spec.mjs closed.spec.mjs || fail 11 "browser spec failed"
+  -e BRAND_PHASE=before \
+  "$@" e2e-zalo public.spec.mjs sw.spec.mjs closed.spec.mjs brand.spec.mjs || fail 11 "browser spec failed"
+
+log "driver: spa A changes its logo"
+$COMPOSE run --rm $TOOLS_BUILD -v "${project}_zalodata:/zalodata" \
+  -e DB_NAME=spamkt -e REDIS_DB=0 -e STORAGE_BUCKET="${STORAGE_BUCKET:-spamkt-dev}" -e TENANT_ROOT_DOMAIN="$ROOT_DOMAIN" \
+  -e SMOKE_API_HOST=caddy -e SMOKE_API_PORT=80 -e PORTAL_HANDOFF="$HANDOFF" -e PORTAL_STEP=logo \
+  tools sh -c 'cd apps/api && exec node --conditions=@spamkt/source --import @swc-node/register/esm-register test/smoke/portal-e2e.ts' ||
+  fail 10 "logo change failed"
+
+set --
+set -- "$@" -v "$(pwd)/scripts/e2e-khach/brand.spec.mjs:/opt/e2e-zalo/brand.spec.mjs:ro"
+log "browser: brand icons after the logo change"
+$COMPOSE run --rm --no-deps -e PORTAL_HANDOFF="$HANDOFF" -e TENANT_ROOT_DOMAIN="$ROOT_DOMAIN" \
+  -e BRAND_PHASE=after \
+  "$@" e2e-zalo brand.spec.mjs || fail 11 "brand spec after the logo change failed"
 log "passed"
