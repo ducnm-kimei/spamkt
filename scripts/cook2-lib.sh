@@ -137,6 +137,14 @@ cook2_runners() {
 }
 cook2_is_task() { [[ "$1" =~ ^S[0-9]+-[0-9]+[a-zA-Z]?$ ]]; }
 cook2_is_sprint() { [[ "$1" =~ ^S[0-9]+$ ]]; }
+cook2_is_target() { cook2_is_sprint "$1" || cook2_is_task "$1"; }
+cook2_port_base() { # $1 target (S6, S6-03, S6-03a) -> first host port of its stack; a letter shifts 30 tasks per letter so S6-03a never shares ports with S6-03
+  local sp tk n=0
+  [[ "$1" =~ ^S([0-9]+)(-([0-9]+)([a-zA-Z])?)?$ ]] || return 1
+  sp=${BASH_REMATCH[1]}; tk=${BASH_REMATCH[3]:-0}
+  [ -n "${BASH_REMATCH[4]:-}" ] && n=$(( $(printf '%d' "'$(cook_lower "${BASH_REMATCH[4]}")") - 96 ))
+  echo $(( 40000 + (10#$sp * 100 + 10#$tk + 30 * n) % 2000 * 10 ))
+}
 cook2_timeout() { # $1 seconds, then a program or script (not a shell function): GNU timeout, gtimeout, perl alarm, else unbounded
   local s=$1; shift
   if command -v timeout >/dev/null 2>&1; then timeout "$s" "$@"
