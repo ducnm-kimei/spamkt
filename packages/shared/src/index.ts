@@ -103,6 +103,7 @@ export * from './portal.ts';
 export * from './portal-palette.ts';
 export * from './portal-public.ts';
 export * from './portal-auth.ts';
+export * from './portal-billing.ts';
 export * from './portal-staff.ts';
 export * from './portal-booking.ts';
 export * from './portal-clinical.ts';
