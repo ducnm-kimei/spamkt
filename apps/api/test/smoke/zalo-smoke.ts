@@ -94,6 +94,7 @@ import { readXlsx } from '../../src/platform/xlsx/read.js';
 import { writeXlsx } from '../../src/platform/xlsx/write.js';
 import { inventoryE2eFixture } from './inventory-e2e.fixture.js';
 import { s12E2eFixture } from './s12-e2e.fixture.js';
+import { s24E2eFixture } from './s24-e2e.fixture.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
@@ -106,6 +107,7 @@ import {
   S7_VERIFY_EXIT,
   S8_SETUP_EXIT,
   S12_SETUP_EXIT,
+  S24_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
@@ -136,7 +138,8 @@ type Step =
   | 's7-advance'
   | 's7-verify'
   | 's8-setup'
-  | 's12-setup';
+  | 's12-setup'
+  | 's24-setup';
 
 class StepError extends Error {
   constructor(
@@ -1255,6 +1258,58 @@ async function setupS12(
   writeHandoff(S, data);
 }
 
+/** e2e-setup-s24: tenant B, a second Zalo account on the branch, then the S24 fixture data. */
+async function setupS24(
+  host: string,
+  token: string,
+  ctx: {
+    tenantId: string;
+    branchId: string;
+    accountId: string;
+    owner: { login: string; password: string };
+  },
+) {
+  const S = 's24-setup';
+  const other = await setupTenant({ customerApp: true });
+  const otherLogin = await loginOwner(other.host, other.tenant.activation.token, other.email);
+  const second = await connectAccount(host, token);
+  // The fake SDK reports one self uid per control dir; a tenant needs a distinct one per active account.
+  await waitQr(host, token, second.accountId);
+  writeFileSync(join(CONTROL_DIR, second.accountId, 'self-uid'), '7100000000000000002');
+  await scanConnected(host, token, second.accountId);
+  const data = await s24E2eFixture(
+    {
+      tenantId: ctx.tenantId,
+      host,
+      branchId: ctx.branchId,
+      accountA1: ctx.accountId,
+      accountA2: second.accountId,
+      controlDir: CONTROL_DIR,
+      owner: ctx.owner,
+      other: {
+        tenantId: other.tenant.tenantId,
+        host: other.host,
+        owner: { login: other.email, password: otherLogin.password },
+      },
+    },
+    {
+      request: (method, path, body, status = 200) =>
+        expectStatus(S, call(host, method, path, body, token), status),
+      requestB: (method, path, body, status = 200) =>
+        expectStatus(S, call(other.host, method, path, body, otherLogin.token), status),
+      as: async (person, method, path, body) => {
+        const personToken = await logIn(S, host, person.login, person.password);
+        const r = await call(host, method, path, body, personToken);
+        return { status: r.status, body: r.body };
+      },
+      staff: (assignment, name) => createStaff(host, token, assignment, name, S),
+      until: (probe, ms) => until(S, probe, ms),
+    },
+  );
+  say('e2e setup S24');
+  writeHandoff(S, data);
+}
+
 /** 10 lookup: the core client asks the gateway for a synthetic number on the run's account. */
 async function checkLookup(dir: string, account: { tenantId: string; channelAccountId: string }) {
   const phone = '+16502530000';
@@ -1457,7 +1512,7 @@ async function run(): Promise<boolean> {
   const { tenant, email, host } = await setupTenant({
     campaign: MODE === 'e2e-setup-s6' || MODE === 'e2e-setup-s7',
     inventory: MODE === 'e2e-setup-s8',
-    customerApp: MODE === '' || MODE === 'e2e-setup-s12',
+    customerApp: MODE === '' || MODE === 'e2e-setup-s12' || MODE === 'e2e-setup-s24',
   });
   if (MODE === 'e2e-setup') {
     writeHandoff('setup', {
@@ -1493,6 +1548,17 @@ async function run(): Promise<boolean> {
     say('qr');
     const dir = await scanConnected(host, token, accountId);
     say('connected');
+
+    if (MODE === 'e2e-setup-s24') {
+      await setupS24(host, token, {
+        tenantId: tenant.tenantId,
+        branchId,
+        accountId,
+        owner: { login: email, password },
+      });
+      keep = true;
+      return false;
+    }
 
     if (MODE === 'e2e-setup-s12') {
       await setupS12(host, token, {
@@ -1673,7 +1739,12 @@ try {
   process.exitCode = 0;
 } catch (err) {
   const setupExitCode = setupFailureExitCode(MODE);
-  if (setupExitCode === S12_SETUP_EXIT) {
+  if (setupExitCode === S24_SETUP_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at s24-setup: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S12_SETUP_EXIT) {
     process.stderr.write(
       `smoke-zalo: FAILED at s12-setup: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
     );

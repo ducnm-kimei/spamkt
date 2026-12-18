@@ -10,7 +10,16 @@ const SCRIPT = resolve(import.meta.dirname, '..', 'e2e-khach.sh');
 
 /** Runs the script with a fake compose; `config` prints `configOut`, `up` exits `upCode`, the
  * browser runs (a `run` naming public.spec.mjs or brand.spec.mjs) exits `browserCode`. */
-function run({ configOut, upCode = 0, browserCode = 0 }) {
+function run({
+  configOut,
+  upCode = 0,
+  browserCode = 0,
+  gatewayCode = 0,
+  setupCode = 0,
+  psOut = '',
+  fakeSdk = '/data/scripted-zca',
+  realGateway = false,
+}) {
   const dir = mkdtempSync(join(tmpdir(), 'e2e-khach-contract-'));
   const log = join(dir, 'argv.log');
   const fake = join(dir, 'compose');
@@ -19,16 +28,34 @@ function run({ configOut, upCode = 0, browserCode = 0 }) {
     `#!/bin/sh
 printf '%s\\n' "$*" >> "${log}"
 case "$1" in
+  --profile) shift; shift ;;
+esac
+case "$1" in
   config) printf '%s' "${configOut}" ;;
-  up) exit ${upCode} ;;
-  run) case "$*" in *public.spec.mjs*|*brand.spec.mjs*) exit ${browserCode} ;; esac ;;
+  ps) printf '%s' "${psOut}" ;;
+  exec) printf '%s' "${fakeSdk}" ;;
+  up) case "$*" in *zalo-gateway*) exit ${gatewayCode} ;; esac; exit ${upCode} ;;
+  run) case "$*" in
+    *public.spec.mjs*|*brand.spec.mjs*) exit ${browserCode} ;;
+    *e2e-setup-s24*) exit ${setupCode} ;;
+  esac ;;
 esac
 exit 0
 `,
   );
   chmodSync(fake, 0o755);
+  const docker = join(dir, 'docker');
+  writeFileSync(docker, `#!/bin/sh\nprintf 'ZALO_SCRIPTED_SDK_DIR=%s\\n' "$FAKE_DOCKER_SDK"\n`);
+  chmodSync(docker, 0o755);
   const res = spawnSync('sh', [SCRIPT], {
-    env: { ...process.env, COMPOSE: fake, MAKE: 'true', TOOLS_BUILD: '--build' },
+    env: {
+      ...process.env,
+      COMPOSE: fake,
+      DOCKER: docker,
+      FAKE_DOCKER_SDK: realGateway ? '' : '/data/scripted-zca',
+      MAKE: 'true',
+      TOOLS_BUILD: '--build',
+    },
     encoding: 'utf8',
   });
   const argv = existsSync(log) ? readFileSync(log, 'utf8') : '';
@@ -53,6 +80,43 @@ test('exits 3 when the stack does not come up', () => {
   assert.equal(status, 3);
   assert.match(argv, /^up /m);
   assert.doesNotMatch(argv, /portal-e2e/);
+});
+
+test('refuses a running real-SDK gateway before bringing anything up', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', psOut: 'abc123\n', realGateway: true });
+  assert.equal(status, 2);
+  assert.doesNotMatch(argv, /^up /m);
+});
+
+test('starts the stack, then the fake-SDK gateway, then the S24 setup driver', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n' });
+  assert.equal(status, 0);
+  const lines = argv.split('\n');
+  const stack = lines.findIndex((l) => /^up /.test(l));
+  const gateway = lines.findIndex((l) => /^--profile zalo up .*zalo-gateway/.test(l));
+  const setup = lines.findIndex((l) => /SMOKE_MODE=e2e-setup-s24/.test(l));
+  const portal = lines.findIndex((l) => /portal-e2e/.test(l));
+  assert.ok(stack >= 0 && stack < gateway && gateway < setup, 'order');
+  assert.ok(portal >= 0 && gateway < portal && portal < setup, 'gateway before the portal-e2e driver');
+  assert.match(lines[setup], /SMOKE_HANDOFF=\/zalodata\/scripted-zca\/e2e\/khach-/);
+  assert.match(argv, /rm -sf zalo-gateway/);
+});
+
+test('exits 4 when the gateway does not start or runs without the fake SDK', () => {
+  const failed = run({ configOut: 'name: spa-x\n', gatewayCode: 1 });
+  assert.equal(failed.status, 4);
+  assert.doesNotMatch(failed.argv, /e2e-setup-s24/);
+  const real = run({ configOut: 'name: spa-x\n', fakeSdk: '' });
+  assert.equal(real.status, 4);
+  assert.doesNotMatch(real.argv, /e2e-setup-s24/);
+});
+
+test('exits 12 when the S24 setup fails and still removes the gateway and control files', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', setupCode: 1 });
+  assert.equal(status, 12);
+  assert.match(argv, /rm -sf zalo-gateway/);
+  assert.match(argv, /--entrypoint sh /);
+  assert.doesNotMatch(argv, /spec\.mjs'/);
 });
 
 const SPECS = ['public.spec.mjs', 'sw.spec.mjs', 'closed.spec.mjs', 'brand.spec.mjs'];
@@ -100,4 +164,8 @@ test('exits 11 when the browser run fails, still removes the handoff, and starts
   assert.match(argv, /--entrypoint rm/);
   assert.doesNotMatch(argv, /PORTAL_STEP=logo/);
   assert.doesNotMatch(argv, /BRAND_PHASE=after/);
+});
+
+test('defaults CHANNEL_ACCOUNTS_PER_BRANCH to 2 for the S24 two-account scenarios', () => {
+  assert.match(readFileSync(SCRIPT, 'utf8'), /export CHANNEL_ACCOUNTS_PER_BRANCH=\$\{CHANNEL_ACCOUNTS_PER_BRANCH:-2\}/);
 });
