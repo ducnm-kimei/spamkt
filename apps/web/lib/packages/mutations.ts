@@ -6,9 +6,11 @@ import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { billingErrorKey } from '@/lib/billing/mutations';
+import { BILLING_KEYS } from '@/lib/billing/queries';
 import { PACKAGE_KEYS } from '@/lib/packages/queries';
 
 type CreateBody = components['schemas']['CreateCustomerPackageBodyDto'];
+type SaleBody = components['schemas']['CustomerPackageSaleBodyDto'];
 type UpdateBody = components['schemas']['UpdateCustomerPackageBodyDto'];
 
 const CODES = [
@@ -20,6 +22,8 @@ const CODES = [
   'PACKAGE_USAGE_ALREADY_REVERSED',
   'PACKAGE_USAGE_NOT_REVERSIBLE',
   'VERSION_CONFLICT',
+  'ORDER_PACKAGE_UNAVAILABLE',
+  'ORDER_PACKAGE_ALREADY_SOLD',
 ] as const;
 type PackageErrorKey =
   (typeof CODES)[number] | 'forbidden' | 'notFound' | 'invalid' | 'unknown' | 'generic';
@@ -45,11 +49,33 @@ function usePackageMutation<TBody>(customerId: string, send: (body: TBody) => Pr
   });
 }
 
-export function useCreatePackage(id: string) {
+/** What the create dialog sends: the package alone, or with an order (and a payment). */
+export type CreatePackageInput =
+  { sale: null; body: CreateBody } | { sale: Omit<SaleBody, 'package'>; body: CreateBody };
+
+/** S20-03c: one write per click. Refetches packages, orders, payments, debt and timeline after
+ * success and failure alike: a failed write may still have landed. */
+export function useCreatePackageSale(id: string) {
   const session = useAuthSession();
-  return usePackageMutation(id, (body: CreateBody) =>
-    unwrap(session.api().POST('/customers/{id}/packages', { params: { path: { id } }, body })),
-  );
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sale, body }: CreatePackageInput): Promise<unknown> =>
+      sale === null
+        ? unwrap(session.api().POST('/customers/{id}/packages', { params: { path: { id } }, body }))
+        : unwrap(
+            session.api().POST('/customers/{id}/package-sales', {
+              params: { path: { id } },
+              body: { ...sale, package: body },
+            }),
+          ),
+    retry: false,
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: PACKAGE_KEYS.all(id) });
+      void client.invalidateQueries({ queryKey: BILLING_KEYS.all(id) });
+      void client.invalidateQueries({ queryKey: ['customers', 'debtors'] });
+      void client.invalidateQueries({ queryKey: ['customers', 'timeline', id] });
+    },
+  });
 }
 
 export function useUpdatePackage(id: string) {
