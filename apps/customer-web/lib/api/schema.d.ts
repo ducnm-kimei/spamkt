@@ -2677,6 +2677,29 @@ export interface components {
       items: components['schemas']['CustomerPackageDto'][];
       nextCursor: string | null;
     };
+    CustomerPackageSaleBodyDto: {
+      /** @description The body of POST /customers/{id}/packages (validated by its own schema). */
+      package: {
+        [key: string]: unknown;
+      };
+      payment?: components['schemas']['CustomerPackageSalePaymentDto'] | null;
+      sale: components['schemas']['CustomerPackageSaleLineDto'];
+    };
+    CustomerPackageSaleDto: {
+      order: components['schemas']['CustomerOrderDto'];
+      package: components['schemas']['CustomerPackageDto'];
+      payment: components['schemas']['CustomerPaymentDto'] | null;
+    };
+    CustomerPackageSaleLineDto: {
+      /** Format: uuid */
+      branchId: string;
+      unitPriceVnd: number;
+    };
+    CustomerPackageSalePaymentDto: {
+      amountVnd: number;
+      /** @enum {string} */
+      method: 'cash' | 'transfer' | 'card';
+    };
     CustomerPackageUsageDto: {
       actorName: string | null;
       /** Format: uuid */

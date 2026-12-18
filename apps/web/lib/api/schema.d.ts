@@ -2139,6 +2139,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/customers/{id}/package-sales': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Atomic: creates the package, a one-line package order and an optional payment in one transaction (all or nothing); not idempotent. Needs customer.package and customer.order, plus customer.payment when a payment is sent. */
+    post: operations['createCustomerPackageSale'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customers/{id}/packages': {
     parameters: {
       query?: never;
@@ -7167,6 +7184,29 @@ export interface components {
     CustomerPackageListDto: {
       items: components['schemas']['CustomerPackageDto'][];
       nextCursor: string | null;
+    };
+    CustomerPackageSaleBodyDto: {
+      /** @description The body of POST /customers/{id}/packages (validated by its own schema). */
+      package: {
+        [key: string]: unknown;
+      };
+      payment?: components['schemas']['CustomerPackageSalePaymentDto'] | null;
+      sale: components['schemas']['CustomerPackageSaleLineDto'];
+    };
+    CustomerPackageSaleDto: {
+      order: components['schemas']['CustomerOrderDto'];
+      package: components['schemas']['CustomerPackageDto'];
+      payment: components['schemas']['CustomerPaymentDto'] | null;
+    };
+    CustomerPackageSaleLineDto: {
+      /** Format: uuid */
+      branchId: string;
+      unitPriceVnd: number;
+    };
+    CustomerPackageSalePaymentDto: {
+      amountVnd: number;
+      /** @enum {string} */
+      method: 'cash' | 'transfer' | 'card';
     };
     CustomerPackageUsageDto: {
       actorName: string | null;
@@ -21826,6 +21866,107 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  createCustomerPackageSale: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CustomerPackageSaleBodyDto'];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerPackageSaleDto'];
+        };
+      };
+      /** @description Invalid body (BAD_REQUEST). Also an unknown field or an order id in the body. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package, customer.order, customer.view, or customer.payment when a payment is sent (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description ORDER_PACKAGE_ALREADY_SOLD, or a package conflict of POST /customers/{id}/packages. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description BRANCH_UNAVAILABLE, or a package refusal of POST /customers/{id}/packages. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

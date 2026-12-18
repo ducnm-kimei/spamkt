@@ -362,6 +362,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/opt-out',
       '/customers/{id}/orders', // S19-03b
       '/customers/{id}/orders/{oid}/cancel',
+      '/customers/{id}/package-sales', // S20-03b
       '/customers/{id}/packages', // S13-01b
       '/customers/{id}/packages/{pid}',
       '/customers/{id}/packages/{pid}/cancel',

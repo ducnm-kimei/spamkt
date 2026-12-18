@@ -4,7 +4,7 @@
 // reads write none; every returned reason is masked (stored raw). Nothing logged.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
-import { withTenant } from '../../../platform/db/index.js';
+import { type Tx, withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
@@ -54,36 +54,47 @@ export class CustomerPaymentService {
     rawBody: unknown,
     context?: AuditContext,
   ): Promise<shared.CustomerPayment> {
-    return withTenant(actor.tenantId, async (tx) => {
-      const effective = await permissionsOf(tx, actor.userId);
-      const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
-      const parsed = shared.recordCustomerPaymentBodySchema.safeParse(rawBody ?? {});
-      if (!parsed.success) throw badRequest();
-      const { branchId, amountVnd, method } = parsed.data;
-      const orderId = parsed.data.orderId ?? null;
-      const result = await recordPayment(tx, access, {
-        customerId,
+    return withTenant(actor.tenantId, (tx) =>
+      this.recordInTx(tx, actor, customerId, rawBody, context),
+    );
+  }
+
+  /** S20-03b: the whole record inside the caller's transaction; every failure throws. */
+  async recordInTx(
+    tx: Tx,
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerPayment> {
+    const effective = await permissionsOf(tx, actor.userId);
+    const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
+    const parsed = shared.recordCustomerPaymentBodySchema.safeParse(rawBody ?? {});
+    if (!parsed.success) throw badRequest();
+    const { branchId, amountVnd, method } = parsed.data;
+    const orderId = parsed.data.orderId ?? null;
+    const result = await recordPayment(tx, access, {
+      customerId,
+      branchId,
+      amountVnd,
+      method,
+      orderId,
+    });
+    if (!result.ok) throw orderRefusal(result.code);
+    await this.audit.record(tx, {
+      action: 'customer.payment_recorded',
+      actor: { kind: 'user', id: actor.userId },
+      objectId: result.paymentId,
+      after: {
+        customerId: result.customerId,
         branchId,
+        orderId,
         amountVnd,
         method,
-        orderId,
-      });
-      if (!result.ok) throw orderRefusal(result.code);
-      await this.audit.record(tx, {
-        action: 'customer.payment_recorded',
-        actor: { kind: 'user', id: actor.userId },
-        objectId: result.paymentId,
-        after: {
-          customerId: result.customerId,
-          branchId,
-          orderId,
-          amountVnd,
-          method,
-        },
-        ...withContext(context),
-      });
-      return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.paymentId)));
+      },
+      ...withContext(context),
     });
+    return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.paymentId)));
   }
 
   async reverse(

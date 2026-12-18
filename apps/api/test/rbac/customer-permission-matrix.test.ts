@@ -792,6 +792,22 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
       },
     }),
   },
+  'POST /customers/:id/package-sales': {
+    check: 'package',
+    prepare: async (w, c) => {
+      const branchId = orderBranchOf(w, c);
+      return {
+        body: {
+          package: {
+            title: 'Ma tran',
+            branchId,
+            items: [{ serviceId: await addService(w, c), sessionsIncluded: 3 }],
+          },
+          sale: { branchId, unitPriceVnd: 1 },
+        },
+      };
+    },
+  },
   'PATCH /customers/:id/packages/:pid': {
     check: 'package',
     param: ':pid',
