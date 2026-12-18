@@ -257,11 +257,12 @@ describe('POST /customers/:id/portal/code', () => {
     const first = await w.call('owner', 'POST', path, { purpose: 'register' });
     expect(first.status, first.text).toBe(201);
     const code1 = portalStaffCodeSchema.parse(json(first.text));
-    expect(first.text).not.toMatch(/\d{6}/);
     expect(code1.masked).toBe('XXXXXX');
     expect(code1.purpose).toBe('register');
     // The old code is scrubbed when the next one is issued: reveal it before that.
     const plain1 = await w.revealCode('owner', w.k.kSale, code1.codeId);
+    // The response legitimately carries the codeId uuid, so check for the exact secret, not any 6 digits.
+    expect(first.text).not.toContain(plain1);
     expect(code1.phoneMasked).toBe(maskPhone(PHONE_SALE));
     const row = await withTenant(w.ta, async (tx) => {
       const { rows } = await tx.execute<{
@@ -320,9 +321,9 @@ describe('POST /customers/:id/portal/code', () => {
     const second = await w.call('owner', 'POST', path, { purpose: 'register' });
     expect(second.status, second.text).toBe(201);
     const code2 = portalStaffCodeSchema.parse(json(second.text));
-    expect(second.text).not.toMatch(/\d{6}/);
     expect(code2.codeId).not.toBe(code1.codeId);
     const plain2 = await w.revealCode('owner', w.k.kSale, code2.codeId);
+    expect(second.text).not.toContain(plain2);
     expect(plain2).not.toBe(plain1);
     expect(await revealStatus(code1.codeId)).toBe(409);
     const stale = await portalCall('POST', '/portal/auth/verify', {
@@ -363,8 +364,8 @@ describe('POST /customers/:id/portal/code', () => {
     expect(third.status, third.text).toBe(201);
     const code3 = portalStaffCodeSchema.parse(json(third.text));
     expect(code3.purpose).toBe('reset');
-    expect(third.text).not.toMatch(/\d{6}/);
     const plain3 = await w.revealCode('owner', w.k.kSale, code3.codeId);
+    expect(third.text).not.toContain(plain3);
     expect(plain3).not.toBe(plain2);
 
     const outbox = await withTenant(w.ta, async (tx) => {

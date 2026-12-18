@@ -292,12 +292,18 @@ describe('counter code dialog', () => {
         .getAll()
         .map((mutation) => mutation.state),
     ]);
-    expect(cached).not.toMatch(/\d{6}/);
+    // Query state carries timestamps (dataUpdatedAt) and uuids (codeId, ids) whose digit runs are not
+    // secrets; strip those, then any remaining 6-digit run would be a leaked code.
+    const withoutIds = (text: string) =>
+      text
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '')
+        .replace(/\b\d{10,}\b/g, '');
+    expect(withoutIds(cached)).not.toMatch(/\d{6}/);
     const local = JSON.stringify({ ...window.localStorage });
     const session = JSON.stringify({ ...window.sessionStorage });
-    expect(local).not.toMatch(/\d{6}/);
-    expect(session).not.toMatch(/\d{6}/);
-    expect(window.location.href).not.toMatch(/\d{6}/);
+    expect(withoutIds(local)).not.toMatch(/\d{6}/);
+    expect(withoutIds(session)).not.toMatch(/\d{6}/);
+    expect(withoutIds(window.location.href)).not.toMatch(/\d{6}/);
 
     act(() => (dialog as HTMLDialogElement).close());
     await waitFor(() => expect(screen.queryByText('XXXXXX')).toBeNull());
