@@ -60,6 +60,15 @@ export const SMOKE_QR_IMAGE =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 export const SMOKE_SELF_UID = '7100000000000000001';
 export const SMOKE_POLL_MS = 200;
+
+/** The account's own Zalo uid: optional `<dir>/self-uid` (one distinct uid per fake account), else SMOKE_SELF_UID. */
+function selfUidOf(dir: string): string {
+  const file = join(dir, 'self-uid');
+  if (!existsSync(file)) return SMOKE_SELF_UID;
+  const uid = readFileSync(file, 'utf8').trim();
+  if (!/^[0-9]{1,32}$/.test(uid)) throw new Error('SMOKE_SELF_UID_INVALID');
+  return uid;
+}
 export const SMOKE_IMEI = 'smoke-imei';
 export const SMOKE_ECHO_LEAD_MS = 100;
 export const SMOKE_GROUP_ID = '7100000000000000021';
@@ -160,7 +169,7 @@ class SmokeListener extends EventEmitter implements ZcaListener {
       data: {
         msgId,
         cliMsgId: at,
-        uidFrom: SMOKE_SELF_UID,
+        uidFrom: selfUidOf(this.#dir),
         msgType: image ? 'chat.photo' : 'webchat',
         ts: at,
         content: image ? {} : content,
@@ -254,7 +263,7 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
     const listener = new SmokeListener(dir, report);
     return {
       listener,
-      getOwnId: () => SMOKE_SELF_UID,
+      getOwnId: () => selfUidOf(dir),
       sendMessage: async (payload, threadId) => {
         const n = ++sent;
         const msgId = `${Date.now()}${String(n).padStart(4, '0')}`;
