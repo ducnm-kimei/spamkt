@@ -743,6 +743,23 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'PACKAGE_SERVICE_UNAVAILABLE',
     note: 'fresh service id is no service (422 PACKAGE_SERVICE_UNAVAILABLE after the permission and scope gates); cases: test/customer/customer-packages-http.test.ts',
   },
+  'POST /customers/:id/package-sales': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => {
+      const branchId = branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1;
+      return {
+        package: {
+          title: 'Matrix',
+          branchId,
+          items: [{ serviceId: uuidv7(), sessionsIncluded: 1 }],
+        },
+        sale: { branchId, unitPriceVnd: 1 },
+      };
+    },
+    ok: 422,
+    okCode: 'PACKAGE_SERVICE_UNAVAILABLE',
+    note: 'S20-03b: fresh service id is no service (422 after the permission and scope gates); cases: test/customer/customer-package-sale-http.test.ts',
+  },
   'GET /customers/:id/packages/:pid': {
     kind: 'customer',
     ok: 404,

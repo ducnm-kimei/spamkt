@@ -4,7 +4,7 @@
 // returned cancel reason is masked (stored raw). Nothing logged.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
-import { withTenant } from '../../../platform/db/index.js';
+import { type Tx, withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
@@ -58,28 +58,39 @@ export class CustomerOrderService {
     rawBody: unknown,
     context?: AuditContext,
   ): Promise<shared.CustomerOrder> {
-    return withTenant(actor.tenantId, async (tx) => {
-      const effective = await permissionsOf(tx, actor.userId);
-      const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
-      const parsed = shared.createCustomerOrderBodySchema.safeParse(rawBody ?? {});
-      if (!parsed.success) throw badRequest();
-      const { branchId, items } = parsed.data;
-      const result = await insertOrder(tx, access, { customerId, branchId, items });
-      if (!result.ok) throw refusal(result.code);
-      await this.audit.record(tx, {
-        action: 'customer.order_created',
-        actor: { kind: 'user', id: actor.userId },
-        objectId: result.orderId,
-        after: {
-          customerId: result.customerId,
-          branchId,
-          itemCount: items.length,
-          totalVnd: result.totalVnd,
-        },
-        ...withContext(context),
-      });
-      return shared.customerOrderSchema.parse(present(await readOrder(tx, result.orderId)));
+    return withTenant(actor.tenantId, (tx) =>
+      this.createInTx(tx, actor, customerId, rawBody, context),
+    );
+  }
+
+  /** S20-03b: the whole create inside the caller's transaction; every failure throws. */
+  async createInTx(
+    tx: Tx,
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerOrder> {
+    const effective = await permissionsOf(tx, actor.userId);
+    const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
+    const parsed = shared.createCustomerOrderBodySchema.safeParse(rawBody ?? {});
+    if (!parsed.success) throw badRequest();
+    const { branchId, items } = parsed.data;
+    const result = await insertOrder(tx, access, { customerId, branchId, items });
+    if (!result.ok) throw refusal(result.code);
+    await this.audit.record(tx, {
+      action: 'customer.order_created',
+      actor: { kind: 'user', id: actor.userId },
+      objectId: result.orderId,
+      after: {
+        customerId: result.customerId,
+        branchId,
+        itemCount: items.length,
+        totalVnd: result.totalVnd,
+      },
+      ...withContext(context),
     });
+    return shared.customerOrderSchema.parse(present(await readOrder(tx, result.orderId)));
   }
 
   async cancel(
