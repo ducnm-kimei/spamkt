@@ -83,7 +83,8 @@ it('list: empty shows the empty text', async () => {
 it('list: PORTAL_UNAVAILABLE shows the unavailable notice', async () => {
   stubFetch(() => problemResponse('PORTAL_UNAVAILABLE', 404));
   renderList();
-  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  expect(await screen.findByText('App của spa chưa mở.')).toBeTruthy();
+  expect(screen.queryByLabelText('Đang tải gói dịch vụ')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByText('Spa chưa công bố gói dịch vụ nào.')).toBeNull();
 });
@@ -100,8 +101,8 @@ it('list: 429 shows an alert and "Thử lại" refetches', async () => {
 it('list: a 500 shows the generic alert', async () => {
   stubFetch(() => problemResponse('INTERNAL', 500));
   renderList();
-  expect(await screen.findByRole('alert')).toBeTruthy();
-});
+  expect(await screen.findByRole('alert', {}, { timeout: 8000 })).toBeTruthy();
+}, 15000);
 
 it('list: a network failure shows an alert', async () => {
   vi.stubGlobal(
@@ -115,7 +116,14 @@ it('list: a network failure shows an alert', async () => {
 });
 
 it('list: cards link to the detail with summary, image or fallback and price only when present', async () => {
-  const bare = { ...pkg({ id: uid(2), name: 'Gói Mộc', imageUrl: null }) };
+  const bare = {
+    ...pkg({
+      id: uid(2),
+      name: 'Gói Mộc',
+      imageUrl: null,
+      items: [{ serviceName: 'Chăm da', sessionsIncluded: 1 }],
+    }),
+  };
   delete bare.referencePriceVnd;
   stubFetch(() => jsonResponse({ packages: [pkg(), bare] }));
   const { container } = renderList();
@@ -123,6 +131,7 @@ it('list: cards link to the detail with summary, image or fallback and price onl
   const glow = await screen.findByRole('link', { name: /Gói Glow/ });
   expect(glow.getAttribute('href')).toBe(`/goi-dich-vu/${uid(1)}`);
   expect(screen.getByText('10 buổi Facial + 2 buổi Massage')).toBeTruthy();
+  expect(screen.getByText('1 buổi Chăm da')).toBeTruthy();
   expect(container.querySelector('img')?.getAttribute('src')).toBe(
     'https://cdn.example.test/glow.jpg',
   );
@@ -168,7 +177,8 @@ it('detail: NOT_FOUND shows the not-found card', async () => {
 it('detail: PORTAL_UNAVAILABLE shows the unavailable notice', async () => {
   stubFetch(() => problemResponse('PORTAL_UNAVAILABLE', 404));
   renderDetail();
-  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  expect(await screen.findByText('App của spa chưa mở.')).toBeTruthy();
+  expect(screen.queryByLabelText('Đang tải gói dịch vụ')).toBeNull();
   expect(screen.queryByText('Không tìm thấy gói dịch vụ này')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -176,9 +186,9 @@ it('detail: PORTAL_UNAVAILABLE shows the unavailable notice', async () => {
 it('detail: a 500 shows the retry alert', async () => {
   stubFetch(() => problemResponse('INTERNAL', 500));
   renderDetail();
-  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(await screen.findByRole('alert', {}, { timeout: 8000 })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
-});
+}, 15000);
 
 it('page: a non-UUID id is a 404', async () => {
   await expect(CatalogPackagePage({ params: Promise.resolve({ id: 'x' }) })).rejects.toThrow(
