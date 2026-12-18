@@ -393,7 +393,10 @@ describe('sanitizeAuditEntry', () => {
       const entry = { action: 'portal.code_revealed', actor: user(), objectId: uuidv7(), after };
       expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_proof', after });
       rejection({ ...entry, after: { ...after, code: '123456' } });
-      rejection({ ...entry, after: {} });
+      // before/after keys are optional for every audit action (partial strict object, #2243/#2244): an empty after is valid; the service always writes customerId (portal-code-reveal-http.test.ts, S24-07a).
+      expect(sanitizeAuditEntry({ ...entry, after: {} })).toMatchObject({
+        objectType: 'customer_proof',
+      });
       rejection({ ...entry, actor: customer() });
       rejection({ ...entry, actor: { kind: 'anonymous' } });
       rejection({ ...entry, objectId: undefined });
