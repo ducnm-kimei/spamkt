@@ -11,7 +11,15 @@ export function brandThemeColour(mode: 'light' | 'dark', fallback: string): stri
   const shade = document.documentElement.style
     .getPropertyValue(mode === 'light' ? '--tenant-brand' : '--tenant-brand-dark')
     .trim();
-  return shade || fallback;
+  if (shade) return shade;
+  // The server renders the media-tagged pair per host (generateViewport, S23-02d); prefer it over
+  // the build-time default so a manual Light/Dark choice keeps the host's colour.
+  const rendered = document
+    .querySelector<HTMLMetaElement>(
+      `meta[name="theme-color"][media="(prefers-color-scheme: ${mode})"]`,
+    )
+    ?.getAttribute('content');
+  return rendered || fallback;
 }
 
 export function parseThemeMode(value: unknown): ThemeMode {
@@ -62,6 +70,7 @@ if(mode!=='light'&&mode!=='dark'){root.removeAttribute('data-theme');if(meta)met
 root.setAttribute('data-theme',mode);
 if(!meta)meta=document.createElement('meta');
 meta.id='theme-color-manual';meta.setAttribute('name','theme-color');
-meta.setAttribute('content',${colours}[mode]);meta.removeAttribute('media');document.head.prepend(meta);
+var host=document.querySelector('meta[name="theme-color"][media="(prefers-color-scheme: '+mode+')"]'),hc=host&&host.getAttribute('content');
+meta.setAttribute('content',hc||${colours}[mode]);meta.removeAttribute('media');document.head.prepend(meta);
 }catch(_){}})();`;
 }
