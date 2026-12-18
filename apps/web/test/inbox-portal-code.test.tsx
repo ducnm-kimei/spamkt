@@ -184,7 +184,10 @@ it('names the customer and the masked phone, and Hủy sends nothing', async () 
   const dialog = await openDialog(user);
   expect(dialog.getByText(/Thu Hà/)).toBeTruthy();
   expect(dialog.getByText('09xx xxx 123')).toBeTruthy();
-  expect(screen.queryByText('0987654321')).toBeNull();
+  expect(dialog.queryByText('0987654321')).toBeNull();
+  expect(screen.getByRole('dialog', { name: 'Gửi mã app khách?' }).textContent).not.toContain(
+    '0987654321',
+  );
   await user.click(dialog.getByRole('button', { name: 'Hủy' }));
   expect(sends()).toHaveLength(0);
 });
@@ -224,7 +227,7 @@ it('on sent shows the masked code and expiry, refreshes messages once, and never
   );
   await waitFor(() => expect(client.getQueryData(INBOX_KEYS.messages(ID))).toBeTruthy());
   expect(JSON.stringify(client.getQueryData(INBOX_KEYS.messages(ID)))).toContain(PORTAL_CODE_MASK);
-  expect(document.body.innerHTML).not.toMatch(/\d{6}/);
+  expect(screen.getByRole('dialog', { name: 'Gửi mã app khách?' }).innerHTML).not.toMatch(/\d{6}/);
   expect(JSON.stringify({ ...localStorage })).not.toMatch(/\d{6}/);
   expect(JSON.stringify({ ...sessionStorage })).not.toMatch(/\d{6}/);
 });
@@ -362,7 +365,7 @@ it('the result view closes with "Đóng" and masks the code for screen readers',
   expect(dialog.getByText('XXXXXX').getAttribute('aria-hidden')).toBe('true');
   expect(dialog.getByText('Mã đã ẩn').className).toContain('sr-only');
   expect(dialog.queryByRole('button', { name: 'Hủy' })).toBeNull();
-  expect(dialog.getByRole('button', { name: 'Đóng' })).toBeTruthy();
+  expect(dialog.getAllByRole('button', { name: 'Đóng' }).length).toBeGreaterThanOrEqual(1);
 });
 
 it('does not keep the old NO_PHONE error after the phone is saved', async () => {

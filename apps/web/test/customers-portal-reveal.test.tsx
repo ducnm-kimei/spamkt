@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient } from '@tanstack/react-query';
-import { act, cleanup, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MaskedCode, PortalCodeReveal } from '../components/customers/portal-code-reveal';
@@ -75,13 +76,19 @@ it('shows no digits before the click, then the code, and keeps it out of cache a
   expect(window.location.href).not.toContain(CODE);
 });
 
-it('hides the code after 30 s and leaves no timer behind', async () => {
-  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-  setup();
+async function revealUnderFakeTimers() {
   const open = await screen.findByRole('button', { name: 'Xem mã' });
-  vi.useFakeTimers({ shouldAdvanceTime: false });
-  await user.click(open);
-  await vi.waitFor(() => expect(screen.getByText(CODE)).toBeTruthy());
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await act(async () => {
+    fireEvent.click(open);
+  });
+  return open;
+}
+
+it('hides the code after 30 s and leaves no timer behind', async () => {
+  setup();
+  await revealUnderFakeTimers();
+  expect(screen.getByText(CODE)).toBeTruthy();
   act(() => void vi.advanceTimersByTime(29_999));
   expect(screen.getByText(CODE)).toBeTruthy();
   act(() => void vi.advanceTimersByTime(1));
@@ -90,12 +97,9 @@ it('hides the code after 30 s and leaves no timer behind', async () => {
 });
 
 it('clears its timer on unmount', async () => {
-  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   const { rendered } = setup();
-  const open = await screen.findByRole('button', { name: 'Xem mã' });
-  vi.useFakeTimers({ shouldAdvanceTime: false });
-  await user.click(open);
-  await vi.waitFor(() => expect(screen.getByText(CODE)).toBeTruthy());
+  await revealUnderFakeTimers();
+  expect(screen.getByText(CODE)).toBeTruthy();
   rendered.unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -104,9 +108,26 @@ it('ignores a response that arrives after active turned false', async () => {
   const user = userEvent.setup();
   let release: (r: Response) => void = () => undefined;
   const pending = new Promise<Response>((resolve) => (release = resolve));
-  const { rendered, view } = setup({ reveal: () => pending });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mockApi((call) => {
+    if (call.path === '/me') {
+      return json({ ...ownerMe, permissions: { 'customer.portal_code_view': SCOPE } });
+    }
+    if (call.path === REVEAL && call.method === 'POST') return pending;
+    return undefined;
+  });
+  function ActiveHost() {
+    const [on, setOn] = useState(true);
+    return (
+      <>
+        <button onClick={() => setOn(false)}>off</button>
+        <PortalCodeReveal customerId={CID} codeId={CODE_ID} active={on} />
+      </>
+    );
+  }
+  renderScreen(<ActiveHost />, client);
   await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
-  rendered.rerender(view(false));
+  await user.click(screen.getByRole('button', { name: 'off' }));
   await act(async () => release(json({ code: CODE, expiresAt: '2026-11-02T02:46:00.000Z' })));
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.queryByText(CODE)).toBeNull();
@@ -168,12 +189,9 @@ it('moves focus to "Ẩn mã" after reveal and back to "Xem mã" after hiding; s
 });
 
 it('returns focus to "Xem mã" after the 30 s auto-hide', async () => {
-  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   setup();
-  const open = await screen.findByRole('button', { name: 'Xem mã' });
-  vi.useFakeTimers({ shouldAdvanceTime: false });
-  await user.click(open);
-  await vi.waitFor(() => expect(screen.getByText(CODE)).toBeTruthy());
+  await revealUnderFakeTimers();
+  expect(screen.getByText(CODE)).toBeTruthy();
   act(() => void vi.advanceTimersByTime(30_000));
   expect(screen.queryByText(CODE)).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Xem mã' }));
