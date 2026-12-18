@@ -24,12 +24,22 @@ afterEach(() => {
 describe('safeReturnPath', () => {
   it('exports the return query parameter and allow-list', () => {
     expect(RETURN_PARAM).toBe('tiep-tuc');
-    expect(RETURN_ALLOW).toEqual(['/', '/lieu-trinh', '/lich-hen', '/tai-khoan', '/dat-lich']);
+    expect(RETURN_ALLOW).toEqual([
+      '/',
+      '/lieu-trinh',
+      '/lich-hen',
+      '/tai-khoan',
+      '/dat-lich',
+      '/don-hang',
+    ]);
   });
 
   it.each([
     ['/lich-hen', '/lich-hen'],
     ['/dat-lich?x=1', '/dat-lich'],
+    ['/don-hang', '/don-hang'],
+    ['/don-hang?x=1', '/don-hang'],
+    ['/don-hang/x', '/'],
     ['/', '/'],
     ['/tai-khoan#tab', '/tai-khoan'],
     ['//evil.example', '/'],

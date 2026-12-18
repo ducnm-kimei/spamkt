@@ -30,7 +30,7 @@ function stubFetch(handler: () => Response | Promise<Response>) {
   );
 }
 
-const renderTab = (tab: 'lieu-trinh' | 'lich-hen' | 'tai-khoan') =>
+const renderTab = (tab: 'lieu-trinh' | 'lich-hen' | 'tai-khoan' | 'don-hang') =>
   render(
     <PortalQueryProvider>
       <GuestTab tab={tab} />
@@ -46,6 +46,7 @@ it.each([
   ['lieu-trinh', 'Liệu trình của tôi'],
   ['lich-hen', 'Lịch hẹn của tôi'],
   ['tai-khoan', 'Tài khoản'],
+  ['don-hang', 'Đơn hàng của tôi'],
 ] as const)('%s asks to sign in with one sign-in link', async (tab, title) => {
   stubFetch(() => jsonResponse(home));
   renderTab(tab);

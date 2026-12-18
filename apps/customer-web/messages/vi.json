@@ -64,6 +64,9 @@
     },
     "tai-khoan": {
       "title": "Tài khoản"
+    },
+    "don-hang": {
+      "title": "Đơn hàng của tôi"
     }
   },
   "hours": {
@@ -102,7 +105,8 @@
     "home": "Trang chủ",
     "treatments": "Liệu trình",
     "appointments": "Lịch hẹn",
-    "account": "Tài khoản"
+    "account": "Tài khoản",
+    "orders": "Đơn hàng"
   },
   "nav": {
     "label": "Điều hướng chính"
@@ -404,5 +408,48 @@
     "viewerRefreshing": "Đang làm mới ảnh…",
     "concealed": "Dữ liệu da đã được ẩn khi bạn rời màn hình.",
     "reveal": "Xem lại"
+  },
+  "phase2": {
+    "none": "—",
+    "tier": "Hạng thành viên",
+    "points": "Điểm thưởng",
+    "visits": "Lượt đến spa",
+    "saved": "Đã tiết kiệm",
+    "offers": "Ưu đãi dành riêng cho bạn",
+    "offersEmpty": "Chưa có ưu đãi.",
+    "ordersTotal": "Tổng chi tiêu",
+    "ordersFilter": "Lọc đơn hàng",
+    "ordersPackages": "Gói dịch vụ",
+    "ordersProducts": "Sản phẩm",
+    "packagesEmpty": "Chưa có đơn gói dịch vụ.",
+    "productsEmpty": "Chưa có đơn sản phẩm.",
+    "loading": "Đang tải đơn hàng"
+  },
+  "homeMember": {
+    "greeting": "Xin chào, {name}",
+    "greetingAnon": "Xin chào",
+    "shortcuts": "Lối tắt",
+    "book": "Đặt lịch",
+    "upcoming": "Lịch hẹn sắp tới",
+    "seeAll": "Xem tất cả",
+    "packages": "Liệu trình của tôi"
+  },
+  "account": {
+    "password": {
+      "title": "Đổi mật khẩu",
+      "current": "Mật khẩu hiện tại",
+      "next": "Mật khẩu mới",
+      "confirm": "Nhập lại mật khẩu mới",
+      "submit": "Lưu mật khẩu",
+      "saving": "Đang lưu…",
+      "done": "Đã đổi mật khẩu. Các thiết bị khác cần đăng nhập lại.",
+      "currentInvalid": "Mật khẩu hiện tại chưa đúng.",
+      "mismatch": "Mật khẩu nhập lại chưa khớp."
+    },
+    "forgot": "Quên mật khẩu hiện tại?",
+    "editViaSpa": "Muốn sửa thông tin hoặc xóa tài khoản, hãy nhờ spa.",
+    "logout": "Đăng xuất",
+    "loggingOut": "Đang đăng xuất…",
+    "logoutFailed": "Chưa đăng xuất được. Hãy thử lại."
   }
 }
