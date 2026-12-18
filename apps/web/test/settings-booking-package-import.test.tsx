@@ -137,6 +137,7 @@ async function upload(dialog: HTMLElement, name = 'goi.XLSX', size = 6) {
   await userEvent.upload(
     within(dialog).getByLabelText('Chọn file .xlsx') as HTMLInputElement,
     file,
+    { applyAccept: false },
   );
 }
 const importPosts = (calls: Call[]) =>

@@ -194,7 +194,7 @@ function PackageEditor({
         <p id={`${id}-count`} className="text-sm text-ink-muted">
           {dialog('count', { count: description.length })}
         </p>
-        {error ? (
+        {error && first !== null ? (
           <Notice tone="danger" live>
             {error}
           </Notice>
