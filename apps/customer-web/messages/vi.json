@@ -19,7 +19,18 @@
     "minutes": "{n} phút",
     "priceFrom": "từ {price}",
     "empty": "Spa chưa công bố cơ sở và dịch vụ.",
-    "seeAll": "Xem"
+    "seeAll": "Xem",
+    "packages": "Gói dịch vụ"
+  },
+  "catalogPackages": {
+    "title": "Gói dịch vụ",
+    "loading": "Đang tải gói dịch vụ",
+    "empty": "Spa chưa công bố gói dịch vụ nào.",
+    "back": "Quay lại danh sách gói",
+    "notFound": "Không tìm thấy gói dịch vụ này",
+    "includes": "Gói gồm",
+    "sessionLine": "{n} buổi {name}",
+    "priceRef": "Giá tham khảo {price}"
   },
   "branch": {
     "title": "Cơ sở",

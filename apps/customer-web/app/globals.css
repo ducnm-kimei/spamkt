@@ -887,3 +887,25 @@ textarea.khach-field {
   border: 1px dashed var(--color-line);
   border-radius: 12px;
 }
+
+.khach-package-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  height: auto;
+  border-radius: var(--radius-hero);
+  object-fit: cover;
+}
+
+.khach-package-fallback {
+  background: linear-gradient(135deg, var(--color-brand), var(--color-brand-deep));
+}
+
+.khach-package > * + * {
+  margin-top: 0.5rem;
+}
+
+.khach-package-lines {
+  margin: 0;
+  padding-left: 1.25rem;
+}
