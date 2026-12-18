@@ -160,13 +160,15 @@ type CodeRow = {
   customer_account_id: string | null;
   invalidated_at: Date | null;
   consumed_at: Date | null;
+  lookup_at: Date | null;
+  created_at: Date;
 };
 const codeRows = (tenantId: string, national: string) =>
   withTenant(tenantId, async (tx) => {
     const bidx = await phoneBlindIndex(crypto, tx, tenantId, e164Of(national));
     const { rows } = await tx.execute<CodeRow>(sql`SELECT id, source, purpose,
       sender_channel_account_id, lookup_uid, lookup_global_id, customer_account_id, invalidated_at,
-      consumed_at FROM customer_verification_codes WHERE phone_bidx = ${bidx} ORDER BY id`);
+      consumed_at, lookup_at, created_at FROM customer_verification_codes WHERE phone_bidx = ${bidx} ORDER BY id`);
     return rows;
   });
 const counts = (tenantId: string) =>
@@ -226,6 +228,9 @@ describe('a found phone that is sent', () => {
       invalidated_at: null,
       consumed_at: null,
     });
+    // S24-01: a real findUser answered, so the DB clock is stored as the evidence time.
+    expect(row.lookup_at).not.toBeNull();
+    expect(row.lookup_at!.getTime()).toBeLessThanOrEqual(row.created_at.getTime());
     expect(seen.delivered).toHaveLength(1);
     const delivered = seen.delivered[0]!;
     expect(delivered).toMatchObject({

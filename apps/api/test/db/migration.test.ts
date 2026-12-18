@@ -559,6 +559,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'digest_key_version',
           'expires_at',
           'resend_after',
+          'lookup_at',
         ].map((c) => ({
           col: `customer_verification_codes.${c}`,
           privileges: 'INSERT,SELECT',

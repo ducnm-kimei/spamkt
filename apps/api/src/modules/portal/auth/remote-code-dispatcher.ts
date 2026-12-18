@@ -172,6 +172,7 @@ export class RemoteCodeDispatcher implements PortalAuthStartDispatcher, BeforeAp
         code,
         senderChannelAccountId: sender,
         lookupUid: uid,
+        lookupAt: 'now', // only because `lookup` returned `found`
         ...(globalId === null ? {} : { lookupGlobalId: globalId }),
         ...(accountId === undefined ? {} : { customerAccountId: accountId }),
       });
