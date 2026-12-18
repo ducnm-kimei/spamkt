@@ -269,13 +269,34 @@ it('POST 401 resets the me query and unsubscribes the browser', async () => {
 
 it('disables the button while the key loads and says not configured when it is null', async () => {
   setupBrowser();
-  let release: (r: Response) => void = () => undefined;
-  fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)));
+  const key = Promise.withResolvers<Response>();
+  fetchMock.mockImplementationOnce(() => key.promise);
   renderCard();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
   expect(((await enableButton()) as HTMLButtonElement).disabled).toBe(true);
-  act(() => release(res(200, { subscribed: false, vapidPublicKey: null })));
+  act(() => key.resolve(res(200, { subscribed: false, vapidPublicKey: null })));
   expect(await screen.findByText('Thông báo chưa sẵn sàng ở spa này.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Bật thông báo' })).toBeNull();
+});
+
+it('shows not configured even when the key answer arrives before the status fetch runs', async () => {
+  setupBrowser();
+  const key = Promise.withResolvers<Response>();
+  fetchMock.mockImplementationOnce(() => key.promise);
+  renderCard();
+  act(() => key.resolve(res(200, { subscribed: false, vapidPublicKey: null })));
+  expect(await screen.findByText('Thông báo chưa sẵn sàng ở spa này.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Bật thông báo' })).toBeNull();
+});
+
+it('keeps the button disabled without a notice when the status request fails', async () => {
+  setupBrowser();
+  fetchMock.mockImplementationOnce(async () => problem(500, 'X'));
+  renderCard();
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(methods()).toEqual(['GET']));
+  expect(((await enableButton()) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText('Thông báo chưa sẵn sàng ở spa này.')).toBeNull();
 });
 
 it('treats a service worker that never gets ready as off after 2 s', async () => {
