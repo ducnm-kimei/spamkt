@@ -804,6 +804,19 @@ textarea.khach-field {
   font-size: 0.8125rem;
 }
 
+.khach-summary-single dl {
+  grid-template-columns: 1fr;
+}
+
+.khach-money {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.khach-money-neg {
+  color: var(--color-warning);
+}
+
 .khach-package {
   display: grid;
   gap: 8px;

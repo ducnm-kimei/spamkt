@@ -9,7 +9,9 @@ import {
   decodeBase64Url,
   portalMeResponseSchema,
   portalPackageDetailSchema,
+  portalOrderListSchema,
   portalPackageListSchema,
+  portalPaymentListSchema,
   portalPackageSessionListSchema,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
@@ -176,6 +178,20 @@ describe('ui-shots portal me fixture', () => {
       expect(portalAppointmentListSchema.safeParse(upcoming.body).success).toBe(true);
       const packages = call(variant, `${me}/packages?limit=20`);
       expect(portalPackageListSchema.safeParse(packages.body).success).toBe(true);
+    });
+
+    it('homePhase2 serves orders and payments that parse; home answers 404', () => {
+      const orders = portalOrderListSchema.parse(call('homePhase2', `${me}/orders?limit=20`).body);
+      expect(orders.totalSpentVnd).toBe(350000);
+      expect(orders.items.map((o) => o.status)).toEqual(['active', 'cancelled']);
+      const payments = portalPaymentListSchema.parse(
+        call('homePhase2', `${me}/payments?limit=20`).body,
+      );
+      expect(payments.items.map((p) => p.kind)).toEqual(['reversal', 'payment', 'payment']);
+      expect(call('homePhase2', `${me}/orders`).status).toBe(200);
+      expect(call('homePhase2', `${me}/payments`).status).toBe(200);
+      expect(call('home', `${me}/orders`).status).toBe(404);
+      expect(call('home', `${me}/payments`).status).toBe(404);
     });
 
     it('flags phase2 off for home and on for homePhase2 and accountPhase2', () => {
