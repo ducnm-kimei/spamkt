@@ -50,7 +50,7 @@ const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefin
   customerNotNotified: a.customerNotNotified,
   customerName: sql<
     string | null
-  >`COALESCE((SELECT kept.full_name FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name)`,
+  >`COALESCE((SELECT kept.full_name FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name, (SELECT kept.display_name FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.display_name)`,
   serviceName: services.name,
   performerName: users.fullName,
   canViewCustomer:
