@@ -89,7 +89,13 @@ function expectation(row: Row, spec: RouteSpec, actor: Actor, loc: Loc, tenant: 
       return { status: 403, code: 'PERMISSION_DENIED' };
     if (spec.outsideUnlessAll === true && !c.all) return { status: 404, code: 'NOT_FOUND' };
     if (spec.kind === 'none') return { status: ok, code: okCode };
-    const inScope = spec.kind === 'role' || staffInScope(c, tenant, loc);
+    // Every permission in allOf must also cover the target location, not only the route permission.
+    const inScope =
+      spec.kind === 'role' ||
+      (staffInScope(c, tenant, loc) &&
+        (spec.allOf ?? []).every((p) =>
+          staffInScope(coverageOf(matrix, tenant, actor, p), tenant, loc),
+        ));
     return inScope ? { status: ok, code: okCode } : { status: 404, code: 'NOT_FOUND' };
   }
   if (spec.kind === 'branch' && !spec.fresh) {
