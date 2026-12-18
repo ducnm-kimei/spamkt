@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { portalOrderListSchema } from './portal-billing.ts';
+import { portalOrderListSchema, portalPaymentListSchema } from './portal-billing.ts';
 
 const id = '0192f3a0-0000-7000-8000-000000000001';
 const order = {
@@ -35,5 +35,42 @@ describe('portalOrderListSchema', () => {
 
   it('rejects a negative totalSpentVnd', () => {
     expect(portalOrderListSchema.safeParse({ ...list, totalSpentVnd: -1 }).success).toBe(false);
+  });
+});
+
+const payment = {
+  id,
+  orderId: null,
+  branchName: 'Cơ sở 1',
+  amountVnd: 100000,
+  method: 'cash',
+  kind: 'payment',
+  createdAt: '2026-12-01T03:00:00.123Z',
+  reversed: false,
+};
+
+describe('portalPaymentListSchema', () => {
+  const wrap = (item: unknown) => ({ items: [item], nextCursor: null });
+
+  it('accepts a payment and a reversal', () => {
+    expect(portalPaymentListSchema.safeParse(wrap(payment)).success).toBe(true);
+    expect(portalPaymentListSchema.safeParse(wrap({ ...payment, kind: 'reversal' })).success).toBe(
+      true,
+    );
+  });
+
+  it.each(['reason', 'actorUserId', 'actorName', 'reversesPaymentId', 'branchId'])(
+    'rejects the extra key %s',
+    (key) => {
+      expect(portalPaymentListSchema.safeParse(wrap({ ...payment, [key]: 'x' })).success).toBe(
+        false,
+      );
+    },
+  );
+
+  it('rejects a zero amount', () => {
+    expect(portalPaymentListSchema.safeParse(wrap({ ...payment, amountVnd: 0 })).success).toBe(
+      false,
+    );
   });
 });

@@ -468,6 +468,7 @@ describe('OpenAPI generation', () => {
       '/portal/me/packages/{id}',
       '/portal/me/packages/{id}/clinical',
       '/portal/me/packages/{id}/sessions',
+      '/portal/me/payments',
       '/portal/me/push-subscriptions', // S12-03b
       '/portal/public/branches',
       '/portal/public/branches/{id}',
@@ -1558,6 +1559,7 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/portal/me/packages/{id}', 'get'],
       ['/portal/me/packages/{id}/clinical', 'get'],
       ['/portal/me/packages/{id}/sessions', 'get'],
+      ['/portal/me/payments', 'get'],
     ] as const) {
       expect(op(path, method)?.security).toBeUndefined();
       expect(op(path, method)).toHaveProperty(['x-route-access'], 'public');
