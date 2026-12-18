@@ -133,6 +133,14 @@ it('401 shows the guest tab', async () => {
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('401 fetches the consents once, not in a loop', async () => {
+  getReply = () => problem('UNAUTHENTICATED', 401);
+  view();
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  await new Promise((r) => setTimeout(r, 200));
+  expect(paths.filter((p) => p === '/portal/me/consents')).toHaveLength(1);
+});
+
 it('a server error on save shows the record error', async () => {
   postReply = () => problem('INTERNAL', 500);
   view();

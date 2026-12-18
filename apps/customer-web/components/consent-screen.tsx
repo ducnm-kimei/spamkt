@@ -21,7 +21,10 @@ function Body({ returnTo }: Readonly<{ returnTo: string }>) {
   const unauthenticated = query.isError && isUnauthenticated(query.error);
 
   useEffect(() => {
-    if (unauthenticated) void qc.resetQueries({ queryKey: ME_KEY });
+    // Skip the clinical branch: resetting the failing consents query would refetch it and loop on 401.
+    if (unauthenticated) {
+      void qc.resetQueries({ queryKey: ME_KEY, predicate: (q) => q.queryKey[2] !== 'clinical' });
+    }
   }, [unauthenticated, qc]);
 
   if (unauthenticated) return <GuestTab tab="lieu-trinh" />;
