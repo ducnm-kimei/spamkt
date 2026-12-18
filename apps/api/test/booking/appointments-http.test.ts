@@ -720,4 +720,23 @@ describe('appointments HTTP', () => {
     const full = json((await call('owner', `/appointments/${bothAppointment}`)).text);
     expect(full.customer).toEqual({ id: both, name: 'Hoa Nguyen' });
   });
+
+  it('names a merged-away customer by the surviving profile first, Zalo name included', async () => {
+    const survivor = uuid();
+    const source = uuid();
+    const appointmentId = uuid();
+    await withTenant(ta, async (tx) => {
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, source, display_name) VALUES (${survivor}, ${ta}, 'zalo', 'Survivor Zalo')`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, source, full_name, merged_into_id, merged_at) VALUES (${source}, ${ta}, 'manual', 'Old Full Name', ${survivor}, now())`,
+      );
+      await tx.execute(
+        sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${appointmentId}, ${ta}, ${source}, ${branchA}, s.id, ${actors.staff.userId}, now()+interval '7 days', now()+interval '7 days 30 minutes', now()+interval '7 days 30 minutes', 'pending', 'staff', ${actors.owner.userId} FROM services s JOIN branch_services bs ON bs.service_id=s.id AND bs.tenant_id=s.tenant_id WHERE s.tenant_id=${ta} LIMIT 1`,
+      );
+    });
+    const detail = json((await call('owner', `/appointments/${appointmentId}`)).text);
+    expect(detail.customer).toEqual({ id: survivor, name: 'Survivor Zalo' });
+  });
 });

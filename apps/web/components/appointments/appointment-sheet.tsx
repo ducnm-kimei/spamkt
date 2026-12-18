@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { notFound } from 'next/navigation';
 import { useTranslations } from 'use-intl';
+import { customerLabel } from '@/lib/appointments/customer-label';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -138,7 +139,7 @@ export function AppointmentSheet({
                   className="text-brand underline"
                   href={`/khach-hang/${appointment.customer.id}`}
                 >
-                  {appointment.customer.name ?? t('guest')}
+                  {customerLabel(appointment.customer.name, appointmentText('unnamedCustomer'))}
                 </Link>
               ) : (
                 t('guest')

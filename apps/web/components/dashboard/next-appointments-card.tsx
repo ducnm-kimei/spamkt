@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
+import { customerLabel } from '@/lib/appointments/customer-label';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
@@ -72,7 +73,9 @@ export function NextAppointmentsCard() {
                   >
                     <span className="flex min-w-0 flex-col gap-1">
                       <span className="font-semibold">{formatTime(appointment.startsAt)}</span>
-                      <span className="font-medium">{appointment.customer.name}</span>
+                      <span className="font-medium">
+                        {customerLabel(appointment.customer.name, ta('unnamedCustomer'))}
+                      </span>
                       <span className="text-sm text-ink-muted">{appointment.serviceName}</span>
                       <span className="text-sm text-ink-muted">
                         {appointment.performerName ?? ta('unassigned')}
