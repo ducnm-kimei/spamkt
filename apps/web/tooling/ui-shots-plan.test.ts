@@ -135,6 +135,25 @@ describe('ui-shots planner', () => {
     });
   });
 
+  it.each([
+    ['khach-dong-y', '/khach/dong-y', 'portalMeConsent'],
+    [
+      'khach-lieu-trinh-da-khoa',
+      `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`,
+      'portalMeClinicalLocked',
+    ],
+    ['khach-lieu-trinh-da', `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`, 'portalMeClinical'],
+    ['khach-tai-khoan-dong-y', '/khach/tai-khoan', 'portalMeAccount'],
+  ] as const)('registers the consent screenshot route %s', (id, productPath, fixture) => {
+    expect(routes.find((item) => item.id === id)).toMatchObject({
+      productPath,
+      demoHash: null,
+      auth: 'none',
+      fixture,
+      steps: [],
+    });
+  });
+
   it.each(customerAppRoutes)(
     'registers the public customer app route %s',
     (id, productPath, note) => {
@@ -319,8 +338,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots).
-    expect(shots).toHaveLength(636 + 4 + 32 + 16);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots).
+    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',

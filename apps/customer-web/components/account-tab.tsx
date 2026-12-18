@@ -3,6 +3,7 @@
 import { t } from '../lib/i18n';
 import { isUnauthenticated, useMe } from '../lib/portal/booking';
 import { GuestTab } from './guest-tab';
+import { ConsentRow } from './consent-row';
 import { PushSettings } from './push-settings';
 
 export function AccountTab() {
@@ -35,6 +36,7 @@ export function AccountTab() {
         <p>{me.data.account.phoneMasked}</p>
       </section>
       <PushSettings />
+      <ConsentRow />
     </>
   );
 }

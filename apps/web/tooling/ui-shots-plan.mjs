@@ -27,7 +27,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[], waitFor?: string}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[], waitFor?: string}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -1094,6 +1094,45 @@ export const routes = Object.freeze(
       fixture: 'portalMeTreatments',
       steps: [],
       note: 'app khách, đối chiếu mockup.html bằng mắt',
+    },
+    {
+      id: 'khach-dong-y',
+      productPath: '/khach/dong-y',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeConsent',
+      steps: [],
+      waitFor: '.khach-card',
+      note: 'app khách, dữ liệu giả',
+    },
+    {
+      id: 'khach-lieu-trinh-da-khoa',
+      productPath: `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeClinicalLocked',
+      steps: [],
+      note: 'app khách, dữ liệu giả',
+    },
+    {
+      id: 'khach-lieu-trinh-da',
+      productPath: `/khach/lieu-trinh/${PORTAL_ME_PACKAGE_ID}`,
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeClinical',
+      steps: [],
+      waitFor: '.khach-photo-grid',
+      note: 'app khách, dữ liệu giả',
+    },
+    {
+      id: 'khach-tai-khoan-dong-y',
+      productPath: '/khach/tai-khoan',
+      demoHash: null,
+      auth: 'none',
+      fixture: 'portalMeAccount',
+      steps: [],
+      waitFor: '.khach-consent-row',
+      note: 'app khách, dữ liệu giả',
     },
     {
       id: 'khach-tai-khoan-thong-bao',

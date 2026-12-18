@@ -76,6 +76,16 @@ it.each([
   ['https://other.example/khach/', 'navigate', 'GET', true, undefined],
   ['/khach/a.png?X-Amz-Signature=1', 'navigate', 'GET', true, undefined],
   ['/khach/?signature=x', 'navigate', 'GET', true, undefined],
+  ['/api/portal/me/consents', 'cors', 'GET', true, undefined],
+  [
+    '/api/portal/me/packages/0199f000-0000-7000-8000-00000000d101/clinical',
+    'cors',
+    'GET',
+    true,
+    undefined,
+  ],
+  ['https://storage.example/p.jpg?X-Amz-Signature=abc', 'no-cors', 'GET', true, undefined],
+  ['/khach/dong-y', 'navigate', 'GET', true, 'navigate'],
 ] as const)('routes %s (%s, %s, static=%s)', (path, mode, method, cacheStatic, expected) => {
   expect(
     worker.routeFor(
@@ -185,6 +195,12 @@ it('keeps install passive and API/signed URLs network-only alongside the update 
   expect(
     dispatch(request('/khach/a.png?X-Amz-Signature=1', 'no-cors')).respondWith,
   ).not.toHaveBeenCalled();
+});
+
+it('never caches consents or clinical views', () => {
+  expect(dispatch(request('/api/portal/me/consents', 'cors')).respondWith).not.toHaveBeenCalled();
+  const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
+  expect(source).not.toMatch(/clinical|consents/);
 });
 
 // S12-03: customer appointment push and notification click.

@@ -163,6 +163,21 @@ const fixtures = {
     handler: (url, method, body) =>
       portalMeFixture('treatments', url.pathname + url.search, method, body),
   },
+  portalMeConsent: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('consent', url.pathname + url.search, method, body),
+  },
+  portalMeClinicalLocked: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('clinicalLocked', url.pathname + url.search, method, body),
+  },
+  portalMeClinical: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('clinical', url.pathname + url.search, method, body),
+  },
   portalMeTreatmentsEmpty: {
     patterns: PORTAL_ME_FIXTURE_PATTERNS,
     handler: (url, method, body) =>
