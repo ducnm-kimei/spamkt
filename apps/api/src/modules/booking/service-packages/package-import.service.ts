@@ -136,10 +136,10 @@ export class PackageImportService {
         const rowCount = plan.entries.length;
         const { counts } = plan;
         const { rows } = await tx.execute<{ at: string }>(sql`INSERT INTO service_package_imports
-            (id, tenant_id, created_by, status, file_key, file_bytes, row_count, preview_valid,
+            (id, tenant_id, created_by, file_key, file_bytes, row_count, preview_valid,
              preview_duplicate, preview_invalid, errors, file_expires_at)
           VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${actor.userId}::uuid,
-            'previewed', ${fileKey}, ${bytes.byteLength}, ${rowCount}, ${counts.valid},
+            ${fileKey}, ${bytes.byteLength}, ${rowCount}, ${counts.valid},
             ${counts.duplicate}, ${counts.invalid}, ${JSON.stringify(errors)}::jsonb,
             now() + interval '168 hours')
           RETURNING ${ISO('file_expires_at')} AS "at"`);
@@ -172,6 +172,7 @@ export class PackageImportService {
     const expired = () => new AppException(409, CODES.IMPORT_EXPIRED);
     const first = await this.run(actor, async (tx) => {
       const row = await loadImport(tx, id, actor.userId);
+      if (row.status === 'expired') throw expired();
       if (row.status === 'previewed' && (row.expired || row.fileDeleted)) throw expired();
       return row;
     });
@@ -182,6 +183,7 @@ export class PackageImportService {
     return this.run(actor, async (tx) => {
       await packages.lockCatalog(tx);
       const row = await loadImport(tx, id, actor.userId, 'update');
+      if (row.status === 'expired') throw expired();
       if (row.status !== 'previewed') return toStatus(row);
       if (row.expired || row.fileDeleted) throw expired();
       const plan = planPackageImport(rows, await contextOf(tx, true));

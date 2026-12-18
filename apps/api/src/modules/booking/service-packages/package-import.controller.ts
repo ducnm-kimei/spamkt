@@ -56,7 +56,9 @@ export class PackageImportController {
   @ApiOperation({ operationId: 'getServicePackageImportTemplate' })
   @ApiProduces(XLSX_MEDIA_TYPE)
   @ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
-  async template(): Promise<StreamableFile> {
+  async template(@Req() req: Request): Promise<StreamableFile> {
+    if (scopeAccessOf(req, 'booking.settings').scope?.all !== true)
+      throw new AppException(403, PERMISSION_DENIED);
     const chunks: Buffer[] = [];
     for await (const chunk of writeXlsx({
       sheetName: 'Gói dịch vụ',

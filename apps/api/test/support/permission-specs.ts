@@ -1336,9 +1336,9 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   // S13-08c: the package catalogue import (booking.settings `all`, but the template). The matrix
   // sends no file, so a holder of the preview gets 422 content_type; real files, creator-only,
-  // expiry and the apply: test/booking/package-import-http.test.ts. The template is headers only:
-  // any booking.settings holder downloads it.
-  'GET /service-packages/imports/template': { kind: 'none' },
+  // expiry and the apply: test/booking/package-import-http.test.ts. The template needs scope `all`
+  // too (permissions.md §7.12).
+  'GET /service-packages/imports/template': { kind: 'none', scopeAll: true },
   'POST /service-packages/imports': {
     kind: 'none',
     scopeAll: true,

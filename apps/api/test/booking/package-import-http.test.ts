@@ -1,7 +1,7 @@
 // S13-08c (erd.md §18; permissions.md §7.12; CLAUDE.md invariants 1, 2, 7, 8): the service package
 // import over real HTTP (real RLS, permissions, MinIO). Every route needs booking.settings `all`
 // (a branch manager and a chat-only user: 403, before any byte of the body is read; the
-// headers-only template is open to any booking.settings holder); status and
+// template too); status and
 // confirm are creator-only (another admin, another tenant: 404). A preview stores the file, a row
 // and a purge job and applies nothing; confirm applies every clean package in one transaction (or
 // none), once (double and parallel confirms answer the stored status). No package name or cell
@@ -285,7 +285,7 @@ describe('service package import', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  describe('permissions on all four routes (the template: any booking.settings holder)', () => {
+  describe('permissions on all four routes (scope all)', () => {
     it('no permission and branch scope: 403 without reading the body; other tenant and other admin: 404; owner 2xx', async () => {
       const svc = await service();
       const name = unique('Goi quyen');
@@ -295,9 +295,8 @@ describe('service package import', () => {
         expect(codeOf(await upload(key, file, 'application/json')), key).toBe(
           '403 PERMISSION_DENIED',
         );
-        // The template is headers only: a branch-scope holder downloads it, a chat-only user not.
-        expect((await call(key, 'GET', `${BASE}/template`)).status, key).toBe(
-          key === 'chatOnly' ? 403 : 200,
+        expect(codeOf(await call(key, 'GET', `${BASE}/template`)), key).toBe(
+          '403 PERMISSION_DENIED',
         );
         expect(codeOf(await call(key, 'GET', `${BASE}/${uuidv7()}`)), key).toBe(
           '403 PERMISSION_DENIED',
@@ -640,6 +639,17 @@ describe('service package import', () => {
         ),
       );
       expect(codeOf(await confirm('owner', expired.id))).toBe('409 IMPORT_EXPIRED');
+
+      // After the purge job: the row is `expired` and the file is gone; confirm is 409, not 200.
+      const purged = await make();
+      await asOwnerTenant(ta, (client) =>
+        client.query(
+          `UPDATE service_package_imports SET status = 'expired', file_deleted_at = now()
+          WHERE tenant_id = $1 AND id = $2`,
+          [ta, purged.id],
+        ),
+      );
+      expect(codeOf(await confirm('owner', purged.id))).toBe('409 IMPORT_EXPIRED');
 
       const gone = await make();
       const storage = server.app.get(ImportStorage);

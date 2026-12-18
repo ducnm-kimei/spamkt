@@ -14,6 +14,7 @@ import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import type { JobRunner } from '../../src/platform/queue/index.js';
 import { ExportStorage } from '../../src/platform/storage/export-storage.js';
 import { ImportStorage } from '../../src/platform/storage/import-storage.js';
+import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import { signedIn } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
@@ -196,18 +197,21 @@ describe('customer.file_purge (package_import)', () => {
   async function packageRow(status: 'previewed' | 'completed', expired: boolean) {
     const id = uuidv7();
     const key = `tenants/${ta}/package-imports/${id}.xlsx`;
-    const createdAt = expired ? sql`now() - interval '8 days'` : sql`now()`;
-    const expiresAt = expired ? sql`now() - interval '1 day'` : sql`now() + interval '2 hours'`;
-    const confirmed = status === 'previewed' ? sql`NULL` : sql`${userA}::uuid`;
-    const confirmedAt = status === 'previewed' ? sql`NULL` : createdAt;
-    const completedAt = status === 'completed' ? createdAt : sql`NULL`;
-    await withTenant(ta, (tx) =>
-      tx.execute(sql`INSERT INTO service_package_imports (id, tenant_id, created_by, confirmed_by,
+    const createdAt = expired ? "now() - interval '8 days'" : 'now()';
+    const expiresAt = expired ? "now() - interval '1 day'" : "now() + interval '2 hours'";
+    const done = status === 'previewed';
+    // spa_app may INSERT only the preview columns; the confirmed shape is seeded as the owner.
+    await asOwnerTenant(ta, (client) =>
+      client.query(
+        `INSERT INTO service_package_imports (id, tenant_id, created_by, confirmed_by,
           confirmed_at, status, file_key, file_bytes, row_count, preview_valid, preview_duplicate,
           preview_invalid, created_count, updated_count, invalid_count, completed_at,
           file_expires_at, created_at, updated_at)
-        VALUES (${id}, ${ta}, ${userA}, ${confirmed}, ${confirmedAt}, ${status}, ${key}, 3, 4, 4,
-          0, 0, 2, 1, 1, ${completedAt}, ${expiresAt}, ${createdAt}, ${createdAt})`),
+        VALUES ($1, $2, $3, ${done ? 'NULL' : '$3::uuid'}, ${done ? 'NULL' : createdAt}, $4, $5, 3, 4,
+          4, 0, 0, 2, 1, 1, ${status === 'completed' ? createdAt : 'NULL'}, ${expiresAt},
+          ${createdAt}, ${createdAt})`,
+        [id, ta, userA, status, key],
+      ),
     );
     return { id, key };
   }
