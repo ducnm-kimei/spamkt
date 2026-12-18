@@ -2,6 +2,9 @@
 import {
   SESSION_STATES,
   platformChannelHealthListSchema,
+  platformPlanListResponseSchema,
+  platformTenantDetailSchema,
+  platformTenantListResponseSchema,
   platformChannelHealthTenantDetailSchema,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
@@ -159,8 +162,25 @@ describe('ui-shots platform fixture', () => {
     ['/api/platform/channel-health', 'POST'],
     ['/api/platform/auth/refresh', 'GET'],
     ['/api/platform/channel-health/tenants/0199f000-0000-7000-8000-00000000e199', 'GET'],
-    ['/api/platform/tenants', 'GET'],
+    ['/api/platform/tenants', 'POST'],
+    ['/api/platform/tenants/0199f000-0000-7000-8000-00000000e102', 'GET'],
+    ['/api/platform/tenants/0199f000-0000-7000-8000-00000000e1ff', 'GET'],
   ])('does not handle %s (%s)', (path, method) => {
     expect(platformFixture(path, method)).toBeUndefined();
+  });
+
+  it('serves a valid tenant list with one suspended tenant', () => {
+    const res = platformFixture('/api/platform/tenants', 'GET');
+    expect(res?.status).toBe(200);
+    const list = platformTenantListResponseSchema.parse(res?.body);
+    expect(list.items).toHaveLength(2);
+    expect(list.items.filter((t) => t.status === 'suspended')).toHaveLength(1);
+  });
+
+  it('serves a valid detail for tenant A and the plan list', () => {
+    const detail = platformFixture(`/api/platform/tenants/${PLATFORM_FIXTURE_TENANT_ID}`, 'GET');
+    expect(platformTenantDetailSchema.parse(detail?.body).id).toBe(PLATFORM_FIXTURE_TENANT_ID);
+    const plans = platformFixture('/api/platform/plans', 'GET');
+    expect(platformPlanListResponseSchema.parse(plans?.body).items).toHaveLength(2);
   });
 });

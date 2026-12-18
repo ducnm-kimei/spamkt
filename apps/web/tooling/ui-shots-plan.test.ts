@@ -17,6 +17,8 @@ import {
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
 import { PORTAL_FIXTURE_PACKAGE_ID } from './ui-shots-portal-public-fixtures.mjs';
+import { ROLE_FIXTURE_ID, STAFF_FIXTURE_ID } from './ui-shots-staff-fixtures.mjs';
+import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
 import { PORTAL_ME_PACKAGE_ID } from './ui-shots-portal-me-fixtures.mjs';
 import { parseArgs, planShots, routes, validateShotStep } from './ui-shots-plan.mjs';
 
@@ -377,11 +379,56 @@ describe('ui-shots planner', () => {
     expect(small).toHaveLength(5);
   });
 
+  const staffRoutes: [string, string, string, string | undefined, string | null][] = [
+    ['thong-bao', '/thong-bao', 'tenant', undefined, null],
+    ['lich-lam-viec-nghi', '/lich-lam-viec/nghi', 'tenant', undefined, null],
+    ['cai-dat-tin-mau', '/cai-dat/tin-mau', 'tenant', undefined, null],
+    ['cai-dat-ung-dung', '/cai-dat/ung-dung', 'tenant', undefined, null],
+    ['kenh-zalo-huong-dan', '/cai-dat/kenh-zalo/huong-dan', 'tenant', undefined, null],
+    ['kho-nha-cung-cap', '/kho/nha-cung-cap', 'tenant', 'settings', null],
+    ['nhan-vien-chi-tiet', `/nhan-vien/${STAFF_FIXTURE_ID}`, 'tenant', 'staffDetail', null],
+    ['vai-tro-chi-tiet', `/vai-tro/${ROLE_FIXTURE_ID}`, 'tenant', 'staffDetail', null],
+    ['quan-tri-dang-nhap', '/quan-tri/dang-nhap', 'none', undefined, null],
+    ['quan-tri', '/quan-tri', 'none', 'platform', '#/admin'],
+    ['quan-tri-tenant', `/quan-tri/tenant/${PLATFORM_FIXTURE_TENANT_ID}`, 'none', 'platform', null],
+    ['quan-tri-tenant-moi', '/quan-tri/tenant/moi', 'none', 'platform', null],
+  ];
+  const staffIds = staffRoutes.map(([id]) => id).join(',');
+
+  it.each(staffRoutes)(
+    'plans the %s route (S14-02b)',
+    (id, productPath, auth, fixture, demoHash) => {
+      const route = routes.find((item) => item.id === id);
+      expect(route).toMatchObject({ id, productPath, auth, demoHash, steps: [] });
+      expect(route?.fixture).toBe(fixture);
+      expect(route?.host).toBe(id.startsWith('quan-tri') ? 'platform' : undefined);
+    },
+  );
+
+  it('plans the 12 staff and platform routes with credentials (S14-02b)', () => {
+    const shots = planShots(parseArgs(['--require-auth', '--routes', staffIds], credentials));
+    expect(shots.filter((shot) => shot.side === 'product')).toHaveLength(48);
+    expect(shots.filter((shot) => shot.side === 'demo')).toHaveLength(4);
+    expect(shots.filter((shot) => shot.id === 'quan-tri' && shot.side === 'demo')).toHaveLength(4);
+    expect(shots.some((shot) => 'skipped' in shot && shot.skipped)).toBe(false);
+  });
+
+  it('skips tenant staff routes without credentials and fails with --require-auth (S14-02b)', () => {
+    const shots = planShots(parseArgs(['--routes', staffIds], {}));
+    const tenantIds = staffRoutes.filter(([, , auth]) => auth === 'tenant').map(([id]) => id);
+    for (const shot of shots.filter((s) => s.side === 'product' && tenantIds.includes(s.id))) {
+      expect(shot).toMatchObject({ skipped: 'missing credentials' });
+    }
+    expect(() => parseArgs(['--require-auth', '--routes', staffIds], {})).toThrow(
+      /missing credentials/,
+    );
+  });
+
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots).
-    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots) + 52 S14-02b staff/platform shots (11 product-only routes × 4 + quan-tri 8).
+    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20 + 52);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',

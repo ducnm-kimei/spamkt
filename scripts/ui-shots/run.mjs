@@ -40,6 +40,10 @@ import {
   portalSettingsFixture,
 } from '../../apps/web/tooling/ui-shots-portal-settings-fixtures.mjs';
 import {
+  STAFF_FIXTURE_PATTERNS,
+  staffFixture,
+} from '../../apps/web/tooling/ui-shots-staff-fixtures.mjs';
+import {
   PLATFORM_FIXTURE_PATTERNS,
   platformFixture,
 } from '../../apps/web/tooling/ui-shots-platform-fixtures.mjs';
@@ -129,6 +133,10 @@ const fixtures = {
   customers: {
     patterns: CUSTOMER_FIXTURE_PATTERNS,
     handler: (url, method) => customersFixture(url.pathname + url.search, method),
+  },
+  staffDetail: {
+    patterns: STAFF_FIXTURE_PATTERNS,
+    handler: (url, method) => staffFixture(url.pathname + url.search, method),
   },
   platform: {
     patterns: PLATFORM_FIXTURE_PATTERNS,
