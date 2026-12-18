@@ -107,11 +107,12 @@ export function PortalCodeSendButton({
     }
   };
 
-  const errorText = error
-    ? error.key === 'limited' && error.seconds !== null
-      ? t('errors.limitedAfter', { seconds: error.seconds })
-      : t(`errors.${error.key}`)
-    : null;
+  const errorText =
+    error && !(phones.length > 0 && error.key === 'noPhone')
+      ? error.key === 'limited' && error.seconds !== null
+        ? t('errors.limitedAfter', { seconds: error.seconds })
+        : t(`errors.${error.key}`)
+      : null;
   const expiresAt = result
     ? format.dateTime(new Date(result.expiresAt), { timeStyle: 'short' })
     : '';
@@ -159,17 +160,17 @@ export function PortalCodeSendButton({
         </Button>
       ) : (
         <Button variant="outline" onClick={() => setOpen(false)}>
-          {tc('cancel')}
+          {tc('close')}
         </Button>
       );
   } else if (phones.length === 0) {
-    body = (
+    body = open ? (
       <PortalPhoneForm
         customerId={customerId}
         canEdit={can(me.data, 'customer.edit')}
-        onSaved={() => undefined}
+        onSaved={() => setError(null)}
       />
-    );
+    ) : null;
     footer = (
       <Button variant="outline" onClick={() => setOpen(false)}>
         {tc('cancel')}

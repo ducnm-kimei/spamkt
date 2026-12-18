@@ -120,7 +120,7 @@ it('409 CODE_UNAVAILABLE shows the message and never the code', async () => {
   expect(document.body.innerHTML).not.toContain(CODE);
 });
 
-it('copies the code to the clipboard and the toast does not contain it', async () => {
+it('copies the code to the clipboard and the inline status does not contain it', async () => {
   const user = userEvent.setup();
   setup();
   const writeText = vi.fn().mockResolvedValue(undefined);
@@ -128,8 +128,9 @@ it('copies the code to the clipboard and the toast does not contain it', async (
   await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
   await user.click(await screen.findByRole('button', { name: 'Sao chép mã' }));
   expect(writeText).toHaveBeenCalledWith(CODE);
-  const toast = await screen.findByText('Đã chép mã');
-  expect(toast.textContent).not.toContain(CODE);
+  const status = await screen.findByText('Đã chép mã');
+  expect(status.getAttribute('role')).toBe('status');
+  expect(status.textContent).not.toContain(CODE);
 });
 
 it('reports a clipboard failure', async () => {
@@ -139,7 +140,8 @@ it('reports a clipboard failure', async () => {
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
   await user.click(await screen.findByRole('button', { name: 'Sao chép mã' }));
-  expect(await screen.findByText('Không chép được mã')).toBeTruthy();
+  const status = await screen.findByText('Không chép được mã');
+  expect(status.getAttribute('role')).toBe('status');
 });
 
 it('"Ẩn mã" hides the code', async () => {
@@ -149,4 +151,43 @@ it('"Ẩn mã" hides the code', async () => {
   await screen.findByText(CODE);
   await user.click(screen.getByRole('button', { name: 'Ẩn mã' }));
   expect(screen.queryByText(CODE)).toBeNull();
+});
+
+it('moves focus to "Ẩn mã" after reveal and back to "Xem mã" after hiding; status never holds the code', async () => {
+  const user = userEvent.setup();
+  setup();
+  await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
+  const hide = await screen.findByRole('button', { name: 'Ẩn mã' });
+  await waitFor(() => expect(document.activeElement).toBe(hide));
+  const status = screen.getByText('Đã hiện mã, tự ẩn sau 30 giây.');
+  expect(status.getAttribute('role')).toBe('status');
+  expect(status.textContent).not.toContain(CODE);
+  await user.click(hide);
+  const open = await screen.findByRole('button', { name: 'Xem mã' });
+  await waitFor(() => expect(document.activeElement).toBe(open));
+});
+
+it('returns focus to "Xem mã" after the 30 s auto-hide', async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  setup();
+  const open = await screen.findByRole('button', { name: 'Xem mã' });
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  await user.click(open);
+  await vi.waitFor(() => expect(screen.getByText(CODE)).toBeTruthy());
+  act(() => void vi.advanceTimersByTime(30_000));
+  expect(screen.queryByText(CODE)).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Xem mã' }));
+});
+
+it.each([
+  [403, 'AUTH_FORBIDDEN', {}, 'Bạn không có quyền xem mã hoặc mã không còn tồn tại.'],
+  [404, 'NOT_FOUND', {}, 'Bạn không có quyền xem mã hoặc mã không còn tồn tại.'],
+  [429, 'RATE_LIMITED', { 'Retry-After': '20' }, 'Gửi mã quá nhiều lần. Thử lại sau 20 giây.'],
+  [429, 'RATE_LIMITED', {}, 'Cấp mã quá nhiều lần. Thử lại sau.'],
+])('reveal %s %s shows its own message and no code', async (status, code, headers, text) => {
+  const user = userEvent.setup();
+  setup({ reveal: () => problem(status, code, headers) });
+  await user.click(await screen.findByRole('button', { name: 'Xem mã' }));
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(document.body.innerHTML).not.toContain(CODE);
 });

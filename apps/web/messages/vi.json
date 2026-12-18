@@ -5429,7 +5429,9 @@
       "copied": "Đã chép mã",
       "copyFailed": "Không chép được mã",
       "hide": "Ẩn mã",
-      "masked": "Mã đã ẩn"
+      "masked": "Mã đã ẩn",
+      "shown": "Đã hiện mã, tự ẩn sau 30 giây.",
+      "errorUnavailable": "Bạn không có quyền xem mã hoặc mã không còn tồn tại."
     },
     "phoneForm": {
       "label": "Số điện thoại khách",

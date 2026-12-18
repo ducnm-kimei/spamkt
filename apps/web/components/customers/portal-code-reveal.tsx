@@ -6,9 +6,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
-import { useToast } from '@/components/ui/toast';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, useMe } from '@/lib/auth/use-me';
+import { ApiError } from '@/lib/api/client';
 import { portalErrorKeyOf, revealPortalCode, type PortalErrorKey } from '@/lib/customers/portal';
 
 const REVEAL_MS = 30_000;
@@ -31,12 +31,18 @@ export function PortalCodeReveal({
   const t = useTranslations('customerPortalStaff');
   const me = useMe();
   const session = useAuthSession();
-  const { toast } = useToast();
   const epoch = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<PortalErrorKey | null>(null);
+  const [error, setError] = useState<{
+    key: PortalErrorKey | 'revealUnavailable';
+    seconds: number | null;
+  } | null>(null);
+  const [copyState, setCopyState] = useState<'copied' | 'failed' | null>(null);
+  const openRef = useRef<HTMLButtonElement>(null);
+  const hideRef = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
 
   const clearTimer = () => {
     if (timer.current !== null) clearTimeout(timer.current);
@@ -51,15 +57,27 @@ export function PortalCodeReveal({
       setCode(null);
       setBusy(false);
       setError(null);
+      setCopyState(null);
     };
   }, [active, codeId]);
+
+  const shown = code !== null;
+  useEffect(() => {
+    if (shown) hideRef.current?.focus();
+    else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      openRef.current?.focus();
+    }
+  }, [shown]);
 
   if (!me.data || !can(me.data, 'customer.portal_code_view')) return null;
 
   const hide = () => {
     epoch.current += 1;
     clearTimer();
+    restoreFocus.current = true;
     setCode(null);
+    setCopyState(null);
   };
 
   const reveal = async () => {
@@ -75,9 +93,10 @@ export function PortalCodeReveal({
       timer.current = setTimeout(hide, REVEAL_MS);
     } catch (failure) {
       if (mine !== epoch.current) return;
-      const key = portalErrorKeyOf(failure);
-      setError(key);
-      if (key === 'codeUnavailable' || key === 'unavailable') hide();
+      const base = portalErrorKeyOf(failure);
+      const key = base === 'unavailable' ? 'revealUnavailable' : base;
+      setError({ key, seconds: failure instanceof ApiError ? failure.retryAfterSeconds : null });
+      if (key === 'codeUnavailable' || key === 'revealUnavailable') hide();
     } finally {
       if (mine === epoch.current) setBusy(false);
     }
@@ -87,16 +106,24 @@ export function PortalCodeReveal({
     if (code === null) return;
     try {
       await navigator.clipboard.writeText(code);
-      toast({ title: t('reveal.copied') });
+      setCopyState('copied');
     } catch {
-      toast({ title: t('reveal.copyFailed'), kind: 'error' });
+      setCopyState('failed');
     }
   };
+
+  const errorText = error
+    ? error.key === 'revealUnavailable'
+      ? t('reveal.errorUnavailable')
+      : error.key === 'limited' && error.seconds !== null
+        ? t('errors.limitedAfter', { seconds: error.seconds })
+        : t(`errors.${error.key}`)
+    : null;
 
   return (
     <div className="flex flex-col gap-2">
       {code === null ? (
-        <Button variant="outline" aria-disabled={busy} onClick={() => void reveal()}>
+        <Button ref={openRef} variant="outline" aria-disabled={busy} onClick={() => void reveal()}>
           {t('reveal.button')}
         </Button>
       ) : (
@@ -108,13 +135,23 @@ export function PortalCodeReveal({
             <Button variant="outline" onClick={() => void copy()}>
               {t('reveal.copy')}
             </Button>
-            <Button variant="outline" onClick={hide}>
+            <Button ref={hideRef} variant="outline" onClick={hide}>
               {t('reveal.hide')}
             </Button>
           </div>
         </>
       )}
-      {error ? <FormError id="portal-reveal-error">{t(`errors.${error}`)}</FormError> : null}
+      <p role="status" className="sr-only">
+        {shown ? t('reveal.shown') : ''}
+      </p>
+      <p role="status" className="text-sm text-ink-muted">
+        {copyState === 'copied'
+          ? t('reveal.copied')
+          : copyState === 'failed'
+            ? t('reveal.copyFailed')
+            : ''}
+      </p>
+      {errorText ? <FormError id="portal-reveal-error">{errorText}</FormError> : null}
     </div>
   );
 }

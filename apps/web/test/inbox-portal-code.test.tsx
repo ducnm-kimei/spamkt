@@ -352,3 +352,58 @@ it('Manager sees "Xem mã" in the sent view', async () => {
   await user.click(dialog.getByRole('button', { name: 'Gửi mã' }));
   await dialog.findByRole('button', { name: 'Xem mã' });
 });
+
+it('the result view closes with "Đóng" and masks the code for screen readers', async () => {
+  const user = userEvent.setup();
+  setup();
+  const dialog = await openDialog(user);
+  await user.click(dialog.getByRole('button', { name: 'Gửi mã' }));
+  await dialog.findByText('Đã gửi mã');
+  expect(dialog.getByText('XXXXXX').getAttribute('aria-hidden')).toBe('true');
+  expect(dialog.getByText('Mã đã ẩn').className).toContain('sr-only');
+  expect(dialog.queryByRole('button', { name: 'Hủy' })).toBeNull();
+  expect(dialog.getByRole('button', { name: 'Đóng' })).toBeTruthy();
+});
+
+it('does not keep the old NO_PHONE error after the phone is saved', async () => {
+  const user = userEvent.setup();
+  let phones = [P1];
+  const { sends } = setup({
+    permissions: [...SALE, 'customer.edit'],
+    status: () => json(statusOf({ phones })),
+    send: () => {
+      if (phones.length === 0) return issued('sent');
+      phones = [];
+      return problem(409, 'PORTAL_CUSTOMER_NO_PHONE');
+    },
+    phoneAdd: () => {
+      phones = [P1];
+      return undefined;
+    },
+  });
+  const dialog = await openDialog(user);
+  await user.click(dialog.getByRole('button', { name: 'Gửi mã' }));
+  await user.type(await dialog.findByLabelText('Số điện thoại khách'), '0912345678');
+  await user.click(dialog.getByRole('button', { name: 'Lưu SĐT' }));
+  await dialog.findByText('09xx xxx 123');
+  expect(dialog.queryByText('Khách chưa có số điện thoại hợp lệ.')).toBeNull();
+  expect(dialog.queryByText('Chọn số điện thoại cần cấp mã.')).toBeNull();
+  expect(sends()).toHaveLength(1);
+});
+
+it('drops a half-typed phone when the dialog is closed and reopened', async () => {
+  const user = userEvent.setup();
+  const { calls } = setup({
+    permissions: [...SALE, 'customer.edit'],
+    status: () => json(statusOf({ phones: [] })),
+  });
+  let dialog = await openDialog(user);
+  await user.type(await dialog.findByLabelText('Số điện thoại khách'), '091234');
+  await user.click(dialog.getByRole('button', { name: 'Hủy' }));
+  dialog = await openDialog(user);
+  expect((await dialog.findByLabelText('Số điện thoại khách')).getAttribute('value') ?? '').toBe(
+    '',
+  );
+  expect((dialog.getByLabelText('Số điện thoại khách') as HTMLInputElement).value).toBe('');
+  expect(calls.some((c) => c.path === PHONES && c.method === 'POST')).toBe(false);
+});
