@@ -1005,6 +1005,7 @@ function contradicts(d: {
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   }
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
+  if (d.action === 'portal.code_revealed') return d.after?.customerId === undefined;
   if (d.action === 'portal.code_issued') {
     const a = d.after;
     return (
