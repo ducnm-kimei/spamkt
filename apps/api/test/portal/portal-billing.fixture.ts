@@ -1,0 +1,132 @@
+// S20-04a: two tenants, a phase 2 plan, portal settings and order seeding for GET /portal/me/orders.
+// Synthetic data only; orders are written through the real billing repository.
+import {
+  billingWriteAccessOf,
+  cancelOrder,
+  insertOrder,
+} from '../../src/modules/customer/billing/customer-billing.repository.js';
+import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
+import { withTenant } from '../../src/platform/db/index.js';
+import { PLAN_FEATURE_CUSTOMER_APP, PLAN_FEATURE_CUSTOMER_APP_PHASE2 } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
+import { v7 as uuid } from 'uuid';
+import { asOwnerTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
+import { createTestTenant } from '../support/tenant-fixture.js';
+
+export interface BillingWorld {
+  readonly ta: string;
+  readonly tb: string;
+  readonly hostA: string;
+  readonly hostB: string;
+  readonly userA: string;
+  readonly branchA: string;
+  readonly branchB: string;
+  readonly serviceA: string;
+  readonly plans: { both: string; appOnly: string; phase2Only: string };
+}
+
+export async function billingWorld(): Promise<BillingWorld> {
+  const [ta, tb] = await Promise.all([createTestTenant(), createTestTenant()]);
+  const plans = {
+    both: await createTestPlan(3, 10, {
+      features: [PLAN_FEATURE_CUSTOMER_APP, PLAN_FEATURE_CUSTOMER_APP_PHASE2],
+    }),
+    appOnly: await createTestPlan(3, 10, { features: [PLAN_FEATURE_CUSTOMER_APP] }),
+    phase2Only: await createTestPlan(3, 10, { features: [PLAN_FEATURE_CUSTOMER_APP_PHASE2] }),
+  };
+  const ids = { userA: uuid(), userB: uuid(), branchA: uuid(), branchB: uuid(), serviceA: uuid() };
+  for (const [tenantId, userId, branchId] of [
+    [ta, ids.userA, ids.branchA],
+    [tb, ids.userB, ids.branchB],
+  ] as const) {
+    await insertSubscription(tenantId, { planId: plans.both, branchQuota: 3, userQuota: 10 });
+    await withTenant(tenantId, async (tx) => {
+      await tx.execute(sql`INSERT INTO users (id, tenant_id, full_name, email, status)
+        VALUES (${userId}, ${tenantId}, ${`Secret Staff ${userId}`}, ${`${userId}@spa.vn`}, 'active')`);
+      await tx.execute(sql`INSERT INTO branches (id, tenant_id, name)
+        VALUES (${branchId}, ${tenantId}, 'Branch One')`);
+    });
+    await asOwnerTenant(tenantId, (c) =>
+      c.query(
+        `INSERT INTO portal_settings (tenant_id, enabled, display_name, terms_version, updated_by)
+         VALUES ($1, true, 'Portal', 'v1', $2)`,
+        [tenantId, userId],
+      ),
+    );
+  }
+  await withTenant(ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
+      VALUES (${ids.serviceA}, ${ta}, 'Facial', 30, 0)`);
+    await tx.execute(sql`INSERT INTO branch_services (tenant_id, branch_id, service_id)
+      VALUES (${ta}, ${ids.branchA}, ${ids.serviceA})`);
+  });
+  return {
+    ta,
+    tb,
+    hostA: `bill-${uuid()}.spa.localhost`,
+    hostB: `bill-${uuid()}.spa.localhost`,
+    ...ids,
+    plans,
+  };
+}
+
+export const setPlan = (tenantId: string, planId: string) =>
+  asOwnerTenant(tenantId, (c) =>
+    c.query('UPDATE subscriptions SET plan_id = $2, updated_at = now() WHERE tenant_id = $1', [
+      tenantId,
+      planId,
+    ]),
+  );
+
+export const setPortalEnabled = (tenantId: string, enabled: boolean) =>
+  asOwnerTenant(tenantId, (c) =>
+    c.query('UPDATE portal_settings SET enabled = $2 WHERE tenant_id = $1', [tenantId, enabled]),
+  );
+
+const access = (w: BillingWorld) =>
+  billingWriteAccessOf(
+    {
+      isOwner: false,
+      permissions: {
+        'customer.view': verifiedScope({ all: true, branchIds: [], assigned: false, own: false }),
+        'customer.order': verifiedScope({ all: true, branchIds: [], assigned: false, own: false }),
+      },
+    },
+    w.userA,
+    'customer.order',
+  );
+
+/** Orders of tenant A in one transaction (several orders share created_at). Returns order ids. */
+export async function seedOrders(
+  w: BillingWorld,
+  customerId: string,
+  orders: readonly (readonly number[])[],
+  cancelIndex?: number,
+): Promise<string[]> {
+  const out: string[] = [];
+  await withTenant(w.ta, async (tx) => {
+    for (const prices of orders) {
+      const r = await insertOrder(tx, access(w), {
+        customerId,
+        branchId: w.branchA,
+        items: prices.map((unitPriceVnd) => ({
+          kind: 'service' as const,
+          serviceId: w.serviceA,
+          unitPriceVnd,
+        })),
+      });
+      if (!r.ok) throw new Error(`seed order failed: ${r.code}`);
+      out.push(r.orderId);
+    }
+    if (cancelIndex !== undefined) {
+      const r = await cancelOrder(tx, access(w), {
+        customerId,
+        orderId: out[cancelIndex]!,
+        reason: 'Secret cancel reason',
+      });
+      if (!r.ok) throw new Error(`cancel failed: ${r.code}`);
+    }
+  });
+  return out;
+}

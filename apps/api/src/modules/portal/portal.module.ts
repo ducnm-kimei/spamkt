@@ -26,6 +26,8 @@ import { PortalAssetsController } from './portal-assets.controller.js';
 import { PortalAssetsService } from './portal-assets.service.js';
 import { CustomerAuthController } from './auth/customer-auth.controller.js';
 import { CustomerAuthService, PORTAL_PROOF_KEY } from './auth/customer-auth.service.js';
+import { CustomerMeBillingController } from './me/customer-me-billing.controller.js';
+import { CustomerMeBillingService } from './me/customer-me-billing.service.js';
 import { PortalPushController } from './push/portal-push.controller.js';
 import { CustomerPushService } from './push/customer-push.service.js';
 import { CustomerPortalStaffController } from './staff/customer-portal-staff.controller.js';
@@ -61,6 +63,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PortalClinicalController,
     PortalPackagesController,
     PortalPushController,
+    CustomerMeBillingController,
   ],
   providers: [
     PortalSettingsService,
@@ -82,6 +85,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PortalClinicalService,
     PortalPackagesService,
     CustomerPushService,
+    CustomerMeBillingService,
     CustomerSessionGuard,
     {
       provide: PORTAL_AUTH_START_DISPATCHER,
