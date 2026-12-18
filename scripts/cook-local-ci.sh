@@ -12,8 +12,8 @@
 #
 # Three levels (owner decision 12/11/2026; task level made LIGHT 24/11/2026, same model as workshopman-crm): PR = fast
 # tests only; task (COOK_CI_TIER=task, task-gate.sh) = gen-check, lint, migrate (the catalog gate: RLS ENABLE/FORCE and
-# grants per role, the structural tenant guard) and the Vitest of the modules the task's OWN commits changed
-# (COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
+# grants per role, the structural tenant guard) and the Vitest FILES the task's OWN commits added or changed
+# (not their directories; COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
 # test-sql, no isolation/RBAC suites at the task level: they run in make test at the sprint gate (COOK_CI_TIER=sprint,
 # sprint-gate.sh) = the heavy suite (make test), build-images, the E2E smoke (make smoke-zalo) and the browser E2E
 # (make e2e-zalo, make e2e-khach). Modes: task -> gen-check lint migrate test-task web-check; sprint -> full +
@@ -167,6 +167,17 @@ fast_tests() {
     elif git ls-tree --name-only "$SHA" apps/api/test/ | grep -qE "^apps/api/test/$1[^/]*\.test\.ts$"; then add "apps/api/test/$1"
     fi
   }
+  # Task level: ONLY the test files the task's own commits added or changed, plus the root boundary scans. Selecting
+  # by directory pulled in other tasks' tests that live in the same module directory (S13-05 went red on S13-08's
+  # tests in apps/api/test/portal/ and apps/api/test/db/). Same-directory regressions are left to the sprint gate.
+  if [ "$MODE" = task ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case "$f" in *.test.ts|*.test.tsx) git cat-file -e "$SHA:$f" 2>/dev/null && add "$f" ;; esac
+    done <<< "$CHANGED"
+    for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
+    out=${out# }; printf '%s' "${out% }"; return 0
+  fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in
