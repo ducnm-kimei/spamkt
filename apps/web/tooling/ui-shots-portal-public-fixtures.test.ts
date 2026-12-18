@@ -4,6 +4,8 @@ import {
   portalPublicBranchListSchema,
   portalPublicHomeSchema,
   portalPublicManifestSchema,
+  portalPublicPackageListSchema,
+  portalPublicPackageSchema,
   portalPublicServiceDetailSchema,
   portalPublicServiceListSchema,
   portalPublicSlotsSchema,
@@ -11,6 +13,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import {
   PORTAL_FIXTURE_BRANCH_ID,
+  PORTAL_FIXTURE_PACKAGE_ID,
   PORTAL_FIXTURE_SERVICE_ID,
   PORTAL_PUBLIC_FIXTURE_PATTERNS,
   portalPublicFixture,
@@ -87,6 +90,8 @@ describe('ui-shots portal public fixture', () => {
       'services',
       'manifest',
       `branches/${PORTAL_FIXTURE_BRANCH_ID}`,
+      'packages',
+      `packages/${PORTAL_FIXTURE_PACKAGE_ID}`,
     ]) {
       expect(get('error', `${base}/${path}`).status).toBe(500);
       const off = get('off', `${base}/${path}`);
@@ -102,11 +107,21 @@ describe('ui-shots portal public fixture', () => {
     expect(get('brandA', `${base}/nothing`).status).toBe(404);
     for (const variant of variants) {
       expect(portalPublicFixture(variant, `${base}/home`, 'POST').status).toBe(409);
+      const post = portalPublicFixture(variant, `${base}/packages`, 'POST');
+      expect(post.status).toBe(409);
+      expect(post.body).toEqual({ code: 'UI_SHOTS_READ_ONLY' });
     }
   });
 
   it('keeps private data out of every response', () => {
-    const paths = ['home', 'branches', `branches/${PORTAL_FIXTURE_BRANCH_ID}`, 'manifest'];
+    const paths = [
+      'home',
+      'branches',
+      `branches/${PORTAL_FIXTURE_BRANCH_ID}`,
+      'manifest',
+      'packages',
+      `packages/${PORTAL_FIXTURE_PACKAGE_ID}`,
+    ];
     for (const variant of variants) {
       for (const path of paths) {
         const json = JSON.stringify(get(variant, `${base}/${path}`).body);
@@ -115,5 +130,40 @@ describe('ui-shots portal public fixture', () => {
       }
     }
     expect(PORTAL_PUBLIC_FIXTURE_PATTERNS).toEqual(['**/api/portal/public/**']);
+  });
+
+  it('serves public packages that match the shared schemas', () => {
+    const a = get('brandA', `${base}/packages`);
+    expect(a.status).toBe(200);
+    const listA = portalPublicPackageListSchema.parse(a.body);
+    expect(listA.packages).toHaveLength(3);
+    for (const pack of listA.packages) expect(pack.referencePriceVnd).toBeDefined();
+
+    const b = get('brandB', `${base}/packages`);
+    expect(b.status).toBe(200);
+    const listB = portalPublicPackageListSchema.parse(b.body);
+    expect(listB.packages).toHaveLength(1);
+    expect(listB.packages[0]?.referencePriceVnd).toBeUndefined();
+    expect(JSON.stringify(b.body)).not.toContain('referencePriceVnd');
+
+    const empty = get('empty', `${base}/packages`);
+    expect(empty.status).toBe(200);
+    expect(empty.body).toEqual({ packages: [] });
+
+    const detail = get('brandA', `${base}/packages/${PORTAL_FIXTURE_PACKAGE_ID}`);
+    expect(detail.status).toBe(200);
+    expect(() => portalPublicPackageSchema.parse(detail.body)).not.toThrow();
+  });
+
+  it('hides unknown package ids', () => {
+    const unknown = '0199f000-0000-7000-8000-00000000ffff';
+    for (const [variant, packageId] of [
+      ['brandA', unknown],
+      ['brandB', '0199f000-0000-7000-8000-00000000c302'],
+    ] as const) {
+      const result = get(variant, `${base}/packages/${packageId}`);
+      expect(result.status).toBe(404);
+      expect(result.body).toEqual({ code: 'NOT_FOUND' });
+    }
   });
 });
