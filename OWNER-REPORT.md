@@ -258,3 +258,9 @@
 - Task S14-01 (`Ghép route/image khách vào production`) bị `blocked`: trên `origin/dev` `0057b143` chưa có S9 production (không có `docs/plan/tasks/S9.md`; `deploy/server/` chỉ có README + systemd, chưa có compose/Caddyfile production; không thấy PR/nhánh S9). S9 là điều kiện đầu của S14.
 - Đã làm: brainstorm + kế hoạch 2 phase + 2 prompt (`S14-01a`, `S14-01b`) lưu ở `.cook2/lanes/S14-01-state/`. Chưa có PR code, chưa đụng production. S14-03 (phụ thuộc S14-01, S14-02) chưa mở.
 - Cần bạn quyết: làm/merge S9 production trước, hay chỉ định cách khác cho S14-01; xong thì báo để mở lại S14-01 từ kế hoạch có sẵn.
+
+## S24-07b (lane S24, 19/12/2026) — chọn phương án an toàn theo review (PR #2454)
+
+- `tenant-reviewer` (Opus, `high`) nêu "cần chủ dự án quyết": test `apps/api/test/audit/audit-entry.test.ts:396-399` cũ đòi `sanitizeAuditEntry` từ chối `portal.code_revealed` khi `after: {}`, trong khi `entrySchemaOf()` dùng `.partial()` nên `after: {}` lọt qua; bản sửa đầu của PR đổi test sang chấp nhận `after: {}`. Bất biến 8 (audit) bị nới: bản ghi xem mã nhạy cảm không có `customerId`.
+- Đã chọn phương án an toàn hơn (đúng luật tự merge `auto`, `agent-workflow.md:224`): thêm luật vào `contradicts()` của `apps/api/src/modules/audit/audit-entry.ts` buộc `portal.code_revealed` phải có `after.customerId` (như `portal.code_issued`), và giữ nguyên `rejection({ ...entry, after: {} })` trong test thay vì nới test.
+- Không ảnh hưởng nơi gọi khác: nguồn ghi thật duy nhất (`customer-portal-staff.service.ts:182-187`) luôn ghi `customerId`; các vòng lặp test khác (`audit-entry.test.ts:1210`, `audit-writer.integration.test.ts:651`) cũng đã ghi `customerId`. Đã chạy 5 file / 356 ca xanh. PR #2454 sẽ được gắn `owner-spot-check` khi merge R3.

@@ -393,6 +393,7 @@ describe('sanitizeAuditEntry', () => {
       const entry = { action: 'portal.code_revealed', actor: user(), objectId: uuidv7(), after };
       expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'customer_proof', after });
       rejection({ ...entry, after: { ...after, code: '123456' } });
+      // portal.code_revealed must name the customer whose code was revealed (audit contract; contradicts() rule).
       rejection({ ...entry, after: {} });
       rejection({ ...entry, actor: customer() });
       rejection({ ...entry, actor: { kind: 'anonymous' } });
