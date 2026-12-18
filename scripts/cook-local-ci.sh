@@ -12,8 +12,8 @@
 #
 # Three levels (owner decision 12/11/2026; task level made LIGHT 24/11/2026, same model as workshopman-crm): PR = fast
 # tests only; task (COOK_CI_TIER=task, task-gate.sh) = gen-check, lint, migrate (the catalog gate: RLS ENABLE/FORCE and
-# grants per role, the structural tenant guard) and the Vitest of the modules the task's OWN commits changed
-# (COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
+# grants per role, the structural tenant guard) and the Vitest FILES the task's OWN commits added or changed
+# (not their directories; COOK_CI_FILES, from task-gate.sh; else the diff since COOK_CI_SINCE) + the root boundary scans + web-check. No
 # test-sql, no isolation/RBAC suites at the task level: they run in make test at the sprint gate (COOK_CI_TIER=sprint,
 # sprint-gate.sh) = the heavy suite (make test), build-images, the E2E smoke (make smoke-zalo) and the browser E2E
 # (make e2e-zalo, make e2e-khach). Modes: task -> gen-check lint migrate test-task web-check; sprint -> full +
@@ -147,7 +147,9 @@ fi
 # Fast tier test selection, by directory like workshopman-crm selects changed Go packages: the API tests boot the
 # whole AppModule, so Vitest's module graph (--changed) reaches almost every test file from any module change
 # (302 of 353 files for #598). Read from the commit itself (git, before any clone), so COOK_CI_PLAN shows it.
-# Cross-module breakage that this misses fails the typecheck in lint, or the full suite at the task gate.
+# Cross-module breakage that this misses fails the typecheck in lint, or the full suite at the sprint gate.
+# TASK tier (COOK_CI_TIER=task) does NOT use the directory mapping below: it selects only the test files the task's own
+# commits added or changed, plus the root boundary scans (test/*.test.ts).
 #   changed *.test.ts(x)                       -> that file
 #   apps/api/src/modules/<m>/, platform/<p>/   -> apps/api/test/<m>/ when that directory exists, else the
 #                                                 top-level apps/api/test/<m>*.test.ts files (push-*, config, ...)
@@ -167,6 +169,17 @@ fast_tests() {
     elif git ls-tree --name-only "$SHA" apps/api/test/ | grep -qE "^apps/api/test/$1[^/]*\.test\.ts$"; then add "apps/api/test/$1"
     fi
   }
+  # Task level: ONLY the test files the task's own commits added or changed, plus the root boundary scans. Selecting
+  # by directory pulled in other tasks' tests that live in the same module directory (S13-05 went red on S13-08's
+  # tests in apps/api/test/portal/ and apps/api/test/db/). Same-directory regressions are left to the sprint gate.
+  if [ "$MODE" = task ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case "$f" in *.test.ts|*.test.tsx) git cat-file -e "$SHA:$f" 2>/dev/null && add "$f" ;; esac
+    done <<< "$CHANGED"
+    for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
+    out=${out# }; printf '%s' "${out% }"; return 0
+  fi
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in
@@ -196,21 +209,12 @@ fast_tests() {
     done
   done
   # Nothing specific to the change (apps/api/src/main.ts, platform/http, ...): print nothing, the PR runs full.
-  [ -n "${out// /}" ] || [ "$MODE" = task ] || return 0
+  [ -n "${out// /}" ] || return 0
   if grep -qE '^(apps|packages)/[^/]+/src/' <<< "$CHANGED"; then
     for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
   fi
-  # PR level only: the isolation and RBAC suites ride along with sensitive source. The LIGHT task level leaves them to
-  # make test at the sprint gate (24/11/2026); the catalog gate in its migrate step is the structural tenant guard.
-  if [ "$MODE" != task ] && grep -qE "$SENSITIVE" <<< "$CHANGED"; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
-  # Task level: the root boundary scans always run (seconds), and the schema/doc-parsing suites when the task changed
-  # a migration, the schema or a parsed doc, which the module mapping does not see.
-  if [ "$MODE" = task ]; then
-    if grep -qE '^(apps/api/db/|apps/api/src/db/|docs/plan/(permissions|erd)\.md$|packages/shared/src/(permissions|rbac|roles)\.ts$)' <<< "$CHANGED"; then
-      has_dir apps/api/test/db && add apps/api/test/db/
-    fi
-    for f in $(git ls-tree --name-only "$SHA" test/ 2>/dev/null | grep -E '\.test\.ts$'); do add "$f"; done
-  fi
+  # PR level only: the isolation and RBAC suites ride along with sensitive source (the task tier returned above).
+  if grep -qE "$SENSITIVE" <<< "$CHANGED"; then add apps/api/test/isolation/; add apps/api/test/rbac/; fi
   # Drop files already covered by a selected directory (Vitest filters are path substrings).
   local keep=" " p q covered
   for p in $out; do

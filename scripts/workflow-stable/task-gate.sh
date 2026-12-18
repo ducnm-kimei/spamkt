@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Task gate, LIGHT (24/11/2026, same model as workshopman-crm): gen-check, lint, migrate (the catalog gate: RLS ENABLE/FORCE
-# and grants per role, the structural tenant guard), the Vitest of the modules the task's OWN commits changed plus the root
+# and grants per role, the structural tenant guard), the Vitest FILES the task's OWN commits added or changed (not their directories) plus the root
 # boundary scans, and web-check, on the current head of origin/$COOK2_BASE, once per task after its last PR merged. No
 # test-sql and no isolation/RBAC suites here: the heavy suite (make test: Vitest in full, test-sql, test-migrate-gate),
 # build-images and the E2E smoke run once per sprint (sprint-gate.sh). The PR gate runs no local CI and, since 10/12/2026, no Docker check at all: a phase is reviewed and merged (agent-workflow.md
