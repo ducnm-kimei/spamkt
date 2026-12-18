@@ -6,7 +6,7 @@
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createFilePurgeHandlers } from '../../src/modules/customer/file-purge.job.js';
 import { createCustomerExportHandlers } from '../../src/modules/customer/customer-export.job.js';
 import { loadApiConfig, redisOptions } from '../../src/platform/config/config.module.js';
@@ -37,9 +37,13 @@ class Delayed extends Error {
   }
 }
 /** Runs the purge as `tenantId`'s job; returns the delay asked for, else null. */
-async function run(data: Record<string, unknown>, tenantId = ta): Promise<number | null> {
+async function run(
+  data: Record<string, unknown>,
+  tenantId = ta,
+  handler: JobRunner = runner,
+): Promise<number | null> {
   try {
-    await runner.run(data, {
+    await handler.run(data, {
       tenantId,
       jobId: uuidv7(),
       inTenant: (fn) => withTenant(tenantId, fn),
@@ -174,5 +178,94 @@ describe('customer.file_purge (import)', () => {
 
   it('dispatches kind export to the registered export purge runner', async () => {
     expect(await run({ kind: 'export', id: uuidv7() })).toBeNull();
+  });
+});
+
+// S13-08c: kind `package_import` (service_package_imports; the file purge of the package import).
+describe('customer.file_purge (package_import)', () => {
+  const fake = {
+    deleteObject: vi.fn<(tenantId: string, key: string) => Promise<void>>(async () => undefined),
+  };
+  const packageRunner = createFilePurgeHandlers(fake, exportPurge)[
+    'customer.file_purge'
+  ]![1] as JobRunner;
+  const runPackage = (id: string, tenantId = ta) =>
+    run({ kind: 'package_import', id }, tenantId, packageRunner);
+
+  /** A package import row of tenant A; `expired`: created 8 days ago, file past its expiry. */
+  async function packageRow(status: 'previewed' | 'completed', expired: boolean) {
+    const id = uuidv7();
+    const key = `tenants/${ta}/package-imports/${id}.xlsx`;
+    const createdAt = expired ? sql`now() - interval '8 days'` : sql`now()`;
+    const expiresAt = expired ? sql`now() - interval '1 day'` : sql`now() + interval '2 hours'`;
+    const confirmed = status === 'previewed' ? sql`NULL` : sql`${userA}::uuid`;
+    const confirmedAt = status === 'previewed' ? sql`NULL` : createdAt;
+    const completedAt = status === 'completed' ? createdAt : sql`NULL`;
+    await withTenant(ta, (tx) =>
+      tx.execute(sql`INSERT INTO service_package_imports (id, tenant_id, created_by, confirmed_by,
+          confirmed_at, status, file_key, file_bytes, row_count, preview_valid, preview_duplicate,
+          preview_invalid, created_count, updated_count, invalid_count, completed_at,
+          file_expires_at, created_at, updated_at)
+        VALUES (${id}, ${ta}, ${userA}, ${confirmed}, ${confirmedAt}, ${status}, ${key}, 3, 4, 4,
+          0, 0, 2, 1, 1, ${completedAt}, ${expiresAt}, ${createdAt}, ${createdAt})`),
+    );
+    return { id, key };
+  }
+  const packageRowOf = async (id: string) =>
+    (
+      await withTenant(ta, (tx) =>
+        tx.execute<{ status: string; deleted: boolean; version: number }>(
+          sql`SELECT status, file_deleted_at IS NOT NULL AS "deleted", version
+          FROM service_package_imports WHERE id = ${id}`,
+        ),
+      )
+    ).rows[0];
+
+  it('before file_expires_at: delayed past the expiry, nothing deleted or marked', async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await packageRow('previewed', false);
+    const delay = await runPackage(id);
+    expect(delay).toBeGreaterThan(2 * 3_600_000 - 60_000);
+    expect(delay).toBeLessThanOrEqual(2 * 3_600_000 + 60_000);
+    expect(fake.deleteObject).not.toHaveBeenCalled();
+    expect(await packageRowOf(id)).toMatchObject({ status: 'previewed', deleted: false });
+  });
+
+  it('previewed past 7 days: object deleted under its key, row expired; a re-run is a no-op', async () => {
+    fake.deleteObject.mockClear();
+    const { id, key } = await packageRow('previewed', true);
+    expect(await runPackage(id)).toBeNull();
+    expect(fake.deleteObject).toHaveBeenCalledExactlyOnceWith(ta, key);
+    expect(await packageRowOf(id)).toMatchObject({ status: 'expired', deleted: true, version: 2 });
+    expect(await runPackage(id)).toBeNull();
+    expect(fake.deleteObject).toHaveBeenCalledTimes(1);
+    expect(await packageRowOf(id)).toMatchObject({ status: 'expired', version: 2 });
+  });
+
+  it('completed past 7 days: status kept, file_deleted_at set, no audit', async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await packageRow('completed', true);
+    expect(await runPackage(id)).toBeNull();
+    expect(fake.deleteObject).toHaveBeenCalledTimes(1);
+    expect(await packageRowOf(id)).toMatchObject({ status: 'completed', deleted: true });
+    expect(await audits(id)).toEqual([]);
+  });
+
+  it("tenant B's envelope with tenant A's id: nothing deleted or changed", async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await packageRow('previewed', true);
+    expect(await runPackage(id, tb)).toBeNull();
+    expect(fake.deleteObject).not.toHaveBeenCalled();
+    expect(await packageRowOf(id)).toMatchObject({ status: 'previewed', deleted: false });
+  });
+
+  it('a failed delete leaves the row unmarked, so the retry deletes again', async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await packageRow('previewed', true);
+    fake.deleteObject.mockRejectedValueOnce(new Error('STORAGE_DOWN'));
+    await expect(runPackage(id)).rejects.toThrow('STORAGE_DOWN');
+    expect(await packageRowOf(id)).toMatchObject({ status: 'previewed', deleted: false });
+    expect(await runPackage(id)).toBeNull();
+    expect(await packageRowOf(id)).toMatchObject({ status: 'expired', deleted: true });
   });
 });

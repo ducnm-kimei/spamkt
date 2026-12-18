@@ -177,10 +177,10 @@ export const JOB_CATALOGUE = {
   },
   // S7-14b: an import job holds only the import row id; the file and its rows stay private.
   'customer.import': { queue: 'maintenance', data: { 1: jobData({ importId: uuid }) } },
-  // Purges the stored file of an import or export; the request row itself is kept.
+  // Purges the stored file of an import, export or package import (S13-08c); the row is kept.
   'customer.file_purge': {
     queue: 'maintenance',
-    data: { 1: z.strictObject({ kind: z.enum(['import', 'export']), id: uuid }) },
+    data: { 1: z.strictObject({ kind: z.enum(['import', 'export', 'package_import']), id: uuid }) },
   },
   'message.send': {
     queue: 'send',

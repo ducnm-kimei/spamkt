@@ -493,10 +493,14 @@ describe('OpenAPI generation', () => {
       '/segments/preview',
       '/segments/{id}',
       '/service-packages', // S13-08b
+      '/service-packages/image-uploads',
+      '/service-packages/imports', // S13-08c
+      '/service-packages/imports/template',
+      '/service-packages/imports/{id}',
+      '/service-packages/imports/{id}/confirm',
       '/service-packages/{id}',
       '/service-packages/{id}/image',
       '/service-packages/{id}/image/remove',
-      '/service-packages/image-uploads',
       '/services', // S4-05c
       '/services/{id}',
       '/tenant', // S1-12a
