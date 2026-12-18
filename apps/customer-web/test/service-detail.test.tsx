@@ -45,13 +45,14 @@ function serviceFixture(overrides: Partial<PublicService> = {}): PublicService {
   };
 }
 
-function stubFetch(handler: () => Response | Promise<Response>) {
+function stubFetch(handler: (url: string) => Response | Promise<Response>) {
   const urls: string[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
-      urls.push(input instanceof Request ? input.url : String(input));
-      return handler();
+      const url = input instanceof Request ? input.url : String(input);
+      urls.push(url);
+      return handler(url);
     }),
   );
   return urls;
@@ -86,11 +87,16 @@ it('page: an upper-case UUID reaches ServiceDetail lower-cased', async () => {
 });
 
 it('shows the reference price, the description and the branches offering it', async () => {
-  const urls = stubFetch(() => jsonResponse(serviceFixture()));
+  const urls = stubFetch((url) =>
+    url.endsWith('/api/portal/public/home') ? jsonResponse({}) : jsonResponse(serviceFixture()),
+  );
   renderDetail();
 
   expect(await screen.findByRole('heading', { level: 1, name: 'Trị nám Melasma' })).toBeTruthy();
-  expect(urls).toEqual([`http://localhost/api/portal/public/services/${uid(5)}`]);
+  expect(urls.filter((u) => !u.endsWith('/api/portal/public/home'))).toEqual([
+    `http://localhost/api/portal/public/services/${uid(5)}`,
+  ]);
+  expect(urls).toContain('http://localhost/api/portal/public/home');
   expect(screen.getByText('Điều trị sắc tố · 60 phút')).toBeTruthy();
   expect(screen.getByText('Giá tham khảo từ 1.850.000 ₫')).toBeTruthy();
   const description = screen.getByText(/Liệu trình laser\./);
