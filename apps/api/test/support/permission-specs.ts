@@ -77,7 +77,9 @@ export interface RouteSpec {
   /** S4-05c: an @Authenticated route whose service needs ONE of these permissions (any scope):
    * an actor holding none of them is refused (403 PERMISSION_DENIED) before any lookup. */
   readonly anyOf?: readonly string[];
-  /** An authenticated route whose service requires every listed permission (any scope). */
+  /** An authenticated route whose service requires every listed permission: a holder of none of
+   * them is refused (403), and for a non-`none` target each listed permission's scope must also
+   * cover the target (otherwise 404 NOT_FOUND), in addition to the route permission's scope. */
   readonly allOf?: readonly string[];
   /** S4-08c: a permission whose `own` scope also passes the gate (the assigned performer). */
   readonly performerOwn?: string;
