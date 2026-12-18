@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import manifest from '../app/manifest';
 import { readTokenCss, tokenHex } from '../tooling/brand-tokens.mjs';
 import {
@@ -12,8 +12,11 @@ import {
   iconScanlines,
   offlineHtml,
 } from '../tooling/generate-pwa-assets.mjs';
-import { metadata, viewport } from '../app/layout';
+import { generateMetadata, generateViewport } from '../app/layout';
 import messages from '../messages/vi.json';
+
+// The default brand: no Host header, so no brand lookup is made.
+vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
 
 const publicFile = (url: string) => fileURLToPath(new URL(`../public${url}`, import.meta.url));
 
@@ -122,8 +125,8 @@ describe('tokenHex', () => {
 });
 
 describe('web app manifest', () => {
-  it('installs as a standalone app scoped to the whole tenant host', () => {
-    const m = manifest();
+  it('installs as a standalone app scoped to the whole tenant host', async () => {
+    const m = await manifest();
     expect(m).toMatchObject({
       id: '/',
       start_url: '/',
@@ -136,8 +139,8 @@ describe('web app manifest', () => {
     });
   });
 
-  it('derives theme and background colours from the design tokens as sRGB hex', () => {
-    const m = manifest();
+  it('derives theme and background colours from the design tokens as sRGB hex', async () => {
+    const m = await manifest();
     expect(m.theme_color).toMatch(/^#[0-9a-f]{6}$/);
     expect(m.background_color).toMatch(/^#[0-9a-f]{6}$/);
     expect(m.theme_color).not.toBe(m.background_color);
@@ -145,8 +148,8 @@ describe('web app manifest', () => {
     expect(readPng(publicFile('/icons/icon-512.png')).firstPixel).toBe(m.theme_color);
   });
 
-  it('declares 192 and 512 icons, one of them maskable, that exist with those dimensions', () => {
-    const icons = manifest().icons ?? [];
+  it('declares 192 and 512 icons, one of them maskable, that exist with those dimensions', async () => {
+    const icons = (await manifest()).icons ?? [];
     expect(icons.map((icon) => `${icon.sizes} ${icon.purpose}`).sort()).toEqual([
       '192x192 any',
       '512x512 any',
@@ -161,18 +164,19 @@ describe('web app manifest', () => {
 });
 
 describe('root layout metadata', () => {
-  it('sets a theme colour per colour scheme from the light and dark brand tokens', () => {
+  it('sets a theme colour per colour scheme from the light and dark brand tokens', async () => {
     const css = readTokenCss();
-    expect(viewport.themeColor).toEqual([
+    expect((await generateViewport()).themeColor).toEqual([
       { media: '(prefers-color-scheme: light)', color: tokenHex(css, 'brand', 'light') },
       { media: '(prefers-color-scheme: dark)', color: tokenHex(css, 'brand', 'dark') },
     ]);
     // The manifest has no media queries and carries the light value.
-    expect(manifest().theme_color).toBe(tokenHex(css, 'brand', 'light'));
-    expect(manifest().background_color).toBe(tokenHex(css, 'surface', 'light'));
+    expect((await manifest()).theme_color).toBe(tokenHex(css, 'brand', 'light'));
+    expect((await manifest()).background_color).toBe(tokenHex(css, 'surface', 'light'));
   });
 
-  it('marks the app as home-screen capable for iOS with a 180×180 opaque apple-touch-icon', () => {
+  it('marks the app as home-screen capable for iOS with a 180×180 opaque apple-touch-icon', async () => {
+    const metadata = await generateMetadata();
     expect(metadata.appleWebApp).toMatchObject({ capable: true, title: messages.meta.title });
     expect(metadata.other).toMatchObject({ 'apple-mobile-web-app-capable': 'yes' });
     const icons = metadata.icons as { apple: { url: string; sizes: string }[] };

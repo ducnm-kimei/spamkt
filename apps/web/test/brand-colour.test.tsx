@@ -71,6 +71,17 @@ describe('tenant brand colour', () => {
     expectNoBrand();
   });
 
+  it('puts back the colours the tags had before (the host brand rendered by the server)', () => {
+    const rendered = { light: HEX.blue, dark: HEX.violet };
+    themeColourTags().light.setAttribute('content', rendered.light);
+    themeColourTags().dark.setAttribute('content', rendered.dark);
+    const { unmount } = renderHook(() => useBrandColour(HEX.teal));
+    expect(themeColourTags().light.content).toBe(brandPalette(HEX.teal).light.brand);
+    unmount();
+    expect(themeColourTags().light.content).toBe(rendered.light);
+    expect(themeColourTags().dark.content).toBe(rendered.dark);
+  });
+
   it('follows a change of colour and returns to the defaults without one', () => {
     const { rerender, unmount } = renderHook(({ brand }) => useBrandColour(brand), {
       initialProps: { brand: HEX.teal as string | null },

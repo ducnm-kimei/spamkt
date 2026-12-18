@@ -9,10 +9,10 @@ import { brandThemeColour } from './theme';
 // on <html>, which app/globals.css maps onto the --color-brand* tokens for light and dark under
 // [data-tenant-brand]. The browser chrome colour (<meta name="theme-color">, one tag per scheme)
 // takes the same brand shade. Without a valid colour the attribute and variables are absent and the
-// pink defaults from globals.css and layout.tsx apply. Cleanup restores them when the signed-in shell
-// unmounts, so the login pages keep the default. The web app manifest keeps the default colour: it
-// is built ahead of time with the PWA icons, so the installed app's title bar stays pink until the
-// manifest becomes per-tenant.
+// pink defaults from globals.css and layout.tsx apply. Cleanup restores the colours the tags had
+// before (the server rendered them per host from the brand info, S23-02d), so the login pages keep
+// the host's colour. The web app manifest is per tenant too (app/manifest.ts), so the installed
+// app's title bar already follows the brand.
 const SCHEME_MEDIA = {
   light: '(prefers-color-scheme: light)',
   dark: '(prefers-color-scheme: dark)',
@@ -57,9 +57,12 @@ function setThemeColour(scheme: keyof typeof SCHEME_MEDIA, colour: string): void
     ?.setAttribute('content', colour);
 }
 
-function restoreDefaults(): void {
-  setThemeColour('light', brandColors.light.brand);
-  setThemeColour('dark', brandColors.dark.brand);
+function themeColourOf(scheme: keyof typeof SCHEME_MEDIA): string {
+  return (
+    document
+      .querySelector<HTMLMetaElement>(`meta[name="theme-color"][media="${SCHEME_MEDIA[scheme]}"]`)
+      ?.getAttribute('content') ?? brandColors[scheme].brand
+  );
 }
 
 // A manual Light/Dark choice writes one untagged theme-color meta (lib/theme/theme.ts). The browser
@@ -76,6 +79,7 @@ export function useBrandColour(brand: string | null | undefined): void {
   useEffect(() => {
     const root = document.documentElement;
     const palette = paletteFor(brand);
+    const before = { light: themeColourOf('light'), dark: themeColourOf('dark') };
     if (palette) {
       root.dataset.tenantBrand = '';
       for (const [name, value] of Object.entries(variablesOf(palette))) {
@@ -88,7 +92,8 @@ export function useBrandColour(brand: string | null | undefined): void {
     return () => {
       delete root.dataset.tenantBrand;
       for (const name of VARIABLES) root.style.removeProperty(name);
-      restoreDefaults();
+      setThemeColour('light', before.light);
+      setThemeColour('dark', before.dark);
       syncManualThemeColour();
     };
   }, [brand]);
