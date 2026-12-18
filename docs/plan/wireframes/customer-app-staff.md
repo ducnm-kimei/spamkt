@@ -78,21 +78,28 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 │ [Gửi link đặt lịch] [Gửi mã app khách]   │
 └──────────────────────────────────────────┘
 
- Hộp xác nhận
+ Hộp xác nhận (tiêu đề thật: "Gửi mã app khách?")
 ┌──────────────────────────────────────────┐
-│ Gửi mã app khách cho Nguyễn Thu Hà?      │
-│ SĐT: 09xx xxx 123                        │
+│ Gửi mã app khách?                        │
+│ Hệ thống gửi mã qua Zalo cho Nguyễn Thu  │
+│ Hà. Bạn không thấy mã.                   │
 │                         [Hủy] [Gửi mã]   │
 └──────────────────────────────────────────┘
 
  Kết quả (một trong ba)
-┌──────────────────────────────────────────┐
-│ XXXXXX · Hạn 5 phút                      │
+┌─ sent ───────────────────────────────────┐
 │ Đã gửi mã                                │
-│  hoặc: Chưa gửi được, thử lại [Thử lại]  │
-│  hoặc: Chưa chắc đã gửi (không thử lại)  │
+│ XXXXXX · Hạn 5 phút, hết hạn lúc 09:05   │
 │ [Xem mã] (chỉ Chủ sở hữu/Quản lý)        │
 │ 482913 [Sao chép mã] [Ẩn mã]             │
+├─ unknown ────────────────────────────────┤
+│ Chưa chắc đã gửi. Hãy hỏi khách hoặc nhờ │
+│ Quản lý xem mã. (không thử lại)          │
+│ XXXXXX · Hạn 5 phút, hết hạn lúc 09:05   │
+│ [Xem mã] (chỉ Chủ sở hữu/Quản lý)        │
+├─ not_sent ───────────────────────────────┤
+│ Chưa gửi được, thử lại                   │
+│ [Thử lại] [Hủy]                          │
 └──────────────────────────────────────────┘
 
  Khách chưa có SĐT
@@ -108,6 +115,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 2. Mã chat hạn 5 phút, Sale không thấy mã; [Xem mã] như mục 4 của §2.
 3. Gửi quá nhiều (429): "Gửi mã quá nhiều lần. Thử lại sau N giây."
 4. Dòng trong hội thoại hiện `…là ******` (server che, `PORTAL_CODE_MASK`).
+5. Nhánh `not_sent` ẩn `XXXXXX`, hạn và [Xem mã]: chủ dự án chọn phương án an toàn vì S24-03a đã vô hiệu mã vừa tạo. Chỉ `sent`/`unknown` hiện `XXXXXX` + hạn; [Xem mã] chỉ cho Chủ sở hữu/Quản lý.
 
 ## 3. Hồ sơ khách › thẻ "Liệu trình" (gói, U11)
 

@@ -25,6 +25,7 @@ import {
   inboxFixture,
 } from './ui-shots-fixtures.mjs';
 
+const FIXED_NOW = Date.parse('2026-11-03T02:00:00.000Z');
 const thread = `/api/conversations/${INBOX_FIXTURE_CONVERSATION_ID}`;
 const reads = [
   ['/api/conversations?limit=30&queue=exclude', conversationListSchema],
@@ -182,8 +183,10 @@ describe('ui-shots inbox fixture', () => {
         'POST',
       ],
     ];
-    const results = requests.map(([path, method]) => inboxFixture(path, method));
-    expect(requests.map(([path, method]) => inboxFixture(path, method))).toEqual(results);
+    const results = requests.map(([path, method]) => inboxFixture(path, method, FIXED_NOW));
+    expect(requests.map(([path, method]) => inboxFixture(path, method, FIXED_NOW))).toEqual(
+      results,
+    );
     expect(JSON.stringify(results)).not.toMatch(/0[1-9][0-9]{8}/);
     expect(JSON.stringify(results)).not.toMatch(/\+84[0-9]{9}/);
   });

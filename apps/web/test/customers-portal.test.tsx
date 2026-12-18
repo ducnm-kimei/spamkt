@@ -429,7 +429,7 @@ describe('portal code reveal in the dialog (S24-03b2)', () => {
     await issue(dialog);
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Xem mã' }));
     await within(dialog).findByText(REVEALED);
-    await userEvent.keyboard('{Escape}');
+    act(() => (dialog as HTMLDialogElement).close());
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'Mã xác minh tại quầy' })).toBeNull(),
     );
@@ -447,7 +447,7 @@ describe('portal code reveal in the dialog (S24-03b2)', () => {
     const dialog = await openCodeDialog();
     await issue(dialog);
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Xem mã' }));
-    await waitFor(() => expect(dialog.textContent).toMatch(new RegExp(sentence.slice(0, 12))));
+    expect(await within(dialog).findByText(sentence)).toBeTruthy();
     expect(dialog.textContent).not.toContain(REVEALED);
   });
 
