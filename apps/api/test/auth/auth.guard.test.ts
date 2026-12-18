@@ -678,6 +678,7 @@ describe('route access metadata', () => {
           'GET /portal/public/packages': 'public',
           'GET /portal/public/packages/:id': 'public',
           'GET /portal/public/slots': 'public',
+          'POST /portal/auth/change-password': 'public',
           'POST /portal/auth/login': 'public',
           'POST /portal/auth/logout': 'public',
           'POST /portal/auth/register': 'public',
