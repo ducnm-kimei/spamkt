@@ -25,6 +25,7 @@ import {
   type ServicePackageDto,
 } from '@/lib/booking/package-catalog';
 import { useServices } from '@/lib/booking/services';
+import { PackageImageField } from './package-image-field';
 
 const controlClass =
   'w-full min-w-0 rounded-control border border-line bg-surface-raised px-3 py-2 text-base text-ink pointer-fine:text-sm focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand aria-invalid:border-danger';
@@ -292,6 +293,16 @@ export function PackageForm({
               </span>
             </div>
           </fieldset>
+          {original ? (
+            <PackageImageField
+              pkg={original}
+              disabled={pending}
+              onChanged={setOriginal}
+              onError={setError}
+            />
+          ) : (
+            <p className="text-sm text-ink-muted">{packages('image.saveFirst')}</p>
+          )}
         </fieldset>
         {servicesError ? (
           <FormError id={`${id}-services-error`}>{packages(`errors.${servicesError}`)}</FormError>

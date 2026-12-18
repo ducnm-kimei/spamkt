@@ -45,6 +45,7 @@ const view = {
   },
   branches: [],
   services: [],
+  packages: [],
   warnings: [],
 };
 afterEach(() => {
