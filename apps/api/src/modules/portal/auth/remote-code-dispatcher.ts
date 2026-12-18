@@ -26,6 +26,7 @@ import {
   lockCodeIdentity,
   remoteResendBlocked,
 } from './customer-proof.repository.js';
+import { findKnownZaloContact } from './known-zalo-contact.js';
 
 export type DispatchOutcome =
   'sent' | 'not_sent' | 'unknown' | 'skipped' | 'lookup_failed' | 'busy' | 'error';
@@ -140,19 +141,29 @@ export class RemoteCodeDispatcher implements PortalAuthStartDispatcher, BeforeAp
         return undefined;
       }
       if (await remoteResendBlocked(tx, bidx, purpose)) return undefined;
-      return { sender, bidx, accountId };
+      // The tenant's own directory first: a customer with this phone who already holds one Zalo
+      // user on the sender account needs no `findUser` lookup (A16 budget).
+      const known = await findKnownZaloContact(tx, bidx, sender);
+      return { sender, bidx, accountId, known };
     });
     if (plan === undefined) return 'skipped';
-    const { sender, bidx, accountId } = plan;
+    const { sender, bidx, accountId, known } = plan;
 
-    // 2. Ask the sender account's Zalo who owns the phone (outside any transaction).
-    const { result } = await this.#lookup.lookup({
-      tenantId,
-      channelAccountId: sender,
-      phone: e164,
-    });
-    if (result.status !== 'found') return 'lookup_failed';
-    const { uid, globalId } = result;
+    // 2. Known in the directory: use it. Otherwise ask the sender account's Zalo who owns the phone
+    // (outside any transaction).
+    let uid: string;
+    let globalId: string | null;
+    if (known !== undefined) {
+      ({ uid, globalId } = known);
+    } else {
+      const { result } = await this.#lookup.lookup({
+        tenantId,
+        channelAccountId: sender,
+        phone: e164,
+      });
+      if (result.status !== 'found') return 'lookup_failed';
+      ({ uid, globalId } = result);
+    }
 
     // 3. Store the code and seal what the gateway needs; nothing leaves before this commits.
     const issued = await withTenant(tenantId, async (tx) => {

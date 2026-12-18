@@ -32,7 +32,7 @@ import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
 import { type Tx, withTenant } from '../../src/platform/db/index.js';
-import { setTenantStatus } from '../support/bare-tenant-fixture.js';
+import { asOwnerTenant, setTenantStatus } from '../support/bare-tenant-fixture.js';
 import { config } from '../support/session-http.js';
 import { seedAccount } from './portal-account.fixture.js';
 import { portalWorld } from './portal.fixture.js';
@@ -272,6 +272,120 @@ describe('a found phone that is sent', () => {
     const { dispatcher } = build();
     expect(await run(dispatcher, input(f.ta, freshPhone()))).toEqual(['sent']);
     expect(await counts(f.ta)).toEqual(before);
+  });
+});
+
+describe('a phone the directory already knows', () => {
+  /** A customer of tenant A with this phone, plus the given Zalo users written directly. */
+  async function seedKnown(
+    national: string,
+    zalo: {
+      identities?: { accountId: string; uid: string }[];
+      contacts?: { accountId: string; uid: string; globalId?: string; gone?: boolean }[];
+    },
+  ) {
+    const customerId = uuidv7();
+    await withTenant(f.ta, async (tx) => {
+      const bidx = await phoneBlindIndex(crypto, tx, f.ta, e164Of(national));
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${customerId}, ${f.ta}, 'manual', 'Known customer')`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, value, value_bidx)
+        VALUES (${uuidv7()}, ${f.ta}, ${customerId}, 'phone', ${e164Of(national)}, ${bidx})`);
+      for (const { accountId, uid: value } of zalo.identities ?? [])
+        await tx.execute(sql`INSERT INTO customer_identities
+          (id, tenant_id, customer_id, kind, value, channel_account_id)
+          VALUES (${uuidv7()}, ${f.ta}, ${customerId}, 'zalo_uid', ${value}, ${accountId})`);
+    });
+    // spa_app only reads channel_contacts (the gateway writes it): seed it as the schema owner.
+    for (const c of zalo.contacts ?? [])
+      await asOwnerTenant(f.ta, (client) =>
+        client.query(
+          `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id,
+             global_id, is_friend, last_synced_at, gone_at, customer_id)
+           VALUES ($1, $2, $3, 'user', $4, $5, true, now(), $6, $7)`,
+          [
+            uuidv7(),
+            f.ta,
+            c.accountId,
+            c.uid,
+            c.globalId ?? null,
+            c.gone ? new Date() : null,
+            customerId,
+          ],
+        ),
+      );
+  }
+  const sealedUid = (seen: Fakes, id: string) =>
+    withTenant(
+      f.ta,
+      async (tx) =>
+        zaloVerifyPayloadSchema.parse(
+          JSON.parse(
+            (await crypto.decrypt(tx, f.ta, zaloVerifyBinding(id), seen.delivered[0]!.sealed))
+              .reveal()
+              .toString('utf8'),
+          ),
+        ).uid,
+    );
+
+  it('uses the customer zalo_uid on the sender account and makes no lookup', async () => {
+    const national = freshPhone();
+    const known = uid();
+    await seedKnown(national, { identities: [{ accountId: f.acctOk, uid: known }] });
+    const { dispatcher, seen } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toEqual([]);
+    const [row] = await codeRows(f.ta, national);
+    expect(row).toMatchObject({ lookup_uid: known, sender_channel_account_id: f.acctOk });
+    expect(await sealedUid(seen, row!.id)).toBe(known);
+  });
+
+  it('uses a live user contact of the sender account, with its globalId', async () => {
+    const national = freshPhone();
+    const known = uid();
+    const globalId = gid();
+    await seedKnown(national, { contacts: [{ accountId: f.acctOk, uid: known, globalId }] });
+    const { dispatcher, seen } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toEqual([]);
+    expect(await codeRows(f.ta, national)).toMatchObject([
+      { lookup_uid: known, lookup_global_id: globalId },
+    ]);
+  });
+
+  it('never takes a uid of another account of the tenant: it looks up', async () => {
+    const national = freshPhone();
+    await seedKnown(national, { identities: [{ accountId: f.acctDown, uid: uid() }] });
+    const { dispatcher, seen, lookedUp } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+    expect(await codeRows(f.ta, national)).toMatchObject([{ lookup_uid: lookedUp.uid }]);
+  });
+
+  it('ignores a contact that is gone: it looks up', async () => {
+    const national = freshPhone();
+    await seedKnown(national, { contacts: [{ accountId: f.acctOk, uid: uid(), gone: true }] });
+    const { dispatcher, seen } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+  });
+
+  it('doubts two different uids on the sender account: it looks up', async () => {
+    const national = freshPhone();
+    await seedKnown(national, {
+      identities: [{ accountId: f.acctOk, uid: uid() }],
+      contacts: [{ accountId: f.acctOk, uid: uid() }],
+    });
+    const { dispatcher, seen } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+  });
+
+  it('looks up a phone without any customer', async () => {
+    const { dispatcher, seen } = build();
+    expect(await run(dispatcher, input(f.ta, freshPhone()))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
   });
 });
 
