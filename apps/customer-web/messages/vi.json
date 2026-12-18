@@ -330,5 +330,25 @@
     "remaining": "Chưa làm",
     "remainingOne": "Buổi {n} · {name}",
     "remainingRange": "Buổi {from}–{to} · {name}"
+  },
+  "consent": {
+    "title": "Xem ảnh và chỉ số da",
+    "loading": "Đang tải",
+    "back": "Quay lại",
+    "lead": "Spa lưu ảnh trước/sau, chỉ số da và ghi chú buổi làm của bạn. Bạn có thể xem chúng trong app này.",
+    "point1": "Chỉ bạn xem được trên app.",
+    "point2": "Mỗi lần xem được ghi lại.",
+    "point3": "Ảnh không lưu trên máy.",
+    "point4": "Rút đồng ý trong Tài khoản.",
+    "version": "Phiên bản văn bản: {version}",
+    "agree": "Tôi đồng ý",
+    "later": "Để sau",
+    "saving": "Đang lưu…",
+    "notReady": "Spa chưa sẵn sàng. Vui lòng quay lại sau.",
+    "needSpa": "Cần spa hỗ trợ xác nhận đồng ý lưu dữ liệu da.",
+    "alreadyGranted": "Bạn đã đồng ý xem ảnh và chỉ số da.",
+    "backToTreatments": "Về liệu trình",
+    "textChanged": "Văn bản đồng ý vừa được cập nhật. Vui lòng đọc lại rồi chọn lại.",
+    "recordError": "Chưa lưu được lựa chọn của bạn. Vui lòng thử lại."
   }
 }
