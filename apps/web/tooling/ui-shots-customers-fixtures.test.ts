@@ -6,6 +6,7 @@ import {
   customerPackageListSchema,
   customerPackageUsageListSchema,
   customerPaymentListSchema,
+  portalStaffCodeRevealSchema,
   debtSummarySchema,
   summarizeCustomerPackage,
 } from '@spamkt/shared';
@@ -83,6 +84,17 @@ describe('ui-shots customers fixture', () => {
     });
     expect(Date.parse(body.expiresAt)).toBeGreaterThan(Date.now());
     expect(JSON.stringify(code.body)).not.toMatch(PHONE);
+  });
+
+  it('reveals the fake counter code and keeps other POSTs read-only', () => {
+    const base = `/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code`;
+    const reveal = customersFixture(`${base}/00000000-0000-7000-8000-0000000000c1/reveal`, 'POST');
+    expect(reveal.status).toBe(200);
+    portalStaffCodeRevealSchema.parse(reveal.body);
+    expect(customersFixture(`${base}/other/reveal`, 'POST').status).toBe(409);
+    expect(
+      customersFixture(`/api/customers/${CUSTOMER_FIXTURE_ID}/portal/revoke`, 'POST').status,
+    ).toBe(409);
   });
 
   it('serves fake billing bodies that match the shared schemas', () => {

@@ -5390,7 +5390,7 @@
       "noPhone": "Hồ sơ chưa có SĐT hợp lệ nên chưa cấp được mã.",
       "create": "Tạo mã",
       "again": "Tạo mã mới",
-      "once": "Một lần, hạn 15 phút; đóng là ẩn.",
+      "once": "Mã quầy hạn 15 phút. Mã chỉ hiện khi người có quyền bấm Xem mã.",
       "linked": "Mã này liên kết đúng hồ sơ đang mở.",
       "remaining": "Còn lại {time}",
       "expired": "Mã đã hết hạn. Tạo mã mới nếu cần.",

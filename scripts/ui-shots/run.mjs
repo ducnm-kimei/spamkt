@@ -86,6 +86,7 @@ const fixtures = {
       '**/api/messages/**',
       '**/api/channel-accounts/status**',
       '**/api/customers/*/appointments**',
+      '**/api/customers/*/portal**',
     ],
     handler: (url, method) => inboxFixture(url.pathname + url.search, method, Date.now()),
   },

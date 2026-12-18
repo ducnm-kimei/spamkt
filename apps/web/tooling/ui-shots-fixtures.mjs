@@ -153,6 +153,18 @@ export function inboxFixture(path, method, now = Date.now()) {
           nextCursor: null,
         },
       };
+    if (pathname === `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/portal`)
+      return {
+        status: 200,
+        body: {
+          state: 'available',
+          hasAccount: false,
+          used: false,
+          lastLoginAt: null,
+          liveSessions: 0,
+          phones: [{ identityId: id('e712'), masked: '09xx xxx 123' }],
+        },
+      };
     if (pathname === '/api/conversations')
       return { status: 200, body: { items, nextCursor: null } };
     if (pathname === '/api/conversations/counts') return { status: 200, body: { unassigned: 3 } };
@@ -188,6 +200,22 @@ export function inboxFixture(path, method, now = Date.now()) {
           lastReadAt: instant,
           unreadCount: 0,
         },
+      };
+    if (pathname === `${thread}/portal-code`)
+      return {
+        status: 201,
+        body: {
+          codeId: id('e711'),
+          expiresAt: new Date(now + 5 * 60_000).toISOString(),
+          masked: 'XXXXXX',
+          delivery: 'sent',
+        },
+      };
+    // Fake screenshot code, not a real credential.
+    if (pathname === `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/portal/code/${id('e711')}/reveal`)
+      return {
+        status: 200,
+        body: { code: '246810', expiresAt: new Date(now + 5 * 60_000).toISOString() },
       };
     if (
       pathname === `${thread}/done` ||

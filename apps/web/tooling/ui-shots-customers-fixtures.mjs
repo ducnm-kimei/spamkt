@@ -285,6 +285,17 @@ export function customersFixture(path, method) {
   if (method === 'GET' && pathname === `/api/customers/${CUSTOMER_FIXTURE_ID}/portal`) {
     return { status: 200, body: portalStatus };
   }
+  if (
+    method === 'POST' &&
+    pathname ===
+      `/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code/00000000-0000-7000-8000-0000000000c1/reveal`
+  ) {
+    // Fake screenshot code, not a real credential.
+    return {
+      status: 200,
+      body: { code: '246810', expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
+    };
+  }
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   const notFound = { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
   if (pathname === '/api/customers') {
