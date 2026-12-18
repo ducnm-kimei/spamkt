@@ -2,7 +2,7 @@
 // Account row for the skin-data view consent: shows the state and lets the customer withdraw.
 // Independent of the layout (S13-07 only places it). Never calls /clinical.
 import Link from 'next/link';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { t } from '../lib/i18n';
 import { useConsents, useRecordConsent } from '../lib/portal/clinical';
 
@@ -10,6 +10,7 @@ export function ConsentRow() {
   const query = useConsents();
   const record = useRecordConsent();
   const [confirming, setConfirming] = useState(false);
+  const inFlight = useRef(false);
 
   if (query.isPending || query.isError) return null;
   const data = query.data;
@@ -17,8 +18,18 @@ export function ConsentRow() {
 
   const status = data.portalClinicalView?.status ?? null;
   const withdraw = () => {
-    if (record.isPending) return;
-    record.mutate({ kind: 'portal_clinical_view', status: 'withdrawn' });
+    if (record.isPending || inFlight.current) return;
+    inFlight.current = true;
+    // Promise-based: still settles after record.reset() unsubscribes the observer.
+    record
+      .mutateAsync({ kind: 'portal_clinical_view', status: 'withdrawn' })
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => {
+        inFlight.current = false;
+      });
   };
 
   let state: string;
