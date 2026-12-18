@@ -13,6 +13,7 @@ import { PORTAL_ME_PACKAGE_ID } from './ui-shots-portal-me-fixtures.mjs';
 import { SCHEDULE_FIXTURE_DATE } from './ui-shots-schedule-fixtures.mjs';
 import { CONSUMPTION_FIXTURE_APPOINTMENT_ID } from './ui-shots-appointment-consumption-fixtures.mjs';
 import { REPORT_FIXTURE_FROM, REPORT_FIXTURE_TO } from './ui-shots-overview-fixtures.mjs';
+import { ROLE_FIXTURE_ID, STAFF_FIXTURE_ID } from './ui-shots-staff-fixtures.mjs';
 import { PLATFORM_FIXTURE_TENANT_ID } from './ui-shots-platform-fixtures.mjs';
 import { CAMPAIGN_FIXTURE_ID, SEGMENT_FIXTURE_ID } from './ui-shots-campaign-fixtures.mjs';
 import {
@@ -28,7 +29,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalMeHome' | 'portalMeHomePhase2' | 'portalMeAccountPhase2' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError', steps?: ShotStep[], waitFor?: string}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalMeHome' | 'portalMeHomePhase2' | 'portalMeAccountPhase2' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError' | 'staffDetail', steps?: ShotStep[], waitFor?: string}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -928,6 +929,112 @@ export const routes = Object.freeze(
       note: '',
     },
     { id: 'audit', productPath: '/cai-dat/nhat-ky', demoHash: '#/audit', auth: 'tenant', note: '' },
+    {
+      id: 'thong-bao',
+      productPath: '/thong-bao',
+      demoHash: null,
+      auth: 'tenant',
+      steps: [],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'lich-lam-viec-nghi',
+      productPath: '/lich-lam-viec/nghi',
+      demoHash: null,
+      auth: 'tenant',
+      steps: [],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'cai-dat-tin-mau',
+      productPath: '/cai-dat/tin-mau',
+      demoHash: null,
+      auth: 'tenant',
+      steps: [],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'cai-dat-ung-dung',
+      productPath: '/cai-dat/ung-dung',
+      demoHash: null,
+      auth: 'tenant',
+      steps: [],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'kenh-zalo-huong-dan',
+      productPath: '/cai-dat/kenh-zalo/huong-dan',
+      demoHash: null,
+      auth: 'tenant',
+      steps: [],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'kho-nha-cung-cap',
+      productPath: '/kho/nha-cung-cap',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [],
+      note: 'không có trong demo; đọc dữ liệu tenant seed',
+    },
+    {
+      id: 'nhan-vien-chi-tiet',
+      productPath: `/nhan-vien/${STAFF_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'staffDetail',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'vai-tro-chi-tiet',
+      productPath: `/vai-tro/${ROLE_FIXTURE_ID}`,
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'staffDetail',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'quan-tri-dang-nhap',
+      productPath: '/quan-tri/dang-nhap',
+      demoHash: null,
+      auth: 'none',
+      host: 'platform',
+      steps: [],
+      note: 'không có trong demo',
+    },
+    {
+      id: 'quan-tri',
+      productPath: '/quan-tri',
+      demoHash: '#/admin',
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'dữ liệu giả; demo gộp tenant và sức khỏe phiên trong một trang',
+    },
+    {
+      id: 'quan-tri-tenant',
+      productPath: `/quan-tri/tenant/${PLATFORM_FIXTURE_TENANT_ID}`,
+      demoHash: null,
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'quan-tri-tenant-moi',
+      productPath: '/quan-tri/tenant/moi',
+      demoHash: null,
+      auth: 'none',
+      host: 'platform',
+      fixture: 'platform',
+      steps: [],
+      note: 'không có trong demo; dữ liệu giả',
+    },
     {
       id: 'quan-tri-kenh-zalo',
       productPath: '/quan-tri/kenh-zalo',
