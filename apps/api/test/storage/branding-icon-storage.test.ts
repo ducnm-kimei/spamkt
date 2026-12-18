@@ -219,3 +219,51 @@ live('icons against the real store', () => {
     await storage.deleteIconSet(other, version);
   });
 });
+
+describe('readIconBytes', () => {
+  const body = (...chunks: number[][]) => ({
+    Body: (async function* () {
+      for (const chunk of chunks) yield Uint8Array.from(chunk);
+    })(),
+  });
+
+  it('returns the bytes of the key of that tenant, version and name', async () => {
+    const h = build(() => Promise.resolve(body([1, 2], [3])));
+    await expect(h.storage.readIconBytes(A, V, 'icon-192')).resolves.toEqual(
+      Buffer.from([1, 2, 3]),
+    );
+    expect(h.sent.map(kind)).toEqual(['GetObjectCommand']);
+    expect(h.sent[0]!.input.Key).toBe(`tenants/${A}/branding/icons/${V}/icon-192.png`);
+  });
+
+  it('answers too_large past maxBytes and undefined on 404 or NoSuchKey', async () => {
+    const big = build(() => Promise.resolve(body([1, 2], [3, 4])));
+    await expect(big.storage.readIconBytes(A, V, 'icon-192', 3)).resolves.toBe('too_large');
+    const gone = build(() => Promise.reject(failing(404)));
+    await expect(gone.storage.readIconBytes(A, V, 'icon-192')).resolves.toBeUndefined();
+    const none = build(() => Promise.reject(failing(400, 'NoSuchKey')));
+    await expect(none.storage.readIconBytes(A, V, 'icon-192')).resolves.toBeUndefined();
+  });
+
+  it('rejects a bad version, name or tenant before sending anything', async () => {
+    const h = build(() => Promise.resolve(body([1])));
+    await expect(h.storage.readIconBytes(A, 'ABCDEF0123456789ABCD', 'icon-192')).rejects.toThrow(
+      BrandingKeyError,
+    );
+    await expect(h.storage.readIconBytes(A, V, 'icon-1024' as never)).rejects.toThrow(
+      BrandingKeyError,
+    );
+    await expect(h.storage.readIconBytes('not-a-uuid', V, 'icon-192')).rejects.toThrow(
+      BrandingKeyError,
+    );
+    expect(h.sent).toEqual([]);
+  });
+
+  it('turns a store failure into the fixed 503', async () => {
+    const h = build(() => Promise.reject(failing(500)));
+    await expect(h.storage.readIconBytes(A, V, 'icon-192')).rejects.toMatchObject({
+      status: 503,
+      code: 'STORAGE_UNAVAILABLE',
+    });
+  });
+});

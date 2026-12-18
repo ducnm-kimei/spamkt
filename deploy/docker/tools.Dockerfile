@@ -5,7 +5,7 @@
 FROM node:24-trixie-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends bash ca-certificates git postgresql-client util-linux \
+  && apt-get install -y --no-install-recommends bash ca-certificates fontconfig fonts-dejavu-core git postgresql-client util-linux \
   && rm -rf /var/lib/apt/lists/* \
   && git config --system --add safe.directory /repo
 

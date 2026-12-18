@@ -24,7 +24,13 @@ import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { LOGO_CONTENT_TYPES, PORTAL_IMAGE_MAX_BYTES, type PortalImageKind } from '@spamkt/shared';
+import {
+  BRAND_ICON_NAMES,
+  type BrandIconName,
+  LOGO_CONTENT_TYPES,
+  PORTAL_IMAGE_MAX_BYTES,
+  type PortalImageKind,
+} from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { API_CONFIG, type ApiConfig, type ApiStorageConfig } from '../config/config.module.js';
 import { AppException } from '../errors/problem.filter.js';
@@ -35,15 +41,9 @@ export const LOGO_MAX_BYTES = 1024 * 1024;
 export const UPLOAD_EXPIRY_SECONDS = 300;
 export const READ_EXPIRY_SECONDS = 300;
 
-/** The installed-app icon set of a tenant: `tenants/<tid>/branding/icons/<version>/<name>.png`. */
-export const BRAND_ICON_NAMES = [
-  'favicon-32',
-  'icon-192',
-  'icon-512',
-  'icon-512-maskable',
-  'apple-touch-icon-180',
-] as const;
-export type BrandIconName = (typeof BRAND_ICON_NAMES)[number];
+export { BRAND_ICON_NAMES, type BrandIconName };
+/** The largest stored icon object read back (the biggest generated icon is far below it). */
+export const ICON_MAX_BYTES = 512 * 1024;
 export const ICON_VERSION_PATTERN = /^[0-9a-f]{20}$/;
 const ICON_KEY_REST = /^icons\/([0-9a-f]{20})\/([a-z0-9-]+)\.png$/;
 const isIconName = (name: string): name is BrandIconName =>
@@ -465,8 +465,26 @@ export class BrandingStorage {
     key: string,
     maxBytes = LOGO_MAX_BYTES,
   ): Promise<Uint8Array | 'too_large' | undefined> {
-    const config = this.require();
+    this.require();
     this.assertLogoKey(tenantId, key);
+    return this.readBounded(key, maxBytes);
+  }
+
+  /** One stored icon of the tenant's set up to `maxBytes`; the key is built from `tenantId` only. */
+  async readIconBytes(
+    tenantId: string,
+    version: string,
+    name: BrandIconName,
+    maxBytes = ICON_MAX_BYTES,
+  ): Promise<Uint8Array | 'too_large' | undefined> {
+    return this.readBounded(this.iconKey(tenantId, version, name), maxBytes);
+  }
+
+  private async readBounded(
+    key: string,
+    maxBytes: number,
+  ): Promise<Uint8Array | 'too_large' | undefined> {
+    const config = this.require();
     await this.ensureDevBucket();
     try {
       const got = await this.internalClient(config).send(
