@@ -24,14 +24,13 @@ import {
   detectLogoContentType,
   LOGO_MAX_BYTES,
 } from '../../platform/storage/branding-storage.js';
+import { readEffectiveBrandColor } from './brand-color.repository.js';
+import { BrandIconService } from './brand-icon.service.js';
+import { iconVersionOf, renderIconSet, storedLogoState } from './brand-icons.js';
 import { lockTenantProfile, setTenantLogo } from './tenant.repository.js';
 import { TenantService } from './tenant.service.js';
 
 type Actor = { tenantId: string; userId: string };
-const keyOf = (settings: unknown): string | undefined => {
-  const key = (settings as { logoKey?: unknown } | null)?.logoKey;
-  return typeof key === 'string' ? key : undefined;
-};
 const invalid = () => new AppException(400, BRANDING_ERROR_CODES.LOGO_INVALID);
 const notUploaded = () => new AppException(409, BRANDING_ERROR_CODES.LOGO_NOT_UPLOADED);
 
@@ -41,6 +40,7 @@ export class BrandingService {
     @Inject(BrandingStorage) private readonly storage: BrandingStorage,
     @Inject(TenantService) private readonly tenant: TenantService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(BrandIconService) private readonly icons: BrandIconService,
   ) {}
 
   async createUpload(tenantId: string, input: LogoUploadRequest): Promise<LogoUploadResponse> {
@@ -92,33 +92,66 @@ export class BrandingService {
     ) {
       return bad(copy);
     }
-    let previous: string | undefined;
+    // 3. Render the icon set from the verified copy and the current colour, and store it BEFORE the
+    // commit: a failure here leaves settings and the previous logo and set untouched.
+    const bytes = await this.storage.readLogoBytes(actor.tenantId, copy);
+    if (bytes === undefined || bytes === 'too_large') return bad(copy);
+    const brand = await withTenant(actor.tenantId, (tx) => readEffectiveBrandColor(tx));
+    const set = await renderIconSet(bytes, brand);
+    if (set === null) return bad(copy);
+    const version = iconVersionOf(bytes, set.background, copy);
     try {
-      previous = await withTenant(actor.tenantId, async (tx) => {
-        const current = keyOf(await this.settingsOf(tx, actor.tenantId));
-        await setTenantLogo(tx, actor.tenantId, { key: copy, contentType: type });
-        await this.auditLogo(tx, actor, context);
-        return current;
-      });
+      await this.storage.putIconSet(actor.tenantId, version, set.files);
     } catch (error) {
       await this.storage.deleteLogo(actor.tenantId, copy);
       throw error;
     }
+    let committed: { previous: { logoKey?: string; iconVersion?: string }; stale: boolean };
+    try {
+      committed = await withTenant(actor.tenantId, async (tx) => {
+        const previous = storedLogoState(await this.settingsOf(tx, actor.tenantId));
+        await setTenantLogo(tx, actor.tenantId, {
+          key: copy,
+          contentType: type,
+          iconVersion: version,
+        });
+        await this.auditLogo(tx, actor, context);
+        // The colour may have changed since it was read: the set is then refreshed after the commit.
+        return { previous, stale: (await readEffectiveBrandColor(tx)) !== brand };
+      });
+    } catch (error) {
+      await this.storage.deleteLogo(actor.tenantId, copy);
+      await this.storage.deleteIconSet(actor.tenantId, version);
+      throw error;
+    }
     await this.storage.deleteLogo(actor.tenantId, upload);
-    if (previous !== undefined) await this.storage.deleteLogo(actor.tenantId, previous);
-    return this.tenant.profile(actor.tenantId);
+    await this.dropStored(actor.tenantId, committed.previous);
+    if (committed.stale) await this.icons.refresh(actor.tenantId);
+    await this.icons.sweep(actor.tenantId);
+    return this.tenant.profile(actor.tenantId, set.warnings);
   }
 
   async remove(actor: Actor, context?: AuditContext): Promise<TenantProfileResponse> {
     const previous = await withTenant(actor.tenantId, async (tx) => {
-      const current = keyOf(await this.settingsOf(tx, actor.tenantId));
-      if (current === undefined) return undefined;
+      const current = storedLogoState(await this.settingsOf(tx, actor.tenantId));
+      if (current.logoKey === undefined && current.iconVersion === undefined) return undefined;
       await setTenantLogo(tx, actor.tenantId, null);
       await this.auditLogo(tx, actor, context);
       return current;
     });
-    if (previous !== undefined) await this.storage.deleteLogo(actor.tenantId, previous);
+    if (previous !== undefined) await this.dropStored(actor.tenantId, previous);
+    await this.icons.sweep(actor.tenantId);
     return this.tenant.profile(actor.tenantId);
+  }
+
+  /** Best effort: the logo object and the icon set a replaced or removed logo had. */
+  private async dropStored(
+    tenantId: string,
+    stored: { logoKey?: string; iconVersion?: string },
+  ): Promise<void> {
+    if (stored.logoKey !== undefined) await this.storage.deleteLogo(tenantId, stored.logoKey);
+    if (stored.iconVersion !== undefined)
+      await this.storage.deleteIconSet(tenantId, stored.iconVersion);
   }
 
   private async settingsOf(tx: Tx, tenantId: string): Promise<unknown> {

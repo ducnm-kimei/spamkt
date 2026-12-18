@@ -11,6 +11,7 @@ import { effectiveOf, requireAllScope, requireAny } from '../booking/booking-acc
 import { PERMISSION_DENIED } from '../rbac/permission.guard.js';
 import type { ScopeAccess } from '../rbac/scope-sql.js';
 import { readEffectiveBrandColor } from '../tenant/brand-color.repository.js';
+import { BrandIconService } from '../tenant/brand-icon.service.js';
 import { lockTenantProfile, updateTenantProfile } from '../tenant/tenant.repository.js';
 import { requirePortalPlan } from './portal-gate.js';
 import * as repo from './portal-settings.repository.js';
@@ -40,6 +41,7 @@ export class PortalSettingsService {
   constructor(
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(BrandingStorage) private readonly storage: BrandingStorage,
+    @Inject(BrandIconService) private readonly icons: BrandIconService,
   ) {}
 
   private async defaults(tx: Tx): Promise<repo.SettingsRow> {
@@ -121,8 +123,9 @@ export class PortalSettingsService {
     });
   }
 
-  put(actor: Actor, raw: unknown, context?: AuditContext) {
-    return withTenant(actor.tenantId, async (tx) => {
+  async put(actor: Actor, raw: unknown, context?: AuditContext) {
+    let refresh = false;
+    const view = await withTenant(actor.tenantId, async (tx) => {
       const p = await effectiveOf(tx, actor.userId);
       requireAllScope(p, 'portal.settings');
       await requirePortalPlan(tx);
@@ -175,9 +178,13 @@ export class PortalSettingsService {
           after: { settingKeys: ['brand_color'] },
           ...(context === undefined ? {} : { context }),
         });
+        refresh = true;
       }
       return this.view(tx, access, color.darkened ? ['PRIMARY_COLOR_DARKENED'] : []);
     });
+    // The opaque icons sit on the brand colour: a new colour renders a new set (best effort).
+    if (refresh) await this.icons.refresh(actor.tenantId);
+    return view;
   }
 
   putBranch(
