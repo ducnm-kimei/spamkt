@@ -84,6 +84,42 @@ it('sends one POST when "Rút đồng ý" is clicked twice', async () => {
   expect(posts).toHaveLength(1);
 });
 
+it('can withdraw again after "Giữ nguyên" was clicked while a POST that then failed was pending', async () => {
+  const posts: unknown[] = [];
+  let rejectFirst: (e: Error) => void = () => {};
+  let call = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: Request) => {
+      if (input.method === 'POST') {
+        posts.push(await input.clone().json());
+        call += 1;
+        if (call === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return res(500, { code: 'X' });
+      }
+      return res(200, consents('granted'));
+    }),
+  );
+  render(
+    <QueryClientProvider client={createPortalQueryClient()}>
+      <ConsentRow />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Rút lại' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rút đồng ý' }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Giữ nguyên' }));
+  rejectFirst(new Error('network'));
+  await new Promise((r) => setTimeout(r, 20));
+  fireEvent.click(screen.getByRole('button', { name: 'Rút lại' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rút đồng ý' }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+});
+
 it('shows an alert and keeps the confirmation when the POST fails', async () => {
   setup(
     () => res(200, consents('granted')),

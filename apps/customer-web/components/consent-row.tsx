@@ -20,14 +20,16 @@ export function ConsentRow() {
   const withdraw = () => {
     if (record.isPending || inFlight.current) return;
     inFlight.current = true;
-    record.mutate(
-      { kind: 'portal_clinical_view', status: 'withdrawn' },
-      {
-        onSettled: () => {
-          inFlight.current = false;
-        },
-      },
-    );
+    // Promise-based: still settles after record.reset() unsubscribes the observer.
+    record
+      .mutateAsync({ kind: 'portal_clinical_view', status: 'withdrawn' })
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => {
+        inFlight.current = false;
+      });
   };
 
   let state: string;
