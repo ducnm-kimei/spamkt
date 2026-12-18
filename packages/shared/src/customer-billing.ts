@@ -26,6 +26,8 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   ORDER_SERVICE_UNAVAILABLE: 'ORDER_SERVICE_UNAVAILABLE',
   ORDER_CUSTOMER_MISMATCH: 'ORDER_CUSTOMER_MISMATCH',
   ORDER_NOT_EDITABLE: 'ORDER_NOT_EDITABLE',
+  ORDER_PACKAGE_UNAVAILABLE: 'ORDER_PACKAGE_UNAVAILABLE',
+  ORDER_PACKAGE_ALREADY_SOLD: 'ORDER_PACKAGE_ALREADY_SOLD',
 } as const;
 
 export const CUSTOMER_PAYMENT_ERROR_CODES = {
@@ -90,6 +92,7 @@ export const customerOrderItemSchema = z.strictObject({
   serviceId: z.uuid().nullable(),
   serviceName: z.string().nullable(),
   customerPackageId: z.uuid().nullable(),
+  packageTitle: z.string().nullable(),
   unitPriceVnd: z.int().min(0),
 });
 export const customerOrderSchema = z.strictObject({

@@ -41,6 +41,7 @@ export class CustomerOrderItemDto implements shared.CustomerOrderItem {
   @ApiProperty({ ...UUID, type: String, nullable: true }) serviceId!: string | null;
   @ApiProperty({ type: String, nullable: true }) serviceName!: string | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) customerPackageId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) packageTitle!: string | null;
   @ApiProperty({ type: 'integer', minimum: 0 }) unitPriceVnd!: number;
 }
 
@@ -235,7 +236,11 @@ export class CustomerBillingController {
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(
     422,
-    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}`,
+    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}`,
+  )
+  @ApiProblemResponse(
+    409,
+    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order.`,
   )
   async create(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerOrder> {
     scopeAccessOf(req, 'customer.order');

@@ -1817,9 +1817,8 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(create?.operationId).toBe('createCustomerOrder');
   expect(create).toHaveProperty('x-permission', 'customer.order');
   expect(Object.keys(create?.responses ?? {})).toEqual(
-    expect.arrayContaining(['201', '400', '401', '403', '404', '422']),
+    expect.arrayContaining(['201', '400', '401', '403', '404', '409', '422']),
   );
-  expect(create?.responses?.['409']).toBeUndefined();
   const text = (op: typeof list, status: string) => {
     const response = op?.responses?.[status];
     return response && 'description' in response ? response.description : '';
@@ -1827,8 +1826,9 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(create, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(create, '404')).toMatch(/NOT_FOUND/);
   expect(text(create, '422')).toMatch(
-    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH/s,
+    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH.*ORDER_PACKAGE_UNAVAILABLE/s,
   );
+  expect(text(create, '409')).toMatch(/ORDER_PACKAGE_ALREADY_SOLD/);
   expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/cancel'] ?? {})).toEqual(['post']);
   const cancel = doc.paths['/customers/{id}/orders/{oid}/cancel']?.post;
   expect(cancel?.operationId).toBe('cancelCustomerOrder');

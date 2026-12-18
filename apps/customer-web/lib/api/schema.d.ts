@@ -2617,6 +2617,7 @@ export interface components {
       id: string;
       /** @enum {string} */
       kind: 'service' | 'package';
+      packageTitle: string | null;
       /** Format: uuid */
       serviceId: string | null;
       serviceName: string | null;
