@@ -35,8 +35,8 @@ const notApplicable = () =>
 const codeUnavailable = () =>
   new AppException(409, shared.PORTAL_STAFF_ERROR_CODES.PORTAL_CODE_UNAVAILABLE);
 
-const CUSTOMER_CODE_LIMIT = 5;
-const USER_CODE_LIMIT = 30;
+export const CUSTOMER_CODE_LIMIT = 5;
+export const USER_CODE_LIMIT = 30;
 
 @Injectable()
 export class CustomerPortalStaffService {

@@ -30,6 +30,11 @@ import { PortalPushController } from './push/portal-push.controller.js';
 import { CustomerPushService } from './push/customer-push.service.js';
 import { CustomerPortalStaffController } from './staff/customer-portal-staff.controller.js';
 import { CustomerPortalStaffService } from './staff/customer-portal-staff.service.js';
+import { ConversationPortalCodeController } from './staff/conversation-portal-code.controller.js';
+import {
+  ConversationPortalCodeService,
+  PortalCodeDeliverer,
+} from './staff/conversation-portal-code.service.js';
 import { PORTAL_AUTH_START_DISPATCHER } from './auth/auth-start-dispatcher.js';
 import { RemoteCodeDispatcher } from './auth/remote-code-dispatcher.js';
 import type { AppLogger } from '@spamkt/logger';
@@ -51,6 +56,7 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PortalPublicController,
     CustomerAuthController,
     CustomerPortalStaffController,
+    ConversationPortalCodeController,
     PortalBookingController,
     PortalClinicalController,
     PortalPackagesController,
@@ -66,6 +72,12 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     PasswordService,
     CustomerAuthService,
     CustomerPortalStaffService,
+    ConversationPortalCodeService,
+    {
+      provide: PortalCodeDeliverer,
+      inject: [PORTAL_PUBLIC_REDIS],
+      useFactory: (redis: Redis) => new PortalCodeDeliverer(redis),
+    },
     PortalBookingService,
     PortalClinicalService,
     PortalPackagesService,
