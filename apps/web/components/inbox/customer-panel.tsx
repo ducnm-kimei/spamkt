@@ -13,6 +13,7 @@ import { can, useMe } from '@/lib/auth/use-me';
 import { useCustomerNotes, useCustomerSummary } from '@/lib/inbox/customer';
 import { conversationAvatarOf } from '@/lib/inbox/model';
 import { BookingLinkButton } from './booking-link-button';
+import { PortalCodeSendButton } from './portal-code-send-button';
 import { AssigneeSection } from './assignee-section';
 import { CustomerTagsEditor } from './customer-tags-editor';
 
@@ -120,6 +121,14 @@ export function CustomerPanel({
       </div>
       <div className="flex w-full flex-col gap-3 px-4 pb-4 text-left">
         <BookingLinkButton conversationId={conversationId} canSend={conversation.canSend} />
+        {conversation.threadType === 'user' ? (
+          <PortalCodeSendButton
+            conversationId={conversationId}
+            customerId={customer.id}
+            customerName={name}
+            canSend={conversation.canSend}
+          />
+        ) : null}
         <CreateAppointmentButton
           customer={{ id: customer.id, name: customer.displayName }}
           branchId={conversation.branchId}
