@@ -47,6 +47,21 @@ export function BrandScope({ children }: Readonly<{ children: ReactNode }>) {
     meta.content = palette.themeColor;
   }, [palette]);
 
+  const displayName = home.data?.spa.displayName;
+  useEffect(() => {
+    if (typeof displayName !== 'string' || displayName === '') return;
+    document.title = displayName;
+    let meta = document.head.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-title"]',
+    );
+    if (meta === null) {
+      meta = document.createElement('meta');
+      meta.name = 'apple-mobile-web-app-title';
+      document.head.append(meta);
+    }
+    meta.content = displayName;
+  }, [displayName]);
+
   return (
     <div
       className="khach-brand"

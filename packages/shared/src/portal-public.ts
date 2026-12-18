@@ -39,23 +39,18 @@ export const portalPublicManifestSchema = z.strictObject({
   display: z.literal('standalone'),
   background_color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   theme_color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  // The spa's icons from the same-origin brand route (tenant from Host).
   icons: z.array(
-    z.union([
-      // The spa's logo (signed storage URL).
-      z.strictObject({
-        src: z.url(),
-        sizes: z.literal('512x512'),
-        type: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-        purpose: z.literal('any'),
-      }),
-      // Same-origin default icons when the spa has no logo.
-      z.strictObject({
-        src: z.enum(['/khach/icons/icon-192.png', '/khach/icons/icon-512.png']),
-        sizes: z.enum(['192x192', '512x512']),
-        type: z.literal('image/png'),
-        purpose: z.enum(['any', 'maskable']),
-      }),
-    ]),
+    z.strictObject({
+      src: z.enum([
+        '/api/brand/icon/icon-192',
+        '/api/brand/icon/icon-512',
+        '/api/brand/icon/icon-512-maskable',
+      ]),
+      sizes: z.enum(['192x192', '512x512']),
+      type: z.literal('image/png'),
+      purpose: z.enum(['any', 'maskable']),
+    }),
   ),
 });
 export type PortalPublicPackage = z.infer<typeof portalPublicPackageSchema>;

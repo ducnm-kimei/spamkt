@@ -51,8 +51,16 @@ afterEach(() => {
   vi.useRealTimers();
   visibilityState = 'visible';
   vi.unstubAllGlobals();
-  for (const meta of document.head.querySelectorAll('meta[name="theme-color"]')) meta.remove();
+  for (const meta of document.head.querySelectorAll(
+    'meta[name="theme-color"], meta[name="apple-mobile-web-app-title"]',
+  ))
+    meta.remove();
+  document.title = '';
 });
+
+const appTitleMeta = () =>
+  document.head.querySelector('meta[name="apple-mobile-web-app-title"]')?.getAttribute('content') ??
+  null;
 
 it('applies the published brand to light and dark tokens and the theme colour', async () => {
   const palette = brandPalette(PORTAL_DEFAULT_BRAND);
@@ -78,6 +86,24 @@ it('updates an existing theme-color tag instead of adding another', async () => 
   renderScope(() => jsonResponse(homeWithColor(PORTAL_DEFAULT_BRAND)));
   await waitFor(() => expect(themeColor()).toBe(brandPalette(PORTAL_DEFAULT_BRAND).themeColor));
   expect(document.head.querySelectorAll('meta[name="theme-color"]')).toHaveLength(1);
+});
+
+it('sets the document title and the iOS app title to the spa name', async () => {
+  renderScope(() => jsonResponse(homeWithColor(PORTAL_DEFAULT_BRAND)));
+  await waitFor(() => expect(document.title).toBe('Lavender Spa'));
+  expect(appTitleMeta()).toBe('Lavender Spa');
+  expect(document.head.querySelectorAll('meta[name="apple-mobile-web-app-title"]')).toHaveLength(1);
+});
+
+it('leaves the title alone when the home is unavailable', async () => {
+  document.title = 'Static';
+  const { fetchMock } = renderScope(() =>
+    jsonResponse({ status: 404, code: 'PORTAL_UNAVAILABLE' }, 404),
+  );
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(document.title).toBe('Static');
+  expect(appTitleMeta()).toBeNull();
 });
 
 it('keeps the default tokens while the portal is unavailable', async () => {

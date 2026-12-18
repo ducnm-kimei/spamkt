@@ -126,8 +126,14 @@ const build = (data) => {
       background_color: '#ffffff',
       theme_color: spa.primaryColor,
       icons: [
-        { src: '/khach/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/api/brand/icon/icon-192', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/api/brand/icon/icon-512', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        {
+          src: '/api/brand/icon/icon-512-maskable',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
       ],
     },
   };

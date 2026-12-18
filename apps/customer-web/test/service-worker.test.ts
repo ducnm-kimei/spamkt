@@ -231,8 +231,7 @@ it('shows a valid push with a per-appointment tag, renotify and click data', asy
       body: 'Đã xác nhận',
       tag: `appointment:${apptId}`,
       renotify: true,
-      icon: '/khach/icons/icon-192.png',
-      badge: '/khach/icons/icon-192.png',
+      icon: '/api/brand/icon/icon-192',
       lang: 'vi',
       data: { kind: 'appointment_confirmed', id: apptId },
     },
@@ -252,12 +251,20 @@ it.each([
   expect(title).toBe('Spa');
   expect(options).toEqual({
     body: 'Bạn có thông báo mới',
-    icon: '/khach/icons/icon-192.png',
-    badge: '/khach/icons/icon-192.png',
+    icon: '/api/brand/icon/icon-192',
     lang: 'vi',
   });
+  expect(options).not.toHaveProperty('badge');
   expect(options).not.toHaveProperty('data');
   expect(options).not.toHaveProperty('tag');
+});
+it('ignores an icon or badge sent in the payload', async () => {
+  await push(
+    jsonOf({ ...valid, icon: 'https://evil.example/x.png', badge: 'https://evil.example/b.png' }),
+  );
+  const [, options] = shown();
+  expect(options).toHaveProperty('icon', '/api/brand/icon/icon-192');
+  expect(options).not.toHaveProperty('badge');
 });
 it('cleans control characters and cuts long text by code point', async () => {
   await push(
