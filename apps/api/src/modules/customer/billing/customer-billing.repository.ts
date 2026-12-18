@@ -134,12 +134,14 @@ export async function insertOrder(
   if (packageIds.length > 0) {
     if (new Set(packageIds).size !== packageIds.length)
       return { ok: false, code: 'PACKAGE_ALREADY_SOLD' };
-    const owned = await list<{ id: string; status: string }>(
+    const owned = await list<{ id: string; status: string; branchId: string | null }>(
       tx,
-      sql`SELECT id, status FROM customer_packages WHERE id = ANY (${sql.param(packageIds)}::uuid[])
+      sql`SELECT id, status, branch_id AS "branchId" FROM customer_packages WHERE id = ANY (${sql.param(packageIds)}::uuid[])
         AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) ORDER BY id FOR UPDATE`,
     );
     if (owned.length !== packageIds.length) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+    for (const packageBranchId of new Set(owned.map((row) => row.branchId)))
+      await requireWritable(tx, access, kept, packageBranchId);
     if (owned.some((row) => row.status === 'cancelled'))
       return { ok: false, code: 'PACKAGE_UNAVAILABLE' };
     const sold = await list<{ id: string }>(

@@ -82,12 +82,14 @@ async function seedPackage(
   tenantId: string,
   customerId: string,
   userId: string,
-  opts: { title?: string; status?: string } = {},
+  opts: { title?: string; status?: string; branchId?: string } = {},
 ) {
   const id = uuidv7();
   await withTenant(tenantId, async (tx) => {
-    await tx.execute(sql`INSERT INTO customer_packages (id, tenant_id, customer_id, title, created_by)
-      VALUES (${id}, ${tenantId}, ${customerId}, ${opts.title ?? 'Package'}, ${userId})`);
+    await tx.execute(sql`INSERT INTO customer_packages
+        (id, tenant_id, customer_id, branch_id, title, created_by)
+      VALUES (${id}, ${tenantId}, ${customerId}, ${opts.branchId ?? null},
+        ${opts.title ?? 'Package'}, ${userId})`);
     if (opts.status === 'cancelled')
       await tx.execute(sql`UPDATE customer_packages SET status = 'cancelled', cancel_reason = 'x'
         WHERE id = ${id}`);
@@ -241,5 +243,33 @@ describe('insertOrder package lines (S20-03a)', () => {
     expect(error).toBeInstanceOf(AppException);
     expect((error as AppException).getStatus()).toBe(404);
     expect(await counts(w)).toEqual({ orders: 0, items: 0 });
+  });
+
+  it('answers 404 for a package of a branch outside the seller write scope', async () => {
+    const w = await world();
+    const otherBranch = uuidv7();
+    await withTenant(w.tenantId, (tx) =>
+      tx.execute(
+        sql`INSERT INTO branches (id, tenant_id, name) VALUES (${otherBranch}, ${w.tenantId}, 'Beta')`,
+      ),
+    );
+    const branchOnly = verifiedScope({
+      all: false,
+      branchIds: [w.branchId],
+      assigned: false,
+      own: false,
+    });
+    const access = accessOf(w, all, branchOnly);
+    const foreign = await seedPackage(w.tenantId, w.customer, w.userId, { branchId: otherBranch });
+    const error = await sell(w, w.customer, [pkgItem(foreign)], access).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AppException);
+    expect((error as AppException).getStatus()).toBe(404);
+    expect(await counts(w)).toEqual({ orders: 0, items: 0 });
+    const nullBranch = await seedPackage(w.tenantId, w.customer, w.userId);
+    const sameBranch = await seedPackage(w.tenantId, w.customer, w.userId, {
+      branchId: w.branchId,
+    });
+    expect(await sell(w, w.customer, [pkgItem(nullBranch)], access)).toMatchObject({ ok: true });
+    expect(await sell(w, w.customer, [pkgItem(sameBranch)], access)).toMatchObject({ ok: true });
   });
 });
