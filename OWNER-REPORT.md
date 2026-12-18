@@ -214,3 +214,11 @@
 - **Chấp nhận đóng:** chủ dự án chốt 18/12/2026.
 - **PR sửa cổng:** #2283, #2284 (đã merge); #2299 (chưa merge: cổng xếp R3, cần review `high` + security review). Chưa merge thì `e2e-zalo` trên `dev` còn đỏ ở kịch bản đặt lịch S12.
 - **Chưa kiểm:** code S13 đã vào `dev` sau `8d2a09c`.
+
+## S24-02a (lane S24-02, 18/12/2026) — cần chủ dự án mở vòng sửa thứ 3 (hoặc sửa 1 dòng test)
+
+- **Tình trạng:** brainstorm + plan xong (Claude Sonnet, 2 lượt); code S24-02a viết xong trên nhánh `cook2/S24-02a-code-help` (chưa commit, chưa mở PR; 3 file: `apps/customer-web/components/auth-code-steps.tsx`, `messages/vi.json`, `test/auth-code-steps.test.tsx`). `verify.sh` nhẹ xanh (gen/fmt/lint), `make web-check` xanh. OpenCode Go DeepSeek Flash bị `WFC_LEADER_RESERVE` (0 token) cả 3 lượt nên wrapper dùng fallback Claude Sonnet (đúng policy).
+- **Đã dùng 2/2 vòng sửa:** `make customer-web-test` lần đầu đỏ 6 ca (1 ca cũ thiếu `PortalQueryProvider`, 4 ca chờ fetch branches chưa flush, 1 ca bàn phím). Vòng 1 sửa provider + Escape polyfill (còn 5 đỏ); vòng 2 sửa `settle` flush (còn 1 đỏ). Hiện **22/23 ca xanh** trong `test/auth-code-steps.test.tsx`; toàn bộ test customer-web trước đó 627 xanh.
+- **Ca còn đỏ:** "opens and closes by keyboard and returns focus to the button" — timeout 5 s (treo vô hạn), nguyên nhân đã xác định: `userEvent.setup({ advanceTimers: vi.advanceTimersByTime })` với fake timers của Vitest; `wait()` của user-event chờ `setTimeout(resolve, 0)` mà `vi.advanceTimersByTime(0)` không bắn timer nên Promise không resolve. **Sửa 1 dòng:** thêm `delay: null` vào `userEvent.setup(...)` trong ca đó (hoặc `vi.useRealTimers()` sau `settle(60000)` rồi `userEvent.setup()`); không cần đổi code sản phẩm.
+- **Cần chủ dự án quyết:** cho phép vòng sửa thứ 3 theo đúng quan sát trên, hoặc chủ dự án tự thêm `delay: null` vào dòng test rồi báo tiếp tục. Sau đó: chạy `make customer-web-test`, đọc diff, `ship.sh`, review R2 (generic `dispatch.sh review`, vì diff chỉ `apps/customer-web`), `finish.sh --auto R2`, rồi `task-gate.sh S24-02`.
+- **Ghi chú quy trình:** coordinator đã chạy `make customer-web-test` trước PR nên dùng hết 2 vòng sửa; không có tiến trình nền nào còn chạy; worktree giữ nguyên thay đổi chưa commit.
