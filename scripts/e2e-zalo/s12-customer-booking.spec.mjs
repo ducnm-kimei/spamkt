@@ -301,7 +301,8 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('pick-branch', () => pageA.getByRole('radio', { name: h.branch1.name, exact: false }).check());
       await detail('pick-service', () => pageA.getByRole('radio', { name: h.serviceName, exact: false }).check());
       await detail('pick-day', () => pageA.getByRole('button', { name: new RegExp(`^(CN|T[2-7]) ${d}/${m}$`) }).click());
-      await detail('pick-slot', () => pageA.getByRole('radio', { name: time, exact: true }).check());
+      // Picking a time opens step 3 at once and removes the slot list, so click rather than check().
+      await detail('pick-slot', () => pageA.getByRole('radiogroup').getByText(time, { exact: true }).click());
       await detail('confirm-heading', () => expect(pageA.getByRole('heading', { name: 'Xác nhận', exact: false })).toBeVisible(wait));
       await detail('note', () => pageA.getByLabel('Ghi chú cho spa', { exact: false }).fill('Ghi chú E2E S12'));
       await detail('double-submit', () => pageA.getByRole('button', { name: 'Đặt lịch', exact: true }).dblclick());
@@ -560,8 +561,10 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       const anon = await detail('anonymous-context', () => personPage(browser, contexts));
       const day = vietnamDay(5);
       const slots = ahead(await detail('open-slots', () => openSlots(anon, bookingUrl, h.serviceName, day)));
-      await detail('two-slots', () => expect(slots.length).toBeGreaterThan(1));
-      const [x, y] = slots;
+      // Y must not overlap the hold on X: the fixture service takes 30 minutes on a 15 minute grid.
+      const x = slots[0];
+      const y = slots.find((slot) => Date.parse(slot.startsAt) - Date.parse(x?.startsAt) >= 30 * 60_000);
+      await detail('two-slots', () => expect(Boolean(y)).toBe(true));
       const pendingRows = manager.getByRole('tabpanel').getByRole('link').filter({ hasText: h.serviceName });
       const pendingBefore = await detail('pending-before', async () => {
         await manager.goto(at('/lich-hen'));
