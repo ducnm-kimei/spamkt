@@ -888,6 +888,60 @@ textarea.khach-field {
   border-radius: 12px;
 }
 
+.khach-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.khach-photo-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  background: var(--color-brand-soft);
+  color: var(--color-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.khach-photo-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.khach-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 16px;
+  background: var(--color-bg);
+  color: var(--color-ink);
+}
+
+.khach-viewer img {
+  max-width: 100%;
+  max-height: 80vh;
+  object-fit: contain;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
 .khach-package-cover {
   display: block;
   width: 100%;

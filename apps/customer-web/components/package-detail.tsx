@@ -11,6 +11,7 @@ import { t } from '../lib/i18n';
 import { ME_KEY, isUnauthenticated } from '../lib/portal/booking';
 import { dayOfInstant, formatDate, packageStatusView } from '../lib/portal/package-view';
 import { usePackage, usePackageSessions } from '../lib/portal/packages';
+import { ClinicalSection } from './clinical-section';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
 import { GuestTab } from './guest-tab';
 
@@ -183,6 +184,7 @@ function Content({ pkg }: Readonly<{ pkg: Detail }>) {
       <Timeline id={pkg.id} />
       {open && <Upcoming pkg={pkg} />}
       {open && <Remaining pkg={pkg} />}
+      <ClinicalSection packageId={pkg.id} />
     </>
   );
 }

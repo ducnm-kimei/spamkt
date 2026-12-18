@@ -84,6 +84,14 @@ beforeEach(() => {
           customer: null,
         });
       }
+      if (path === '/portal/me/consents') {
+        return json({
+          portalClinicalView: null,
+          clinicalDataGranted: true,
+          clinicalViewAllowed: false,
+          currentTextVersion: 'system-v1',
+        });
+      }
       if (path === `/portal/me/packages/${ID}`) return world.detail();
       if (path === `/portal/me/packages/${ID}/sessions`) {
         world.cursors.push(url.searchParams.get('cursor'));
