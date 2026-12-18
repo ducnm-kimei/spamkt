@@ -4,6 +4,8 @@ import {
   billingWriteAccessOf,
   cancelOrder,
   insertOrder,
+  recordPayment,
+  reversePayment,
 } from '../../src/modules/customer/billing/customer-billing.repository.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
 import { withTenant } from '../../src/platform/db/index.js';
@@ -84,17 +86,26 @@ export const setPortalEnabled = (tenantId: string, enabled: boolean) =>
     c.query('UPDATE portal_settings SET enabled = $2 WHERE tenant_id = $1', [tenantId, enabled]),
   );
 
-const access = (w: BillingWorld) =>
+const access = (
+  w: BillingWorld,
+  permission: 'customer.order' | 'customer.payment' = 'customer.order',
+) =>
   billingWriteAccessOf(
     {
       isOwner: false,
       permissions: {
         'customer.view': verifiedScope({ all: true, branchIds: [], assigned: false, own: false }),
         'customer.order': verifiedScope({ all: true, branchIds: [], assigned: false, own: false }),
+        'customer.payment': verifiedScope({
+          all: true,
+          branchIds: [],
+          assigned: false,
+          own: false,
+        }),
       },
     },
     w.userA,
-    'customer.order',
+    permission,
   );
 
 /** Orders of tenant A in one transaction (several orders share created_at). Returns order ids. */
@@ -129,4 +140,41 @@ export async function seedOrders(
     }
   });
   return out;
+}
+
+/** One payment of tenant A in its own transaction (so created_at differs). Returns the payment id. */
+export async function seedPayment(
+  w: BillingWorld,
+  customerId: string,
+  amountVnd: number,
+  orderId: string | null = null,
+): Promise<string> {
+  return withTenant(w.ta, async (tx) => {
+    const r = await recordPayment(tx, access(w, 'customer.payment'), {
+      customerId,
+      orderId,
+      branchId: w.branchA,
+      amountVnd,
+      method: 'cash',
+    });
+    if (!r.ok) throw new Error(`seed payment failed: ${r.code}`);
+    return r.paymentId;
+  });
+}
+
+/** Reverses a payment of tenant A in its own transaction. Returns the reversal id. */
+export async function seedReversal(
+  w: BillingWorld,
+  customerId: string,
+  paymentId: string,
+): Promise<string> {
+  return withTenant(w.ta, async (tx) => {
+    const r = await reversePayment(tx, access(w, 'customer.payment'), {
+      customerId,
+      paymentId,
+      reason: 'Secret reversal reason',
+    });
+    if (!r.ok) throw new Error(`seed reversal failed: ${r.code}`);
+    return r.reversalId;
+  });
 }

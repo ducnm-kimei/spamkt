@@ -2,7 +2,11 @@
 // paging, phase 2 plan gate and leak scan. Synthetic data; no external service.
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { PORTAL_SESSION_COOKIE, portalOrderListSchema } from '@spamkt/shared';
+import {
+  PORTAL_SESSION_COOKIE,
+  portalOrderListSchema,
+  portalPaymentListSchema,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,6 +21,8 @@ import {
   billingWorld,
   type BillingWorld,
   seedOrders,
+  seedPayment,
+  seedReversal,
   setPlan,
   setPortalEnabled,
 } from './portal-billing.fixture.js';
@@ -200,5 +206,101 @@ describe('GET /portal/me/orders', () => {
     await withTenant(w.ta, (tx) => revokeSession(tx, aliceSession, 'logout'));
     const r = await get('a', '/portal/me/orders', aliceToken);
     expect([r.status, body(r).code]).toEqual([401, 'PORTAL_SESSION_INVALID']);
+  });
+});
+
+describe('GET /portal/me/payments', () => {
+  const crypto = () => app.get(CryptoService, { strict: false });
+  const account = async (phone: string) => {
+    const acc = await seedAccount(crypto(), w.ta, { phone, password: PASSWORD });
+    const { token } = await seedSession(w.ta, acc.accountId);
+    return { ...acc, token };
+  };
+  const payments = async (cookie: string, query = '') => {
+    const r = await get('a', `/portal/me/payments${query}`, cookie);
+    expect(r.status).toBe(200);
+    return portalPaymentListSchema.parse(body(r));
+  };
+
+  it('lists own payments and reversals newest first without staff data or reasons', async () => {
+    const p = await account('0901234511');
+    const q = await account('0901234512');
+    const [orderId] = await seedOrders(w, p.customerId, [[100000]]);
+    const first = await seedPayment(w, p.customerId, 100000, orderId!);
+    const second = await seedPayment(w, p.customerId, 50000);
+    const reversal = await seedReversal(w, p.customerId, first);
+    await seedPayment(w, q.customerId, 70000);
+    const bobPay = await seedPayment(w, q.customerId, 80000);
+    const res = await get('a', '/portal/me/payments', p.token);
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toContain('no-store');
+    const list = portalPaymentListSchema.parse(body(res));
+    expect(list.items.map((i) => i.id)).toEqual([reversal, second, first]);
+    expect(list.items.map((i) => [i.kind, i.amountVnd, i.reversed])).toEqual([
+      ['reversal', 100000, false],
+      ['payment', 50000, false],
+      ['payment', 100000, true],
+    ]);
+    expect(list.items[2]!.orderId).toBe(orderId);
+    expect(list.items[1]!.orderId).toBeNull();
+    for (const secret of ['Secret reversal reason', 'Secret Staff', w.userA, p.customerId])
+      expect(res.text).not.toContain(secret);
+    // Pages split between reversal and original keep `reversed` on the original.
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 3; page++) {
+      const one = await payments(p.token, `?limit=1${cursor ? `&cursor=${cursor}` : ''}`);
+      expect(one.items).toHaveLength(1);
+      if (one.items[0]!.id === first) expect(one.items[0]!.reversed).toBe(true);
+      seen.push(one.items[0]!.id);
+      cursor = one.nextCursor;
+    }
+    expect(cursor).toBeNull();
+    expect(seen).toEqual([reversal, second, first]);
+    // Another customer's cursor never exposes their rows.
+    const bobPage = await payments(q.token, '?limit=1');
+    expect(bobPage.items.map((i) => i.id)).toEqual([bobPay]);
+    expect(bobPage.nextCursor).not.toBeNull();
+    const viaOther = await payments(p.token, `?cursor=${bobPage.nextCursor}`);
+    for (const i of viaOther.items) expect([reversal, second, first]).toContain(i.id);
+  });
+
+  it('keeps tenants apart and answers an empty list', async () => {
+    expect((await get('b', '/portal/me/payments', bobToken)).status).toBe(401);
+    const r = await get('b', '/portal/me/payments', carolToken);
+    expect(r.status).toBe(200);
+    expect(body(r)).toEqual({ items: [], nextCursor: null });
+  });
+
+  it('shows payments recorded on a profile merged into the customer', async () => {
+    const x = await newCustomer(w.ta);
+    const dave = await account('0901234513');
+    const id = await seedPayment(w, x, 120000);
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE customers SET merged_into_id = ${dave.customerId}::uuid,
+        merged_at = now(), version = version + 1 WHERE id = ${x}::uuid`),
+    );
+    const list = await payments(dave.token);
+    expect(list.items.map((i) => i.id)).toEqual([id]);
+  });
+
+  it.each(['?cursor=abc', '?limit=0', '?limit=51', `?customerId=${uuid()}`])(
+    'rejects the query %s with 400',
+    async (query) => {
+      expect((await get('a', `/portal/me/payments${query}`, bobToken)).status).toBe(400);
+    },
+  );
+
+  it('is 404 without phase 2, PORTAL_UNAVAILABLE when the portal is off, 401 without cookie', async () => {
+    const t = await account('0901234514');
+    await setPlan(w.ta, w.plans.appOnly);
+    let r = await get('a', '/portal/me/payments', t.token);
+    expect([r.status, body(r).code]).toEqual([404, 'NOT_FOUND']);
+    await setPlan(w.ta, w.plans.both);
+    await setPortalEnabled(w.ta, false);
+    r = await get('a', '/portal/me/payments', t.token);
+    expect([r.status, body(r).code]).toEqual([404, 'PORTAL_UNAVAILABLE']);
+    await setPortalEnabled(w.ta, true);
+    expect((await get('a', '/portal/me/payments')).status).toBe(401);
   });
 });

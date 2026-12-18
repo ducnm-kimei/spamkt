@@ -1,7 +1,7 @@
 // S20-04a: order history of the signed-in portal customer. Call only with the customerId of an
 // authenticated portal session, never one taken from the client. Runs in the caller's withTenant;
 // every table is tenant-pinned. Selects no staff id or name and no cancel reason.
-import { type PortalOrder, vndFromText } from '@spamkt/shared';
+import { type PortalOrder, type PortalPayment, vndFromText } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
@@ -90,4 +90,48 @@ export async function ownTotalSpentVnd(tx: Tx, customerId: string): Promise<numb
        AND o.status = 'active'
        AND o.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})`);
   return vndFromText(rows[0]!.total);
+}
+
+/** Payments and reversals of the customer (merged profiles included); no staff, reason or link. */
+export async function listOwnPayments(
+  tx: Tx,
+  customerId: string,
+  query: BillingListQuery,
+): Promise<{ items: PortalPayment[]; nextCursor: string | null }> {
+  const after = query.after
+    ? sql`AND (p.created_at, p.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  const { rows } = await tx.execute<{
+    id: string;
+    orderId: string | null;
+    branchName: string;
+    amountVnd: string;
+    method: PortalPayment['method'];
+    kind: PortalPayment['kind'];
+    createdAt: string;
+    reversed: boolean;
+  }>(sql`
+    SELECT p.id::text AS "id", p.order_id::text AS "orderId", b.name AS "branchName",
+           p.amount_vnd::text AS "amountVnd", p.method AS "method", p.kind AS "kind",
+           to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+           EXISTS (SELECT 1 FROM customer_payments r
+             WHERE r.tenant_id = current_setting('app.tenant_id')::uuid
+               AND r.reverses_payment_id = p.id) AS "reversed"
+      FROM customer_payments p
+      JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = p.branch_id
+     WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+       AND p.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})
+       ${after}
+     ORDER BY p.created_at DESC, p.id DESC
+     LIMIT ${query.limit + 1}`);
+  const items: PortalPayment[] = rows.slice(0, query.limit).map((row) => ({
+    ...row,
+    amountVnd: vndFromText(row.amountVnd),
+  }));
+  const last = items[items.length - 1];
+  return {
+    items,
+    nextCursor:
+      rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
 }

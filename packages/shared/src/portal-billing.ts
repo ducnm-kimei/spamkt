@@ -4,6 +4,8 @@ import { z } from 'zod';
 import {
   CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_ORDER_STATUSES,
+  CUSTOMER_PAYMENT_KINDS,
+  CUSTOMER_PAYMENT_METHODS,
   ORDER_PAGE_MAX,
 } from './customer-billing.ts';
 
@@ -31,3 +33,24 @@ export const portalOrderListSchema = z.strictObject({
 
 export type PortalOrder = z.infer<typeof portalOrderSchema>;
 export type PortalOrderList = z.infer<typeof portalOrderListSchema>;
+
+// S20-04b: payment history. No reason, staff id or name, branch id or reversal link: a reversal is
+// told apart by `kind`, and `amountVnd` is always positive.
+export const portalPaymentSchema = z.strictObject({
+  id: z.uuid(),
+  orderId: z.uuid().nullable(),
+  branchName: z.string(),
+  amountVnd: z.int().min(1),
+  method: z.enum(CUSTOMER_PAYMENT_METHODS),
+  kind: z.enum(CUSTOMER_PAYMENT_KINDS),
+  createdAt: z.iso.datetime(),
+  reversed: z.boolean(),
+});
+
+export const portalPaymentListSchema = z.strictObject({
+  items: z.array(portalPaymentSchema).max(ORDER_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
+
+export type PortalPayment = z.infer<typeof portalPaymentSchema>;
+export type PortalPaymentList = z.infer<typeof portalPaymentListSchema>;
