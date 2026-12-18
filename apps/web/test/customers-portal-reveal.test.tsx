@@ -28,7 +28,11 @@ function setup({
   reveal?: () => Response | Promise<Response>;
   active?: boolean;
 } = {}) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // gcTime: Infinity stops TanStack Query scheduling its GC timer on unmount, which would
+  // otherwise pollute vi.getTimerCount() in the unmount test.
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   const calls = mockApi((call) => {
     if (call.path === '/me') {
       return json({
