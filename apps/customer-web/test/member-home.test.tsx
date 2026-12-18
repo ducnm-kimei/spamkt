@@ -136,7 +136,7 @@ it.each([
 it('shows only the skeleton while me is pending', () => {
   stub({ me: () => new Promise<Response>(() => undefined) });
   renderGate();
-  expect(screen.getByRole('status').getAttribute('aria-label')).toBe('Đang tải trang chủ');
+  expect(screen.getByRole('status').getAttribute('aria-label')).toBe('Đang tải nội dung spa');
   expect(screen.queryByText(/Xin chào/)).toBeNull();
 });
 
