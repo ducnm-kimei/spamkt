@@ -312,7 +312,10 @@ const VERIFY_KEYSPACE_FILES = [
 ];
 const VERIFY_CLIENT_IMPORT =
   /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"`][^'"`]*\/code-delivery\.client(?:\.[cm]?[jt]s)?['"`]/;
-const VERIFY_CLIENT_IMPORTERS = ['apps/api/src/modules/portal/auth/remote-code-dispatcher.ts'];
+const VERIFY_CLIENT_IMPORTERS = [
+  'apps/api/src/modules/portal/auth/remote-code-dispatcher.ts',
+  'apps/api/src/modules/portal/staff/conversation-portal-code.service.ts',
+];
 const SUPERVISOR_VERIFY = /supervisor\.sendVerification\s*\(/;
 const SUPERVISOR_VERIFY_FILES = ['apps/zalo-gateway/src/supervisor/runtime.ts'];
 
@@ -330,7 +333,7 @@ describe('portal verification send path', () => {
     expect(offenders(runtime, VERIFY_KEYSPACE, VERIFY_KEYSPACE_FILES)).toEqual([]);
   });
 
-  it('lets only the remote code dispatcher import the core delivery client', () => {
+  it('lets only the remote code dispatcher and the conversation code service import the core delivery client', () => {
     expect(offenders(runtime, VERIFY_CLIENT_IMPORT, VERIFY_CLIENT_IMPORTERS)).toEqual([]);
   });
 

@@ -327,6 +327,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/messages/{messageId}/recalled-content', // S3-09b
       '/conversations/{id}/notes', // S3-07a
       '/conversations/{id}/notes/{noteId}',
+      '/conversations/{id}/portal-code', // S24-03a3
       '/conversations/{id}/quick-replies', // S3-08c
       '/conversations/{id}/read',
       '/customer-fields', // S3-10c

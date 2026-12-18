@@ -21,7 +21,12 @@ import { withTenant } from '../../../platform/db/index.js';
 import { portalState } from '../portal-gate.js';
 import { findSettings } from '../portal-settings.repository.js';
 import type { PortalAuthStartDispatcher } from './auth-start-dispatcher.js';
-import { type DeliveryOutcome, type DeliveryInput, deliverCode } from './code-delivery.client.js';
+import {
+  classifyDelivery,
+  type DeliveryOutcome,
+  type DeliveryInput,
+  deliverCode,
+} from './code-delivery.client.js';
 import {
   type ReusableLookup,
   findAccountIdByPhone,
@@ -70,14 +75,6 @@ export interface RemoteCodeDispatcherDeps {
   /** A number in [0, 1_000_000). */
   readonly random?: () => number;
   readonly log: Pick<AppLogger, 'info'>;
-}
-
-function classify(outcome: DeliveryOutcome): 'sent' | 'not_sent' | 'unknown' {
-  if (outcome.kind === 'not_accepted') return 'not_sent'; // the core fenced it: it never goes out
-  if (outcome.kind === 'no_result') return 'unknown'; // the gateway may have sent it
-  const { result } = outcome;
-  if (result.status === 'sent') return 'sent';
-  return result.error === 'unknown' ? 'unknown' : 'not_sent';
 }
 
 export class RemoteCodeDispatcher implements PortalAuthStartDispatcher, BeforeApplicationShutdown {
@@ -211,7 +208,7 @@ export class RemoteCodeDispatcher implements PortalAuthStartDispatcher, BeforeAp
     }
 
     // 4. Deliver. A throw leaves the code live: the gateway may already hold the command.
-    const delivery = classify(
+    const delivery = classifyDelivery(
       await this.#deliver({
         tenantId,
         channelAccountId: sender,

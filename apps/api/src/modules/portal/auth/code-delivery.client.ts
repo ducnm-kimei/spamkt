@@ -1,7 +1,8 @@
 // The core end of the portal code delivery (S11-04c; CLAUDE.md invariants 5, 6, 7): push one sealed
 // verification command for the gateway of the sender account, wait for its reply and fence the
 // attempt, as the chat send path does (protocol in packages/shared/src/zalo-streams.ts; each code id
-// is one attempt, so there is no attempt index). Only remote-code-dispatcher.ts may import this file
+// is one attempt, so there is no attempt index). Only the importers listed in
+// test/send-path-boundary.test.ts (the remote dispatcher and the conversation code service) may import this file
 // (test/send-path-boundary.test.ts). No logging, no database: never call it inside a transaction.
 // The envelope carries ids and a sealed blob; the code and the uid never reach Redis in the clear.
 import {
@@ -26,6 +27,15 @@ import type { Redis } from 'ioredis';
  * `no_result`: the gateway may have sent it; the caller never treats it as "not sent". */
 export type DeliveryOutcome =
   { kind: 'result'; result: SendResult } | { kind: 'not_accepted' } | { kind: 'no_result' };
+
+/** How a delivery ended for the caller: 'unknown' is never treated as "not sent". */
+export function classifyDelivery(outcome: DeliveryOutcome): 'sent' | 'not_sent' | 'unknown' {
+  if (outcome.kind === 'not_accepted') return 'not_sent'; // the core fenced it: it never goes out
+  if (outcome.kind === 'no_result') return 'unknown'; // the gateway may have sent it
+  const { result } = outcome;
+  if (result.status === 'sent') return 'sent';
+  return result.error === 'unknown' ? 'unknown' : 'not_sent';
+}
 
 export interface DeliveryInput {
   readonly tenantId: string;

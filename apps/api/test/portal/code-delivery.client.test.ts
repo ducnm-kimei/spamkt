@@ -14,6 +14,7 @@ import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
+  classifyDelivery,
   type DeliveryInput,
   deliverCode,
 } from '../../src/modules/portal/auth/code-delivery.client.js';
@@ -196,5 +197,34 @@ describe('deliverCode', () => {
     ).rejects.toThrow(new TypeError('invalid verification payload'));
     expect(await redis.llen(keys.cmd)).toBe(0);
     expect(await redis.exists(keys.claim)).toBe(0);
+  });
+});
+
+describe('classifyDelivery', () => {
+  const base = {
+    tenantId: uuidv7(),
+    channelAccountId: uuidv7(),
+    externalMessageId: uuidv7(),
+    externalEventId: null,
+    cliMsgId: null,
+    sentAt: null,
+  };
+  const failed = (error: string) => ({
+    kind: 'result' as const,
+    result: sendResultSchema.parse({ status: 'failed', ...base, error, retryable: false }),
+  });
+
+  it('maps every delivery outcome to sent, not_sent or unknown', () => {
+    expect(classifyDelivery({ kind: 'not_accepted' })).toBe('not_sent');
+    expect(classifyDelivery({ kind: 'no_result' })).toBe('unknown');
+    expect(
+      classifyDelivery({
+        kind: 'result',
+        result: sendResultSchema.parse({ status: 'sent', ...base }),
+      }),
+    ).toBe('sent');
+    expect(classifyDelivery(failed('unknown'))).toBe('unknown');
+    for (const error of ['not_connected', 'rate_limited', 'blocked', 'invalid_recipient'])
+      expect(classifyDelivery(failed(error))).toBe('not_sent');
   });
 });

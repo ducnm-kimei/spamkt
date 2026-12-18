@@ -3,6 +3,9 @@ import { v7 as uuidv7 } from 'uuid';
 import {
   PORTAL_STAFF_ERROR_CODES,
   PORTAL_STAFF_STATES,
+  PORTAL_DELIVERY_RESULTS,
+  portalConversationCodeBodySchema,
+  portalConversationCodeSchema,
   portalStaffCodeBodySchema,
   portalStaffCodeRevealSchema,
   portalStaffCodeSchema,
@@ -27,6 +30,9 @@ describe('portal staff contracts', () => {
       PORTAL_PHONE_REQUIRED: 'PORTAL_PHONE_REQUIRED',
       PORTAL_CODE_NOT_APPLICABLE: 'PORTAL_CODE_NOT_APPLICABLE',
       PORTAL_CODE_UNAVAILABLE: 'PORTAL_CODE_UNAVAILABLE',
+      PORTAL_CONFIRM_MISMATCH: 'PORTAL_CONFIRM_MISMATCH',
+      PORTAL_CONVERSATION_NOT_ELIGIBLE: 'PORTAL_CONVERSATION_NOT_ELIGIBLE',
+      PORTAL_CHANNEL_UNAVAILABLE: 'PORTAL_CHANNEL_UNAVAILABLE',
     });
     expect(PORTAL_STAFF_STATES).toEqual(['available', 'disabled', 'suspended']);
   });
@@ -115,5 +121,45 @@ describe('portal staff contracts', () => {
       { revoked: 0, x: 1 },
     ])
       expect(portalStaffRevokeSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('validates the conversation code body: strict, with the confirmed customer id', () => {
+    const confirmedCustomerId = uuidv7();
+    expect(
+      portalConversationCodeBodySchema.parse({ purpose: 'register', confirmedCustomerId }),
+    ).toEqual({ purpose: 'register', confirmedCustomerId });
+    expect(
+      portalConversationCodeBodySchema.safeParse({
+        purpose: 'reset',
+        confirmedCustomerId,
+        phoneIdentityId: uuidv7(),
+      }).success,
+    ).toBe(true);
+    for (const bad of [
+      { purpose: 'register' },
+      { purpose: 'register', confirmedCustomerId: 'not-a-uuid' },
+      { purpose: 'login', confirmedCustomerId },
+      { purpose: 'register', confirmedCustomerId, uid: '123' },
+      { purpose: 'register', confirmedCustomerId, channelAccountId: uuidv7() },
+      { purpose: 'register', confirmedCustomerId, phone: '0912345678' },
+    ])
+      expect(portalConversationCodeBodySchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('keeps the conversation code reply free of the code', () => {
+    expect(PORTAL_DELIVERY_RESULTS).toEqual(['sent', 'not_sent', 'unknown']);
+    const reply = {
+      codeId: uuidv7(),
+      expiresAt: '2026-12-18T03:04:05.000Z',
+      masked: 'XXXXXX' as const,
+      delivery: 'sent' as const,
+    };
+    expect(portalConversationCodeSchema.parse(reply)).toEqual(reply);
+    for (const bad of [
+      { ...reply, code: '123456' },
+      { ...reply, delivery: 'ok' },
+      { ...reply, masked: '123456' },
+    ])
+      expect(portalConversationCodeSchema.safeParse(bad).success).toBe(false);
   });
 });
