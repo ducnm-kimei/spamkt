@@ -71,7 +71,12 @@ export type Page<Item> = z.infer<ReturnType<typeof pageSchema<z.ZodType<Item>>>>
 // when no root domain is configured.
 // Brand colour (S21-05a): responses carry lowercase hex; requests take hex or a legacy name and the
 // server darkens it to 4.5:1 against white text (warning BRAND_COLOR_DARKENED).
-export const TENANT_PROFILE_WARNINGS = ['BRAND_COLOR_DARKENED'] as const;
+export const TENANT_PROFILE_WARNINGS = [
+  'BRAND_COLOR_DARKENED',
+  'LOGO_TOO_SMALL',
+  'LOGO_NOT_SQUARE',
+  'LOGO_LOW_CONTRAST',
+] as const;
 
 export const tenantProfileResponseSchema = z.strictObject({
   id: z.uuid(),

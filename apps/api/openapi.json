@@ -11872,7 +11872,12 @@
           },
           "warnings": {
             "items": {
-              "enum": ["BRAND_COLOR_DARKENED"],
+              "enum": [
+                "BRAND_COLOR_DARKENED",
+                "LOGO_TOO_SMALL",
+                "LOGO_NOT_SQUARE",
+                "LOGO_LOW_CONTRAST"
+              ],
               "type": "string"
             },
             "type": "array"
