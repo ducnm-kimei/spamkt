@@ -90,7 +90,9 @@ export function CancelPackageDialog({ customerId, pkg, onClose }: Readonly<Dialo
       mutation={useCancelPackage(customerId)}
       buildBody={(reason) => ({ packageId: pkg.id, reason, version: pkg.version })}
       onClose={onClose}
-    />
+    >
+      <Notice tone="info">{t('orderWarning')}</Notice>
+    </ReasonBase>
   );
 }
 

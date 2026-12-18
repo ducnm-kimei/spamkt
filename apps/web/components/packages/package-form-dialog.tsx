@@ -6,6 +6,11 @@ import { PACKAGE_ITEMS_MAX } from '@spamkt/shared';
 import { useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { BillingDialog, SelectField } from '@/components/billing/billing-dialog';
+import {
+  PackageSaleFields,
+  usePackageSale,
+  type PackageSaleExtra,
+} from '@/components/customers/package-sale-fields';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
@@ -17,7 +22,7 @@ import {
   type CustomerPackage,
   type PackageForm,
 } from '@/lib/packages/model';
-import { packageErrorKey, useCreatePackage, useUpdatePackage } from '@/lib/packages/mutations';
+import { packageErrorKey, useCreatePackageSale, useUpdatePackage } from '@/lib/packages/mutations';
 
 /** Prefill for a new package (the template picker of S13-08). */
 export interface PackageInitial {
@@ -60,7 +65,12 @@ function PackageDialog<TBody>({
   pkg?: CustomerPackage;
   initial?: PackageInitial;
   mutation: UseMutationResult<unknown, Error, TBody>;
-  build: (form: PackageForm, locked: boolean) => TBody | null;
+  /** `sale`: null for no order, `'invalid'` when the order blocks are not valid. */
+  build: (
+    form: PackageForm,
+    locked: boolean,
+    sale: PackageSaleExtra | null | 'invalid',
+  ) => TBody | null;
   onClose: () => void;
 }>) {
   const t = useTranslations('customers.packages.form');
@@ -77,6 +87,8 @@ function PackageDialog<TBody>({
   const [note, setNote] = useState(start.note);
   const [lines, setLines] = useState<Line[]>(start.lines);
   const locked = (pkg?.usedSessions ?? 0) > 0;
+  const sale = usePackageSale(!pkg, price, branchId);
+  const saleBody = sale.build();
 
   const patch = (key: number, change: Partial<Line>) =>
     setLines((all) => all.map((line) => (line.key === key ? { ...line, ...change } : line)));
@@ -100,7 +112,7 @@ function PackageDialog<TBody>({
       title={pkg ? t('titleEdit') : t('titleCreate')}
       submitLabel={pkg ? t('submitEdit') : t('submitCreate')}
       savedTitle={pkg ? t('savedEdit') : t('savedCreate')}
-      invalidText={t('invalid')}
+      invalidText={saleBody === 'invalid' ? t('sale.invalid') : t('invalid')}
       disabled={!services.data}
       mutation={mutation}
       errorText={(e) => tRoot(`errors.${packageErrorKey(e)}`)}
@@ -116,6 +128,7 @@ function PackageDialog<TBody>({
             items: lines.map(({ serviceId, sessions }) => ({ serviceId, sessions })),
           },
           locked,
+          saleBody,
         )
       }
     >
@@ -229,6 +242,7 @@ function PackageDialog<TBody>({
           className={AREA_CLASS}
         />
       </div>
+      <PackageSaleFields state={sale} />
     </BillingDialog>
   );
 }
@@ -244,7 +258,7 @@ export function PackageFormDialog({
   initial?: PackageInitial;
   onClose: () => void;
 }>) {
-  const create = useCreatePackage(customerId);
+  const create = useCreatePackageSale(customerId);
   const update = useUpdatePackage(customerId);
   if (pkg) {
     return (
@@ -259,5 +273,16 @@ export function PackageFormDialog({
       />
     );
   }
-  return <PackageDialog initial={initial} mutation={create} build={createBody} onClose={onClose} />;
+  return (
+    <PackageDialog
+      initial={initial}
+      mutation={create}
+      build={(form, _locked, sale) => {
+        const body = createBody(form);
+        if (body === null || sale === 'invalid') return null;
+        return sale === null ? { sale: null, body } : { sale, body };
+      }}
+      onClose={onClose}
+    />
+  );
 }

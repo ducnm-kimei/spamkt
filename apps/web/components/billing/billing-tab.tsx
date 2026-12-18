@@ -163,6 +163,7 @@ export function BillingTab({
         <CancelOrderDialog
           customerId={customerId}
           orderId={dialog.order.id}
+          hasPackageLine={dialog.order.items.some((i) => i.kind === 'package')}
           onClose={() => setDialog(null)}
         />
       ) : null}

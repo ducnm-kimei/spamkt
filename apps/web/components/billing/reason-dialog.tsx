@@ -6,10 +6,12 @@ import { BILLING_REASON_MAX } from '@spamkt/shared';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { BillingDialog } from '@/components/billing/billing-dialog';
+import { Notice } from '@/components/ui/notice';
 import { useCancelOrder, useReversePayment } from '@/lib/billing/mutations';
 
 function ReasonDialog<TBody>({
   title,
+  warning,
   confirmLabel,
   savedTitle,
   mutation,
@@ -17,6 +19,8 @@ function ReasonDialog<TBody>({
   onClose,
 }: Readonly<{
   title: string;
+  /** Shown above the reason field. */
+  warning?: string;
   confirmLabel: string;
   savedTitle: string;
   mutation: UseMutationResult<unknown, Error, TBody>;
@@ -39,6 +43,7 @@ function ReasonDialog<TBody>({
       onClose={onClose}
       buildBody={() => (reason.trim() ? buildBody(reason.trim()) : null)}
     >
+      {warning ? <Notice tone="info">{warning}</Notice> : null}
       <div className="flex min-w-0 flex-col gap-1">
         <label htmlFor={fieldId} className="text-sm font-medium">
           {t('label')}
@@ -60,12 +65,20 @@ function ReasonDialog<TBody>({
 export function CancelOrderDialog({
   customerId,
   orderId,
+  hasPackageLine = false,
   onClose,
-}: Readonly<{ customerId: string; orderId: string; onClose: () => void }>) {
+}: Readonly<{
+  customerId: string;
+  orderId: string;
+  /** The order sells a package: cancelling the order does not cancel the package. */
+  hasPackageLine?: boolean;
+  onClose: () => void;
+}>) {
   const t = useTranslations('customers.billing.reason');
   return (
     <ReasonDialog
       title={t('cancelTitle')}
+      warning={hasPackageLine ? t('cancelPackageWarning') : undefined}
       confirmLabel={t('cancelConfirm')}
       savedTitle={t('cancelSaved')}
       mutation={useCancelOrder(customerId)}

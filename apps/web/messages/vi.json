@@ -4854,7 +4854,12 @@
         "confirm": "Xác nhận hoàn",
         "saved": "Đã hoàn 1 buổi"
       },
-      "cancel": { "title": "Hủy gói", "confirm": "Xác nhận hủy", "saved": "Đã hủy gói" },
+      "cancel": {
+        "title": "Hủy gói",
+        "confirm": "Xác nhận hủy",
+        "saved": "Đã hủy gói",
+        "orderWarning": "Đơn và tiền đã thu không tự hoàn."
+      },
       "form": {
         "create": "Tạo gói",
         "edit": "Sửa",
@@ -4872,6 +4877,16 @@
         "price": "Giá tham khảo (đ)",
         "note": "Ghi chú nội bộ",
         "noPayment": "Không thu tiền trong hệ thống.",
+        "sale": {
+          "order": "Tạo đơn",
+          "branch": "Cơ sở bán",
+          "price": "Giá bán (đ)",
+          "pay": "Thu tiền ngay",
+          "amount": "Số tiền thu (đ)",
+          "method": "Phương thức",
+          "invalid": "Kiểm tra giá bán (số nguyên từ 0) và số tiền thu (số nguyên lớn hơn 0).",
+          "noBranch": "Bạn chưa được gán cơ sở nào nên chưa tạo được đơn."
+        },
         "lockedHint": "Gói đã có lượt dùng nên không đổi dịch vụ và số buổi.",
         "submitCreate": "Tạo gói",
         "submitEdit": "Lưu thay đổi",
@@ -4892,6 +4907,8 @@
         "BRANCH_UNAVAILABLE": "Cơ sở này không dùng được.",
         "VERSION_CONFLICT": "Gói vừa được sửa ở nơi khác. Đóng hộp thoại và mở lại.",
         "PACKAGE_EXHAUSTED": "Dòng này đã hết buổi.",
+        "ORDER_PACKAGE_UNAVAILABLE": "Gói này đã hủy, không bán được.",
+        "ORDER_PACKAGE_ALREADY_SOLD": "Gói này đã nằm trong một đơn đang hiệu lực.",
         "PACKAGE_USAGE_ALREADY_REVERSED": "Lượt này đã được hoàn.",
         "PACKAGE_USAGE_NOT_REVERSIBLE": "Lượt này không hoàn được."
       }
@@ -4944,6 +4961,10 @@
           "remove": "Xóa",
           "removeLine": "Xóa dòng {no}",
           "addLine": "Thêm dòng",
+          "addPackageLine": "Thêm dòng gói",
+          "package": "Gói của khách dòng {no}",
+          "pickPackage": "Chọn gói",
+          "noPackages": "Khách chưa có gói nào còn bán được.",
           "total": "Tổng: {amount}",
           "submit": "Tạo đơn",
           "saved": "Đã tạo đơn",
@@ -4967,6 +4988,7 @@
         "cancelTitle": "Hủy đơn",
         "cancelConfirm": "Xác nhận hủy",
         "cancelSaved": "Đã hủy đơn",
+        "cancelPackageWarning": "Gói liệu trình không bị hủy theo đơn.",
         "reverseTitle": "Đảo khoản thu",
         "reverseConfirm": "Xác nhận đảo",
         "reverseSaved": "Đã đảo khoản thu",
@@ -4978,6 +5000,8 @@
         "invalid": "Dữ liệu chưa hợp lệ.",
         "BRANCH_UNAVAILABLE": "Cơ sở này không dùng được.",
         "ORDER_SERVICE_UNAVAILABLE": "Có dịch vụ không còn bán.",
+        "ORDER_PACKAGE_UNAVAILABLE": "Gói này đã hủy, không bán được.",
+        "ORDER_PACKAGE_ALREADY_SOLD": "Gói này đã nằm trong một đơn đang hiệu lực.",
         "ORDER_CUSTOMER_MISMATCH": "Đơn không thuộc khách này.",
         "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được.",
         "PAYMENT_ALREADY_REVERSED": "Khoản thu này đã được đảo.",
