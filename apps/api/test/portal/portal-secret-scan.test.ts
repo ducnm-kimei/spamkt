@@ -16,6 +16,7 @@ import {
   zaloVerifyReplyKey,
   zaloVerifyRequestSchema,
 } from '@spamkt/shared';
+import { createLogger } from '@spamkt/logger';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
@@ -74,6 +75,7 @@ let dispatcher: RemoteCodeDispatcher;
 const logs: string[] = [];
 const learned = { uid: uid(), globalId: gid() };
 const seenCodes: string[] = [];
+let lookupCalls = 0;
 const redisSurfaces: string[] = [];
 let codeSeq = 0;
 
@@ -151,12 +153,12 @@ beforeAll(async () => {
     key: KEY,
     redis,
     random: () => 100_000 + ((codeSeq++ * 7919 + Date.now()) % 899_999),
-    log: { log: (line) => void logs.push(line) },
+    log: createLogger('info', { write: (line: string) => void logs.push(String(line)) }),
     lookup: {
-      lookup: async (input) => ({
-        requestId: uuidv7(),
-        result: { ...input, status: 'found', ...learned },
-      }),
+      lookup: async (input) => {
+        lookupCalls += 1;
+        return { requestId: uuidv7(), result: { ...input, status: 'found', ...learned } };
+      },
     },
     deliver: (input) => deliverCode(redis, input, { acceptMs: 3_000, resultMs: 3_000 }),
   });
@@ -233,6 +235,13 @@ describe('whole-chain secret scan of the customer account flow', () => {
     // positive control: the harness can fail, and the log sink is not silently empty
     expect(logs.length).toBeGreaterThan(0);
     expect(logs.some((line) => line.includes('portal.code_dispatch'))).toBe(true);
+    // S24-01b: the register code was consumed, so the reset reuses its uid: one findUser in total.
+    expect(lookupCalls).toBe(1);
+    const dispatchLines = logs
+      .filter((line) => line.includes('"msg":"portal.code_dispatch"'))
+      .map((line) => JSON.parse(line) as { outcome: string; reused: boolean });
+    expect(dispatchLines.map((line) => line.reused)).toEqual([false, true]);
+    expect(dispatchLines.map((line) => line.outcome)).toEqual(['sent', 'sent']);
     expect(() =>
       assertNoSecrets({ s: logs.join('\n') + first.code }, { code: first.code }),
     ).toThrow();
