@@ -1304,6 +1304,36 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  // S13-08b: the service package catalogue (booking.settings `all`, no publication route here).
+  'GET /service-packages': { kind: 'none', scopeAll: true },
+  'POST /service-packages': { kind: 'none', scopeAll: true, body: () => ({}), ok: 400 },
+  'PATCH /service-packages/:id': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ version: 1, sortOrder: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no package (404 after the gates); success: test/booking/service-packages-http.test.ts',
+  },
+  'POST /service-packages/image-uploads': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ contentType: 'image/png' }),
+  },
+  'POST /service-packages/:id/image': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ uploadKey: 'x', version: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /service-packages/:id/image/remove': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ version: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'POST /services': {
     kind: 'none',
     scopeAll: true,

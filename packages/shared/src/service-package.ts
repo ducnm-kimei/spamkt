@@ -1,13 +1,26 @@
 // S13-08a: the service package catalogue (migration 0111, erd.md §18): contracts only, no DB or API.
 // A catalogue package is a template; a customer's package (customer-package.ts) is a snapshot of it.
 import { z } from 'zod';
+import { LOGO_CONTENT_TYPES } from './api-contracts.ts';
 import { isWellFormedText } from './auth.ts';
 import { MAX_PAYMENT_VND } from './customer-billing.ts';
 import { PACKAGE_ITEMS_MAX, PACKAGE_SESSIONS_MAX } from './customer-package.ts';
 import { CUSTOMER_IMPORT_STATUSES } from './customers.ts';
+import { PORTAL_ASSET_MAX_BYTES } from './portal.ts';
 
 export const SERVICE_PACKAGE_STATUSES = ['active', 'archived'] as const;
 export type ServicePackageStatus = (typeof SERVICE_PACKAGE_STATUSES)[number];
+
+/** Package image (S13-08b): at most 3 MB, at least 600 x 400, re-encoded and never resized. */
+export const SERVICE_PACKAGE_IMAGE_MAX_BYTES = 3 * 1024 * 1024;
+export const SERVICE_PACKAGE_IMAGE_MIN_WIDTH = 600;
+export const SERVICE_PACKAGE_IMAGE_MIN_HEIGHT = 400;
+/** Byte cap of every portal image kind: logo, cover and package image. */
+export const PORTAL_IMAGE_MAX_BYTES = {
+  ...PORTAL_ASSET_MAX_BYTES,
+  package: SERVICE_PACKAGE_IMAGE_MAX_BYTES,
+} as const;
+export type PortalImageKind = keyof typeof PORTAL_IMAGE_MAX_BYTES;
 
 /** Active packages per tenant. */
 export const SERVICE_PACKAGE_MAX = 100;
@@ -125,6 +138,15 @@ export const servicePackageUpdateSchema = z
     'a status change stands alone',
   );
 export type ServicePackageUpdate = z.infer<typeof servicePackageUpdateSchema>;
+
+export const servicePackageImageUploadRequestSchema = z.strictObject({
+  contentType: z.enum(LOGO_CONTENT_TYPES),
+});
+export const servicePackageImageAssociateSchema = z.strictObject({
+  uploadKey: z.string().max(200),
+  version,
+});
+export const servicePackageImageRemoveSchema = z.strictObject({ version });
 
 export const servicePackageItemSchema = z.strictObject({
   serviceId: z.uuid(),
