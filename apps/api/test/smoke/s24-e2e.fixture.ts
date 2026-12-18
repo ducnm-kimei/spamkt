@@ -72,7 +72,7 @@ export async function s24E2eFixture(ctx: S24Context, io: S24Io) {
       ...portalSettingsBodySchema.strip().parse(view.settings),
       enabled: true,
       ...(sender ? { senderChannelAccountId: sender } : {}),
-      termsVersion: 's24-terms-1',
+      termsVersion: 'draft-1',
     });
   };
   await enable(io.request, ctx.accountA1);

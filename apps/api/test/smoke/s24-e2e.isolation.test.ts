@@ -48,7 +48,7 @@ const settings = {
   senderChannelAccountId: ID(2),
   visitReminderText: null,
   consentTextVersion: null,
-  termsVersion: 's24-terms-1',
+  termsVersion: 'draft-1',
   clinicalDefaultPhotosVisible: false,
   clinicalDefaultNotesVisible: false,
   logoUrl: null,

@@ -17,9 +17,11 @@
 #      (BRAND_PHASE=after): A's icons changed, B's did not.
 #   5. (S24-04a) the driver `e2e-setup-s24`, which builds the S24 data (two Zalo accounts, customers,
 #      staff). The EXIT trap removes the gateway and the control files.
+#   6. (S24-04d) the S24 API scenarios and, before the isolation checks, the browser spec
+#      portal-code.spec.mjs (help text when the lookup quota is spent, Sale / Manager sending codes, audit).
 # Exit codes: 0 passed; 2 refused (project unknown, the owner's `spamkt`, or a real-SDK zalo-gateway
 # running in the project); 3 stack or migrations failed; 4 the fake-SDK gateway did not start;
-# 10 driver setup failed; 11 the browser spec failed; 12 the S24 driver setup failed; 13 the S24 API scenarios failed; 15 the S24 isolation/leak checks failed;
+# 10 driver setup failed; 11 the browser spec failed; 12 the S24 driver setup failed; 13 the S24 API scenarios failed; 14 the S24 browser spec failed; 15 the S24 isolation/leak checks failed;
 # 101 a service log holds a portal verification code; 1 anything else.
 set -u
 # The S24 scenarios connect two Zalo accounts (A1, A2) on one branch; the API default is 1.
@@ -117,6 +119,11 @@ log "driver: S24 data (two Zalo accounts, customers, staff)"
 s24driver e2e-setup-s24 || fail 12 "S24 driver setup failed"
 log "driver: S24 API scenarios (K1, K2, K5a, lookup quota)"
 s24driver e2e-run-s24 || fail 13 "S24 API scenarios failed"
+set --
+set -- "$@" -v "$(pwd)/scripts/e2e-khach/portal-code.spec.mjs:/opt/e2e-zalo/portal-code.spec.mjs:ro"
+log "browser: staff-issued portal codes (help, Sale, Manager, audit)"
+$COMPOSE run --rm --no-deps -e E2E_S24_HANDOFF="$S24_HANDOFF" -e TENANT_ROOT_DOMAIN="$ROOT_DOMAIN" \
+  "$@" e2e-zalo portal-code.spec.mjs || fail 14 "S24 browser spec failed"
 log "driver: S24 isolation and leak checks (K5b, cross-tenant staff, codes in stored data)"
 s24driver e2e-verify-s24 || fail 15 "S24 isolation/leak checks failed"
 if $COMPOSE --profile zalo logs --no-color zalo-gateway worker api 2>&1 | grep -Eq 'xác minh tài khoản khách hàng của bạn là [0-9]{6}'; then

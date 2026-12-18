@@ -150,7 +150,7 @@ export async function runS24Scenarios(h: S24Handoff, io: S24ScenarioIo): Promise
     ticket: ticketOf('K1', verified),
     fullName: 'S24 Khach',
     password,
-    termsVersion: 's24-terms-1',
+    termsVersion: 'draft-1',
     acceptTerms: true,
   });
   if (registered.status !== 204) fail(`K1 register status ${registered.status}`);
@@ -219,7 +219,7 @@ export async function runS24Scenarios(h: S24Handoff, io: S24ScenarioIo): Promise
           ...current,
           enabled: true,
           senderChannelAccountId: sender,
-          termsVersion: 's24-terms-1',
+          termsVersion: 'draft-1',
         },
         token,
       ),

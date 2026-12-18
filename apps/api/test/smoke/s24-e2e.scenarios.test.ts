@@ -120,7 +120,7 @@ function fake(opts: { freshLookup?: boolean; noResetCode?: boolean; staleSender?
     senderChannelAccountId: handoff.accountA1 as string,
     visitReminderText: null,
     consentTextVersion: null,
-    termsVersion: 's24-terms-1',
+    termsVersion: 'draft-1',
     clinicalDefaultPhotosVisible: false,
     clinicalDefaultNotesVisible: false,
     logoUrl: null,

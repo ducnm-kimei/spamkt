@@ -9,7 +9,7 @@ import { test } from 'node:test';
 const SCRIPT = resolve(import.meta.dirname, '..', 'e2e-khach.sh');
 
 /** Runs the script with a fake compose; `config` prints `configOut`, `up` exits `upCode`, the
- * browser runs (a `run` naming public.spec.mjs or brand.spec.mjs) exits `browserCode`. */
+ * browser runs (a `run` naming public.spec.mjs, brand.spec.mjs or portal-code.spec.mjs) exits `browserCode`. */
 function run({
   configOut,
   upCode = 0,
@@ -40,7 +40,7 @@ case "$1" in
   exec) printf '%s' "${fakeSdk}" ;;
   up) case "$*" in *zalo-gateway*) exit ${gatewayCode} ;; esac; exit ${upCode} ;;
   run) case "$*" in
-    *public.spec.mjs*|*brand.spec.mjs*) exit ${browserCode} ;;
+    *public.spec.mjs*|*brand.spec.mjs*|*portal-code.spec.mjs*) exit ${browserCode} ;;
     *e2e-setup-s24*) exit ${setupCode} ;;
     *e2e-run-s24*) exit ${runCode} ;;
     *e2e-verify-s24*) exit ${verifyCode} ;;
@@ -184,8 +184,8 @@ test('runs the browser specs in two e2e-zalo runs around the logo change, each m
   const browser = lines.filter(
     (l) => /^run /.test(l) && / e2e-zalo /.test(l) && /spec\.mjs/.test(l),
   );
-  assert.equal(browser.length, 2);
-  const [first, second] = browser;
+  assert.equal(browser.length, 3);
+  const [first, second, third] = browser;
   for (const spec of SPECS) {
     assert.ok(
       first.includes(`scripts/e2e-khach/${spec}:/opt/e2e-zalo/${spec}:ro`),
@@ -209,7 +209,7 @@ test('runs the browser specs in two e2e-zalo runs around the logo change, each m
   for (const d of drivers) assert.match(d, /STORAGE_BUCKET=/);
   // The handoff is shared by all specs: only the runner's trap removes it, after the last run.
   const rm = lines.findIndex((l) => /--entrypoint rm/.test(l));
-  assert.ok(rm > lines.indexOf(second), 'handoff removed after the browser runs');
+  assert.ok(rm > lines.indexOf(third), 'handoff removed after the browser runs');
   assert.match(lines[rm], /\.owner/);
   assert.match(lines[rm], /\.brand/);
 });
@@ -227,4 +227,70 @@ test('defaults CHANNEL_ACCOUNTS_PER_BRANCH to 2 for the S24 two-account scenario
     readFileSync(SCRIPT, 'utf8'),
     /export CHANNEL_ACCOUNTS_PER_BRANCH=\$\{CHANNEL_ACCOUNTS_PER_BRANCH:-2\}/,
   );
+});
+
+test('runs the S24 portal-code browser spec between the S24 scenarios and the verify step', () => {
+  const lines = run({ configOut: 'name: spa-x\n' }).argv.split('\n');
+  const at = (re) => lines.findIndex((l) => re.test(l));
+  const brandAfter = at(/BRAND_PHASE=after/);
+  const runS24 = at(/SMOKE_MODE=e2e-run-s24/);
+  const spec = at(/ e2e-zalo portal-code\.spec\.mjs$/);
+  const verify = at(/SMOKE_MODE=e2e-verify-s24/);
+  assert.ok(brandAfter < runS24 && runS24 < spec && spec < verify, 'order');
+  assert.ok(
+    lines[spec].includes(
+      'scripts/e2e-khach/portal-code.spec.mjs:/opt/e2e-zalo/portal-code.spec.mjs:ro',
+    ),
+  );
+  assert.match(lines[spec], /E2E_S24_HANDOFF=\/zalodata\/scripted-zca\/e2e\/khach-/);
+});
+
+test('exits 14 when the S24 browser spec fails: no verify, gateway removed, handoff removed', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', browserCode: 1 });
+  // browserCode also fails the first browser run (11); target only the S24 spec via a second run.
+  assert.equal(status, 11);
+  assert.doesNotMatch(argv, /portal-code\.spec\.mjs'?$/m);
+  const onlyS24 = runS24Failing();
+  assert.equal(onlyS24.status, 14);
+  assert.doesNotMatch(onlyS24.argv, /e2e-verify-s24/);
+  assert.match(onlyS24.argv, /rm -sf zalo-gateway/);
+  assert.match(onlyS24.argv, /--entrypoint rm/);
+});
+
+function runS24Failing() {
+  // browserCode applies to portal-code only when the other specs are not matched first: the fake
+  // matches public/brand first, so use a dedicated fake that fails just the portal-code spec.
+  const dir = mkdtempSync(join(tmpdir(), 'e2e-khach-contract-'));
+  const log = join(dir, 'argv.log');
+  const fake = join(dir, 'compose');
+  writeFileSync(
+    fake,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "${log}"
+case "$1" in --profile) shift; shift ;; esac
+case "$1" in
+  config) printf 'name: spa-x\\n' ;;
+  exec) printf '/data/scripted-zca' ;;
+  run) case "$*" in *portal-code.spec.mjs*) exit 1 ;; esac ;;
+esac
+exit 0
+`,
+  );
+  chmodSync(fake, 0o755);
+  const docker = join(dir, 'docker');
+  writeFileSync(docker, `#!/bin/sh\nprintf 'ZALO_SCRIPTED_SDK_DIR=/data/scripted-zca\\n'\n`);
+  chmodSync(docker, 0o755);
+  const res = spawnSync('sh', [SCRIPT], {
+    env: { ...process.env, COMPOSE: fake, DOCKER: docker, MAKE: 'true', TOOLS_BUILD: '--build' },
+    encoding: 'utf8',
+  });
+  return { status: res.status, argv: readFileSync(log, 'utf8') };
+}
+
+test('portal-code.spec.mjs: no sleeps, skips, fake clock or removals; logs only step markers', () => {
+  const src = readFileSync(resolve(import.meta.dirname, 'portal-code.spec.mjs'), 'utf8');
+  assert.doesNotMatch(src, /waitForTimeout|\.skip\(|\.only\(|page\.clock|rmSync/);
+  const logs = src.match(/console\.log\([^\n]*/g) ?? [];
+  assert.ok(logs.length > 0);
+  for (const l of logs) assert.match(l, /console\.log\(`e2e-khach: (ok|FAILED at) \$\{/);
 });
