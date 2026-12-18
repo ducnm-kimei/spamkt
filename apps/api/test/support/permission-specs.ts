@@ -1319,7 +1319,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   },
   // S13-08b: the service package catalogue (booking.settings `all`, no publication route here).
   'GET /service-packages': { kind: 'none', scopeAll: true },
-  'POST /service-packages': { kind: 'none', scopeAll: true, body: () => ({}), ok: 400 },
+  'POST /service-packages': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({}),
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    note: 'Empty body on purpose: the permitted actor reaches validation (400 BAD_REQUEST) after the booking.settings gate. Success, validation and tenant cases: test/booking/service-packages-http.test.ts.',
+  },
   'PATCH /service-packages/:id': {
     kind: 'none',
     scopeAll: true,
