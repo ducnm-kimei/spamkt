@@ -24,16 +24,25 @@ redis.call('ZADD', KEYS[1], now, ARGV[3])
 redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]) * 1000)
 return 0`;
 type Client = Redis & { portalPublicReserve(...args: (string | number)[]): Promise<unknown> };
+/** `namespace` separates the Redis bucket (and the derived HMAC key) of the portal and brand
+ * routes. Use a separate Redis client per namespace (`defineCommand` is per client). */
 export class PortalPublicLimiter {
   readonly #key: KeyObject;
   constructor(
     private readonly redis: Redis,
     secret: KeyObject,
     private readonly limits: PortalPublicRateLimits,
+    private readonly namespace: 'portal' | 'brand' = 'portal',
   ) {
     const source = secret.export();
     const derived = Buffer.from(
-      hkdfSync('sha256', source, Buffer.alloc(0), 'portal-public-limiter', 32),
+      hkdfSync(
+        'sha256',
+        source,
+        Buffer.alloc(0),
+        namespace === 'brand' ? 'brand-public-limiter' : 'portal-public-limiter',
+        32,
+      ),
     );
     source.fill(0);
     this.#key = createSecretKey(derived);
@@ -48,7 +57,7 @@ export class PortalPublicLimiter {
       if (!z.uuid().safeParse(tenantId).success) throw new PortalPublicLimiterError();
       const hash = createHmac('sha256', this.#key).update(addressBucket(ip)).digest('base64url');
       const reply = await (this.redis as Client).portalPublicReserve(
-        `portal:rl:${tenantId.toLowerCase()}:ip:${hash}`,
+        `${this.namespace}:rl:${tenantId.toLowerCase()}:ip:${hash}`,
         this.limits.ip.max,
         this.limits.ip.windowSeconds,
         randomUUID(),

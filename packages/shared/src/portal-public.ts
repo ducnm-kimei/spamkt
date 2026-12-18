@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { START_MODES } from './booking-availability.ts';
+import { PACKAGE_ITEMS_MAX } from './customer-package.ts';
 
 export const portalPublicHomeSchema = z.strictObject({
   spa: z.strictObject({
@@ -57,6 +58,8 @@ export const portalPublicManifestSchema = z.strictObject({
     ]),
   ),
 });
+export type PortalPublicPackage = z.infer<typeof portalPublicPackageSchema>;
+export type PortalPublicPackageList = z.infer<typeof portalPublicPackageListSchema>;
 export type PortalPublicHome = z.infer<typeof portalPublicHomeSchema>;
 export type PortalPublicManifest = z.infer<typeof portalPublicManifestSchema>;
 
@@ -94,6 +97,25 @@ export const portalPublicServiceListSchema = z.strictObject({
 export const portalPublicServiceDetailSchema = portalPublicServiceSummarySchema.extend({
   publicDescription: z.string().nullable(),
   branches: z.array(z.strictObject({ id: z.uuid(), name: z.string() })),
+});
+export const portalPublicPackageSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  description: z.string().nullable(),
+  imageUrl: z.url().nullable(),
+  referencePriceVnd: z.int().nonnegative().optional(),
+  items: z
+    .array(
+      z.strictObject({
+        serviceName: z.string(),
+        sessionsIncluded: z.int().min(1).max(100),
+      }),
+    )
+    .min(1)
+    .max(PACKAGE_ITEMS_MAX),
+});
+export const portalPublicPackageListSchema = z.strictObject({
+  packages: z.array(portalPublicPackageSchema),
 });
 // Tenant and performer hints are ignored. IDs are resolved as concealed 404s after the gate.
 export const portalPublicSlotsQuerySchema = z.object({

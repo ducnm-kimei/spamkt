@@ -101,12 +101,16 @@ const saleAt = (t: TenantWorld, loc: Loc) => [
 ];
 
 export const PUBLIC_SPECS: Record<string, PublicSpec> = {
+  'GET /brand/info': { status: 200 },
+  'GET /brand/icon/:name': { status: 404 },
   'GET /portal/public/home': { status: 404 },
   'GET /portal/public/manifest': { status: 404 },
   'GET /portal/public/branches': { status: 404 },
   'GET /portal/public/branches/:id': { status: 404 },
   'GET /portal/public/services': { status: 404 },
   'GET /portal/public/services/:id': { status: 404 },
+  'GET /portal/public/packages': { status: 404 },
+  'GET /portal/public/packages/:id': { status: 404 },
   'GET /portal/public/slots': { status: 404 },
   'POST /portal/auth/login': { status: 400, body: {} },
   'POST /portal/auth/logout': { status: 401 },
@@ -202,6 +206,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     body: () => ({ version: 0, published: false, sortOrder: 0 }),
     note: 'literal id malformed; four cases: test/portal/portal-settings-http.test.ts',
+  },
+  'PUT /portal-settings/packages/:packageId': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 0, published: false, sortOrder: 0 }),
+    note: 'literal id malformed; cases: test/portal/portal-package-publication-http.test.ts',
   },
   'GET /me/today': { kind: 'none', allOf: ['appointment.view', 'shift.view'] },
   'GET /me/schedule': {

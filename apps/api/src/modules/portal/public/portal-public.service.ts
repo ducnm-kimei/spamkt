@@ -7,6 +7,8 @@ import {
   portalPublicBranchDetailSchema,
   portalPublicServiceListSchema,
   portalPublicServiceDetailSchema,
+  portalPublicPackageListSchema,
+  portalPublicPackageSchema,
   portalPublicSlotsQuerySchema,
   portalPublicSlotsSchema,
   computeAvailableSlots,
@@ -28,6 +30,7 @@ import { requirePortalAvailable } from '../portal-gate.js';
 import * as repo from './portal-public.repository.js';
 
 const text = (value: string | null) => (value === null ? null : maskPhonesInText(value));
+const nonBlank = (v: string | null) => (v?.trim() ? v : null);
 const notFound = () => new AppException(404, 'NOT_FOUND');
 // Same-origin icons served by customer-web, so a spa without a logo stays installable (US-KH-04).
 const DEFAULT_ICONS = [
@@ -52,6 +55,7 @@ const serviceDto = (
   durationMinutes: s.duration_minutes,
   ...(showPrices && s.price_vnd !== null ? { referencePriceVnd: s.price_vnd } : {}),
 });
+type PackageRow = Awaited<ReturnType<typeof repo.publishedPackages>>[number];
 @Injectable()
 export class PortalPublicService {
   constructor(@Inject(BrandingStorage) private readonly storage: BrandingStorage) {}
@@ -189,6 +193,51 @@ export class PortalPublicService {
           name: maskPhonesInText(b.name),
         })),
       });
+    });
+  }
+  private async packageDtos(
+    tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+    tenantId: string,
+    rows: PackageRow[],
+  ) {
+    const settings = await repo.publicSettings(tx);
+    const items = await repo.packageItems(
+      tx,
+      rows.map((r) => r.id),
+    );
+    return Promise.all(
+      rows.map(async (r) => ({
+        id: r.id,
+        name: maskPhonesInText(r.name),
+        description: text(nonBlank(r.public_description) ?? nonBlank(r.description)),
+        imageUrl: await this.readUrl(tenantId, r.image_key),
+        ...(settings!.show_prices && r.reference_price_vnd !== null
+          ? { referencePriceVnd: r.reference_price_vnd }
+          : {}),
+        items: items
+          .filter((i) => i.package_id === r.id)
+          .map((i) => ({
+            serviceName: maskPhonesInText(i.service_name),
+            sessionsIncluded: i.sessions_included,
+          })),
+      })),
+    );
+  }
+  packages(tenantId: string) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const rows = await repo.publishedPackages(tx);
+      return portalPublicPackageListSchema.parse({
+        packages: await this.packageDtos(tx, tenantId, rows),
+      });
+    });
+  }
+  packageDetail(tenantId: string, id: string) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const row = await repo.publishedPackage(tx, id);
+      if (!row) throw notFound();
+      return portalPublicPackageSchema.parse((await this.packageDtos(tx, tenantId, [row]))[0]);
     });
   }
   slots(tenantId: string, query: unknown) {
