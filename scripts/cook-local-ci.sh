@@ -87,7 +87,10 @@ if [ -n "${COOK_CI_OUT:-}" ]; then
   OUT=$COOK_CI_OUT
 fi
 mkdir -p "$OUT"
-LOG="$OUT/$SHA.log"
+# COOK_CI_LOGTAG (task or sprint id, set by task-gate.sh and sprint-gate.sh): the log is <sha>-<tag>.log, so two gates on the
+# same sha (S13-05 and S13-08, 18/12/2026) do not overwrite each other's evidence. Unset = <sha>.log, as before.
+case "${COOK_CI_LOGTAG:-}" in *[!0-9A-Za-z._-]*) echo "FAIL: COOK_CI_LOGTAG may only hold letters, digits, . _ -"; exit 2 ;; esac
+LOG="$OUT/$SHA${COOK_CI_LOGTAG:+-$COOK_CI_LOGTAG}.log"
 
 # <json> [mode]: ok=true and, with a mode, a run that covered at least that mode. Results written before the
 # tiers have no mode (a full run when they list a test step) or mode "reused" (unknown: covers docs only).
