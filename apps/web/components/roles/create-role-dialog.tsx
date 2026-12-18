@@ -36,7 +36,7 @@ export function CreateRoleDialog({
   const client = useQueryClient();
   const router = useRouter();
   const ids = { name: useId(), base: useId() };
-  const [name, setName] = useState(source ? `${source.name} (bản sao)` : '');
+  const [name, setName] = useState(source ? t('dialog.copyName', { name: source.name }) : '');
   const [base, setBase] = useState(source?.id ?? '');
   const [missing, setMissing] = useState(false);
 

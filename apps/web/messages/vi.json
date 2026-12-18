@@ -2663,6 +2663,7 @@
     "dialog": {
       "createTitle": "Tạo vai trò",
       "cloneTitle": "Nhân bản {name}",
+      "copyName": "{name} (bản sao)",
       "name": "Tên vai trò",
       "base": "Bắt đầu từ",
       "none": "Vai trò trống (không quyền nào)",

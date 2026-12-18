@@ -3,6 +3,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import vi_ from '../messages/vi.json';
 import { RoleDetail } from '../components/roles/role-detail';
 import { RolesPage } from '../components/roles/roles-page';
 import {
@@ -94,6 +95,46 @@ describe('role list', () => {
       name: 'Quản lý ca tối',
       basedOnRoleId: uid(31),
     });
+  });
+
+  it('prefills the clone name from the i18n copyName message', async () => {
+    expect(vi_.roles.dialog.copyName).toBe('{name} (bản sao)');
+    mockApi(routes(ownerMe));
+    renderScreen(<RolesPage />);
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Nhân bản Quản lý' }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Nhân bản Quản lý' });
+    expect((within(dialog).getByLabelText('Tên vai trò') as HTMLInputElement).value).toBe(
+      'Quản lý (bản sao)',
+    );
+  });
+
+  it('keeps ICU-looking characters in a cloned role name literal', async () => {
+    mockApi(
+      routes(ownerMe, (c) =>
+        c.path === '/roles' && c.method === 'GET'
+          ? json({
+              items: [summary(0, 'Chủ sở hữu', 'owner'), summary(4, 'Lễ tân {A}')],
+              nextCursor: null,
+            })
+          : undefined,
+      ),
+    );
+    renderScreen(<RolesPage />);
+    await userEvent.click(
+      (await screen.findAllByRole('button', { name: 'Nhân bản Lễ tân {A}' }))[0]!,
+    );
+    const dialog = await screen.findByRole('dialog', { name: 'Nhân bản Lễ tân {A}' });
+    expect((within(dialog).getByLabelText('Tên vai trò') as HTMLInputElement).value).toBe(
+      'Lễ tân {A} (bản sao)',
+    );
+  });
+
+  it('leaves the name empty when creating a blank role', async () => {
+    mockApi(routes(ownerMe));
+    renderScreen(<RolesPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Tạo vai trò tùy chỉnh' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Tạo vai trò' });
+    expect((within(dialog).getByLabelText('Tên vai trò') as HTMLInputElement).value).toBe('');
   });
 
   it('creates an empty role, never offering the owner role as a base, and reports a taken name', async () => {
