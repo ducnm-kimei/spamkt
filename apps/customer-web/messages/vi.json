@@ -430,6 +430,21 @@
     "productsEmpty": "Chưa có đơn sản phẩm.",
     "loading": "Đang tải đơn hàng"
   },
+  "orders": {
+    "listTitle": "Đơn đã mua",
+    "paymentsTitle": "Lịch sử thanh toán",
+    "paymentsEmpty": "Chưa có thanh toán.",
+    "cancelled": "Đã hủy",
+    "reversal": "Hoàn tác thu",
+    "reversed": "Đã hoàn tác",
+    "packageLine": "Gói liệu trình",
+    "serviceLine": "Dịch vụ",
+    "method": {
+      "cash": "Tiền mặt",
+      "transfer": "Chuyển khoản",
+      "card": "Thẻ"
+    }
+  },
   "homeMember": {
     "greeting": "Xin chào, {name}",
     "greetingAnon": "Xin chào",

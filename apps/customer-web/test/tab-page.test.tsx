@@ -148,7 +148,11 @@ const stubPhase2 = (phase2: boolean) =>
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const path = new URL((input as Request).url).pathname;
-      const body = path.endsWith('/portal/me') ? meOk : homeWith(phase2);
+      let body: unknown = homeWith(phase2);
+      if (path.endsWith('/portal/me')) body = meOk;
+      else if (path.endsWith('/portal/me/orders')) {
+        body = { items: [], nextCursor: null, totalSpentVnd: 0 };
+      } else if (path.endsWith('/portal/me/payments')) body = { items: [], nextCursor: null };
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { 'content-type': 'application/json' },

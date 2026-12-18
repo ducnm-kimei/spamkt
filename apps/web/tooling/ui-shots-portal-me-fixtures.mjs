@@ -300,6 +300,86 @@ export function portalMeFixture(variant, path, method, body) {
       },
     };
   }
+  if (variant === 'homePhase2' && method === 'GET') {
+    if (pathname === '/api/portal/me/orders') {
+      return {
+        status: 200,
+        body: {
+          items: [
+            {
+              id: id('d401'),
+              branchName: 'Cơ sở Quận 1',
+              status: 'active',
+              createdAt: '2026-12-16T18:00:00.000000Z',
+              totalVnd: 350000,
+              items: [
+                {
+                  id: id('d411'),
+                  kind: 'service',
+                  name: 'Chăm sóc da cơ bản',
+                  unitPriceVnd: 200000,
+                },
+                {
+                  id: id('d412'),
+                  kind: 'package',
+                  name: 'Gói 5 buổi gội đầu',
+                  unitPriceVnd: 150000,
+                },
+              ],
+            },
+            {
+              id: id('d402'),
+              branchName: 'Cơ sở Quận 1',
+              status: 'cancelled',
+              createdAt: '2026-12-10T03:00:00.000000Z',
+              totalVnd: 90000,
+              items: [
+                { id: id('d421'), kind: 'service', name: 'Massage cổ vai', unitPriceVnd: 90000 },
+              ],
+            },
+          ],
+          nextCursor: null,
+          totalSpentVnd: 350000,
+        },
+      };
+    }
+    if (pathname === '/api/portal/me/payments') {
+      const base = { orderId: id('d401'), branchName: 'Cơ sở Quận 1', method: 'cash' };
+      return {
+        status: 200,
+        body: {
+          items: [
+            {
+              ...base,
+              id: id('d431'),
+              amountVnd: 100000,
+              kind: 'reversal',
+              createdAt: '2026-12-17T04:00:00.000000Z',
+              reversed: false,
+            },
+            {
+              ...base,
+              id: id('d432'),
+              amountVnd: 100000,
+              kind: 'payment',
+              createdAt: '2026-12-16T18:30:00.000000Z',
+              reversed: true,
+            },
+            {
+              ...base,
+              id: id('d433'),
+              method: 'card',
+              amountVnd: 250000,
+              kind: 'payment',
+              createdAt: '2026-12-16T18:00:00.000000Z',
+              reversed: false,
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    }
+  }
   if (method === 'GET') {
     const found = clinicalFixture(kind, pathname, method);
     if (found !== null) return found;
