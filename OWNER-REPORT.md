@@ -232,3 +232,11 @@
   - `apps/customer-web/test/{branch-views,catalog-packages,service-detail}.test.tsx` — 3 ca khớp URL thấy thêm request `http://localhost/api/portal/public/home` (do `CustomerShell` → `useFeatures` → `usePublicHome`, S13-07b); chủ: **S13-07b**. Sửa test để chấp nhận/khử request home hợp lệ, không bỏ gọi.
 - **Đã xanh, không còn tái hiện:** `crypto.integration` và `chat-permission-matrix` (hết lỗi `53100 No space left on device`; đĩa host còn ~32 GiB), `remote-code-dispatcher` (đã sửa bởi `94163065`), toàn bộ `make web-test` (gồm nhóm `settings-*packages*` S13-15 đã xanh sau `f18e9785`).
 - **Việc kế tiếp của leader:** chạy lại `scripts/workflow-stable/sprint-gate-run.sh S23 parallel S23`; nếu còn đỏ chỉ từ ba nhóm S13 trên thì sprint S23 chưa đóng theo phạm vi thu hẹp, cần chủ dự án/S13 sửa hoặc mở task sửa mới.
+
+## S23 (đóng sprint, 18/12/2026) — báo cáo cuối
+
+- **Kết quả:** 5/5 task `done` (S23-01…S23-03; S23-04 và S23-05 là task sửa cổng).
+- **Cổng sprint trên `dev` `6e8d820`:** `gen-check`, `lint`, `migrate` xanh. `make test`: 1090/1097 file xanh, **6 file đỏ không thuộc S23**: `apps/api/test/auth/auth.guard.test.ts` (route `POST /portal/auth/change-password`, S13-07a), `apps/api/test/rbac/permission-matrix.test.ts` (`POST /service-packages` trả 400, S13-15), `apps/customer-web/test/{branch-views,catalog-packages,service-detail}.test.tsx` (request thừa `/portal/public/home`, S13-14b), `apps/api/test/realtime/push-presence.test.ts` (Redis "Command queue state error", chưa quy cho sprint nào; có thể là nhiễu hạ tầng).
+- **Phần S23 xanh:** `permission-host-isolation` (`GET /brand/info`, #2376); 28 test file do commit S23 chạm vào chạy xanh trong cổng sprint; cổng task S23-01…S23-05 đều xanh.
+- **Chấp nhận đóng:** chủ dự án chốt 18/12/2026, bỏ qua các ca đỏ của sprint khác. S13 đã có task sửa cổng riêng (S13-16, #2384).
+- **Chưa kiểm:** các bước sau `make test` của cổng sprint (`test-sql`, `test-migrate-gate`, `build-images`, `smoke-zalo`, `e2e-khach`, trong đó có kịch bản `scripts/e2e-khach/brand.spec.mjs` của S23-03c) chưa chạy trên `dev` sau S23-05; `dev` còn đỏ ở 6 file nêu trên cho tới khi S13/S24 sửa.
