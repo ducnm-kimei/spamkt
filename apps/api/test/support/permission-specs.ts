@@ -370,15 +370,16 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'PORTAL_UNAVAILABLE',
     note: 'portal disabled in the matrix world; cases: test/portal/portal-code-reveal-http.test.ts',
   },
-  // S24-03a3: a portal code sent from a conversation; the id is a random conversation (404 after the
-  // permission gates). Real cases: test/portal/portal-conversation-code-http.test.ts.
+  // S24-03a3: a portal code sent from a conversation. The matrix world has a real in-scope
+  // conversation and portal disabled, so a permitted caller gets 404 PORTAL_UNAVAILABLE.
+  // Real cases: test/portal/portal-conversation-code-http.test.ts.
   'POST /conversations/:id/portal-code': {
     kind: 'conversation',
     allOf: ['chat.send'],
     body: () => ({ purpose: 'register', confirmedCustomerId: uuidv7() }),
     ok: 404,
-    okCode: 'NOT_FOUND',
-    note: 'callRoute fills a random conversation id; four cases: test/portal/portal-conversation-code-http.test.ts',
+    okCode: 'PORTAL_UNAVAILABLE',
+    note: 'portal disabled in the matrix world; four cases: test/portal/portal-conversation-code-http.test.ts',
   },
   'POST /customers/:id/portal/revoke': {
     kind: 'customer',
