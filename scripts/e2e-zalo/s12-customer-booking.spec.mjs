@@ -301,7 +301,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('pick-branch', () => pageA.getByRole('radio', { name: h.branch1.name, exact: false }).check());
       await detail('pick-service', () => pageA.getByRole('radio', { name: h.serviceName, exact: false }).check());
       await detail('pick-day', () => pageA.getByRole('button', { name: new RegExp(`^(CN|T[2-7]) ${d}/${m}$`) }).click());
-      await detail('pick-slot', () => pageA.getByRole('radio', { name: time, exact: true }).check());
+      await detail('pick-slot', () => pageA.locator('label.khach-slot').filter({ hasText: new RegExp(`^${time}$`) }).click());
       await detail('confirm-heading', () => expect(pageA.getByRole('heading', { name: 'Xác nhận', exact: false })).toBeVisible(wait));
       await detail('note', () => pageA.getByLabel('Ghi chú cho spa', { exact: false }).fill('Ghi chú E2E S12'));
       await detail('double-submit', () => pageA.getByRole('button', { name: 'Đặt lịch', exact: true }).dblclick());
@@ -561,7 +561,10 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       const day = vietnamDay(5);
       const slots = ahead(await detail('open-slots', () => openSlots(anon, bookingUrl, h.serviceName, day)));
       await detail('two-slots', () => expect(slots.length).toBeGreaterThan(1));
-      const [x, y] = slots;
+      const x = slots[0];
+      // The service lasts 30 min: take a second slot well clear of x so it survives the refresh after x is held.
+      const y = slots.find((s) => new Date(s.startsAt).getTime() - new Date(x.startsAt).getTime() >= 60 * 60_000);
+      await detail('non-overlapping-slot', () => expect(y).toBeTruthy());
       const pendingRows = manager.getByRole('tabpanel').getByRole('link').filter({ hasText: h.serviceName });
       const pendingBefore = await detail('pending-before', async () => {
         await manager.goto(at('/lich-hen'));
