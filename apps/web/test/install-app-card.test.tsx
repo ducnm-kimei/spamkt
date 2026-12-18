@@ -148,4 +148,41 @@ describe('InstallAppCard', () => {
     expect(await screen.findByText('Ứng dụng đã được cài trên thiết bị này.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Cài ứng dụng' })).toBeNull();
   });
+
+  describe('reinstall note', () => {
+    const expected = messages.settings.install.reinstallNote;
+    const cases: [string, () => void][] = [
+      ['iPhone Safari', () => useUserAgent(IPHONE_SAFARI)],
+      [
+        'Android Chrome with a prompt',
+        () => {
+          useUserAgent(ANDROID_CHROME);
+        },
+      ],
+      ['Android Zalo in-app', () => useUserAgent(ANDROID_ZALO)],
+      ['unsupported UA', () => useUserAgent('Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0')],
+    ];
+
+    it.each(cases)('is shown for %s', async (name, arrange) => {
+      arrange();
+      renderCard();
+      if (name.includes('prompt')) firePrompt();
+      expect((await screen.findByTestId('reinstall-note')).textContent).toBe(expected);
+    });
+
+    it('is still shown once the app is installed', async () => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: query === '(display-mode: standalone)',
+      }));
+      renderCard();
+      await screen.findByText('Ứng dụng đã được cài trên thiết bị này.');
+      expect(screen.getByTestId('reinstall-note').textContent).toBe(expected);
+    });
+
+    it('mentions both platforms and promises no duration', () => {
+      expect(expected).toContain('iPhone');
+      expect(expected).toContain('Android');
+      expect(expected).not.toMatch(/\d+\s*(phút|giờ|ngày)/);
+    });
+  });
 });
