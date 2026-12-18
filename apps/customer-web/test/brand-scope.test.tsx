@@ -95,6 +95,15 @@ it('sets the document title and the iOS app title to the spa name', async () => 
   expect(document.head.querySelectorAll('meta[name="apple-mobile-web-app-title"]')).toHaveLength(1);
 });
 
+it('puts the spa name back when something resets the title after it was set', async () => {
+  renderScope(() => jsonResponse(homeWithColor('#7c4dff')));
+  await waitFor(() => expect(document.title).toBe('Lavender Spa'));
+  // The framework metadata can re-apply its default title right after the effect (seen in the
+  // browser E2E: spa name at 362 ms, default again at 367 ms).
+  document.title = 'App khách hàng';
+  await waitFor(() => expect(document.title).toBe('Lavender Spa'));
+});
+
 it('leaves the title alone when the home is unavailable', async () => {
   document.title = 'Static';
   const { fetchMock } = renderScope(() =>
