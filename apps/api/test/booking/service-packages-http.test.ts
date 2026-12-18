@@ -36,6 +36,13 @@ import sharp from 'sharp';
 import { BookingModule } from '../../src/modules/booking/booking.module.js';
 import { BrandingStorage } from '../../src/platform/storage/branding-storage.js';
 
+// Both describes share one database pool: close every app only after the last test.
+const openApps: Array<{ close(): Promise<void> }> = [];
+afterAll(async () => {
+  for (const app of openApps) await app.close();
+  await closeDatabase();
+});
+
 describe('service package catalogue', () => {
   type Key = 'owner' | 'mgrA' | 'saleA' | 'chatOnly' | 'ownerT2' | 'ownerC';
   const MARKER = `Bi mat ${uuidv7().slice(-8)}`;
@@ -171,8 +178,9 @@ describe('service package catalogue', () => {
     server = { app, port: (app.getHttpServer().address() as AddressInfo).port };
   }, 60_000);
   afterAll(async () => {
-    await server?.app.close();
-    await closeDatabase();
+    // Closed in the file-level afterAll: closing the Nest app closes the shared pool,
+    // which the sibling describe still needs.
+    if (server !== undefined) openApps.push(server.app);
   });
 
   describe('permissions on all six routes', () => {
@@ -218,7 +226,14 @@ describe('service package catalogue', () => {
         await call('ownerT2', 'PATCH', `/service-packages/${p.id}`, { version: 1, sortOrder: 1 }),
       ];
       for (const reply of misses) expect(codeOf(reply)).toBe('404 NOT_FOUND');
-      for (const reply of misses) expect(problemOf(reply.text)).toEqual(problemOf(misses[0]!.text));
+      // Same problem body for every miss; only `instance` (the route path) legitimately differs.
+      const withoutInstance = (text: string) => {
+        const b = problemOf(text);
+        delete b.instance;
+        return b;
+      };
+      for (const reply of misses)
+        expect(withoutInstance(reply.text)).toEqual(withoutInstance(misses[0]!.text));
       const t2 = await call('ownerT2', 'GET', '/service-packages');
       expect((json(t2.text).items as { id: string }[]).map((i) => i.id)).toEqual([foreign.id]);
       expect(t2.text).not.toContain(MARKER);
@@ -540,8 +555,7 @@ describe('service package image', () => {
   }, 60_000);
   afterAll(async () => {
     vi.restoreAllMocks();
-    await server?.app.close();
-    await closeDatabase();
+    if (server !== undefined) openApps.push(server.app);
   });
 
   describe('package image', () => {

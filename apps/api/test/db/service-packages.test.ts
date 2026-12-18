@@ -207,20 +207,18 @@ describe('S13-08a service package catalogue', () => {
   it("refuses a customer package pointing at another tenant's catalogue package", async () => {
     const [a, b] = [await world(), await world()];
     const customerId = uuidv7();
-    const customerPackageId = uuidv7();
     await withTenant(a.tenantId, async (tx) => {
       await tx.execute(sql`INSERT INTO customers (id, tenant_id, source)
         VALUES (${customerId}, ${a.tenantId}, 'manual')`);
-      await tx.execute(sql`INSERT INTO customer_packages
-        (id, tenant_id, customer_id, title, catalog_package_id, created_by)
-        VALUES (${customerPackageId}, ${a.tenantId}, ${customerId}, 'Own', ${a.packageId}, ${a.userId})`);
     });
+    // spa_app has no UPDATE grant on catalog_package_id (migration 0108): the link is set on INSERT.
     expect(
       await sqlState(
         exec(
           a,
-          sql`UPDATE customer_packages SET catalog_package_id = ${b.packageId}
-            WHERE id = ${customerPackageId}`,
+          sql`INSERT INTO customer_packages
+            (id, tenant_id, customer_id, title, catalog_package_id, created_by)
+            VALUES (${uuidv7()}, ${a.tenantId}, ${customerId}, 'Foreign', ${b.packageId}, ${a.userId})`,
         ),
       ),
     ).toBe('23503');
