@@ -152,7 +152,12 @@
       "locked": "Đã nhập sai nhiều lần. Hãy xin mã mới.",
       "resend": "Gửi lại mã",
       "resendIn": "Gửi lại sau {n} giây",
-      "lockHint": "Khóa sau 5 lần sai"
+      "lockHint": "Khóa sau 5 lần sai",
+      "help": {
+        "title": "Chưa nhận được mã?",
+        "body": "Nhắn tin cho spa trên Zalo để được cấp mã.",
+        "open": "Gọi hoặc mở Zalo của spa"
+      }
     },
     "form": {
       "fullName": "Họ và tên",
