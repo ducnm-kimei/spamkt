@@ -565,11 +565,16 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       // The service lasts 30 min: take a second slot well clear of x so it survives the refresh after x is held.
       const y = slots.find((s) => new Date(s.startsAt).getTime() - new Date(x.startsAt).getTime() >= 60 * 60_000);
       await detail('non-overlapping-slot', () => expect(y).toBeTruthy());
+      const openPendingTab = async () => {
+        const tab = manager.getByRole('tab', { name: /^Chờ duyệt/ });
+        await tab.click();
+        await expect(tab).toHaveAttribute('aria-selected', 'true', wait);
+        await expect(manager.getByRole('tabpanel').getByRole('status')).toHaveCount(0, wait);
+      };
       const pendingRows = manager.getByRole('tabpanel').getByRole('link').filter({ hasText: h.serviceName });
       const pendingBefore = await detail('pending-before', async () => {
         await manager.goto(at('/lich-hen'));
-        await manager.getByRole('tab', { name: /^Chờ duyệt/ }).click();
-        await expect(manager.getByRole('tabpanel')).toBeVisible(wait);
+        await openPendingTab();
         return pendingRows.count();
       });
       const hold = await detail('portal-hold', () => inPage(pageA, 'POST', '/api/portal/me/holds',
@@ -590,7 +595,7 @@ test('S12 customer app: sign in, book, approval, notice, push and isolation', as
       await detail('portal-submit-status', () => expect(own.status).toBeLessThan(300));
       await detail('manager-two-new', async () => {
         await manager.reload();
-        await manager.getByRole('tab', { name: /^Chờ duyệt/ }).click();
+        await openPendingTab();
         await expect(pendingRows).toHaveCount(pendingBefore + 2, wait);
       });
       await detail('a-only-own', async () => {
