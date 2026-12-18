@@ -419,7 +419,7 @@ describe('ui-shots planner', () => {
     for (const shot of shots.filter((s) => s.side === 'product' && tenantIds.includes(s.id))) {
       expect(shot).toMatchObject({ skipped: 'missing credentials' });
     }
-    expect(() => parseArgs(['--require-auth', '--routes', staffIds], {})).toThrow(
+    expect(() => planShots(parseArgs(['--require-auth', '--routes', staffIds], {}))).toThrow(
       /missing credentials/,
     );
   });
@@ -849,6 +849,12 @@ describe('ui-shots planner', () => {
           'inbox-portal-code-reveal',
           'ho-so-app-khach-xem-ma',
           'cai-dat-dat-lich',
+          'kho-nha-cung-cap',
+          'nhan-vien-chi-tiet',
+          'vai-tro-chi-tiet',
+          'quan-tri',
+          'quan-tri-tenant',
+          'quan-tri-tenant-moi',
           'kho-san-pham',
           'kho-ton',
           'kho-phieu',
