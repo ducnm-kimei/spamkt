@@ -16,10 +16,10 @@ import {
   portalPublicFixture,
 } from './ui-shots-portal-public-fixtures.mjs';
 
-type Variant = 'brandA' | 'brandB' | 'empty' | 'error' | 'off';
+type Variant = 'brandA' | 'brandAPhase2' | 'brandB' | 'empty' | 'error' | 'off';
 const base = '/api/portal/public';
 const get = (variant: Variant, path: string) => portalPublicFixture(variant, path, 'GET');
-const variants: Variant[] = ['brandA', 'brandB', 'empty', 'error', 'off'];
+const variants: Variant[] = ['brandA', 'brandAPhase2', 'brandB', 'empty', 'error', 'off'];
 const home = (variant: Variant) =>
   get(variant, `${base}/home`).body as {
     spa: {
@@ -29,10 +29,18 @@ const home = (variant: Variant) =>
       showPrices: boolean;
       termsVersion: string | null;
     };
+    features: { phase2: boolean };
     branches: unknown[];
   };
 
 describe('ui-shots portal public fixture', () => {
+  it('home parses for every variant and only brandAPhase2 has phase2', () => {
+    for (const variant of ['brandA', 'brandAPhase2', 'brandB', 'empty'] as const) {
+      expect(() => portalPublicHomeSchema.parse(home(variant))).not.toThrow();
+      expect(home(variant).features.phase2).toBe(variant === 'brandAPhase2');
+    }
+  });
+
   it('matches the shared schemas on every GET path for brand variants', () => {
     for (const variant of ['brandA', 'brandB'] as const) {
       const checks: [string, { parse: (value: unknown) => unknown }][] = [

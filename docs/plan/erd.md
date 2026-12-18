@@ -2572,7 +2572,7 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-01, -02 | `portal_settings`, `portal_branches`, `portal_services`, `plans.features` | `/api/portal-settings*` (nhân viên) | Cài đặt › App khách hàng |
 | US-KH-03, -04 | như trên, `branch_opening_hours`, `branch_services` | `GET public/home`, `public/branches`, `public/services`, `public/slots`, `public/manifest` | Trang chủ công khai, cơ sở, dịch vụ |
 | US-KH-05…07 (được U6–U9 thay hợp đồng) | `customer_accounts`, `customer_credentials`, `customer_verification_codes`, `customer_verification_tickets`, `customer_sessions` | `POST auth/start`, `auth/verify`, `auth/register`, `auth/login`, `auth/reset`, `auth/logout`; staff: `POST /api/customers/:id/portal/code`, `POST /api/customers/:id/portal/revoke`, `GET /api/customers/:id/portal` | SĐT/mật khẩu, đăng ký/reset, mã/QR quầy |
-| US-KH-08 | đọc `appointments`, `customer_packages` | `GET me/home` | Trang chủ |
+| US-KH-08 | đọc `appointments`, `customer_packages` | `GET public/home` (`features.phase2`) | Trang chủ |
 | US-KH-09…11 | `customer_packages`, `customer_package_items`, `customer_package_usages` | `/api/customers/:id/packages*` (nhân viên) | Hồ sơ khách › Liệu trình |
 | US-KH-21 | `service_packages`, `service_package_items`, `portal_packages`, `service_package_imports` | `/api/service-packages*` (nhân viên), `PUT /api/portal-settings/packages/:id`, `GET public/packages` | Cài đặt › Đặt lịch › Gói dịch vụ; app khách › Gói dịch vụ |
 | US-KH-12, -13 | + `customer_clinical_*`, `consents` | `GET me/packages`, `GET me/packages/:id`, `GET me/packages/:id/clinical`, `GET me/consents`, `POST me/consents` | Liệu trình, chi tiết, đồng ý |
@@ -2580,8 +2580,8 @@ PK `(tenant_id, item_kind, item_id)`; `item_kind` CHECK `IN ('note','photo')`; `
 | US-KH-15, -16 (U5) | `appointments`, `appointment_holds` | `GET me/appointments`, `GET me/appointments/:id`, `POST me/holds`, `POST me/appointments`, `POST me/appointments/:id/accept-proposal` | Lịch hẹn, đặt lịch; không tự hủy |
 | US-KH-17 (U4 thay thế) | liên hệ cơ sở đã công bố | không route chat | Gọi/mở Zalo ngoài app |
 | US-KH-18 | `customer_push_subscriptions` | `POST me/push-subscriptions`, `DELETE me/push-subscriptions`, `GET me/push-subscriptions` (khóa công khai VAPID + `subscribed`) | Tài khoản |
-| US-KH-19 | `plans.features`, `customer_orders`, `customer_payments` | `GET me/home` (cờ), `GET me/orders`, `GET me/payments` | Đơn hàng, hero |
-| US-KH-20 | `customer_accounts`; `customers`, `customer_identities` của hồ sơ liên kết | `GET me` | Tài khoản |
+| US-KH-19 | `plans.features`, `customer_orders`, `customer_payments` | `GET public/home` (`features.phase2`), `GET me/orders`, `GET me/payments` | Đơn hàng, hero |
+| US-KH-20 | `customer_accounts`; `customers`, `customer_identities` của hồ sơ liên kết | `GET me`, `POST auth/change-password` (400 `PORTAL_CURRENT_PASSWORD_INVALID`; thu hồi các phiên khác, giữ phiên hiện tại; audit `portal.password_changed`) | Tài khoản |
 
 Ca nghiệm thu DB/API tương lai: đủ quyền/scope → OK; thiếu quyền staff → 403; khác cơ sở/khách → 404; tenant khác bị ẩn; session/proof thu hồi không dùng lại; SĐT đã có hồ sơ thì tự liên kết, thiếu đồng ý thì không clinical; SĐT không hợp lệ bị từ chối. Đây là yêu cầu S11–S13, **không phải bằng chứng test hiện tại**; chưa có executable portal test.
 

@@ -88,7 +88,7 @@ const empty = {
  * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl' | 'termsVersion'> & { coverUrl: string | null; termsVersion: string | null }; branches: typeof brandA.branches; services: FixtureService[] }} FixtureBrand
  */
 /** @param {FixtureBrand} data */
-const build = (data) => {
+const build = (data, phase2 = false) => {
   const { spa, branches } = data;
   const strip = (/** @type {FixtureService} */ service) =>
     spa.showPrices ? service : { ...service, referencePriceVnd: undefined };
@@ -107,7 +107,12 @@ const build = (data) => {
     zaloUrl: null,
   });
   return {
-    home: { spa, branches, serviceGroups: services.length === 0 ? [] : groups },
+    home: {
+      spa,
+      features: { phase2 },
+      branches,
+      serviceGroups: services.length === 0 ? [] : groups,
+    },
     branches: branches.map(branchSummary),
     services,
     detail: (/** @type {typeof branches[number]} */ branch) => ({
@@ -138,10 +143,15 @@ const build = (data) => {
     },
   };
 };
-const built = { brandA: build(brandA), brandB: build(brandB), empty: build(empty) };
+const built = {
+  brandA: build(brandA),
+  brandAPhase2: build(brandA, true),
+  brandB: build(brandB),
+  empty: build(empty),
+};
 
 /**
- * @param {'brandA' | 'brandB' | 'empty' | 'error' | 'off'} variant
+ * @param {'brandA' | 'brandAPhase2' | 'brandB' | 'empty' | 'error' | 'off'} variant
  * @param {string} path
  * @param {string} method
  */

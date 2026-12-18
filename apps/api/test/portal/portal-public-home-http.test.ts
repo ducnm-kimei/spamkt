@@ -201,6 +201,50 @@ it('exposes the portal terms version scoped to its tenant', async () => {
   await update({ termsVersion: null });
 });
 
+it('reports features.phase2 from the plan of the Host tenant only', async () => {
+  const setPlan = (tenantId: string, plan: string) =>
+    asOwnerTenant(tenantId, async (c) => {
+      const result = await c.query<{ plan_id: string }>(
+        'SELECT plan_id FROM subscriptions WHERE tenant_id=$1',
+        [tenantId],
+      );
+      await c.query('UPDATE subscriptions SET plan_id=$1 WHERE tenant_id=$2', [plan, tenantId]);
+      return result.rows[0]!.plan_id;
+    });
+  const setPortalB = async (enabled: boolean) => {
+    const view = portalSettingsViewSchema.parse(JSON.parse((await f.call('ownerB', 'GET')).text));
+    const reply = await f.call('ownerB', 'PUT', '/portal-settings', {
+      ...portalSettingsBodySchema.strip().parse(view.settings),
+      enabled,
+    });
+    expect(reply.status, reply.text).toBe(200);
+  };
+  expect(home(await read()).features).toEqual({ phase2: false });
+  const phase2 = await createTestPlan(3, 10, {
+    features: ['customer_app', 'customer_app_phase2'],
+  });
+  const only = await createTestPlan(3, 10, { features: ['customer_app_phase2'] });
+  const previous = await setPlan(f.ta, phase2);
+  try {
+    expect(home(await read()).features).toEqual({ phase2: true });
+    const hinted = await read(`home?tenantId=${f.tb}`, 'owner', { 'x-tenant-id': f.tb });
+    expect(home(hinted).features).toEqual({ phase2: true });
+    await setPortalB(true);
+    try {
+      expect(home(await read('home', 'ownerB')).features).toEqual({ phase2: false });
+    } finally {
+      await setPortalB(false);
+    }
+    await setPlan(f.ta, only);
+    const closed = await read();
+    expect(closed.status, closed.text).toBe(404);
+    expect(JSON.parse(closed.text).code).toBe('PORTAL_UNAVAILABLE');
+  } finally {
+    await setPlan(f.ta, previous);
+  }
+  expect(home(await read()).features).toEqual({ phase2: false });
+});
+
 it('conceals all unavailable states with the same bytes across routes and immediately observes recovery', async () => {
   const bodies: string[] = [];
   const unavailable = async (actor: 'owner' | 'ownerC' = 'owner') => {

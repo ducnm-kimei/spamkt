@@ -640,7 +640,9 @@ Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (c�
 | `POST auth/reset` | ticket `reset`, account/SĐT đích từ server; tiêu ticket, đổi hash/timestamp trigger, thu hồi mọi phiên cũ cùng transaction; không hồi sinh khi bật app/quyền |
 | `POST auth/logout` | account guard + session hợp lệ; thu hồi đúng phiên vĩnh viễn |
 | `GET me` | account guard, 401 `PORTAL_SESSION_INVALID` nếu phiên hết hạn/thu hồi/cutoff; trả thông tin tối thiểu của hồ sơ đã liên kết, SĐT che |
-| `GET me/home`, `me/packages`, `me/packages/:id`, `me/appointments`, `me/appointments/:id` | account guard + customer ownership đã liên kết ở server; lọc mọi truy vấn theo customer đó, khác khách/tenant → 404 |
+| `GET me/packages`, `me/packages/:id`, `me/appointments`, `me/appointments/:id` | account guard + customer ownership đã liên kết ở server; lọc mọi truy vấn theo customer đó, khác khách/tenant → 404 |
+| `POST auth/change-password` | account guard (phiên khách); chứng minh bằng mật khẩu hiện tại, sai → 400 `PORTAL_CURRENT_PASSWORD_INVALID` (không 401) và tính vào khóa đăng nhập; đúng thì đặt mật khẩu mới, thu hồi các phiên khác (giữ phiên hiện tại), audit `portal.password_changed`; giới hạn 20 lần/10 phút/IP |
+| `GET public/home` | công khai; `features.phase2` = gói có `customer_app` và `customer_app_phase2` |
 | `GET me/packages/:id/sessions` | như `me/packages/:id`: phiên khách + ownership theo customer (kể cả hồ sơ đã gộp); chỉ buổi đã dùng (không lý do, người thao tác, giá, ghi chú); khác khách/tenant hoặc id lạ → 404 |
 | `GET me/packages/:id/clinical`, `POST me/consents` | guard + linked customer; clinical cần cả `clinical_data` và `portal_clinical_view` granted; thiếu → 403 `CONSENT_REQUIRED`; consent app chỉ tác động `portal_clinical_view` của chính khách |
 | `GET me/consents` | guard + linked customer; trả trạng thái `portal_clinical_view` mới nhất, `clinical_data` đã cấp chưa, nhãn văn bản hiện hành; không audit |
