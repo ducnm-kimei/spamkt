@@ -71,7 +71,11 @@ const problemResponse = (code: string, status: number) =>
     status,
   );
 
-function stubPortal(homeBody: PublicHomeData, branchesBody?: { branches: PublicBranch[] }) {
+function stubPortal(
+  homeBody: PublicHomeData,
+  branchesBody?: { branches: PublicBranch[] },
+  packages: unknown[] = [],
+) {
   const urls: string[] = [];
   vi.stubGlobal(
     'fetch',
@@ -81,6 +85,7 @@ function stubPortal(homeBody: PublicHomeData, branchesBody?: { branches: PublicB
       if (url.endsWith('/portal/public/branches')) {
         return jsonResponse(branchesBody ?? { branches: [] });
       }
+      if (url.endsWith('/portal/public/packages')) return jsonResponse({ packages });
       return jsonResponse(homeBody);
     }),
   );
@@ -318,6 +323,7 @@ it('fetches the origin-based home URL and ignores spaId in the page URL', async 
     expect(urls).toEqual([
       'http://localhost/api/portal/public/home',
       'http://localhost/api/portal/public/branches',
+      'http://localhost/api/portal/public/packages',
     ]),
   );
 });
@@ -336,4 +342,56 @@ it('preloads the home API in parallel with the client bundle', () => {
     crossOrigin: 'anonymous',
   });
   expect(element.type).toBe(PublicHome);
+});
+
+const catalogPackage = (n: number) => ({
+  id: uid(100 + n),
+  name: `Gói ${n}`,
+  description: null,
+  imageUrl: null,
+  items: [{ serviceName: 'Facial', sessionsIncluded: n }],
+});
+
+it('shows no packages block when none are published', async () => {
+  stubPortal(homeFixture());
+  renderHome();
+  await screen.findByRole('heading', { name: 'Lavender Spa' });
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Dịch vụ' })).toBeTruthy());
+  expect(screen.queryByRole('heading', { name: 'Gói dịch vụ' })).toBeNull();
+});
+
+it('caps package cards at two and links "Xem" to /goi-dich-vu when there are more', async () => {
+  stubPortal(homeFixture(), undefined, [1, 2, 3].map(catalogPackage));
+  renderHome();
+  expect(await screen.findByRole('heading', { name: 'Gói dịch vụ' })).toBeTruthy();
+  expect(screen.getAllByRole('link', { name: /^Gói \d/ })).toHaveLength(2);
+  const hrefs = screen.getAllByRole('link', { name: /Xem/ }).map((l) => l.getAttribute('href'));
+  expect(hrefs).toContain('/goi-dich-vu');
+});
+
+it('shows two packages without the "Xem" link for packages', async () => {
+  stubPortal(homeFixture(), undefined, [1, 2].map(catalogPackage));
+  renderHome();
+  await screen.findByRole('heading', { name: 'Gói dịch vụ' });
+  expect(screen.getAllByRole('link', { name: /^Gói \d/ })).toHaveLength(2);
+  const hrefs = screen.queryAllByRole('link', { name: /Xem/ }).map((l) => l.getAttribute('href'));
+  expect(hrefs).not.toContain('/goi-dich-vu');
+});
+
+it('keeps the home when the packages request fails', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/portal/public/packages')) return problemResponse('INTERNAL', 500);
+      if (url.endsWith('/portal/public/branches')) return jsonResponse({ branches: [] });
+      return jsonResponse(homeFixture());
+    }),
+  );
+  renderHome();
+  expect(await screen.findByRole('heading', { name: 'Lavender Spa' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Dịch vụ' })).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByRole('heading', { name: 'Gói dịch vụ' })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
