@@ -68,6 +68,11 @@ export class AppointmentAvailabilityPerformerDto {
   @ApiProperty() name!: string;
   // This reports staff availability only; room/resource availability is reflected by slot.free.
   @ApiProperty() free!: boolean;
+  @ApiProperty({
+    description:
+      'Not free but on shift, blocked only by another appointment: the one case a staff overlap override can use (an off-shift performer is never overlappable).',
+  })
+  overlappable!: boolean;
 }
 export class AppointmentAvailabilitySlotDto {
   @ApiProperty({ format: 'date-time' }) startsAt!: string;

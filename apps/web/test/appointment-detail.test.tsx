@@ -56,8 +56,8 @@ const appointment: AppointmentDetail = {
   reminders: [],
 };
 const people = [
-  { userId: uid(4), name: 'Lan', free: true },
-  { userId: uid(5), name: 'Hà', free: false },
+  { userId: uid(4), name: 'Lan', free: true, overlappable: false },
+  { userId: uid(5), name: 'Hà', free: false, overlappable: false },
 ];
 const slot = {
   startsAt: appointment.startsAt,
@@ -244,14 +244,23 @@ describe('appointment decisions', () => {
         : json(
             call.path.endsWith('/resources')
               ? { items: [] }
-              : { slots: [{ ...slot, free: false }], overlapOverrideAllowed: true },
+              : {
+                  slots: [
+                    {
+                      ...slot,
+                      free: false,
+                      performers: [people[0]!, { ...people[1]!, overlappable: true }],
+                    },
+                  ],
+                  overlapOverrideAllowed: true,
+                },
           ),
     );
     const onClose = vi.fn();
     renderScreen(
       <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={onClose} />,
     );
-    const busy = await screen.findByRole('radio', { name: 'Hà Bận' });
+    const busy = await screen.findByRole('radio', { name: 'Hà Bận, có thể đặt trùng' });
     expect(busy.hasAttribute('disabled')).toBe(false);
     fireEvent.click(busy);
     await waitFor(() =>
@@ -274,6 +283,42 @@ describe('appointment decisions', () => {
       overrideOverlap: true,
       overrideReasonCode: 'customer_request',
     });
+  });
+
+  it('keeps a performer who cannot be overridden locked even when the policy allows overlap', async () => {
+    mockApi((call) =>
+      json(
+        call.path.endsWith('/resources')
+          ? { items: [] }
+          : { slots: [{ ...slot, free: false }], overlapOverrideAllowed: true },
+      ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    // Hà is not free and not overlappable (off shift, or held): the API never lets this through.
+    expect((await screen.findByRole('radio', { name: 'Hà Bận' })).hasAttribute('disabled')).toBe(
+      true,
+    );
+  });
+
+  it('explains an off-shift rejection instead of a generic error', async () => {
+    mockApi((call) =>
+      call.method === 'POST'
+        ? problem(409, 'PERFORMER_OFF_SHIFT')
+        : json(call.path.endsWith('/resources') ? { items: [] } : { slots: [slot] }),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    fireEvent.click(await screen.findByRole('radio', { name: 'Lan' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận duyệt' }));
+    await screen.findByText('Người làm không có ca vào giờ này, chọn người hoặc giờ khác');
   });
 
   it('does not ask for an overlap reason when the chosen performer is free', async () => {

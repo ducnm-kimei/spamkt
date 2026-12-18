@@ -71,22 +71,26 @@ export class AvailabilityService {
       startsAt: new Date(slot.startsAt).toISOString(),
       endsAt: new Date(slot.endsAt).toISOString(),
       free: freeStarts.has(slot.startsAt),
-      performers: performers.map(({ userId }) => ({
-        userId,
-        name: nameById.get(userId) ?? '',
+      performers: performers.map(({ userId }) => {
+        const own = {
+          ...input,
+          minLeadMinutes: 0,
+          resources: [],
+          service: { ...input.service, resourceKind: null },
+          preferredPerformerId: userId,
+        };
         // performers[].free is staff-only; slot.free includes room/resource availability.
-        free:
-          evaluateSlot(
-            {
-              ...input,
-              minLeadMinutes: 0,
-              resources: [],
-              service: { ...input.service, resourceKind: null },
-              preferredPerformerId: userId,
-            },
-            slot.startsAt,
-          ) !== null,
-      })),
+        const free = evaluateSlot(own, slot.startsAt) !== null;
+        return {
+          userId,
+          name: nameById.get(userId) ?? '',
+          free,
+          // The override ignores other appointments only (frameFor: shift, qualification and active
+          // holds still apply), so "overlappable" is exactly: free once appointments are ignored.
+          overlappable:
+            !free && evaluateSlot({ ...own, ignoreOverlap: true }, slot.startsAt) !== null,
+        };
+      }),
     }));
     return {
       slots: staffSlots,

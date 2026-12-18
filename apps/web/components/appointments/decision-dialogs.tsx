@@ -93,14 +93,21 @@ export function AppointmentDecisionDialog({
   const offGridConfirm =
     mode === 'confirm' && exactStartAllowed && Boolean(availability.data) && !selectedSlot;
   const confirmPerformers = offGridConfirm
-    ? (availability.data?.performers ?? []).map((person) => ({ ...person, free: true }))
+    ? (availability.data?.performers ?? []).map((person) => ({
+        ...person,
+        free: true,
+        overlappable: false,
+      }))
     : (selectedSlot?.performers ?? []);
   // S18-02: with the tenant policy `staff_override` a busy performer can still be approved after a
   // reason (the API audits it); otherwise busy performers stay locked.
   const overlapAllowed = availability.data?.overlapOverrideAllowed === true;
   const chosen = confirmPerformers.find((person) => person.userId === performer);
-  const needsOverride =
-    mode === 'confirm' && overlapAllowed && chosen !== undefined && !chosen.free;
+  // Only a performer who is on shift and blocked by another appointment can be overridden; the API
+  // flags that as `overlappable` (an off-shift or held performer stays locked).
+  const canOverride = (person: { free: boolean; overlappable: boolean }) =>
+    overlapAllowed && !person.free && person.overlappable;
+  const needsOverride = mode === 'confirm' && chosen !== undefined && canOverride(chosen);
   const exactBusyId = `${formId}-exact-busy`;
   const exactBusy =
     exact &&
@@ -118,7 +125,7 @@ export function AppointmentDecisionDialog({
     mode === 'confirm'
       ? !availability.isFetching &&
         confirmPerformers.some(
-          (person) => person.userId === performer && (person.free || overlapAllowed),
+          (person) => person.userId === performer && (person.free || canOverride(person)),
         )
       : mode === 'propose'
         ? !availability.isFetching &&
@@ -241,7 +248,7 @@ export function AppointmentDecisionDialog({
                     <input
                       type="radio"
                       name={`${formId}-performer`}
-                      disabled={!person.free && !overlapAllowed}
+                      disabled={!person.free && !canOverride(person)}
                       aria-invalid={errorKey === 'performerNotQualified'}
                       aria-describedby={
                         errorKey === 'performerNotQualified'
@@ -251,7 +258,10 @@ export function AppointmentDecisionDialog({
                       checked={performer === person.userId}
                       onChange={() => setPerformer(person.userId)}
                     />
-                    {person.name} {!person.free ? <span>{t('busy')}</span> : null}
+                    {person.name}{' '}
+                    {!person.free ? (
+                      <span>{t(canOverride(person) ? 'busyOverlap' : 'busy')}</span>
+                    ) : null}
                   </label>
                 ))}
                 {errorKey === 'performerNotQualified' ? (
