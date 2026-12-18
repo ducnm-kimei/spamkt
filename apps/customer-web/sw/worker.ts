@@ -22,7 +22,7 @@ export const GENERIC_TITLE = 'Spa';
 export const GENERIC_BODY = 'Bạn có thông báo mới';
 export const TITLE_MAX = 80;
 export const BODY_MAX = 160;
-export const ICON_URL = '/khach/icons/icon-192.png';
+export const ICON_URL = '/api/brand/icon/icon-192';
 export const APPOINTMENTS_PATH = '/khach/lich-hen';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -40,7 +40,6 @@ export interface NotificationOptionsLike {
   tag?: string;
   renotify?: boolean;
   icon: string;
-  badge: string;
   lang: string;
   data?: { kind: string; id: string };
 }
@@ -116,7 +115,8 @@ export function notificationFor(payload: unknown): {
     string,
     unknown
   >;
-  const base = { icon: ICON_URL, badge: ICON_URL, lang: 'vi' };
+  // No monochrome (white on transparent) badge asset exists, so none is sent; Android shows its default.
+  const base = { icon: ICON_URL, lang: 'vi' };
   if (p.v !== PUSH_PAYLOAD_VERSION || !isKind(p.kind) || !isUuid(p.id))
     return { title: GENERIC_TITLE, options: { body: GENERIC_BODY, ...base } };
   return {

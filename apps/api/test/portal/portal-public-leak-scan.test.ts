@@ -158,7 +158,7 @@ it('scans every registered public portal response for private data and only perm
       return;
     }
     if (typeof value !== 'string') return;
-    if (['spa.logoUrl', 'spa.coverUrl', 'icons[].src'].includes(path)) {
+    if (['spa.logoUrl', 'spa.coverUrl'].includes(path)) {
       expect(value.startsWith(`${endpoint}/`), path).toBe(true);
       return;
     }
@@ -189,13 +189,10 @@ it('scans every registered public portal response for private data and only perm
       expect(home.serviceGroups.flatMap((g) => g.services.map((s) => s.id))).toEqual([f.svc]);
     }
     if (path === '/portal/public/manifest')
-      expect(portalPublicManifestSchema.parse(body).icons).toEqual([
-        {
-          src: expect.stringMatching(new RegExp(`^${endpoint}/`)),
-          type: 'image/png',
-          purpose: 'any',
-          sizes: '512x512',
-        },
+      expect(portalPublicManifestSchema.parse(body).icons.map((icon) => icon.src)).toEqual([
+        '/api/brand/icon/icon-192',
+        '/api/brand/icon/icon-512',
+        '/api/brand/icon/icon-512-maskable',
       ]);
     scan(body);
   }

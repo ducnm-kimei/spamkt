@@ -1,5 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  brandIconPath,
+  brandShortName,
   maskPhonesInText,
   portalPublicHomeSchema,
   portalPublicManifestSchema,
@@ -32,12 +34,6 @@ import * as repo from './portal-public.repository.js';
 const text = (value: string | null) => (value === null ? null : maskPhonesInText(value));
 const nonBlank = (v: string | null) => (v?.trim() ? v : null);
 const notFound = () => new AppException(404, 'NOT_FOUND');
-// Same-origin icons served by customer-web, so a spa without a logo stays installable (US-KH-04).
-const DEFAULT_ICONS = [
-  { src: '/khach/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-  { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-  { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-] as const;
 const branchDto = (b: Awaited<ReturnType<typeof repo.publishedBranches>>[number]) => ({
   id: b.id,
   name: maskPhonesInText(b.name),
@@ -123,24 +119,36 @@ export class PortalPublicService {
       const settings = await repo.publicSettings(tx);
       if (!settings) throw new AppException(404, 'PORTAL_UNAVAILABLE');
       const brand = await readEffectiveBrandColor(tx);
-      const logo = await this.readUrl(tenantId, settings.logo_key);
       const name = maskPhonesInText(settings.display_name);
-      const type = settings.logo_key?.endsWith('.png')
-        ? 'image/png'
-        : settings.logo_key?.endsWith('.jpg')
-          ? 'image/jpeg'
-          : 'image/webp';
       return portalPublicManifestSchema.parse({
         id: '/khach/',
         start_url: '/khach/',
         scope: '/khach/',
         name,
-        short_name: Array.from(name).slice(0, 12).join(''),
+        short_name: brandShortName(name) ?? Array.from(name).slice(0, 12).join(''),
         display: 'standalone',
         background_color: '#ffffff',
         theme_color: brand ?? settings.primary_color,
-        icons:
-          logo === null ? DEFAULT_ICONS : [{ src: logo, sizes: '512x512', type, purpose: 'any' }],
+        icons: [
+          {
+            src: brandIconPath('icon-192', null),
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: brandIconPath('icon-512', null),
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: brandIconPath('icon-512-maskable', null),
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
       });
     });
   }

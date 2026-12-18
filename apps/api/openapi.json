@@ -53515,54 +53515,31 @@
                     },
                     "icons": {
                       "items": {
-                        "anyOf": [
-                          {
-                            "additionalProperties": false,
-                            "properties": {
-                              "purpose": {
-                                "enum": ["any"],
-                                "type": "string"
-                              },
-                              "sizes": {
-                                "enum": ["512x512"],
-                                "type": "string"
-                              },
-                              "src": {
-                                "format": "uri",
-                                "type": "string"
-                              },
-                              "type": {
-                                "enum": ["image/png", "image/jpeg", "image/webp"],
-                                "type": "string"
-                              }
-                            },
-                            "required": ["src", "sizes", "type", "purpose"],
-                            "type": "object"
+                        "additionalProperties": false,
+                        "properties": {
+                          "purpose": {
+                            "enum": ["any", "maskable"],
+                            "type": "string"
                           },
-                          {
-                            "additionalProperties": false,
-                            "properties": {
-                              "purpose": {
-                                "enum": ["any", "maskable"],
-                                "type": "string"
-                              },
-                              "sizes": {
-                                "enum": ["192x192", "512x512"],
-                                "type": "string"
-                              },
-                              "src": {
-                                "enum": ["/khach/icons/icon-192.png", "/khach/icons/icon-512.png"],
-                                "type": "string"
-                              },
-                              "type": {
-                                "enum": ["image/png"],
-                                "type": "string"
-                              }
-                            },
-                            "required": ["src", "sizes", "type", "purpose"],
-                            "type": "object"
+                          "sizes": {
+                            "enum": ["192x192", "512x512"],
+                            "type": "string"
+                          },
+                          "src": {
+                            "enum": [
+                              "/api/brand/icon/icon-192",
+                              "/api/brand/icon/icon-512",
+                              "/api/brand/icon/icon-512-maskable"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": ["image/png"],
+                            "type": "string"
                           }
-                        ]
+                        },
+                        "required": ["src", "sizes", "type", "purpose"],
+                        "type": "object"
                       },
                       "type": "array"
                     },

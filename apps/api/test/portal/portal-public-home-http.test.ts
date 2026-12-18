@@ -116,14 +116,44 @@ it('only exposes non-null prices when enabled and returns a tenant-free manifest
     theme_color: value.spa.primaryColor,
     short_name: '😀'.repeat(12),
   });
-  // No logo: same-origin default icons keep the app installable (US-KH-04).
+  // The icons always come from the same-origin brand route (S23-03a).
   expect(manifest.icons).toEqual([
-    { src: '/khach/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: '/khach/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    { src: '/api/brand/icon/icon-192', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/api/brand/icon/icon-512', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    {
+      src: '/api/brand/icon/icon-512-maskable',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
   ]);
+  expect(reply.text).not.toMatch(/X-Amz|https?:/);
   expect(reply.text).not.toContain(f.ta);
 });
+
+it('shortens the manifest short_name at a word boundary', async () => {
+  await update({ displayName: 'Lavender Spa Clinic Quận Một' });
+  const manifest = portalPublicManifestSchema.parse(JSON.parse((await read('manifest')).text));
+  expect(manifest.short_name).toBe('Lavender Spa');
+});
+
+it.each(['https://x/y.png', '/khach/icons/icon-192.png'])(
+  'rejects the manifest icon source %s',
+  (src) => {
+    const icon = { src, sizes: '192x192', type: 'image/png', purpose: 'any' };
+    const base = {
+      id: '/khach/',
+      start_url: '/khach/',
+      scope: '/khach/',
+      name: 'A',
+      short_name: 'A',
+      display: 'standalone',
+      background_color: '#ffffff',
+      theme_color: '#112233',
+    };
+    expect(() => portalPublicManifestSchema.parse({ ...base, icons: [icon] })).toThrow();
+  },
+);
 
 it('removes unpublished branches and their services on the next request', async () => {
   await withTenant(f.ta, (tx) =>
