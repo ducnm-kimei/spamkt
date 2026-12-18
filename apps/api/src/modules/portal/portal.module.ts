@@ -32,6 +32,8 @@ import { CustomerPortalStaffController } from './staff/customer-portal-staff.con
 import { CustomerPortalStaffService } from './staff/customer-portal-staff.service.js';
 import { PORTAL_AUTH_START_DISPATCHER } from './auth/auth-start-dispatcher.js';
 import { RemoteCodeDispatcher } from './auth/remote-code-dispatcher.js';
+import type { AppLogger } from '@spamkt/logger';
+import { LOGGER } from '../../platform/logger/http-logging.js';
 import { CryptoService } from '../../platform/crypto/crypto.service.js';
 import { ChannelModule } from '../channel/channel.module.js';
 import { PhoneLookupClient } from '../channel/phone-lookup.client.js';
@@ -71,13 +73,14 @@ const PORTAL_PUBLIC_REDIS = Symbol('PORTAL_PUBLIC_REDIS');
     CustomerSessionGuard,
     {
       provide: PORTAL_AUTH_START_DISPATCHER,
-      inject: [CryptoService, PORTAL_PROOF_KEY, PhoneLookupClient, PORTAL_PUBLIC_REDIS],
+      inject: [CryptoService, PORTAL_PROOF_KEY, PhoneLookupClient, PORTAL_PUBLIC_REDIS, LOGGER],
       useFactory: (
         crypto: CryptoService,
         key: KeyObject,
         lookup: PhoneLookupClient,
         redis: Redis,
-      ) => new RemoteCodeDispatcher({ crypto, key, lookup, redis }),
+        log: AppLogger,
+      ) => new RemoteCodeDispatcher({ crypto, key, lookup, redis, log }),
     },
     {
       provide: PORTAL_PROOF_KEY,
