@@ -15,6 +15,7 @@ import { StartModeCard } from './start-mode-card';
 import { PublicToggleCard } from './public-toggle-card';
 import { ResourceCountsCard } from './resource-counts-card';
 import { ResourcesPanel } from './resources-panel';
+import { PackageCatalogPanel } from './package-catalog-panel';
 import { ServicesPanel } from './services-panel';
 import { SetupChecklist, SetupChecklistItems } from './setup-checklist';
 import { SetupStep } from './setup-step';
@@ -132,6 +133,7 @@ function BookingSettings({ me }: Readonly<{ me: Me }>) {
         status={stepStatus('booking-setup-services', statusItems)}
       >
         {isAll ? <ServicesPanel /> : null}
+        {isAll ? <PackageCatalogPanel /> : null}
         <BranchServicesPanel key={branchId} branchId={branchId} />
       </SetupStep>
       <SetupStep
