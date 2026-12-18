@@ -66,6 +66,7 @@ export type AppointmentErrorKey =
   | 'versionConflict'
   | 'invalidTransition'
   | 'performerNotQualified'
+  | 'offShift'
   | 'resourceInUse'
   | 'forbidden'
   | 'notFound'
@@ -79,6 +80,7 @@ export function appointmentErrorKey(error: unknown): AppointmentErrorKey {
   if (error.code === 'VERSION_CONFLICT') return 'versionConflict';
   if (error.code === 'INVALID_TRANSITION') return 'invalidTransition';
   if (error.code === 'PERFORMER_NOT_QUALIFIED') return 'performerNotQualified';
+  if (error.code === 'PERFORMER_OFF_SHIFT') return 'offShift';
   if (error.code === 'RESOURCE_IN_USE') return 'resourceInUse';
   return 'generic';
 }

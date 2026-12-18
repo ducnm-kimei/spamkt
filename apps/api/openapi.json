@@ -194,12 +194,16 @@
           "name": {
             "type": "string"
           },
+          "overlappable": {
+            "description": "Not free but on shift, blocked only by another appointment: the one case a staff overlap override can use (an off-shift performer is never overlappable).",
+            "type": "boolean"
+          },
           "userId": {
             "format": "uuid",
             "type": "string"
           }
         },
-        "required": ["userId", "name", "free"],
+        "required": ["userId", "name", "free", "overlappable"],
         "type": "object"
       },
       "AppointmentAvailabilitySlotDto": {

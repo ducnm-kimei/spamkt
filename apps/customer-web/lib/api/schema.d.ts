@@ -494,6 +494,8 @@ export interface components {
     AppointmentAvailabilityPerformerDto: {
       free: boolean;
       name: string;
+      /** @description Not free but on shift, blocked only by another appointment: the one case a staff overlap override can use (an off-shift performer is never overlappable). */
+      overlappable: boolean;
       /** Format: uuid */
       userId: string;
     };
