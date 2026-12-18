@@ -287,6 +287,8 @@ describe('OpenAPI generation', () => {
       '/branches/{branchId}/time-off/{id}/reject',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
+      '/brand/icon/{name}', // S23-02c
+      '/brand/info',
       '/campaigns', // S6
       '/campaigns/eligibility-preview', // S7-06g
       '/campaigns/{id}',
@@ -1524,6 +1526,8 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     }
     for (const [path, method] of [
       ['/healthz', 'get'],
+      ['/brand/info', 'get'],
+      ['/brand/icon/{name}', 'get'],
       ['/auth/login', 'post'],
       ['/auth/refresh', 'post'],
       ['/auth/otp/verify', 'post'],

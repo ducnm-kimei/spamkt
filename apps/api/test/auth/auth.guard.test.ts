@@ -667,6 +667,8 @@ describe('route access metadata', () => {
           'GET /conversations/:id/booking-link/branches': 'permission:appointment.create',
           'POST /conversations/:id/booking-link': 'permission:appointment.create',
           'GET /public/booking/:token': 'public',
+          'GET /brand/info': 'public',
+          'GET /brand/icon/:name': 'public',
           'GET /portal/public/home': 'public',
           'GET /portal/public/manifest': 'public',
           'GET /portal/public/branches': 'public',
