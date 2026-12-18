@@ -108,9 +108,9 @@ const mount = () =>
 
 it('shows the title, per-item progress, expiry and the back link', async () => {
   mount();
-  expect((await screen.findByRole('heading', { level: 1 })).textContent).toBe(
-    'Trị nám Melasma 10 buổi',
-  );
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'Trị nám Melasma 10 buổi' }),
+  ).toBeTruthy();
   expect(await screen.findByText('Chăm sóc da 4/6')).toBeTruthy();
   expect(screen.getAllByRole('progressbar').length).toBeGreaterThanOrEqual(3);
   expect(screen.getByText('Hạn 31/03/2027')).toBeTruthy();
