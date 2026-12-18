@@ -23,7 +23,11 @@ import type {
   DeliveryOutcome,
 } from '../../src/modules/portal/auth/code-delivery.client.js';
 import { customerProofKey } from '../../src/modules/portal/auth/customer-proof-crypto.js';
-import { verifyCode } from '../../src/modules/portal/auth/customer-proof.repository.js';
+import {
+  invalidateCodeById,
+  issueCode,
+  verifyCode,
+} from '../../src/modules/portal/auth/customer-proof.repository.js';
 import {
   DISPATCH_LIMITS,
   RemoteCodeDispatcher,
@@ -275,117 +279,157 @@ describe('a found phone that is sent', () => {
   });
 });
 
-describe('a phone the directory already knows', () => {
-  /** A customer of tenant A with this phone, plus the given Zalo users written directly. */
-  async function seedKnown(
+describe('a phone already proven by a consumed code', () => {
+  /** A past remote code of this phone on `accountId`, issued and (optionally) consumed for real. */
+  async function seedPastCode(
     national: string,
-    zalo: {
-      identities?: { accountId: string; uid: string }[];
-      contacts?: { accountId: string; uid: string; globalId?: string; gone?: boolean }[];
-    },
+    over: {
+      accountId?: string;
+      uid?: string;
+      globalId?: string | null;
+      /** null: issued but never consumed (then invalidated so it does not block the next ask). */
+      consumedDaysAgo?: number | null;
+    } = {},
   ) {
-    const customerId = uuidv7();
-    await withTenant(f.ta, async (tx) => {
+    const lookupUid = over.uid ?? uid();
+    const code = String(100_000 + (codeSeq++ % 899_999)).padStart(6, '0');
+    const days = over.consumedDaysAgo === undefined ? 0 : over.consumedDaysAgo;
+    const phoneBidx = await withTenant(f.ta, async (tx) => {
       const bidx = await phoneBlindIndex(crypto, tx, f.ta, e164Of(national));
-      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
-        VALUES (${customerId}, ${f.ta}, 'manual', 'Known customer')`);
-      await tx.execute(sql`INSERT INTO customer_identities
-        (id, tenant_id, customer_id, kind, value, value_bidx)
-        VALUES (${uuidv7()}, ${f.ta}, ${customerId}, 'phone', ${e164Of(national)}, ${bidx})`);
-      for (const { accountId, uid: value } of zalo.identities ?? [])
-        await tx.execute(sql`INSERT INTO customer_identities
-          (id, tenant_id, customer_id, kind, value, channel_account_id)
-          VALUES (${uuidv7()}, ${f.ta}, ${customerId}, 'zalo_uid', ${value}, ${accountId})`);
+      const codeId = await issueCode(tx, crypto, KEY, {
+        tenantId: f.ta,
+        phoneE164: new Sensitive(e164Of(national)),
+        purpose: 'register',
+        source: 'remote',
+        code,
+        senderChannelAccountId: over.accountId ?? f.acctOk,
+        lookupUid,
+        ...(over.globalId ? { lookupGlobalId: over.globalId } : {}),
+      });
+      if (days === null) await invalidateCodeById(tx, codeId);
+      else
+        expect(
+          await verifyCode(tx, {
+            tenantId: f.ta,
+            phoneBidx: bidx,
+            purpose: 'register',
+            code,
+            key: KEY,
+            audit,
+          }),
+        ).toBeTruthy();
+      return bidx;
     });
-    // spa_app only reads channel_contacts (the gateway writes it): seed it as the schema owner.
-    for (const c of zalo.contacts ?? [])
-      await asOwnerTenant(f.ta, (client) =>
-        client.query(
-          `INSERT INTO channel_contacts (id, tenant_id, channel_account_id, kind, external_id,
-             global_id, is_friend, last_synced_at, gone_at, customer_id)
-           VALUES ($1, $2, $3, 'user', $4, $5, true, now(), $6, $7)`,
-          [
-            uuidv7(),
-            f.ta,
-            c.accountId,
-            c.uid,
-            c.globalId ?? null,
-            c.gone ? new Date() : null,
-            customerId,
-          ],
-        ),
-      );
+    // A consumed code is final by trigger; only the aged case needs its clock moved back.
+    if (days !== null && days > 1)
+      await asOwnerTenant(f.ta, async (client) => {
+        await client.query('ALTER TABLE customer_verification_codes DISABLE TRIGGER proof_final');
+        await client.query(
+          'ALTER TABLE customer_verification_codes DISABLE TRIGGER bindings_final',
+        );
+        await client.query(
+          `UPDATE customer_verification_codes SET created_at = (now() - make_interval(days => $2, mins => 5)),
+             expires_at = (now() - make_interval(days => $2, mins => 5)) + interval '5 minutes',
+             resend_after = (now() - make_interval(days => $2, mins => 5)) + interval '1 minute',
+             updated_at = (now() - make_interval(days => $2, mins => 5)) + interval '2 minutes',
+             consumed_at = (now() - make_interval(days => $2, mins => 5)) + interval '2 minutes'
+           WHERE phone_bidx = $1 AND consumed_at IS NOT NULL`,
+          [phoneBidx, days],
+        );
+        await client.query('ALTER TABLE customer_verification_codes ENABLE TRIGGER bindings_final');
+        await client.query('ALTER TABLE customer_verification_codes ENABLE TRIGGER proof_final');
+      });
+    return lookupUid;
   }
-  const sealedUid = (seen: Fakes, id: string) =>
+  const sealedUid = (seen: Fakes, index: number, id: string) =>
     withTenant(
       f.ta,
       async (tx) =>
         zaloVerifyPayloadSchema.parse(
           JSON.parse(
-            (await crypto.decrypt(tx, f.ta, zaloVerifyBinding(id), seen.delivered[0]!.sealed))
+            (await crypto.decrypt(tx, f.ta, zaloVerifyBinding(id), seen.delivered[index]!.sealed))
               .reveal()
               .toString('utf8'),
           ),
         ).uid,
     );
 
-  it('uses the customer zalo_uid on the sender account and makes no lookup', async () => {
+  it('reuses the uid of the latest consumed code on the sender: no lookup', async () => {
     const national = freshPhone();
-    const known = uid();
-    await seedKnown(national, { identities: [{ accountId: f.acctOk, uid: known }] });
+    const known = await seedPastCode(national, { globalId: gid() });
     const { dispatcher, seen } = build();
     expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
     expect(seen.lookups).toEqual([]);
-    const [row] = await codeRows(f.ta, national);
-    expect(row).toMatchObject({ lookup_uid: known, sender_channel_account_id: f.acctOk });
-    expect(await sealedUid(seen, row!.id)).toBe(known);
+    const rows = await codeRows(f.ta, national);
+    const fresh = rows.find((r) => r.consumed_at === null)!;
+    expect(fresh).toMatchObject({ lookup_uid: known, sender_channel_account_id: f.acctOk });
+    expect(await sealedUid(seen, 0, fresh.id)).toBe(known);
   });
 
-  it('uses a live user contact of the sender account, with its globalId', async () => {
+  it.each([
+    ['a code that was never consumed', { consumedDaysAgo: null }],
+    ['a consumed code older than the maximum age', { consumedDaysAgo: 91 }],
+    ['a consumed code of another account of the tenant', { accountId: 'acctDown' as const }],
+  ])('looks up past %s', async (_name, over) => {
     const national = freshPhone();
-    const known = uid();
-    const globalId = gid();
-    await seedKnown(national, { contacts: [{ accountId: f.acctOk, uid: known, globalId }] });
-    const { dispatcher, seen } = build();
-    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
-    expect(seen.lookups).toEqual([]);
-    expect(await codeRows(f.ta, national)).toMatchObject([
-      { lookup_uid: known, lookup_global_id: globalId },
-    ]);
-  });
-
-  it('never takes a uid of another account of the tenant: it looks up', async () => {
-    const national = freshPhone();
-    await seedKnown(national, { identities: [{ accountId: f.acctDown, uid: uid() }] });
-    const { dispatcher, seen, lookedUp } = build();
-    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
-    expect(seen.lookups).toHaveLength(1);
-    expect(await codeRows(f.ta, national)).toMatchObject([{ lookup_uid: lookedUp.uid }]);
-  });
-
-  it('ignores a contact that is gone: it looks up', async () => {
-    const national = freshPhone();
-    await seedKnown(national, { contacts: [{ accountId: f.acctOk, uid: uid(), gone: true }] });
-    const { dispatcher, seen } = build();
-    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
-    expect(seen.lookups).toHaveLength(1);
-  });
-
-  it('doubts two different uids on the sender account: it looks up', async () => {
-    const national = freshPhone();
-    await seedKnown(national, {
-      identities: [{ accountId: f.acctOk, uid: uid() }],
-      contacts: [{ accountId: f.acctOk, uid: uid() }],
+    await seedPastCode(national, {
+      ...over,
+      ...('accountId' in over ? { accountId: f.acctDown } : {}),
     });
     const { dispatcher, seen } = build();
     expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
     expect(seen.lookups).toHaveLength(1);
   });
 
-  it('looks up a phone without any customer', async () => {
+  it('ignores CRM links: a customer holding the phone and a zalo_uid still looks up', async () => {
+    const national = freshPhone();
+    const customerId = uuidv7();
+    await withTenant(f.ta, async (tx) => {
+      const bidx = await phoneBlindIndex(crypto, tx, f.ta, e164Of(national));
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${customerId}, ${f.ta}, 'manual', 'Linked by staff')`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, value, value_bidx)
+        VALUES (${uuidv7()}, ${f.ta}, ${customerId}, 'phone', ${e164Of(national)}, ${bidx})`);
+      await tx.execute(sql`INSERT INTO customer_identities
+        (id, tenant_id, customer_id, kind, value, channel_account_id)
+        VALUES (${uuidv7()}, ${f.ta}, ${customerId}, 'zalo_uid', ${uid()}, ${f.acctOk})`);
+    });
     const { dispatcher, seen } = build();
-    expect(await run(dispatcher, input(f.ta, freshPhone()))).toEqual(['sent']);
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
     expect(seen.lookups).toHaveLength(1);
+  });
+
+  it('on a definite not_sent with a stored uid, looks up once and retries a different user', async () => {
+    const national = freshPhone();
+    const stale = await seedPastCode(national);
+    const moved = uid();
+    let calls = 0;
+    const { dispatcher, seen } = build({
+      found: { uid: moved, globalId: null },
+      delivery: (i) => (calls++ === 0 ? failedOutcome(i, 'blocked') : sentOutcome(i)),
+    });
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+    expect(seen.delivered).toHaveLength(2);
+    const live = (await codeRows(f.ta, national)).filter(
+      (r) => r.consumed_at === null && r.invalidated_at === null,
+    );
+    expect(live).toHaveLength(1);
+    expect(live[0]!.lookup_uid).toBe(moved);
+    expect(moved).not.toBe(stale);
+  });
+
+  it('does not retry when the lookup names the same uid again', async () => {
+    const national = freshPhone();
+    const same = await seedPastCode(national);
+    const { dispatcher, seen } = build({
+      found: { uid: same, globalId: null },
+      delivery: (i) => failedOutcome(i, 'blocked'),
+    });
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['not_sent']);
+    expect(seen.lookups).toHaveLength(1);
+    expect(seen.delivered).toHaveLength(1);
   });
 });
 

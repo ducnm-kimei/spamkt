@@ -26,7 +26,7 @@ import {
   lockCodeIdentity,
   remoteResendBlocked,
 } from './customer-proof.repository.js';
-import { findKnownZaloContact } from './known-zalo-contact.js';
+import { findVerifiedZaloUser } from './verified-zalo-user.js';
 
 export type DispatchOutcome =
   'sent' | 'not_sent' | 'unknown' | 'skipped' | 'lookup_failed' | 'busy' | 'error';
@@ -141,29 +141,52 @@ export class RemoteCodeDispatcher implements PortalAuthStartDispatcher, BeforeAp
         return undefined;
       }
       if (await remoteResendBlocked(tx, bidx, purpose)) return undefined;
-      // The tenant's own directory first: a customer with this phone who already holds one Zalo
-      // user on the sender account needs no `findUser` lookup (A16 budget).
-      const known = await findKnownZaloContact(tx, bidx, sender);
+      // A Zalo user already proven for this phone on this sender (a consumed code) needs no
+      // `findUser` lookup (A16 budget); CRM links are not a proof and are never used.
+      const known = await findVerifiedZaloUser(tx, bidx, sender);
       return { sender, bidx, accountId, known };
     });
     if (plan === undefined) return 'skipped';
     const { sender, bidx, accountId, known } = plan;
 
-    // 2. Known in the directory: use it. Otherwise ask the sender account's Zalo who owns the phone
+    // 2. Proven before: use it. Otherwise ask the sender account's Zalo who owns the phone
     // (outside any transaction).
-    let uid: string;
-    let globalId: string | null;
     if (known !== undefined) {
-      ({ uid, globalId } = known);
-    } else {
-      const { result } = await this.#lookup.lookup({
-        tenantId,
-        channelAccountId: sender,
-        phone: e164,
-      });
-      if (result.status !== 'found') return 'lookup_failed';
-      ({ uid, globalId } = result);
+      const outcome = await this.#issueAndDeliver(input, { sender, bidx, accountId }, known);
+      if (outcome !== 'not_sent') return outcome;
+      // The stored uid may be stale (the customer moved to another Zalo): one real lookup, and a
+      // retry only when it names a different user.
+      const fresh = await this.#lookupUser(tenantId, sender, e164);
+      if (fresh === undefined || fresh.uid === known.uid) return 'not_sent';
+      return this.#issueAndDeliver(input, { sender, bidx, accountId }, fresh);
     }
+    const found = await this.#lookupUser(tenantId, sender, e164);
+    if (found === undefined) return 'lookup_failed';
+    return this.#issueAndDeliver(input, { sender, bidx, accountId }, found);
+  }
+
+  async #lookupUser(
+    tenantId: string,
+    sender: string,
+    e164: string,
+  ): Promise<{ uid: string; globalId: string | null } | undefined> {
+    const { result } = await this.#lookup.lookup({
+      tenantId,
+      channelAccountId: sender,
+      phone: e164,
+    });
+    return result.status === 'found' ? { uid: result.uid, globalId: result.globalId } : undefined;
+  }
+
+  async #issueAndDeliver(
+    input: Input,
+    plan: { sender: string; bidx: Buffer; accountId: string | undefined },
+    user: { uid: string; globalId: string | null },
+  ): Promise<DispatchOutcome> {
+    const { tenantId, purpose } = input;
+    const e164 = input.phone.reveal();
+    const { sender, bidx, accountId } = plan;
+    const { uid, globalId } = user;
 
     // 3. Store the code and seal what the gateway needs; nothing leaves before this commits.
     const issued = await withTenant(tenantId, async (tx) => {
