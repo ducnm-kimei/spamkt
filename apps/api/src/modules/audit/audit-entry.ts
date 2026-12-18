@@ -230,6 +230,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     },
   ),
   'portal.password_reset': define('customer_account', [customerActor], REQUIRED),
+  'portal.password_changed': define('customer_account', [customerActor], REQUIRED),
   'portal.login_failed': define('customer_account', [anonymousActor], REQUIRED, {
     reason: z.enum(['locked']),
   }),

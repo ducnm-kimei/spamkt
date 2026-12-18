@@ -105,7 +105,7 @@ export async function revokeSession(
 }
 
 export type PortalSessionTarget =
-  | { readonly accountId: string }
+  | { readonly accountId: string; readonly exceptSessionId?: string }
   | { readonly customerId: string }
   | { readonly sessionIds: readonly string[] };
 
@@ -124,7 +124,10 @@ export async function revokeSessions(
   const { where } = input;
   let filter: SQL;
   if ('accountId' in where) {
-    filter = sql`s.customer_account_id = ${where.accountId}::uuid`;
+    filter =
+      where.exceptSessionId === undefined
+        ? sql`s.customer_account_id = ${where.accountId}::uuid`
+        : sql`s.customer_account_id = ${where.accountId}::uuid AND s.id <> ${where.exceptSessionId}::uuid`;
   } else if ('customerId' in where) {
     filter = sql`s.customer_account_id IN (
       SELECT a.id FROM customer_accounts AS a

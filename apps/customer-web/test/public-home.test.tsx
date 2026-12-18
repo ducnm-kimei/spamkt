@@ -51,6 +51,7 @@ function homeFixture(overrides: Partial<PublicHomeData> = {}): PublicHomeData {
       { category: 'Chăm sóc da', services: [service(3, 'Làm sạch da sâu', 60)] },
       { category: 'Điều trị', services: [service(4, 'Trị nám Melasma', 90, 1850000)] },
     ],
+    features: { phase2: false },
     ...overrides,
   };
 }

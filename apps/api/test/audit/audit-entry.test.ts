@@ -142,6 +142,7 @@ describe('audit action catalogue', () => {
       'portal.login', // S11-03a
       'portal.login_failed',
       'portal.logout',
+      'portal.password_changed',
       'portal.password_reset',
       'portal.proof_consumed',
       'portal.proof_invalidated',
@@ -228,7 +229,7 @@ describe('sanitizeAuditEntry', () => {
   describe('customer portal authentication (S11-03a)', () => {
     const customer = () => ({ kind: 'customer' as const, id: uuidv7() });
     const proof = { purpose: 'reset', source: 'remote' };
-    it.each(['portal.login', 'portal.logout', 'portal.password_reset'])(
+    it.each(['portal.login', 'portal.logout', 'portal.password_reset', 'portal.password_changed'])(
       'records %s by the customer on its account',
       (action) => {
         const actor = customer();

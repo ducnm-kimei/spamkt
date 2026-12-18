@@ -15,8 +15,10 @@ import {
   portalPublicSlotsSchema,
   computeAvailableSlots,
   utcMsToLocal,
+  planHasCustomerAppPhase2,
   type PortalPublicHome,
 } from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { BrandingStorage } from '../../../platform/storage/branding-storage.js';
@@ -66,6 +68,9 @@ export class PortalPublicService {
   home(tenantId: string) {
     return withTenant(tenantId, async (tx) => {
       await requirePortalAvailable(tx);
+      const plan = await tx.execute<{ features: string[] }>(sql`
+        SELECT p.features FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+         WHERE s.tenant_id = current_setting('app.tenant_id')::uuid`);
       const settings = await repo.publicSettings(tx);
       if (!settings) throw new AppException(404, 'PORTAL_UNAVAILABLE');
       const brand = await readEffectiveBrandColor(tx);
@@ -101,6 +106,7 @@ export class PortalPublicService {
           logoUrl: await this.readUrl(tenantId, settings.logo_key),
           coverUrl: await this.readUrl(tenantId, settings.cover_key),
         },
+        features: { phase2: planHasCustomerAppPhase2(plan.rows[0]?.features ?? []) },
         branches: branches.map((b) => ({
           id: b.id,
           name: maskPhonesInText(b.name),

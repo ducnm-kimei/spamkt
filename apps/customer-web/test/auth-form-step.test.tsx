@@ -26,6 +26,7 @@ const homeFor = (termsVersion: string | null): PublicHome => ({
   },
   branches: [],
   serviceGroups: [],
+  features: { phase2: false },
 });
 
 const jsonResponse = (body: unknown, status = 200) =>

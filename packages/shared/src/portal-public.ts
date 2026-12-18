@@ -12,6 +12,7 @@ export const portalPublicHomeSchema = z.strictObject({
     showPrices: z.boolean(),
     termsVersion: z.string().min(1).max(50).nullable(),
   }),
+  features: z.strictObject({ phase2: z.boolean() }),
   branches: z.array(
     z.strictObject({ id: z.uuid(), name: z.string(), address: z.string().nullable() }),
   ),
