@@ -53,6 +53,9 @@ export class PurchaseOrderReceiptsService {
         if (typeof rawKey !== 'string' || !/^[\x21-\x7e]{1,100}$/.test(rawKey))
           throw access.badRequest();
         const body = parse(shared.purchaseOrderReceiptBodySchema, raw);
+        if (body.lines.some((line) => line.unitCostVnd !== undefined) && !access.canViewCost(p))
+          throw new AppException(403, PERMISSION_DENIED);
+        const includeCost = access.canViewCost(p);
         const cov = access.coverageOf(p, ['inventory.manage']);
         const order = await orders.findOrder(tx, id, cov, true);
         if (!order) throw scopedNotFound();
@@ -73,6 +76,7 @@ export class PurchaseOrderReceiptsService {
                 line.enteredQuantity,
                 line.lotCode ?? '',
                 line.expiryDate ?? null,
+                line.unitCostVnd ?? null,
               ]),
             }),
           )
@@ -80,7 +84,7 @@ export class PurchaseOrderReceiptsService {
         const prior = await ledger.findByIdempotencyKey(tx, rawKey);
         if (prior) {
           if (prior.requestHash !== hash) throw new AppException(409, C.IDEMPOTENCY_KEY_REUSED);
-          const document = await ledger.readDocument(tx, prior.id);
+          const document = await ledger.readDocument(tx, prior.id, undefined, includeCost);
           if (!document) throw new Error('purchase receipt replay target missing');
           return { document, order: await orders.readOrder(tx, order), replayed: true };
         }
@@ -99,6 +103,7 @@ export class PurchaseOrderReceiptsService {
             enteredQuantity: line.enteredQuantity,
             lotCode: line.lotCode ?? '',
             expiryDate: line.expiryDate ?? null,
+            unitCostVnd: line.unitCostVnd ?? null,
             purchaseOrderLineId: poLine.id,
           };
         });
@@ -118,7 +123,7 @@ export class PurchaseOrderReceiptsService {
           if (!(await orders.addReceived(tx, total.lineId, total.quantity)))
             throw new AppException(422, C.RECEIVE_EXCEEDS_ORDERED);
         const { status } = await orders.finishReceipt(tx, order.id);
-        const document = await ledger.readDocument(tx, documentId);
+        const document = await ledger.readDocument(tx, documentId, undefined, includeCost);
         if (!document) throw new Error('posted purchase receipt missing');
         await this.audit.record(tx, {
           action: 'inventory.document_posted',

@@ -76,7 +76,7 @@ const stockDocument = (
     body: JSON.stringify({
       kind,
       warehouseId,
-      lines: [{ productId, enteredUnit: 'ea', enteredQuantity: quantity }],
+      lines: [{ productId, enteredUnit: 'ea', enteredQuantity: quantity, lotCode: 'WAREHOUSE' }],
     }),
   });
 async function created(extra: Record<string, unknown> = {}, key: Key = 'owner') {

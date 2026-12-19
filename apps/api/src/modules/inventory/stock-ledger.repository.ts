@@ -2,8 +2,11 @@
 import {
   convertToBaseQuantity,
   INVENTORY_ERROR_CODES,
+  lotDatePart,
+  resolveReceiptLot,
   stockDocumentCode,
   stockDocumentSchema,
+  type LotCandidate,
   type StockDocument,
   type StockDocumentKind,
   type StockMovementKind,
@@ -26,6 +29,8 @@ export type LedgerLine = {
   enteredQuantity: string;
   lotCode: string;
   expiryDate: string | null;
+  unitCostVnd?: number | null;
+  supplierLotCode?: string | null;
   countedQuantity?: string | null;
   purchaseOrderLineId?: string;
 };
@@ -50,6 +55,68 @@ type PreparedLine = Omit<LedgerLine, 'enteredUnit'> & {
   unitFactor: string;
 };
 const fail = (status: number, code: string) => new AppException(status, code);
+
+async function resolveReceiptLots(tx: Tx, prepared: PreparedLine[]) {
+  const now = new Date();
+  const datePart = lotDatePart(now);
+  const groups = new Map<
+    string,
+    { productId: string; explicit: string | null; lines: PreparedLine[] }
+  >();
+  for (const line of prepared) {
+    if (line.kind !== 'receipt') continue;
+    const explicit = line.lotCode === '' ? null : line.lotCode;
+    const base = explicit ?? `NB-${datePart}-`;
+    const key = `${line.productId}:${base}`;
+    const group = groups.get(key);
+    if (group) group.lines.push(line);
+    else groups.set(key, { productId: line.productId, explicit, lines: [line] });
+  }
+  for (const key of [...groups.keys()].sort()) {
+    const group = groups.get(key)!;
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(current_setting('app.tenant_id') || ':lot:' || ${key}, 0))`,
+    );
+    const candidates = await rowsOf<LotCandidate>(
+      tx,
+      group.explicit === null
+        ? sql`SELECT lot_code AS "lotCode", supplier_lot_code AS "supplierLotCode",
+            expiry_date::text AS "expiryDate", unit_cost_vnd::int AS "unitCostVnd"
+          FROM stock_lots WHERE product_id = ${group.productId}::uuid
+            AND lot_code LIKE ${`NB-${datePart}-%`}`
+        : sql`SELECT lot_code AS "lotCode", supplier_lot_code AS "supplierLotCode",
+            expiry_date::text AS "expiryDate", unit_cost_vnd::int AS "unitCostVnd"
+          FROM stock_lots WHERE product_id = ${group.productId}::uuid
+            AND (lot_code = ${group.explicit} OR supplier_lot_code = ${group.explicit})`,
+    );
+    for (const line of group.lines.sort((a, b) => a.lineNo - b.lineNo)) {
+      let resolved;
+      try {
+        resolved = resolveReceiptLot({
+          lotCode: line.lotCode === '' ? null : line.lotCode,
+          expiryDate: line.expiryDate,
+          unitCostVnd: line.unitCostVnd ?? null,
+          candidates,
+          datePart,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === 'LOT_CODE_TOO_LONG')
+          throw fail(422, INVENTORY_ERROR_CODES.LOT_CODE_TOO_LONG);
+        throw error;
+      }
+      line.lotCode = resolved.lotCode;
+      line.supplierLotCode = resolved.supplierLotCode;
+      if (resolved.created) {
+        candidates.push({
+          lotCode: resolved.lotCode,
+          supplierLotCode: resolved.supplierLotCode,
+          expiryDate: line.expiryDate,
+          unitCostVnd: line.unitCostVnd ?? null,
+        });
+      }
+    }
+  }
+}
 
 export async function insertDocumentHeader(
   tx: Tx,
@@ -163,6 +230,7 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
       unitFactor: factor,
     };
   });
+  await resolveReceiptLots(tx, prepared);
 
   const seen = new Set<string>();
   for (const line of prepared) {
@@ -254,7 +322,7 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
   await tx.execute(sql`INSERT INTO stock_movements (id, tenant_id, document_id, line_no,
     warehouse_id, product_id, kind, source, quantity, counted_quantity, lot_code, expiry_date,
     entered_unit, entered_quantity, unit_factor, appointment_id, pending_issue_id, created_by,
-    purchase_order_line_id)
+    purchase_order_line_id, unit_cost_vnd, supplier_lot_code)
     VALUES ${sql.join(
       ordered.map(
         (line) => sql`(${uuidv7()}::uuid,
@@ -265,7 +333,9 @@ export async function postDocument(tx: Tx, input: PostDocumentInput): Promise<st
       ${line.unitFactor}::numeric,
       ${input.source === 'manual' ? null : (input.appointmentId ?? null)}::uuid,
       ${input.pendingIssueId ?? null}::uuid, ${input.actorUserId}::uuid,
-      ${line.purchaseOrderLineId ?? null}::uuid)`,
+      ${line.purchaseOrderLineId ?? null}::uuid,
+      ${line.kind === 'receipt' ? (line.unitCostVnd ?? null) : null}::bigint,
+      ${line.kind === 'receipt' ? (line.supplierLotCode ?? null) : null})`,
       ),
       sql`, `,
     )}`);
@@ -402,6 +472,7 @@ export async function readDocument(
   tx: Tx,
   id: string,
   lineCoverage?: Coverage,
+  includeCost = false,
 ): Promise<StockDocument | undefined> {
   const row = (
     await rowsOf<Record<string, unknown>>(
@@ -419,13 +490,16 @@ export async function readDocument(
   const lines = await rowsOf<Record<string, unknown>>(
     tx,
     sql`
-    SELECT id::text AS id, line_no AS "lineNo", kind, warehouse_id::text AS "warehouseId",
-      product_id::text AS "productId", quantity::text AS quantity,
-      counted_quantity::text AS "countedQuantity", NULLIF(lot_code, '') AS "lotCode",
-      expiry_date::text AS "expiryDate", entered_unit AS "enteredUnit",
-      entered_quantity::text AS "enteredQuantity", unit_factor::text AS "unitFactor",
-      reverses_movement_id::text AS "reversesMovementId"
+    SELECT m.id::text AS id, m.line_no AS "lineNo", m.kind,
+      m.warehouse_id::text AS "warehouseId", m.product_id::text AS "productId",
+      m.quantity::text AS quantity, m.counted_quantity::text AS "countedQuantity",
+      NULLIF(m.lot_code, '') AS "lotCode", m.expiry_date::text AS "expiryDate",
+      l.supplier_lot_code AS "supplierLotCode",${includeCost ? sql` l.unit_cost_vnd::int AS "unitCostVnd",` : sql``}
+      m.entered_unit AS "enteredUnit", m.entered_quantity::text AS "enteredQuantity",
+      m.unit_factor::text AS "unitFactor", m.reverses_movement_id::text AS "reversesMovementId"
     FROM stock_movements m
+    LEFT JOIN stock_lots l ON l.tenant_id = m.tenant_id AND l.product_id = m.product_id
+      AND l.lot_code = m.lot_code
     WHERE m.document_id = ${id}::uuid
       ${
         lineCoverage
@@ -436,7 +510,7 @@ export async function readDocument(
             })`
           : sql``
       }
-    ORDER BY line_no, kind`,
+    ORDER BY m.line_no, m.kind`,
   );
   return stockDocumentSchema.parse({ ...row, lines }) as StockDocument;
 }

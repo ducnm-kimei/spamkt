@@ -11602,6 +11602,13 @@
           "productId": {
             "format": "uuid",
             "type": "string"
+          },
+          "unitCostVnd": {
+            "description": "Receipt lines only: integer VND per base unit; requires inventory.cost_view.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
           }
         },
         "required": ["productId"],
@@ -11659,6 +11666,16 @@
             "format": "uuid",
             "nullable": true,
             "type": "string"
+          },
+          "supplierLotCode": {
+            "nullable": true,
+            "type": "string"
+          },
+          "unitCostVnd": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
           },
           "unitFactor": {
             "type": "string"
@@ -35393,6 +35410,16 @@
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                             "type": "string"
                           },
+                          "supplierLotCode": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "unitCostVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "nullable": true,
+                            "type": "integer"
+                          },
                           "unitFactor": {
                             "type": "string"
                           },
@@ -35575,6 +35602,16 @@
                             "nullable": true,
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                             "type": "string"
+                          },
+                          "supplierLotCode": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "unitCostVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "nullable": true,
+                            "type": "integer"
                           },
                           "unitFactor": {
                             "type": "string"
@@ -36281,6 +36318,16 @@
                           "quantity": {
                             "type": "string"
                           },
+                          "supplierLotCode": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "unitCostVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "nullable": true,
+                            "type": "integer"
+                          },
                           "updatedAt": {
                             "format": "date-time",
                             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
@@ -36759,7 +36806,7 @@
                 }
               }
             },
-            "description": "IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH."
+            "description": "IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line), LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH."
           },
           "415": {
             "content": {
@@ -36779,7 +36826,7 @@
                 }
               }
             },
-            "description": "WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID or TRANSFER_SAME_WAREHOUSE."
+            "description": "WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID, TRANSFER_SAME_WAREHOUSE, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG."
           },
           "503": {
             "content": {
@@ -36936,6 +36983,16 @@
                             "nullable": true,
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                             "type": "string"
+                          },
+                          "supplierLotCode": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "unitCostVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "nullable": true,
+                            "type": "integer"
                           },
                           "unitFactor": {
                             "type": "string"
@@ -37169,7 +37226,7 @@
                 }
               }
             },
-            "description": "ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH or REVERSAL_NOT_ALLOWED."
+            "description": "ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH, LOT_COST_MISMATCH or REVERSAL_NOT_ALLOWED."
           },
           "415": {
             "content": {
@@ -37800,6 +37857,16 @@
                           "source": {
                             "enum": ["manual", "auto_deduct", "auto_retry", "purchase_receipt"],
                             "type": "string"
+                          },
+                          "supplierLotCode": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "unitCostVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "nullable": true,
+                            "type": "integer"
                           },
                           "unitFactor": {
                             "type": "string"
@@ -41772,6 +41839,12 @@
                         },
                         "lotCode": {
                           "type": "string"
+                        },
+                        "unitCostVnd": {
+                          "maximum": 2147483647,
+                          "minimum": 0,
+                          "nullable": true,
+                          "type": "integer"
                         }
                       },
                       "required": ["lineId", "enteredUnit", "enteredQuantity"],
@@ -41905,6 +41978,16 @@
                                 "nullable": true,
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                                 "type": "string"
+                              },
+                              "supplierLotCode": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "unitCostVnd": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "nullable": true,
+                                "type": "integer"
                               },
                               "unitFactor": {
                                 "type": "string"
@@ -42277,6 +42360,16 @@
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                                 "type": "string"
                               },
+                              "supplierLotCode": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "unitCostVnd": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "nullable": true,
+                                "type": "integer"
+                              },
                               "unitFactor": {
                                 "type": "string"
                               },
@@ -42591,7 +42684,7 @@
                 }
               }
             },
-            "description": "INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED or LOT_EXPIRY_MISMATCH."
+            "description": "INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED, LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH."
           },
           "415": {
             "content": {
@@ -42611,7 +42704,7 @@
                 }
               }
             },
-            "description": "RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED or WAREHOUSE_ARCHIVED."
+            "description": "RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED, WAREHOUSE_ARCHIVED, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG."
           },
           "503": {
             "content": {

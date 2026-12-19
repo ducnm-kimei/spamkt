@@ -302,7 +302,6 @@ export async function consumptionWorld(
           expiryDate: '2027-12-31',
         },
         { productId: p1, enteredUnit: 'ml', enteredQuantity: '3', lotCode: 'L0' },
-        { productId: p2, enteredUnit: 'ea', enteredQuantity: '4' },
         { productId: p3, enteredUnit: 'ea', enteredQuantity: '2', lotCode: 'L3' },
       ],
     ],
@@ -317,6 +316,18 @@ export async function consumptionWorld(
     );
     expect(reply.status, reply.text).toBe(201);
   }
+  // Legacy no-lot stock (lot_code = '') is created by a stocktake, never by a receipt.
+  const legacy = await post(
+    'owner',
+    '/inventory/documents',
+    {
+      kind: 'stocktake',
+      warehouseId: whA,
+      lines: [{ productId: p2, countedQuantity: '4' }],
+    },
+    uuidv7(),
+  );
+  expect(legacy.status, legacy.text).toBe(201);
   const snapshot = (appointmentId: string) =>
     withTenant(ta, async (tx) => {
       const { rows } = await tx.execute<{

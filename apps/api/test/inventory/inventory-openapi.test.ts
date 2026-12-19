@@ -142,6 +142,7 @@ function assertRouteContract(route: { method: string; path: string }, op: Object
       const properties = object(node.properties);
       if (!properties) return;
       for (const name of Object.keys(properties)) {
+        if (name === 'unitCostVnd') continue; // S25-01b lot cost, exposed only with inventory.cost_view.
         expect(name, `${route.method} ${route.path} property ${name}`).not.toMatch(
           /price|cost|revenue|payment|currency/i,
         );
@@ -169,7 +170,7 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
   });
 
   it.each(inventoryRoutes)(
-    '$method $path has reachable request and response schemas without price or cost fields',
+    '$method $path has reachable request and response schemas without forbidden price or cost fields',
     (route) => {
       const entry = operations.find(
         (op) => op.method === route.method && normalize(op.path) === normalize(route.path),

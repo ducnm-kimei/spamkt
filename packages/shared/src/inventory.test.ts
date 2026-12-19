@@ -41,9 +41,14 @@ import {
   stockDocumentBodySchema,
   stockConsumptionBodySchema,
   stockDocumentCode,
+  stockReceiptBodySchema,
   stockTransferBodySchema,
   stockStocktakeBodySchema,
   stockReversalBodySchema,
+  purchaseOrderReceiptBodySchema,
+  lotDatePart,
+  resolveReceiptLot,
+  type LotCandidate,
 } from './inventory.ts';
 
 const P1 = '0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b';
@@ -404,6 +409,9 @@ describe('schemas', () => {
       'WAREHOUSE_NAME_TAKEN',
       'WAREHOUSE_ARCHIVED',
       'LOT_EXPIRY_MISMATCH',
+      'LOT_CODE_RESERVED',
+      'LOT_CODE_TOO_LONG',
+      'LOT_COST_MISMATCH',
       'IDEMPOTENCY_KEY_REUSED',
       'TRANSFER_SAME_WAREHOUSE',
       'WAREHOUSE_NOT_EMPTY',
@@ -996,5 +1004,187 @@ describe('purchase order receipt-lot contracts', () => {
     ['unknown key', { exists: false, expiryDate: null, extra: true }],
   ])('rejects an invalid receipt-lot result: %s', (_name, result) => {
     expect(schema('purchaseOrderReceiptLotSchema').safeParse(result).success).toBe(false);
+  });
+});
+
+describe('receipt lots and costs (S25-01b)', () => {
+  it('formats the lot date part in Asia/Ho_Chi_Minh', () => {
+    expect(lotDatePart(new Date('2026-12-18T17:00:00Z'))).toBe('261219');
+    expect(lotDatePart(new Date('2026-12-18T16:59:59Z'))).toBe('261218');
+  });
+
+  const candidate = (overrides: Partial<LotCandidate> = {}): LotCandidate => ({
+    lotCode: 'A1',
+    supplierLotCode: 'A1',
+    expiryDate: '2027-01-31',
+    unitCostVnd: 1000,
+    ...overrides,
+  });
+  const resolve = (
+    lotCode: string | null,
+    expiryDate: string | null,
+    unitCostVnd: number | null,
+    candidates: LotCandidate[],
+    datePart = '261219',
+  ) => resolveReceiptLot({ lotCode, expiryDate, unitCostVnd, candidates, datePart });
+
+  it('creates a new explicit lot, merges equal expiry and cost, and splits otherwise', () => {
+    // no candidate -> explicit new lot
+    expect(resolve('A1', '2027-01-31', 1000, [])).toEqual({
+      lotCode: 'A1',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+    // same expiry and cost -> merge
+    expect(resolve('A1', '2027-01-31', 1000, [candidate()])).toEqual({
+      lotCode: 'A1',
+      supplierLotCode: 'A1',
+      created: false,
+    });
+    // other cost -> child #2
+    expect(resolve('A1', '2027-01-31', 1200, [candidate()])).toEqual({
+      lotCode: 'A1#2',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+    // then other expiry -> child #3
+    const twoLots = [candidate(), candidate({ lotCode: 'A1#2', unitCostVnd: 1200 })];
+    expect(resolve('A1', '2027-02-01', 1000, twoLots)).toEqual({
+      lotCode: 'A1#3',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+    // values of #2 merge into #2 even when the input names the parent code
+    expect(resolve('A1', '2027-01-31', 1200, twoLots)).toEqual({
+      lotCode: 'A1#2',
+      supplierLotCode: 'A1',
+      created: false,
+    });
+  });
+
+  it('treats null cost and null expiry as equal only to null', () => {
+    expect(resolve('A1', '2027-01-31', null, [candidate()]).lotCode).toBe('A1#2');
+    expect(resolve('A1', null, null, [candidate({ expiryDate: null, unitCostVnd: null })])).toEqual(
+      {
+        lotCode: 'A1',
+        supplierLotCode: 'A1',
+        created: false,
+      },
+    );
+    expect(
+      resolve('A1', '2027-01-31', null, [candidate({ expiryDate: null, unitCostVnd: null })]),
+    ).toEqual({
+      lotCode: 'A1#2',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+  });
+
+  it('keeps the user code as supplier code when merging a legacy lot without supplier code', () => {
+    expect(resolve('A1', '2027-01-31', 1000, [candidate({ supplierLotCode: null })])).toEqual({
+      lotCode: 'A1',
+      supplierLotCode: 'A1',
+      created: false,
+    });
+  });
+
+  it('generates NB- codes per date and ignores other dates', () => {
+    expect(resolve(null, null, null, [], '261219')).toEqual({
+      lotCode: 'NB-261219-001',
+      supplierLotCode: null,
+      created: true,
+    });
+    const candidates = [
+      candidate({ lotCode: 'NB-261219-001', supplierLotCode: null }),
+      candidate({ lotCode: 'NB-261219-002', supplierLotCode: null }),
+      candidate({ lotCode: 'NB-261219-003', supplierLotCode: null }),
+      candidate({ lotCode: 'NB-261218-009', supplierLotCode: null }),
+    ];
+    expect(resolve(null, null, null, candidates, '261219')).toEqual({
+      lotCode: 'NB-261219-004',
+      supplierLotCode: null,
+      created: true,
+    });
+  });
+
+  it('rejects a child code longer than 40 characters', () => {
+    const code = 'A'.repeat(40);
+    expect(() =>
+      resolve(code, '2027-01-31', 1200, [candidate({ lotCode: code, supplierLotCode: code })]),
+    ).toThrow('LOT_CODE_TOO_LONG');
+  });
+
+  it('validates reserved lot codes, lengths, costs and expiry on receipts', () => {
+    const line = { productId: P1, enteredUnit: 'ea', enteredQuantity: '1' };
+    for (const lotCode of ['NB-1', 'nb-1', 'A#1']) {
+      const result = stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, lotCode }],
+      });
+      expect(result.success).toBe(false);
+      expect(result.error?.issues.some((issue) => issue.message === 'lot code reserved')).toBe(
+        true,
+      );
+      expect(
+        purchaseOrderReceiptBodySchema.safeParse({
+          lines: [{ lineId: P1, enteredUnit: 'ea', enteredQuantity: '1', lotCode }],
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, lotCode: 'x'.repeat(33) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, lotCode: 'x'.repeat(32) }],
+      }).success,
+    ).toBe(true);
+    for (const unitCostVnd of [-1, 1.5, 2147483648]) {
+      expect(
+        stockReceiptBodySchema.safeParse({ warehouseId: W1, lines: [{ ...line, unitCostVnd }] })
+          .success,
+      ).toBe(false);
+      expect(
+        purchaseOrderReceiptBodySchema.safeParse({
+          lines: [{ lineId: P1, enteredUnit: 'ea', enteredQuantity: '1', unitCostVnd }],
+        }).success,
+      ).toBe(false);
+    }
+    for (const unitCostVnd of [null, undefined, 0, 2147483647]) {
+      expect(
+        stockReceiptBodySchema.safeParse({ warehouseId: W1, lines: [{ ...line, unitCostVnd }] })
+          .success,
+      ).toBe(true);
+    }
+    // expiry without a lot code is accepted and left to lot code generation
+    expect(
+      stockReceiptBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, expiryDate: '2027-02-28' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      purchaseOrderReceiptBodySchema.safeParse({
+        lines: [{ lineId: P1, enteredUnit: 'ea', enteredQuantity: '1', expiryDate: '2027-02-28' }],
+      }).success,
+    ).toBe(true);
+    // non-receipt lines refuse unit cost
+    expect(
+      stockDocumentBodySchema.safeParse({
+        warehouseId: W1,
+        lines: [{ ...line, unitCostVnd: 1000 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      stockTransferBodySchema.safeParse({
+        warehouseId: W1,
+        destWarehouseId: W2,
+        lines: [{ ...line, unitCostVnd: 1000 }],
+      }).success,
+    ).toBe(false);
   });
 });

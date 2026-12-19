@@ -31,6 +31,8 @@ export function requireManageAll(p: shared.EffectivePermissions) {
   if (shared.scopeOf(p, 'inventory.manage')?.all !== true)
     throw new AppException(403, PERMISSION_DENIED);
 }
+export const canViewCost = (p: shared.EffectivePermissions) =>
+  shared.scopeOf(p, 'inventory.cost_view') !== undefined;
 export type Coverage = { all: boolean; branchIds: string[] };
 export function coverageOf(
   p: shared.EffectivePermissions,
