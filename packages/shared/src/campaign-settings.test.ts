@@ -14,10 +14,11 @@ describe('campaignSettingsSchema', () => {
     expect(ok({ sendWindowStart: '08:00', sendWindowEnd: '20:00' })).toBe(true);
     expect(ok({ maxPerCustomer7d: 1, autoPauseErrorPct: 5, approvalRequired: false })).toBe(true);
   });
-  it('rejects window outside 08:00-20:00 or misordered', () => {
+  it('rejects window outside 08:00-21:00 or misordered', () => {
     expect(ok({ sendWindowStart: '07:59' })).toBe(false);
     expect(ok({ sendWindowEnd: '20:00' })).toBe(true);
-    expect(ok({ sendWindowEnd: '20:01' })).toBe(false);
+    expect(ok({ sendWindowEnd: '21:00' })).toBe(true);
+    expect(ok({ sendWindowEnd: '21:01' })).toBe(false);
     expect(ok({ sendWindowStart: '10:00', sendWindowEnd: '10:00' })).toBe(false);
     expect(ok({ sendWindowStart: '12:00', sendWindowEnd: '09:00' })).toBe(false);
   });

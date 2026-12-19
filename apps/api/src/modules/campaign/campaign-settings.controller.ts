@@ -24,7 +24,7 @@ class UnfriendedLimitDto {
 }
 export class CampaignSettingsDto {
   @ApiProperty({ ...HM, description: 'Local start, 08:00 or later.' }) sendWindowStart!: string;
-  @ApiProperty({ ...HM, description: 'Local end, 20:00 or earlier.' }) sendWindowEnd!: string;
+  @ApiProperty({ ...HM, description: 'Local end, 21:00 or earlier.' }) sendWindowEnd!: string;
   @ApiProperty({ type: 'integer', minimum: 1, maximum: 2 }) maxPerCustomer7d!: number;
   @ApiProperty({ type: 'integer', minimum: 5, maximum: 10 }) autoPauseErrorPct!: number;
   @ApiProperty({ type: Boolean }) approvalRequired!: boolean;

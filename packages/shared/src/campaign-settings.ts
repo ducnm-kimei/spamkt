@@ -4,12 +4,13 @@ import { parseHm } from './booking-time.ts';
 
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MIN_START = 8 * 60;
-const MAX_END = 20 * 60;
+const MAX_START = 20 * 60;
+const MAX_END = 21 * 60; // Owner 16/12/2026: end ceiling raised; the default stays 20:00.
 
 const hm = z.string().regex(HM);
 // zod v4 runs refine even after regex fails: never call parseHm on an unchecked string.
 const mins = (v: string): number => (HM.test(v) ? parseHm(v) : Number.NaN);
-const startField = hm.refine((v) => mins(v) >= MIN_START && mins(v) < MAX_END);
+const startField = hm.refine((v) => mins(v) >= MIN_START && mins(v) < MAX_START);
 const endField = hm.refine((v) => mins(v) > MIN_START && mins(v) <= MAX_END);
 const maxField = z.number().int().min(1).max(2);
 const pctField = z.number().int().min(5).max(10);

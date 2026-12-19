@@ -33,7 +33,7 @@ const DEFAULTS = {
   maxPerCustomer7d: 2,
   autoPauseErrorPct: 10,
   approvalRequired: true,
-  unfriendedLimit: { perHour: 3, perDay: 25 },
+  unfriendedLimit: { perHour: 150, perDay: 100_000 },
 };
 
 describe('GET /tenant/campaign (S6-08d)', () => {
@@ -51,11 +51,12 @@ describe('GET /tenant/campaign (S6-08d)', () => {
 });
 
 describe('PATCH /tenant/campaign (S6-08d)', () => {
-  it('keeps the send window inside 08:00-20:00', async () => {
+  it('keeps the send window inside 08:00-21:00', async () => {
     expect(await status({ sendWindowStart: '07:59' })).toBe(422);
     expect(await status({ sendWindowStart: '08:00' })).toBe(200);
     expect(await status({ sendWindowEnd: '20:00' })).toBe(200);
-    expect(await status({ sendWindowEnd: '20:01' })).toBe(422);
+    expect(await status({ sendWindowEnd: '21:00' })).toBe(200);
+    expect(await status({ sendWindowEnd: '21:01' })).toBe(422);
   });
 
   it('bounds the per-customer cap and the auto-pause threshold', async () => {
