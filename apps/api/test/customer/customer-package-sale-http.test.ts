@@ -565,13 +565,15 @@ describe('POST /customers/:id/package-sales', () => {
 
 // S25-07: the same sale from a catalogue template (`package: { catalogPackageId }`).
 describe('POST /customers/:id/package-sales from a catalogue template (S25-07)', () => {
-  async function template(archive = false): Promise<string> {
+  let templateSeq = 0;
+  async function template(archive = false, name?: string): Promise<string> {
+    const title = name ?? `Goi mau ban ${++templateSeq}`;
     const id = uuidv7();
     await asOwnerTenant(w.ta, async (c) => {
       await c.query(
         `INSERT INTO service_packages (id, tenant_id, name, reference_price_vnd, created_by, updated_by)
-         VALUES ($1, $2, 'Goi mau ban', 800000, $3, $3)`,
-        [id, w.ta, w.actors.owner.userId],
+         VALUES ($1, $2, $3, 800000, $4, $4)`,
+        [id, w.ta, title, w.actors.owner.userId],
       );
       await c.query(
         `INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
@@ -590,7 +592,7 @@ describe('POST /customers/:id/package-sales from a catalogue template (S25-07)',
     saleBody({ package: { catalogPackageId }, ...over });
 
   it('links the package to the template, one package line at the sale price, debt = price', async () => {
-    const id = await template();
+    const id = await template(false, 'Goi mau ban');
     const customer = await newCustomer();
     const before = await debtOf(customer);
     const reply = await sell('owner', customer, templateSale(id));

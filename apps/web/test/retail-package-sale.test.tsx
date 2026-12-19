@@ -205,7 +205,7 @@ describe('SalePanel package sale flow', () => {
       calls.filter((call) => call.method === 'POST' && /\/(orders|payments)$/.test(call.path)),
     ).toHaveLength(0);
     expect(screen.getByText(`Đơn ${orderNo(ORDER_ID)}`)).toBeTruthy();
-    expect(screen.getByText(/Gói peel da/)).toBeTruthy();
+    expect(screen.getByText('Gói peel da')).toBeTruthy();
     expect(screen.getByText('Chưa thu')).toBeTruthy();
   });
 
