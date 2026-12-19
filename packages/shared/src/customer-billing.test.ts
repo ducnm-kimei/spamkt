@@ -12,6 +12,8 @@ import {
   ORDER_IDEMPOTENCY_KEY_PATTERN,
   ORDER_PAGE_MAX,
   billingReasonSchema,
+  branchOrderListQuerySchema,
+  branchOrderSchema,
   cancelCustomerOrderBodySchema,
   createCustomerOrderBodySchema,
   customerDebt,
@@ -725,5 +727,61 @@ describe('read schemas (S20-01a)', () => {
     });
     expect(customerPaymentListSchema.safeParse(page(50)).success).toBe(true);
     expect(customerPaymentListSchema.safeParse(page(51)).success).toBe(false);
+  });
+});
+
+describe('branch order list schemas (S25-05a)', () => {
+  const parse = (q: unknown) => branchOrderListQuerySchema.safeParse(q);
+  const BRANCH_UPPER = BRANCH_ID.toUpperCase();
+
+  it('defaults the limit and lowercases ids', () => {
+    const r = parse({ branchId: BRANCH_UPPER, createdBy: PACKAGE_ID.toUpperCase() });
+    expect(r.success).toBe(true);
+    if (r.success) {
+      expect(r.data.limit).toBe(ORDER_PAGE_DEFAULT);
+      expect(r.data.branchId).toBe(BRANCH_ID);
+      expect(r.data.createdBy).toBe(PACKAGE_ID);
+    }
+  });
+
+  it('accepts a day range and from = to', () => {
+    expect(parse({ branchId: BRANCH_ID, from: '2026-12-01', to: '2026-12-01' }).success).toBe(true);
+    expect(parse({ branchId: BRANCH_ID, from: '2026-12-01', to: '2026-12-31' }).success).toBe(true);
+  });
+
+  it.each([
+    { name: 'missing branchId', q: {} },
+    { name: 'impossible day', q: { branchId: BRANCH_ID, from: '2026-02-31' } },
+    { name: 'badly formed day', q: { branchId: BRANCH_ID, to: '2026-2-1' } },
+    { name: 'from after to', q: { branchId: BRANCH_ID, from: '2026-12-02', to: '2026-12-01' } },
+    {
+      name: 'limit above the maximum',
+      q: { branchId: BRANCH_ID, limit: String(ORDER_PAGE_MAX + 1) },
+    },
+    { name: 'unknown key', q: { branchId: BRANCH_ID, phone: '0900000000' } },
+    { name: 'bad createdBy', q: { branchId: BRANCH_ID, createdBy: 'x' } },
+  ])('refuses $name', ({ q }) => {
+    expect(parse(q).success).toBe(false);
+  });
+
+  const order = {
+    id: SERVICE_ID,
+    branchId: BRANCH_ID,
+    branchName: 'B',
+    status: 'active',
+    cancelReason: null,
+    version: 1,
+    createdBy: PACKAGE_ID,
+    createdByName: null,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    totalVnd: 0,
+    items: [],
+    customerId: PRODUCT_ID,
+    customerName: null,
+  };
+
+  it('branchOrderSchema accepts a null customer name and refuses a phone key', () => {
+    expect(branchOrderSchema.safeParse(order).success).toBe(true);
+    expect(branchOrderSchema.safeParse({ ...order, phone: '0900000000' }).success).toBe(false);
   });
 });

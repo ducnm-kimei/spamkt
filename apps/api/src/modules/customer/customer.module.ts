@@ -9,6 +9,8 @@ import { ClinicalController } from './clinical/clinical.controller.js';
 import { ClinicalPhotosService } from './clinical/clinical-photos.service.js';
 import { ClinicalService } from './clinical/clinical.service.js';
 import { ConsentsService } from './clinical/consents.service.js';
+import { BranchOrderService } from './billing/branch-order.service.js';
+import { BranchOrdersController } from './billing/branch-orders.controller.js';
 import { CustomerBillingController } from './billing/customer-billing.controller.js';
 import { CustomerOrderService } from './billing/customer-order.service.js';
 import { CustomerPackageSaleService } from './billing/customer-package-sale.service.js';
@@ -37,6 +39,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     ImportController,
     CustomerController,
     CustomerBillingController,
+    BranchOrdersController, // S25-05a: GET /orders
     CustomerPackageController, // S13-01b
     DefinitionsController,
     ClinicalController,
@@ -49,6 +52,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerMergeService,
     OptOutService,
     CustomerOrderService, // S19-03b: customer order routes, injects AuditWriter
+    BranchOrderService, // S25-05a: recent branch orders (read only)
     CustomerPaymentService, // S19-04b: customer payment routes, injects AuditWriter
     CustomerPackageService, // S13-01b: package routes, injects AuditWriter
     CustomerPackageSaleService, // S20-03b: atomic package sale

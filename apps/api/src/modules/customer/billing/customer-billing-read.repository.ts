@@ -3,6 +3,8 @@
 // or phone is selected: only branch, staff and service names. Lineage rows keep their original
 // customer_id and are read through customerLineage.
 import {
+  type BranchOrder,
+  type BranchOrderList,
   type CustomerOrder,
   type CustomerOrderItem,
   type CustomerOrderList,
@@ -11,14 +13,16 @@ import {
   type CustomerPaymentKind,
   type CustomerPaymentMethod,
   type DebtSummary,
+  DISPLAY_TIME_ZONE,
   debtFromTotals,
   vndFromText,
 } from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
+import { nameOf } from '../../chat/content-mask.js';
 import { foundInScope, scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerLineage } from '../customer-merge.repository.js';
-import type { CustomerAccess } from '../customer-scope.js';
+import { type CustomerAccess, customerScopeWhere, notMerged } from '../customer-scope.js';
 import { resolveBillingCustomer } from './customer-billing.repository.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -179,6 +183,79 @@ export async function listOrders(
     sql`o.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) ${after}`,
     query.limit,
   );
+}
+
+export interface BranchOrderQuery {
+  readonly branchId: string;
+  /** Vietnam calendar days `YYYY-MM-DD`, inclusive. */
+  readonly from?: string | undefined;
+  readonly to?: string | undefined;
+  readonly createdBy?: string | undefined;
+  readonly after?: BillingListCursor | undefined;
+  readonly limit: number;
+}
+
+/**
+ * S25-05a: recent orders of one branch, newest first. Only orders whose kept (merge-followed)
+ * customer is in the caller's customer.view scope; each carries that customer's id and a
+ * phone-masked name. No phone column is read. An unknown branch or another tenant's id is empty.
+ */
+export async function listBranchOrders(
+  tx: Tx,
+  access: CustomerAccess,
+  q: BranchOrderQuery,
+): Promise<BranchOrderList> {
+  const clauses: SQL[] = [
+    sql`o.branch_id = ${q.branchId}::uuid`,
+    sql`EXISTS (SELECT 1 FROM customers
+      WHERE customers.tenant_id = current_setting('app.tenant_id')::uuid
+        AND customers.id = (SELECT coalesce(c0.merged_into_id, c0.id) FROM customers c0
+          WHERE c0.tenant_id = current_setting('app.tenant_id')::uuid AND c0.id = o.customer_id)
+        AND ${notMerged} AND ${customerScopeWhere(access)})`,
+  ];
+  if (q.from !== undefined) {
+    clauses.push(
+      sql`o.created_at >= ((${q.from}::date)::timestamp AT TIME ZONE ${DISPLAY_TIME_ZONE})`,
+    );
+  }
+  if (q.to !== undefined) {
+    clauses.push(
+      sql`o.created_at < (((${q.to}::date + 1))::timestamp AT TIME ZONE ${DISPLAY_TIME_ZONE})`,
+    );
+  }
+  if (q.createdBy !== undefined) clauses.push(sql`o.created_by = ${q.createdBy}::uuid`);
+  if (q.after !== undefined) {
+    clauses.push(sql`(o.created_at, o.id) < (${q.after.at}::timestamptz, ${q.after.id}::uuid)`);
+  }
+  const page = await loadOrderPage(tx, sql.join(clauses, sql` AND `), q.limit);
+  const ids = page.items.map((order) => order.id);
+  if (ids.length === 0) return { items: [], nextCursor: page.nextCursor };
+  const { rows } = await tx.execute<{
+    orderId: string;
+    customerId: string;
+    fullName: string | null;
+    displayName: string | null;
+  }>(sql`
+    SELECT o.id::text AS "orderId", k.id::text AS "customerId",
+           k.full_name AS "fullName", k.display_name AS "displayName"
+      FROM customer_orders o
+      JOIN customers c0
+        ON c0.tenant_id = current_setting('app.tenant_id')::uuid AND c0.id = o.customer_id
+      JOIN customers k
+        ON k.tenant_id = current_setting('app.tenant_id')::uuid
+       AND k.id = coalesce(c0.merged_into_id, c0.id)
+     WHERE o.tenant_id = current_setting('app.tenant_id')::uuid
+       AND o.id = ANY (${sql.param(ids)}::uuid[])`);
+  const customerOf = new Map(rows.map((row) => [row.orderId, row]));
+  const items: BranchOrder[] = page.items.map((order) => {
+    const row = customerOf.get(order.id)!;
+    return {
+      ...order,
+      customerId: row.customerId,
+      customerName: nameOf(row.fullName ?? row.displayName, false),
+    };
+  });
+  return { items, nextCursor: page.nextCursor };
 }
 
 /**

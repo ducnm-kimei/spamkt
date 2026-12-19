@@ -111,6 +111,7 @@ import { NOTE_MODELS } from '../src/modules/chat/notes/notes.controller.js';
 import { CLINICAL_MODELS } from '../src/modules/customer/clinical/clinical.controller.js';
 import { CUSTOMER_MODELS } from '../src/modules/customer/customer.controller.js';
 import { CUSTOMER_PACKAGE_MODELS } from '../src/modules/customer/packages/customer-package.controller.js';
+import { BRANCH_ORDER_MODELS } from '../src/modules/customer/billing/branch-orders.controller.js';
 import { CUSTOMER_BILLING_MODELS } from '../src/modules/customer/billing/customer-billing.controller.js';
 import { BOOKING_SERVICE_MODELS } from '../src/modules/booking/services.controller.js';
 import { APPOINTMENT_MODELS } from '../src/modules/booking/appointments.controller.js';
@@ -958,6 +959,7 @@ describe('pagination schemas', () => {
         ...Object.keys(RECALLED_MODELS),
         ...Object.keys(CUSTOMER_MODELS),
         ...Object.keys(CUSTOMER_BILLING_MODELS), // S19-03b
+        ...Object.keys(BRANCH_ORDER_MODELS), // S25-05a
         ...Object.keys(CUSTOMER_PACKAGE_MODELS), // S13-01b
         'CustomerImportPreviewDto',
         'CustomerImportRowErrorDto',
@@ -1812,6 +1814,20 @@ it('documents the customer merge (S3-11e)', async () => {
     'mergedCustomerId',
     'mergedVersion',
   ]);
+});
+
+it('documents the recent branch orders route (S25-05a)', async () => {
+  const doc = await createOpenApiDocument();
+  expect(Object.keys(doc.paths['/orders'] ?? {})).toEqual(['get']);
+  const list = doc.paths['/orders']?.get;
+  expect(list?.operationId).toBe('listBranchOrders');
+  expect(list).toHaveProperty('x-permission', 'customer.view');
+  expect(Object.keys(list?.responses ?? {})).toEqual(
+    expect.arrayContaining(['200', '400', '401', '403']),
+  );
+  expect(list?.parameters).toEqual(
+    expect.arrayContaining([expect.objectContaining({ name: 'branchId', required: true })]),
+  );
 });
 
 it('documents the customer order routes (S19-03b)', async () => {

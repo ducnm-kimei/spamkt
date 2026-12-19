@@ -7,6 +7,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import {
+  listBranchOrders,
   listOrders,
   listPayments,
   readOrder,
@@ -1217,5 +1218,198 @@ describe('billing debtors', () => {
     }
     expect(pageCount).toBe(4);
     expect(items).toEqual(expected);
+  });
+});
+
+describe('listBranchOrders (S25-05a)', () => {
+  const list = (
+    w: World,
+    access: CustomerAccess,
+    q: Partial<Parameters<typeof listBranchOrders>[2]> = {},
+  ) =>
+    withTenant(w.tenantId, (tx) =>
+      listBranchOrders(tx, access, { branchId: w.B, limit: 50, ...q }),
+    );
+
+  it('walks newest first with the cursor, no duplicate, no skip', async () => {
+    const w = await world();
+    const times = [
+      '2026-12-10T10:00:00.123001Z',
+      '2026-12-10T10:00:00.123002Z',
+      '2026-12-10T10:00:00.500000Z',
+      '2026-12-10T10:00:00.500000Z',
+      '2026-12-10T10:00:00.900000Z',
+    ];
+    const seeded: { id: string; createdAt: string }[] = [];
+    for (const createdAt of times) {
+      const customerId = seeded.length % 2 === 0 ? w.kB : w.assigned;
+      const id = await ownerOrder(w, { customerId, branchId: w.B, createdAt });
+      seeded.push({ id, createdAt });
+    }
+    const expected = [...seeded]
+      .sort((a, b) => cmp(b.createdAt, a.createdAt) || cmp(b.id, a.id))
+      .map((row) => row.id);
+    const access = customerAccess(w);
+    const seen: string[] = [];
+    let after: string | undefined;
+    for (let pages = 0; pages < 10; pages += 1) {
+      const page = await list(w, access, {
+        limit: 2,
+        after: after === undefined ? undefined : decodeBillingCursor(after),
+      });
+      expect(page.items.length).toBeLessThanOrEqual(2);
+      seen.push(...page.items.map((item) => item.id));
+      if (page.nextCursor === null) break;
+      after = page.nextCursor;
+    }
+    expect(seen).toEqual(expected);
+    expect(new Set(seen).size).toBe(5);
+  });
+
+  it('lists only the asked branch and carries the customer id and name', async () => {
+    const w = await world();
+    await asOwnerTenant(w.tenantId, (client) =>
+      client.query(`UPDATE customers SET full_name = 'Lan Anh' WHERE id = $1`, [w.kB]),
+    );
+    const inB = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    await ownerOrder(w, {
+      customerId: w.kC,
+      branchId: w.C,
+      createdAt: '2026-12-10T11:00:00.000000Z',
+    });
+    const page = await list(w, customerAccess(w));
+    expect(page.items.map((item) => item.id)).toEqual([inB]);
+    expect(page.items[0]).toMatchObject({
+      customerId: w.kB,
+      customerName: 'Lan Anh',
+      branchId: w.B,
+      branchName: 'Alpha',
+    });
+    expect(Object.keys(page.items[0]!)).not.toContain('phone');
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it('filters by the creating employee', async () => {
+    const w = await world();
+    const bySale = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    const byOther = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T11:00:00.000000Z',
+      createdBy: w.other,
+    });
+    const access = customerAccess(w);
+    expect((await list(w, access, { createdBy: w.other })).items.map((i) => i.id)).toEqual([
+      byOther,
+    ]);
+    expect((await list(w, access, { createdBy: w.sale })).items.map((i) => i.id)).toEqual([bySale]);
+  });
+
+  it('treats from and to as inclusive Vietnam calendar days', async () => {
+    const w = await world();
+    const before = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T16:59:59Z',
+    });
+    const first = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T17:00:00Z',
+    });
+    const last = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-11T16:59:59Z',
+    });
+    const after = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-11T17:00:00Z',
+    });
+    const access = customerAccess(w);
+    const ids = async (q: { from?: string; to?: string }) =>
+      (await list(w, access, q)).items.map((item) => item.id).sort();
+    expect(await ids({ from: '2026-12-11', to: '2026-12-11' })).toEqual([first, last].sort());
+    expect(await ids({ from: '2026-12-11' })).toEqual([first, last, after].sort());
+    expect(await ids({ to: '2026-12-10' })).toEqual([before].sort());
+    expect(await ids({ from: '2026-12-10', to: '2026-12-12' })).toEqual(
+      [before, first, last, after].sort(),
+    );
+  });
+
+  it('shows only the customers in the caller scope', async () => {
+    const w = await world();
+    const ofB = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    const ofAssigned = await ownerOrder(w, {
+      customerId: w.assigned,
+      branchId: w.B,
+      createdAt: '2026-12-10T11:00:00.000000Z',
+    });
+    const ofKC = await ownerOrder(w, {
+      customerId: w.kC,
+      branchId: w.B,
+      createdAt: '2026-12-10T12:00:00.000000Z',
+    });
+    const ids = async (access: CustomerAccess) =>
+      (await list(w, access)).items.map((item) => item.id).sort();
+    expect(await ids(customerAccess(w, { all: true }))).toEqual([ofB, ofAssigned, ofKC].sort());
+    expect(await ids(customerAccess(w, { assigned: true }))).toEqual([ofAssigned]);
+    // branch scope = customers with an appointment at the branch (kB), not the order's branch
+    expect(await ids(customerAccess(w, { branchIds: [w.B] }))).toEqual([ofB]);
+    expect(await ids(customerAccess(w, { branchIds: [w.C] }))).toEqual([ofKC]);
+  });
+
+  it('lists the order of a merged profile under the kept customer', async () => {
+    const w = await world();
+    const id = await ownerOrder(w, {
+      customerId: w.merged,
+      branchId: w.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    const page = await list(w, customerAccess(w));
+    expect(page.items.map((item) => item.id)).toEqual([id]);
+    expect(page.items[0]!.customerId).toBe(w.kept);
+  });
+
+  it("answers empty for another tenant's branch", async () => {
+    const w = await world();
+    const w2 = await world();
+    await ownerOrder(w2, {
+      customerId: w2.kB,
+      branchId: w2.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    const page = await withTenant(w.tenantId, (tx) =>
+      listBranchOrders(tx, customerAccess(w), { branchId: w2.B, limit: 50 }),
+    );
+    expect(page).toEqual({ items: [], nextCursor: null });
+  });
+
+  it('masks a phone-like customer name', async () => {
+    const w = await world();
+    await asOwnerTenant(w.tenantId, (client) =>
+      client.query(`UPDATE customers SET full_name = $2 WHERE id = $1`, [w.kB, '0901234567']),
+    );
+    await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt: '2026-12-10T10:00:00.000000Z',
+    });
+    const page = await list(w, customerAccess(w));
+    expect(page.items[0]!.customerName).not.toContain('0901234567');
+    expect(page.items[0]!.customerName).toBe(shared.maskPhonesInText('0901234567'));
   });
 });

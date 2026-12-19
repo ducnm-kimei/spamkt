@@ -3314,6 +3314,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/orders': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Recent orders of one branch, newest first, at most 50 per page; only orders of customers in the caller customer.view scope. from/to are Vietnam calendar days, inclusive. No contact number. */
+    get: operations['listBranchOrders'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/permissions': {
     parameters: {
       query?: never;
@@ -5572,6 +5589,36 @@ export interface components {
        * Format: uuid
        * @description Next `cursor`.
        */
+      nextCursor: string | null;
+    };
+    BranchOrderDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description Raw reason stored; phones masked in the answer. */
+      cancelReason: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string;
+      createdByName: string | null;
+      /**
+       * Format: uuid
+       * @description The kept customer (a merged profile's target).
+       */
+      customerId: string;
+      /** @description Digits that look like a number are masked. */
+      customerName: string | null;
+      /** Format: uuid */
+      id: string;
+      items: components['schemas']['CustomerOrderItemDto'][];
+      /** @enum {string} */
+      status: 'active' | 'cancelled';
+      totalVnd: number;
+      version: number;
+    };
+    BranchOrderListDto: {
+      items: components['schemas']['BranchOrderDto'][];
       nextCursor: string | null;
     };
     BranchServiceDto: {
@@ -30584,6 +30631,81 @@ export interface operations {
       503: {
         headers: {
           /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  listBranchOrders: {
+    parameters: {
+      query: {
+        limit?: number;
+        cursor?: string;
+        createdBy?: string;
+        to?: string;
+        from?: string;
+        branchId: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BranchOrderListDto'];
+        };
+      };
+      /** @description Invalid query or cursor (BAD_REQUEST). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.view (PERMISSION_DENIED). The user lacks the functional permission customer.view at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
           'Retry-After'?: number;
           [name: string]: unknown;
         };

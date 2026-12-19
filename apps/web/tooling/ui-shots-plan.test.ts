@@ -700,6 +700,23 @@ describe('ui-shots planner', () => {
     expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
   });
 
+  it('registers the retail screenshot routes', () => {
+    for (const id of ['ban-le', 'ban-le-gio-hang', 'ban-le-bien-lai', 'ban-le-don-gan-day']) {
+      expect(routes.find((route) => route.id === id)).toMatchObject({
+        productPath: '/ban-le',
+        demoHash: null,
+        auth: 'tenant',
+        fixture: 'retail',
+      });
+    }
+    expect(routes.find((route) => route.id === 'ban-le-bien-lai')?.waitFor).toBe(
+      'h2:has-text("Đã tạo đơn")',
+    );
+    const shots = planShots(parseArgs(['--routes', 'ban-le'], {}));
+    expect(shots.length).toBeGreaterThan(0);
+    expect(shots.every((shot) => shot.side === 'product' && !shot.skipped)).toBe(true);
+  });
+
   it('settles delayed UI results after every step even when network idle already resolved', async () => {
     const runner = await readFile(
       new URL('../../../scripts/ui-shots/run.mjs', import.meta.url),
