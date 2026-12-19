@@ -52,6 +52,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `inventory.view` (bật theo gói kho) | all | branch | all | — | — |
 | `inventory.consume` (bật theo gói kho) | all | branch | — | — | assigned (vật tư buổi làm) |
 | `inventory.manage` (bật theo gói kho) | all | branch | — | — | — |
+| `inventory.cost_view` (bật theo gói kho) | all | branch | — | — | — |
 | `tenant.settings`, `subscription.manage` | all | — | — | — | — |
 | `audit.view` (xem nhật ký thao tác) | all | — (mặc định tắt, bật được với `branch`) | — | — | — |
 
@@ -70,7 +71,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `tenant.settings`, `subscription.manage`, `customer.portal_code_view` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `audit.view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `inventory.cost_view`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `customer.order`, `customer.payment`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -89,6 +90,8 @@ Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`,
 Ngày 11/12/2026 (S15-06a, ADR 0003 M6 / A12 / M19): Quản lý giữ 7 quyền `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package` ở `all` (xem và phục vụ mọi khách của tenant; dữ liệu da/sức khỏe vẫn cần đồng ý và audit mỗi lần xem; SĐT đầy đủ vẫn audit). `customer.import`, `customer.export` vẫn tắt; `portal.settings`, `channel.connect` giữ `branch`. Tenant đã có nhận qua migration 0095 (dòng `branch` nâng lên `all`, dòng thiếu được thêm); custom role, kể cả bản nhân bản Quản lý, không đổi.
 
 Ngày 16/12/2026 (S19-01, T5): thêm `customer.order` và `customer.payment` (Chủ sở hữu `all`, Quản lý `all`, Sale `assigned`, Bác sỹ/KTV tắt; phạm vi `assigned`/`branch`/`all`); tenant đã có nhận grant qua migration 0106; custom role, kể cả bản nhân bản, không đổi.
+
+Ngày 19/12/2026 (S25-01a, Q-89/Q-92): thêm `inventory.cost_view` (Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0114; custom role, kể cả bản nhân bản, không đổi.
 
 ## 4. Quyền hiệu lực (S1, `US-TEN-10`…`US-TEN-18`)
 
@@ -497,7 +500,7 @@ Campaign hết hạn dùng `campaign.stopped` với `reason = 'completed'` (acto
 
 ### 7.10 Kho (S8)
 
-Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` mục 17, quyết định 54–66. Quyền `inventory.manage` (phạm vi `branch`, `all`; Chủ sở hữu `all`, Quản lý `branch`, role khác tắt) theo Q-71 (a), **mặc định, chưa xác nhận bởi chủ dự án**, được S8-02 thêm vào §2/§3.7; PR này **không sửa** §2/§3. Q-73, Q-75, Q-76, Q-77 cũng theo đề xuất (a), **mặc định, chưa xác nhận bởi chủ dự án**.
+Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` mục 17, quyết định 54–66. Quyền `inventory.manage` (phạm vi `branch`, `all`; Chủ sở hữu `all`, Quản lý `branch`, role khác tắt) theo Q-71 (a), **mặc định, chưa xác nhận bởi chủ dự án**, được S8-02 thêm vào §2/§3.7; PR này **không sửa** §2/§3. Q-73, Q-75, Q-76, Q-77 cũng theo đề xuất (a), **mặc định, chưa xác nhận bởi chủ dự án**. Quyền `inventory.cost_view` (Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; bật theo gói kho) bảo vệ giá vốn lô (Q-89, Q-92; S25-01a thêm vào §2/§3.7, tenant đã có nhận qua migration 0114).
 
 **1. Thứ tự kiểm.** Thiếu quyền chức năng → 403; gói không có `inventory` → 403 `INVENTORY_DISABLED`; bản ghi ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi (§5). "Phủ kho" theo `erd.md` quyết định 60: `all`, hoặc `branch` có `warehouses.branch_id` trong cơ sở được gán của quyền đó. **Kho tổng** (`branch_id` null) chỉ phạm vi `all` thấy và ghi. Danh mục chung (sản phẩm, nhà cung cấp, định mức, cài đặt) đọc được ở mọi phạm vi, ghi cần `all`. KTV không có `inventory.view`, chỉ `inventory.consume`. Danh sách ≤ 50 dòng/trang, phân trang cursor.
 
@@ -505,8 +508,8 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 
 | Route | Quyền | Phạm vi / ghi chú |
 | --- | --- | --- |
-| `GET /products`, `/products/:id`, `/suppliers`, `/suppliers/:id`, `/services/:serviceId/norms`, `/settings` | view/manage | Mọi phạm vi (danh mục toàn spa) |
-| `POST /products`, `PATCH /products/:id`, `POST /products/:id/archive`, `/restore` | `inventory.manage` | `all`; Quản lý `branch` → 403. Không archive nếu đơn `draft`, `approved`, `partially_received` còn tham chiếu sản phẩm; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. Lỗi khác: `PRODUCT_CODE_TAKEN`, `UNIT_NAME_DUPLICATE`, `BASE_UNIT_LOCKED` |
+| `GET /products`, `/products/:id`, `/suppliers`, `/suppliers/:id`, `/services/:serviceId/norms`, `/settings` | view/manage | Mọi phạm vi (danh mục toàn spa); `salePriceVnd` chỉ trả khi gọi bằng `inventory.manage` |
+| `POST /products`, `PATCH /products/:id`, `POST /products/:id/archive`, `/restore` | `inventory.manage` | `all`; Quản lý `branch` → 403. Không archive nếu đơn `draft`, `approved`, `partially_received` còn tham chiếu sản phẩm; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. `salePriceVnd` đọc/ghi theo `inventory.manage` (`all` khi ghi); sản phẩm `consumable` có giá bán → 422 `SALE_PRICE_CONSUMABLE`. Lỗi khác: `PRODUCT_CODE_TAKEN`, `UNIT_NAME_DUPLICATE`, `BASE_UNIT_LOCKED` |
 | `POST /suppliers`, `PATCH /suppliers/:id`, `POST /suppliers/:id/archive`, `/restore` | `inventory.manage` | `all` |
 | `PUT /services/:serviceId/norms` | `inventory.manage` | `all`; lỗi `NORM_INVALID`, `PRODUCT_ARCHIVED`, `VERSION_CONFLICT` |
 | `PUT /settings` | `inventory.manage` | `all` (quyết định 65); lỗi `EXPIRY_DAYS_INVALID`, `VERSION_CONFLICT` |
@@ -515,8 +518,8 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | `POST /warehouses/:id/default` | `inventory.manage` | Phủ cơ sở của kho; ngoài phạm vi 404; kho tổng → 400; kho đã lưu trữ → 422 `WAREHOUSE_ARCHIVED` |
 | `GET /min-levels?warehouseId=` | view/manage | Phủ kho |
 | `PUT /min-levels` | `inventory.manage` | Phủ kho |
-| `GET /balances`, `/movements`, `/documents`, `/documents/:id` | view/manage | Phủ kho; phiếu chuyển thấy khi phủ một trong hai kho |
-| `POST /documents` kind `receipt`, `stocktake`, `disposal`, `transfer` (header `Idempotency-Key`) | `inventory.manage` | Phủ kho; chuyển kho phải phủ **cả hai** kho, thiếu một → 404. Lỗi `QUANTITY_INVALID`, `INSUFFICIENT_STOCK`, `LOT_EXPIRY_MISMATCH`, `TRANSFER_SAME_WAREHOUSE`, `WAREHOUSE_ARCHIVED`, `PRODUCT_ARCHIVED`, `IDEMPOTENCY_KEY_REUSED` |
+| `GET /balances`, `/movements`, `/documents`, `/documents/:id` | view/manage | Phủ kho; phiếu chuyển thấy khi phủ một trong hai kho. Thiếu `inventory.cost_view` → bỏ hẳn khóa giá vốn (`unitCostVnd`, `supplierLotCode`, tổng giá vốn) khỏi response |
+| `POST /documents` kind `receipt`, `stocktake`, `disposal`, `transfer` (header `Idempotency-Key`) | `inventory.manage` | Phủ kho; chuyển kho phải phủ **cả hai** kho, thiếu một → 404. `unitCostVnd`/`supplierLotCode` ghi được chỉ khi có `inventory.cost_view` (thiếu → 403); response thiếu quyền bỏ hẳn khóa giá vốn. Lỗi `QUANTITY_INVALID`, `INSUFFICIENT_STOCK`, `LOT_EXPIRY_MISMATCH`, `LOT_COST_MISMATCH`, `LOT_CODE_RESERVED`, `LOT_CODE_TOO_LONG`, `TRANSFER_SAME_WAREHOUSE`, `WAREHOUSE_ARCHIVED`, `PRODUCT_ARCHIVED`, `IDEMPOTENCY_KEY_REUSED` |
 | `POST /documents` kind `consumption` | `inventory.consume` | `branch` hoặc `all` phủ kho; `appointmentId` không bắt buộc |
 | `POST /documents/:id/reversal` | `inventory.manage` | Phủ mọi kho của phiếu. Lỗi `REVERSAL_NOT_ALLOWED`, `ALREADY_REVERSED`, `INSUFFICIENT_STOCK` |
 | `GET /appointments/availability` | `inventory.consume` | Mọi phạm vi; nạp lại quyền trong transaction tenant, kiểm quyền trước gói `inventory`, chỉ trả `{enabled:true}`. Không nhận lịch/cơ sở, không trả dữ liệu tài nguyên; `Cache-Control: no-store`. Thiếu quyền → 403 `PERMISSION_DENIED`; gói tắt → 403 `INVENTORY_DISABLED` |
@@ -525,12 +528,14 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | `GET /appointments/:appointmentId/deduction` | `inventory.consume` theo dòng trên, hoặc view/manage `branch`/`all` phủ cơ sở lịch | Xác thực ở controller, service kiểm any-of với quyền mới nạp trong transaction tenant, rồi kiểm gói. Tách phạm vi consume khỏi phủ cơ sở của view/manage: `assigned` chỉ người thực hiện; quyền đọc ở cơ sở khác không mở rộng quyền này. Consume-only (kể cả `branch`/`all`) cần lịch `checked_in`, `in_progress`, `completed`, khác → 409 `APPOINTMENT_NOT_IN_SERVICE`; view/manage phủ cơ sở được đọc mọi trạng thái lịch. ID sai/không tồn tại/tenant khác/ngoài phạm vi → 404; thiếu chức năng → 403; gói tắt → 403 `INVENTORY_DISABLED`. Chỉ trả `{appointmentId,status}`, `Cache-Control: no-store` |
 | `GET /purchase-orders`, `/purchase-orders/:id` | view/manage | Phủ kho nhận |
 | `POST /purchase-orders`, `PATCH /purchase-orders/:id`, `POST /purchase-orders/:id/approve`, `/cancel`, `/close` | `inventory.manage` | Phủ kho nhận (kho tổng `all`). Tự duyệt bị cấm theo cấu hình → 403 `SECOND_APPROVER_REQUIRED`; lỗi `PURCHASE_ORDER_NOT_EDITABLE`, `INVALID_TRANSITION`, `VERSION_CONFLICT` |
-| `POST /purchase-orders/:id/receipts` (`Idempotency-Key`, `request_hash`; ≥ 1 dòng) | `inventory.manage` | Phủ kho nhận (kho tổng `all`). Cùng key/hash trả receipt cũ, không cộng lại; khác hash → 409 `IDEMPOTENCY_KEY_REUSED`; vượt số đặt → 422 `RECEIVE_EXCEEDS_ORDERED` |
+| `POST /purchase-orders/:id/receipts` (`Idempotency-Key`, `request_hash`; ≥ 1 dòng) | `inventory.manage` | Phủ kho nhận (kho tổng `all`). Cùng key/hash trả receipt cũ, không cộng lại; khác hash → 409 `IDEMPOTENCY_KEY_REUSED`; vượt số đặt → 422 `RECEIVE_EXCEEDS_ORDERED`. `unitCostVnd`/`supplierLotCode` ghi được chỉ khi có `inventory.cost_view` (thiếu → 403); response thiếu quyền bỏ hẳn khóa giá vốn; lỗi `LOT_COST_MISMATCH` (409), `LOT_CODE_RESERVED`, `LOT_CODE_TOO_LONG` (422) |
 | `GET /purchase-orders/:id/receipt-lot?productId=&lotCode=` | `inventory.manage` | Phủ kho nhận (kho tổng `all`); sản phẩm phải thuộc đơn, sai/ngoài phạm vi/tenant khác → 404. Mã lô chính xác, phân biệt hoa thường, dài 1–40; query sai → 400. Chỉ đơn `approved`/`partially_received`; trạng thái khác → 409. Gói tắt → 403 `INVENTORY_DISABLED` trước kiểm query; kho/sản phẩm lưu trữ → 422. Chỉ trả `{exists,expiryDate}`, `Cache-Control: no-store`; không ghi tồn, phiếu, audit hay outbox |
 | `GET /alerts`, `GET /pending-issues` | view/manage | Phủ kho; phiếu cần xử lý có `warehouse_id` null chỉ `all` thấy |
 | `POST /pending-issues/:id/retry`, `/dismiss` | `inventory.manage` | Phủ kho (null → `all`). Retry phiếu không có kho dùng kho mặc định hiện tại của cơ sở; thiếu kho → 409 `DEFAULT_WAREHOUSE_REQUIRED`. Lỗi `PENDING_ISSUE_RESOLVED`, `INSUFFICIENT_STOCK` |
 
 Trạng thái deduction được chiếu chỉ đọc theo thứ tự: cài đặt `auto_deduct_enabled` hiện tại tắt hoặc chưa có → `off`; còn `stock_pending_issues` chưa có resolution (kể cả kho null) → `pending`; có phiếu nguồn `auto_deduct`/`auto_retry` **và có movement** → `deducted`; còn lại → `none`. Phiếu thủ công, phiếu tự động rỗng, claim rỗng không tính là đã trừ; issue đã retry/dismiss không còn pending. Không trả thông tin khách, sản phẩm, kho, số lượng, giá vốn; GET không ghi claim, cài đặt, ledger, tồn, lịch/version, audit hay outbox.
+
+**Giá vốn lô (`inventory.cost_view`, Q-89/Q-92).** Khóa giá vốn bị **bỏ hẳn** (không trả `null`) khỏi response của `GET /balances`, `GET /movements`, `GET /documents/:id` và `POST /documents`, `POST /purchase-orders/:id/receipts` khi người gọi thiếu `inventory.cost_view`; gửi `unitCostVnd` để ghi cũng cần quyền này (thiếu → 403). Một lô có một giá vốn bất biến; nhập lại cùng lô khác giá vốn → 409 `LOT_COST_MISMATCH` (CHECK `stock_lots_cost_match`, §7.11). Mã lô nhà sản xuất không được bắt đầu bằng `NB-` (422 `LOT_CODE_RESERVED`) và dài tối đa 40 ký tự (422 `LOT_CODE_TOO_LONG`). Giá bán sản phẩm (`salePriceVnd`) theo `inventory.manage`, không cần `inventory.cost_view`.
 
 **3. Tổng quan và push.** `GET /api/dashboard` "Lưu ý hôm nay" thêm `inventory.lowStock`, `inventory.expiring` khi người gọi có view/manage, đếm theo phạm vi; không có quyền → **không có khóa** (không trả 0). Push và thông báo `inventory_alert` chỉ tới user có `inventory.manage` phủ kho có cảnh báo, kiểm lại lúc gửi và lúc mở (mất quyền → 404); nội dung chỉ số đếm (`erd.md` quyết định 64).
 
@@ -542,7 +547,8 @@ Trạng thái deduction được chiếu chỉ đọc theo thứ tự: cài đ�
 
 | Mã | Khi nào | Trường |
 | --- | --- | --- |
-| `inventory.product_changed` | Tạo, sửa, lưu trữ, khôi phục sản phẩm | `action` (`create`, `update`, `archive`, `restore`), `fields` (mã cột) |
+| `inventory.product_changed` | Tạo, sửa, lưu trữ, khôi phục sản phẩm | `action` (`create`, `update`, `archive`, `restore`), `fields` (mã cột; gồm `sale_price_vnd` khi đổi giá) |
+| `inventory.product_price_changed` | Đổi giá bán sản phẩm | `fromVnd`, `toVnd` (nullable) |
 | `inventory.supplier_changed` | Như trên với nhà cung cấp | `action`, `fields` (không giá trị) |
 | `inventory.warehouse_changed` | Như trên với kho, hoặc đổi kho mặc định | `action` (`create`, `update`, `archive`, `restore`, `set_default`), `branchId` |
 | `inventory.norms_replaced` | Thay bộ định mức dịch vụ | `serviceId`, `lineCount` |
@@ -574,6 +580,7 @@ Refresh lỗi thì giữ snapshot hợp lệ cuối để tiếp tục thử ten
 | `UNIT_NAME_DUPLICATE` | 422 | “Tên đơn vị bị trùng.” |
 | `BASE_UNIT_LOCKED` | 409 | “Sản phẩm đã có sổ kho, không đổi được đơn vị gốc.” |
 | `PRODUCT_ARCHIVED` | 422 | “Sản phẩm đã lưu trữ.” |
+| `SALE_PRICE_CONSUMABLE` | 422 | “Sản phẩm tiêu hao không có giá bán.” |
 | `SUPPLIER_ARCHIVED` | 422 | “Nhà cung cấp đã lưu trữ.” |
 | `NORM_INVALID` | 422 | “Định mức không hợp lệ.” |
 | `BRANCH_ARCHIVED` | 422 | “Cơ sở đã ngừng hoạt động.” |
@@ -583,6 +590,9 @@ Refresh lỗi thì giữ snapshot hợp lệ cuối để tiếp tục thử ten
 | `QUANTITY_INVALID` | 422 | “Số lượng không hợp lệ.” |
 | `INSUFFICIENT_STOCK` | 409 | “Không đủ tồn kho.” (kèm `lines: [lineNo]`) |
 | `LOT_EXPIRY_MISMATCH` | 409 | “Hạn dùng khác hạn đã ghi của lô này.” |
+| `LOT_COST_MISMATCH` | 409 | “Giá vốn khác giá vốn đã ghi của lô này.” |
+| `LOT_CODE_RESERVED` | 422 | “Mã lô không được bắt đầu bằng NB-.” |
+| `LOT_CODE_TOO_LONG` | 422 | “Mã lô tối đa 40 ký tự.” |
 | `TRANSFER_SAME_WAREHOUSE` | 422 | “Kho nhận phải khác kho xuất.” |
 | `REVERSAL_NOT_ALLOWED` | 409 | “Phiếu này không đảo được.” |
 | `ALREADY_REVERSED` | 409 | “Phiếu đã được đảo.” |

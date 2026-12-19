@@ -51,6 +51,7 @@ report.view             all branch own    own      own
 inventory.view          all branch all    -        -
 inventory.consume       all branch -      -        assigned
 inventory.manage       all branch -      -        -
+inventory.cost_view    all branch -      -        -
 tenant.settings         all -      -      -        -
 subscription.manage     all -      -      -        -
 audit.view              all -      -      -        -
