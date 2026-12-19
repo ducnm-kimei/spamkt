@@ -2114,7 +2114,7 @@ export interface paths {
     /** @description Newest first, at most 50 per page; a merged id is followed one step. Cancel reasons keep phones masked in text. */
     get: operations['listCustomerOrders'];
     put?: never;
-    /** @description Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); not idempotent. */
+    /** @description Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); idempotent only when Idempotency-Key is sent (per user). */
     post: operations['createCustomerOrder'];
     delete?: never;
     options?: never;
@@ -2131,7 +2131,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. */
+    /** @description Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction. */
     post: operations['cancelCustomerOrder'];
     delete?: never;
     options?: never;
@@ -6663,6 +6663,11 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       items: components['schemas']['CreateCustomerOrderItemDto'][];
+      /**
+       * Format: uuid
+       * @description Warehouse of the order branch (default: the branch default). Product lines only.
+       */
+      warehouseId?: string;
     };
     CreateCustomerOrderItemDto: {
       /**
@@ -8254,9 +8259,12 @@ export interface components {
       code: string;
       /** @description Only on a 4xx carrying a business code. */
       detail?: string;
-      /** @description Business extras of a 4xx (e.g. the dates of a SHIFT_OVERLAP); nothing else passes. */
+      /** @description Business extras of a 4xx: the dates of a SHIFT_OVERLAP or the shortages of an ORDER_INSUFFICIENT_STOCK; nothing else passes. */
       details?: {
         dates?: string[];
+        shortages?: {
+          [key: string]: unknown;
+        }[];
       };
       /** @description Route pattern of the request (never raw ids), or /:unmatched. */
       instance: string;
@@ -21755,7 +21763,9 @@ export interface operations {
   createCustomerOrder: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        'Idempotency-Key'?: string;
+      };
       path: {
         id: string;
       };
@@ -21767,6 +21777,15 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Idempotent replay: same Idempotency-Key and body as an earlier create by the same user. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerOrderDto'];
+        };
+      };
       201: {
         headers: {
           [name: string]: unknown;
@@ -21775,7 +21794,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerOrderDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999 or a line total above the maximum. */
+      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -21813,7 +21832,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. */
+      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -21831,7 +21850,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE */
+      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS */
       422: {
         headers: {
           [name: string]: unknown;
@@ -21897,7 +21916,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.order or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -21906,7 +21925,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also an order whose branch is outside the caller's inventory coverage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;
@@ -21926,6 +21945,15 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: the sold product or warehouse is archived; unarchive it first, the order stays active. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

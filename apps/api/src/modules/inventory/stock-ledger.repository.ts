@@ -40,6 +40,7 @@ export type PostDocumentInput = {
   warehouseId: string;
   destWarehouseId: string | null;
   appointmentId?: string | null;
+  customerOrderId?: string | null;
   actorUserId: string | null;
   pendingIssueId?: string | null;
   documentId?: string;
@@ -134,10 +135,10 @@ export async function insertDocumentHeader(
         tx,
         sql`
       INSERT INTO stock_documents (id, tenant_id, code, kind, source, warehouse_id,
-        dest_warehouse_id, appointment_id, idempotency_key, request_hash, actor_kind, created_by, reason_code, note)
+        dest_warehouse_id, appointment_id, customer_order_id, idempotency_key, request_hash, actor_kind, created_by, reason_code, note)
       VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, ${code}, ${input.kind},
         ${input.source}, ${input.warehouseId}::uuid, ${input.destWarehouseId}::uuid,
-        ${input.appointmentId ?? null}::uuid,
+        ${input.appointmentId ?? null}::uuid, ${input.customerOrderId ?? null}::uuid,
         ${input.idempotencyKey}, ${input.requestHash}, ${input.actorUserId === null ? 'system' : 'user'}, ${input.actorUserId}::uuid,
         ${input.reasonCode}, ${input.note})
       ON CONFLICT ON CONSTRAINT stock_documents_code_key DO NOTHING RETURNING id::text AS id`,

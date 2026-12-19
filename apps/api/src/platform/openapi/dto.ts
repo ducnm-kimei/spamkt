@@ -13,6 +13,7 @@ import {
 import {
   CURSOR_MAX_LENGTH,
   ERROR_CODE_PATTERN,
+  type OrderShortageDetails,
   type Page,
   type Problem,
   PROBLEM_CONTENT_TYPE,
@@ -66,12 +67,18 @@ export class ProblemDto implements Problem {
 
   @ApiPropertyOptional({
     type: 'object',
-    properties: { dates: { type: 'array', items: { type: 'string' }, maxItems: 84 } },
-    required: ['dates'],
+    properties: {
+      dates: { type: 'array', items: { type: 'string' }, maxItems: 84 },
+      shortages: {
+        type: 'array',
+        maxItems: 20,
+        items: { type: 'object', additionalProperties: true },
+      },
+    },
     description:
-      'Business extras of a 4xx (e.g. the dates of a SHIFT_OVERLAP); nothing else passes.',
+      'Business extras of a 4xx: the dates of a SHIFT_OVERLAP or the shortages of an ORDER_INSUFFICIENT_STOCK; nothing else passes.',
   })
-  details?: { dates: string[] };
+  details?: { dates?: string[]; shortages?: OrderShortageDetails['shortages'] };
 }
 
 /** What a problem response may add to its description: response headers (e.g. Retry-After). */

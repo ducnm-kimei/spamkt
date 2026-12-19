@@ -306,7 +306,7 @@ Không ngoại lệ RLS mới, không role mới. Mọi đọc/ghi (kể cả jo
 | `service_material_norms` | tenant | SELECT, INSERT, DELETE; không UPDATE | không | không | thay bộ = DELETE + INSERT |
 | `inventory_settings` | tenant, một dòng | SELECT, INSERT; UPDATE chỉ `auto_deduct_enabled`, `auto_deduct_enabled_at`, `expiry_alert_days`, `require_second_approver`, `version`, `updated_by`, `updated_at` | không | không | PK `tenant_id`; `updated_at` thuộc GRANT UPDATE |
 | `stock_min_levels` | tenant | SELECT, INSERT, DELETE; UPDATE chỉ `min_quantity`, `updated_by`, `version`, `updated_at` | không | không | PK `(tenant_id, warehouse_id, product_id)`; `updated_at` thuộc GRANT UPDATE |
-| `stock_documents` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
+| `stock_documents` | tenant, append-only | SELECT, INSERT theo cột (không `created_at`; S25-03a thêm INSERT `customer_order_id`); REVOKE UPDATE, DELETE | không | không | `refuse_update_delete()` + `refuse_truncate()` |
 | `stock_movements` (S8-04b; mở rộng S8-05, S25-01) | tenant, append-only | SELECT, INSERT theo cột (không `created_at`, S8-05 thêm `purchase_order_line_id`, S25-01 thêm `unit_cost_vnd`, `supplier_lot_code`); REVOKE UPDATE, DELETE | không | không | `append_only`, `apply`, `no_truncate`, `prepare`, `product_lock`, `reversal_guard`, `transfer_pair`; FK `stock_movements_purchase_order_line_fk`, CHECK `stock_movements_purchase_receipt_link` + `stock_movements_purchase_link_source` + `stock_movements_unit_cost_range` + `stock_movements_supplier_lot_code_length` + `stock_movements_receipt_lot_meta`, index `stock_movements_purchase_order_line_idx`; quyết định 54, 55; link đơn bắt buộc với `purchase_receipt`, kind `receipt` |
 | `stock_lots` | tenant | **chỉ SELECT** | không | không | chỉ hai hàm definer `stock_movements_prepare()` (kiểm kê) và `stock_movements_apply()` ghi; cột `unit_cost_vnd`, `supplier_lot_code` chỉ `stock_movements_apply()` ghi (quyết định 57) |
 | `stock_balances` | tenant | **chỉ SELECT** (không INSERT/UPDATE/DELETE) | không | không | chỉ hai hàm definer `stock_movements_prepare()` (dòng 0 khi kiểm kê) và `stock_movements_apply()` ghi; quyết định 54 |
@@ -353,7 +353,7 @@ RLS + FORCE, policy `tenant_isolation`; `spa_app` có SELECT toàn bảng và IN
 
 | Bảng | Loại | `spa_app` (quyền cột) | Role khác | Ghi chú |
 | --- | --- | --- | --- | --- |
-| `customer_orders` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `customer_id`, `branch_id`, `created_by`; UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at` | không | hủy = `cancelled`, giữ dòng; `no_truncate` |
+| `customer_orders` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `customer_id`, `branch_id`, `created_by`, `idempotency_key`, `request_hash` (S25-03a); UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at` | không | hủy = `cancelled`, giữ dòng; `no_truncate` |
 | `customer_order_items` | tenant, bất biến | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | `append_only`, `no_truncate` |
 | `customer_payments` | tenant, append-only | SELECT; INSERT mọi cột trừ `created_at`; không UPDATE | không | `append_only`, `no_truncate` |
 
@@ -646,7 +646,7 @@ Quyết định S7 (S7-01a):
 63. **Đối soát 48 giờ và "Trừ lại".** Job `inventory.reconcile` v1 `{slot}` (`slot` = giờ VN `YYYY-MM-DDTHH`), jobId `uuidv5("<tenantId>/inventory-reconcile/<slot>")`, chuỗi tự hẹn mỗi giờ **theo tenant** (mẫu `campaign-tick.job.ts`), khởi động idempotent khi bật `inventory` hoặc tự trừ, hoặc khi tạo phiếu cần xử lý; không liệt kê tenant chéo. Enqueue occurrence kế theo tenant **trước khi xử lý occurrence hiện tại**, để lỗi terminal không chấm dứt chuỗi. Boot/recovery cần triển khai ở S8-12/S8-13 lấy UUID từ tệp triển khai qua `INVENTORY_RECOVERY_TENANTS_FILE` (hợp đồng tại mục `stock_auto_deduction_claims`); trong `withTenant(tenantId)`, đọc trạng thái bền của gói và `inventory_settings`, rồi idempotently khôi phục slot giờ hiện tại nếu gói có `inventory` và tự trừ đang bật; khôi phục này phục hồi chuỗi sau khi mất job Redis. Xét lịch hoàn thành trong 48 giờ, sau mốc bật. Có thể lọc trước lịch đã có phiếu `auto_deduct` hoặc `stock_pending_issues` như tối ưu hóa; mọi lịch còn khả năng xử lý phải gọi cùng hàm lấy claim `stock_auto_deduction_claims` của quyết định 62 trước khi đọc định mức/chọn kho/ghi dữ liệu. Chỉ giao dịch lấy được claim tiếp tục; prefilter không phải cơ chế tuần tự hóa. Không có truy vấn liệt kê tenant chéo. "Trừ lại": nếu phiếu cần xử lý có `warehouse_id` null, chọn kho mặc định hiện tại của cơ sở; không có → 409 `DEFAULT_WAREHOUSE_REQUIRED`. Tạo phiếu `auto_retry` hợp lệ trước, sau đó INSERT resolution `retried` có FK đến phiếu vừa tạo như cổng duy nhất trước khóa kho/sản phẩm và ghi sổ (quyết định 55). Nếu thua unique thì rollback phiếu tạm và cả transaction, trả 409 `PENDING_ISSUE_RESOLVED`; mọi lỗi sau đó, gồm không đủ hàng, rollback phiếu lẫn resolution. Phải trừ đủ số thiếu (FEFO); không đủ → 409 `INSUFFICIENT_STOCK`, không ghi gì. Bỏ qua: `dismissed` + lý do. Đã giải quyết → 409 `PENDING_ISSUE_RESOLVED`.
 64. **Cảnh báo** (Q-76 mặc định (1a)(2a)(3a), **chưa xác nhận bởi chủ dự án**). Dưới mức: bắt đầu từ `stock_min_levels`, `LEFT JOIN stock_balances` theo `(tenant_id, warehouse_id, product_id)`, tính `COALESCE(SUM(stock_balances.quantity), 0)`; báo khi tổng < `min_quantity`, kể cả sản phẩm chưa có dòng tồn. Lô sắp hết hạn: tồn > 0 và `hôm nay VN <= expiry_date <= hôm nay VN + expiry_alert_days`; lô hết hạn riêng: `expiry_date < hôm nay VN`; cộng phiếu cần xử lý đang mở. Job `inventory.alert` v1 `{day}` (`YYYY-MM-DD` VN), jobId `uuidv5("<tenantId>/inventory-alert/<day>")`, chạy 08:00 `Asia/Ho_Chi_Minh` (01:00 UTC), hẹn ngày kế idempotently. Khởi động/hẹn lại khi gói `inventory` được bật, tự trừ được bật hoặc tạo phiếu cần xử lý, đổi mức tối thiểu/ngưỡng, ghi phiếu `receipt` có hạn dùng, hoặc phiếu `stocktake` có hạn dùng; mỗi occurrence hẹn occurrence kế theo tenant **trước khi xử lý occurrence hiện tại**. Boot/recovery cần triển khai ở S8-12/S8-13 dùng cùng `INVENTORY_RECOVERY_TENANTS_FILE` và hợp đồng tại mục `stock_auto_deduction_claims`; trong `withTenant(tenantId)`, đọc gói bền và `inventory_settings`, rồi khôi phục idempotently slot ngày VN hiện tại để chuỗi phục hồi nếu mất job Redis; không liệt kê tenant chéo. Nếu gói không có `inventory`, job không gửi; tắt gói dừng gửi, bật lại khôi phục lịch. Người nhận: user `active` có `inventory.manage` phủ kho có cảnh báo (tính lại lúc gửi); một `notifications` kind `inventory_alert` mỗi user mỗi ngày (dedupe `inventory_alert:<ngày>`) + push qua module push; nội dung **chỉ số đếm** ("N sản phẩm dưới mức, M lô sắp hết hạn, K lô đã hết hạn"), không tên sản phẩm (thỏa chế độ riêng tư); 0 cảnh báo → không gửi.
 65. **Cài đặt kho** (`inventory_settings`). Đọc: `inventory.view` hoặc `inventory.manage` ở bất kỳ phạm vi; đổi: `inventory.manage` `all`, audit `inventory.settings_changed`. Bật tự trừ đặt `auto_deduct_enabled_at = now()`; không trừ bù lịch hoàn thành trước mốc.
-66. **Không giá, không bán** (Q-77 (a) mặc định, **chưa xác nhận bởi chủ dự án**; Q-74 (b)). Không cột giá/giá vốn; `sale_issue` chỉ có trong CHECK; không route xuất bán; không sự kiện outbox kho mới, không realtime kho.
+66. **Không giá, không bán** (Q-77 (a) mặc định, **chưa xác nhận bởi chủ dự án**; Q-74 (b)). Không cột giá/giá vốn; `sale_issue` chỉ ghi qua tạo đơn S25-03 (xuất bán chỉ qua tạo đơn S25-03, không route tay); không sự kiện outbox kho mới, không realtime kho.
 
 Quyết định S10 (kế hoạch S10, 05/12/2026; phạm vi do chủ dự án chốt ở `decisions/2026-12-05-customer-app.md` D1–D12, chi tiết kỹ thuật do kế hoạch chọn, chủ dự án có thể đổi; ADR 0002; mục 18):
 
@@ -677,7 +677,7 @@ Quyết định S15 (thiết kế S15-01, 11/12/2026; ADR 0003 M1–M23; mục 2
 88. **Thứ tự khóa định danh.** Mọi đường tìm/tạo/gộp khách theo định danh (ingest, tra hồ sơ, đồng bộ bạn bè, đăng ký app) khóa theo mục 19 "Thứ tự khóa"; unique `(tenant_id, global_id)` là chốt cuối (M17).
 89. **Catalog gói dịch vụ (G3, 16/12/2026).** `service_packages` (tên, mô tả, ảnh key `tenants/<tenant_id>/portal/…` theo khuôn quyết định 79, giá tham khảo, `archived` thay xóa) + `service_package_items` 1–5 dòng; công bố qua `portal_packages` đúng khuôn `portal_services` (quyết định 70: bảng riêng, không cột lên bảng lõi); app khách chỉ hiện gói `published`, `active`, mọi dịch vụ của gói còn `active`, giá theo `show_prices`, ảnh URL ký 1 giờ. Quản trị/import: `booking.settings` `all` (như danh mục dịch vụ, Q-40 (1a)); công bố: `portal.settings`. Bán gói chọn từ catalog snapshot dòng sang `customer_package_items`, `catalog_package_id` chỉ truy vết; sửa catalog không đổi gói đã bán.
 90. **Import catalog gói từ Excel (G3) theo khuôn S7.** `service_package_imports` như `customer_imports` (preview → confirm; file ≤ 5 MB, ≤ 5.000 dòng tại `tenants/<tenant_id>/package-imports/`, xóa sau 7 ngày; chống công thức như Q-66); mỗi dòng file một dịch vụ (tên gói, mô tả, giá tham khảo, tên dịch vụ, số buổi), gộp theo tên gói; lỗi dòng: > 5 dịch vụ/gói, dịch vụ trùng trong gói, tên dịch vụ không khớp dịch vụ `active` (`lower(name)`), số buổi ngoài 1–100; trùng tên gói `active` → cập nhật định nghĩa giữ id, trùng gói `archived` → lỗi dòng; ảnh không trong file, tải tay sau. Không PII; quyền `booking.settings` `all`; audit `booking.package_catalog_imported` chỉ đếm theo kết quả.
-91. **Đơn dịch vụ của khách (T1, 16/12/2026).** `customer_orders` (khách, cơ sở bán, `active|cancelled`, hủy có lý do giữ dòng) + `customer_order_items` **bất biến sau khi tạo** (mỗi dòng 1 đơn vị: dịch vụ lẻ hoặc gói của khách, `unit_price_vnd` snapshot lúc bán — đề xuất từ `services.price_vnd`/giá gói, nhân viên chỉnh trước khi lưu); mua nhiều buổi trước = gói (S13, G1–G5), không có "dịch vụ số lượng > 1". Tổng tiền đơn = SUM dòng, không cột tổng tay. S25-02: dòng `product` (`product_id`, `quantity` 1..999, giá snapshot sửa được); dịch vụ/gói vẫn 1 đơn vị; trừ kho ở S25-03 (quyết định 66).
+91. **Đơn dịch vụ của khách (T1, 16/12/2026).** `customer_orders` (khách, cơ sở bán, `active|cancelled`, hủy có lý do giữ dòng) + `customer_order_items` **bất biến sau khi tạo** (mỗi dòng 1 đơn vị: dịch vụ lẻ hoặc gói của khách, `unit_price_vnd` snapshot lúc bán — đề xuất từ `services.price_vnd`/giá gói, nhân viên chỉnh trước khi lưu); mua nhiều buổi trước = gói (S13, G1–G5), không có "dịch vụ số lượng > 1". Tổng tiền đơn = SUM dòng, không cột tổng tay. S25-02: dòng `product` (`product_id`, `quantity` 1..999, giá snapshot sửa được); dịch vụ/gói vẫn 1 đơn vị; trừ kho ở S25-03 (quyết định 66). S25-03: đơn có dòng `product` ghi một phiếu `sale_issue` (`stock_documents.customer_order_id`, một đơn một phiếu) trong cùng transaction với đơn, trừ lô theo FEFO, `cost_total_vnd` của dòng ghi lúc INSERT, hủy đơn ghi phiếu `reversal`, không cho tồn âm, tạo đơn nhận `Idempotency-Key` (`customer_orders.idempotency_key`/`request_hash`, unique theo `(tenant_id, created_by, idempotency_key)`).
 92. **Sổ thu append-only (T2).** `customer_payments` (khách, `branch_id` nơi thu, `amount_vnd > 0`, method `cash|transfer|card`, `kind payment|reversal`, `reverses_payment_id` unique mỗi phiếu chỉ đảo một lần, `reason` bắt buộc khi đảo, `actor_user_id`); thu gắn đơn hoặc `order_id` null = trả chung trừ nợ; không thanh toán online/gateway (brief §1). GRANT chỉ SELECT, INSERT + `refuse_update_delete()`.
 93. **Công nợ = tổng đơn − tổng thu, không cột tay (T3).** nợ(khách) = SUM(`unit_price_vnd` × `quantity`) dòng các đơn `active` − net thu (payment − reversal, kể cả trả chung) của khách; không cột nợ ghi tay (khuôn bất biến 9 của kho); thu thừa hiển thị "khách dư" (nợ âm được phép); khi S19 triển khai thêm bất biến này vào `CLAUDE.md` (PR riêng R3). Không tài khoản dư trả trước (T5).
 94. **Doanh thu theo ngày thu + quyền mới (T4, T5).** Doanh thu kỳ = sổ thu − đảo theo `created_at` (giờ VN), báo cáo theo cơ sở thu/nhân viên thu (`report.view` phủ cơ sở), công nợ cuối kỳ theo khách; **mở lại Q-29/Q-30 ở đúng phần doanh thu thật** (thẻ "Doanh thu thu hôm nay", khối Báo cáo doanh thu), không ước tính theo giá lịch. Quyền mới `customer.order` (tạo/hủy đơn) và `customer.payment` (thu/đảo): assigned/branch/all, Chủ sở hữu `all`, Quản lý `all` (A12), Sale `assigned`, Bác sỹ/KTV tắt; thêm danh mục + template + migration grant ở S19-01 (R3); xem đơn/thu theo `customer.view`.
@@ -1927,6 +1927,7 @@ erDiagram
   stock_lots ||--o{ stock_balances : "tồn theo lô"
   warehouses ||--o{ stock_balances : "tồn"
   appointments |o--o{ stock_documents : "tự trừ"
+  customer_orders |o--o| stock_documents : "xuất bán"
   appointments ||--o| stock_auto_deduction_claims : "claim tự trừ"
   appointments ||--o{ stock_pending_issues : "thiếu hàng"
   stock_pending_issues ||--o| stock_pending_issue_resolutions : "xử lý"
@@ -1956,6 +1957,7 @@ erDiagram
     text kind
     text source
     uuid reverses_document_id
+    uuid customer_order_id
   }
   stock_movements {
     uuid id PK
@@ -2097,12 +2099,13 @@ GRANT `spa_app`: SELECT, INSERT; UPDATE chỉ `min_quantity`, `updated_by`, `ver
 | Cột | Kiểu | = | Ghi chú |
 | --- | --- | --- | --- |
 | `code` | text not null | | 1–30; unique `(tenant_id, code)`; app sinh `<PN\|XT\|CK\|KK\|HU\|DP\|XB>-<yyMMdd giờ VN>-<4 ký tự base32>`, trùng thì sinh lại ≤ 3 lần |
-| `kind` | text not null | | CHECK `IN ('receipt','sale_issue','consumption','transfer','stocktake','disposal','reversal')`; `sale_issue` chỉ chừa cho Phase 2, không route |
+| `kind` | text not null | | CHECK `IN ('receipt','sale_issue','consumption','transfer','stocktake','disposal','reversal')`; `sale_issue` chỉ ghi khi bán sản phẩm trong đơn (S25-03), `source = 'manual'` |
 | `source` | text not null | | CHECK `IN ('manual','auto_deduct','auto_retry','purchase_receipt')`; CHECK `source NOT IN ('auto_deduct','auto_retry') OR (kind = 'consumption' AND appointment_id IS NOT NULL)`; CHECK `source <> 'purchase_receipt' OR kind = 'receipt'` |
 | `warehouse_id` | uuid not null | | FK → `warehouses` |
 | `dest_warehouse_id` | uuid null | | FK → `warehouses`; CHECK `(kind = 'transfer') = (dest_warehouse_id IS NOT NULL)`, CHECK `dest_warehouse_id <> warehouse_id` |
 | `appointment_id` | uuid null | | FK → `appointments`; CHECK `appointment_id IS NULL OR kind = 'consumption'` |
 | `reverses_document_id` | uuid null | | FK → `stock_documents`; CHECK `(kind = 'reversal') = (reverses_document_id IS NOT NULL)` |
+| `customer_order_id` | uuid null | | S25-03a (0116): FK tổng hợp `(tenant_id, customer_order_id)` → `customer_orders(tenant_id, id)` (`stock_documents_customer_order_fk`, RESTRICT); CHECK `stock_documents_sale_order_rule` `(kind = 'sale_issue') = (customer_order_id IS NOT NULL)`; unique một phần `stock_documents_sale_order_key` `(tenant_id, customer_order_id) WHERE kind = 'sale_issue'` (một đơn một phiếu xuất bán); `spa_app` chỉ INSERT |
 | `idempotency_key`, `request_hash` | text null | | 1–100; `request_hash` = sha256 thân yêu cầu; CHECK cặp cùng null/không null |
 | `actor_kind` | text not null | | CHECK `IN ('user','system')`; CHECK `(actor_kind = 'user') = (created_by IS NOT NULL)` |
 | `created_by` | uuid null | | FK → `users` |
@@ -2738,7 +2741,7 @@ erDiagram
 
 | Bảng | Loại | `spa_app` | Ghi chú |
 | --- | --- | --- | --- |
-| `customer_orders` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | hủy = `cancelled` giữ dòng |
+| `customer_orders` | tenant | SELECT, INSERT (kể cả `idempotency_key`, `request_hash`, S25-03a); UPDATE chỉ `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | hủy = `cancelled` giữ dòng |
 | `customer_order_items` | tenant, bất biến | SELECT, INSERT | không UPDATE/DELETE; `refuse_update_delete()` |
 | `customer_payments` | tenant, append-only | SELECT, INSERT | `refuse_update_delete()` |
 
@@ -2752,8 +2755,9 @@ erDiagram
 | `cancel_reason` | text null | = | bắt buộc khi `cancelled` (CHECK), ≤ 300 |
 | `version` | int not null default 1 | = | |
 | `created_by` | uuid not null | | FK → `users` |
+| `idempotency_key`, `request_hash` | text null | | S25-03a (0116): 1–100 (`customer_orders_idempotency_key_length`, `customer_orders_request_hash_length`); CHECK cặp cùng null/không null (`customer_orders_idempotency_pair`); `spa_app` chỉ INSERT |
 
-`UNIQUE (tenant_id, id, customer_id)` làm đích FK tổng hợp của sổ thu (kiểm thu gắn đúng khách). Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, created_at DESC, id DESC)`, `(tenant_id, branch_id, created_at)`. Tổng tiền đơn = `SUM(unit_price_vnd × quantity)` các dòng, không cột tổng ghi tay (T1).
+`UNIQUE (tenant_id, id, customer_id)` làm đích FK tổng hợp của sổ thu (kiểm thu gắn đúng khách). Index `(tenant_id, customer_id, status)`, `(tenant_id, customer_id, created_at DESC, id DESC)`, `(tenant_id, branch_id, created_at)`; unique một phần `customer_orders_idempotency_key` `(tenant_id, created_by, idempotency_key) WHERE idempotency_key IS NOT NULL` (S25-03a). Tổng tiền đơn = `SUM(unit_price_vnd × quantity)` các dòng, không cột tổng ghi tay (T1).
 
 ### `customer_order_items` (S19-01, bất biến)
 

@@ -1,6 +1,7 @@
 // HTTP contracts shared by apps/api (response shape, later Swagger DTOs) and apps/web (parsing).
 import { z } from 'zod';
 import { brandColorInputSchema, brandHexSchema } from './brand-color.ts';
+import { orderShortageDetailsSchema } from './customer-billing.ts';
 import { consentTextVersionSchema } from './customer-clinical.ts';
 import { errorCodeSchema } from './errors.ts';
 import { loginOtpModeSchema } from './otp.ts';
@@ -27,8 +28,15 @@ export const problemSchema = z.object({
   requestId: z.string(),
   detail: z.string().max(PROBLEM_DETAIL_MAX).optional(),
   lineNo: z.int().min(1).max(200).optional(),
-  // Business extras the server may attach (e.g. the dates of a SHIFT_OVERLAP); nothing else passes.
-  details: z.object({ dates: z.array(z.string()).max(84) }).optional(),
+  // Business extras the server may attach (the dates of a SHIFT_OVERLAP, the shortages of an
+  // ORDER_INSUFFICIENT_STOCK); nothing else passes.
+  details: z
+    .object({
+      dates: z.array(z.string()).max(84).optional(),
+      shortages: orderShortageDetailsSchema.shape.shortages.optional(),
+    })
+    .refine((d) => d.dates !== undefined || d.shortages !== undefined)
+    .optional(),
 });
 export type Problem = z.infer<typeof problemSchema>;
 

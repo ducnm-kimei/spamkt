@@ -2,20 +2,33 @@
 // reverse; S20-01a: payment list and debt summary). The guard gates the route permission; the service reloads permissions and scope in its
 // transaction, parses bodies and answers the scoped 404, 400, 422 and 409; audit and masking stay
 // in the service. Every route is no-store.
-import { Controller, Get, Header, HttpCode, Inject, Param, Post, Req } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Header,
+  Headers,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Req,
+  Res,
+} from '@nestjs/common';
 import {
   ApiBody,
   ApiCreatedResponse,
+  ApiHeader,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
   ApiProperty,
+  ApiPropertyOptional,
   ApiQuery,
   ApiTags,
   type SchemaObject,
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { guarded } from '../../../platform/http/request.js';
 import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
 import { RequirePermission } from '../../../platform/security/route-access.js';
@@ -107,6 +120,11 @@ export class CreateCustomerOrderBodyDto {
     maxItems: shared.ORDER_ITEMS_MAX,
   })
   items!: CreateCustomerOrderItemDto[];
+  @ApiPropertyOptional({
+    ...UUID,
+    description: 'Warehouse of the order branch (default: the branch default). Product lines only.',
+  })
+  warehouseId?: string;
 }
 
 export class CancelCustomerOrderBodyDto {
@@ -273,14 +291,24 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'createCustomerOrder',
     description:
-      'Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); not idempotent.',
+      'Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); idempotent only when Idempotency-Key is sent (per user).',
   })
   @ApiParam(ID_PARAM)
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    schema: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[\\x21-\\x7e]{1,100}$' },
+  })
   @ApiBody({ type: CreateCustomerOrderBodyDto })
   @ApiCreatedResponse({ type: CustomerOrderDto })
+  @ApiOkResponse({
+    type: CustomerOrderDto,
+    description:
+      'Idempotent replay: same Idempotency-Key and body as an earlier create by the same user.',
+  })
   @ApiProblemResponse(
     400,
-    `${BAD} Also 0 or 21 lines, a unit price outside 0..${shared.MAX_UNIT_PRICE_VND}, a repeated productId, a quantity outside 1..${shared.ORDER_ITEM_QUANTITY_MAX} or a line total above the maximum.`,
+    `${BAD} Also 0 or 21 lines, a unit price outside 0..${shared.MAX_UNIT_PRICE_VND}, a repeated productId, a quantity outside 1..${shared.ORDER_ITEM_QUANTITY_MAX}, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII.`,
   )
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(
@@ -293,15 +321,32 @@ export class CustomerBillingController {
   )
   @ApiProblemResponse(
     422,
-    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}, ${C.ORDER_PRODUCT_UNAVAILABLE}`,
+    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}, ${C.ORDER_PRODUCT_UNAVAILABLE}, ${C.ORDER_WAREHOUSE_REQUIRED}, ${C.ORDER_WAREHOUSE_UNAVAILABLE}, ${C.ORDER_INSUFFICIENT_STOCK} (details.shortages lists other in-scope warehouses), ${C.ORDER_TOO_MANY_LOTS}`,
   )
   @ApiProblemResponse(
     409,
-    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order.`,
+    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. ${shared.INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED}: the key was used with another body.`,
   )
-  async create(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerOrder> {
+  async create(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Headers('idempotency-key') key: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<shared.CustomerOrder> {
     scopeAccessOf(req, 'customer.order');
-    return guarded(this.orders.create(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+    const idempotencyKey = typeof key === 'string' ? key : undefined;
+    return guarded(
+      this.orders.createKeyed(
+        actorOf(req),
+        id,
+        req.body as unknown,
+        idempotencyKey,
+        auditContextOf(req),
+      ),
+    ).then((result) => {
+      response.status(result.replayed ? 200 : 201);
+      return result.order;
+    });
   }
 
   @Post(':id/package-sales')
@@ -346,7 +391,7 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'cancelCustomerOrder',
     description:
-      'Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE.',
+      'Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction.',
   })
   @ApiParam(ID_PARAM)
   @ApiParam(OID_PARAM)
@@ -354,9 +399,19 @@ export class CustomerBillingController {
   @ApiOkResponse({ type: CustomerOrderDto })
   @ApiProblemResponse(400, BAD)
   @ApiProblemResponse(401, 'Unauthenticated.')
-  @ApiProblemResponse(403, 'Missing customer.order or customer.view (PERMISSION_DENIED).')
-  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    403,
+    'Missing customer.order or customer.view (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED).',
+  )
+  @ApiProblemResponse(
+    404,
+    `${NOT_FOUND} Also an order whose branch is outside the caller's inventory coverage.`,
+  )
   @ApiProblemResponse(409, `${C.ORDER_NOT_EDITABLE}: the order is already cancelled.`)
+  @ApiProblemResponse(
+    422,
+    'WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: the sold product or warehouse is archived; unarchive it first, the order stays active.',
+  )
   async cancel(
     @Req() req: Request,
     @Param('id') id: string,

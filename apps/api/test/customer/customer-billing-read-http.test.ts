@@ -22,6 +22,7 @@ import {
   type ProfileWorld,
   request,
 } from './customer-profile-fixture.js';
+import { seedStock, seedWarehouse } from './sale-stock-fixture.js';
 
 let w: ProfileWorld;
 let serviceId: string;
@@ -78,6 +79,16 @@ beforeAll(async () => {
       VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, 'Serum', 'retail', 'cai',
         ${w.actors.owner.userId})`),
   );
+  const warehouseId = await seedWarehouse(w.ta, {
+    branchId: w.B,
+    name: 'Billing default',
+    isDefault: true,
+  });
+  await seedStock(w.ta, w.actors.owner.userId, {
+    warehouseId,
+    productId,
+    lots: [{ lotCode: 'L1', quantity: '50', unitCostVnd: 12_000 }],
+  });
 }, 60_000);
 
 afterAll(async () => {

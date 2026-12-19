@@ -9,6 +9,7 @@ import {
   ORDER_ITEMS_MAX,
   ORDER_ITEM_QUANTITY_MAX,
   ORDER_PAGE_DEFAULT,
+  ORDER_IDEMPOTENCY_KEY_PATTERN,
   ORDER_PAGE_MAX,
   billingReasonSchema,
   cancelCustomerOrderBodySchema,
@@ -21,6 +22,7 @@ import {
   lineTotalVnd,
   netCollectedVnd,
   orderItemsSchema,
+  orderShortageDetailsSchema,
   orderTotalVnd,
   paymentAmountSchema,
   periodRevenueVnd,
@@ -180,7 +182,12 @@ describe('CUSTOMER_ORDER_ERROR_CODES and paging', () => {
       ORDER_PACKAGE_UNAVAILABLE: 'ORDER_PACKAGE_UNAVAILABLE',
       ORDER_PACKAGE_ALREADY_SOLD: 'ORDER_PACKAGE_ALREADY_SOLD',
       ORDER_PRODUCT_UNAVAILABLE: 'ORDER_PRODUCT_UNAVAILABLE',
+      ORDER_WAREHOUSE_REQUIRED: 'ORDER_WAREHOUSE_REQUIRED',
+      ORDER_WAREHOUSE_UNAVAILABLE: 'ORDER_WAREHOUSE_UNAVAILABLE',
+      ORDER_INSUFFICIENT_STOCK: 'ORDER_INSUFFICIENT_STOCK',
+      ORDER_TOO_MANY_LOTS: 'ORDER_TOO_MANY_LOTS',
     });
+    expect(Object.keys(CUSTOMER_ORDER_ERROR_CODES)).toHaveLength(11);
     expect(ORDER_PAGE_DEFAULT).toBe(30);
     expect(ORDER_PAGE_MAX).toBe(50);
   });
@@ -227,6 +234,103 @@ describe('createCustomerOrderBodySchema', () => {
     });
     expect(parsed.branchId).toBe(BRANCH_ID);
     expect(parsed.items[0]).toEqual({ kind: 'service', serviceId: SERVICE_ID, unitPriceVnd: 0 });
+  });
+});
+
+describe('createCustomerOrderBodySchema warehouseId (S25-03a)', () => {
+  const WAREHOUSE_ID = 'f6666666-6666-4666-8666-666666666666';
+  const withProduct = {
+    branchId: BRANCH_ID,
+    items: [serviceItem(1000), productItem(1)],
+  };
+
+  it('rejects a warehouse when the order has only service and package lines', () => {
+    expect(
+      createCustomerOrderBodySchema.safeParse({
+        branchId: BRANCH_ID,
+        items: [serviceItem(1000), packageItem(2000)],
+        warehouseId: WAREHOUSE_ID,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a warehouse next to a product line and lowercases it', () => {
+    const parsed = createCustomerOrderBodySchema.parse({
+      ...withProduct,
+      warehouseId: WAREHOUSE_ID.toUpperCase(),
+    });
+    expect(parsed.warehouseId).toBe(WAREHOUSE_ID);
+  });
+
+  it('keeps the warehouse optional and rejects a malformed one', () => {
+    expect(createCustomerOrderBodySchema.safeParse(withProduct).success).toBe(true);
+    expect(
+      createCustomerOrderBodySchema.safeParse({ ...withProduct, warehouseId: 'bad' }).success,
+    ).toBe(false);
+  });
+});
+
+describe('ORDER_IDEMPOTENCY_KEY_PATTERN', () => {
+  it.each([
+    { name: '1 printable character', key: 'a', ok: true },
+    { name: '100 printable characters', key: 'k'.repeat(100), ok: true },
+    { name: 'uuid with dashes', key: 'f6666666-6666-4666-8666-666666666666', ok: true },
+    { name: 'empty', key: '', ok: false },
+    { name: '101 characters', key: 'k'.repeat(101), ok: false },
+    { name: 'a space', key: 'a b', ok: false },
+    { name: 'a control character', key: 'a\u0007', ok: false },
+    { name: 'a non-ASCII character', key: 'caf\u00e9', ok: false },
+  ])('$name -> $ok', ({ key, ok }) => {
+    expect(ORDER_IDEMPOTENCY_KEY_PATTERN.test(key)).toBe(ok);
+  });
+});
+
+describe('orderShortageDetailsSchema', () => {
+  const PRODUCT = 'd4444444-4444-4444-8444-444444444444';
+  const WAREHOUSE = 'f6666666-6666-4666-8666-666666666666';
+  const sample = {
+    shortages: [
+      {
+        productId: PRODUCT,
+        requested: 5,
+        available: '2',
+        otherWarehouses: [
+          {
+            warehouseId: WAREHOUSE,
+            name: 'Kho B',
+            branchId: BRANCH_ID,
+            available: '10',
+          },
+        ],
+      },
+    ],
+  };
+
+  it('parses a valid sample', () => {
+    expect(orderShortageDetailsSchema.parse(sample)).toEqual(sample);
+  });
+
+  it('rejects an empty shortage list and an extra key', () => {
+    expect(orderShortageDetailsSchema.safeParse({ shortages: [] }).success).toBe(false);
+    expect(orderShortageDetailsSchema.safeParse({ ...sample, extra: 1 }).success).toBe(false);
+    expect(
+      orderShortageDetailsSchema.safeParse({
+        shortages: [{ ...sample.shortages[0], extra: 1 }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects a requested quantity outside 1..999', () => {
+    expect(
+      orderShortageDetailsSchema.safeParse({
+        shortages: [{ ...sample.shortages[0], requested: 0 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      orderShortageDetailsSchema.safeParse({
+        shortages: [{ ...sample.shortages[0], requested: ORDER_ITEM_QUANTITY_MAX + 1 }],
+      }).success,
+    ).toBe(false);
   });
 });
 

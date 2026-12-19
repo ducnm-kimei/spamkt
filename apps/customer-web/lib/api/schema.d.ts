@@ -2155,6 +2155,11 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       items: components['schemas']['CreateCustomerOrderItemDto'][];
+      /**
+       * Format: uuid
+       * @description Warehouse of the order branch (default: the branch default). Product lines only.
+       */
+      warehouseId?: string;
     };
     CreateCustomerOrderItemDto: {
       /**
@@ -3746,9 +3751,12 @@ export interface components {
       code: string;
       /** @description Only on a 4xx carrying a business code. */
       detail?: string;
-      /** @description Business extras of a 4xx (e.g. the dates of a SHIFT_OVERLAP); nothing else passes. */
+      /** @description Business extras of a 4xx: the dates of a SHIFT_OVERLAP or the shortages of an ORDER_INSUFFICIENT_STOCK; nothing else passes. */
       details?: {
         dates?: string[];
+        shortages?: {
+          [key: string]: unknown;
+        }[];
       };
       /** @description Route pattern of the request (never raw ids), or /:unmatched. */
       instance: string;

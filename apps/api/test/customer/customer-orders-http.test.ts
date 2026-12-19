@@ -17,6 +17,7 @@ import {
   type ProfileWorld,
   request,
 } from './customer-profile-fixture.js';
+import { saleRowsOf, seedStock, seedWarehouse } from './sale-stock-fixture.js';
 
 let w: ProfileWorld;
 let serviceId: string;
@@ -87,6 +88,18 @@ beforeAll(async () => {
   consumableId = await insertProduct(w.ta, ownerId, { kind: 'consumable' });
   archivedId = await insertProduct(w.ta, ownerId, { archived: true });
   foreignProductId = await insertProduct(w.tb, w.actors.ownerT2.userId, { salePrice: 1000 });
+  const warehouseId = await seedWarehouse(w.ta, {
+    branchId: w.B,
+    name: 'Orders default',
+    isDefault: true,
+  });
+  // Plenty: the quantity-999 case and every 201 case above sell from these two products.
+  for (const productId of [retailId, noPriceId])
+    await seedStock(w.ta, ownerId, {
+      warehouseId,
+      productId,
+      lots: [{ lotCode: 'L1', quantity: '100000', unitCostVnd: 12_000 }],
+    });
 }, 60_000);
 
 afterAll(async () => {
@@ -186,9 +199,19 @@ describe('product lines (S25-02c)', () => {
     expect(noPrice.status, noPrice.text).toBe(201);
   });
 
-  it('writes no stock movement or stock document', async () => {
+  it('posts one sale_issue document with its movements for a product order', async () => {
+    const created = await create('owner', w.k.kB, w.B, [productLine(retailId, 3, 1000)]);
+    expect(created.status, created.text).toBe(201);
+    const rows = await saleRowsOf(w.ta, customerOrderSchema.parse(json(created.text)).id);
+    expect(rows.documents).toHaveLength(1);
+    expect(rows.documents[0]).toMatchObject({ kind: 'sale_issue', source: 'manual' });
+    expect(rows.movements).toEqual([{ lotCode: 'L1', quantity: -3, kind: 'sale_issue' }]);
+    expect(rows.items).toEqual([{ productId: retailId, costTotalVnd: '36000' }]);
+  });
+
+  it('a service-only order writes no stock movement or stock document', async () => {
     const before = await stockCounts();
-    expect((await create('owner', w.k.kB, w.B, [productLine(retailId, 3, 1000)])).status).toBe(201);
+    expect((await create('owner', w.k.kB)).status).toBe(201);
     expect(await stockCounts()).toEqual(before);
   });
 });
