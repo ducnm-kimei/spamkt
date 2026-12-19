@@ -5478,6 +5478,48 @@
       "truncated": "Chỉ hiển thị một phần tồn kho. Hãy tìm theo tên hoặc mã.",
       "noWarehouse": "Cơ sở này chưa có kho mặc định nên chưa bán được sản phẩm. Hãy nhờ quản lý thiết lập kho.",
       "add": "Thêm {name}"
+    },
+    "cart": {
+      "title": "Giỏ hàng",
+      "empty": "Chưa có món nào. Hãy chọn sản phẩm hoặc dịch vụ.",
+      "qtyOf": "Số lượng {name}",
+      "qtyDec": "Giảm số lượng {name}",
+      "qtyInc": "Tăng số lượng {name}",
+      "priceOf": "Giá {name}",
+      "priceInvalid": "Hãy nhập giá hợp lệ (đồng).",
+      "lineTooHigh": "Thành tiền vượt mức cho phép.",
+      "remove": "Xóa {name}",
+      "locked": "Chỉ còn {available}. Số lượng đang vượt tồn.",
+      "otherStock": "{name}: còn {count}",
+      "transfer": "Chuyển kho",
+      "askTransfer": "Hãy nhờ quản lý chuyển kho.",
+      "total": "Tổng cộng",
+      "count": "{count} món",
+      "viewCart": "Xem giỏ"
+    },
+    "checkout": {
+      "create": "Tạo đơn",
+      "createPay": "Tạo đơn + thu tiền",
+      "method": "Hình thức thu",
+      "cash": "Tiền mặt",
+      "transfer": "Chuyển khoản",
+      "card": "Thẻ",
+      "submitting": "Đang tạo đơn…",
+      "blocked": {
+        "noCustomer": "Hãy chọn khách trước.",
+        "empty": "Giỏ hàng đang trống.",
+        "tooMany": "Một đơn tối đa 20 dòng.",
+        "price": "Có dòng chưa có giá hợp lệ.",
+        "locked": "Có dòng vượt tồn kho."
+      }
+    },
+    "announce": {
+      "added": "Đã thêm {name}",
+      "already": "{name} đã có trong giỏ",
+      "removed": "Đã xóa {name}",
+      "qty": "{name}: số lượng {count}",
+      "total": "Tổng cộng {amount}",
+      "created": "Đã tạo đơn {no}"
     }
   },
   "customerPortalStaff": {
