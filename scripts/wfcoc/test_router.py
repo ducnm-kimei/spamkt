@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -53,6 +54,54 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
             self.assertEqual([f["model"] for f in o["fallback"]], ["gpt-6.1-sol", "glm-5.3", "gpt-6.1-sol"])
+
+
+class PlanEffortPolicy(unittest.TestCase):
+    """P0 (owner 19/12/2026): lean plan effort for low/medium risk R0-R2; R3 or missing risk keeps medium."""
+
+    def test_low_and_medium_plan_at_r0_r2_use_low_effort_with_same_budget(self):
+        for cx, budget, timeout in (("low", 4, 1800), ("medium", 10, 2700)):
+            for risk in ("R0", "R1", "R2"):
+                with self.subTest(cx=cx, risk=risk):
+                    rc, o = resolve("--role", "plan", "--complexity", cx, "--risk", risk)
+                    self.assertEqual(rc, 0)
+                    self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
+                    self.assertEqual((o["effort"], o["max_budget_usd"], o["timeout_s"]), ("low", budget, timeout))
+                    self.assertTrue(all(f["effort"] is None for f in o["fallback"] if f["provider"] != "claude"))
+                    self.assertTrue(all(f["effort"] == "low" for f in o["fallback"] if f["provider"] == "claude"))
+
+    def test_medium_plan_at_r3_or_unknown_risk_keeps_medium_effort(self):
+        for risk in ("R3", None):
+            with self.subTest(risk=risk):
+                args = ["--role", "plan", "--complexity", "medium"]
+                if risk:
+                    args += ["--risk", risk]
+                rc, o = resolve(*args)
+                self.assertEqual(rc, 0)
+                self.assertEqual(o["effort"], "medium")
+                self.assertTrue(all(f["effort"] is None for f in o["fallback"] if f["provider"] != "claude"))
+                self.assertTrue(all(f["effort"] == "medium" for f in o["fallback"] if f["provider"] == "claude"))
+
+    def test_high_complexity_plan_keeps_high_effort_even_at_r2(self):
+        rc, o = resolve("--role", "plan", "--complexity", "high", "--risk", "R2")
+        self.assertEqual(rc, 0)
+        self.assertEqual(o["effort"], "high")
+
+    def test_owner_effort_override_still_wins(self):
+        rc, o = resolve("--role", "plan", "--complexity", "medium", "--risk", "R2", WFC_EFFORT="medium")
+        self.assertEqual(rc, 0)
+        self.assertEqual(o["effort"], "medium")
+
+    def test_claude_fallback_also_gets_the_plan_effort_cap(self):
+        with open(os.path.join(HERE, "policy.json")) as f:
+            policy = json.load(f)
+        policy["roles"]["plan"]["medium"]["fallback"] = [["claude", "opus"], ["openai", "gpt-6.1-sol"]]
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as tmp:
+            json.dump(policy, tmp)
+            tmp.flush()
+            rc, o = resolve("--role", "plan", "--complexity", "medium", "--risk", "R2", WFC_POLICY_FILE=tmp.name)
+        self.assertEqual(rc, 0)
+        self.assertEqual([(f["provider"], f["effort"]) for f in o["fallback"]], [("claude", "low"), ("openai", None)])
 
 
 class CodePolicy(unittest.TestCase):

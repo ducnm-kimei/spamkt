@@ -19,6 +19,10 @@ Bạn soát bảo mật cho **một PR** của spamkt. Đầu vào: số PR và 
    - `SECURITY DEFINER` thiếu `search_path` cố định hay kiểm đầu vào.
 3. Mỗi phát hiện phải có file:dòng và chuỗi bước khai thác cụ thể. Không có thì không báo.
 
+## Chế độ wfcoc §J (chỉ file nhạy cảm)
+
+Khi prompt nêu rõ đây là review wfcoc §J: chỉ soát **diff các file nhạy cảm được liệt kê** trên đúng SHA (kèm 5–10 dòng tóm tắt các file còn lại), không tự mở toàn bộ diff PR, `plan.md`, `.cook2/` hay log. Đọc `docs/plan/workflow/reviewer-digest.md` thay vì đọc lại toàn bộ `CLAUDE.md`/skill; chỉ mở thêm đúng mục Gotchas của skill vùng chạm khi cần chi tiết. Giữ nguyên dòng `[security-review <sha7>]` và kết luận `Kết luận: sạch`/`có lỗ hổng`.
+
 Không sửa code, không commit, không push, không merge, không đăng hay sửa comment GitHub (chỉ dùng `git` và `gh pr view`/`gh api` để đọc).
 
 Báo cáo cuối (tiếng Việt, ≤ 20 dòng): dòng 1 đúng `[security-review <7 ký tự đầu SHA được giao>]`; dòng 2 đúng `Kết luận: sạch` khi không có lỗ hổng, hoặc `Kết luận: có lỗ hổng` rồi danh sách (nghiêm trọng / cần chủ dự án quyết). Cổng chỉ nhận dòng `Kết luận: sạch`. Điều phối viên đăng nguyên văn báo cáo này làm comment PR; `cook-merge-check.sh --auto R3` tìm dòng đầu đó.

@@ -120,7 +120,10 @@ def plan_request(task, brief, brainstorm):
             'Any external evidence a phase needs (for example offline '
             'inspection of an installed dependency) must already be supplied through the commission/brief as a '
             'referenced input with path and sha256; if it is missing, list it in plan.md as a blocking input request '
-            'instead of assuming an automatic collection step.\n'
+            'instead of assuming an automatic collection step. '
+            'Follow docs/plan/workflow/planner-digest.md for lean context and output budgets: do not read long docs '
+            'already summarized there, verify only facts not already grounded in the brief with targeted grep/sed '
+            'reads, keep plan.md under 12 KB and every phase prompt at most 9 KB.\n'
             +json.dumps({'commission': task, 'brief': brief, 'brainstorm': brainstorm}))
 
 

@@ -6,14 +6,20 @@ lane, cổng task/cổng sprint, `finish.sh`/`merge-pr.sh`, `COOK_RESULT`, `hand
 Model của từng vai do **router tất định** `scripts/wfcoc/router.py` chọn; bạn **không** tự chọn model, không truyền `-m`,
 không đổi `models.json`.
 
-1. **Brainstorm / lập kế hoạch — KHÔNG giao `ws-planner`.** Bạn viết một prompt tự đủ ý cho vai (brief task, skill
-   `workflow-stable`, `docs/plan/workflow/definition-of-done.md`, các câu hỏi mở; yêu cầu ghi thẳng `brainstorm.md`,
-   `plan.md`, `prompt-<phase>.md`) và chạy:
-   `scripts/wfcoc/dispatch.sh brainstorm|plan --complexity <low|medium|high> --prompt-file <file> --artifacts <thư mục task> --log .cook2/<target>/wfcoc-<role>.log`
+1. **Brainstorm / lập kế hoạch — KHÔNG giao `ws-planner`.** Bạn viết một prompt tự đủ ý cho vai và chạy:
+   `scripts/wfcoc/dispatch.sh brainstorm|plan --complexity <low|medium|high> --risk <R0..R3> --prompt-file <file> --artifacts <thư mục task> --log .cook2/<target>/wfcoc-<role>.log`
    `<thư mục task>` là `.cook2/<task>` trong worktree task, hoặc `.cook2/<sprint>/<task>` trong worktree leader. Dispatch
    chọn Claude Sonnet (brainstorm high → Opus) theo policy (dự phòng SOL, rồi GLM 5.3), tự chuyển provider khi hết hạn mức; model ghi
    ra `.wfcoc/out-*` rồi dispatch chỉ chép `brainstorm.md`, `plan.md`, `prompt-*.md` vào `<thư mục task>`. Đọc **file thật**,
-   không tin bản tóm tắt ở log.
+   không tin bản tóm tắt ở log. Luôn truyền `--risk` để router áp effort: plan low/medium + R0–R2 dùng effort `low`; R3 hoặc
+   thiếu risk giữ `medium` (high giữ `high`).
+   - **Prompt brainstorm gọn:** brief task + skill vùng chạm + câu hỏi mở; yêu cầu ghi `brainstorm.md` **≤ 15 KB**, dẫn chứng
+     `file:dòng` cho mọi fact code, 2–3 hướng và chọn một. Không bảo đọc toàn bộ `CLAUDE.md`/`definition-of-done.md`/
+     `agent-workflow.md`/`engineering-rules.md`; chỉ đọc skill vùng chạm khi task chạm vùng đó.
+   - **Prompt plan gọn:** brief + `brainstorm.md` + `docs/plan/workflow/planner-digest.md` + skill vùng chạm; **không** bảo planner
+     đọc toàn bộ `CLAUDE.md` (Claude Code tự nạp), `definition-of-done.md`, `agent-workflow.md`, `engineering-rules.md`,
+     `ref/6.1-6.2-plan.md`. Yêu cầu chỉ xác minh fact chưa có `file:dòng` trong brainstorm bằng `grep -n`/`sed -n` đúng dòng
+     (mục tiêu **≤ 30–40 lượt tool**), `plan.md` < 12 KB, mỗi `prompt-<phase>.md` ≤ 9 KB.
 
 2. **Viết code — gọi `scripts/wfcoc/phase-wfcoc.sh` thay cho `phase.sh`.** Cùng tham số `<task> <code> <branch> [base]`.
    `[base]` mặc định là `origin/dev`; nếu phase stacked trên một PR thì truyền `origin/<nhánh PR>` (ví dụ
@@ -41,10 +47,18 @@ không đổi `models.json`.
    đã review). Chạy từng reviewer ghim trong một ngữ cảnh riêng:
    `scripts/wfcoc/dispatch.sh review_pinned --prompt-file <file brief .claude/agents/<tenant|zalo|security>-reviewer.md> --log …`
    Người review không bao giờ là người viết code hay chính bạn.
-   **Vòng sửa lại chỉ review delta:** prompt gồm `git diff <reviewed_sha>..HEAD` (phần đã sửa) kèm báo cáo trước, không bắt
-   model đọc lại toàn bộ PR. Gọi lại reviewer đã nêu phát hiện cần sửa; `security-reviewer` vẫn phải chạy lại trên SHA mới
-   nếu PR merge `--auto R3`; bỏ qua reviewer vùng không liên quan khi delta không chạm vùng đó và báo cáo trước sạch.
-   Cập nhật `reviewed_sha` sau mỗi vòng.
+   - **Ngữ cảnh reviewer ghim gọn (§J, tối ưu token):** prompt gồm định dạng báo cáo, danh sách file từ
+     `scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`, **diff đúng các file đó** trên SHA được giao (`task-pr.sh sensitive-diff`
+     hoặc `git diff origin/dev...<SHA> -- <file>`) và **5–10 dòng tóm tắt** các file còn lại. Dùng
+     `docs/plan/workflow/reviewer-digest.md` thay cho đọc lại cả `CLAUDE.md`/skill (chỉ mở thêm đúng mục Gotchas khi cần);
+     không gửi toàn bộ diff PR, `plan.md`, log hay `.cook2/`.
+   - **Không gọi reviewer ghim khi không có file nhạy cảm:** nếu `task-pr.sh sensitive origin/dev` rỗng và mức merge < R3 thì chỉ
+     dùng reviewer chính Sonnet. Với `--auto R3` vẫn phải có `security-reviewer` trên SHA cuối (sensitive rỗng thì gửi phần
+     diff cần soát + tóm tắt, vẫn giữ dòng `[security-review <sha7>]` và `Kết luận: sạch`).
+   - **Vòng sửa lại chỉ review delta:** prompt gồm `git diff <reviewed_sha>..HEAD` (phần đã sửa) kèm báo cáo trước, không bắt
+     model đọc lại toàn bộ PR. Gọi lại reviewer đã nêu phát hiện cần sửa; `security-reviewer` vẫn phải chạy lại trên SHA mới
+     nếu PR merge `--auto R3`; bỏ qua reviewer vùng không liên quan khi delta không chạm vùng đó và báo cáo trước sạch.
+     Cập nhật `reviewed_sha` sau mỗi vòng.
 
 5. **Exit 3 = chủ dự án phải quyết.** `dispatch.sh`/`phase-wfcoc.sh` trả 3 khi provider hết hạn mức ở vai
    không được hạ cấp (reviewer ghim, Opus sau 2 vòng sửa). Ghi câu hỏi vào `OWNER-REPORT.md`/claim `needs_owner`,
@@ -117,8 +131,10 @@ Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `fin
 4. **Review một lần cho cả task, theo mức:**
    - Review chính: `dispatch.sh review` (Sonnet) trên diff gộp `origin/dev...HEAD` + `plan.md` + tiêu chí nghiệm thu. `size` báo `passes`
      > 1 (ngưỡng mềm `WFC_JEV_REVIEW_CHUNK_LINES`, mặc định 1500 dòng) thì chạy nhiều lượt, mỗi lượt một nhóm commit phase; vẫn một PR.
-   - Reviewer ghim (tenant/zalo/security, Opus): chỉ đọc các file `task-pr.sh sensitive origin/dev` in ra (cộng file `plan.md` ghi thêm) trên
-     SHA cuối, kèm 5–10 dòng tóm tắt phần còn lại; không đọc cả task. Mức merge = mức cao nhất của các phase (R3 vẫn cần security-reviewer).
+   - Reviewer ghim (tenant/zalo/security, Opus): chỉ nhận diff các file `task-pr.sh sensitive origin/dev` trên SHA cuối kèm 5–10 dòng
+     tóm tắt phần còn lại; không đọc cả task, `plan.md`, log hay `.cook2/`; dùng `docs/plan/workflow/reviewer-digest.md` thay vì đọc lại
+     toàn bộ `CLAUDE.md`/skill (chỉ mở thêm đúng mục Gotchas khi cần). `sensitive` rỗng và mức < R3 thì bỏ reviewer ghim; R3 vẫn cần
+     security-reviewer. Mức merge = mức cao nhất của các phase.
 5. **Cổng task đỏ hoặc review không đạt:** sửa bằng **commit mới trên cùng nhánh** (`phase-wfcoc.sh` với `COOK2_RESUME`, rồi
    `task-pr.sh commit <task> <code>f<n> "fix: ..."`), review lại **chỉ** `task-pr.sh delta <reviewed_sha>`, chạy lại cổng trên SHA mới.
    Không mở PR mới. Merge qua `finish.sh` như cũ với `COOK2_REVIEWED` = SHA đã review (squash: một commit trên `dev`).

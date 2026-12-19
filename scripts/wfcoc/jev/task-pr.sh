@@ -9,6 +9,7 @@
 #   task-pr.sh size   [base-ref]                  -> files/lines of the whole task diff and review chunks (soft threshold)
 #   task-pr.sh delta  <reviewed-sha>              -> diff of the fix commits made after a review (review only this)
 #   task-pr.sh sensitive [base-ref]               -> files of the diff in sensitive areas (pinned reviewers read only these)
+#   task-pr.sh sensitive-diff [base-ref]          -> diff of exactly those sensitive files (empty when none)
 # Soft threshold: WFC_JEV_REVIEW_CHUNK_LINES (default 1500) only splits the generic review into several passes over groups of
 # phase commits; it never rejects or splits the PR.
 set -uo pipefail
@@ -69,5 +70,11 @@ case "$CMD" in
   sensitive)
     base=${1:-$BASE_DEFAULT}
     git diff --name-only "$base...HEAD" | grep -E "$SENSITIVE" || true ;;
-  *) die "usage: task-pr.sh branch|commit|open|size|delta|sensitive ..." ;;
+  sensitive-diff)
+    base=${1:-$BASE_DEFAULT}
+    files=()
+    while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(git diff --name-only "$base...HEAD" | grep -E "$SENSITIVE" || true)
+    [ "${#files[@]}" -gt 0 ] || exit 0
+    git diff "$base...HEAD" -- "${files[@]}" ;;
+  *) die "usage: task-pr.sh branch|commit|open|size|delta|sensitive|sensitive-diff ..." ;;
 esac
