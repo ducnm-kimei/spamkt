@@ -91,9 +91,7 @@ describe('dieu-khoan page', () => {
     );
     renderPage();
     expect(await screen.findByText('Phiên bản 2026-12-19')).toBeTruthy();
-    expect(
-      screen.queryByText('Bản nháp, chưa được duyệt. Chưa dùng cho spa thật.'),
-    ).toBeNull();
+    expect(screen.queryByText('Bản nháp, chưa được duyệt. Chưa dùng cho spa thật.')).toBeNull();
     const items = screen.getAllByRole('listitem');
     expect(items).toHaveLength(18);
     expect(items[0]?.textContent).toContain('Chấp nhận điều khoản.');

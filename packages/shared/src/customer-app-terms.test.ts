@@ -16,7 +16,7 @@ describe('customer app terms', () => {
       version: CUSTOMER_APP_TERMS_CURRENT_VERSION,
       draft: false,
       clauses: entry?.clauses.map((clause) => ({
-        title: clause.title,
+        title: clause.title.replaceAll('[Tên spa]', 'Lavender Spa'),
         body: clause.body.replaceAll('[Tên spa]', 'Lavender Spa'),
       })),
     });
