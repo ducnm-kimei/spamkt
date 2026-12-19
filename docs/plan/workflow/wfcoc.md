@@ -18,8 +18,8 @@ Vì phiên OpenCode không gọi trực tiếp được agent Claude, các vai C
 | Vai | Mặc định | Dự phòng | Không hạ cấp |
 | --- | --- | --- | --- |
 | Điều phối (leader) | `opencode-go/deepseek-v4.1-flash` | Claude Sonnet | Flash/GLM chung quota |
-| Brainstorm low/medium | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
-| Brainstorm high | `claude/opus` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
+| Brainstorm low | `claude/haiku` (19/12/2026) | `claude/sonnet`, `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
+| Brainstorm medium/high | `claude/sonnet` (high hạ từ Opus 19/12/2026) | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | Opus **không** có trong candidate brainstorm |
 | Planning (mọi bậc) | `claude/sonnet` | `openai/gpt-6.1-sol`, rồi `opencode-go/glm-5.3` | |
 | Code UI | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` | |
 | Code logic low/medium | `opencode-go/deepseek-v4.1-flash` | `claude/sonnet` | |
@@ -78,7 +78,7 @@ Sửa policy: PR riêng vào `scripts/wfcoc/policy.json` (file cổng; phiên ch
 
 `make wfcoc-test` (và đã thêm vào `make hooks-test`):
 
-- `test_router.py`: 21 test — orchestrator DeepSeek, brainstorm/plan Sonnet/Opus, code UI/low/medium DeepSeek, code high Sonnet, code R3 **không** nâng Opus, vòng sửa 2 → Opus không hạ, review R0–R3 Sonnet, reviewer ghim Opus, phát hiện vùng (kể cả biên `apps/webhook`), override, từ chối input sai.
+- `test_router.py`: 27 test — orchestrator DeepSeek, brainstorm low Haiku/medium-high Sonnet (không Opus), plan Sonnet, code UI/low/medium DeepSeek, code high Sonnet, code R3 **không** nâng Opus, vòng sửa 2 → Opus không hạ, review R0–R3 Sonnet, reviewer ghim Opus, phát hiện vùng (kể cả biên `apps/webhook`), override, từ chối input sai.
 - `test_dispatch.sh`: 11 test — dry-run thứ tự, Claude thành công, quota → fallback OpenCode, reviewer ghim không hạ (exit 3), orchestrator OpenCode, thiếu prompt (exit 2), lỗi thật không thử lại, artifact OpenCode chỉ chép file cho phép, dọn `.wfcoc` khi lỗi, reviewer chạy worktree tạm (sửa không đụng cây thật), tự tạo thư mục log.
 - `test_phase_wfcoc.sh`: 9 test — UI medium → DeepSeek, logic high → Sonnet, vòng sửa 2 → Opus, R3 giữ chính sách, override độ phức tạp, base `dev`/`main`/trống → `origin/...`, nhánh PR `origin/cook2/...` giữ nguyên.
 
@@ -104,3 +104,18 @@ Chưa chạy thật: thử trên một task nhỏ trước khi dùng cho sprint.
 Lane của sprint chạy bằng `make wfcoc-jev T=S25` kế thừa config Jev của sprint ngay khi runner lane khởi động (trước khi mở prompt
 brainstorm/plan đầu tiên): `wfcoc_inherit_parent_jev_config` trong `scripts/cook2-lib.sh` chỉ copy khi lane chưa có config riêng
 hoặc config do controller inherit, nên §J và Jev model selection áp dụng từ đầu cho mọi lane `S25-*`.
+
+## 10. Jev brief v2 và giảm chi phí model Claude (19/12/2026)
+
+- **Brainstorm:** low mặc định `claude/haiku`; medium/high dùng `claude/sonnet`; **không còn Opus trong brainstorm**
+  (`routing.eligible` loại `claude_opus55`; Opus chỉ còn review ghim/R3 security và code từ vòng sửa thứ 2).
+- **Brief v2:** `task-brief.json` có `schema_version:2` + `task_kind`, `work_nature`, `open_design_questions`,
+  `settled_decisions`, `expected_files`, `pattern_refs`, `verification`, `risk_controls`, `acceptance`, `evidence` (engine
+  validate bounded list/string; brief v1 vẫn tương thích). Leader cập nhật brief theo stage (trước brainstorm/sau brainstorm/sau plan)
+  theo `orchestrator-addendum.md` mục 8.
+- **Chọn model có chi phí:** mỗi profile Jev có `cost_tier`; Jev được dặn ưu tiên `go_flash`/`go_glm53` cho routine,
+  `claude_haiku55` cho docs/test-only R0–R1, `claude_sonnet55` khi cần cross-file reasoning, `claude_opus55` chỉ cho
+  novel/safety-critical. Chọn profile có `cost_tier` cao hơn baseline chỉ được chấp nhận khi confidence ≥
+  `jev_upgrade_min_confidence` (0,65) và brief có `novel_design`/`safety_critical` hoặc còn câu hỏi thiết kế mở; nếu không
+  Jev abstain và giữ baseline. `claude_haiku55` được bật trong `jev_profiles` (scope brainstorm/plan; code vẫn cấm) và là
+  profile mặc định trong `jev-cli.py configure`.

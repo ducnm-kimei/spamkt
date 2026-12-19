@@ -18,11 +18,11 @@ Profile IDs below are proposed stable identifiers. Product/version labels come f
 | `go_glm53` | GLM 5.3 | OpenCode Go | OpenCode | Normal candidate | Qualified brainstorm/planning and code; no longer quota-fallback-only in the proposed adaptive policy. |
 | `openai_sol` | GPT-6.1 SOL | OpenAI | OpenCode | Normal candidate | Qualified brainstorm/planning and code. |
 | `xingchi_sol_reserve` | GPT-6.1-SOL | xingchiapi | OpenCode | **Emergency reserve only** | Code only after ordinary permitted routes have confirmed quota exhaustion. |
-| `claude_haiku55` | Haiku 5.5 | Claude | Claude | **Forbidden** | Mechanical work and separately qualified narrow non-code stages; not a code writer. |
-| `claude_sonnet55` | Sonnet 5.5 | Claude | Claude | Normal candidate | Standard brainstorm/planning and code, subject to stage policy. |
-| `claude_opus55` | Opus 5.5 | Claude | Claude | Normal candidate; compulsory in existing constrained cases | Deep work and code escalation; existing pinned/R3 review policy remains. |
+| `claude_haiku55` | Haiku 5.5 | Claude | Claude | **Forbidden** | Mechanical work and narrow non-code stages enabled 19/12/2026: low-risk brainstorm (incl. brainstorm low default) and docs/test-only plan; not a code writer/reviewer. |
+| `claude_sonnet55` | Sonnet 5.5 | Claude | Claude | Normal candidate | Standard brainstorm/planning and code, subject to stage policy; brainstorm medium/high default (Opus removed from brainstorm 19/12/2026). |
+| `claude_opus55` | Opus 5.5 | Claude | Claude | Normal candidate; compulsory in existing constrained cases | Deep work and code escalation; not a brainstorm candidate; existing pinned/R3 review policy remains. |
 
-The general catalog is not permission to use every model in every role. Required reviewers and hard model floors remain policy constraints. Claude aliases must resolve to the requested versions; a model label alone is not proof of availability. Haiku is not silently promoted from its current mechanical-work policy into unrestricted planning.
+The general catalog is not permission to use every model in every role. Required reviewers and hard model floors remain policy constraints. Claude aliases must resolve to the requested versions; a model label alone is not proof of availability. Haiku is enabled only for its narrow non-code qualification (low-risk brainstorm and docs/test-only plan), never as a code writer or unrestricted planner.
 
 The two SOL sources are different routes: credentials, account/quota scope, billing, cooldown and provenance remain separate. The owner's `xingchiapi` name may correspond to an existing backend provider key such as `xingchi`; verify that mapping explicitly. Never implement OpenAI-to-xingchi substitution behind the same profile ID.
 

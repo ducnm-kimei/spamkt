@@ -62,6 +62,7 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 - **Prompt gọn (P0, 19/12/2026):** brainstorm ghi ≤ 15 KB kèm `file:dòng`; plan đọc `docs/plan/workflow/planner-digest.md` (không đọc toàn bộ `CLAUDE.md`/`definition-of-done.md`/`agent-workflow.md`), chỉ xác minh fact thiếu bằng đọc đúng dòng (≤ 30–40 lượt tool), `prompt-<phase>.md` ≤ 9 KB. Ở target Jev §J, reviewer ghim vùng (tenant/zalo) chỉ nhận `task-pr.sh sensitive-diff origin/dev` + 5–10 dòng tóm tắt (ngoài §J vẫn nhận toàn bộ diff PR); `security-reviewer` cổng R3 luôn nhận toàn bộ diff `origin/dev...<SHA>`; cả hai đọc `docs/plan/workflow/reviewer-digest.md`. Ở §J, `sensitive` rỗng và mức < R3 thì bỏ reviewer ghim vùng.
 - **Jev key:** `dispatch.sh`/`phase-wfcoc.sh` tự truyền `TYPESAFE_API_KEY_FILE` (mặc định `~/.config/spamkt/jev.env`) cho `jev-cli.py resolve`, không export cho tiến trình model.
 - **Lane kế thừa Jev của sprint:** lane của sprint chạy `make wfcoc-jev T=S25` tự nhận config Jev active của sprint ngay khi runner lane khởi động (trước prompt brainstorm/plan đầu tiên), nếu lane chưa có config riêng; nhờ vậy §J (một task một PR) và Jev model selection áp dụng từ đầu.
+- **Jev brief v2 & giảm chi phí Claude (19/12/2026):** `task-brief.json` schema v2 có `task_kind`, `work_nature`, `open_design_questions`, `settled_decisions`, `pattern_refs`, `verification`, `risk_controls`… (xem `orchestrator-addendum.md` mục 8). Brainstorm low mặc định **Haiku**; medium/high dùng **Sonnet**, Opus bị loại khỏi danh sách ứng viên brainstorm. Jev thấy `cost_tier` của profile; chỉ được chọn profile đắt hơn baseline khi confidence ≥ 0,65 và brief có `novel_design`/`safety_critical` hoặc còn câu hỏi thiết kế mở. Config Jev mới mặc định gồm `claude_haiku55` (`jev-cli.py configure`).
 
 ## Không đổi
 
@@ -69,4 +70,4 @@ Leader/lane, `leader-tick.sh`, `cook2-lanes.sh`, cổng task/cổng sprint, `fin
 
 ## Kiểm chứng
 
-`make wfcoc-test` (router 20 test, dispatch 11 test fake CLI, wrapper 9 test). Thêm vào `make hooks-test`. Chưa chạy end-to-end thật (cần OpenCode Go + Claude login + Docker): xem mục "Giới hạn" trong `docs/plan/workflow/wfcoc.md`.
+`make wfcoc-test` (router 27 test, dispatch 11 test fake CLI, wrapper 9 test). Thêm vào `make hooks-test`. Chưa chạy end-to-end thật (cần OpenCode Go + Claude login + Docker): xem mục "Giới hạn" trong `docs/plan/workflow/wfcoc.md`.

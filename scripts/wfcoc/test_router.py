@@ -36,17 +36,24 @@ class OrchestrateAndCheapRoles(unittest.TestCase):
         self.assertEqual((o["provider"], o["backend"], o["model"]), ("opencode-go", "opencode", "deepseek-v4.1-flash"))
         self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
 
-    def test_brainstorm_sonnet_by_default_sol_fallback(self):
-        for cx in ("low", "medium"):
+    def test_brainstorm_low_haiku_and_medium_high_sonnet_with_sol_fallback(self):
+        rc, o = resolve("--role", "brainstorm", "--complexity", "low")
+        self.assertEqual(rc, 0)
+        self.assertEqual((o["provider"], o["model"]), ("claude", "haiku"))
+        self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]],
+                         [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
+        for cx in ("medium", "high"):
             rc, o = resolve("--role", "brainstorm", "--complexity", cx)
             self.assertEqual(rc, 0)
             self.assertEqual((o["provider"], o["model"]), ("claude", "sonnet"))
             self.assertEqual([(f["provider"], f["model"]) for f in o["fallback"]], [("openai", "gpt-6.1-sol"), ("opencode-go", "glm-5.3"), ("xingchi", "gpt-6.1-sol")])
 
-    def test_brainstorm_high_uses_opus(self):
-        rc, o = resolve("--role", "brainstorm", "--complexity", "high")
-        self.assertEqual(rc, 0)
-        self.assertEqual((o["provider"], o["model"]), ("claude", "opus"))
+    def test_brainstorm_never_defaults_to_opus(self):
+        for cx in ("low", "medium", "high"):
+            rc, o = resolve("--role", "brainstorm", "--complexity", cx)
+            self.assertEqual(rc, 0)
+            self.assertNotEqual(o["model"], "opus")
+            self.assertNotIn("opus", [f["model"] for f in o["fallback"]])
 
     def test_plan_sonnet_with_sol_fallback(self):
         for cx in ("low", "medium", "high"):

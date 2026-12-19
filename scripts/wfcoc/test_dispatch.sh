@@ -50,12 +50,12 @@ t_dry() {
 }
 t_claude_ok() {
   rm -f "$MARK"
-  "$DISPATCH" brainstorm --complexity low --prompt x --log "$T/log1" >/dev/null 2>&1 || return 1
+  "$DISPATCH" brainstorm --complexity medium --prompt x --log "$T/log1" >/dev/null 2>&1 || return 1
   grep -q '^claude ' "$MARK" && grep -q -- '--model sonnet' "$MARK" && ! grep -q '^opencode' "$MARK"
 }
 t_fallback() {
   rm -f "$MARK"
-  FAKE_CLAUDE=quota "$DISPATCH" brainstorm --complexity low --prompt x --log "$T/log2" >/dev/null 2>&1 || return 1
+  FAKE_CLAUDE=quota "$DISPATCH" brainstorm --complexity medium --prompt x --log "$T/log2" >/dev/null 2>&1 || return 1
   grep -q '^claude ' "$MARK" && grep -q -- '--model sonnet' "$MARK" && grep -q '^opencode' "$MARK" && grep -qi 'fallback' "$T/log2"
 }
 t_never_downgrade() {
@@ -90,12 +90,12 @@ t_orchestrate() {
   grep -q '^opencode' "$MARK" && ! grep -q '^claude' "$MARK"
 }
 t_missing_prompt() {
-  "$DISPATCH" brainstorm --complexity low >/dev/null 2>&1
+  "$DISPATCH" brainstorm --complexity medium >/dev/null 2>&1
   [ $? -eq 2 ]
 }
 t_real_failure_not_retried() {
   rm -f "$MARK"
-  FAKE_CLAUDE_RC=9 "$DISPATCH" brainstorm --complexity low --prompt x --log "$T/log5" >/dev/null 2>&1
+  FAKE_CLAUDE_RC=9 "$DISPATCH" brainstorm --complexity medium --prompt x --log "$T/log5" >/dev/null 2>&1
   [ $? -eq 9 ] && grep -q '^claude ' "$MARK" && grep -q -- '--model sonnet' "$MARK" && ! grep -q '^opencode' "$MARK"
 }
 t_artifacts_copied_from_opencode() {
@@ -175,32 +175,32 @@ n_claude() { grep -c '^claude ' "$MARK"; }
 
 t_rec_success_with_limit_prose_is_not_quota() {   # a review of a rate limiter mentions limits; exit 0 is success, one run only
   rm -f "$MARK"; rm -rf "$T/rr1"
-  FAKE_C=prose_ok disp brainstorm --complexity low --prompt x --log "$T/rlog1" --receipts "$T/rr1" >/dev/null 2>&1; local rc=$?
+  FAKE_C=prose_ok disp brainstorm --complexity medium --prompt x --log "$T/rlog1" --receipts "$T/rr1" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 0 ] && [ "$(n_claude)" = 1 ] && no_oc && [ "$(rcls "$T/rr1")" = success ]
 }
 t_rec_logic_failure_with_limit_prose_is_not_quota() {   # test failure whose log mentions 429/usage limit: no provider switch
   rm -f "$MARK"; rm -rf "$T/rr2"
-  FAKE_C=logic_fail disp brainstorm --complexity low --prompt x --log "$T/rlog2" --receipts "$T/rr2" >/dev/null 2>&1; local rc=$?
+  FAKE_C=logic_fail disp brainstorm --complexity medium --prompt x --log "$T/rlog2" --receipts "$T/rr2" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && [ "$(n_claude)" = 1 ] && no_oc && [ "$(rcls "$T/rr2")" = execution ]
 }
 t_receipts_default_beside_a_cook2_log() {   # a leader gives --log .cook2/<target>/..., no COOK2_SPRINT and no --receipts
   rm -f "$MARK"; rm -rf "$T/proj"; mkdir -p "$T/proj/.cook2/S22-01"
-  FAKE_C=prose_ok disp brainstorm --complexity low --prompt x --log "$T/proj/.cook2/S22-01/wfcoc-brainstorm.log" >/dev/null 2>&1; local rc=$?
+  FAKE_C=prose_ok disp brainstorm --complexity medium --prompt x --log "$T/proj/.cook2/S22-01/wfcoc-brainstorm.log" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 0 ] && [ "$(rcls "$T/proj/.cook2/S22-01/usage-receipts")" = success ]
 }
 t_receipts_not_invented_for_a_plain_log() {   # a log outside any .cook2/<target>/ directory keeps accounting off
   rm -f "$MARK"; rm -rf "$T/plain"; mkdir -p "$T/plain"
-  FAKE_C=prose_ok disp brainstorm --complexity low --prompt x --log "$T/plain/wfcoc.log" >/dev/null 2>&1; local rc=$?
+  FAKE_C=prose_ok disp brainstorm --complexity medium --prompt x --log "$T/plain/wfcoc.log" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 0 ] && [ ! -e "$T/plain/usage-receipts" ]
 }
 t_rec_structured_quota_json_still_falls_back() {   # GUARD: claude's own result line is trusted structured evidence
   rm -f "$MARK"; rm -rf "$T/rr3"
-  FAKE_C=quota_json disp brainstorm --complexity low --prompt x --log "$T/rlog3" --receipts "$T/rr3" >/dev/null 2>&1; local rc=$?
+  FAKE_C=quota_json disp brainstorm --complexity medium --prompt x --log "$T/rlog3" --receipts "$T/rr3" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 0 ] && [ "$(n_claude)" = 1 ] && grep -q '^opencode' "$MARK" && [ "$(rcls "$T/rr3")" = "quota success" ]
 }
 t_rec_transient_5xx_is_its_own_class_and_reported() {
   rm -f "$MARK"; rm -rf "$T/rr4"; mkjev "$T/js4"
-  FAKE_C=transient disp brainstorm --complexity low --prompt PRIVATE_PROMPT_DO_NOT_COPY --log "$T/rlog4" --receipts "$T/rr4" --jev-state "$T/js4" >/dev/null 2>&1; local rc=$?
+  FAKE_C=transient disp brainstorm --complexity medium --prompt PRIVATE_PROMPT_DO_NOT_COPY --log "$T/rlog4" --receipts "$T/rr4" --jev-state "$T/js4" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && no_oc && [ "$(n_claude)" -le 2 ] && [ "$(rcls "$T/rr4" | awk '{print $1}')" = transient ] \
     && ev_has "$T/js4" 'any(x.get("failure_class") == "transient" and x.get("provider") == "claude" and x.get("model") == "sonnet" and x.get("role") == "brainstorm" for x in p)'
 }
@@ -212,7 +212,7 @@ t_rec_timeout_never_proves_unavailable() {   # prose with limit words, then the 
 }
 t_rec_enabled_quota_event_recorded_before_switch() {
   rm -f "$MARK"; rm -rf "$T/rr6"; mkjev "$T/js6"
-  JEV_STATE="$T/js6" FAKE_C=quota_json disp brainstorm --complexity low --prompt PRIVATE_PROMPT_DO_NOT_COPY --log "$T/rlog6" --receipts "$T/rr6" --jev-state "$T/js6" >/dev/null 2>&1; local rc=$?
+  JEV_STATE="$T/js6" FAKE_C=quota_json disp brainstorm --complexity medium --prompt PRIVATE_PROMPT_DO_NOT_COPY --log "$T/rlog6" --receipts "$T/rr6" --jev-state "$T/js6" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 0 ] && grep -q '^opencode .* seen=1$' "$MARK" \
     && ev_has "$T/js6" 'len(p) == 1 and p[0].get("failure_class") == "quota" and p[0].get("provider") == "claude" and p[0].get("model") == "sonnet" and p[0].get("role") == "brainstorm" and p[0].get("attempt") == 1' \
     && ! grep -qE 'PRIVATE_PROMPT|resets|hit your' "$T/js6/state.json" \
@@ -220,8 +220,8 @@ t_rec_enabled_quota_event_recorded_before_switch() {
 }
 t_rec_disabled_writes_no_state() {   # GUARD: default off = no durable side effect
   rm -f "$MARK"; mkjev "$T/js7" off
-  FAKE_C=quota_json disp brainstorm --complexity low --prompt x --log "$T/rlog7" --jev-state "$T/js7" >/dev/null 2>&1; local rc=$?
-  FAKE_C=quota_json disp brainstorm --complexity low --prompt x --log "$T/rlog7" >/dev/null 2>&1
+  FAKE_C=quota_json disp brainstorm --complexity medium --prompt x --log "$T/rlog7" --jev-state "$T/js7" >/dev/null 2>&1; local rc=$?
+  FAKE_C=quota_json disp brainstorm --complexity medium --prompt x --log "$T/rlog7" >/dev/null 2>&1
   [ $rc -eq 0 ] && [ ! -e "$T/js7/state.json" ]
 }
 t_rec_enabled_never_downgrade_reported_without_switch() {
@@ -231,7 +231,7 @@ t_rec_enabled_never_downgrade_reported_without_switch() {
 }
 t_rec_enabled_user_pin_reported_without_switch() {
   rm -f "$MARK"; mkjev "$T/js9"
-  WFC_PROVIDER=claude WFC_MODEL=sonnet FAKE_C=quota_json disp brainstorm --complexity low --prompt x --log "$T/rlog9" --jev-state "$T/js9" >/dev/null 2>&1; local rc=$?
+  WFC_PROVIDER=claude WFC_MODEL=sonnet FAKE_C=quota_json disp brainstorm --complexity medium --prompt x --log "$T/rlog9" --jev-state "$T/js9" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 1 ] && no_oc && [ "$(n_claude)" = 1 ] && ev_has "$T/js9" 'any(x.get("failure_class") == "quota" and x.get("model") == "sonnet" for x in p)'
 }
 t_rec_all_candidates_exhausted_reports_xingchi_last() {
@@ -266,7 +266,7 @@ t_rec_opencode_log_prose_without_a_wrapper_record_is_not_quota() {   # a model l
 }
 t_rec_report_failure_blocks_the_switch_when_enabled() {   # fail closed: a durable report that cannot be written stops before any switch
   rm -f "$MARK"; mkjev "$T/js14"; rm -f "$T/js14/state.json"; mkdir "$T/js14/state.json"   # a directory where the state file belongs
-  FAKE_C=quota_json disp brainstorm --complexity low --prompt x --log "$T/rlog14" --jev-state "$T/js14" >/dev/null 2>&1; local rc=$?
+  FAKE_C=quota_json disp brainstorm --complexity medium --prompt x --log "$T/rlog14" --jev-state "$T/js14" >/dev/null 2>&1; local rc=$?
   [ $rc -eq 70 ] && no_oc && [ "$(n_claude)" = 1 ]
 }
 t_rec_all_unavailable_reported_route_is_not_reattempted() {   # facts already recorded for every ordinary candidate: no model starts
@@ -352,7 +352,7 @@ SH
   chmod +x "$T/key-claude"
   HOME="$home" KEY_SEEN="$seen" KEY_MODEL_SEEN="$modelseen" WFC_PROVIDER=claude WFC_MODEL=sonnet \
     WFC_CLAUDE_BIN="$T/key-claude" WFC_OPENCODE_SH="$T/fake-opencode.sh" WFC_OC_AUTH="$T/none.json" \
-    "$fake/scripts/wfcoc/dispatch.sh" brainstorm --complexity low --prompt x --log "$T/key.log" >/dev/null 2>&1 || return 1
+    "$fake/scripts/wfcoc/dispatch.sh" brainstorm --complexity medium --prompt x --log "$T/key.log" >/dev/null 2>&1 || return 1
   [ "$(cat "$seen" 2>/dev/null)" = "$home/.config/spamkt/jev.env" ] && [ "$(cat "$modelseen" 2>/dev/null)" = "|" ]
 }
 t_jev_key_file_override_is_passed_and_hidden_from_the_model() {
@@ -376,7 +376,7 @@ SH
   chmod +x "$T/key-claude2"
   HOME="$T/keyhome2" TYPESAFE_API_KEY_FILE="$kf" KEY_SEEN="$seen" KEY_MODEL_SEEN="$modelseen" \
     WFC_PROVIDER=claude WFC_MODEL=sonnet WFC_CLAUDE_BIN="$T/key-claude2" WFC_OPENCODE_SH="$T/fake-opencode.sh" \
-    WFC_OC_AUTH="$T/none.json" "$fake/scripts/wfcoc/dispatch.sh" brainstorm --complexity low --prompt x --log "$T/key2.log" >/dev/null 2>&1 || return 1
+    WFC_OC_AUTH="$T/none.json" "$fake/scripts/wfcoc/dispatch.sh" brainstorm --complexity medium --prompt x --log "$T/key2.log" >/dev/null 2>&1 || return 1
   [ "$(cat "$seen" 2>/dev/null)" = "$kf" ] && [ "$(cat "$modelseen" 2>/dev/null)" = "|" ]
 }
 
