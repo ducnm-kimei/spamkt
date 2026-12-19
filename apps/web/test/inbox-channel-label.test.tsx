@@ -155,6 +155,7 @@ const conv = (id: string, accountId: string, name: string) => ({
   name,
   status: 'new',
   awaitingReplySince: null,
+  avatarUrl: null,
   slaOverdue: false,
   lastMessageAt: '2026-11-06T02:41:00.000Z',
   lastMessagePreview: 'Chị ơi',

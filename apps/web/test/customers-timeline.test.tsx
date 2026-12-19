@@ -53,6 +53,7 @@ const profile = (conversations: unknown[] = []) => ({
   identities: [],
   conversations,
   canEdit: false,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,

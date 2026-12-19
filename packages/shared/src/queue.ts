@@ -44,6 +44,8 @@ const jobData = <
  * schema per version. A new type or version is added here; enqueue and processors refuse others. */
 export const JOB_CATALOGUE = {
   'media.download': { queue: 'media', data: { 1: jobData({ messageId: uuid }) } },
+  // S26-02b: tenant-only; the worker finds due avatars itself (ids only, no URL in the payload).
+  'channel.avatar_fetch': { queue: 'media', data: { 1: jobData({}) } },
   'push.deliver': { queue: 'push', data: { 1: jobData({ messageId: uuid }) } },
   // S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 7): notification id only.
   'push.notify': { queue: 'push', data: { 1: jobData({ notificationId: uuid }) } },
@@ -168,6 +170,8 @@ export const JOB_CATALOGUE = {
   'channel.profile_sweep': { queue: 'maintenance', data: { 1: jobData({}) } },
   // S15-15e: friend rows with a globalId become customers per tenant in bounded batches.
   'channel.contact_sweep': { queue: 'maintenance', data: { 1: jobData({}) } },
+  // S26-02d: bounded avatar backfill/refresh for non-friend users, one tenant-only job per bucket.
+  'channel.avatar_backfill': { queue: 'maintenance', data: { 1: jobData({}) } },
   // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).
   'booking.hold_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   // S7-15a: customer export jobs contain only the export row id; filters and files stay private.

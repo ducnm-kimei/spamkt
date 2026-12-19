@@ -30,6 +30,7 @@ const items = names.map((name, index) => ({
   // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
   // S3-17c: the first row shows the overdue badge in the shots (the minutes follow the clock).
   awaitingReplySince: index === 0 ? '2026-11-03T07:28:00.000Z' : null,
+  avatarUrl: null,
   slaOverdue: index === 0,
   lastMessageAt: `2026-11-03T07:${50 - index}:00.000Z`,
   lastMessagePreview:

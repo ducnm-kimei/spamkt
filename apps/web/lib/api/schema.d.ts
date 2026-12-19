@@ -6565,6 +6565,11 @@ export interface components {
       preview: string | null;
     };
     ConversationDetailDto: {
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.
+       */
+      avatarUrl: string | null;
       /** Format: date-time */
       awaitingReplySince: string | null;
       /** Format: uuid */
@@ -6612,6 +6617,11 @@ export interface components {
       nextCursor: string | null;
     };
     ConversationListItemDto: {
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.
+       */
+      avatarUrl: string | null;
       /** Format: date-time */
       awaitingReplySince: string | null;
       /** Format: uuid */
@@ -7028,6 +7038,11 @@ export interface components {
       /** @description Phones in the text masked without customer.phone.full. */
       address: string | null;
       assignees: components['schemas']['CustomerAssigneeDto'][];
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.
+       */
+      avatarUrl: string | null;
       /** Format: date */
       birthDate: string | null;
       /** @description Display only. */
@@ -7233,6 +7248,11 @@ export interface components {
       nextCursor: string | null;
     };
     CustomerListItemDto: {
+      /**
+       * Format: uri
+       * @description 5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.
+       */
+      avatarUrl: string | null;
       /** Format: date-time */
       createdAt: string;
       /** Format: uuid */

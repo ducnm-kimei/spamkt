@@ -17,7 +17,7 @@ export type CustomerSearch =
   // A phone search after its one-row lookup (listCustomers): the planner sees a constant id.
   | { kind: 'id'; id: string };
 type Filters = Pick<CustomerListQuery, 'source' | 'tier' | 'stage' | 'tagId' | 'assigneeUserId'>;
-type Row = Omit<CustomerListItem, 'name' | 'tags' | 'saleAssignees' | 'createdAt'> & {
+type Row = Omit<CustomerListItem, 'name' | 'tags' | 'saleAssignees' | 'createdAt' | 'avatarUrl'> & {
   fullName: string | null;
   displayName: string | null;
   phoneFull: boolean;
@@ -92,6 +92,26 @@ async function customerIdByPhone(tx: Tx, bidx: Buffer): Promise<string | undefin
       AND kind = 'phone' AND value_bidx = ${bidx}`);
   return rows[0]?.id;
 }
+/** S26-02c: per customer, the storage key of the newest stored Zalo avatar copy (any account of the
+ * tenant; a merge moves the identities to the kept customer). One statement per page, never per
+ * row; ties on `fetched_at` go to the lower row id. The service signs the keys after the tx. */
+export async function findCustomerAvatarKeys(
+  tx: Tx,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  const keys = new Map<string, string>();
+  if (ids.length === 0) return keys;
+  const { rows } = await tx.execute<{ customerId: string; storageKey: string }>(sql`
+    SELECT DISTINCT ON (i.customer_id) i.customer_id AS "customerId", a.storage_key AS "storageKey"
+    FROM customer_identities i
+    JOIN channel_avatars a ON a.tenant_id = i.tenant_id
+      AND a.channel_account_id = i.channel_account_id AND a.kind = 'user' AND a.external_id = i.value
+    WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.kind = 'zalo_uid'
+      AND i.customer_id = ANY(${sql.param([...ids])}::uuid[]) AND a.storage_key IS NOT NULL
+    ORDER BY i.customer_id, a.fetched_at DESC NULLS LAST, a.id`);
+  for (const r of rows) keys.set(r.customerId, r.storageKey);
+  return keys;
+}
 export async function listCustomers(...args: Parameters<typeof buildCustomerListQuery>) {
   const [tx, access, filters, search, after, limit] = args;
   let resolved = search;
@@ -135,7 +155,7 @@ export async function listCustomers(...args: Parameters<typeof buildCustomerList
 type Detail = shared.CustomerDetail;
 type Raw<K extends keyof Detail> = Omit<
   Detail,
-  K | 'customFields' | 'createdAt' | 'updatedAt' | 'optedOutAt'
+  K | 'customFields' | 'createdAt' | 'updatedAt' | 'optedOutAt' | 'avatarUrl'
 > & {
   customFields: Record<string, unknown>;
   createdAt: string;

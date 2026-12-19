@@ -144,6 +144,13 @@ const rowFields = (
   customerId: conversations.customerId,
   title: conversations.title,
   customerName: customers.displayName,
+  // S26-02c: the stored copy's key only (a refreshing row keeps it); the service signs it. Never
+  // source_url. A sub-select: the UNIQUE key gives at most one row, so the list gains no join.
+  avatarKey: sql<string | null>`(SELECT a.storage_key FROM channel_avatars a
+    WHERE a.tenant_id = ${conversations.tenantId}
+      AND a.channel_account_id = ${conversations.channelAccountId}
+      AND a.kind = ${conversations.threadType} AND a.external_id = ${conversations.threadId}
+      AND a.storage_key IS NOT NULL)`,
   status: conversations.status,
   awaitingReplySince: conversations.awaitingReplySince,
   slaOverdue: overdueSql(slaMinutes).mapWith(Boolean),
@@ -177,6 +184,7 @@ const rowOf = (r: Selected) => ({
   threadType: r.threadType,
   customerId: r.customerId,
   name: r.threadType === 'group' ? r.title : r.customerName,
+  avatarKey: r.avatarKey,
   status: r.status,
   awaitingReplySince: r.awaitingReplySince?.toISOString() ?? null,
   slaOverdue: r.slaOverdue,

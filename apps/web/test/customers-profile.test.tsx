@@ -72,6 +72,7 @@ const profile = (over: Record<string, unknown> = {}) => ({
   ],
   conversations: [],
   canEdit: false,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,

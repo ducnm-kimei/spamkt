@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { PHONE_IN_TEXT } from './phone-in-text.ts';
 import { cursorSchema } from './api-contracts.ts';
+import { avatarViewUrlSchema } from './zalo-avatar.ts';
 import { maskPhone } from './me.ts';
 import { CAMPAIGN_PUSH_KINDS, INVENTORY_PUSH_KINDS, SHIFT_PUSH_KINDS } from './push.ts';
 import { messageOriginSchema, sendContentSchema, threadTypeSchema } from './messaging.ts';
@@ -95,6 +96,7 @@ export const conversationListItemSchema = z.strictObject({
   threadType: threadTypeSchema,
   customerId: z.uuid().nullable(),
   name: name.nullable(),
+  avatarUrl: avatarViewUrlSchema,
   status: conversationStatusSchema,
   awaitingReplySince: instant.nullable(),
   slaOverdue: z.boolean(),

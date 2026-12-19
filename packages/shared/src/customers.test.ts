@@ -31,6 +31,7 @@ const item = {
   id,
   name: 'Lan',
   phone: '09xx xxx 678',
+  avatarUrl: null,
   tags: [],
   source: 'manual',
   tier: 'new',
@@ -98,6 +99,7 @@ const detail = {
   fullName: 'Lan',
   displayName: null,
   phone: '09xx xxx 678',
+  avatarUrl: null,
   birthDate: '1990-02-28',
   gender: 'female',
   address: null,
@@ -452,5 +454,40 @@ describe('customer lookup contracts (S18-07a)', () => {
     ).toBe(false);
     expect(customerLookupItemSchema.safeParse({ ...item, extra: 1 }).success).toBe(false);
     expect(customerLookupSchema.safeParse({ items: Array(201).fill(item) }).success).toBe(false);
+  });
+});
+
+describe('customer avatarUrl (S26-02c)', () => {
+  const signed = 'https://s.test/a?X-Amz-Expires=300';
+  it.each([null, signed])('list item and detail accept avatarUrl %j', (avatarUrl) => {
+    expect(customerListItemSchema.parse({ ...item, avatarUrl }).avatarUrl).toBe(avatarUrl);
+    expect(customerDetailSchema.parse({ ...detail, avatarUrl }).avatarUrl).toBe(avatarUrl);
+    expect(customerListSchema.parse({ items: [{ ...item, avatarUrl }], nextCursor: null })).toEqual(
+      { items: [{ ...item, avatarUrl }], nextCursor: null },
+    );
+  });
+  it.each([
+    ['missing', undefined],
+    ['javascript scheme', 'javascript:x'],
+    ['ftp scheme', 'ftp://x'],
+    ['not a URL', 'avatar.webp'],
+  ])('rejects avatarUrl %s', (_, value) => {
+    const itemRest: Record<string, unknown> = { ...item };
+    delete itemRest.avatarUrl;
+    const detailRest: Record<string, unknown> = { ...detail };
+    delete detailRest.avatarUrl;
+    const listBody = value === undefined ? itemRest : { ...item, avatarUrl: value };
+    const detailBody = value === undefined ? detailRest : { ...detail, avatarUrl: value };
+    expect(customerListItemSchema.safeParse(listBody).success).toBe(false);
+    expect(customerDetailSchema.safeParse(detailBody).success).toBe(false);
+  });
+  it.each(['sourceUrl', 'storageKey'])('rejects an extra %s key', (key) => {
+    expect(customerListItemSchema.safeParse({ ...item, [key]: 'x' }).success).toBe(false);
+    expect(customerDetailSchema.safeParse({ ...detail, [key]: 'x' }).success).toBe(false);
+  });
+  it('the lookup item stays without an avatar', () => {
+    const lookup = { id, name: 'Lan', phone: '09xx xxx 678' };
+    expect(customerLookupItemSchema.parse(lookup)).toEqual(lookup);
+    expect(customerLookupItemSchema.safeParse({ ...lookup, avatarUrl: null }).success).toBe(false);
   });
 });

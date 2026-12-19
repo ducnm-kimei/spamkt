@@ -4123,6 +4123,12 @@
       },
       "ConversationDetailDto": {
         "properties": {
+          "avatarUrl": {
+            "description": "5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
           "awaitingReplySince": {
             "format": "date-time",
             "nullable": true,
@@ -4218,6 +4224,7 @@
           "threadType",
           "customerId",
           "name",
+          "avatarUrl",
           "status",
           "awaitingReplySince",
           "slaOverdue",
@@ -4275,6 +4282,12 @@
       },
       "ConversationListItemDto": {
         "properties": {
+          "avatarUrl": {
+            "description": "5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Conversation list and detail only.",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
           "awaitingReplySince": {
             "format": "date-time",
             "nullable": true,
@@ -4346,6 +4359,7 @@
           "threadType",
           "customerId",
           "name",
+          "avatarUrl",
           "status",
           "awaitingReplySince",
           "slaOverdue",
@@ -5344,6 +5358,12 @@
             "maxItems": 50,
             "type": "array"
           },
+          "avatarUrl": {
+            "description": "5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
           "birthDate": {
             "format": "date",
             "nullable": true,
@@ -5484,6 +5504,7 @@
           "fullName",
           "displayName",
           "phone",
+          "avatarUrl",
           "birthDate",
           "gender",
           "address",
@@ -5968,6 +5989,12 @@
       },
       "CustomerListItemDto": {
         "properties": {
+          "avatarUrl": {
+            "description": "5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.",
+            "format": "uri",
+            "nullable": true,
+            "type": "string"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -6017,6 +6044,7 @@
           "id",
           "name",
           "phone",
+          "avatarUrl",
           "tags",
           "source",
           "tier",

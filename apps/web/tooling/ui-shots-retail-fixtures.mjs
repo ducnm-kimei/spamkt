@@ -39,6 +39,7 @@ const customers = ['A', 'B', 'C'].map((letter, index) => ({
   tier: 'new',
   stage: 'consulting',
   createdAt: CREATED_AT,
+  avatarUrl: null,
   saleAssignees: [],
 }));
 
