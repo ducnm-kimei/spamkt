@@ -10,9 +10,12 @@ import { ApiError } from '../lib/api/client';
 import type { components } from '../lib/api/schema';
 import type { Me } from '../lib/auth/use-me';
 import { BILLING_KEYS } from '../lib/billing/queries';
+import { PACKAGE_KEYS } from '../lib/packages/queries';
+import type { PackageSaleRequest } from '../lib/retail/cart';
 import { STOCK_KEY } from '../lib/inventory/stock';
 import {
   retailErrorKey,
+  useRetailPackageSale,
   useRetailSale,
   type SaleInput,
   type SaleState,
@@ -160,6 +163,7 @@ describe('retailErrorKey', () => {
     ['422 order too many lots', 422, 'ORDER_TOO_MANY_LOTS', 'tooManyLots'],
     ['422 order service unavailable', 422, 'ORDER_SERVICE_UNAVAILABLE', 'serviceUnavailable'],
     ['422 branch unavailable', 422, 'BRANCH_UNAVAILABLE', 'branchUnavailable'],
+    ['422 package service unavailable', 422, 'PACKAGE_SERVICE_UNAVAILABLE', 'serviceUnavailable'],
     ['422 unknown business code', 422, 'ORDER_NOT_EDITABLE', 'generic'],
   ] as const)('maps %s', (_name, status, code, expected) => {
     expect(retailErrorKey(apiError(status, code))).toBe(expected);
@@ -495,5 +499,147 @@ describe('useRetailSale payment and invalidation', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['customers', 'debtors'] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: RETAIL_KEYS.orders });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: STOCK_KEY });
+  });
+});
+
+const PACKAGE_ID = '0190b2c0-0000-7000-8000-000000000209';
+const PACKAGE_PERMS: Record<string, Scope> = {
+  'customer.order': ALL_SCOPE,
+  'customer.package': ALL_SCOPE,
+};
+const PACKAGE_PAY_PERMS: Record<string, Scope> = {
+  ...PACKAGE_PERMS,
+  'customer.payment': ALL_SCOPE,
+};
+const PACKAGE_BODY: PackageSaleRequest = {
+  package: { catalogPackageId: PACKAGE_ID },
+  sale: { branchId: BRANCH, unitPriceVnd: 4_000_000 },
+  payment: null,
+};
+const PAID_BODY: PackageSaleRequest = {
+  ...PACKAGE_BODY,
+  payment: { amountVnd: 4_000_000, method: 'cash' },
+};
+const SALE_RESULT = { order: ORDER, package: { id: PACKAGE_ID }, payment: null };
+const PAID_RESULT = { ...SALE_RESULT, payment: { id: PAYMENT_ID } };
+
+function packageRoutes(handler: (n: number) => Response | Promise<Response>) {
+  let n = 0;
+  return (call: Call): Response | Promise<Response> => {
+    if (call.method === 'POST' && call.path === `/customers/${CUSTOMER}/package-sales`) {
+      n += 1;
+      return handler(n);
+    }
+    return problem(500, 'UNEXPECTED');
+  };
+}
+
+function renderPackageSale(
+  permissions: Record<string, Scope>,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
+  const result: { current?: ReturnType<typeof useRetailPackageSale> } = {};
+  const viewer: Pick<Me, 'permissions'> = { permissions };
+  function Probe() {
+    result.current = useRetailPackageSale(viewer);
+    return null;
+  }
+  const screen = renderScreen(<Probe />, client);
+  return {
+    result: result as { current: ReturnType<typeof useRetailPackageSale> },
+    client,
+    screen,
+  };
+}
+
+describe('useRetailPackageSale', () => {
+  it('POSTs the atomic package sale once, without an Idempotency-Key', async () => {
+    const calls = mockApi(packageRoutes(() => json(SALE_RESULT, 201)));
+    const { result } = renderPackageSale(PACKAGE_PERMS);
+    const state = await actResult(() =>
+      result.current.submit({ customerId: CUSTOMER, body: PACKAGE_BODY }),
+    );
+    expect(state).toEqual({ phase: 'done', order: ORDER, paid: false });
+    const posts = calls.filter((call) => call.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.path).toBe(`/customers/${CUSTOMER}/package-sales`);
+    expect(headerOf(posts[0]!, 'Idempotency-Key')).toBeUndefined();
+    expect(posts[0]!.body).toEqual(PACKAGE_BODY);
+  });
+
+  it('reports paid when the answer carries a payment', async () => {
+    const calls = mockApi(packageRoutes(() => json(PAID_RESULT, 201)));
+    const { result } = renderPackageSale(PACKAGE_PAY_PERMS);
+    const state = await actResult(() =>
+      result.current.submit({ customerId: CUSTOMER, body: PAID_BODY }),
+    );
+    expect(state).toEqual({ phase: 'done', order: ORDER, paid: true });
+    expect(calls.find((call) => call.method === 'POST')?.body).toEqual(PAID_BODY);
+  });
+
+  it.each([
+    ['customer.order', { 'customer.package': ALL_SCOPE }, PACKAGE_BODY],
+    ['customer.package', { 'customer.order': ALL_SCOPE }, PACKAGE_BODY],
+    ['customer.payment', PACKAGE_PERMS, PAID_BODY],
+  ] as const)('is forbidden without %s and sends nothing', async (_name, perms, body) => {
+    const calls = mockApi(packageRoutes(() => json(SALE_RESULT, 201)));
+    const { result } = renderPackageSale({ ...perms });
+    const state = await actResult(() => result.current.submit({ customerId: CUSTOMER, body }));
+    expect(state).toEqual({ phase: 'orderFailed', errorKey: 'forbidden', shortages: [] });
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['404', 404, 'NOT_FOUND', 'notFound'],
+    ['500', 500, 'INTERNAL_ERROR', 'unknown'],
+    ['422 service unavailable', 422, 'PACKAGE_SERVICE_UNAVAILABLE', 'serviceUnavailable'],
+  ] as const)('maps %s and never retries', async (_name, status, code, errorKey) => {
+    const calls = mockApi(packageRoutes(() => problem(status, code)));
+    const { result } = renderPackageSale(PACKAGE_PERMS);
+    const state = await actResult(() =>
+      result.current.submit({ customerId: CUSTOMER, body: PACKAGE_BODY }),
+    );
+    expect(state).toEqual({ phase: 'orderFailed', errorKey, shortages: [] });
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    act(() => result.current.clearError());
+    expect(result.current.state).toEqual({ phase: 'idle' });
+  });
+
+  it('sends one POST for a double submit', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = mockApi(
+      packageRoutes(async () => {
+        await gate;
+        return json(SALE_RESULT, 201);
+      }),
+    );
+    const { result } = renderPackageSale(PACKAGE_PERMS);
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    await act(async () => {
+      first = result.current.submit({ customerId: CUSTOMER, body: PACKAGE_BODY });
+      second = result.current.submit({ customerId: CUSTOMER, body: PACKAGE_BODY });
+      release();
+      await Promise.all([first, second]);
+    });
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    await waitFor(() => expect(result.current.pending).toBe(false));
+  });
+
+  it('invalidates orders and packages after success and after failure', async () => {
+    for (const handler of [() => json(SALE_RESULT, 201), () => problem(500, 'INTERNAL_ERROR')]) {
+      mockApi(packageRoutes(handler));
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const invalidate = vi.spyOn(client, 'invalidateQueries');
+      const { result } = renderPackageSale(PACKAGE_PERMS, client);
+      await actResult(() => result.current.submit({ customerId: CUSTOMER, body: PACKAGE_BODY }));
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: BILLING_KEYS.all(CUSTOMER) });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: RETAIL_KEYS.orders });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: PACKAGE_KEYS.all(CUSTOMER) });
+      cleanup();
+    }
   });
 });

@@ -5560,6 +5560,11 @@
       "services": "Dịch vụ",
       "searchProducts": "Tìm sản phẩm theo tên hoặc mã",
       "searchServices": "Tìm dịch vụ",
+      "packages": "Gói liệu trình",
+      "searchPackages": "Tìm gói mẫu",
+      "emptyPackages": "Chưa có gói mẫu phù hợp.",
+      "packageExclusive": "Gói liệu trình được bán thành một đơn riêng, không chung giỏ với sản phẩm hoặc dịch vụ lẻ.",
+      "packagesUnavailable": "Gói cước hiện tại chưa dùng được gói liệu trình.",
       "count": "{count} kết quả",
       "stock": "Còn {count}",
       "soldOut": "Hết hàng",
@@ -5615,7 +5620,9 @@
       "removed": "Đã xóa {name}",
       "qty": "{name}: số lượng {count}",
       "total": "Tổng cộng {amount}",
-      "created": "Đã tạo đơn {no}"
+      "created": "Đã tạo đơn {no}",
+      "packageOnly": "Giỏ đang có gói liệu trình. Hãy tạo đơn hoặc xóa gói trước khi thêm món khác.",
+      "itemsBlockPackage": "Hãy xóa các món trong giỏ trước khi chọn gói liệu trình."
     },
     "sale": {
       "noInventory": "Bạn chưa có quyền xem kho; chỉ bán được dịch vụ.",

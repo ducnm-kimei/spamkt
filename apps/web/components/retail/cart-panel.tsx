@@ -214,6 +214,9 @@ function CartRow({
           {line.kind === 'product' ? (
             <span className="text-sm text-ink-muted">{line.code}</span>
           ) : null}
+          {line.kind === 'package' ? (
+            <span className="text-sm text-ink-muted">{line.itemsSummary}</span>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold text-ink">{formatVnd(lineTotal(line))}</span>

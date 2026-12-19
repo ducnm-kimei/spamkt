@@ -3,6 +3,7 @@ import {
   MAX_UNIT_PRICE_VND,
   ORDER_ITEMS_MAX,
   ORDER_ITEM_QUANTITY_MAX,
+  type CustomerPaymentMethod,
   type OrderItemInput,
 } from '@spamkt/shared';
 import { parseVnd } from '@/lib/billing/mutations';
@@ -30,15 +31,17 @@ export type ServiceLine = {
   suggestedVnd: number | null;
 };
 
-// S25-07 hook: never created by this phase's functions.
+// S25-07c: a catalogue package template. Exclusive in the cart: it is sold through the atomic
+// package-sale endpoint, never as an order item.
 export type PackageLine = {
   kind: 'package';
   key: string;
-  customerPackageId: string;
+  catalogPackageId: string;
   name: string;
+  itemsSummary: string;
   priceText: string;
   priceDirty: boolean;
-  suggestedVnd: null;
+  suggestedVnd: number | null;
 };
 
 export type CartLine = ProductLine | ServiceLine | PackageLine;
@@ -60,10 +63,15 @@ function suggestedOf(value: number | null | undefined): number | null {
   return value ?? null;
 }
 
+export function hasPackage(cart: Cart): boolean {
+  return cart.some((line) => line.kind === 'package');
+}
+
 export function addProduct(
   cart: Cart,
   p: { id: string; code: string; name: string; baseUnit: string; salePriceVnd?: number | null },
 ): Cart {
+  if (hasPackage(cart)) return cart;
   const key = lineKey('product', p.id);
   const existing = cart.find((line) => line.key === key);
   if (existing) {
@@ -96,6 +104,7 @@ export function addService(
   s: { id: string; name: string; priceVnd?: number | null },
 ): { cart: Cart; key: string; added: boolean } {
   const key = lineKey('service', s.id);
+  if (hasPackage(cart)) return { cart, key, added: false };
   if (cart.some((line) => line.key === key) || cart.length >= ORDER_ITEMS_MAX) {
     return { cart, key, added: false };
   }
@@ -110,6 +119,28 @@ export function addService(
     suggestedVnd,
   };
   return { cart: [...cart, line], key, added: true };
+}
+
+/** A package is the only line of its cart: another package replaces it, any other line blocks it. */
+export function addPackage(
+  cart: Cart,
+  p: { id: string; name: string; itemsSummary: string; referencePriceVnd: number | null },
+): { cart: Cart; added: boolean; blocked: boolean } {
+  if (cart.some((line) => line.kind !== 'package')) return { cart, added: false, blocked: true };
+  const key = lineKey('package', p.id);
+  if (cart.some((line) => line.key === key)) return { cart, added: false, blocked: false };
+  const suggestedVnd = suggestedOf(p.referencePriceVnd);
+  const line: PackageLine = {
+    kind: 'package',
+    key,
+    catalogPackageId: p.id,
+    name: p.name,
+    itemsSummary: p.itemsSummary,
+    priceText: textOfSuggested(suggestedVnd),
+    priceDirty: false,
+    suggestedVnd,
+  };
+  return { cart: [line], added: true, blocked: false };
 }
 
 export function setQuantity(cart: Cart, key: string, n: number): Cart {
@@ -200,17 +231,37 @@ export function toOrderItems(cart: Cart): OrderItemInput[] | null {
         items.push({ kind: 'service', serviceId: line.serviceId, unitPriceVnd });
         break;
       case 'package':
-        items.push({
-          kind: 'package',
-          customerPackageId: line.customerPackageId,
-          unitPriceVnd,
-        });
-        break;
+        return null;
       default:
         throw new Error(`unreachable order line kind: ${String(line satisfies never)}`);
     }
   }
   return items;
+}
+
+export type PackageSaleRequest = {
+  package: { catalogPackageId: string };
+  sale: { branchId: string; unitPriceVnd: number };
+  payment: { amountVnd: number; method: CustomerPaymentMethod } | null;
+};
+
+/** Body of POST /customers/{id}/package-sales; null unless the cart is exactly one valid package. */
+export function toPackageSaleBody(
+  cart: Cart,
+  branchId: string,
+  pay: { method: CustomerPaymentMethod } | null,
+): PackageSaleRequest | null {
+  if (cartIssue(cart) !== null || cart.length !== 1) return null;
+  const line = cart[0];
+  if (line?.kind !== 'package') return null;
+  const unitPriceVnd = linePrice(line);
+  if (unitPriceVnd === null) return null;
+  return {
+    package: { catalogPackageId: line.catalogPackageId },
+    sale: { branchId, unitPriceVnd },
+    payment:
+      pay === null || unitPriceVnd === 0 ? null : { amountVnd: unitPriceVnd, method: pay.method },
+  };
 }
 
 export function intentFingerprint(input: {
