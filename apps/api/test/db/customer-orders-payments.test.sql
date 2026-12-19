@@ -19,8 +19,8 @@ BEGIN
 	END IF;
 	FOR r IN SELECT * FROM (VALUES
 		('customer_orders',
-			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,branch_id:uuid:t:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
-			'id,tenant_id,customer_id,branch_id,created_by',
+			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,branch_id:uuid:t:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),idempotency_key:text:f:,request_hash:text:f:',
+			'id,tenant_id,customer_id,branch_id,created_by,idempotency_key,request_hash',
 			'status,cancel_reason,version,updated_at',
 			'no_truncate:refuse_truncate'),
 		('customer_order_items',
