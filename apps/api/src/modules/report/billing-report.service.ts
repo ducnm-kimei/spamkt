@@ -21,12 +21,15 @@ import { withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { nameOf } from '../chat/content-mask.js';
 import {
+  bestSellingProducts,
   decodeDebtCursor,
   debtorsPage,
   revenueByBranchAndStaff,
+  revenueByLineKind,
 } from '../customer/billing/customer-billing-reports.repository.js';
 import { customerAccessOf } from '../customer/customer-scope.js';
 import { permissionsOf } from '../customer/customer.service.js';
+import { type Coverage, costCoverage } from '../inventory/inventory-access.js';
 import type { ScopeAccess } from '../rbac/scope-sql.js';
 import { debtorNames } from './debtor-names.repository.js';
 
@@ -34,10 +37,27 @@ const DAY_MS = 86_400_000;
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
 const dayText = (n: number) => new Date(n * DAY_MS).toISOString().slice(0, 10);
 
+/**
+ * True when inventory.cost_view covers every branch of the report scope (scope ∩ UI filter), so
+ * the profit block is safe to issue. No grant, no scope or an empty set is false.
+ */
+export function costCoversReport(cov: Coverage | null, access: ScopeAccess): boolean {
+  if (cov === null || access.scope === undefined) return false;
+  const filter = access.branchFilter?.map((id) => id.toLowerCase());
+  if (access.scope.all) {
+    if (filter === undefined) return cov.all;
+    return filter.length > 0 && (cov.all || filter.every((id) => cov.branchIds.includes(id)));
+  }
+  const own = access.scope.branchIds.map((id) => id.toLowerCase());
+  const set = filter === undefined ? own : own.filter((id) => filter.includes(id));
+  if (set.length === 0) return false;
+  return cov.all || set.every((id) => cov.branchIds.some((c) => c.toLowerCase() === id));
+}
+
 @Injectable()
 export class BillingReportService {
   async revenue(
-    actor: { tenantId: string },
+    actor: { tenantId: string; userId: string },
     access: ScopeAccess,
     query: RevenueReportQuery,
   ): Promise<RevenueReport> {
@@ -51,13 +71,25 @@ export class BillingReportService {
       if (span < 0 || span + 1 > REVENUE_REPORT_MAX_DAYS) {
         throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
       }
+      const cov = costCoverage(await permissionsOf(tx, actor.userId));
+      const coverage = costCoversReport(cov, access) ? cov : null;
       const result = await revenueByBranchAndStaff(tx, access, { from, to });
+      const kinds = await revenueByLineKind(tx, access, { from, to }, { coverage });
+      const bestSellers = await bestSellingProducts(tx, access, { from, to });
       return revenueReportSchema.parse({
         from,
         to,
         timeZone: TZ,
         totalVnd: result.totalVnd,
         ...summarizeRevenue(result.rows),
+        byKind: [
+          { kind: 'service', netVnd: kinds.kinds.service },
+          { kind: 'package', netVnd: kinds.kinds.package },
+          { kind: 'product', netVnd: kinds.kinds.product },
+        ],
+        unallocatedVnd: kinds.unallocatedVnd,
+        bestSellers,
+        ...(kinds.profit ? { productProfit: kinds.profit } : {}),
       });
     });
   }

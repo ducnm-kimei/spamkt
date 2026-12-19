@@ -97,6 +97,7 @@ import { s12E2eFixture } from './s12-e2e.fixture.js';
 import { parseS24Handoff, s24E2eFixture } from './s24-e2e.fixture.js';
 import { leakPattern, runS24Verify } from './s24-e2e.isolation.js';
 import { runS24Scenarios } from './s24-e2e.scenarios.js';
+import { parseS25Handoff, runS25Scenarios } from './s25-e2e.scenarios.js';
 import {
   isSmokeMode,
   S3_SETUP_EXIT,
@@ -112,6 +113,8 @@ import {
   S24_SETUP_EXIT,
   S24_VERIFY_EXIT,
   S24_RUN_EXIT,
+  S25_RUN_EXIT,
+  S25_SETUP_EXIT,
   setupFailureExitCode,
   type SmokeMode,
 } from './smoke-mode.js';
@@ -145,7 +148,9 @@ type Step =
   | 's12-setup'
   | 's24-setup'
   | 's24-run'
-  | 's24-verify';
+  | 's24-verify'
+  | 's25-setup'
+  | 's25-run';
 
 class StepError extends Error {
   constructor(
@@ -1602,6 +1607,58 @@ async function runS24() {
   }
 }
 
+/** e2e-setup-s25: two fresh tenants (inventory plan), each with its owner, a branch, a warehouse and a customer. */
+async function setupS25() {
+  const S = 's25-setup';
+  const make = async () => {
+    const t = await setupTenant({ inventory: true });
+    const { token, password } = await loginOwner(t.host, t.tenant.activation.token, t.email);
+    const branches = await expectStatus(S, call(t.host, 'GET', '/branches', undefined, token), 200);
+    const branchId = items(branches)[0]?.id;
+    if (typeof branchId !== 'string') throw new StepError(S, 'no branch');
+    const warehouse = await expectStatus(
+      S,
+      call(
+        t.host,
+        'POST',
+        '/inventory/warehouses',
+        { name: `Kho ${uuidv7().slice(-8)}`, branchId },
+        token,
+      ),
+      201,
+    );
+    const customer = await expectStatus(
+      S,
+      call(t.host, 'POST', '/customers', { fullName: 'Khach S25' }, token),
+      201,
+    );
+    return {
+      host: t.host,
+      tenantId: t.tenant.tenantId,
+      owner: { login: t.email, password },
+      branchId,
+      warehouseId: String(warehouse.id),
+      customerId: String(customer.id),
+    };
+  };
+  const a = await make();
+  const b = await make();
+  say('e2e setup S25');
+  writeHandoff(S, { a, b });
+}
+
+/** e2e-run-s25: the S25 retail scenarios against the stack the setup built; removes the handoff. */
+async function runS25() {
+  try {
+    const h = parseS25Handoff(JSON.parse(readFileSync(HANDOFF, 'utf8')));
+    await runS25Scenarios(h, { call, say });
+  } catch (e) {
+    throw new StepError('s25-run', e instanceof Error ? e.message : 'error');
+  } finally {
+    rmSync(HANDOFF, { force: true });
+  }
+}
+
 async function run(): Promise<boolean> {
   readSettings();
   if (MODE === 'e2e-advance-s7') {
@@ -1618,6 +1675,14 @@ async function run(): Promise<boolean> {
   }
   if (MODE === 'e2e-verify-s24') {
     await verifyS24();
+    return false;
+  }
+  if (MODE === 'e2e-setup-s25') {
+    await setupS25();
+    return false;
+  }
+  if (MODE === 'e2e-run-s25') {
+    await runS25();
     return false;
   }
   const { tenant, email, host } = await setupTenant({
@@ -1857,6 +1922,11 @@ try {
   ) {
     process.stderr.write(
       `smoke-zalo: FAILED at ${setupExitCode === S24_VERIFY_EXIT ? 's24-verify' : setupExitCode === S24_RUN_EXIT ? 's24-run' : 's24-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
+    );
+    process.exitCode = setupExitCode;
+  } else if (setupExitCode === S25_SETUP_EXIT || setupExitCode === S25_RUN_EXIT) {
+    process.stderr.write(
+      `smoke-zalo: FAILED at ${setupExitCode === S25_RUN_EXIT ? 's25-run' : 's25-setup'}: ${err instanceof StepError ? err.reason : 'driver error'}\n`,
     );
     process.exitCode = setupExitCode;
   } else if (setupExitCode === S12_SETUP_EXIT) {

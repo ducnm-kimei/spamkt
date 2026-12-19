@@ -183,7 +183,7 @@ describe('revenue report HTTP', () => {
     expect(reply.headers['cache-control']).toBe('no-store');
     expect(reply.text).not.toContain('PRIVATE-CUSTOMER-MARKER');
     const report = revenueReportSchema.parse(JSON.parse(reply.text));
-    expect(report).toEqual({
+    expect(report).toMatchObject({
       from: '2026-12-10',
       to: '2026-12-12',
       timeZone: REVENUE_REPORT_TIME_ZONE,
@@ -231,7 +231,7 @@ describe('revenue report HTTP', () => {
       actorUserId: f.manager.userId,
     });
     const day = 'from=2026-12-11&to=2026-12-11';
-    expect(await f.parsed(f.manager.token, day)).toEqual({
+    expect(await f.parsed(f.manager.token, day)).toMatchObject({
       from: '2026-12-11',
       to: '2026-12-11',
       timeZone: REVENUE_REPORT_TIME_ZONE,
@@ -239,7 +239,7 @@ describe('revenue report HTTP', () => {
       byBranch: [{ branchId: f.a, branchName: 'Branch A', netVnd: 100_000 }],
       byStaff: [{ userId: f.owner.userId, name: 'Owner', netVnd: 100_000 }],
     });
-    expect(await f.parsed(f.manager.token, `${day}&branchIds=${f.b}`)).toEqual({
+    expect(await f.parsed(f.manager.token, `${day}&branchIds=${f.b}`)).toMatchObject({
       from: '2026-12-11',
       to: '2026-12-11',
       timeZone: REVENUE_REPORT_TIME_ZONE,
@@ -257,7 +257,7 @@ describe('revenue report HTTP', () => {
       createdAt: '2026-12-11T10:00:00.000000Z',
       actorUserId: f.sale.userId,
     });
-    expect(await f.parsed(f.sale.token, 'from=2026-12-11&to=2026-12-11')).toEqual({
+    expect(await f.parsed(f.sale.token, 'from=2026-12-11&to=2026-12-11')).toMatchObject({
       from: '2026-12-11',
       to: '2026-12-11',
       timeZone: REVENUE_REPORT_TIME_ZONE,
@@ -296,16 +296,16 @@ describe('revenue report HTTP', () => {
       actorUserId: g.owner.userId,
     });
     expect(await f.parsed(f.owner.token, 'from=2026-12-11&to=2026-12-11')).toEqual(before);
-    expect(await g.parsed(g.owner.token, `from=2026-12-11&to=2026-12-11&branchIds=${f.a}`)).toEqual(
-      {
-        from: '2026-12-11',
-        to: '2026-12-11',
-        timeZone: REVENUE_REPORT_TIME_ZONE,
-        totalVnd: 0,
-        byBranch: [],
-        byStaff: [],
-      },
-    );
+    expect(
+      await g.parsed(g.owner.token, `from=2026-12-11&to=2026-12-11&branchIds=${f.a}`),
+    ).toMatchObject({
+      from: '2026-12-11',
+      to: '2026-12-11',
+      timeZone: REVENUE_REPORT_TIME_ZONE,
+      totalVnd: 0,
+      byBranch: [],
+      byStaff: [],
+    });
   });
 
   it('returns zeros for an empty range', async () => {
@@ -316,7 +316,7 @@ describe('revenue report HTTP', () => {
       createdAt: '2026-12-11T10:00:00.000000Z',
       actorUserId: f.owner.userId,
     });
-    expect(await f.parsed(f.owner.token, 'from=2025-03-01&to=2025-03-02')).toEqual({
+    expect(await f.parsed(f.owner.token, 'from=2025-03-01&to=2025-03-02')).toMatchObject({
       from: '2025-03-01',
       to: '2025-03-02',
       timeZone: REVENUE_REPORT_TIME_ZONE,
@@ -362,7 +362,7 @@ describe('revenue report HTTP', () => {
       reversesPaymentId: original,
       reason: 'Wrong amount',
     });
-    expect(await f.parsed(f.owner.token, 'from=2026-12-12&to=2026-12-12')).toEqual({
+    expect(await f.parsed(f.owner.token, 'from=2026-12-12&to=2026-12-12')).toMatchObject({
       from: '2026-12-12',
       to: '2026-12-12',
       timeZone: REVENUE_REPORT_TIME_ZONE,

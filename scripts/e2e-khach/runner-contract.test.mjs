@@ -18,6 +18,8 @@ function run({
   setupCode = 0,
   runCode = 0,
   verifyCode = 0,
+  s25SetupCode = 0,
+  s25RunCode = 0,
   logsOut = '',
   psOut = '',
   fakeSdk = '/data/scripted-zca',
@@ -44,6 +46,8 @@ case "$1" in
     *e2e-setup-s24*) exit ${setupCode} ;;
     *e2e-run-s24*) exit ${runCode} ;;
     *e2e-verify-s24*) exit ${verifyCode} ;;
+    *e2e-setup-s25*) exit ${s25SetupCode} ;;
+    *e2e-run-s25*) exit ${s25RunCode} ;;
   esac ;;
 esac
 exit 0
@@ -159,6 +163,38 @@ test('runs setup, scenarios and verify in that order; verify is skipped when the
   const bad = run({ configOut: 'name: spa-x\n', runCode: 1 });
   assert.equal(bad.status, 13);
   assert.doesNotMatch(bad.argv, /e2e-verify-s24/);
+});
+
+test('exits 16 when the S25 setup fails: gateway removed, no S25 scenarios', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', s25SetupCode: 1 });
+  assert.equal(status, 16);
+  assert.match(argv, /rm -sf zalo-gateway/);
+  assert.doesNotMatch(argv, /e2e-run-s25/);
+});
+
+test('exits 17 when the S25 scenarios fail and still removes the gateway', () => {
+  const { status, argv } = run({ configOut: 'name: spa-x\n', s25RunCode: 1 });
+  assert.equal(status, 17);
+  assert.match(argv, /rm -sf zalo-gateway/);
+});
+
+test('runs the S25 step after verify-s24 and removes the S25 handoff in the EXIT trap', () => {
+  const ok = run({ configOut: 'name: spa-x\n' });
+  const lines = ok.argv.split('\n');
+  const at = (re) => lines.findIndex((l) => re.test(l));
+  assert.equal(ok.status, 0);
+  assert.ok(
+    at(/e2e-setup-s24/) < at(/e2e-run-s24/) &&
+      at(/e2e-run-s24/) < at(/e2e-verify-s24/) &&
+      at(/e2e-verify-s24/) < at(/e2e-setup-s25/) &&
+      at(/e2e-setup-s25/) < at(/e2e-run-s25/),
+    'order',
+  );
+  assert.match(
+    lines[at(/e2e-setup-s25/)],
+    /SMOKE_HANDOFF=\/zalodata\/scripted-zca\/e2e\/khach-\d+-\d+-s25\.json/,
+  );
+  assert.match(ok.argv, /--entrypoint rm[^\n]*-s25\.json/);
 });
 
 test('exits 101 when a log holds a portal code sentence with six digits, 0 without', () => {
