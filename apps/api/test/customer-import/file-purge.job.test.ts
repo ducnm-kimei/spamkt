@@ -3,6 +3,7 @@
 // after it the object is deleted and the row marked: previewed → expired, running → failed
 // (file_expired) with one customer.imported audit, completed keeps its status. A re-run is a
 // no-op; another tenant's envelope finds nothing (the object stays); exports use the same dispatcher.
+import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { Redis } from 'ioredis';
 import { v7 as uuidv7 } from 'uuid';
@@ -271,5 +272,98 @@ describe('customer.file_purge (package_import)', () => {
     expect(await packageRowOf(id)).toMatchObject({ status: 'previewed', deleted: false });
     expect(await runPackage(id)).toBeNull();
     expect(await packageRowOf(id)).toMatchObject({ status: 'expired', deleted: true });
+  });
+});
+
+// S25-04b: kind `product_import` (product_imports; the file purge of the product catalog import).
+describe('customer.file_purge (product_import)', () => {
+  const fake = {
+    deleteObject: vi.fn<(tenantId: string, key: string) => Promise<void>>(async () => undefined),
+  };
+  const productRunner = createFilePurgeHandlers(fake, exportPurge)[
+    'customer.file_purge'
+  ]![1] as JobRunner;
+  const runProduct = (id: string, tenantId = ta) =>
+    run({ kind: 'product_import', id }, tenantId, productRunner);
+
+  /** A product import row of tenant A; `expired`: created 8 days ago, file past its expiry. */
+  async function productRow(status: 'previewed' | 'completed', expired: boolean) {
+    const id = uuidv7();
+    const key = `tenants/${ta}/product-imports/${id}.xlsx`;
+    const hash = createHash('sha256').update(id).digest('hex');
+    const createdAt = expired ? "now() - interval '8 days'" : 'now()';
+    const expiresAt = expired ? "now() - interval '1 day'" : "now() + interval '2 hours'";
+    const done = status === 'previewed';
+    // spa_app may INSERT only the preview columns; the confirmed shape is seeded as the owner.
+    await asOwnerTenant(ta, (client) =>
+      client.query(
+        `INSERT INTO product_imports (id, tenant_id, created_by, confirmed_by, confirmed_at,
+          status, file_key, file_bytes, content_sha256, row_count, preview, created_count,
+          updated_count, document_count, stock_line_count, invalid_count, completed_at,
+          file_expires_at, created_at, updated_at)
+        VALUES ($1, $2, $3, ${done ? 'NULL' : '$3::uuid'}, ${done ? 'NULL' : createdAt}, $4, $5, 3,
+          $6, 4, '{}'::jsonb, 2, 1, 1, 5, 1, ${status === 'completed' ? createdAt : 'NULL'},
+          ${expiresAt}, ${createdAt}, ${createdAt})`,
+        [id, ta, userA, status, key, hash],
+      ),
+    );
+    return { id, key };
+  }
+  const productRowOf = async (id: string) =>
+    (
+      await withTenant(ta, (tx) =>
+        tx.execute<{ status: string; deleted: boolean; version: number }>(
+          sql`SELECT status, file_deleted_at IS NOT NULL AS "deleted", version
+          FROM product_imports WHERE id = ${id}`,
+        ),
+      )
+    ).rows[0];
+
+  it('before file_expires_at: delayed past the expiry, nothing deleted or marked', async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await productRow('previewed', false);
+    const delay = await runProduct(id);
+    expect(delay).toBeGreaterThan(2 * 3_600_000 - 60_000);
+    expect(delay).toBeLessThanOrEqual(2 * 3_600_000 + 60_000);
+    expect(fake.deleteObject).not.toHaveBeenCalled();
+    expect(await productRowOf(id)).toMatchObject({ status: 'previewed', deleted: false });
+  });
+
+  it('previewed past 7 days: object deleted under its key, row expired; a re-run is a no-op', async () => {
+    fake.deleteObject.mockClear();
+    const { id, key } = await productRow('previewed', true);
+    expect(await runProduct(id)).toBeNull();
+    expect(fake.deleteObject).toHaveBeenCalledExactlyOnceWith(ta, key);
+    expect(await productRowOf(id)).toMatchObject({ status: 'expired', deleted: true, version: 2 });
+    expect(await runProduct(id)).toBeNull();
+    expect(fake.deleteObject).toHaveBeenCalledTimes(1);
+    expect(await productRowOf(id)).toMatchObject({ status: 'expired', version: 2 });
+  });
+
+  it('completed past 7 days: status kept, file_deleted_at set, no audit', async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await productRow('completed', true);
+    expect(await runProduct(id)).toBeNull();
+    expect(fake.deleteObject).toHaveBeenCalledTimes(1);
+    expect(await productRowOf(id)).toMatchObject({ status: 'completed', deleted: true });
+    expect(await audits(id)).toEqual([]);
+  });
+
+  it("tenant B's envelope with tenant A's id: nothing deleted or changed", async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await productRow('previewed', true);
+    expect(await runProduct(id, tb)).toBeNull();
+    expect(fake.deleteObject).not.toHaveBeenCalled();
+    expect(await productRowOf(id)).toMatchObject({ status: 'previewed', deleted: false });
+  });
+
+  it('a failed delete leaves the row unmarked, so the retry deletes again', async () => {
+    fake.deleteObject.mockClear();
+    const { id } = await productRow('previewed', true);
+    fake.deleteObject.mockRejectedValueOnce(new Error('STORAGE_DOWN'));
+    await expect(runProduct(id)).rejects.toThrow('STORAGE_DOWN');
+    expect(await productRowOf(id)).toMatchObject({ status: 'previewed', deleted: false });
+    expect(await runProduct(id)).toBeNull();
+    expect(await productRowOf(id)).toMatchObject({ status: 'expired', deleted: true });
   });
 });

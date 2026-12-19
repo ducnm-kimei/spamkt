@@ -130,6 +130,7 @@ describe('audit action catalogue', () => {
       'inventory.min_levels_changed',
       'inventory.norms_replaced',
       'inventory.pending_issue_resolved',
+      'inventory.product_catalog_imported', // S25-04b
       'inventory.product_changed',
       'inventory.product_price_changed',
       'inventory.purchase_order_changed',
@@ -1687,6 +1688,29 @@ describe('service package catalogue audit actions (S13-08a)', () => {
       objectId: uuidv7(),
       after: { status: 'running', created: 0, updated: 0, invalid: 0 },
     });
+  });
+});
+
+describe('product catalog import audit action (S25-04b)', () => {
+  it('records counts of a completed import only, rejecting names, running status and system actors', () => {
+    const after = {
+      status: 'completed',
+      created: 2,
+      updated: 1,
+      invalid: 0,
+      documents: 1,
+      stockLines: 5,
+    };
+    const entry = {
+      action: 'inventory.product_catalog_imported' as const,
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'product_import', after });
+    rejection({ ...entry, after: { ...after, name: 'Kem duong da' } });
+    rejection({ ...entry, after: { ...after, status: 'running' } });
+    rejection({ ...entry, actor: { kind: 'system' } });
   });
 });
 

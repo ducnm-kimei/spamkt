@@ -513,6 +513,7 @@ Nguồn: brief §11, §4, §5; `INV-inventory.md` (US-INV-01…14); `erd.md` m�
 | --- | --- | --- |
 | `GET /products`, `/products/:id`, `/suppliers`, `/suppliers/:id`, `/services/:serviceId/norms`, `/settings` | view/manage | Mọi phạm vi (danh mục toàn spa); `salePriceVnd` chỉ trả khi gọi bằng `inventory.manage` |
 | `POST /products`, `PATCH /products/:id`, `POST /products/:id/archive`, `/restore` | `inventory.manage` | `all`; Quản lý `branch` → 403. Không archive nếu đơn `draft`, `approved`, `partially_received` còn tham chiếu sản phẩm; xử lý bằng hủy đơn nháp/đã duyệt hoặc đóng thiếu đơn đã duyệt/nhận một phần; lỗi `PURCHASE_ORDER_OPEN`. `salePriceVnd` đọc/ghi theo `inventory.manage` (`all` khi ghi); sản phẩm `consumable` có giá bán → 422 `SALE_PRICE_CONSUMABLE`. Lỗi khác: `PRODUCT_CODE_TAKEN`, `UNIT_NAME_DUPLICATE`, `BASE_UNIT_LOCKED` |
+| `POST/GET …/inventory/product-imports…` (template, preview, status, confirm) | `inventory.manage` | `all`; Quản lý `branch` → 403. Xem trạng thái và xác nhận chỉ người tải lên (người khác → 404). Giá vốn cần `inventory.cost_view` phủ cơ sở của kho, thiếu thì dòng lỗi `cost_forbidden`. Gói không có kho → 403 `INVENTORY_DISABLED`. Tồn đầu kỳ chỉ đi qua phiếu nhập (bất biến 9), không ghi trực tiếp số tồn |
 | `POST /suppliers`, `PATCH /suppliers/:id`, `POST /suppliers/:id/archive`, `/restore` | `inventory.manage` | `all` |
 | `PUT /services/:serviceId/norms` | `inventory.manage` | `all`; lỗi `NORM_INVALID`, `PRODUCT_ARCHIVED`, `VERSION_CONFLICT` |
 | `PUT /settings` | `inventory.manage` | `all` (quyết định 65); lỗi `EXPIRY_DAYS_INVALID`, `VERSION_CONFLICT` |
@@ -552,6 +553,7 @@ Trạng thái deduction được chiếu chỉ đọc theo thứ tự: cài đ�
 | --- | --- | --- |
 | `inventory.product_changed` | Tạo, sửa, lưu trữ, khôi phục sản phẩm | `action` (`create`, `update`, `archive`, `restore`), `fields` (mã cột; gồm `sale_price_vnd` khi đổi giá) |
 | `inventory.product_price_changed` | Đổi giá bán sản phẩm | `fromVnd`, `toVnd` (nullable) |
+| `inventory.product_catalog_imported` | Xác nhận import sản phẩm + tồn đầu kỳ | `status`, `created`, `updated`, `invalid`, `documents`, `stockLines` (chỉ đếm) |
 | `inventory.supplier_changed` | Như trên với nhà cung cấp | `action`, `fields` (không giá trị) |
 | `inventory.warehouse_changed` | Như trên với kho, hoặc đổi kho mặc định | `action` (`create`, `update`, `archive`, `restore`, `set_default`), `branchId` |
 | `inventory.norms_replaced` | Thay bộ định mức dịch vụ | `serviceId`, `lineCount` |

@@ -78,6 +78,7 @@ export * from './customer-package-sale.ts';
 export * from './service-package.ts';
 export * from './booking-setup.ts';
 export * from './inventory.ts';
+export * from './inventory-import.ts';
 export * from './inventory-alerts.ts';
 export * from './shift-config.ts';
 export * from './shift-requests.ts';

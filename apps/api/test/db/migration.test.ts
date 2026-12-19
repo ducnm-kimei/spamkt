@@ -1315,6 +1315,34 @@ describe('migrations 0000-0003: tenant tables', () => {
           'version',
           'updated_at',
         ].map((c) => ({ col: `service_package_imports.${c}`, privileges: 'UPDATE' })),
+        // S25-04b, migration 0117: product catalog import (like service_package_imports, no DELETE).
+        ...insert('product_imports', [
+          'id',
+          'tenant_id',
+          'created_by',
+          'file_key',
+          'file_bytes',
+          'content_sha256',
+          'row_count',
+          'preview',
+          'file_expires_at',
+        ]),
+        { col: 'product_imports.errors', privileges: 'INSERT,UPDATE' },
+        ...[
+          'confirmed_by',
+          'confirmed_at',
+          'status',
+          'processed_rows',
+          'created_count',
+          'updated_count',
+          'document_count',
+          'stock_line_count',
+          'invalid_count',
+          'file_deleted_at',
+          'completed_at',
+          'version',
+          'updated_at',
+        ].map((c) => ({ col: `product_imports.${c}`, privileges: 'UPDATE' })),
         // S13-03a, migration 0109: encrypted session metrics (no DELETE, no UPDATE of the customer or
         // appointment) and the per-item visibility (no DELETE, no UPDATE of the item key).
         ...insert('customer_clinical_session_metrics', [

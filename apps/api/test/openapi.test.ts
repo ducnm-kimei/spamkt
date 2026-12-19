@@ -397,6 +397,11 @@ describe('OpenAPI generation', () => {
       '/inventory/pending-issues',
       '/inventory/pending-issues/{id}/dismiss',
       '/inventory/pending-issues/{id}/retry',
+      // S25-04
+      '/inventory/product-imports',
+      '/inventory/product-imports/template',
+      '/inventory/product-imports/{id}',
+      '/inventory/product-imports/{id}/confirm',
       '/inventory/products',
       '/inventory/products/{id}',
       '/inventory/products/{id}/archive',

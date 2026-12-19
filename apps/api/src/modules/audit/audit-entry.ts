@@ -531,6 +531,15 @@ export const AUDIT_ACTIONS = Object.freeze({
     updated: count,
     invalid: count,
   }),
+  // objectId the import; counts by outcome only, no row, name, SKU, quantity detail or file key.
+  'inventory.product_catalog_imported': define('product_import', BY_USER, REQUIRED, {
+    status: z.literal('completed'),
+    created: count,
+    updated: count,
+    invalid: count,
+    documents: count,
+    stockLines: count,
+  }),
   'inventory.product_changed': define('product', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
     fields: z.array(z.enum(PRODUCT_CHANGED_FIELDS)).min(1).max(8).refine(distinct),
