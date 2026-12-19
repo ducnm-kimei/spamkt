@@ -137,7 +137,7 @@ class FakeChannel implements MessagingChannel {
   lookupBehaviour: (phone: string) => Promise<string> = (phone) => Promise.resolve(`uid-${phone}`);
   profileArgs: string[] = [];
   profileBehaviour: (uid: string) => Promise<ZaloProfile | null> = (uid) =>
-    Promise.resolve({ phone: '+84912345678', globalId: `G-${uid}` });
+    Promise.resolve({ phone: '+84912345678', globalId: `G-${uid}`, avatarUrl: null });
   startBehaviour = () => Promise.resolve();
   /** What the provider was asked, in call order: send, verify, lookup, profile. */
   trace: string[] = [];
@@ -1761,7 +1761,11 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     const { channel, fake, advance } = await setup();
     const found = channel.profile('u1');
     await advance(1);
-    await expect(found).resolves.toEqual({ phone: '+84912345678', globalId: 'G-u1' });
+    await expect(found).resolves.toEqual({
+      phone: '+84912345678',
+      globalId: 'G-u1',
+      avatarUrl: null,
+    });
     expect(fake.profileArgs).toEqual(['u1']);
     expect(fake.sendStarts).toHaveLength(0);
     expect(fake.lookups).toBe(0);

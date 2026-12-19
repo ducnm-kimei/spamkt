@@ -12,7 +12,12 @@ const MAX_RETRY_BYPASSES = 3;
 
 export type ContactQueries = Pick<
   TenantQueries,
-  'lastContactSync' | 'upsertContacts' | 'markContactsGone' | 'groupsToPull' | 'markHistoryPulled'
+  | 'lastContactSync'
+  | 'upsertContacts'
+  | 'syncAvatars'
+  | 'markContactsGone'
+  | 'groupsToPull'
+  | 'markHistoryPulled'
 >;
 export interface ContactSyncDeps {
   db: { withTenant<T>(tenantId: string, fn: (q: ContactQueries) => Promise<T>): Promise<T> };
@@ -123,10 +128,22 @@ export class ContactSync {
       const { users, groups, usersComplete, groupsComplete, dropped } = result.snapshot;
       const rows = [...users, ...groups];
       let gone = 0;
+      let avatars = 0;
+      let avatarsFailed = 0;
       code = 'WRITE_FAILED';
       for (let i = 0; i < rows.length; i += MAX_CONTACT_UPSERT) {
         const chunk = rows.slice(i, i + MAX_CONTACT_UPSERT);
-        await this.#d.db.withTenant(scope.tenantId, (q) => q.upsertContacts(id, syncAt, chunk));
+        // S26-01: avatars are best effort. A null result (savepoint rolled back) is only counted: it
+        // neither fails the sync nor changes its retry or lastRun behaviour.
+        const written = await this.#d.db.withTenant(scope.tenantId, async (q) => {
+          await q.upsertContacts(id, syncAt, chunk);
+          return q.syncAvatars(
+            id,
+            chunk.map((r) => ({ kind: r.kind, externalId: r.externalId, avatarUrl: r.avatarUrl })),
+          );
+        });
+        avatars += written ?? 0;
+        avatarsFailed += written === null ? 1 : 0;
       }
       if (usersComplete || groupsComplete) {
         gone = await this.#d.db.withTenant(scope.tenantId, async (q) => {
@@ -147,6 +164,8 @@ export class ContactSync {
         usersComplete,
         groupsComplete,
         gone,
+        avatars,
+        avatarsFailed,
       });
       code = 'HISTORY_FAILED';
       await this.#pullHistories(scope, key);

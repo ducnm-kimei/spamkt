@@ -2,12 +2,14 @@
 // or a contact has one; a stranger has none) and Zalo's globalId (not the per-account uid). Pure: no
 // I/O, never throws, never logs. The phone is a full number (invariant 7): it only leaves through
 // the caller's own result, never through an error, a log or a report.
-import { normalizePhone } from '@spamkt/shared';
+import { normalizePhone, normalizeZaloAvatarUrl } from '@spamkt/shared';
 
 export interface ZaloProfile {
   /** E.164 (`+84…`), or null: none given (a stranger) or not a phone number. */
   phone: string | null;
   globalId: string | null;
+  /** S26-01: a clean Zalo CDN https URL or null; read on its own, never logged. */
+  avatarUrl: string | null;
 }
 
 const GLOBAL_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -40,9 +42,16 @@ export function parseZaloProfile(raw: unknown, uid: string): ZaloProfile | null 
     );
     if (!entry) return null;
     const globalId = entry['globalId'];
+    let avatarUrl: string | null = null;
+    try {
+      avatarUrl = normalizeZaloAvatarUrl(entry['avatar']);
+    } catch {
+      // A throwing avatar getter costs only the avatar; phone and globalId are kept.
+    }
     return {
       phone: zaloPhoneToE164(entry['phoneNumber']),
       globalId: typeof globalId === 'string' && GLOBAL_ID.test(globalId) ? globalId : null,
+      avatarUrl,
     };
   } catch {
     // A hostile answer (a throwing getter): no profile, and its error (maybe the phone) is dropped.

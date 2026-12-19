@@ -21,7 +21,12 @@ import {
 } from './profile-server.js';
 
 const UID = 'PRIVATE-UID';
-const FOUND = { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' } as const;
+const FOUND = {
+  status: 'found',
+  phone: '+84912345678',
+  globalId: 'PRIVATE-GLOBAL',
+  avatarUrl: 'https://s120-ava-talk.zadn.vn/private-avatar.jpg',
+} as const;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 };
@@ -88,7 +93,8 @@ async function setup(accountCount = 1) {
   cleanups.push(async () => {
     await server.close();
     const text = lines.join('');
-    for (const secret of [UID, '+84', FOUND.globalId]) expect(text).not.toContain(secret);
+    for (const secret of [UID, '+84', FOUND.globalId, FOUND.avatarUrl, 'private-avatar'])
+      expect(text).not.toContain(secret);
     for (const line of lines) {
       const { code, channelAccountId: account, ...base } = JSON.parse(line);
       expect(code).toMatch(/^PROFILE_/);
@@ -140,6 +146,7 @@ describe('ProfileServer', () => {
       request = s.request();
     await s.push(zaloProfileRequestSchema.parse(request));
     expect(s.reply(request)).toEqual({ value: FOUND, ttl: ZALO_PROFILE_REPLY_TTL_S });
+    expect(s.reply(request)?.value).toMatchObject({ avatarUrl: FOUND.avatarUrl }); // S26-01
     expect(ZALO_PROFILE_REPLY_TTL_S).toBe(120);
     expect(s.supervisor.profile).toHaveBeenCalledExactlyOnceWith(request.channelAccountId, UID);
     expect(s.redis.duplicate).toHaveBeenCalledWith({ lazyConnect: true });

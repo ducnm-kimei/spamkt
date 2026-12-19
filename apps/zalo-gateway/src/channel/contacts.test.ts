@@ -64,7 +64,14 @@ describe('parseFriends', () => {
     ]);
     expect(parsed).toEqual({
       users: [
-        { kind: 'user', externalId: 'u-1', displayName: 'User', globalId: 'G_1', isFriend: true },
+        {
+          kind: 'user',
+          externalId: 'u-1',
+          displayName: 'User',
+          globalId: 'G_1',
+          isFriend: true,
+          avatarUrl: null,
+        },
       ],
       dropped: 0,
       invalidEntries: 0,
@@ -94,7 +101,14 @@ describe('parseFriends', () => {
     { label: 'string', entry: { userId: 'u-1', isFr: '1' }, expected: false },
   ])('derives friendship from isFr: $label', ({ entry, expected }) => {
     expect(parseFriends([entry]).users).toEqual([
-      { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: expected },
+      {
+        kind: 'user',
+        externalId: 'u-1',
+        displayName: null,
+        globalId: null,
+        isFriend: expected,
+        avatarUrl: null,
+      },
     ]);
   });
 
@@ -120,7 +134,14 @@ describe('parseFriends', () => {
       ]),
     ).toEqual({
       users: [
-        { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: false },
+        {
+          kind: 'user',
+          externalId: 'u-1',
+          displayName: null,
+          globalId: null,
+          isFriend: false,
+          avatarUrl: null,
+        },
       ],
       dropped: 2,
       invalidEntries: 2,
@@ -158,7 +179,14 @@ describe('parseFriends', () => {
     const parsed = parseFriends([{ userId: 'u-1', [field]: 'Bad\u0000name', isFr: 1 }]);
     expect(parsed).toEqual({
       users: [
-        { kind: 'user', externalId: 'u-1', displayName: null, globalId: null, isFriend: true },
+        {
+          kind: 'user',
+          externalId: 'u-1',
+          displayName: null,
+          globalId: null,
+          isFriend: true,
+          avatarUrl: null,
+        },
       ],
       dropped: 1,
       invalidEntries: 0,
@@ -187,6 +215,111 @@ describe('parseFriends', () => {
   });
 });
 
+const AVATAR = 'https://s120-ava-talk.zadn.vn/a/b/c.jpg?x=1';
+const BAD_AVATARS = [
+  'http://s120-ava-talk.zadn.vn/a.jpg',
+  'https://evilzdn.vn/a.jpg',
+  'https://s120-ava-talk.zadn.vn:8443/a.jpg',
+  42,
+  {},
+  null,
+  '',
+];
+
+describe('avatar URLs (S26-01)', () => {
+  it('keeps a valid friend avatar (fragment dropped) and nulls an absent or invalid one', () => {
+    const parsed = parseFriends([
+      { userId: 'u-1', avatar: `${AVATAR}#frag` },
+      { userId: 'u-2' },
+      ...BAD_AVATARS.map((avatar, i) => ({ userId: `b-${i}`, avatar })),
+    ]);
+    expect(parsed.users[0]?.avatarUrl).toBe(AVATAR);
+    expect(parsed.users.slice(1).map((u) => u.avatarUrl)).toEqual(
+      Array.from({ length: 1 + BAD_AVATARS.length }, () => null),
+    );
+    // Reading the avatar never changes the counters.
+    expect(parsed).toMatchObject({ dropped: 0, invalidEntries: 0, count: 2 + BAD_AVATARS.length });
+  });
+
+  it('keeps the friend, with a null avatar, when the avatar getter throws', () => {
+    const entry = {
+      userId: 'u-1',
+      displayName: 'Lan',
+      isFr: 1,
+      get avatar(): unknown {
+        throw new Error(AVATAR);
+      },
+    };
+    const parsed = parseFriends([entry]);
+    expect(parsed.users).toEqual([
+      {
+        kind: 'user',
+        externalId: 'u-1',
+        displayName: 'Lan',
+        globalId: null,
+        isFriend: true,
+        avatarUrl: null,
+      },
+    ]);
+    expect(parsed).toMatchObject({ dropped: 0, invalidEntries: 0 });
+    expect(JSON.stringify(parsed)).not.toContain('zadn.vn');
+  });
+
+  const groupOf = (fields: Record<string, unknown>) =>
+    parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: 'G', ...fields } } });
+
+  it('prefers a valid group avt, falls back to fullAvt, and gives null when neither is valid', () => {
+    expect(groupOf({ avt: AVATAR, fullAvt: 'https://other.zadn.vn/x.jpg' })?.[0]?.avatarUrl).toBe(
+      AVATAR,
+    );
+    expect(groupOf({ avt: 'http://x.zadn.vn/a.jpg', fullAvt: AVATAR })?.[0]?.avatarUrl).toBe(
+      AVATAR,
+    );
+    expect(groupOf({ fullAvt: AVATAR })?.[0]?.avatarUrl).toBe(AVATAR);
+    expect(groupOf({ avt: 'http://x.zadn.vn/a.jpg', fullAvt: 12 })?.[0]?.avatarUrl).toBeNull();
+    expect(groupOf({})?.[0]?.avatarUrl).toBeNull();
+  });
+
+  it('tries fullAvt when the avt getter throws and keeps the group', () => {
+    // No spread: it would evaluate the getter before parseGroupInfo sees the entry.
+    const entry = {
+      groupId: 'g1',
+      name: 'G',
+      get avt(): unknown {
+        throw new Error(AVATAR);
+      },
+      fullAvt: AVATAR,
+    };
+    const result = parseGroupInfo({ gridInfoMap: { g1: entry } });
+    expect(result).toHaveLength(1);
+    expect(result?.[0]?.avatarUrl).toBe(AVATAR);
+  });
+
+  it('carries the avatars through collectContacts', async () => {
+    const s = setup([
+      [
+        { userId: 'u-1', isFr: 1, avatar: AVATAR },
+        { userId: 'u-2', isFr: 1 },
+      ],
+    ]);
+    s.source.groupIds.mockResolvedValue(groupList(['g1']));
+    s.source.groupInfo.mockResolvedValue({
+      gridInfoMap: {
+        g1: {
+          groupId: 'g1',
+          name: 'G',
+          totalMember: 3,
+          avt: 'http://x.zadn.vn/a',
+          fullAvt: AVATAR,
+        },
+      },
+    });
+    const result = await s.collect();
+    expect(result.users.map((u) => u.avatarUrl)).toEqual([AVATAR, null]);
+    expect(result.groups.map((g) => g.avatarUrl)).toEqual([AVATAR]);
+  });
+});
+
 describe('group parsing', () => {
   it('filters invalid group ids and caps the valid list', () => {
     const ids = groupIds(GROUP_MAX + 1);
@@ -212,21 +345,37 @@ describe('group parsing', () => {
   ])('normalizes member count %j', (totalMember, expected) => {
     expect(
       parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: ' Group ', totalMember } } }),
-    ).toEqual([{ kind: 'group', externalId: 'g1', displayName: 'Group', memberCount: expected }]);
+    ).toEqual([
+      {
+        kind: 'group',
+        externalId: 'g1',
+        displayName: 'Group',
+        memberCount: expected,
+        avatarUrl: null,
+      },
+    ]);
   });
 
   it('uses the code point limit for group names', () => {
     expect(
       parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: '😀'.repeat(200) } } }),
     ).toEqual([
-      { kind: 'group', externalId: 'g1', displayName: '😀'.repeat(200), memberCount: null },
+      {
+        kind: 'group',
+        externalId: 'g1',
+        displayName: '😀'.repeat(200),
+        memberCount: null,
+        avatarUrl: null,
+      },
     ]);
   });
 
   it('keeps a group with an invalid NUL-bearing name as unnamed', () => {
     expect(
       parseGroupInfo({ gridInfoMap: { g1: { groupId: 'g1', name: 'Bad\u0000name' } } }),
-    ).toEqual([{ kind: 'group', externalId: 'g1', displayName: null, memberCount: null }]);
+    ).toEqual([
+      { kind: 'group', externalId: 'g1', displayName: null, memberCount: null, avatarUrl: null },
+    ]);
   });
 
   it.each([null, {}, { gridInfoMap: [] }, { gridInfoMap: { g1: null } }])(
@@ -493,6 +642,7 @@ describe('collectContacts', () => {
       externalId: 'g-0',
       displayName: 'Group g-0',
       memberCount: 2,
+      avatarUrl: null,
     });
     expect(s.calls).toEqual([
       'friends:1:200',

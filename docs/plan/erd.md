@@ -206,6 +206,7 @@ Role mới **`spa_gateway`** (Q-21 (a), chốt 02/11): không superuser, không 
 | `customer_identities` | tenant | SELECT, INSERT (S3 ghi cả `phone`); **migration 0044** UPDATE chỉ `customer_id`, `display_name`, `updated_at` (gộp, khách đổi tên Zalo); DELETE chỉ dòng `phone` (trigger `delete_guard`, migration 0044; đổi SĐT = xóa + thêm dòng mới, `zalo_uid` không xóa được) | — | — | `refuse_truncate()`; trigger `customer_follows_merge`: `customer_id` chỉ đổi sang `merged_into_id` của khách cũ; `kind`, `channel_account_id`, `value`, `value_bidx` không có quyền UPDATE |
 | `customer_global_ids` (S15-14a, migration 0098) | tenant (RLS) | SELECT, INSERT; UPDATE chỉ `customer_id`, `updated_at`; không DELETE/TRUNCATE | — | — | trigger `customer_follows_merge`: `customer_id` chỉ đổi sang `merged_into_id` của khách cũ; `global_id`, `source_channel_account_id` không có quyền UPDATE; ADR 0003 M13 |
 | `channel_contacts` (S15-15a, migration 0099) | tenant (RLS) | SELECT; UPDATE chỉ `customer_id`, `excluded_at`, `excluded_by_user_id`, `updated_at`; không INSERT/DELETE | SELECT chỉ `tenant_id`, `id`, `channel_account_id`, `kind`, `external_id`, `global_id`, `is_friend`, `last_synced_at`, `gone_at`, `history_pulled_at`, `excluded_at`; INSERT chỉ `tenant_id`, `id`, `channel_account_id`, `kind`, `external_id`, `display_name`, `global_id`, `is_friend`, `member_count`, `last_synced_at`; UPDATE chỉ `display_name`, `global_id`, `is_friend`, `member_count`, `last_synced_at`, `gone_at`, `history_pulled_at`, `updated_at`; không DELETE | — | danh sách bạn/nhóm theo tài khoản; trigger `channel_contacts_customer_link` (gắn một lần vào khách còn sống, khóa FOR SHARE khách, sau đó chỉ theo gộp) + `no_truncate`; `spa_relay` không quyền |
+| `channel_avatars` (S26-01a, migration 0118) | tenant (RLS) | SELECT; INSERT chỉ `tenant_id`, `id`, `channel_account_id`, `kind`, `external_id`, `source_url`; UPDATE chỉ `source_url`, `storage_key`, `mime_type`, `status`, `attempts`, `last_error`, `next_attempt_at`, `fetched_at`, `updated_at`; không DELETE | SELECT và INSERT chỉ `tenant_id`, `id`, `channel_account_id`, `kind`, `external_id`, `source_url`; UPDATE chỉ `source_url`, `updated_at`; không đọc `storage_key`, `mime_type`, trạng thái tải; không DELETE | — | — | `refuse_truncate()` (`no_truncate`); trigger `channel_avatars_source_change` (BEFORE UPDATE OF `source_url`, INVOKER, `search_path = pg_catalog`): URL đổi thì `status = 'pending'`, `attempts = 0`, `last_error`/`next_attempt_at` NULL; URL về NULL thì xóa luôn `storage_key`, `mime_type`, `fetched_at`; PUBLIC/`spa_platform`/`spa_relay` không có quyền |
 | `customer_assignees` | tenant | SELECT; **INSERT, DELETE từ S3-02a, migration 0042** (tự gán, chuyển/gỡ = DELETE + INSERT); không UPDATE (gộp: INSERT dòng cho khách giữ lại `ON CONFLICT DO NOTHING` + DELETE dòng cũ) | — | — | `refuse_truncate()`; quy tắc ghi ở mục 9, quyết định 21 |
 | `conversations` | tenant | SELECT, INSERT; UPDATE chỉ `status`, `status_at`, `last_message_at`, `last_message_id`, `last_message_preview`, `last_message_direction`, `last_inbound_at`, `title`, `awaiting_reply_since`, `sla_notified_since` (S3-02), `customer_id` (migration 0044, **chỉ cho gộp**), `updated_at`; không DELETE (`conversation.delete` là S3) | — | — | `refuse_truncate()`; cột SLA ở mục 10, quyết định 23; CHECK `thread_type`/`customer_id` giữ nguyên; trigger `customer_follows_merge` chỉ cho đổi `customer_id` khác null sang `merged_into_id` của khách cũ |
 | `conversation_reads` | tenant | SELECT, INSERT; UPDATE chỉ `last_read_at`, `updated_at`; không DELETE | — | — | `refuse_truncate()` |
@@ -2676,6 +2677,29 @@ RLS ENABLE + FORCE + `tenant_isolation`; GRANT `spa_app` SELECT, INSERT, UPDATE 
 | `created_at`, `updated_at` | timestamptz not null default now() | |
 
 CHECK `channel_contacts_kind_shape`: `user` bắt buộc `is_friend` khác NULL, `member_count` và `history_pulled_at` NULL; `group` bắt buộc `global_id`, `is_friend`, `customer_id` NULL. CHECK `channel_contacts_exclusion_pair`: `(excluded_at IS NULL) = (excluded_by_user_id IS NULL)`. Index `channel_contacts_pending_idx (tenant_id, channel_account_id, kind) WHERE customer_id IS NULL AND excluded_at IS NULL AND gone_at IS NULL`. RLS ENABLE + FORCE + `tenant_isolation`, quyền cột tại §2.1, trigger `no_truncate` gọi `refuse_truncate()`. Khi gộp, dòng bạn theo hồ sơ giữ lại; lựa chọn loại trừ giữ nguyên. `customers.source` nhận thêm `zalo_sync` (khách tạo từ danh sách bạn), không phải nguồn campaign khách mới; danh mục shared/API đổi ở S15-15e.
+
+### `channel_avatars` (S26-01a, migration 0118)
+
+Nguồn ảnh đại diện Zalo của bạn bè/nhóm theo từng tài khoản kênh, kèm trạng thái tải. Gateway chỉ ghi URL nguồn; S26-02 (API, `spa_app`) tải byte qua guard `media-fetch` và ghi các cột trạng thái/lưu trữ.
+
+| Cột | Kiểu | Ghi chú |
+| --- | --- | --- |
+| `id`, `tenant_id` | uuid not null | PK `id` (UUID v7 do bên ghi cấp, không default); UNIQUE `(tenant_id, id)` |
+| `channel_account_id` | uuid not null | FK `channel_avatars_account_fk (tenant_id, channel_account_id)` → `channel_accounts (tenant_id, id)` |
+| `kind`, `external_id` | text not null | `kind IN ('user','group')`; `external_id ~ '^[0-9A-Za-z_-]{1,64}$'`; UNIQUE `channel_avatars_account_key (tenant_id, channel_account_id, kind, external_id)` |
+| `source_url` | text null | CHECK `char_length <= 2000 AND ~ '^https://'`; đã chuẩn hóa bằng `normalizeZaloAvatarUrl` (`packages/shared`: https, host thuộc `ZALO_CDN_HOST_SUFFIXES`, không userinfo/cổng/fragment); có thể chứa token ký nên không log |
+| `storage_key` | text null | CHECK `char_length <= 512` và bắt đầu bằng `tenants/<tenant_id>/avatars/`; quy ước `tenants/<t>/avatars/<acct>/<kind>/<ext>/<phiên bản>` |
+| `mime_type` | text null | CHECK `~ '^image/(jpeg\|png\|webp\|gif)$'` |
+| `status` | text not null default `'pending'` | CHECK `IN ('pending','stored','failed')` |
+| `attempts` | integer not null default 0 | CHECK `>= 0` |
+| `last_error` | text null | CHECK `~ '^[a-z_]{1,64}$'` (mã lỗi, không bao giờ là URL hay thông điệp) |
+| `next_attempt_at`, `fetched_at` | timestamptz null | S26-02 ghi |
+| `created_at`, `updated_at` | timestamptz not null default now() | |
+
+CHECK `channel_avatars_stored_shape`: `status = 'stored'` thì `source_url`, `storage_key`, `mime_type`, `fetched_at` đều khác NULL. CHECK `channel_avatars_no_source_shape`: `source_url` NULL thì `storage_key`, `mime_type`, `fetched_at`, `last_error`, `next_attempt_at` NULL, `status = 'pending'`, `attempts = 0`. Index `channel_avatars_due_idx (tenant_id, next_attempt_at) WHERE source_url IS NOT NULL AND status <> 'stored'`.
+
+Trigger `channel_avatars_source_change` (BEFORE UPDATE OF `source_url`): URL không đổi thì giữ nguyên; URL đổi thì `status = 'pending'`, `attempts = 0`, `last_error` và `next_attempt_at` NULL, **giữ** `storage_key`/`mime_type`/`fetched_at` để ảnh cũ còn hiển thị đến khi tải xong ảnh mới; URL về NULL thì xóa luôn `storage_key`, `mime_type`, `fetched_at`. S26-02 phải ghi kết quả tải bằng `UPDATE ... WHERE source_url = <url đã tải>` để một lần tải cũ không ghi đè URL mới hơn.
+
 
 ### `zalo_profile_lookups` (S15-09a, migration 0096; dùng chung S15-09, S15-14)
 

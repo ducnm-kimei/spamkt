@@ -378,10 +378,26 @@ describe('contacts IPC (S15-15c)', () => {
   const request = { type: 'contacts_sync', ...SCOPE, requestId: REQ };
   const snapshot = {
     users: [
-      { kind: 'user', externalId: 'u1', displayName: 'Lan', globalId: 'G1', isFriend: true },
-      { kind: 'user', externalId: 'u2', displayName: null, globalId: null, isFriend: false },
+      {
+        kind: 'user',
+        externalId: 'u1',
+        displayName: 'Lan',
+        globalId: 'G1',
+        isFriend: true,
+        avatarUrl: 'https://s120-ava-talk.zadn.vn/a.jpg',
+      },
+      {
+        kind: 'user',
+        externalId: 'u2',
+        displayName: null,
+        globalId: null,
+        isFriend: false,
+        avatarUrl: null,
+      },
     ],
-    groups: [{ kind: 'group', externalId: 'g1', displayName: null, memberCount: 3 }],
+    groups: [
+      { kind: 'group', externalId: 'g1', displayName: null, memberCount: 3, avatarUrl: null },
+    ],
     usersComplete: true,
     groupsComplete: false,
     dropped: 1,
@@ -432,6 +448,35 @@ describe('contacts IPC (S15-15c)', () => {
       },
     };
     expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
+  });
+  it('requires a string-or-null avatarUrl of at most 2000 characters on users and groups', () => {
+    const withUser = (user: unknown) => ({
+      ...result,
+      result: { ok: true, snapshot: { ...snapshot, users: [user] } },
+    });
+    const withGroup = (group: unknown) => ({
+      ...result,
+      result: { ok: true, snapshot: { ...snapshot, groups: [group] } },
+    });
+    const edge = `https://s120-ava-talk.zadn.vn/${'a'.repeat(1970)}`;
+    expect(edge).toHaveLength(2000);
+    const okUser = withUser({ ...snapshot.users[0], avatarUrl: edge });
+    expect(parseChildMessage(okUser, SCOPE)).toEqual(okUser);
+    const okGroup = withGroup({ ...snapshot.groups[0], avatarUrl: edge });
+    expect(parseChildMessage(okGroup, SCOPE)).toEqual(okGroup);
+    const without = (o: object) =>
+      Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'avatarUrl'));
+    const userNoAvatar = without(snapshot.users[0]!);
+    const groupNoAvatar = without(snapshot.groups[0]!);
+    for (const message of [
+      withUser(userNoAvatar),
+      withGroup(groupNoAvatar),
+      withUser({ ...snapshot.users[0], avatarUrl: `${edge}a` }),
+      withGroup({ ...snapshot.groups[0], avatarUrl: `${edge}a` }),
+      withUser({ ...snapshot.users[0], avatarUrl: 12 }),
+      withGroup({ ...snapshot.groups[0], avatarUrl: {} }),
+    ])
+      expect(ipcError(() => parseChildMessage(message, SCOPE)).code).toBe('IPC_INVALID');
   });
   it('validates both directions: scope, strict snapshot, failure codes', () => {
     expect(parseSupervisorMessage(request, SCOPE)).toEqual(request);

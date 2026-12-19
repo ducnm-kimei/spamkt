@@ -1987,6 +1987,65 @@ export const channelContacts = pgTable(
   ],
 ).enableRLS();
 
+// S26-01a, migration 0118: Zalo avatar source URL + fetch state per channel contact (bytes land in S26-02).
+// Trigger channel_avatars_source_change resets the state whenever source_url changes.
+export const channelAvatars = pgTable(
+  'channel_avatars',
+  {
+    id: uuid('id').primaryKey().notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    kind: text('kind', { enum: ['user', 'group'] }).notNull(),
+    externalId: text('external_id').notNull(),
+    sourceUrl: text('source_url'),
+    storageKey: text('storage_key'),
+    mimeType: text('mime_type'),
+    status: text('status', { enum: ['pending', 'stored', 'failed'] })
+      .notNull()
+      .default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }),
+    ...timestamps(),
+  },
+  (t) => [
+    unique('channel_avatars_tenant_id_id_key').on(t.tenantId, t.id),
+    unique('channel_avatars_account_key').on(t.tenantId, t.channelAccountId, t.kind, t.externalId),
+    foreignKey({
+      name: 'channel_avatars_account_fk',
+      columns: [t.tenantId, t.channelAccountId],
+      foreignColumns: [channelAccounts.tenantId, channelAccounts.id],
+    }),
+    check('channel_avatars_kind', sql`${t.kind} IN ('user', 'group')`),
+    check('channel_avatars_external_id', sql`${t.externalId} ~ '^[0-9A-Za-z_-]{1,64}$'`),
+    check(
+      'channel_avatars_source_url',
+      sql`char_length(${t.sourceUrl}) <= 2000 AND ${t.sourceUrl} ~ '^https://'`,
+    ),
+    check(
+      'channel_avatars_storage_key',
+      sql`char_length(${t.storageKey}) <= 512 AND starts_with(${t.storageKey}, 'tenants/' || ${t.tenantId}::text || '/avatars/')`,
+    ),
+    check('channel_avatars_mime_type', sql`${t.mimeType} ~ '^image/(jpeg|png|webp|gif)$'`),
+    check('channel_avatars_status', sql`${t.status} IN ('pending', 'stored', 'failed')`),
+    check('channel_avatars_attempts', sql`${t.attempts} >= 0`),
+    check('channel_avatars_last_error', sql`${t.lastError} ~ '^[a-z_]{1,64}$'`),
+    check(
+      'channel_avatars_stored_shape',
+      sql`${t.status} <> 'stored' OR (${t.sourceUrl} IS NOT NULL AND ${t.storageKey} IS NOT NULL AND ${t.mimeType} IS NOT NULL AND ${t.fetchedAt} IS NOT NULL)`,
+    ),
+    check(
+      'channel_avatars_no_source_shape',
+      sql`${t.sourceUrl} IS NOT NULL OR (${t.storageKey} IS NULL AND ${t.mimeType} IS NULL AND ${t.fetchedAt} IS NULL AND ${t.lastError} IS NULL AND ${t.nextAttemptAt} IS NULL AND ${t.status} = 'pending' AND ${t.attempts} = 0)`,
+    ),
+    index('channel_avatars_due_idx')
+      .on(t.tenantId, t.nextAttemptAt)
+      .where(sql`${t.sourceUrl} IS NOT NULL AND ${t.status} <> 'stored'`),
+    tenantIsolation(),
+  ],
+).enableRLS();
+
 // S15-09a, migration 0096; ADR 0003 M14/M16. Only spa_app writes lookup/resolution state.
 export const zaloProfileLookups = pgTable(
   'zalo_profile_lookups',

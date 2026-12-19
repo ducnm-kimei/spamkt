@@ -66,12 +66,14 @@ const contactUser = z.strictObject({
   displayName: contactName,
   globalId: z.string().regex(CONTACT_GLOBAL_ID).nullable(),
   isFriend: z.boolean(),
+  avatarUrl: z.string().max(2000).nullable(),
 });
 const contactGroup = z.strictObject({
   kind: z.literal('group'),
   externalId: contactId,
   displayName: contactName,
   memberCount: z.int().nonnegative().max(CONTACT_MEMBER_COUNT_MAX).nullable(),
+  avatarUrl: z.string().max(2000).nullable(),
 });
 export const contactSnapshotSchema = z.strictObject({
   users: z.array(contactUser).max(FRIEND_MAX_PAGES * FRIEND_PAGE_SIZE),

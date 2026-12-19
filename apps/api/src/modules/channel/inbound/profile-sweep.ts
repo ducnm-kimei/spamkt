@@ -11,6 +11,7 @@ import {
   lockProfilePhone,
   markProfileLookup,
 } from '../../customer/zalo-profile-link.js';
+import { saveProfileAvatarSource } from '../channel-avatar.js';
 import { requestZaloProfile } from './profile-client.js';
 
 const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
@@ -23,9 +24,11 @@ export async function processDueProfileLookups(
     waitMs?: number;
     limit?: number;
     audit?: AuditWriter;
+    saveAvatar?: typeof saveProfileAvatarSource;
   },
 ) {
   const audit = deps.audit ?? new AuditWriter();
+  const saveAvatar = deps.saveAvatar ?? saveProfileAvatarSource;
   const limit = Math.min(
     PROFILE_SWEEP_BATCH,
     Math.max(0, Math.floor(deps.limit ?? PROFILE_SWEEP_BATCH)),
@@ -137,6 +140,18 @@ export async function processDueProfileLookups(
               usable = false;
               lastError = 'failed';
             }
+          }
+        }
+        // S26-01c: best-effort avatar source; never changes `usable`, quota, backoff or lastError.
+        if (reply.status === 'found' && reply.avatarUrl) {
+          try {
+            await saveAvatar(tx, {
+              accountId: row.accountId,
+              uid: row.uid,
+              avatarUrl: reply.avatarUrl,
+            });
+          } catch {
+            // Swallow only: SQL failures are recovered by the helper's own savepoint.
           }
         }
         if (usable) {

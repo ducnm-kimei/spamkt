@@ -1,5 +1,6 @@
 // S15-15: bounded discovery from untrusted SDK answers. Only allowlisted fields survive; no phones,
 // logs or SDK runtime imports. All I/O, including the gap between calls, comes from the caller.
+import { normalizeZaloAvatarUrl } from '@spamkt/shared';
 
 export const FRIEND_PAGE_SIZE = 200;
 export const FRIEND_MAX_PAGES = 50;
@@ -15,12 +16,15 @@ export type ContactUser = {
   displayName: string | null;
   globalId: string | null;
   isFriend: boolean;
+  /** S26-01: a clean Zalo CDN https URL (normalizeZaloAvatarUrl) or null; never logged. */
+  avatarUrl: string | null;
 };
 export type ContactGroup = {
   kind: 'group';
   externalId: string;
   displayName: string | null;
   memberCount: number | null;
+  avatarUrl: string | null;
 };
 export type ContactSnapshot = {
   users: ContactUser[];
@@ -45,6 +49,22 @@ const name = (v: unknown): string | null => {
   const length = [...trimmed].length;
   return length >= 1 && length <= CONTACT_NAME_MAX ? trimmed : null;
 };
+
+/**
+ * The first usable avatar URL among `keys` of an untrusted entry. Each key is read on its own, so a
+ * throwing getter costs only that key (never the contact); the URL is validated, never logged.
+ */
+function avatarOf(item: Record<string, unknown>, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    try {
+      const url = normalizeZaloAvatarUrl(item[key]);
+      if (url !== null) return url;
+    } catch {
+      // A hostile getter: try the next key; its error text is dropped.
+    }
+  }
+  return null;
+}
 
 export function parseFriends(raw: unknown): {
   users: ContactUser[];
@@ -81,6 +101,7 @@ export function parseFriends(raw: unknown): {
         displayName: displayName ?? name(fallback),
         globalId: typeof globalId === 'string' && GLOBAL_ID.test(globalId) ? globalId : null,
         isFriend: item['isFr'] === 1,
+        avatarUrl: avatarOf(item, ['avatar']),
       });
     } catch {
       dropped++; // A throwing getter's text may contain a phone; never retain it.
@@ -131,6 +152,7 @@ function groupDetails(raw: unknown): { groups: ContactGroup[]; dropped: number }
           count <= CONTACT_MEMBER_COUNT_MAX
             ? count
             : null,
+        avatarUrl: avatarOf(item, ['avt', 'fullAvt']),
       });
     }
     return { groups, dropped };

@@ -23,18 +23,23 @@ describe('parseZaloProfile', () => {
 
   it('reads the phone and globalId of the uid asked for', () => {
     const raw = answer({ userId: UID, phoneNumber: '84912345678', globalId: 'G7AB-c_9' });
-    expect(parseZaloProfile(raw, UID)).toEqual({ phone: '+84912345678', globalId: 'G7AB-c_9' });
+    expect(parseZaloProfile(raw, UID)).toEqual({
+      phone: '+84912345678',
+      globalId: 'G7AB-c_9',
+      avatarUrl: null,
+    });
   });
 
   it('finds the entry by userId, not by key', () => {
     const raw = answer({ userId: UID, globalId: 'G1' }, `${UID}_0`);
-    expect(parseZaloProfile(raw, UID)).toEqual({ phone: null, globalId: 'G1' });
+    expect(parseZaloProfile(raw, UID)).toEqual({ phone: null, globalId: 'G1', avatarUrl: null });
   });
 
   it('gives a stranger (no phoneNumber) a null phone and keeps the globalId', () => {
     expect(parseZaloProfile(answer({ userId: UID, globalId: 'G1' }), UID)).toEqual({
       phone: null,
       globalId: 'G1',
+      avatarUrl: null,
     });
   });
 
@@ -59,12 +64,46 @@ describe('parseZaloProfile', () => {
     ['a number', 12],
   ])('drops a globalId with %s', (_name, globalId) => {
     const raw = answer({ userId: UID, phoneNumber: '0912345678', globalId });
-    expect(parseZaloProfile(raw, UID)).toEqual({ phone: '+84912345678', globalId: null });
+    expect(parseZaloProfile(raw, UID)).toEqual({
+      phone: '+84912345678',
+      globalId: null,
+      avatarUrl: null,
+    });
   });
 
   it('keeps a 128-character globalId', () => {
     const globalId = 'a'.repeat(128);
     expect(parseZaloProfile(answer({ userId: UID, globalId }), UID)?.globalId).toBe(globalId);
+  });
+
+  it('reads a clean Zalo CDN avatar URL and drops everything else to null (S26-01)', () => {
+    const good = 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1';
+    const read = (avatar: unknown) =>
+      parseZaloProfile(answer({ userId: UID, globalId: 'G1', avatar }), UID)?.avatarUrl;
+    expect(read(`${good}#frag`)).toBe(good);
+    for (const bad of ['http://s120-ava-talk.zadn.vn/a.jpg', 'https://evilzdn.vn/a.jpg', 12, {}])
+      expect(read(bad)).toBeNull();
+    expect(parseZaloProfile(answer({ userId: UID, globalId: 'G1' }), UID)?.avatarUrl).toBeNull();
+  });
+
+  it('keeps phone and globalId when only the avatar getter throws', () => {
+    const entry = {
+      userId: UID,
+      phoneNumber: '84912345678',
+      globalId: 'G1',
+      get avatar(): unknown {
+        throw new Error('https://s120-ava-talk.zadn.vn/secret');
+      },
+    };
+    expect(parseZaloProfile(answer(entry), UID)).toEqual({
+      phone: '+84912345678',
+      globalId: 'G1',
+      avatarUrl: null,
+    });
+  });
+
+  it('gives no profile (so no avatar) when the answer has none for the uid', () => {
+    expect(parseZaloProfile({ changed_profiles: {} }, UID)).toBeNull();
   });
 
   it('never throws on a hostile answer', () => {
