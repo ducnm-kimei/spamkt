@@ -2619,7 +2619,8 @@
     "inventory": {
       "view": "Xem kho",
       "consume": "Xuất kho",
-      "manage": "Quản lý kho"
+      "manage": "Quản lý kho",
+      "cost_view": "Xem giá vốn"
     },
     "tenant": {
       "settings": "Cài đặt spa"

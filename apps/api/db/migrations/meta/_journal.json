@@ -799,6 +799,13 @@
       "when": 1794240000034,
       "tag": "0113_s24_portal_code_view",
       "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1794240000035,
+      "tag": "0114_s25_product_sale_price_lot_cost",
+      "breakpoints": true
     }
   ]
 }

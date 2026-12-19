@@ -360,6 +360,7 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
           'tenant.settings',
           'channel.connect',
           'customer.portal_code_view',
+          'inventory.cost_view',
         ].includes(c.grants[0]!.permission),
     );
     const placements: { name: string; locs: Loc[] }[] = [

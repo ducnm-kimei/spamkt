@@ -3497,6 +3497,7 @@ export interface components {
         | 'inventory.view'
         | 'inventory.consume'
         | 'inventory.manage'
+        | 'inventory.cost_view'
         | 'tenant.settings'
         | 'subscription.manage'
         | 'audit.view';
@@ -4212,6 +4213,7 @@ export interface components {
         | 'inventory.view'
         | 'inventory.consume'
         | 'inventory.manage'
+        | 'inventory.cost_view'
         | 'tenant.settings'
         | 'subscription.manage'
         | 'audit.view';

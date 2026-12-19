@@ -56,6 +56,7 @@ const DOCUMENTED = [
   'inventory.view',
   'inventory.consume',
   'inventory.manage',
+  'inventory.cost_view',
   'tenant.settings',
   'subscription.manage',
   'audit.view',
@@ -83,6 +84,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'campaign.approve': ['branch', 'all'],
   'inventory.view': ['branch', 'all'],
   'inventory.manage': ['branch', 'all'],
+  'inventory.cost_view': ['branch', 'all'],
   'audit.view': ['branch', 'all'],
   'chat.view': ['assigned', 'branch', 'all'],
   'chat.send': ['assigned', 'branch', 'all'],
@@ -279,17 +281,19 @@ describe('permission catalogue', () => {
         'customer.import',
         'customer.phone.full',
         'customer.portal_code_view',
+        'inventory.cost_view',
       ].sort(),
     );
   });
 
-  it('keeps the inventory namespace reserved to its three named actions', () => {
+  it('keeps the inventory namespace reserved to its four named actions', () => {
     expect(RESERVED_PERMISSION_NAMESPACES).toEqual(['inventory']);
     const inventory = entries.filter(([, definition]) => definition.module === 'inventory');
     expect(inventory.map(([name]) => name)).toEqual([
       'inventory.view',
       'inventory.consume',
       'inventory.manage',
+      'inventory.cost_view',
     ]);
     for (const [name, definition] of entries) {
       expect(definition.phase, name).toBe(1);
