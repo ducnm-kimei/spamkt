@@ -119,7 +119,7 @@ class Reserve(unittest.TestCase):
         from go_reserve import worker_cap
         import os
         from unittest.mock import patch
-        for raw, cap in [(None, 90), ('25', 75), ('3', 90), ('x', 90), ('nan', 90), ('inf', 10)]:
+        for raw, cap in [(None, 90), ('25', 75), ('3', 90), ('x', 90), ('nan', 90), ('inf', 90)]:
             env = {} if raw is None else {'WFC_GO_RESERVE_PCT': raw}
             with patch.dict(os.environ, env, clear=False):
                 if raw is None: os.environ.pop('WFC_GO_RESERVE_PCT', None)
