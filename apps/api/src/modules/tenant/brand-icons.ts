@@ -95,9 +95,11 @@ export async function renderIconSet(
         .resize(n, n, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
         .png()
         .toBuffer();
-    const onBackground = async (size: number, inner: number, offset: number) =>
+    // Opaque icons scale the logo to the frame edge; a transparent logo keeps the chosen colour
+    // behind it. `contain` never distorts a non-square logo.
+    const onBackground = async (size: number) =>
       sharp({ create: { width: size, height: size, channels: 3, background: chosen.color } })
-        .composite([{ input: await fitted(inner), left: offset, top: offset }])
+        .composite([{ input: await fitted(size), left: 0, top: 0 }])
         .removeAlpha()
         .png()
         .toBuffer();
@@ -106,9 +108,8 @@ export async function renderIconSet(
       'favicon-32': await fitted(32),
       'icon-192': await fitted(192),
       'icon-512': await fitted(512),
-      // 288 px = 56.25 %: the logo's corner is 203.6 px from the centre, inside the 204.8 px safe circle.
-      'icon-512-maskable': await onBackground(512, 288, 112),
-      'apple-touch-icon-180': await onBackground(180, 144, 18),
+      'icon-512-maskable': await onBackground(512),
+      'apple-touch-icon-180': await onBackground(180),
     };
     return { files, background: chosen.color, warnings };
   } catch {
@@ -119,8 +120,9 @@ export async function renderIconSet(
 /** 20 hex chars that change with the logo bytes, the background colour or the logo object key. */
 export function iconVersionOf(bytes: Uint8Array, background: string, logoKey: string): string {
   const digest = createHash('sha256').update(bytes).digest('hex');
+  // Bump the suffix when the rendered icon geometry changes so stored sets refresh.
   return createHash('sha256')
-    .update(`icons-r1\0${digest}\0${background}\0${logoKey}`)
+    .update(`icons-r2\0${digest}\0${background}\0${logoKey}`)
     .digest('hex')
     .slice(0, 20);
 }

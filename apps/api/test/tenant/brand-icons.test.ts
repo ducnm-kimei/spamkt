@@ -54,19 +54,21 @@ describe('renderIconSet', () => {
       expect((await sharp(set!.files[name]).metadata()).hasAlpha).toBe(false);
   });
 
-  it('keeps the maskable logo inside the 204.8 px safe circle', async () => {
+  it('scales the logo to fill the maskable and Apple icon frames', async () => {
     const set = await renderIconSet(await png(600, 600), null);
-    const { data, width, height } = await rawOf(set!.files['icon-512-maskable']);
-    let drawn = 0;
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const at = (y * width + x) * 4;
-        if (data[at] === 255 && data[at + 1] === 255 && data[at + 2] === 255) continue;
-        drawn += 1;
-        expect(Math.hypot(x + 0.5 - 256, y + 0.5 - 256)).toBeLessThanOrEqual(204.8);
+    for (const name of ['icon-512-maskable', 'apple-touch-icon-180'] as const) {
+      const { data, width, height } = await rawOf(set!.files[name]);
+      for (const [x, y] of [
+        [0, 0],
+        [width - 1, 0],
+        [0, height - 1],
+        [width - 1, height - 1],
+        [Math.floor(width / 2), Math.floor(height / 2)],
+      ]) {
+        const at = (y! * width + x!) * 4;
+        expect([data[at], data[at + 1], data[at + 2]]).toEqual([255, 0, 0]);
       }
     }
-    expect(drawn).toBeGreaterThan(0);
   });
 
   it('letterboxes a wide logo and warns it is not square', async () => {

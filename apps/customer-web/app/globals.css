@@ -1004,15 +1004,21 @@ textarea.khach-field {
   font-weight: 700;
 }
 
-.khach-shortcuts {
+.khach-home-top {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+.khach-shortcuts {
+  display: flex;
   gap: 8px;
 }
 
 .khach-shortcuts a,
 .khach-shortcuts button {
   display: grid;
+  flex: 1 1 0;
+  min-width: 0;
   place-items: center;
   gap: 4px;
   min-height: 64px;
@@ -1026,6 +1032,16 @@ textarea.khach-field {
   text-align: center;
   text-decoration: none;
   cursor: pointer;
+}
+
+/* iOS Safari zooms the page when a focused field's text is under 16 px; keep touch form
+   controls at 16 px so the chat composer and every form stay fixed. */
+@media (pointer: coarse) {
+  #noi-dung input:not([type='checkbox']):not([type='radio']),
+  #noi-dung textarea,
+  #noi-dung select {
+    font-size: 16px;
+  }
 }
 
 .khach-note {

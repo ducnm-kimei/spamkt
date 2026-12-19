@@ -305,10 +305,11 @@ async function click(data: unknown, windows: ClientStub[] = []) {
   await Promise.all(waits);
   return notification;
 }
-const target = `${origin}/khach/lich-hen/${apptId}`;
-it('computes the appointment URL, or the list for invalid data', () => {
+const target = `${origin}/khach/lich-hen`;
+it('opens the appointments tab for valid or invalid data (no per-appointment route)', () => {
   const data = { kind: 'appointment_reminder', id: apptId.toUpperCase() };
   expect(worker.clickTarget(data, origin)).toBe(target);
+  expect(target).not.toContain(apptId);
   for (const bad of [
     { kind: 'appointment_reminder', id: '../x' },
     { kind: 'mention', id: apptId },
@@ -316,7 +317,7 @@ it('computes the appointment URL, or the list for invalid data', () => {
     null,
     'x',
   ])
-    expect(worker.clickTarget(bad, origin)).toBe(`${origin}/khach/lich-hen`);
+    expect(worker.clickTarget(bad, origin)).toBe(target);
 });
 it('opens a new window at the appointment when no customer window is open', async () => {
   const notification = await click({ kind: 'appointment_confirmed', id: apptId });

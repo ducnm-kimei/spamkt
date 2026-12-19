@@ -95,6 +95,12 @@ describe('semantic theme tokens', () => {
     expect(css).toMatch(/animation:\s*none\s*!important/);
     expect(css).toMatch(/transition:\s*none\s*!important/);
   });
+
+  it('keeps form controls at 16px on touch devices so iOS does not zoom on focus', () => {
+    expect(css).toMatch(
+      /@media \(pointer: coarse\) \{[\s\S]*?input[\s\S]*?textarea[\s\S]*?select[\s\S]*?font-size: 16px;/,
+    );
+  });
 });
 
 describe('tenant brand colour overrides', () => {
