@@ -99,7 +99,8 @@ async function openQuickAdd() {
   return within(screen.getByRole('dialog'));
 }
 
-const customerCalls = (calls: Call[]) => calls.filter((call) => call.path === '/customers');
+const customerCalls = (calls: Call[]) =>
+  calls.filter((call) => call.method === 'GET' && call.path === '/customers');
 
 describe('CustomerPicker search', () => {
   it('shows the hint and makes no request for a one-character search', async () => {

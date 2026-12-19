@@ -161,18 +161,18 @@ describe('CartPanel quantity', () => {
     const { onChange, onAnnounce } = renderCartPanel(cartWithProduct({ quantity: 1 }));
     const input = screen.getByLabelText('Số lượng Kem dưỡng') as HTMLInputElement;
     expect(input.value).toBe('1');
-    expect(screen.getByRole('button', { name: 'Giảm Kem dưỡng' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Tăng Kem dưỡng' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Giảm số lượng Kem dưỡng' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Tăng số lượng Kem dưỡng' })).toBeTruthy();
     expect(screen.getByLabelText('Giá Kem dưỡng')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Xóa Kem dưỡng' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Tăng Kem dưỡng' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tăng số lượng Kem dưỡng' }));
     expect(input.value).toBe('2');
     expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ quantity: 2 })]);
     expect(onAnnounce).toHaveBeenLastCalledWith('Kem dưỡng: số lượng 2');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Giảm Kem dưỡng' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Giảm Kem dưỡng' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Giảm số lượng Kem dưỡng' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Giảm số lượng Kem dưỡng' }));
     expect(input.value).toBe('1');
     expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ quantity: 1 })]);
     expect(onChange).toHaveBeenCalledTimes(2);
@@ -181,7 +181,7 @@ describe('CartPanel quantity', () => {
   it('caps the stepper at 999', () => {
     const { onChange } = renderCartPanel(cartWithProduct({ quantity: 999 }));
     const input = screen.getByLabelText('Số lượng Kem dưỡng') as HTMLInputElement;
-    fireEvent.click(screen.getByRole('button', { name: 'Tăng Kem dưỡng' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tăng số lượng Kem dưỡng' }));
     expect(input.value).toBe('999');
     expect(onChange).not.toHaveBeenCalled();
   });
@@ -245,7 +245,7 @@ describe('CartPanel price', () => {
     expect(screen.getAllByText('0đ')).toHaveLength(2);
 
     fireEvent.change(price, { target: { value: '2147483647' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Tăng Kem dưỡng' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tăng số lượng Kem dưỡng' }));
     const error = screen.getByText('Thành tiền vượt mức cho phép.');
     expect(price.getAttribute('aria-invalid')).toBe('true');
     expect(price.getAttribute('aria-describedby')).toBe(error.id);

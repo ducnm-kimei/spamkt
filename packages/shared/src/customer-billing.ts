@@ -157,7 +157,14 @@ export const customerOrderListQuerySchema = z.strictObject({
 const localDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .refine((d) => new Date(`${d}T00:00:00.000Z`).toISOString().slice(0, 10) === d, 'not a real day');
+  .refine((d) => {
+    const parsed = new Date(`${d}T00:00:00.000Z`);
+    return (
+      !Number.isNaN(parsed.getTime()) &&
+      parsed.toISOString().slice(0, 10) === d &&
+      parsed.getUTCFullYear() >= 2000
+    );
+  }, 'not a real day');
 
 /** S25-05a: recent orders of one branch; `from`/`to` are Vietnam calendar days (inclusive). */
 export const branchOrderListQuerySchema = z

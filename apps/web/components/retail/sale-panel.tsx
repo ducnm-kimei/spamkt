@@ -193,6 +193,7 @@ function SaleBody({
     setCart(EMPTY_CART);
     setCustomer(null);
     setSheetOpen(false);
+    setTab(productsEnabled ? 'products' : 'services');
     setFocusTick((n) => n + 1);
   };
 

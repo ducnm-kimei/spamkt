@@ -435,6 +435,7 @@ describe('OpenAPI generation', () => {
       '/messages/{id}/retry', // S2-14a
       '/notifications', // S3-07c
       '/notifications/read',
+      '/orders', // S25-05a
       '/permissions', // S1-14b
       '/platform/auth/login',
       '/platform/auth/logout',

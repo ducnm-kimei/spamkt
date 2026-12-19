@@ -103,6 +103,7 @@ describe('GET /orders', () => {
     ['no branchId', ''],
     ['bad branchId', '?branchId=nope'],
     ['impossible day', `?branchId=${'{B}'}&from=2026-02-31`],
+    ['year zero', `?branchId=${'{B}'}&from=0000-01-01`],
     ['from after to', `?branchId=${'{B}'}&from=2026-12-02&to=2026-12-01`],
     ['limit above the maximum', `?branchId=${'{B}'}&limit=51`],
     ['malformed cursor', `?branchId=${'{B}'}&cursor=not-a-cursor`],

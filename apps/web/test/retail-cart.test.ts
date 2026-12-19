@@ -248,7 +248,7 @@ describe('retail cart model', () => {
       );
       const withService = addService(twoProducts, serviceInput({ priceVnd: 100_000 })).cart;
       expect(lineTotal(twoProducts[0]!)).toBe(300_000);
-      expect(lineTotal(withService[2]!)).toBe(100_000);
+      expect(lineTotal(withService[1]!)).toBe(100_000);
       expect(cartTotal(withService)).toBe(400_000);
       expect(cartTotal(EMPTY_CART)).toBe(0);
     });

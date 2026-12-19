@@ -176,11 +176,13 @@ describe('RecentOrders', () => {
     await screen.findByText('Nguyễn Lan');
     const before = orderCalls(calls).length;
     fireEvent.change(screen.getByLabelText('Từ ngày'), { target: { value: '2026-12-20' } });
+    await waitFor(() => expect(orderCalls(calls).length).toBeGreaterThan(before));
+    const afterValid = orderCalls(calls).length;
     fireEvent.change(screen.getByLabelText('Đến ngày'), { target: { value: '2026-12-19' } });
     expect((await screen.findByRole('alert')).textContent).toContain(
       'Ngày bắt đầu phải trước ngày kết thúc.',
     );
-    expect(orderCalls(calls)).toHaveLength(before);
+    expect(orderCalls(calls)).toHaveLength(afterValid);
   });
 
   it('clears the filters', async () => {

@@ -4,7 +4,7 @@
 // double-submit guard, the optional payment step with a manual retry, and cache invalidation.
 import { QueryClient } from '@tanstack/react-query';
 import type { OrderItemInput, Problem } from '@spamkt/shared';
-import { act, cleanup } from '@testing-library/react';
+import { act, cleanup, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../lib/api/client';
 import type { components } from '../lib/api/schema';
@@ -249,7 +249,7 @@ describe('useRetailSale order creation', () => {
     });
     await expect(second).resolves.toEqual({ phase: 'creating' });
     expect(result.current.state).toEqual({ phase: 'creating' });
-    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    await waitFor(() => expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1));
     release();
     await act(async () => {
       await expect(first).resolves.toEqual({ phase: 'done', order: ORDER, paid: false });
