@@ -345,7 +345,9 @@ describe('QuickAddCustomer', () => {
       expect(
         await screen.findByText('SĐT này đã có trong hệ thống. Hãy chọn khách trong danh sách.'),
       ).toBeTruthy();
-      const option = await screen.findByRole('option');
+      const options = await screen.findAllByRole('option');
+      expect(options).toHaveLength(2);
+      const option = options[0]!;
       expect(option.textContent).toContain('Nguyễn Lan');
       expect(option.textContent).toContain(MASKED_1);
       expect(option.textContent).not.toContain(FULL_PHONE);
