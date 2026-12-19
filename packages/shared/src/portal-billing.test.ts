@@ -8,14 +8,17 @@ const order = {
   status: 'active',
   createdAt: '2026-12-01T03:00:00.123Z',
   totalVnd: 150000,
-  items: [{ id, kind: 'service', name: 'Massage', unitPriceVnd: 150000 }],
+  items: [{ id, kind: 'service', name: 'Massage', unitPriceVnd: 150000, quantity: 1 }],
 };
 const list = { items: [order], nextCursor: null, totalSpentVnd: 150000 };
 
 describe('portalOrderListSchema', () => {
   it('accepts a valid list, a package line without a name and an empty list', () => {
     expect(portalOrderListSchema.safeParse(list).success).toBe(true);
-    const pkg = { ...order, items: [{ id, kind: 'package', name: null, unitPriceVnd: 0 }] };
+    const pkg = {
+      ...order,
+      items: [{ id, kind: 'package', name: null, unitPriceVnd: 0, quantity: 1 }],
+    };
     expect(portalOrderListSchema.safeParse({ ...list, items: [pkg] }).success).toBe(true);
     expect(
       portalOrderListSchema.safeParse({ items: [], nextCursor: null, totalSpentVnd: 0 }).success,
@@ -28,9 +31,50 @@ describe('portalOrderListSchema', () => {
   });
 
   it('rejects serviceId on a line', () => {
-    const line = { id, kind: 'service', name: 'x', unitPriceVnd: 1, serviceId: id };
+    const line = { id, kind: 'service', name: 'x', unitPriceVnd: 1, quantity: 1, serviceId: id };
     const bad = { ...list, items: [{ ...order, items: [line] }] };
     expect(portalOrderListSchema.safeParse(bad).success).toBe(false);
+  });
+
+  describe('order lines', () => {
+    const withLine = (line: unknown) => ({ ...list, items: [{ ...order, items: [line] }] });
+    const okLine = { id, kind: 'service', name: 'Massage', unitPriceVnd: 150000, quantity: 1 };
+    const accepts = (line: unknown) => portalOrderListSchema.safeParse(withLine(line)).success;
+
+    it('accepts the base list', () => {
+      expect(portalOrderListSchema.safeParse(list).success).toBe(true);
+    });
+
+    it.each([
+      ['service quantity 1', okLine],
+      ['service quantity 999', { ...okLine, quantity: 999 }],
+      ['package without name', { ...okLine, kind: 'package', name: null, unitPriceVnd: 0 }],
+      [
+        'product quantity 2',
+        { ...okLine, kind: 'product', name: 'Serum', unitPriceVnd: 500000, quantity: 2 },
+      ],
+      ['product quantity 1', { ...okLine, kind: 'product', name: 'Serum', quantity: 1 }],
+      ['product quantity 999', { ...okLine, kind: 'product', name: 'Serum', quantity: 999 }],
+    ])('accepts %s', (_name, line) => {
+      expect(accepts(line)).toBe(true);
+    });
+
+    it.each([0, 1000, -1, 1.5])('rejects quantity %s', (quantity) => {
+      expect(accepts({ ...okLine, quantity })).toBe(false);
+    });
+
+    it('rejects a missing quantity', () => {
+      const line: Record<string, unknown> = { ...okLine };
+      delete line.quantity;
+      expect(accepts(line)).toBe(false);
+    });
+
+    it.each(['productId', 'productName', 'serviceId', 'customerPackageId', 'packageTitle'])(
+      'rejects the leaked line key %s',
+      (key) => {
+        expect(accepts({ ...okLine, [key]: key === 'productName' ? 'x' : id })).toBe(false);
+      },
+    );
   });
 
   it('rejects a negative totalSpentVnd', () => {
