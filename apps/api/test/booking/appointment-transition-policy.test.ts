@@ -10,7 +10,7 @@ const expected = {
   'check-in': {
     to: 'checked_in',
     permissions: ['appointment.approve', 'appointment.create'],
-    performerMay: false,
+    performerMay: true,
   },
   'no-show': {
     to: 'no_show',
@@ -51,15 +51,23 @@ it.each(Object.keys(expected) as (keyof typeof expected)[])(
     expect(access.allowed).toBe(desk);
   },
 );
-it('permits performer access only with appointment.view own and only for start/complete', () => {
+it('permits performer access only with appointment.view and only for check-in/start/complete', () => {
   const p = {
     isOwner: false,
     permissions: {
       'appointment.view': { all: false, branchIds: [], assigned: false, own: true },
     },
   };
+  expect(resolveTransitionAccess('check-in', p)).toMatchObject({
+    performerMay: true,
+    allowed: true,
+  });
   expect(resolveTransitionAccess('start', p).performerMay).toBe(true);
   expect(resolveTransitionAccess('complete', p).allowed).toBe(true);
   expect(resolveTransitionAccess('confirm', p).allowed).toBe(false);
+  expect(resolveTransitionAccess('cancel', p).allowed).toBe(false);
   expect(resolveTransitionAccess('start', { isOwner: false, permissions: {} }).allowed).toBe(false);
+  expect(resolveTransitionAccess('check-in', { isOwner: false, permissions: {} }).allowed).toBe(
+    false,
+  );
 });

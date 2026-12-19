@@ -64,6 +64,18 @@ describe('customer push hooks', () => {
     expect(await jobs(a.id)).toEqual([]);
   });
 
+  it('silent delete has no customer push when notifyCustomer is false', async () => {
+    const cancelled = await create('confirmed');
+    const reply = await f.call('owner', 'POST', `/appointments/${cancelled.id}/cancel`, {
+      version: cancelled.version,
+      reasonCode: 'other',
+      notifyCustomer: false,
+    });
+    expect(reply.status, reply.text).toBe(200);
+    expect(json(reply.text).status).toBe('cancelled');
+    expect(await kinds(cancelled.id)).toEqual(['appointment_confirmed']);
+  });
+
   it('confirm enqueues one appointment_confirmed job keyed by the new version', async () => {
     const a = await create();
     const saved = await post(a.id, 'confirm', { version: a.version });

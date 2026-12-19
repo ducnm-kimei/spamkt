@@ -44,6 +44,7 @@ const ORDER: AppointmentAction[] = [
   'complete',
   'no-show',
   'cancel',
+  'delete',
   'edit',
 ];
 export const appointmentActions = (actions: readonly AppointmentAction[], onEdit = false) =>
@@ -146,7 +147,14 @@ export function useAppointmentMutation(id: string) {
           return unwrap(
             session.api().POST('/appointments/{id}/cancel', {
               params,
-              body: { version, reasonCode: input.reasonCode, note: input.note },
+              body: {
+                version,
+                reasonCode: input.reasonCode,
+                note: input.note,
+                ...(input.notifyCustomer === undefined
+                  ? {}
+                  : { notifyCustomer: input.notifyCustomer }),
+              },
             }),
           );
         case 'check-in':

@@ -173,12 +173,15 @@ Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền 
 | Đề xuất giờ khác → Đã xác nhận (nhân viên) | `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã xác nhận (khách bấm link) | token link `proposal` hợp lệ; server kiểm lại khả dụng |
 | Sửa/dời lịch `confirmed` (US-BKG-17) | `appointment.approve` phủ cơ sở, khóa `version` |
-| Đã xác nhận → Đã check-in; Đã xác nhận → Vắng mặt; Đã xác nhận → Đã hủy; Đã check-in → Đã hủy; Đang làm → Đã hủy | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch |
+| Đã xác nhận → Đã check-in | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch **hoặc** người làm được gán (`appointment.view` phủ lịch) |
+| Đã xác nhận → Vắng mặt; Đã xác nhận → Đã hủy; Đã check-in → Đã hủy; Đang làm → Đã hủy | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch |
 | Đã check-in → Đang làm; Đang làm → Hoàn thành | người làm được gán **hoặc** `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã hủy, nhân viên (US-BKG-10) | `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã hủy, hệ thống (quá giờ hẹn đề xuất) | actor `system`, lý do `proposal_expired` |
 
-Hủy cần lý do; `no_show` chỉ sau giờ bắt đầu (US-BKG-14). Bảng `transitions` của demo rộng hơn brief (có thêm cạnh hủy/từ chối); theo brief (Q-37 (a)).
+Hủy cần lý do; `no_show` chỉ sau giờ bắt đầu (US-BKG-14). Hủy có tùy chọn `notifyCustomer: false` (nút "Xóa lịch hẹn", cùng quyền hủy): vẫn ghi trạng thái `cancelled`, lịch sử và audit nhưng không tạo thông báo/push cho khách. Bảng `transitions` của demo rộng hơn brief (có thêm cạnh hủy/từ chối); theo brief (Q-37 (a)).
+
+**Bổ sung của chủ dự án (19/12/2026):** người làm được gán được tự check-in lịch của mình (không cần `appointment.create`/`appointment.approve`), nối tiếp luồng đang làm → hoàn thành đã cho phép từ Q-40 (2a).
 
 **5. Gửi link đặt lịch (US-BKG-05).** Theo story: cần `appointment.create` phủ khách **và** `chat.send` trong phạm vi hội thoại; hội thoại phải 1–1 có khách (nhóm Zalo → 422 `BOOKING_LINK_NOT_ALLOWED`); trang công khai tắt → 409 `BOOKING_DISABLED`. Tạo link và gửi tin là hai bước: tạo link cần cả hai quyền trên, tin đi qua `POST /api/conversations/:id/messages` thường. Thu hồi link (`booking_link.revoked`): người tạo hoặc người có `appointment.approve` phủ cơ sở của link (cook chọn, vì story không nói; phương án loại: chỉ Chủ sở hữu, quá hẹp cho Quản lý cơ sở).
 

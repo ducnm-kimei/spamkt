@@ -44,9 +44,9 @@ export function AppointmentSheet({
   const appointmentText = useTranslations('appointments');
   const { toast } = useToast();
   const query = useAppointment(id);
-  const [decision, setDecision] = useState<'confirm' | 'propose' | 'reject' | 'cancel' | null>(
-    null,
-  );
+  const [decision, setDecision] = useState<
+    'confirm' | 'propose' | 'reject' | 'cancel' | 'delete' | null
+  >(null);
   const mutation = useAppointmentMutation(id);
   const forbidden = query.isError && appointmentErrorKey(query.error) === 'forbidden';
   useEffect(() => {
@@ -75,7 +75,10 @@ export function AppointmentSheet({
   const branchName = branches?.find((branch) => branch.id === appointment.branchId)?.name;
   const actions = appointmentActions(appointment.allowedActions, Boolean(onEdit));
   const run = (
-    action: Exclude<(typeof actions)[number], 'confirm' | 'propose' | 'reject' | 'edit' | 'cancel'>,
+    action: Exclude<
+      (typeof actions)[number],
+      'confirm' | 'propose' | 'reject' | 'edit' | 'cancel' | 'delete'
+    >,
   ) => {
     if (mutation.isPending) return;
     mutation.mutate(
@@ -106,14 +109,19 @@ export function AppointmentSheet({
               <Button
                 key={action}
                 disabled={mutation.isPending}
-                variant={action === 'reject' || action === 'cancel' ? 'outline' : 'default'}
+                variant={
+                  action === 'reject' || action === 'cancel' || action === 'delete'
+                    ? 'outline'
+                    : 'default'
+                }
                 onClick={() =>
                   action === 'edit'
                     ? onEdit?.(appointment)
                     : action === 'confirm' ||
                         action === 'propose' ||
                         action === 'reject' ||
-                        action === 'cancel'
+                        action === 'cancel' ||
+                        action === 'delete'
                       ? setDecision(action)
                       : run(action)
                 }

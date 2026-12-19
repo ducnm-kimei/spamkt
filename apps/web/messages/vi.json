@@ -428,6 +428,7 @@
         "complete": "Hoàn thành",
         "no-show": "Vắng mặt",
         "cancel": "Hủy",
+        "delete": "Xóa lịch hẹn",
         "edit": "Sửa lịch"
       },
       "loading": "Đang tải chi tiết lịch hẹn…",
@@ -461,6 +462,8 @@
       "proposeTitle": "Đề xuất giờ khác",
       "rejectTitle": "Từ chối yêu cầu",
       "cancelTitle": "Hủy lịch hẹn",
+      "deleteTitle": "Xóa lịch hẹn (không báo khách)",
+      "deleteHint": "Lịch hẹn sẽ bị hủy và không gửi thông báo cho khách. Lịch sử và nhật ký vẫn được giữ lại.",
       "proposedTime": "Giờ đề xuất",
       "reason": "Lý do",
       "note": "Ghi chú nội bộ (tối đa 300 ký tự)",
@@ -469,6 +472,7 @@
       "propose": "Gửi đề xuất",
       "reject": "Từ chối",
       "cancelAppointment": "Xác nhận hủy",
+      "deleteAppointment": "Xóa lịch hẹn",
       "reasons": {
         "proposal_expired": "Đề xuất giờ đã hết hạn",
         "customer_request": "Theo yêu cầu khách",

@@ -133,7 +133,22 @@ export function transitionAllowed(
     return permissionAccess(actor, appointment, 'appointment.approve');
   }
 
-  if (route === 'check-in' || route === 'no-show' || route === 'cancel') {
+  if (route === 'check-in') {
+    const grants = grantsOf(actor);
+    const approve = grants['appointment.approve'];
+    const create = grants['appointment.create'];
+    const view = grants['appointment.view'];
+    if (approve === undefined && create === undefined && view === undefined) return 'forbidden';
+    const deskReach =
+      (approve !== undefined && reaches(actor, appointment, approve)) ||
+      (create !== undefined && reaches(actor, appointment, create));
+    if (deskReach) return 'ok';
+    // Q-40 amendment (owner, 19/12/2026): the assigned performer may check in their own booking.
+    if (view !== undefined && isPerformer(actor, appointment)) return 'ok';
+    return 'notfound';
+  }
+
+  if (route === 'no-show' || route === 'cancel') {
     const grants = grantsOf(actor);
     const approve = grants['appointment.approve'];
     const create = grants['appointment.create'];

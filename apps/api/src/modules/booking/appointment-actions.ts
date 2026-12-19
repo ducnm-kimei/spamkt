@@ -12,7 +12,7 @@ const routes = [
   'start',
   'complete',
 ] as const;
-export const APPOINTMENT_ACTIONS = [...routes, 'edit'] as const;
+export const APPOINTMENT_ACTIONS = [...routes, 'delete', 'edit'] as const;
 type AppointmentAction = (typeof APPOINTMENT_ACTIONS)[number];
 
 type AppointmentActionsInput = {
@@ -48,6 +48,7 @@ export function allowedActionsOf(
       appointment.performerUserId?.toLowerCase() === actorUserId.toLowerCase();
     if (inScope || performerMay) actions.push(route);
   }
+  if (actions.includes('cancel')) actions.push('delete');
   const approve = scopeOf(permissions, 'appointment.approve');
   if (
     approve &&

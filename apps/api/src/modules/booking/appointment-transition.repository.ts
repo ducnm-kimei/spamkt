@@ -34,11 +34,23 @@ type Input = {
     resourceId: string | null;
     blockedUntil: string | number;
   };
+  /** False cancels/changes the state without notifying the customer. Defaults to true. */
+  notifyCustomer?: boolean;
   context?: AuditContext;
 };
 /** The only transition write: CAS, history, event and audit share the caller's transaction. */
 export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) {
-  const { row, to, version, actor, reasonCode, reason, allocation, context } = input;
+  const {
+    row,
+    to,
+    version,
+    actor,
+    reasonCode,
+    reason,
+    allocation,
+    notifyCustomer = true,
+    context,
+  } = input;
   if (row.version !== version) throw fail(409, 'VERSION_CONFLICT');
   if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
   // Use row.endsAt, not row.blockedUntil: current configuration decides the cleanup time.
@@ -85,13 +97,13 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
     );
   // Q-41: the customer notice shares this transaction (proposals: transition service, it alone
   // holds the one-time link token).
-  if (to === 'confirmed' || to === 'rejected')
+  if (notifyCustomer && (to === 'confirmed' || to === 'rejected'))
     await queueAppointmentNotice(tx, {
       appointmentId: row.id,
       kind: to,
       ...(to === 'rejected' ? { reason: rejectNoticeReason(reasonCode) } : {}),
     });
-  await enqueueCustomerPushForStatus(tx, row.id, to, saved.version);
+  if (notifyCustomer) await enqueueCustomerPushForStatus(tx, row.id, to, saved.version);
   if (to === 'confirmed')
     await enqueueAppointmentReminder(tx, row.id, saved.startsAt, saved.version);
   await audit.record(tx, {
