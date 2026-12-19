@@ -5457,6 +5457,27 @@
         "forbidden": "Bạn không có quyền thêm khách.",
         "generic": "Chưa lưu được. Hãy thử lại."
       }
+    },
+    "catalog": {
+      "tabs": "Loại hàng",
+      "products": "Sản phẩm",
+      "services": "Dịch vụ",
+      "searchProducts": "Tìm sản phẩm theo tên hoặc mã",
+      "searchServices": "Tìm dịch vụ",
+      "count": "{count} kết quả",
+      "stock": "Còn {count}",
+      "soldOut": "Hết hàng",
+      "typePrice": "Nhập giá",
+      "showSoldOut": "Hiện cả hàng hết",
+      "empty": "Không có sản phẩm phù hợp.",
+      "emptyServices": "Không có dịch vụ phù hợp.",
+      "loading": "Đang tải…",
+      "error": "Chưa tải được danh sách.",
+      "retry": "Thử lại",
+      "moreProducts": "Xem thêm sản phẩm",
+      "truncated": "Chỉ hiển thị một phần tồn kho. Hãy tìm theo tên hoặc mã.",
+      "noWarehouse": "Cơ sở này chưa có kho mặc định nên chưa bán được sản phẩm. Hãy nhờ quản lý thiết lập kho.",
+      "add": "Thêm {name}"
     }
   },
   "customerPortalStaff": {
