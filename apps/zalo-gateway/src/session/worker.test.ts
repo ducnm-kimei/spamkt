@@ -633,7 +633,7 @@ describe('session worker profiles', () => {
           x: { userId: CUSTOMER, phoneNumber: '84912345678', globalId: 'PRIVATE-GLOBAL' },
         },
       },
-      { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL' },
+      { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL', avatarUrl: null },
     ],
     ['missing', { changed_profiles: {} }, { status: 'missing' }],
   ])('answers %s through the profile quota lane', async (_kind, response, reply) => {
@@ -741,7 +741,12 @@ describe('session worker profiles', () => {
       expect(s.api.getUserInfo).not.toHaveBeenCalled();
       await s.advance(1 + quotaMs + 3_000);
       await expect(sent).resolves.toMatchObject({ status: 'sent' });
-      await expect(reply).resolves.toEqual({ status: 'found', phone: null, globalId: 'G1' });
+      await expect(reply).resolves.toEqual({
+        status: 'found',
+        phone: null,
+        globalId: 'G1',
+        avatarUrl: null,
+      });
       expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
       expect(reserve.mock.calls.filter(([, kind]) => kind === 'profile')).toHaveLength(1);
       expect(lines.join('')).not.toContain('IPC_UNCORRELATED');
@@ -890,6 +895,7 @@ describe('session worker contacts (S15-15c)', () => {
         zaloName: 'lan',
         globalId: 'PRIVATE-GLOBAL',
         phoneNumber: '84912345678',
+        avatar: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1',
         isFr: 1,
       },
       { userId: 'bad id', phoneNumber: '84912345679' },
@@ -901,6 +907,7 @@ describe('session worker contacts (S15-15c)', () => {
           groupId: '4000000000000000004',
           name: 'Nhóm khách VIP',
           totalMember: 5,
+          fullAvt: 'https://s120-ava-talk.zadn.vn/g/c.jpg',
         },
       },
     });
@@ -917,6 +924,7 @@ describe('session worker contacts (S15-15c)', () => {
             displayName: 'Chị Lan',
             globalId: 'PRIVATE-GLOBAL',
             isFriend: true,
+            avatarUrl: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1',
           },
         ],
         groups: [
@@ -925,6 +933,7 @@ describe('session worker contacts (S15-15c)', () => {
             externalId: '4000000000000000004',
             displayName: 'Nhóm khách VIP',
             memberCount: 5,
+            avatarUrl: 'https://s120-ava-talk.zadn.vn/g/c.jpg',
           },
         ],
         usersComplete: false,
@@ -1003,7 +1012,14 @@ describe('session worker contacts (S15-15c)', () => {
       ok: true,
       snapshot: {
         users: [
-          { kind: 'user', externalId: CUSTOMER, displayName: null, globalId: null, isFriend: true },
+          {
+            kind: 'user',
+            externalId: CUSTOMER,
+            displayName: null,
+            globalId: null,
+            isFriend: true,
+            avatarUrl: null,
+          },
         ],
         groups: [],
         usersComplete: true,

@@ -64,6 +64,7 @@ function setup(text = JSON.stringify(credentials)) {
     lastContactSync: async () => null,
     upsertContacts: async () => 0,
     markContactsGone: async () => 0,
+    syncAvatars: async () => 0,
     groupsToPull: async () => [],
     markHistoryPulled: async () => 0,
   };

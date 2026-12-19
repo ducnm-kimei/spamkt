@@ -879,7 +879,7 @@ const profiledMessage = createMessageHandler(logger, {
   profileLogger,
 });
 const phoneHint = (phone = '+84912345678'): ProfileHint => ({
-  reply: { status: 'found', phone, globalId: null },
+  reply: { status: 'found', phone, globalId: null, avatarUrl: null },
 });
 async function messageRecord(f: Fixture, m = event(f)): Promise<StreamRecord> {
   secrets.push(m.threadId);
@@ -1088,9 +1088,9 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     },
   );
   it.each([
-    [{ status: 'found', phone: null, globalId: 'private-global' }, 'done'],
-    [{ status: 'found', phone: null, globalId: null }, 'missing'],
-    [{ status: 'found', phone: '+84912345678', globalId: null }, 'missing'],
+    [{ status: 'found', phone: null, globalId: 'private-global', avatarUrl: null }, 'done'],
+    [{ status: 'found', phone: null, globalId: null, avatarUrl: null }, 'missing'],
+    [{ status: 'found', phone: '+84912345678', globalId: null, avatarUrl: null }, 'missing'],
     [{ status: 'missing' }, 'missing'],
     [{ status: 'error', code: 'unavailable' }, 'pending'],
   ] as const)('marks a new uid from reply %j as %s', async (reply, status) => {
@@ -1215,7 +1215,12 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         VALUES (${a.tenantId}, 'synthetic-gid-sweep', ${kept}, ${a.channelAccountId})`);
       await tx.execute(sql`UPDATE customers SET provisional = true WHERE id = ${temp}`);
     });
-    await sweep(b, { status: 'found', phone: null, globalId: 'synthetic-gid-sweep' });
+    await sweep(b, {
+      status: 'found',
+      phone: null,
+      globalId: 'synthetic-gid-sweep',
+      avatarUrl: null,
+    });
     const state = await profileState(a);
     expect(state.customers).toEqual(
       expect.arrayContaining([
@@ -1244,7 +1249,7 @@ describe('Zalo profile phone linking (S15-09d)', () => {
   it('sweep found without globalId marks missing', async () => {
     const f = await fixture();
     await ingestProfile(f, null);
-    await sweep(f, { status: 'found', phone: null, globalId: null });
+    await sweep(f, { status: 'found', phone: null, globalId: null, avatarUrl: null });
     const state = await profileState(f);
     expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
     expect(state.identities.map((i) => i.kind)).toEqual(['zalo_uid']);

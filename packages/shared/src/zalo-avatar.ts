@@ -30,4 +30,7 @@ export function normalizeZaloAvatarUrl(input: unknown): string | null {
 }
 
 /** Zod field for gateway/API payloads: anything unusable becomes null. Not `z.url()` (it accepts too much). */
-export const zaloAvatarUrlField = z.unknown().transform(normalizeZaloAvatarUrl);
+export const zaloAvatarUrlField = z
+  .unknown()
+  .optional()
+  .transform((v) => normalizeZaloAvatarUrl(v));

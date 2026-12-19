@@ -37,8 +37,19 @@ export interface TenantQueries {
   lastContactSync(accountId: string): Promise<Date | null>;
   upsertContacts(accountId: string, syncAt: Date, rows: readonly ContactRow[]): Promise<number>;
   markContactsGone(accountId: string, kind: 'user' | 'group', syncAt: Date): Promise<number>;
+  /**
+   * S26-01: best-effort avatar source URLs, inside a savepoint. Returns the rows written, or null
+   * when the avatar statements failed (the savepoint is rolled back and the outer transaction,
+   * with the contacts written before, stays usable).
+   */
+  syncAvatars(accountId: string, rows: readonly AvatarRow[]): Promise<number | null>;
   groupsToPull(accountId: string, limit: number): Promise<GroupToPull[]>;
   markHistoryPulled(id: string, at: Date): Promise<number>;
+}
+export interface AvatarRow {
+  kind: 'user' | 'group';
+  externalId: string;
+  avatarUrl: string | null;
 }
 /** S15-15d: a group whose history was never pulled (its row id and Zalo group id). */
 export interface GroupToPull {
@@ -81,7 +92,23 @@ const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend
 // pending group the same chance and a group that always fails cannot permanently starve the rest.
 const groupsToPullSql = `SELECT id, external_id AS "externalId" FROM channel_contacts WHERE channel_account_id = $1 AND kind = 'group' AND history_pulled_at IS NULL AND excluded_at IS NULL AND gone_at IS NULL AND ${tenantFilter} ORDER BY random() LIMIT $2`;
 const markHistoryPulledSql = `UPDATE channel_contacts SET history_pulled_at = $2, updated_at = now() WHERE id = $1 AND kind = 'group' AND history_pulled_at IS NULL AND ${tenantFilter}`;
-export const CONTACT_SQL = [lastContactSyncSql, upsertContactsSql, markContactsGoneSql] as const;
+// S26-01: only the grants of migration 0118 (SELECT/INSERT six identity columns, UPDATE source_url and
+// updated_at). A changed URL fires the BEFORE UPDATE OF source_url trigger that resets the fetch state; an
+// unchanged one is skipped by the WHERE, so a resync writes nothing. A null URL never inserts a row.
+const upsertAvatarsSql = `INSERT INTO channel_avatars (tenant_id, id, channel_account_id, kind, external_id, source_url)
+SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.url
+FROM unnest($2::uuid[], $3::text[], $4::text[], $5::text[]) AS r(id, kind, external_id, url) WHERE true
+ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET source_url = EXCLUDED.source_url, updated_at = now() WHERE channel_avatars.source_url IS DISTINCT FROM EXCLUDED.source_url`;
+const clearAvatarsSql = `UPDATE channel_avatars a SET source_url = NULL, updated_at = now()
+FROM unnest($2::text[], $3::text[]) AS r(kind, external_id)
+WHERE a.channel_account_id = $1 AND a.kind = r.kind AND a.external_id = r.external_id AND a.source_url IS NOT NULL AND a.tenant_id = current_setting('app.tenant_id')::uuid`;
+export const CONTACT_SQL = [
+  lastContactSyncSql,
+  upsertContactsSql,
+  markContactsGoneSql,
+  upsertAvatarsSql,
+  clearAvatarsSql,
+] as const;
 export const GROUP_HISTORY_SQL = [groupsToPullSql, markHistoryPulledSql] as const;
 
 // Bound pool acquisition and both client/server query waits; idle transactions cannot pin a client.
@@ -183,6 +210,45 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
           },
           markContactsGone: async (id, kind, syncAt) =>
             (await query(markContactsGoneSql, [id, kind, syncAt])).rowCount ?? 0,
+          syncAvatars: async (id, rows) => {
+            if (rows.length > MAX_CONTACT_UPSERT) throw new RangeError('too many avatars');
+            if (rows.length === 0) return 0;
+            const withUrl = rows.filter((r) => r.avatarUrl !== null);
+            const cleared = rows.filter((r) => r.avatarUrl === null);
+            await query('SAVEPOINT avatar_sync');
+            try {
+              let written = 0;
+              if (withUrl.length > 0)
+                written +=
+                  (
+                    await query(upsertAvatarsSql, [
+                      id,
+                      withUrl.map(() => uuidv7()), // ignored on conflict: an existing row keeps its id
+                      withUrl.map((r) => r.kind),
+                      withUrl.map((r) => r.externalId),
+                      withUrl.map((r) => r.avatarUrl),
+                    ])
+                  ).rowCount ?? 0;
+              if (cleared.length > 0)
+                written +=
+                  (
+                    await query(clearAvatarsSql, [
+                      id,
+                      cleared.map((r) => r.kind),
+                      cleared.map((r) => r.externalId),
+                    ])
+                  ).rowCount ?? 0;
+              await query('RELEASE SAVEPOINT avatar_sync');
+              return written;
+            } catch {
+              // Best effort: undo only the avatar statements. If the savepoint itself cannot be
+              // undone the transaction is unusable, so that error propagates and the outer
+              // transaction rolls back.
+              await query('ROLLBACK TO SAVEPOINT avatar_sync');
+              await query('RELEASE SAVEPOINT avatar_sync');
+              return null;
+            }
+          },
           groupsToPull: async (id, limit) => {
             if (!(Number.isSafeInteger(limit) && limit >= 1 && limit <= MAX_GROUPS_TO_PULL))
               throw new RangeError('limit out of range');

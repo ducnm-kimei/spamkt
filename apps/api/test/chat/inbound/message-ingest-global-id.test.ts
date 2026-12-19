@@ -98,7 +98,7 @@ const gid = () => {
   return g;
 };
 const found = (globalId: string | null, phone: string | null = null): ProfileHint => ({
-  reply: { status: 'found', phone, globalId },
+  reply: { status: 'found', phone, globalId, avatarUrl: null },
 });
 
 async function fixture(tenantId = '') {
@@ -361,7 +361,7 @@ describe('inbound globalId (S15-14c)', () => {
       s = await state(a.tenantId);
       const owner = s.globalIds[0]!.customer_id;
       expect(owner).not.toBe(temp);
-      await sweep(a, { status: 'found', phone: null, globalId: g });
+      await sweep(a, { status: 'found', phone: null, globalId: g, avatarUrl: null });
       s = await state(a.tenantId);
       expect(s.customers).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: temp, merged: owner })]),
@@ -397,7 +397,7 @@ describe('inbound globalId (S15-14c)', () => {
     await appointmentOf(a, temp);
     await ingest(b, found(g));
     const owner = (await state(a.tenantId)).globalIds[0]!.customer_id;
-    await sweep(a, { status: 'found', phone: null, globalId: g });
+    await sweep(a, { status: 'found', phone: null, globalId: g, avatarUrl: null });
     const s = await state(a.tenantId);
     expect(
       live(s)

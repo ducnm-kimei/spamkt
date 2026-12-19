@@ -482,6 +482,7 @@ describe('DB runtime reconciliation', () => {
           return rows.length;
         },
         markContactsGone: async () => 0,
+        syncAvatars: async () => 0,
         groupsToPull: async () =>
           marked.length ? [] : [{ id: 'row-g1', externalId: '4000000000000000004' }],
         markHistoryPulled: async (id) => (marked.push(id), 1),
@@ -512,7 +513,14 @@ describe('DB runtime reconciliation', () => {
         ok: true,
         snapshot: {
           users: [
-            { kind: 'user', externalId: 'u1', displayName: null, globalId: null, isFriend: true },
+            {
+              kind: 'user',
+              externalId: 'u1',
+              displayName: null,
+              globalId: null,
+              isFriend: true,
+              avatarUrl: null,
+            },
           ],
           groups: [],
           usersComplete: true,

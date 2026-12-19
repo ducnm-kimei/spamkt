@@ -9,6 +9,7 @@ import {
   CONTACT_SQL,
   createGatewayDb,
   GROUP_HISTORY_SQL,
+  type AvatarRow,
   DB_CONNECT_TIMEOUT_MS,
   DB_IDLE_TRANSACTION_TIMEOUT_MS,
   DB_QUERY_TIMEOUT_MS,
@@ -93,6 +94,152 @@ it.each([
   },
 );
 
+// S26-01: syncAvatars with a mocked client: the savepoint protocol and the two fixed statements.
+describe('syncAvatars (mocked client)', () => {
+  const T = '0199c000-0000-7000-8000-000000000001';
+  const A = '0199c000-0000-7000-8000-0000000000a1';
+  const rowsOf = (n: number, withUrl = true): AvatarRow[] =>
+    Array.from({ length: n }, (_, i) => ({
+      kind: 'user',
+      externalId: `u${i}`,
+      avatarUrl: withUrl ? `https://s120-ava-talk.zadn.vn/${i}.jpg` : null,
+    }));
+  function open(failOn?: (sql: string) => boolean) {
+    const sqls: string[] = [];
+    const query = vi.fn<
+      (sql: string, params?: unknown[]) => Promise<{ rows: never[]; rowCount: number }>
+    >(async (sql) => {
+      sqls.push(sql);
+      if (failOn?.(sql))
+        throw Object.assign(new Error('boom https://secret.zadn.vn/x'), { code: '23514' });
+      return { rows: [], rowCount: 2 };
+    });
+    const release = vi.fn();
+    mocks.Pool.mockImplementationOnce(function () {
+      return { on: mocks.on, end: mocks.end, connect: async () => ({ query, release }) };
+    });
+    const db = createGatewayDb(
+      loadGatewayConfig({
+        NODE_ENV: 'test',
+        DB_HOST: 'postgres',
+        DB_NAME: 'test',
+        DB_GATEWAY_PASSWORD: 'secret',
+      }).db!,
+    );
+    return { db, query, sqls, release };
+  }
+  const [, , , upsertSql, clearSql] = CONTACT_SQL;
+
+  it('issues SAVEPOINT, the upsert for rows with a URL, the clear for rows without, then RELEASE', async () => {
+    const { db, query, sqls } = open();
+    const rows: AvatarRow[] = [
+      { kind: 'user', externalId: 'u1', avatarUrl: 'https://s120-ava-talk.zadn.vn/1.jpg' },
+      { kind: 'group', externalId: 'g1', avatarUrl: null },
+      { kind: 'group', externalId: 'g2', avatarUrl: 'https://s120-ava-talk.zadn.vn/2.jpg' },
+    ];
+    expect(await db.withTenant(T, (q) => q.syncAvatars(A, rows))).toBe(4);
+    expect(sqls).toEqual([
+      'BEGIN',
+      "SELECT set_config('app.tenant_id', $1, true)",
+      'SAVEPOINT avatar_sync',
+      upsertSql,
+      clearSql,
+      'RELEASE SAVEPOINT avatar_sync',
+      'COMMIT',
+    ]);
+    const params = (sql: string) =>
+      query.mock.calls.find(([text]) => text === sql)?.[1] as unknown[];
+    const up = params(upsertSql);
+    expect(up[0]).toBe(A);
+    expect((up[1] as string[]).length).toBe(2);
+    expect(up.slice(2)).toEqual([
+      ['user', 'group'],
+      ['u1', 'g2'],
+      ['https://s120-ava-talk.zadn.vn/1.jpg', 'https://s120-ava-talk.zadn.vn/2.jpg'],
+    ]);
+    expect(params(clearSql)).toEqual([A, ['group'], ['g1']]);
+    await db.close();
+  });
+
+  it('skips the statement it has no rows for', async () => {
+    const onlyNull = open();
+    await onlyNull.db.withTenant(T, (q) => q.syncAvatars(A, rowsOf(2, false)));
+    expect(onlyNull.sqls).toEqual([
+      'BEGIN',
+      "SELECT set_config('app.tenant_id', $1, true)",
+      'SAVEPOINT avatar_sync',
+      clearSql,
+      'RELEASE SAVEPOINT avatar_sync',
+      'COMMIT',
+    ]);
+    const onlyUrl = open();
+    await onlyUrl.db.withTenant(T, (q) => q.syncAvatars(A, rowsOf(2)));
+    expect(onlyUrl.sqls).toContain(upsertSql);
+    expect(onlyUrl.sqls).not.toContain(clearSql);
+  });
+
+  it('writes nothing for no rows and refuses more than 500', async () => {
+    const empty = open();
+    expect(await empty.db.withTenant(T, (q) => q.syncAvatars(A, []))).toBe(0);
+    expect(empty.sqls).toEqual(['BEGIN', "SELECT set_config('app.tenant_id', $1, true)", 'COMMIT']);
+    const big = open();
+    await expect(big.db.withTenant(T, (q) => q.syncAvatars(A, rowsOf(501)))).rejects.toThrow(
+      RangeError,
+    );
+    expect(big.sqls).not.toContain('SAVEPOINT avatar_sync');
+    expect(big.sqls).toContain('ROLLBACK');
+  });
+
+  it('rolls back to the savepoint, releases it and returns null when a statement fails; the outer COMMIT still runs', async () => {
+    const { db, sqls, release } = open((sql) => sql === upsertSql);
+    const result = await db.withTenant(T, async (q) => {
+      const written = await q.syncAvatars(A, rowsOf(2));
+      return written;
+    });
+    expect(result).toBeNull();
+    expect(sqls).toEqual([
+      'BEGIN',
+      "SELECT set_config('app.tenant_id', $1, true)",
+      'SAVEPOINT avatar_sync',
+      upsertSql,
+      'ROLLBACK TO SAVEPOINT avatar_sync',
+      'RELEASE SAVEPOINT avatar_sync',
+      'COMMIT',
+    ]);
+    expect(release).toHaveBeenCalledWith();
+  });
+
+  it('rethrows when the savepoint cannot be rolled back, so the outer transaction rolls back', async () => {
+    const { db, sqls, release } = open(
+      (sql) => sql === clearSql || sql === 'ROLLBACK TO SAVEPOINT avatar_sync',
+    );
+    await expect(db.withTenant(T, (q) => q.syncAvatars(A, rowsOf(2, false)))).rejects.toMatchObject(
+      { code: 'DB_FAILED', message: 'DB_FAILED' },
+    );
+    expect(sqls).toContain('ROLLBACK');
+    expect(sqls).not.toContain('COMMIT');
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('keeps the two statements fixed, tenant-scoped and inside the spa_gateway grants', () => {
+    for (const sql of [upsertSql, clearSql]) {
+      expect(sql).toContain("current_setting('app.tenant_id')::uuid");
+      expect(sql).not.toMatch(/\bDELETE\b/i);
+      for (const column of [
+        'storage_key',
+        'mime_type',
+        'status',
+        'attempts',
+        'last_error',
+        'fetched_at',
+      ])
+        expect(sql).not.toContain(column);
+    }
+    expect(upsertSql).toContain('IS DISTINCT FROM');
+    expect(clearSql).not.toMatch(/INSERT/i);
+  });
+});
+
 // S15-15c, real Postgres (tools): channel_contacts as spa_gateway under RLS. `pg` is mocked above,
 // so these tests hand the real Pool to createGatewayDb; fixtures stay under their own tenant.
 describe('channel_contacts as spa_gateway (DB)', () => {
@@ -115,13 +262,38 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     displayName: 'Chị Lan',
     globalId,
     isFriend: true,
+    avatarUrl: null,
   });
   const group = (externalId: string): ContactGroup => ({
     kind: 'group',
     externalId,
     displayName: 'Nhóm VIP',
     memberCount: 4,
+    avatarUrl: null,
   });
+  const AVATAR = (n: string) => `https://s120-ava-talk.zadn.vn/${n}.jpg`;
+  const av = (kind: 'user' | 'group', externalId: string, n: string | null): AvatarRow => ({
+    kind,
+    externalId,
+    avatarUrl: n === null ? null : AVATAR(n),
+  });
+  type AvatarDb = {
+    external_id: string;
+    kind: string;
+    source_url: string | null;
+    status: string;
+    attempts: number;
+    last_error: string | null;
+    updated_at: Date;
+  };
+  const avatarRows = (tenantId: string) =>
+    asOwner(tenantId, async (c) => {
+      const r = await c.query<AvatarDb>(
+        'SELECT external_id, kind, source_url, status, attempts, last_error, updated_at FROM channel_avatars WHERE tenant_id = $1 ORDER BY kind, external_id',
+        [tenantId],
+      );
+      return r.rows;
+    });
 
   async function asOwner<T>(tenant: string, fn: (c: import('pg').PoolClient) => Promise<T>) {
     const c = await owner.connect();
@@ -404,6 +576,84 @@ describe('channel_contacts as spa_gateway (DB)', () => {
         await expect(
           db.withTenant(tenantId, (q) => q.groupsToPull(account, limit)),
         ).rejects.toThrow(RangeError);
+    });
+  });
+
+  describe('channel_avatars as spa_gateway (S26-01, DB)', () => {
+    const sync = (tenantId: string, account: string, rows: AvatarRow[]) =>
+      db.withTenant(tenantId, (q) => q.syncAvatars(account, rows));
+
+    it('writes a URL once: the same URL again writes 0 rows and keeps updated_at', async () => {
+      const { tenantId, account } = await fixture();
+      expect(
+        await sync(tenantId, account, [av('user', '1001', 'a'), av('group', '2001', 'g')]),
+      ).toBe(2);
+      const first = await avatarRows(tenantId);
+      expect(first.map((r) => [r.kind, r.external_id, r.source_url, r.status])).toEqual([
+        ['group', '2001', AVATAR('g'), 'pending'],
+        ['user', '1001', AVATAR('a'), 'pending'],
+      ]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(
+        await sync(tenantId, account, [av('user', '1001', 'a'), av('group', '2001', 'g')]),
+      ).toBe(0);
+      const second = await avatarRows(tenantId);
+      expect(second.map((r) => r.updated_at.getTime())).toEqual(
+        first.map((r) => r.updated_at.getTime()),
+      );
+    });
+
+    it('a changed URL resets the fetch state to pending (trigger), read as owner', async () => {
+      const { tenantId, account } = await fixture();
+      await sync(tenantId, account, [av('user', '1001', 'a')]);
+      await asOwner(tenantId, (c) =>
+        c.query(
+          "UPDATE channel_avatars SET status = 'failed', attempts = 3, last_error = 'fetch_failed' WHERE tenant_id = $1",
+          [tenantId],
+        ),
+      );
+      expect(await sync(tenantId, account, [av('user', '1001', 'b')])).toBe(1);
+      expect(await avatarRows(tenantId)).toMatchObject([
+        { source_url: AVATAR('b'), status: 'pending', attempts: 0, last_error: null },
+      ]);
+    });
+
+    it('a null URL clears a stored source and never inserts a row for an unknown uid', async () => {
+      const { tenantId, account } = await fixture();
+      await sync(tenantId, account, [av('user', '1001', 'a')]);
+      expect(
+        await sync(tenantId, account, [av('user', '1001', null), av('user', '9999', null)]),
+      ).toBe(1);
+      expect(await avatarRows(tenantId)).toMatchObject([
+        { external_id: '1001', source_url: null, status: 'pending' },
+      ]);
+      expect(await sync(tenantId, account, [av('user', '1001', null)])).toBe(0);
+      expect(await avatarRows(tenantId)).toHaveLength(1);
+    });
+
+    it('keeps tenants and accounts apart', async () => {
+      const a = await fixture();
+      const b = await fixture();
+      await sync(a.tenantId, a.account, [av('user', '1001', 'a')]);
+      await sync(b.tenantId, b.account, [av('user', '1001', 'b')]);
+      // Tenant B clearing tenant A's account touches nothing; writing for it is refused (FK + RLS) -> null.
+      expect(await sync(b.tenantId, a.account, [av('user', '1001', null)])).toBe(0);
+      expect(await sync(b.tenantId, a.account, [av('user', '1002', 'x')])).toBeNull();
+      expect(await avatarRows(a.tenantId)).toMatchObject([{ source_url: AVATAR('a') }]);
+      expect(await avatarRows(b.tenantId)).toMatchObject([{ source_url: AVATAR('b') }]);
+    });
+
+    it('a failing avatar statement returns null and leaves the contacts of the same transaction committed', async () => {
+      const { tenantId, account } = await fixture();
+      const t1 = new Date('2026-12-12T01:00:00Z');
+      const result = await db.withTenant(tenantId, async (q) => {
+        await q.upsertContacts(account, t1, [user('1001'), group('2001')]);
+        // external_id violates the table's CHECK: the statement fails inside the savepoint.
+        return q.syncAvatars(account, [av('user', 'bad id', 'a')]);
+      });
+      expect(result).toBeNull();
+      expect(await rows(tenantId)).toHaveLength(2);
+      expect(await avatarRows(tenantId)).toEqual([]);
     });
   });
 

@@ -47,6 +47,8 @@ export type GatewayLogFields = Pick<
   groups?: number;
   dropped?: number;
   gone?: number;
+  avatars?: number;
+  avatarsFailed?: number;
   usersComplete?: boolean;
   groupsComplete?: boolean;
   messages?: number;
@@ -70,6 +72,8 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     groups: { int: [0, 2_000] },
     dropped: 'count',
     gone: 'count',
+    avatars: 'count',
+    avatarsFailed: 'count',
     usersComplete: { oneOf: [true, false] },
     groupsComplete: { oneOf: [true, false] },
     messages: 'count',
