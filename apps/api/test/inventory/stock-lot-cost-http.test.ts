@@ -223,6 +223,9 @@ beforeAll(async () => {
       VALUES (current_setting('app.tenant_id')::uuid, ${branchA}::uuid, ${serviceId}::uuid)`);
     await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
       VALUES (${customerId}::uuid, current_setting('app.tenant_id')::uuid, 'manual', 'Cost customer')`);
+    await tx.execute(
+      sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id) VALUES (current_setting('app.tenant_id')::uuid, ${branchA}::uuid, ${actors.owner.userId}::uuid)`,
+    );
     await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id,
       performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by,
       contact_name, contact_phone_e164)

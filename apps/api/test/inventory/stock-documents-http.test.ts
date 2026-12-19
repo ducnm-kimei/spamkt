@@ -830,16 +830,18 @@ describe('stock document HTTP posting', () => {
 
   it('allows disposal of archived products and brings their stock to zero', async () => {
     const archived = await addProduct();
-    await posted(
+    const receipt = await posted(
       body('receipt', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4' }]),
     );
+    const lotCode = receipt.lines[0]!.lotCode;
+    expect(lotCode).toMatch(/^NB-/);
     await withTenant(ta, (tx) =>
       tx.execute(sql`UPDATE products SET status='archived', archived_at=now()
         WHERE id=${archived}::uuid`),
     );
     const disposal = await call(
       'owner',
-      body('disposal', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4' }]),
+      body('disposal', [{ productId: archived, enteredUnit: 'ea', enteredQuantity: '4', lotCode }]),
       uuidv7(),
     );
     expect(disposal.status, disposal.text).toBe(201);
