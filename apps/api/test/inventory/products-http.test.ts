@@ -580,7 +580,9 @@ describe('inventory products', () => {
       salePriceVnd: 200000,
     });
     expect(unchanged.status, unchanged.text).toBe(200);
-    expect(productSchema.parse(json(unchanged.text))).toEqual(productSchema.parse(updated.text));
+    expect(productSchema.parse(json(unchanged.text))).toEqual(
+      productSchema.parse(json(updated.text)),
+    );
     expect(await audits(p.id)).toHaveLength(2);
     expect(await priceAudits(p.id)).toHaveLength(2);
 
@@ -620,6 +622,9 @@ describe('inventory products', () => {
     ).toEqual([]);
     const consumable = await created({ salePriceVnd: null });
     expect(consumable.salePriceVnd).toBeNull();
+    expect((await audits(consumable.id)).map((r) => r.after)).toEqual([
+      { action: 'create', fields: ['code', 'name', 'kind', 'base_unit'] },
+    ]);
     expect(
       codeOf(
         await call('owner', 'PATCH', `${ROOT}/${consumable.id}`, {

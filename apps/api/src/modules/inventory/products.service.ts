@@ -109,7 +109,10 @@ export class ProductsService {
         salePriceVnd: b.salePriceVnd ?? null,
       });
       const fields = (Object.keys(COLUMN) as (keyof typeof COLUMN)[])
-        .filter((key) => Object.hasOwn(raw as object, key))
+        .filter(
+          (key) =>
+            Object.hasOwn(raw as object, key) && (key !== 'salePriceVnd' || b.salePriceVnd != null),
+        )
         .map((key) => COLUMN[key]);
       await this.record(tx, actor, row.id, 'create', fields, context);
       if (row.salePriceVnd != null)
