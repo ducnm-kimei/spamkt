@@ -12,6 +12,8 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
   buildProfileWorld,
@@ -23,6 +25,7 @@ import {
 
 let w: ProfileWorld;
 let serviceId: string;
+let productId: string;
 
 const get = (key: Key, customerId: string, path: 'payments' | 'billing', query = '') =>
   request(w, key, 'GET', `/customers/${customerId}/${path}${query}`);
@@ -66,6 +69,14 @@ beforeAll(async () => {
   await withTenant(w.ta, (tx) =>
     tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
       VALUES (${serviceId}, ${w.ta}, 'Treatment', 30, 0)`),
+  );
+  productId = uuidv7();
+  const planId = await createTestPlan(3, 10, { features: ['inventory'] });
+  await insertSubscription(w.ta, { planId, branchQuota: 3, userQuota: 10 });
+  await withTenant(w.ta, (tx) =>
+    tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+      VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, 'Serum', 'retail', 'cai',
+        ${w.actors.owner.userId})`),
   );
 }, 60_000);
 
@@ -168,6 +179,41 @@ describe('customer billing read routes', () => {
     const listed = (await payments('owner', w.k.kB)).items.find((item) => item.id === reversal.id);
     expect(listed?.reason).toBeTruthy();
     expect(listed?.reason).not.toContain('0901234567');
+  });
+
+  it('counts a mixed service + product order in the debt: pay, reverse, cancel (S25-02c)', async () => {
+    const base = await billing('owner', w.k.kB);
+    const created = await request(w, 'owner', 'POST', `/customers/${w.k.kB}/orders`, {
+      branchId: w.B,
+      items: [
+        { kind: 'service', serviceId, unitPriceVnd: 300_000 },
+        { kind: 'product', productId, quantity: 2, unitPriceVnd: 150_000 },
+      ],
+    });
+    expect(created.status, created.text).toBe(201);
+    const order = customerOrderSchema.parse(json(created.text));
+    expect(order.totalVnd).toBe(600_000);
+    const shifted = (ordered: number, collected: number) =>
+      totals(base.orderedVnd + ordered, base.collectedVnd + collected);
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 0));
+
+    const paid = await record(w.k.kB, 200_000);
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 200_000));
+    expect((await billing('owner', w.k.kB)).debtVnd - base.debtVnd).toBe(400_000);
+
+    await reverse(w.k.kB, paid.id);
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 0));
+    expect((await billing('owner', w.k.kB)).debtVnd - base.debtVnd).toBe(600_000);
+
+    const cancelled = await request(
+      w,
+      'owner',
+      'POST',
+      `/customers/${w.k.kB}/orders/${order.id}/cancel`,
+      { reason: 'Khach doi lich' },
+    );
+    expect(cancelled.status, cancelled.text).toBe(200);
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(0, 0));
   });
 
   it('denies saleB both reads after customer.view is deleted from the sale role (last)', async () => {

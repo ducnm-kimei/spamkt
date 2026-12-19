@@ -85,6 +85,16 @@ export class CreateCustomerOrderItemDto {
   serviceId?: string;
   @ApiProperty({ ...UUID, required: false, description: 'Required for a package line.' })
   customerPackageId?: string;
+  @ApiProperty({ ...UUID, required: false, description: 'Required for a product line.' })
+  productId?: string;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 1,
+    maximum: shared.ORDER_ITEM_QUANTITY_MAX,
+    required: false,
+    description: 'Required for a product line; not allowed on service/package lines.',
+  })
+  quantity?: number;
   @ApiProperty({ type: 'integer', minimum: 0, maximum: shared.MAX_UNIT_PRICE_VND })
   unitPriceVnd!: number;
 }
@@ -270,14 +280,20 @@ export class CustomerBillingController {
   @ApiCreatedResponse({ type: CustomerOrderDto })
   @ApiProblemResponse(
     400,
-    `${BAD} Also 0 or 21 lines, or a unit price outside 0..${shared.MAX_UNIT_PRICE_VND}.`,
+    `${BAD} Also 0 or 21 lines, a unit price outside 0..${shared.MAX_UNIT_PRICE_VND}, a repeated productId, a quantity outside 1..${shared.ORDER_ITEM_QUANTITY_MAX} or a line total above the maximum.`,
   )
   @ApiProblemResponse(401, 'Unauthenticated.')
-  @ApiProblemResponse(403, 'Missing customer.order or customer.view (PERMISSION_DENIED).')
-  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    403,
+    'Missing customer.order or customer.view (PERMISSION_DENIED); a product line also needs inventory.view or inventory.manage (PERMISSION_DENIED) and an inventory plan (INVENTORY_DISABLED).',
+  )
+  @ApiProblemResponse(
+    404,
+    `${NOT_FOUND} Also a product line whose inventory coverage lacks the order branch.`,
+  )
   @ApiProblemResponse(
     422,
-    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}`,
+    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}, ${C.ORDER_PRODUCT_UNAVAILABLE}`,
   )
   @ApiProblemResponse(
     409,

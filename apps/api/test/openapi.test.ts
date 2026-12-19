@@ -1831,7 +1831,7 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(create, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(create, '404')).toMatch(/NOT_FOUND/);
   expect(text(create, '422')).toMatch(
-    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH.*ORDER_PACKAGE_UNAVAILABLE/s,
+    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH.*ORDER_PACKAGE_UNAVAILABLE.*ORDER_PRODUCT_UNAVAILABLE/s,
   );
   expect(text(create, '409')).toMatch(/ORDER_PACKAGE_ALREADY_SOLD/);
   expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/cancel'] ?? {})).toEqual(['post']);

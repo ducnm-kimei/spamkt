@@ -2166,6 +2166,13 @@ export interface components {
       kind: 'service' | 'package' | 'product';
       /**
        * Format: uuid
+       * @description Required for a product line.
+       */
+      productId?: string;
+      /** @description Required for a product line; not allowed on service/package lines. */
+      quantity?: number;
+      /**
+       * Format: uuid
        * @description Required for a service line.
        */
       serviceId?: string;

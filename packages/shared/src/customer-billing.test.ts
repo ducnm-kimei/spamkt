@@ -32,6 +32,8 @@ import {
 
 const SERVICE_ID = 'a1111111-1111-4111-8111-111111111111';
 const PACKAGE_ID = 'b2222222-2222-4222-8222-222222222222';
+const PRODUCT_ID = 'd4444444-4444-4444-8444-444444444444';
+const PRODUCT_ID_2 = 'e5555555-5555-4555-8555-555555555555';
 const BRANCH_ID = 'c3333333-3333-4333-8333-333333333333';
 
 const serviceItem = (unitPriceVnd: number) => ({
@@ -42,6 +44,12 @@ const serviceItem = (unitPriceVnd: number) => ({
 const packageItem = (unitPriceVnd: number) => ({
   kind: 'package' as const,
   customerPackageId: PACKAGE_ID,
+  unitPriceVnd,
+});
+const productItem = (quantity: unknown, unitPriceVnd = 1000, productId = PRODUCT_ID) => ({
+  kind: 'product' as const,
+  productId,
+  quantity,
   unitPriceVnd,
 });
 const serviceItems = (count: number) => Array.from({ length: count }, () => serviceItem(100_000));
@@ -83,7 +91,7 @@ describe('orderItemsSchema', () => {
         unitPriceVnd: 1000,
       },
     },
-    { name: 'unknown kind', line: { kind: 'product', serviceId: SERVICE_ID, unitPriceVnd: 1000 } },
+    { name: 'unknown kind', line: { kind: 'gift', serviceId: SERVICE_ID, unitPriceVnd: 1000 } },
     {
       name: 'extra key',
       line: { kind: 'service', serviceId: SERVICE_ID, unitPriceVnd: 1000, note: 'x' },
@@ -114,6 +122,54 @@ describe('order item kinds and quantity bound (S25-02a)', () => {
   });
 });
 
+describe('product order lines (S25-02c)', () => {
+  it.each([
+    { quantity: 1, ok: true },
+    { quantity: 999, ok: true },
+    { quantity: 0, ok: false },
+    { quantity: 1000, ok: false },
+    { quantity: 1.5, ok: false },
+    { quantity: undefined, ok: false },
+  ])('quantity $quantity -> accepted $ok', ({ quantity, ok }) => {
+    expect(orderItemsSchema.safeParse([productItem(quantity)]).success).toBe(ok);
+  });
+
+  it.each([
+    {
+      name: 'price 1073741824 x 2 above the maximum',
+      price: 1_073_741_824,
+      quantity: 2,
+      ok: false,
+    },
+    { name: 'price max x 1', price: MAX_UNIT_PRICE_VND, quantity: 1, ok: true },
+    { name: 'price 1073741823 x 2', price: 1_073_741_823, quantity: 2, ok: true },
+  ])('line total: $name', ({ price, quantity, ok }) => {
+    expect(orderItemsSchema.safeParse([productItem(quantity, price)]).success).toBe(ok);
+  });
+
+  it('refuses quantity on a service or package line', () => {
+    expect(orderItemsSchema.safeParse([{ ...serviceItem(1000), quantity: 1 }]).success).toBe(false);
+    expect(orderItemsSchema.safeParse([{ ...packageItem(1000), quantity: 1 }]).success).toBe(false);
+  });
+
+  it('refuses a product line without productId and a duplicate productId', () => {
+    expect(
+      orderItemsSchema.safeParse([{ kind: 'product', quantity: 1, unitPriceVnd: 1000 }]).success,
+    ).toBe(false);
+    expect(orderItemsSchema.safeParse([productItem(1), productItem(2)]).success).toBe(false);
+  });
+
+  it('accepts two different products next to a service and lowercases the product id', () => {
+    const parsed = orderItemsSchema.parse([
+      serviceItem(300_000),
+      productItem(2, 150_000, PRODUCT_ID.toUpperCase()),
+      productItem(1, 5000, PRODUCT_ID_2),
+    ]);
+    expect(parsed[1]).toEqual(productItem(2, 150_000));
+    expect(parsed).toHaveLength(3);
+  });
+});
+
 describe('CUSTOMER_ORDER_ERROR_CODES and paging', () => {
   it('uses each key as its own code and exposes order page bounds', () => {
     expect(CUSTOMER_ORDER_ERROR_CODES).toEqual({
@@ -123,6 +179,7 @@ describe('CUSTOMER_ORDER_ERROR_CODES and paging', () => {
       ORDER_NOT_EDITABLE: 'ORDER_NOT_EDITABLE',
       ORDER_PACKAGE_UNAVAILABLE: 'ORDER_PACKAGE_UNAVAILABLE',
       ORDER_PACKAGE_ALREADY_SOLD: 'ORDER_PACKAGE_ALREADY_SOLD',
+      ORDER_PRODUCT_UNAVAILABLE: 'ORDER_PRODUCT_UNAVAILABLE',
     });
     expect(ORDER_PAGE_DEFAULT).toBe(30);
     expect(ORDER_PAGE_MAX).toBe(50);

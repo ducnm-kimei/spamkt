@@ -4642,6 +4642,17 @@
             "enum": ["service", "package", "product"],
             "type": "string"
           },
+          "productId": {
+            "description": "Required for a product line.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "Required for a product line; not allowed on service/package lines.",
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
           "serviceId": {
             "description": "Required for a service line.",
             "format": "uuid",
@@ -31256,7 +31267,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, or a unit price outside 0..2147483647."
+            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999 or a line total above the maximum."
           },
           "401": {
             "content": {
@@ -31284,7 +31295,7 @@
                 }
               }
             },
-            "description": "Missing customer.order or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+            "description": "Missing customer.order or customer.view (PERMISSION_DENIED); a product line also needs inventory.view or inventory.manage (PERMISSION_DENIED) and an inventory plan (INVENTORY_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
           },
           "404": {
             "content": {
@@ -31294,7 +31305,7 @@
                 }
               }
             },
-            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+            "description": "Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also a product line whose inventory coverage lacks the order branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
           },
           "409": {
             "content": {
@@ -31324,7 +31335,7 @@
                 }
               }
             },
-            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE"
+            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE"
           },
           "503": {
             "content": {

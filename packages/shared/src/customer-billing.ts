@@ -29,6 +29,7 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   ORDER_NOT_EDITABLE: 'ORDER_NOT_EDITABLE',
   ORDER_PACKAGE_UNAVAILABLE: 'ORDER_PACKAGE_UNAVAILABLE',
   ORDER_PACKAGE_ALREADY_SOLD: 'ORDER_PACKAGE_ALREADY_SOLD',
+  ORDER_PRODUCT_UNAVAILABLE: 'ORDER_PRODUCT_UNAVAILABLE',
 } as const;
 
 export const CUSTOMER_PAYMENT_ERROR_CODES = {
@@ -50,11 +51,34 @@ const packageOrderItemSchema = z.strictObject({
   unitPriceVnd,
 });
 
-/** Order lines: 1..20 items, each a service or a package with an integer VND unit price. */
+const productOrderItemSchema = z
+  .strictObject({
+    kind: z.literal('product'),
+    productId: uuid,
+    quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+    unitPriceVnd,
+  })
+  .refine(
+    (line) => line.unitPriceVnd * line.quantity <= MAX_UNIT_PRICE_VND,
+    'line total above the maximum',
+  );
+
+/** Order lines: 1..20 items, each a service, a package or a retail product (quantity 1..999) with an
+ * integer VND unit price; a product appears at most once. */
 export const orderItemsSchema = z
-  .array(z.discriminatedUnion('kind', [serviceOrderItemSchema, packageOrderItemSchema]))
+  .array(
+    z.discriminatedUnion('kind', [
+      serviceOrderItemSchema,
+      packageOrderItemSchema,
+      productOrderItemSchema,
+    ]),
+  )
   .min(ORDER_ITEMS_MIN)
-  .max(ORDER_ITEMS_MAX);
+  .max(ORDER_ITEMS_MAX)
+  .refine((items) => {
+    const productIds = items.flatMap((item) => (item.kind === 'product' ? [item.productId] : []));
+    return new Set(productIds).size === productIds.length;
+  }, 'duplicate product');
 export type OrderItemInput = z.infer<typeof orderItemsSchema>[number];
 
 export const paymentAmountSchema = z.int().min(1).max(MAX_PAYMENT_VND);
