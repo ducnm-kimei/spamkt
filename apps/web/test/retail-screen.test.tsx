@@ -172,7 +172,8 @@ describe('RetailScreen', () => {
     setup(<RetailScreen me={ONE} />);
     await screen.findByRole('combobox', { name: 'Tìm khách' });
     expect(screen.getByRole('tabpanel', { name: 'Bán hàng' })).toBeTruthy();
-    expect(screen.getByRole('tabpanel', { name: 'Đơn gần đây', hidden: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Đơn gần đây' }));
+    expect(await screen.findByRole('tabpanel', { name: 'Đơn gần đây' })).toBeTruthy();
   });
 
   it('drops the employee filter of one branch when the branch changes', async () => {

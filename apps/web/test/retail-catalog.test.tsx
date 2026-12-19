@@ -396,8 +396,8 @@ describe('ProductBrowser', () => {
     const listbox = await screen.findByRole('listbox', { name: 'Sản phẩm' });
     expect(input.getAttribute('aria-controls')).toBe(listbox.id);
     expect(input.getAttribute('aria-autocomplete')).toBe('list');
-    expect(input.getAttribute('aria-expanded')).toBe('true');
-    const options = within(listbox).getAllByRole('option');
+    const options = await within(listbox).findAllByRole('option');
+    await waitFor(() => expect(input.getAttribute('aria-expanded')).toBe('true'));
     expect(options).toHaveLength(2);
     expect(options[0]!.textContent).toContain('Kem dưỡng');
     expect(input.getAttribute('aria-activedescendant')).toBe(options[0]!.id);

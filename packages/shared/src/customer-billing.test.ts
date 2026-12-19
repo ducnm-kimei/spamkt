@@ -753,6 +753,7 @@ describe('branch order list schemas (S25-05a)', () => {
     { name: 'missing branchId', q: {} },
     { name: 'impossible day', q: { branchId: BRANCH_ID, from: '2026-02-31' } },
     { name: 'badly formed day', q: { branchId: BRANCH_ID, to: '2026-2-1' } },
+    { name: 'year zero', q: { branchId: BRANCH_ID, from: '0000-01-01' } },
     { name: 'from after to', q: { branchId: BRANCH_ID, from: '2026-12-02', to: '2026-12-01' } },
     {
       name: 'limit above the maximum',
