@@ -150,12 +150,19 @@ describe('database: tenant B under RLS', () => {
   it('UPDATE of A rows from B affects nothing', async () => {
     for (const statement of [
       sql`UPDATE products SET name = 'hijack' WHERE id = ${a.productId}::uuid`,
-      sql`UPDATE stock_balances SET quantity = 0 WHERE product_id = ${a.productId}::uuid`,
       sql`UPDATE customer_orders SET status = 'cancelled' WHERE id = ${a.orderId}::uuid`,
     ]) {
       const done = await asApp(w.tb, statement);
       expect(done.rowCount).toBe(0);
     }
+    // Invariant 9: spa_app has no UPDATE privilege on stock_balances at all (only the movement
+    // trigger changes balances), so the statement is rejected before RLS applies.
+    await expect(
+      asApp(
+        w.tb,
+        sql`UPDATE stock_balances SET quantity = 0 WHERE product_id = ${a.productId}::uuid`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
     const kept = await asApp(
       w.ta,
       sql`SELECT status FROM customer_orders WHERE id = ${a.orderId}::uuid`,
