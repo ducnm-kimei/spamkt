@@ -10,6 +10,7 @@ import {
   ApiOperation,
   ApiParam,
   ApiProperty,
+  ApiPropertyOptional,
   ApiQuery,
   ApiTags,
   type SchemaObject,
@@ -107,6 +108,11 @@ export class CreateCustomerOrderBodyDto {
     maxItems: shared.ORDER_ITEMS_MAX,
   })
   items!: CreateCustomerOrderItemDto[];
+  @ApiPropertyOptional({
+    ...UUID,
+    description: 'Warehouse of the order branch (default: the branch default). Product lines only.',
+  })
+  warehouseId?: string;
 }
 
 export class CancelCustomerOrderBodyDto {
@@ -293,11 +299,11 @@ export class CustomerBillingController {
   )
   @ApiProblemResponse(
     422,
-    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}, ${C.ORDER_PRODUCT_UNAVAILABLE}`,
+    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}, ${C.ORDER_PRODUCT_UNAVAILABLE}, ${C.ORDER_WAREHOUSE_REQUIRED}, ${C.ORDER_WAREHOUSE_UNAVAILABLE}, ${C.ORDER_INSUFFICIENT_STOCK} (details.shortages lists other in-scope warehouses), ${C.ORDER_TOO_MANY_LOTS}`,
   )
   @ApiProblemResponse(
     409,
-    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order.`,
+    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock.`,
   )
   async create(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerOrder> {
     scopeAccessOf(req, 'customer.order');

@@ -12,6 +12,7 @@ import { AppException } from '../../src/platform/errors/problem.filter.js';
 import { insertSubscription } from '../support/bare-tenant-fixture.js';
 import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { buildProfileWorld, type Key, type ProfileWorld } from './customer-profile-fixture.js';
+import { saleRowsOf, seedStock, seedWarehouse } from './sale-stock-fixture.js';
 
 let w: ProfileWorld;
 let service: CustomerOrderService;
@@ -618,6 +619,7 @@ describe('CustomerOrderService package lines (S20-03a)', () => {
 
 describe('CustomerOrderService product lines (S25-02c)', () => {
   let productId: string;
+  let warehouseId: string;
 
   beforeAll(async () => {
     productId = uuidv7();
@@ -628,6 +630,16 @@ describe('CustomerOrderService product lines (S25-02c)', () => {
         VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, 'Secret Serum', 'retail',
           'cai', ${w.actors.owner.userId})`),
     );
+    warehouseId = await seedWarehouse(w.ta, {
+      branchId: w.B,
+      name: 'Service default',
+      isDefault: true,
+    });
+    await seedStock(w.ta, w.actors.owner.userId, {
+      warehouseId,
+      productId,
+      lots: [{ lotCode: 'L1', quantity: '50', unitCostVnd: 12_000 }],
+    });
   });
 
   it('audits a mixed order in the same transaction with counts and totals only', async () => {
@@ -648,18 +660,36 @@ describe('CustomerOrderService product lines (S25-02c)', () => {
     const after = await counts();
     expect(after.orders - before.orders).toBe(1);
     expect(after.items - before.items).toBe(2);
-    expect(after.audits - before.audits).toBe(1);
-    expect(after.outbox - before.outbox).toBe(1);
+    expect(after.audits - before.audits).toBe(2);
+    expect(after.outbox - before.outbox).toBe(2);
     const [audit] = await query<AuditRow>(
       sql`SELECT id, outbox_event_id, action, actor_kind, actor_id, object_type, object_id,
           before, after FROM audit_logs
         WHERE object_id = ${created.id} AND action = 'customer.order_created'`,
     );
+    const rows = await saleRowsOf(w.ta, created.id);
+    expect(rows.documents).toHaveLength(1);
+    const stockDocumentId = rows.documents[0]!.id;
     expect(audit?.after).toEqual({
       customerId: w.k.kB,
       branchId: w.B,
       itemCount: 2,
       totalVnd: 600_000,
+      stockDocumentId,
+      warehouseId,
+    });
+    const [posted] = await query<AuditRow>(
+      sql`SELECT id, outbox_event_id, action, actor_kind, actor_id, object_type, object_id,
+          before, after FROM audit_logs
+        WHERE object_id = ${stockDocumentId} AND action = 'inventory.document_posted'`,
+    );
+    expect(posted?.after).toEqual({
+      documentId: stockDocumentId,
+      kind: 'sale_issue',
+      source: 'manual',
+      lineCount: 1,
+      warehouseIds: [warehouseId],
+      customerOrderId: created.id,
     });
     expect(JSON.stringify(audit)).not.toContain('Secret Serum');
     expect(JSON.stringify(audit)).not.toContain(productId);

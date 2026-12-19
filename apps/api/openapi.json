@@ -4626,6 +4626,11 @@
             "maxItems": 20,
             "minItems": 1,
             "type": "array"
+          },
+          "warehouseId": {
+            "description": "Warehouse of the order branch (default: the branch default). Product lines only.",
+            "format": "uuid",
+            "type": "string"
           }
         },
         "required": ["branchId", "items"],
@@ -31323,7 +31328,7 @@
                 }
               }
             },
-            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order."
+            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock."
           },
           "415": {
             "content": {
@@ -31343,7 +31348,7 @@
                 }
               }
             },
-            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE"
+            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS"
           },
           "503": {
             "content": {

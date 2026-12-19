@@ -24,6 +24,7 @@ import {
   customerScopeWhere,
   notMerged,
 } from '../customer-scope.js';
+import { planSale, postSale, type PlanSaleResult } from './sale-issue.repository.js';
 
 const uuid = z.uuid();
 const paymentMethodSchema = z.enum(shared.CUSTOMER_PAYMENT_METHODS);
@@ -107,7 +108,15 @@ export async function branchAvailable(tx: Tx, branchId: string): Promise<boolean
 }
 
 export type InsertOrderResult =
-  | { ok: true; orderId: string; customerId: string; totalVnd: number }
+  | {
+      ok: true;
+      orderId: string;
+      customerId: string;
+      totalVnd: number;
+      stockDocumentId: string | null;
+      warehouseId: string | null;
+      lineCount: number;
+    }
   | {
       ok: false;
       code:
@@ -116,13 +125,23 @@ export type InsertOrderResult =
         | 'ORDER_CUSTOMER_MISMATCH'
         | 'PACKAGE_UNAVAILABLE'
         | 'PACKAGE_ALREADY_SOLD'
-        | 'PRODUCT_UNAVAILABLE';
-    };
+        | 'PRODUCT_UNAVAILABLE'
+        | 'ORDER_WAREHOUSE_REQUIRED'
+        | 'ORDER_WAREHOUSE_UNAVAILABLE'
+        | 'ORDER_TOO_MANY_LOTS';
+    }
+  | Extract<PlanSaleResult, { code: 'ORDER_INSUFFICIENT_STOCK' }>;
 
 export async function insertOrder(
   tx: Tx,
   access: BillingWriteAccess,
-  input: { customerId: string; branchId: string; items: unknown; productCoverage?: Coverage },
+  input: {
+    customerId: string;
+    branchId: string;
+    items: unknown;
+    warehouseId?: string;
+    productCoverage?: Coverage;
+  },
 ): Promise<InsertOrderResult> {
   const items: shared.OrderItemInput[] = shared.orderItemsSchema.parse(input.items);
   const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
@@ -176,13 +195,27 @@ export async function insertOrder(
     if (active.length !== serviceIds.length) return { ok: false, code: 'SERVICE_UNAVAILABLE' };
   }
   const productIds = productLines.map((line) => line.productId);
+  let plan: Extract<PlanSaleResult, { ok: true }> | null = null;
   if (productIds.length > 0) {
-    const sellable = await list<{ id: string }>(
+    const sellable = await list<{ id: string; baseUnit: string }>(
       tx,
-      sql`SELECT id FROM products WHERE id = ANY (${sql.param(productIds)}::uuid[])
+      sql`SELECT id::text AS id, base_unit AS "baseUnit" FROM products WHERE id = ANY (${sql.param(productIds)}::uuid[])
         AND kind = 'retail' AND status = 'active' ORDER BY id FOR SHARE`,
     );
     if (sellable.length !== productIds.length) return { ok: false, code: 'PRODUCT_UNAVAILABLE' };
+    const baseUnitOf = new Map(sellable.map((row) => [row.id, row.baseUnit]));
+    const planned = await planSale(tx, {
+      branchId: input.branchId,
+      ...(input.warehouseId === undefined ? {} : { warehouseId: input.warehouseId }),
+      lines: productLines.map((line) => ({
+        productId: line.productId,
+        quantity: line.quantity,
+        baseUnit: baseUnitOf.get(line.productId.toLowerCase())!,
+      })),
+      coverage: input.productCoverage!,
+    });
+    if (!planned.ok) return planned;
+    plan = planned;
   }
   const orderId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
@@ -204,12 +237,28 @@ export async function insertOrder(
   }
   for (const line of productLines) {
     const itemId = uuidv7();
+    const cost =
+      plan?.lines.find(
+        (planned) => planned.productId.toLowerCase() === line.productId.toLowerCase(),
+      )?.costVnd ?? null;
     await tx.execute(sql`INSERT INTO customer_order_items
-      (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd)
+      (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd, cost_total_vnd)
       VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'product',
-        ${line.productId}, ${line.quantity}, ${line.unitPriceVnd})`);
+        ${line.productId}, ${line.quantity}, ${line.unitPriceVnd}, ${cost})`);
   }
-  return { ok: true, orderId, customerId: kept, totalVnd: shared.orderTotalVnd(items) };
+  const stockDocumentId =
+    plan === null
+      ? null
+      : await postSale(tx, { orderId, actorUserId: access.customer.userId, plan });
+  return {
+    ok: true,
+    orderId,
+    customerId: kept,
+    totalVnd: shared.orderTotalVnd(items),
+    stockDocumentId,
+    warehouseId: plan === null ? null : plan.warehouseId,
+    lineCount: plan === null ? 0 : plan.ledgerLines.length,
+  };
 }
 
 export type CancelOrderResult =

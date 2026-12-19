@@ -2155,6 +2155,11 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       items: components['schemas']['CreateCustomerOrderItemDto'][];
+      /**
+       * Format: uuid
+       * @description Warehouse of the order branch (default: the branch default). Product lines only.
+       */
+      warehouseId?: string;
     };
     CreateCustomerOrderItemDto: {
       /**

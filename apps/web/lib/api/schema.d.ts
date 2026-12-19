@@ -6663,6 +6663,11 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       items: components['schemas']['CreateCustomerOrderItemDto'][];
+      /**
+       * Format: uuid
+       * @description Warehouse of the order branch (default: the branch default). Product lines only.
+       */
+      warehouseId?: string;
     };
     CreateCustomerOrderItemDto: {
       /**
@@ -21816,7 +21821,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. */
+      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -21834,7 +21839,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE */
+      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS */
       422: {
         headers: {
           [name: string]: unknown;
