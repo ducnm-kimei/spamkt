@@ -131,6 +131,7 @@ export class SessionWorker {
     else if (m.type === 'lookup_request') void this.#lookup(m);
     else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
     else if (m.type === 'group_history') void this.#groupHistory(m.requestId, m.groupId);
+    else if (m.type === 'sync_messages') void this.#syncMessages(m.requestId, m.days, m.ingest);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
     } else if (m.type === 'credentials_saved') {
@@ -404,6 +405,23 @@ export class SessionWorker {
       };
     }
     await this.#post({ type: 'group_history_result', ...this.#d.scope, requestId, result }).catch(
+      () => undefined,
+    );
+  }
+
+  async #syncMessages(requestId: string, days: number, ingest: boolean): Promise<void> {
+    let result: ipc.SyncMessagesResult;
+    try {
+      if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
+      result = { ok: true, ...(await this.#channel.syncMessages(days, ingest)) };
+    } catch (err) {
+      const code = err instanceof ZcaPortError ? err.code : null;
+      result = {
+        ok: false,
+        code: code === 'not_connected' || code === 'busy' ? code : 'sync_messages_failed',
+      };
+    }
+    await this.#post({ type: 'sync_messages_result', ...this.#d.scope, requestId, result }).catch(
       () => undefined,
     );
   }

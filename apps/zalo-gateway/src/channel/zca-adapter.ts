@@ -43,6 +43,7 @@ import {
   type LifecycleOutcome,
   type Scheduler,
 } from '../session/lifecycle.js';
+import { convertSync } from './sync-convert.js';
 import { collectContacts, GROUP_HISTORY_COUNT, type ContactSnapshot } from './contacts.js';
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
@@ -106,9 +107,18 @@ export interface ZcaChannelOptions {
   deleteMedia?: (key: string) => Promise<void>;
 }
 
+export interface SyncMessagesCounts {
+  conversations: number;
+  messages: number;
+  ingested: number;
+  skipped: number;
+  errors: number;
+  types: Record<string, number>;
+}
 export type ZcaChannel = QueuedChannel & {
   contacts(): Promise<ContactSnapshot>;
   pullGroupHistory(groupId: string): Promise<number>;
+  syncMessages(days: number, ingest: boolean): Promise<SyncMessagesCounts>;
 };
 /** The account's channel: the zca adapter inside its own per-account send queue. */
 export function createZcaChannel(
@@ -142,6 +152,7 @@ export function createZcaChannel(
     send,
     contacts: () => adapter.contacts(),
     pullGroupHistory: (groupId) => adapter.pullGroupHistory(groupId),
+    syncMessages: (days, ingest) => adapter.syncMessages(days, ingest),
   };
 }
 
@@ -285,7 +296,7 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
     return run;
   }
   /**
-   * One getGroupChatHistory call (GROUP_HISTORY_COUNT, zca-js 2.2.0 has no cursor), then every
+   * Pages of getCloudMessage up to GROUP_HISTORY_COUNT (zca-js 2.4.0; the old endpoint is gone), then every
    * message through `Ingress.history` with the group thread type: resolves with the item count only
    * once all are durable (invariant 4); any failure is `group_history_failed`, nothing acknowledged.
    */
@@ -321,6 +332,39 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
       throw new ZcaPortError('group_history_failed');
     }
     return msgs.length;
+  }
+  /** One phone sync into the durable ingress (shares the contact job slot). Counts only. */
+  async syncMessages(days: number, ingest: boolean): Promise<SyncMessagesCounts> {
+    if (!this.#live()) throw new ZcaPortError('not_connected');
+    if (this.#contactJob) throw new ZcaPortError('busy');
+    const run = this.#syncMessages(days, ingest).finally(() => {
+      if (this.#contactJob === run) this.#contactJob = null;
+    });
+    this.#contactJob = run;
+    return run;
+  }
+  async #syncMessages(days: number, ingest: boolean): Promise<SyncMessagesCounts> {
+    const from = this.#deps.wall() - days * 86_400_000;
+    const { raw, selfUid } = await this.#port.syncMessages(from);
+    const conv = convertSync(raw, selfUid);
+    let ingested = 0;
+    if (ingest) {
+      try {
+        if (conv.user.length) await this.#o.ingress.history(conv.user, THREAD.user);
+        if (conv.group.length) await this.#o.ingress.history(conv.group, THREAD.group);
+      } catch {
+        throw new ZcaPortError('sync_messages_failed');
+      }
+      ingested = conv.user.length + conv.group.length;
+    }
+    return {
+      conversations: conv.conversations,
+      messages: conv.messages,
+      ingested,
+      skipped: conv.skipped,
+      errors: conv.errors,
+      types: conv.types,
+    };
   }
   resolveStickerImage(stickerId: number): Promise<string | null> {
     return this.#port.getStickerImageUrl(stickerId);

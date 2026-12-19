@@ -43,6 +43,7 @@ const manager = {
 };
 const ID = uid(41);
 const RESCAN = `/channel-accounts/${ID}/rescan`;
+const SYNC = `/channel-accounts/${ID}/sync-messages`;
 const IMAGE = 'iVBORw0KGgo' + 'A'.repeat(32);
 
 let state: string;
@@ -62,6 +63,7 @@ const accountBody = () => ({
   createdAt: '2026-11-01T00:00:00.000Z',
 });
 let rescanRoute: () => Response;
+let syncRoute: () => Response;
 let deleteRoute: () => Response | undefined;
 let qrRoute: () => Response;
 beforeEach(() => {
@@ -69,6 +71,7 @@ beforeEach(() => {
   removed = false;
   healthFails = false;
   rescanRoute = () => json(accountBody());
+  syncRoute = () => json(accountBody());
   deleteRoute = () => {
     removed = true;
     return undefined; // 204
@@ -115,6 +118,7 @@ function routes(me: unknown) {
       return json({ items: removed ? [] : [accountBody()], nextCursor: null });
     if (c.path === '/channel-accounts/branch-links') return json({ items: [], nextCursor: null });
     if (c.path === RESCAN) return rescanRoute();
+    if (c.path === SYNC) return syncRoute();
     if (c.path === `/channel-accounts/${ID}/qr`) return qrRoute();
     if (c.path === `/channel-accounts/${ID}` && c.method === 'DELETE') return deleteRoute();
     return undefined;
@@ -187,6 +191,43 @@ describe('rescan', () => {
     expect(
       await screen.findByRole('dialog', { name: 'Gỡ Zalo khỏi cơ sở Cơ sở Q1?' }),
     ).toBeTruthy();
+  });
+});
+
+describe('sync messages', () => {
+  it('shows the phone steps first, sends one request, then tells to confirm on the phone', async () => {
+    const calls = mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup();
+    await press(user, 'Đồng bộ tin nhắn Zalo cho Cơ sở Q1');
+    const box = await screen.findByRole('dialog', { name: 'Đồng bộ tin nhắn · Cơ sở Q1' });
+    expect(
+      within(box).getByText(/Mở ứng dụng Zalo trên điện thoại của tài khoản Spa Hoa Mai Q1/),
+    ).toBeTruthy();
+    expect(calls.filter((c) => c.path === SYNC)).toHaveLength(0);
+    await user.click(within(box).getByRole('button', { name: 'Gửi yêu cầu' }));
+    expect(await screen.findByRole('dialog', { name: 'Đã gửi yêu cầu' })).toBeTruthy();
+    expect(calls.filter((c) => c.path === SYNC)).toEqual([
+      expect.objectContaining({ method: 'POST' }),
+    ]);
+  });
+
+  it('is offered only while connected, and says so when the server refuses', async () => {
+    state = 'disconnected';
+    mockApi(routes(owner));
+    const { unmount } = renderScreen(<ChannelPage />);
+    await screen.findAllByRole('button', { name: 'Quét QR lại cho Cơ sở Q1' });
+    expect(screen.queryByRole('button', { name: 'Đồng bộ tin nhắn Zalo cho Cơ sở Q1' })).toBeNull();
+    unmount();
+    state = 'connected';
+    syncRoute = () => problem(409, 'CHANNEL_SYNC_NOT_CONNECTED');
+    mockApi(routes(owner));
+    renderScreen(<ChannelPage />);
+    const user = userEvent.setup();
+    await press(user, 'Đồng bộ tin nhắn Zalo cho Cơ sở Q1');
+    const box = await screen.findByRole('dialog', { name: 'Đồng bộ tin nhắn · Cơ sở Q1' });
+    await user.click(within(box).getByRole('button', { name: 'Gửi yêu cầu' }));
+    expect(await within(box).findByText(/chưa kết nối/)).toBeTruthy();
   });
 });
 

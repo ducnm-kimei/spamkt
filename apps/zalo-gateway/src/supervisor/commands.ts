@@ -9,6 +9,8 @@ import type { Redis } from 'ioredis';
 import { z } from 'zod';
 import { GATEWAY_LOG, type GatewayLogger } from '../logger.js';
 import type { Supervisor } from './supervisor.js';
+/** How far back a phone sync reaches (zca `syncMessages` default is 14 days). */
+const SYNC_DAYS = 14;
 const envelope = z.strictObject({
   eventId: z.uuid(),
   tenantId: z.uuid(),
@@ -24,7 +26,7 @@ export class CommandSubscriber {
   #interrupted = false;
   constructor(
     redis: Redis,
-    private readonly supervisor: Pick<Supervisor, 'listed' | 'rescan'>,
+    private readonly supervisor: Pick<Supervisor, 'listed' | 'rescan' | 'syncMessages'>,
     private readonly reconcileNow: () => Promise<void>,
     private readonly log: GatewayLogger,
   ) {
@@ -77,12 +79,39 @@ export class CommandSubscriber {
     this.#seen.set(id, now);
     if (this.#seen.size > 1000) this.#seen.delete(this.#seen.keys().next().value!);
     await this.reconcileNow();
-    if (e.data.command !== 'rescan' || this.#closed) return;
+    const command = e.data.command;
+    if ((command !== 'rescan' && command !== 'sync_messages') || this.#closed) return;
     const accountId = e.data.channelAccountId.toLowerCase();
     const listed = this.supervisor.listed(accountId);
     if (listed?.tenantId !== tenant || listed.desiredState !== 'running')
       return this.#warn('COMMAND_FOREIGN');
+    if (command === 'sync_messages') {
+      // Waits for the phone owner (minutes): never inside the command queue, which also carries start/stop.
+      void this.#syncMessages({ tenantId: tenant, channelAccountId: accountId });
+      return;
+    }
     await this.supervisor.rescan(accountId);
+  }
+  /** One phone history sync, last 14 days, into the durable ingress. Logs counts only. */
+  async #syncMessages(scope: { tenantId: string; channelAccountId: string }): Promise<void> {
+    try {
+      const result = await this.supervisor.syncMessages(scope, SYNC_DAYS, true);
+      if (!result.ok)
+        return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, { ...scope, code: result.code });
+      this.log.info(GATEWAY_LOG.messagesSynced, {
+        ...scope,
+        conversations: result.conversations,
+        messages: result.messages,
+        ingested: result.ingested,
+        skipped: result.skipped,
+        errors: result.errors,
+      });
+      // msgType histogram, one line per type (the sync protocol's numeric codes, no content).
+      for (const [type, count] of Object.entries(result.types))
+        this.log.info(GATEWAY_LOG.messagesSynced, { ...scope, code: `SYNC_TYPE_${type}`, count });
+    } catch {
+      this.log.warn(GATEWAY_LOG.messagesSyncFailed, { ...scope, code: 'sync_messages_failed' });
+    }
   }
   async close(): Promise<void> {
     this.#closed = true;
