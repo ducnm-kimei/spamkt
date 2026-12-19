@@ -29,7 +29,7 @@ import {
 
 // Pure screenshot planning: credentials are reduced to a boolean and never returned.
 /** @typedef {{side: 'product' | 'demo' | 'both', selector?: string, role?: 'button', name?: string, maxWidth?: number, fill?: string}} ShotStep */
-/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalMeHome' | 'portalMeHomePhase2' | 'portalMeAccountPhase2' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError' | 'staffDetail', steps?: ShotStep[], waitFor?: string}} ShotRoute */
+/** @typedef {{id: string, productPath: string, demoHash: string | null, auth: string, host?: 'platform', note: string, fixture?: 'inbox' | 'booking' | 'appointments' | 'appointmentConsumption' | 'myDayConsumption' | 'schedule' | 'settings' | 'overview' | 'shifts' | 'platform' | 'campaign' | 'customers' | 'retail' | 'portalMeGuest' | 'portalMeBook' | 'portalMeTaken' | 'portalMeEmpty' | 'portalMeAccount' | 'portalMeTreatments' | 'portalMeTreatmentsEmpty' | 'portalMeTreatmentsError' | 'portalMeConsent' | 'portalMeClinicalLocked' | 'portalMeClinical' | 'portalMeHome' | 'portalMeHomePhase2' | 'portalMeAccountPhase2' | 'portalBrandA' | 'portalBrandB' | 'portalEmpty' | 'portalError' | 'portalOff' | 'portalSettingsA' | 'portalSettingsB' | 'portalSettingsEmpty' | 'portalSettingsError' | 'staffDetail', steps?: ShotStep[], waitFor?: string}} ShotRoute */
 
 /** @param {ShotStep} step */
 export function validateShotStep(step) {
@@ -42,6 +42,14 @@ export function validateShotStep(step) {
   }
 }
 
+/** @type {ShotStep[]} */
+const retailCartSteps = [
+  { side: 'product', selector: 'input[role=combobox]', fill: 'Khách mẫu' },
+  { side: 'product', selector: '[role=option]:has-text("Khách mẫu A")' },
+  { side: 'product', selector: '[role=option]:has-text("Serum mẫu")' },
+  { side: 'product', selector: '[role=tab]:has-text("Dịch vụ")' },
+  { side: 'product', selector: '[role=option]:has-text("Peel da mẫu")' },
+];
 /** @type {ShotStep[]} */
 const bookingTimeSteps = [
   { side: 'both', selector: 'input[type="radio"]' },
@@ -660,6 +668,42 @@ export const routes = Object.freeze(
       fixture: 'customers',
       steps: [{ side: 'product', selector: 'button:has-text("Đang nợ")' }],
       note: 'không có trong demo; dữ liệu giả; danh sách khách đang nợ',
+    },
+    {
+      id: 'ban-le',
+      productPath: '/ban-le',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'retail',
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'ban-le-gio-hang',
+      productPath: '/ban-le',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'retail',
+      steps: retailCartSteps,
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'ban-le-bien-lai',
+      productPath: '/ban-le',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'retail',
+      steps: [...retailCartSteps, { side: 'product', selector: 'button:text-is("Tạo đơn")' }],
+      waitFor: 'h2:has-text("Đã tạo đơn")',
+      note: 'không có trong demo; dữ liệu giả',
+    },
+    {
+      id: 'ban-le-don-gan-day',
+      productPath: '/ban-le',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'retail',
+      steps: [{ side: 'product', selector: '[role=tab]:has-text("Đơn gần đây")' }],
+      note: 'không có trong demo; dữ liệu giả',
     },
     {
       id: 'customers',
