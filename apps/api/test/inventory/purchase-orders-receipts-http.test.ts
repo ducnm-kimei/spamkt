@@ -514,7 +514,7 @@ describe('purchase order receipt HTTP', () => {
       { ...bodyOf(order), note: '' },
       { ...bodyOf(order), extra: true },
       bodyOf(order, '1', 0, { productId: product }),
-      bodyOf(order, '1', 0, { expiryDate: '2027-01-01' }),
+      // expiry without a lot is accepted since S25-01b (auto-generated NB- lot); see shared inventory.test.ts
       { ...bodyOf(order), note: 'x'.repeat(501) },
       { lines: Array.from({ length: 201 }, () => bodyOf(order).lines[0]) },
     ])
@@ -524,6 +524,8 @@ describe('purchase order receipt HTTP', () => {
     expect(codeOf(await receive(order, bodyOf(order, '1', 0, { enteredUnit: 'unknown' })))).toBe(
       '422 QUANTITY_INVALID',
     );
+    const accepted = await receive(order, bodyOf(order, '1', 0, { expiryDate: '2027-01-01' }));
+    expect(accepted.status, accepted.text).toBe(201);
   });
   it('forbids reversing linked receipts while preserving manual receipt reversal', async () => {
     const order = await createOrder();

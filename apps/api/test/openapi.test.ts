@@ -333,6 +333,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/read',
       '/customer-fields', // S3-10c
       '/customer-fields/{id}',
+      '/customer-package-templates', // S25-07
       '/customer-tags', // S3-10c
       '/customer-tags/{id}',
       '/customers', // S3-10a

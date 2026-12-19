@@ -1154,6 +1154,23 @@ async function bulk(w: World, n: number) {
         ${iso(NOW - 90 * DAY - HOUR)}::timestamptz, ${iso(NOW - 90 * DAY)}::timestamptz,
         ${iso(NOW - 90 * DAY)}::timestamptz, 'completed', 'staff', ${actors.owner.userId}::uuid
       FROM customers WHERE created_at = ${w.at}::timestamptz`);
+    // Production-like sizes for opt_outs/campaign_recipients so the planner picks the (tenant_id, customer_id) index lookups.
+    await tx.execute(sql`INSERT INTO opt_outs (tenant_id, customer_id, status, source, changed_by, changed_at)
+      SELECT ${tenant}::uuid, c.id, 'opted_in', 'staff', ${actors.owner.userId}::uuid, now()
+      FROM customers c WHERE c.tenant_id = ${tenant}::uuid AND c.created_at = ${w.at}::timestamptz
+      ON CONFLICT (tenant_id, customer_id) DO NOTHING`);
+    const priorCampaign = uuid();
+    await tx.execute(sql`INSERT INTO campaigns
+      (id, tenant_id, branch_id, channel_account_id, kind, name, segment_id, template, trigger, steps, ends_at, created_by)
+      VALUES (${priorCampaign}, ${tenant}, ${A}, ${accountA}, 'broadcast', 'Bulk prior', ${w.segment},
+        'Hello', null, null, null, ${actors.owner.userId})`);
+    await tx.execute(sql`INSERT INTO campaign_recipients
+      (id, tenant_id, campaign_id, channel_account_id, customer_id, conversation_id, status, queued_at)
+      SELECT gen_random_uuid(), ${tenant}::uuid, ${priorCampaign}::uuid, ${accountA}::uuid, c.id, cv.id, 'queued',
+        now() - interval '30 days'
+      FROM customers c
+      JOIN conversations cv ON cv.tenant_id = c.tenant_id AND cv.customer_id = c.id AND cv.thread_type = 'user'
+      WHERE c.tenant_id = ${tenant}::uuid AND c.created_at = ${w.at}::timestamptz`);
   });
   await asOwnerTenant(tenant, (client) =>
     client.query(
@@ -1166,13 +1183,19 @@ async function bulk(w: World, n: number) {
     ),
   );
   // Fresh bulk rows have no planner statistics yet (autovacuum has not run): refresh them, as production tables have.
+  // The fixture also loads opt_outs/campaign_recipients rows so the planner uses index lookups as in production.
   await asOwnerTenant(tenant, async (client) => {
     await client.query(
-      'ANALYZE customers, conversations, appointments, appointment_status_history',
+      'ANALYZE customers, conversations, appointments, appointment_status_history, opt_outs, campaign_recipients',
     );
   });
 }
-type PlanNode = { 'Node Type': string; 'Actual Loops': number; Plans?: PlanNode[] };
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Actual Loops': number;
+  Plans?: PlanNode[];
+};
 type Plan = { Plan: PlanNode; 'Execution Time': number };
 const nodes = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
 describe('continuous eligibility: bounded bulk reads', () => {
@@ -1227,11 +1250,10 @@ describe('continuous eligibility: bounded bulk reads', () => {
           ).rows[0]!;
           const plan = row['QUERY PLAN'][0]!;
           // Numeric assertions keep bound arrays and customer details out of failure output.
-          expect(
-            nodes(plan.Plan).filter(
-              (node) => node['Node Type'] === 'Seq Scan' && node['Actual Loops'] > 20,
-            ).length,
-          ).toBe(0);
+          const offenders = nodes(plan.Plan)
+            .filter((node) => node['Node Type'] === 'Seq Scan' && node['Actual Loops'] > 20)
+            .map((node) => `${node['Relation Name'] ?? '?'}:${node['Actual Loops']}`);
+          expect(offenders).toEqual([]);
           expect(plan['Execution Time']).toBeLessThan(5000);
         }
       });
