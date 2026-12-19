@@ -4,6 +4,7 @@
 // returned cancel reason is masked (stored raw). Nothing logged.
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
+import { sql } from 'drizzle-orm';
 import { type Tx, withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
@@ -11,14 +12,24 @@ import { AuditWriter } from '../../audit/audit-writer.js';
 import {
   type Coverage,
   coverageOf,
+  covers,
   hasPgError,
   requireReader,
 } from '../../inventory/inventory-access.js';
 import { requireInventoryEnabled } from '../../inventory/inventory-scope.js';
+import { scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerAccessOf } from '../customer-scope.js';
 import { permissionsOf } from '../customer.service.js';
-import { billingWriteAccessOf, cancelOrder, insertOrder } from './customer-billing.repository.js';
+import {
+  billingWriteAccessOf,
+  cancelOrder,
+  findOrderByIdempotencyKey,
+  insertOrder,
+  requireWritable,
+  resolveBillingCustomer,
+} from './customer-billing.repository.js';
 import { decodeBillingCursor, listOrders, readOrder } from './customer-billing-read.repository.js';
+import { orderRequestHash } from './order-request-hash.js';
 
 type Actor = { tenantId: string; userId: string };
 const CODES = shared.CUSTOMER_ORDER_ERROR_CODES;
@@ -77,12 +88,26 @@ export class CustomerOrderService {
     rawBody: unknown,
     context?: AuditContext,
   ): Promise<shared.CustomerOrder> {
+    return (await this.createKeyed(actor, customerId, rawBody, undefined, context)).order;
+  }
+
+  /** S25-03d: create with an optional Idempotency-Key (per user); `replayed` when the key already
+   * made this exact order (nothing is written then). */
+  async createKeyed(
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    key: string | undefined,
+    context?: AuditContext,
+  ): Promise<{ order: shared.CustomerOrder; replayed: boolean }> {
     return withTenant(actor.tenantId, (tx) =>
-      this.createInTx(tx, actor, customerId, rawBody, context),
+      this.createKeyedInTx(tx, actor, customerId, rawBody, context, key),
     ).catch((error: unknown) => {
       // A concurrent sale that the advisory lock did not order: the balance CHECK refuses it.
       if (hasPgError(error, '23514', (e) => e.constraint === 'stock_balances_quantity_nonneg'))
         throw new AppException(409, shared.INVENTORY_ERROR_CODES.INSUFFICIENT_STOCK);
+      if (hasPgError(error, '23505', (e) => e.constraint === 'customer_orders_idempotency_key'))
+        throw new AppException(409, shared.INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED);
       throw error;
     });
   }
@@ -95,10 +120,22 @@ export class CustomerOrderService {
     rawBody: unknown,
     context?: AuditContext,
   ): Promise<shared.CustomerOrder> {
+    return (await this.createKeyedInTx(tx, actor, customerId, rawBody, context, undefined)).order;
+  }
+
+  private async createKeyedInTx(
+    tx: Tx,
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context: AuditContext | undefined,
+    key: string | undefined,
+  ): Promise<{ order: shared.CustomerOrder; replayed: boolean }> {
     const effective = await permissionsOf(tx, actor.userId);
     const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
     const parsed = shared.createCustomerOrderBodySchema.safeParse(rawBody ?? {});
     if (!parsed.success) throw badRequest();
+    if (key !== undefined && !shared.ORDER_IDEMPOTENCY_KEY_PATTERN.test(key)) throw badRequest();
     const { branchId, items, warehouseId } = parsed.data;
     let productCoverage: Coverage | undefined;
     if (items.some((item) => item.kind === 'product')) {
@@ -106,12 +143,35 @@ export class CustomerOrderService {
       await requireInventoryEnabled(tx);
       productCoverage = coverageOf(effective, ['inventory.view', 'inventory.manage']);
     }
+    let idempotency: { key: string; requestHash: string } | undefined;
+    if (key !== undefined) {
+      const requestHash = orderRequestHash(actor.userId, customerId, parsed.data);
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(current_setting('app.tenant_id') || ':order-create:' || ${actor.userId}::text || ':' || ${key}::text, 0))`,
+      );
+      const prior = await findOrderByIdempotencyKey(tx, actor.userId, key);
+      if (prior !== undefined) {
+        if (prior.requestHash !== requestHash)
+          throw new AppException(409, shared.INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED);
+        // Same request again: the caller must still see the customer and the branch, else 404.
+        const kept = await resolveBillingCustomer(tx, access.customer, customerId);
+        await requireWritable(tx, access, kept, prior.branchId);
+        if (productCoverage !== undefined && !covers(productCoverage, prior.branchId))
+          throw scopedNotFound();
+        return {
+          order: shared.customerOrderSchema.parse(present(await readOrder(tx, prior.id))),
+          replayed: true,
+        };
+      }
+      idempotency = { key, requestHash };
+    }
     const result = await insertOrder(tx, access, {
       customerId,
       branchId,
       items,
       ...(warehouseId === undefined ? {} : { warehouseId }),
       ...(productCoverage === undefined ? {} : { productCoverage }),
+      ...(idempotency === undefined ? {} : { idempotency }),
     });
     if (!result.ok) {
       if (result.code === 'ORDER_INSUFFICIENT_STOCK')
@@ -158,7 +218,10 @@ export class CustomerOrderService {
         },
         ...withContext(context),
       });
-    return shared.customerOrderSchema.parse(present(await readOrder(tx, result.orderId)));
+    return {
+      order: shared.customerOrderSchema.parse(present(await readOrder(tx, result.orderId))),
+      replayed: false,
+    };
   }
 
   async cancel(

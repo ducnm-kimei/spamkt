@@ -31238,7 +31238,7 @@
         "x-route-access": "permission"
       },
       "post": {
-        "description": "Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); not idempotent.",
+        "description": "Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); idempotent only when Idempotency-Key is sent (per user).",
         "operationId": "createCustomerOrder",
         "parameters": [
           {
@@ -31247,6 +31247,17 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[\\x21-\\x7e]{1,100}$",
               "type": "string"
             }
           }
@@ -31262,6 +31273,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOrderDto"
+                }
+              }
+            },
+            "description": "Idempotent replay: same Idempotency-Key and body as an earlier create by the same user."
+          },
           "201": {
             "content": {
               "application/json": {
@@ -31280,7 +31301,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999 or a line total above the maximum."
+            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII."
           },
           "401": {
             "content": {
@@ -31328,7 +31349,7 @@
                 }
               }
             },
-            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock."
+            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body."
           },
           "415": {
             "content": {

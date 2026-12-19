@@ -2114,7 +2114,7 @@ export interface paths {
     /** @description Newest first, at most 50 per page; a merged id is followed one step. Cancel reasons keep phones masked in text. */
     get: operations['listCustomerOrders'];
     put?: never;
-    /** @description Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); not idempotent. */
+    /** @description Creates an order for the customer; lines are immutable after creation (cancel and recreate to change them); idempotent only when Idempotency-Key is sent (per user). */
     post: operations['createCustomerOrder'];
     delete?: never;
     options?: never;
@@ -21763,7 +21763,9 @@ export interface operations {
   createCustomerOrder: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        'Idempotency-Key'?: string;
+      };
       path: {
         id: string;
       };
@@ -21775,6 +21777,15 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Idempotent replay: same Idempotency-Key and body as an earlier create by the same user. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CustomerOrderDto'];
+        };
+      };
       201: {
         headers: {
           [name: string]: unknown;
@@ -21783,7 +21794,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerOrderDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999 or a line total above the maximum. */
+      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -21821,7 +21832,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. */
+      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body. */
       409: {
         headers: {
           [name: string]: unknown;

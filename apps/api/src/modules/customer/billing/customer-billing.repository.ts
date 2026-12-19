@@ -107,6 +107,20 @@ export async function branchAvailable(tx: Tx, branchId: string): Promise<boolean
   return rows.length > 0;
 }
 
+/** S25-03d: the earlier order this user created with the same Idempotency-Key (RLS limits it to the tenant). */
+export async function findOrderByIdempotencyKey(
+  tx: Tx,
+  userId: string,
+  key: string,
+): Promise<{ id: string; requestHash: string; branchId: string } | undefined> {
+  const rows = await list<{ id: string; requestHash: string; branchId: string }>(
+    tx,
+    sql`SELECT id::text AS id, request_hash AS "requestHash", branch_id::text AS "branchId"
+      FROM customer_orders WHERE created_by = ${userId}::uuid AND idempotency_key = ${key} LIMIT 1`,
+  );
+  return rows[0];
+}
+
 export type InsertOrderResult =
   | {
       ok: true;
@@ -141,6 +155,7 @@ export async function insertOrder(
     items: unknown;
     warehouseId?: string;
     productCoverage?: Coverage;
+    idempotency?: { key: string; requestHash: string };
   },
 ): Promise<InsertOrderResult> {
   const items: shared.OrderItemInput[] = shared.orderItemsSchema.parse(input.items);
@@ -218,9 +233,11 @@ export async function insertOrder(
     plan = planned;
   }
   const orderId = uuidv7();
-  await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
+  await tx.execute(sql`INSERT INTO customer_orders
+    (id, tenant_id, customer_id, branch_id, created_by, idempotency_key, request_hash)
     VALUES (${orderId}, current_setting('app.tenant_id')::uuid, ${kept}, ${input.branchId},
-      ${access.customer.userId})`);
+      ${access.customer.userId}, ${input.idempotency?.key ?? null},
+      ${input.idempotency?.requestHash ?? null})`);
   for (const line of serviceLines) {
     const itemId = uuidv7();
     await tx.execute(sql`INSERT INTO customer_order_items
