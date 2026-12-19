@@ -19,8 +19,18 @@ BASE_DEFAULT=origin/dev
 CHUNK=${WFC_JEV_REVIEW_CHUNK_LINES:-1500}
 # never committed by a phase: process files, gates, hooks, the brief, existing migrations (the guard hook also blocks these)
 PROTECTED='^(\.claude/|docs/brief/|docs/plan/workflow/|scripts/cook|scripts/merge-pr\.sh|scripts/workflow-stable/|scripts/wfcoc/|\.cook2/)'
-# areas where the pinned reviewers (tenant/zalo/security, Opus) must read the final diff regardless of the phase risk label
-SENSITIVE='^(apps/api/db/|apps/api/src/(modules/)?(auth|rbac|permissions|tenant|platform|channel|chat|campaign|consent|audit|portal)|apps/zalo-gateway/|packages/shared/.*(permission|role)|.*\.sql$)'
+# areas where the pinned reviewers (tenant/zalo/security, Opus) must read the final diff regardless of the phase risk label:
+# every API/worker/DB/shared module, Zalo gateway, CLI/gate scripts, deploy/CI/env/compose files and SQL (including tests).
+# The skip-pinned rule in orchestrator-addendum §4/§J is safe only because this list covers all pinned-reviewer areas.
+SENSITIVE='^(apps/api/(db/|src/)|apps/zalo-gateway/|apps/worker/|packages/(shared|db|core)/|deploy/|\.github/|\.claude/|scripts/|Makefile$|compose[^/]*\.ya?ml$|\.env[^/]*$|.*\.sql$)'
+
+sensitive_entries() { # $1 base -> NUL-delimited changed paths matching SENSITIVE (raw names, no pathspec magic)
+  local f
+  while IFS= read -r -d '' f; do
+    printf '%s\n' "$f" | grep -Eq "$SENSITIVE" || continue
+    printf '%s\0' "$f"
+  done < <(git -c core.quotePath=false diff --name-only -z "$1...HEAD")
+}
 
 case "$CMD" in
   branch)
@@ -69,12 +79,12 @@ case "$CMD" in
     git diff "$sha..HEAD" ;;
   sensitive)
     base=${1:-$BASE_DEFAULT}
-    git diff --name-only "$base...HEAD" | grep -E "$SENSITIVE" || true ;;
+    while IFS= read -r -d '' f; do printf '%s\n' "$f"; done < <(sensitive_entries "$base") ;;
   sensitive-diff)
     base=${1:-$BASE_DEFAULT}
     files=()
-    while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(git diff --name-only "$base...HEAD" | grep -E "$SENSITIVE" || true)
+    while IFS= read -r -d '' f; do files+=("$f"); done < <(sensitive_entries "$base")
     [ "${#files[@]}" -gt 0 ] || exit 0
-    git diff "$base...HEAD" -- "${files[@]}" ;;
+    git --literal-pathspecs -c core.quotePath=false diff "$base...HEAD" -- "${files[@]}" ;;
   *) die "usage: task-pr.sh branch|commit|open|size|delta|sensitive|sensitive-diff ..." ;;
 esac

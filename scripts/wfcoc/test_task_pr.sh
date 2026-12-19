@@ -60,10 +60,20 @@ t_sensitive_diff() {
   d=$(bash "$TP" sensitive-diff origin/dev)
   echo "$d" | grep -q '^+select 1;$' && ! echo "$d" | grep -q 'apps/web' && ! echo "$d" | grep -q 'README'
 }
+t_sensitive_diff_weird_names() {
+  printf 'select 2;\n' > 'apps/api/db/migrations/:(exclude)*.sql'
+  mkdir -p apps/api/src/modules/auth
+  echo 'export const x = 1;' > 'apps/api/src/modules/auth/xác.ts'
+  git add -A; git commit -qm "feat(S9-01e): weird"
+  s=$(bash "$TP" sensitive origin/dev)
+  echo "$s" | grep -qF 'auth/xác.ts' && echo "$s" | grep -qF ':(exclude)*.sql' || return 1
+  d=$(bash "$TP" sensitive-diff origin/dev)
+  echo "$d" | grep -q '^+select 2;$' && echo "$d" | grep -q '^+export const x = 1;$' && ! echo "$d" | grep -q 'apps/web'
+}
 t_delta() {
   rev=$(git rev-parse HEAD); echo fix >> apps/web/a.tsx; bash "$TP" commit S9-01 S9-01d "fix" >/dev/null
   bash "$TP" delta "$rev" | grep -q '^+fix$' && ! bash "$TP" delta "$rev" | grep -q 'big.tsx'
 }
 t_delta_rewritten() { ! bash "$TP" delta 0000000000000000000000000000000000000001 2>/dev/null; }
-for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_delta t_delta_rewritten; do check $f; done
+for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_delta t_delta_rewritten; do check $f; done
 exit $fail

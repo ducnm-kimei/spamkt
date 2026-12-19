@@ -47,14 +47,16 @@ không đổi `models.json`.
    đã review). Chạy từng reviewer ghim trong một ngữ cảnh riêng:
    `scripts/wfcoc/dispatch.sh review_pinned --prompt-file <file brief .claude/agents/<tenant|zalo|security>-reviewer.md> --log …`
    Người review không bao giờ là người viết code hay chính bạn.
-   - **Ngữ cảnh reviewer ghim gọn (§J, tối ưu token):** prompt gồm định dạng báo cáo, danh sách file từ
-     `scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`, **diff đúng các file đó** trên SHA được giao (`task-pr.sh sensitive-diff`
-     hoặc `git diff origin/dev...<SHA> -- <file>`) và **5–10 dòng tóm tắt** các file còn lại. Dùng
-     `docs/plan/workflow/reviewer-digest.md` thay cho đọc lại cả `CLAUDE.md`/skill (chỉ mở thêm đúng mục Gotchas khi cần);
-     không gửi toàn bộ diff PR, `plan.md`, log hay `.cook2/`.
-   - **Không gọi reviewer ghim khi không có file nhạy cảm:** nếu `task-pr.sh sensitive origin/dev` rỗng và mức merge < R3 thì chỉ
-     dùng reviewer chính Sonnet. Với `--auto R3` vẫn phải có `security-reviewer` trên SHA cuối (sensitive rỗng thì gửi phần
-     diff cần soát + tóm tắt, vẫn giữ dòng `[security-review <sha7>]` và `Kết luận: sạch`).
+   - **Ngữ cảnh reviewer ghim gọn (§J, tối ưu token):** với reviewer chính ghim vùng (`tenant-reviewer`/`zalo-reviewer`), prompt gồm
+     định dạng báo cáo, danh sách file từ `scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`, **diff đúng các file đó** trên SHA
+     được giao (`task-pr.sh sensitive-diff` hoặc `git diff origin/dev...<SHA> -- <file>`) và **5–10 dòng tóm tắt** các file còn
+     lại; không gửi toàn bộ diff PR, `plan.md`, log hay `.cook2/`. `security-reviewer` của cổng R3 luôn nhận **toàn bộ diff**
+     `origin/dev...<SHA>` để không bỏ sót file gây R3 (vẫn không đọc `plan.md`/log/`.cook2/`). Cả hai dùng
+     `docs/plan/workflow/reviewer-digest.md` thay cho đọc lại cả `CLAUDE.md`/skill; chỉ mở thêm đúng mục Gotchas khi cần.
+   - **Không gọi reviewer ghim khi không có file nhạy cảm:** `task-pr.sh sensitive` đã bao mọi vùng API/DB/shared/Zalo/gate/deploy/CI/env/SQL;
+     nếu danh sách rỗng (diff không chạm vùng reviewer ghim vùng nào) và mức merge < R3 thì chỉ dùng reviewer chính Sonnet.
+     Với `--auto R3` vẫn phải có `security-reviewer` trên SHA cuối với toàn bộ diff, giữ dòng `[security-review <sha7>]` và
+     `Kết luận: sạch`.
    - **Vòng sửa lại chỉ review delta:** prompt gồm `git diff <reviewed_sha>..HEAD` (phần đã sửa) kèm báo cáo trước, không bắt
      model đọc lại toàn bộ PR. Gọi lại reviewer đã nêu phát hiện cần sửa; `security-reviewer` vẫn phải chạy lại trên SHA mới
      nếu PR merge `--auto R3`; bỏ qua reviewer vùng không liên quan khi delta không chạm vùng đó và báo cáo trước sạch.
@@ -131,10 +133,11 @@ Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `fin
 4. **Review một lần cho cả task, theo mức:**
    - Review chính: `dispatch.sh review` (Sonnet) trên diff gộp `origin/dev...HEAD` + `plan.md` + tiêu chí nghiệm thu. `size` báo `passes`
      > 1 (ngưỡng mềm `WFC_JEV_REVIEW_CHUNK_LINES`, mặc định 1500 dòng) thì chạy nhiều lượt, mỗi lượt một nhóm commit phase; vẫn một PR.
-   - Reviewer ghim (tenant/zalo/security, Opus): chỉ nhận diff các file `task-pr.sh sensitive origin/dev` trên SHA cuối kèm 5–10 dòng
-     tóm tắt phần còn lại; không đọc cả task, `plan.md`, log hay `.cook2/`; dùng `docs/plan/workflow/reviewer-digest.md` thay vì đọc lại
-     toàn bộ `CLAUDE.md`/skill (chỉ mở thêm đúng mục Gotchas khi cần). `sensitive` rỗng và mức < R3 thì bỏ reviewer ghim; R3 vẫn cần
-     security-reviewer. Mức merge = mức cao nhất của các phase.
+   - Reviewer ghim vùng (tenant/zalo, Opus): chỉ nhận `task-pr.sh sensitive-diff origin/dev` (đúng danh sách `task-pr.sh sensitive`)
+     trên SHA cuối kèm 5–10 dòng tóm tắt phần còn lại; không đọc cả task, `plan.md`, log hay `.cook2/`; dùng
+     `docs/plan/workflow/reviewer-digest.md` thay vì đọc lại toàn bộ `CLAUDE.md`/skill (chỉ mở thêm đúng mục Gotchas khi cần).
+     `security-reviewer` của cổng R3 nhận **toàn bộ diff** `origin/dev...<SHA>` trên SHA cuối. `sensitive` rỗng và mức < R3 thì bỏ
+     reviewer ghim vùng; R3 vẫn cần security-reviewer. Mức merge = mức cao nhất của các phase.
 5. **Cổng task đỏ hoặc review không đạt:** sửa bằng **commit mới trên cùng nhánh** (`phase-wfcoc.sh` với `COOK2_RESUME`, rồi
    `task-pr.sh commit <task> <code>f<n> "fix: ..."`), review lại **chỉ** `task-pr.sh delta <reviewed_sha>`, chạy lại cổng trên SHA mới.
    Không mở PR mới. Merge qua `finish.sh` như cũ với `COOK2_REVIEWED` = SHA đã review (squash: một commit trên `dev`).
