@@ -3,7 +3,7 @@
 Bổ sung cho `CLAUDE.md` (luôn thắng), **thay** cho việc đọc lại toàn bộ `CLAUDE.md` và skill trong mỗi lượt review. Claude Code tự nạp `CLAUDE.md`; chỉ mở thêm đúng mục **Gotchas** của skill vùng chạm khi cần chi tiết (`.claude/skills/{tenant-data,zalo-channel,db-migration}/SKILL.md`), không đọc lại cả file.
 
 ## Phạm vi đọc (wfcoc §J)
-- Reviewer chính ghim vùng (`tenant-reviewer`/`zalo-reviewer`) chỉ nhận: danh sách file nhạy cảm (`scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`), **diff của đúng các file đó** trên SHA được giao, và 5–10 dòng tóm tắt các file còn lại.
+- Ở target Jev §J, reviewer chính ghim vùng (`tenant-reviewer`/`zalo-reviewer`) chỉ nhận: danh sách file nhạy cảm (`scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`), **diff của đúng các file đó** trên SHA được giao, và 5–10 dòng tóm tắt các file còn lại. Ngoài §J, reviewer chính ghim vùng nhận toàn bộ diff PR như cũ.
 - `security-reviewer` của cổng R3 luôn nhận **toàn bộ diff** `origin/dev...<SHA>` trên SHA được giao (không lọc theo sensitive) để không bỏ sót file gây R3.
 - **Không** tự mở `plan.md`, `.cook2/`, log; chỉ đọc thêm code xung quanh trực tiếp liên quan để xác minh một nghi vấn; mọi phát hiện phải có `file:dòng`.
 - Vòng sửa chỉ đọc delta `reviewed_sha..HEAD`; không đọc lại toàn PR.

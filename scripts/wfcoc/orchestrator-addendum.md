@@ -47,16 +47,17 @@ không đổi `models.json`.
    đã review). Chạy từng reviewer ghim trong một ngữ cảnh riêng:
    `scripts/wfcoc/dispatch.sh review_pinned --prompt-file <file brief .claude/agents/<tenant|zalo|security>-reviewer.md> --log …`
    Người review không bao giờ là người viết code hay chính bạn.
-   - **Ngữ cảnh reviewer ghim gọn (§J, tối ưu token):** với reviewer chính ghim vùng (`tenant-reviewer`/`zalo-reviewer`), prompt gồm
-     định dạng báo cáo, danh sách file từ `scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`, **diff đúng các file đó** trên SHA
-     được giao (`task-pr.sh sensitive-diff` hoặc `git diff origin/dev...<SHA> -- <file>`) và **5–10 dòng tóm tắt** các file còn
-     lại; không gửi toàn bộ diff PR, `plan.md`, log hay `.cook2/`. `security-reviewer` của cổng R3 luôn nhận **toàn bộ diff**
-     `origin/dev...<SHA>` để không bỏ sót file gây R3 (vẫn không đọc `plan.md`/log/`.cook2/`). Cả hai dùng
-     `docs/plan/workflow/reviewer-digest.md` thay cho đọc lại cả `CLAUDE.md`/skill; chỉ mở thêm đúng mục Gotchas khi cần.
-   - **Không gọi reviewer ghim khi không có file nhạy cảm:** `task-pr.sh sensitive` đã bao mọi vùng API/DB/shared/Zalo/gate/deploy/CI/env/SQL;
-     nếu danh sách rỗng (diff không chạm vùng reviewer ghim vùng nào) và mức merge < R3 thì chỉ dùng reviewer chính Sonnet.
-     Với `--auto R3` vẫn phải có `security-reviewer` trên SHA cuối với toàn bộ diff, giữ dòng `[security-review <sha7>]` và
-     `Kết luận: sạch`.
+   - **Ngữ cảnh reviewer ghim gọn (chỉ target Jev §J, tối ưu token):** với reviewer chính ghim vùng (`tenant-reviewer`/`zalo-reviewer`),
+     prompt gồm định dạng báo cáo, danh sách file từ `scripts/wfcoc/jev/task-pr.sh sensitive origin/dev`, **diff đúng các file đó**
+     trên SHA được giao (`task-pr.sh sensitive-diff` hoặc `git diff origin/dev...<SHA> -- <file>`) và **5–10 dòng tóm tắt** các file
+     còn lại; không gửi toàn bộ diff PR, `plan.md`, log hay `.cook2/`. Ngoài §J (luồng một phase một PR ở mục 3–4), reviewer chính
+     ghim vùng vẫn nhận **toàn bộ diff PR** như cũ để không file nào ngoài vùng sensitive bị bỏ sót. `security-reviewer` của cổng R3
+     luôn nhận **toàn bộ diff** `origin/dev...<SHA>` (kể cả ở §J) để không bỏ sót file gây R3. Tất cả vẫn không đọc `plan.md`/log/
+     `.cook2/` và dùng `docs/plan/workflow/reviewer-digest.md` thay cho đọc lại cả `CLAUDE.md`/skill; chỉ mở thêm đúng mục Gotchas khi cần.
+   - **Không gọi reviewer ghim vùng khi không có file nhạy cảm (chỉ §J):** `task-pr.sh sensitive` đã bao mọi vùng code API/worker/Zalo/
+     packages, test API, gate/scripts, deploy/CI/env/compose/package và SQL (trừ artifact sinh `apps/api/openapi.json`); nếu danh sách
+     rỗng và mức merge < R3 thì chỉ dùng reviewer chính Sonnet trên toàn bộ diff. Với `--auto R3` vẫn phải có `security-reviewer`
+     trên SHA cuối với toàn bộ diff, giữ dòng `[security-review <sha7>]` và `Kết luận: sạch`.
    - **Vòng sửa lại chỉ review delta:** prompt gồm `git diff <reviewed_sha>..HEAD` (phần đã sửa) kèm báo cáo trước, không bắt
      model đọc lại toàn bộ PR. Gọi lại reviewer đã nêu phát hiện cần sửa; `security-reviewer` vẫn phải chạy lại trên SHA mới
      nếu PR merge `--auto R3`; bỏ qua reviewer vùng không liên quan khi delta không chạm vùng đó và báo cáo trước sạch.

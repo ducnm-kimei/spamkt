@@ -9,7 +9,7 @@ fail=0
 check() { if "$1"; then printf 'ok      %s\n' "$1"; else printf 'FAIL    %s\n' "$1"; fail=1; fi; }
 cd "$T" || exit 1
 git init -q -b main . && git config user.email t@t && git config user.name t
-mkdir -p apps/web apps/api/db/migrations && echo a > README && git add -A && git commit -qm init
+mkdir -p apps/web apps/api/db/migrations apps/api/src/modules/rbac && echo a > README && echo 'export const guard = 1;' > apps/api/src/modules/rbac/guard.ts && git add -A && git commit -qm init
 git update-ref refs/remotes/origin/dev HEAD
 git switch -q -c cook2/S9-01
 
@@ -62,18 +62,28 @@ t_sensitive_diff() {
 }
 t_sensitive_diff_weird_names() {
   printf 'select 2;\n' > 'apps/api/db/migrations/:(exclude)*.sql'
-  mkdir -p apps/api/src/modules/auth
+  mkdir -p apps/api/src/modules/auth packages/logger/src
   echo 'export const x = 1;' > 'apps/api/src/modules/auth/xác.ts'
+  echo 'export const fields = ["phone"];' > packages/logger/src/index.ts
   git add -A; git commit -qm "feat(S9-01e): weird"
   s=$(bash "$TP" sensitive origin/dev)
-  echo "$s" | grep -qF 'auth/xác.ts' && echo "$s" | grep -qF ':(exclude)*.sql' || return 1
+  echo "$s" | grep -qF 'auth/xác.ts' && echo "$s" | grep -qF ':(exclude)*.sql' && echo "$s" | grep -qF 'packages/logger/src/index.ts' || return 1
   d=$(bash "$TP" sensitive-diff origin/dev)
-  echo "$d" | grep -q '^+select 2;$' && echo "$d" | grep -q '^+export const x = 1;$' && ! echo "$d" | grep -q 'apps/web'
+  echo "$d" | grep -q '^+select 2;$' && echo "$d" | grep -q '^+export const x = 1;$' \
+    && echo "$d" | grep -q '^+export const fields = \["phone"\];$' && ! echo "$d" | grep -q 'apps/web'
+}
+t_sensitive_rename() {
+  git mv apps/api/src/modules/rbac/guard.ts apps/web/guard.ts
+  git add -A; git commit -qm "feat(S9-01f): move guard"
+  s=$(bash "$TP" sensitive origin/dev)
+  echo "$s" | grep -qF 'apps/api/src/modules/rbac/guard.ts' || return 1
+  d=$(bash "$TP" sensitive-diff origin/dev)
+  echo "$d" | grep -q '^-export const guard = 1;$'
 }
 t_delta() {
   rev=$(git rev-parse HEAD); echo fix >> apps/web/a.tsx; bash "$TP" commit S9-01 S9-01d "fix" >/dev/null
   bash "$TP" delta "$rev" | grep -q '^+fix$' && ! bash "$TP" delta "$rev" | grep -q 'big.tsx'
 }
 t_delta_rewritten() { ! bash "$TP" delta 0000000000000000000000000000000000000001 2>/dev/null; }
-for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_delta t_delta_rewritten; do check $f; done
+for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_sensitive_rename t_delta t_delta_rewritten; do check $f; done
 exit $fail
