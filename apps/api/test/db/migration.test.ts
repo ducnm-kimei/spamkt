@@ -1062,6 +1062,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'products.category',
           'products.code',
           'products.name',
+          // S25-01, migration 0114: sale_price_vnd column grant.
+          'products.sale_price_vnd',
           'products.status',
           'products.updated_at',
           'products.version',
@@ -1352,7 +1354,10 @@ describe('migrations 0000-0003: tenant tables', () => {
           'quantity',
           'reverses_movement_id',
           'source',
+          // S25-01, migration 0114: supplier lot code and unit cost are insert-only column grants.
+          'supplier_lot_code',
           'tenant_id',
+          'unit_cost_vnd',
           'unit_factor',
           'warehouse_id',
         ]),

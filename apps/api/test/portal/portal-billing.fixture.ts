@@ -158,11 +158,17 @@ export async function seedProductOrder(
     await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
       VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, ${productName}, 'retail', 'cai',
         ${w.userA})`);
+    // spa_app may INSERT only these five columns of customer_orders (migration 0106 column grants);
+    // status and version take their defaults, a cancelled order is then moved by UPDATE (granted).
     await tx.execute(sql`INSERT INTO customer_orders
-        (id, tenant_id, customer_id, branch_id, status, cancel_reason, version, created_by)
-      VALUES (${orderId}, ${w.ta}, ${customerId}, ${w.branchA},
-        ${line.cancelled ? 'cancelled' : 'active'}, ${line.cancelled ? 'Secret cancel reason' : null},
-        ${line.cancelled ? 2 : 1}, ${w.userA})`);
+        (id, tenant_id, customer_id, branch_id, created_by)
+      VALUES (${orderId}, ${w.ta}, ${customerId}, ${w.branchA}, ${w.userA})`);
+    if (line.cancelled) {
+      await tx.execute(sql`UPDATE customer_orders
+        SET status = 'cancelled', cancel_reason = ${'Secret cancel reason'},
+          version = version + 1, updated_at = now()
+        WHERE id = ${orderId}`);
+    }
     await tx.execute(sql`INSERT INTO customer_order_items
         (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd)
       VALUES (${uuid()}, ${w.ta}, ${orderId}, 'product', ${productId}, ${line.quantity},
