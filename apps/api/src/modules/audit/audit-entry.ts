@@ -721,6 +721,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid.nullable(),
     itemCount: count,
     totalSessions: count,
+    catalogPackageId: uuid.optional(), // S25-07: the template id only
   }),
   'customer.package_updated': define('customer_package', BY_USER, REQUIRED, {
     customerId: uuid,

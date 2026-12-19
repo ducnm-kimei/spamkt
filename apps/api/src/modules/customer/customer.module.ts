@@ -15,7 +15,10 @@ import { CustomerBillingController } from './billing/customer-billing.controller
 import { CustomerOrderService } from './billing/customer-order.service.js';
 import { CustomerPackageSaleService } from './billing/customer-package-sale.service.js';
 import { CustomerPaymentService } from './billing/customer-payment.service.js';
-import { CustomerPackageController } from './packages/customer-package.controller.js';
+import {
+  CustomerPackageController,
+  CustomerPackageTemplatesController,
+} from './packages/customer-package.controller.js';
 import { CustomerPackageService } from './packages/customer-package.service.js';
 import { CustomerController } from './customer.controller.js';
 import { CustomerService } from './customer.service.js';
@@ -41,6 +44,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerBillingController,
     BranchOrdersController, // S25-05a: GET /orders
     CustomerPackageController, // S13-01b
+    CustomerPackageTemplatesController, // S25-07
     DefinitionsController,
     ClinicalController,
   ],

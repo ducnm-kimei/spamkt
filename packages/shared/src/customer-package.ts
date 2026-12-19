@@ -22,6 +22,7 @@ export const CUSTOMER_PACKAGE_PAGE_DEFAULT = 30;
 export const CUSTOMER_PACKAGE_PAGE_MAX = 50;
 export const PACKAGE_ITEMS_MAX = 5;
 export const PACKAGE_SESSIONS_MAX = 100;
+export const CUSTOMER_PACKAGE_TEMPLATE_LIST_MAX = 300;
 
 export const CUSTOMER_PACKAGE_ERROR_CODES = {
   PACKAGE_IN_USE: 'PACKAGE_IN_USE',
@@ -73,7 +74,20 @@ const fields = {
   items,
 };
 
-export const createCustomerPackageBodySchema = z.strictObject(fields);
+// S25-07: `catalogPackageId` copies an active catalogue package as a snapshot; own title, items
+// and price then override the template's.
+export const createCustomerPackageBodySchema = z
+  .strictObject({
+    ...fields,
+    title: title.optional(),
+    items: items.optional(),
+    catalogPackageId: uuid.optional(),
+  })
+  .refine(
+    (body) =>
+      body.catalogPackageId !== undefined || (body.title !== undefined && body.items !== undefined),
+    'title and items are required without a template',
+  );
 export const updateCustomerPackageBodySchema = z
   .strictObject({
     ...fields,
@@ -135,6 +149,20 @@ export const customerPackageSchema = z.strictObject({
   nearEmpty: z.boolean(),
   items: z.array(customerPackageItemSchema),
 });
+export const customerPackageTemplateItemSchema = z.strictObject({
+  serviceId: z.uuid(),
+  serviceName: z.string(),
+  sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
+});
+export const customerPackageTemplateSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  referencePriceVnd: z.int().min(0).nullable(),
+  items: z.array(customerPackageTemplateItemSchema).min(1).max(PACKAGE_ITEMS_MAX),
+});
+export const customerPackageTemplateListSchema = z.strictObject({
+  items: z.array(customerPackageTemplateSchema).max(CUSTOMER_PACKAGE_TEMPLATE_LIST_MAX),
+});
 export const customerPackageListSchema = z.strictObject({
   items: z.array(customerPackageSchema).max(CUSTOMER_PACKAGE_PAGE_MAX),
   nextCursor: z.string().nullable(),
@@ -161,6 +189,8 @@ export type CreateCustomerPackageBody = z.infer<typeof createCustomerPackageBody
 export type UpdateCustomerPackageBody = z.infer<typeof updateCustomerPackageBodySchema>;
 export type CustomerPackageItem = z.infer<typeof customerPackageItemSchema>;
 export type CustomerPackage = z.infer<typeof customerPackageSchema>;
+export type CustomerPackageTemplate = z.infer<typeof customerPackageTemplateSchema>;
+export type CustomerPackageTemplateList = z.infer<typeof customerPackageTemplateListSchema>;
 export type CustomerPackageList = z.infer<typeof customerPackageListSchema>;
 export type CustomerPackageUsage = z.infer<typeof customerPackageUsageSchema>;
 export type CustomerPackageUsageList = z.infer<typeof customerPackageUsageListSchema>;

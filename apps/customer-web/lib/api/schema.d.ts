@@ -2217,16 +2217,21 @@ export interface components {
       /** Format: uuid */
       branchId?: string | null;
       /**
+       * Format: uuid
+       * @description Template copied as a snapshot (else 404).
+       */
+      catalogPackageId?: string;
+      /**
        * Format: date
        * @description Not before today in Asia/Ho_Chi_Minh.
        */
       expiresOn?: string | null;
       internalNote?: string | null;
-      /** @description One line per service; no duplicate service. */
-      items: components['schemas']['CustomerPackageItemInputDto'][];
+      /** @description One line per service; no duplicate service. Required without catalogPackageId; with it, the same services as the template (own sessions win). */
+      items?: components['schemas']['CustomerPackageItemInputDto'][];
       referencePriceVnd?: number | null;
-      /** @description Trimmed; 1-120 characters. */
-      title: string;
+      /** @description Trimmed; 1-120 characters. Required without catalogPackageId. */
+      title?: string;
     };
     CreateCustomerTagBodyDto: {
       /** @enum {string} */

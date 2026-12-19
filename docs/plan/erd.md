@@ -2544,7 +2544,7 @@ Lõi sổ lượt: `modules/customer/packages/customer-package-ledger.repository
 | --- | --- | --- | --- |
 | `customer_id` | uuid not null | | FK → `customers` |
 | `title` | text not null | = | 1–120; tên hiển thị (chép từ catalog khi chọn gói mẫu, hoặc nhập tay) |
-| `catalog_package_id` | uuid null | | FK `(tenant_id, catalog_package_id)` → `service_packages(tenant_id, id)` ON DELETE RESTRICT (`customer_packages_catalog_package_fk`) và index một phần `customer_packages_catalog_idx (tenant_id, catalog_package_id) WHERE catalog_package_id IS NOT NULL`, **thêm ở migration 0111 (S13-08a)**; chỉ truy vết, dòng dịch vụ là snapshot không đọc lại catalog |
+| `catalog_package_id` | uuid null | | FK `(tenant_id, catalog_package_id)` → `service_packages(tenant_id, id)` ON DELETE RESTRICT (`customer_packages_catalog_package_fk`) và index một phần `customer_packages_catalog_idx (tenant_id, catalog_package_id) WHERE catalog_package_id IS NOT NULL`, **thêm ở migration 0111 (S13-08a)**; chỉ truy vết, dòng dịch vụ là snapshot không đọc lại catalog; từ S25-07 API tạo gói đặt cột này lúc INSERT khi tạo từ gói catalog (null khi nhập tay), bất biến sau đó, tên/giá/dòng chép làm snapshot |
 | `branch_id` | uuid null | = | FK → `branches`; null = mọi cơ sở |
 | `expires_on` | date null | = | ngày VN |
 | `reference_price_vnd` | bigint null | = | CHECK ≥ 0; chỉ hiển thị (D7), không tính tiền |

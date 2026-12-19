@@ -562,3 +562,86 @@ describe('POST /customers/:id/package-sales', () => {
     expect((lines as { pkg: { status: string } }).pkg.status).toBe('active');
   });
 });
+
+// S25-07: the same sale from a catalogue template (`package: { catalogPackageId }`).
+describe('POST /customers/:id/package-sales from a catalogue template (S25-07)', () => {
+  async function template(archive = false): Promise<string> {
+    const id = uuidv7();
+    await asOwnerTenant(w.ta, async (c) => {
+      await c.query(
+        `INSERT INTO service_packages (id, tenant_id, name, reference_price_vnd, created_by, updated_by)
+         VALUES ($1, $2, 'Goi mau ban', 800000, $3, $3)`,
+        [id, w.ta, w.actors.owner.userId],
+      );
+      await c.query(
+        `INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+         VALUES ($1, $2, $3, $4, 7)`,
+        [uuidv7(), w.ta, id, serviceId],
+      );
+      if (archive)
+        await c.query(
+          `UPDATE service_packages SET status = 'archived', archived_at = now() WHERE id = $1`,
+          [id],
+        );
+    });
+    return id;
+  }
+  const templateSale = (catalogPackageId: string, over: Record<string, unknown> = {}) =>
+    saleBody({ package: { catalogPackageId }, ...over });
+
+  it('links the package to the template, one package line at the sale price, debt = price', async () => {
+    const id = await template();
+    const customer = await newCustomer();
+    const before = await debtOf(customer);
+    const reply = await sell('owner', customer, templateSale(id));
+    expect(reply.status, reply.text).toBe(201);
+    const sale = customerPackageSaleSchema.parse(json(reply.text));
+    expect(sale.package).toMatchObject({
+      title: 'Goi mau ban',
+      referencePriceVnd: 800_000,
+      totalSessions: 7,
+    });
+    expect(sale.order.items).toHaveLength(1);
+    expect(sale.order.items[0]).toMatchObject({
+      kind: 'package',
+      customerPackageId: sale.package.id,
+      unitPriceVnd: 1_000_000,
+    });
+    const [row] = await inTenant<{ catalogId: string | null }>(
+      sql`SELECT catalog_package_id::text AS "catalogId" FROM customer_packages
+        WHERE id = ${sale.package.id}::uuid`,
+    );
+    expect(row!.catalogId).toBe(id);
+    const after = await debtOf(customer);
+    expect(after.orderedVnd - before.orderedVnd).toBe(1_000_000);
+    expect(after.collectedVnd - before.collectedVnd).toBe(0);
+    expect(after.debtVnd - before.debtVnd).toBe(1_000_000);
+  });
+
+  it('a payment without customer.payment is 403 and an archived template is 404; nothing is written', async () => {
+    const id = await template();
+    const archived = await template(true);
+    const before = await counts();
+    await withRolePerms(
+      'saleB',
+      {
+        'customer.package': true,
+        'customer.order': true,
+        'customer.view': true,
+        'customer.payment': false,
+      },
+      async () => {
+        const reply = await sell(
+          'saleB',
+          w.k.kSale,
+          templateSale(id, { payment: { amountVnd: 1_000, method: 'cash' } }),
+        );
+        expect(codeOf(reply)).toBe('403 PERMISSION_DENIED');
+      },
+    );
+    expect(await counts()).toEqual(before);
+    expect(codeOf(await sell('owner', w.k.kB, templateSale(archived)))).toBe('404 NOT_FOUND');
+    expect(codeOf(await sell('owner', w.k.kB, templateSale(uuidv7())))).toBe('404 NOT_FOUND');
+    expect(await counts()).toEqual(before);
+  });
+});

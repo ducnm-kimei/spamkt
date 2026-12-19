@@ -37,11 +37,12 @@ const CODES = shared.CUSTOMER_PACKAGE_ERROR_CODES;
 const list = async <T extends Record<string, unknown>>(tx: Tx, q: ReturnType<typeof sql>) =>
   (await tx.execute<T>(q)).rows;
 
-type ItemInput = shared.CreateCustomerPackageBody['items'][number];
+type ItemInput = NonNullable<shared.CreateCustomerPackageBody['items']>[number];
 type UpdatedField = (typeof CUSTOMER_PACKAGE_UPDATED_FIELDS)[number];
 
 export type PackageRefusal =
   | 'EXPIRES_ON_PAST'
+  | 'INVALID_INPUT'
   | 'BRANCH_UNAVAILABLE'
   | 'PACKAGE_SERVICE_UNAVAILABLE'
   | 'PACKAGE_NOT_ACTIVE'
@@ -78,7 +79,71 @@ async function insertItems(tx: Tx, packageId: string, items: readonly ItemInput[
   }
 }
 
-export type InsertPackageResult = { ok: true; packageId: string; customerId: string } | Refused;
+export type InsertPackageResult =
+  | {
+      ok: true;
+      packageId: string;
+      customerId: string;
+      itemCount: number;
+      totalSessions: number;
+      catalogPackageId: string | null;
+    }
+  | Refused;
+
+type Template = {
+  name: string;
+  referencePriceVnd: number | null;
+  items: ItemInput[];
+};
+
+/** An active catalogue package with its lines, locked against archiving until commit; null when
+ * missing, archived, another tenant's (RLS) or not visible. */
+async function readTemplate(tx: Tx, id: string): Promise<Template | null> {
+  const [row] = await list<{ id: string; name: string; referencePriceVnd: number | null }>(
+    tx,
+    sql`SELECT id::text AS id, name, reference_price_vnd::float8 AS "referencePriceVnd"
+      FROM service_packages WHERE id = ${id}::uuid AND status = 'active' FOR SHARE`,
+  );
+  if (row === undefined) return null;
+  const items = await list<ItemInput>(
+    tx,
+    sql`SELECT i.service_id::text AS "serviceId", i.sessions_included AS "sessionsIncluded"
+      FROM service_package_items i
+      JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+      WHERE i.package_id = ${id}::uuid
+      ORDER BY lower(s.name), s.id`,
+  );
+  return { name: row.name, referencePriceVnd: row.referencePriceVnd, items };
+}
+
+/** The picker: active templates with at least one line and no archived service, in catalogue
+ * order. Names and sessions only: no description or image. */
+export async function listTemplates(tx: Tx): Promise<shared.CustomerPackageTemplate[]> {
+  return list<shared.CustomerPackageTemplate>(
+    tx,
+    sql`SELECT p.id::text AS "id", p.name, p.reference_price_vnd::float8 AS "referencePriceVnd",
+        (SELECT json_agg(json_build_object('serviceId', s.id::text, 'serviceName', s.name,
+            'sessionsIncluded', i.sessions_included) ORDER BY lower(s.name), s.id)
+          FROM service_package_items i
+          JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+          WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items
+      FROM service_packages p
+      WHERE p.status = 'active'
+        AND EXISTS (SELECT 1 FROM service_package_items i
+          WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id)
+        AND NOT EXISTS (SELECT 1 FROM service_package_items i
+          JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+          WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id AND s.status <> 'active')
+      ORDER BY p.sort_order, lower(p.name), p.id
+      LIMIT ${shared.CUSTOMER_PACKAGE_TEMPLATE_LIST_MAX}`,
+  );
+}
+
+const serviceSet = (items: readonly ItemInput[]) =>
+  items
+    .map((item) => item.serviceId)
+    .sort()
+    .join();
 
 export async function insertPackage(
   tx: Tx,
@@ -90,20 +155,45 @@ export async function insertPackage(
   const branchId = input.branchId ?? null;
   const expiresOn = input.expiresOn ?? null;
   await requireWritable(tx, access, kept, branchId);
+  // S25-07: a template is copied as a snapshot; the own title, price and sessions win over it.
+  let title = input.title;
+  let referencePriceVnd = input.referencePriceVnd ?? null;
+  let items = input.items;
+  let catalogPackageId: string | null = null;
+  if (input.catalogPackageId !== undefined) {
+    const template = await readTemplate(tx, input.catalogPackageId);
+    if (template === null) throw scopedNotFound();
+    if (template.items.length === 0) return refuse(CODES.PACKAGE_SERVICE_UNAVAILABLE);
+    if (input.items !== undefined && serviceSet(input.items) !== serviceSet(template.items))
+      return refuse('INVALID_INPUT');
+    catalogPackageId = input.catalogPackageId;
+    title = input.title ?? template.name;
+    referencePriceVnd =
+      input.referencePriceVnd !== undefined ? input.referencePriceVnd : template.referencePriceVnd;
+    items = input.items ?? template.items;
+  }
+  if (title === undefined || items === undefined) return refuse('INVALID_INPUT');
   if (branchId !== null && !(await branchAvailable(tx, branchId)))
     return refuse(CODES.BRANCH_UNAVAILABLE);
-  if (!(await servicesAvailable(tx, input.items))) return refuse(CODES.PACKAGE_SERVICE_UNAVAILABLE);
+  if (!(await servicesAvailable(tx, items))) return refuse(CODES.PACKAGE_SERVICE_UNAVAILABLE);
   if (expiresOn !== null && (await isPastInVietnam(tx, expiresOn)))
     return refuse('EXPIRES_ON_PAST');
   const packageId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_packages
-    (id, tenant_id, customer_id, title, branch_id, expires_on, reference_price_vnd, internal_note,
-      created_by)
-    VALUES (${packageId}, ${tenant}, ${kept}, ${input.title}, ${branchId}::uuid,
-      ${expiresOn}::date, ${input.referencePriceVnd ?? null}::bigint,
+    (id, tenant_id, customer_id, title, catalog_package_id, branch_id, expires_on,
+      reference_price_vnd, internal_note, created_by)
+    VALUES (${packageId}, ${tenant}, ${kept}, ${title}, ${catalogPackageId}::uuid,
+      ${branchId}::uuid, ${expiresOn}::date, ${referencePriceVnd}::bigint,
       ${input.internalNote ?? null}::text, ${access.customer.userId})`);
-  await insertItems(tx, packageId, input.items);
-  return { ok: true, packageId, customerId: kept };
+  await insertItems(tx, packageId, items);
+  return {
+    ok: true,
+    packageId,
+    customerId: kept,
+    itemCount: items.length,
+    totalSessions: items.reduce((sum, item) => sum + item.sessionsIncluded, 0),
+    catalogPackageId,
+  };
 }
 
 type LockedRow = {

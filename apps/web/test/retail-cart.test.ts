@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { orderItemsSchema, type OrderItemInput } from '@spamkt/shared';
 import {
   EMPTY_CART,
+  addPackage,
   addProduct,
   addService,
   applySuggested,
   cartIssue,
   cartTotal,
+  hasPackage,
   intentFingerprint,
   lineIssue,
   lineKey,
@@ -17,9 +19,9 @@ import {
   setPriceText,
   setQuantity,
   toOrderItems,
+  toPackageSaleBody,
   type Cart,
   type CartLine,
-  type PackageLine,
 } from '../lib/retail/cart';
 
 const P1_ID = '0190b2c0-0000-7000-8000-000000000001';
@@ -41,6 +43,14 @@ const serviceInput = (over: Partial<Parameters<typeof addService>[1]> = {}) => (
   id: S1_ID,
   name: 'Massage 90 phút',
   priceVnd: 100_000,
+  ...over,
+});
+
+const packageInput = (over: Partial<Parameters<typeof addPackage>[1]> = {}) => ({
+  id: CP1_ID,
+  name: 'Gói peel da',
+  itemsSummary: 'Peel da × 5',
+  referencePriceVnd: 4_000_000 as number | null,
   ...over,
 });
 
@@ -306,24 +316,9 @@ describe('retail cart model', () => {
       expect(orderItemsSchema.safeParse(items).success).toBe(true);
     });
 
-    it('maps a package line to the package order shape', () => {
-      const base = addProduct(EMPTY_CART, productInput({ salePriceVnd: 150_000 }));
-      const packageLine: PackageLine = {
-        kind: 'package',
-        key: lineKey('package', CP1_ID),
-        customerPackageId: CP1_ID,
-        name: 'Gói chăm sóc',
-        priceText: '200000',
-        priceDirty: false,
-        suggestedVnd: null,
-      };
-      const mapped = toOrderItems([...base, packageLine]);
-      expect(mapped).toEqual([
-        { kind: 'product', productId: P1_ID, quantity: 1, unitPriceVnd: 150_000 },
-        { kind: 'package', customerPackageId: CP1_ID, unitPriceVnd: 200_000 },
-      ]);
-      expect(mapped?.[1]).not.toHaveProperty('quantity');
-      expect(orderItemsSchema.safeParse(mapped).success).toBe(true);
+    it('never maps a package line to order items', () => {
+      const { cart } = addPackage(EMPTY_CART, packageInput());
+      expect(toOrderItems(cart)).toBeNull();
     });
 
     it('returns null for empty, invalid and too many lines', () => {
@@ -409,6 +404,104 @@ describe('retail cart model', () => {
       const first = intentFingerprint({ ...base, items: [productItem, second] });
       const reversed = intentFingerprint({ ...base, items: [second, productItem] });
       expect(first).not.toBe(reversed);
+    });
+  });
+  describe('package line (S25-07c)', () => {
+    it('adds a package to an empty cart with the reference price prefilled', () => {
+      const result = addPackage(EMPTY_CART, packageInput());
+      expect(result).toMatchObject({ added: true, blocked: false });
+      expect(result.cart).toEqual([
+        {
+          kind: 'package',
+          key: lineKey('package', CP1_ID),
+          catalogPackageId: CP1_ID,
+          name: 'Gói peel da',
+          itemsSummary: 'Peel da × 5',
+          priceText: '4000000',
+          priceDirty: false,
+          suggestedVnd: 4_000_000,
+        },
+      ]);
+      expect(hasPackage(result.cart)).toBe(true);
+      expect(hasPackage(EMPTY_CART)).toBe(false);
+    });
+
+    it('leaves the price empty when the template has no reference price', () => {
+      const { cart } = addPackage(EMPTY_CART, packageInput({ referencePriceVnd: null }));
+      expect(cart[0]).toMatchObject({ priceText: '', suggestedVnd: null });
+    });
+
+    it('ignores the same template and replaces another one', () => {
+      const first = addPackage(EMPTY_CART, packageInput()).cart;
+      const same = addPackage(first, packageInput());
+      expect(same).toEqual({ cart: first, added: false, blocked: false });
+      const other = addPackage(first, packageInput({ id: uuid(9), name: 'Gói khác' }));
+      expect(other).toMatchObject({ added: true, blocked: false });
+      expect(other.cart).toHaveLength(1);
+      expect(other.cart[0]).toMatchObject({ catalogPackageId: uuid(9), name: 'Gói khác' });
+    });
+
+    it('is blocked by a service or product line and leaves the cart unchanged', () => {
+      const withService = addService(EMPTY_CART, serviceInput()).cart;
+      expect(addPackage(withService, packageInput())).toEqual({
+        cart: withService,
+        added: false,
+        blocked: true,
+      });
+      const withProduct = addProduct(EMPTY_CART, productInput());
+      expect(addPackage(withProduct, packageInput())).toEqual({
+        cart: withProduct,
+        added: false,
+        blocked: true,
+      });
+    });
+
+    it('refuses products and services while a package is in the cart', () => {
+      const { cart } = addPackage(EMPTY_CART, packageInput());
+      expect(addProduct(cart, productInput())).toBe(cart);
+      expect(addService(cart, serviceInput())).toEqual({
+        cart,
+        key: lineKey('service', S1_ID),
+        added: false,
+      });
+    });
+
+    it('builds the package-sale body without a package branch', () => {
+      const { cart } = addPackage(EMPTY_CART, packageInput());
+      const unpaid = toPackageSaleBody(cart, 'branch-1', null);
+      expect(unpaid).toEqual({
+        package: { catalogPackageId: CP1_ID },
+        sale: { branchId: 'branch-1', unitPriceVnd: 4_000_000 },
+        payment: null,
+      });
+      expect(unpaid?.package).not.toHaveProperty('branchId');
+      expect(toPackageSaleBody(cart, 'branch-1', { method: 'cash' })?.payment).toEqual({
+        amountVnd: 4_000_000,
+        method: 'cash',
+      });
+    });
+
+    it('uses the edited price and skips the payment of a free package', () => {
+      const { cart } = addPackage(EMPTY_CART, packageInput());
+      const edited = setPriceText(cart, cart[0]!.key, '3500000');
+      expect(toPackageSaleBody(edited, 'b', { method: 'transfer' })).toMatchObject({
+        sale: { unitPriceVnd: 3_500_000 },
+        payment: { amountVnd: 3_500_000, method: 'transfer' },
+      });
+      const free = setPriceText(cart, cart[0]!.key, '0');
+      expect(toPackageSaleBody(free, 'b', { method: 'cash' })).toMatchObject({
+        sale: { unitPriceVnd: 0 },
+        payment: null,
+      });
+    });
+
+    it('returns null for an empty or invalid price, other carts and several lines', () => {
+      const { cart } = addPackage(EMPTY_CART, packageInput());
+      expect(toPackageSaleBody(setPriceText(cart, cart[0]!.key, ''), 'b', null)).toBeNull();
+      expect(toPackageSaleBody(setPriceText(cart, cart[0]!.key, 'abc'), 'b', null)).toBeNull();
+      expect(toPackageSaleBody(EMPTY_CART, 'b', null)).toBeNull();
+      expect(toPackageSaleBody(addProduct(EMPTY_CART, productInput()), 'b', null)).toBeNull();
+      expect(toPackageSaleBody([...cart, ...cart], 'b', null)).toBeNull();
     });
   });
 });

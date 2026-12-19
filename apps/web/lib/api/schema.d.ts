@@ -1627,6 +1627,23 @@ export interface paths {
     patch: operations['updateCustomerField'];
     trace?: never;
   };
+  '/customer-package-templates': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Active catalogue packages whose services are all active (name, reference price, lines); up to 300, in catalogue order. Needs customer.package and a plan with the customer app. */
+    get: operations['listCustomerPackageTemplates'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/customer-tags': {
     parameters: {
       query?: never;
@@ -6808,16 +6825,21 @@ export interface components {
       /** Format: uuid */
       branchId?: string | null;
       /**
+       * Format: uuid
+       * @description Template copied as a snapshot (else 404).
+       */
+      catalogPackageId?: string;
+      /**
        * Format: date
        * @description Not before today in Asia/Ho_Chi_Minh.
        */
       expiresOn?: string | null;
       internalNote?: string | null;
-      /** @description One line per service; no duplicate service. */
-      items: components['schemas']['CustomerPackageItemInputDto'][];
+      /** @description One line per service; no duplicate service. Required without catalogPackageId; with it, the same services as the template (own sessions win). */
+      items?: components['schemas']['CustomerPackageItemInputDto'][];
       referencePriceVnd?: number | null;
-      /** @description Trimmed; 1-120 characters. */
-      title: string;
+      /** @description Trimmed; 1-120 characters. Required without catalogPackageId. */
+      title?: string;
     };
     CreateCustomerTagBodyDto: {
       /** @enum {string} */
@@ -19166,6 +19188,78 @@ export interface operations {
       };
     };
   };
+  listCustomerPackageTemplates: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              /** Format: uuid */
+              id: string;
+              items: {
+                /** Format: uuid */
+                serviceId: string;
+                serviceName: string;
+                sessionsIncluded: number;
+              }[];
+              name: string;
+              referencePriceVnd: number | null;
+            }[];
+          };
+        };
+      };
+      /** @description Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once). */
+      401: {
+        headers: {
+          /** @description Bearer challenge (RFC 6750). */
+          'WWW-Authenticate'?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Missing customer.package (PERMISSION_DENIED), or The plan does not include the customer app (PORTAL_DISABLED). The user lacks the functional permission customer.package at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the permission check. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
   listCustomerTags: {
     parameters: {
       query?: never;
@@ -22284,7 +22378,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerPackageDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also 0 or 6 lines, a duplicate service, sessions outside 1..100 or an expiry before today. */
+      /** @description Invalid body (BAD_REQUEST). Also 0 or 6 lines, a duplicate service, sessions outside 1..100, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's. */
       400: {
         headers: {
           [name: string]: unknown;

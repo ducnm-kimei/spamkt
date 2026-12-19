@@ -15,13 +15,16 @@ import { manageCoversBranch } from '@/lib/inventory/access';
 import { useInventoryAvailability } from '@/lib/inventory/availability';
 import {
   EMPTY_CART,
+  addPackage,
   addProduct,
   addService,
   cartTotal,
+  hasPackage,
   toOrderItems,
+  toPackageSaleBody,
   type Cart,
 } from '@/lib/retail/cart';
-import { useRetailSale } from '@/lib/retail/mutations';
+import { useRetailPackageSale, useRetailSale, type SaleState } from '@/lib/retail/mutations';
 import { useRetailCatalog } from '@/lib/retail/queries';
 import { saleBlockReason } from '@/lib/retail/sale-view';
 import type { ShortageHint } from '@/lib/retail/stock';
@@ -29,6 +32,7 @@ import { cn } from '@/lib/utils';
 import { CartPanel, lockedKeysOf } from './cart-panel';
 import { CheckoutBar, type PaymentMethod } from './checkout-bar';
 import { CustomerPicker, type PickedCustomer } from './customer-picker';
+import { PackageBrowser } from './package-list';
 import { ProductBrowser } from './product-grid';
 import { Receipt } from './receipt';
 import { ServiceBrowser } from './service-list';
@@ -115,25 +119,38 @@ function SaleBody({
   const asideId = useId();
   const productPanelId = useId();
   const servicePanelId = useId();
+  const packagePanelId = useId();
   const customerRef = useRef<HTMLInputElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const cartToggleRef = useRef<HTMLButtonElement | null>(null);
   const [customer, setCustomer] = useState<PickedCustomer | null>(null);
   const [cart, setCart] = useState<Cart>(EMPTY_CART);
-  const [tab, setTab] = useState<'products' | 'services'>(
+  const [tab, setTab] = useState<'products' | 'services' | 'packages'>(
     productsEnabled ? 'products' : 'services',
   );
   const [method, setMethod] = useState<PaymentMethod>('cash');
   const [announce, setAnnounce] = useState('');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
+  const [mode, setMode] = useState<'order' | 'package'>('order');
   const sale = useRetailSale(me);
-  const { state, clearError } = sale;
+  const packageSale = useRetailPackageSale(me);
+  const { clearError: clearOrderError } = sale;
+  const { clearError: clearPackageError } = packageSale;
+  const state: SaleState = mode === 'package' ? packageSale.state : sale.state;
+  const pending = sale.pending || packageSale.pending;
 
   const canPay = can(me, 'customer.payment');
+  const canPackage = can(me, 'customer.package') && can(me, 'customer.order');
   const canManageTransfer = manageCoversBranch(me, branchId);
-  const activeTab = productsEnabled ? tab : 'services';
+  let activeTab: 'products' | 'services' | 'packages' = 'services';
+  if (tab === 'packages' && canPackage) activeTab = 'packages';
+  else if (tab === 'products' && productsEnabled) activeTab = 'products';
 
+  const clearError = useCallback(() => {
+    clearOrderError();
+    clearPackageError();
+  }, [clearOrderError, clearPackageError]);
   const changeCart = useCallback(
     (next: Cart) => {
       clearError();
@@ -178,8 +195,16 @@ function SaleBody({
 
   const submit = (pay: boolean) => {
     if (customer === null || blockReason !== null) return;
+    if (hasPackage(cart)) {
+      const body = toPackageSaleBody(cart, branchId, pay && canPay ? { method } : null);
+      if (body === null) return;
+      setMode('package');
+      void packageSale.submit({ customerId: customer.id, body });
+      return;
+    }
     const items = toOrderItems(cart);
     if (items === null) return;
+    setMode('order');
     void sale.submit({
       customerId: customer.id,
       branchId,
@@ -190,6 +215,8 @@ function SaleBody({
 
   const again = () => {
     sale.reset();
+    packageSale.reset();
+    setMode('order');
     setCart(EMPTY_CART);
     setCustomer(null);
     setSheetOpen(false);
@@ -212,7 +239,7 @@ function SaleBody({
           method={method}
           canPay={canPay}
           customerId={customer?.id ?? ''}
-          pending={sale.pending}
+          pending={pending}
           onRetryPay={(m, confirmed) => void sale.retryPayment(m, confirmed)}
           onAgain={again}
         />
@@ -225,6 +252,9 @@ function SaleBody({
       ? [{ value: 'products', label: t('catalog.products'), panelId: productPanelId }]
       : []),
     { value: 'services', label: t('catalog.services'), panelId: servicePanelId },
+    ...(canPackage
+      ? [{ value: 'packages', label: t('catalog.packages'), panelId: packagePanelId }]
+      : []),
   ];
 
   return (
@@ -254,7 +284,10 @@ function SaleBody({
             label={t('catalog.tabs')}
             items={tabItems}
             value={activeTab}
-            onChange={(value) => setTab(value === 'products' ? 'products' : 'services')}
+            onChange={(value) => {
+              if (value === 'products' || value === 'packages') setTab(value);
+              else setTab('services');
+            }}
           />
           {activeTab === 'products' ? (
             <div role="tabpanel" id={productPanelId}>
@@ -262,16 +295,25 @@ function SaleBody({
                 branchId={branchId}
                 inputRef={searchRef}
                 onAdd={(product) => {
+                  if (hasPackage(cart)) {
+                    setAnnounce(t('announce.packageOnly'));
+                    return;
+                  }
                   changeCart(addProduct(cart, product));
                   setAnnounce(t('announce.added', { name: product.name }));
                 }}
               />
             </div>
-          ) : (
+          ) : null}
+          {activeTab === 'services' ? (
             <div role="tabpanel" id={servicePanelId}>
               <ServiceBrowser
                 inputRef={searchRef}
                 onAdd={(service) => {
+                  if (hasPackage(cart)) {
+                    setAnnounce(t('announce.packageOnly'));
+                    return;
+                  }
                   const result = addService(cart, service);
                   changeCart(result.cart);
                   setAnnounce(
@@ -282,7 +324,27 @@ function SaleBody({
                 }}
               />
             </div>
-          )}
+          ) : null}
+          {activeTab === 'packages' ? (
+            <div role="tabpanel" id={packagePanelId}>
+              <PackageBrowser
+                inputRef={searchRef}
+                onAdd={(template) => {
+                  const result = addPackage(cart, template);
+                  if (result.blocked) {
+                    setAnnounce(t('announce.itemsBlockPackage'));
+                    return;
+                  }
+                  changeCart(result.cart);
+                  setAnnounce(
+                    t(result.added ? 'announce.added' : 'announce.already', {
+                      name: template.name,
+                    }),
+                  );
+                }}
+              />
+            </div>
+          ) : null}
         </div>
         <aside
           id={asideId}
@@ -309,7 +371,7 @@ function SaleBody({
             method={method}
             onMethod={setMethod}
             blockReason={blockReason}
-            pending={sale.pending}
+            pending={pending}
             onSubmit={submit}
           />
         </aside>

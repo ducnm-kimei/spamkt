@@ -1,4 +1,5 @@
 // S13-02a: pure helpers of the "Liệu trình" tab.
+import { createCustomerPackageBodySchema } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import {
   canEditPackage,
@@ -110,6 +111,33 @@ describe('createBody / updateBody (S13-02b)', () => {
     expect(updateBody(pkg, form({ items }), false)).toEqual({
       version: 3,
       items: [{ serviceId: B, sessionsIncluded: 4 }],
+    });
+  });
+
+  it('createBody keeps catalogPackageId and the key is absent without it (S25-07b)', () => {
+    const withTemplate = createBody(form({ catalogPackageId: B }));
+    expect(withTemplate).toEqual({
+      catalogPackageId: B,
+      title: 'Gói 10',
+      branchId: null,
+      expiresOn: null,
+      referencePriceVnd: null,
+      internalNote: null,
+      items: [{ serviceId: A, sessionsIncluded: 4 }],
+    });
+    expect(createCustomerPackageBodySchema.safeParse(withTemplate).success).toBe(true);
+    for (const none of [undefined, null, '']) {
+      const body = createBody(form({ catalogPackageId: none }));
+      expect(body).not.toBeNull();
+      expect('catalogPackageId' in body!).toBe(false);
+    }
+  });
+
+  it('updateBody ignores catalogPackageId (S25-07b)', () => {
+    expect(updateBody(pkg, form({ catalogPackageId: B }), false)).toBeNull();
+    expect(updateBody(pkg, form({ catalogPackageId: B, title: 'Mới' }), false)).toEqual({
+      version: 3,
+      title: 'Mới',
     });
   });
 

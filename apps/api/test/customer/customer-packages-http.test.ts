@@ -6,6 +6,7 @@
 import {
   customerPackageListSchema,
   customerPackageSchema,
+  customerPackageTemplateListSchema,
   customerPackageUsageListSchema,
   PLAN_FEATURE_CUSTOMER_APP,
   type CustomerPackage,
@@ -306,7 +307,7 @@ describe('customer package routes', () => {
     ['0 sessions', () => ({ items: [line(services[0], 0)] })],
     ['101 sessions', () => ({ items: [line(services[0], 101)] })],
     ['a past expiresOn', () => ({ expiresOn: PAST })],
-    ['an unknown field', () => ({ catalogPackageId: uuidv7() })],
+    ['an unknown field', () => ({ orderId: uuidv7() })],
   ])('%s answers 400 and writes nothing', async (_name, over) => {
     const before = await packageCount(w.k.kB);
     expect(codeOf(await create('owner', w.k.kB, over()))).toBe('400 BAD_REQUEST');
@@ -787,5 +788,373 @@ describe('customer package list and usage routes', () => {
       usedSessions: 1,
       version: 2,
     });
+  });
+});
+
+// S25-07: create from a catalogue template (snapshot), the picker route, 4 permission cases.
+describe('customer packages from a catalogue template (S25-07)', () => {
+  type TemplateOptions = {
+    name?: string;
+    price?: number | null;
+    lines?: [string, number][];
+    tenant?: string;
+    ownerId?: string;
+    archive?: boolean;
+  };
+  /** Inserts a catalogue package (items first, archive last: the guards refuse the other order). */
+  async function template(options: TemplateOptions = {}): Promise<string> {
+    const id = uuidv7();
+    const tenant = options.tenant ?? w.ta;
+    const ownerId = options.ownerId ?? w.actors.owner.userId;
+    const lines = options.lines ?? [
+      [services[0], 10],
+      [services[1], 2],
+    ];
+    await asOwnerTenant(tenant, async (c) => {
+      await c.query(
+        `INSERT INTO service_packages (id, tenant_id, name, reference_price_vnd, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $5)`,
+        [
+          id,
+          tenant,
+          options.name ?? 'Goi mau',
+          options.price === undefined ? 2_000_000 : options.price,
+          ownerId,
+        ],
+      );
+      for (const [serviceId, sessions] of lines)
+        await c.query(
+          `INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [uuidv7(), tenant, id, serviceId, sessions],
+        );
+      if (options.archive)
+        await c.query(
+          `UPDATE service_packages SET status = 'archived', archived_at = now() WHERE id = $1`,
+          [id],
+        );
+    });
+    return id;
+  }
+  const fromTemplate = (
+    key: Key,
+    customerId: string,
+    catalogPackageId: string,
+    over: Record<string, unknown> = {},
+  ) => request(w, key, 'POST', base(customerId), { catalogPackageId, ...over });
+  const stored = async (packageId: string) => {
+    const [row] = await inTenant<{
+      title: string;
+      price: number | null;
+      catalogId: string | null;
+    }>(sql`SELECT title, reference_price_vnd::float8 AS price,
+        catalog_package_id::text AS "catalogId" FROM customer_packages WHERE id = ${packageId}::uuid`);
+    return row;
+  };
+  const itemsOf = (packageId: string) =>
+    inTenant<{ serviceId: string; sessions: number }>(
+      sql`SELECT service_id::text AS "serviceId", sessions_included AS sessions
+        FROM customer_package_items WHERE package_id = ${packageId}::uuid
+        ORDER BY created_at, id`,
+    );
+  const rowCounts = async () =>
+    (
+      await inTenant<{ packages: number; items: number; audits: number }>(sql`SELECT
+        (SELECT count(*)::int FROM customer_packages) AS packages,
+        (SELECT count(*)::int FROM customer_package_items) AS items,
+        (SELECT count(*)::int FROM audit_logs) AS audits`)
+    )[0]!;
+  // Facial (2 sessions) sorts before Massage (10) in catalogue order.
+  const TEMPLATE_LINES = (): [string, number][] => [
+    [services[1], 2],
+    [services[0], 10],
+  ];
+
+  it('copies title, price and lines as a snapshot, links it and audits the id only', async () => {
+    const id = await template();
+    const reply = await fromTemplate('owner', w.k.kB, id);
+    const pkg = parsed(reply, 201);
+    expect(pkg).toMatchObject({
+      title: 'Goi mau',
+      referencePriceVnd: 2_000_000,
+      totalSessions: 12,
+    });
+    expect(pkg.items.map((i) => [i.serviceId, i.sessionsIncluded])).toEqual(TEMPLATE_LINES());
+    expect(await stored(pkg.id)).toEqual({ title: 'Goi mau', price: 2_000_000, catalogId: id });
+    const [created] = await audits(pkg.id);
+    expect(created!.after).toEqual({
+      customerId: w.k.kB,
+      branchId: null,
+      itemCount: 2,
+      totalSessions: 12,
+      catalogPackageId: id,
+    });
+  });
+
+  it('honours an own title, price (null too) and sessions over the template', async () => {
+    const id = await template();
+    const own = parsed(
+      await fromTemplate('owner', w.k.kB, id, {
+        title: 'Ten rieng',
+        referencePriceVnd: 900_000,
+        items: [line(services[0], 4), line(services[1], 1)],
+      }),
+      201,
+    );
+    expect(own).toMatchObject({ title: 'Ten rieng', referencePriceVnd: 900_000, totalSessions: 5 });
+    expect((await itemsOf(own.id)).map((i) => [i.serviceId, i.sessions])).toEqual([
+      [services[0], 4],
+      [services[1], 1],
+    ]);
+    expect((await stored(own.id))!.catalogId).toBe(id);
+    const free = parsed(await fromTemplate('owner', w.k.kB, id, { referencePriceVnd: null }), 201);
+    expect(free).toMatchObject({ title: 'Goi mau', referencePriceVnd: null });
+    expect((await stored(free.id))!.price).toBeNull();
+  });
+
+  it.each<[string, () => unknown[]]>([
+    ['a subset of the services', () => [line(services[0], 3)]],
+    [
+      'a superset of the services',
+      () => [line(services[0], 3), line(services[1], 3), line(archivedService, 1)],
+    ],
+    ['another service', () => [line(services[0], 3), line(foreignService, 3)]],
+  ])('lines with %s answers 400 and writes nothing', async (_name, items) => {
+    const id = await template();
+    const before = await rowCounts();
+    expect(codeOf(await fromTemplate('owner', w.k.kB, id, { items: items() }))).toBe(
+      '400 BAD_REQUEST',
+    );
+    expect(await rowCounts()).toEqual(before);
+  });
+
+  it('later catalogue edits and archiving do not touch a created package', async () => {
+    const id = await template({ name: 'Goi doi', price: 1_000_000 });
+    const pkg = parsed(await fromTemplate('owner', w.k.kB, id), 201);
+    await asOwnerTenant(w.ta, async (c) => {
+      await c.query(
+        `UPDATE service_package_items SET sessions_included = 50 WHERE package_id = $1`,
+        [id],
+      );
+      await c.query(
+        `UPDATE service_packages SET name = 'Da doi ten', reference_price_vnd = 1
+         WHERE id = $1`,
+        [id],
+      );
+      await c.query(
+        `UPDATE service_packages SET status = 'archived', archived_at = now() WHERE id = $1`,
+        [id],
+      );
+    });
+    expect(await stored(pkg.id)).toEqual({ title: 'Goi doi', price: 1_000_000, catalogId: id });
+    expect((await itemsOf(pkg.id)).map((i) => i.sessions).sort()).toEqual([10, 2]);
+    expect(parsed(await get('owner', w.k.kB, pkg.id))).toEqual(pkg);
+  });
+
+  it('an archived, unknown or another tenant template is the same 404 and writes nothing', async () => {
+    const archived = await template({ archive: true });
+    const foreign = await template({
+      tenant: w.tb,
+      ownerId: w.actors.ownerT2.userId,
+      lines: [[foreignService, 3]],
+    });
+    const before = await rowCounts();
+    const bodies: string[] = [];
+    for (const id of [archived, uuidv7(), foreign]) {
+      const reply = await fromTemplate('owner', w.k.kB, id);
+      expect(codeOf(reply)).toBe('404 NOT_FOUND');
+      bodies.push(JSON.stringify(problemOf(reply.text)));
+    }
+    expect(new Set(bodies).size).toBe(1);
+    expect(await rowCounts()).toEqual(before);
+  });
+
+  it('a template with an archived service answers 422 and writes nothing', async () => {
+    const gone = uuidv7();
+    await inTenant(sql`INSERT INTO services (id, tenant_id, name, duration_minutes,
+        cleanup_minutes) VALUES (${gone}, ${w.ta}, 'Ngung', 30, 0)`);
+    const id = await template({
+      lines: [
+        [services[0], 3],
+        [gone, 2],
+      ],
+    });
+    await inTenant(sql`UPDATE services SET status = 'archived', archived_at = now()
+      WHERE id = ${gone}`);
+    const before = await rowCounts();
+    expect(codeOf(await fromTemplate('owner', w.k.kB, id))).toBe('422 PACKAGE_SERVICE_UNAVAILABLE');
+    expect(await rowCounts()).toEqual(before);
+  });
+
+  it('permissions: owner and a covered Sale create; others are refused like a manual create', async () => {
+    const id = await template();
+    expect((await fromTemplate('owner', w.k.kB, id)).status).toBe(201);
+    // saleB: assigned customer 201, another customer 404.
+    expect((await fromTemplate('saleB', w.k.kSale, id, { branchId: w.B })).status).toBe(201);
+    expect(codeOf(await fromTemplate('saleB', w.k.kB, id))).toBe('404 NOT_FOUND');
+    // editB covers branch B only.
+    expect((await fromTemplate('editB', w.k.kB, id, { branchId: w.B })).status).toBe(201);
+    expect(codeOf(await fromTemplate('editB', w.k.kB, id, { branchId: w.C }))).toBe(
+      '404 NOT_FOUND',
+    );
+    for (const key of ['ktvB', 'doctor'] as const)
+      expect(codeOf(await fromTemplate(key, w.k.kB, id))).toBe('403 PERMISSION_DENIED');
+    expect(codeOf(await fromTemplate('ownerT2', w.k.kB, id))).toBe('404 NOT_FOUND');
+    expect(codeOf(await fromTemplate('owner', w.k.kForeign, id))).toBe('404 NOT_FOUND');
+  });
+
+  it('a revoked permission is 403 on the next call, a plan without the customer app too', async () => {
+    const id = await template();
+    const before = await rowCounts();
+    await inTenant(sql`DELETE FROM role_permissions WHERE tenant_id = ${w.ta}
+      AND permission_key = 'customer.package' AND role_id IN (SELECT role_id FROM user_branch_roles
+        WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId})`);
+    try {
+      expect(codeOf(await fromTemplate('editB', w.k.kB, id))).toBe('403 PERMISSION_DENIED');
+    } finally {
+      await inTenant(sql`INSERT INTO role_permissions (tenant_id, role_id, permission_key, scope)
+        SELECT ${w.ta}, role_id, 'customer.package', 'branch' FROM user_branch_roles
+        WHERE tenant_id = ${w.ta} AND user_id = ${w.actors.editB.userId}`);
+    }
+    await setPlan(barePlanId);
+    try {
+      expect(codeOf(await fromTemplate('owner', w.k.kB, id))).toBe('403 PORTAL_DISABLED');
+    } finally {
+      await setPlan(planId);
+    }
+    expect(await rowCounts()).toEqual(before);
+  });
+
+  it('stays strict: no template id on edit, a manual create has no link and no audit key', async () => {
+    const id = await template();
+    const pkg = await made();
+    expect(codeOf(await patch('owner', w.k.kB, pkg.id, { version: 1, catalogPackageId: id }))).toBe(
+      '400 BAD_REQUEST',
+    );
+    expect((await stored(pkg.id))!.catalogId).toBeNull();
+    const [created] = await audits(pkg.id);
+    expect(created!.after).not.toHaveProperty('catalogPackageId');
+    // Neither a template nor title and items.
+    expect(codeOf(await request(w, 'owner', 'POST', base(w.k.kB), {}))).toBe('400 BAD_REQUEST');
+    expect(codeOf(await request(w, 'owner', 'POST', base(w.k.kB), { title: 'Chi ten' }))).toBe(
+      '400 BAD_REQUEST',
+    );
+    expect(codeOf(await fromTemplate('owner', w.k.kB, 'nope'))).toBe('400 BAD_REQUEST');
+  });
+
+  it('an audit failure on a template create is 500 and writes nothing', async () => {
+    const id = await template();
+    const before = await rowCounts();
+    const original = AuditWriter.prototype.record;
+    const spy = vi.spyOn(AuditWriter.prototype, 'record').mockImplementation(function (
+      this: AuditWriter,
+      ...args: Parameters<AuditWriter['record']>
+    ) {
+      if (args[1].action === 'customer.package_created') throw new Error('AUDIT_DOWN');
+      return original.apply(this, args);
+    });
+    try {
+      expect((await fromTemplate('owner', w.k.kB, id)).status).toBe(500);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await rowCounts()).toEqual(before);
+  });
+});
+
+describe('GET /customer-package-templates (S25-07)', () => {
+  const list = (key: Key) => request(w, key, 'GET', '/customer-package-templates');
+
+  it('lists the own tenant active, fully active templates only, without description or image', async () => {
+    const gone = uuidv7();
+    await inTenant(sql`INSERT INTO services (id, tenant_id, name, duration_minutes,
+        cleanup_minutes) VALUES (${gone}, ${w.ta}, 'Het han', 30, 0)`);
+    const ids = {
+      good: uuidv7(),
+      archived: uuidv7(),
+      brokenService: uuidv7(),
+      empty: uuidv7(),
+      foreign: uuidv7(),
+    };
+    await asOwnerTenant(w.ta, async (c) => {
+      for (const [key, name] of [
+        ['good', 'Goi tot'],
+        ['archived', 'Goi luu tru'],
+        ['brokenService', 'Goi hong'],
+        ['empty', 'Goi trong'],
+      ] as const)
+        await c.query(
+          `INSERT INTO service_packages (id, tenant_id, name, description, created_by, updated_by)
+           VALUES ($1, $2, $3, 'Mo ta rieng', $4, $4)`,
+          [ids[key], w.ta, name, w.actors.owner.userId],
+        );
+      await c.query(
+        `INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+         VALUES ($1, $2, $3, $4, 6), ($5, $2, $3, $6, 2), ($7, $2, $8, $4, 1), ($9, $2, $10, $11, 1)`,
+        [
+          uuidv7(),
+          w.ta,
+          ids.good,
+          services[0],
+          uuidv7(),
+          services[1],
+          uuidv7(),
+          ids.archived,
+          uuidv7(),
+          ids.brokenService,
+          gone,
+        ],
+      );
+      await c.query(
+        `UPDATE service_packages SET status = 'archived', archived_at = now() WHERE id = $1`,
+        [ids.archived],
+      );
+      await c.query(`UPDATE services SET status = 'archived', archived_at = now() WHERE id = $1`, [
+        gone,
+      ]);
+    });
+    await asOwnerTenant(w.tb, async (c) => {
+      await c.query(
+        `INSERT INTO service_packages (id, tenant_id, name, created_by, updated_by)
+         VALUES ($1, $2, 'Goi nguoi la', $3, $3)`,
+        [ids.foreign, w.tb, w.actors.ownerT2.userId],
+      );
+      await c.query(
+        `INSERT INTO service_package_items (id, tenant_id, package_id, service_id, sessions_included)
+         VALUES ($1, $2, $3, $4, 1)`,
+        [uuidv7(), w.tb, ids.foreign, foreignService],
+      );
+    });
+    const reply = await list('owner');
+    expect(reply.status, reply.text).toBe(200);
+    expect(reply.headers['cache-control']).toBe('no-store');
+    const listed = customerPackageTemplateListSchema.parse(json(reply.text)).items;
+    const mine = listed.filter((t) => Object.values(ids).includes(t.id));
+    expect(mine.map((t) => t.id)).toEqual([ids.good]);
+    expect(mine[0]).toEqual({
+      id: ids.good,
+      name: 'Goi tot',
+      referencePriceVnd: null,
+      items: [
+        { serviceId: services[1], serviceName: 'Facial', sessionsIncluded: 2 },
+        { serviceId: services[0], serviceName: 'Massage', sessionsIncluded: 6 },
+      ],
+    });
+    expect(reply.text).not.toContain('Mo ta rieng');
+    expect(reply.text).not.toContain('imageKey');
+    expect(reply.text).not.toContain('description');
+    expect(reply.text).not.toContain('Goi nguoi la');
+  });
+
+  it('refuses without customer.package (403) and on a plan without the customer app (403)', async () => {
+    for (const key of ['ktvB', 'doctor', 'chatOnly'] as const)
+      expect(codeOf(await list(key))).toBe('403 PERMISSION_DENIED');
+    await setPlan(barePlanId);
+    try {
+      expect(codeOf(await list('owner'))).toBe('403 PORTAL_DISABLED');
+    } finally {
+      await setPlan(planId);
+    }
+    expect((await list('saleB')).status).toBe(200);
   });
 });

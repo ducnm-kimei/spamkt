@@ -57,6 +57,8 @@ export interface PackageForm {
   price: string;
   note: string;
   items: { serviceId: string; sessions: string }[];
+  /** Set when the package comes from a catalogue template (create only; the server copies it). */
+  catalogPackageId?: string | null;
 }
 
 /** The create body, or null when the form is not valid (nothing is sent). */
@@ -75,6 +77,7 @@ export function createBody(form: PackageForm): CreateCustomerPackageBodyDto | nu
     referencePriceVnd,
     internalNote: form.note || null,
     items,
+    ...(form.catalogPackageId ? { catalogPackageId: form.catalogPackageId } : {}),
   });
   return parsed.success ? parsed.data : null;
 }

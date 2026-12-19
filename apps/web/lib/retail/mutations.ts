@@ -5,6 +5,7 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   CUSTOMER_ORDER_ERROR_CODES,
+  CUSTOMER_PACKAGE_ERROR_CODES,
   INVENTORY_ERROR_CODES,
   type CustomerPaymentMethod,
   type OrderItemInput,
@@ -16,7 +17,8 @@ import { useAuthSession } from '@/lib/auth/auth-provider';
 import { can, type Me } from '@/lib/auth/use-me';
 import { BILLING_KEYS } from '@/lib/billing/queries';
 import { STOCK_KEY } from '@/lib/inventory/stock';
-import { intentFingerprint } from '@/lib/retail/cart';
+import { PACKAGE_KEYS } from '@/lib/packages/queries';
+import { intentFingerprint, type PackageSaleRequest } from '@/lib/retail/cart';
 import { RETAIL_KEYS } from '@/lib/retail/queries';
 import { shortagesFromError, type ShortageHint } from '@/lib/retail/stock';
 
@@ -59,6 +61,8 @@ export function retailErrorKey(error: unknown): RetailErrorKey {
       case CUSTOMER_ORDER_ERROR_CODES.ORDER_TOO_MANY_LOTS:
         return 'tooManyLots';
       case CUSTOMER_ORDER_ERROR_CODES.ORDER_SERVICE_UNAVAILABLE:
+        return 'serviceUnavailable';
+      case CUSTOMER_PACKAGE_ERROR_CODES.PACKAGE_SERVICE_UNAVAILABLE:
         return 'serviceUnavailable';
       case CUSTOMER_ORDER_ERROR_CODES.BRANCH_UNAVAILABLE:
         return 'branchUnavailable';
@@ -291,4 +295,90 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
   }, [applyState]);
 
   return { state, pending, submit, retryPayment, clearError, reset };
+}
+
+export type PackageSaleState = Exclude<SaleState, { phase: 'paying' } | { phase: 'payFailed' }>;
+
+/**
+ * Sells a catalogue package through the atomic package-sale endpoint (package, one-line order and
+ * optional payment in one transaction). The endpoint has no Idempotency-Key, so there is no
+ * automatic retry; after an `unknown` failure the cashier checks the recent orders.
+ */
+export function useRetailPackageSale(viewer: Pick<Me, 'permissions'>) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  const inFlight = useRef(false);
+  const stateRef = useRef<PackageSaleState>({ phase: 'idle' });
+  const [state, setState] = useState<PackageSaleState>({ phase: 'idle' });
+  const [pending, setPending] = useState(false);
+
+  const applyState = useCallback((next: PackageSaleState) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
+
+  const submit = useCallback(
+    async (input: { customerId: string; body: PackageSaleRequest }): Promise<PackageSaleState> => {
+      if (inFlight.current) return stateRef.current;
+      const { customerId, body } = input;
+      if (
+        !can(viewer, 'customer.order') ||
+        !can(viewer, 'customer.package') ||
+        (body.payment !== null && !can(viewer, 'customer.payment'))
+      ) {
+        const failed: PackageSaleState = {
+          phase: 'orderFailed',
+          errorKey: 'forbidden',
+          shortages: [],
+        };
+        applyState(failed);
+        return failed;
+      }
+
+      inFlight.current = true;
+      setPending(true);
+      applyState({ phase: 'creating' });
+      try {
+        const result = await unwrap(
+          session.api().POST('/customers/{id}/package-sales', {
+            params: { path: { id: customerId } },
+            body: { package: body.package, sale: body.sale, payment: body.payment },
+          }),
+        );
+        const done: PackageSaleState = {
+          phase: 'done',
+          order: result.order,
+          paid: result.payment !== null,
+        };
+        applyState(done);
+        return done;
+      } catch (error) {
+        const failed: PackageSaleState = {
+          phase: 'orderFailed',
+          errorKey: retailErrorKey(error),
+          shortages: [],
+        };
+        applyState(failed);
+        return failed;
+      } finally {
+        void invalidateRetail(client, customerId);
+        void client.invalidateQueries({ queryKey: PACKAGE_KEYS.all(customerId) });
+        inFlight.current = false;
+        setPending(false);
+      }
+    },
+    [applyState, client, session, viewer],
+  );
+
+  const clearError = useCallback(() => {
+    if (stateRef.current.phase !== 'orderFailed') return;
+    applyState({ phase: 'idle' });
+  }, [applyState]);
+
+  const reset = useCallback(() => {
+    if (inFlight.current) return;
+    applyState({ phase: 'idle' });
+  }, [applyState]);
+
+  return { state, pending, submit, clearError, reset };
 }
