@@ -286,3 +286,11 @@
 - **Cổng task đỏ phát sinh:** S20-02 (test màu raw `#a1b2` của S20-01b, sửa ở S20-05); S20-03 (thiếu route portal orders/payments trong `auth.guard.test.ts`, stale trên base cũ rồi được sửa ở S20-03e #2448, đóng qua S20-06).
 - **So sánh baseline:** không có số token đo được của luồng `/cook` cũ cho cùng cỡ task (n/a); phần lớn code chạy OpenCode Go (gói, không có USD) hoặc fallback Sonnet theo metrics từng lane.
 - **Còn lại/ghi chú:** S21 đã được chuẩn bị (PREP) trong lúc S20 chạy cổng và sẽ mở ngay sau khi S20 đóng; follow-up nhỏ của từng phase nằm trong issue `follow-up` và metrics từng lane. Worktree S20-01…05/07/09 đã được dọn sau khi cổng xanh; `make clean` cho project `spamkt-cook2-s20` được chạy sau khi đóng.
+
+## S21 (đóng sprint, 19/12/2026) — báo cáo cuối
+
+- **Kết quả:** 13/13 task `done` (S21-01…07 + 5 task sửa cổng/task S21-08…12 + 1 task sửa cổng sprint S21-13); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ từng task xanh.
+- **Cổng sprint:** lần đầu đỏ ở soak `gateway-no-loss` (còn pending 1 sau SIGKILL/Redis outage), sửa ở S21-13 (#2151, đóng #2154). Chạy lại 19/12/2026 trên `dev` `76d3499`: xanh, bỏ qua chạy lại vì từ lần xanh đầy đủ gần nhất `a871cfa4` (cổng sprint S20) chỉ thay đổi tài liệu/quy trình (`.cook2/S21/sprint-gate.json`: `ok:true`, `skipped`).
+- **PR chính:** S21-01 #2035/#2038/#2041; S21-02 #2051/#2055/#2100; S21-03 #2060/#2097; S21-04 #2053/#2105; S21-05 #2093/#2096/#2101/#2135; S21-06 #2136/#2138; S21-07 #2140/#2143; sửa cổng S21-08 #2070/#2074, S21-09 #2081/#2083, S21-10 #2087/#2095, S21-11 #2111/#2115, S21-12 #2125/#2130; sửa cổng sprint S21-13 #2151/#2154; kèm các PR docs bảng task/cổng.
+- **Lượt chạy wfcoc-jev:** 15 PR phase ở 11 task; 7 vòng sửa; chi phí writer Claude ≈ $6,0; model/vòng sửa từng task ở mục "S21 (wfcoc-jev, 17/12/2026)" phía trên. Không quan sát thấy hết hạn mức hay chuyển nhà cung cấp tự động.
+- **Còn lại:** Q-87 (một giá trị màu thương hiệu chung hay theo cơ sở) còn `Mở` — S21-05 làm theo mặc định an toàn (a); upload logo S21-02 cần thử trong trình duyệt thật với object storage production; follow-up #2102, #2114, #2129.
