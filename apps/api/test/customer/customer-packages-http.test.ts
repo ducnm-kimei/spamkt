@@ -802,6 +802,7 @@ describe('customer packages from a catalogue template (S25-07)', () => {
     archive?: boolean;
   };
   /** Inserts a catalogue package (items first, archive last: the guards refuse the other order). */
+  let templateSeq = 0;
   async function template(options: TemplateOptions = {}): Promise<string> {
     const id = uuidv7();
     const tenant = options.tenant ?? w.ta;
@@ -817,7 +818,7 @@ describe('customer packages from a catalogue template (S25-07)', () => {
         [
           id,
           tenant,
-          options.name ?? 'Goi mau',
+          options.name ?? `Goi mau ${++templateSeq}`,
           options.price === undefined ? 2_000_000 : options.price,
           ownerId,
         ],
@@ -871,7 +872,7 @@ describe('customer packages from a catalogue template (S25-07)', () => {
   ];
 
   it('copies title, price and lines as a snapshot, links it and audits the id only', async () => {
-    const id = await template();
+    const id = await template({ name: 'Goi mau' });
     const reply = await fromTemplate('owner', w.k.kB, id);
     const pkg = parsed(reply, 201);
     expect(pkg).toMatchObject({
@@ -892,7 +893,7 @@ describe('customer packages from a catalogue template (S25-07)', () => {
   });
 
   it('honours an own title, price (null too) and sessions over the template', async () => {
-    const id = await template();
+    const id = await template({ name: 'Goi mau rieng' });
     const own = parsed(
       await fromTemplate('owner', w.k.kB, id, {
         title: 'Ten rieng',
@@ -908,7 +909,7 @@ describe('customer packages from a catalogue template (S25-07)', () => {
     ]);
     expect((await stored(own.id))!.catalogId).toBe(id);
     const free = parsed(await fromTemplate('owner', w.k.kB, id, { referencePriceVnd: null }), 201);
-    expect(free).toMatchObject({ title: 'Goi mau', referencePriceVnd: null });
+    expect(free).toMatchObject({ title: 'Goi mau rieng', referencePriceVnd: null });
     expect((await stored(free.id))!.price).toBeNull();
   });
 
