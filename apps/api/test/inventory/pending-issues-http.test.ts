@@ -33,7 +33,16 @@ const restock = async (warehouseId = w.whA, quantity = '10') => {
     {
       kind: 'receipt',
       warehouseId,
-      lines: [{ productId: w.p1, enteredUnit: 'ml', enteredQuantity: quantity, lotCode: 'L2' }],
+      lines: [
+        {
+          productId: w.p1,
+          enteredUnit: 'ml',
+          enteredQuantity: quantity,
+          lotCode: 'L2',
+          // Same expiry as the fixture lot L2 (consumption.fixture.ts), so it merges into L2 (Q-95).
+          expiryDate: '2027-12-31',
+        },
+      ],
     },
     uuidv7(),
   );
