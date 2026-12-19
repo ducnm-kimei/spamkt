@@ -374,7 +374,7 @@ describe('regression: orders without a sale document', () => {
     const serviceId = uuidv7();
     await withTenant(w.ta, (tx) =>
       tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes)
-        VALUES (${serviceId}, ${w.ta}, 'Treatment', 30, 0)`),
+        VALUES (${serviceId}, ${w.ta}, 'Treatment service-only', 30, 0)`),
     );
     const order = orderOf(
       await request(w, 'saleB', 'POST', `/customers/${w.k.kSale}/orders`, {

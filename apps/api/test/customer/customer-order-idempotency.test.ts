@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
-import { asOwnerTenant, insertSubscription } from '../support/bare-tenant-fixture.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
 import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { codeOf, json } from '../support/session-http.js';
 import {
@@ -148,7 +148,7 @@ describe('same key, same body', () => {
       'owner',
       'POST',
       `/customers/${w.k.kB}/orders/${first.id}/cancel`,
-      {},
+      { reason: 'replay cancel' },
     );
     expect(cancelled.status, cancelled.text).toBe(200);
     const documents = (await saleRowsOf(w.ta, first.id)).documents.length;
@@ -226,15 +226,19 @@ describe('invalid key', () => {
 });
 
 describe('scope on replay', () => {
-  it('a caller who lost the branch of the stored order gets 404, not the order', async () => {
+  it('a caller who lost the customer scope of the stored order gets 404, not the order', async () => {
     const key = newKey();
     const body = { branchId: w.B, items: [{ kind: 'service', serviceId, unitPriceVnd: 90_000 }] };
-    const first = orderOf(await create('mgrB', w.k.kB, body, key), 201);
-    // The stored order moves to branch C, where mgrB (branch scope B) has no write scope.
-    await asOwnerTenant(w.ta, (client) =>
-      client.query('UPDATE customer_orders SET branch_id = $1 WHERE id = $2', [w.C, first.id]),
+    const first = orderOf(await create('saleB', w.k.kSale, body, key), 201);
+    // saleB (scope assigned) loses the assignment to the customer of the stored order.
+    await withTenant(w.ta, (tx) =>
+      tx.execute(
+        sql`DELETE FROM customer_assignees
+          WHERE tenant_id = ${w.ta} AND customer_id = ${w.k.kSale}
+            AND user_id = ${w.actors.saleB.userId} AND kind = 'sale'`,
+      ),
     );
-    const reply = await create('mgrB', w.k.kB, body, key);
+    const reply = await create('saleB', w.k.kSale, body, key);
     expect(codeOf(reply)).toBe('404 NOT_FOUND');
     expect(reply.text).not.toContain(first.id);
   });
