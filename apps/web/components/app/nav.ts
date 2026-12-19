@@ -103,6 +103,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'inbox', href: '/hop-chat', permission: 'chat.view', group: 'workspace' },
   // Display only: the API scopes the customer list to what the user may see (S3-18a).
   { key: 'customers', href: '/khach-hang', permission: 'customer.view', group: 'workspace' },
+  // Display only: the API checks customer.order and scope on every call.
+  { key: 'retail', href: '/ban-le', permission: 'customer.order', group: 'workspace' },
   { key: 'appointments', href: '/lich-hen', permission: 'appointment.view', group: 'workspace' },
   // Own schedule needs shift.view; the appointment part is checked in the page.
   { key: 'myDay', href: '/lich-cua-toi', permission: 'shift.view', group: 'workspace' },

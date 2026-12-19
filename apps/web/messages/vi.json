@@ -257,6 +257,7 @@
       "overview": "Tổng quan",
       "inbox": "Inbox",
       "customers": "Khách hàng",
+      "retail": "Bán lẻ",
       "appointments": "Lịch hẹn",
       "myDay": "Lịch của tôi",
       "schedule": "Lịch làm việc",
@@ -5427,6 +5428,35 @@
     }
   },
   "retail": {
+    "screen": {
+      "title": "Bán lẻ",
+      "tabs": "Bán lẻ",
+      "sale": "Bán hàng",
+      "recent": "Đơn gần đây",
+      "branch": "Cơ sở",
+      "branchHint": "Đổi cơ sở sẽ làm mới giỏ hàng.",
+      "noBranch": "Bạn chưa được gán cơ sở nào để bán hàng."
+    },
+    "recent": {
+      "from": "Từ ngày",
+      "to": "Đến ngày",
+      "employee": "Nhân viên",
+      "all": "Tất cả nhân viên",
+      "mine": "Chỉ đơn của tôi",
+      "clear": "Xóa lọc",
+      "invalidRange": "Ngày bắt đầu phải trước ngày kết thúc.",
+      "empty": "Chưa có đơn nào trong khoảng này.",
+      "emptyHint": "Đơn vừa bán sẽ hiện ở đây.",
+      "error": "Chưa tải được danh sách đơn.",
+      "retry": "Thử lại",
+      "more": "Xem thêm",
+      "unnamed": "Khách chưa có tên",
+      "unknownStaff": "Nhân viên đã nghỉ",
+      "cancelled": "Đã hủy",
+      "moreItems": "+{count} món",
+      "loading": "Đang tải đơn…",
+      "list": "Đơn gần đây của cơ sở"
+    },
     "customer": {
       "label": "Tìm khách",
       "hint": "Nhập ít nhất 2 ký tự tên hoặc SĐT.",
