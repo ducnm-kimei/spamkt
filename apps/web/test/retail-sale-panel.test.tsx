@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SalePanel } from '../components/retail/sale-panel';
 import type { Me } from '../lib/auth/use-me';
+import { orderNo } from '../lib/billing/model';
 import type { Product } from '../lib/inventory/products';
 import type { Warehouse } from '../lib/inventory/warehouses';
 import {
@@ -234,7 +235,7 @@ describe('SalePanel happy path', () => {
       orderId: ORDER_ID,
     });
 
-    expect(screen.getByText('Đơn #0020')).toBeTruthy();
+    expect(screen.getByText(`Đơn ${orderNo(ORDER_ID)}`)).toBeTruthy();
     expect(screen.getByText(/Cơ sở Q1 · \d{2}\/\d{2}\/\d{4}/)).toBeTruthy();
     expect(screen.getByText(/Kem dưỡng/)).toBeTruthy();
     expect(screen.getByText(/Peel da/)).toBeTruthy();
@@ -500,7 +501,9 @@ describe('SalePanel accessibility and privacy', () => {
     const heading = await screen.findByRole('heading', { name: 'Đã tạo đơn' });
     expect(document.activeElement).toBe(heading);
     expect(
-      screen.getAllByRole('status').some((node) => node.textContent === 'Đã tạo đơn #0020'),
+      screen
+        .getAllByRole('status')
+        .some((node) => node.textContent === `Đã tạo đơn ${orderNo(ORDER_ID)}`),
     ).toBe(true);
   });
 
