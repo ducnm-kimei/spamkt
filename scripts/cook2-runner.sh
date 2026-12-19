@@ -1009,6 +1009,13 @@ if [ -z "${TRIAL_GRANT:-}" ] && { [ "${WFC_FLOW:-}" = 1 ] || [ "$(cat "$WT/.cook
     && wfcoc_carry_jev_config "$MAIN" "$WT" "$TARGET"; then
   log "Jev theo cấu hình riêng của $TARGET (make wfcoc-jev) ở $MAIN/.cook2/$TARGET/jev/config.json"
 fi
+# A lane of a sprint configured with `make wfcoc-jev T=S25` inherits the sprint's config before its first session, so Jev
+# is active from the start (model/code_model scopes and target Jev-active rules §J in the first plan prompt).
+if [ -z "${TRIAL_GRANT:-}" ] && [ -n "${COOK2_LANE_OF:-}" ] \
+    && { [ "${WFC_FLOW:-}" = 1 ] || [ "$(cat "$WT/.cook2/$TARGET/flow" 2>/dev/null)" = wfcoc ]; } \
+    && wfcoc_inherit_parent_jev_config "$MAIN" "$WT" "$TARGET" "$COOK2_LANE_OF"; then
+  log "Jev theo cấu hình sprint $COOK2_LANE_OF cho lane $TARGET ở $MAIN/.cook2/$COOK2_LANE_OF/jev/config.json"
+fi
 # `make wfcoc-jev-default`: Jev on for every new target of this checkout. A target with its own config (configured, or handed
 # back to the legacy leader: mode off) and a candidate-branch trial keep theirs.
 if [ -f "$MAIN/.cook2/jev-default/config.json" ] && [ ! -e "$WT/.cook2/$TARGET/jev/config.json" ] && [ -z "${TRIAL_GRANT:-}" ] \

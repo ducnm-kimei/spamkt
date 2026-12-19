@@ -54,6 +54,20 @@ wfcoc_carry_jev_config() { # $1 main checkout, $2 control worktree, $3 target ->
   [ "$1" != "$2" ] && [ -f "$src" ] && [ ! -e "$dst" ] || return 1
   mkdir -p "$(dirname "$dst")" && cp "$src" "$dst"
 }
+wfcoc_inherit_parent_jev_config() { # $1 main checkout, $2 control worktree, $3 lane target, $4 parent sprint -> 0 when copied
+  # `make wfcoc-jev T=S25` writes the config for the sprint target S25 in the main checkout; a lane spawned later has its
+  # own target (S25-01) and no config, so without this copy Jev stayed off and the lane followed the old per-phase-PR flow
+  # (19/12/2026). A lane's own config (make wfcoc-jev-config T=S25-01), and a controller-inherited config written by
+  # callbacks.inherit, stay untouched. A parent config in the leader's control worktree wins when main has none.
+  local dst="$2/.cook2/$3/jev/config.json" pwt
+  [ "$1" != "$2" ] && [ -n "$4" ] && [ "$4" != "$3" ] && [ ! -e "$dst" ] || return 1
+  pwt="$(dirname "$1")/$(basename "$1")-cook2-$(printf '%s' "$4" | tr '[:upper:]' '[:lower:]')"
+  for src in "$1/.cook2/$4/jev/config.json" "$pwt/.cook2/$4/jev/config.json"; do
+    [ -f "$src" ] || continue
+    mkdir -p "$(dirname "$dst")" && cp "$src" "$dst" && return 0
+  done
+  return 1
+}
 cook2_trial_marker() { # $1 worktree, $2 target -> trial ownership, even without a valid grant
   [ -f "$1/.cook2/$2/trial/config.json" ] || grep -qs '"mode": *"trial"' "$1/.cook2/$2/jev/publication-registration.json"
 }
