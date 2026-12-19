@@ -5,7 +5,7 @@ import type { Tx } from '../../../platform/db/index.js';
 import type { IngestHandlers } from './ingest.js';
 import { CHANNEL_ACCOUNT_STATUS_CHANGED_EVENT, writeChatEvent } from '../../chat/chat-events.js';
 import { syncPlatformChannelHealth } from '../platform-health-sync.js';
-import { armAvatarFetch } from '../avatar-arm.js';
+import { armAvatarBackfill, armAvatarFetch } from '../avatar-arm.js';
 import { armContactSweep } from './contact-sweep.js';
 
 export const createStatusLogger = (level: LogLevel, destination?: DestinationStream) =>
@@ -34,6 +34,8 @@ export function createStatusHandler(
     if (account.lifecycle === 'active' && account.kind === 'zalo_personal') {
       await armContactSweep(tx, account.tenantId, account.id);
       await armAvatarFetch(tx, account.tenantId, account.id);
+      // S26-02d: a connected account arms the bounded backfill for non-friend users (per bucket).
+      if (event.state === 'connected') await armAvatarBackfill(tx, account.tenantId);
     }
     if (event.selfUid && account.selfUid && event.selfUid !== account.selfUid)
       log('SELF_UID_MISMATCH');

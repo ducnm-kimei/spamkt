@@ -170,6 +170,8 @@ export const JOB_CATALOGUE = {
   'channel.profile_sweep': { queue: 'maintenance', data: { 1: jobData({}) } },
   // S15-15e: friend rows with a globalId become customers per tenant in bounded batches.
   'channel.contact_sweep': { queue: 'maintenance', data: { 1: jobData({}) } },
+  // S26-02d: bounded avatar backfill/refresh for non-friend users, one tenant-only job per bucket.
+  'channel.avatar_backfill': { queue: 'maintenance', data: { 1: jobData({}) } },
   // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).
   'booking.hold_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
   // S7-15a: customer export jobs contain only the export row id; filters and files stay private.

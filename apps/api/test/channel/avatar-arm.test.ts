@@ -7,7 +7,10 @@ const enqueue = vi.hoisted(() => vi.fn());
 vi.mock('../../src/platform/queue/index.js', () => ({ enqueue }));
 
 import {
+  armAvatarBackfill,
   armAvatarFetch,
+  AVATAR_BACKFILL_BUCKET_MS,
+  AVATAR_BACKFILL_JOB,
   AVATAR_FETCH_BUCKET_MS,
   AVATAR_FETCH_JOB,
 } from '../../src/modules/channel/avatar-arm.js';
@@ -82,6 +85,59 @@ describe('armAvatarFetch (S26-02b)', () => {
       expect.stringMatching(/^SELECT 1 FROM channel_avatars v/),
       'ROLLBACK TO SAVEPOINT avatar_arm',
       'RELEASE SAVEPOINT avatar_arm',
+    ]);
+  });
+});
+
+describe('armAvatarBackfill (S26-02d)', () => {
+  beforeEach(() => {
+    enqueue.mockReset();
+    enqueue.mockResolvedValue({ jobId: 'x', created: true });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T08:00:00Z'));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('enqueues one empty-data tenant job under its own savepoint', async () => {
+    const { tx, queries } = fakeTx(false);
+    await armAvatarBackfill(tx, TENANT);
+    expect(queries).toEqual(['SAVEPOINT avatar_bf_arm', 'RELEASE SAVEPOINT avatar_bf_arm']);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const [, request, account, options] = enqueue.mock.calls[0]!;
+    expect(request).toEqual({ tenantId: TENANT, type: AVATAR_BACKFILL_JOB, version: 1, data: {} });
+    expect(AVATAR_BACKFILL_JOB).toBe('channel.avatar_backfill');
+    expect(account).toBeUndefined();
+    expect(options.jobId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('keeps the jobId inside a 30-minute bucket and changes it in the next one', async () => {
+    const { tx } = fakeTx(false);
+    await armAvatarBackfill(tx, TENANT);
+    vi.setSystemTime(new Date('2026-12-20T08:00:01Z'));
+    await armAvatarBackfill(tx, TENANT.toLowerCase());
+    vi.setSystemTime(new Date(Date.now() + AVATAR_BACKFILL_BUCKET_MS));
+    await armAvatarBackfill(tx, TENANT);
+    const ids = enqueue.mock.calls.map((c) => c[3].jobId as string);
+    expect(AVATAR_BACKFILL_BUCKET_MS).toBe(1_800_000);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it('uses another jobId than the avatar fetch for the same tenant and bucket', async () => {
+    const { tx } = fakeTx(true);
+    await armAvatarFetch(tx, TENANT, ACCOUNT);
+    await armAvatarBackfill(tx, TENANT);
+    expect(enqueue.mock.calls[0]![3].jobId).not.toBe(enqueue.mock.calls[1]![3].jobId);
+  });
+
+  it('rolls back to its savepoint, releases it and resolves when enqueue throws', async () => {
+    enqueue.mockRejectedValue(new Error('boom https://secret.zadn.vn/x'));
+    const { tx, queries } = fakeTx(false);
+    await expect(armAvatarBackfill(tx, TENANT)).resolves.toBeUndefined();
+    expect(queries).toEqual([
+      'SAVEPOINT avatar_bf_arm',
+      'ROLLBACK TO SAVEPOINT avatar_bf_arm',
+      'RELEASE SAVEPOINT avatar_bf_arm',
     ]);
   });
 });

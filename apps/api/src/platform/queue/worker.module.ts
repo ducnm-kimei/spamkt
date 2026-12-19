@@ -31,6 +31,10 @@ import {
 import { createProfileHint } from '../../modules/channel/inbound/profile-client.js';
 import { processDueProfileLookups } from '../../modules/channel/inbound/profile-sweep.js';
 import {
+  avatarBackfillHandlers,
+  createAvatarBackfillLogger,
+} from '../../modules/channel/inbound/avatar-backfill.js';
+import {
   CONTACT_SWEEP_JOB,
   CONTACT_SWEEP_MORE_MS,
   createContactSweepLogger,
@@ -431,6 +435,11 @@ export class WorkerRuntime implements OnModuleDestroy {
           },
         },
       },
+      // S26-02d: bounded avatar backfill for non-friend users, armed per 30-minute bucket.
+      ...avatarBackfillHandlers({
+        redis,
+        logger: createAvatarBackfillLogger(config.logLevel, options.destination),
+      }),
       ...exportHandlers,
       ...createFilePurgeHandlers(importStorage, exportPurgeRunner),
       ...CUSTOMER_IMPORT_HANDLERS(importStorage, this.crypto),

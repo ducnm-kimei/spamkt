@@ -36,3 +36,24 @@ export async function armAvatarFetch(tx: Tx, tenantId: string, accountId: string
     await tx.execute(sql`RELEASE SAVEPOINT avatar_arm`);
   }
 }
+
+export const AVATAR_BACKFILL_JOB = 'channel.avatar_backfill';
+/** One armed backfill per tenant per bucket (a connect or probe inside the bucket adds nothing). */
+export const AVATAR_BACKFILL_BUCKET_MS = 1_800_000;
+const BACKFILL_NAMESPACE = 'c2a4e6f8-1b3d-4f5a-8c7e-9d0b2a4c6e8f';
+
+/** S26-02d: arms the quota-bounded backfill for the tenant (best effort, own savepoint, never
+ * throws). The job decides what is due; nothing but the tenant travels in the payload. */
+export async function armAvatarBackfill(tx: Tx, tenantId: string): Promise<void> {
+  await tx.execute(sql`SAVEPOINT avatar_bf_arm`);
+  try {
+    const bucket = Math.floor(Date.now() / AVATAR_BACKFILL_BUCKET_MS);
+    await enqueue(tx, { tenantId, type: AVATAR_BACKFILL_JOB, version: 1, data: {} }, undefined, {
+      jobId: uuidv5(`${tenantId.toLowerCase()}/${bucket}`, BACKFILL_NAMESPACE),
+    });
+    await tx.execute(sql`RELEASE SAVEPOINT avatar_bf_arm`);
+  } catch {
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT avatar_bf_arm`);
+    await tx.execute(sql`RELEASE SAVEPOINT avatar_bf_arm`);
+  }
+}
