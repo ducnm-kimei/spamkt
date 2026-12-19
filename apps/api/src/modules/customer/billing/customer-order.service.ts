@@ -236,10 +236,18 @@ export class CustomerOrderService {
       const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
       const parsed = shared.cancelCustomerOrderBodySchema.safeParse(rawBody ?? {});
       if (!parsed.success) throw badRequest();
+      // No requireInventoryEnabled: a cancel must stay possible if the plan lapses.
+      const readable =
+        shared.scopeOf(effective, 'inventory.view') !== undefined ||
+        shared.scopeOf(effective, 'inventory.manage') !== undefined;
+      const stockCoverage = readable
+        ? coverageOf(effective, ['inventory.view', 'inventory.manage'])
+        : null;
       const result = await cancelOrder(tx, access, {
         customerId,
         orderId,
         reason: parsed.data.reason,
+        stockCoverage,
       });
       if (!result.ok) throw refusal(result.code);
       const id = orderId.toLowerCase();
@@ -253,9 +261,35 @@ export class CustomerOrderService {
           customerId: result.customerId,
           itemCount: result.itemCount,
           totalVnd: result.totalVnd,
+          ...(result.reversalDocumentId === null
+            ? {}
+            : { reversalDocumentId: result.reversalDocumentId }),
         },
         ...withContext(context),
       });
+      if (result.reversalDocumentId !== null && result.saleDocumentId !== null) {
+        await this.audit.record(tx, {
+          action: 'inventory.document_posted',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: result.reversalDocumentId,
+          after: {
+            documentId: result.reversalDocumentId,
+            kind: 'reversal',
+            source: 'manual',
+            lineCount: result.reversalLineCount,
+            warehouseIds: result.reversalWarehouseIds,
+            customerOrderId: id,
+          },
+          ...withContext(context),
+        });
+        await this.audit.record(tx, {
+          action: 'inventory.document_reversed',
+          actor: { kind: 'user', id: actor.userId },
+          objectId: result.saleDocumentId,
+          after: { documentId: result.saleDocumentId, reversalId: result.reversalDocumentId },
+          ...withContext(context),
+        });
+      }
       return shared.customerOrderSchema.parse(present(await readOrder(tx, id)));
     });
   }

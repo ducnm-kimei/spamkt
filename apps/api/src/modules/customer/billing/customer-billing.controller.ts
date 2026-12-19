@@ -391,7 +391,7 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'cancelCustomerOrder',
     description:
-      'Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE.',
+      'Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction.',
   })
   @ApiParam(ID_PARAM)
   @ApiParam(OID_PARAM)
@@ -399,9 +399,19 @@ export class CustomerBillingController {
   @ApiOkResponse({ type: CustomerOrderDto })
   @ApiProblemResponse(400, BAD)
   @ApiProblemResponse(401, 'Unauthenticated.')
-  @ApiProblemResponse(403, 'Missing customer.order or customer.view (PERMISSION_DENIED).')
-  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    403,
+    'Missing customer.order or customer.view (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED).',
+  )
+  @ApiProblemResponse(
+    404,
+    `${NOT_FOUND} Also an order whose branch is outside the caller's inventory coverage.`,
+  )
   @ApiProblemResponse(409, `${C.ORDER_NOT_EDITABLE}: the order is already cancelled.`)
+  @ApiProblemResponse(
+    422,
+    'WAREHOUSE_ARCHIVED or PRODUCT_ARCHIVED: the sold product or warehouse is archived; unarchive it first, the order stays active.',
+  )
   async cancel(
     @Req() req: Request,
     @Param('id') id: string,

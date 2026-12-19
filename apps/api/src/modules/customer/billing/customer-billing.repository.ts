@@ -16,6 +16,7 @@ import {
   verifiedScope,
 } from '../../rbac/scope-sql.js';
 import { type Coverage, covers } from '../../inventory/inventory-access.js';
+import { postReversal, readDocument } from '../../inventory/stock-ledger.repository.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import {
   CUSTOMER_RESOURCE,
@@ -279,13 +280,23 @@ export async function insertOrder(
 }
 
 export type CancelOrderResult =
-  | { ok: true; version: number; itemCount: number; totalVnd: number; customerId: string }
+  | {
+      ok: true;
+      version: number;
+      itemCount: number;
+      totalVnd: number;
+      customerId: string;
+      saleDocumentId: string | null;
+      reversalDocumentId: string | null;
+      reversalLineCount: number;
+      reversalWarehouseIds: string[];
+    }
   | { ok: false; code: 'ORDER_NOT_EDITABLE' };
 
 export async function cancelOrder(
   tx: Tx,
   access: BillingWriteAccess,
-  input: { customerId: string; orderId: string; reason: string },
+  input: { customerId: string; orderId: string; reason: string; stockCoverage?: Coverage | null },
 ): Promise<CancelOrderResult> {
   const reason = shared.billingReasonSchema.parse(input.reason);
   const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
@@ -299,6 +310,37 @@ export async function cancelOrder(
   );
   await requireWritable(tx, access, kept, order.branchId);
   if (order.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  // S25-03e: an order that sold products reverses its sale_issue document in this transaction;
+  // an archived product or warehouse makes postReversal throw 422 and the whole cancel rolls back.
+  const sale = await list<{ id: string }>(
+    tx,
+    sql`SELECT id::text AS id FROM stock_documents
+      WHERE kind = 'sale_issue' AND customer_order_id = ${input.orderId}::uuid`,
+  );
+  let reversalDocumentId: string | null = null;
+  let reversalLineCount = 0;
+  let reversalWarehouseIds: string[] = [];
+  const saleDocumentId = sale[0]?.id ?? null;
+  if (saleDocumentId !== null) {
+    if (input.stockCoverage === undefined || input.stockCoverage === null)
+      throw new AppException(403, PERMISSION_DENIED);
+    if (!covers(input.stockCoverage, order.branchId)) throw scopedNotFound();
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(current_setting('app.tenant_id') || ':stock-reversal:' || ${saleDocumentId}, 0))`,
+    );
+    const original = await readDocument(tx, saleDocumentId);
+    if (original === undefined) throw new Error('sale document missing');
+    reversalDocumentId = await postReversal(tx, {
+      original,
+      actorUserId: access.customer.userId,
+      reasonCode: 'order_cancelled',
+      note: null,
+    });
+    reversalLineCount = original.lines.length;
+    reversalWarehouseIds = [
+      ...new Set(original.lines.map((line) => line.warehouseId.toLowerCase())),
+    ].sort();
+  }
   const updated = foundInScope(
     await list<{ version: number }>(
       tx,
@@ -319,6 +361,10 @@ export async function cancelOrder(
     itemCount: totals.itemCount,
     totalVnd: shared.vndFromText(totals.total),
     customerId: kept,
+    saleDocumentId,
+    reversalDocumentId,
+    reversalLineCount,
+    reversalWarehouseIds,
   };
 }
 

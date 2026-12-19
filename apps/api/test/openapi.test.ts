@@ -1846,9 +1846,10 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(cancel?.operationId).toBe('cancelCustomerOrder');
   expect(cancel).toHaveProperty('x-permission', 'customer.order');
   expect(Object.keys(cancel?.responses ?? {})).toEqual(
-    expect.arrayContaining(['200', '400', '401', '403', '404', '409']),
+    expect.arrayContaining(['200', '400', '401', '403', '404', '409', '422']),
   );
   expect(cancel?.responses?.['201']).toBeUndefined();
+  expect(text(cancel, '422')).toMatch(/PRODUCT_ARCHIVED/);
   expect(text(cancel, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(cancel, '404')).toMatch(/NOT_FOUND/);
   expect(text(cancel, '409')).toMatch(/ORDER_NOT_EDITABLE/);
