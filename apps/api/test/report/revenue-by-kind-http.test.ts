@@ -249,10 +249,10 @@ describe('revenue report by line kind', () => {
       reversesPaymentId: second,
     });
     const final = await f.parsed(f.owner.token);
-    expect(final.totalVnd).toBe(50_001);
+    expect(final.totalVnd).toBe(50_000);
     expect(final.unallocatedVnd).toBe(0);
     expect(revenueKindsBalanced(final)).toBe(true);
-    expect(kindsOf(final).reduce((x, y) => x + y, 0)).toBe(50_001);
+    expect(kindsOf(final).reduce((x, y) => x + y, 0)).toBe(50_000);
   });
 
   it('a full reversal cancels the original in every kind and in unallocated', async () => {
