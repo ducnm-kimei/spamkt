@@ -8,7 +8,13 @@
 
 export type CustomerTarget = 'list' | 'customer' | 'none';
 export type CustomerCheck =
-  'view' | 'consentView' | 'phone' | 'clinicalView' | 'duplicates' | 'definitions';
+  | 'view'
+  | 'consentView'
+  | 'phone'
+  | 'clinicalView'
+  | 'duplicates'
+  | 'definitions'
+  | 'packageTemplates';
 
 export interface CustomerRouteSpec {
   /** Additional functional permission checked before customer lookup. */
@@ -43,6 +49,7 @@ export const CUSTOMER_PERMISSION_OF: Record<CustomerCheck, string> = {
   clinicalView: 'customer.clinical.view',
   duplicates: 'customer.view',
   definitions: 'customer.view',
+  packageTemplates: 'customer.package',
 };
 
 /** POST routes that only read (no business data changes; phone reveal and the signed photo URL
@@ -61,6 +68,8 @@ export const CUSTOMER_READ_ROUTE_SPECS: Record<string, CustomerRouteSpec> = {
   'GET /customers/duplicates': { target: 'none', check: 'duplicates' },
   'GET /customer-tags': { target: 'none', check: 'definitions' },
   'GET /customer-fields': { target: 'none', check: 'definitions' },
+  'GET /orders': { target: 'none', check: 'view' },
+  'GET /customer-package-templates': { target: 'none', check: 'packageTemplates' },
   'GET /customers/:id': { target: 'customer', check: 'view', followsMerge: true },
   // Interpretation (to confirm): the timeline is a section of the profile (US-CUS-07) opened from
   // US-CUS-02, so the merged id goes to the kept customer's timeline as the profile does.

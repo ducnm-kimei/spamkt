@@ -712,6 +712,15 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // ORDER_SERVICE_UNAVAILABLE after the permission and scope gates); callRoute fills :id only, so
   // the literal :oid is no order (404 NOT_FOUND). Four cases: test/customer/customer-orders-http.test.ts.
   'GET /customers/:id/orders': { kind: 'customer' },
+  // S25-05a: branch order list; the matrix sends no query and branchId is required.
+  'GET /orders': {
+    kind: 'none',
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+    note: 'branchId query is required; dedicated cases: S25-05a orders http tests',
+  },
+  // S25-07: customer.package templates, tenant level.
+  'GET /customer-package-templates': { kind: 'none' },
   'POST /customers/:id/orders': {
     kind: 'customer',
     body: ({ tenant, actor }) => ({
@@ -1140,6 +1149,31 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     }),
     ok: 409,
     okCode: 'VERSION_CONFLICT',
+  },
+  // S25-04d: product imports need inventory.manage at scope all (service run() gate), before any lookup.
+  'GET /inventory/product-imports/template': { kind: 'none', scopeAll: true },
+  'POST /inventory/product-imports': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({}),
+    ok: 422,
+    okCode: 'IMPORT_FILE_INVALID',
+    note: 'JSON is not an .xlsx body; cases: test/inventory/product-import-http.test.ts',
+  },
+  'GET /inventory/product-imports/:id': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Unknown import id; cases: test/inventory/product-import-http.test.ts',
+  },
+  'POST /inventory/product-imports/:id/confirm': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({}),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Unknown import id; cases: test/inventory/product-import-http.test.ts',
   },
   'GET /inventory/products/:id': {
     kind: 'none',
