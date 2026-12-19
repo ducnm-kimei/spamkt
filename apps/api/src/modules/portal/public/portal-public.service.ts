@@ -23,6 +23,7 @@ import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { BrandingStorage } from '../../../platform/storage/branding-storage.js';
 import { loadAvailabilityInput } from '../../booking/availability.repository.js';
+import { brandIconVersionInTx } from '../../brand/brand-public.service.js';
 import { readEffectiveBrandColor } from '../../tenant/brand-color.repository.js';
 import { loadStartMode } from '../../booking/tenant-booking.repository.js';
 import {
@@ -125,6 +126,7 @@ export class PortalPublicService {
       const settings = await repo.publicSettings(tx);
       if (!settings) throw new AppException(404, 'PORTAL_UNAVAILABLE');
       const brand = await readEffectiveBrandColor(tx);
+      const iconVersion = await brandIconVersionInTx(tx, tenantId);
       const name = maskPhonesInText(settings.display_name);
       return portalPublicManifestSchema.parse({
         id: '/khach/',
@@ -137,19 +139,19 @@ export class PortalPublicService {
         theme_color: brand ?? settings.primary_color,
         icons: [
           {
-            src: brandIconPath('icon-192', null),
+            src: brandIconPath('icon-192', iconVersion),
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: brandIconPath('icon-512', null),
+            src: brandIconPath('icon-512', iconVersion),
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any',
           },
           {
-            src: brandIconPath('icon-512-maskable', null),
+            src: brandIconPath('icon-512-maskable', iconVersion),
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable',

@@ -10,7 +10,7 @@ import {
   brandInitial,
   maskPhonesInText,
 } from '@spamkt/shared';
-import { withTenant } from '../../platform/db/index.js';
+import { withTenant, type Tx } from '../../platform/db/index.js';
 import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import { readEffectiveBrandColor } from '../tenant/brand-color.repository.js';
 import { storedLogoState } from '../tenant/brand-icons.js';
@@ -40,6 +40,33 @@ const DEFAULT: Resolved = {
   letter: null,
   colour: DEFAULT_BRAND_HEX,
 };
+
+type BrandRow = NonNullable<Awaited<ReturnType<typeof findBrandRow>>>;
+
+function resolveRow(found: { row: BrandRow; color: string | null }): Resolved {
+  const name = brandDisplayName(maskPhonesInText(found.row.name));
+  if (name === null) return DEFAULT;
+  const colour = found.color ?? DEFAULT_BRAND_HEX;
+  const letter = brandInitial(name);
+  const logo = found.row.status === 'active' ? storedLogoState(found.row.settings) : {};
+  const base = { name, brandColor: found.color, letter, colour };
+  if (logo.logoKey !== undefined && logo.iconVersion !== undefined)
+    return { ...base, source: 'logo', version: logo.iconVersion };
+  if (letter !== null)
+    return { ...base, source: 'initial', version: initialIconVersion(letter, colour) };
+  return { ...base, source: 'default', version: DEFAULT_ICON_VERSION };
+}
+
+/**
+ * The icon version `/brand/icon/:name` serves for `tenantId`, read inside an already-open tenant
+ * transaction (used by the portal manifest so its icon URLs match the immutable cache key).
+ */
+export async function brandIconVersionInTx(tx: Tx, tenantId: string): Promise<string | null> {
+  const row = await findBrandRow(tx, tenantId);
+  if (row === undefined) return null;
+  const resolved = resolveRow({ row, color: await readEffectiveBrandColor(tx) });
+  return resolved.name === null ? null : resolved.version;
+}
 
 @Injectable()
 export class BrandPublicService {
@@ -85,16 +112,6 @@ export class BrandPublicService {
       return row === undefined ? undefined : { row, color: await readEffectiveBrandColor(tx) };
     });
     if (found === undefined) return DEFAULT;
-    const name = brandDisplayName(maskPhonesInText(found.row.name));
-    if (name === null) return DEFAULT;
-    const colour = found.color ?? DEFAULT_BRAND_HEX;
-    const letter = brandInitial(name);
-    const logo = found.row.status === 'active' ? storedLogoState(found.row.settings) : {};
-    const base = { name, brandColor: found.color, letter, colour };
-    if (logo.logoKey !== undefined && logo.iconVersion !== undefined)
-      return { ...base, source: 'logo', version: logo.iconVersion };
-    if (letter !== null)
-      return { ...base, source: 'initial', version: initialIconVersion(letter, colour) };
-    return { ...base, source: 'default', version: DEFAULT_ICON_VERSION };
+    return resolveRow(found);
   }
 }
