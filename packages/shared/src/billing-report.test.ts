@@ -4,6 +4,7 @@ import {
   customerDebtReportSchema,
   debtReportBranchFilter,
   REVENUE_REPORT_MAX_ROWS,
+  revenueKindsBalanced,
   revenueReportQuerySchema,
   revenueReportSchema,
   summarizeRevenue,
@@ -200,5 +201,80 @@ describe('customer debt report contracts', () => {
       debtVnd: 1,
     }));
     expect(customerDebtReportSchema.safeParse({ ...report, items: tooMany }).success).toBe(false);
+  });
+});
+
+describe('revenueReportSchema by kind', () => {
+  const kinds = [
+    { kind: 'service', netVnd: 7_000 },
+    { kind: 'package', netVnd: 3_000 },
+    { kind: 'product', netVnd: 2_000 },
+  ];
+  const base = {
+    from: '2026-12-01',
+    to: '2026-12-07',
+    timeZone: 'Asia/Ho_Chi_Minh',
+    totalVnd: 12_000,
+    byBranch: [],
+    byStaff: [],
+    byKind: kinds,
+    unallocatedVnd: 0,
+    bestSellers: [] as unknown[],
+  };
+  const seller = (n: number) => ({
+    productId: `0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f${String(1000 + n)}`,
+    name: `P${n}`,
+    collectedVnd: n,
+    soldQuantity: n,
+  });
+  const profit = {
+    revenueWithCostVnd: 2_000,
+    costVnd: 1_200,
+    grossProfitVnd: 800,
+    revenueWithoutCostVnd: 0,
+    linesWithoutCost: 0,
+  };
+
+  it('accepts the valid shapes', () => {
+    expect(revenueReportSchema.safeParse(base).success).toBe(true);
+    expect(
+      revenueReportSchema.safeParse({
+        ...base,
+        bestSellers: Array.from({ length: 10 }, (_, n) => seller(n)),
+      }).success,
+    ).toBe(true);
+    const parsed = revenueReportSchema.parse({ ...base, productProfit: profit });
+    expect(parsed.productProfit).toEqual(profit);
+    expect('productProfit' in revenueReportSchema.parse(base)).toBe(false);
+  });
+
+  it.each([
+    ['missing byKind', { byKind: undefined }],
+    ['two rows', { byKind: kinds.slice(0, 2) }],
+    ['wrong order', { byKind: [kinds[1], kinds[0], kinds[2]] }],
+    ['extra key in a kind', { byKind: kinds.map((k) => ({ ...k, extra: 1 })) }],
+    ['11 best sellers', { bestSellers: Array.from({ length: 11 }, (_, n) => seller(n)) }],
+    ['null profit', { productProfit: null }],
+    ['extra key in profit', { productProfit: { ...profit, cost: 1 } }],
+  ])('rejects %s', (_name, patch) => {
+    expect(revenueReportSchema.safeParse({ ...base, ...patch }).success).toBe(false);
+  });
+
+  it('checks that kinds plus unallocated equal the total', () => {
+    expect(revenueKindsBalanced(revenueReportSchema.parse(base))).toBe(true);
+    expect(revenueKindsBalanced({ ...base, byKind: base.byKind as never, unallocatedVnd: 5 })).toBe(
+      false,
+    );
+    expect(
+      revenueKindsBalanced({
+        byKind: [
+          { kind: 'service', netVnd: 100 },
+          { kind: 'package', netVnd: 0 },
+          { kind: 'product', netVnd: 0 },
+        ],
+        unallocatedVnd: -40,
+        totalVnd: 60,
+      }),
+    ).toBe(true);
   });
 });

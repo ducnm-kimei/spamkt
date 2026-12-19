@@ -8,7 +8,12 @@ export const REVENUE_REPORT_MAX_DAYS = 92;
 export const REVENUE_REPORT_MAX_ROWS = 200; // rows of byBranch, of byStaff
 export const REVENUE_REPORT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
+export const REVENUE_LINE_KINDS = ['service', 'package', 'product'] as const;
+export const REVENUE_BEST_SELLERS_MAX = 10;
+
 const isoDate = z.iso.date();
+const kindRow = <K extends (typeof REVENUE_LINE_KINDS)[number]>(kind: K) =>
+  z.strictObject({ kind: z.literal(kind), netVnd: z.int() });
 // A requested day before 2000 or after 2100 is refused, so neither the database nor the day range
 // math ever sees an out-of-range date.
 const requestDate = isoDate.refine((day) => day >= '2000-01-01' && day <= '2100-01-01');
@@ -44,8 +49,39 @@ export const revenueReportSchema = z.strictObject({
       }),
     )
     .max(REVENUE_REPORT_MAX_ROWS),
+  /** Net cash by order line kind (always the three kinds, in this order; zeros allowed). */
+  byKind: z.tuple([kindRow('service'), kindRow('package'), kindRow('product')]),
+  /** Net cash of payments without an order (or whose order has no priced line). */
+  unallocatedVnd: z.int(),
+  bestSellers: z
+    .array(
+      z.strictObject({
+        productId: z.uuid(),
+        name: z.string(),
+        collectedVnd: z.int(),
+        soldQuantity: z.int().min(0),
+      }),
+    )
+    .max(REVENUE_BEST_SELLERS_MAX),
+  /** Present only with inventory.cost_view covering the whole report scope; never null. */
+  productProfit: z
+    .strictObject({
+      revenueWithCostVnd: z.int(),
+      costVnd: z.int(),
+      grossProfitVnd: z.int(),
+      revenueWithoutCostVnd: z.int(),
+      linesWithoutCost: z.int().min(0),
+    })
+    .optional(),
 });
 export type RevenueReport = z.infer<typeof revenueReportSchema>;
+
+/** The kinds and the unallocated cash add up to the total. */
+export function revenueKindsBalanced(
+  r: Pick<RevenueReport, 'byKind' | 'unallocatedVnd' | 'totalVnd'>,
+): boolean {
+  return r.byKind.reduce((sum, k) => sum + k.netVnd, 0) + r.unallocatedVnd === r.totalVnd;
+}
 
 /** GET /reports/customer-debt query, without `branchIds` (parseBranchFilter checks that key). */
 export const customerDebtReportQuerySchema = z.strictObject({

@@ -4160,6 +4160,14 @@ export interface components {
       /** @description answeredWithinSla / (answered + overdueOpen); null when off or nothing counts. */
       withinSlaRate: number | null;
     };
+    RevenueReportBestSellerDto: {
+      /** @description VND; may be negative (reversals). */
+      collectedVnd: number;
+      name: string;
+      /** Format: uuid */
+      productId: string;
+      soldQuantity: number;
+    };
     RevenueReportBranchDto: {
       /** Format: uuid */
       branchId: string;
@@ -4168,16 +4176,40 @@ export interface components {
       netVnd: number;
     };
     RevenueReportDto: {
+      bestSellers: components['schemas']['RevenueReportBestSellerDto'][];
       byBranch: components['schemas']['RevenueReportBranchDto'][];
+      /** @description Always service, package, product in this order. */
+      byKind: components['schemas']['RevenueReportKindDto'][];
       byStaff: components['schemas']['RevenueReportStaffDto'][];
       /** Format: date */
       from: string;
+      /** @description present only with inventory.cost_view covering every branch of the report scope */
+      productProfit?: components['schemas']['RevenueReportProductProfitDto'];
       /** @enum {string} */
       timeZone: 'Asia/Ho_Chi_Minh';
       /** Format: date */
       to: string;
       /** @description VND; may be negative (reversals). */
       totalVnd: number;
+      /** @description Net cash of payments without an order or priced line. */
+      unallocatedVnd: number;
+    };
+    RevenueReportKindDto: {
+      /** @enum {string} */
+      kind: 'service' | 'package' | 'product';
+      /** @description VND; may be negative (reversals). */
+      netVnd: number;
+    };
+    RevenueReportProductProfitDto: {
+      /** @description VND; may be negative (reversals). */
+      costVnd: number;
+      /** @description VND; may be negative (reversals). */
+      grossProfitVnd: number;
+      linesWithoutCost: number;
+      /** @description VND; may be negative (reversals). */
+      revenueWithCostVnd: number;
+      /** @description VND; may be negative (reversals). */
+      revenueWithoutCostVnd: number;
     };
     RevenueReportStaffDto: {
       name: string;

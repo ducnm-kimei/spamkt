@@ -1,6 +1,11 @@
 // S19-02c: revenue by branch and original collector, and the scoped debtor page over the billing
 // ledger. Runs in the caller's withTenant; RLS applies and every table is tenant-pinned.
-import { localDayUtcRange, type Scope, vndFromText } from '@spamkt/shared';
+import {
+  localDayUtcRange,
+  REVENUE_BEST_SELLERS_MAX,
+  type Scope,
+  vndFromText,
+} from '@spamkt/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { type ScopeAccess, scopePredicate } from '../../rbac/scope-sql.js';
@@ -22,6 +27,185 @@ export interface RevenueByBranchAndStaff {
   readonly rows: RevenueRow[];
 }
 
+/** UTC bounds (ms) of the Vietnam day range, or undefined when nothing is in scope or empty. */
+function revenueWindow(
+  access: ScopeAccess,
+  range: RevenueRange,
+): { startMs: number; endMs: number } | undefined {
+  if (access.scope === undefined || range.from > range.to) return undefined;
+  const [startMs] = localDayUtcRange(range.from);
+  const [, endMs] = localDayUtcRange(range.to);
+  return { startMs, endMs };
+}
+
+/** Payments in the window (signed) and their order lines with cumulative weights; `alloc` splits
+ * each payment over the lines of its order by cumulative rounding (a reversal cancels exactly). */
+function allocationCtes(access: ScopeAccess, window: { startMs: number; endMs: number }): SQL {
+  const { startMs, endMs } = window;
+  return sql`
+    pay AS (
+      SELECT p.id, p.order_id,
+             CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END AS "amt"
+        FROM customer_payments p
+       WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+         AND p.created_at >= to_timestamp((${startMs}::double precision) / 1000)
+         AND p.created_at < to_timestamp((${endMs}::double precision) / 1000)
+         AND ${scopePredicate({ branchId: sql`p.branch_id` }, access)}),
+    lines AS (
+      SELECT i.id, i.order_id, i.kind, i.product_id, i.cost_total_vnd,
+             (i.unit_price_vnd * i.quantity)::bigint AS "w",
+             sum((i.unit_price_vnd * i.quantity)::bigint) OVER (PARTITION BY i.order_id) AS "tw",
+             sum((i.unit_price_vnd * i.quantity)::bigint)
+               OVER (PARTITION BY i.order_id ORDER BY i.id) AS "cw"
+        FROM customer_order_items i
+       WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
+         AND i.order_id IN (SELECT order_id FROM pay WHERE order_id IS NOT NULL)),
+    alloc AS (
+      SELECT l.id AS "lineId", l.kind, l.product_id, l.w, l.cost_total_vnd,
+             round(pay.amt::numeric * l.cw / l.tw)
+               - round(pay.amt::numeric * (l.cw - l.w) / l.tw) AS "a"
+        FROM pay JOIN lines l ON l.order_id = pay.order_id
+       WHERE l.tw > 0)`;
+}
+
+export interface RevenueByLineKind {
+  readonly kinds: { readonly service: number; readonly package: number; readonly product: number };
+  readonly unallocatedVnd: number;
+  readonly profit?: {
+    readonly revenueWithCostVnd: number;
+    readonly costVnd: number;
+    readonly grossProfitVnd: number;
+    readonly revenueWithoutCostVnd: number;
+    readonly linesWithoutCost: number;
+  };
+}
+
+/** Cash revenue of the window split over order line kinds; payments without an order (or with an
+ * order of no priced line) are `unallocatedVnd`. Profit only when `withCost` (cost never read else). */
+export async function revenueByLineKind(
+  tx: Tx,
+  access: ScopeAccess,
+  range: RevenueRange,
+  options: { withCost: boolean },
+): Promise<RevenueByLineKind> {
+  const zero = { service: 0, package: 0, product: 0 };
+  const window = revenueWindow(access, range);
+  const emptyProfit = {
+    revenueWithCostVnd: 0,
+    costVnd: 0,
+    grossProfitVnd: 0,
+    revenueWithoutCostVnd: 0,
+    linesWithoutCost: 0,
+  };
+  if (window === undefined) {
+    return {
+      kinds: zero,
+      unallocatedVnd: 0,
+      ...(options.withCost ? { profit: emptyProfit } : {}),
+    };
+  }
+  const profitSql = options.withCost
+    ? sql`,
+      (SELECT coalesce(sum(a) FILTER (WHERE cost_total_vnd IS NOT NULL), 0)::text
+         FROM alloc WHERE kind = 'product') AS "withCost",
+      (SELECT coalesce(round(sum(cost_total_vnd::numeric * a / w) FILTER (WHERE cost_total_vnd IS NOT NULL)), 0)::text
+         FROM alloc WHERE kind = 'product' AND w > 0) AS "cost",
+      (SELECT coalesce(sum(a) FILTER (WHERE cost_total_vnd IS NULL), 0)::text
+         FROM alloc WHERE kind = 'product') AS "withoutCost",
+      (SELECT count(DISTINCT "lineId")::text
+         FROM alloc WHERE kind = 'product' AND cost_total_vnd IS NULL AND a <> 0) AS "noCostLines"`
+    : sql``;
+  const { rows } = await tx.execute<Record<string, string>>(sql`
+    WITH ${allocationCtes(access, window)}
+    SELECT
+      (SELECT coalesce(sum(a) FILTER (WHERE kind = 'service'), 0)::text FROM alloc) AS "service",
+      (SELECT coalesce(sum(a) FILTER (WHERE kind = 'package'), 0)::text FROM alloc) AS "package",
+      (SELECT coalesce(sum(a) FILTER (WHERE kind = 'product'), 0)::text FROM alloc) AS "product",
+      (SELECT coalesce(sum(amt), 0)::text FROM pay
+        WHERE order_id IS NULL
+           OR NOT EXISTS (SELECT 1 FROM lines l WHERE l.order_id = pay.order_id AND l.tw > 0))
+        AS "unallocated"${profitSql}`);
+  const row = rows[0]!;
+  const withCost = vndFromText(row.withCost ?? '0');
+  const costVnd = vndFromText(row.cost ?? '0');
+  return {
+    kinds: {
+      service: vndFromText(row.service!),
+      package: vndFromText(row.package!),
+      product: vndFromText(row.product!),
+    },
+    unallocatedVnd: vndFromText(row.unallocated!),
+    ...(options.withCost
+      ? {
+          profit: {
+            revenueWithCostVnd: withCost,
+            costVnd,
+            grossProfitVnd: withCost - costVnd,
+            revenueWithoutCostVnd: vndFromText(row.withoutCost ?? '0'),
+            linesWithoutCost: Number(row.noCostLines ?? '0'),
+          },
+        }
+      : {}),
+  };
+}
+
+export interface BestSeller {
+  readonly productId: string;
+  readonly name: string;
+  readonly collectedVnd: number;
+  readonly soldQuantity: number;
+}
+
+/** Top 10 products by cash collected in the window; `soldQuantity` is order-date basis (active
+ * orders created in the window and scope). Never reads cost. */
+export async function bestSellingProducts(
+  tx: Tx,
+  access: ScopeAccess,
+  range: RevenueRange,
+): Promise<BestSeller[]> {
+  const window = revenueWindow(access, range);
+  if (window === undefined) return [];
+  const { startMs, endMs } = window;
+  const { rows } = await tx.execute<{
+    productId: string;
+    name: string;
+    collected: string;
+    sold: string;
+  }>(sql`
+    WITH ${allocationCtes(access, window)},
+    collected AS (
+      SELECT product_id, sum(a) AS "c" FROM alloc WHERE kind = 'product' AND product_id IS NOT NULL
+       GROUP BY product_id),
+    sold AS (
+      SELECT i.product_id, sum(i.quantity)::bigint AS "q"
+        FROM customer_order_items i
+        JOIN customer_orders o
+          ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id
+       WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
+         AND i.kind = 'product' AND i.product_id IS NOT NULL
+         AND o.status = 'active'
+         AND o.created_at >= to_timestamp((${startMs}::double precision) / 1000)
+         AND o.created_at < to_timestamp((${endMs}::double precision) / 1000)
+         AND ${scopePredicate({ branchId: sql`o.branch_id` }, access)}
+       GROUP BY i.product_id)
+    SELECT pr.id::text AS "productId", pr.name AS "name",
+           coalesce(c.c, 0)::text AS "collected", coalesce(s.q, 0)::text AS "sold"
+      FROM collected c
+      FULL JOIN sold s ON s.product_id = c.product_id
+      JOIN products pr
+        ON pr.tenant_id = current_setting('app.tenant_id')::uuid
+       AND pr.id = coalesce(c.product_id, s.product_id)
+     WHERE coalesce(c.c, 0) <> 0 OR coalesce(s.q, 0) <> 0
+     ORDER BY coalesce(c.c, 0) DESC, coalesce(s.q, 0) DESC, pr.name, pr.id
+     LIMIT ${REVENUE_BEST_SELLERS_MAX}`);
+  return rows.map((row) => ({
+    productId: row.productId,
+    name: row.name,
+    collectedVnd: vndFromText(row.collected),
+    soldQuantity: Number(row.sold),
+  }));
+}
+
 /** Cash-basis revenue by Vietnam calendar day over `access.scope` (report.view). Reversals are
  * negative and credited to the original payment's collector and the row's branch. */
 export async function revenueByBranchAndStaff(
@@ -29,9 +213,9 @@ export async function revenueByBranchAndStaff(
   access: ScopeAccess,
   range: RevenueRange,
 ): Promise<RevenueByBranchAndStaff> {
-  if (access.scope === undefined || range.from > range.to) return { totalVnd: 0, rows: [] };
-  const [startMs] = localDayUtcRange(range.from);
-  const [, endMs] = localDayUtcRange(range.to);
+  const window = revenueWindow(access, range);
+  if (window === undefined) return { totalVnd: 0, rows: [] };
+  const { startMs, endMs } = window;
   const { rows } = await tx.execute<{
     branchId: string;
     branchName: string;

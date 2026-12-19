@@ -265,6 +265,20 @@ function revenueReport(url) {
       { userId: id('e101'), name: 'Kỹ thuật viên Lan mẫu', netVnd: 7_000_000 },
       { userId: id('e102'), name: 'Bác sỹ Minh mẫu', netVnd: 5_500_000 },
     ],
+    byKind: [
+      { kind: 'service', netVnd: 7_000_000 },
+      { kind: 'package', netVnd: 3_000_000 },
+      { kind: 'product', netVnd: 2_500_000 },
+    ],
+    unallocatedVnd: 0,
+    bestSellers: [
+      {
+        productId: id('e103'),
+        name: 'Serum phục hồi mẫu',
+        collectedVnd: 2_500_000,
+        soldQuantity: 5,
+      },
+    ],
   };
 }
 

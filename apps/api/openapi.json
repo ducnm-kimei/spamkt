@@ -10316,6 +10316,27 @@
         ],
         "type": "object"
       },
+      "RevenueReportBestSellerDto": {
+        "properties": {
+          "collectedVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "productId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "soldQuantity": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["productId", "name", "collectedVnd", "soldQuantity"],
+        "type": "object"
+      },
       "RevenueReportBranchDto": {
         "properties": {
           "branchId": {
@@ -10335,11 +10356,27 @@
       },
       "RevenueReportDto": {
         "properties": {
+          "bestSellers": {
+            "items": {
+              "$ref": "#/components/schemas/RevenueReportBestSellerDto"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
           "byBranch": {
             "items": {
               "$ref": "#/components/schemas/RevenueReportBranchDto"
             },
             "maxItems": 200,
+            "type": "array"
+          },
+          "byKind": {
+            "description": "Always service, package, product in this order.",
+            "items": {
+              "$ref": "#/components/schemas/RevenueReportKindDto"
+            },
+            "maxItems": 3,
+            "minItems": 3,
             "type": "array"
           },
           "byStaff": {
@@ -10353,6 +10390,14 @@
             "format": "date",
             "type": "string"
           },
+          "productProfit": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RevenueReportProductProfitDto"
+              }
+            ],
+            "description": "present only with inventory.cost_view covering every branch of the report scope"
+          },
           "timeZone": {
             "enum": ["Asia/Ho_Chi_Minh"],
             "type": "string"
@@ -10364,9 +10409,69 @@
           "totalVnd": {
             "description": "VND; may be negative (reversals).",
             "type": "integer"
+          },
+          "unallocatedVnd": {
+            "description": "Net cash of payments without an order or priced line.",
+            "type": "integer"
           }
         },
-        "required": ["from", "to", "timeZone", "totalVnd", "byBranch", "byStaff"],
+        "required": [
+          "from",
+          "to",
+          "timeZone",
+          "totalVnd",
+          "byBranch",
+          "byStaff",
+          "byKind",
+          "unallocatedVnd",
+          "bestSellers"
+        ],
+        "type": "object"
+      },
+      "RevenueReportKindDto": {
+        "properties": {
+          "kind": {
+            "enum": ["service", "package", "product"],
+            "type": "string"
+          },
+          "netVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          }
+        },
+        "required": ["kind", "netVnd"],
+        "type": "object"
+      },
+      "RevenueReportProductProfitDto": {
+        "properties": {
+          "costVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          },
+          "grossProfitVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          },
+          "linesWithoutCost": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revenueWithCostVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          },
+          "revenueWithoutCostVnd": {
+            "description": "VND; may be negative (reversals).",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revenueWithCostVnd",
+          "costVnd",
+          "grossProfitVnd",
+          "revenueWithoutCostVnd",
+          "linesWithoutCost"
+        ],
         "type": "object"
       },
       "RevenueReportStaffDto": {
@@ -59381,7 +59486,7 @@
     },
     "/reports/revenue": {
       "get": {
-        "description": "Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Reversals are negative. Out-of-scope data is not counted. No customer name, phone or id.",
+        "description": "Days in Asia/Ho_Chi_Minh; default the last 7 days to today, at most 92. Reversals are negative. Out-of-scope data is not counted. byKind splits each payment over the order lines by weight (unit price x quantity) with cumulative rounding, so a reversal cancels its original exactly; payments without an order go to unallocatedVnd; cash of a cancelled order stays. bestSellers soldQuantity is order-date basis. No customer name, phone or id.",
         "operationId": "getRevenueReport",
         "parameters": [
           {

@@ -50,6 +50,13 @@ const revenue = (patch: Record<string, unknown> = {}) => ({
     { userId: uid(11), name: 'Thu ngân Lan', netVnd: 7_000_000 },
     { userId: uid(12), name: 'Thu ngân Minh', netVnd: 5_500_000 },
   ],
+  byKind: [
+    { kind: 'service', netVnd: 7_000_000 },
+    { kind: 'package', netVnd: 3_000_000 },
+    { kind: 'product', netVnd: 2_500_000 },
+  ],
+  unallocatedVnd: 0,
+  bestSellers: [],
   ...patch,
 });
 const debt = (patch: Record<string, unknown> = {}) => ({
@@ -253,7 +260,20 @@ describe('billing blocks on ReportPage', () => {
   });
 
   it('shows zero and the empty text', async () => {
-    mockAll(() => json(revenue({ totalVnd: 0, byBranch: [], byStaff: [] })));
+    mockAll(() =>
+      json(
+        revenue({
+          totalVnd: 0,
+          byBranch: [],
+          byStaff: [],
+          byKind: [
+            { kind: 'service', netVnd: 0 },
+            { kind: 'package', netVnd: 0 },
+            { kind: 'product', netVnd: 0 },
+          ],
+        }),
+      ),
+    );
     renderScreen(<ReportPage me={meOf({ 'report.view': ALL })} />);
     expect(await screen.findByText('0đ')).toBeTruthy();
     expect(screen.getByText('Chưa có khoản thu trong khoảng ngày này.')).toBeTruthy();

@@ -7,6 +7,8 @@ import {
   API_ERROR_CODES,
   type CustomerDebtReport,
   customerDebtReportQuerySchema,
+  REVENUE_BEST_SELLERS_MAX,
+  REVENUE_LINE_KINDS,
   REVENUE_REPORT_DEFAULT_DAYS,
   REVENUE_REPORT_MAX_DAYS,
   REVENUE_REPORT_MAX_ROWS,
@@ -38,6 +40,26 @@ export class RevenueReportStaffDto {
   @ApiProperty(VND) netVnd!: number;
 }
 
+export class RevenueReportKindDto {
+  @ApiProperty({ enum: REVENUE_LINE_KINDS }) kind!: (typeof REVENUE_LINE_KINDS)[number];
+  @ApiProperty(VND) netVnd!: number;
+}
+
+export class RevenueReportBestSellerDto {
+  @ApiProperty({ format: 'uuid' }) productId!: string;
+  @ApiProperty() name!: string;
+  @ApiProperty(VND) collectedVnd!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) soldQuantity!: number;
+}
+
+export class RevenueReportProductProfitDto {
+  @ApiProperty(VND) revenueWithCostVnd!: number;
+  @ApiProperty(VND) costVnd!: number;
+  @ApiProperty(VND) grossProfitVnd!: number;
+  @ApiProperty(VND) revenueWithoutCostVnd!: number;
+  @ApiProperty({ type: 'integer', minimum: 0 }) linesWithoutCost!: number;
+}
+
 export class RevenueReportDto implements RevenueReport {
   @ApiProperty({ format: 'date' }) from!: string;
   @ApiProperty({ format: 'date' }) to!: string;
@@ -48,6 +70,23 @@ export class RevenueReportDto implements RevenueReport {
   byBranch!: RevenueReportBranchDto[];
   @ApiProperty({ type: [RevenueReportStaffDto], maxItems: REVENUE_REPORT_MAX_ROWS })
   byStaff!: RevenueReportStaffDto[];
+  @ApiProperty({
+    type: [RevenueReportKindDto],
+    minItems: 3,
+    maxItems: 3,
+    description: 'Always service, package, product in this order.',
+  })
+  byKind!: RevenueReport['byKind'];
+  @ApiProperty({ ...VND, description: 'Net cash of payments without an order or priced line.' })
+  unallocatedVnd!: number;
+  @ApiProperty({ type: [RevenueReportBestSellerDto], maxItems: REVENUE_BEST_SELLERS_MAX })
+  bestSellers!: RevenueReportBestSellerDto[];
+  @ApiProperty({
+    type: RevenueReportProductProfitDto,
+    required: false,
+    description: 'present only with inventory.cost_view covering every branch of the report scope',
+  })
+  productProfit?: RevenueReportProductProfitDto;
 }
 
 export class CustomerDebtItemDto {
@@ -75,6 +114,9 @@ export class CustomerDebtReportDto implements CustomerDebtReport {
 export const BILLING_REPORT_MODELS = {
   RevenueReportBranchDto,
   RevenueReportStaffDto,
+  RevenueReportKindDto,
+  RevenueReportBestSellerDto,
+  RevenueReportProductProfitDto,
   RevenueReportDto,
   CustomerDebtItemDto,
   CustomerDebtReportDto,
@@ -91,7 +133,7 @@ export class BillingReportController {
   @ApiOperation({
     operationId: 'getRevenueReport',
     summary: 'Cash-basis revenue by collecting branch and original collector, by Vietnam day.',
-    description: `Days in ${REVENUE_REPORT_TIME_ZONE}; default the last ${REVENUE_REPORT_DEFAULT_DAYS} days to today, at most ${REVENUE_REPORT_MAX_DAYS}. Reversals are negative. Out-of-scope data is not counted. No customer name, phone or id.`,
+    description: `Days in ${REVENUE_REPORT_TIME_ZONE}; default the last ${REVENUE_REPORT_DEFAULT_DAYS} days to today, at most ${REVENUE_REPORT_MAX_DAYS}. Reversals are negative. Out-of-scope data is not counted. byKind splits each payment over the order lines by weight (unit price x quantity) with cumulative rounding, so a reversal cancels its original exactly; payments without an order go to unallocatedVnd; cash of a cancelled order stays. bestSellers soldQuantity is order-date basis. No customer name, phone or id.`,
   })
   @ApiQuery({ name: 'from', required: false, schema: { type: 'string', format: 'date' } })
   @ApiQuery({ name: 'to', required: false, schema: { type: 'string', format: 'date' } })
