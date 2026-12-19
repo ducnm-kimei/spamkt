@@ -11,6 +11,6 @@
 | R3 | Khách cho đơn bán lẻ | **Chốt:** bắt buộc có hồ sơ khách (khớp FK `customer_orders.customer_id` và nguyên tắc "chỉ khách trong CRM"); menu có tìm khách và "Thêm khách nhanh" (tên + SĐT). Không có khách vãng lai ẩn danh. |
 | R4 | Thiếu tồn khi bán | **Chốt:** từ chối cả đơn, báo sản phẩm thiếu (Q-73 (a): tồn không âm). |
 | R5 | Tồn đầu kỳ | **Chốt:** import tạo phiếu nhập `receipt` "Tồn đầu kỳ" mỗi kho, không ghi thẳng `stock_balances` (bất biến 9). |
-| R6 | Gói dịch vụ | **Chốt:** làm luôn trong S25-07: chọn gói mẫu khi gán liệu trình + bán gói qua đơn (hiện chưa nối `catalog_package_id`). Ảnh dịch vụ lẻ để sprint sau. |
+| R6 | Gói dịch vụ | **Chốt:** làm luôn trong S25-07: chọn gói mẫu khi gán liệu trình (`catalog_package_id` hiện chưa ai ghi) + gói mẫu vào giỏ menu Bán lẻ. Bán gói qua đơn đã có từ S20-03. Ảnh dịch vụ lẻ để sprint sau. |
 | R7 | Chuyển kho khi cơ sở khác còn hàng | **Chốt (19/12/2026):** không làm cơ chế mới; phiếu chuyển kho đã có từ S8. Bán thiếu hàng ở kho mặc định thì từ chối và gợi ý các kho khác còn hàng để chuyển trước. Không tự chuyển ngầm, không bán từ kho cơ sở khác. |
 | R8 | Mã lô và giá vốn lô (Q-95) | **Chốt (19/12/2026):** một lô = một giá vốn bất biến, không bình quân. Để trống mã lô thì tự sinh `NB-<yymmdd>-<stt>`; mã nhà sản xuất nhận nguyên (cấm tiền tố `NB-`); nhập vào mã đã có: cùng giá và hạn dùng thì gộp, khác thì tách lô con `<mã>#2` (cột `supplier_lot_code` giữ mã gốc). Lô cũ không có giá vốn thì để trống và báo riêng. |
