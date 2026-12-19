@@ -9,7 +9,8 @@ không đổi `models.json`.
 1. **Brainstorm / lập kế hoạch — KHÔNG giao `ws-planner`.** Bạn viết một prompt tự đủ ý cho vai và chạy:
    `scripts/wfcoc/dispatch.sh brainstorm|plan --complexity <low|medium|high> --risk <R0..R3> --prompt-file <file> --artifacts <thư mục task> --log .cook2/<target>/wfcoc-<role>.log`
    `<thư mục task>` là `.cook2/<task>` trong worktree task, hoặc `.cook2/<sprint>/<task>` trong worktree leader. Dispatch
-   chọn Claude Sonnet (brainstorm high → Opus) theo policy (dự phòng SOL, rồi GLM 5.3), tự chuyển provider khi hết hạn mức; model ghi
+   chọn Claude theo policy (19/12/2026): brainstorm low → **Haiku**, brainstorm medium/high → **Sonnet** (brainstorm **không bao giờ**
+   dùng Opus), plan → Sonnet; dự phòng SOL/GLM/Flash như policy, tự chuyển provider khi hết hạn mức; model ghi
    ra `.wfcoc/out-*` rồi dispatch chỉ chép `brainstorm.md`, `plan.md`, `prompt-*.md` vào `<thư mục task>`. Đọc **file thật**,
    không tin bản tóm tắt ở log. Luôn truyền `--risk` để router áp effort: plan low/medium + R0–R2 dùng effort `low`; R3 hoặc
    thiếu risk giữ `medium` (high giữ `high`).
@@ -81,10 +82,19 @@ không đổi `models.json`.
 
 8. **Jev — chỉ khi chủ dự án đã cấu hình model scope cho target.** Không tự bật mode, sửa registry hay cấu hình key.
    Với task có `.cook2/<task>/jev/config.json` (hoặc thư mục task tương ứng trong worktree leader), lưu brief JSON gọn
-   `task-brief.json` gồm `task_id`, revision phạm vi, mục tiêu/tiêu chí và dẫn chứng code đã đọc; không đưa secret, dữ liệu
-   khách hoặc toàn bộ log/hội thoại vào brief. Khi gọi `dispatch.sh brainstorm|plan`, thêm `--task <task>`
+   `task-brief.json` theo **schema v2** (19/12/2026): `schema_version: 2`, `task_id`, `scope_revision`, `stage`,
+   `goal`, `task_kind` (docs|test_fix|ui_text|ui_feature|api_crud|db_migration|algorithm|security_sensitive|other),
+   `work_nature` (routine|narrow_fix|feature|novel_design|safety_critical|other), `risk`, `complexity`, `area`,
+   `open_design_questions`, `settled_decisions`, `expected_files`, `pattern_refs` (`file:dòng`), `verification`,
+   `risk_controls`, `acceptance`, `evidence` (các list chuỗi có giới hạn, ≤64 mục). Trước brainstorm ghi `task_kind`/
+   `work_nature` thật + `pattern_refs`; sau brainstorm cập nhật `settled_decisions`/`open_design_questions`; sau plan thêm
+   `plan_ref`/phase + `verification`; tăng `scope_revision` khi scope đổi thật. Không đưa secret, dữ liệu khách hoặc toàn bộ
+   log/hội thoại vào brief. Khi gọi `dispatch.sh brainstorm|plan`, thêm `--task <task>`
    `--task-brief <brief.json> --jev-state <thư mục jev>`. Helper gọi Jev bên trong, router kiểm lựa chọn; không mở thêm
-   một lượt điều phối chỉ để hỏi Jev. `phase-wfcoc.sh` đọc brief/config của task và dùng lại đánh giá model còn hợp lệ.
+   một lượt điều phối chỉ để hỏi Jev. Jev thấy `cost_tier` từng profile; chọn profile đắt hơn baseline chỉ được chấp nhận
+   khi confidence ≥ `jev_upgrade_min_confidence` (0,65) **và** brief có `work_nature` `novel_design`/`safety_critical`
+   hoặc `open_design_questions > 0`; nếu không sẽ abstain và giữ baseline. `phase-wfcoc.sh` đọc brief/config của task và
+   dùng lại đánh giá model còn hợp lệ.
    Mặc định `off`; `shadow` không đổi model thực thi. Với target đã register, `flow=wfcoc`, mode active và đúng scope,
    runner nhận callback trước lượt LLM: `planning_return` cho batch brainstorm/plan/check; `leader` chọn task đã được
    phê duyệt; `phase` tiếp tục worker/review không wake coordinator thường xuyên. Leader luôn commission trước; batch

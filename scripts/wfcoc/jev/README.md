@@ -22,10 +22,15 @@ autonomous Jev orchestration.
 - Modes `off`, `shadow`, `active` for `model`, `code_model`, `planning_return`,
   `leader` and `phase`. Phase shadow never claims or starts jobs. Model shadow
   records choices but executes the old policy; API failure retains the old route.
-- Wired profiles: `go_flash`, `go_glm53`, `claude_sonnet55`, `claude_opus55`.
-  Required high-brainstorm/repair Opus and reviewer policy remain. Haiku is not a writer.
+- Wired profiles: `go_flash`, `go_glm53`, `claude_haiku55`, `claude_sonnet55`, `claude_opus55`.
+  Since 19/12/2026 `claude_haiku55` is enabled only for low-risk non-code brainstorm/plan; brainstorm never offers Opus
+  (low defaults to Haiku, medium/high to Sonnet), while required reviewer/R3 and code-fix-round-2 Opus policy remain.
+  Haiku is not a writer. Profiles carry `cost_tier`; an upgrade above the baseline tier needs
+  `jev_upgrade_min_confidence` (0.65) plus a `novel_design`/`safety_critical` brief or open design questions.
+  `task-brief.json` schema v2 adds `task_kind`, `work_nature`, `open_design_questions`, `settled_decisions`,
+  `expected_files`, `pattern_refs`, `verification`, `risk_controls`, `acceptance`, `evidence` (v1 briefs still load).
 
-OpenAI SOL, xingchi reserve and narrow Haiku remain disabled as writer-assessment
+OpenAI SOL and xingchi reserve remain disabled as ordinary writer-assessment
 profiles pending provider/qualification work. The separate **native coordinator**
 can explicitly use `COORDINATOR=openai_sol` (or `go_flash`/`go_glm53`); the OpenAI
 native resume/memory/disposal path passed a bounded live canary on OpenCode 1.19.6.
