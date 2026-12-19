@@ -366,6 +366,38 @@ describe('product profit', () => {
     });
   });
 
+  it('counts cost only for orders sold at a branch covered by cost_view (collection at A, sale at B)', async () => {
+    const f = await fixture();
+    const p = await f.product('Cross branch');
+    const { orderId } = await f.order({
+      branchId: f.b,
+      items: [{ kind: 'product', price: 150_000, productId: p, cost: 90_000 }],
+    });
+    await f.payment({ branchId: f.a, amountVnd: 150_000, orderId });
+    const hidden = {
+      revenueWithCostVnd: 0,
+      costVnd: 0,
+      grossProfitVnd: 0,
+      revenueWithoutCostVnd: 150_000,
+      linesWithoutCost: 1,
+    };
+    for (const query of [DAY, `${DAY}&branchIds=${f.a}`]) {
+      const reply = await f.get(f.manager.token, query);
+      expect(reply.status, reply.text).toBe(200);
+      expect(revenueReportSchema.parse(JSON.parse(reply.text)).productProfit).toEqual(hidden);
+      expect(reply.text).not.toContain('90000');
+      expect(reply.text).not.toContain('60000');
+    }
+    const owner = await f.parsed(f.owner.token);
+    expect(owner.productProfit).toEqual({
+      revenueWithCostVnd: 150_000,
+      costVnd: 90_000,
+      grossProfitVnd: 60_000,
+      revenueWithoutCostVnd: 0,
+      linesWithoutCost: 0,
+    });
+  });
+
   it('is present for the owner and for a manager of A scoped to A', async () => {
     const f = await fixture();
     expect((await f.parsed(f.owner.token)).productProfit).toBeDefined();

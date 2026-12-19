@@ -71,12 +71,10 @@ export class BillingReportService {
       if (span < 0 || span + 1 > REVENUE_REPORT_MAX_DAYS) {
         throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
       }
-      const withCost = costCoversReport(
-        costCoverage(await permissionsOf(tx, actor.userId)),
-        access,
-      );
+      const cov = costCoverage(await permissionsOf(tx, actor.userId));
+      const coverage = costCoversReport(cov, access) ? cov : null;
       const result = await revenueByBranchAndStaff(tx, access, { from, to });
-      const kinds = await revenueByLineKind(tx, access, { from, to }, { withCost });
+      const kinds = await revenueByLineKind(tx, access, { from, to }, { coverage });
       const bestSellers = await bestSellingProducts(tx, access, { from, to });
       return revenueReportSchema.parse({
         from,

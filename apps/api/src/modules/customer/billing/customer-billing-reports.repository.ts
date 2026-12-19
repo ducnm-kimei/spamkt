@@ -40,8 +40,19 @@ function revenueWindow(
 
 /** Payments in the window (signed) and their order lines with cumulative weights; `alloc` splits
  * each payment over the lines of its order by cumulative rounding (a reversal cancels exactly). */
-function allocationCtes(access: ScopeAccess, window: { startMs: number; endMs: number }): SQL {
+function allocationCtes(
+  access: ScopeAccess,
+  window: { startMs: number; endMs: number },
+  coverage: CostCoverage | null = null,
+): SQL {
   const { startMs, endMs } = window;
+  // Per line: is the order's (sale) branch covered by inventory.cost_view? Constant when `all`/none.
+  const covered =
+    coverage === null || (!coverage.all && coverage.branchIds.length === 0)
+      ? sql`false`
+      : coverage.all
+        ? sql`true`
+        : sql`(o.branch_id = ANY(${sql.param(coverage.branchIds.map((id) => id.toLowerCase()))}::uuid[]))`;
   return sql`
     pay AS (
       SELECT p.id, p.order_id,
@@ -52,12 +63,15 @@ function allocationCtes(access: ScopeAccess, window: { startMs: number; endMs: n
          AND p.created_at < to_timestamp((${endMs}::double precision) / 1000)
          AND ${scopePredicate({ branchId: sql`p.branch_id` }, access)}),
     lines AS (
-      SELECT i.id, i.order_id, i.kind, i.product_id, i.cost_total_vnd,
+      SELECT i.id, i.order_id, i.kind, i.product_id,
+             CASE WHEN ${covered} THEN i.cost_total_vnd END AS "cost_total_vnd",
              (i.unit_price_vnd * i.quantity)::bigint AS "w",
              sum((i.unit_price_vnd * i.quantity)::bigint) OVER (PARTITION BY i.order_id) AS "tw",
              sum((i.unit_price_vnd * i.quantity)::bigint)
                OVER (PARTITION BY i.order_id ORDER BY i.id) AS "cw"
         FROM customer_order_items i
+        JOIN customer_orders o
+          ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id
        WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
          AND i.order_id IN (SELECT order_id FROM pay WHERE order_id IS NOT NULL)),
     alloc AS (
@@ -66,6 +80,11 @@ function allocationCtes(access: ScopeAccess, window: { startMs: number; endMs: n
                - round(pay.amt::numeric * (l.cw - l.w) / l.tw) AS "a"
         FROM pay JOIN lines l ON l.order_id = pay.order_id
        WHERE l.tw > 0)`;
+}
+
+export interface CostCoverage {
+  readonly all: boolean;
+  readonly branchIds: readonly string[];
 }
 
 export interface RevenueByLineKind {
@@ -81,12 +100,14 @@ export interface RevenueByLineKind {
 }
 
 /** Cash revenue of the window split over order line kinds; payments without an order (or with an
- * order of no priced line) are `unallocatedVnd`. Profit only when `withCost` (cost never read else). */
+ * order of no priced line) are `unallocatedVnd`. Profit only when `coverage` is given (null: no profit
+ * output; the CTE masks cost to NULL and the profit query is not issued). A product line's cost counts
+ * only when its order's branch is covered by `coverage`; others are treated as missing cost. */
 export async function revenueByLineKind(
   tx: Tx,
   access: ScopeAccess,
   range: RevenueRange,
-  options: { withCost: boolean },
+  options: { coverage: CostCoverage | null },
 ): Promise<RevenueByLineKind> {
   const zero = { service: 0, package: 0, product: 0 };
   const window = revenueWindow(access, range);
@@ -101,11 +122,12 @@ export async function revenueByLineKind(
     return {
       kinds: zero,
       unallocatedVnd: 0,
-      ...(options.withCost ? { profit: emptyProfit } : {}),
+      ...(options.coverage !== null ? { profit: emptyProfit } : {}),
     };
   }
-  const profitSql = options.withCost
-    ? sql`,
+  const profitSql =
+    options.coverage !== null
+      ? sql`,
       (SELECT coalesce(sum(a) FILTER (WHERE cost_total_vnd IS NOT NULL), 0)::text
          FROM alloc WHERE kind = 'product') AS "withCost",
       (SELECT coalesce(round(sum(cost_total_vnd::numeric * a / w) FILTER (WHERE cost_total_vnd IS NOT NULL)), 0)::text
@@ -114,9 +136,9 @@ export async function revenueByLineKind(
          FROM alloc WHERE kind = 'product') AS "withoutCost",
       (SELECT count(DISTINCT "lineId")::text
          FROM alloc WHERE kind = 'product' AND cost_total_vnd IS NULL AND a <> 0) AS "noCostLines"`
-    : sql``;
+      : sql``;
   const { rows } = await tx.execute<Record<string, string>>(sql`
-    WITH ${allocationCtes(access, window)}
+    WITH ${allocationCtes(access, window, options.coverage)}
     SELECT
       (SELECT coalesce(sum(a) FILTER (WHERE kind = 'service'), 0)::text FROM alloc) AS "service",
       (SELECT coalesce(sum(a) FILTER (WHERE kind = 'package'), 0)::text FROM alloc) AS "package",
@@ -135,7 +157,7 @@ export async function revenueByLineKind(
       product: vndFromText(row.product!),
     },
     unallocatedVnd: vndFromText(row.unallocated!),
-    ...(options.withCost
+    ...(options.coverage !== null
       ? {
           profit: {
             revenueWithCostVnd: withCost,
