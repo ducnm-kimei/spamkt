@@ -1,6 +1,6 @@
 'use client';
 
-import { Package, Plus } from 'lucide-react';
+import { FileUp, Package, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,7 @@ import {
 } from '@/lib/inventory/products';
 import { InventoryFrame } from './inventory-frame';
 import { ProductFilters } from './product-filters';
+import { ProductImportDialog } from './product-import-dialog';
 import { ProductFormDialog } from './product-form-dialog';
 import { ProductTable } from './product-table';
 
@@ -36,6 +37,7 @@ export function ProductsTab({ me }: Readonly<{ me: Me }>) {
     key: 0,
   });
   const [formOpen, setFormOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<Product | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
@@ -57,8 +59,25 @@ export function ProductsTab({ me }: Readonly<{ me: Me }>) {
     </Button>
   );
 
+  const importButton = (
+    <Button variant="outline" onClick={() => setImportOpen(true)}>
+      <FileUp aria-hidden="true" />
+      {t('import.open')}
+    </Button>
+  );
+
   return (
-    <InventoryFrame me={me} actions={manage ? createButton : undefined}>
+    <InventoryFrame
+      me={me}
+      actions={
+        manage ? (
+          <>
+            {createButton}
+            {importButton}
+          </>
+        ) : undefined
+      }
+    >
       <ProductFilters key={JSON.stringify(filters)} filters={filters} onChange={setFilters} />
       {actionError && !archiveOpen ? (
         <p
@@ -122,7 +141,10 @@ export function ProductsTab({ me }: Readonly<{ me: Me }>) {
                     {t('filters.clear')}
                   </Button>
                 ) : manage ? (
-                  createButton
+                  <>
+                    {createButton}
+                    {importButton}
+                  </>
                 ) : undefined
               }
             />
@@ -142,6 +164,7 @@ export function ProductsTab({ me }: Readonly<{ me: Me }>) {
       )}
       {manage ? (
         <>
+          <ProductImportDialog open={importOpen} onOpenChange={setImportOpen} />
           <ProductFormDialog
             key={editor.key}
             product={editor.product}
