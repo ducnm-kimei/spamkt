@@ -98,6 +98,78 @@ function AmountTable({
   );
 }
 
+const KIND_KEYS = {
+  service: 'kindService',
+  package: 'kindPackage',
+  product: 'kindProduct',
+} as const;
+
+function BestSellersTable({ rows }: Readonly<{ rows: RevenueReport['bestSellers'] }>) {
+  const t = useTranslations('reports.revenue');
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="font-medium text-ink">{t('bestSellers')}</h3>
+      <Table aria-label={t('bestSellers')} stackOnPhone>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t('product')}</TableHead>
+            <TableHead>{t('collected')}</TableHead>
+            <TableHead>{t('soldQuantity')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.productId}>
+              <TableHead scope="row">{row.name}</TableHead>
+              <TableCell label={t('collected')} className="tabular-nums">
+                {formatVnd(row.collectedVnd)}
+              </TableCell>
+              <TableCell label={t('soldQuantity')} className="tabular-nums">
+                {row.soldQuantity}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function ProfitSummary({
+  profit,
+}: Readonly<{ profit: NonNullable<RevenueReport['productProfit']> }>) {
+  const t = useTranslations('reports.revenue');
+  const items: { key: string; label: string; value: string }[] = [
+    { key: 'revenue', label: t('profitRevenue'), value: formatVnd(profit.revenueWithCostVnd) },
+    { key: 'cost', label: t('profitCost'), value: formatVnd(profit.costVnd) },
+    { key: 'gross', label: t('profitGross'), value: formatVnd(profit.grossProfitVnd) },
+  ];
+  if (profit.linesWithoutCost > 0) {
+    items.push({
+      key: 'missing',
+      label: t('profitMissing'),
+      value: t('profitMissingValue', {
+        lines: profit.linesWithoutCost,
+        amount: formatVnd(profit.revenueWithoutCostVnd),
+      }),
+    });
+  }
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="font-medium text-ink">{t('profit')}</h3>
+      <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm text-ink">
+        {items.map((item) => (
+          <div key={item.key} className="contents">
+            <dt className="text-ink-muted">{item.label}</dt>
+            <dd className="text-right tabular-nums">{item.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-xs text-ink-muted">{t('profitNote')}</p>
+    </section>
+  );
+}
+
 function RevenueContent({ me, filters, data }: BlockProps & Readonly<{ data: RevenueReport }>) {
   const t = useTranslations('reports.revenue');
   const selectId = useId();
@@ -127,6 +199,22 @@ function RevenueContent({ me, filters, data }: BlockProps & Readonly<{ data: Rev
               netVnd: row.netVnd,
             }))}
           />
+          <AmountTable
+            label={t('byKind')}
+            column={t('kind')}
+            rows={[
+              ...data.byKind.map((row) => ({
+                key: row.kind,
+                name: t(KIND_KEYS[row.kind]),
+                netVnd: row.netVnd,
+              })),
+              ...(data.unallocatedVnd !== 0
+                ? [{ key: 'unallocated', name: t('unallocated'), netVnd: data.unallocatedVnd }]
+                : []),
+            ]}
+          />
+          {data.bestSellers.length > 0 ? <BestSellersTable rows={data.bestSellers} /> : null}
+          {data.productProfit !== undefined ? <ProfitSummary profit={data.productProfit} /> : null}
           {canFilter ? (
             <div className="flex flex-col gap-1 self-start">
               <label className="text-sm font-medium" htmlFor={selectId}>
