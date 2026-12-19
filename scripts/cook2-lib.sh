@@ -60,7 +60,7 @@ wfcoc_inherit_parent_jev_config() { # $1 main checkout, $2 control worktree, $3 
   # (19/12/2026). A lane's own config (make wfcoc-jev-config T=S25-01), and a controller-inherited config written by
   # callbacks.inherit, stay untouched. A parent config in the leader's control worktree wins when main has none.
   local dst="$2/.cook2/$3/jev/config.json" pwt
-  [ "$1" != "$2" ] && [ -n "$4" ] && [ "$4" != "$3" ] && [ ! -e "$dst" ] || return 1
+  [ "$1" != "$2" ] && [ -n "$4" ] && [[ "$4" =~ ^S[0-9]+$ ]] && [ "$4" != "$3" ] && [ ! -e "$dst" ] || return 1
   pwt="$(dirname "$1")/$(basename "$1")-cook2-$(printf '%s' "$4" | tr '[:upper:]' '[:lower:]')"
   for src in "$1/.cook2/$4/jev/config.json" "$pwt/.cook2/$4/jev/config.json"; do
     [ -f "$src" ] || continue

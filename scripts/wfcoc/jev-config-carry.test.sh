@@ -34,6 +34,8 @@ wfcoc_inherit_parent_jev_config "$PM" "$T/no-parent-wt" S25-02 S26; rc=$?
 check "no parent sprint config: nothing copied" '[ "$rc" = 1 ] && [ ! -e "$T/no-parent-wt/.cook2/S26/jev/config.json" ] && [ ! -e "$T/no-parent-wt/.cook2/S25-02/jev/config.json" ]'
 wfcoc_inherit_parent_jev_config "$PM" "$PM" S25-01 S25; rc=$?
 check "lane inherit same directory: no-op" '[ "$rc" = 1 ]'
+wfcoc_inherit_parent_jev_config "$PM" "$T/bad-parent-wt" S25-03 '../escape'; rc=$?
+check "invalid parent sprint is refused" '[ "$rc" = 1 ] && [ ! -e "$T/bad-parent-wt/.cook2/S25-03/jev/config.json" ]'
 # parent config in the leader's control worktree is used when main has none
 mkdir -p "$T/main2/.cook2" "$T/main2-cook2-s26/.cook2/S26/jev" "$T/lane2/.cook2/S26-01"
 echo '{"mode":"active","scopes":["model","code_model"]}' > "$T/main2-cook2-s26/.cook2/S26/jev/config.json"
