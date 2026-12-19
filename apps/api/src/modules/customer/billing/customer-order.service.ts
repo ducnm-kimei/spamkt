@@ -135,7 +135,6 @@ export class CustomerOrderService {
     const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
     const parsed = shared.createCustomerOrderBodySchema.safeParse(rawBody ?? {});
     if (!parsed.success) throw badRequest();
-    if (key !== undefined && !shared.ORDER_IDEMPOTENCY_KEY_PATTERN.test(key)) throw badRequest();
     const { branchId, items, warehouseId } = parsed.data;
     let productCoverage: Coverage | undefined;
     if (items.some((item) => item.kind === 'product')) {
@@ -143,6 +142,8 @@ export class CustomerOrderService {
       await requireInventoryEnabled(tx);
       productCoverage = coverageOf(effective, ['inventory.view', 'inventory.manage']);
     }
+    // After the inventory permission gate: no reader → 403 before a bad key gives 400.
+    if (key !== undefined && !shared.ORDER_IDEMPOTENCY_KEY_PATTERN.test(key)) throw badRequest();
     let idempotency: { key: string; requestHash: string } | undefined;
     if (key !== undefined) {
       const requestHash = orderRequestHash(actor.userId, customerId, parsed.data);
