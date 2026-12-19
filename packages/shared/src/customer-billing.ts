@@ -153,6 +153,25 @@ export const customerOrderListQuerySchema = z.strictObject({
   limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
 });
 
+/** A calendar day `YYYY-MM-DD` that exists (2026-02-31 does not). */
+const localDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((d) => new Date(`${d}T00:00:00.000Z`).toISOString().slice(0, 10) === d, 'not a real day');
+
+/** S25-05a: recent orders of one branch; `from`/`to` are Vietnam calendar days (inclusive). */
+export const branchOrderListQuerySchema = z
+  .strictObject({
+    branchId: uuid,
+    from: localDateSchema.optional(),
+    to: localDateSchema.optional(),
+    createdBy: uuid.optional(),
+    cursor: z.string().max(200).optional(),
+    limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
+  })
+  .refine((q) => !q.from || !q.to || q.from <= q.to, 'from after to');
+export type BranchOrderListQuery = z.infer<typeof branchOrderListQuerySchema>;
+
 export const customerOrderItemSchema = z.strictObject({
   id: z.uuid(),
   kind: z.enum(CUSTOMER_ORDER_ITEM_KINDS),
@@ -180,6 +199,15 @@ export const customerOrderSchema = z.strictObject({
 });
 export const customerOrderListSchema = z.strictObject({
   items: z.array(customerOrderSchema).max(ORDER_PAGE_MAX),
+  nextCursor: z.string().nullable(),
+});
+/** An order of the branch list: the order plus the kept customer's id and (phone-masked) name. No phone. */
+export const branchOrderSchema = customerOrderSchema.extend({
+  customerId: z.uuid(),
+  customerName: z.string().nullable(),
+});
+export const branchOrderListSchema = z.strictObject({
+  items: z.array(branchOrderSchema).max(ORDER_PAGE_MAX),
   nextCursor: z.string().nullable(),
 });
 export const customerPaymentSchema = z.strictObject({
@@ -210,6 +238,8 @@ export const debtSummarySchema = z.strictObject({
 export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
 export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
+export type BranchOrder = z.infer<typeof branchOrderSchema>;
+export type BranchOrderList = z.infer<typeof branchOrderListSchema>;
 export type CustomerPayment = z.infer<typeof customerPaymentSchema>;
 export type CustomerPaymentList = z.infer<typeof customerPaymentListSchema>;
 

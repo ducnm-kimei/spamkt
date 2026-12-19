@@ -1000,6 +1000,36 @@ export interface components {
        */
       nextCursor: string | null;
     };
+    BranchOrderDto: {
+      /** Format: uuid */
+      branchId: string;
+      branchName: string;
+      /** @description Raw reason stored; phones masked in the answer. */
+      cancelReason: string | null;
+      /** Format: date-time */
+      createdAt: string;
+      /** Format: uuid */
+      createdBy: string;
+      createdByName: string | null;
+      /**
+       * Format: uuid
+       * @description The kept customer (a merged profile's target).
+       */
+      customerId: string;
+      /** @description Digits that look like a number are masked. */
+      customerName: string | null;
+      /** Format: uuid */
+      id: string;
+      items: components['schemas']['CustomerOrderItemDto'][];
+      /** @enum {string} */
+      status: 'active' | 'cancelled';
+      totalVnd: number;
+      version: number;
+    };
+    BranchOrderListDto: {
+      items: components['schemas']['BranchOrderDto'][];
+      nextCursor: string | null;
+    };
     BranchServiceDto: {
       cleanupMinutes: number | null;
       /** @description Minutes, a multiple of 5. */

@@ -66,7 +66,7 @@ function refusal(code: RefusalCode): AppException {
   return new AppException(409, CODES.ORDER_NOT_EDITABLE);
 }
 
-function present(order: shared.CustomerOrder): shared.CustomerOrder {
+export function present(order: shared.CustomerOrder): shared.CustomerOrder {
   return {
     ...order,
     cancelReason: order.cancelReason === null ? null : shared.maskPhonesInText(order.cancelReason),
