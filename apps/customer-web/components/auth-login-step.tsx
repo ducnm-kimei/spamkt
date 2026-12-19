@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { t } from '../lib/i18n';
@@ -123,6 +124,9 @@ export function AuthLoginStep({
         <button className="khach-link-button" disabled={busy} onClick={onReset} type="button">
           {t('auth.login.reset')}
         </button>
+        <Link className="khach-link-button" href="/dieu-khoan">
+          {t('terms.title')}
+        </Link>
       </div>
     </form>
   );

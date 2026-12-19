@@ -158,6 +158,13 @@ describe('AuthLoginStep', () => {
     expect(password.getAttribute('autocomplete')).toBe('current-password');
   });
 
+  it('links to the customer terms page', () => {
+    renderStep();
+    expect(screen.getByRole('link', { name: 'Điều khoản sử dụng' }).getAttribute('href')).toBe(
+      '/dieu-khoan',
+    );
+  });
+
   it('calls onRegister and onReset from the secondary buttons', async () => {
     const user = userEvent.setup();
     const { onRegister, onReset } = renderStep();

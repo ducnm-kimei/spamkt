@@ -22,6 +22,7 @@ import { BrandForm } from './brand-form';
 import { BranchesPanel } from './branches-panel';
 import { PackagesPanel } from './packages-panel';
 import { ServicesPanel } from './services-panel';
+import { TermsPanel } from './terms-panel';
 
 export function PortalSettingsPage() {
   const me = useMe();
@@ -144,6 +145,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
             </CardHeader>
           </Card>
           <BrandForm key={formReset} settings={settings} me={me} onError={handleError} />
+          <TermsPanel settings={settings} me={me} onError={handleError} />
           <BranchesPanel rows={view.branches} />
           <ServicesPanel rows={view.services} editable={isAll} />
           <PackagesPanel rows={view.packages} editable={isAll} />

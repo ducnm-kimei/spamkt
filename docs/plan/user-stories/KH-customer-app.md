@@ -36,6 +36,7 @@ Quy ước chung:
 - [ ] Màu không đạt tương phản AA với chữ trắng → server trả màu đã làm tối kèm cảnh báo; giao diện hiện xem trước.
 - [ ] Công bố dịch vụ (toàn tenant, cần `all`): bật/tắt, mô tả công khai (≤ 1.000; khi bật lần đầu điền sẵn từ mô tả dịch vụ để nhân viên sửa), thứ tự. Dịch vụ lưu trữ tự mất khỏi phần công khai.
 - [ ] Công bố cơ sở (cần `portal.settings` phủ cơ sở): bật/tắt, SĐT công khai (mặc định trống; nút "Dùng SĐT cơ sở"), link Zalo công khai (`https://zalo.me/…` hợp lệ), thứ tự. Quản lý cơ sở A sửa cơ sở B → 404.
+- [ ] Điều khoản app khách (chỉ Chủ sở hữu): xem trước nội dung phiên bản đi cùng bản app khách; nút "Công bố điều khoản" đặt `termsVersion` để mở đăng ký, "Ngừng công bố" (có xác nhận) đặt `null` để khóa đăng ký qua `PUT /portal-settings` (audit `portal.settings_changed`); bản đang công bố không có trong app khách hiện tại → cảnh báo và cho công bố bản hiện tại. Khách đọc điều khoản tại `/khach/dieu-khoan`, có link từ màn đăng nhập; chưa công bố → form đăng ký khóa với thông báo "Đăng ký chưa mở. Hãy liên hệ spa.".
 - [ ] Sale/KTV/Bác sỹ không thấy mục; gọi API → 403.
 - [ ] Sửa dùng `version` (409 `VERSION_CONFLICT`); audit mỗi lần lưu (không ghi nội dung giới thiệu, SĐT).
 - [ ] Ảnh lưu ở `tenants/<tenant_id>/portal/…`; tải lên sai loại/kích thước → 422; tenant B không đọc được ảnh tenant A qua key đoán.

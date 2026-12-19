@@ -1679,6 +1679,26 @@
         "off": "chỉ nội bộ",
         "ownerOnly": "Chỉ Chủ sở hữu đổi mặc định hiển thị với khách. Hiện tại: ảnh mới {photos}, ghi chú mới {notes}."
       },
+      "terms": {
+        "title": "Điều khoản app khách",
+        "description": "Điều khoản khách đồng ý khi đăng ký tài khoản app khách. Công bố điều khoản sẽ mở đăng ký.",
+        "status": {
+          "unpublished": "Chưa công bố. Khách chưa thể đăng ký tài khoản app khách.",
+          "published": "Đang công bố phiên bản {version}. Khách có thể đăng ký tài khoản app khách.",
+          "unknown": "Đang công bố phiên bản {version} nhưng app khách hiện tại không có điều khoản này. Khách sẽ thấy điều khoản chưa sẵn sàng."
+        },
+        "draftNotice": "Bản nháp, chưa được duyệt pháp lý.",
+        "previewLabel": "Nội dung điều khoản dành cho khách",
+        "version": "Phiên bản {version}",
+        "publish": "Công bố điều khoản",
+        "publishCurrent": "Công bố bản hiện tại",
+        "stop": "Ngừng công bố",
+        "stopTitle": "Ngừng công bố điều khoản?",
+        "stopBody": "Khách sẽ không thể đăng ký tài khoản app khách cho đến khi điều khoản được công bố lại.",
+        "ownerOnly": "Chỉ Chủ sở hữu công bố hoặc ngừng công bố điều khoản app khách.",
+        "publishedToast": "Đã công bố điều khoản app khách",
+        "stoppedToast": "Đã ngừng công bố điều khoản app khách"
+      },
       "errors": {
         "disabled": "Gói của spa chưa có App khách hàng.",
         "phone": "SĐT công khai không hợp lệ.",
