@@ -2,7 +2,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -12,6 +11,7 @@ import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as access from './inventory-access.js';
 import { requireInventoryEnabled } from './inventory-scope.js';
 import * as ledger from './stock-ledger.repository.js';
+import { postOrReplay, requestHash } from './stock-post.js';
 import * as warehouses from './warehouses.repository.js';
 
 type Actor = access.Actor;
@@ -85,44 +85,6 @@ export const mapped = (error: unknown): never => {
     throw new AppException(409, C.ALREADY_REVERSED);
   throw error;
 };
-function requestHash(
-  userId: string,
-  kind: 'receipt' | 'disposal' | 'stocktake' | 'transfer',
-  b: {
-    warehouseId: string;
-    destWarehouseId?: string | undefined;
-    reasonCode?: string | undefined;
-    note?: string | undefined;
-    lines: readonly {
-      productId: string;
-      enteredUnit?: string | undefined;
-      enteredQuantity?: string | undefined;
-      countedQuantity?: string | undefined;
-      lotCode?: string | undefined;
-      expiryDate?: string | undefined;
-      unitCostVnd?: number | null | undefined;
-    }[];
-  },
-) {
-  const canonical = {
-    u: userId.toLowerCase(),
-    k: kind,
-    w: b.warehouseId.toLowerCase(),
-    d: b.destWarehouseId?.toLowerCase() ?? null,
-    r: b.reasonCode ?? null,
-    n: b.note ?? null,
-    l: b.lines.map((line) => [
-      line.productId.toLowerCase(),
-      line.enteredUnit ?? null,
-      line.enteredQuantity ?? line.countedQuantity ?? null,
-      line.lotCode ?? '',
-      line.expiryDate ?? null,
-      line.unitCostVnd ?? null,
-    ]),
-  };
-  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
-}
-
 @Injectable()
 export class StockDocumentsService {
   constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
@@ -181,16 +143,6 @@ export class StockDocumentsService {
           }
         }
         const hash = requestHash(actor.userId, kind, b);
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${actor.tenantId + ':stock-doc:' + rawKey}, 0))`,
-        );
-        const prior = await ledger.findByIdempotencyKey(tx, rawKey);
-        if (prior) {
-          if (prior.requestHash !== hash) throw new AppException(409, C.IDEMPOTENCY_KEY_REUSED);
-          const document = await ledger.readDocument(tx, prior.id, undefined, costCov);
-          if (!document) throw new Error('stock document replay target missing');
-          return { document, replayed: true };
-        }
         const lines: ledger.LedgerLine[] =
           kind === 'stocktake'
             ? b.lines.map((line, index) => ({
@@ -228,7 +180,7 @@ export class StockDocumentsService {
                   expiryDate: line.expiryDate ?? null,
                   ...(kind === 'receipt' ? { unitCostVnd: line.unitCostVnd ?? null } : {}),
                 }));
-        const documentId = await ledger.postDocument(tx, {
+        const posted = await postOrReplay(tx, actor.tenantId, {
           kind,
           source: 'manual',
           warehouseId: b.warehouseId,
@@ -240,8 +192,14 @@ export class StockDocumentsService {
           note: b.note ?? null,
           lines,
         });
-        const document = await ledger.readDocument(tx, documentId, undefined, costCov);
-        if (!document) throw new Error('posted stock document missing');
+        const document = await ledger.readDocument(tx, posted.documentId, undefined, costCov);
+        if (!document)
+          throw new Error(
+            posted.replayed
+              ? 'stock document replay target missing'
+              : 'posted stock document missing',
+          );
+        if (posted.replayed) return { document, replayed: true };
         await this.audit.record(tx, {
           action: 'inventory.document_posted',
           actor: { kind: 'user', id: actor.userId },
