@@ -157,12 +157,14 @@ describe('database: tenant B under RLS', () => {
     }
     // Invariant 9: spa_app has no UPDATE privilege on stock_balances at all (only the movement
     // trigger changes balances), so the statement is rejected before RLS applies.
-    await expect(
-      asApp(
-        w.tb,
-        sql`UPDATE stock_balances SET quantity = 0 WHERE product_id = ${a.productId}::uuid`,
+    expect(
+      await sqlState(
+        asApp(
+          w.tb,
+          sql`UPDATE stock_balances SET quantity = 0 WHERE product_id = ${a.productId}::uuid`,
+        ),
       ),
-    ).rejects.toThrow(/permission denied/i);
+    ).toBe('42501');
     const kept = await asApp(
       w.ta,
       sql`SELECT status FROM customer_orders WHERE id = ${a.orderId}::uuid`,
