@@ -5,7 +5,7 @@ import { isWellFormedText } from './auth.ts';
 import { localDayUtcRange } from './booking-time.ts';
 
 export const CUSTOMER_ORDER_STATUSES = ['active', 'cancelled'] as const;
-export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package'] as const;
+export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package', 'product'] as const;
 export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal'] as const;
 export const CUSTOMER_PAYMENT_METHODS = ['cash', 'transfer', 'card'] as const;
 
@@ -16,6 +16,7 @@ export type CustomerPaymentMethod = (typeof CUSTOMER_PAYMENT_METHODS)[number];
 export const ORDER_ITEMS_MIN = 1;
 export const ORDER_ITEMS_MAX = 20;
 export const MAX_UNIT_PRICE_VND = 2_147_483_647;
+export const ORDER_ITEM_QUANTITY_MAX = 999;
 export const MAX_PAYMENT_VND = ORDER_ITEMS_MAX * MAX_UNIT_PRICE_VND;
 export const BILLING_REASON_MAX = 300;
 export const ORDER_PAGE_DEFAULT = 30;

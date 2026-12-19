@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   BILLING_REASON_MAX,
   CUSTOMER_ORDER_ERROR_CODES,
+  CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_PAYMENT_ERROR_CODES,
   MAX_PAYMENT_VND,
   MAX_UNIT_PRICE_VND,
   ORDER_ITEMS_MAX,
+  ORDER_ITEM_QUANTITY_MAX,
   ORDER_PAGE_DEFAULT,
   ORDER_PAGE_MAX,
   billingReasonSchema,
@@ -98,6 +100,16 @@ describe('orderItemsSchema', () => {
       { kind: 'package', customerPackageId: PACKAGE_ID, unitPriceVnd: 500_000 },
       { kind: 'service', serviceId: SERVICE_ID, unitPriceVnd: 1000 },
     ]);
+  });
+});
+
+describe('order item kinds and quantity bound (S25-02a)', () => {
+  it('lists service, package and product kinds', () => {
+    expect([...CUSTOMER_ORDER_ITEM_KINDS]).toEqual(['service', 'package', 'product']);
+  });
+
+  it('caps a product line quantity at 999', () => {
+    expect(ORDER_ITEM_QUANTITY_MAX).toBe(999);
   });
 });
 

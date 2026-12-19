@@ -13,10 +13,17 @@ const TABLES = ['customer_orders', 'customer_order_items', 'customer_payments'] 
 /** A tenant with one branch, user, customer and service, plus one order, item and payment. */
 async function world() {
   const tenantId = await createTestTenant(`Billing ${uuidv7()}`);
-  const [branchId, userId, customerId, serviceId, orderId, itemId, paymentId] = Array.from(
-    { length: 7 },
-    () => uuidv7(),
-  ) as [string, string, string, string, string, string, string];
+  const [branchId, userId, customerId, serviceId, orderId, itemId, paymentId, productId] =
+    Array.from({ length: 8 }, () => uuidv7()) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
   await withTenant(tenantId, async (tx) => {
     await tx.execute(sql`INSERT INTO branches (id, tenant_id, name)
       VALUES (${branchId}, ${tenantId}, ${`Branch ${branchId}`})`);
@@ -26,6 +33,8 @@ async function world() {
       VALUES (${customerId}, ${tenantId}, 'manual')`);
     await tx.execute(sql`INSERT INTO services (id, tenant_id, name, duration_minutes, cleanup_minutes,
       resource_kind) VALUES (${serviceId}, ${tenantId}, 'Service', 30, 15, 'room')`);
+    await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+      VALUES (${productId}, ${tenantId}, ${`SP-${productId}`}, 'Retail', 'retail', 'cai', ${userId})`);
     await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
       VALUES (${orderId}, ${tenantId}, ${customerId}, ${branchId}, ${userId})`);
     await tx.execute(sql`INSERT INTO customer_order_items
@@ -36,7 +45,17 @@ async function world() {
       VALUES (${paymentId}, ${tenantId}, ${customerId}, ${orderId}, ${branchId}, 100000, 'cash',
         'payment', ${userId})`);
   });
-  return { tenantId, branchId, userId, customerId, serviceId, orderId, itemId, paymentId };
+  return {
+    tenantId,
+    branchId,
+    userId,
+    customerId,
+    serviceId,
+    orderId,
+    itemId,
+    paymentId,
+    productId,
+  };
 }
 type World = Awaited<ReturnType<typeof world>>;
 const exec = (w: World, query: SQL) =>
@@ -53,6 +72,25 @@ describe('S19-01a customer orders and payments', () => {
           RETURNING status, version`,
       ),
     ).toEqual([{ status: 'cancelled', version: 2 }]);
+  });
+
+  it('lets spa_app insert a product line and keeps its quantity and cost immutable (S25-02a)', async () => {
+    const w = await world();
+    expect(
+      await exec(
+        w,
+        sql`INSERT INTO customer_order_items
+          (id, tenant_id, order_id, kind, product_id, unit_price_vnd, quantity, cost_total_vnd)
+          VALUES (${uuidv7()}, ${w.tenantId}, ${w.orderId}, 'product', ${w.productId}, 1500, 3, 4500)
+          RETURNING quantity, cost_total_vnd::int AS cost`,
+      ),
+    ).toEqual([{ quantity: 3, cost: 4500 }]);
+    for (const update of [
+      sql`UPDATE customer_order_items SET quantity = 1`,
+      sql`UPDATE customer_order_items SET cost_total_vnd = 0`,
+    ]) {
+      expect(await sqlState(exec(w, update))).toBe('42501');
+    }
   });
 
   it.each<[string, (w: World) => SQL]>([

@@ -24,8 +24,8 @@ BEGIN
 			'status,cancel_reason,version,updated_at',
 			'no_truncate:refuse_truncate'),
 		('customer_order_items',
-			'id:uuid:t:,tenant_id:uuid:t:,order_id:uuid:t:,kind:text:t:,service_id:uuid:f:,customer_package_id:uuid:f:,unit_price_vnd:bigint:t:,created_at:timestamp with time zone:t:now()',
-			'id,tenant_id,order_id,kind,service_id,customer_package_id,unit_price_vnd',
+			'id:uuid:t:,tenant_id:uuid:t:,order_id:uuid:t:,kind:text:t:,service_id:uuid:f:,customer_package_id:uuid:f:,unit_price_vnd:bigint:t:,created_at:timestamp with time zone:t:now(),product_id:uuid:f:,quantity:integer:t:1,cost_total_vnd:bigint:f:',
+			'id,tenant_id,order_id,kind,service_id,customer_package_id,unit_price_vnd,product_id,quantity,cost_total_vnd',
 			'',
 			'append_only:refuse_update_delete,no_truncate:refuse_truncate'),
 		('customer_payments',
@@ -85,6 +85,12 @@ BEGIN
 		AND confrelid = 'public.customer_packages'::regclass) THEN
 		RAISE EXCEPTION 'customer_package_id has no foreign key';
 	END IF;
+	-- Migration 0115 (S25-02a) added the product line columns and their FK.
+	IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.customer_order_items'::regclass
+		AND conname = 'customer_order_items_product_fk' AND contype = 'f'
+		AND confrelid = 'public.products'::regclass) THEN
+		RAISE EXCEPTION 'product_id has no foreign key';
+	END IF;
 END $catalog$;
 
 DO $setup$
@@ -109,6 +115,11 @@ BEGIN
 		INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
 			VALUES (current_setting('test.order_' || label)::uuid, t, current_setting('test.customer_' || label)::uuid,
 				current_setting('test.branch_' || label)::uuid, current_setting('test.user_' || label)::uuid);
+		-- A retail product per tenant (S25-02a product order lines).
+		PERFORM set_config('test.product_' || label, gen_random_uuid()::text, true);
+		INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+			VALUES (current_setting('test.product_' || label)::uuid, t, 'SP-' || label, 'Retail ' || label, 'retail', 'cai',
+				current_setting('test.user_' || label)::uuid);
 	END LOOP;
 END $setup$;
 
@@ -125,7 +136,9 @@ DECLARE
 	pay uuid := gen_random_uuid();
 	other_pay uuid := gen_random_uuid();
 	pkg uuid := gen_random_uuid();
+	prod uuid := current_setting('test.product_a')::uuid;
 	item_sql text;
+	prod_sql text;
 	pay_sql text;
 	order_sql text;
 	r record;
@@ -141,6 +154,9 @@ BEGIN
 	-- kind, service_id, customer_package_id, unit_price_vnd
 	item_sql := format('INSERT INTO customer_order_items (id, tenant_id, order_id, kind, service_id, customer_package_id, unit_price_vnd)
 		VALUES (gen_random_uuid(), %L, %L, %%L, %%L, %%L, %%s)', a, ord);
+	-- kind, service_id, customer_package_id, product_id, unit_price_vnd, quantity, cost_total_vnd
+	prod_sql := format('INSERT INTO customer_order_items (id, tenant_id, order_id, kind, service_id, customer_package_id, product_id, unit_price_vnd, quantity, cost_total_vnd)
+		VALUES (gen_random_uuid(), %L, %L, %%L, %%L, %%L, %%L, %%s, %%s, %%L)', a, ord);
 	-- id, customer_id, order_id, amount_vnd, method, kind, reverses_payment_id, reason
 	pay_sql := format('INSERT INTO customer_payments (tenant_id, branch_id, actor_user_id,
 		id, customer_id, order_id, amount_vnd, method, kind, reverses_payment_id, reason)
@@ -149,6 +165,9 @@ BEGIN
 	-- Accepted: price 0, a package line, a payment with no order.
 	EXECUTE format(item_sql, 'service', svc, NULL, 0);
 	EXECUTE format(item_sql, 'package', NULL, pkg, 500000);
+	EXECUTE format(prod_sql, 'product', NULL, NULL, prod, 1000, 1, NULL);
+	EXECUTE format(prod_sql, 'product', NULL, NULL, prod, 0, 999, 0);
+	EXECUTE format(prod_sql, 'product', NULL, NULL, prod, 1000, 3, 4500);
 	EXECUTE format(pay_sql, pay, cu, NULL, 1000, 'cash', 'payment', NULL, NULL);
 	EXECUTE format(pay_sql, other_pay, other, other_order, 1000, 'transfer', 'payment', NULL, NULL);
 
@@ -159,7 +178,22 @@ BEGIN
 		('package without package', '23514', format(item_sql, 'package', NULL, NULL, 1)),
 		('package with service', '23514', format(item_sql, 'package', svc, gen_random_uuid(), 1)),
 		('unknown order package', '23503', format(item_sql, 'package', NULL, gen_random_uuid(), 1)),
-		('unknown item kind', '23514', format(item_sql, 'product', NULL, NULL, 1)),
+		('unknown item kind', '23514', format(item_sql, 'gift', NULL, NULL, 1)),
+		('product without product_id', '23514', format(prod_sql, 'product', NULL, NULL, NULL, 1000, 1, NULL)),
+		('product with service', '23514', format(prod_sql, 'product', svc, NULL, prod, 1000, 1, NULL)),
+		('product with package', '23514', format(prod_sql, 'product', NULL, gen_random_uuid(), prod, 1000, 1, NULL)),
+		('service with product', '23514', format(prod_sql, 'service', svc, NULL, prod, 1000, 1, NULL)),
+		('package with product', '23514', format(prod_sql, 'package', NULL, pkg, prod, 1000, 1, NULL)),
+		('service quantity 2', '23514', format(prod_sql, 'service', svc, NULL, NULL, 1000, 2, NULL)),
+		('package quantity 2', '23514', format(prod_sql, 'package', NULL, pkg, NULL, 1000, 2, NULL)),
+		('product quantity 0', '23514', format(prod_sql, 'product', NULL, NULL, prod, 1000, 0, NULL)),
+		('product quantity 1000', '23514', format(prod_sql, 'product', NULL, NULL, prod, 1000, 1000, NULL)),
+		('product quantity -1', '23514', format(prod_sql, 'product', NULL, NULL, prod, 1000, -1, NULL)),
+		('line total overflow', '23514', format(prod_sql, 'product', NULL, NULL, prod, 2147483647, 2, NULL)),
+		('cost on a service line', '23514', format(prod_sql, 'service', svc, NULL, NULL, 1000, 1, 1)),
+		('negative product cost', '23514', format(prod_sql, 'product', NULL, NULL, prod, 1000, 1, -1)),
+		('unknown product', '23503', format(prod_sql, 'product', NULL, NULL, gen_random_uuid(), 1000, 1, NULL)),
+		('product of another tenant', '23503', format(prod_sql, 'product', NULL, NULL, current_setting('test.product_b'), 1000, 1, NULL)),
 		('negative price', '23514', format(item_sql, 'service', svc, NULL, -1)),
 		('amount 0', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 0, 'cash', 'payment', NULL, NULL)),
 		('amount -1', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, -1, 'cash', 'payment', NULL, NULL)),
@@ -192,6 +226,7 @@ BEGIN
 	FOR r IN SELECT * FROM (VALUES
 		('second reversal', '23505', format(pay_sql, gen_random_uuid(), cu, NULL, 1000, 'cash', 'reversal', pay, 'again')),
 		('update items', '42501', 'UPDATE customer_order_items SET unit_price_vnd = 1'),
+		('update item quantity', '42501', 'UPDATE customer_order_items SET quantity = 2'),
 		('delete items', '42501', 'DELETE FROM customer_order_items'),
 		('update payments', '42501', 'UPDATE customer_payments SET amount_vnd = 1'),
 		('delete payments', '42501', 'DELETE FROM customer_payments'),

@@ -1202,6 +1202,9 @@ describe('migrations 0000-0003: tenant tables', () => {
           'service_id',
           'customer_package_id',
           'unit_price_vnd',
+          'product_id',
+          'quantity',
+          'cost_total_vnd',
         ]),
         ...insert('customer_payments', [
           'id',
@@ -3583,6 +3586,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S13-01a: the 0106 debt, FK of customer_order_items.customer_package_id (NULL on every row the API
   // wrote) to the new customer_packages; SELECT revoked/restored around validation, as in 0056.
   '0108_s13_customer_packages.sql': ['customer_order_items_package_fk'],
+  // S25-02a: FK of the new nullable customer_order_items.product_id (NULL on every row) to products;
+  // SELECT revoked/restored around validation, as in 0108.
+  '0115_s25_order_item_product.sql': ['customer_order_items_product_fk'],
   // S13-08a: the 0108 gap, FK of customer_packages.catalog_package_id (NULL on every row) to the new
   // service_packages; SELECT revoked/restored around validation, as in 0108.
   '0111_s13_service_package_catalog.sql': ['customer_packages_catalog_package_fk'],

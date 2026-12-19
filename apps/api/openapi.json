@@ -4639,7 +4639,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["service", "package"],
+            "enum": ["service", "package", "product"],
             "type": "string"
           },
           "serviceId": {
@@ -6084,7 +6084,7 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["service", "package"],
+            "enum": ["service", "package", "product"],
             "type": "string"
           },
           "packageTitle": {
@@ -52855,7 +52855,7 @@
                                   "type": "string"
                                 },
                                 "kind": {
-                                  "enum": ["service", "package"],
+                                  "enum": ["service", "package", "product"],
                                   "type": "string"
                                 },
                                 "name": {

@@ -6671,7 +6671,7 @@ export interface components {
        */
       customerPackageId?: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
       /**
        * Format: uuid
        * @description Required for a service line.
@@ -7162,7 +7162,7 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
       packageTitle: string | null;
       /** Format: uuid */
       serviceId: string | null;
@@ -33744,7 +33744,7 @@ export interface operations {
                 /** Format: uuid */
                 id: string;
                 /** @enum {string} */
-                kind: 'service' | 'package';
+                kind: 'service' | 'package' | 'product';
                 name: string | null;
                 unitPriceVnd: number;
               }[];
