@@ -2,7 +2,7 @@
 // is a 5-minute signed storage URL of the newest stored Zalo avatar copy of the customer's Zalo
 // identities, else null. Never the Zalo source URL or a storage key; permissions are the profile's
 // own (403 / 404); the list reads every avatar of a page in one statement.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { customerDetailSchema, customerListSchema } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -170,6 +170,13 @@ describe('avatarUrl on GET /customers/:id (S26-02c)', () => {
     const u = uid();
     const merged = await customerWith([{ accountId: accB, uid: u }]);
     const kept = await customerWith([]);
+    // Merge needs a recorded phone duplicate claim: the second add answers 409 PHONE_EXISTS.
+    const phone = `091${String(randomInt(0, 10_000_000)).padStart(7, '0')}`;
+    const addKept = await request(w, 'owner', 'POST', `/customers/${kept}/phones`, { phone });
+    expect(addKept.status, addKept.text).toBe(201);
+    const addMerged = await request(w, 'owner', 'POST', `/customers/${merged}/phones`, { phone });
+    expect(addMerged.status, addMerged.text).toBe(409);
+    expect(codeOf(addMerged)).toBe('PHONE_EXISTS');
     const reply = await request(w, 'owner', 'POST', `/customers/${kept}/merge`, {
       mergedCustomerId: merged,
       keptVersion: 1,

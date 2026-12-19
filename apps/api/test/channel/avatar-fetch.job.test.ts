@@ -131,8 +131,13 @@ const exists = async (key: string) => {
 };
 const keyOf = async (f: Fixture, name: string, bytes: Uint8Array) =>
   storage.avatarKey(f.tenantId, f.accountId, 'user', name, (await makeAvatar(bytes)).hash);
-const run = (f: Fixture, fetch: MediaFetch) =>
-  processDueAvatars(f.tenantId, { fetch, storage, logger });
+const run = (f: Fixture, fetch: MediaFetch, limit?: number) =>
+  processDueAvatars(f.tenantId, {
+    fetch,
+    storage,
+    logger,
+    ...(limit === undefined ? {} : { limit }),
+  });
 
 describe('avatar fetch worker (S26-02b)', () => {
   it('stores a pending avatar as a WebP under the tenant prefix, then does no I/O on rerun', async () => {
@@ -173,7 +178,9 @@ describe('avatar fetch worker (S26-02b)', () => {
       await patch(f, a.id, sql`source_url = ${urlOf('c-' + a.name)}`);
       return ok(green);
     });
-    expect(await run(f, net.fetch)).toMatchObject({ claimed: 1, stored: 0 });
+    // limit 1: the trigger resets the row to pending (no backoff) on the URL change, so a larger
+    // limit would claim it again at once for the new URL and store it.
+    expect(await run(f, net.fetch, 1)).toMatchObject({ claimed: 1, stored: 0 });
     const current = await row(f, a.id);
     expect(current).toMatchObject({ status: 'pending', source_url: urlOf('c-' + a.name) });
     expect(current.storage_key).toBe(redKey);
