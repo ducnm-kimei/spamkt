@@ -108,6 +108,21 @@ describe('portal terms panel', () => {
     expect(screen.getByRole('button', { name: 'Ngừng công bố' })).toBeTruthy();
   });
 
+  it('warns when the currently published version is still a draft', async () => {
+    const { calls } = setup({ termsVersion: 'draft-1' });
+    expect(
+      await screen.findByText(
+        'Đang công bố phiên bản draft-1. Khách có thể đăng ký tài khoản app khách.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Bản đang công bố là bản nháp, chưa được duyệt pháp lý.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Công bố bản hiện tại' }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(1));
+    expect(puts(calls)[0]?.body).toMatchObject({
+      termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION,
+    });
+  });
+
   it('asks for confirmation before stopping publication and sends null', async () => {
     const { calls } = setup({ termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION });
     await screen.findByText(

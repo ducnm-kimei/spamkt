@@ -89,7 +89,7 @@ export const CUSTOMER_APP_TERMS: Readonly<Record<string, CustomerAppTermsEntry>>
       },
       {
         title: 'Dữ liệu cá nhân được thu thập.',
-        body: 'App thu thập: (a) họ tên, số điện thoại, mã/tài khoản Zalo gắn với số đó khi cần xác minh và liên kết hồ sơ, mật khẩu được lưu dưới dạng mã hóa một chiều, thời điểm và phiên bản điều khoản bạn đồng ý; (b) thông tin lịch hẹn, cơ sở, dịch vụ, trạng thái lịch, ghi chú bạn gửi, liệu trình, đơn hàng và khoản thanh toán [Tên spa] ghi nhận (nếu có); (c) dữ liệu da và sức khỏe như tình trạng da, dị ứng, chống chỉ định, chỉ số buổi, ghi chú, ảnh trước/sau nếu bạn đồng ý riêng; (d) mã thiết bị nhận thông báo đẩy khi bạn bật và nhật ký truy cập, bảo mật, audit cần thiết để vận hành, bảo vệ hệ thống; (e) cookie phiên đăng nhập HttpOnly và bản nháp đặt lịch trong bộ nhớ trình duyệt (chỉ gồm mã cơ sở, dịch vụ, thời gian, không chứa dữ liệu cá nhân).',
+        body: 'App thu thập: (a) họ tên, số điện thoại, mã/tài khoản Zalo gắn với số đó khi cần xác minh và liên kết hồ sơ, mật khẩu được lưu dưới dạng mã hóa một chiều, thời điểm và phiên bản điều khoản bạn đồng ý; (b) thông tin lịch hẹn, cơ sở, dịch vụ, trạng thái lịch, ghi chú bạn gửi, liệu trình, đơn hàng và khoản thanh toán [Tên spa] ghi nhận (nếu có); (c) dữ liệu da và sức khỏe như tình trạng da, dị ứng, chống chỉ định, chỉ số buổi, ghi chú, ảnh trước/sau nếu bạn đồng ý riêng; (d) mã thiết bị nhận thông báo đẩy khi bạn bật, địa chỉ IP, thông tin thiết bị/trình duyệt và nhật ký đăng nhập, bảo mật, audit cần thiết để vận hành, bảo vệ hệ thống; (e) cookie phiên đăng nhập HttpOnly và bản nháp đặt lịch trong bộ nhớ trình duyệt (chỉ gồm mã cơ sở, dịch vụ, thời gian, không chứa dữ liệu cá nhân).',
       },
       {
         title: 'Mục đích và căn cứ xử lý.',
@@ -105,7 +105,7 @@ export const CUSTOMER_APP_TERMS: Readonly<Record<string, CustomerAppTermsEntry>>
       },
       {
         title: 'Lưu trữ tại Việt Nam và chuyển dữ liệu xuyên biên giới.',
-        body: 'Dữ liệu cá nhân được lưu trữ trên hệ thống đặt tại Việt Nam. Một số dịch vụ hạ tầng mạng, bảo mật, lưu trữ, thông báo đẩy hoặc nền tảng Zalo có thể xử lý dữ liệu ngoài lãnh thổ Việt Nam; trước khi chuyển dữ liệu cá nhân xuyên biên giới, [Tên spa] thực hiện đánh giá tác động, thủ tục và thông báo/xin đồng ý theo quy định pháp luật hiện hành.',
+        body: 'Dữ liệu cá nhân được lưu trữ trên hệ thống đặt tại Việt Nam. Một số dịch vụ hạ tầng mạng, bảo mật, lưu trữ, thông báo đẩy hoặc nền tảng Zalo có thể xử lý dữ liệu ngoài lãnh thổ Việt Nam; trước khi chuyển dữ liệu cá nhân xuyên biên giới, [Tên spa] lập và gửi hồ sơ đánh giá tác động chuyển dữ liệu cá nhân xuyên biên giới theo quy định pháp luật; việc thông báo hoặc xin đồng ý được thực hiện khi pháp luật yêu cầu.',
       },
       {
         title: 'Thời gian lưu trữ, xóa và hủy.',
@@ -117,7 +117,7 @@ export const CUSTOMER_APP_TERMS: Readonly<Record<string, CustomerAppTermsEntry>>
       },
       {
         title: 'Dữ liệu da và sức khỏe.',
-        body: 'Dữ liệu da và sức khỏe là dữ liệu cá nhân nhạy cảm. [Tên spa] chỉ xử lý và hiển thị dữ liệu này trong app khi bạn đã đồng ý riêng theo màn hình đồng ý (gồm đồng ý lưu dữ liệu và đồng ý xem dữ liệu) và bạn có thể rút lại bất cứ lúc nào trong mục Tài khoản. Mỗi lần xem được ghi nhật ký; nếu bạn rút lại, app không hiển thị dữ liệu da/sức khỏe nữa và [Tên spa] ngừng xử lý cho mục đích hiển thị theo yêu cầu, trừ dữ liệu phải lưu theo pháp luật hoặc cần cho việc chăm sóc đã thực hiện trước đó.',
+        body: 'Dữ liệu da và sức khỏe là dữ liệu cá nhân nhạy cảm. [Tên spa] chỉ ghi nhận, lưu trữ và xử lý dữ liệu này sau khi bạn đồng ý theo mẫu đồng ý tại cơ sở (đồng ý lưu dữ liệu da) và chỉ hiển thị cho bạn trong app khi bạn đồng ý riêng ở màn hình đồng ý xem dữ liệu; bạn có thể rút lại sự đồng ý xem dữ liệu bất cứ lúc nào trong mục Tài khoản, còn việc rút đồng ý lưu dữ liệu da thì liên hệ [Tên spa] theo mục 2. Mỗi lần xem được ghi nhật ký; nếu bạn rút lại đồng ý xem, app không hiển thị dữ liệu da/sức khỏe nữa; nếu rút lại đồng ý lưu dữ liệu, [Tên spa] ngừng xử lý cho mục đích tương ứng theo yêu cầu, trừ dữ liệu phải lưu theo pháp luật hoặc cần cho việc chăm sóc đã thực hiện trước đó.',
       },
       {
         title: 'Trẻ em và người cần giám hộ.',

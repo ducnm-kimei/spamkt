@@ -13,7 +13,7 @@ Phiên bản chính thức `2026-12-19` · Trạng thái: **bản chính thức 
   - [Toàn văn trên Công báo số 18](https://congbaocdn.chinhphu.vn/180507251028987904/2026/1/17/356signed-1768638052103952849513.pdf) · [trang văn bản](https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-356-2025-nd-cp-468371.htm) · [CSDL quốc gia VBPL](https://vbpl.vn/van-ban/chi-tiet/nghi-dinh-so-356-2025-nd-cp-quy-dinh-chi-tiet-mot-so-dieu-va-bien-phap-thi-hanh-luat-bao-ve-du-lieu-ca-nhan--187276)
   - Các điều dùng khi soạn: Điều 3–4 (danh mục dữ liệu cơ bản/nhạy cảm; tình trạng sức khỏe là dữ liệu nhạy cảm), Điều 5 (thời hạn phản hồi/thực hiện yêu cầu quyền chủ thể dữ liệu), Điều 6 (phương thức đồng ý kiểm chứng được, lưu bằng chứng, không mặc định đồng ý, thông báo dữ liệu nhạy cảm).
 - **Luật Bảo vệ quyền lợi người tiêu dùng số 19/2023/QH15** (hiệu lực 01/7/2024; văn bản hợp nhất mới nhất 2026):
-  - [Văn bản hợp nhất 180/VBHN-VPQH 2026](https://datafiles.chinhphu.vn/cpp/files/vbpq/2026/12/180-vbhn-vpqh.signed.pdf) · [luật gốc trên VBPL](https://vbpl.vn/van-ban/chi-tiet/luat-bao-ve-quyen-loi-nguoi-tieu-dung-so-19-2023-qh15--161263)
+  - [Văn bản hợp nhất số 180/2026/VBHN-LQ-VPQH ngày 11/12/2026](https://datafiles.chinhphu.vn/cpp/files/vbpq/2026/12/180-vbhn-vpqh.signed.pdf) · [luật gốc trên VBPL](https://vbpl.vn/van-ban/chi-tiet/luat-bao-ve-quyen-loi-nguoi-tieu-dung-so-19-2023-qh15--161263)
   - Các điều dùng khi soạn: Điều 23 (ngôn ngữ tiếng Việt, nội dung rõ ràng, thông tin các bên, quyền/nghĩa vụ, trách nhiệm bảo vệ thông tin, giải quyết tranh chấp), Điều 24 (giải thích hợp đồng/điều kiện giao dịch chung theo hướng có lợi cho người tiêu dùng), Điều 25–27 (điều khoản không được phép, công khai điều kiện giao dịch chung trước khi giao dịch).
 - **Luật Trẻ em số 102/2016/QH13** (trẻ em là người dưới 16 tuổi): dùng khi soạn điều 15 về người dưới 16 tuổi.
 
@@ -42,14 +42,14 @@ Nội dung đầy đủ nằm trong `packages/shared/src/customer-app-terms.ts`,
 
 ## Điểm chủ dự án/pháp lý cần xác nhận trước khi công bố
 
-- **Thông tin liên hệ:** điều 2 tham chiếu tên, địa chỉ, số điện thoại/Zalo công bố tại mục Cơ sở của app và tại quầy. Trước khi công bố cho spa thật, spa cần công bố đủ tối thiểu một cơ sở có địa chỉ và số điện thoại công khai, hoặc bổ sung đầu mối liên hệ dữ liệu cá nhân cụ thể vào mục Cơ sở.
+- **Thông tin liên hệ:** điều 2 tham chiếu tên, địa chỉ, số điện thoại/Zalo công bố tại mục Cơ sở của app và tại quầy. Điều kiện bắt buộc trước khi công bố cho spa thật: spa cần công bố đủ tối thiểu một cơ sở có địa chỉ và số điện thoại/Zalo công khai, hoặc bổ sung đầu mối liên hệ dữ liệu cá nhân cụ thể vào mục Cơ sở (các trường này trong API hiện đều có thể để trống).
 - **Thời hạn lưu trữ thực tế:** điều 12 nêu nguyên tắc lưu đến khi xóa/hết mục đích và các ngoại lệ pháp luật (chứng từ kế toán, hồ sơ dịch vụ, audit, tranh chấp, backup ngắn hạn). Cần đối chiếu quy trình lưu/xóa thực tế của spa và thời hạn pháp luật chuyên ngành (nếu có) trước khi áp dụng.
 - **Chuyển dữ liệu xuyên biên giới:** điều 11 thừa nhận một số dịch vụ hạ tầng mạng/bảo mật/lưu trữ/thông báo đẩy/Zalo có thể xử lý ngoài Việt Nam. Cần rà soát nhà cung cấp thực tế (kể cả CDN/proxy/tunnel), lập hồ sơ đánh giá tác động chuyển dữ liệu và thực hiện thủ tục trước khi áp dụng cho spa thật nếu có chuyển xuyên biên giới.
-- **Đồng ý cho dữ liệu da/sức khỏe:** điều 8, 14 nêu sự đồng ý riêng theo hai màn đồng ý hiện có (`portal_clinical_view` và đồng ý lưu dữ liệu da). Không gộp đồng ý này vào ô điều khoản đăng ký; kiểm lại câu chữ màn đồng ý và màn rút đồng ý trong Tài khoản trước khi công bố.
+- **Đồng ý cho dữ liệu da/sức khỏe:** điều 8, 14 nêu hai sự đồng ý riêng: đồng ý lưu dữ liệu da do spa ghi nhận tại cơ sở (`clinical_data`, method `staff_attested`) và đồng ý xem dữ liệu trong app (`portal_clinical_view`, method `customer_app`). Khách chỉ tự rút đồng ý xem trong mục Tài khoản (`ConsentRow`); rút đồng ý lưu dữ liệu da thì liên hệ spa. Không gộp đồng ý này vào ô điều khoản đăng ký; nếu muốn khách tự rút cả `clinical_data`, cần bổ sung luồng sản phẩm trước khi công bố.
 - **Trẻ em dưới 16 tuổi:** app hiện chưa có bước xác minh tuổi. Nếu spa khai thác khách dưới 16 tuổi, cần quy trình đồng ý của cha/mẹ/người đại diện theo điều 15 và Điều 24 Luật 91/2025/QH15 trước khi xử lý; nếu không, cần cân nhắc giới hạn độ tuổi/ từ chối đăng ký.
 - **Đồng ý lại khi đổi phiên bản:** app lưu thời điểm + phiên bản điều khoản khi đăng ký; hiện chưa có luồng buộc khách đã đăng ký đồng ý lại khi chủ spa công bố phiên bản mới. Trước khi thay đổi bản chất mục đích xử lý, cần thông báo và xin lại sự đồng ý cho khách hiện hữu (yêu cầu của Điều 9 Luật 91/2025/QH15); câu chữ điều 18 thể hiện cam kết này.
 - **Quảng cáo/tiếp thị:** điều 6 nêu chưa gửi quảng cáo/khuyến mại qua app nếu chưa có đồng ý riêng. Nếu sau này bật campaign qua app, cần tách mục đích, cơ chế đồng ý/từ chối riêng và cập nhật điều khoản/phiên bản mới.
-- **Dữ liệu thực tế:** rà lại danh mục điều 7 khớp với các trường đang thu và log thực tế (ví dụ IP/nhật ký truy cập, ghi chú đặt lịch, mã thiết bị push) trước khi công bố; điều khoản không nêu số liệu vượt quá hệ thống hiện có.
+- **Dữ liệu thực tế:** điều 7 đã nêu IP, thiết bị/trình duyệt, nhật ký đăng nhập, bảo mật, audit, ghi chú đặt lịch, mã thiết bị push; vẫn cần rà lại với log thực tế của spa trước khi công bố.
 
 ## Ghi chú triển khai
 
