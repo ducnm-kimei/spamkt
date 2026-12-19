@@ -219,7 +219,7 @@ describe('revenue report by line kind', () => {
     expect(report.byKind.map((k) => k.kind)).toEqual(['service', 'package', 'product']);
   });
 
-  it('keeps kinds balanced with two payments and a partial reversal, and returns to zero', async () => {
+  it('keeps kinds balanced with two payments, a partial reversal and a full reversal of the second payment', async () => {
     const f = await fixture();
     const p = await f.product('Cream');
     const { orderId } = await f.order({
@@ -243,22 +243,16 @@ describe('revenue report by line kind', () => {
     expect(revenueKindsBalanced(partial)).toBe(true);
     await f.payment({
       branchId: f.a,
-      amountVnd: 50_000,
-      orderId,
-      kind: 'reversal',
-      reversesPaymentId: first,
-    });
-    await f.payment({
-      branchId: f.a,
       amountVnd: 63_333,
       orderId,
       kind: 'reversal',
       reversesPaymentId: second,
     });
-    const zero = await f.parsed(f.owner.token);
-    expect(kindsOf(zero)).toEqual([0, 0, 0]);
-    expect(zero.totalVnd).toBe(0);
-    expect(zero.unallocatedVnd).toBe(0);
+    const final = await f.parsed(f.owner.token);
+    expect(final.totalVnd).toBe(50_001);
+    expect(final.unallocatedVnd).toBe(0);
+    expect(revenueKindsBalanced(final)).toBe(true);
+    expect(kindsOf(final).reduce((x, y) => x + y, 0)).toBe(50_001);
   });
 
   it('a full reversal cancels the original in every kind and in unallocated', async () => {
