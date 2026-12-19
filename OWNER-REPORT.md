@@ -302,3 +302,14 @@
 - **PR chính:** S22-01a #2202 (170 thêm / 59 xóa, 9 file, R3 `needs-owner`, `owner-spot-check`); S22-01b #2211 (1/1, R1); docs #2217. Tổng 2 PR code.
 - **Số đo:** token/chi phí của task không có báo cáo riêng (n/a); lượt chạy wfcoc-jev thử nghiệm trên S22-01.
 - **Còn lại:** không có follow-up mới; docs/plan/tasks/S22.md đã `done`; S23 được mở ở chế độ chuẩn bị (PREP) trong lúc S22 chạy cổng.
+
+## S25 (đóng sprint, 20/12/2026) — báo cáo cuối
+
+- **Kết quả:** 12/12 task `done` (8 task chính S25-01…S25-08 + 4 task sửa cổng S25-09…S25-12); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** 4 lần chạy, 3 lần đỏ rồi **xanh** ở lần 4 trên `dev` `c6f8869f` (20/12/2026 01:35 +07): `gen-check`, `lint`, `migrate`, `make test` (Vitest shard 1–3 + tail: 383 file / 28.177 ca xanh / 1 skipped; `test-sql`; `test-migrate-gate`), `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo`, `e2e-khach`; tự dọn stack lane S25. Log `.cook/local-ci/c6f8869fbc2634f1402e7b0ccef570763eb75c58-S25.log`; `.cook2/S25/sprint-gate.json` `ok:true`.
+- **Sửa cổng đỏ:** lần 1 sau S25-02 (`portal-billing`, `ui-shots-customers-fixtures`) → S25-10 (#2517); lần 2 ở shard-2 (RBAC route coverage, `lot_code` L2#2, `segment-preview` 503) → S25-11 (#2521); lần 3 ở shard-3 (openapi path, EXPLAIN seq scan, `cancelOrder` fields, receipt 201 dòng) → S25-12 (#2524).
+- **Sửa cổng task đỏ:** S25-01 vướng test `customer-web-routing` của task khác → S25-09 (#2482).
+- **PR chính:** S25-01 #2473/#2477/#2479 (+ #2480 sửa fixture); S25-02 #2485 (+ #2487); S25-03 #2490; S25-04 #2493/#2495; S25-05 #2498 (+ #2502/#2503/#2504); S25-06 #2497; S25-07 #2507 (+ #2510); S25-08 #2506/#2511/#2514; sửa cổng S25-09 #2482, S25-10 #2517, S25-11 #2521, S25-12 #2524; kèm 17 PR docs bảng task/plan (tổng 40 PR S25).
+- **Viết code (wfcoc + Jev):** brainstorm/plan bằng `claude/sonnet` (Haiku/Sonnet theo policy), code UI/low/medium bằng `opencode-go/deepseek-v4.1-flash`, code high bằng `claude/sonnet`, fallback `claude/sonnet` khi OpenCode Go chặn quota/leader reserve; review tenant/zalo/security Opus, generic Sonnet. Chi phí Claude đo được trong metrics: S25-02 ≈ 11,1 USD, các task còn lại có `cost_usd` ≈ 25,5 USD (S25-01 code chủ yếu OpenCode Go theo token; S25-08 không có `metrics.md` riêng).
+- **Review/fix:** mọi PR R3 có `tenant-reviewer` + `security-reviewer` (Opus) sạch trên SHA cuối; vòng sửa tự sửa verify/review 0–3 mỗi phase; không còn phát hiện nghiêm trọng; follow-up nhỏ ghi ở issue riêng.
+- **Còn lại:** S26 (avatar Zalo) đã có bảng task (#2525), chưa mở PREP vì đang có sprint khác chuẩn bị; worktree lane S25-08 đã dọn bởi `sprint-clean.sh`; baseline `/cook` cùng cỡ n/a.
