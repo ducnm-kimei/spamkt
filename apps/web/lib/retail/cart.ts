@@ -1,0 +1,253 @@
+// S25-05: pure model of the retail sale cart (lines, price text, totals, order body, fingerprint).
+import {
+  MAX_UNIT_PRICE_VND,
+  ORDER_ITEMS_MAX,
+  ORDER_ITEM_QUANTITY_MAX,
+  type OrderItemInput,
+} from '@spamkt/shared';
+import { parseVnd } from '@/lib/billing/mutations';
+
+export type ProductLine = {
+  kind: 'product';
+  key: string;
+  productId: string;
+  code: string;
+  name: string;
+  unit: string;
+  quantity: number;
+  priceText: string;
+  priceDirty: boolean;
+  suggestedVnd: number | null;
+};
+
+export type ServiceLine = {
+  kind: 'service';
+  key: string;
+  serviceId: string;
+  name: string;
+  priceText: string;
+  priceDirty: boolean;
+  suggestedVnd: number | null;
+};
+
+// S25-07 hook: never created by this phase's functions.
+export type PackageLine = {
+  kind: 'package';
+  key: string;
+  customerPackageId: string;
+  name: string;
+  priceText: string;
+  priceDirty: boolean;
+  suggestedVnd: null;
+};
+
+export type CartLine = ProductLine | ServiceLine | PackageLine;
+export type Cart = readonly CartLine[];
+export const EMPTY_CART: Cart = [];
+
+export type LineIssue = 'priceInvalid' | 'lineTotalTooHigh';
+export type CartIssue = 'empty' | 'tooManyLines' | 'lineInvalid';
+
+export function lineKey(kind: CartLine['kind'], refId: string): string {
+  return `${kind}:${refId.toLowerCase()}`;
+}
+
+function textOfSuggested(suggestedVnd: number | null): string {
+  return suggestedVnd === null ? '' : String(suggestedVnd);
+}
+
+function suggestedOf(value: number | null | undefined): number | null {
+  return value ?? null;
+}
+
+export function addProduct(
+  cart: Cart,
+  p: { id: string; code: string; name: string; baseUnit: string; salePriceVnd?: number | null },
+): Cart {
+  const key = lineKey('product', p.id);
+  const existing = cart.find((line) => line.key === key);
+  if (existing) {
+    if (existing.kind !== 'product') return cart;
+    const quantity = Math.min(ORDER_ITEM_QUANTITY_MAX, existing.quantity + 1);
+    if (quantity === existing.quantity) return cart;
+    return cart.map((line) => (line.key === key ? { ...existing, quantity } : line));
+  }
+  if (cart.length >= ORDER_ITEMS_MAX) return cart;
+  const suggestedVnd = suggestedOf(p.salePriceVnd);
+  return [
+    ...cart,
+    {
+      kind: 'product',
+      key,
+      productId: p.id,
+      code: p.code,
+      name: p.name,
+      unit: p.baseUnit,
+      quantity: 1,
+      priceText: textOfSuggested(suggestedVnd),
+      priceDirty: false,
+      suggestedVnd,
+    },
+  ];
+}
+
+export function addService(
+  cart: Cart,
+  s: { id: string; name: string; priceVnd?: number | null },
+): { cart: Cart; key: string; added: boolean } {
+  const key = lineKey('service', s.id);
+  if (cart.some((line) => line.key === key) || cart.length >= ORDER_ITEMS_MAX) {
+    return { cart, key, added: false };
+  }
+  const suggestedVnd = suggestedOf(s.priceVnd);
+  const line: ServiceLine = {
+    kind: 'service',
+    key,
+    serviceId: s.id,
+    name: s.name,
+    priceText: textOfSuggested(suggestedVnd),
+    priceDirty: false,
+    suggestedVnd,
+  };
+  return { cart: [...cart, line], key, added: true };
+}
+
+export function setQuantity(cart: Cart, key: string, n: number): Cart {
+  if (!Number.isFinite(n)) return cart;
+  const line = cart.find((item) => item.key === key);
+  if (!line || line.kind !== 'product') return cart;
+  const quantity = Math.min(ORDER_ITEM_QUANTITY_MAX, Math.max(1, Math.trunc(n)));
+  if (quantity === line.quantity) return cart;
+  return cart.map((item) => (item.key === key ? { ...line, quantity } : item));
+}
+
+export function setPriceText(cart: Cart, key: string, text: string): Cart {
+  if (!cart.some((line) => line.key === key)) return cart;
+  return cart.map((line) =>
+    line.key === key ? { ...line, priceText: text, priceDirty: true } : line,
+  );
+}
+
+export function applySuggested(cart: Cart, key: string, vnd: number | null): Cart {
+  if (!cart.some((line) => line.key === key)) return cart;
+  return cart.map((line) => {
+    if (line.key !== key || line.kind === 'package') return line;
+    const priceText = line.priceDirty ? line.priceText : textOfSuggested(vnd);
+    return { ...line, suggestedVnd: vnd, priceText };
+  });
+}
+
+export function removeLine(cart: Cart, key: string): Cart {
+  if (!cart.some((line) => line.key === key)) return cart;
+  return cart.filter((line) => line.key !== key);
+}
+
+export function linePrice(line: CartLine): number | null {
+  const price = parseVnd(line.priceText);
+  if (price === null || price > MAX_UNIT_PRICE_VND) return null;
+  return price;
+}
+
+export function lineIssue(line: CartLine): LineIssue | null {
+  const price = linePrice(line);
+  if (price === null) return 'priceInvalid';
+  const quantity = line.kind === 'product' ? line.quantity : 1;
+  if (price * quantity > MAX_UNIT_PRICE_VND) return 'lineTotalTooHigh';
+  return null;
+}
+
+export function lineTotal(line: CartLine): number | null {
+  if (lineIssue(line) !== null) return null;
+  const price = linePrice(line);
+  if (price === null) return null;
+  const quantity = line.kind === 'product' ? line.quantity : 1;
+  return price * quantity;
+}
+
+export function cartTotal(cart: Cart): number | null {
+  let total = 0;
+  for (const line of cart) {
+    const totalOfLine = lineTotal(line);
+    if (totalOfLine === null) return null;
+    total += totalOfLine;
+  }
+  return total;
+}
+
+export function cartIssue(cart: Cart): CartIssue | null {
+  if (cart.length === 0) return 'empty';
+  if (cart.length > ORDER_ITEMS_MAX) return 'tooManyLines';
+  if (cart.some((line) => lineIssue(line) !== null)) return 'lineInvalid';
+  return null;
+}
+
+export function toOrderItems(cart: Cart): OrderItemInput[] | null {
+  if (cartIssue(cart) !== null) return null;
+  const items: OrderItemInput[] = [];
+  for (const line of cart) {
+    const unitPriceVnd = linePrice(line);
+    if (unitPriceVnd === null) return null;
+    switch (line.kind) {
+      case 'product':
+        items.push({
+          kind: 'product',
+          productId: line.productId,
+          quantity: line.quantity,
+          unitPriceVnd,
+        });
+        break;
+      case 'service':
+        items.push({ kind: 'service', serviceId: line.serviceId, unitPriceVnd });
+        break;
+      case 'package':
+        items.push({
+          kind: 'package',
+          customerPackageId: line.customerPackageId,
+          unitPriceVnd,
+        });
+        break;
+      default:
+        throw new Error(`unreachable order line kind: ${String(line satisfies never)}`);
+    }
+  }
+  return items;
+}
+
+export function intentFingerprint(input: {
+  customerId: string;
+  branchId: string;
+  warehouseId?: string | null;
+  items: readonly OrderItemInput[];
+}): string {
+  const items = input.items.map((item) => {
+    switch (item.kind) {
+      case 'product':
+        return {
+          kind: 'product',
+          productId: item.productId.toLowerCase(),
+          quantity: item.quantity,
+          unitPriceVnd: item.unitPriceVnd,
+        };
+      case 'service':
+        return {
+          kind: 'service',
+          serviceId: item.serviceId.toLowerCase(),
+          unitPriceVnd: item.unitPriceVnd,
+        };
+      case 'package':
+        return {
+          kind: 'package',
+          customerPackageId: item.customerPackageId.toLowerCase(),
+          unitPriceVnd: item.unitPriceVnd,
+        };
+      default:
+        throw new Error(`unreachable order item kind: ${String(item satisfies never)}`);
+    }
+  });
+  return JSON.stringify({
+    customerId: input.customerId.toLowerCase(),
+    branchId: input.branchId.toLowerCase(),
+    warehouseId: input.warehouseId?.toLowerCase() ?? null,
+    items,
+  });
+}
