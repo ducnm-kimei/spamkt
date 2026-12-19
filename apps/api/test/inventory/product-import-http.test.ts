@@ -721,8 +721,8 @@ describe('10: lot rules', () => {
         fresh(merged, { wh: wh.name, qty: '2', cost: '1000', lot: 'SUP-2', expiry: '31/12/2028' }),
       ]),
     );
-    expect(body.summary).toMatchObject({ valid: 6, newProducts: 3, stockLines: 6, documents: 1 });
-    expect(statusOf(await confirm('owner', body.id))).toMatchObject({ created: 3, stockLines: 6 });
+    expect(body.summary).toMatchObject({ valid: 6, newProducts: 3, stockLines: 5, documents: 1 });
+    expect(statusOf(await confirm('owner', body.id))).toMatchObject({ created: 3, stockLines: 5 });
     const day = lotDatePart(new Date());
     expect((await lotsOf(blank)).map((l) => l.lot)).toEqual([`NB-${day}-001`, `NB-${day}-002`]);
     expect(await balancesOf(blank)).toEqual([
@@ -741,7 +741,7 @@ describe('10: lot rules', () => {
       { lot: 'SUP-2', sup: 'SUP-2', cost: 1000, expiry: '2028-12-31' },
     ]);
     expect(await balancesOf(merged)).toEqual([{ wh: wh.id, lot: 'SUP-2', qty: 3 }]);
-    expect((await movementsOf(merged)).map((m) => m.qty)).toEqual([1, 2]);
+    expect((await movementsOf(merged)).map((m) => m.qty)).toEqual([3]);
     expect(await ledgerMismatches([blank, split, merged])).toBe(0);
   });
 });
