@@ -23915,6 +23915,17 @@
             }
           },
           {
+            "description": "Case-insensitive text in the conversation name or the last message preview.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
             "in": "query",
             "name": "unread",
             "required": false,

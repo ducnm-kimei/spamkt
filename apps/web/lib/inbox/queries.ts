@@ -67,6 +67,7 @@ const readConversations = (
           ...(filters.overdue ? { sla: 'overdue' as const } : {}),
           ...(filters.assignee ? { assigneeUserId: filters.assignee } : {}),
           ...(filters.tag ? { tagId: filters.tag } : {}),
+          ...(filters.q ? { q: filters.q } : {}),
           ...(cursor ? { cursor } : {}),
         },
       },
@@ -256,9 +257,14 @@ export async function refreshListHead(client: QueryClient, api: ApiClient, key: 
   const filters = key[2] as InboxFilters | undefined;
   if (key[0] !== 'inbox' || key[1] !== 'list' || !filters) return;
   const head = await readConversations(api, filters, QUEUE_OF[filters.tab]);
+  // A search list drops rows that no longer match: its first page replaces the cache.
   client.setQueryData<ListData>(
     key,
-    (old) => old && { ...old, pages: mergeConversationPages(old.pages, head) },
+    (old) =>
+      old &&
+      (filters.q
+        ? { pages: [head], pageParams: old.pageParams.slice(0, 1) }
+        : { ...old, pages: mergeConversationPages(old.pages, head) }),
   );
 }
 

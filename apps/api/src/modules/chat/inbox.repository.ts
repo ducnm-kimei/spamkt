@@ -50,6 +50,8 @@ export interface InboxListOptions {
     // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: same scoped WHERE, before the cursor.
     unread?: true;
     assigneeUserId?: string;
+    /** Text in the shown name or the last message preview; a query with a digit needs the full-phone view. */
+    q?: string;
     /** customerScope: the caller's verified customer.view (the service refuses without it). */
     tag?: { id: string; customerScope: ScopeAccess };
   };
@@ -120,6 +122,16 @@ const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) =>
 // and its recent index. Tenant predicate repeated (RLS still applies underneath).
 const branchNameSql = sql<string>`(SELECT b.name FROM branches b
   WHERE b.tenant_id = ${conversations.tenantId} AND b.id = ${conversations.branchId})`;
+// The name shown in the list (group title or customer display name) or the preview. Both are masked
+// for phones only when returned, so a query with a digit matches only rows whose phone the caller may
+// see in full (invariant 7): otherwise `0912`, `09123`, ... would reveal a masked number by guessing.
+const searchWhere = (q: string, access: ConversationAccess, phone: Scope | undefined) => {
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const text = sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${conversations.title}
+    ELSE ${customers.displayName} END) ILIKE ${like}
+    OR ${conversations.lastMessagePreview} ILIKE ${like})`;
+  return /\d/.test(q) ? sql`(${phoneFullSql(access, phone)} AND ${text})` : text;
+};
 const rowFields = (
   access: ConversationAccess,
   phone: Scope | undefined,
@@ -210,6 +222,7 @@ export function buildConversationListQuery(
           ? sql`(EXISTS (SELECT 1 FROM messages m WHERE ${unreadMessageWhere})) IS TRUE`
           : undefined,
         assigneeUserId === undefined ? undefined : assigneeWhere(assigneeUserId),
+        filters.q === undefined ? undefined : searchWhere(filters.q, access, phone),
         tag === undefined ? undefined : tagWhere(tag),
         after === undefined
           ? undefined

@@ -142,7 +142,7 @@ export class InboxService {
     const parsed = conversationListQuerySchema.safeParse(rawQuery);
     if (!parsed.success) throw badRequest();
     const { cursor, limit, channelAccountId, status, queue, sla } = parsed.data;
-    const { unread, assigneeUserId, tagId } = parsed.data;
+    const { unread, assigneeUserId, tagId, q } = parsed.data;
     const after = cursorOf(cursor);
     const filters = {
       ...(channelAccountId === undefined ? {} : { channelAccountId }),
@@ -152,6 +152,7 @@ export class InboxService {
       // S3-17a; US-INB-17; brainstorm §3.1; invariants 1, 2: inside the same scoped WHERE.
       ...(unread === undefined ? {} : { unread: true as const }),
       ...(assigneeUserId === undefined ? {} : { assigneeUserId }),
+      ...(q === undefined ? {} : { q }),
     };
     const page = await this.inTenant(
       actor,

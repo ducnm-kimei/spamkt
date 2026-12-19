@@ -318,6 +318,34 @@ describe('inbox list filters', () => {
   });
 });
 
+describe('inbox text search (q)', () => {
+  it('matches the shown name, case-insensitively and literally, inside the scope', async () => {
+    const S = await seedWorld('Inbox search S');
+    const rows = await addConversations(S, [
+      { branch: 'q1', at: iso(10_000), name: 'Nguyễn Lan' },
+      { branch: 'q1', at: iso(20_000), name: '100% Lan_Anh' },
+      { branch: 'q1', at: iso(30_000), name: 'Nhóm Lan', group: true },
+      { branch: 'q2', at: iso(40_000), name: 'Trần Lan' },
+      { branch: 'q1', at: iso(50_000), name: 'Hoa 0912345678' },
+    ]);
+    const [a, b, g, other, withPhone] = rows.map((r) => r.id);
+    const owner = access(S.user.owner, scope({ all: true }), scope({ all: true }));
+    const ids = (q: string, a2 = owner) => idsOf(S, a2, { filters: { q } });
+    expect(await ids('lan')).toEqual([a, b, g, other].sort());
+    expect(await ids('nguyễn')).toEqual([a]);
+    expect(await ids('%')).toEqual([b]); // a literal percent, not a wildcard
+    expect(await ids('_a')).toEqual([b]); // a literal underscore
+    expect(await ids('zzz')).toEqual([]);
+    // Invariant 7: a query with a digit never matches on text whose phone the caller cannot see in full.
+    expect(await ids('09123')).toEqual([]);
+    expect(await ids('Hoa')).toEqual([withPhone]);
+    const withFull = await list(S, owner, { filters: { q: '09123' } }, scope({ all: true }));
+    expect(withFull.rows.map((r) => r.id)).toEqual([withPhone]);
+    const q1 = scope({ branches: [S.q1] });
+    expect(await ids('lan', access(S.user.manager, q1, q1))).toEqual([a, b, g].sort());
+  });
+});
+
 describe('inbox cursor pagination', () => {
   it('pages of 2 return the full ordered list, ties and 1 µs differences included', async () => {
     const C = await seedWorld('Inbox cursor C');

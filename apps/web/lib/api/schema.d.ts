@@ -16962,6 +16962,8 @@ export interface operations {
         /** @description Needs customer.view; narrowed to the caller's customer.view scope. */
         tagId?: string;
         assigneeUserId?: string;
+        /** @description Case-insensitive text in the conversation name or the last message preview. */
+        q?: string;
         unread?: 'true';
         queue?: 'unassigned' | 'exclude';
         sla?: 'overdue';
