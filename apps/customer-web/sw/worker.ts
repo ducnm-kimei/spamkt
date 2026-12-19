@@ -131,11 +131,11 @@ export function notificationFor(payload: unknown): {
   };
 }
 
-/** Absolute same-origin URL a click opens: the appointment when `data` is valid, else the list. */
-export function clickTarget(data: unknown, origin: string): string {
-  const d = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
-  if (isKind(d.kind) && isUuid(d.id))
-    return new URL(`${APPOINTMENTS_PATH}/${d.id.toLowerCase()}`, origin).href;
+/**
+ * Absolute same-origin URL a click opens: the appointments tab. The customer app has no
+ * per-appointment page, so the notification id is only used for grouping, never as a path.
+ */
+export function clickTarget(_data: unknown, origin: string): string {
   return new URL(APPOINTMENTS_PATH, origin).href;
 }
 

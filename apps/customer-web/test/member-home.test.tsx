@@ -178,6 +178,16 @@ it('flag on: orders shortcut replaces appointments, member rows and offers show'
   await waitFor(() => expect(hrefs().filter((h) => h === '/lich-hen').length).toBeGreaterThan(0));
 });
 
+it('groups the hero, phase rows and shortcuts in one spaced home section', async () => {
+  stub({ phase2: true });
+  renderGate();
+  const nav = await screen.findByRole('navigation', { name: 'Lối tắt' });
+  const top = nav.parentElement;
+  expect(top?.className).toBe('khach-home-top');
+  expect(top?.querySelector('.khach-member-hero')).toBeTruthy();
+  expect(top?.querySelector('.khach-summary')).toBeTruthy();
+});
+
 it('upcoming card is the first pending/proposed/confirmed appointment', async () => {
   stub({
     upcoming: () =>

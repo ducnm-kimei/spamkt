@@ -75,3 +75,18 @@ describe('customer color tokens', () => {
     expect(nonTokenLines.join('\n')).not.toMatch(/#[\da-f]{3,8}\b|rgba?\s*\(|hsla?\s*\(/i);
   });
 });
+
+describe('customer app mobile layout', () => {
+  it('keeps form controls at 16px on touch devices so iOS does not zoom on focus', () => {
+    expect(stylesheet()).toMatch(
+      /@media \(pointer: coarse\) \{\s*#noi-dung input:not\(\[type='checkbox'\]\):not\(\[type='radio'\]\),\s*#noi-dung textarea,\s*#noi-dung select \{\s*font-size: 16px;\s*\}\s*\}/,
+    );
+  });
+
+  it('spaces the home shortcuts and stretches them across the row', () => {
+    const css = stylesheet();
+    expect(css).toMatch(/\.khach-home-top \{[^}]*gap: 12px;/);
+    expect(css).toMatch(/\.khach-shortcuts \{[^}]*display: flex;[^}]*gap: 8px;/);
+    expect(css).toMatch(/\.khach-shortcuts a,\s*\.khach-shortcuts button \{[^}]*flex: 1 1 0;/);
+  });
+});

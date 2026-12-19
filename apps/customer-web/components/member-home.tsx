@@ -190,44 +190,46 @@ function MemberHome({ name }: Readonly<{ name: string | null }>) {
 
   return (
     <CustomerShell logoUrl={spa?.logoUrl} title={spa?.displayName ?? t('tabs.home')}>
-      <section className="khach-member-hero">
-        <span aria-hidden="true" className="khach-avatar">
-          {initialsOf(display)}
-        </span>
-        <h2>
-          {display === null
-            ? t('homeMember.greetingAnon')
-            : t('homeMember.greeting', { name: display })}
-        </h2>
-      </section>
-      {features.phase2 && <Phase2HomeRows />}
-      <nav aria-label={t('homeMember.shortcuts')} className="khach-shortcuts">
-        <Link href="/lieu-trinh">
-          <Sparkles aria-hidden="true" size={22} />
-          {t('tabs.treatments')}
-        </Link>
-        {features.phase2 ? (
-          <Link href="/don-hang">
-            <ShoppingBag aria-hidden="true" size={22} />
-            {t('tabs.orders')}
+      <div className="khach-home-top">
+        <section className="khach-member-hero">
+          <span aria-hidden="true" className="khach-avatar">
+            {initialsOf(display)}
+          </span>
+          <h2>
+            {display === null
+              ? t('homeMember.greetingAnon')
+              : t('homeMember.greeting', { name: display })}
+          </h2>
+        </section>
+        {features.phase2 && <Phase2HomeRows />}
+        <nav aria-label={t('homeMember.shortcuts')} className="khach-shortcuts">
+          <Link href="/lieu-trinh">
+            <Sparkles aria-hidden="true" size={22} />
+            {t('tabs.treatments')}
           </Link>
-        ) : (
-          <Link href="/lich-hen">
-            <CalendarDays aria-hidden="true" size={22} />
-            {t('tabs.appointments')}
+          {features.phase2 ? (
+            <Link href="/don-hang">
+              <ShoppingBag aria-hidden="true" size={22} />
+              {t('tabs.orders')}
+            </Link>
+          ) : (
+            <Link href="/lich-hen">
+              <CalendarDays aria-hidden="true" size={22} />
+              {t('tabs.appointments')}
+            </Link>
+          )}
+          {contactable && (
+            <button onClick={() => setSheetOpen(true)} type="button">
+              <Phone aria-hidden="true" size={22} />
+              {t('contact.title')}
+            </button>
+          )}
+          <Link href="/dat-lich">
+            <CalendarPlus aria-hidden="true" size={22} />
+            {t('homeMember.book')}
           </Link>
-        )}
-        {contactable && (
-          <button onClick={() => setSheetOpen(true)} type="button">
-            <Phone aria-hidden="true" size={22} />
-            {t('contact.title')}
-          </button>
-        )}
-        <Link href="/dat-lich">
-          <CalendarPlus aria-hidden="true" size={22} />
-          {t('homeMember.book')}
-        </Link>
-      </nav>
+        </nav>
+      </div>
       {contactable && (
         <ContactSheet branches={branches} onClose={() => setSheetOpen(false)} open={sheetOpen} />
       )}
