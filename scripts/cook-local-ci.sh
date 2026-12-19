@@ -244,7 +244,16 @@ case "$MODE" in
     # Sprint tier only (owner decision 10/12/2026: images and E2E run at the sprint gate and nowhere else): the production
     # images, the HTTP smoke on them, then the two browser E2E suites on the dev stack (on runtime images PR #1580 saw
     # the Playwright run flaky).
-    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo e2e-zalo e2e-khach" ;;
+    [ "${COOK_CI_TIER:-}" = sprint ] && STEPS="$STEPS build-images smoke-zalo e2e-zalo e2e-khach"
+    # Sprint tier, one test lane (the default since 09/12/2026): `test` becomes COOK_CI_SHARDS (default 3) Vitest shards plus the
+    # tail (test-sql, test-migrate-gate), run in order and stop at the first red, so a re-run resumes at the red shard (UNITS below).
+    # COOK_CI_SHARDS=0|1 or the two-lane mode (COOK_CI_PARALLEL) keeps the single `test` step. Shards share ONE database and run one
+    # after the other: the serial projects need the database to themselves.
+    SHARDS=${COOK_CI_SHARDS:-3}
+    if [ "${COOK_CI_TIER:-}" = sprint ] && [ -z "${COOK_CI_PARALLEL:-}" ] && [[ "$SHARDS" =~ ^[0-9]+$ ]] && [ "$SHARDS" -ge 2 ]; then
+      SHARD_STEPS=""; for ((i = 1; i <= SHARDS; i++)); do SHARD_STEPS="$SHARD_STEPS test-shard-$i"; done
+      STEPS=${STEPS/ test / $SHARD_STEPS test-tail }
+    fi ;;
 esac
 if [ -n "${COOK_CI_PLAN:-}" ]; then
   echo "mode=$MODE sha=$SHORT steps=${STEPS:-none}${FAST_TESTS:+ tests=$FAST_TESTS}"; exit 0
@@ -439,6 +448,15 @@ test_fast() {
   # shellcheck disable=SC2086  # one path filter per word on purpose
   docker compose run --rm --build tools npx vitest run --passWithNoTests $FAST_TESTS
 }
+# One Vitest shard n/SHARDS of every project on the migrated test database, then the log scan of the lines its tests teed
+# (skipped when this shard teed nothing: a shard may hold no API test; make test's own scan still guards the whole suite
+# through the shards that did tee).
+test_shard() {
+  local n=$1
+  make test-db || return 1
+  docker compose run --rm --build tools sh -c "rm -rf .test-tmp/test-logs-$n && TEST_LOG_DIR=/repo/.test-tmp/test-logs-$n npx vitest run --shard=$n/$SHARDS && { [ -z \"\$(ls -A .test-tmp/test-logs-$n 2>/dev/null)\" ] || node apps/api/test/support/log-scan.mjs .test-tmp/test-logs-$n; }"
+}
+test_tail() { make test-sql && make test-migrate-gate; }
 # make -f Makefile -f <extra>: the web-test rule is supplied from outside the clone, so a PR branch
 # that predates the Makefile target still runs it (the later rule wins; same recipe once merged).
 WEBTEST_MK="$OUT/web-test.mk"
@@ -500,6 +518,8 @@ step_once() {
   case "$1" in
     test) heavy make -f Makefile -f "$WEBTEST_MK" test ;;
     test-fast|test-task) heavy test_fast ;;
+    test-shard-*) heavy test_shard "${1#test-shard-}" ;;
+    test-tail) heavy test_tail ;;
     test-sql|build-images) heavy make "$1" ;;
     # The sprint smoke runs on the runtime images build-images just tagged (no `next dev`, owner decision 09/12/2026).
     smoke-zalo) SMOKE_STACK=runtime heavy make smoke-zalo ;;
@@ -511,6 +531,21 @@ step_once() {
   esac
 }
 NET_ERR='ECONNRESET|ETIMEDOUT|EIDLETIMEOUT|EAI_AGAIN|network aborted|TLS handshake timeout|i/o timeout|failed to do request|dependency install failed'
+# Resume ledger (sprint tier; written/read by sprint-gate.sh): COOK_CI_UNITS_FILE holds "<step> <sha>" lines of heavy steps that were
+# green on an earlier head and stay valid (sprint-gate.sh decides); they are not run again and keep their original sha.
+# COOK_CI_UNITS_OUT receives the steps that are green after this run. gen-check, lint, migrate and web-check always run on this head.
+CARRYABLE=' test-shard-1 test-shard-2 test-shard-3 test-shard-4 test-shard-5 test-shard-6 test-tail build-images smoke-zalo e2e-zalo e2e-khach '
+CARRY=""   # "<step>=<sha>" words (no associative array: macOS ships bash 3.2)
+if [ -n "${COOK_CI_UNITS_FILE:-}" ] && [ -r "$COOK_CI_UNITS_FILE" ]; then
+  while read -r u usha; do [[ "$CARRYABLE" == *" $u "* && "$usha" =~ ^[0-9a-f]{40}$ ]] && CARRY="$CARRY $u=$usha"; done < "$COOK_CI_UNITS_FILE"
+fi
+carried_sha() { local w; for w in $CARRY; do [ "${w%%=*}" = "$1" ] && { echo "${w#*=}"; return 0; }; done; return 1; }
+units_record() { # $1 step, $2 sha it is green on
+  [ -n "${COOK_CI_UNITS_OUT:-}" ] || return 0
+  [[ "$CARRYABLE" == *" $1 "* ]] || return 0
+  { grep -v "^$1 " "$COOK_CI_UNITS_OUT" 2>/dev/null; echo "$1 $2"; } > "$COOK_CI_UNITS_OUT.tmp" && mv "$COOK_CI_UNITS_OUT.tmp" "$COOK_CI_UNITS_OUT"
+}
+[ -z "${COOK_CI_UNITS_OUT:-}" ] || : > "$COOK_CI_UNITS_OUT"
 steps_json=""
 ok=true
 : > "$LOG"
@@ -519,7 +554,11 @@ for s in $STEPS; do
   echo "== make $s ($SHORT, $MODE) $(date -u +%T)" >> "$LOG"
   # Already run in lane 2 of the parallel test step: its result stands, like a run here (the network retry below
   # still applies to it).
-  if [ -f "$PRE/rc.$s" ]; then
+  if csha=$(carried_sha "$s"); then
+    echo "== carried green from ${csha:0:7} (not run again)" >> "$LOG"; rc=0
+    units_record "$s" "$csha"; echo "carried $s from ${csha:0:7}"
+    steps_json+="\"$s\":0,"; echo "make $s: 0"; continue
+  elif [ -f "$PRE/rc.$s" ]; then
     echo "== (ran in test lane 2, beside lane 1)" >> "$LOG"; cat "$PRE/$s.log" >> "$LOG"; rc=$(cat "$PRE/rc.$s")
   else
     step "$s" >> "$LOG" 2>&1; rc=$?
@@ -527,13 +566,14 @@ for s in $STEPS; do
   # A network blip while npm/docker downloads is not a code failure: retry that step (twice, after a pause).
   # Test steps are never retried: a red test is a result, not a blip.
   for wait in 30 120; do
-    case "$s" in test|test-fast|test-task|test-sql|smoke-zalo|e2e-zalo|e2e-khach|web-test) break ;; esac
+    case "$s" in test|test-fast|test-task|test-sql|test-shard-*|test-tail|smoke-zalo|e2e-zalo|e2e-khach|web-test) break ;; esac
     [ $rc -ne 0 ] && tail -60 "$LOG" | grep -qE "$NET_ERR" || break
     echo "== retry make $s in ${wait}s after network error" >> "$LOG"; sleep "$wait"
     step "$s" >> "$LOG" 2>&1; rc=$?
   done
   steps_json+="\"$s\":$rc,"
   echo "make $s: $rc"
+  [ $rc -ne 0 ] || units_record "$s" "$SHA"
   [ $rc -eq 0 ] || { ok=false; break; }
 done
 echo "== end $(date -u +%T)" >> "$LOG"
