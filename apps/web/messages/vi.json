@@ -5426,6 +5426,39 @@
       "rejected": "Bị từ chối"
     }
   },
+  "retail": {
+    "customer": {
+      "label": "Tìm khách",
+      "hint": "Nhập ít nhất 2 ký tự tên hoặc SĐT.",
+      "results": "{count} khách phù hợp",
+      "noResults": "Không tìm thấy khách.",
+      "loading": "Đang tìm khách…",
+      "error": "Chưa tải được danh sách khách.",
+      "retry": "Thử lại",
+      "unnamed": "Khách chưa có tên",
+      "selected": "Khách đang chọn",
+      "change": "Đổi khách",
+      "addQuick": "Thêm khách nhanh",
+      "phoneExists": "SĐT này đã có trong hệ thống. Hãy chọn khách trong danh sách.",
+      "phoneExistsNone": "SĐT này đã có nhưng bạn không xem được hồ sơ đó.",
+      "created": "Đã thêm và chọn {name}"
+    },
+    "quickAdd": {
+      "title": "Thêm khách nhanh",
+      "name": "Họ tên",
+      "phone": "Số điện thoại",
+      "nameRequired": "Hãy nhập họ tên khách hàng.",
+      "phoneRequired": "Hãy nhập số điện thoại.",
+      "save": "Tạo khách và chọn",
+      "cancel": "Hủy",
+      "error": {
+        "phoneInvalid": "Số điện thoại không hợp lệ.",
+        "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
+        "forbidden": "Bạn không có quyền thêm khách.",
+        "generic": "Chưa lưu được. Hãy thử lại."
+      }
+    }
+  },
   "customerPortalStaff": {
     "title": "App khách hàng",
     "status": {
