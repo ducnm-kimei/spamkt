@@ -50,8 +50,13 @@ describe('renderIconSet', () => {
     expect(set).not.toBeNull();
     for (const name of ['favicon-32', 'icon-192', 'icon-512'] as const)
       expect((await sharp(set!.files[name]).metadata()).hasAlpha).toBe(true);
-    for (const name of ['icon-512-maskable', 'apple-touch-icon-180'] as const)
+    for (const name of ['icon-512-maskable', 'apple-touch-icon-180'] as const) {
       expect((await sharp(set!.files[name]).metadata()).hasAlpha).toBe(false);
+      const { data } = await rawOf(set!.files[name]);
+      expect([data[0], data[1], data[2]]).toEqual([255, 255, 255]);
+      const center = (name === 'apple-touch-icon-180' ? 90 * 180 + 90 : 256 * 512 + 256) * 4;
+      expect([data[center], data[center + 1], data[center + 2]]).toEqual([255, 0, 0]);
+    }
   });
 
   it('scales the logo to fill the maskable and Apple icon frames', async () => {

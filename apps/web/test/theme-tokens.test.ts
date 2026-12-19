@@ -98,7 +98,7 @@ describe('semantic theme tokens', () => {
 
   it('keeps form controls at 16px on touch devices so iOS does not zoom on focus', () => {
     expect(css).toMatch(
-      /@media \(pointer: coarse\) \{[\s\S]*?input[\s\S]*?textarea[\s\S]*?select[\s\S]*?font-size: 16px;/,
+      /@media \(pointer: coarse\) \{\s*body input:not\(\[type='checkbox'\]\):not\(\[type='radio'\]\),\s*body textarea,\s*body select \{\s*font-size: 16px;\s*\}\s*\}/,
     );
   });
 });

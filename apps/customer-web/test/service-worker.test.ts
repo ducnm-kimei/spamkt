@@ -319,7 +319,7 @@ it('opens the appointments tab for valid or invalid data (no per-appointment rou
   ])
     expect(worker.clickTarget(bad, origin)).toBe(target);
 });
-it('opens a new window at the appointment when no customer window is open', async () => {
+it('opens a new window at the appointments list when no customer window is open', async () => {
   const notification = await click({ kind: 'appointment_confirmed', id: apptId });
   expect(notification.close).toHaveBeenCalledOnce();
   expect(scope.clients.matchAll).toHaveBeenCalledWith({

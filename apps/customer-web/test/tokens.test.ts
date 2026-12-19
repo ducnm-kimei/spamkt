@@ -78,9 +78,8 @@ describe('customer color tokens', () => {
 
 describe('customer app mobile layout', () => {
   it('keeps form controls at 16px on touch devices so iOS does not zoom on focus', () => {
-    const css = stylesheet();
-    expect(css).toMatch(
-      /@media \(pointer: coarse\) \{[\s\S]*?input[\s\S]*?textarea[\s\S]*?select[\s\S]*?font-size: 16px;/,
+    expect(stylesheet()).toMatch(
+      /@media \(pointer: coarse\) \{\s*#noi-dung input:not\(\[type='checkbox'\]\):not\(\[type='radio'\]\),\s*#noi-dung textarea,\s*#noi-dung select \{\s*font-size: 16px;\s*\}\s*\}/,
     );
   });
 

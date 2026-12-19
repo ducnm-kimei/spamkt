@@ -120,7 +120,8 @@ export async function renderIconSet(
 /** 20 hex chars that change with the logo bytes, the background colour or the logo object key. */
 export function iconVersionOf(bytes: Uint8Array, background: string, logoKey: string): string {
   const digest = createHash('sha256').update(bytes).digest('hex');
-  // Bump the suffix when the rendered icon geometry changes so stored sets refresh.
+  // Bump the suffix when the rendered geometry changes; existing stored sets refresh through
+  // BrandIconService.refresh (attach, brand-colour change or the operational refresh after deploy).
   return createHash('sha256')
     .update(`icons-r2\0${digest}\0${background}\0${logoKey}`)
     .digest('hex')
