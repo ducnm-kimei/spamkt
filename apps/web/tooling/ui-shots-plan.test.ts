@@ -105,6 +105,12 @@ const inventoryRoutes = [
     [],
     null,
   ],
+  [
+    'kho-san-pham-import',
+    '/kho/san-pham',
+    [{ side: 'product', role: 'button', name: '^Nhập từ Excel' }],
+    null,
+  ],
 ] as const;
 const inventoryRouteIds = inventoryRoutes.map(([id]) => id).join(',');
 
@@ -266,15 +272,15 @@ describe('ui-shots planner', () => {
     },
   );
 
-  it('plans all 19 Group V routes as 76 product and 12 demo shots with stable per-ID variants', () => {
-    expect(inventoryRoutes).toHaveLength(19);
+  it('plans all 20 Group V routes as 80 product and 12 demo shots with stable per-ID variants', () => {
+    expect(inventoryRoutes).toHaveLength(20);
     const options = parseArgs(['--routes', inventoryRouteIds, '--require-auth'], credentials);
     const shots = planShots(options);
-    expect(shots).toHaveLength(88);
-    expect(shots.filter(({ side }) => side === 'product')).toHaveLength(76);
+    expect(shots).toHaveLength(92);
+    expect(shots.filter(({ side }) => side === 'product')).toHaveLength(80);
     expect(shots.filter(({ side }) => side === 'demo')).toHaveLength(12);
     expect(shots.every((shot) => !shot.skipped)).toBe(true);
-    expect(new Set(shots.map(({ file }) => file)).size).toBe(88);
+    expect(new Set(shots.map(({ file }) => file)).size).toBe(92);
     expect(planShots(options)).toEqual(shots);
     for (const [id, , , demoHash] of inventoryRoutes) {
       const expected = [
@@ -313,11 +319,11 @@ describe('ui-shots planner', () => {
     {},
     { UI_SHOTS_EMAIL: credentials.UI_SHOTS_EMAIL },
     { UI_SHOTS_PASSWORD: credentials.UI_SHOTS_PASSWORD },
-  ])('skips precisely 76 Group V product shots without complete credentials: %j', (env) => {
+  ])('skips precisely 80 Group V product shots without complete credentials: %j', (env) => {
     const args = ['--routes', inventoryRouteIds];
     const shots = planShots(parseArgs(args, env));
-    expect(shots).toHaveLength(88);
-    expect(shots.filter((shot) => shot.skipped === 'missing credentials')).toHaveLength(76);
+    expect(shots).toHaveLength(92);
+    expect(shots.filter((shot) => shot.skipped === 'missing credentials')).toHaveLength(80);
     expect(shots.filter(({ side }) => side === 'demo').every((shot) => !shot.skipped)).toBe(true);
     expect(() => planShots(parseArgs([...args, '--require-auth'], env))).toThrow(
       'missing credentials',
@@ -427,8 +433,8 @@ describe('ui-shots planner', () => {
   it('plans the complete default matrix with deterministic unique filenames', () => {
     const options = parseArgs([], credentials);
     const shots = planShots(options);
-    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots) + 52 S14-02b staff/platform shots (11 product-only routes × 4 + quan-tri 8).
-    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20 + 52);
+    // Previous 500 + 44 public customer app shots (S10-25a) + 12 portal settings shots (S10-25b) + 4 exact booking shots (S18-04a) + 16 S18-12b shots + 12 S11-07c auth/terms shots + 8 S11-06b customer profile app shots + 16 S20-01d billing shots (4 routes × 4 shots) + 24 S12-04c shots (6 product-only portal-me routes × 4 shots) + 4 S12-05c Account notification shots + 32 S13-02 customer package shots (8 routes × 4 shots) + 16 S13-05c treatments shots (4 routes × 4 shots) + 16 S13-06c consent/clinical shots (4 routes × 4 shots) + 16 S13-07c logged-in home/orders/account shots (4 routes × 4 shots) + 16 S24-03b2 portal code product-only shots (4 routes × 4 shots) + 20 S14-02a public package shots (5 routes × 4 shots) + 52 S14-02b staff/platform shots (11 product-only routes × 4 + quan-tri 8) + 4 S25-06 product import dialog shots (1 product-only route × 4).
+    expect(shots).toHaveLength(636 + 4 + 32 + 16 + 16 + 16 + 16 + 20 + 52 + 4);
     expect(shots[0]).toMatchObject({
       id: 'login',
       side: 'product',

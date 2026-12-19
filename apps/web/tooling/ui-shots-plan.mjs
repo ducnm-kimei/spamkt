@@ -696,6 +696,15 @@ export const routes = Object.freeze(
       note: 'dữ liệu giả; danh sách sản phẩm',
     },
     {
+      id: 'kho-san-pham-import',
+      productPath: '/kho/san-pham',
+      demoHash: null,
+      auth: 'tenant',
+      fixture: 'settings',
+      steps: [{ side: 'product', role: 'button', name: '^Nhập từ Excel' }],
+      note: 'dữ liệu giả; dialog nhập sản phẩm + tồn đầu kỳ, trạng thái chọn file; không có trong demo',
+    },
+    {
       id: 'kho-ton',
       productPath: '/kho/ton',
       demoHash: '#/inventory',
