@@ -54,9 +54,29 @@ describe('customer web dev routing', () => {
     expect(service).toBeDefined();
     expect(service).toContain('deploy/docker/customer-web.Dockerfile');
     expect(service).toContain('http://127.0.0.1:3000/khach/');
-    expect(service).not.toContain('PLATFORM_HOST');
-    expect(service).not.toContain('environment:');
     expect(compose).toMatch(/customer-web: \{ condition: service_healthy \}/);
+  });
+
+  // S23-03 (#2474): customer-web asks the api for the host brand, so it needs these two non-secret values and nothing else.
+  it('gives customer-web only the brand-lookup environment, no credentials', () => {
+    const service = compose.match(/^ {2}customer-web:\n[\s\S]*?(?=^ {2}\S)/m)?.[0] ?? '';
+    // Block at 4-space indent; entries at 6 spaces; comment and blank lines are ignored.
+    const block = service.match(/^ {4}environment:\n((?: {6}.*\n|[ \t]*\n)*)/m)?.[1];
+    expect(block, 'customer-web must declare an environment: block (S23-03)').toBeDefined();
+    const entries = Object.fromEntries(
+      (block ?? '')
+        .split('\n')
+        .filter((line) => line.trim() !== '' && !line.trim().startsWith('#'))
+        .map((line) => {
+          const m = line.match(/^ {6}([A-Z][A-Z0-9_]*): (.+)$/);
+          expect(m, `unparsable environment line: ${line}`).not.toBeNull();
+          return [m?.[1] ?? '', m?.[2] ?? ''];
+        }),
+    );
+    // Allowlist: exactly these two keys. Anything else (DB_PASSWORD, REDIS_URL, S3_*, VAPID_*...) fails.
+    expect(Object.keys(entries).sort()).toEqual(['API_INTERNAL_URL', 'PLATFORM_HOST']);
+    expect(entries.PLATFORM_HOST).toBe('${PLATFORM_HOST:-admin.spa.localhost}');
+    expect(entries.API_INTERNAL_URL).toBe('${API_INTERNAL_URL:-http://api:3000}');
   });
 });
 
