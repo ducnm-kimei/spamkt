@@ -365,3 +365,30 @@ it('never logs phones, notes or notice text', async () => {
     expect(lines).not.toContain(secret);
   expect(await assignees()).toBe(assigneesBefore);
 });
+
+it('names the customer by the surviving profile first, Zalo name included (ten_khach)', async () => {
+  const kept = uuid();
+  const merged = uuid();
+  await withTenant(f.tenant, async (tx) => {
+    const [account] = (
+      await tx.execute<{ id: string }>(sql`SELECT id::text FROM channel_accounts LIMIT 1`)
+    ).rows;
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,display_name)
+      VALUES (${kept},${f.tenant},'zalo','Survivor Zalo')`);
+    await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
+      VALUES (${merged},${f.tenant},'manual','Old Full Name')`);
+    await tx.execute(
+      sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at) VALUES (${uuid()},${f.tenant},${account!.id},${f.branch},'user',${kept},${kept},'new',now(),now())`,
+    );
+  });
+  const { id } = await create('pending', merged);
+  await withTenant(f.tenant, (tx) =>
+    tx.execute(sql`UPDATE customers SET merged_into_id=${kept},merged_at=now() WHERE id=${merged}`),
+  );
+  const r = await f.call('owner', 'POST', `/appointments/${id}/confirm`, { version: 1 });
+  expect(r.status, r.text).toBe(200);
+  const rows = await notices(id);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.text).toContain('Xin chào Survivor Zalo:');
+  expect(rows[0]!.text).not.toContain('Old Full Name');
+});

@@ -56,8 +56,8 @@ const appointment: AppointmentDetail = {
   reminders: [],
 };
 const people = [
-  { userId: uid(4), name: 'Lan', free: true },
-  { userId: uid(5), name: 'Hà', free: false },
+  { userId: uid(4), name: 'Lan', free: true, overlappable: false },
+  { userId: uid(5), name: 'Hà', free: false, overlappable: false },
 ];
 const slot = {
   startsAt: appointment.startsAt,
@@ -92,6 +92,14 @@ describe('appointment detail', () => {
     expect(within(dialog).getByText(/09xx xxx 123/)).toBeTruthy();
     expect(within(dialog).queryByText('Lịch sử')).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Ghi vật tư đã dùng' })).toBeNull();
+  });
+
+  it('shows a placeholder for a customer with no name at all', async () => {
+    mockApi(() => json({ ...appointment, customer: { id: uid(8), name: '' } }));
+    renderScreen(<AppointmentSheet id={appointment.id} onClose={vi.fn()} />);
+    expect(
+      (await screen.findByRole('link', { name: 'Khách chưa có tên' })).getAttribute('href'),
+    ).toBe(`/khach-hang/${uid(8)}`);
   });
 
   it('shows edit only with its callback and renders customer link, notes and history safely', async () => {
@@ -227,6 +235,118 @@ describe('appointment decisions', () => {
         false,
       ),
     );
+  });
+
+  it('confirms with a busy performer after an overlap reason when the policy allows it', async () => {
+    const calls = mockApi((call) =>
+      call.method === 'POST'
+        ? json({ ...appointment, status: 'confirmed', version: 3 })
+        : json(
+            call.path.endsWith('/resources')
+              ? { items: [] }
+              : {
+                  slots: [
+                    {
+                      ...slot,
+                      free: false,
+                      performers: [people[0]!, { ...people[1]!, overlappable: true }],
+                    },
+                  ],
+                  overlapOverrideAllowed: true,
+                },
+          ),
+    );
+    const onClose = vi.fn();
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={onClose} />,
+    );
+    const busy = await screen.findByRole('radio', { name: 'Hà Bận, có thể đặt trùng' });
+    expect(busy.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(busy);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận duyệt' }));
+    expect(calls.some((call) => call.method === 'POST')).toBe(false);
+    await screen.findByText('Đặt trùng lịch?');
+    expect(screen.getByRole('button', { name: 'Vẫn đặt' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Lý do đặt trùng' }), {
+      target: { value: 'customer_request' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Vẫn đặt' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(calls.find((call) => call.method === 'POST')?.body).toEqual({
+      version: 2,
+      performerUserId: uid(5),
+      overrideOverlap: true,
+      overrideReasonCode: 'customer_request',
+    });
+  });
+
+  it('keeps a performer who cannot be overridden locked even when the policy allows overlap', async () => {
+    mockApi((call) =>
+      json(
+        call.path.endsWith('/resources')
+          ? { items: [] }
+          : { slots: [{ ...slot, free: false }], overlapOverrideAllowed: true },
+      ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    // Hà is not free and not overlappable (off shift, or held): the API never lets this through.
+    expect((await screen.findByRole('radio', { name: 'Hà Bận' })).hasAttribute('disabled')).toBe(
+      true,
+    );
+  });
+
+  it('explains an off-shift rejection instead of a generic error', async () => {
+    mockApi((call) =>
+      call.method === 'POST'
+        ? problem(409, 'PERFORMER_OFF_SHIFT')
+        : json(call.path.endsWith('/resources') ? { items: [] } : { slots: [slot] }),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    fireEvent.click(await screen.findByRole('radio', { name: 'Lan' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận duyệt' }));
+    await screen.findByText('Người làm không có ca vào giờ này, chọn người hoặc giờ khác');
+  });
+
+  it('does not ask for an overlap reason when the chosen performer is free', async () => {
+    const calls = mockApi((call) =>
+      call.method === 'POST'
+        ? json({ ...appointment, status: 'confirmed', version: 3 })
+        : json(
+            call.path.endsWith('/resources')
+              ? { items: [] }
+              : { slots: [slot], overlapOverrideAllowed: true },
+          ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog mode="confirm" appointment={appointment} onClose={vi.fn()} />,
+    );
+    fireEvent.click(await screen.findByRole('radio', { name: 'Lan' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận duyệt' }));
+    await waitFor(() => expect(calls.some((call) => call.method === 'POST')).toBe(true));
+    expect(screen.queryByText('Đặt trùng lịch?')).toBeNull();
+    expect(calls.find((call) => call.method === 'POST')?.body).toEqual({
+      version: 2,
+      performerUserId: uid(4),
+    });
   });
 
   it('never substitutes another slot when the appointment slot is missing', async () => {

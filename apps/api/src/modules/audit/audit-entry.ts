@@ -103,6 +103,13 @@ const assigneeFields = {
   mode: z.enum(['auto', 'manual']),
   conversationId: uuid,
 };
+// S13-04a: a portal customer grants or withdraws their own portal_clinical_view consent.
+const portalConsentFields = {
+  consentId: uuid,
+  kind: z.enum(['portal_clinical_view']),
+  method: z.enum(['customer_app']),
+  textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
+};
 const defChange = z.enum(['created', 'updated', 'archived', 'restored']);
 // S3-10d: the editable customer columns (PATCH /customers/:id), in their audit order.
 export const CUSTOMER_UPDATED_FIELDS = [
@@ -141,6 +148,16 @@ export const SERVICE_CHANGED_FIELDS = [
   'branch_cleanup_minutes',
 ] as const;
 const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
+// S13-08a: service package catalogue columns (booking.package_catalog_changed); names only.
+export const SERVICE_PACKAGE_CHANGED_FIELDS = [
+  'name',
+  'description',
+  'image_key',
+  'reference_price_vnd',
+  'sort_order',
+  'status',
+  'items',
+] as const;
 export const PRODUCT_CHANGED_FIELDS = [
   'code',
   'name',
@@ -195,7 +212,7 @@ const campaignFields = {
 export const AUDIT_ACTIONS = Object.freeze({
   // objectId is the tenant id; targetId identifies the changed tenant, branch or service.
   'portal.settings_changed': define('portal_settings', BY_USER, REQUIRED, {
-    target: z.enum(['tenant', 'branch', 'service']),
+    target: z.enum(['tenant', 'branch', 'service', 'package']),
     targetId: uuid,
     fields: z.array(code).min(1).max(20).refine(distinct),
   }),
@@ -213,6 +230,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     },
   ),
   'portal.password_reset': define('customer_account', [customerActor], REQUIRED),
+  'portal.password_changed': define('customer_account', [customerActor], REQUIRED),
   'portal.login_failed': define('customer_account', [anonymousActor], REQUIRED, {
     reason: z.enum(['locked']),
   }),
@@ -250,6 +268,18 @@ export const AUDIT_ACTIONS = Object.freeze({
     purpose: z.enum(['register', 'reset']),
     source: z.enum(['counter']),
     customerId: uuid,
+    // S24-03a2: who asked for the code. 'conversation' (S24-03c) names the chat and the confirming user.
+    origin: z.enum(['customer', 'conversation']),
+    conversationId: uuid.optional(),
+    confirmedBy: uuid.optional(),
+  }),
+  // S24-03a2: a holder of customer.portal_code_view read the retained counter code. objectId: the
+  // customer_verification_codes row; the code itself never appears.
+  'portal.code_revealed': define('customer_proof', BY_USER, REQUIRED, { customerId: uuid }),
+  // S24-03a2: the counter code was handed to the customer through the conversation (S24-03c).
+  'portal.code_delivered': define('customer_proof', BY_USER, REQUIRED, {
+    origin: z.enum(['conversation']),
+    delivery: z.enum(['sent', 'not_sent', 'unknown']),
   }),
   'shift.changed': define('branch', BY_USER, REQUIRED, {
     mode: z.enum(SHIFT_CHANGE_MODES),
@@ -398,6 +428,9 @@ export const AUDIT_ACTIONS = Object.freeze({
     textVersion: z.string().regex(CONSENT_TEXT_VERSION_PATTERN),
     branchId: uuid,
   }),
+  // S13-04a: the portal customer's own consent (objectId = actor id); ids and codes only.
+  'customer.consent_granted': define('customer', [customerActor], REQUIRED, portalConsentFields),
+  'customer.consent_withdrawn': define('customer', [customerActor], REQUIRED, portalConsentFields),
   // S6-06a (Q-51 (a)): opt-out or opt-in of the kept profile; ids and codes only, never message text.
   'customer.opt_out_changed': define('customer', [userActor, systemActor], REQUIRED, {
     action: z.enum(['opted_out', 'opted_in']),
@@ -483,6 +516,19 @@ export const AUDIT_ACTIONS = Object.freeze({
     action: defChange,
     fieldCodes: z.array(serviceColumn).min(1).max(SERVICE_CHANGED_FIELDS.length).refine(distinct),
     branchId: uuid,
+  }),
+  // S13-08a: the service package catalogue; objectId the package. Column codes only, never a name,
+  // description, price or image key.
+  'booking.package_catalog_changed': define('service_package', BY_USER, REQUIRED, {
+    action: z.enum(['created', 'updated', 'archived', 'restored', 'image_changed']),
+    fieldCodes: z.array(z.enum(SERVICE_PACKAGE_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
+  }),
+  // objectId the import; counts by outcome only, no row, name or file key.
+  'booking.package_catalog_imported': define('service_package_import', BY_USER, REQUIRED, {
+    status: z.enum(['completed', 'failed']),
+    created: count,
+    updated: count,
+    invalid: count,
   }),
   'inventory.product_changed': define('product', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
@@ -939,6 +985,9 @@ function contradicts(d: {
     customerId?: unknown;
     purpose?: unknown;
     source?: unknown;
+    origin?: unknown;
+    conversationId?: unknown;
+    confirmedBy?: unknown;
     from?: unknown;
     to?: unknown;
   };
@@ -951,12 +1000,22 @@ function contradicts(d: {
     if (d.action === 'appointment.requested') return d.after?.source !== 'customer_app';
     if (d.action === 'appointment.status_changed')
       return d.after?.from !== 'proposed' || d.after?.to !== 'confirmed';
+    if (d.action === 'customer.consent_granted' || d.action === 'customer.consent_withdrawn')
+      return d.objectId !== d.actor.id;
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   }
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
+  if (d.action === 'portal.code_revealed') return d.after?.customerId === undefined;
   if (d.action === 'portal.code_issued') {
     const a = d.after;
-    return a?.purpose === undefined || a.source === undefined || a.customerId === undefined;
+    return (
+      a?.purpose === undefined ||
+      a.source === undefined ||
+      a.customerId === undefined ||
+      a.origin === undefined ||
+      (a.origin === 'conversation' &&
+        (a.conversationId === undefined || a.confirmedBy === undefined))
+    );
   }
   if (d.action === 'appointment.status_changed' && d.actor.kind === 'anonymous')
     return d.after?.to !== 'confirmed';

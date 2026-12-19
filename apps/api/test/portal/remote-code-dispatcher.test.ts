@@ -2,7 +2,8 @@
 // lookup and the delivery are fakes (no Redis traffic, no Zalo); everything else is real: portal
 // settings, tenants, issueCode, envelopes, verifyCode. Synthetic phones, uids and globalIds only; none
 // may reach a log line.
-import type { KeyObject } from 'node:crypto';
+import { type KeyObject, randomBytes } from 'node:crypto';
+import { type AppLogger, createLogger, type LogFields } from '@spamkt/logger';
 import {
   normalizePhone,
   type PhoneLookupResult,
@@ -32,7 +33,7 @@ import { CryptoService } from '../../src/platform/crypto/crypto.service.js';
 import { Sensitive } from '../../src/platform/crypto/sensitive.js';
 import { redisOptions } from '../../src/platform/config/config.module.js';
 import { type Tx, withTenant } from '../../src/platform/db/index.js';
-import { setTenantStatus } from '../support/bare-tenant-fixture.js';
+import { asOwnerTenant, setTenantStatus } from '../support/bare-tenant-fixture.js';
 import { config } from '../support/session-http.js';
 import { seedAccount } from './portal-account.fixture.js';
 import { portalWorld } from './portal.fixture.js';
@@ -55,6 +56,29 @@ vi.mock('../../src/modules/portal/portal-gate.js', async (importOriginal) => {
   };
 });
 
+// Wraps findReusableLookup so a test can make the reuse check stale (first call real, later calls
+// find nothing) or fail (first call rejects). `calls` counts every call since the last reset.
+const reuse = vi.hoisted(() => ({ mode: 'real' as 'real' | 'stale' | 'throw', calls: 0 }));
+vi.mock('../../src/modules/portal/auth/customer-proof.repository.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../src/modules/portal/auth/customer-proof.repository.js')
+    >();
+  return {
+    ...actual,
+    findReusableLookup: async (...args: Parameters<typeof actual.findReusableLookup>) => {
+      reuse.calls += 1;
+      if (reuse.mode === 'throw' && reuse.calls === 1) throw new Error('reuse-check-failed');
+      if (reuse.mode === 'stale' && reuse.calls > 1) return undefined;
+      return actual.findReusableLookup(...args);
+    },
+  };
+});
+const setReuse = (mode: 'real' | 'stale' | 'throw') => {
+  reuse.mode = mode;
+  reuse.calls = 0;
+};
+
 type World = Awaited<ReturnType<typeof portalWorld>>;
 type Input = Parameters<RemoteCodeDispatcher['dispatch']>[0];
 let f: World;
@@ -65,6 +89,7 @@ let phoneSeq = 0;
 let codeSeq = 0;
 const KEY: KeyObject = customerProofKey(config.auth!.jwtSecret);
 const logs: string[] = [];
+const records: LogFields[] = [];
 const freshPhone = () => `0937${String(phoneSeq++).padStart(6, '0')}`;
 const e164Of = (national: string) => normalizePhone(national)!;
 const uid = () => `synthetic-uid-${uuidv7().replaceAll('-', '')}`;
@@ -87,6 +112,7 @@ interface Options {
   found?: { uid: string; globalId: string | null };
   status?: Exclude<PhoneLookupResult['status'], 'found'>;
   delivery?: (input: DeliveryInput) => DeliveryOutcome | Promise<DeliveryOutcome>;
+  log?: Pick<AppLogger, 'info'>;
 }
 const sentOutcome = (i: DeliveryInput): DeliveryOutcome => ({
   kind: 'result',
@@ -120,7 +146,13 @@ function build(options: Options = {}) {
     key: KEY,
     redis,
     random: () => 100_000 + (codeSeq++ % 899_999),
-    log: { log: (line) => void logs.push(line) },
+    log: options.log ?? {
+      info: (_message, fields) => {
+        const x = fields as LogFields;
+        logs.push(`portal.code_dispatch tenant=${x.tenantId} outcome=${x.outcome}`);
+        records.push(x);
+      },
+    },
     lookup: {
       lookup: async (input) => {
         seen.lookups.push(input);
@@ -160,13 +192,22 @@ type CodeRow = {
   customer_account_id: string | null;
   invalidated_at: Date | null;
   consumed_at: Date | null;
+  lookup_at: string | null;
+  created_at: string;
+  lookup_ms: number | null;
+  created_ms: number;
+  lookup_text: string | null;
+  life_s: number;
 };
 const codeRows = (tenantId: string, national: string) =>
   withTenant(tenantId, async (tx) => {
     const bidx = await phoneBlindIndex(crypto, tx, tenantId, e164Of(national));
     const { rows } = await tx.execute<CodeRow>(sql`SELECT id, source, purpose,
       sender_channel_account_id, lookup_uid, lookup_global_id, customer_account_id, invalidated_at,
-      consumed_at FROM customer_verification_codes WHERE phone_bidx = ${bidx} ORDER BY id`);
+      consumed_at, lookup_at, created_at, lookup_at::text AS lookup_text,
+      (EXTRACT(EPOCH FROM lookup_at) * 1000)::float8 AS lookup_ms,
+      (EXTRACT(EPOCH FROM created_at) * 1000)::float8 AS created_ms,
+      EXTRACT(EPOCH FROM (expires_at - created_at))::float8 AS life_s FROM customer_verification_codes WHERE phone_bidx = ${bidx} ORDER BY id`);
     return rows;
   });
 const counts = (tenantId: string) =>
@@ -226,6 +267,9 @@ describe('a found phone that is sent', () => {
       invalidated_at: null,
       consumed_at: null,
     });
+    // S24-01: a real findUser answered, so the DB clock is stored as the evidence time.
+    expect(row.lookup_ms).not.toBeNull();
+    expect(row.lookup_ms!).toBeLessThanOrEqual(row.created_ms);
     expect(seen.delivered).toHaveLength(1);
     const delivered = seen.delivered[0]!;
     expect(delivered).toMatchObject({
@@ -455,6 +499,7 @@ describe('concurrency and tenants', () => {
       for (let i = 0; i < DISPATCH_LIMITS.perTenant + 1; i++)
         dispatcher.dispatch(input(f.ta, freshPhone()));
       expect(logs.slice(before)).toEqual([`portal.code_dispatch tenant=${f.ta} outcome=busy`]);
+      expect(records.at(-1)).toMatchObject({ outcome: 'busy', reused: false });
     } finally {
       gate.held.delete(f.ta);
       release();
@@ -501,5 +546,277 @@ describe('concurrency and tenants', () => {
     await shutdown;
     expect(seen.delivered).toHaveLength(1);
     expect(await codeRows(f.ta, national)).toHaveLength(1);
+  });
+});
+
+// S24-01b: a uid proven by a consumed code is reused instead of a new findUser, only when
+// findReusableLookup allows it (and again under the advisory lock); any doubt is a real lookup.
+describe('reusing a proven uid', () => {
+  const sinceRecords = (n: number) => records.slice(n).map((r) => r.reused);
+
+  /** The {code, uid} the gateway would learn from one delivery. */
+  async function open(tenantId: string, delivered: DeliveryInput) {
+    const text = await withTenant(tenantId, async (tx) =>
+      (await crypto.decrypt(tx, tenantId, zaloVerifyBinding(delivered.requestId), delivered.sealed))
+        .reveal()
+        .toString('utf8'),
+    );
+    return zaloVerifyPayloadSchema.parse(JSON.parse(text));
+  }
+  /** Verifies the delivered code, which consumes it. */
+  async function consume(
+    tenantId: string,
+    national: string,
+    delivered: DeliveryInput,
+    purpose: 'register' | 'reset' = 'register',
+  ) {
+    const parsed = await open(tenantId, delivered);
+    const accepted = await withTenant(tenantId, async (tx) =>
+      verifyCode(tx, {
+        tenantId,
+        phoneBidx: await phoneBlindIndex(crypto, tx, tenantId, e164Of(national)),
+        purpose,
+        code: parsed.code,
+        key: KEY,
+        audit,
+      }),
+    );
+    expect(accepted?.ticket).toBeTruthy();
+    return parsed;
+  }
+  /** One code inserted as the owner (created in the past); `consumed` one minute after creation. */
+  async function seedCode(o: {
+    tenantId?: string;
+    national: string;
+    uid: string;
+    ageSeconds: number;
+    consumed: boolean;
+    sender?: string;
+    purpose?: 'register' | 'reset';
+    accountId?: string;
+  }) {
+    const tenantId = o.tenantId ?? f.ta;
+    const bidx = await withTenant(tenantId, (tx) =>
+      phoneBlindIndex(crypto, tx, tenantId, e164Of(o.national)),
+    );
+    await asOwnerTenant(tenantId, (client) =>
+      client.query(
+        `INSERT INTO customer_verification_codes
+          (id, tenant_id, phone_enc, phone_bidx, key_version, purpose, source,
+           sender_channel_account_id, lookup_uid, customer_account_id, code_digest,
+           digest_key_version, created_at, expires_at, resend_after, consumed_at, lookup_at)
+         SELECT $1::uuid, $2::uuid, $3::bytea, $4::bytea, 1, $5::text, 'remote', $6::uuid, $7::text,
+           $8::uuid, $9::bytea, 1, t.at,
+           t.at + interval '5 minutes', t.at, CASE WHEN $10::boolean THEN t.at + interval '1 minute' END, t.at
+           FROM (SELECT now() - ($11::int * interval '1 second') AS at) t`,
+        [
+          uuidv7(),
+          tenantId,
+          randomBytes(33),
+          bidx,
+          o.purpose ?? 'register',
+          o.sender ?? f.acctOk,
+          o.uid,
+          o.accountId ?? null,
+          randomBytes(32),
+          o.consumed,
+          o.ageSeconds,
+        ],
+      ),
+    );
+  }
+  const DAY = 86_400;
+
+  it('dispatches again without a findUser after the first code was consumed', async () => {
+    const national = freshPhone();
+    const { dispatcher, seen, lookedUp } = build();
+    const before = records.length;
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    await consume(f.ta, national, seen.delivered[0]!);
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+    expect(seen.delivered).toHaveLength(2);
+    expect((await open(f.ta, seen.delivered[1]!)).uid).toBe(lookedUp.uid);
+    const rows = await codeRows(f.ta, national);
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({
+      lookup_uid: lookedUp.uid,
+      lookup_global_id: lookedUp.globalId,
+    });
+    expect(rows[1]!.lookup_text).toBe(rows[0]!.lookup_text);
+    expect(rows[1]!.life_s).toBe(300);
+    expect(sinceRecords(before)).toEqual([false, true]);
+  });
+
+  it('reuses the uid of a consumed register code for a reset', async () => {
+    const national = freshPhone();
+    const { dispatcher, seen, lookedUp } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    await consume(f.ta, national, seen.delivered[0]!);
+    const account = await seedAccount(crypto, f.ta, {
+      phone: national,
+      password: 'Correct-horse-9',
+    });
+    expect(await run(dispatcher, input(f.ta, national, 'reset'))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+    const rows = await codeRows(f.ta, national);
+    expect(rows[1]).toMatchObject({
+      purpose: 'reset',
+      customer_account_id: account.accountId,
+      lookup_uid: lookedUp.uid,
+    });
+    await consume(f.ta, national, seen.delivered[1]!, 'reset');
+  });
+
+  it.each([
+    ['91 days old', 91 * DAY, false],
+    ['89 days old', 89 * DAY, true],
+  ])('a consumed code that is %s: reuse is %s', async (_name, ageSeconds, reused) => {
+    const national = freshPhone();
+    const seeded = uid();
+    await seedCode({ national, uid: seeded, ageSeconds, consumed: true });
+    const { dispatcher, seen, lookedUp } = build();
+    const before = records.length;
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(reused ? 0 : 1);
+    expect((await open(f.ta, seen.delivered[0]!)).uid).toBe(reused ? seeded : lookedUp.uid);
+    const row = (await codeRows(f.ta, national)).at(-1)!;
+    if (!reused) expect(Date.now() - row.lookup_ms!).toBeLessThan(60_000);
+    expect(sinceRecords(before)).toEqual([reused]);
+  });
+
+  it('looks up when a newer code was never consumed (sent and unknown look the same)', async () => {
+    const national = freshPhone();
+    const seeded = uid();
+    await seedCode({ national, uid: seeded, ageSeconds: 10 * DAY, consumed: true });
+    await seedCode({ national, uid: seeded, ageSeconds: 600, consumed: false });
+    const { dispatcher, seen } = build({ found: { uid: seeded, globalId: null } });
+    const before = records.length;
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+    expect(sinceRecords(before)).toEqual([false]);
+  });
+
+  it('looks up when the consumed code belongs to another sender account', async () => {
+    const national = freshPhone();
+    await seedCode({ national, uid: uid(), ageSeconds: 60, consumed: true, sender: f.acctDown });
+    const { dispatcher, seen } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+  });
+
+  it('never carries a proven uid over to another tenant with the same national phone', async () => {
+    const national = freshPhone();
+    const a = build();
+    expect(await run(a.dispatcher, input(f.ta, national))).toEqual(['sent']);
+    await consume(f.ta, national, a.seen.delivered[0]!);
+    expect(await run(a.dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(a.seen.lookups).toHaveLength(1);
+    const b = build();
+    expect(await run(b.dispatcher, input(f.tb, national))).toEqual(['sent']);
+    expect(b.seen.lookups).toHaveLength(1);
+  });
+
+  it('does not read the CRM: a customer with a phone and a zalo_uid still gets a lookup', async () => {
+    const national = freshPhone();
+    const customerId = uuidv7();
+    await withTenant(f.ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name)
+        VALUES (${customerId}::uuid, ${f.ta}::uuid, 'manual', 'Reuse CRM')`);
+      await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, value, value_bidx)
+        VALUES (${uuidv7()}::uuid, ${f.ta}::uuid, ${customerId}::uuid, 'phone', ${e164Of(national)},
+          ${randomBytes(32)})`);
+      await tx.execute(sql`INSERT INTO customer_identities (id, tenant_id, customer_id, kind, channel_account_id, value)
+        VALUES (${uuidv7()}::uuid, ${f.ta}::uuid, ${customerId}::uuid, 'zalo_uid', ${f.acctOk}::uuid,
+          ${uid()})`);
+    });
+    const { dispatcher, seen, lookedUp } = build();
+    expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(seen.lookups).toHaveLength(1);
+    expect((await open(f.ta, seen.delivered[0]!)).uid).toBe(lookedUp.uid);
+  });
+
+  it.each([
+    ['a different uid', true],
+    ['the same uid', false],
+  ])('looks up again after a not-sent code was invalidated (%s)', async (_name, different) => {
+    const national = freshPhone();
+    const first = build({ delivery: () => ({ kind: 'not_accepted' }) });
+    expect(await run(first.dispatcher, input(f.ta, national))).toEqual(['not_sent']);
+    const second = build(different ? {} : { found: first.lookedUp });
+    expect(await run(second.dispatcher, input(f.ta, national))).toEqual(['sent']);
+    expect(second.seen.lookups).toHaveLength(1);
+    const rows = await codeRows(f.ta, national);
+    expect(rows).toHaveLength(2);
+    expect((await open(f.ta, second.seen.delivered[0]!)).uid).toBe(second.lookedUp.uid);
+    expect(rows[1]!.lookup_uid).toBe(second.lookedUp.uid);
+    expect(Date.now() - rows[1]!.lookup_ms!).toBeLessThan(60_000);
+    expect(rows[1]!.lookup_text).not.toBe(rows[0]!.lookup_text);
+  });
+
+  it.each(['stale', 'throw'] as const)(
+    'falls back to one real lookup when the reuse check is %s',
+    async (mode) => {
+      const national = freshPhone();
+      const { dispatcher, seen, lookedUp } = build();
+      expect(await run(dispatcher, input(f.ta, national))).toEqual(['sent']);
+      await consume(f.ta, national, seen.delivered[0]!);
+      const next = build({ found: { uid: uid(), globalId: null } });
+      setReuse(mode);
+      const before = records.length;
+      try {
+        expect(await run(next.dispatcher, input(f.ta, national))).toEqual(['sent']);
+      } finally {
+        setReuse('real');
+      }
+      expect(next.seen.lookups).toHaveLength(1);
+      expect((await open(f.ta, next.seen.delivered[0]!)).uid).toBe(next.lookedUp.uid);
+      expect(next.lookedUp.uid).not.toBe(lookedUp.uid);
+      expect(await codeRows(f.ta, national)).toHaveLength(2);
+      expect(sinceRecords(before)).toEqual([false]);
+    },
+  );
+
+  it('logs reused false for skipped, error and lookup_failed', async () => {
+    const account = await seedAccount(crypto, f.ta, {
+      phone: freshPhone(),
+      password: 'Correct-horse-9',
+    });
+    const skipped = build();
+    const before = records.length;
+    expect(await run(skipped.dispatcher, input(f.ta, account.phone))).toEqual(['skipped']);
+    const thrown = build({ delivery: () => Promise.reject(new Error('boom')) });
+    expect(await run(thrown.dispatcher, input(f.ta, freshPhone()))).toEqual(['error']);
+    const failed = build({ status: 'not_found' });
+    expect(await run(failed.dispatcher, input(f.ta, freshPhone()))).toEqual(['lookup_failed']);
+    expect(records.slice(before).map((r) => [r.outcome, r.reused])).toEqual([
+      ['skipped', false],
+      ['error', false],
+      ['lookup_failed', false],
+    ]);
+  });
+
+  it('writes one allowlisted JSON line per dispatch through the real logger', async () => {
+    const national = freshPhone();
+    const lines: string[] = [];
+    const log = createLogger('info', { write: (line: string) => void lines.push(String(line)) });
+    const { dispatcher, seen, lookedUp } = build({ log });
+    expect(await run(dispatcher, input(f.ta, national))).toEqual([]);
+    expect(lines).toHaveLength(1);
+    const line = JSON.parse(lines[0]!) as Record<string, unknown>;
+    expect(line).toMatchObject({ msg: 'portal.code_dispatch', tenantId: f.ta, outcome: 'sent' });
+    expect(typeof line.reused).toBe('boolean');
+    const allowed = ['level', 'time', 'msg', 'service', 'tenantId', 'outcome', 'reused'];
+    expect(Object.keys(line).filter((key) => !allowed.includes(key))).toEqual([]);
+    const { code } = await open(f.ta, seen.delivered[0]!);
+    for (const secret of [
+      national,
+      e164Of(national),
+      lookedUp.uid,
+      code,
+      seen.delivered[0]!.requestId,
+    ])
+      expect(lines[0]).not.toContain(secret);
+    expect(lines[0]).not.toContain('nest.log');
   });
 });

@@ -522,6 +522,23 @@ describe('AuditWriter.record (S0-07b)', () => {
             out.push({ action, id });
             continue;
           }
+          if (action === 'customer.consent_granted' || action === 'customer.consent_withdrawn') {
+            // S13-04a: the customer records the portal clinical-view consent on themselves.
+            const objectId = realV7();
+            const { id } = await writer.record(tx, {
+              action,
+              actor: { kind: 'customer' as const, id: objectId },
+              objectId,
+              after: {
+                consentId: realV7(),
+                kind: 'portal_clinical_view' as const,
+                method: 'customer_app' as const,
+                textVersion: 'v1',
+              },
+            });
+            out.push({ action, id });
+            continue;
+          }
           if (action === 'appointment.requested') {
             // S12-01b: only the customer actor may request an appointment from the portal.
             const { id } = await writer.record(tx, {
@@ -571,7 +588,9 @@ describe('AuditWriter.record (S0-07b)', () => {
           if (
             action.startsWith('portal.') &&
             action !== 'portal.settings_changed' &&
-            action !== 'portal.code_issued'
+            action !== 'portal.code_issued' &&
+            action !== 'portal.code_revealed' &&
+            action !== 'portal.code_delivered'
           ) {
             // S11-03a: customer-portal actions carry their own actor kinds and closed-enum fields.
             const proof = { purpose: 'reset' as const, source: 'remote' as const };
@@ -627,8 +646,13 @@ describe('AuditWriter.record (S0-07b)', () => {
                         purpose: 'register' as const,
                         source: 'counter' as const,
                         customerId: realV7(),
+                        origin: 'customer' as const,
                       }
-                    : undefined;
+                    : action === 'portal.code_revealed'
+                      ? { customerId: realV7() }
+                      : action === 'portal.code_delivered'
+                        ? { origin: 'conversation' as const, delivery: 'sent' as const }
+                        : undefined;
           const who = action === 'user.password_set' ? { kind: 'anonymous' } : actor;
           const entry = { action, actor: who, objectId: realV7(), after } as Parameters<
             typeof writer.record

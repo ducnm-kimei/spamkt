@@ -77,7 +77,9 @@ export interface RouteSpec {
   /** S4-05c: an @Authenticated route whose service needs ONE of these permissions (any scope):
    * an actor holding none of them is refused (403 PERMISSION_DENIED) before any lookup. */
   readonly anyOf?: readonly string[];
-  /** An authenticated route whose service requires every listed permission (any scope). */
+  /** An authenticated route whose service requires every listed permission: a holder of none of
+   * them is refused (403), and for a non-`none` target each listed permission's scope must also
+   * cover the target (otherwise 404 NOT_FOUND), in addition to the route permission's scope. */
   readonly allOf?: readonly string[];
   /** S4-08c: a permission whose `own` scope also passes the gate (the assigned performer). */
   readonly performerOwn?: string;
@@ -101,13 +103,18 @@ const saleAt = (t: TenantWorld, loc: Loc) => [
 ];
 
 export const PUBLIC_SPECS: Record<string, PublicSpec> = {
+  'GET /brand/info': { status: 200 },
+  'GET /brand/icon/:name': { status: 404 },
   'GET /portal/public/home': { status: 404 },
   'GET /portal/public/manifest': { status: 404 },
   'GET /portal/public/branches': { status: 404 },
   'GET /portal/public/branches/:id': { status: 404 },
   'GET /portal/public/services': { status: 404 },
   'GET /portal/public/services/:id': { status: 404 },
+  'GET /portal/public/packages': { status: 404 },
+  'GET /portal/public/packages/:id': { status: 404 },
   'GET /portal/public/slots': { status: 404 },
+  'POST /portal/auth/change-password': { status: 401 },
   'POST /portal/auth/login': { status: 400, body: {} },
   'POST /portal/auth/logout': { status: 401 },
   'POST /portal/auth/register': { status: 400, body: {} },
@@ -115,11 +122,22 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   'POST /portal/auth/start': { status: 400, body: {} },
   'POST /portal/auth/verify': { status: 400, body: {} },
   'GET /portal/me': { status: 401 },
+  'GET /portal/me/orders': { status: 401 },
+  'GET /portal/me/payments': { status: 401 },
   'GET /portal/me/appointments': { status: 401 },
   'GET /portal/me/appointments/:id': { status: 401 },
   'POST /portal/me/appointments': { status: 401 },
   'POST /portal/me/appointments/:id/accept-proposal': { status: 401 },
+  'GET /portal/me/consents': { status: 401 },
+  'POST /portal/me/consents': { status: 401 },
   'POST /portal/me/holds': { status: 401 },
+  'GET /portal/me/packages/:id/clinical': { status: 401 },
+  'GET /portal/me/packages': { status: 401 },
+  'GET /portal/me/packages/:id': { status: 401 },
+  'GET /portal/me/packages/:id/sessions': { status: 401 },
+  'POST /portal/me/push-subscriptions': { status: 401 },
+  'GET /portal/me/push-subscriptions': { status: 401 },
+  'DELETE /portal/me/push-subscriptions': { status: 401 },
   'GET /healthz': { status: 200 },
   'GET /readyz': { status: 200 },
   'POST /auth/login': { status: 400, body: {} },
@@ -193,6 +211,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     body: () => ({ version: 0, published: false, sortOrder: 0 }),
     note: 'literal id malformed; four cases: test/portal/portal-settings-http.test.ts',
+  },
+  'PUT /portal-settings/packages/:packageId': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 0, published: false, sortOrder: 0 }),
+    note: 'literal id malformed; cases: test/portal/portal-package-publication-http.test.ts',
   },
   'GET /me/today': { kind: 'none', allOf: ['appointment.view', 'shift.view'] },
   'GET /me/schedule': {
@@ -337,6 +363,27 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'PORTAL_UNAVAILABLE',
     note: 'portal disabled in the matrix world; four cases: test/portal/portal-staff-http.test.ts',
+  },
+  // S24-03a2: the audited reveal of a counter code; callRoute fills :id only, so :codeId is a literal
+  // and the portal gate answers first. Cases: test/portal/portal-code-reveal-http.test.ts.
+  'POST /customers/:id/portal/code/:codeId/reveal': {
+    kind: 'customer',
+    allOf: ['customer.view'],
+    body: () => ({}),
+    ok: 404,
+    okCode: 'PORTAL_UNAVAILABLE',
+    note: 'portal disabled in the matrix world; cases: test/portal/portal-code-reveal-http.test.ts',
+  },
+  // S24-03a3: a portal code sent from a conversation. The matrix world has a real in-scope
+  // conversation and portal disabled, so a permitted caller gets 404 PORTAL_UNAVAILABLE.
+  // Real cases: test/portal/portal-conversation-code-http.test.ts.
+  'POST /conversations/:id/portal-code': {
+    kind: 'conversation',
+    allOf: ['chat.send'],
+    body: () => ({ purpose: 'register', confirmedCustomerId: uuidv7() }),
+    ok: 404,
+    okCode: 'PORTAL_UNAVAILABLE',
+    note: 'portal disabled in the matrix world; four cases: test/portal/portal-conversation-code-http.test.ts',
   },
   'POST /customers/:id/portal/revoke': {
     kind: 'customer',
@@ -695,6 +742,23 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 422,
     okCode: 'PACKAGE_SERVICE_UNAVAILABLE',
     note: 'fresh service id is no service (422 PACKAGE_SERVICE_UNAVAILABLE after the permission and scope gates); cases: test/customer/customer-packages-http.test.ts',
+  },
+  'POST /customers/:id/package-sales': {
+    kind: 'customer',
+    body: ({ tenant, actor }) => {
+      const branchId = branchOf(tenant, actor.assignments[0]!.loc) ?? tenant.q1;
+      return {
+        package: {
+          title: 'Matrix',
+          branchId,
+          items: [{ serviceId: uuidv7(), sessionsIncluded: 1 }],
+        },
+        sale: { branchId, unitPriceVnd: 1 },
+      };
+    },
+    ok: 422,
+    okCode: 'PACKAGE_SERVICE_UNAVAILABLE',
+    note: 'S20-03b: fresh service id is no service (422 after the permission and scope gates); cases: test/customer/customer-package-sale-http.test.ts',
   },
   'GET /customers/:id/packages/:pid': {
     kind: 'customer',
@@ -1294,6 +1358,70 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'none',
     ok: 404,
     okCode: 'NOT_FOUND',
+  },
+  // S13-08b: the service package catalogue (booking.settings `all`, no publication route here).
+  'GET /service-packages': { kind: 'none', scopeAll: true },
+  'POST /service-packages': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({}),
+    ok: 400,
+    okCode: 'BAD_REQUEST',
+  },
+  'PATCH /service-packages/:id': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ version: 1, sortOrder: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'literal :id is no package (404 after the gates); success: test/booking/service-packages-http.test.ts',
+  },
+  'POST /service-packages/image-uploads': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ contentType: 'image/png' }),
+  },
+  'POST /service-packages/:id/image': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ uploadKey: 'x', version: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /service-packages/:id/image/remove': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ version: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  // S13-08c: the package catalogue import (booking.settings `all`, but the template). The matrix
+  // sends no file, so a holder of the preview gets 422 content_type; real files, creator-only,
+  // expiry and the apply: test/booking/package-import-http.test.ts. The template needs scope `all`
+  // too (permissions.md §7.12).
+  'GET /service-packages/imports/template': { kind: 'none', scopeAll: true },
+  'POST /service-packages/imports': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({}),
+    ok: 422,
+    okCode: 'IMPORT_FILE_INVALID',
+    note: 'JSON is not an .xlsx body; four cases: test/booking/package-import-http.test.ts',
+  },
+  'GET /service-packages/imports/:id': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only status; dedicated cases: test/booking/package-import-http.test.ts',
+  },
+  'POST /service-packages/imports/:id/confirm': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({}),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    note: 'Creator-only confirmation; dedicated cases: test/booking/package-import-http.test.ts',
   },
   'POST /services': {
     kind: 'none',

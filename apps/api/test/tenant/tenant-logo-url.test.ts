@@ -23,6 +23,7 @@ const profileWith = async (createReadUrl: () => Promise<string>) => {
       available: true,
       createReadUrl: vi.fn(createReadUrl),
     } as unknown as BrandingStorage,
+    {} as never,
   );
   return (
     service as unknown as {

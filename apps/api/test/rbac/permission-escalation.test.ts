@@ -344,6 +344,8 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
       ),
     ).toEqual([]);
     expect(created.filter((c) => c.grants.startsWith('channel.connect'))).toEqual([]);
+    // S24-03a1: customer.portal_code_view is system-only too; no custom role is ever created with it.
+    expect(created.filter((c) => c.grants.startsWith('customer.portal_code_view'))).toEqual([]);
   }, 300_000);
 
   it('PATCH /roles/:id: grants of a role unassigned, held at Q.1, held chain-wide', async () => {
@@ -357,6 +359,7 @@ describe('grant permissions on a role: POST /roles and PATCH /roles/:id', () => 
           'user.manage',
           'tenant.settings',
           'channel.connect',
+          'customer.portal_code_view',
         ].includes(c.grants[0]!.permission),
     );
     const placements: { name: string; locs: Loc[] }[] = [

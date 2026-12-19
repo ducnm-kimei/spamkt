@@ -593,6 +593,7 @@ describe('route access metadata', () => {
           'PUT /portal-settings': 'permission:portal.settings',
           'PUT /portal-settings/branches/:branchId': 'permission:portal.settings',
           'PUT /portal-settings/services/:serviceId': 'permission:portal.settings',
+          'PUT /portal-settings/packages/:packageId': 'permission:portal.settings',
           'GET /healthz': 'public',
           'GET /readyz': 'public',
           'GET /permissions': 'permission:role.manage', // S1-14b
@@ -645,6 +646,7 @@ describe('route access metadata', () => {
           'POST /customers/:id/orders/:oid/cancel': 'permission:customer.order',
           'GET /customers/:id/packages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages': 'permission:customer.package', // S13-01b
+          'POST /customers/:id/package-sales': 'permission:customer.package', // S20-03b
           'GET /customers/:id/packages/:pid': 'permission:customer.view',
           'GET /customers/:id/packages/:pid/usages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages/:pid/usages': 'permission:customer.package',
@@ -666,13 +668,18 @@ describe('route access metadata', () => {
           'GET /conversations/:id/booking-link/branches': 'permission:appointment.create',
           'POST /conversations/:id/booking-link': 'permission:appointment.create',
           'GET /public/booking/:token': 'public',
+          'GET /brand/info': 'public',
+          'GET /brand/icon/:name': 'public',
           'GET /portal/public/home': 'public',
           'GET /portal/public/manifest': 'public',
           'GET /portal/public/branches': 'public',
           'GET /portal/public/branches/:id': 'public',
           'GET /portal/public/services': 'public',
           'GET /portal/public/services/:id': 'public',
+          'GET /portal/public/packages': 'public',
+          'GET /portal/public/packages/:id': 'public',
           'GET /portal/public/slots': 'public',
+          'POST /portal/auth/change-password': 'public',
           'POST /portal/auth/login': 'public',
           'POST /portal/auth/logout': 'public',
           'POST /portal/auth/register': 'public',
@@ -684,7 +691,18 @@ describe('route access metadata', () => {
           'GET /portal/me/appointments/:id': 'public',
           'POST /portal/me/appointments': 'public',
           'POST /portal/me/appointments/:id/accept-proposal': 'public',
+          'GET /portal/me/consents': 'public',
+          'POST /portal/me/consents': 'public',
           'POST /portal/me/holds': 'public',
+          'GET /portal/me/orders': 'public', // S20-04a
+          'GET /portal/me/payments': 'public', // S20-04b
+          'GET /portal/me/packages/:id/clinical': 'public',
+          'GET /portal/me/packages': 'public',
+          'GET /portal/me/packages/:id': 'public',
+          'GET /portal/me/packages/:id/sessions': 'public',
+          'POST /portal/me/push-subscriptions': 'public',
+          'GET /portal/me/push-subscriptions': 'public',
+          'DELETE /portal/me/push-subscriptions': 'public',
           'GET /public/booking/:token/slots': 'public',
           'POST /public/booking/:token/hold': 'public',
           'POST /public/booking/:token/requests': 'public',
@@ -702,9 +720,13 @@ describe('route access metadata', () => {
           'GET /branches/:branchId/staff-skills': 'permission:booking.settings',
           'GET /branches/:branchId/time-off': 'authenticated',
           'GET /branches/:branchId/time-off/:id': 'permission:shift.manage',
+          'GET /service-packages': 'permission:booking.settings',
+          'GET /service-packages/imports/template': 'permission:booking.settings', // S13-08c
+          'GET /service-packages/imports/:id': 'permission:booking.settings',
           'GET /services': 'authenticated',
           'GET /tenant/booking': 'permission:booking.settings',
           'PATCH /branches/:branchId/resources/:resourceId': 'permission:booking.settings',
+          'PATCH /service-packages/:id': 'permission:booking.settings',
           'PATCH /services/:id': 'permission:booking.settings',
           'PATCH /tenant/booking': 'permission:booking.settings',
           'POST /branches/:branchId/resources': 'permission:booking.settings',
@@ -720,6 +742,12 @@ describe('route access metadata', () => {
           'POST /branches/:branchId/time-off/:id/approve': 'permission:shift.manage',
           'POST /branches/:branchId/time-off/:id/cancel': 'authenticated',
           'POST /branches/:branchId/time-off/:id/reject': 'permission:shift.manage',
+          'POST /service-packages': 'permission:booking.settings',
+          'POST /service-packages/imports': 'permission:booking.settings', // S13-08c
+          'POST /service-packages/imports/:id/confirm': 'permission:booking.settings',
+          'POST /service-packages/:id/image': 'permission:booking.settings',
+          'POST /service-packages/:id/image/remove': 'permission:booking.settings',
+          'POST /service-packages/image-uploads': 'permission:booking.settings',
           'POST /services': 'permission:booking.settings',
           'PUT /branches/:branchId/booking-settings': 'permission:booking.settings',
           'PUT /branches/:branchId/services/:serviceId': 'permission:booking.settings',
@@ -772,7 +800,9 @@ describe('route access metadata', () => {
           'POST /customers/:id/phone/reveal': 'permission:customer.phone.full',
           'GET /customers/:id/portal': 'permission:customer.view', // S11-06a
           'POST /customers/:id/portal/code': 'permission:customer.portal_invite',
+          'POST /customers/:id/portal/code/:codeId/reveal': 'permission:customer.portal_code_view', // S24-03a2
           'POST /customers/:id/portal/revoke': 'permission:customer.portal_invite',
+          'POST /conversations/:id/portal-code': 'permission:customer.portal_invite', // S24-03a3
           'GET /customers/:id/consents': 'permission:customer.view', // S3-12d
           'POST /customers/:id/consents': 'permission:customer.clinical.note',
           'GET /customers/:id/clinical': 'permission:customer.clinical.view', // S3-12e

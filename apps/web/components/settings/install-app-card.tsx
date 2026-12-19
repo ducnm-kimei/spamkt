@@ -92,6 +92,9 @@ export function InstallAppCard() {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {mode === 'installed' ? <Notice tone="success">{t('installed')}</Notice> : null}
+        <p className="text-sm text-ink-muted" data-testid="reinstall-note">
+          {t('reinstallNote')}
+        </p>
 
         {mode === 'prompt' ? (
           <>

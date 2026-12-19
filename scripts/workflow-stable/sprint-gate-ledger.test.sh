@@ -16,7 +16,7 @@ cp "$SRC"/scripts/cook2-lib.sh scripts/; cp "$SRC"/scripts/workflow-stable/* scr
 # FAKE CI: a step is red when listed in $FAKE_RED; records greens in UNITS_OUT and carries UNITS_FILE like the real one
 cat > scripts/cook-local-ci.sh <<'F'
 #!/usr/bin/env bash
-SHA=$1; echo "ran-on $SHA" >> "$FAKE_LOG"; mkdir -p .cook/local-ci; exec > >(tee .cook/local-ci/$SHA.log)
+SHA=$1; echo "ran-on $SHA" >> "$FAKE_LOG"; mkdir -p .cook/local-ci; exec > >(tee ".cook/local-ci/$SHA${COOK_CI_LOGTAG:+-$COOK_CI_LOGTAG}.log")
 carry=" "; [ -r "${COOK_CI_UNITS_FILE:-}" ] && carry=" $(awk '{print $1}' "$COOK_CI_UNITS_FILE" | tr '\n' ' ') "
 : > "$COOK_CI_UNITS_OUT"
 for s in test-shard-1 test-shard-2 test-shard-3 test-tail build-images; do

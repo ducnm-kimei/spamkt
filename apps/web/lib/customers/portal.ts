@@ -1,6 +1,6 @@
 'use client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { unwrap, type ApiClient } from '@/lib/api/client';
+import { ApiError, unwrap, type ApiClient } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 
 export const PORTAL_STAFF_KEYS = {
@@ -22,8 +22,9 @@ export interface PortalCodeBody {
 }
 
 export interface PortalCodeResult {
-  code: string;
+  codeId: string;
   expiresAt: string;
+  masked: string;
   phoneMasked: string;
   purpose: 'register' | 'reset';
 }
@@ -55,4 +56,69 @@ export async function issuePortalCode(
   body: PortalCodeBody,
 ): Promise<PortalCodeResult> {
   return unwrap(api.POST('/customers/{id}/portal/code', { params: { path: { id } }, body }));
+}
+
+export type PortalErrorKey =
+  | 'noPhone'
+  | 'phoneRequired'
+  | 'notApplicable'
+  | 'limited'
+  | 'unavailable'
+  | 'mismatch'
+  | 'notEligible'
+  | 'channelUnavailable'
+  | 'codeUnavailable'
+  | 'generic';
+
+const CONFLICT_KEYS: Record<string, PortalErrorKey> = {
+  PORTAL_CUSTOMER_NO_PHONE: 'noPhone',
+  PORTAL_PHONE_REQUIRED: 'phoneRequired',
+  PORTAL_CODE_NOT_APPLICABLE: 'notApplicable',
+  PORTAL_CONFIRM_MISMATCH: 'mismatch',
+  PORTAL_CONVERSATION_NOT_ELIGIBLE: 'notEligible',
+  PORTAL_CHANNEL_UNAVAILABLE: 'channelUnavailable',
+  PORTAL_CODE_UNAVAILABLE: 'codeUnavailable',
+};
+
+export function portalErrorKeyOf(error: unknown): PortalErrorKey {
+  if (!(error instanceof ApiError)) return 'generic';
+  if (error.status === 409) return (error.code && CONFLICT_KEYS[error.code]) || 'generic';
+  if (error.status === 429) return 'limited';
+  if (error.status === 403 || error.status === 404) return 'unavailable';
+  return 'generic';
+}
+
+export interface ConversationPortalCodeBody {
+  purpose: 'register' | 'reset';
+  confirmedCustomerId: string;
+  phoneIdentityId?: string;
+}
+
+export interface ConversationPortalCodeResult {
+  codeId: string;
+  expiresAt: string;
+  masked: string;
+  delivery: 'sent' | 'not_sent' | 'unknown';
+}
+
+export async function issueConversationPortalCode(
+  api: ApiClient,
+  conversationId: string,
+  body: ConversationPortalCodeBody,
+): Promise<ConversationPortalCodeResult> {
+  return unwrap(
+    api.POST('/conversations/{id}/portal-code', { params: { path: { id: conversationId } }, body }),
+  );
+}
+
+export async function revealPortalCode(
+  api: ApiClient,
+  customerId: string,
+  codeId: string,
+): Promise<{ code: string; expiresAt: string }> {
+  return unwrap(
+    api.POST('/customers/{id}/portal/code/{codeId}/reveal', {
+      params: { path: { id: customerId, codeId } },
+    }),
+  );
 }

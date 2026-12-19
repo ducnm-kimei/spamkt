@@ -559,6 +559,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'digest_key_version',
           'expires_at',
           'resend_after',
+          'lookup_at',
         ].map((c) => ({
           col: `customer_verification_codes.${c}`,
           privileges: 'INSERT,SELECT',
@@ -567,6 +568,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           col: `customer_verification_codes.${c}`,
           privileges: 'SELECT,UPDATE',
         })),
+        { col: 'customer_verification_codes.code_enc', privileges: 'INSERT,SELECT,UPDATE' },
         { col: 'customer_verification_codes.created_at', privileges: 'SELECT' },
         ...[
           'id',
@@ -1250,6 +1252,55 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reason',
           'actor_user_id',
         ]),
+        // S13-08a, migration 0111: the service package catalogue (table-level SELECT/DELETE/INSERT of
+        // portal_packages do not show here). Imports and packages have no DELETE.
+        ...insert('service_packages', ['id', 'tenant_id', 'created_by']),
+        ...['name', 'description', 'reference_price_vnd', 'sort_order', 'updated_by'].map((c) => ({
+          col: `service_packages.${c}`,
+          privileges: 'INSERT,UPDATE',
+        })),
+        ...['image_key', 'status', 'archived_at', 'version', 'updated_at'].map((c) => ({
+          col: `service_packages.${c}`,
+          privileges: 'UPDATE',
+        })),
+        ...insert('service_package_items', ['id', 'tenant_id', 'package_id', 'service_id']),
+        { col: 'service_package_items.sessions_included', privileges: 'INSERT,UPDATE' },
+        { col: 'service_package_items.updated_at', privileges: 'UPDATE' },
+        ...[
+          'published',
+          'public_description',
+          'sort_order',
+          'version',
+          'updated_by',
+          'updated_at',
+        ].map((c) => ({ col: `portal_packages.${c}`, privileges: 'UPDATE' })),
+        ...insert('service_package_imports', [
+          'id',
+          'tenant_id',
+          'created_by',
+          'file_key',
+          'file_bytes',
+          'row_count',
+          'preview_valid',
+          'preview_duplicate',
+          'preview_invalid',
+          'file_expires_at',
+        ]),
+        { col: 'service_package_imports.errors', privileges: 'INSERT,UPDATE' },
+        ...[
+          'confirmed_by',
+          'confirmed_at',
+          'status',
+          'processed_rows',
+          'created_count',
+          'updated_count',
+          'invalid_count',
+          'failure_code',
+          'file_deleted_at',
+          'completed_at',
+          'version',
+          'updated_at',
+        ].map((c) => ({ col: `service_package_imports.${c}`, privileges: 'UPDATE' })),
         // S13-03a, migration 0109: encrypted session metrics (no DELETE, no UPDATE of the customer or
         // appointment) and the per-item visibility (no DELETE, no UPDATE of the item key).
         ...insert('customer_clinical_session_metrics', [
@@ -3532,6 +3583,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S13-01a: the 0106 debt, FK of customer_order_items.customer_package_id (NULL on every row the API
   // wrote) to the new customer_packages; SELECT revoked/restored around validation, as in 0056.
   '0108_s13_customer_packages.sql': ['customer_order_items_package_fk'],
+  // S13-08a: the 0108 gap, FK of customer_packages.catalog_package_id (NULL on every row) to the new
+  // service_packages; SELECT revoked/restored around validation, as in 0108.
+  '0111_s13_service_package_catalog.sql': ['customer_packages_catalog_package_fk'],
   // S13-03a: the FK of the new nullable customer_clinical_photos.appointment_id (NULL on every row) to
   // appointments; SELECT revoked/restored around validation, as in 0057.
   '0109_s13_clinical_metrics_visibility.sql': ['customer_clinical_photos_appointment_fk'],

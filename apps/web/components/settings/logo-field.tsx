@@ -129,6 +129,7 @@ export function LogoField() {
       <p id={hint} className="text-sm text-ink-muted">
         {t('hint')}
       </p>
+      <p className="text-sm text-ink-muted">{t('reinstallNote')}</p>
       <div className="flex flex-wrap gap-2">
         <Button
           variant="outline"

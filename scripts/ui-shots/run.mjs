@@ -40,6 +40,10 @@ import {
   portalSettingsFixture,
 } from '../../apps/web/tooling/ui-shots-portal-settings-fixtures.mjs';
 import {
+  STAFF_FIXTURE_PATTERNS,
+  staffFixture,
+} from '../../apps/web/tooling/ui-shots-staff-fixtures.mjs';
+import {
   PLATFORM_FIXTURE_PATTERNS,
   platformFixture,
 } from '../../apps/web/tooling/ui-shots-platform-fixtures.mjs';
@@ -86,6 +90,7 @@ const fixtures = {
       '**/api/messages/**',
       '**/api/channel-accounts/status**',
       '**/api/customers/*/appointments**',
+      '**/api/customers/*/portal**',
     ],
     handler: (url, method) => inboxFixture(url.pathname + url.search, method, Date.now()),
   },
@@ -129,6 +134,10 @@ const fixtures = {
     patterns: CUSTOMER_FIXTURE_PATTERNS,
     handler: (url, method) => customersFixture(url.pathname + url.search, method),
   },
+  staffDetail: {
+    patterns: STAFF_FIXTURE_PATTERNS,
+    handler: (url, method) => staffFixture(url.pathname + url.search, method),
+  },
   platform: {
     patterns: PLATFORM_FIXTURE_PATTERNS,
     handler: (url, method) => platformFixture(url.pathname + url.search, method),
@@ -152,6 +161,56 @@ const fixtures = {
     patterns: PORTAL_ME_FIXTURE_PATTERNS,
     handler: (url, method, body) =>
       portalMeFixture('empty', url.pathname + url.search, method, body),
+  },
+  portalMeAccount: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('account', url.pathname + url.search, method, body),
+  },
+  portalMeHome: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('home', url.pathname + url.search, method, body),
+  },
+  portalMeHomePhase2: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('homePhase2', url.pathname + url.search, method, body),
+  },
+  portalMeAccountPhase2: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('accountPhase2', url.pathname + url.search, method, body),
+  },
+  portalMeTreatments: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('treatments', url.pathname + url.search, method, body),
+  },
+  portalMeConsent: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('consent', url.pathname + url.search, method, body),
+  },
+  portalMeClinicalLocked: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('clinicalLocked', url.pathname + url.search, method, body),
+  },
+  portalMeClinical: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('clinical', url.pathname + url.search, method, body),
+  },
+  portalMeTreatmentsEmpty: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('treatmentsEmpty', url.pathname + url.search, method, body),
+  },
+  portalMeTreatmentsError: {
+    patterns: PORTAL_ME_FIXTURE_PATTERNS,
+    handler: (url, method, body) =>
+      portalMeFixture('treatmentsError', url.pathname + url.search, method, body),
   },
   portalBrandA: {
     patterns: PORTAL_PUBLIC_FIXTURE_PATTERNS,
@@ -354,6 +413,7 @@ async function capture(browser, shot, out) {
     if (shot.side === 'demo' && shot.id === 'login') {
       await page.locator('input[autocomplete="current-password"]').fill('');
     }
+    if (route.waitFor !== undefined) await page.locator(route.waitFor).first().waitFor();
     await page.addStyleTag({
       content:
         '*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}',

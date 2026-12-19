@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Task gate, LIGHT (24/11/2026, same model as workshopman-crm): gen-check, lint, migrate (the catalog gate: RLS ENABLE/FORCE
-# and grants per role, the structural tenant guard), the Vitest of the modules the task's OWN commits changed plus the root
+# and grants per role, the structural tenant guard), the Vitest FILES the task's OWN commits added or changed (not their directories) plus the root
 # boundary scans, and web-check, on the current head of origin/$COOK2_BASE, once per task after its last PR merged. No
 # test-sql and no isolation/RBAC suites here: the heavy suite (make test: Vitest in full, test-sql, test-migrate-gate),
 # build-images and the E2E smoke run once per sprint (sprint-gate.sh). The PR gate runs no local CI and, since 10/12/2026, no Docker check at all: a phase is reviewed and merged (agent-workflow.md
@@ -68,7 +68,7 @@ if [ -n "$FILES" ] && ! grep -qvE "$PROCESS_ONLY" <<< "$FILES" && [ ! -f "$RED/$
 fi
 last=$(cat "$main/.cook/task-gate-green" 2>/dev/null)
 echo "task gate $T: light local CI on $COOK2_BASE ${sha:0:7} ($(wc -l <<< "${FILES:-}" | tr -d ' ') files of the task's commits)…"
-COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_TIER=task COOK_CI_FILES="$FILES" COOK_CI_SINCE="$last" \
+COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_LOGTAG="$T" COOK_CI_TIER=task COOK_CI_FILES="$FILES" COOK_CI_SINCE="$last" \
   bash "$GATES/cook-local-ci.sh" "$sha" > "$W/task-gate.log" 2>&1; rc=$?
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
@@ -92,7 +92,7 @@ fi
 # Red make test-task whose Vitest never reached its summary line: the suite did not run to the end (Docker, memory,
 # timeout), not a regression. grep on the file itself, not a pipe: under pipefail grep -q closing early could SIGPIPE the
 # writer and invert the test. The summary line is " Test Files  ..." with colour codes around it but not inside the words.
-ci_log="$main/.cook/local-ci/$sha.log"
+ci_log="$main/.cook/local-ci/$sha-$T.log"
 if grep -qE '^make test-task: [1-9][0-9]*$' "$W/task-gate.log" && ! grep -q 'Test Files ' "$ci_log" 2>/dev/null; then
   tail -15 "$W/task-gate.log"; echo "task gate $T: make test-task stopped before Vitest finished (infra): not marked, run it again"; exit 2
 fi

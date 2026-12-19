@@ -17,7 +17,7 @@ Iron law: no fix without root cause (`docs/plan/workflow/engineering-rules.md`).
 | Queues, outbox | BullMQ jobs in Redis/Valkey; unpublished rows in `outbox_events` (relay role `spa_relay`) |
 | Zalo gateway | `make zalo-logs`; `make smoke-zalo` with the scripted fake SDK. Never a real Zalo account outside the owner's test account |
 | Web | `make logs s=web`; `make web-test`; `make e2e-zalo` |
-| Gates | task gate log `.cook2/<task>/task-gate.log` and `<main>/.cook/local-ci/<sha>.log`; sprint gate `.cook2/<sprint>/sprint-gate.log`. All failures being timeouts = machine load, not a regression |
+| Gates | task gate log `.cook2/<task>/task-gate.log` and `<main>/.cook/local-ci/<sha>-<task>.log` (one log per task, since 18/12/2026); sprint gate `.cook2/<sprint>/sprint-gate.log`. All failures being timeouts = machine load, not a regression |
 
 Rules: one hypothesis at a time ("X because Y"), smallest change to test it. After 2 failed fixes, stop: report `blocked` with what was tried. Do not weaken a test, an RLS policy, a grant or an invariant to make something pass.
 

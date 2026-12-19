@@ -19,7 +19,18 @@
     "minutes": "{n} phút",
     "priceFrom": "từ {price}",
     "empty": "Spa chưa công bố cơ sở và dịch vụ.",
-    "seeAll": "Xem"
+    "seeAll": "Xem",
+    "packages": "Gói dịch vụ"
+  },
+  "catalogPackages": {
+    "title": "Gói dịch vụ",
+    "loading": "Đang tải gói dịch vụ",
+    "empty": "Spa chưa công bố gói dịch vụ nào.",
+    "back": "Quay lại danh sách gói",
+    "notFound": "Không tìm thấy gói dịch vụ này",
+    "includes": "Gói gồm",
+    "sessionLine": "{n} buổi {name}",
+    "priceRef": "Giá tham khảo {price}"
   },
   "branch": {
     "title": "Cơ sở",
@@ -53,6 +64,9 @@
     },
     "tai-khoan": {
       "title": "Tài khoản"
+    },
+    "don-hang": {
+      "title": "Đơn hàng của tôi"
     }
   },
   "hours": {
@@ -91,7 +105,8 @@
     "home": "Trang chủ",
     "treatments": "Liệu trình",
     "appointments": "Lịch hẹn",
-    "account": "Tài khoản"
+    "account": "Tài khoản",
+    "orders": "Đơn hàng"
   },
   "nav": {
     "label": "Điều hướng chính"
@@ -137,7 +152,12 @@
       "locked": "Đã nhập sai nhiều lần. Hãy xin mã mới.",
       "resend": "Gửi lại mã",
       "resendIn": "Gửi lại sau {n} giây",
-      "lockHint": "Khóa sau 5 lần sai"
+      "lockHint": "Khóa sau 5 lần sai",
+      "help": {
+        "title": "Chưa nhận được mã?",
+        "body": "Nhắn tin cho spa trên Zalo để được cấp mã.",
+        "open": "Gọi hoặc mở Zalo của spa"
+      }
     },
     "form": {
       "fullName": "Họ và tên",
@@ -250,5 +270,206 @@
       "no_show": "Vắng mặt",
       "unknown": "Đang cập nhật"
     }
+  },
+  "push": {
+    "title": "Thông báo lịch hẹn",
+    "intro": "Nhận thông báo khi spa duyệt, đổi, hủy lịch hoặc nhắc giờ hẹn. Không gửi quảng cáo.",
+    "privacyNote": "Màn hình khóa có thể chỉ hiện nội dung chung chung.",
+    "on": "Đang bật trên thiết bị này",
+    "off": "Đang tắt trên thiết bị này",
+    "enable": "Bật thông báo",
+    "enabling": "Đang bật…",
+    "disable": "Tắt thông báo",
+    "disabling": "Đang tắt…",
+    "later": "Để sau",
+    "inviteTitle": "Bật thông báo để không lỡ lịch hẹn",
+    "inviteBody": "Bạn đã cài app. Bấm nút để bật thông báo.",
+    "enabled": "Đã bật thông báo lịch hẹn.",
+    "disabled": "Đã tắt thông báo.",
+    "dismissed": "Bạn chưa cho phép thông báo.",
+    "failed": "Chưa bật được thông báo. Lịch hẹn vẫn xem trong app.",
+    "disableFailed": "Chưa tắt được thông báo.",
+    "notConfigured": "Thông báo chưa sẵn sàng ở spa này.",
+    "recheck": "Tôi đã mở lại",
+    "batteryWarning": "Tiết kiệm pin có thể làm thông báo trễ.",
+    "body": {
+      "ready": "Trình duyệt sẽ hỏi quyền thông báo. Chọn Cho phép.",
+      "ios_install": "iPhone cần iOS 16.4 trở lên và app ở Màn hình chính. Làm 3 bước:",
+      "in_app": "Đang mở trong Zalo/Facebook. Mở bằng Safari hoặc Chrome.",
+      "denied": "Thông báo đang bị chặn. Cho phép lại trong cài đặt:",
+      "unsupported": "Thiết bị hoặc trình duyệt này chưa hỗ trợ thông báo đẩy. Bạn vẫn xem lịch hẹn trong app.",
+      "insecure": "Trang chưa chạy HTTPS nên chưa bật được."
+    },
+    "steps": {
+      "share": "Bấm Chia sẻ trong Safari.",
+      "add": "Chọn Thêm vào Màn hình chính.",
+      "open": "Mở app từ Màn hình chính."
+    },
+    "deniedHow": {
+      "android": "Android (Chrome): ổ khóa cạnh địa chỉ → Quyền → Thông báo.",
+      "iphone": "iPhone: Cài đặt → Thông báo → chọn app.",
+      "desktop": "Máy tính: ổ khóa cạnh địa chỉ → Cài đặt trang → Thông báo."
+    }
+  },
+  "treatments": {
+    "loading": "Đang tải liệu trình",
+    "loadingMore": "Đang tải thêm",
+    "listLabel": "Danh sách liệu trình",
+    "empty": "Bạn chưa có liệu trình nào. Spa sẽ thêm khi bạn mua gói.",
+    "summary": {
+      "label": "Tổng quan liệu trình",
+      "active": "Gói đang dùng",
+      "done": "Đã làm",
+      "left": "Còn lại"
+    },
+    "status": {
+      "active": "Đang dùng",
+      "near_empty": "Sắp hết",
+      "completed": "Xong",
+      "expired": "Hết hạn"
+    },
+    "progress": "{used}/{total} buổi",
+    "progressLabel": "Tiến độ {title}: đã làm {used} trên {total} buổi",
+    "item": "{name} {used}/{total}",
+    "expires": "Hạn {date}",
+    "next": "Buổi tới {date}",
+    "more": "Xem thêm",
+    "back": "Quay lại danh sách liệu trình",
+    "loadingDetail": "Đang tải chi tiết liệu trình",
+    "notFound": "Không tìm thấy liệu trình này",
+    "notFoundBack": "Về danh sách liệu trình",
+    "timeline": "Dòng thời gian",
+    "timelineEmpty": "Chưa có buổi nào được ghi nhận.",
+    "timelineError": "Không tải được dòng thời gian.",
+    "sourceAuto": "tự động",
+    "sourceManual": "trừ tay",
+    "moreSessions": "Xem thêm buổi đã làm",
+    "upcoming": "Buổi sắp tới",
+    "upcomingAt": "{date} {time} · {branch}",
+    "upcomingEmpty": "Chưa có lịch hẹn cho buổi tiếp theo.",
+    "remaining": "Chưa làm",
+    "remainingOne": "Buổi {n} · {name}",
+    "remainingRange": "Buổi {from}–{to} · {name}"
+  },
+  "accountConsent": {
+    "label": "Xem dữ liệu da",
+    "granted": "Đã đồng ý",
+    "withdrawn": "Đã rút đồng ý",
+    "none": "Chưa đồng ý",
+    "needSpa": "Cần spa xác nhận",
+    "withdraw": "Rút lại",
+    "agree": "Đồng ý xem",
+    "confirmTitle": "Rút đồng ý xem dữ liệu da?",
+    "confirmBody": "Bạn sẽ không xem được ảnh và chỉ số da cho đến khi đồng ý lại.",
+    "confirmYes": "Rút đồng ý",
+    "confirmNo": "Giữ nguyên",
+    "error": "Chưa rút được đồng ý. Vui lòng thử lại."
+  },
+  "consent": {
+    "title": "Xem ảnh và chỉ số da",
+    "loading": "Đang tải",
+    "back": "Quay lại",
+    "lead": "Spa lưu ảnh trước/sau, chỉ số da và ghi chú buổi làm của bạn. Bạn có thể xem chúng trong app này.",
+    "point1": "Chỉ bạn xem được trên app.",
+    "point2": "Mỗi lần xem được ghi lại.",
+    "point3": "Ảnh không lưu trên máy.",
+    "point4": "Rút đồng ý trong Tài khoản.",
+    "version": "Phiên bản văn bản: {version}",
+    "agree": "Tôi đồng ý",
+    "later": "Để sau",
+    "saving": "Đang lưu…",
+    "notReady": "Spa chưa sẵn sàng. Vui lòng quay lại sau.",
+    "needSpa": "Cần spa hỗ trợ xác nhận đồng ý lưu dữ liệu da.",
+    "alreadyGranted": "Bạn đã đồng ý xem ảnh và chỉ số da.",
+    "backToTreatments": "Về liệu trình",
+    "textChanged": "Văn bản đồng ý vừa được cập nhật. Vui lòng đọc lại rồi chọn lại.",
+    "recordError": "Chưa lưu được lựa chọn của bạn. Vui lòng thử lại."
+  },
+  "clinical": {
+    "title": "Ảnh và chỉ số da",
+    "loading": "Đang tải dữ liệu da",
+    "locked": "Dữ liệu da đang khóa. Bạn cần đồng ý để xem ảnh và chỉ số.",
+    "unlock": "Xem ảnh và chỉ số da",
+    "consentsError": "Không kiểm tra được quyền xem dữ liệu da.",
+    "error": "Không tải được dữ liệu da.",
+    "empty": "Spa chưa chia sẻ dữ liệu da nào cho bạn.",
+    "profile": "Hồ sơ da",
+    "skinCondition": "Tình trạng da",
+    "allergies": "Dị ứng",
+    "contraindications": "Chống chỉ định",
+    "sessionAt": "Buổi ngày {date}",
+    "skinScore": "Điểm da: {score}/100",
+    "pigment": "Sắc tố: {level}",
+    "pigmentLevel": {
+      "low": "thấp",
+      "medium": "trung bình",
+      "high": "cao"
+    },
+    "photoBefore": "Ảnh trước buổi ngày {date}",
+    "photoAfter": "Ảnh sau buổi ngày {date}",
+    "photoExpired": "Ảnh đã hết hạn",
+    "photoReload": "Tải lại ảnh",
+    "viewerClose": "Đóng",
+    "viewerRefreshing": "Đang làm mới ảnh…",
+    "concealed": "Dữ liệu da đã được ẩn khi bạn rời màn hình.",
+    "reveal": "Xem lại"
+  },
+  "phase2": {
+    "none": "—",
+    "tier": "Hạng thành viên",
+    "points": "Điểm thưởng",
+    "visits": "Lượt đến spa",
+    "saved": "Đã tiết kiệm",
+    "offers": "Ưu đãi dành riêng cho bạn",
+    "offersEmpty": "Chưa có ưu đãi.",
+    "ordersTotal": "Tổng chi tiêu",
+    "ordersFilter": "Lọc đơn hàng",
+    "ordersPackages": "Gói dịch vụ",
+    "ordersProducts": "Sản phẩm",
+    "packagesEmpty": "Chưa có đơn gói dịch vụ.",
+    "productsEmpty": "Chưa có đơn sản phẩm.",
+    "loading": "Đang tải đơn hàng"
+  },
+  "orders": {
+    "listTitle": "Đơn đã mua",
+    "paymentsTitle": "Lịch sử thanh toán",
+    "paymentsEmpty": "Chưa có thanh toán.",
+    "cancelled": "Đã hủy",
+    "reversal": "Hoàn tác thu",
+    "reversed": "Đã hoàn tác",
+    "packageLine": "Gói liệu trình",
+    "serviceLine": "Dịch vụ",
+    "method": {
+      "cash": "Tiền mặt",
+      "transfer": "Chuyển khoản",
+      "card": "Thẻ"
+    }
+  },
+  "homeMember": {
+    "greeting": "Xin chào, {name}",
+    "greetingAnon": "Xin chào",
+    "shortcuts": "Lối tắt",
+    "book": "Đặt lịch",
+    "upcoming": "Lịch hẹn sắp tới",
+    "seeAll": "Xem tất cả",
+    "packages": "Liệu trình của tôi"
+  },
+  "account": {
+    "password": {
+      "title": "Đổi mật khẩu",
+      "current": "Mật khẩu hiện tại",
+      "next": "Mật khẩu mới",
+      "confirm": "Nhập lại mật khẩu mới",
+      "submit": "Lưu mật khẩu",
+      "saving": "Đang lưu…",
+      "done": "Đã đổi mật khẩu. Các thiết bị khác cần đăng nhập lại.",
+      "currentInvalid": "Mật khẩu hiện tại chưa đúng.",
+      "mismatch": "Mật khẩu nhập lại chưa khớp."
+    },
+    "forgot": "Quên mật khẩu hiện tại?",
+    "editViaSpa": "Muốn sửa thông tin hoặc xóa tài khoản, hãy nhờ spa.",
+    "logout": "Đăng xuất",
+    "loggingOut": "Đang đăng xuất…",
+    "logoutFailed": "Chưa đăng xuất được. Hãy thử lại."
   }
 }

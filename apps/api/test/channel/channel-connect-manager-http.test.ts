@@ -13,6 +13,9 @@ import {
   channelAccountQrSchema,
   channelAccountSchema,
   channelBranchLinksSchema,
+  PERMISSION_CATALOGUE,
+  PERMISSIONS,
+  type Permission,
   type PermissionScope,
   SYSTEM_ROLE_TEMPLATES,
 } from '@spamkt/shared';
@@ -43,6 +46,7 @@ import {
 } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
+const SYSTEM_ONLY = PERMISSIONS.filter((name) => PERMISSION_CATALOGUE[name].systemOnly);
 const HOST_A = `cm-a-${uuidv7()}.spa.localhost`;
 const HOST_B = `cm-b-${uuidv7()}.spa.localhost`;
 let server: Server;
@@ -53,7 +57,7 @@ let b2: string;
 let owner: SignedIn;
 let manager: SignedIn;
 let sale: SignedIn;
-/** user.manage at B1 through a custom clone of Quản lý without channel.connect. */
+/** user.manage at B1 through a custom clone of Quản lý without its system-only permissions. */
 let userManager: SignedIn;
 /** A second Manager at B1 whose assignment the revocation case removes. */
 let revoked: SignedIn;
@@ -142,7 +146,8 @@ beforeAll(async () => {
     await tx.insert(roles).values({ id: cloneId, tenantId: tenantA, name: `Clone ${cloneId}` });
     await tx.insert(rolePermissions).values(
       Object.entries(SYSTEM_ROLE_TEMPLATES.manager.grants)
-        .filter(([permission]) => permission !== 'channel.connect')
+        // A custom clone of Quản lý never carries a system-only permission (Q-88, ADR 0003 M9).
+        .filter(([permission]) => !PERMISSION_CATALOGUE[permission as Permission].systemOnly)
         .map(([permissionKey, scope]) => ({
           tenantId: tenantA,
           roleId: cloneId,
@@ -283,13 +288,10 @@ describe('branch lists', () => {
 });
 
 describe('no escalation', () => {
-  it('a custom role holding channel.connect is 422 INVALID_GRANT on create and on edit', async () => {
-    const grants = [{ permission: 'channel.connect', scope: 'branch' }];
-    for (const actor of [manager, owner]) {
-      expect(
-        codeOf(await call('POST', '/roles', actor.token, { name: `E ${uuidv7()}`, grants })),
-      ).toBe('422 INVALID_GRANT');
-    }
+  it('a custom role holding a system-only permission is 422 INVALID_GRANT on create and on edit', async () => {
+    expect(SYSTEM_ONLY).toEqual(
+      expect.arrayContaining(['channel.connect', 'customer.portal_code_view']),
+    );
     const customId = uuidv7();
     await withTenant(tenantA, async (tx) => {
       await tx.insert(roles).values({ id: customId, tenantId: tenantA, name: `C ${customId}` });
@@ -300,15 +302,25 @@ describe('no escalation', () => {
         scope: 'branch',
       });
     });
-    for (const actor of [manager, owner]) {
-      expect(
-        codeOf(
-          await call('PATCH', `/roles/${customId}`, actor.token, {
-            version: 1,
-            grants: [{ permission: 'chat.view', scope: 'branch' }, ...grants],
-          }),
-        ),
-      ).toBe('422 INVALID_GRANT');
+    for (const permission of SYSTEM_ONLY) {
+      const grants = [{ permission, scope: PERMISSION_CATALOGUE[permission].scopes[0] }];
+      for (const actor of [manager, owner]) {
+        expect(
+          codeOf(await call('POST', '/roles', actor.token, { name: `E ${uuidv7()}`, grants })),
+          `${permission} create`,
+        ).toBe('422 INVALID_GRANT');
+      }
+      for (const actor of [manager, owner]) {
+        expect(
+          codeOf(
+            await call('PATCH', `/roles/${customId}`, actor.token, {
+              version: 1,
+              grants: [{ permission: 'chat.view', scope: 'branch' }, ...grants],
+            }),
+          ),
+          `${permission} edit`,
+        ).toBe('422 INVALID_GRANT');
+      }
     }
     const stored = await withTenant(tenantA, (tx) =>
       tx

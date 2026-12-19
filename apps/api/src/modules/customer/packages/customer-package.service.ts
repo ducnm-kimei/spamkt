@@ -98,28 +98,39 @@ export class CustomerPackageService {
     rawBody: unknown,
     context?: AuditContext,
   ): Promise<shared.CustomerPackage> {
-    return withTenant(actor.tenantId, async (tx) => {
-      const access = await this.writeAccess(tx, actor.userId);
-      const parsed = shared.createCustomerPackageBodySchema.safeParse(rawBody ?? {});
-      if (!parsed.success) throw badRequest();
-      const result = await insertPackage(tx, access, customerId, parsed.data);
-      if (!result.ok) throw refusal(result.code);
-      const { items, branchId } = parsed.data;
-      await this.audit.record(tx, {
-        action: 'customer.package_created',
-        actor: { kind: 'user', id: actor.userId },
-        objectId: result.packageId,
-        after: {
-          customerId: result.customerId,
-          branchId: branchId ?? null,
-          itemCount: items.length,
-          totalSessions: items.reduce((sum, item) => sum + item.sessionsIncluded, 0),
-        },
-        ...withContext(context),
-      });
-      await armPackageReconcile(tx);
-      return this.answer(tx, access, result.customerId, result.packageId);
+    return withTenant(actor.tenantId, (tx) =>
+      this.createInTx(tx, actor, customerId, rawBody, context),
+    );
+  }
+
+  /** S20-03b: the whole create inside the caller's transaction; every failure throws. */
+  async createInTx(
+    tx: Tx,
+    actor: Actor,
+    customerId: string,
+    rawBody: unknown,
+    context?: AuditContext,
+  ): Promise<shared.CustomerPackage> {
+    const access = await this.writeAccess(tx, actor.userId);
+    const parsed = shared.createCustomerPackageBodySchema.safeParse(rawBody ?? {});
+    if (!parsed.success) throw badRequest();
+    const result = await insertPackage(tx, access, customerId, parsed.data);
+    if (!result.ok) throw refusal(result.code);
+    const { items, branchId } = parsed.data;
+    await this.audit.record(tx, {
+      action: 'customer.package_created',
+      actor: { kind: 'user', id: actor.userId },
+      objectId: result.packageId,
+      after: {
+        customerId: result.customerId,
+        branchId: branchId ?? null,
+        itemCount: items.length,
+        totalSessions: items.reduce((sum, item) => sum + item.sessionsIncluded, 0),
+      },
+      ...withContext(context),
     });
+    await armPackageReconcile(tx);
+    return this.answer(tx, access, result.customerId, result.packageId);
   }
 
   async read(actor: Actor, customerId: string, packageId: string): Promise<shared.CustomerPackage> {

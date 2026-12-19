@@ -47,6 +47,29 @@ export function BrandScope({ children }: Readonly<{ children: ReactNode }>) {
     meta.content = palette.themeColor;
   }, [palette]);
 
+  const displayName = home.data?.spa.displayName;
+  useEffect(() => {
+    if (typeof displayName !== 'string' || displayName === '') return;
+    // The framework's metadata title can be applied again right after this effect (browser E2E:
+    // the spa name at 362 ms, the default title at 367 ms), so keep the spa name until it unmounts.
+    const apply = () => {
+      if (document.title !== displayName) document.title = displayName;
+    };
+    apply();
+    const observer = new MutationObserver(apply);
+    observer.observe(document.head, { childList: true, characterData: true, subtree: true });
+    let meta = document.head.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-title"]',
+    );
+    if (meta === null) {
+      meta = document.createElement('meta');
+      meta.name = 'apple-mobile-web-app-title';
+      document.head.append(meta);
+    }
+    meta.content = displayName;
+    return () => observer.disconnect();
+  }, [displayName]);
+
   return (
     <div
       className="khach-brand"

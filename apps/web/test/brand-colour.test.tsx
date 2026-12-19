@@ -4,6 +4,7 @@ import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { brandColors } from '../lib/generated/brand-colors';
 import { useBrandColour } from '../lib/theme/brand-colour';
+import { THEME_STORAGE_KEY, themeInitScript } from '../lib/theme/theme';
 
 const LIGHT = '(prefers-color-scheme: light)';
 const DARK = '(prefers-color-scheme: dark)';
@@ -71,6 +72,17 @@ describe('tenant brand colour', () => {
     expectNoBrand();
   });
 
+  it('puts back the colours the tags had before (the host brand rendered by the server)', () => {
+    const rendered = { light: HEX.blue, dark: HEX.violet };
+    themeColourTags().light.setAttribute('content', rendered.light);
+    themeColourTags().dark.setAttribute('content', rendered.dark);
+    const { unmount } = renderHook(() => useBrandColour(HEX.teal));
+    expect(themeColourTags().light.content).toBe(brandPalette(HEX.teal).light.brand);
+    unmount();
+    expect(themeColourTags().light.content).toBe(rendered.light);
+    expect(themeColourTags().dark.content).toBe(rendered.dark);
+  });
+
   it('follows a change of colour and returns to the defaults without one', () => {
     const { rerender, unmount } = renderHook(({ brand }) => useBrandColour(brand), {
       initialProps: { brand: HEX.teal as string | null },
@@ -108,5 +120,38 @@ describe('tenant brand colour', () => {
     expect(manual().content).toBe(brandPalette(HEX.blue).dark.brand);
     unmount();
     expect(manual().content).toBe(brandColors.dark.brand);
+  });
+
+  it('manual theme-color follows the host colours rendered by the server, also after cleanup', () => {
+    const host = { light: HEX.emerald, dark: HEX.amber };
+    document.head.innerHTML =
+      `<meta name="theme-color" media="${LIGHT}" content="${host.light}">` +
+      `<meta name="theme-color" media="${DARK}" content="${host.dark}">`;
+    root().dataset.theme = 'dark';
+    document.head.insertAdjacentHTML(
+      'afterbegin',
+      `<meta id="theme-color-manual" name="theme-color" content="${HEX.slate}">`,
+    );
+    const manual = () => document.getElementById('theme-color-manual') as HTMLMetaElement;
+    const { unmount } = renderHook(() => useBrandColour(null));
+    expect(manual().content).toBe(host.dark);
+    unmount();
+    expect(manual().content).toBe(host.dark);
+  });
+
+  it('themeInitScript picks the host colour from the media tags, else the default hex', () => {
+    const run = () => new Function(themeInitScript({ light: HEX.pink, dark: HEX.red }))();
+    window.localStorage.setItem(THEME_STORAGE_KEY, 'light');
+    document.head.innerHTML = `<meta name="theme-color" media="${LIGHT}" content="${HEX.emerald}">`;
+    run();
+    expect((document.getElementById('theme-color-manual') as HTMLMetaElement).content).toBe(
+      HEX.emerald,
+    );
+    document.head.innerHTML = '';
+    run();
+    expect((document.getElementById('theme-color-manual') as HTMLMetaElement).content).toBe(
+      HEX.pink,
+    );
+    window.localStorage.removeItem(THEME_STORAGE_KEY);
   });
 });

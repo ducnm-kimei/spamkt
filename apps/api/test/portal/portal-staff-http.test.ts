@@ -252,10 +252,17 @@ describe('POST /customers/:id/portal/code', () => {
   it('issues a 15-minute counter code on kSale, reissues, registers the account and never leaks the code', async () => {
     const path = `/customers/${w.k.kSale}/portal/code`;
     const before = await countCustomers();
+    const revealStatus = async (codeId: string) =>
+      (await w.call('owner', 'POST', `${path}/${codeId}/reveal`, {})).status;
     const first = await w.call('owner', 'POST', path, { purpose: 'register' });
     expect(first.status, first.text).toBe(201);
     const code1 = portalStaffCodeSchema.parse(json(first.text));
+    expect(code1.masked).toBe('XXXXXX');
     expect(code1.purpose).toBe('register');
+    // The old code is scrubbed when the next one is issued: reveal it before that.
+    const plain1 = await w.revealCode('owner', w.k.kSale, code1.codeId);
+    // The response legitimately carries the codeId uuid, so check for the exact secret, not any 6 digits.
+    expect(first.text).not.toContain(plain1);
     expect(code1.phoneMasked).toBe(maskPhone(PHONE_SALE));
     const row = await withTenant(w.ta, async (tx) => {
       const { rows } = await tx.execute<{
@@ -302,28 +309,32 @@ describe('POST /customers/:id/portal/code', () => {
       objectId: row.id,
       actorKind: 'user',
       actorId: w.actors.owner.userId,
-      after: { purpose: 'register', source: 'counter', customerId: w.k.kSale },
+      after: { purpose: 'register', source: 'counter', customerId: w.k.kSale, origin: 'customer' },
     });
-    expect(audit.text).not.toContain(code1.code);
+    expect(audit.text).not.toContain(plain1);
 
     const status = await w.call('owner', 'GET', `/customers/${w.k.kSale}/portal`);
     expect(status.status, status.text).toBe(200);
-    expect(status.text).not.toContain(code1.code);
+    expect(status.text).not.toContain(plain1);
     expect(status.text).not.toContain(PHONE_SALE);
 
     const second = await w.call('owner', 'POST', path, { purpose: 'register' });
     expect(second.status, second.text).toBe(201);
     const code2 = portalStaffCodeSchema.parse(json(second.text));
-    expect(code2.code).not.toBe(code1.code);
+    expect(code2.codeId).not.toBe(code1.codeId);
+    const plain2 = await w.revealCode('owner', w.k.kSale, code2.codeId);
+    expect(second.text).not.toContain(plain2);
+    expect(plain2).not.toBe(plain1);
+    expect(await revealStatus(code1.codeId)).toBe(409);
     const stale = await portalCall('POST', '/portal/auth/verify', {
-      body: { phone: PHONE_SALE, purpose: 'register', code: code1.code },
+      body: { phone: PHONE_SALE, purpose: 'register', code: plain1 },
     });
     expect(stale.status, stale.text).toBe(400);
     expect(problem(stale).code).toBe('PORTAL_PROOF_INVALID');
-    expect(stale.text).not.toContain(code1.code);
+    expect(stale.text).not.toContain(plain1);
 
     const verified = await portalCall('POST', '/portal/auth/verify', {
-      body: { phone: PHONE_SALE, purpose: 'register', code: code2.code },
+      body: { phone: PHONE_SALE, purpose: 'register', code: plain2 },
     });
     expect(verified.status, verified.text).toBe(200);
     const ticket = (json(verified.text) as { ticket: string }).ticket;
@@ -338,7 +349,7 @@ describe('POST /customers/:id/portal/code', () => {
       },
     });
     expect(registered.status, registered.text).toBe(204);
-    expect(registered.text).not.toContain(code2.code);
+    expect(registered.text).not.toContain(plain2);
     const accounts = await withTenant(w.ta, async (tx) => {
       const { rows } = await tx.execute<{ id: string; customerId: string }>(sql`
         SELECT id, customer_id AS "customerId" FROM customer_accounts
@@ -353,7 +364,9 @@ describe('POST /customers/:id/portal/code', () => {
     expect(third.status, third.text).toBe(201);
     const code3 = portalStaffCodeSchema.parse(json(third.text));
     expect(code3.purpose).toBe('reset');
-    expect(code3.code).not.toBe(code2.code);
+    const plain3 = await w.revealCode('owner', w.k.kSale, code3.codeId);
+    expect(third.text).not.toContain(plain3);
+    expect(plain3).not.toBe(plain2);
 
     const outbox = await withTenant(w.ta, async (tx) => {
       const { rows } = await tx.execute<{ payload: string }>(sql`
@@ -361,7 +374,7 @@ describe('POST /customers/:id/portal/code', () => {
       return rows.map((r) => r.payload).join('\n');
     });
     const logText = w.logs.join('\n');
-    for (const code of [code1.code, code2.code, code3.code]) {
+    for (const code of [plain1, plain2, plain3]) {
       expect(logText).not.toContain(code);
       expect(outbox).not.toContain(code);
       expect(stale.text).not.toContain(code);
@@ -462,8 +475,8 @@ describe('POST /customers/:id/portal/code', () => {
     ]);
     expect(a.status, a.text).toBe(201);
     expect(b.status, b.text).toBe(201);
-    expect(portalStaffCodeSchema.parse(json(a.text)).code).not.toBe(
-      portalStaffCodeSchema.parse(json(b.text)).code,
+    expect(portalStaffCodeSchema.parse(json(a.text)).codeId).not.toBe(
+      portalStaffCodeSchema.parse(json(b.text)).codeId,
     );
     const live = await withTenant(w.ta, async (tx) => {
       const { rows } = await tx.execute<{ n: number }>(sql`

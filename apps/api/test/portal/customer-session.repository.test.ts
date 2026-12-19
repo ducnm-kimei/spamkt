@@ -279,4 +279,51 @@ describe('customer session repository', () => {
       ),
     ).toBe(0);
   });
+
+  it('exceptSessionId keeps that session live and revokes the others of the account (S13-07a)', async () => {
+    const w = await world();
+    const other = await newAccount(w.tenantId, w.customerId);
+    const keep = await open(w.tenantId, w.accountId);
+    const gone1 = await open(w.tenantId, w.accountId);
+    const gone2 = await open(w.tenantId, w.accountId);
+    const untouched = await open(w.tenantId, other);
+    const push = (sessionId: string, accountId: string) =>
+      withTenant(w.tenantId, async (tx) => {
+        const id = uuidv7();
+        await tx.execute(sql`INSERT INTO customer_push_subscriptions
+          (id, tenant_id, customer_account_id, customer_session_id, endpoint_enc, p256dh_enc,
+           auth_enc, key_version, endpoint_bidx)
+          VALUES (${id}::uuid, ${w.tenantId}::uuid, ${accountId}::uuid, ${sessionId}::uuid,
+            ${randomBytes(40)}, ${randomBytes(40)}, ${randomBytes(40)}, 1, ${randomBytes(32)})`);
+        return id;
+      });
+    const keptPush = await push(keep.sessionId, w.accountId);
+    const gonePush = await push(gone1.sessionId, w.accountId);
+    const otherPush = await push(untouched.sessionId, other);
+    const revoke = (tenantId: string) =>
+      withTenant(tenantId, (tx) =>
+        revokeSessions(tx, {
+          where: { accountId: w.accountId, exceptSessionId: keep.sessionId },
+          reason: 'password_reset',
+          actor: { kind: 'customer', id: w.customerId },
+        }),
+      );
+    const other2 = await world();
+    expect(await revoke(other2.tenantId)).toBe(0);
+    expect(await revoke(w.tenantId)).toBe(2);
+    expect(await resolve(w.tenantId, keep.tokenDigest)).toBeDefined();
+    expect(await resolve(w.tenantId, gone1.tokenDigest)).toBeUndefined();
+    expect(await resolve(w.tenantId, gone2.tokenDigest)).toBeUndefined();
+    expect(await resolve(w.tenantId, untouched.tokenDigest)).toBeDefined();
+    const left = await withTenant(w.tenantId, async (tx) => {
+      const { rows } = await tx.execute<{ id: string }>(
+        sql`SELECT id FROM customer_push_subscriptions`,
+      );
+      return rows.map((r) => r.id);
+    });
+    expect(left).toContain(keptPush);
+    expect(left).toContain(otherPush);
+    expect(left).not.toContain(gonePush);
+    expect(await revoke(w.tenantId)).toBe(0);
+  });
 });

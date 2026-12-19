@@ -2,6 +2,8 @@
 /** @param {string} suffix */
 const id = (suffix) => `0199f000-0000-7000-8000-00000000${suffix}`;
 export const CUSTOMER_FIXTURE_ID = id('e101');
+export const CUSTOMER_EMPTY_FIXTURE_ID = id('e102');
+export const CUSTOMER_ERROR_FIXTURE_ID = id('e103');
 export const CUSTOMER_FIXTURE_PATTERNS = [
   '**/api/customers**',
   '**/api/customer-fields**',
@@ -111,8 +113,9 @@ const orders = [
     {
       id: id('e911'),
       kind: 'package',
-      serviceId: id('e921'),
-      serviceName: 'Liệu trình trẻ hóa mẫu',
+      serviceId: null,
+      serviceName: null,
+      packageTitle: 'Liệu trình trẻ hóa mẫu',
       customerPackageId: id('e931'),
       unitPriceVnd: 18_500_000,
     },
@@ -125,6 +128,7 @@ const orders = [
       kind: 'service',
       serviceId: id('e922'),
       serviceName: 'Peel da sinh học',
+      packageTitle: null,
       customerPackageId: null,
       unitPriceVnd: 1_850_000,
     },
@@ -153,6 +157,117 @@ const payments = [
   payment('e943', 'c3d4', 1_850_000, 'card'),
 ];
 
+/** @param {string} suffix @param {string} serviceName @param {number} sessionsIncluded @param {number} used */
+const packageItem = (suffix, serviceName, sessionsIncluded, used) => ({
+  id: id(suffix),
+  serviceId: id(`ed${suffix.slice(2)}`),
+  serviceName,
+  sessionsIncluded,
+  used,
+  remaining: sessionsIncluded - used,
+});
+/**
+ * Totals and displayStatus follow `summarizeCustomerPackage` (vnToday 2026-11-03).
+ * @param {string} suffix
+ * @param {{ title: string, status: 'active' | 'completed' | 'cancelled', expiresOn: string | null, referencePriceVnd: number | null, branch: boolean, cancelReason?: string | null, items: ReturnType<typeof packageItem>[] }} input
+ */
+const customerPackage = (suffix, input) => {
+  const totalSessions = input.items.reduce((sum, one) => sum + one.sessionsIncluded, 0);
+  const usedSessions = input.items.reduce((sum, one) => sum + one.used, 0);
+  const remainingSessions = totalSessions - usedSessions;
+  const expired = input.expiresOn !== null && input.expiresOn < '2026-11-03';
+  const nearEmpty = input.status === 'active' && !expired && remainingSessions <= 1;
+  const displayStatus =
+    input.status !== 'active'
+      ? input.status
+      : expired
+        ? 'expired'
+        : nearEmpty
+          ? 'near_empty'
+          : 'active';
+  return {
+    id: id(suffix),
+    title: input.title,
+    ...(input.branch ? branch : { branchId: null, branchName: null }),
+    expiresOn: input.expiresOn,
+    referencePriceVnd: input.referencePriceVnd,
+    internalNote: null,
+    status: input.status,
+    displayStatus,
+    cancelReason: input.cancelReason ?? null,
+    version: 1,
+    createdBy: staff.id,
+    createdByName: staff.name,
+    createdAt: CREATED_AT,
+    totalSessions,
+    usedSessions,
+    remainingSessions,
+    nearEmpty,
+    items: input.items,
+  };
+};
+const packages = [
+  customerPackage('ea01', {
+    title: 'Liệu trình trẻ hóa mẫu',
+    status: 'active',
+    expiresOn: '2027-03-31',
+    referencePriceVnd: 18_500_000,
+    branch: false,
+    items: [packageItem('eb01', 'Chăm sóc da', 2, 2), packageItem('eb02', 'Điều trị nám', 4, 3)],
+  }),
+  customerPackage('ea02', {
+    title: 'Liệu trình triệt lông mẫu',
+    status: 'active',
+    expiresOn: null,
+    referencePriceVnd: null,
+    branch: true,
+    items: [
+      packageItem('eb03', 'Triệt lông nách', 6, 2),
+      packageItem('eb04', 'Triệt lông chân', 4, 2),
+    ],
+  }),
+  customerPackage('ea03', {
+    title: 'Liệu trình gội đầu mẫu',
+    status: 'completed',
+    expiresOn: null,
+    referencePriceVnd: 2_000_000,
+    branch: true,
+    items: [packageItem('eb05', 'Gội đầu dưỡng sinh', 5, 5)],
+  }),
+  customerPackage('ea04', {
+    title: 'Liệu trình massage mẫu',
+    status: 'cancelled',
+    expiresOn: null,
+    referencePriceVnd: 3_000_000,
+    branch: true,
+    cancelReason: 'Khách chuyển nơi ở',
+    items: [packageItem('eb06', 'Massage thư giãn', 4, 1)],
+  }),
+];
+/** @param {string} suffix @param {string} itemId @param {string} serviceName @param {'auto' | 'manual_use' | 'manual_reversal'} kind @param {{ reason?: string | null, reversed?: boolean, reversesUsageId?: string | null }} [extra] */
+const usage = (suffix, itemId, serviceName, kind, extra = {}) => ({
+  id: id(suffix),
+  itemId: id(itemId),
+  serviceName,
+  kind,
+  appointmentId: null,
+  reversesUsageId: extra.reversesUsageId ?? null,
+  reversed: extra.reversed ?? false,
+  reason: extra.reason ?? null,
+  actorUserId: staff.id,
+  actorName: staff.name,
+  createdAt: AS_OF,
+});
+const p1Usages = [
+  usage('ec01', 'eb01', 'Chăm sóc da', 'auto'),
+  usage('ec02', 'eb02', 'Điều trị nám', 'manual_use', { reason: 'Khách đến không đặt lịch' }),
+  usage('ec03', 'eb02', 'Điều trị nám', 'manual_use', { reversed: true, reason: 'Ghi nhầm' }),
+  usage('ec04', 'eb02', 'Điều trị nám', 'manual_reversal', {
+    reversesUsageId: id('ec03'),
+    reason: 'Ghi nhầm',
+  }),
+];
+
 /** @param {string} path @param {string} method */
 export function customersFixture(path, method) {
   const url = new URL(path, 'http://ui-shots.local');
@@ -161,7 +276,8 @@ export function customersFixture(path, method) {
     return {
       status: 201,
       body: {
-        code: '000000',
+        codeId: '00000000-0000-7000-8000-0000000000c1',
+        masked: 'XXXXXX',
         purpose: 'register',
         expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
         phoneMasked: '09xx xxx 123',
@@ -170,6 +286,17 @@ export function customersFixture(path, method) {
   }
   if (method === 'GET' && pathname === `/api/customers/${CUSTOMER_FIXTURE_ID}/portal`) {
     return { status: 200, body: portalStatus };
+  }
+  if (
+    method === 'POST' &&
+    pathname ===
+      `/api/customers/${CUSTOMER_FIXTURE_ID}/portal/code/00000000-0000-7000-8000-0000000000c1/reveal`
+  ) {
+    // Fake screenshot code, not a real credential.
+    return {
+      status: 200,
+      body: { code: '246810', expiresAt: new Date(Date.now() + 15 * 60_000).toISOString() },
+    };
   }
   if (method !== 'GET') return { status: 409, body: { code: 'UI_SHOTS_READ_ONLY' } };
   const notFound = { status: 404, body: { code: 'UI_SHOTS_NOT_FOUND' } };
@@ -191,10 +318,22 @@ export function customersFixture(path, method) {
       body: { items: tags.map((tag) => ({ ...tag, archived: false, updatedAt: AS_OF })) },
     };
   }
+  const usages = /^\/api\/customers\/([^/]+)\/packages\/([^/]+)\/usages$/.exec(pathname);
+  if (usages) {
+    const rows = usages[1] === CUSTOMER_FIXTURE_ID && usages[2] === id('ea01') ? p1Usages : [];
+    return { status: 200, body: { items: rows, nextCursor: null } };
+  }
   const match = /^\/api\/customers\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
   const item = match && customers.find((one) => one.id === match[1]);
   if (!match || !item) return notFound;
   if (match[2] === undefined) return { status: 200, body: detail(item) };
+  if (match[2] === 'packages') {
+    if (item.id === CUSTOMER_ERROR_FIXTURE_ID) {
+      return { status: 500, body: { code: 'UI_SHOTS_ERROR' } };
+    }
+    const items = item.id === CUSTOMER_FIXTURE_ID ? packages : [];
+    return { status: 200, body: { items, nextCursor: null } };
+  }
   if (match[2] === 'timeline') {
     const kinds = url.searchParams.get('kinds');
     const items = kinds === null || kinds === 'campaign' ? timeline : [];

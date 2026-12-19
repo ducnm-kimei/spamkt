@@ -14,10 +14,16 @@ it('links exactly one manifest: the per-tenant one the API serves', () => {
   expect(links[0]!.getAttribute('href')).toBe('/api/portal/public/manifest');
 });
 
-it('links the iPhone home-screen icon under the customer base path', () => {
+it('links the iPhone home-screen icon from the brand route', () => {
   const links = renderedDocument().querySelectorAll('link[rel="apple-touch-icon"]');
   expect(links).toHaveLength(1);
-  expect(links[0]!.getAttribute('href')).toBe('/khach/icons/icon-192.png');
+  expect(links[0]!.getAttribute('href')).toBe('/api/brand/icon/apple-touch-icon-180');
+});
+
+it('links exactly one favicon from the brand route', () => {
+  const links = renderedDocument().querySelectorAll('link[rel="icon"]');
+  expect(links).toHaveLength(1);
+  expect(links[0]!.getAttribute('href')).toBe('/api/brand/icon/favicon-32');
 });
 
 it('wraps the page in the tenant brand scope', () => {

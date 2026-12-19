@@ -177,11 +177,13 @@ export const JOB_CATALOGUE = {
   },
   // S7-14b: an import job holds only the import row id; the file and its rows stay private.
   'customer.import': { queue: 'maintenance', data: { 1: jobData({ importId: uuid }) } },
-  // Purges the stored file of an import or export; the request row itself is kept.
+  // Purges the stored file of an import, export or package import (S13-08c); the row is kept.
   'customer.file_purge': {
     queue: 'maintenance',
-    data: { 1: z.strictObject({ kind: z.enum(['import', 'export']), id: uuid }) },
+    data: { 1: z.strictObject({ kind: z.enum(['import', 'export', 'package_import']), id: uuid }) },
   },
+  // Nulls the stored counter code (code_enc) of one verification code once it has expired (S24-03a).
+  'portal.code_scrub': { queue: 'maintenance', data: { 1: z.strictObject({ codeId: uuid }) } },
   'message.send': {
     queue: 'send',
     data: { 1: jobData({ messageId: uuid, priority: z.enum(['manual', 'reminder', 'campaign']) }) },

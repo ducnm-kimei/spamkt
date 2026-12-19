@@ -21,7 +21,9 @@ import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
 import { RequirePermission } from '../../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../../rbac/permission.guard.js';
+import { CustomerPackageDto } from '../packages/customer-package.controller.js';
 import { CustomerOrderService } from './customer-order.service.js';
+import { CustomerPackageSaleService } from './customer-package-sale.service.js';
 import { CustomerPaymentService } from './customer-payment.service.js';
 
 const UUID = { format: 'uuid' } as const;
@@ -41,6 +43,7 @@ export class CustomerOrderItemDto implements shared.CustomerOrderItem {
   @ApiProperty({ ...UUID, type: String, nullable: true }) serviceId!: string | null;
   @ApiProperty({ type: String, nullable: true }) serviceName!: string | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) customerPackageId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) packageTitle!: string | null;
   @ApiProperty({ type: 'integer', minimum: 0 }) unitPriceVnd!: number;
 }
 
@@ -164,7 +167,41 @@ export class ReverseCustomerPaymentBodyDto {
   reason!: string;
 }
 
+export class CustomerPackageSalePaymentDto {
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.MAX_PAYMENT_VND }) amountVnd!: number;
+  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_METHODS] })
+  method!: shared.CustomerPayment['method'];
+}
+
+export class CustomerPackageSaleLineDto {
+  @ApiProperty(UUID) branchId!: string;
+  @ApiProperty({ type: 'integer', minimum: 0, maximum: shared.MAX_UNIT_PRICE_VND })
+  unitPriceVnd!: number;
+}
+
+export class CustomerPackageSaleBodyDto {
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: true,
+    description: 'The body of POST /customers/{id}/packages (validated by its own schema).',
+  })
+  package!: Record<string, unknown>;
+  @ApiProperty({ type: CustomerPackageSaleLineDto }) sale!: CustomerPackageSaleLineDto;
+  @ApiProperty({ type: CustomerPackageSalePaymentDto, required: false, nullable: true })
+  payment?: CustomerPackageSalePaymentDto | null;
+}
+
+export class CustomerPackageSaleDto implements shared.CustomerPackageSale {
+  @ApiProperty({ type: CustomerPackageDto }) package!: CustomerPackageDto;
+  @ApiProperty({ type: CustomerOrderDto }) order!: CustomerOrderDto;
+  @ApiProperty({ type: CustomerPaymentDto, nullable: true }) payment!: CustomerPaymentDto | null;
+}
+
 export const CUSTOMER_BILLING_MODELS = {
+  CustomerPackageSalePaymentDto,
+  CustomerPackageSaleLineDto,
+  CustomerPackageSaleBodyDto,
+  CustomerPackageSaleDto,
   CustomerOrderItemDto,
   CustomerOrderDto,
   CustomerOrderListDto,
@@ -184,6 +221,7 @@ export class CustomerBillingController {
   constructor(
     @Inject(CustomerOrderService) private readonly orders: CustomerOrderService,
     @Inject(CustomerPaymentService) private readonly payments: CustomerPaymentService,
+    @Inject(CustomerPackageSaleService) private readonly sales: CustomerPackageSaleService,
   ) {}
 
   @Get(':id/orders')
@@ -235,11 +273,50 @@ export class CustomerBillingController {
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(
     422,
-    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}`,
+    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}`,
+  )
+  @ApiProblemResponse(
+    409,
+    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order.`,
   )
   async create(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerOrder> {
     scopeAccessOf(req, 'customer.order');
     return guarded(this.orders.create(actorOf(req), id, req.body as unknown, auditContextOf(req)));
+  }
+
+  @Post(':id/package-sales')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.package')
+  @ApiOperation({
+    operationId: 'createCustomerPackageSale',
+    description:
+      'Atomic: creates the package, a one-line package order and an optional payment in one transaction (all or nothing); not idempotent. Needs customer.package and customer.order, plus customer.payment when a payment is sent.',
+  })
+  @ApiParam(ID_PARAM)
+  @ApiBody({ type: CustomerPackageSaleBodyDto })
+  @ApiCreatedResponse({ type: CustomerPackageSaleDto })
+  @ApiProblemResponse(400, `${BAD} Also an unknown field or an order id in the body.`)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(
+    403,
+    'Missing customer.package, customer.order, customer.view, or customer.payment when a payment is sent (PERMISSION_DENIED).',
+  )
+  @ApiProblemResponse(404, NOT_FOUND)
+  @ApiProblemResponse(
+    409,
+    `${C.ORDER_PACKAGE_ALREADY_SOLD}, or a package conflict of POST /customers/{id}/packages.`,
+  )
+  @ApiProblemResponse(
+    422,
+    `${C.BRANCH_UNAVAILABLE}, or a package refusal of POST /customers/{id}/packages.`,
+  )
+  async createPackageSale(
+    @Req() req: Request,
+    @Param('id') id: string,
+  ): Promise<shared.CustomerPackageSale> {
+    scopeAccessOf(req, 'customer.package');
+    return guarded(this.sales.create(actorOf(req), id, req.body as unknown, auditContextOf(req)));
   }
 
   @Post(':id/orders/:oid/cancel')

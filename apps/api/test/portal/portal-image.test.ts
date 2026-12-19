@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
-import { PORTAL_ASSET_MAX_BYTES } from '@spamkt/shared';
+import { PORTAL_ASSET_MAX_BYTES, SERVICE_PACKAGE_IMAGE_MAX_BYTES } from '@spamkt/shared';
 import { checkPortalImage } from '../../src/modules/portal/portal-image.js';
 
 const image = (width: number, height: number) =>
@@ -108,4 +108,34 @@ it('checks oriented dimensions and rotates the output', async () => {
   expect(await sharp(checked!.bytes).metadata()).toMatchObject({ width: 1600, height: 600 });
   const invalid = await image(1600, 600).jpeg().withMetadata({ orientation: 6 }).toBuffer();
   expect(await checkPortalImage('cover', invalid)).toBeNull();
+});
+
+it.each([
+  [599, 400, false],
+  [600, 399, false],
+  [600, 400, true],
+  [4097, 600, false],
+] as const)('package image %i x %i accepted: %s', async (width, height, ok) => {
+  const checked = await checkPortalImage('package', await image(width, height).png().toBuffer());
+  expect(checked === null).toBe(!ok);
+  // Re-encoded only, never resized.
+  if (checked) expect(await sharp(checked.bytes).metadata()).toMatchObject({ width, height });
+});
+
+it('keeps the package image type and refuses gif, text and over 3 MB', async () => {
+  for (const [format, type] of [
+    ['png', 'image/png'],
+    ['jpeg', 'image/jpeg'],
+    ['webp', 'image/webp'],
+  ] as const) {
+    const checked = await checkPortalImage('package', await image(800, 600)[format]().toBuffer());
+    expect(checked?.type).toBe(type);
+  }
+  expect(await checkPortalImage('package', await image(800, 600).gif().toBuffer())).toBeNull();
+  expect(await checkPortalImage('package', Buffer.from('not an image'))).toBeNull();
+  const big = Buffer.concat([
+    await image(800, 600).png().toBuffer(),
+    Buffer.alloc(SERVICE_PACKAGE_IMAGE_MAX_BYTES),
+  ]);
+  expect(await checkPortalImage('package', big)).toBeNull();
 });

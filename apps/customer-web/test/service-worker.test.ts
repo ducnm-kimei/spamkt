@@ -65,6 +65,7 @@ function dispatch(req: Request) {
 }
 it.each([
   ['/khach/lich-hen', 'navigate', 'GET', true, 'navigate'],
+  ['/khach/lieu-trinh/0199f000-0000-7000-8000-00000000d101', 'navigate', 'GET', true, 'navigate'],
   ['/khach/_next/static/a.js', 'no-cors', 'GET', true, 'static'],
   ['/khach/_next/static/a.js', 'no-cors', 'GET', false, undefined],
   ['/khach/x', 'navigate', 'POST', true, undefined],
@@ -75,6 +76,16 @@ it.each([
   ['https://other.example/khach/', 'navigate', 'GET', true, undefined],
   ['/khach/a.png?X-Amz-Signature=1', 'navigate', 'GET', true, undefined],
   ['/khach/?signature=x', 'navigate', 'GET', true, undefined],
+  ['/api/portal/me/consents', 'cors', 'GET', true, undefined],
+  [
+    '/api/portal/me/packages/0199f000-0000-7000-8000-00000000d101/clinical',
+    'cors',
+    'GET',
+    true,
+    undefined,
+  ],
+  ['https://storage.example/p.jpg?X-Amz-Signature=abc', 'no-cors', 'GET', true, undefined],
+  ['/khach/dong-y', 'navigate', 'GET', true, 'navigate'],
 ] as const)('routes %s (%s, %s, static=%s)', (path, mode, method, cacheStatic, expected) => {
   expect(
     worker.routeFor(
@@ -186,6 +197,12 @@ it('keeps install passive and API/signed URLs network-only alongside the update 
   ).not.toHaveBeenCalled();
 });
 
+it('never caches consents or clinical views', () => {
+  expect(dispatch(request('/api/portal/me/consents', 'cors')).respondWith).not.toHaveBeenCalled();
+  const source = readFileSync(new URL('../sw/worker.ts', import.meta.url), 'utf8');
+  expect(source).not.toMatch(/clinical|consents/);
+});
+
 // S12-03: customer appointment push and notification click.
 const apptId = '0198b0f0-0000-7000-8000-000000000002';
 async function push(data: { json(): unknown } | null | undefined) {
@@ -214,8 +231,7 @@ it('shows a valid push with a per-appointment tag, renotify and click data', asy
       body: 'Đã xác nhận',
       tag: `appointment:${apptId}`,
       renotify: true,
-      icon: '/khach/icons/icon-192.png',
-      badge: '/khach/icons/icon-192.png',
+      icon: '/api/brand/icon/icon-192',
       lang: 'vi',
       data: { kind: 'appointment_confirmed', id: apptId },
     },
@@ -235,12 +251,20 @@ it.each([
   expect(title).toBe('Spa');
   expect(options).toEqual({
     body: 'Bạn có thông báo mới',
-    icon: '/khach/icons/icon-192.png',
-    badge: '/khach/icons/icon-192.png',
+    icon: '/api/brand/icon/icon-192',
     lang: 'vi',
   });
+  expect(options).not.toHaveProperty('badge');
   expect(options).not.toHaveProperty('data');
   expect(options).not.toHaveProperty('tag');
+});
+it('ignores an icon or badge sent in the payload', async () => {
+  await push(
+    jsonOf({ ...valid, icon: 'https://evil.example/x.png', badge: 'https://evil.example/b.png' }),
+  );
+  const [, options] = shown();
+  expect(options).toHaveProperty('icon', '/api/brand/icon/icon-192');
+  expect(options).not.toHaveProperty('badge');
 });
 it('cleans control characters and cuts long text by code point', async () => {
   await push(

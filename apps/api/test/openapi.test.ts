@@ -287,6 +287,8 @@ describe('OpenAPI generation', () => {
       '/branches/{branchId}/time-off/{id}/reject',
       '/branches/{id}', // S1-12c
       '/branches/{id}/archive', // S1-12d
+      '/brand/icon/{name}', // S23-02c
+      '/brand/info',
       '/campaigns', // S6
       '/campaigns/eligibility-preview', // S7-06g
       '/campaigns/{id}',
@@ -325,6 +327,7 @@ describe('OpenAPI generation', () => {
       '/conversations/{id}/messages/{messageId}/recalled-content', // S3-09b
       '/conversations/{id}/notes', // S3-07a
       '/conversations/{id}/notes/{noteId}',
+      '/conversations/{id}/portal-code', // S24-03a3
       '/conversations/{id}/quick-replies', // S3-08c
       '/conversations/{id}/read',
       '/customer-fields', // S3-10c
@@ -359,6 +362,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/opt-out',
       '/customers/{id}/orders', // S19-03b
       '/customers/{id}/orders/{oid}/cancel',
+      '/customers/{id}/package-sales', // S20-03b
       '/customers/{id}/packages', // S13-01b
       '/customers/{id}/packages/{pid}',
       '/customers/{id}/packages/{pid}/cancel',
@@ -371,6 +375,7 @@ describe('OpenAPI generation', () => {
       '/customers/{id}/phones/{identityId}',
       '/customers/{id}/portal', // S11-06a
       '/customers/{id}/portal/code',
+      '/customers/{id}/portal/code/{codeId}/reveal',
       '/customers/{id}/portal/revoke',
       '/customers/{id}/tags/{tagId}', // S3-10c
       '/customers/{id}/timeline', // S3-13a
@@ -444,7 +449,9 @@ describe('OpenAPI generation', () => {
       '/portal-settings/assets',
       '/portal-settings/assets/remove',
       '/portal-settings/branches/{branchId}',
+      '/portal-settings/packages/{packageId}',
       '/portal-settings/services/{serviceId}',
+      '/portal/auth/change-password',
       '/portal/auth/login',
       '/portal/auth/logout',
       '/portal/auth/register',
@@ -455,12 +462,21 @@ describe('OpenAPI generation', () => {
       '/portal/me/appointments',
       '/portal/me/appointments/{id}',
       '/portal/me/appointments/{id}/accept-proposal',
+      '/portal/me/consents', // S13-04a
       '/portal/me/holds',
+      '/portal/me/orders',
+      '/portal/me/packages',
+      '/portal/me/packages/{id}',
+      '/portal/me/packages/{id}/clinical',
+      '/portal/me/packages/{id}/sessions',
+      '/portal/me/payments',
       '/portal/me/push-subscriptions', // S12-03b
       '/portal/public/branches',
       '/portal/public/branches/{id}',
       '/portal/public/home',
       '/portal/public/manifest',
+      '/portal/public/packages',
+      '/portal/public/packages/{id}',
       '/portal/public/services',
       '/portal/public/services/{id}',
       '/portal/public/slots',
@@ -487,6 +503,15 @@ describe('OpenAPI generation', () => {
       '/segments', // S6
       '/segments/preview',
       '/segments/{id}',
+      '/service-packages', // S13-08b
+      '/service-packages/image-uploads',
+      '/service-packages/imports', // S13-08c
+      '/service-packages/imports/template',
+      '/service-packages/imports/{id}',
+      '/service-packages/imports/{id}/confirm',
+      '/service-packages/{id}',
+      '/service-packages/{id}/image',
+      '/service-packages/{id}/image/remove',
       '/services', // S4-05c
       '/services/{id}',
       '/tenant', // S1-12a
@@ -1507,12 +1532,15 @@ describe('pipeline responses, declared once (S1-02b)', () => {
     }
     for (const [path, method] of [
       ['/healthz', 'get'],
+      ['/brand/info', 'get'],
+      ['/brand/icon/{name}', 'get'],
       ['/auth/login', 'post'],
       ['/auth/refresh', 'post'],
       ['/auth/otp/verify', 'post'],
       ['/auth/otp/resend', 'post'],
       ['/auth/credential-token/consume', 'post'],
       ['/dev/push/test', 'post'],
+      ['/portal/auth/change-password', 'post'],
       ['/portal/auth/login', 'post'],
       ['/portal/auth/logout', 'post'],
       ['/portal/auth/register', 'post'],
@@ -1524,7 +1552,15 @@ describe('pipeline responses, declared once (S1-02b)', () => {
       ['/portal/me/appointments', 'post'],
       ['/portal/me/appointments/{id}', 'get'],
       ['/portal/me/appointments/{id}/accept-proposal', 'post'],
+      ['/portal/me/consents', 'get'],
+      ['/portal/me/consents', 'post'],
       ['/portal/me/holds', 'post'],
+      ['/portal/me/orders', 'get'],
+      ['/portal/me/packages', 'get'],
+      ['/portal/me/packages/{id}', 'get'],
+      ['/portal/me/packages/{id}/clinical', 'get'],
+      ['/portal/me/packages/{id}/sessions', 'get'],
+      ['/portal/me/payments', 'get'],
     ] as const) {
       expect(op(path, method)?.security).toBeUndefined();
       expect(op(path, method)).toHaveProperty(['x-route-access'], 'public');
@@ -1786,9 +1822,8 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(create?.operationId).toBe('createCustomerOrder');
   expect(create).toHaveProperty('x-permission', 'customer.order');
   expect(Object.keys(create?.responses ?? {})).toEqual(
-    expect.arrayContaining(['201', '400', '401', '403', '404', '422']),
+    expect.arrayContaining(['201', '400', '401', '403', '404', '409', '422']),
   );
-  expect(create?.responses?.['409']).toBeUndefined();
   const text = (op: typeof list, status: string) => {
     const response = op?.responses?.[status];
     return response && 'description' in response ? response.description : '';
@@ -1796,8 +1831,9 @@ it('documents the customer order routes (S19-03b)', async () => {
   expect(text(create, '403')).toMatch(/PERMISSION_DENIED/);
   expect(text(create, '404')).toMatch(/NOT_FOUND/);
   expect(text(create, '422')).toMatch(
-    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH/s,
+    /BRANCH_UNAVAILABLE.*ORDER_SERVICE_UNAVAILABLE.*ORDER_CUSTOMER_MISMATCH.*ORDER_PACKAGE_UNAVAILABLE/s,
   );
+  expect(text(create, '409')).toMatch(/ORDER_PACKAGE_ALREADY_SOLD/);
   expect(Object.keys(doc.paths['/customers/{id}/orders/{oid}/cancel'] ?? {})).toEqual(['post']);
   const cancel = doc.paths['/customers/{id}/orders/{oid}/cancel']?.post;
   expect(cancel?.operationId).toBe('cancelCustomerOrder');

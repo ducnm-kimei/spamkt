@@ -1,6 +1,7 @@
 // All calls run inside the caller's withTenant; RLS isolates reads and version-checked writes.
 import type {
   PortalBranchPublication,
+  PortalPackagePublication,
   PortalServicePublication,
   PortalSettingsBody,
   PortalAssetKind,
@@ -25,6 +26,11 @@ type ServiceValues = Pick<
   PortalServicePublication,
   'published' | 'publicDescription' | 'sortOrder'
 >;
+type PackageValues = Pick<
+  PortalPackagePublication,
+  'published' | 'publicDescription' | 'sortOrder'
+>;
+type PackageRow = PortalPackagePublication;
 type ServiceRow = PortalServicePublication & { description: string | null };
 type Sender = Pick<typeof channelAccounts.$inferSelect, 'kind' | 'lifecycle' | 'sessionState'>;
 const rowsOf = async <T extends Record<string, unknown>>(tx: Tx, query: SQL) =>
@@ -198,6 +204,55 @@ export async function upsertService(
         : sql`UPDATE portal_services SET published = ${v.published}, public_description = ${v.publicDescription},
       sort_order = ${v.sortOrder}, version = version + 1, updated_by = ${userId}::uuid, updated_at = now()
       WHERE service_id = ${serviceId}::uuid AND version = ${expectedVersion} RETURNING ${SERVICE_SAVED}`,
+    )
+  )[0];
+}
+const PACKAGE = sql`p.id AS "packageId", p.name,
+  (SELECT count(*)::int FROM service_package_items i
+    WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS "itemCount",
+  EXISTS (SELECT 1 FROM service_package_items i
+    JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
+    WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id AND s.status <> 'active') AS "blockedByArchivedService",
+  coalesce(pp.version, 0) AS version, coalesce(pp.published, false) AS published,
+  pp.public_description AS "publicDescription", coalesce(pp.sort_order, 0) AS "sortOrder"`;
+const PACKAGE_FROM = sql`FROM service_packages p LEFT JOIN portal_packages pp
+  ON pp.tenant_id = p.tenant_id AND pp.package_id = p.id`;
+export function listPackages(tx: Tx) {
+  return rowsOf<PackageRow>(
+    tx,
+    sql`SELECT ${PACKAGE} ${PACKAGE_FROM} WHERE p.status = 'active'
+    ORDER BY coalesce(pp.sort_order, 0), lower(p.name), p.id`,
+  );
+}
+export async function findPackage(tx: Tx, packageId: string) {
+  if (!isUuid(packageId)) return undefined;
+  return (
+    await rowsOf<PackageRow>(
+      tx,
+      sql`SELECT ${PACKAGE} ${PACKAGE_FROM}
+    WHERE p.status = 'active' AND p.id = ${packageId}::uuid`,
+    )
+  )[0];
+}
+const PACKAGE_SAVED = sql`package_id AS "packageId", version, published,
+  public_description AS "publicDescription", sort_order AS "sortOrder"`;
+export async function upsertPackage(
+  tx: Tx,
+  packageId: string,
+  v: PackageValues,
+  expectedVersion: number,
+  userId: string,
+) {
+  return (
+    await rowsOf<PackageValues & { packageId: string; version: number }>(
+      tx,
+      expectedVersion === 0
+        ? sql`INSERT INTO portal_packages (tenant_id, package_id, published, public_description, sort_order, updated_by)
+      VALUES (current_setting('app.tenant_id')::uuid, ${packageId}::uuid, ${v.published}, ${v.publicDescription}, ${v.sortOrder}, ${userId}::uuid)
+      ON CONFLICT (tenant_id, package_id) DO NOTHING RETURNING ${PACKAGE_SAVED}`
+        : sql`UPDATE portal_packages SET published = ${v.published}, public_description = ${v.publicDescription},
+      sort_order = ${v.sortOrder}, version = version + 1, updated_by = ${userId}::uuid, updated_at = now()
+      WHERE package_id = ${packageId}::uuid AND version = ${expectedVersion} RETURNING ${PACKAGE_SAVED}`,
     )
   )[0];
 }

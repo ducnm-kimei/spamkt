@@ -11,6 +11,7 @@ import { ClinicalService } from './clinical/clinical.service.js';
 import { ConsentsService } from './clinical/consents.service.js';
 import { CustomerBillingController } from './billing/customer-billing.controller.js';
 import { CustomerOrderService } from './billing/customer-order.service.js';
+import { CustomerPackageSaleService } from './billing/customer-package-sale.service.js';
 import { CustomerPaymentService } from './billing/customer-payment.service.js';
 import { CustomerPackageController } from './packages/customer-package.controller.js';
 import { CustomerPackageService } from './packages/customer-package.service.js';
@@ -50,6 +51,7 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
     CustomerOrderService, // S19-03b: customer order routes, injects AuditWriter
     CustomerPaymentService, // S19-04b: customer payment routes, injects AuditWriter
     CustomerPackageService, // S13-01b: package routes, injects AuditWriter
+    CustomerPackageSaleService, // S20-03b: atomic package sale
     DefinitionsService,
     ConsentsService, // S3-12d: consents (clinical/), injects AuditWriter
     ClinicalService, // S3-12e: audited clinical reads, injects AuditWriter and CryptoService

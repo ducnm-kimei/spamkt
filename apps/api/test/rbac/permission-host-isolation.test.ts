@@ -10,6 +10,7 @@
 // Database: spa_platform holds privileges only on the documented tables and never on a table with
 // tenant data (CLAUDE.md invariant 1, exception 3). Real server, Compose Postgres/Redis.
 import { createHash, randomBytes } from 'node:crypto';
+import { BRAND_ICON_NAMES } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -27,6 +28,7 @@ import {
   isTenantRow,
   type Row,
 } from '../support/permission-driver.js';
+import { send } from '../support/http.js';
 import { ROUTE_SPECS } from '../support/permission-specs.js';
 import { buildWorld, type World } from '../support/permission-world.js';
 import { bindHost, config, type Server, startServer } from '../support/session-http.js';
@@ -38,6 +40,9 @@ const platformRows = all.filter((r) => !isTenantRow(r));
 const protectedPlatform = platformRows.filter((r) => r.access === 'platform');
 const guarded = tenantRows.filter((r) => r.access !== 'public' && r.route in ROUTE_SPECS);
 const PROBES = new Set(['GET /healthz', 'GET /readyz']);
+// Sole tenant-optional routes: they serve the default brand on the platform host (S23-02,
+// platform/tenant/tenant.ts). Exactly these two, no wildcard.
+const BRAND_ROUTES = new Set(['GET /brand/info', 'GET /brand/icon/:name']);
 const PLATFORM = config.platformHost!;
 const platformAuth = config.platformAuth!;
 
@@ -95,7 +100,7 @@ describe('route coverage of the host isolation suite', () => {
 });
 
 describe('tenant routes are not served on the platform host', () => {
-  it.each(tenantRows)('$route', async (row) => {
+  it.each(tenantRows.filter((r) => !BRAND_ROUTES.has(r.route)))('$route', async (row) => {
     const bad: string[] = [];
     for (const [name, token] of [
       ['no token', undefined],
@@ -111,6 +116,73 @@ describe('tenant routes are not served on the platform host', () => {
       }
     }
     expect(bad).toEqual([]);
+  });
+});
+
+describe('the two brand routes serve the default brand on the platform host, nothing else does', () => {
+  const tokens = (): (readonly [string, string | undefined])[] => [
+    ['no token', undefined],
+    ['tenant token', tenantToken],
+    ['platform token', live],
+  ];
+  const get = (path: string, token: string | undefined) =>
+    send(server.port, 'GET', `${PLATFORM}:${server.port}`, path, {
+      lines: token === undefined ? [] : [['authorization', `Bearer ${token}`]],
+    });
+
+  it('covers exactly the two brand routes', () => {
+    expect(
+      tenantRows
+        .filter((r) => BRAND_ROUTES.has(r.route))
+        .map((r) => r.route)
+        .sort(),
+    ).toEqual(['GET /brand/icon/:name', 'GET /brand/info']);
+  });
+
+  it('GET /brand/info is the default brand whatever the token', async () => {
+    for (const [name, token] of tokens()) {
+      const out = await get('/brand/info', token);
+      ledger.push({ route: 'GET /brand/info', case: `platform host, ${name}`, status: out.status });
+      expect(`${name} ${out.status}`).toBe(`${name} 200`);
+      expect(JSON.parse(out.text)).toEqual({ name: null, brandColor: null, iconVersion: null });
+      expect(out.headers['set-cookie']).toBeUndefined();
+    }
+  });
+
+  it('GET /brand/icon/:name serves the neutral png for every valid name', async () => {
+    for (const icon of BRAND_ICON_NAMES) {
+      for (const [name, token] of tokens()) {
+        const out = await get(`/brand/icon/${icon}`, token);
+        ledger.push({
+          route: `GET /brand/icon/${icon}`,
+          case: `platform host, ${name}`,
+          status: out.status,
+        });
+        expect(`${icon} ${name} ${out.status}`).toBe(`${icon} ${name} 200`);
+        expect(String(out.headers['content-type'])).toMatch(/^image\/png/);
+        expect(out.headers['set-cookie']).toBeUndefined();
+      }
+    }
+  });
+
+  it('an unknown icon name is still refused', async () => {
+    for (const [name, token] of tokens()) {
+      const out = await get('/brand/icon/not-an-icon', token);
+      ledger.push({
+        route: 'GET /brand/icon/not-an-icon',
+        case: `platform host, ${name}`,
+        status: out.status,
+      });
+      expect(`${name} ${out.status}`).toBe(`${name} 404`);
+    }
+  });
+
+  it('control: another public tenant route is still 404 on the platform host', async () => {
+    const row = tenantRows.find((r) => r.route === 'GET /portal/public/home')!;
+    for (const [name, token] of tokens()) {
+      const out = await ask(row, PLATFORM, token);
+      expect(`${name} ${out.status}`).toBe(`${name} 404`);
+    }
   });
 });
 

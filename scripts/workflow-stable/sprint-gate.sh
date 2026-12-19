@@ -76,7 +76,7 @@ if [ -s "$units" ] && [ -z "${COOK2_GATE_FRESH:-}" ]; then
   [ ! -s "$units_carry" ] || echo "sprint gate $T: resuming, not run again: $(awk '{printf "%s(%s) ", $1, substr($2,1,7)}' "$units_carry")"
 fi
 echo "sprint gate $T: heavy CI (make test, build-images, E2E smoke, browser E2E) on $COOK2_BASE ${sha:0:7}…"
-COOK_CI_UNITS_FILE="$units_carry" COOK_CI_UNITS_OUT="$units_out" COOK_HEAVY_LABEL="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
+COOK_CI_UNITS_FILE="$units_carry" COOK_CI_UNITS_OUT="$units_out" COOK_HEAVY_LABEL="$T" COOK_CI_LOGTAG="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
 # Keep what is green so far (also after an infra failure): the next run resumes there. Green overall: the ledger is removed below.
 if [ $rc -ne 0 ] && [ -s "$units_out" ]; then mkdir -p "$main/.cook"; cp "$units_out" "$units"; fi
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
@@ -106,7 +106,7 @@ fi
 # Parallel test step (sprint-gate-run.sh parallel, COOK_CI_PARALLEL=1): the log holds two lanes, each closed by
 # "=== test lane <n> (...) exit <rc> ===", and a red lane without its own summary adds "== test lane <n> stopped before
 # Vitest finished". Infra only when EVERY red lane stopped that way: a lane with real failures beside a stopped one is a result.
-ci_log="$main/.cook/local-ci/$sha.log"
+ci_log="$main/.cook/local-ci/$sha-$T.log"
 # A Vitest shard (test-shard-N) is judged like make test; test-tail (test-sql, test-migrate-gate) has no Vitest summary of its own.
 if grep -qE '^make (test|test-shard-[0-9]+): [1-9][0-9]*$' "$W/sprint-gate.log"; then
   red_lanes=$(grep -cE '^=== test lane [0-9]+ .* exit [1-9][0-9]* ===$' "$ci_log" 2>/dev/null); red_lanes=${red_lanes:-0}

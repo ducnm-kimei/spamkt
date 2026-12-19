@@ -16,6 +16,7 @@ import {
   HeadBucketCommand,
   HeadObjectCommand,
   GetObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -23,7 +24,13 @@ import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { type AppLogger, LOG } from '@spamkt/logger';
-import { LOGO_CONTENT_TYPES, PORTAL_ASSET_MAX_BYTES, type PortalAssetKind } from '@spamkt/shared';
+import {
+  BRAND_ICON_NAMES,
+  type BrandIconName,
+  LOGO_CONTENT_TYPES,
+  PORTAL_IMAGE_MAX_BYTES,
+  type PortalImageKind,
+} from '@spamkt/shared';
 import { v7 as uuidv7 } from 'uuid';
 import { API_CONFIG, type ApiConfig, type ApiStorageConfig } from '../config/config.module.js';
 import { AppException } from '../errors/problem.filter.js';
@@ -33,6 +40,15 @@ export type LogoContentType = (typeof LOGO_CONTENT_TYPES)[number];
 export const LOGO_MAX_BYTES = 1024 * 1024;
 export const UPLOAD_EXPIRY_SECONDS = 300;
 export const READ_EXPIRY_SECONDS = 300;
+
+export { BRAND_ICON_NAMES, type BrandIconName };
+/** The largest stored icon object read back (the biggest generated icon is far below it). */
+export const ICON_MAX_BYTES = 512 * 1024;
+export const ICON_VERSION_PATTERN = /^[0-9a-f]{20}$/;
+const ICON_KEY_REST = /^icons\/([0-9a-f]{20})\/([a-z0-9-]+)\.png$/;
+const isIconName = (name: string): name is BrandIconName =>
+  (BRAND_ICON_NAMES as readonly string[]).includes(name);
+const LIST_MAX_PAGES = 20;
 
 export interface LogoUpload {
   /** POST target (the browser-reachable endpoint). */
@@ -128,7 +144,7 @@ export class BrandingStorage {
       throw new BrandingKeyError();
   }
 
-  async createPortalUpload(tenantId: string, kind: PortalAssetKind, contentType: LogoContentType) {
+  async createPortalUpload(tenantId: string, kind: PortalImageKind, contentType: LogoContentType) {
     const key = `${portalPrefix(tenantId)}uploads/${uuidv7()}`;
     const config = this.require();
     if (!LOGO_CONTENT_TYPES.includes(contentType)) throw new BrandingContentTypeError();
@@ -139,7 +155,7 @@ export class BrandingStorage {
         Key: key,
         Expires: UPLOAD_EXPIRY_SECONDS,
         Fields: { 'Content-Type': contentType },
-        Conditions: [['content-length-range', 1, PORTAL_ASSET_MAX_BYTES[kind]]],
+        Conditions: [['content-length-range', 1, PORTAL_IMAGE_MAX_BYTES[kind]]],
       });
       return {
         ...post,
@@ -269,12 +285,35 @@ export class BrandingStorage {
       throw new BrandingKeyError();
   }
 
-  /** Either shape (object operations that serve both upload slots and logos). */
+  /** `tenants/<tenantId>/branding/icons/<20 hex>/<known name>.png` exactly. */
+  assertIconKey(tenantId: string, key: string): void {
+    const prefix = brandingPrefix(tenantId);
+    const match = key.startsWith(prefix) ? ICON_KEY_REST.exec(key.slice(prefix.length)) : null;
+    if (!match || !isIconName(match[2]!)) throw new BrandingKeyError();
+  }
+
+  /** `tenants/<tenantId>/branding/icons/<version>/`; BrandingKeyError on a bad tenant or version. */
+  iconPrefix(tenantId: string, version: string): string {
+    const prefix = brandingPrefix(tenantId);
+    if (!ICON_VERSION_PATTERN.test(version)) throw new BrandingKeyError();
+    return `${prefix}icons/${version}/`;
+  }
+
+  iconKey(tenantId: string, version: string, name: BrandIconName): string {
+    if (!isIconName(name)) throw new BrandingKeyError();
+    return `${this.iconPrefix(tenantId, version)}${name}.png`;
+  }
+
+  /** Any branding object shape (object operations serving upload slots, logos and icons). */
   private assertObjectKey(tenantId: string, key: string): void {
     try {
       this.assertLogoKey(tenantId, key);
     } catch {
-      this.assertUploadKey(tenantId, key);
+      try {
+        this.assertUploadKey(tenantId, key);
+      } catch {
+        this.assertIconKey(tenantId, key);
+      }
     }
   }
 
@@ -414,6 +453,131 @@ export class BrandingStorage {
       );
     } catch (error) {
       if (!(error instanceof BrandingKeyError)) this.fail(error);
+    }
+  }
+
+  /**
+   * The stored logo (a logo key only) up to `maxBytes`: 'too_large' once the running size passes the
+   * cap, undefined when absent.
+   */
+  async readLogoBytes(
+    tenantId: string,
+    key: string,
+    maxBytes = LOGO_MAX_BYTES,
+  ): Promise<Uint8Array | 'too_large' | undefined> {
+    this.require();
+    this.assertLogoKey(tenantId, key);
+    return this.readBounded(key, maxBytes);
+  }
+
+  /** One stored icon of the tenant's set up to `maxBytes`; the key is built from `tenantId` only. */
+  async readIconBytes(
+    tenantId: string,
+    version: string,
+    name: BrandIconName,
+    maxBytes = ICON_MAX_BYTES,
+  ): Promise<Uint8Array | 'too_large' | undefined> {
+    return this.readBounded(this.iconKey(tenantId, version, name), maxBytes);
+  }
+
+  private async readBounded(
+    key: string,
+    maxBytes: number,
+  ): Promise<Uint8Array | 'too_large' | undefined> {
+    const config = this.require();
+    await this.ensureDevBucket();
+    try {
+      const got = await this.internalClient(config).send(
+        new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+      );
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for await (const chunk of got.Body as AsyncIterable<Uint8Array>) {
+        size += chunk.byteLength;
+        if (size > maxBytes) {
+          (got.Body as { destroy?: () => void }).destroy?.();
+          return 'too_large';
+        }
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks);
+    } catch (error) {
+      if (statusOf(error) === 404 || nameOf(error) === 'NoSuchKey') return undefined;
+      throw this.fail(error);
+    }
+  }
+
+  async putIconObject(tenantId: string, key: string, bytes: Uint8Array): Promise<void> {
+    const config = this.require();
+    this.assertIconKey(tenantId, key);
+    await this.ensureDevBucket();
+    try {
+      await this.internalClient(config).send(
+        new PutObjectCommand({
+          Bucket: config.bucket,
+          Key: key,
+          Body: bytes,
+          ContentType: 'image/png',
+        }),
+      );
+    } catch (error) {
+      throw this.fail(error);
+    }
+  }
+
+  /** Writes all five icons of one version in order; on any failure removes the set and rethrows. */
+  async putIconSet(
+    tenantId: string,
+    version: string,
+    files: Readonly<Record<BrandIconName, Uint8Array>>,
+  ): Promise<void> {
+    try {
+      for (const name of BRAND_ICON_NAMES) {
+        await this.putIconObject(tenantId, this.iconKey(tenantId, version, name), files[name]);
+      }
+    } catch (error) {
+      await this.deleteIconSet(tenantId, version);
+      throw error;
+    }
+  }
+
+  /** Best effort, never throws: removes the five icon objects of one version. */
+  async deleteIconSet(tenantId: string, version: string): Promise<void> {
+    try {
+      for (const name of BRAND_ICON_NAMES) {
+        await this.deleteLogo(tenantId, this.iconKey(tenantId, version, name));
+      }
+    } catch {
+      // an invalid tenant or version: nothing to delete
+    }
+  }
+
+  /** Every object under the tenant's branding prefix (at most 20 pages). */
+  async listBranding(tenantId: string): Promise<{ key: string; lastModified: Date }[]> {
+    const config = this.require();
+    const prefix = brandingPrefix(tenantId);
+    await this.ensureDevBucket();
+    const found: { key: string; lastModified: Date }[] = [];
+    try {
+      let token: string | undefined;
+      for (let page = 0; page < LIST_MAX_PAGES; page += 1) {
+        const out = await this.internalClient(config).send(
+          new ListObjectsV2Command({
+            Bucket: config.bucket,
+            Prefix: prefix,
+            ...(token === undefined ? {} : { ContinuationToken: token }),
+          }),
+        );
+        for (const entry of out.Contents ?? []) {
+          if (entry.Key !== undefined && entry.LastModified !== undefined)
+            found.push({ key: entry.Key, lastModified: entry.LastModified });
+        }
+        token = out.NextContinuationToken;
+        if (!out.IsTruncated || token === undefined) break;
+      }
+      return found;
+    } catch (error) {
+      throw this.fail(error);
     }
   }
 

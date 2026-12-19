@@ -3,39 +3,21 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
+import { MaskedCode, PortalCodeReveal } from '@/components/customers/portal-code-reveal';
 import { PortalQr } from '@/components/customers/portal-qr';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog } from '@/components/ui/dialog';
 import { Notice } from '@/components/ui/notice';
-import { ApiError } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
 import {
   PORTAL_STAFF_KEYS,
   issuePortalCode,
+  portalErrorKeyOf,
+  type PortalErrorKey,
   type PortalCodeResult,
   type PortalStatus,
 } from '@/lib/customers/portal';
-
-type ErrorKey =
-  'noPhone' | 'phoneRequired' | 'notApplicable' | 'limited' | 'unavailable' | 'generic';
-
-function errorKeyOf(error: unknown): ErrorKey {
-  if (!(error instanceof ApiError)) return 'generic';
-  if (error.status === 409) {
-    if (error.code === 'PORTAL_CUSTOMER_NO_PHONE') return 'noPhone';
-    if (error.code === 'PORTAL_PHONE_REQUIRED') return 'phoneRequired';
-    if (error.code === 'PORTAL_CODE_NOT_APPLICABLE') return 'notApplicable';
-    return 'generic';
-  }
-  if (error.status === 429) return 'limited';
-  if (error.status === 403 || error.status === 404) return 'unavailable';
-  return 'generic';
-}
-
-function formatCode(code: string): string {
-  return `${code.slice(0, 3)} ${code.slice(3)}`;
-}
 
 function clock(seconds: number): string {
   const whole = Math.max(0, Math.ceil(seconds));
@@ -65,7 +47,7 @@ export function PortalCodeDialog({
   const [selected, setSelected] = useState('');
   const [result, setResult] = useState<PortalCodeResult | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ErrorKey | null>(null);
+  const [error, setError] = useState<PortalErrorKey | null>(null);
   const [expired, setExpired] = useState(false);
   const [confirmAgain, setConfirmAgain] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -117,7 +99,7 @@ export function PortalCodeDialog({
       setNow(Date.now());
     } catch (failure) {
       if (!openRef.current) return;
-      const key = errorKeyOf(failure);
+      const key = portalErrorKeyOf(failure);
       setError(key);
       if (key === 'unavailable') {
         void client.invalidateQueries({ queryKey: PORTAL_STAFF_KEYS.status(customerId) });
@@ -182,11 +164,11 @@ export function PortalCodeDialog({
             <p
               ref={codeRef}
               tabIndex={-1}
-              aria-label={result.code}
-              className="font-mono text-3xl font-bold tracking-widest text-ink select-all"
+              className="font-mono text-3xl font-bold tracking-widest text-ink"
             >
-              {formatCode(result.code)}
+              <MaskedCode masked={result.masked} />
             </p>
+            <PortalCodeReveal customerId={customerId} codeId={result.codeId} active={open} />
             <p className="text-sm text-ink-muted">{t('dialog.once')}</p>
             <p className="text-sm text-ink-muted">{t('dialog.linked')}</p>
             <p aria-live="off" className="text-sm text-ink-muted">

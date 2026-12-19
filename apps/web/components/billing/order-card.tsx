@@ -109,7 +109,9 @@ export function OrderCard({
           {order.items.map((item) => (
             <li key={item.id} className="flex items-start justify-between gap-3">
               <span className="flex min-w-0 flex-wrap items-center gap-2 break-words">
-                {item.serviceName ?? t('service')}
+                {item.kind === 'package'
+                  ? (item.packageTitle ?? t('package'))
+                  : (item.serviceName ?? t('service'))}
                 {item.kind === 'package' ? <Badge tone="brand">{t('package')}</Badge> : null}
               </span>
               <span className="shrink-0">{formatVnd(item.unitPriceVnd)}</span>

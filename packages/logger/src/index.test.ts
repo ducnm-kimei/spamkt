@@ -18,6 +18,7 @@ import {
   isValidRequestId,
   LOG,
   LOG_CONFIG_REASONS,
+  LOG_DISPATCH_OUTCOMES,
   LOG_EVENTS,
   type LogFields,
   type LogSpec,
@@ -37,6 +38,7 @@ const LINE_KEYS = new Set([
   ...['level', 'time', 'msg', 'service', 'droppedFields'],
   ...['requestId', 'tenantId', 'userId', 'route', 'method', 'statusCode', 'durationMs', 'code'],
   ...['context', 'event', 'port', 'count', 'variables', 'reasons', 'err'],
+  ...['outcome', 'reused'],
 ]);
 const ERR_KEYS = new Set(['errorType', 'code', 'causes']);
 /** Stack or frame text: a `stack` key, an `at ` line or a path:line:col location. */
@@ -609,6 +611,7 @@ describe('@spamkt/logger', () => {
         ...[
           'LOG',
           'LOG_CONFIG_REASONS',
+          'LOG_DISPATCH_OUTCOMES',
           'LOG_EVENTS',
           'LOG_LEVELS',
           'REQUEST_ID',
@@ -693,5 +696,56 @@ describe('@spamkt/logger', () => {
     const bare = Object.assign(Object.create(null) as object, { port: 1 });
     expect(buildFields(bare)).toEqual({ port: 1 });
     expect(buildFields(new Error('x'))).toMatchObject({ err: { errorType: 'Error' } });
+  });
+  describe('portal.code_dispatch (S24-01b)', () => {
+    const tenantId = randomUUID();
+    const dispatch = (fields: Record<string, unknown>) => {
+      const own = capture();
+      createLogger('info', own).info(LOG.portalCodeDispatch, fields as LogFields);
+      return checked(own.lines)[0] as Record<string, unknown>;
+    };
+
+    it.each(LOG_DISPATCH_OUTCOMES.flatMap((o) => [true, false].map((r) => [o, r] as const)))(
+      'keeps tenantId, outcome %s and reused %s',
+      (outcome, reused) => {
+        const line = dispatch({ tenantId, outcome, reused });
+        expect(line).toMatchObject({ msg: 'portal.code_dispatch', tenantId, outcome, reused });
+        expect(line).not.toHaveProperty('droppedFields');
+      },
+    );
+
+    it('has the message in LOG', () => {
+      expect(Object.values(LOG)).toContain('portal.code_dispatch');
+    });
+
+    it.each([PHONE, 'Sent', '', 7, {}])('drops outcome %j and counts it', (outcome) => {
+      const line = dispatch({ tenantId, outcome, reused: false });
+      expect(line).not.toHaveProperty('outcome');
+      expect(line).toMatchObject({ tenantId, reused: false, droppedFields: 1 });
+    });
+
+    it.each(['true', 1, null])('drops reused %j and counts it', (reused) => {
+      const line = dispatch({ tenantId, outcome: 'sent', reused });
+      expect(line).not.toHaveProperty('reused');
+      expect(line).toMatchObject({ outcome: 'sent', droppedFields: 1 });
+    });
+
+    it('drops a phone as tenantId and any phone, uid or code-value field', () => {
+      const bad = dispatch({ tenantId: PHONE, outcome: 'sent', reused: true });
+      expect(bad).not.toHaveProperty('tenantId');
+      expect(bad.droppedFields).toBe(1);
+      const text = capture();
+      createLogger('info', text).info(LOG.portalCodeDispatch, {
+        tenantId,
+        outcome: 'sent',
+        reused: false,
+        phone: PHONE,
+        uid: '7123456789012345678',
+        codeValue: '123456',
+      } as LogFields);
+      const [line] = checked(text.lines);
+      expect(line).toMatchObject({ droppedFields: 3 });
+      expect(text.lines.join('')).not.toMatch(/0901234567|7123456789012345678|123456/);
+    });
   });
 });

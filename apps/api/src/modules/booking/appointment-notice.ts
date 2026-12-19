@@ -55,7 +55,7 @@ async function loadNotice(tx: Tx, appointmentId: string) {
   return (
     await tx.execute<Loaded>(sql`SELECT a.tenant_id::text AS "tenantId",
         a.starts_at AS "startsAt", a.proposed_starts_at AS "proposedStartsAt",
-        COALESCE(kept.full_name, c.full_name) AS "customerName",
+        COALESCE(kept.full_name, kept.display_name, c.full_name, c.display_name) AS "customerName",
         s.name AS "serviceName", b.name AS "branchName", t.settings
       FROM appointments a
       LEFT JOIN customers c ON c.tenant_id = a.tenant_id AND c.id = a.customer_id

@@ -28,7 +28,6 @@ if [ "$TARGET" = "--check" ]; then
   exit 0
 fi
 MERGE_MODE=${2:-auto}
-[[ "$TARGET" =~ ^S[0-9]+(-[0-9]+)?$ ]] || { echo "cook2-runner: target must look like S2 or S2-03" >&2; exit 2; }
 case "$MERGE_MODE" in auto|owner) ;; *) echo "cook2-runner: merge mode must be auto or owner" >&2; exit 2 ;; esac
 COOK_MODEL=${COOK2_MODEL:-sonnet}
 case "$COOK_MODEL" in *fable*) echo "cook2-runner: fable is not allowed (max opus)" >&2; exit 2 ;; esac
@@ -42,6 +41,7 @@ BUFFER=${COOK_RESET_BUFFER:-120}            # extra seconds after the reset time
 
 # shellcheck source=scripts/cook2-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/cook2-lib.sh"
+cook2_is_target "$TARGET" || { echo "cook2-runner: target must look like S2 or S2-03 (a letter may follow: S2-03a)" >&2; exit 2; }
 # One Claude account per repo, the same for the runner, every lane and every session.
 cook_account_apply || exit 1
 cook_account_logged_in || { echo "cook2-runner: Claude account ${CLAUDE_CONFIG_DIR:-default} is not logged in; scripts/cook2-account.sh switch <account>" >&2; exit 1; }
@@ -122,10 +122,7 @@ done
 # deleting it mid-run would point make at another stack.
 if [ ! -f "$WT/.env" ]; then
   if [ -f "$MAIN/.env" ]; then cp "$MAIN/.env" "$WT/.env"; else cp "$WT/.env.example" "$WT/.env"; fi
-  num=$(printf '%s' "$TARGET" | sed -E 's/^S([0-9]+)(-([0-9]+))?$/\1 \3/')
-  read -r sp tk <<< "$num"
-  off=$(( (10#$sp * 100 + 10#${tk:-0}) % 2000 * 10 ))   # S2 → 2000, S2-03 → 2030
-  base=$((40000 + off))
+  base=$(cook2_port_base "$TARGET") || { echo "cook2-runner: cannot derive ports from $TARGET" >&2; exit 2; }   # S2 → 42000, S2-03 → 42030, S2-03a → 42330
   sed -i.bak -E '/^(COMPOSE_PROJECT_NAME|POSTGRES_HOST_PORT|REDIS_HOST_PORT|S3_HOST_PORT|HTTP_HOST_PORT|ZALO_HOST_PORT)=/d' "$WT/.env"
   rm -f "$WT/.env.bak"
   {

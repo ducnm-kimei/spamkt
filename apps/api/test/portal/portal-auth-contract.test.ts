@@ -4,6 +4,7 @@ import {
   PORTAL_SESSION_COOKIE,
   PORTAL_SESSION_COOKIE_PATH,
   PORTAL_SESSION_TTL_SECONDS,
+  portalAuthChangePasswordRequestSchema,
   portalAuthLoginRequestSchema,
   portalAuthRegisterRequestSchema,
   portalAuthResetRequestSchema,
@@ -24,6 +25,7 @@ const valid = {
   verifyResponse: { ticket, purpose: 'reset', expiresAt: '2026-12-16T10:00:00.000Z' },
   login: { phone: '0901234567', password },
   reset: { ticket, password },
+  change: { currentPassword: 'old password value', newPassword: password },
   register: {
     ticket,
     fullName: 'Nguyen Van A',
@@ -48,6 +50,12 @@ const cases = [
   ],
   ['login request', portalAuthLoginRequestSchema, valid.login, { phone: '' }],
   ['reset request', portalAuthResetRequestSchema, valid.reset, { password: 'short' }],
+  [
+    'change-password request',
+    portalAuthChangePasswordRequestSchema,
+    valid.change,
+    { newPassword: 'short' },
+  ],
   ['register request', portalAuthRegisterRequestSchema, valid.register, { acceptTerms: false }],
   [
     'me response',
@@ -66,6 +74,19 @@ describe('portal auth contract', () => {
       expect(schema.safeParse({ ...ok, ...bad }).success).toBe(false);
     },
   );
+
+  it('change-password request rejects a missing or empty current password; the code exists', () => {
+    expect(portalAuthChangePasswordRequestSchema.safeParse({ newPassword: password }).success).toBe(
+      false,
+    );
+    expect(
+      portalAuthChangePasswordRequestSchema.safeParse({ ...valid.change, currentPassword: '' })
+        .success,
+    ).toBe(false);
+    expect(PORTAL_AUTH_ERROR_CODES.PORTAL_CURRENT_PASSWORD_INVALID).toBe(
+      'PORTAL_CURRENT_PASSWORD_INVALID',
+    );
+  });
 
   it('refuses unknown keys inside nested objects of the me response', () => {
     expect(

@@ -6,6 +6,9 @@ import {
   conversationListSchema,
   markReadResultSchema,
   messagePageSchema,
+  portalConversationCodeSchema,
+  portalStaffCodeRevealSchema,
+  portalStaffStatusSchema,
   publicBookingRequestResponseSchema,
   publicBookingViewSchema,
   publicHoldResponseSchema,
@@ -22,6 +25,7 @@ import {
   inboxFixture,
 } from './ui-shots-fixtures.mjs';
 
+const FIXED_NOW = Date.parse('2026-11-03T02:00:00.000Z');
 const thread = `/api/conversations/${INBOX_FIXTURE_CONVERSATION_ID}`;
 const reads = [
   ['/api/conversations?limit=30&queue=exclude', conversationListSchema],
@@ -142,6 +146,20 @@ describe('ui-shots inbox fixture', () => {
     },
   );
 
+  it('serves the portal status, the sent code and the reveal with strict shared schemas', () => {
+    const base = `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/portal`;
+    const status = inboxFixture(base, 'GET');
+    expect(status?.status).toBe(200);
+    portalStaffStatusSchema.parse(status?.body);
+    const sent = inboxFixture(`${thread}/portal-code`, 'POST');
+    expect(sent?.status).toBe(201);
+    const code = portalConversationCodeSchema.parse(sent?.body);
+    expect(code).toMatchObject({ delivery: 'sent', masked: 'XXXXXX' });
+    const revealed = inboxFixture(`${base}/code/${code.codeId}/reveal`, 'POST');
+    expect(revealed?.status).toBe(200);
+    portalStaffCodeRevealSchema.parse(revealed?.body);
+  });
+
   it.each([
     '/api/me',
     '/api/customers',
@@ -158,9 +176,17 @@ describe('ui-shots inbox fixture', () => {
       [`${thread}/messages`, 'POST'],
       [`${thread}/done`, 'POST'],
       ['/api/messages/fake-message/retry', 'POST'],
+      [`/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/portal`, 'GET'],
+      [`${thread}/portal-code`, 'POST'],
+      [
+        `/api/customers/${INBOX_FIXTURE_CUSTOMER_ID}/portal/code/0199f000-0000-7000-8000-00000000e711/reveal`,
+        'POST',
+      ],
     ];
-    const results = requests.map(([path, method]) => inboxFixture(path, method));
-    expect(requests.map(([path, method]) => inboxFixture(path, method))).toEqual(results);
+    const results = requests.map(([path, method]) => inboxFixture(path, method, FIXED_NOW));
+    expect(requests.map(([path, method]) => inboxFixture(path, method, FIXED_NOW))).toEqual(
+      results,
+    );
     expect(JSON.stringify(results)).not.toMatch(/0[1-9][0-9]{8}/);
     expect(JSON.stringify(results)).not.toMatch(/\+84[0-9]{9}/);
   });

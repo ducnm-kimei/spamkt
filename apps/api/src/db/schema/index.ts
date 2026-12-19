@@ -673,10 +673,10 @@ export const auditLogs = pgTable(
 // customize, S1-14); the database additionally protects the owner role (migration 0015).
 export const SYSTEM_ROLE_KEYS = ['owner', 'manager', 'doctor', 'sale', 'technician'] as const;
 export const OWNER_ROLE_KEY = 'owner';
-/** The one permission held only by the owner and manager system roles (migration 0093 trigger;
- * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the key the trigger protects
+/** The permissions held only by the owner and manager system roles (migration 0093 / 0113 trigger;
+ * CLAUDE.md invariant 3): exactly the catalogue's systemOnly set and the keys the trigger protects
  * (a test checks both). */
-export const SYSTEM_ONLY_PERMISSION = 'channel.connect';
+export const SYSTEM_ONLY_PERMISSIONS = ['channel.connect', 'customer.portal_code_view'] as const;
 // Same values and order as PERMISSION_SCOPES in @spamkt/shared (a test checks it); kept here so
 // drizzle-kit loads the schema without the workspace package.
 export const ROLE_PERMISSION_SCOPES = ['own', 'assigned', 'branch', 'all'] as const;
@@ -6519,7 +6519,7 @@ export const customerPushSubscriptions = pgTable(
   ],
 ).enableRLS();
 
-// S11-02b, migration 0103; erd.md §18. Write raw sql with explicit columns (column grants);
+// S11-02b, migration 0103 (lookup_at: 0112, S24-01); erd.md §18. Write raw sql with explicit columns (column grants);
 // compute expires_at in SQL (now() + interval), never from an application clock. Immutable
 // encrypted phone/server bindings, HMAC code digest only; never log/serialize these rows.
 export const customerVerificationCodes = pgTable(
@@ -6545,6 +6545,9 @@ export const customerVerificationCodes = pgTable(
     failedCount: integer('failed_count').notNull().default(0),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
     invalidatedAt: timestamp('invalidated_at', { withTimezone: true }),
+    lookupAt: timestamp('lookup_at', { withTimezone: true }),
+    // S24-03a1: envelope of the 6 digits, counter codes only, nulled on every terminal state (0113).
+    codeEnc: bytea('code_enc'),
     ...timestamps(),
   },
   (t) => [
@@ -6591,6 +6594,14 @@ export const customerVerificationCodes = pgTable(
       sql`${t.purpose}<>'reset' OR ${t.customerAccountId} IS NOT NULL`,
     ),
     check('customer_verification_codes_code_digest_length', sql`octet_length(${t.codeDigest})=32`),
+    check(
+      'customer_verification_codes_code_enc_envelope',
+      sql`${t.codeEnc} IS NULL OR octet_length(${t.codeEnc}) BETWEEN 33 AND 128`,
+    ),
+    check(
+      'customer_verification_codes_code_enc_shape',
+      sql`${t.codeEnc} IS NULL OR (${t.source}='counter' AND ${t.consumedAt} IS NULL AND ${t.invalidatedAt} IS NULL)`,
+    ),
     check('customer_verification_codes_digest_key_version_positive', sql`${t.digestKeyVersion}>=1`),
     check(
       'customer_verification_codes_lookup_uid_length',
@@ -6603,6 +6614,10 @@ export const customerVerificationCodes = pgTable(
     check(
       'customer_verification_codes_lifetime',
       sql`${t.expiresAt}>${t.createdAt} AND ${t.expiresAt}<=${t.createdAt}+CASE ${t.source} WHEN 'remote' THEN interval '5 minutes' ELSE interval '15 minutes' END`,
+    ),
+    check(
+      'customer_verification_codes_lookup_at_shape',
+      sql`${t.lookupAt} IS NULL OR (${t.source}='remote' AND ${t.lookupUid} IS NOT NULL AND ${t.lookupAt}<=${t.createdAt} AND ${t.lookupAt}>=${t.createdAt}-interval '90 days')`,
     ),
     check(
       'customer_verification_codes_resend_window',
@@ -6701,8 +6716,8 @@ export const customerVerificationTickets = pgTable(
 // customer orders, immutable order lines and the append-only payment ledger. spa_app holds SELECT
 // and column-level INSERT/UPDATE grants only (no DELETE anywhere; no UPDATE on items or payments):
 // write these tables with raw SQL and explicit column lists, never Drizzle insert() (it names every
-// column and fails 42501). customer_order_items.customer_package_id has no foreign key yet
-// (customer_packages does not exist); its FK and index arrive with the first migration after it.
+// column and fails 42501). customer_order_items.customer_package_id FK and partial index
+// exist since migration 0108 (S13-01, raw SQL; customer_packages has no Drizzle table here).
 export const customerOrders = pgTable(
   'customer_orders',
   {

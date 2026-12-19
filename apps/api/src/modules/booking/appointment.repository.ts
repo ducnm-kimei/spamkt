@@ -48,9 +48,11 @@ const projection = (a: typeof appointmentAlias, access: CustomerAccess | undefin
   customerNote: a.customerNote,
   internalNote: a.internalNote,
   customerNotNotified: a.customerNotNotified,
+  // Survivor of a merge first (full name, then Zalo name), then the customer itself; the same order
+  // as the push title (push-delivery.repository.ts) and the status notice (appointment-notice.ts).
   customerName: sql<
     string | null
-  >`COALESCE((SELECT kept.full_name FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name)`,
+  >`COALESCE((SELECT COALESCE(kept.full_name, kept.display_name) FROM customers kept WHERE kept.tenant_id = a.tenant_id AND kept.id = (SELECT merged.merged_into_id FROM customers merged WHERE merged.tenant_id = a.tenant_id AND merged.id = a.customer_id)), customers.full_name, customers.display_name)`,
   serviceName: services.name,
   performerName: users.fullName,
   canViewCustomer:

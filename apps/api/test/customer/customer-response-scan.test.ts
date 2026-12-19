@@ -54,6 +54,7 @@ const WRITES = [
   'POST /customers/:id/orders/:oid/cancel',
   // S13-01b: package writes answer ids, names, session counts and masked texts only.
   'POST /customers/:id/packages',
+  'POST /customers/:id/package-sales',
   'PATCH /customers/:id/packages/:pid',
   'POST /customers/:id/packages/:pid/cancel',
   // S13-01c: manual use and reversal answer the package (ids, counts, masked texts) only; both
