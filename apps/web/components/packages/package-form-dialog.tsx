@@ -23,6 +23,7 @@ import {
   type PackageForm,
 } from '@/lib/packages/model';
 import { packageErrorKey, useCreatePackageSale, useUpdatePackage } from '@/lib/packages/mutations';
+import { useCustomerPackageTemplates } from '@/lib/packages/queries';
 
 /** Prefill for a new package (the template picker of S13-08). */
 export interface PackageInitial {
@@ -87,11 +88,31 @@ function PackageDialog<TBody>({
   const [note, setNote] = useState(start.note);
   const [lines, setLines] = useState<Line[]>(start.lines);
   const locked = (pkg?.usedSessions ?? 0) > 0;
+  const templates = useCustomerPackageTemplates(!pkg);
+  const [catalogId, setCatalogId] = useState<string | null>(null);
+  const fromTemplate = catalogId !== null;
   const sale = usePackageSale(!pkg, price, branchId);
   const saleBody = sale.build();
 
   const patch = (key: number, change: Partial<Line>) =>
     setLines((all) => all.map((line) => (line.key === key ? { ...line, ...change } : line)));
+  const pickTemplate = (id: string) => {
+    const tpl = id === '' ? undefined : templates.data?.find((x) => x.id === id);
+    if (!tpl) {
+      setCatalogId(null);
+      return;
+    }
+    setCatalogId(tpl.id);
+    setTitle(tpl.name);
+    setPrice(tpl.referencePriceVnd === null ? '' : String(tpl.referencePriceVnd));
+    setLines(
+      tpl.items.map((item) => ({
+        key: nextKey.current++,
+        serviceId: item.serviceId,
+        sessions: String(item.sessionsIncluded),
+      })),
+    );
+  };
   const addLine = () => {
     const key = nextKey.current++;
     setLines((all) => [...all, { key, serviceId: '', sessions: '' }]);
@@ -126,6 +147,7 @@ function PackageDialog<TBody>({
             price,
             note,
             items: lines.map(({ serviceId, sessions }) => ({ serviceId, sessions })),
+            catalogPackageId: catalogId,
           },
           locked,
           saleBody,
@@ -139,6 +161,23 @@ function PackageDialog<TBody>({
         </Notice>
       ) : null}
       {locked ? <Notice tone="warning">{t('lockedHint')}</Notice> : null}
+      {!pkg && templates.data !== undefined && templates.data.length > 0 ? (
+        <>
+          <SelectField
+            label={t('template')}
+            value={catalogId ?? ''}
+            onChange={(e) => pickTemplate(e.target.value)}
+          >
+            <option value="">{t('templateNone')}</option>
+            {templates.data.map((tpl) => (
+              <option key={tpl.id} value={tpl.id}>
+                {tpl.name}
+              </option>
+            ))}
+          </SelectField>
+          {fromTemplate ? <Notice tone="info">{t('fromTemplate')}</Notice> : null}
+        </>
+      ) : null}
       <div className="flex min-w-0 flex-col gap-1">
         <label htmlFor={`${ids}-title`} className="text-sm font-medium">
           {t('name')}
@@ -156,7 +195,7 @@ function PackageDialog<TBody>({
             <SelectField
               label={t('service', { no: index + 1 })}
               value={line.serviceId}
-              disabled={locked}
+              disabled={locked || fromTemplate}
               onChange={(e) => patch(line.key, { serviceId: e.target.value })}
             >
               <option value="">{t('pickService')}</option>
@@ -177,7 +216,7 @@ function PackageDialog<TBody>({
                 disabled={locked}
                 onChange={(e) => patch(line.key, { sessions: e.target.value })}
               />
-              {!locked && lines.length > 1 ? (
+              {!locked && !fromTemplate && lines.length > 1 ? (
                 <Button
                   variant="ghost"
                   aria-label={t('removeLine', { no: index + 1 })}
@@ -190,7 +229,7 @@ function PackageDialog<TBody>({
           </li>
         ))}
       </ul>
-      {!locked && lines.length < PACKAGE_ITEMS_MAX ? (
+      {!locked && !fromTemplate && lines.length < PACKAGE_ITEMS_MAX ? (
         <Button variant="outline" onClick={addLine}>
           {t('addLine')}
         </Button>

@@ -1,7 +1,7 @@
 'use client';
 // S13-02a; invariants 2, 7: read queries of the customer "Liệu trình" tab. The API scopes and
 // masks everything; the server computes displayStatus.
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { unwrap } from '@/lib/api/client';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -59,5 +59,19 @@ export function usePackageUsages(id: string, pid: string, enabled: boolean) {
         }),
       ),
     getNextPageParam: (page) => page.nextCursor,
+  });
+}
+
+export const PACKAGE_TEMPLATES_KEY = ['customer-package-templates'] as const;
+
+/** S25-07b: catalogue templates for the create dialog; an error (e.g. 403 plan) just hides the picker. */
+export function useCustomerPackageTemplates(enabled = true) {
+  const session = useAuthSession();
+  return useQuery({
+    queryKey: PACKAGE_TEMPLATES_KEY,
+    enabled,
+    retry: false,
+    staleTime: 60_000,
+    queryFn: async () => (await unwrap(session.api().GET('/customer-package-templates'))).items,
   });
 }
