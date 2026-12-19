@@ -44,6 +44,7 @@ Brief: §5, §7, §8 · Story: US-KH-01, -02, -06, -09…11, -14, -18 · Vai tr�
 6. Chỉ Owner `portal.settings` all chọn account `zalo_personal` sẵn có cùng tenant, active/connected, chỉ để gửi mã (thông báo lịch theo A15); không tạo account mới. Manager/custom role không sửa được (403); server kiểm lại khi lưu/gửi. Chưa có account hợp lệ → "Chưa cấu hình sender", hướng dẫn Owner tới Kết nối Zalo.
 - Mobile 390 px: khối xếp dọc, bảng thành danh sách thẻ; xem trước ẩn sau nút "Xem trước".
 - Lưu: một PUT mỗi khối có `version`; 409 → "Cài đặt vừa được người khác đổi, tải lại".
+- Khối "Điều khoản app khách" (chỉ Chủ sở hữu; người khác chỉ xem trước và thấy dòng chỉ Owner): hiện trạng thái đã/chưa công bố, xem trước nội dung điều khoản dành cho khách kèm cảnh báo bản nháp, nút "Công bố điều khoản" (hoặc "Công bố bản hiện tại" khi bản đang công bố không có trong app khách) và "Ngừng công bố" (có xác nhận). Công bố mở form đăng ký; ngừng công bố khóa form với "Đăng ký chưa mở. Hãy liên hệ spa.". Khách đọc cùng nội dung tại `/khach/dieu-khoan`, link từ màn đăng nhập.
 
 ## 2. Hồ sơ khách › "App khách hàng" (mã/QR tại quầy, U8)
 
