@@ -391,6 +391,10 @@ describe('customer billing writes', () => {
       itemCount: 2,
       totalVnd: 200_000,
       customerId: w.kB,
+      saleDocumentId: null,
+      reversalDocumentId: null,
+      reversalWarehouseIds: [],
+      reversalLineCount: 0,
     });
     const [cancelledRow] = await query<{
       status: string;
@@ -735,6 +739,10 @@ describe('customer billing writes', () => {
       itemCount: 1,
       totalVnd: 100_000,
       customerId: w.kept,
+      saleDocumentId: null,
+      reversalDocumentId: null,
+      reversalWarehouseIds: [],
+      reversalLineCount: 0,
     });
     const [orderRow] = await query<{ customer_id: string; status: string }>(
       w,
