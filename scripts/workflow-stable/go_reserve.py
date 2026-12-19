@@ -22,6 +22,8 @@ def worker_cap():
         keep = float(raw)
     except ValueError:
         keep = 10.0
+    if not math.isfinite(keep):
+        keep = 10.0
     return 100 - min(max(keep, 10.0), 90.0)   # never below the owner's 10%: a larger share can be kept, not a smaller one
 
 
