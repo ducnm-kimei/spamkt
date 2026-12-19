@@ -21,7 +21,10 @@ describe('customer app terms', () => {
     });
   });
 
-  it.each(['v9', null])('returns null for unknown or missing version %j', (version) => {
-    expect(customerAppTermsFor(version, 'Lavender Spa')).toBeNull();
-  });
+  it.each(['v9', 'constructor', 'toString', '__proto__', null])(
+    'returns null for unknown, prototype or missing version %j',
+    (version) => {
+      expect(customerAppTermsFor(version, 'Lavender Spa')).toBeNull();
+    },
+  );
 });

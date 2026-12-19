@@ -75,6 +75,7 @@ export function customerAppTermsFor(
   spaName: string,
 ): ResolvedCustomerAppTerms | null {
   if (version === null) return null;
+  if (!Object.hasOwn(CUSTOMER_APP_TERMS, version)) return null;
   const entry = CUSTOMER_APP_TERMS[version];
   if (entry === undefined) return null;
   return {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { CUSTOMER_APP_TERMS, type CustomerAppTermsEntry } from '@spamkt/shared';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PortalSettingsPage } from '../components/settings/portal/portal-settings-page';
@@ -121,6 +122,45 @@ describe('portal terms panel', () => {
     expect(
       await screen.findByText('Chưa công bố. Khách chưa thể đăng ký tài khoản app khách.'),
     ).toBeTruthy();
+  });
+
+  it('treats any bundled version as published, not only the current one', async () => {
+    const terms = CUSTOMER_APP_TERMS as Record<string, CustomerAppTermsEntry>;
+    terms['draft-0'] = { draft: true, clauses: [{ title: 'Bản cũ', body: 'Nội dung cũ' }] };
+    try {
+      setup({ termsVersion: 'draft-0' });
+      expect(
+        await screen.findByText(
+          'Đang công bố phiên bản draft-0. Khách có thể đăng ký tài khoản app khách.',
+        ),
+      ).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Công bố bản hiện tại' })).toBeTruthy();
+    } finally {
+      delete terms['draft-0'];
+    }
+  });
+
+  it('keeps the stop confirmation open and shows the error when saving fails', async () => {
+    polyfillDialog();
+    mockApi((c: Call) => {
+      if (c.path === '/me') return json(owner);
+      if (c.path === '/channel-accounts') return json({ items: [], nextCursor: null });
+      if (c.path !== '/portal-settings') return undefined;
+      if (c.method === 'PUT') return problem(409, 'VERSION_CONFLICT');
+      return json({
+        ...view,
+        settings: { ...settings, termsVersion: 'draft-1' },
+      });
+    });
+    renderScreen(<PortalSettingsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ngừng công bố' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Ngừng công bố' }));
+    expect(
+      await within(dialog).findByText('Cài đặt vừa được người khác đổi, tải lại'),
+    ).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText('Đã ngừng công bố điều khoản app khách')).toBeNull();
   });
 
   it('warns about an unknown published version and lets the owner replace it', async () => {

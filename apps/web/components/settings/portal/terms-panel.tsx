@@ -12,7 +12,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Notice } from '@/components/ui/notice';
 import { useToast } from '@/components/ui/toast';
 import type { Me } from '@/lib/auth/use-me';
-import { useUpdatePortalSettings } from '@/lib/portal/settings';
+import { portalErrorKey, useUpdatePortalSettings } from '@/lib/portal/settings';
 
 export function TermsPanel({
   settings,
@@ -24,30 +24,38 @@ export function TermsPanel({
   onError: (error: unknown) => void;
 }>) {
   const t = useTranslations('settings.portal.terms');
+  const errors = useTranslations('settings.portal.errors');
   const id = useId();
   const { toast } = useToast();
   const save = useUpdatePortalSettings();
   const [confirmStop, setConfirmStop] = useState(false);
+  const [stopError, setStopError] = useState<unknown>(null);
   const publishedVersion = settings.termsVersion;
-  const matches = publishedVersion === CUSTOMER_APP_TERMS_CURRENT_VERSION;
+  const isCurrent = publishedVersion === CUSTOMER_APP_TERMS_CURRENT_VERSION;
+  const known =
+    publishedVersion !== null &&
+    customerAppTermsFor(publishedVersion, settings.displayName) !== null;
   const preview = customerAppTermsFor(CUSTOMER_APP_TERMS_CURRENT_VERSION, settings.displayName);
 
   const apply = (termsVersion: string | null) => {
     if (!me.isOwner || save.isPending) return;
     onError(null);
+    setStopError(null);
     save.mutate(
       { settings, patch: { termsVersion } },
       {
         onSuccess: () => {
           onError(null);
           setConfirmStop(false);
+          setStopError(null);
           toast({
             title: t(termsVersion === null ? 'stoppedToast' : 'publishedToast'),
           });
         },
         onError: (error) => {
-          setConfirmStop(false);
           onError(error);
+          if (termsVersion === null) setStopError(error);
+          else setConfirmStop(false);
         },
       },
     );
@@ -66,7 +74,7 @@ export function TermsPanel({
       </div>
       {publishedVersion === null ? (
         <Notice tone="warning">{t('status.unpublished')}</Notice>
-      ) : matches ? (
+      ) : known ? (
         <Notice tone="success">{t('status.published', { version: publishedVersion })}</Notice>
       ) : (
         <Notice tone="warning">{t('status.unknown', { version: publishedVersion })}</Notice>
@@ -90,7 +98,7 @@ export function TermsPanel({
       ) : null}
       {me.isOwner ? (
         <div className="flex flex-wrap gap-3">
-          {!matches ? (
+          {!isCurrent ? (
             <Button
               aria-busy={save.isPending || undefined}
               disabled={save.isPending}
@@ -103,7 +111,10 @@ export function TermsPanel({
             <Button
               aria-busy={save.isPending || undefined}
               disabled={save.isPending}
-              onClick={() => setConfirmStop(true)}
+              onClick={() => {
+                setStopError(null);
+                setConfirmStop(true);
+              }}
               variant="outline"
             >
               {t('stop')}
@@ -116,7 +127,11 @@ export function TermsPanel({
       <ConfirmDialog
         body={t('stopBody')}
         confirmLabel={t('stop')}
-        onClose={() => setConfirmStop(false)}
+        error={stopError ? errors(portalErrorKey(stopError)) : null}
+        onClose={() => {
+          setConfirmStop(false);
+          setStopError(null);
+        }}
         onConfirm={() => apply(null)}
         open={confirmStop}
         pending={save.isPending}
