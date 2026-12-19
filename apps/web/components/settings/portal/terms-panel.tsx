@@ -32,9 +32,10 @@ export function TermsPanel({
   const [stopError, setStopError] = useState<unknown>(null);
   const publishedVersion = settings.termsVersion;
   const isCurrent = publishedVersion === CUSTOMER_APP_TERMS_CURRENT_VERSION;
-  const known =
-    publishedVersion !== null &&
-    customerAppTermsFor(publishedVersion, settings.displayName) !== null;
+  const published =
+    publishedVersion === null ? null : customerAppTermsFor(publishedVersion, settings.displayName);
+  const known = published !== null;
+  const publishedDraft = published?.draft === true;
   const preview = customerAppTermsFor(CUSTOMER_APP_TERMS_CURRENT_VERSION, settings.displayName);
 
   const apply = (termsVersion: string | null) => {
@@ -80,6 +81,7 @@ export function TermsPanel({
         <Notice tone="warning">{t('status.unknown', { version: publishedVersion })}</Notice>
       )}
       {preview?.draft === true ? <Notice tone="warning">{t('draftNotice')}</Notice> : null}
+      {publishedDraft ? <Notice tone="warning">{t('publishedDraftNotice')}</Notice> : null}
       {preview !== null ? (
         <div className="flex flex-col gap-2">
           <h4 className="font-medium">{t('previewLabel')}</h4>

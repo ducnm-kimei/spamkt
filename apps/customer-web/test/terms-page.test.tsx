@@ -83,6 +83,21 @@ describe('dieu-khoan page', () => {
     expect(screen.queryByText(/\[Tên spa\]/)).toBeNull();
   });
 
+  it('shows the official current terms without the draft banner', async () => {
+    stubFetch((url) =>
+      url.pathname === '/api/portal/public/home'
+        ? jsonResponse(homeFor('2026-12-19'))
+        : problemResponse('NOT_FOUND', 404),
+    );
+    renderPage();
+    expect(await screen.findByText('Phiên bản 2026-12-19')).toBeTruthy();
+    expect(screen.queryByText('Bản nháp, chưa được duyệt. Chưa dùng cho spa thật.')).toBeNull();
+    const items = screen.getAllByRole('listitem');
+    expect(items).toHaveLength(18);
+    expect(items[0]?.textContent).toContain('Chấp nhận điều khoản.');
+    expect(items[0]?.textContent).toContain('Lavender Spa');
+  });
+
   it('shows the unavailable text when the spa has no published terms', async () => {
     stubFetch((url) =>
       url.pathname === '/api/portal/public/home'

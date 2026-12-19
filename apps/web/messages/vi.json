@@ -1693,6 +1693,7 @@
           "unknown": "Đang công bố phiên bản {version} nhưng app khách hiện tại không có điều khoản này. Khách sẽ thấy điều khoản chưa sẵn sàng."
         },
         "draftNotice": "Bản nháp, chưa được duyệt pháp lý.",
+        "publishedDraftNotice": "Bản đang công bố là bản nháp, chưa được duyệt pháp lý.",
         "previewLabel": "Nội dung điều khoản dành cho khách",
         "version": "Phiên bản {version}",
         "publish": "Công bố điều khoản",

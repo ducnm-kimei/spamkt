@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { CUSTOMER_APP_TERMS, type CustomerAppTermsEntry } from '@spamkt/shared';
+import {
+  CUSTOMER_APP_TERMS,
+  CUSTOMER_APP_TERMS_CURRENT_VERSION,
+  type CustomerAppTermsEntry,
+} from '@spamkt/shared';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PortalSettingsPage } from '../components/settings/portal/portal-settings-page';
@@ -73,6 +77,7 @@ function setup(options: { termsVersion?: string | null; isOwner?: boolean } = {}
 const termsList = () => screen.getByRole('list', { name: 'Nội dung điều khoản dành cho khách' });
 
 const puts = (calls: Call[]) => calls.filter((c) => c.method === 'PUT');
+const CLAUSE_COUNT = CUSTOMER_APP_TERMS[CUSTOMER_APP_TERMS_CURRENT_VERSION]?.clauses.length ?? 0;
 
 describe('portal terms panel', () => {
   it('previews the bundled customer terms and publishes them through the settings body', async () => {
@@ -81,10 +86,10 @@ describe('portal terms panel', () => {
     expect(
       screen.getByText('Chưa công bố. Khách chưa thể đăng ký tài khoản app khách.'),
     ).toBeTruthy();
-    expect(screen.getByText('Bản nháp, chưa được duyệt pháp lý.')).toBeTruthy();
-    expect(screen.getByText('Phiên bản draft-1')).toBeTruthy();
+    expect(screen.queryByText('Bản nháp, chưa được duyệt pháp lý.')).toBeNull();
+    expect(screen.getByText(`Phiên bản ${CUSTOMER_APP_TERMS_CURRENT_VERSION}`)).toBeTruthy();
     const clauses = within(termsList()).getAllByRole('listitem');
-    expect(clauses).toHaveLength(9);
+    expect(clauses).toHaveLength(CLAUSE_COUNT);
     expect(clauses[0]?.textContent).toContain('Spa Hoa Mai');
 
     fireEvent.click(screen.getByRole('button', { name: 'Công bố điều khoản' }));
@@ -92,21 +97,36 @@ describe('portal terms panel', () => {
     expect(puts(calls)[0]?.body).toMatchObject({
       version: 3,
       displayName: 'Spa Hoa Mai',
-      termsVersion: 'draft-1',
+      termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION,
     });
     expect(puts(calls)[0]?.body).toHaveProperty('consentTextVersion', null);
     expect(
       await screen.findByText(
-        'Đang công bố phiên bản draft-1. Khách có thể đăng ký tài khoản app khách.',
+        `Đang công bố phiên bản ${CUSTOMER_APP_TERMS_CURRENT_VERSION}. Khách có thể đăng ký tài khoản app khách.`,
       ),
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Ngừng công bố' })).toBeTruthy();
   });
 
-  it('asks for confirmation before stopping publication and sends null', async () => {
+  it('warns when the currently published version is still a draft', async () => {
     const { calls } = setup({ termsVersion: 'draft-1' });
+    expect(
+      await screen.findByText(
+        'Đang công bố phiên bản draft-1. Khách có thể đăng ký tài khoản app khách.',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Bản đang công bố là bản nháp, chưa được duyệt pháp lý.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Công bố bản hiện tại' }));
+    await waitFor(() => expect(puts(calls)).toHaveLength(1));
+    expect(puts(calls)[0]?.body).toMatchObject({
+      termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION,
+    });
+  });
+
+  it('asks for confirmation before stopping publication and sends null', async () => {
+    const { calls } = setup({ termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION });
     await screen.findByText(
-      'Đang công bố phiên bản draft-1. Khách có thể đăng ký tài khoản app khách.',
+      `Đang công bố phiên bản ${CUSTOMER_APP_TERMS_CURRENT_VERSION}. Khách có thể đăng ký tài khoản app khách.`,
     );
     expect(
       screen.queryByText('Chưa công bố. Khách chưa thể đăng ký tài khoản app khách.'),
@@ -149,7 +169,7 @@ describe('portal terms panel', () => {
       if (c.method === 'PUT') return problem(409, 'VERSION_CONFLICT');
       return json({
         ...view,
-        settings: { ...settings, termsVersion: 'draft-1' },
+        settings: { ...settings, termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION },
       });
     });
     renderScreen(<PortalSettingsPage />);
@@ -172,7 +192,9 @@ describe('portal terms panel', () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Công bố bản hiện tại' }));
     await waitFor(() => expect(puts(calls)).toHaveLength(1));
-    expect(puts(calls)[0]?.body).toMatchObject({ termsVersion: 'draft-1' });
+    expect(puts(calls)[0]?.body).toMatchObject({
+      termsVersion: CUSTOMER_APP_TERMS_CURRENT_VERSION,
+    });
   });
 
   it('keeps the preview visible but hides publish controls from non-owners', async () => {
@@ -180,7 +202,7 @@ describe('portal terms panel', () => {
     expect(
       await screen.findByText('Chỉ Chủ sở hữu công bố hoặc ngừng công bố điều khoản app khách.'),
     ).toBeTruthy();
-    expect(within(termsList()).getAllByRole('listitem')).toHaveLength(9);
+    expect(within(termsList()).getAllByRole('listitem')).toHaveLength(CLAUSE_COUNT);
     expect(screen.queryByRole('button', { name: 'Công bố điều khoản' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Ngừng công bố' })).toBeNull();
     expect(puts(calls)).toHaveLength(0);
