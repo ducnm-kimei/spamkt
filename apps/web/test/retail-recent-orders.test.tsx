@@ -38,8 +38,9 @@ const meWith = (permissions: readonly string[]) =>
     ...ownerMe,
     permissions: Object.fromEntries(permissions.map((name) => [name, ALL])),
   }) as unknown as Me;
-const seller = meWith(['customer.order']);
-const manager = meWith(['customer.order', 'user.manage']);
+const seller = meWith(['customer.order', 'customer.view']);
+const manager = meWith(['customer.order', 'customer.view', 'user.manage']);
+const noViewer = meWith(['customer.order']);
 
 const order = (n: number, over: Record<string, unknown> = {}) => ({
   id: uid(n),
@@ -118,6 +119,16 @@ describe('RecentOrders', () => {
     expect(params(call!).get('limit')).toBe('30');
     expect(params(call!).has('from')).toBe(false);
     expect(params(call!).has('createdBy')).toBe(false);
+  });
+
+  it('shows a specific notice and fetches nothing without customer.view', async () => {
+    const { calls } = setup(noViewer);
+    expect(await screen.findByText('Bạn không có quyền xem danh sách đơn.')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(orderCalls(calls)).toHaveLength(0);
+    expect(calls.some((c) => c.path === '/users')).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    expect(screen.queryByText('Chưa tải được danh sách đơn.')).toBeNull();
   });
 
   it('shows order number, masked customer link, time, employee, summary and total', async () => {

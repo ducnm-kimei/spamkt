@@ -311,10 +311,10 @@ describe('SalePanel validation and stock lock', () => {
     await screen.findByRole('combobox', { name: 'Tìm khách' });
     expect(button('Tạo đơn').disabled).toBe(true);
     expect(button('Tạo đơn + thu tiền').disabled).toBe(true);
-    expect(screen.getByText('Hãy chọn khách trước.')).toBeTruthy();
+    expect(screen.getAllByText('Hãy chọn khách trước.').length).toBeGreaterThan(0);
 
     await pickCustomer();
-    expect(screen.getByText('Giỏ hàng đang trống.')).toBeTruthy();
+    expect(screen.getAllByText('Giỏ hàng đang trống.').length).toBeGreaterThan(0);
     expect(button('Tạo đơn').disabled).toBe(true);
 
     await addProduct();
@@ -322,7 +322,7 @@ describe('SalePanel validation and stock lock', () => {
     expect(button('Tạo đơn + thu tiền').disabled).toBe(false);
 
     fireEvent.change(screen.getByLabelText('Giá Kem dưỡng'), { target: { value: 'abc' } });
-    expect(screen.getByText('Có dòng chưa có giá hợp lệ.')).toBeTruthy();
+    expect(screen.getAllByText('Có dòng chưa có giá hợp lệ.').length).toBeGreaterThan(0);
     expect(button('Tạo đơn').disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Giá Kem dưỡng'), { target: { value: '120000' } });
     expect(button('Tạo đơn').disabled).toBe(false);
@@ -334,14 +334,14 @@ describe('SalePanel validation and stock lock', () => {
     await addProduct();
     fireEvent.change(screen.getByLabelText('Số lượng Kem dưỡng'), { target: { value: '3' } });
     await screen.findByText('Chỉ còn 2. Số lượng đang vượt tồn.');
-    expect(screen.getByText('Có dòng vượt tồn kho.')).toBeTruthy();
+    expect(screen.getAllByText('Có dòng vượt tồn kho.').length).toBeGreaterThan(0);
     expect(button('Tạo đơn').disabled).toBe(true);
     expect(button('Tạo đơn + thu tiền').disabled).toBe(true);
     expect(screen.getByRole('link', { name: 'Chuyển kho' })).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Số lượng Kem dưỡng'), { target: { value: '2' } });
     expect(button('Tạo đơn').disabled).toBe(false);
-    expect(screen.queryByText('Có dòng vượt tồn kho.')).toBeNull();
+    expect(screen.queryAllByText('Có dòng vượt tồn kho.')).toHaveLength(0);
   });
 });
 
@@ -393,6 +393,17 @@ describe('SalePanel failures', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(posts(calls, '/payments')).toHaveLength(1);
 
+    // The outcome of the first payment is unknown: the retry waits for the confirmation.
+    expect(screen.getByText(/Chưa rõ lần thu trước đã thành công chưa/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Mở hồ sơ để thu tiền' }).getAttribute('href')).toBe(
+      `/khach-hang/${CUSTOMER}`,
+    );
+    expect(button('Thu tiền').disabled).toBe(true);
+    fireEvent.click(button('Thu tiền'));
+    expect(posts(calls, '/payments')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Tôi đã kiểm tra và đơn chưa được thu' }));
+    expect(button('Thu tiền').disabled).toBe(false);
+
     fireEvent.click(button('Thu tiền'));
     await screen.findByText(/Đã thu/);
     expect(posts(calls, '/orders')).toHaveLength(1);
@@ -403,6 +414,21 @@ describe('SalePanel failures', () => {
       method: 'cash',
       orderId: ORDER_ID,
     });
+  });
+
+  it('retries a known payment failure at once, without the confirmation checkbox', async () => {
+    const calls = setup(meWith(FULL), {
+      payment: (n) => (n === 1 ? problem(403, 'FORBIDDEN') : json({ id: uid(60) }, 201)),
+    });
+    await pickCustomer();
+    await addProduct();
+    fireEvent.click(button('Tạo đơn + thu tiền'));
+    await screen.findByText(/chưa thu được tiền/);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(button('Thu tiền').disabled).toBe(false);
+    fireEvent.click(button('Thu tiền'));
+    await screen.findByText(/Đã thu/);
+    expect(posts(calls, '/payments')).toHaveLength(2);
   });
 
   it('on an unknown failure reuses the key for the same intent, rotates it after an edit and offers recent orders', async () => {
@@ -463,6 +489,12 @@ describe('SalePanel accessibility and privacy', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(toggle);
 
     fireEvent.click(button('Tạo đơn'));
     const heading = await screen.findByRole('heading', { name: 'Đã tạo đơn' });

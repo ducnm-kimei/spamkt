@@ -2,7 +2,7 @@
 // S25-05g: receipt of a created retail order. The order exists in `done` and `payFailed`; a failed
 // payment is never retried automatically, only by the explicit button.
 import Link from 'next/link';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
@@ -25,17 +25,24 @@ export function Receipt({
   canPay: boolean;
   customerId: string;
   pending: boolean;
-  onRetryPay: (method: PaymentMethod) => void;
+  onRetryPay: (method: PaymentMethod, confirmedUnknown: boolean) => void;
   onAgain: () => void;
 }>) {
   const t = useTranslations('retail.receipt');
   const tCheckout = useTranslations('retail.checkout');
   const headingRef = useRef<HTMLHeadingElement>(null);
   const order = state.order;
+  const [confirmed, setConfirmed] = useState(false);
+  // A payment failure with an unknown outcome (network/5xx) may already be recorded.
+  const unknownPay = state.phase === 'payFailed' && state.errorKey === 'unknown';
 
   useEffect(() => {
     headingRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    setConfirmed(false);
+  }, [state, order.id]);
 
   return (
     <section className="flex flex-col gap-4 rounded-card border border-line bg-surface-raised p-4">
@@ -85,11 +92,32 @@ export function Receipt({
           <Notice tone="warning" live>
             {t('payFailed')}
           </Notice>
+          {unknownPay ? (
+            <>
+              <p className="text-sm text-ink">{t('payUnknown')}</p>
+              <Link
+                href={`/khach-hang/${customerId}`}
+                className="inline-flex min-h-11 min-w-11 w-fit items-center text-sm font-semibold text-brand underline-offset-4 hover:underline"
+              >
+                {t('openProfile')}
+              </Link>
+              <label className="inline-flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm text-ink">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-brand"
+                  checked={confirmed}
+                  disabled={pending}
+                  onChange={(event) => setConfirmed(event.target.checked)}
+                />
+                {t('payConfirm')}
+              </label>
+            </>
+          ) : null}
           <div>
             <Button
               className="min-h-11 min-w-11"
-              disabled={pending}
-              onClick={() => onRetryPay(method)}
+              disabled={pending || (unknownPay && !confirmed)}
+              onClick={() => onRetryPay(method, unknownPay && confirmed)}
             >
               {t('retryPay')}
             </Button>

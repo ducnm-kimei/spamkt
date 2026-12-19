@@ -412,7 +412,14 @@ describe('useRetailSale payment and invalidation', () => {
     });
     expect(paymentCalls()).toHaveLength(1);
 
-    const retried = await actResult(() => result.current.retryPayment('cash'));
+    // The failure may have been recorded (no idempotency key): no POST without confirmation.
+    const unconfirmed = await actResult(() => result.current.retryPayment('cash'));
+    expect(unconfirmed).toEqual({ phase: 'payFailed', order: ORDER, errorKey: 'unknown' });
+    const unconfirmedFalse = await actResult(() => result.current.retryPayment('cash', false));
+    expect(unconfirmedFalse).toEqual({ phase: 'payFailed', order: ORDER, errorKey: 'unknown' });
+    expect(paymentCalls()).toHaveLength(1);
+
+    const retried = await actResult(() => result.current.retryPayment('cash', true));
     expect(retried).toEqual({ phase: 'done', order: ORDER, paid: true });
     expect(paymentCalls()).toHaveLength(2);
     expect(paymentCalls()[1]!.body).toEqual({
@@ -425,6 +432,36 @@ describe('useRetailSale payment and invalidation', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(paymentCalls()).toHaveLength(2);
+  });
+
+  it('retries a known payment failure at once, without confirmation', async () => {
+    const calls = mockApi(
+      saleRoutes({
+        order: () => json(ORDER, 201),
+        payment: (n) =>
+          n === 1 ? problem(422, 'VALIDATION_FAILED') : json({ id: PAYMENT_ID }, 201),
+      }),
+    );
+    const { result } = renderSale(ORDER_AND_PAY, counter());
+    const state = await actResult(() =>
+      result.current.submit({ ...INPUT, pay: { method: 'cash' } }),
+    );
+    expect(state).toEqual({ phase: 'payFailed', order: ORDER, errorKey: 'generic' });
+    const retried = await actResult(() => result.current.retryPayment('cash'));
+    expect(retried).toEqual({ phase: 'done', order: ORDER, paid: true });
+    expect(calls.filter((call) => call.path.endsWith('/payments'))).toHaveLength(2);
+  });
+
+  it('releases pending without waiting for the invalidation refetch', async () => {
+    mockApi(saleRoutes({ order: () => problem(500, 'INTERNAL_ERROR') }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.spyOn(client, 'invalidateQueries').mockImplementation(
+      () => new Promise<void>(() => undefined),
+    );
+    const { result } = renderSale(ORDER_ONLY, counter(), client);
+    const state = await actResult(() => result.current.submit(INPUT));
+    expect(state).toEqual({ phase: 'orderFailed', errorKey: 'unknown', shortages: [] });
+    expect(result.current.pending).toBe(false);
   });
 
   it('retryPayment does nothing outside payFailed', async () => {

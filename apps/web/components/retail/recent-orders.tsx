@@ -56,13 +56,23 @@ export function RecentOrders({
   const ids = { from: useId(), to: useId(), staff: useId() };
   const [filters, setFilters] = useState<OrderFilters>(NO_FILTERS);
   const invalid = filtersInvalid(filters);
-  const orders = useBranchOrders({ branchId, filters, enabled: active });
+  // GET /orders needs customer.view: without it nothing is fetched and a specific notice shows.
+  const canView = can(me, 'customer.view');
+  const orders = useBranchOrders({ branchId, filters, enabled: active && canView });
   const staff = useStaffOptions(branchId, active && can(me, 'user.manage'));
   const rows = useMemo(() => orders.data?.pages.flatMap((page) => page.items) ?? [], [orders.data]);
 
   const staffValue =
     filters.createdBy === '' ? '' : filters.createdBy === me.user.id ? MINE : filters.createdBy;
   const filtered = filters.from !== '' || filters.to !== '' || filters.createdBy !== '';
+
+  if (!canView) {
+    return (
+      <section aria-label={t('list')} className="flex flex-col gap-4">
+        <Notice tone="info">{t('noView')}</Notice>
+      </section>
+    );
+  }
 
   return (
     <section aria-label={t('list')} className="flex flex-col gap-4">

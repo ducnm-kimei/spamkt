@@ -30,6 +30,7 @@ export interface PickedCustomer {
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
+const NO_ITEMS: CustomerListItem[] = [];
 
 const codePoints = (text: string) => Array.from(text).length;
 const optionId = (listId: string, index: number) => `${listId}-option-${index}`;
@@ -68,6 +69,9 @@ export function CustomerPicker({
     qLength >= CUSTOMER_SEARCH_MIN &&
     qLength <= CUSTOMER_SEARCH_MAX;
   const isDuplicateLookup = duplicatePhone !== null && q === duplicatePhone;
+  // The debounced query lags behind what the user typed: results of the older query must not be
+  // selectable until the current text has its own results.
+  const stale = trimmed !== q;
 
   const setInput = useCallback(
     (node: HTMLInputElement | null) => {
@@ -90,8 +94,11 @@ export function CustomerPicker({
   }, [q]);
 
   useEffect(() => {
-    if (!listReady) itemsRef.current = [];
-  }, [listReady]);
+    if (!listReady || stale) {
+      itemsRef.current = [];
+      setActiveIndex(-1);
+    }
+  }, [listReady, stale]);
 
   const clearSearch = () => {
     setSearch('');
@@ -119,7 +126,7 @@ export function CustomerPicker({
       }
       return;
     }
-    if (!listReady) return;
+    if (!listReady || stale) return;
     const current = itemsRef.current;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (current.length === 0) return;
@@ -215,11 +222,11 @@ export function CustomerPicker({
           ref={setInput}
           id={inputId}
           role="combobox"
-          aria-expanded={listReady && !disabled}
+          aria-expanded={listReady && !stale && !disabled}
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={
-            listReady && activeIndex >= 0 ? optionId(listId, activeIndex) : undefined
+            listReady && !stale && activeIndex >= 0 ? optionId(listId, activeIndex) : undefined
           }
           aria-haspopup="listbox"
           autoComplete="off"
@@ -235,6 +242,7 @@ export function CustomerPicker({
         <CustomerResults
           listId={listId}
           q={q}
+          stale={stale}
           activeIndex={activeIndex}
           disabled={disabled}
           isDuplicateLookup={isDuplicateLookup}
@@ -250,6 +258,7 @@ export function CustomerPicker({
 function CustomerResults({
   listId,
   q,
+  stale,
   activeIndex,
   disabled,
   isDuplicateLookup,
@@ -258,6 +267,7 @@ function CustomerResults({
 }: Readonly<{
   listId: string;
   q: string;
+  stale: boolean;
   activeIndex: number;
   disabled: boolean;
   isDuplicateLookup: boolean;
@@ -266,17 +276,19 @@ function CustomerResults({
 }>) {
   const t = useTranslations('retail.customer');
   const list = useCustomerList({ q });
-  const items = list.data?.pages[0]?.items ?? [];
+  // Stale text, a first load or a refetch: nothing is selectable until the settled result of q.
+  const busy = stale || list.isFetching;
+  const items = busy ? NO_ITEMS : (list.data?.pages[0]?.items ?? NO_ITEMS);
   const { refetch } = list;
 
   useEffect(() => {
     itemsRef.current = items;
   }, [items, itemsRef]);
 
-  const status = list.isError
-    ? t('error')
-    : list.isLoading
-      ? t('loading')
+  const status = busy
+    ? t('loading')
+    : list.isError
+      ? t('error')
       : items.length > 0
         ? t('results', { count: items.length })
         : t('noResults');
@@ -286,7 +298,9 @@ function CustomerResults({
       <span role="status" aria-live="polite" className="sr-only">
         {status}
       </span>
-      {list.isError ? (
+      {busy ? (
+        <p className="text-sm text-ink-muted">{t('loading')}</p>
+      ) : list.isError ? (
         <Notice tone="danger" live>
           <div className="flex flex-col gap-2">
             <span>{t('error')}</span>
@@ -300,8 +314,6 @@ function CustomerResults({
             </Button>
           </div>
         </Notice>
-      ) : list.isLoading ? (
-        <p className="text-sm text-ink-muted">{t('loading')}</p>
       ) : items.length > 0 ? (
         <>
           {isDuplicateLookup ? <Notice tone="info">{t('phoneExists')}</Notice> : null}

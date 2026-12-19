@@ -91,13 +91,17 @@ type StoredIntent = { fingerprint: string; key: string; created: boolean };
 
 const randomKey = () => crypto.randomUUID();
 
+/** Fired, never awaited: `pending` must not wait for the catalogue and stock refetch. */
 function invalidateRetail(client: QueryClient, customerId: string) {
   return Promise.all([
     client.invalidateQueries({ queryKey: BILLING_KEYS.all(customerId) }),
     client.invalidateQueries({ queryKey: ['customers', 'debtors'] }),
     client.invalidateQueries({ queryKey: RETAIL_KEYS.orders }),
     client.invalidateQueries({ queryKey: STOCK_KEY }),
-  ]);
+  ]).then(
+    () => undefined,
+    () => undefined,
+  );
 }
 
 /**
@@ -175,7 +179,7 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
             shortages: shortagesFromError(error),
           };
           applyState(failed);
-          await invalidateRetail(client, input.customerId);
+          void invalidateRetail(client, input.customerId);
           return failed;
         }
 
@@ -188,7 +192,7 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
         if (method === null || !can(viewer, 'customer.payment') || order.totalVnd <= 0) {
           const done: SaleState = { phase: 'done', order, paid: false };
           applyState(done);
-          await invalidateRetail(client, input.customerId);
+          void invalidateRetail(client, input.customerId);
           return done;
         }
 
@@ -207,7 +211,7 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
           );
           const done: SaleState = { phase: 'done', order, paid: true };
           applyState(done);
-          await invalidateRetail(client, input.customerId);
+          void invalidateRetail(client, input.customerId);
           return done;
         } catch (error) {
           const failed: SaleState = {
@@ -216,7 +220,7 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
             errorKey: retailErrorKey(error),
           };
           applyState(failed);
-          await invalidateRetail(client, input.customerId);
+          void invalidateRetail(client, input.customerId);
           return failed;
         }
       } finally {
@@ -228,10 +232,13 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
   );
 
   const retryPayment = useCallback(
-    async (method: CustomerPaymentMethod): Promise<SaleState> => {
+    async (method: CustomerPaymentMethod, confirmUnknown = false): Promise<SaleState> => {
       if (inFlight.current) return stateRef.current;
       const current = stateRef.current;
       if (current.phase !== 'payFailed') return current;
+      // The payment POST has no idempotency key: after a network/5xx failure it may have been
+      // recorded, so a second POST needs the cashier's explicit confirmation.
+      if (current.errorKey === 'unknown' && confirmUnknown !== true) return current;
       const customerId = customerIdRef.current;
       if (customerId === null || !can(viewer, 'customer.payment')) return current;
       const order = current.order;
@@ -252,7 +259,7 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
         );
         const done: SaleState = { phase: 'done', order, paid: true };
         applyState(done);
-        await invalidateRetail(client, customerId);
+        void invalidateRetail(client, customerId);
         return done;
       } catch (error) {
         const failed: SaleState = {
@@ -261,7 +268,7 @@ export function useRetailSale(viewer: Pick<Me, 'permissions'>, makeKey: () => st
           errorKey: retailErrorKey(error),
         };
         applyState(failed);
-        await invalidateRetail(client, customerId);
+        void invalidateRetail(client, customerId);
         return failed;
       } finally {
         inFlight.current = false;

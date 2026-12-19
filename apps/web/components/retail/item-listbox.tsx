@@ -34,6 +34,8 @@ export function ItemListbox({
   items,
   onPick,
   emptyText,
+  busy = false,
+  busyText,
   inputRef,
   children,
 }: Readonly<{
@@ -44,6 +46,9 @@ export function ItemListbox({
   items: readonly ListItem[];
   onPick: (id: string) => void;
   emptyText: string;
+  /** Results are not settled for the current text: keys and clicks pick nothing. */
+  busy?: boolean;
+  busyText?: string;
   inputRef?: Ref<HTMLInputElement>;
   children?: ReactNode;
 }>) {
@@ -69,6 +74,7 @@ export function ItemListbox({
   }
 
   const pick = (id: string) => {
+    if (busy) return;
     onPick(id);
     onValueChange('');
     setActiveIndex(0);
@@ -88,7 +94,7 @@ export function ItemListbox({
       localRef.current?.focus();
       return;
     }
-    if (enabledIndexes.length === 0) return;
+    if (busy || enabledIndexes.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       const next = enabledIndexes.find((index) => index > current);
@@ -108,7 +114,11 @@ export function ItemListbox({
     }
   };
 
-  const statusText = items.length > 0 ? t('count', { count: items.length }) : emptyText;
+  const statusText = busy
+    ? (busyText ?? emptyText)
+    : items.length > 0
+      ? t('count', { count: items.length })
+      : emptyText;
 
   return (
     <div className="flex flex-col gap-3">
@@ -120,12 +130,12 @@ export function ItemListbox({
           ref={setInput}
           id={inputId}
           role="combobox"
-          aria-expanded={true}
+          aria-expanded={!busy}
           aria-controls={listId}
           aria-autocomplete="list"
           aria-haspopup="listbox"
           aria-activedescendant={
-            items.length > 0 && items[current] ? optionId(listId, current) : undefined
+            !busy && items.length > 0 && items[current] ? optionId(listId, current) : undefined
           }
           autoComplete="off"
           placeholder={searchPlaceholder}
@@ -137,7 +147,7 @@ export function ItemListbox({
       <p
         role="status"
         aria-live="polite"
-        className={cn(items.length > 0 ? 'sr-only' : 'text-sm text-ink-muted')}
+        className={cn(!busy && items.length > 0 ? 'sr-only' : 'text-sm text-ink-muted')}
       >
         {statusText}
       </p>
@@ -159,7 +169,7 @@ export function ItemListbox({
               aria-disabled={item.disabled || undefined}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                if (item.disabled) return;
+                if (busy || item.disabled) return;
                 pick(item.id);
               }}
               className={cn(

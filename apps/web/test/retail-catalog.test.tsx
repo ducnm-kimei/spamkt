@@ -237,6 +237,52 @@ describe('ProductBrowser', () => {
     }
   });
 
+  it('keeps the search input mounted and focused while a new search loads and picks nothing stale', async () => {
+    const onAdd = vi.fn();
+    setup({
+      products: (call) => {
+        const q = new URLSearchParams(call.search).get('q');
+        return json({
+          items: q === 'serum' ? [product({ id: P2, code: 'SP02', name: 'Serum' })] : [product()],
+          nextCursor: null,
+        });
+      },
+      balances: () =>
+        json({
+          items: [
+            balance({ productId: P1, quantity: '5' }),
+            balance({ productId: P2, quantity: '3', lotCode: 'L2' }),
+          ],
+          nextCursor: null,
+        }),
+    });
+    renderScreen(<ProductBrowser branchId={BRANCH} onAdd={onAdd} />);
+    const input = (await screen.findByRole('combobox')) as HTMLInputElement;
+    await screen.findByRole('option', { name: /Kem dưỡng/ });
+    input.focus();
+
+    // Typed a newer search; the debounce has not fired, so the old product is not selectable.
+    fireEvent.change(input, { target: { value: 'serum' } });
+    expect(screen.getByRole('combobox')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onAdd).not.toHaveBeenCalled();
+
+    // The new query is pending now (or settled): the same input node stays, focus is kept.
+    await waitFor(() => expect(screen.getByRole('combobox')).toBe(input));
+    expect(document.activeElement).toBe(input);
+    await screen.findByRole('option', { name: /Serum/ });
+    expect(screen.getByRole('combobox')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ id: P2, name: 'Serum' }), 3);
+  });
+
   it('picks with ArrowDown/Enter, resets the input and keeps focus; Enter alone picks the first', async () => {
     const onAdd = vi.fn();
     setup({

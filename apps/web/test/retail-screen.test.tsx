@@ -37,6 +37,7 @@ const Q1 = uid(2);
 const Q3 = uid(3);
 const CUSTOMER = uid(141);
 const S1 = uid(131);
+const STAFF = uid(77);
 const ALL = { all: true, branchIds: [], assigned: false, own: false };
 const meWith = (permissions: readonly string[], branches = ownerMe.branches) =>
   ({
@@ -46,6 +47,7 @@ const meWith = (permissions: readonly string[], branches = ownerMe.branches) =>
   }) as unknown as Me;
 const PERMS = ['customer.view', 'customer.edit', 'customer.order'];
 const TWO = meWith(PERMS);
+const MANAGER = meWith([...PERMS, 'user.manage']);
 const ONE = meWith(PERMS, [{ id: Q1, name: 'Cơ sở Q1' }]);
 
 const customerItem = {
@@ -72,6 +74,9 @@ function setup(
       }
       if (call.path === '/orders') {
         return routes.recent?.(call) ?? json({ items: [], nextCursor: null });
+      }
+      if (call.path === '/users') {
+        return json({ items: [{ id: STAFF, fullName: 'Thu Hà' }], nextCursor: null });
       }
       if (call.path === '/services') {
         return json({ items: [{ id: S1, name: 'Peel da', priceVnd: 300_000 }] });
@@ -161,6 +166,37 @@ describe('RetailScreen', () => {
       'true',
     );
     await waitFor(() => expect(orderGets(calls)).toHaveLength(1));
+  });
+
+  it('gives the tab panels accessible names', async () => {
+    setup(<RetailScreen me={ONE} />);
+    await screen.findByRole('combobox', { name: 'Tìm khách' });
+    expect(screen.getByRole('tabpanel', { name: 'Bán hàng' })).toBeTruthy();
+    expect(screen.getByRole('tabpanel', { name: 'Đơn gần đây', hidden: true })).toBeTruthy();
+  });
+
+  it('drops the employee filter of one branch when the branch changes', async () => {
+    const { calls } = setup(<RetailScreen me={MANAGER} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Đơn gần đây' }));
+    await waitFor(() => expect(orderGets(calls)).toHaveLength(1));
+    await screen.findByRole('option', { name: 'Thu Hà' });
+    const employee = screen.getByLabelText('Nhân viên') as HTMLSelectElement;
+    fireEvent.change(employee, { target: { value: STAFF } });
+    await waitFor(() =>
+      expect(new URLSearchParams(orderGets(calls).at(-1)!.search).get('createdBy')).toBe(STAFF),
+    );
+
+    const before = orderGets(calls).length;
+    fireEvent.change(screen.getByRole('combobox', { name: 'Cơ sở' }), { target: { value: Q3 } });
+    await waitFor(() => expect(orderGets(calls).length).toBeGreaterThan(before));
+    const next = orderGets(calls).slice(before);
+    for (const call of next) {
+      const params = new URLSearchParams(call.search);
+      expect(params.get('branchId')).toBe(Q3);
+      expect(params.has('createdBy')).toBe(false);
+    }
+    expect((screen.getByLabelText('Nhân viên') as HTMLSelectElement).value).toBe('');
+    expect(screen.getByRole('option', { name: 'Tất cả nhân viên' })).toBeTruthy();
   });
 
   it('remounts the sale panel when the branch changes', async () => {

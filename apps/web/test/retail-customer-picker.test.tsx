@@ -171,6 +171,31 @@ describe('CustomerPicker search', () => {
     expect(changes).toEqual([{ id: C2, name: 'Trần Minh', phone: MASKED_2 }]);
   });
 
+  it('ignores keys and clicks on results of an older query until the new query has results', async () => {
+    const { changes } = renderPicker({
+      routes: (call) => {
+        if (call.method !== 'GET' || call.path !== '/customers') return undefined;
+        const q = new URLSearchParams(call.search).get('q');
+        return json({ items: q === 'tran minh' ? [TWO[1]] : TWO, nextCursor: null });
+      },
+    });
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'an' } });
+    await screen.findAllByRole('option', {}, { timeout: 2000 });
+    // Typed a newer query; its debounce has not fired yet.
+    fireEvent.change(input, { target: { value: 'tran minh' } });
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(changes).toEqual([]);
+    // Once the new query settles, Enter picks the customer of the new query.
+    const options = await screen.findAllByRole('option', {}, { timeout: 2000 });
+    expect(options).toHaveLength(1);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(changes).toEqual([{ id: C2, name: 'Trần Minh', phone: MASKED_2 }]);
+  });
+
   it('clears the search with Escape', async () => {
     renderPicker({ routes: twoItems });
     const input = screen.getByRole('combobox') as HTMLInputElement;

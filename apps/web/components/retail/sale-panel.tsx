@@ -117,6 +117,7 @@ function SaleBody({
   const servicePanelId = useId();
   const customerRef = useRef<HTMLInputElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const cartToggleRef = useRef<HTMLButtonElement | null>(null);
   const [customer, setCustomer] = useState<PickedCustomer | null>(null);
   const [cart, setCart] = useState<Cart>(EMPTY_CART);
   const [tab, setTab] = useState<'products' | 'services'>(
@@ -159,6 +160,18 @@ function SaleBody({
     if (createdNo !== null) setAnnounce(t('announce.created', { no: createdNo }));
   }, [createdNo, t]);
 
+  // Escape closes the mobile cart sheet and returns focus to its toggle.
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setSheetOpen(false);
+      cartToggleRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [sheetOpen]);
+
   useEffect(() => {
     if (focusTick > 0) customerRef.current?.focus();
   }, [focusTick]);
@@ -199,7 +212,7 @@ function SaleBody({
           canPay={canPay}
           customerId={customer?.id ?? ''}
           pending={sale.pending}
-          onRetryPay={(m) => void sale.retryPayment(m)}
+          onRetryPay={(m, confirmed) => void sale.retryPayment(m, confirmed)}
           onAgain={again}
         />
       </div>
@@ -304,8 +317,12 @@ function SaleBody({
         <span className="flex flex-col text-sm">
           <span className="text-ink-muted">{t('cart.count', { count: cart.length })}</span>
           <span className="font-semibold text-ink">{total === null ? '—' : formatVnd(total)}</span>
+          {blockReason !== null && !sheetOpen ? (
+            <span className="text-xs text-ink-muted">{t(`checkout.blocked.${blockReason}`)}</span>
+          ) : null}
         </span>
         <Button
+          ref={cartToggleRef}
           className="min-h-11 min-w-11"
           aria-expanded={sheetOpen}
           aria-controls={asideId}

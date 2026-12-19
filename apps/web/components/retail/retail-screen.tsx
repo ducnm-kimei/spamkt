@@ -67,7 +67,7 @@ export function RetailScreen({ me }: Readonly<{ me: Me }>) {
               { value: 'recent', label: t('recent'), panelId: ids.recent },
             ]}
           />
-          <div id={ids.sale} role="tabpanel" hidden={tab !== 'sale'}>
+          <div id={ids.sale} role="tabpanel" aria-label={t('sale')} hidden={tab !== 'sale'}>
             <SalePanel
               key={branchId}
               me={me}
@@ -75,8 +75,8 @@ export function RetailScreen({ me }: Readonly<{ me: Me }>) {
               onShowRecent={() => setTab('recent')}
             />
           </div>
-          <div id={ids.recent} role="tabpanel" hidden={tab !== 'recent'}>
-            <RecentOrders me={me} branchId={branchId} active={tab === 'recent'} />
+          <div id={ids.recent} role="tabpanel" aria-label={t('recent')} hidden={tab !== 'recent'}>
+            <RecentOrders key={branchId} me={me} branchId={branchId} active={tab === 'recent'} />
           </div>
         </>
       )}

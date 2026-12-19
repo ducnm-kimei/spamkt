@@ -262,7 +262,13 @@ describe('CartPanel stock lock', () => {
       canManageTransfer: true,
     });
     await within(row()).findByText('Kho B: còn 12');
-    expect(row().getAttribute('aria-invalid')).toBe('true');
+    const qty = () => screen.getByLabelText('Số lượng Kem dưỡng');
+    expect(row().getAttribute('aria-invalid')).toBeNull();
+    expect(qty().getAttribute('aria-invalid')).toBe('true');
+    const lockText = within(row())
+      .getByText(/Chỉ còn 3/)
+      .closest('p')!;
+    expect(qty().getAttribute('aria-describedby')).toBe(lockText.id);
     expect(within(row()).getByText(/Chỉ còn 3/)).toBeTruthy();
     const link = within(row()).getByRole('link', { name: 'Chuyển kho' });
     expect(link.getAttribute('href')).toBe('/kho/phieu');
@@ -273,7 +279,8 @@ describe('CartPanel stock lock', () => {
     fireEvent.change(screen.getByLabelText('Số lượng Kem dưỡng'), {
       target: { value: '3' },
     });
-    expect(row().getAttribute('aria-invalid')).not.toBe('true');
+    expect(qty().getAttribute('aria-invalid')).toBeNull();
+    expect(qty().getAttribute('aria-describedby')).toBeNull();
     expect(within(row()).queryByText(/Chỉ còn/)).toBeNull();
     expect(within(row()).queryByRole('link', { name: 'Chuyển kho' })).toBeNull();
   });

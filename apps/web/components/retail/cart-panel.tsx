@@ -136,6 +136,7 @@ function CartRow({
   const qtyId = useId();
   const priceId = useId();
   const priceErrorId = useId();
+  const lockId = useId();
   const [qtyText, setQtyText] = useState<string | null>(null);
 
   const issue = lineIssue(line);
@@ -202,7 +203,6 @@ function CartRow({
 
   return (
     <li
-      aria-invalid={locked ? true : undefined}
       className={cn(
         'flex flex-col gap-2 rounded-control border border-line bg-surface-raised p-3',
         locked && 'border-warning bg-warning-soft',
@@ -251,6 +251,8 @@ function CartRow({
               min={MIN_QTY}
               max={MAX_QTY}
               className="min-h-11 min-w-11 w-16 text-center"
+              aria-invalid={locked ? true : undefined}
+              aria-describedby={locked ? lockId : undefined}
               value={qtyText ?? String(line.quantity)}
               onChange={(event) => changeQtyText(event.target.value)}
               onBlur={() => setQtyText(null)}
@@ -289,7 +291,7 @@ function CartRow({
       </div>
       {locked ? (
         <div className="flex flex-col gap-1 text-sm">
-          <p className="flex items-center gap-2 font-medium text-warning">
+          <p id={lockId} className="flex items-center gap-2 font-medium text-warning">
             <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
             <span>{t('locked', { available })}</span>
           </p>
