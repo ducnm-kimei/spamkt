@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { normalizeZaloAvatarUrl } from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
+import { armAvatarFetch } from './avatar-arm.js';
 
 /**
  * S26-01c: best-effort save of a user's Zalo avatar source URL from a profile lookup.
@@ -16,18 +17,24 @@ export async function saveProfileAvatarSource(
   const url = normalizeZaloAvatarUrl(input.avatarUrl);
   if (url === null) return;
   await tx.execute(sql`SAVEPOINT profile_avatar`);
+  let tenantId: string | undefined;
   try {
     // The tenant comes from the account row under RLS; a plain read, no lock on channel_accounts.
-    await tx.execute(sql`INSERT INTO channel_avatars
+    const written = await tx.execute<{ tenant_id: string }>(sql`INSERT INTO channel_avatars
       (tenant_id, id, channel_account_id, kind, external_id, source_url)
       SELECT a.tenant_id, ${uuidv7()}, a.id, 'user', ${input.uid}, ${url}
       FROM channel_accounts a WHERE a.id = ${input.accountId}
       ON CONFLICT (tenant_id, channel_account_id, kind, external_id)
       DO UPDATE SET source_url = EXCLUDED.source_url, updated_at = now()
-      WHERE channel_avatars.source_url IS NULL`);
+      WHERE channel_avatars.source_url IS NULL
+      RETURNING tenant_id`);
     await tx.execute(sql`RELEASE SAVEPOINT profile_avatar`);
+    tenantId = written.rows[0]?.tenant_id;
   } catch {
     await tx.execute(sql`ROLLBACK TO SAVEPOINT profile_avatar`);
     await tx.execute(sql`RELEASE SAVEPOINT profile_avatar`);
+    return;
   }
+  // S26-02b: arm only after the save is released (own savepoint, never throws).
+  if (tenantId) await armAvatarFetch(tx, tenantId, input.accountId);
 }

@@ -40,6 +40,7 @@ import { phoneBlindIndex } from '../../modules/customer/customer-write.service.j
 import { sql } from 'drizzle-orm';
 import { resolveCoreSendLimits, type CoreSendLimits } from '../../modules/chat/send/send-rate.js';
 import { createSendHandlers, SEND_REDIS_OPTIONS } from '../../modules/chat/send/send.processor.js';
+import { avatarFetchHandlers } from '../../modules/channel/avatar-fetch.job.js';
 import { mediaDownloadHandlers } from '../../modules/chat/media/media-download.job.js';
 import { createSafeMediaFetch } from '../../modules/chat/media/safe-fetch.js';
 import { MediaStorage } from '../storage/media-storage.js';
@@ -446,18 +447,29 @@ export class WorkerRuntime implements OnModuleDestroy {
       logger.warn('worker.customer_export_disabled', { code: 'STORAGE_MISSING' });
     }
     if (options.media) {
-      if (config.storage)
+      if (config.storage) {
+        // S26-02b: media downloads and avatar fetches share the media queue and its two slots.
+        const fetch = createSafeMediaFetch();
+        const storage = mediaStorage ?? new MediaStorage(config.storage, config.nodeEnv);
         registrations.push({
           queue: 'media',
-          handlers: mediaDownloadHandlers({
-            fetch: createSafeMediaFetch(),
-            storage: mediaStorage ?? new MediaStorage(config.storage, config.nodeEnv),
-            logLevel: config.logLevel,
-            destination: options.destination,
-          }),
+          handlers: {
+            ...mediaDownloadHandlers({
+              fetch,
+              storage,
+              logLevel: config.logLevel,
+              destination: options.destination,
+            }),
+            ...avatarFetchHandlers({
+              fetch,
+              storage,
+              logLevel: config.logLevel,
+              destination: options.destination,
+            }),
+          },
           concurrency: 2,
         });
-      else logger.warn('worker.media_disabled', { code: 'STORAGE_MISSING' });
+      } else logger.warn('worker.media_disabled', { code: 'STORAGE_MISSING' });
     }
     // S3-15d2 (US-PUSH-03,05; brainstorm §3.6; invariants 1,2,4): own clients, closed
     // after the workers so in-flight permission checks and delivery claims can finish.

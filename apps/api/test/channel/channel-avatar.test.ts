@@ -7,14 +7,14 @@ import { saveProfileAvatarSource } from '../../src/modules/channel/channel-avata
 const dialect = new PgDialect();
 const GOOD = 'https://s120-ava-talk.zadn.vn/a/b.jpg';
 
-function fakeTx(failOn?: RegExp) {
+function fakeTx(failOn?: RegExp, insertRows: unknown[] = []) {
   const queries: { text: string; params: unknown[] }[] = [];
   const tx = {
     execute: async (q: SQL) => {
       const { sql: text, params } = dialect.sqlToQuery(q);
       queries.push({ text, params });
       if (failOn?.test(text)) throw new Error('boom secret-uid https://secret.zadn.vn/x');
-      return { rows: [] };
+      return { rows: text.startsWith('INSERT INTO channel_avatars') ? insertRows : [] };
     },
   } as unknown as Tx;
   return { tx, queries };
@@ -57,5 +57,29 @@ describe('saveProfileAvatarSource (S26-01c)', () => {
       'ROLLBACK TO SAVEPOINT profile_avatar',
       'RELEASE SAVEPOINT profile_avatar',
     ]);
+  });
+
+  it('asks the INSERT to return the written tenant (S26-02b)', async () => {
+    const { tx, queries } = fakeTx();
+    await saveProfileAvatarSource(tx, { accountId: 'acc-1', uid: 'uid-1', avatarUrl: GOOD });
+    expect(queries[1]!.text).toMatch(/RETURNING tenant_id$/);
+  });
+
+  it('arms the fetch after RELEASE when the INSERT wrote a row (S26-02b)', async () => {
+    const { tx, queries } = fakeTx(undefined, [{ tenant_id: 'tenant-1' }]);
+    await saveProfileAvatarSource(tx, { accountId: 'acc-1', uid: 'uid-1', avatarUrl: GOOD });
+    const texts = queries.map((q) => q.text);
+    expect(texts.slice(0, 3)).toEqual([
+      'SAVEPOINT profile_avatar',
+      expect.stringContaining('INSERT INTO channel_avatars'),
+      'RELEASE SAVEPOINT profile_avatar',
+    ]);
+    expect(texts[3]).toBe('SAVEPOINT avatar_arm');
+  });
+
+  it('does not arm when the INSERT fails (S26-02b)', async () => {
+    const { tx, queries } = fakeTx(/^INSERT INTO channel_avatars/, [{ tenant_id: 'tenant-1' }]);
+    await saveProfileAvatarSource(tx, { accountId: 'acc-1', uid: 'uid-1', avatarUrl: GOOD });
+    expect(queries.some((q) => q.text.includes('avatar_arm'))).toBe(false);
   });
 });

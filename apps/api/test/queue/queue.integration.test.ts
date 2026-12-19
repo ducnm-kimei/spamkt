@@ -213,7 +213,8 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
           type === 'auth.token_cleanup' ||
             type === 'booking.hold_cleanup' ||
             type === 'channel.profile_sweep' ||
-            type === 'channel.contact_sweep',
+            type === 'channel.contact_sweep' ||
+            type === 'channel.avatar_fetch',
         );
       }
     }
@@ -229,6 +230,7 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
   it('maps every job type to a fixed queue; send queues only from a validated account id', () => {
     const account = randomUUID();
     expect(queueOfJob({ type: 'media.download' })).toBe('media');
+    expect(queueOfJob({ type: 'channel.avatar_fetch' })).toBe('media');
     expect(queueOfJob({ type: 'channel.profile_sweep' })).toBe('maintenance');
     expect(queueOfJob({ type: 'channel.contact_sweep' })).toBe('maintenance');
     expect(queueOfJob({ type: 'push.deliver' })).toBe('push');

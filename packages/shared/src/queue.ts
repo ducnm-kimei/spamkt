@@ -44,6 +44,8 @@ const jobData = <
  * schema per version. A new type or version is added here; enqueue and processors refuse others. */
 export const JOB_CATALOGUE = {
   'media.download': { queue: 'media', data: { 1: jobData({ messageId: uuid }) } },
+  // S26-02b: tenant-only; the worker finds due avatars itself (ids only, no URL in the payload).
+  'channel.avatar_fetch': { queue: 'media', data: { 1: jobData({}) } },
   'push.deliver': { queue: 'push', data: { 1: jobData({ messageId: uuid }) } },
   // S3-15e1 (US-PUSH-03; brainstorm §3.7–8; invariants 1, 7): notification id only.
   'push.notify': { queue: 'push', data: { 1: jobData({ notificationId: uuid }) } },
