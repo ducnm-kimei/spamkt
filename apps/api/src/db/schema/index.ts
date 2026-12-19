@@ -5588,6 +5588,7 @@ export const stockDocuments = pgTable(
     destWarehouseId: uuid('dest_warehouse_id'),
     appointmentId: uuid('appointment_id'),
     reversesDocumentId: uuid('reverses_document_id'),
+    customerOrderId: uuid('customer_order_id'),
     idempotencyKey: text('idempotency_key'),
     requestHash: text('request_hash'),
     actorKind: text('actor_kind').notNull(),
@@ -5620,6 +5621,11 @@ export const stockDocuments = pgTable(
       name: 'stock_documents_reverses_fk',
       columns: [t.tenantId, t.reversesDocumentId],
       foreignColumns: [t.tenantId, t.id],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'stock_documents_customer_order_fk',
+      columns: [t.tenantId, t.customerOrderId],
+      foreignColumns: [customerOrders.tenantId, customerOrders.id],
     }).onDelete('restrict'),
     foreignKey({
       name: 'stock_documents_created_by_fk',
@@ -5660,6 +5666,10 @@ export const stockDocuments = pgTable(
       sql`(${t.kind} = 'reversal') = (${t.reversesDocumentId} IS NOT NULL)`,
     ),
     check(
+      'stock_documents_sale_order_rule',
+      sql`(${t.kind} = 'sale_issue') = (${t.customerOrderId} IS NOT NULL)`,
+    ),
+    check(
       'stock_documents_idempotency_key_length',
       sql`${t.idempotencyKey} IS NULL OR char_length(${t.idempotencyKey}) BETWEEN 1 AND 100`,
     ),
@@ -5684,6 +5694,9 @@ export const stockDocuments = pgTable(
     uniqueIndex('stock_documents_reverses_key')
       .on(t.tenantId, t.reversesDocumentId)
       .where(sql`${t.reversesDocumentId} IS NOT NULL`),
+    uniqueIndex('stock_documents_sale_order_key')
+      .on(t.tenantId, t.customerOrderId)
+      .where(sql`${t.kind} = 'sale_issue'`),
     uniqueIndex('stock_documents_idempotency_key')
       .on(t.tenantId, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
@@ -6753,6 +6766,8 @@ export const customerOrders = pgTable(
     cancelReason: text('cancel_reason'),
     version: integer('version').notNull().default(1),
     createdBy: uuid('created_by').notNull(),
+    idempotencyKey: text('idempotency_key'),
+    requestHash: text('request_hash'),
     ...timestamps(),
   },
   (t) => [
@@ -6783,6 +6798,21 @@ export const customerOrders = pgTable(
       sql`char_length(${t.cancelReason}) <= 300 AND btrim(${t.cancelReason}) <> ''`,
     ),
     check('customer_orders_version_positive', sql`${t.version} >= 1`),
+    check(
+      'customer_orders_idempotency_key_length',
+      sql`${t.idempotencyKey} IS NULL OR char_length(${t.idempotencyKey}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      'customer_orders_request_hash_length',
+      sql`${t.requestHash} IS NULL OR char_length(${t.requestHash}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      'customer_orders_idempotency_pair',
+      sql`(${t.idempotencyKey} IS NULL) = (${t.requestHash} IS NULL)`,
+    ),
+    uniqueIndex('customer_orders_idempotency_key')
+      .on(t.tenantId, t.createdBy, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} IS NOT NULL`),
     index('customer_orders_status_idx').on(t.tenantId, t.customerId, t.status),
     index('customer_orders_recent_idx').on(
       t.tenantId,

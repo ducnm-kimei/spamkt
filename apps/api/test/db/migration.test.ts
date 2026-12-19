@@ -1162,6 +1162,7 @@ describe('migrations 0000-0003: tenant tables', () => {
           'appointment_id',
           'code',
           'created_by',
+          'customer_order_id',
           'dest_warehouse_id',
           'id',
           'idempotency_key',
@@ -1195,7 +1196,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           'tenant_id',
         ]),
         // S19-01a, migration 0106: orders (state columns updatable), immutable items, payment ledger.
-        ...insert('customer_orders', ['id', 'tenant_id', 'customer_id', 'branch_id', 'created_by']),
+        ...insert('customer_orders', [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'branch_id',
+          'created_by',
+          'idempotency_key',
+          'request_hash',
+        ]),
         ...insert('customer_order_items', [
           'id',
           'tenant_id',
@@ -3594,6 +3603,9 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S25-02a: FK of the new nullable customer_order_items.product_id (NULL on every row) to products;
   // SELECT revoked/restored around validation, as in 0108.
   '0115_s25_order_item_product.sql': ['customer_order_items_product_fk'],
+  // S25-03a: FK of the new nullable stock_documents.customer_order_id (NULL on every row) to
+  // customer_orders; SELECT revoked/restored around validation, as in 0115.
+  '0116_s25_sale_issue_order_link.sql': ['stock_documents_customer_order_fk'],
   // S13-08a: the 0108 gap, FK of customer_packages.catalog_package_id (NULL on every row) to the new
   // service_packages; SELECT revoked/restored around validation, as in 0108.
   '0111_s13_service_package_catalog.sql': ['customer_packages_catalog_package_fk'],

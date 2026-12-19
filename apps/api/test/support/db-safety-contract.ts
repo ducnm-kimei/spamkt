@@ -707,6 +707,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'appointment_id',
           'code',
           'created_by',
+          'customer_order_id',
           'dest_warehouse_id',
           'id',
           'idempotency_key',
@@ -790,7 +791,15 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.customer_orders': {
       table: ['SELECT'],
       columns: {
-        INSERT: ['id', 'tenant_id', 'customer_id', 'branch_id', 'created_by'],
+        INSERT: [
+          'id',
+          'tenant_id',
+          'customer_id',
+          'branch_id',
+          'created_by',
+          'idempotency_key',
+          'request_hash',
+        ],
         UPDATE: ['status', 'cancel_reason', 'version', 'updated_at'],
       },
     },

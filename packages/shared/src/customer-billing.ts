@@ -30,7 +30,15 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   ORDER_PACKAGE_UNAVAILABLE: 'ORDER_PACKAGE_UNAVAILABLE',
   ORDER_PACKAGE_ALREADY_SOLD: 'ORDER_PACKAGE_ALREADY_SOLD',
   ORDER_PRODUCT_UNAVAILABLE: 'ORDER_PRODUCT_UNAVAILABLE',
+  ORDER_WAREHOUSE_REQUIRED: 'ORDER_WAREHOUSE_REQUIRED',
+  ORDER_WAREHOUSE_UNAVAILABLE: 'ORDER_WAREHOUSE_UNAVAILABLE',
+  ORDER_INSUFFICIENT_STOCK: 'ORDER_INSUFFICIENT_STOCK',
+  ORDER_TOO_MANY_LOTS: 'ORDER_TOO_MANY_LOTS',
 } as const;
+
+/** Idempotency-Key header of order creation: 1..100 printable ASCII characters, no space
+ * (matches the customer_orders.idempotency_key length CHECK). */
+export const ORDER_IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,100}$/;
 
 export const CUSTOMER_PAYMENT_ERROR_CODES = {
   PAYMENT_ALREADY_REVERSED: 'PAYMENT_ALREADY_REVERSED',
@@ -92,10 +100,44 @@ export const billingReasonSchema = z
     return length >= 1 && length <= BILLING_REASON_MAX;
   }, `1-${BILLING_REASON_MAX} characters`);
 
-export const createCustomerOrderBodySchema = z.strictObject({
-  branchId: uuid,
-  items: orderItemsSchema,
+/** warehouseId names the warehouse the product lines are issued from (S25-03); it is only allowed
+ * when the order has a product line. */
+export const createCustomerOrderBodySchema = z
+  .strictObject({
+    branchId: uuid,
+    items: orderItemsSchema,
+    warehouseId: uuid.optional(),
+  })
+  .refine(
+    (body) => body.warehouseId === undefined || body.items.some((item) => item.kind === 'product'),
+    'warehouse without product line',
+  );
+
+/** Body of the ORDER_INSUFFICIENT_STOCK error: per product the requested quantity, the quantity
+ * available in the chosen warehouse (decimal text) and up to 20 other warehouses that could cover it. */
+export const orderShortageDetailsSchema = z.strictObject({
+  shortages: z
+    .array(
+      z.strictObject({
+        productId: uuid,
+        requested: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+        available: z.string(),
+        otherWarehouses: z
+          .array(
+            z.strictObject({
+              warehouseId: uuid,
+              name: z.string(),
+              branchId: uuid,
+              available: z.string(),
+            }),
+          )
+          .max(20),
+      }),
+    )
+    .min(1)
+    .max(ORDER_ITEMS_MAX),
 });
+export type OrderShortageDetails = z.infer<typeof orderShortageDetailsSchema>;
 export const cancelCustomerOrderBodySchema = z.strictObject({ reason: billingReasonSchema });
 export const recordCustomerPaymentBodySchema = z.strictObject({
   branchId: uuid,
