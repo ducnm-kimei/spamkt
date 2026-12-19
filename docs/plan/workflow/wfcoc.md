@@ -100,3 +100,7 @@ Chỉ target `make wfcoc-jev` (config Jev `active`). Phase commit lên nhánh ta
 review phần delta. Không áp dụng trần 8 file/400 dòng (phase) và 15 file/600 dòng (PR); ngưỡng mềm 1500 dòng chỉ chia lượt review. Luật cụ thể:
 `scripts/wfcoc/orchestrator-addendum.md` §J; helper và test: `scripts/wfcoc/jev/task-pr.sh`, `scripts/wfcoc/test_task_pr.sh`.
 Chưa chạy thật: thử trên một task nhỏ trước khi dùng cho sprint.
+
+Lane của sprint chạy bằng `make wfcoc-jev T=S25` kế thừa config Jev của sprint ngay khi runner lane khởi động (trước khi mở prompt
+brainstorm/plan đầu tiên): `wfcoc_inherit_parent_jev_config` trong `scripts/cook2-lib.sh` chỉ copy khi lane chưa có config riêng
+hoặc config do controller inherit, nên §J và Jev model selection áp dụng từ đầu cho mọi lane `S25-*`.
