@@ -120,6 +120,8 @@ export const PERMISSION_CATALOGUE = Object.freeze({
   'inventory.view': p('inventory', BRANCH),
   'inventory.consume': p('inventory', ASSIGNED),
   'inventory.manage': p('inventory', BRANCH),
+  /** View lot cost prices (Q-89 lot cost, Q-92; Owner + Manager). Sensitive: cost keys are omitted without it. */
+  'inventory.cost_view': p('inventory', BRANCH, SENSITIVE),
   'tenant.settings': p('tenant', ALL),
   'subscription.manage': p('subscription', ALL),
   /**

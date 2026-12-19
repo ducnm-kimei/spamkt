@@ -40,14 +40,15 @@ export const portalPublicManifestSchema = z.strictObject({
   display: z.literal('standalone'),
   background_color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   theme_color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-  // The spa's icons from the same-origin brand route (tenant from Host).
+  // The spa's icons from the same-origin brand route (tenant from Host), cache-keyed by the
+  // published icon version when one exists so a new shortcut fetches the current icon.
   icons: z.array(
     z.strictObject({
-      src: z.enum([
-        '/api/brand/icon/icon-192',
-        '/api/brand/icon/icon-512',
-        '/api/brand/icon/icon-512-maskable',
-      ]),
+      src: z
+        .string()
+        .regex(
+          /^\/api\/brand\/icon\/(?:icon-192|icon-512|icon-512-maskable)(?:\?v=[0-9a-f]{20})?$/,
+        ),
       sizes: z.enum(['192x192', '512x512']),
       type: z.literal('image/png'),
       purpose: z.enum(['any', 'maskable']),

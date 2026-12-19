@@ -89,6 +89,11 @@ describe('seedSystemRoles: first run', () => {
     const codeView = grants.filter((g) => g.permissionKey === 'customer.portal_code_view');
     expect(codeView.map((g) => g.roleId).sort()).toEqual([ids.owner, ids.manager].sort());
     expect(codeView.every((g) => g.scope === 'all')).toBe(true);
+    // S25-01a (0114): inventory.cost_view only on owner (all) and manager (branch).
+    const costView = grants.filter((g) => g.permissionKey === 'inventory.cost_view');
+    expect(costView).toHaveLength(2);
+    expect(costView.find((g) => g.roleId === ids.owner)?.scope).toBe('all');
+    expect(costView.find((g) => g.roleId === ids.manager)?.scope).toBe('branch');
   });
 
   it('two tenants each get their own five roles, invisible to each other', async () => {

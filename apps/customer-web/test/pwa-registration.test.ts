@@ -12,6 +12,9 @@ import {
   storageKey,
 } from '../lib/pwa-registration';
 
+vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
+vi.mock('../lib/brand-info.server', () => ({ getBrandInfo: async () => null }));
+
 function environment(readyState: DocumentReadyState = 'loading') {
   const update = vi.fn().mockResolvedValue(undefined);
   const register = vi.fn().mockResolvedValue({ update });
@@ -72,8 +75,8 @@ it('survives registration refusal', async () => {
   await Promise.resolve();
   stop();
 });
-it('mounts registration once in the root body', () => {
-  const html = RootLayout({ children: 'page' }) as ReactElement<{
+it('mounts registration once in the root body', async () => {
+  const html = (await RootLayout({ children: 'page' })) as ReactElement<{
     children: ReactElement<{ children: ReactElement[] }>;
   }>;
   expect(

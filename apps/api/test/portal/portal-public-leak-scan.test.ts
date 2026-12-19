@@ -189,7 +189,9 @@ it('scans every registered public portal response for private data and only perm
       expect(home.serviceGroups.flatMap((g) => g.services.map((s) => s.id))).toEqual([f.svc]);
     }
     if (path === '/portal/public/manifest')
-      expect(portalPublicManifestSchema.parse(body).icons.map((icon) => icon.src)).toEqual([
+      expect(
+        portalPublicManifestSchema.parse(body).icons.map((icon) => icon.src.split('?')[0]),
+      ).toEqual([
         '/api/brand/icon/icon-192',
         '/api/brand/icon/icon-512',
         '/api/brand/icon/icon-512-maskable',

@@ -116,17 +116,32 @@ it('only exposes non-null prices when enabled and returns a tenant-free manifest
     theme_color: value.spa.primaryColor,
     short_name: '😀'.repeat(12),
   });
-  // The icons always come from the same-origin brand route (S23-03a).
+  // The icons always come from the same-origin brand route (S23-03a), cache-keyed by the icon
+  // version so an existing browser/OS icon cache cannot keep serving an older logo.
+  const versioned = (name: string) => new RegExp(`^/api/brand/icon/${name}\\?v=([0-9a-f]{20})$`);
   expect(manifest.icons).toEqual([
-    { src: '/api/brand/icon/icon-192', sizes: '192x192', type: 'image/png', purpose: 'any' },
-    { src: '/api/brand/icon/icon-512', sizes: '512x512', type: 'image/png', purpose: 'any' },
     {
-      src: '/api/brand/icon/icon-512-maskable',
+      src: expect.stringMatching(versioned('icon-192')),
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: expect.stringMatching(versioned('icon-512')),
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: expect.stringMatching(versioned('icon-512-maskable')),
       sizes: '512x512',
       type: 'image/png',
       purpose: 'maskable',
     },
   ]);
+  const versions = manifest.icons.map((icon) => /v=([0-9a-f]{20})$/.exec(icon.src)?.[1]);
+  expect(new Set(versions).size).toBe(1);
+  expect(versions[0]).toBeTruthy();
   expect(reply.text).not.toMatch(/X-Amz|https?:/);
   expect(reply.text).not.toContain(f.ta);
 });

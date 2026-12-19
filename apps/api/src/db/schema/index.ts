@@ -5326,6 +5326,7 @@ export const products = pgTable(
     version: integer('version').notNull().default(1),
     createdBy: uuid('created_by').notNull(),
     ...timestamps(),
+    salePriceVnd: bigint('sale_price_vnd', { mode: 'number' }),
   },
   (t) => [
     unique('products_tenant_id_id_key').on(t.tenantId, t.id),
@@ -5343,6 +5344,11 @@ export const products = pgTable(
     check(
       'products_archived_at_matches_status',
       sql`(${t.status} = 'archived') = (${t.archivedAt} IS NOT NULL)`,
+    ),
+    check('products_sale_price_range', sql`${t.salePriceVnd} BETWEEN 0 AND 2147483647`),
+    check(
+      'products_sale_price_retail_only',
+      sql`${t.kind} = 'retail' OR ${t.salePriceVnd} IS NULL`,
     ),
     uniqueIndex('products_tenant_code_key').on(t.tenantId, sql`lower(${t.code})`),
     index('products_status_name_idx').on(t.tenantId, t.status, sql`lower(${t.name})`),
@@ -5840,6 +5846,8 @@ export const stockLots = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .default(sql`clock_timestamp()`),
+    unitCostVnd: bigint('unit_cost_vnd', { mode: 'number' }),
+    supplierLotCode: text('supplier_lot_code'),
   },
   (t) => [
     primaryKey({ name: 'stock_lots_pkey', columns: [t.tenantId, t.productId, t.lotCode] }),
@@ -5849,6 +5857,11 @@ export const stockLots = pgTable(
       foreignColumns: [products.tenantId, products.id],
     }).onDelete('restrict'),
     check('stock_lots_lot_code_nonempty', sql`${t.lotCode} <> ''`),
+    check('stock_lots_unit_cost_range', sql`${t.unitCostVnd} BETWEEN 0 AND 2147483647`),
+    check(
+      'stock_lots_supplier_lot_code_length',
+      sql`char_length(${t.supplierLotCode}) BETWEEN 1 AND 40`,
+    ),
     index('stock_lots_expiry_idx')
       .on(t.tenantId, t.expiryDate)
       .where(sql`${t.expiryDate} IS NOT NULL`),
@@ -6091,6 +6104,8 @@ export const stockMovements = pgTable(
       .notNull()
       .default(sql`clock_timestamp()`),
     purchaseOrderLineId: uuid('purchase_order_line_id'),
+    unitCostVnd: bigint('unit_cost_vnd', { mode: 'number' }),
+    supplierLotCode: text('supplier_lot_code'),
   },
   (t) => [
     unique('stock_movements_tenant_id_id_key').on(t.tenantId, t.id),
@@ -6173,6 +6188,15 @@ export const stockMovements = pgTable(
     check(
       'stock_movements_purchase_link_source',
       sql`${t.purchaseOrderLineId} IS NULL OR (${t.source} = 'purchase_receipt' AND ${t.kind} = 'receipt')`,
+    ),
+    check('stock_movements_unit_cost_range', sql`${t.unitCostVnd} BETWEEN 0 AND 2147483647`),
+    check(
+      'stock_movements_supplier_lot_code_length',
+      sql`char_length(${t.supplierLotCode}) BETWEEN 1 AND 40`,
+    ),
+    check(
+      'stock_movements_receipt_lot_meta',
+      sql`(${t.unitCostVnd} IS NULL AND ${t.supplierLotCode} IS NULL) OR (${t.kind} = 'receipt' AND ${t.lotCode} <> '')`,
     ),
     uniqueIndex('stock_movements_auto_deduct_key')
       .on(t.tenantId, t.appointmentId, t.productId, t.lotCode)
