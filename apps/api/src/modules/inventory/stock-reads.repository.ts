@@ -12,7 +12,7 @@ type Page = Filters & {
   from?: string | undefined;
   to?: string | undefined;
 };
-type MovementQuery = Page & { includeCost: boolean };
+type MovementQuery = Page & { costCov: Coverage | null };
 const warehouseIds = (cov: Coverage) =>
   sql`SELECT w.id FROM warehouses w WHERE ${
     cov.all ? sql`true` : sql`w.branch_id = ANY(${sql.param(cov.branchIds)}::uuid[])`
@@ -22,6 +22,20 @@ const visible = (cov: Coverage) => sql`(d.warehouse_id IN (${warehouseIds(cov)})
   OR d.dest_warehouse_id IN (${warehouseIds(cov)})
   OR (d.kind = 'reversal' AND o.dest_warehouse_id IN (${warehouseIds(cov)})))`;
 const balanceKey = (a: [string, string, string]) => sql`(${a[0]}::uuid, ${a[1]}::uuid, ${a[2]})`;
+const costAllowed = (cov: Coverage) =>
+  cov.all ? sql`true` : sql`w.branch_id = ANY(${sql.param(cov.branchIds)}::uuid[])`;
+const costSelect = (cov: Coverage | null) =>
+  cov === null
+    ? sql``
+    : sql` l.unit_cost_vnd::int AS "unitCostVnd", CASE WHEN ${costAllowed(cov)} THEN true ELSE false END AS "__costAllowed",`;
+const redactCost = <T extends object>(rows: T[], costCov: Coverage | null): T[] =>
+  rows.map((row) => {
+    const record = row as unknown as Record<string, unknown>;
+    const allowed = record.__costAllowed === true;
+    delete record.__costAllowed;
+    if (costCov !== null && !allowed) delete record.unitCostVnd;
+    return row;
+  });
 
 export async function listBalances(
   tx: Tx,
@@ -30,7 +44,7 @@ export async function listBalances(
     lotCode?: string | undefined;
     limit: number;
     after?: [string, string, string];
-    includeCost: boolean;
+    costCov: Coverage | null;
   },
 ) {
   if (
@@ -44,16 +58,17 @@ export async function listBalances(
     ).length
   )
     throw badRequest();
-  return rowsOf<StockBalance>(
+  const rows = await rowsOf<StockBalance>(
     tx,
     sql`SELECT b.warehouse_id::text AS "warehouseId",
     b.product_id::text AS "productId", p.code AS "productCode", p.name AS "productName",
     p.base_unit AS "baseUnit", NULLIF(b.lot_code, '') AS "lotCode", l.expiry_date::text AS "expiryDate",
-    l.supplier_lot_code AS "supplierLotCode",${q.includeCost ? sql` l.unit_cost_vnd::int AS "unitCostVnd",` : sql``}
+    l.supplier_lot_code AS "supplierLotCode",${costSelect(q.costCov)}
     b.quantity::text AS quantity,
     to_char(b.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"
     FROM stock_balances b JOIN products p ON p.id = b.product_id AND p.tenant_id = b.tenant_id
     LEFT JOIN stock_lots l ON l.product_id = b.product_id AND l.lot_code = b.lot_code AND l.tenant_id = b.tenant_id
+    ${q.costCov === null ? sql`` : sql`LEFT JOIN warehouses w ON w.id = b.warehouse_id AND w.tenant_id = b.tenant_id`}
     WHERE b.quantity > 0 AND b.warehouse_id IN (${warehouseIds(cov)})
       ${q.warehouseId ? sql`AND b.warehouse_id = ${q.warehouseId}::uuid` : sql``}
       ${q.productId ? sql`AND b.product_id = ${q.productId}::uuid` : sql``}
@@ -61,6 +76,7 @@ export async function listBalances(
       ${q.after ? sql`AND (b.warehouse_id, b.product_id, b.lot_code) > ${balanceKey(q.after)}` : sql``}
     ORDER BY b.warehouse_id, b.product_id, b.lot_code LIMIT ${q.limit + 1}`,
   );
+  return redactCost(rows, q.costCov);
 }
 
 export async function listMovements(tx: Tx, cov: Coverage, q: MovementQuery) {
@@ -77,7 +93,7 @@ export async function listMovements(tx: Tx, cov: Coverage, q: MovementQuery) {
     throw badRequest();
   // Keep the bounded ledger rows: rejoining their ids can introduce another full ledger scan.
   // Each covered warehouse uses its timestamp index before the global merge and metadata join.
-  return rowsOf<StockMovementRow>(
+  const rows = await rowsOf<StockMovementRow>(
     tx,
     sql`WITH movement_page AS MATERIALIZED (
       SELECT recent.* FROM (${warehouseIds(cov)}) w
@@ -99,7 +115,7 @@ export async function listMovements(tx: Tx, cov: Coverage, q: MovementQuery) {
     m.expiry_date::text AS "expiryDate", m.entered_unit AS "enteredUnit",
     m.entered_quantity::text AS "enteredQuantity", m.unit_factor::text AS "unitFactor",
     m.reverses_movement_id::text AS "reversesMovementId",
-    l.supplier_lot_code AS "supplierLotCode",${q.includeCost ? sql` l.unit_cost_vnd::int AS "unitCostVnd",` : sql``}
+    l.supplier_lot_code AS "supplierLotCode",${costSelect(q.costCov)}
     d.id::text AS "documentId", d.code AS "documentCode",
     d.source, d.appointment_id::text AS "appointmentId", m.created_by::text AS "createdBy",
     to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt"
@@ -107,8 +123,10 @@ export async function listMovements(tx: Tx, cov: Coverage, q: MovementQuery) {
     JOIN stock_documents d ON d.id = m.document_id AND d.tenant_id = m.tenant_id
     LEFT JOIN stock_lots l ON l.tenant_id = m.tenant_id AND l.product_id = m.product_id
       AND l.lot_code = m.lot_code
+    ${q.costCov === null ? sql`` : sql`LEFT JOIN warehouses w ON w.id = m.warehouse_id AND w.tenant_id = m.tenant_id`}
     ORDER BY m.created_at DESC, m.id DESC`,
   );
+  return redactCost(rows, q.costCov);
 }
 
 export async function documentVisible(tx: Tx, cov: Coverage, id: string) {

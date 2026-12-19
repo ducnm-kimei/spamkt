@@ -55,6 +55,8 @@ type PreparedLine = Omit<LedgerLine, 'enteredUnit'> & {
   unitFactor: string;
 };
 const fail = (status: number, code: string) => new AppException(status, code);
+const costAllowed = (cov: Coverage) =>
+  cov.all ? sql`true` : sql`w.branch_id = ANY(${sql.param(cov.branchIds)}::uuid[])`;
 
 async function resolveReceiptLots(tx: Tx, prepared: PreparedLine[]) {
   const now = new Date();
@@ -87,7 +89,8 @@ async function resolveReceiptLots(tx: Tx, prepared: PreparedLine[]) {
         : sql`SELECT lot_code AS "lotCode", supplier_lot_code AS "supplierLotCode",
             expiry_date::text AS "expiryDate", unit_cost_vnd::int AS "unitCostVnd"
           FROM stock_lots WHERE product_id = ${group.productId}::uuid
-            AND (lot_code = ${group.explicit} OR supplier_lot_code = ${group.explicit})`,
+            AND (lot_code = ${group.explicit} OR supplier_lot_code = ${group.explicit}
+              OR starts_with(lot_code, ${`${group.explicit}#`}))`,
     );
     for (const line of group.lines.sort((a, b) => a.lineNo - b.lineNo)) {
       let resolved;
@@ -472,7 +475,7 @@ export async function readDocument(
   tx: Tx,
   id: string,
   lineCoverage?: Coverage,
-  includeCost = false,
+  costCov: Coverage | null = null,
 ): Promise<StockDocument | undefined> {
   const row = (
     await rowsOf<Record<string, unknown>>(
@@ -487,19 +490,25 @@ export async function readDocument(
     )
   )[0];
   if (!row) return undefined;
-  const lines = await rowsOf<Record<string, unknown>>(
-    tx,
-    sql`
+  const lines = (
+    await rowsOf<Record<string, unknown>>(
+      tx,
+      sql`
     SELECT m.id::text AS id, m.line_no AS "lineNo", m.kind,
       m.warehouse_id::text AS "warehouseId", m.product_id::text AS "productId",
       m.quantity::text AS quantity, m.counted_quantity::text AS "countedQuantity",
       NULLIF(m.lot_code, '') AS "lotCode", m.expiry_date::text AS "expiryDate",
-      l.supplier_lot_code AS "supplierLotCode",${includeCost ? sql` l.unit_cost_vnd::int AS "unitCostVnd",` : sql``}
+      l.supplier_lot_code AS "supplierLotCode",${
+        costCov === null
+          ? sql``
+          : sql` l.unit_cost_vnd::int AS "unitCostVnd", CASE WHEN ${costAllowed(costCov)} THEN true ELSE false END AS "__costAllowed",`
+      }
       m.entered_unit AS "enteredUnit", m.entered_quantity::text AS "enteredQuantity",
       m.unit_factor::text AS "unitFactor", m.reverses_movement_id::text AS "reversesMovementId"
     FROM stock_movements m
     LEFT JOIN stock_lots l ON l.tenant_id = m.tenant_id AND l.product_id = m.product_id
       AND l.lot_code = m.lot_code
+    ${costCov === null ? sql`` : sql`LEFT JOIN warehouses w ON w.id = m.warehouse_id AND w.tenant_id = m.tenant_id`}
     WHERE m.document_id = ${id}::uuid
       ${
         lineCoverage
@@ -511,6 +520,12 @@ export async function readDocument(
           : sql``
       }
     ORDER BY m.line_no, m.kind`,
-  );
+    )
+  ).map((line) => {
+    const allowed = line.__costAllowed === true;
+    delete line.__costAllowed;
+    if (costCov !== null && !allowed) delete line.unitCostVnd;
+    return line;
+  });
   return stockDocumentSchema.parse({ ...row, lines }) as StockDocument;
 }

@@ -38,6 +38,8 @@ export const parse = <T extends z.ZodType>(schema: T, raw: unknown): z.output<T>
   if (result.success) return result.data;
   if (result.error.issues.some((issue) => issue.message === 'lot code reserved'))
     throw new AppException(422, C.LOT_CODE_RESERVED);
+  if (result.error.issues.some((issue) => issue.message === 'lot code too long'))
+    throw new AppException(422, C.LOT_CODE_TOO_LONG);
   const quantityOnly = result.error.issues.every(
     (issue) =>
       issue.path.length === 3 &&
@@ -155,15 +157,16 @@ export class StockDocumentsService {
               : kind === 'transfer'
                 ? parse(shared.stockTransferBodySchema, rest)
                 : parse(shared.stockDocumentBodySchema, rest);
-        if (
-          kind === 'receipt' &&
-          b.lines.some((line) => line.unitCostVnd !== undefined) &&
-          !access.canViewCost(permissions)
-        )
-          throw new AppException(403, PERMISSION_DENIED);
+        const costCov = access.costCoverage(permissions);
+        const hasCostInput =
+          kind === 'receipt' && b.lines.some((line) => line.unitCostVnd !== undefined);
+        if (hasCostInput && costCov === null) throw new AppException(403, PERMISSION_DENIED);
         if ('appointmentId' in b && b.appointmentId !== undefined) throw badRequest();
         const coverage = access.coverageOf(permissions, ['inventory.manage']);
-        if (!(await warehouses.findWarehouse(tx, b.warehouseId, coverage))) throw scopedNotFound();
+        const warehouse = await warehouses.findWarehouse(tx, b.warehouseId, coverage);
+        if (!warehouse) throw scopedNotFound();
+        if (hasCostInput && costCov !== null && !access.covers(costCov, warehouse.branchId))
+          throw new AppException(403, PERMISSION_DENIED);
         if (
           kind === 'transfer' &&
           !(await warehouses.findWarehouse(tx, b.destWarehouseId!, coverage))
@@ -177,7 +180,6 @@ export class StockDocumentsService {
             seen.add(pair);
           }
         }
-        const includeCost = access.canViewCost(permissions);
         const hash = requestHash(actor.userId, kind, b);
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${actor.tenantId + ':stock-doc:' + rawKey}, 0))`,
@@ -185,7 +187,7 @@ export class StockDocumentsService {
         const prior = await ledger.findByIdempotencyKey(tx, rawKey);
         if (prior) {
           if (prior.requestHash !== hash) throw new AppException(409, C.IDEMPOTENCY_KEY_REUSED);
-          const document = await ledger.readDocument(tx, prior.id, undefined, includeCost);
+          const document = await ledger.readDocument(tx, prior.id, undefined, costCov);
           if (!document) throw new Error('stock document replay target missing');
           return { document, replayed: true };
         }
@@ -238,7 +240,7 @@ export class StockDocumentsService {
           note: b.note ?? null,
           lines,
         });
-        const document = await ledger.readDocument(tx, documentId, undefined, includeCost);
+        const document = await ledger.readDocument(tx, documentId, undefined, costCov);
         if (!document) throw new Error('posted stock document missing');
         await this.audit.record(tx, {
           action: 'inventory.document_posted',
@@ -306,7 +308,7 @@ export class StockDocumentsService {
           tx,
           reversalId,
           undefined,
-          access.canViewCost(permissions),
+          access.costCoverage(permissions),
         );
         if (!document) throw new Error('posted stock reversal missing');
         const warehouseIds = [...new Set(document.lines.map((line) => line.warehouseId))].sort();

@@ -1114,6 +1114,15 @@ describe('receipt lots and costs (S25-01b)', () => {
     ).toThrow('LOT_CODE_TOO_LONG');
   });
 
+  it('counts a legacy child candidate without a supplier code when picking the next suffix', () => {
+    const orphan = candidate({ lotCode: 'A1#2', supplierLotCode: null });
+    expect(resolve('A1', '2027-01-31', 1200, [orphan])).toEqual({
+      lotCode: 'A1#3',
+      supplierLotCode: 'A1',
+      created: true,
+    });
+  });
+
   it('validates reserved lot codes, lengths, costs and expiry on receipts', () => {
     const line = { productId: P1, enteredUnit: 'ea', enteredQuantity: '1' };
     for (const lotCode of ['NB-1', 'nb-1', 'A#1']) {
@@ -1131,12 +1140,18 @@ describe('receipt lots and costs (S25-01b)', () => {
         }).success,
       ).toBe(false);
     }
+    const tooLong = stockReceiptBodySchema.safeParse({
+      warehouseId: W1,
+      lines: [{ ...line, lotCode: 'x'.repeat(41) }],
+    });
+    expect(tooLong.success).toBe(false);
+    expect(tooLong.error?.issues.some((issue) => issue.message === 'lot code too long')).toBe(true);
     expect(
       stockReceiptBodySchema.safeParse({
         warehouseId: W1,
-        lines: [{ ...line, lotCode: 'x'.repeat(33) }],
+        lines: [{ ...line, lotCode: 'x'.repeat(40) }],
       }).success,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       stockReceiptBodySchema.safeParse({
         warehouseId: W1,

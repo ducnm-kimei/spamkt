@@ -62,7 +62,7 @@ async function requireWarehouse(tx: Tx, cov: access.Coverage, id?: string) {
 export class StockReadsService {
   private run<T>(
     actor: access.Actor,
-    fn: (tx: Tx, cov: access.Coverage, includeCost: boolean) => Promise<T>,
+    fn: (tx: Tx, cov: access.Coverage, costCov: access.Coverage | null) => Promise<T>,
   ) {
     return access.inventoryTx(actor, async (tx, p) => {
       access.requireReader(p);
@@ -70,12 +70,12 @@ export class StockReadsService {
       return fn(
         tx,
         access.coverageOf(p, ['inventory.view', 'inventory.manage']),
-        access.canViewCost(p),
+        access.costCoverage(p),
       );
     });
   }
   balances(actor: access.Actor, raw: unknown) {
-    return this.run(actor, async (tx, cov, includeCost) => {
+    return this.run(actor, async (tx, cov, costCov) => {
       const query = parsed(balancesQuery, raw);
       const input = raw as Record<string, unknown>;
       const { limit } = access.parsePage({ limit: input.limit });
@@ -85,7 +85,7 @@ export class StockReadsService {
         ...query,
         limit,
         ...(after ? { after } : {}),
-        includeCost,
+        costCov,
       });
       const items = rows.slice(0, limit);
       const last = items.at(-1);
@@ -135,13 +135,13 @@ export class StockReadsService {
     });
   }
   movements(actor: access.Actor, raw: unknown) {
-    return this.run(actor, async (tx, cov, includeCost) => {
+    return this.run(actor, async (tx, cov, costCov) => {
       const query = parsed(movementsQuery, raw);
       const paging = access.parsePage(raw as Record<string, unknown>);
       await requireWarehouse(tx, cov, query.warehouseId);
       return shared.stockMovementPageSchema.parse(
         access.pageOf(
-          await repo.listMovements(tx, cov, { ...query, ...paging, includeCost }),
+          await repo.listMovements(tx, cov, { ...query, ...paging, costCov }),
           paging.limit,
         ),
       );
@@ -158,9 +158,9 @@ export class StockReadsService {
     });
   }
   document(actor: access.Actor, id: string) {
-    return this.run(actor, async (tx, cov, includeCost) => {
+    return this.run(actor, async (tx, cov, costCov) => {
       if (!access.isUuid(id) || !(await repo.documentVisible(tx, cov, id))) throw scopedNotFound();
-      const document = await readDocument(tx, id, cov, includeCost);
+      const document = await readDocument(tx, id, cov, costCov);
       if (!document) throw scopedNotFound();
       return document;
     });

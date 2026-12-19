@@ -198,7 +198,9 @@ export function resolveReceiptLot(input: {
     };
   }
   const code = lotCode;
-  const matches = candidates.filter((c) => c.lotCode === code || c.supplierLotCode === code);
+  const matches = candidates.filter(
+    (c) => c.lotCode === code || c.supplierLotCode === code || c.lotCode.startsWith(`${code}#`),
+  );
   let result: ReceiptLotResolution;
   if (matches.length === 0) {
     result = { lotCode: code, supplierLotCode: code, created: true };
@@ -583,10 +585,11 @@ export const purchaseOrderReceiptLotSchema = z
     path: ['expiryDate'],
   });
 export type PurchaseOrderReceiptLot = z.infer<typeof purchaseOrderReceiptLotSchema>;
-export const receiptLotCode = text(1, 32).refine(
-  (c) => !c.includes('#') && !c.toUpperCase().startsWith('NB-'),
-  'lot code reserved',
-);
+export const receiptLotCode = z
+  .string()
+  .refine((c) => isWellFormedText(c) && !c.includes('\u0000') && [...c].length >= 1, 'invalid text')
+  .refine((c) => [...c].length <= 40, 'lot code too long')
+  .refine((c) => !c.includes('#') && !c.toUpperCase().startsWith('NB-'), 'lot code reserved');
 export const unitCostSchema = z.int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional();
 const lotFields = {
   lotCode: text(1, 40).optional(),

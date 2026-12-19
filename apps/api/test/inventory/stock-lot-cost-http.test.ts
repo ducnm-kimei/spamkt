@@ -34,7 +34,7 @@ import {
 } from '../support/session-http.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
-type Key = 'owner' | 'mgrA' | 'noCost' | 'costMgr' | 'viewOnly' | 'ownerB';
+type Key = 'owner' | 'mgrA' | 'noCost' | 'costMgr' | 'viewOnly' | 'scopedCost' | 'ownerB';
 let server: Server;
 let ta: string;
 let tb: string;
@@ -98,9 +98,9 @@ async function dbCounts() {
       (SELECT count(*)::int FROM stock_balances) AS balances`)
   )[0]!;
 }
-async function createOrder(productId: string) {
+async function createOrder(productId: string, warehouseId = warehouseA) {
   const created = await api('owner', 'POST', '/inventory/purchase-orders', {
-    warehouseId: warehouseA,
+    warehouseId,
     supplierId,
     lines: [{ productId, enteredUnit: 'ea', enteredQuantity: '10' }],
   });
@@ -119,7 +119,7 @@ const receiptBody = (productId: string, quantity: string, extra: Record<string, 
 });
 
 async function assignCustomRole(
-  key: 'noCost' | 'costMgr' | 'viewOnly',
+  key: 'noCost' | 'costMgr' | 'viewOnly' | 'scopedCost',
   grants: readonly { permission: Permission; scope: PermissionScope }[],
   branchId: string | null,
 ) {
@@ -188,6 +188,7 @@ beforeAll(async () => {
   actors.noCost = await signedIn(ta, 'Lot cost manager without cost view');
   actors.costMgr = await signedIn(ta, 'Lot cost branch manager with cost view');
   actors.viewOnly = await signedIn(ta, 'Lot cost viewer without manage');
+  actors.scopedCost = await signedIn(ta, 'Lot cost all-view branch-cost manager');
   actors.ownerB = await signedIn(tb, 'Lot cost foreign owner');
   await withTenant(ta, (tx) =>
     tx.insert(userBranchRoles).values([
@@ -258,6 +259,15 @@ beforeAll(async () => {
     'viewOnly',
     [
       { permission: 'inventory.view', scope: 'branch' },
+      { permission: 'inventory.cost_view', scope: 'branch' },
+    ],
+    branchA,
+  );
+  await assignCustomRole(
+    'scopedCost',
+    [
+      { permission: 'inventory.view', scope: 'all' },
+      { permission: 'inventory.manage', scope: 'all' },
       { permission: 'inventory.cost_view', scope: 'branch' },
     ],
     branchA,
@@ -719,6 +729,182 @@ describe('receipt lot costs over HTTP', () => {
     expectNoCost(afterBalances.text);
   });
 
+  it('scopes cost visibility and writes per warehouse branch for a combined role', async () => {
+    const productId = await addProduct();
+    const keyA = uuidv7();
+    const payloadA = receiptBody(productId, '2', { lotCode: 'A1', unitCostVnd: 1100 });
+    const createdA = await postReceipt('scopedCost', payloadA, keyA);
+    expect(createdA.status, createdA.text).toBe(201);
+    expect(createdA.text).not.toContain('__costAllowed');
+    const docA = stockDocumentSchema.parse(json(createdA.text));
+    expect(docA.lines[0]).toMatchObject({
+      lotCode: 'A1',
+      supplierLotCode: 'A1',
+      unitCostVnd: 1100,
+    });
+    const replayA = await postReceipt('scopedCost', payloadA, keyA);
+    expect(replayA.status, replayA.text).toBe(200);
+    expect(replayA.text).not.toContain('__costAllowed');
+    expect(stockDocumentSchema.parse(json(replayA.text)).lines[0]).toMatchObject({
+      unitCostVnd: 1100,
+    });
+
+    const keyB = uuidv7();
+    const payloadB = {
+      kind: 'receipt',
+      warehouseId: warehouseB,
+      lines: [{ productId, enteredUnit: 'ea', enteredQuantity: '1', lotCode: 'B1' }],
+    };
+    const createdB = await postReceipt('scopedCost', payloadB, keyB);
+    expect(createdB.status, createdB.text).toBe(201);
+    expectNoCost(createdB.text);
+    const docB = stockDocumentSchema.parse(json(createdB.text));
+    const replayB = await postReceipt('scopedCost', payloadB, keyB);
+    expect(replayB.status, replayB.text).toBe(200);
+    expectNoCost(replayB.text);
+    const docBPriced = docFrom(
+      await postReceipt('owner', {
+        kind: 'receipt',
+        warehouseId: warehouseB,
+        lines: [
+          {
+            productId,
+            enteredUnit: 'ea',
+            enteredQuantity: '1',
+            lotCode: 'B-PRICED',
+            unitCostVnd: 1300,
+          },
+        ],
+      }),
+    );
+
+    const balancesReply = await api(
+      'scopedCost',
+      'GET',
+      `/inventory/balances?productId=${productId}`,
+    );
+    expect(balancesReply.status, balancesReply.text).toBe(200);
+    expect(balancesReply.text).not.toContain('__costAllowed');
+    const balanceItems = (json(balancesReply.text) as { items: Record<string, unknown>[] }).items;
+    const rowA = balanceItems.find((row) => row.warehouseId === warehouseA && row.lotCode === 'A1');
+    const rowB = balanceItems.find(
+      (row) => row.warehouseId === warehouseB && row.lotCode === 'B-PRICED',
+    );
+    const rowB1 = balanceItems.find(
+      (row) => row.warehouseId === warehouseB && row.lotCode === 'B1',
+    );
+    expect(rowA).toMatchObject({ supplierLotCode: 'A1', unitCostVnd: 1100 });
+    expect(rowB).toMatchObject({ supplierLotCode: 'B-PRICED' });
+    expect(Object.hasOwn(rowB!, 'unitCostVnd')).toBe(false);
+    expect(rowB1).toBeDefined();
+    expect(Object.hasOwn(rowB1!, 'unitCostVnd')).toBe(false);
+
+    const movementsReply = await api(
+      'scopedCost',
+      'GET',
+      `/inventory/movements?productId=${productId}`,
+    );
+    expect(movementsReply.status, movementsReply.text).toBe(200);
+    expect(movementsReply.text).not.toContain('__costAllowed');
+    const movementItems = (json(movementsReply.text) as { items: Record<string, unknown>[] }).items;
+    const movementA = movementItems.find((row) => row.documentId === docA.id);
+    const movementB = movementItems.find((row) => row.documentId === docB.id);
+    const movementBPriced = movementItems.find((row) => row.documentId === docBPriced.id);
+    expect(movementA).toMatchObject({
+      warehouseId: warehouseA,
+      lotCode: 'A1',
+      unitCostVnd: 1100,
+    });
+    expect(movementBPriced).toMatchObject({ warehouseId: warehouseB, lotCode: 'B-PRICED' });
+    expect(Object.hasOwn(movementBPriced!, 'unitCostVnd')).toBe(false);
+    expect(movementB).toBeDefined();
+    expect(Object.hasOwn(movementB!, 'unitCostVnd')).toBe(false);
+
+    const detailA = await api('scopedCost', 'GET', `/inventory/documents/${docA.id}`);
+    expect(detailA.status, detailA.text).toBe(200);
+    expect(detailA.text).not.toContain('__costAllowed');
+    expect((json(detailA.text) as { lines: Record<string, unknown>[] }).lines[0]).toMatchObject({
+      supplierLotCode: 'A1',
+      unitCostVnd: 1100,
+    });
+    const detailB = await api('scopedCost', 'GET', `/inventory/documents/${docBPriced.id}`);
+    expect(detailB.status, detailB.text).toBe(200);
+    expect(detailB.text).not.toContain('__costAllowed');
+    const detailBLine = (json(detailB.text) as { lines: Record<string, unknown>[] }).lines[0]!;
+    expect(detailBLine).toMatchObject({ lotCode: 'B-PRICED', supplierLotCode: 'B-PRICED' });
+    expect(Object.hasOwn(detailBLine, 'unitCostVnd')).toBe(false);
+
+    const beforeDenied = await dbCounts();
+    const deniedDoc = await postReceipt('scopedCost', {
+      kind: 'receipt',
+      warehouseId: warehouseB,
+      lines: [
+        {
+          productId,
+          enteredUnit: 'ea',
+          enteredQuantity: '1',
+          lotCode: 'B-DENIED',
+          unitCostVnd: 1400,
+        },
+      ],
+    });
+    expect(codeOf(deniedDoc), deniedDoc.text).toBe('403 PERMISSION_DENIED');
+    expect(await dbCounts()).toEqual(beforeDenied);
+
+    const orderBProduct = await addProduct();
+    const orderB = await createOrder(orderBProduct, warehouseB);
+    const beforeDeniedPo = await dbCounts();
+    const deniedPo = await api(
+      'scopedCost',
+      'POST',
+      `/inventory/purchase-orders/${orderB.id}/receipts`,
+      {
+        lines: [
+          {
+            lineId: orderB.lines[0]!.id,
+            enteredUnit: 'ea',
+            enteredQuantity: '1',
+            lotCode: 'PO-B',
+            unitCostVnd: 1500,
+          },
+        ],
+      },
+      uuidv7(),
+    );
+    expect(codeOf(deniedPo), deniedPo.text).toBe('403 PERMISSION_DENIED');
+    expect(await dbCounts()).toEqual(beforeDeniedPo);
+    const storedOrderB = purchaseOrderSchema.parse(
+      json((await api('owner', 'GET', `/inventory/purchase-orders/${orderB.id}`)).text),
+    );
+    expect(storedOrderB.lines[0]!.receivedQuantity).toBe('0.000');
+
+    const orderAProduct = await addProduct();
+    const orderA = await createOrder(orderAProduct, warehouseA);
+    const allowedPo = await api(
+      'scopedCost',
+      'POST',
+      `/inventory/purchase-orders/${orderA.id}/receipts`,
+      {
+        lines: [
+          {
+            lineId: orderA.lines[0]!.id,
+            enteredUnit: 'ea',
+            enteredQuantity: '1',
+            lotCode: 'PO-A',
+            unitCostVnd: 1600,
+          },
+        ],
+      },
+      uuidv7(),
+    );
+    expect(allowedPo.status, allowedPo.text).toBe(201);
+    expect(purchaseOrderReceiptSchema.parse(json(allowedPo.text)).document.lines[0]).toMatchObject({
+      lotCode: 'PO-A',
+      supplierLotCode: 'PO-A',
+      unitCostVnd: 1600,
+    });
+  });
+
   it('rejects idempotency key reuse when only the receipt cost changes', async () => {
     const productId = await addProduct();
     const key = uuidv7();
@@ -742,6 +928,19 @@ describe('receipt lot costs over HTTP', () => {
       expect(codeOf(reply), `${lotCode}: ${reply.text}`).toBe('422 LOT_CODE_RESERVED');
     }
     expect(await dbCounts()).toEqual(before);
+    const forty = 'A'.repeat(40);
+    const accepted = await postReceipt('owner', receiptBody(productId, '1', { lotCode: forty }));
+    expect(accepted.status, accepted.text).toBe(201);
+    expect(stockDocumentSchema.parse(json(accepted.text)).lines[0]).toMatchObject({
+      lotCode: forty,
+    });
+    const afterAccepted = await dbCounts();
+    const tooLong = await postReceipt(
+      'owner',
+      receiptBody(productId, '1', { lotCode: 'A'.repeat(41) }),
+    );
+    expect(codeOf(tooLong), tooLong.text).toBe('422 LOT_CODE_TOO_LONG');
+    expect(await dbCounts()).toEqual(afterAccepted);
   });
 
   it('serializes concurrent receipts for one lot code into one lot or a deterministic split', async () => {
