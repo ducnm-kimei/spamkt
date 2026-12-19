@@ -38,7 +38,11 @@ BEGIN
       (tbl.relname='channel_contacts' AND (
       (p='SELECT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at'])) OR
       (p='INSERT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','global_id','is_friend','member_count','last_synced_at'])) OR
-      (p='UPDATE' AND col.attname=ANY(ARRAY['display_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at']))));
+      (p='UPDATE' AND col.attname=ANY(ARRAY['display_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at'])))) OR
+      -- S26-01a, migration 0118: source URL only; never storage_key or fetch state.
+      (tbl.relname='channel_avatars' AND (
+      (p IN ('SELECT','INSERT') AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','source_url'])) OR
+      (p='UPDATE' AND col.attname=ANY(ARRAY['source_url','updated_at']))));
     IF has_column_privilege('spa_gateway',tbl.oid,col.attname,p) IS DISTINCT FROM allowed THEN
      RAISE EXCEPTION 'gateway column privilege %.% %',tbl.relname,col.attname,p;
     END IF;

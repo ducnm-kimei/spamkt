@@ -70,6 +70,36 @@ it('0099: the migration catalog gate accepts the split grants and rejects extra 
   }
 });
 
+it('0118: the migration catalog gate rejects extra channel_avatars access', async () => {
+  const snapshot = await readCatalog((text) => onFreshConnection((q) => q(text)));
+  expect(gate(JSON.stringify(snapshot))).toEqual({ code: 0, lines: ['catalog-gate: ok'] });
+  const avatars = snapshot.relations.find(
+    (r) => r.schema === 'public' && r.name === 'channel_avatars',
+  );
+  expect(avatars).toBeDefined();
+  for (const [role, privilege, column] of [
+    ['spa_app', 'INSERT', null],
+    ['spa_app', 'DELETE', null],
+    ['spa_app', 'UPDATE', null],
+    ['spa_gateway', 'SELECT', null],
+    ['spa_gateway', 'DELETE', null],
+    ['spa_gateway', 'SELECT', 'storage_key'],
+    ['spa_gateway', 'UPDATE', 'storage_key'],
+    ['spa_gateway', 'UPDATE', 'status'],
+    ['spa_platform', 'SELECT', null],
+    ['spa_relay', 'SELECT', null],
+  ] as const) {
+    avatars!.grants.push({ role, privilege, column, grantable: false });
+    const category = column === null ? 'privilege' : 'column-privilege';
+    const subject = `public.channel_avatars${column === null ? '' : `.${column}`}`;
+    expect(gate(JSON.stringify(snapshot))).toEqual({
+      code: 1,
+      lines: [`catalog-gate: ${category}-${role}-${privilege}: ${subject}`],
+    });
+    avatars!.grants.pop();
+  }
+});
+
 // S15-07f, migration 0100 (ADR 0003 M19): customers.primary_branch_id, its FK and both indexes are
 // gone. pg_catalog is readable by every role, so spa_app sees columns it holds no grant on (unlike
 // information_schema.columns, which hides them).
@@ -401,7 +431,7 @@ describe('migrations 0000-0003: tenant tables', () => {
   // spa_app's column grants in the next test. spa_platform: no table-level grant on tenants (INSERT revoked in 0027, S1-16i) and UPDATE of
   // tenants.name, status, updated_at (0011, S1-04b), SELECT of tenants list columns (0019 id; 0023 slug, name, status, created_at, updated_at); no
   // other column grant.
-  it.each([...TABLES, 'channel_contacts'] as const)(
+  it.each([...TABLES, 'channel_contacts', 'channel_avatars'] as const)(
     '%s: explicit grants only (owner, spa_app, spa_platform, spa_gateway), no PUBLIC',
     async (table) => {
       const [found] = await query(`SELECT to_regclass('public.' || $1) IS NOT NULL AS found`, [
@@ -421,7 +451,10 @@ describe('migrations 0000-0003: tenant tables', () => {
       expect(await acl('pg_class c, aclexplode(c.relacl) a')).toEqual([
         {
           grantee: 'spa_app',
-          privileges: table === 'channel_contacts' ? 'SELECT' : EXPECTED_ACL[table],
+          privileges:
+            table === 'channel_contacts' || table === 'channel_avatars'
+              ? 'SELECT'
+              : EXPECTED_ACL[table],
         },
       ]);
       // Column grants of anyone but spa_app (the next test) and spa_relay (outbox-relay.test.ts),
@@ -493,7 +526,24 @@ describe('migrations 0000-0003: tenant tables', () => {
                     { grantee: 'spa_gateway', col: 'excluded_at', privileges: 'SELECT' },
                     { grantee: 'spa_gateway', col: 'updated_at', privileges: 'UPDATE' },
                   ].sort((a, b) => a.col.localeCompare(b.col))
-                : [],
+                : table === 'channel_avatars'
+                  ? // S26-01a, 0118: identity + source URL only; never storage_key or fetch state.
+                    [
+                      ...['channel_account_id', 'external_id', 'id', 'kind', 'tenant_id'].map(
+                        (col) => ({
+                          grantee: 'spa_gateway',
+                          col,
+                          privileges: 'INSERT,SELECT',
+                        }),
+                      ),
+                      {
+                        grantee: 'spa_gateway',
+                        col: 'source_url',
+                        privileges: 'INSERT,SELECT,UPDATE',
+                      },
+                      { grantee: 'spa_gateway', col: 'updated_at', privileges: 'UPDATE' },
+                    ].sort((a, b) => a.col.localeCompare(b.col))
+                  : [],
       );
     },
   );
@@ -708,6 +758,25 @@ describe('migrations 0000-0003: tenant tables', () => {
           'channel_contacts.excluded_by_user_id',
           'channel_contacts.updated_at',
         ].map((col) => ({ col, privileges: 'UPDATE' })),
+        // S26-01a, migration 0118: the API owns the fetch state; INSERT mirrors the gateway's six columns.
+        ...insert('channel_avatars', [
+          'channel_account_id',
+          'external_id',
+          'id',
+          'kind',
+          'tenant_id',
+        ]),
+        { col: 'channel_avatars.source_url', privileges: 'INSERT,UPDATE' },
+        ...[
+          'attempts',
+          'fetched_at',
+          'last_error',
+          'mime_type',
+          'next_attempt_at',
+          'status',
+          'storage_key',
+          'updated_at',
+        ].map((c) => ({ col: `channel_avatars.${c}`, privileges: 'UPDATE' })),
         // S15-22b, migration 0101: zalo_sync -> zalo|booking only (trigger source_guard).
         { col: 'customers.source', privileges: 'UPDATE' },
         // S2-03, migration 0032: projected account reads; server-stamped status events.
@@ -4077,6 +4146,17 @@ describe('migration SQL: foreign keys to FORCE RLS tables', () => {
     expect(text).toMatch(/^-- Rollback\b/m);
     expect(text).not.toMatch(/\bCONCURRENTLY\b/i);
     expect(statements.filter((s) => /^ALTER TABLE .* FOREIGN KEY/is.test(s))).toEqual([]);
+    expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
+  });
+
+  it('0118 documents rollback and stays safe in one transaction without data changes', () => {
+    const text = readFileSync(
+      new URL('../../db/migrations/0118_s26_channel_avatars.sql', import.meta.url),
+      'utf8',
+    );
+    const statements = sqlStatements(text).map((s) => s.trim());
+    expect(text).toMatch(/^-- Rollback\b/m);
+    expect(text).not.toMatch(/\bCONCURRENTLY\b/i);
     expect(statements.filter((s) => /^(?:UPDATE|INSERT|DELETE|DO)\b/i.test(s))).toEqual([]);
   });
 

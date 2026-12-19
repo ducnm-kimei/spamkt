@@ -454,6 +454,24 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
       table: ['SELECT'],
       columns: { UPDATE: ['customer_id', 'excluded_at', 'excluded_by_user_id', 'updated_at'] },
     },
+    // S26-01a, migration 0118: API (S26-02) owns the fetch state; no DELETE.
+    'public.channel_avatars': {
+      table: ['SELECT'],
+      columns: {
+        INSERT: ['channel_account_id', 'external_id', 'id', 'kind', 'source_url', 'tenant_id'],
+        UPDATE: [
+          'attempts',
+          'fetched_at',
+          'last_error',
+          'mime_type',
+          'next_attempt_at',
+          'source_url',
+          'status',
+          'storage_key',
+          'updated_at',
+        ],
+      },
+    },
     // S4-02a, migration 0052: no DELETE (archive a service or resource, disable a branch service).
     'public.services': {
       table: ['SELECT', 'INSERT'],
@@ -1793,6 +1811,14 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'member_count',
           'updated_at',
         ],
+      },
+    },
+    // S26-01a, migration 0118: source URL only; never storage_key or fetch state.
+    'public.channel_avatars': {
+      columns: {
+        SELECT: ['channel_account_id', 'external_id', 'id', 'kind', 'source_url', 'tenant_id'],
+        INSERT: ['channel_account_id', 'external_id', 'id', 'kind', 'source_url', 'tenant_id'],
+        UPDATE: ['source_url', 'updated_at'],
       },
     },
     // Existing DEKs only; gateway never creates or rotates tenant keys.
