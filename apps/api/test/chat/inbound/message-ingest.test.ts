@@ -43,6 +43,7 @@ import {
   type StreamRecord,
 } from '../../../src/modules/channel/inbound/stream-record.js';
 import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
+import { saveProfileAvatarSource } from '../../../src/modules/channel/channel-avatar.js';
 import { linkZaloPhone } from '../../../src/modules/customer/zalo-profile-link.js';
 import { phoneBlindIndex } from '../../../src/modules/customer/customer-write.service.js';
 import { CryptoService } from '../../../src/platform/crypto/crypto.service.js';
@@ -1621,5 +1622,111 @@ describe('zalo_sync promotion (S15-22b)', () => {
     const outcomes = consume(f);
     await drained(f, outcomes, 2);
     expect(await sourceOf(f, id)).toBe('zalo');
+  });
+});
+
+// S26-01c: the inline profile hint stores the avatar source best-effort (real DB, no Zalo).
+const AVATAR_A = 'https://s120-ava-talk.zadn.vn/a/first.jpg';
+const AVATAR_B = 'https://s120-ava-talk.zadn.vn/b/second.jpg';
+const avatarHint = (avatarUrl: string | null): ProfileHint => ({
+  reply: { status: 'found', phone: null, globalId: null, avatarUrl },
+});
+const avatarRows = (f: Fixture) =>
+  withTenant(
+    f.tenantId,
+    async (tx) =>
+      (
+        await tx.execute<{
+          kind: string;
+          external_id: string;
+          source_url: string;
+          status: string;
+          updated_at: string;
+        }>(sql`SELECT kind, external_id, source_url, status, updated_at::text AS updated_at
+        FROM channel_avatars ORDER BY external_id`)
+      ).rows,
+  );
+const avatarHandler = (saveAvatar: typeof saveProfileAvatarSource) =>
+  createMessageHandler(logger, { profileLogger, saveAvatar });
+
+describe('profile hint avatar source (S26-01c)', () => {
+  it('stores one pending user row for a customer text with an avatar hint', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await ingestProfile(f, avatarHint(AVATAR_A), m);
+    expect(await avatarRows(f)).toMatchObject([
+      { kind: 'user', external_id: m.threadId, source_url: AVATAR_A, status: 'pending' },
+    ]);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+  });
+
+  it('stores nothing without an avatar url', async () => {
+    const f = await fixture();
+    await ingestProfile(f, avatarHint(null));
+    expect(await avatarRows(f)).toEqual([]);
+  });
+
+  it('stores nothing for other_device or group messages', async () => {
+    const f = await fixture();
+    await ingestProfile(
+      f,
+      avatarHint(AVATAR_A),
+      event(f, { direction: 'outbound', origin: 'other_device', externalMessageId: null }),
+    );
+    await ingestProfile(
+      f,
+      avatarHint(AVATAR_A),
+      event(f, { threadType: 'group', threadId: `grp-${uuidv7()}` }),
+    );
+    expect(await avatarRows(f)).toEqual([]);
+  });
+
+  it('keeps the message, conversation and customer when saveAvatar throws', async () => {
+    const f = await fixture();
+    const handler = avatarHandler(async () => {
+      throw new Error('AVATAR_FAILED');
+    });
+    await ingestProfile(f, avatarHint(AVATAR_A), event(f), handler);
+    const data = await snapshot(f);
+    expect(data.messages).toHaveLength(1);
+    expect(data.conversations).toHaveLength(1);
+    expect((await profileState(f)).customers).toHaveLength(1);
+    expect(await redis.xlen(f.streams.deadLetterKey)).toBe(0);
+    expect(await avatarRows(f)).toEqual([]);
+  });
+
+  it('recovers from a real database error inside the helper savepoint', async () => {
+    const f = await fixture();
+    // An external_id with a space violates the channel_avatars CHECK inside the helper's savepoint.
+    const handler = avatarHandler((tx, i) => saveProfileAvatarSource(tx, { ...i, uid: 'bad uid' }));
+    await ingestProfile(f, avatarHint(AVATAR_A), event(f), handler);
+    expect((await snapshot(f)).messages).toHaveLength(1);
+    expect(await avatarRows(f)).toEqual([]);
+    expect(await redis.xlen(f.streams.deadLetterKey)).toBe(0);
+  });
+
+  it('is idempotent on replay and never overwrites an existing url', async () => {
+    const f = await fixture();
+    const first = event(f);
+    await ingestProfile(f, avatarHint(AVATAR_A), first);
+    const [before] = await avatarRows(f);
+    const again = () => event(f, { threadId: first.threadId, senderUid: first.senderUid });
+    await ingestProfile(f, avatarHint(AVATAR_A), again());
+    await ingestProfile(f, avatarHint(AVATAR_B), again());
+    const rows = await avatarRows(f);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toEqual(before);
+    expect(rows[0]!.source_url).toBe(AVATAR_A);
+  });
+
+  it('fills an existing row that has no source url', async () => {
+    const f = await fixture();
+    const m = event(f);
+    await withTenant(f.tenantId, (tx) =>
+      tx.execute(sql`INSERT INTO channel_avatars (tenant_id, id, channel_account_id, kind, external_id)
+        VALUES (${f.tenantId}, ${uuidv7()}, ${f.channelAccountId}, 'user', ${m.threadId})`),
+    );
+    await ingestProfile(f, avatarHint(AVATAR_A), m);
+    expect((await avatarRows(f))[0]).toMatchObject({ source_url: AVATAR_A, status: 'pending' });
   });
 });

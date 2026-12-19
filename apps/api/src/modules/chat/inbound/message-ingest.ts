@@ -26,6 +26,7 @@ import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
 import { markProfileLookup } from '../../customer/zalo-profile-link.js';
+import { saveProfileAvatarSource } from '../../channel/channel-avatar.js';
 import { promoteZaloSyncSource } from '../../customer/customer-source.js';
 
 export const createProfileLogger = (level: LogLevel, destination?: DestinationStream) =>
@@ -40,9 +41,11 @@ export function createMessageHandler(
   deps: {
     phoneIndex?: (tx: Tx, tenantId: string, e164: string) => Promise<Buffer>;
     profileLogger?: ReturnType<typeof createProfileLogger>;
+    saveAvatar?: typeof saveProfileAvatarSource;
   } = {},
 ): NonNullable<IngestHandlers['message']> {
   const profileLogger = deps.profileLogger ?? createProfileLogger('info');
+  const saveAvatar = deps.saveAvatar ?? saveProfileAvatarSource;
   return async (tx, account, input, _record, hint) => {
     let event = input;
     if (event.origin === 'staff' || event.origin === 'campaign') {
@@ -182,6 +185,25 @@ export function createMessageHandler(
         ...(retryLookup ? { attempts: 0 } : {}),
       });
       profileLogger.info('zalo_profile.link', { outcome: status });
+    }
+    // S26-01c: best-effort avatar source from the inline hint, last lock taken. Uses the original
+    // hint (not `reply`, cleared on hintFailed/retryLookup). It never affects the message.
+    const hintReply = hint?.reply;
+    if (
+      event.threadType === 'user' &&
+      event.origin === 'customer' &&
+      hintReply?.status === 'found' &&
+      hintReply.avatarUrl
+    ) {
+      try {
+        await saveAvatar(tx, {
+          accountId: account.id,
+          uid: event.threadId,
+          avatarUrl: hintReply.avatarUrl,
+        });
+      } catch {
+        // Swallow only: SQL failures are recovered by the helper's own savepoint.
+      }
     }
     const contentKind = contentKindOf(event.msgType);
     const linkUrl = contentKind === 'link' ? linkUrlOf(event.attachment?.href) : null;
