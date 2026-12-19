@@ -15,7 +15,9 @@ const paths = object(document.paths)!;
 const methods = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace']);
 const normalize = (path: string) => path.replace(/^\/api(?=\/)/, '').replace(/\{[^}]+\}/g, '{id}');
 const operations = Object.entries(paths).flatMap(([path, value]) => {
-  if (!normalize(path).startsWith('/inventory/')) return [];
+  // S25-04 import routes are specified and tested in product-import-http.test.ts; this oracle stays at 48 operations
+  const p = normalize(path);
+  if (!p.startsWith('/inventory/') || p.startsWith('/inventory/product-imports')) return [];
   return Object.entries(object(value) ?? {})
     .filter(([method]) => methods.has(method))
     .map(([method, operation]) => ({

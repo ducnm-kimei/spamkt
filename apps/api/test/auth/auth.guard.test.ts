@@ -910,6 +910,11 @@ describe('route access metadata', () => {
           'PATCH /inventory/products/:id': 'permission:inventory.manage',
           'POST /inventory/products/:id/archive': 'permission:inventory.manage',
           'POST /inventory/products/:id/restore': 'permission:inventory.manage',
+          // S25-04
+          'GET /inventory/product-imports/template': 'permission:inventory.manage',
+          'GET /inventory/product-imports/:id': 'permission:inventory.manage',
+          'POST /inventory/product-imports': 'permission:inventory.manage',
+          'POST /inventory/product-imports/:id/confirm': 'permission:inventory.manage',
           'GET /inventory/warehouses': 'authenticated',
           'POST /inventory/warehouses': 'permission:inventory.manage',
           'PATCH /inventory/warehouses/:id': 'permission:inventory.manage',
