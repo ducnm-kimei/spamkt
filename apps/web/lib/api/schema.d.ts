@@ -5106,7 +5106,7 @@ export interface components {
       userId: string;
     };
     AppointmentDetailDto: {
-      /** @description Actions allowed for the current caller. */
+      /** @description Actions allowed for the current caller. delete means POST /appointments/:id/cancel with notifyCustomer=false. */
       allowedActions: (
         | 'confirm'
         | 'propose'
@@ -5116,6 +5116,7 @@ export interface components {
         | 'no-show'
         | 'start'
         | 'complete'
+        | 'delete'
         | 'edit'
       )[];
       /** Format: date-time */
@@ -5916,6 +5917,8 @@ export interface components {
     };
     CancelAppointmentDto: {
       note?: string;
+      /** @description Defaults to true. Set false to cancel without sending the customer a notification. */
+      notifyCustomer?: boolean;
       /** @enum {string} */
       reasonCode: 'customer_request' | 'unavailable' | 'other';
       version: number;

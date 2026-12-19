@@ -80,7 +80,12 @@ beforeEach(async () => {
 it.each(routes)('%s enforces four permission cases and malformed ids', async (route) => {
   await setStatus(sources[route]);
   const before = await state();
-  const denied = route === 'start' || route === 'complete' ? 'createOnly' : 'staff';
+  const denied =
+    route === 'start' || route === 'complete'
+      ? 'createOnly'
+      : route === 'check-in'
+        ? 'noAccess'
+        : 'staff';
   expect((await call(route, denied)).status).toBe(403);
   expect((await call(route, 'manager')).status).toBe(404);
   expect((await call(route, 'foreign')).status).toBe(404);
@@ -181,6 +186,21 @@ it.each(['start', 'complete'] as const)('%s needs approval or the assigned KTV',
     ),
   );
   expect((await call(route, 'staff')).status).toBe(200);
+});
+it('assigned KTV can check in only their own appointment', async () => {
+  await setStatus('confirmed');
+  await withTenant(f.tenant, async (tx) =>
+    tx.execute(
+      sql`UPDATE appointments SET performer_user_id=${f.actors.owner.userId} WHERE id=${id}`,
+    ),
+  );
+  expect((await call('check-in', 'staff')).status).toBe(404);
+  await withTenant(f.tenant, async (tx) =>
+    tx.execute(
+      sql`UPDATE appointments SET performer_user_id=${f.actors.staff.userId} WHERE id=${id}`,
+    ),
+  );
+  expect((await call('check-in', 'staff')).status).toBe(200);
 });
 it.each(routes)('%s rejects unknown body keys and stale versions without writes', async (route) => {
   await setStatus(sources[route]);

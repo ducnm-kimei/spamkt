@@ -79,6 +79,10 @@ describe('appointment detail', () => {
       labels: ['Từ chối', 'Đề xuất giờ', 'Duyệt'],
     },
     { actions: ['check-in', 'cancel', 'no-show'], labels: ['Check-in', 'Vắng mặt', 'Hủy'] },
+    {
+      actions: ['check-in', 'cancel', 'no-show', 'delete'],
+      labels: ['Check-in', 'Vắng mặt', 'Hủy', 'Xóa lịch hẹn'],
+    },
     { actions: ['start'], labels: ['Đang làm'] },
     { actions: [], labels: [] },
   ] as const)('renders only server actions $actions', async ({ actions, labels }) => {
@@ -321,6 +325,88 @@ describe('appointment decisions', () => {
     await screen.findByText('Người làm không có ca vào giờ này, chọn người hoặc giờ khác');
   });
 
+  it('preselects the booked performer when confirming', async () => {
+    const booked = uid(4);
+    const calls = mockApi((call) =>
+      call.method === 'POST'
+        ? json({ ...appointment, status: 'confirmed', version: 3 })
+        : json(call.path.endsWith('/resources') ? { items: [] } : { slots: [slot] }),
+    );
+    const close = vi.fn();
+    renderScreen(
+      <AppointmentDecisionDialog
+        mode="confirm"
+        appointment={{
+          ...appointment,
+          performerUserId: booked,
+          performerName: 'Lan',
+        }}
+        onClose={close}
+      />,
+    );
+    const radio = (await screen.findByRole('radio', { name: 'Lan' })) as HTMLInputElement;
+    expect(radio.checked).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận duyệt' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(calls.find((call) => call.method === 'POST')?.body).toEqual({
+      version: 2,
+      performerUserId: booked,
+    });
+  });
+
+  it('explains when the booked performer is no longer available and lets staff choose another', async () => {
+    mockApi((call) => json(call.path.endsWith('/resources') ? { items: [] } : { slots: [slot] }));
+    renderScreen(
+      <AppointmentDecisionDialog
+        mode="confirm"
+        appointment={{
+          ...appointment,
+          performerUserId: uid(9),
+          performerName: 'Người đã nghỉ',
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      await screen.findByText('Người làm đã đặt không còn khả dụng. Hãy chọn người khác.'),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'Lan' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+  });
+
+  it('does not preselect a performer when proposing another time', async () => {
+    mockApi((call) =>
+      json(
+        call.path.endsWith('/resources')
+          ? { items: [] }
+          : { slots: [slot, { ...slot, startsAt: '2026-11-15T09:00:00Z' }] },
+      ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog
+        mode="propose"
+        appointment={{ ...appointment, performerUserId: uid(4), performerName: 'Lan' }}
+        onClose={vi.fn()}
+      />,
+    );
+    await screen.findByRole('option', { name: 'Lan' });
+    expect((screen.getByRole('combobox', { name: 'Người làm' }) as HTMLSelectElement).value).toBe(
+      '',
+    );
+  });
+
   it('does not ask for an overlap reason when the chosen performer is free', async () => {
     const calls = mockApi((call) =>
       call.method === 'POST'
@@ -465,6 +551,23 @@ describe('appointment decisions', () => {
       expect(calls[0]?.body).toEqual({ version: 2, reasonCode: 'other', note: 'Ghi chú riêng' });
     },
   );
+
+  it('offers silent delete and cancels without notifying the customer', async () => {
+    const calls = mockApi(() => json({}));
+    const close = vi.fn();
+    renderScreen(
+      <AppointmentDecisionDialog mode="delete" appointment={appointment} onClose={close} />,
+    );
+    expect(screen.getByText(/không gửi thông báo cho khách/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa lịch hẹn' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body).toEqual({
+      version: 2,
+      reasonCode: 'other',
+      notifyCustomer: false,
+    });
+  });
 });
 
 describe('appointment propose exact time', () => {

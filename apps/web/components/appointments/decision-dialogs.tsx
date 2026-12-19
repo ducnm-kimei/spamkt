@@ -26,7 +26,7 @@ export function AppointmentDecisionDialog({
   appointment,
   onClose,
 }: Readonly<{
-  mode: 'confirm' | 'propose' | 'reject' | 'cancel';
+  mode: 'confirm' | 'propose' | 'reject' | 'cancel' | 'delete';
   appointment: AppointmentDetail;
   onClose: () => void;
 }>) {
@@ -36,7 +36,9 @@ export function AppointmentDecisionDialog({
   const mutation = useAppointmentMutation(appointment.id);
   const errorKey = mutation.isError ? appointmentErrorKey(mutation.error) : null;
   const formId = useId();
-  const [performer, setPerformer] = useState('');
+  const [performer, setPerformer] = useState(
+    mode === 'confirm' ? (appointment.performerUserId ?? '') : '',
+  );
   const [date, setDate] = useState(() => localDate(appointment.startsAt));
   const [startsAt, setStartsAt] = useState('');
   const [timeText, setTimeText] = useState('');
@@ -103,6 +105,13 @@ export function AppointmentDecisionDialog({
   // reason (the API audits it); otherwise busy performers stay locked.
   const overlapAllowed = availability.data?.overlapOverrideAllowed === true;
   const chosen = confirmPerformers.find((person) => person.userId === performer);
+  const chosenUnavailable =
+    mode === 'confirm' &&
+    Boolean(performer) &&
+    availability.data !== undefined &&
+    !availability.isFetching &&
+    !availability.isError &&
+    chosen === undefined;
   // Only a performer who is on shift and blocked by another appointment can be overridden; the API
   // flags that as `overlappable` (an off-shift or held performer stays locked).
   const canOverride = (person: { free: boolean; overlappable: boolean }) =>
@@ -157,7 +166,9 @@ export function AppointmentDecisionDialog({
           }
         : mode === 'propose'
           ? { action: mode, version, startsAt: selectedSlotTime }
-          : { action: mode, version, reasonCode: reason, ...(note ? { note } : {}) };
+          : mode === 'delete'
+            ? { action: 'cancel', version, reasonCode: 'other', notifyCustomer: false }
+            : { action: mode, version, reasonCode: reason, ...(note ? { note } : {}) };
     mutation.mutate(input, {
       onSuccess: onClose,
       onError: (error) => {
@@ -187,7 +198,9 @@ export function AppointmentDecisionDialog({
               ? 'proposeTitle'
               : mode === 'cancel'
                 ? 'cancelTitle'
-                : 'rejectTitle',
+                : mode === 'delete'
+                  ? 'deleteTitle'
+                  : 'rejectTitle',
         )}
         onOpenChange={(open) => !open && close()}
         dismissOnBackdrop={false}
@@ -204,7 +217,9 @@ export function AppointmentDecisionDialog({
                     ? 'propose'
                     : mode === 'cancel'
                       ? 'cancelAppointment'
-                      : 'reject',
+                      : mode === 'delete'
+                        ? 'deleteAppointment'
+                        : 'reject',
               )}
             </Button>
           </>
@@ -277,6 +292,10 @@ export function AppointmentDecisionDialog({
                 {!performer ? (
                   <p role="alert" className="text-danger">
                     {t('performerRequired')}
+                  </p>
+                ) : chosenUnavailable ? (
+                  <p role="alert" className="text-danger">
+                    {t('bookedPerformerUnavailable')}
                   </p>
                 ) : null}
                 <label className="grid gap-1">
@@ -415,6 +434,11 @@ export function AppointmentDecisionDialog({
             ) ? (
               <p role="alert" className="text-sm text-danger">
                 {t(`errors.${appointmentErrorKey(mutation.error)}`)}
+              </p>
+            ) : null}
+            {mode === 'delete' ? (
+              <p role="status" className="text-sm text-ink-muted">
+                {t('deleteHint')}
               </p>
             ) : null}
             {mode === 'reject' || mode === 'cancel' ? (

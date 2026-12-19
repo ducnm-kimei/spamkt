@@ -245,7 +245,7 @@
       "AppointmentDetailDto": {
         "properties": {
           "allowedActions": {
-            "description": "Actions allowed for the current caller.",
+            "description": "Actions allowed for the current caller. delete means POST /appointments/:id/cancel with notifyCustomer=false.",
             "items": {
               "enum": [
                 "confirm",
@@ -256,6 +256,7 @@
                 "no-show",
                 "start",
                 "complete",
+                "delete",
                 "edit"
               ],
               "type": "string"
@@ -2705,6 +2706,10 @@
           "note": {
             "maxLength": 300,
             "type": "string"
+          },
+          "notifyCustomer": {
+            "description": "Defaults to true. Set false to cancel without sending the customer a notification.",
+            "type": "boolean"
           },
           "reasonCode": {
             "enum": ["customer_request", "unavailable", "other"],

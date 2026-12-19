@@ -77,7 +77,7 @@ export const APPOINTMENT_ROUTE_TABLE: Record<string, AppointmentRouteRow> = {
     body: reason,
   },
   'POST /appointments/:id/check-in': {
-    permission: ['appointment.approve', 'appointment.create'],
+    permission: ['appointment.approve', 'appointment.create', 'appointment.view'],
     kind: 'transition',
     transition: 'check-in',
     body: version,

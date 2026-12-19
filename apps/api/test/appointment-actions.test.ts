@@ -39,8 +39,8 @@ describe('allowedActionsOf', () => {
   });
 
   it.each([
-    [1_000, ['check-in', 'cancel']],
-    [2_000, ['check-in', 'cancel', 'no-show']],
+    [1_000, ['check-in', 'cancel', 'delete']],
+    [2_000, ['check-in', 'cancel', 'no-show', 'delete']],
   ])('shows assigned-sale actions at %i', (now, expected) => {
     expect(
       actions(
@@ -52,8 +52,10 @@ describe('allowedActionsOf', () => {
     ).toEqual(expected);
   });
 
-  it('allows only the assigned KTV to start a checked-in appointment', () => {
+  it('allows only the assigned KTV to check in, start and complete their appointments', () => {
     const p = perms({ 'appointment.view': scope(false, false, true) });
+    expect(actions(row('confirmed', actor), p, () => false)).toEqual(['check-in']);
+    expect(actions(row('confirmed', other), p, () => false)).toEqual([]);
     expect(actions(row('checked_in', actor), p, () => false)).toEqual(['start']);
     expect(actions(row('checked_in', other), p, () => false)).toEqual([]);
   });
@@ -71,7 +73,10 @@ describe('allowedActionsOf', () => {
     expect(actions(row('pending'), perms({ 'appointment.approve': scope() }), () => false)).toEqual(
       [],
     );
-    expect(actions(row('proposed'), perms({ 'appointment.approve': all }))).toEqual(['cancel']);
+    expect(actions(row('proposed'), perms({ 'appointment.approve': all }))).toEqual([
+      'cancel',
+      'delete',
+    ]);
     expect(actions(row('proposed'), perms({ 'appointment.create': scope() }))).toEqual([]);
     expect(
       actions(

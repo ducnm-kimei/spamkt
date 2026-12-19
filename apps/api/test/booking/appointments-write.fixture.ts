@@ -25,6 +25,7 @@ export async function fixture() {
     staff: await signedIn(tenant, 'Staff'),
     manager: await signedIn(tenant, 'Manager'),
     createOnly: await signedIn(tenant, 'Create only'),
+    noAccess: await signedIn(tenant, 'No access'),
     foreign: await signedIn(foreignTenant, 'Foreign'),
   };
   const branch = uuid(),

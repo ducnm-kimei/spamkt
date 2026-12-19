@@ -59,7 +59,12 @@ export class ProposeAppointmentResultDto extends AppointmentWriteResultDto {
 }
 
 export const spaVersionSchema = z.strictObject({ version });
-export const cancelTransitionSchema = rejectTransitionSchema;
+export const cancelTransitionSchema = z.strictObject({
+  version,
+  reasonCode: z.enum(REJECT_REASON_CODES),
+  note: z.string().max(300).optional(),
+  notifyCustomer: z.boolean().optional(),
+});
 export const completeTransitionSchema = z.strictObject({
   version,
   clinicalNote: clinicalNoteCreateSchema
@@ -70,7 +75,14 @@ export const completeTransitionSchema = z.strictObject({
 export class SpaVersionDto {
   @ApiProperty({ minimum: 1, maximum: 2147483646 }) version!: number;
 }
-export class CancelAppointmentDto extends RejectAppointmentDto {}
+export class CancelAppointmentDto extends RejectAppointmentDto {
+  @ApiPropertyOptional({
+    type: Boolean,
+    description:
+      'Defaults to true. Set false to cancel without sending the customer a notification.',
+  })
+  notifyCustomer?: boolean;
+}
 export class SessionNoteDto {
   @ApiProperty({ enum: ['session_note'] }) kind!: 'session_note';
   @ApiProperty({ minLength: 1, maxLength: CLINICAL_TEXT_MAX }) body!: string;

@@ -465,7 +465,7 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
   // S4-08c: spa transitions; permission-first gate, random IDs end in the scoped 404.
   'POST /appointments/:id/check-in': {
     kind: 'none',
-    anyOf: ['appointment.approve', 'appointment.create'],
+    anyOf: ['appointment.approve', 'appointment.create', 'appointment.view'],
     ok: 404,
     okCode: 'NOT_FOUND',
     body: () => ({ version: 1 }),
