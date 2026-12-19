@@ -17,7 +17,7 @@ die() { echo "task-pr: $*" >&2; exit 2; }
 BASE_DEFAULT=origin/dev
 CHUNK=${WFC_JEV_REVIEW_CHUNK_LINES:-1500}
 # never committed by a phase: process files, gates, hooks, the brief, existing migrations (the guard hook also blocks these)
-PROTECTED='^(\.claude/|docs/brief/|docs/plan/workflow/|scripts/cook|scripts/merge-pr\.sh|scripts/workflow-stable/|scripts/wfcoc/(router|policy)|\.cook2/)'
+PROTECTED='^(\.claude/|docs/brief/|docs/plan/workflow/|scripts/cook|scripts/merge-pr\.sh|scripts/workflow-stable/|scripts/wfcoc/|\.cook2/)'
 # areas where the pinned reviewers (tenant/zalo/security, Opus) must read the final diff regardless of the phase risk label
 SENSITIVE='^(apps/api/db/|apps/api/src/(modules/)?(auth|rbac|permissions|tenant|platform|channel|chat|campaign|consent|audit|portal)|apps/zalo-gateway/|packages/shared/.*(permission|role)|.*\.sql$)'
 
@@ -29,7 +29,8 @@ case "$CMD" in
     cur=$(git branch --show-current)
     [ "$cur" = "cook2/$t" ] || [[ "$cur" == cook2/$t-* ]] || die "on '$cur', not the task branch cook2/$t"
     [ -n "$(git status --porcelain)" ] || die "nothing to commit for $code"
-    bad=$(git status --porcelain --untracked-files=all | sed -E 's/^.{3}//; s/.* -> //' | grep -E "$PROTECTED" || true)
+    # keep both sides of a rename ("old -> new") so moving a protected file out is refused too
+    bad=$(git status --porcelain --untracked-files=all | sed -E 's/^.{3}//' | grep -E "$PROTECTED" || true)
     [ -z "$bad" ] || die "protected paths changed, not committing: $(echo "$bad" | tr '\n' ' ')"
     git add -A || die "git add failed"
     git commit -q -m "feat($code): $subj" || die "git commit failed"
@@ -37,6 +38,7 @@ case "$CMD" in
   open)
     t=${1:?task}; title=${2:?title}
     cur=$(git branch --show-current)
+    [ "$cur" = "cook2/$t" ] || [[ "$cur" == cook2/$t-* ]] || die "on '$cur', not the task branch cook2/$t"
     git push -q -u origin "$cur" || die "push failed"
     n=$(gh pr list --head "$cur" --state open --json number --jq '.[0].number // empty' 2>/dev/null)
     if [ -z "$n" ]; then

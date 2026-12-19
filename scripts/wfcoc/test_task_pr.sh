@@ -24,10 +24,25 @@ t_commit_refuses_protected() {
   ! bash "$TP" commit S9-01 S9-01b "bad" 2>/dev/null; rc=$?
   rm -rf scripts .claude; return $rc
 }
+t_commit_refuses_protected_rename() {
+  mkdir -p .claude/hooks; echo x > .claude/hooks/guard.py; git add -A; git commit -qm "gate"
+  git mv .claude/hooks/guard.py apps/web/guard.py
+  ! bash "$TP" commit S9-01 S9-01b "rename protected" 2>/dev/null; rc=$?
+  git reset -q --hard HEAD; git reset -q --hard HEAD~1; rm -rf .claude; return $rc
+}
+t_commit_refuses_wfcoc_process() {
+  mkdir -p scripts/wfcoc/jev; echo x > scripts/wfcoc/jev/new.sh
+  ! bash "$TP" commit S9-01 S9-01b "process" 2>/dev/null; rc=$?
+  rm -rf scripts; return $rc
+}
 t_commit_refuses_wrong_branch() {
   git switch -q -c other; echo y > apps/web/y.tsx
   ! bash "$TP" commit S9-01 S9-01b "x" 2>/dev/null; rc=$?
   rm -f apps/web/y.tsx; git switch -q cook2/S9-01; git branch -q -D other; return $rc
+}
+t_open_refuses_wrong_branch() {
+  git switch -q -c other; ! bash "$TP" open S9-01 "wrong branch" 2>/dev/null; rc=$?
+  git switch -q cook2/S9-01; git branch -q -D other; return $rc
 }
 t_no_size_limit() { # a 3000-line phase commits fine: no max files / lines
   seq 1 3000 > apps/web/big.tsx; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do echo $i > apps/web/f$i.tsx; done
@@ -46,5 +61,5 @@ t_delta() {
   bash "$TP" delta "$rev" | grep -q '^+fix$' && ! bash "$TP" delta "$rev" | grep -q 'big.tsx'
 }
 t_delta_rewritten() { ! bash "$TP" delta 0000000000000000000000000000000000000001 2>/dev/null; }
-for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_delta t_delta_rewritten; do check $f; done
+for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_delta t_delta_rewritten; do check $f; done
 exit $fail
