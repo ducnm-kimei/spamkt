@@ -34649,11 +34649,7 @@ export interface operations {
               purpose: 'any' | 'maskable';
               /** @enum {string} */
               sizes: '192x192' | '512x512';
-              /** @enum {string} */
-              src:
-                | '/api/brand/icon/icon-192'
-                | '/api/brand/icon/icon-512'
-                | '/api/brand/icon/icon-512-maskable';
+              src: string;
               /** @enum {string} */
               type: 'image/png';
             }[];

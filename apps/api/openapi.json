@@ -54559,11 +54559,7 @@
                             "type": "string"
                           },
                           "src": {
-                            "enum": [
-                              "/api/brand/icon/icon-192",
-                              "/api/brand/icon/icon-512",
-                              "/api/brand/icon/icon-512-maskable"
-                            ],
+                            "pattern": "^\\/api\\/brand\\/icon\\/(?:icon-192|icon-512|icon-512-maskable)(?:\\?v=[0-9a-f]{20})?$",
                             "type": "string"
                           },
                           "type": {
