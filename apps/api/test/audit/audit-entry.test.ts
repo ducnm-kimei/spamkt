@@ -131,6 +131,7 @@ describe('audit action catalogue', () => {
       'inventory.norms_replaced',
       'inventory.pending_issue_resolved',
       'inventory.product_changed',
+      'inventory.product_price_changed',
       'inventory.purchase_order_changed',
       'inventory.purchase_order_received',
       'inventory.settings_changed',
@@ -705,13 +706,67 @@ describe('sanitizeAuditEntry', () => {
       objectId: uuidv7(),
       after: {
         action: 'create',
-        fields: ['code', 'name', 'category', 'kind', 'base_unit', 'units', 'status'],
+        fields: [
+          'code',
+          'name',
+          'category',
+          'kind',
+          'base_unit',
+          'units',
+          'status',
+          'sale_price_vnd',
+        ],
       },
     };
     expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'product', after: entry.after });
-    for (const fields of [[], ['name', 'name'], ['unknown'], [SENTINELS.message]])
+    for (const fields of [
+      [],
+      ['name', 'name'],
+      ['unknown'],
+      [SENTINELS.message],
+      ['sale_price_vnd', 'sale_price_vnd'],
+    ])
       rejection({ ...entry, after: { action: 'update', fields } });
+    rejection({
+      ...entry,
+      after: { action: 'update', fields: [...entry.after.fields, 'code'] },
+    });
     rejection({ ...entry, after: { ...entry.after, name: SENTINELS.message } });
+    rejection({ ...entry, actor: { kind: 'system' } });
+  });
+
+  it('records product price changes with before and after VND amounts only', () => {
+    for (const after of [
+      { fromVnd: null, toVnd: 5 },
+      { fromVnd: 5, toVnd: null },
+    ]) {
+      const entry = {
+        action: 'inventory.product_price_changed',
+        actor: user(),
+        objectId: uuidv7(),
+        after,
+      };
+      expect(sanitizeAuditEntry(entry)).toMatchObject({
+        objectType: 'product',
+        after,
+      });
+    }
+    const entry = {
+      action: 'inventory.product_price_changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { fromVnd: 5, toVnd: 10 },
+    };
+    for (const after of [
+      { fromVnd: 5 },
+      { toVnd: 10 },
+      { fromVnd: -1, toVnd: 10 },
+      { fromVnd: 5, toVnd: -1 },
+      { fromVnd: '5', toVnd: 10 },
+      { fromVnd: 5, toVnd: '10' },
+      { fromVnd: 5, toVnd: 10, name: SENTINELS.message },
+    ])
+      rejection({ ...entry, after });
     rejection({ ...entry, actor: { kind: 'system' } });
   });
 

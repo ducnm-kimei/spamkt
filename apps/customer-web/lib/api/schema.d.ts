@@ -2208,6 +2208,7 @@ export interface components {
       /** @enum {string} */
       kind: 'retail' | 'consumable';
       name: string;
+      salePriceVnd?: number | null;
       units?: components['schemas']['ProductUnitBodyDto'][];
     };
     CreateQuickReplyBodyDto: {
@@ -3766,6 +3767,8 @@ export interface components {
       /** @enum {string} */
       kind: 'retail' | 'consumable';
       name: string;
+      /** @description Present only for inventory.manage holders */
+      salePriceVnd?: number | null;
       /** @enum {string} */
       status: 'active' | 'archived';
       units: components['schemas']['ProductUnitDto'][];
@@ -4966,6 +4969,7 @@ export interface components {
       category?: string | null;
       expectedVersion: number;
       name?: string;
+      salePriceVnd?: number | null;
       units?: components['schemas']['ProductUnitBodyDto'][];
     };
     UpdateQuickReplyBodyDto: {

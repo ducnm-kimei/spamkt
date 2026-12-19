@@ -50,6 +50,16 @@ const archived: Product = {
   baseUnit: 'chai',
   units: [],
 };
+const retailProduct: Product = {
+  ...product,
+  id: uid(43),
+  code: 'BL02',
+  name: 'Kem bán',
+  kind: 'retail',
+  baseUnit: 'chai',
+  units: [],
+  salePriceVnd: 5000,
+};
 const page = (items: Product[] = [product, archived], nextCursor: string | null = null) =>
   json({ items, nextCursor });
 
@@ -239,6 +249,64 @@ describe('inventory products', () => {
     });
     expect(writes(calls)[0]!.body).not.toHaveProperty('code');
     expect(writes(calls)[0]!.body).not.toHaveProperty('kind');
+  });
+
+  it('shows the sale price field only for retail products', async () => {
+    const user = userEvent.setup();
+    setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openCreate(user);
+    expect(dialog.queryByLabelText('Giá bán (VND)')).toBeNull();
+    await user.selectOptions(dialog.getByLabelText('Loại'), 'retail');
+    const input = dialog.getByLabelText('Giá bán (VND)');
+    expect(input.getAttribute('inputmode')).toBe('numeric');
+    expect(
+      dialog.getByText('Để trống nếu chưa niêm yết. Chỉ sản phẩm bán lẻ có giá bán.'),
+    ).toBeTruthy();
+  });
+
+  it('hides the sale price field when editing a consumable product', async () => {
+    const user = userEvent.setup();
+    setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openEdit(user);
+    expect(dialog.queryByLabelText('Giá bán (VND)')).toBeNull();
+  });
+
+  it('prefills the stored sale price when editing a retail product and clears it with null', async () => {
+    const user = userEvent.setup();
+    const calls = setup({ list: () => page([product, retailProduct]) });
+    renderScreen(<ProductsTab me={owner} />);
+    await loaded();
+    await user.click(table().getByRole('button', { name: 'Sửa Kem bán' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Sửa sản phẩm' }));
+    const input = dialog.getByLabelText('Giá bán (VND)') as HTMLInputElement;
+    expect(input.value).toBe('5000');
+    await user.clear(input);
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    await screen.findByText('Đã lưu sản phẩm.');
+    expect(writes(calls)[0]).toMatchObject({
+      method: 'PATCH',
+      path: `/inventory/products/${retailProduct.id}`,
+      body: { expectedVersion: 7, salePriceVnd: null },
+    });
+  });
+
+  it('shows an inline alert and focuses an invalid sale price without saving', async () => {
+    const user = userEvent.setup();
+    const calls = setup();
+    renderScreen(<ProductsTab me={owner} />);
+    const dialog = await openCreate(user);
+    await user.selectOptions(dialog.getByLabelText('Loại'), 'retail');
+    await user.type(dialog.getByLabelText('Giá bán (VND)'), '12.5');
+    await user.click(dialog.getByRole('button', { name: 'Lưu' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe(
+      'Giá bán phải là số nguyên từ 0 đến 2.147.483.647.',
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(dialog.getByLabelText('Giá bán (VND)')),
+    );
+    expect(writes(calls)).toHaveLength(0);
   });
 
   it('requires confirmation to archive and restores archived products', async () => {

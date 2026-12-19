@@ -49,6 +49,14 @@ class CreateProductBodyDto {
   @ApiProperty({ type: String, required: false, maxLength: 60 }) category?: string;
   @ApiProperty({ enum: shared.PRODUCT_KIND_CODES }) kind!: shared.Product['kind'];
   @ApiProperty({ minLength: 1, maxLength: 20 }) baseUnit!: string;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: 2147483647,
+    nullable: true,
+    required: false,
+  })
+  salePriceVnd?: number | null;
   @ApiProperty({ type: [ProductUnitBodyDto], maxItems: shared.PRODUCT_UNITS_MAX, required: false })
   units?: ProductUnitBodyDto[];
 }
@@ -58,6 +66,14 @@ class UpdateProductBodyDto extends PartialType(
   @ApiProperty({ type: 'integer', minimum: 1 }) expectedVersion!: number;
   @ApiProperty({ type: String, required: false, nullable: true, minLength: 1, maxLength: 60 })
   category?: string | null;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: 2147483647,
+    nullable: true,
+    required: false,
+  })
+  salePriceVnd?: number | null;
 }
 class ProductDto
   extends PickType(CreateProductBodyDto, ['code', 'name', 'kind', 'baseUnit'] as const)
@@ -65,6 +81,15 @@ class ProductDto
 {
   @ApiProperty({ format: 'uuid' }) id!: string;
   @ApiProperty({ type: String, nullable: true, maxLength: 60 }) category!: string | null;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    maximum: 2147483647,
+    nullable: true,
+    required: false,
+    description: 'Present only for inventory.manage holders',
+  })
+  salePriceVnd?: number | null;
   @ApiProperty({ type: [ProductUnitDto] }) units!: ProductUnitDto[];
   @ApiProperty({ enum: ['active', 'archived'] }) status!: shared.Product['status'];
   @ApiProperty({ type: String, nullable: true, format: 'date-time' }) archivedAt!: string | null;
@@ -133,7 +158,7 @@ export class ProductsController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, DENIED)
   @ApiProblemResponse(409, 'PRODUCT_CODE_TAKEN.')
-  @ApiProblemResponse(422, 'UNIT_NAME_DUPLICATE.')
+  @ApiProblemResponse(422, 'UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE.')
   create(@Req() req: Request) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.create(actorOf(req), req.body as unknown, auditContextOf(req)));
@@ -150,7 +175,7 @@ export class ProductsController {
   @ApiProblemResponse(403, DENIED)
   @ApiProblemResponse(404, 'NOT_FOUND: malformed, missing or foreign product.')
   @ApiProblemResponse(409, 'VERSION_CONFLICT.')
-  @ApiProblemResponse(422, 'UNIT_NAME_DUPLICATE.')
+  @ApiProblemResponse(422, 'UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE.')
   update(@Req() req: Request, @Param('id') id: string) {
     scopeAccessOf(req, 'inventory.manage');
     return guarded(this.svc.update(actorOf(req), id, req.body as unknown, auditContextOf(req)));

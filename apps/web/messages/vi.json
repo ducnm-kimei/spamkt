@@ -2621,7 +2621,7 @@
       "view": "Xem kho",
       "consume": "Xuất kho",
       "manage": "Quản lý kho",
-      "cost_view": "Xem giá vốn"
+      "cost_view": "Xem giá vốn lô"
     },
     "tenant": {
       "settings": "Cài đặt spa"
@@ -3909,6 +3909,8 @@
         "category": "Nhóm",
         "kind": "Loại",
         "baseUnit": "Đơn vị gốc",
+        "salePrice": "Giá bán (VND)",
+        "salePriceHint": "Để trống nếu chưa niêm yết. Chỉ sản phẩm bán lẻ có giá bán.",
         "units": "Đơn vị quy đổi",
         "unitName": "Tên đơn vị {number}",
         "factor": "Hệ số {number}",
@@ -3926,6 +3928,7 @@
         "category": "Nhóm không quá 60 ký tự.",
         "kind": "Vui lòng chọn loại sản phẩm.",
         "baseUnit": "Đơn vị gốc phải có từ 1 đến 20 ký tự.",
+        "salePrice": "Giá bán phải là số nguyên từ 0 đến 2.147.483.647.",
         "unitName": "Tên đơn vị phải có từ 1 đến 20 ký tự.",
         "unitFactor": "Hệ số phải là số thập phân lớn hơn 0, tối đa 6 chữ số thập phân và không quá 99999999.999999.",
         "unitDuplicate": "Tên đơn vị quy đổi không được trùng nhau hoặc trùng đơn vị gốc.",

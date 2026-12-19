@@ -166,6 +166,7 @@ export const PRODUCT_CHANGED_FIELDS = [
   'base_unit',
   'units',
   'status',
+  'sale_price_vnd',
 ] as const;
 export const SUPPLIER_CHANGED_FIELDS = [
   'name',
@@ -532,7 +533,11 @@ export const AUDIT_ACTIONS = Object.freeze({
   }),
   'inventory.product_changed': define('product', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
-    fields: z.array(z.enum(PRODUCT_CHANGED_FIELDS)).min(1).max(7).refine(distinct),
+    fields: z.array(z.enum(PRODUCT_CHANGED_FIELDS)).min(1).max(8).refine(distinct),
+  }),
+  'inventory.product_price_changed': define('product', BY_USER, REQUIRED, {
+    fromVnd: count.nullable(),
+    toVnd: count.nullable(),
   }),
   'inventory.supplier_changed': define('supplier', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
@@ -1005,6 +1010,8 @@ function contradicts(d: {
     return d.action !== 'customer.clinical_viewed' || d.objectId !== d.actor.id;
   }
   if (d.action === 'portal.sessions_revoked' && d.after?.reason === 'password_reset') return true;
+  if (d.action === 'inventory.product_price_changed' && d.after !== undefined)
+    return !Object.hasOwn(d.after, 'fromVnd') || !Object.hasOwn(d.after, 'toVnd');
   if (d.action === 'portal.code_revealed') return d.after?.customerId === undefined;
   if (d.action === 'portal.code_issued') {
     const a = d.after;
