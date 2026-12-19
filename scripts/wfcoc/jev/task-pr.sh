@@ -42,8 +42,17 @@ case "$CMD" in
     cur=$(git branch --show-current)
     [ "$cur" = "cook2/$t" ] || [[ "$cur" == cook2/$t-* ]] || die "on '$cur', not the task branch cook2/$t"
     [ -n "$(git status --porcelain)" ] || die "nothing to commit for $code"
-    # keep both sides of a rename ("old -> new") so moving a protected file out is refused too
-    bad=$(git status --porcelain --untracked-files=all | sed -E 's/^.{3}//' | grep -E "$PROTECTED" || true)
+    # NUL-delimited porcelain keeps raw paths (spaces/unicode are not quoted) and includes both sides of renames
+    bad=""
+    while IFS= read -r -d '' entry; do
+      xy=${entry:0:2}; path=${entry:3}
+      if printf '%s\n' "$path" | grep -Eq "$PROTECTED"; then bad="$bad$path"$'\n'; fi
+      case "$xy" in
+        *R*|*C*)
+          IFS= read -r -d '' old || old=""
+          if [ -n "$old" ] && printf '%s\n' "$old" | grep -Eq "$PROTECTED"; then bad="$bad$old"$'\n'; fi ;;
+      esac
+    done < <(git status --porcelain -z --untracked-files=all)
     [ -z "$bad" ] || die "protected paths changed, not committing: $(echo "$bad" | tr '\n' ' ')"
     git add -A || die "git add failed"
     git commit -q -m "feat($code): $subj" || die "git commit failed"

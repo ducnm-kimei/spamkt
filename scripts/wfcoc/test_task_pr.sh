@@ -40,6 +40,11 @@ t_commit_refuses_gitattributes() {
   ! bash "$TP" commit S9-01 S9-01b "attr" 2>/dev/null; rc=$?
   rm -f .gitattributes; return $rc
 }
+t_commit_refuses_nested_gitattributes_with_space() {
+  mkdir -p 'apps/api/src/a b'; echo '* -diff' > 'apps/api/src/a b/.gitattributes'; echo x > 'apps/api/src/a b/evil.ts'
+  ! bash "$TP" commit S9-01 S9-01b "attr nested" 2>/dev/null; rc=$?
+  rm -rf 'apps/api/src/a b'; return $rc
+}
 t_commit_refuses_wrong_branch() {
   git switch -q -c other; echo y > apps/web/y.tsx
   ! bash "$TP" commit S9-01 S9-01b "x" 2>/dev/null; rc=$?
@@ -102,5 +107,5 @@ t_delta() {
   bash "$TP" delta "$rev" | grep -q '^+fix$' && ! bash "$TP" delta "$rev" | grep -q 'big.tsx'
 }
 t_delta_rewritten() { ! bash "$TP" delta 0000000000000000000000000000000000000001 2>/dev/null; }
-for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_gitattributes t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_sensitive_rename t_sensitive_gates_and_gitattributes t_delta t_delta_rewritten; do check $f; done
+for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_gitattributes t_commit_refuses_nested_gitattributes_with_space t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_sensitive_rename t_sensitive_gates_and_gitattributes t_delta t_delta_rewritten; do check $f; done
 exit $fail
