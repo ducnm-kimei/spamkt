@@ -162,6 +162,9 @@ export async function consumptionWorld(
   );
   await app.listen(0, '127.0.0.1');
   const port = (app.getHttpServer().address() as AddressInfo).port;
+  /** The Host header value (name:port) of an actor's tenant. */
+  const hostOf = (key: ConsumptionActor) =>
+    `${key === 'ownerB' ? hosts.b : key === 'ownerC' ? hosts.c : hosts.a}:${port}`;
   const call = (
     key: ConsumptionActor,
     method: string,
@@ -169,19 +172,13 @@ export async function consumptionWorld(
     payload?: unknown,
     idempotencyKey?: string,
   ) =>
-    send(
-      port,
-      method,
-      `${key === 'ownerB' ? hosts.b : key === 'ownerC' ? hosts.c : hosts.a}:${port}`,
-      path,
-      {
-        lines: [
-          ['authorization', `Bearer ${actors[key].token}`],
-          ...(idempotencyKey === undefined ? [] : [['Idempotency-Key', idempotencyKey] as const]),
-        ],
-        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-      },
-    );
+    send(port, method, hostOf(key), path, {
+      lines: [
+        ['authorization', `Bearer ${actors[key].token}`],
+        ...(idempotencyKey === undefined ? [] : [['Idempotency-Key', idempotencyKey] as const]),
+      ],
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+    });
   const get = (key: ConsumptionActor, path: string) => call(key, 'GET', path);
   const post = (key: ConsumptionActor, path: string, payload?: unknown, idempotencyKey?: string) =>
     call(key, 'POST', path, payload, idempotencyKey);
@@ -360,6 +357,8 @@ export async function consumptionWorld(
     c1,
     customerCanary,
     ...appointmentIds,
+    port,
+    hostOf,
     call,
     get,
     post,
