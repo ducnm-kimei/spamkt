@@ -294,3 +294,11 @@
 - **PR chính:** S21-01 #2035/#2038/#2041; S21-02 #2051/#2055/#2100; S21-03 #2060/#2097; S21-04 #2053/#2105; S21-05 #2093/#2096/#2101/#2135; S21-06 #2136/#2138; S21-07 #2140/#2143; sửa cổng S21-08 #2070/#2074, S21-09 #2081/#2083, S21-10 #2087/#2095, S21-11 #2111/#2115, S21-12 #2125/#2130; sửa cổng sprint S21-13 #2151/#2154; kèm các PR docs bảng task/cổng.
 - **Lượt chạy wfcoc-jev:** 15 PR phase ở 11 task; 7 vòng sửa; chi phí writer Claude ≈ $6,0; model/vòng sửa từng task ở mục "S21 (wfcoc-jev, 17/12/2026)" phía trên. Không quan sát thấy hết hạn mức hay chuyển nhà cung cấp tự động.
 - **Còn lại:** Q-87 (một giá trị màu thương hiệu chung hay theo cơ sở) còn `Mở` — S21-05 làm theo mặc định an toàn (a); upload logo S21-02 cần thử trong trình duyệt thật với object storage production; follow-up #2102, #2114, #2129.
+
+## S22 (đóng sprint, 19/12/2026) — báo cáo cuối
+
+- **Kết quả:** 1/1 task `done` (S22-01: bỏ thương hiệu spamkt ở sidebar/topbar, chỉ hiện thương hiệu spa, đổi "Hộp chat Zalo" thành "Inbox"); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh.
+- **Cổng sprint:** chạy 19/12/2026 từ luồng chính S22 trên `dev` `2f595ba`: xanh, bỏ qua chạy lại vì từ lần xanh đầy đủ gần nhất `a871cfa4` (cổng sprint S20) chỉ thay đổi tài liệu/quy trình (`.cook2/S22/sprint-gate.json`: `ok:true`, `skipped`).
+- **PR chính:** S22-01a #2202 (170 thêm / 59 xóa, 9 file, R3 `needs-owner`, `owner-spot-check`); S22-01b #2211 (1/1, R1); docs #2217. Tổng 2 PR code.
+- **Số đo:** token/chi phí của task không có báo cáo riêng (n/a); lượt chạy wfcoc-jev thử nghiệm trên S22-01.
+- **Còn lại:** không có follow-up mới; docs/plan/tasks/S22.md đã `done`; S23 được mở ở chế độ chuẩn bị (PREP) trong lúc S22 chạy cổng.
