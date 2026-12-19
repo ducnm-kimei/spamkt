@@ -4637,6 +4637,8 @@ export interface components {
       lotCode?: string;
       /** Format: uuid */
       productId: string;
+      /** @description Receipt lines only: integer VND per base unit; requires inventory.cost_view. */
+      unitCostVnd?: number | null;
     };
     StockMovementDto: {
       countedQuantity: string | null;
@@ -4663,6 +4665,8 @@ export interface components {
       quantity: string;
       /** Format: uuid */
       reversesMovementId: string | null;
+      supplierLotCode?: string | null;
+      unitCostVnd?: number | null;
       unitFactor: string;
       /** Format: uuid */
       warehouseId: string;

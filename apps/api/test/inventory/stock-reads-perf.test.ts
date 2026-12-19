@@ -141,7 +141,11 @@ it('keeps each stock read route below 300ms p95 on 100,000 movements', async () 
           };
         },
       });
-      const rows = await listMovements(explained, coverage, { ...filters, limit: 50 });
+      const rows = await listMovements(explained, coverage, {
+        ...filters,
+        limit: 50,
+        costCov: { all: true, branchIds: [] },
+      });
       expect(rows).toHaveLength(51);
     });
   }

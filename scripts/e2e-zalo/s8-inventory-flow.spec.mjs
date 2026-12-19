@@ -320,13 +320,17 @@ test('S8 inventory: partial PO receipt, extra consumption, normal completion and
       expect(JSON.stringify(data)).not.toMatch(/"(?:stock|balance|availableQuantity|stockQuantity)"/i);
       for (const lot of data.lots)
         expect(Object.keys(lot).sort()).toEqual(['expiryDate', 'lotCode', 'productId', 'warehouseId']);
+      const stockLot = data.lots.find(
+        (lot) => lot.warehouseId === warehouse.id && lot.productId === product.id,
+      );
+      expect(stockLot).toBeDefined();
       const form = dialog(ktv, 'Vật tư dùng cho lịch hẹn');
       await expect(form.getByText(/Định mức: 2/)).toBeVisible(wait);
       await expect(form.getByText(/Tồn kho|Số tồn/)).toHaveCount(0);
       await expect(button(form, 'Thêm vật tư')).toHaveCount(0);
       await form.getByLabel('Kho xuất', { exact: true }).selectOption(warehouse.id);
       await form.getByLabel('Số lượng (ml)', { exact: true }).fill('1');
-      await form.getByLabel('Lô', { exact: true }).selectOption('__none__');
+      await form.getByLabel('Lô', { exact: true }).selectOption(stockLot.lotCode);
       const before = await read(`/appointments/${h.appointmentId}`);
       await doubleSubmit(ktv, `/inventory/appointments/${h.appointmentId}/consumption`, 'Ghi xuất vật tư', 201, ktvToken);
       await expect(form).toBeHidden(wait);

@@ -111,5 +111,8 @@ export const documentBody = (
   kind,
   warehouseId,
   ...(kind === 'transfer' ? { destWarehouseId } : {}),
-  lines: kind === 'stocktake' ? [{ productId, countedQuantity: '3' }] : [materialLine(productId)],
+  lines:
+    kind === 'stocktake'
+      ? [{ productId, countedQuantity: '3' }]
+      : [{ ...materialLine(productId), lotCode: 'MATRIX' }],
 });

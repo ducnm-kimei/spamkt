@@ -75,7 +75,7 @@ const receipt = async (productId: string, warehouseId = w.whA) =>
       {
         kind: 'receipt',
         warehouseId,
-        lines: [materialLine(productId, '10')],
+        lines: [{ ...materialLine(productId, '10'), lotCode: 'MATRIX' }],
       },
       uuid(),
     ),

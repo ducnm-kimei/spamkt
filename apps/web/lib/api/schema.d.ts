@@ -9145,6 +9145,8 @@ export interface components {
       lotCode?: string;
       /** Format: uuid */
       productId: string;
+      /** @description Receipt lines only: integer VND per base unit; requires inventory.cost_view. */
+      unitCostVnd?: number | null;
     };
     StockMovementDto: {
       countedQuantity: string | null;
@@ -9171,6 +9173,8 @@ export interface components {
       quantity: string;
       /** Format: uuid */
       reversesMovementId: string | null;
+      supplierLotCode?: string | null;
+      unitCostVnd?: number | null;
       unitFactor: string;
       /** Format: uuid */
       warehouseId: string;
@@ -24380,6 +24384,8 @@ export interface operations {
               quantity: string;
               /** Format: uuid */
               reversesMovementId: string | null;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -24446,6 +24452,8 @@ export interface operations {
               quantity: string;
               /** Format: uuid */
               reversesMovementId: string | null;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -24775,6 +24783,8 @@ export interface operations {
               productId: string;
               productName: string;
               quantity: string;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               /** Format: date-time */
               updatedAt: string;
               /** Format: uuid */
@@ -25022,7 +25032,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line) or LOT_EXPIRY_MISMATCH. */
+      /** @description IDEMPOTENCY_KEY_REUSED, INSUFFICIENT_STOCK (lineNo identifies the failing line), LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -25040,7 +25050,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID or TRANSFER_SAME_WAREHOUSE. */
+      /** @description WAREHOUSE_ARCHIVED, PRODUCT_ARCHIVED, QUANTITY_INVALID, TRANSFER_SAME_WAREHOUSE, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -25124,6 +25134,8 @@ export interface operations {
               quantity: string;
               /** Format: uuid */
               reversesMovementId: string | null;
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -25242,7 +25254,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH or REVERSAL_NOT_ALLOWED. */
+      /** @description ALREADY_REVERSED, INSUFFICIENT_STOCK, LOT_EXPIRY_MISMATCH, LOT_COST_MISMATCH or REVERSAL_NOT_ALLOWED. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -25557,6 +25569,8 @@ export interface operations {
               reversesMovementId: string | null;
               /** @enum {string} */
               source: 'manual' | 'auto_deduct' | 'auto_retry' | 'purchase_receipt';
+              supplierLotCode?: string | null;
+              unitCostVnd?: number | null;
               unitFactor: string;
               /** Format: uuid */
               warehouseId: string;
@@ -27532,6 +27546,7 @@ export interface operations {
             /** Format: uuid */
             lineId: string;
             lotCode?: string;
+            unitCostVnd?: number | null;
           }[];
           note?: string;
         };
@@ -27591,6 +27606,8 @@ export interface operations {
                 quantity: string;
                 /** Format: uuid */
                 reversesMovementId: string | null;
+                supplierLotCode?: string | null;
+                unitCostVnd?: number | null;
                 unitFactor: string;
                 /** Format: uuid */
                 warehouseId: string;
@@ -27706,6 +27723,8 @@ export interface operations {
                 quantity: string;
                 /** Format: uuid */
                 reversesMovementId: string | null;
+                supplierLotCode?: string | null;
+                unitCostVnd?: number | null;
                 unitFactor: string;
                 /** Format: uuid */
                 warehouseId: string;
@@ -27807,7 +27826,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED or LOT_EXPIRY_MISMATCH. */
+      /** @description INVALID_TRANSITION, IDEMPOTENCY_KEY_REUSED, LOT_EXPIRY_MISMATCH or LOT_COST_MISMATCH. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -27825,7 +27844,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED or WAREHOUSE_ARCHIVED. */
+      /** @description RECEIVE_EXCEEDS_ORDERED, QUANTITY_INVALID, PRODUCT_ARCHIVED, WAREHOUSE_ARCHIVED, LOT_CODE_RESERVED or LOT_CODE_TOO_LONG. */
       422: {
         headers: {
           [name: string]: unknown;

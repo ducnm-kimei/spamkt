@@ -80,14 +80,16 @@ const receipt = (warehouseId: string, id = productId, extra: Record<string, unkn
   create('documents', {
     kind: 'receipt',
     warehouseId,
-    lines: [{ productId: id, enteredUnit: 'ea', enteredQuantity: '100', ...extra }],
+    lines: [
+      { productId: id, enteredUnit: 'ea', enteredQuantity: '100', lotCode: 'BASE', ...extra },
+    ],
   });
 const move = (warehouseId: string, destWarehouseId: string) =>
   create('documents', {
     kind: 'transfer',
     warehouseId,
     destWarehouseId,
-    lines: [{ productId, enteredUnit: 'ea', enteredQuantity: '2' }],
+    lines: [{ productId, enteredUnit: 'ea', enteredQuantity: '2', lotCode: 'BASE' }],
   });
 async function page(route: Route, key: Key = 'owner', query = '') {
   const reply = await call(key, route + query);
