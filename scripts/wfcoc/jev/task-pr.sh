@@ -18,12 +18,12 @@ die() { echo "task-pr: $*" >&2; exit 2; }
 BASE_DEFAULT=origin/dev
 CHUNK=${WFC_JEV_REVIEW_CHUNK_LINES:-1500}
 # never committed by a phase: process files, gates, hooks, the brief, existing migrations (the guard hook also blocks these)
-PROTECTED='^(\.claude/|docs/brief/|docs/plan/workflow/|scripts/cook|scripts/merge-pr\.sh|scripts/workflow-stable/|scripts/wfcoc/|\.cook2/)'
+PROTECTED='^(\.claude/|docs/brief/|docs/plan/workflow/|scripts/cook|scripts/merge-pr\.sh|scripts/workflow-stable/|scripts/wfcoc/|\.cook2/)|(^|/)\.gitattributes$'
 # areas where the pinned reviewers (tenant/zalo/security, Opus) must read the final diff regardless of the phase risk label:
-# all API/worker/Zalo/shared/packages code and tests, CLI/gate scripts, deploy/CI/env/compose/dependency manifests and SQL.
-# The skip-pinned rule in orchestrator-addendum §4/§J is safe only because this list covers every pinned-reviewer area;
-# generated API schema artifacts are excluded because they carry no independent security decision.
-SENSITIVE='^(apps/(api|worker|zalo-gateway)/|packages/|deploy/|\.github/|\.claude/|scripts/|Makefile$|compose[^/]*\.ya?ml$|\.env[^/]*$|package(-lock)?\.json$|.*\.sql$)'
+# all API/worker/Zalo/shared/packages code and tests, CLI/gate scripts, gate/config files, deploy/CI/env/compose/dependency
+# manifests, .gitattributes and SQL. The skip-pinned rule in orchestrator-addendum §4/§J is safe only because this list covers
+# every pinned-reviewer area; generated API schema artifacts are excluded because they carry no independent security decision.
+SENSITIVE='^(apps/(api|worker|zalo-gateway)/|packages/|deploy/|\.github/|\.claude/|\.agents/|scripts/|test/|eslint\.config\.|vitest\.config|\.dockerignore$|Makefile$|compose[^/]*\.ya?ml$|\.env[^/]*$|skills-lock\.json$|.*\.sql$)|(^|/)(package(-lock)?\.json|\.gitattributes|tsconfig[^/]*\.json)$'
 
 sensitive_entries() { # $1 base -> NUL-delimited changed paths matching SENSITIVE (raw names, no pathspec magic, renames split)
   local f
@@ -78,7 +78,7 @@ case "$CMD" in
   delta)
     sha=${1:?reviewed sha}
     git merge-base --is-ancestor "$sha" HEAD || die "$sha is not an ancestor of HEAD (history was rewritten?)"
-    git diff "$sha..HEAD" ;;
+    git diff --no-renames --text --no-ext-diff --no-textconv "$sha..HEAD" ;;
   sensitive)
     base=${1:-$BASE_DEFAULT}
     while IFS= read -r -d '' f; do printf '%s\n' "$f"; done < <(sensitive_entries "$base") ;;
@@ -87,6 +87,6 @@ case "$CMD" in
     files=()
     while IFS= read -r -d '' f; do files+=("$f"); done < <(sensitive_entries "$base")
     [ "${#files[@]}" -gt 0 ] || exit 0
-    git --literal-pathspecs -c core.quotePath=false diff --no-renames "$base...HEAD" -- "${files[@]}" ;;
+    git --literal-pathspecs -c core.quotePath=false diff --no-renames --text --no-ext-diff --no-textconv "$base...HEAD" -- "${files[@]}" ;;
   *) die "usage: task-pr.sh branch|commit|open|size|delta|sensitive|sensitive-diff ..." ;;
 esac

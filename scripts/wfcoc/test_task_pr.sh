@@ -35,6 +35,11 @@ t_commit_refuses_wfcoc_process() {
   ! bash "$TP" commit S9-01 S9-01b "process" 2>/dev/null; rc=$?
   rm -rf scripts; return $rc
 }
+t_commit_refuses_gitattributes() {
+  echo 'apps/api/** -diff' > .gitattributes
+  ! bash "$TP" commit S9-01 S9-01b "attr" 2>/dev/null; rc=$?
+  rm -f .gitattributes; return $rc
+}
 t_commit_refuses_wrong_branch() {
   git switch -q -c other; echo y > apps/web/y.tsx
   ! bash "$TP" commit S9-01 S9-01b "x" 2>/dev/null; rc=$?
@@ -80,10 +85,22 @@ t_sensitive_rename() {
   d=$(bash "$TP" sensitive-diff origin/dev)
   echo "$d" | grep -q '^-export const guard = 1;$'
 }
+t_sensitive_gates_and_gitattributes() {
+  echo 'export default [];' > eslint.config.mjs
+  echo '{"name":"web"}' > apps/web/package.json
+  echo 'apps/api/** -diff' > .gitattributes
+  echo 'export const guard = 2;' > apps/api/src/modules/rbac/guard.ts
+  git add -A; git commit -qm "test gate config"
+  s=$(bash "$TP" sensitive origin/dev)
+  echo "$s" | grep -qF 'eslint.config.mjs' && echo "$s" | grep -qF 'apps/web/package.json' \
+    && echo "$s" | grep -qF '.gitattributes' || return 1
+  d=$(bash "$TP" sensitive-diff origin/dev)
+  echo "$d" | grep -q '^+export const guard = 2;$' && ! echo "$d" | grep -q 'Binary files'
+}
 t_delta() {
   rev=$(git rev-parse HEAD); echo fix >> apps/web/a.tsx; bash "$TP" commit S9-01 S9-01d "fix" >/dev/null
   bash "$TP" delta "$rev" | grep -q '^+fix$' && ! bash "$TP" delta "$rev" | grep -q 'big.tsx'
 }
 t_delta_rewritten() { ! bash "$TP" delta 0000000000000000000000000000000000000001 2>/dev/null; }
-for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_sensitive_rename t_delta t_delta_rewritten; do check $f; done
+for f in t_branch t_commit_phase t_commit_refuses_protected t_commit_refuses_protected_rename t_commit_refuses_wfcoc_process t_commit_refuses_gitattributes t_commit_refuses_wrong_branch t_open_refuses_wrong_branch t_no_size_limit t_size_passes t_sensitive t_sensitive_diff t_sensitive_diff_weird_names t_sensitive_rename t_sensitive_gates_and_gitattributes t_delta t_delta_rewritten; do check $f; done
 exit $fail
