@@ -142,6 +142,35 @@ export async function seedOrders(
   return out;
 }
 
+/**
+ * One order of tenant A with a single retail product line (S25-02b), by raw INSERT as spa_app
+ * (there is no create path for product lines yet). Returns the order id, product id and name.
+ */
+export async function seedProductOrder(
+  w: BillingWorld,
+  customerId: string,
+  line: { price: number; quantity: number; cancelled?: boolean },
+): Promise<{ orderId: string; productId: string; productName: string }> {
+  const orderId = uuid();
+  const productId = uuid();
+  const productName = `Serum ${productId.slice(-8)}`;
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+      VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, ${productName}, 'retail', 'cai',
+        ${w.userA})`);
+    await tx.execute(sql`INSERT INTO customer_orders
+        (id, tenant_id, customer_id, branch_id, status, cancel_reason, version, created_by)
+      VALUES (${orderId}, ${w.ta}, ${customerId}, ${w.branchA},
+        ${line.cancelled ? 'cancelled' : 'active'}, ${line.cancelled ? 'Secret cancel reason' : null},
+        ${line.cancelled ? 2 : 1}, ${w.userA})`);
+    await tx.execute(sql`INSERT INTO customer_order_items
+        (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd)
+      VALUES (${uuid()}, ${w.ta}, ${orderId}, 'product', ${productId}, ${line.quantity},
+        ${line.price})`);
+  });
+  return { orderId, productId, productName };
+}
+
 /** One payment of tenant A in its own transaction (so created_at differs). Returns the payment id. */
 export async function seedPayment(
   w: BillingWorld,

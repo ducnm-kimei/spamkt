@@ -8,6 +8,8 @@ import { type Tx, withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
+import { type Coverage, coverageOf, requireReader } from '../../inventory/inventory-access.js';
+import { requireInventoryEnabled } from '../../inventory/inventory-scope.js';
 import { customerAccessOf } from '../customer-scope.js';
 import { permissionsOf } from '../customer.service.js';
 import { billingWriteAccessOf, cancelOrder, insertOrder } from './customer-billing.repository.js';
@@ -24,7 +26,8 @@ type RefusalCode =
   | 'ORDER_CUSTOMER_MISMATCH'
   | 'ORDER_NOT_EDITABLE'
   | 'PACKAGE_UNAVAILABLE'
-  | 'PACKAGE_ALREADY_SOLD';
+  | 'PACKAGE_ALREADY_SOLD'
+  | 'PRODUCT_UNAVAILABLE';
 
 function refusal(code: RefusalCode): AppException {
   if (code === 'BRANCH_UNAVAILABLE') return new AppException(422, CODES.BRANCH_UNAVAILABLE);
@@ -34,6 +37,7 @@ function refusal(code: RefusalCode): AppException {
   if (code === 'PACKAGE_UNAVAILABLE') return new AppException(422, CODES.ORDER_PACKAGE_UNAVAILABLE);
   if (code === 'PACKAGE_ALREADY_SOLD')
     return new AppException(409, CODES.ORDER_PACKAGE_ALREADY_SOLD);
+  if (code === 'PRODUCT_UNAVAILABLE') return new AppException(422, CODES.ORDER_PRODUCT_UNAVAILABLE);
   return new AppException(409, CODES.ORDER_NOT_EDITABLE);
 }
 
@@ -44,6 +48,7 @@ function present(order: shared.CustomerOrder): shared.CustomerOrder {
     items: order.items.map((item) => ({
       ...item,
       packageTitle: item.packageTitle === null ? null : shared.maskPhonesInText(item.packageTitle),
+      productName: item.productName === null ? null : shared.maskPhonesInText(item.productName),
     })),
   };
 }
@@ -76,7 +81,18 @@ export class CustomerOrderService {
     const parsed = shared.createCustomerOrderBodySchema.safeParse(rawBody ?? {});
     if (!parsed.success) throw badRequest();
     const { branchId, items } = parsed.data;
-    const result = await insertOrder(tx, access, { customerId, branchId, items });
+    let productCoverage: Coverage | undefined;
+    if (items.some((item) => item.kind === 'product')) {
+      requireReader(effective);
+      await requireInventoryEnabled(tx);
+      productCoverage = coverageOf(effective, ['inventory.view', 'inventory.manage']);
+    }
+    const result = await insertOrder(tx, access, {
+      customerId,
+      branchId,
+      items,
+      ...(productCoverage === undefined ? {} : { productCoverage }),
+    });
     if (!result.ok) throw refusal(result.code);
     await this.audit.record(tx, {
       action: 'customer.order_created',

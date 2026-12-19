@@ -15,6 +15,7 @@ import {
   scopedNotFound,
   verifiedScope,
 } from '../../rbac/scope-sql.js';
+import { type Coverage, covers } from '../../inventory/inventory-access.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import {
   CUSTOMER_RESOURCE,
@@ -114,17 +115,26 @@ export type InsertOrderResult =
         | 'SERVICE_UNAVAILABLE'
         | 'ORDER_CUSTOMER_MISMATCH'
         | 'PACKAGE_UNAVAILABLE'
-        | 'PACKAGE_ALREADY_SOLD';
+        | 'PACKAGE_ALREADY_SOLD'
+        | 'PRODUCT_UNAVAILABLE';
     };
 
 export async function insertOrder(
   tx: Tx,
   access: BillingWriteAccess,
-  input: { customerId: string; branchId: string; items: unknown },
+  input: { customerId: string; branchId: string; items: unknown; productCoverage?: Coverage },
 ): Promise<InsertOrderResult> {
   const items: shared.OrderItemInput[] = shared.orderItemsSchema.parse(input.items);
   const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
   await requireWritable(tx, access, kept, input.branchId);
+  const productLines = items.filter(
+    (item): item is Extract<shared.OrderItemInput, { kind: 'product' }> => item.kind === 'product',
+  );
+  if (
+    productLines.length > 0 &&
+    (input.productCoverage === undefined || !covers(input.productCoverage, input.branchId))
+  )
+    throw scopedNotFound();
   if (!(await branchAvailable(tx, input.branchId)))
     return { ok: false, code: 'BRANCH_UNAVAILABLE' };
   const packageLines = items.filter(
@@ -165,6 +175,15 @@ export async function insertOrder(
     );
     if (active.length !== serviceIds.length) return { ok: false, code: 'SERVICE_UNAVAILABLE' };
   }
+  const productIds = productLines.map((line) => line.productId);
+  if (productIds.length > 0) {
+    const sellable = await list<{ id: string }>(
+      tx,
+      sql`SELECT id FROM products WHERE id = ANY (${sql.param(productIds)}::uuid[])
+        AND kind = 'retail' AND status = 'active' ORDER BY id FOR SHARE`,
+    );
+    if (sellable.length !== productIds.length) return { ok: false, code: 'PRODUCT_UNAVAILABLE' };
+  }
   const orderId = uuidv7();
   await tx.execute(sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
     VALUES (${orderId}, current_setting('app.tenant_id')::uuid, ${kept}, ${input.branchId},
@@ -182,6 +201,13 @@ export async function insertOrder(
       (id, tenant_id, order_id, kind, customer_package_id, unit_price_vnd)
       VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'package',
         ${line.customerPackageId}, ${line.unitPriceVnd})`);
+  }
+  for (const line of productLines) {
+    const itemId = uuidv7();
+    await tx.execute(sql`INSERT INTO customer_order_items
+      (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd)
+      VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'product',
+        ${line.productId}, ${line.quantity}, ${line.unitPriceVnd})`);
   }
   return { ok: true, orderId, customerId: kept, totalVnd: shared.orderTotalVnd(items) };
 }
@@ -217,7 +243,7 @@ export async function cancelOrder(
   const totals = foundInScope(
     await list<{ itemCount: number; total: string }>(
       tx,
-      sql`SELECT count(*)::int AS "itemCount", coalesce(sum(unit_price_vnd), 0)::text AS total
+      sql`SELECT count(*)::int AS "itemCount", coalesce(sum(unit_price_vnd * quantity), 0)::text AS total
         FROM customer_order_items WHERE order_id = ${input.orderId}`,
     ),
   );

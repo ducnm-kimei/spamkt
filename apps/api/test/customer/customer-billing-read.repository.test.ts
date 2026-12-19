@@ -9,6 +9,7 @@ import * as schema from '../../src/db/schema/index.js';
 import {
   listOrders,
   listPayments,
+  readOrder,
   customerBalance,
   decodeBillingCursor,
   encodeBillingCursor,
@@ -243,6 +244,19 @@ async function seedCancel(w: World, customerId: string, orderId: string, reason 
   });
 }
 
+/** A retail product of the tenant, written by the schema owner. */
+async function ownerRetailProduct(w: World, name = 'Serum Vitamin C'): Promise<string> {
+  const id = uuidv7();
+  await asOwnerTenant(w.tenantId, (client) =>
+    client.query(
+      `INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+       VALUES ($1, $2, $3, $4, 'retail', 'cai', $5)`,
+      [id, w.tenantId, `R-${id.slice(-12)}`, name, w.sale],
+    ),
+  );
+  return id;
+}
+
 /** Orders and payments with a fixed created_at must be seeded by the schema owner. */
 async function ownerOrder(
   w: World,
@@ -255,6 +269,8 @@ async function ownerOrder(
     status?: 'active' | 'cancelled';
     cancelReason?: string;
     createdBy?: string;
+    /** Inserts a product line (kind 'product') instead of the service line. */
+    productLine?: { productId: string; quantity: number; price: number };
   },
 ): Promise<string> {
   const id = uuidv7();
@@ -278,6 +294,23 @@ async function ownerOrder(
         input.createdAt,
       ],
     );
+    if (input.productLine) {
+      await client.query(
+        `INSERT INTO customer_order_items
+          (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd, created_at)
+         VALUES ($1, $2, $3, 'product', $4, $5, $6, $7::timestamptz)`,
+        [
+          uuidv7(),
+          w.tenantId,
+          id,
+          input.productLine.productId,
+          input.productLine.quantity,
+          input.productLine.price,
+          input.createdAt,
+        ],
+      );
+      return;
+    }
     await client.query(
       `INSERT INTO customer_order_items
         (id, tenant_id, order_id, kind, service_id, unit_price_vnd, created_at)
@@ -672,6 +705,84 @@ describe('billing read lists and balance', () => {
     expect(balance).toEqual(expected);
   });
 
+  it('totals product lines as price times quantity and exposes product fields (S25-02b)', async () => {
+    const w = await world();
+    const access = customerAccess(w);
+    const productId = await ownerRetailProduct(w);
+    const createdAt = '2026-12-11T10:00:00.000000Z';
+    const line = { productId, quantity: 3, price: 150_000 };
+    const orderId = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt,
+      productLine: line,
+    });
+    const order = await withTenant(w.tenantId, (tx) => readOrder(tx, orderId));
+    expect(order.totalVnd).toBe(450_000);
+    expect(order.items).toEqual([
+      expect.objectContaining({
+        kind: 'product',
+        productId,
+        productName: 'Serum Vitamin C',
+        serviceId: null,
+        customerPackageId: null,
+        unitPriceVnd: 150_000,
+        quantity: 3,
+      }),
+    ]);
+    expect(Object.keys(order.items[0]!)).not.toContain('costTotalVnd');
+    const listed = await withTenant(w.tenantId, (tx) =>
+      listOrders(tx, access, w.kB, { limit: 10 }),
+    );
+    expect(listed.items.find((o) => o.id === orderId)?.totalVnd).toBe(450_000);
+    await seedPayment(w, w.kB, w.B, 100_000);
+    const balance = await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB));
+    expect(balance).toEqual({
+      orderedVnd: 450_000,
+      collectedVnd: 100_000,
+      debtVnd: 350_000,
+      creditVnd: 0,
+    });
+  });
+
+  it('adds a service line and a product line, and drops a cancelled product order', async () => {
+    const w = await world();
+    const access = customerAccess(w);
+    const productId = await ownerRetailProduct(w);
+    const createdAt = '2026-12-11T10:00:00.000000Z';
+    await ownerOrder(w, { customerId: w.kB, branchId: w.B, createdAt, price: 300_000 });
+    await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt,
+      productLine: { productId, quantity: 3, price: 150_000 },
+    });
+    const cancelled = await ownerOrder(w, {
+      customerId: w.kB,
+      branchId: w.B,
+      createdAt,
+      productLine: { productId, quantity: 3, price: 150_000 },
+    });
+    await seedPayment(w, w.kB, w.B, 200_000);
+    const before = await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB));
+    expect(before.debtVnd).toBe(1_000_000);
+    const result = await withTenant(w.tenantId, (tx) =>
+      cancelOrder(tx, writeAccess(w), {
+        customerId: w.kB,
+        orderId: cancelled,
+        reason: 'Duplicate',
+      }),
+    );
+    expect(result).toMatchObject({ ok: true, totalVnd: 450_000 });
+    const after = await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB));
+    expect(after).toEqual({
+      orderedVnd: 750_000,
+      collectedVnd: 200_000,
+      debtVnd: 550_000,
+      creditVnd: 0,
+    });
+  });
+
   it('gives an overpaid customer negative debt and positive credit', async () => {
     const w = await world();
     const access = customerAccess(w);
@@ -787,6 +898,16 @@ describe('billing read access', () => {
       branchId: other.B,
       createdAt: '2026-12-11T10:00:00.000000Z',
       price: 500_000,
+    });
+    await ownerOrder(other, {
+      customerId: other.kB,
+      branchId: other.B,
+      createdAt: '2026-12-11T10:00:00.000000Z',
+      productLine: {
+        productId: await ownerRetailProduct(other, 'Other tenant product'),
+        quantity: 3,
+        price: 150_000,
+      },
     });
     await ownerPayment(other, {
       customerId: other.kB,

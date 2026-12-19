@@ -9,6 +9,8 @@ import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
 import { CustomerOrderService } from '../../src/modules/customer/billing/customer-order.service.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { AppException } from '../../src/platform/errors/problem.filter.js';
+import { insertSubscription } from '../support/bare-tenant-fixture.js';
+import { createTestPlan } from '../support/provisioned-tenant-fixture.js';
 import { buildProfileWorld, type Key, type ProfileWorld } from './customer-profile-fixture.js';
 
 let w: ProfileWorld;
@@ -611,5 +613,69 @@ describe('CustomerOrderService package lines (S20-03a)', () => {
       409,
       'ORDER_PACKAGE_ALREADY_SOLD',
     );
+  });
+});
+
+describe('CustomerOrderService product lines (S25-02c)', () => {
+  let productId: string;
+
+  beforeAll(async () => {
+    productId = uuidv7();
+    const planId = await createTestPlan(3, 10, { features: ['inventory'] });
+    await insertSubscription(w.ta, { planId, branchQuota: 3, userQuota: 10 });
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+        VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, 'Secret Serum', 'retail',
+          'cai', ${w.actors.owner.userId})`),
+    );
+  });
+
+  it('audits a mixed order in the same transaction with counts and totals only', async () => {
+    const before = await counts();
+    const created = await service.create(actorOf('owner'), w.k.kB, {
+      branchId: w.B,
+      items: [
+        serviceItem(300_000),
+        { kind: 'product', productId, quantity: 2, unitPriceVnd: 150_000 },
+      ],
+    });
+    expect(created.totalVnd).toBe(600_000);
+    expect(created.items.find((item) => item.kind === 'product')).toMatchObject({
+      productId,
+      quantity: 2,
+      unitPriceVnd: 150_000,
+    });
+    const after = await counts();
+    expect(after.orders - before.orders).toBe(1);
+    expect(after.items - before.items).toBe(2);
+    expect(after.audits - before.audits).toBe(1);
+    expect(after.outbox - before.outbox).toBe(1);
+    const [audit] = await query<AuditRow>(
+      sql`SELECT id, outbox_event_id, action, actor_kind, actor_id, object_type, object_id,
+          before, after FROM audit_logs
+        WHERE object_id = ${created.id} AND action = 'customer.order_created'`,
+    );
+    expect(audit?.after).toEqual({
+      customerId: w.k.kB,
+      branchId: w.B,
+      itemCount: 2,
+      totalVnd: 600_000,
+    });
+    expect(JSON.stringify(audit)).not.toContain('Secret Serum');
+    expect(JSON.stringify(audit)).not.toContain(productId);
+  });
+
+  it('refuses a product line without inventory permission and writes nothing', async () => {
+    const before = await counts();
+    await expectFailure(
+      () =>
+        service.create(actorOf('saleB'), w.k.kSale, {
+          branchId: w.B,
+          items: [{ kind: 'product', productId, quantity: 1, unitPriceVnd: 1000 }],
+        }),
+      403,
+      'PERMISSION_DENIED',
+    );
+    expect(await counts()).toEqual(before);
   });
 });

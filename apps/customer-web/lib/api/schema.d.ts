@@ -2163,7 +2163,14 @@ export interface components {
        */
       customerPackageId?: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
+      /**
+       * Format: uuid
+       * @description Required for a product line.
+       */
+      productId?: string;
+      /** @description Required for a product line; not allowed on service/package lines. */
+      quantity?: number;
       /**
        * Format: uuid
        * @description Required for a service line.
@@ -2654,8 +2661,12 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
       packageTitle: string | null;
+      /** Format: uuid */
+      productId: string | null;
+      productName: string | null;
+      quantity: number;
       /** Format: uuid */
       serviceId: string | null;
       serviceName: string | null;
@@ -6411,8 +6422,9 @@ export interface operations {
                 /** Format: uuid */
                 id: string;
                 /** @enum {string} */
-                kind: 'service' | 'package';
+                kind: 'service' | 'package' | 'product';
                 name: string | null;
+                quantity: number;
                 unitPriceVnd: number;
               }[];
               /** @enum {string} */

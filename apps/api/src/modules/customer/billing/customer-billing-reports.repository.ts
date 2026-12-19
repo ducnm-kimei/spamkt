@@ -127,7 +127,7 @@ export function decodeDebtCursor(cursor: string): DebtorCursor | undefined {
 
 function scopedDebtorsCte(access: CustomerAccess): SQL {
   return sql`WITH entries AS (
-      SELECT o.customer_id, i.unit_price_vnd AS vnd
+      SELECT o.customer_id, i.unit_price_vnd * i.quantity AS vnd
         FROM customer_order_items i
         JOIN customer_orders o
           ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id

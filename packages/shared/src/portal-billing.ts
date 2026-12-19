@@ -6,6 +6,7 @@ import {
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_PAYMENT_KINDS,
   CUSTOMER_PAYMENT_METHODS,
+  ORDER_ITEM_QUANTITY_MAX,
   ORDER_PAGE_MAX,
 } from './customer-billing.ts';
 
@@ -14,6 +15,7 @@ export const portalOrderItemSchema = z.strictObject({
   kind: z.enum(CUSTOMER_ORDER_ITEM_KINDS),
   name: z.string().nullable(),
   unitPriceVnd: z.int().min(0),
+  quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
 });
 
 export const portalOrderSchema = z.strictObject({

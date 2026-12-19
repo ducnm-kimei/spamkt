@@ -806,6 +806,13 @@
       "when": 1794240000035,
       "tag": "0114_s25_product_sale_price_lot_cost",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1794240000036,
+      "tag": "0115_s25_order_item_product",
+      "breakpoints": true
     }
   ]
 }

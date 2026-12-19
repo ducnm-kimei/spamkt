@@ -24,7 +24,7 @@ export async function listOwnOrders(
   }>(sql`
     SELECT o.id::text AS "id", b.name AS "branchName", o.status AS "status",
            to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
-           coalesce((SELECT sum(i.unit_price_vnd) FROM customer_order_items i
+           coalesce((SELECT sum(i.unit_price_vnd * i.quantity) FROM customer_order_items i
              WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id), 0)::text
              AS "totalVnd"
       FROM customer_orders o
@@ -42,15 +42,19 @@ export async function listOwnOrders(
     const { rows: lines } = await tx.execute<{
       orderId: string;
       id: string;
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
       name: string | null;
       unitPriceVnd: string;
+      quantity: number;
     }>(sql`
       SELECT i.order_id::text AS "orderId", i.id::text AS "id", i.kind AS "kind",
-             s.name AS "name", i.unit_price_vnd::text AS "unitPriceVnd"
+             coalesce(s.name, pr.name) AS "name", i.unit_price_vnd::text AS "unitPriceVnd",
+             i.quantity AS "quantity"
         FROM customer_order_items i
         LEFT JOIN services s
           ON s.tenant_id = current_setting('app.tenant_id')::uuid AND s.id = i.service_id
+        LEFT JOIN products pr
+          ON pr.tenant_id = current_setting('app.tenant_id')::uuid AND pr.id = i.product_id
        WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
          AND i.order_id = ANY (${sql.param(ids)}::uuid[])
        ORDER BY i.order_id, i.id`);
@@ -60,6 +64,7 @@ export async function listOwnOrders(
         kind: line.kind,
         name: line.kind === 'package' ? null : line.name,
         unitPriceVnd: vndFromText(line.unitPriceVnd),
+        quantity: line.quantity,
       });
     }
   }
@@ -82,7 +87,7 @@ export async function listOwnOrders(
 /** Sum of the lines of the customer's active orders (cancelled orders do not count). */
 export async function ownTotalSpentVnd(tx: Tx, customerId: string): Promise<number> {
   const { rows } = await tx.execute<{ total: string }>(sql`
-    SELECT coalesce(sum(i.unit_price_vnd), 0)::text AS "total"
+    SELECT coalesce(sum(i.unit_price_vnd * i.quantity), 0)::text AS "total"
       FROM customer_order_items i
       JOIN customer_orders o
         ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id

@@ -6671,7 +6671,14 @@ export interface components {
        */
       customerPackageId?: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
+      /**
+       * Format: uuid
+       * @description Required for a product line.
+       */
+      productId?: string;
+      /** @description Required for a product line; not allowed on service/package lines. */
+      quantity?: number;
       /**
        * Format: uuid
        * @description Required for a service line.
@@ -7162,8 +7169,12 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
       packageTitle: string | null;
+      /** Format: uuid */
+      productId: string | null;
+      productName: string | null;
+      quantity: number;
       /** Format: uuid */
       serviceId: string | null;
       serviceName: string | null;
@@ -21764,7 +21775,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerOrderDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, or a unit price outside 0..2147483647. */
+      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999 or a line total above the maximum. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -21784,7 +21795,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.order or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); a product line also needs inventory.view or inventory.manage (PERMISSION_DENIED) and an inventory plan (INVENTORY_DISABLED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -21793,7 +21804,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also a product line whose inventory coverage lacks the order branch. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;
@@ -21820,7 +21831,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE */
+      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE */
       422: {
         headers: {
           [name: string]: unknown;
@@ -33744,8 +33755,9 @@ export interface operations {
                 /** Format: uuid */
                 id: string;
                 /** @enum {string} */
-                kind: 'service' | 'package';
+                kind: 'service' | 'package' | 'product';
                 name: string | null;
+                quantity: number;
                 unitPriceVnd: number;
               }[];
               /** @enum {string} */

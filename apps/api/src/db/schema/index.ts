@@ -6806,6 +6806,9 @@ export const customerOrderItems = pgTable(
     customerPackageId: uuid('customer_package_id'),
     unitPriceVnd: bigint('unit_price_vnd', { mode: 'number' }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    productId: uuid('product_id'),
+    quantity: integer('quantity').notNull().default(1),
+    costTotalVnd: bigint('cost_total_vnd', { mode: 'number' }),
   },
   (t) => [
     unique('customer_order_items_tenant_id_id_key').on(t.tenantId, t.id),
@@ -6819,17 +6822,33 @@ export const customerOrderItems = pgTable(
       columns: [t.tenantId, t.serviceId],
       foreignColumns: [services.tenantId, services.id],
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'customer_order_items_product_fk',
+      columns: [t.tenantId, t.productId],
+      foreignColumns: [products.tenantId, products.id],
+    }).onDelete('restrict'),
     check('customer_order_items_kind', sql`${t.kind} IN (${inList(CUSTOMER_ORDER_ITEM_KINDS)})`),
     check('customer_order_items_unit_price_nonneg', sql`${t.unitPriceVnd} >= 0`),
     check(
-      'customer_order_items_service_shape',
-      sql`(${t.kind} = 'service') = (${t.serviceId} IS NOT NULL AND ${t.customerPackageId} IS NULL)`,
+      'customer_order_items_kind_shape',
+      sql`num_nonnulls(${t.serviceId}, ${t.customerPackageId}, ${t.productId}) = 1 AND (${t.kind} = 'service') = (${t.serviceId} IS NOT NULL) AND (${t.kind} = 'package') = (${t.customerPackageId} IS NOT NULL) AND (${t.kind} = 'product') = (${t.productId} IS NOT NULL)`,
     ),
     check(
-      'customer_order_items_package_shape',
-      sql`(${t.kind} = 'package') = (${t.customerPackageId} IS NOT NULL AND ${t.serviceId} IS NULL)`,
+      'customer_order_items_quantity',
+      sql`${t.quantity} BETWEEN 1 AND 999 AND (${t.kind} = 'product' OR ${t.quantity} = 1)`,
+    ),
+    check(
+      'customer_order_items_line_total_range',
+      sql`${t.unitPriceVnd} * ${t.quantity} <= 2147483647`,
+    ),
+    check(
+      'customer_order_items_cost_total',
+      sql`${t.costTotalVnd} IS NULL OR (${t.kind} = 'product' AND ${t.costTotalVnd} >= 0)`,
     ),
     index('customer_order_items_order_idx').on(t.tenantId, t.orderId),
+    index('customer_order_items_product_idx')
+      .on(t.tenantId, t.productId)
+      .where(sql`${t.productId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

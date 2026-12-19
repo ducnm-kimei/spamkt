@@ -5,7 +5,7 @@ import { isWellFormedText } from './auth.ts';
 import { localDayUtcRange } from './booking-time.ts';
 
 export const CUSTOMER_ORDER_STATUSES = ['active', 'cancelled'] as const;
-export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package'] as const;
+export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package', 'product'] as const;
 export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal'] as const;
 export const CUSTOMER_PAYMENT_METHODS = ['cash', 'transfer', 'card'] as const;
 
@@ -16,6 +16,7 @@ export type CustomerPaymentMethod = (typeof CUSTOMER_PAYMENT_METHODS)[number];
 export const ORDER_ITEMS_MIN = 1;
 export const ORDER_ITEMS_MAX = 20;
 export const MAX_UNIT_PRICE_VND = 2_147_483_647;
+export const ORDER_ITEM_QUANTITY_MAX = 999;
 export const MAX_PAYMENT_VND = ORDER_ITEMS_MAX * MAX_UNIT_PRICE_VND;
 export const BILLING_REASON_MAX = 300;
 export const ORDER_PAGE_DEFAULT = 30;
@@ -28,6 +29,7 @@ export const CUSTOMER_ORDER_ERROR_CODES = {
   ORDER_NOT_EDITABLE: 'ORDER_NOT_EDITABLE',
   ORDER_PACKAGE_UNAVAILABLE: 'ORDER_PACKAGE_UNAVAILABLE',
   ORDER_PACKAGE_ALREADY_SOLD: 'ORDER_PACKAGE_ALREADY_SOLD',
+  ORDER_PRODUCT_UNAVAILABLE: 'ORDER_PRODUCT_UNAVAILABLE',
 } as const;
 
 export const CUSTOMER_PAYMENT_ERROR_CODES = {
@@ -49,11 +51,34 @@ const packageOrderItemSchema = z.strictObject({
   unitPriceVnd,
 });
 
-/** Order lines: 1..20 items, each a service or a package with an integer VND unit price. */
+const productOrderItemSchema = z
+  .strictObject({
+    kind: z.literal('product'),
+    productId: uuid,
+    quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+    unitPriceVnd,
+  })
+  .refine(
+    (line) => line.unitPriceVnd * line.quantity <= MAX_UNIT_PRICE_VND,
+    'line total above the maximum',
+  );
+
+/** Order lines: 1..20 items, each a service, a package or a retail product (quantity 1..999) with an
+ * integer VND unit price; a product appears at most once. */
 export const orderItemsSchema = z
-  .array(z.discriminatedUnion('kind', [serviceOrderItemSchema, packageOrderItemSchema]))
+  .array(
+    z.discriminatedUnion('kind', [
+      serviceOrderItemSchema,
+      packageOrderItemSchema,
+      productOrderItemSchema,
+    ]),
+  )
   .min(ORDER_ITEMS_MIN)
-  .max(ORDER_ITEMS_MAX);
+  .max(ORDER_ITEMS_MAX)
+  .refine((items) => {
+    const productIds = items.flatMap((item) => (item.kind === 'product' ? [item.productId] : []));
+    return new Set(productIds).size === productIds.length;
+  }, 'duplicate product');
 export type OrderItemInput = z.infer<typeof orderItemsSchema>[number];
 
 export const paymentAmountSchema = z.int().min(1).max(MAX_PAYMENT_VND);
@@ -94,6 +119,9 @@ export const customerOrderItemSchema = z.strictObject({
   customerPackageId: z.uuid().nullable(),
   packageTitle: z.string().nullable(),
   unitPriceVnd: z.int().min(0),
+  quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+  productId: z.uuid().nullable(),
+  productName: z.string().nullable(),
 });
 export const customerOrderSchema = z.strictObject({
   id: z.uuid(),
@@ -163,10 +191,21 @@ function addVnd(total: number, delta: number): number {
   return next;
 }
 
-/** Sum of the order lines' unit prices in VND. */
-export function orderTotalVnd(items: readonly { unitPriceVnd: number }[]): number {
+/** One line in VND: unit price times quantity (a missing quantity is 1). */
+export function lineTotalVnd(item: { unitPriceVnd: number; quantity?: number }): number {
+  const total = item.unitPriceVnd * (item.quantity ?? 1);
+  if (!Number.isSafeInteger(total)) {
+    throw new RangeError(`VND line total is not a safe integer: ${total}`);
+  }
+  return total;
+}
+
+/** Sum of the order lines' unit price times quantity in VND. */
+export function orderTotalVnd(
+  items: readonly { unitPriceVnd: number; quantity?: number }[],
+): number {
   let total = 0;
-  for (const item of items) total = addVnd(total, item.unitPriceVnd);
+  for (const item of items) total = addVnd(total, lineTotalVnd(item));
   return total;
 }
 
@@ -200,7 +239,10 @@ export function debtFromTotals(orderedVnd: number, collectedVnd: number): DebtSu
 
 /** Only active orders count; every ledger entry counts (general payments included). */
 export function customerDebt(
-  orders: readonly { status: CustomerOrderStatus; items: readonly { unitPriceVnd: number }[] }[],
+  orders: readonly {
+    status: CustomerOrderStatus;
+    items: readonly { unitPriceVnd: number; quantity?: number }[];
+  }[],
   entries: readonly LedgerEntry[],
 ): DebtSummary {
   let orderedVnd = 0;
