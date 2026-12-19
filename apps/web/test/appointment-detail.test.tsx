@@ -359,6 +359,54 @@ describe('appointment decisions', () => {
     });
   });
 
+  it('explains when the booked performer is no longer available and lets staff choose another', async () => {
+    mockApi((call) => json(call.path.endsWith('/resources') ? { items: [] } : { slots: [slot] }));
+    renderScreen(
+      <AppointmentDecisionDialog
+        mode="confirm"
+        appointment={{
+          ...appointment,
+          performerUserId: uid(9),
+          performerName: 'Người đã nghỉ',
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      await screen.findByText('Người làm đã đặt không còn khả dụng. Hãy chọn người khác.'),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'Lan' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Xác nhận duyệt' }).hasAttribute('disabled')).toBe(
+        false,
+      ),
+    );
+  });
+
+  it('does not preselect a performer when proposing another time', async () => {
+    mockApi((call) =>
+      json(
+        call.path.endsWith('/resources')
+          ? { items: [] }
+          : { slots: [slot, { ...slot, startsAt: '2026-11-15T09:00:00Z' }] },
+      ),
+    );
+    renderScreen(
+      <AppointmentDecisionDialog
+        mode="propose"
+        appointment={{ ...appointment, performerUserId: uid(4), performerName: 'Lan' }}
+        onClose={vi.fn()}
+      />,
+    );
+    await screen.findByRole('option', { name: 'Lan' });
+    expect((screen.getByRole('combobox', { name: 'Người làm' }) as HTMLSelectElement).value).toBe(
+      '',
+    );
+  });
+
   it('does not ask for an overlap reason when the chosen performer is free', async () => {
     const calls = mockApi((call) =>
       call.method === 'POST'

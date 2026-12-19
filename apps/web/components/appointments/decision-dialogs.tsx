@@ -36,7 +36,9 @@ export function AppointmentDecisionDialog({
   const mutation = useAppointmentMutation(appointment.id);
   const errorKey = mutation.isError ? appointmentErrorKey(mutation.error) : null;
   const formId = useId();
-  const [performer, setPerformer] = useState(appointment.performerUserId ?? '');
+  const [performer, setPerformer] = useState(
+    mode === 'confirm' ? (appointment.performerUserId ?? '') : '',
+  );
   const [date, setDate] = useState(() => localDate(appointment.startsAt));
   const [startsAt, setStartsAt] = useState('');
   const [timeText, setTimeText] = useState('');
@@ -103,6 +105,13 @@ export function AppointmentDecisionDialog({
   // reason (the API audits it); otherwise busy performers stay locked.
   const overlapAllowed = availability.data?.overlapOverrideAllowed === true;
   const chosen = confirmPerformers.find((person) => person.userId === performer);
+  const chosenUnavailable =
+    mode === 'confirm' &&
+    Boolean(performer) &&
+    availability.data !== undefined &&
+    !availability.isFetching &&
+    !availability.isError &&
+    chosen === undefined;
   // Only a performer who is on shift and blocked by another appointment can be overridden; the API
   // flags that as `overlappable` (an off-shift or held performer stays locked).
   const canOverride = (person: { free: boolean; overlappable: boolean }) =>
@@ -283,6 +292,10 @@ export function AppointmentDecisionDialog({
                 {!performer ? (
                   <p role="alert" className="text-danger">
                     {t('performerRequired')}
+                  </p>
+                ) : chosenUnavailable ? (
+                  <p role="alert" className="text-danger">
+                    {t('bookedPerformerUnavailable')}
                   </p>
                 ) : null}
                 <label className="grid gap-1">

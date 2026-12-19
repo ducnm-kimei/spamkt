@@ -173,7 +173,7 @@ Ngoài phạm vi hoặc tenant khác → 404 cùng thân lỗi; thiếu quyền 
 | Đề xuất giờ khác → Đã xác nhận (nhân viên) | `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã xác nhận (khách bấm link) | token link `proposal` hợp lệ; server kiểm lại khả dụng |
 | Sửa/dời lịch `confirmed` (US-BKG-17) | `appointment.approve` phủ cơ sở, khóa `version` |
-| Đã xác nhận → Đã check-in | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch **hoặc** người làm được gán (`appointment.view` phủ lịch) |
+| Đã xác nhận → Đã check-in | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch **hoặc** người làm được gán (có `appointment.view` và `performer_user_id = tôi`) |
 | Đã xác nhận → Vắng mặt; Đã xác nhận → Đã hủy; Đã check-in → Đã hủy; Đang làm → Đã hủy | `appointment.approve` phủ cơ sở **hoặc** `appointment.create` phủ lịch |
 | Đã check-in → Đang làm; Đang làm → Hoàn thành | người làm được gán **hoặc** `appointment.approve` phủ cơ sở |
 | Đề xuất giờ khác → Đã hủy, nhân viên (US-BKG-10) | `appointment.approve` phủ cơ sở |

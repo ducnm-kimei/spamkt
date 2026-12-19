@@ -5106,7 +5106,7 @@ export interface components {
       userId: string;
     };
     AppointmentDetailDto: {
-      /** @description Actions allowed for the current caller. */
+      /** @description Actions allowed for the current caller. delete means POST /appointments/:id/cancel with notifyCustomer=false. */
       allowedActions: (
         | 'confirm'
         | 'propose'

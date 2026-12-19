@@ -245,7 +245,7 @@
       "AppointmentDetailDto": {
         "properties": {
           "allowedActions": {
-            "description": "Actions allowed for the current caller.",
+            "description": "Actions allowed for the current caller. delete means POST /appointments/:id/cancel with notifyCustomer=false.",
             "items": {
               "enum": [
                 "confirm",

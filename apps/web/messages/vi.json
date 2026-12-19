@@ -447,6 +447,7 @@
       "performer": "Người làm",
       "performerPlaceholder": "Chọn người làm",
       "performerRequired": "Chưa chọn người làm.",
+      "bookedPerformerUnavailable": "Người làm đã đặt không còn khả dụng. Hãy chọn người khác.",
       "busy": "Bận",
       "busyOverlap": "Bận, có thể đặt trùng",
       "resource": "Phòng/giường",
