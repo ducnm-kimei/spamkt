@@ -124,6 +124,41 @@ BEGIN
   END IF;
  END;
 
+ -- A receipt without cost into an existing lot that has a cost is rejected (null versus value).
+ BEGIN
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,
+    quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+   VALUES (gen_random_uuid(),a,doc_receipt,4,wa,p_retail,'receipt','manual',
+    1,'LC1','2031-06-01','ea',1,1,ua);
+  RAISE EXCEPTION 'expected costless receipt into costed lot rejection';
+ EXCEPTION WHEN check_violation THEN
+  GET STACKED DIAGNOSTICS state=RETURNED_SQLSTATE, constraint_name=CONSTRAINT_NAME;
+  IF state<>'23514' OR constraint_name<>'stock_lots_cost_match' THEN
+   RAISE EXCEPTION 'costless receipt into costed lot diagnostics are %, %', state, constraint_name;
+  END IF;
+ END;
+
+ -- A costless receipt creates a lot with null cost; a receipt with a cost into it is rejected (value versus null).
+ INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,
+   quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,created_by)
+  VALUES (gen_random_uuid(),a,doc_receipt,5,wa,p_retail,'receipt','manual',
+   1,'LC0','2031-06-01','ea',1,1,ua);
+ IF (SELECT unit_cost_vnd FROM stock_lots WHERE tenant_id=a AND product_id=p_retail AND lot_code='LC0') IS NOT NULL THEN
+  RAISE EXCEPTION 'costless receipt did not leave the lot cost null';
+ END IF;
+ BEGIN
+  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,
+    quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,unit_cost_vnd,supplier_lot_code,created_by)
+   VALUES (gen_random_uuid(),a,doc_receipt,6,wa,p_retail,'receipt','manual',
+    1,'LC0','2031-06-01','ea',1,1,12000,'SUP-1',ua);
+  RAISE EXCEPTION 'expected costed receipt into costless lot rejection';
+ EXCEPTION WHEN check_violation THEN
+  GET STACKED DIAGNOSTICS state=RETURNED_SQLSTATE, constraint_name=CONSTRAINT_NAME;
+  IF state<>'23514' OR constraint_name<>'stock_lots_cost_match' THEN
+   RAISE EXCEPTION 'costed receipt into costless lot diagnostics are %, %', state, constraint_name;
+  END IF;
+ END;
+
  -- The same lot with the same cost is accepted and leaves the stored cost unchanged.
  INSERT INTO stock_movements (id,tenant_id,document_id,line_no,warehouse_id,product_id,kind,source,
    quantity,lot_code,expiry_date,entered_unit,entered_quantity,unit_factor,unit_cost_vnd,supplier_lot_code,created_by)
