@@ -5520,6 +5520,38 @@
       "qty": "{name}: số lượng {count}",
       "total": "Tổng cộng {amount}",
       "created": "Đã tạo đơn {no}"
+    },
+    "sale": {
+      "noInventory": "Bạn chưa có quyền xem kho; chỉ bán được dịch vụ.",
+      "inventoryOff": "Gói hiện tại chưa bật kho; chỉ bán được dịch vụ.",
+      "inventoryError": "Chưa kiểm tra được kho; chỉ bán được dịch vụ."
+    },
+    "receipt": {
+      "title": "Đã tạo đơn",
+      "order": "Đơn {no}",
+      "meta": "{branch} · {date}",
+      "paid": "Đã thu {amount} ({method})",
+      "unpaid": "Chưa thu",
+      "payFailed": "Đơn đã tạo nhưng chưa thu được tiền. Hãy thử thu lại.",
+      "retryPay": "Thu tiền",
+      "openProfile": "Mở hồ sơ để thu tiền",
+      "again": "Bán tiếp"
+    },
+    "error": {
+      "forbidden": "Bạn không có quyền thao tác này.",
+      "notFound": "Không tìm thấy khách hoặc dữ liệu.",
+      "invalid": "Dữ liệu đơn chưa hợp lệ.",
+      "unknown": "Chưa rõ đơn đã được tạo chưa. Hãy xem Đơn gần đây trước khi tạo lại.",
+      "insufficientStock": "Không đủ tồn kho cho một số dòng. Đơn chưa tạo.",
+      "warehouseRequired": "Cơ sở chưa có kho mặc định.",
+      "warehouseUnavailable": "Kho xuất hàng không còn khả dụng.",
+      "productUnavailable": "Có sản phẩm không còn bán.",
+      "tooManyLots": "Số lượng lấy từ quá nhiều lô. Hãy giảm bớt.",
+      "idempotencyReused": "Yêu cầu này đã dùng cho đơn khác. Hãy tạo lại đơn.",
+      "serviceUnavailable": "Có dịch vụ không còn được bán.",
+      "branchUnavailable": "Cơ sở này không còn hoạt động.",
+      "generic": "Chưa tạo được đơn. Hãy thử lại.",
+      "showRecent": "Xem đơn gần đây"
     }
   },
   "customerPortalStaff": {

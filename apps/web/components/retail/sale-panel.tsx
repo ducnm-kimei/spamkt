@@ -1,0 +1,319 @@
+'use client';
+// S25-05g; invariants 2, 7: the retail sale flow. Customer + items + cart + checkout compose the
+// committed pieces; the order and payment writes go through the existing APIs (the server checks
+// permissions and stock). The payment control exists only with customer.payment.
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import { Button } from '@/components/ui/button';
+import { Notice } from '@/components/ui/notice';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs } from '@/components/ui/tabs';
+import { can, type Me } from '@/lib/auth/use-me';
+import { orderNo } from '@/lib/billing/model';
+import { formatVnd } from '@/lib/booking/services';
+import { manageCoversBranch } from '@/lib/inventory/access';
+import { useInventoryAvailability } from '@/lib/inventory/availability';
+import {
+  EMPTY_CART,
+  addProduct,
+  addService,
+  cartTotal,
+  toOrderItems,
+  type Cart,
+} from '@/lib/retail/cart';
+import { useRetailSale } from '@/lib/retail/mutations';
+import { useRetailCatalog } from '@/lib/retail/queries';
+import { saleBlockReason } from '@/lib/retail/sale-view';
+import type { ShortageHint } from '@/lib/retail/stock';
+import { cn } from '@/lib/utils';
+import { CartPanel, lockedKeysOf } from './cart-panel';
+import { CheckoutBar, type PaymentMethod } from './checkout-bar';
+import { CustomerPicker, type PickedCustomer } from './customer-picker';
+import { ProductBrowser } from './product-grid';
+import { Receipt } from './receipt';
+import { ServiceBrowser } from './service-list';
+
+type SellableOf = (productId: string) => number | null;
+const NO_STOCK: SellableOf = () => null;
+const NO_SHORTAGES: readonly ShortageHint[] = [];
+
+export function SalePanel({
+  me,
+  branchId,
+  onShowRecent,
+}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void }>) {
+  const t = useTranslations('retail');
+  const availability = useInventoryAvailability(me);
+
+  if (availability === 'pending') {
+    return <Skeleton role="status" aria-label={t('catalog.loading')} className="h-14 w-full" />;
+  }
+  if (availability === 'enabled') {
+    return <WithStock me={me} branchId={branchId} onShowRecent={onShowRecent} />;
+  }
+
+  let noticeText: string;
+  switch (availability) {
+    case 'disabled':
+      noticeText = t('sale.inventoryOff');
+      break;
+    case 'error':
+      noticeText = t('sale.inventoryError');
+      break;
+    default:
+      noticeText = t('sale.noInventory');
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      <Notice tone="info">{noticeText}</Notice>
+      <SaleBody
+        me={me}
+        branchId={branchId}
+        onShowRecent={onShowRecent}
+        productsEnabled={false}
+        sellableOf={NO_STOCK}
+        defaultWarehouseId={null}
+      />
+    </div>
+  );
+}
+
+function WithStock({
+  me,
+  branchId,
+  onShowRecent,
+}: Readonly<{ me: Me; branchId: string; onShowRecent?: () => void }>) {
+  const catalog = useRetailCatalog({ branchId, q: '' });
+  return (
+    <SaleBody
+      me={me}
+      branchId={branchId}
+      onShowRecent={onShowRecent}
+      productsEnabled
+      sellableOf={catalog.sellableOf}
+      defaultWarehouseId={catalog.defaultWarehouse?.id ?? null}
+    />
+  );
+}
+
+function SaleBody({
+  me,
+  branchId,
+  onShowRecent,
+  productsEnabled,
+  sellableOf,
+  defaultWarehouseId,
+}: Readonly<{
+  me: Me;
+  branchId: string;
+  onShowRecent?: () => void;
+  productsEnabled: boolean;
+  sellableOf: SellableOf;
+  defaultWarehouseId: string | null;
+}>) {
+  const t = useTranslations('retail');
+  const asideId = useId();
+  const productPanelId = useId();
+  const servicePanelId = useId();
+  const customerRef = useRef<HTMLInputElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const [customer, setCustomer] = useState<PickedCustomer | null>(null);
+  const [cart, setCart] = useState<Cart>(EMPTY_CART);
+  const [tab, setTab] = useState<'products' | 'services'>(
+    productsEnabled ? 'products' : 'services',
+  );
+  const [method, setMethod] = useState<PaymentMethod>('cash');
+  const [announce, setAnnounce] = useState('');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [focusTick, setFocusTick] = useState(0);
+  const sale = useRetailSale(me);
+  const { state, clearError } = sale;
+
+  const canPay = can(me, 'customer.payment');
+  const canManageTransfer = manageCoversBranch(me, branchId);
+  const activeTab = productsEnabled ? tab : 'services';
+
+  const changeCart = useCallback(
+    (next: Cart) => {
+      clearError();
+      setCart(next);
+    },
+    [clearError],
+  );
+  const changeCustomer = (next: PickedCustomer | null) => {
+    clearError();
+    setCustomer(next);
+  };
+
+  const shortages = state.phase === 'orderFailed' ? state.shortages : NO_SHORTAGES;
+  const lockedKeys = useMemo(
+    () => lockedKeysOf(cart, sellableOf, shortages),
+    [cart, sellableOf, shortages],
+  );
+  const blockReason = saleBlockReason({ hasCustomer: customer !== null, cart, lockedKeys });
+  const total = cartTotal(cart);
+
+  const createdNo =
+    state.phase === 'done' || state.phase === 'payFailed' ? orderNo(state.order.id) : null;
+  useEffect(() => {
+    if (createdNo !== null) setAnnounce(t('announce.created', { no: createdNo }));
+  }, [createdNo, t]);
+
+  useEffect(() => {
+    if (focusTick > 0) customerRef.current?.focus();
+  }, [focusTick]);
+
+  const submit = (pay: boolean) => {
+    if (customer === null || blockReason !== null) return;
+    const items = toOrderItems(cart);
+    if (items === null) return;
+    void sale.submit({
+      customerId: customer.id,
+      branchId,
+      items,
+      pay: pay && canPay ? { method } : null,
+    });
+  };
+
+  const again = () => {
+    sale.reset();
+    setCart(EMPTY_CART);
+    setCustomer(null);
+    setSheetOpen(false);
+    setFocusTick((n) => n + 1);
+  };
+
+  const live = (
+    <div role="status" aria-live="polite" className="sr-only">
+      {announce}
+    </div>
+  );
+
+  if (state.phase === 'done' || state.phase === 'payFailed') {
+    return (
+      <div className="flex flex-col gap-4">
+        {live}
+        <Receipt
+          state={state}
+          method={method}
+          canPay={canPay}
+          customerId={customer?.id ?? ''}
+          pending={sale.pending}
+          onRetryPay={(m) => void sale.retryPayment(m)}
+          onAgain={again}
+        />
+      </div>
+    );
+  }
+
+  const tabItems = [
+    ...(productsEnabled
+      ? [{ value: 'products', label: t('catalog.products'), panelId: productPanelId }]
+      : []),
+    { value: 'services', label: t('catalog.services'), panelId: servicePanelId },
+  ];
+
+  return (
+    <div className="flex flex-col gap-4 pb-20 lg:pb-0">
+      {live}
+      {state.phase === 'orderFailed' ? (
+        <Notice tone="danger" live>
+          <div className="flex flex-col gap-2">
+            <span>{t(`error.${state.errorKey}`)}</span>
+            {state.errorKey === 'unknown' && onShowRecent ? (
+              <Button variant="outline" className="min-h-11 w-fit" onClick={onShowRecent}>
+                {t('error.showRecent')}
+              </Button>
+            ) : null}
+          </div>
+        </Notice>
+      ) : null}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <CustomerPicker
+            value={customer}
+            onChange={changeCustomer}
+            canQuickAdd={can(me, 'customer.edit')}
+            inputRef={customerRef}
+          />
+          <Tabs
+            label={t('catalog.tabs')}
+            items={tabItems}
+            value={activeTab}
+            onChange={(value) => setTab(value === 'products' ? 'products' : 'services')}
+          />
+          {activeTab === 'products' ? (
+            <div role="tabpanel" id={productPanelId}>
+              <ProductBrowser
+                branchId={branchId}
+                inputRef={searchRef}
+                onAdd={(product) => {
+                  changeCart(addProduct(cart, product));
+                  setAnnounce(t('announce.added', { name: product.name }));
+                }}
+              />
+            </div>
+          ) : (
+            <div role="tabpanel" id={servicePanelId}>
+              <ServiceBrowser
+                inputRef={searchRef}
+                onAdd={(service) => {
+                  const result = addService(cart, service);
+                  changeCart(result.cart);
+                  setAnnounce(
+                    t(result.added ? 'announce.added' : 'announce.already', {
+                      name: service.name,
+                    }),
+                  );
+                }}
+              />
+            </div>
+          )}
+        </div>
+        <aside
+          id={asideId}
+          className={cn(
+            'flex-col gap-4 lg:sticky lg:top-4 lg:flex lg:self-start',
+            sheetOpen
+              ? 'fixed inset-x-0 bottom-0 z-40 flex max-h-[85dvh] overflow-y-auto border-t border-line pb-20 bg-surface px-4 pt-4 shadow-lg lg:static lg:max-h-none lg:border-0 lg:p-0 lg:shadow-none'
+              : 'hidden',
+          )}
+        >
+          <CartPanel
+            cart={cart}
+            onChange={changeCart}
+            sellableOf={sellableOf}
+            shortages={shortages}
+            defaultWarehouseId={defaultWarehouseId}
+            canManageTransfer={canManageTransfer}
+            onAnnounce={setAnnounce}
+          />
+          <CheckoutBar
+            total={total}
+            count={cart.length}
+            canPay={canPay}
+            method={method}
+            onMethod={setMethod}
+            blockReason={blockReason}
+            pending={sale.pending}
+            onSubmit={submit}
+          />
+        </aside>
+      </div>
+      <div className="fixed inset-x-0 bottom-0 z-50 flex items-center justify-between gap-3 border-t border-line bg-surface px-4 py-2 lg:hidden">
+        <span className="flex flex-col text-sm">
+          <span className="text-ink-muted">{t('cart.count', { count: cart.length })}</span>
+          <span className="font-semibold text-ink">{total === null ? '—' : formatVnd(total)}</span>
+        </span>
+        <Button
+          className="min-h-11 min-w-11"
+          aria-expanded={sheetOpen}
+          aria-controls={asideId}
+          onClick={() => setSheetOpen((open) => !open)}
+        >
+          {t('cart.viewCart')}
+        </Button>
+      </div>
+    </div>
+  );
+}
