@@ -16,6 +16,7 @@ import {
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
 import type { Request } from 'express';
+import { z } from 'zod';
 import { guarded } from '../../../platform/http/request.js';
 import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
 import { RequirePermission } from '../../../platform/security/route-access.js';
@@ -31,6 +32,8 @@ const PORTAL_OFF = `The plan does not include the customer app (${shared.PORTAL_
 const ID_PARAM = { name: 'id', schema: { type: 'string', format: 'uuid' } } as const;
 const PID_PARAM = { name: 'pid', schema: { type: 'string', format: 'uuid' } } as const;
 const UID_PARAM = { name: 'uid', schema: { type: 'string', format: 'uuid' } } as const;
+const schema = (value: z.ZodType) =>
+  z.toJSONSchema(value, { target: 'openapi-3.0', io: 'input' }) as unknown as SchemaObject;
 const query = (name: string, schema: SchemaObject) => ({ name, required: false, schema });
 
 export class CustomerPackageItemDto implements shared.CustomerPackageItem {
@@ -83,8 +86,20 @@ export class CustomerPackageItemInputDto {
 }
 
 export class CreateCustomerPackageBodyDto {
-  @ApiProperty({ minLength: 1, maxLength: 120, description: 'Trimmed; 1-120 characters.' })
-  title!: string;
+  @ApiProperty({
+    minLength: 1,
+    maxLength: 120,
+    required: false,
+    description: 'Trimmed; 1-120 characters. Required without catalogPackageId.',
+  })
+  title?: string;
+  @ApiProperty({
+    ...UUID,
+    type: String,
+    required: false,
+    description: 'Template copied as a snapshot (else 404).',
+  })
+  catalogPackageId?: string;
   @ApiProperty({ ...UUID, type: String, required: false, nullable: true })
   branchId?: string | null;
   @ApiProperty({
@@ -108,10 +123,12 @@ export class CreateCustomerPackageBodyDto {
   @ApiProperty({
     type: [CustomerPackageItemInputDto],
     minItems: 1,
+    required: false,
     maxItems: shared.PACKAGE_ITEMS_MAX,
-    description: 'One line per service; no duplicate service.',
+    description:
+      'One line per service; no duplicate service. Required without catalogPackageId; with it, the same services as the template (own sessions win).',
   })
-  items!: CustomerPackageItemInputDto[];
+  items?: CustomerPackageItemInputDto[];
 }
 
 export class UpdateCustomerPackageBodyDto {
@@ -239,7 +256,7 @@ export class CustomerPackageController {
   @ApiCreatedResponse({ type: CustomerPackageDto })
   @ApiProblemResponse(
     400,
-    `${BAD} Also 0 or 6 lines, a duplicate service, sessions outside 1..${shared.PACKAGE_SESSIONS_MAX} or an expiry before today.`,
+    `${BAD} Also 0 or 6 lines, a duplicate service, sessions outside 1..${shared.PACKAGE_SESSIONS_MAX}, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's.`,
   )
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(
@@ -474,5 +491,30 @@ export class CustomerPackageController {
     return guarded(
       this.packages.reverse(actorOf(req), id, pid, uid, req.body as unknown, auditContextOf(req)),
     );
+  }
+}
+
+/** S25-07: the catalogue templates a package can be created from. */
+@ApiTags('customers')
+@Controller('customer-package-templates')
+export class CustomerPackageTemplatesController {
+  constructor(@Inject(CustomerPackageService) private readonly packages: CustomerPackageService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.package')
+  @ApiOperation({
+    operationId: 'listCustomerPackageTemplates',
+    description:
+      'Active catalogue packages whose services are all active (name, reference price, lines); up to 300, in catalogue order. Needs customer.package and a plan with the customer app.',
+  })
+  @ApiOkResponse({ schema: schema(shared.customerPackageTemplateListSchema) })
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, `Missing customer.package (PERMISSION_DENIED), or ${PORTAL_OFF}`)
+  async listCustomerPackageTemplates(
+    @Req() req: Request,
+  ): Promise<shared.CustomerPackageTemplateList> {
+    scopeAccessOf(req, 'customer.package');
+    return guarded(this.packages.listTemplates(actorOf(req)));
   }
 }

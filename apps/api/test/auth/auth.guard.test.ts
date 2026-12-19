@@ -647,6 +647,7 @@ describe('route access metadata', () => {
           'GET /customers/:id/packages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages': 'permission:customer.package', // S13-01b
           'POST /customers/:id/package-sales': 'permission:customer.package', // S20-03b
+          'GET /customer-package-templates': 'permission:customer.package', // S25-07
           'GET /customers/:id/packages/:pid': 'permission:customer.view',
           'GET /customers/:id/packages/:pid/usages': 'permission:customer.view', // S13-01c
           'POST /customers/:id/packages/:pid/usages': 'permission:customer.package',

@@ -4,6 +4,7 @@ import {
   cancelCustomerPackageBodySchema,
   createCustomerPackageBodySchema,
   customerPackageListQuerySchema,
+  customerPackageTemplateListSchema,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
   type CustomerPackageDisplayStatus,
@@ -53,6 +54,65 @@ describe('summarizeCustomerPackage', () => {
       nearEmpty,
       displayStatus,
     });
+  });
+});
+
+describe('create from a catalogue template (S25-07)', () => {
+  const line = (serviceId: string, sessionsIncluded: number) => ({ serviceId, sessionsIncluded });
+  const ok = (body: object) => createCustomerPackageBodySchema.safeParse(body).success;
+
+  it('needs a template id or both title and items', () => {
+    expect(ok({ catalogPackageId: A })).toBe(true);
+    expect(ok({ catalogPackageId: A, title: 'Gói', items: [line(B, 3)] })).toBe(true);
+    expect(ok({ catalogPackageId: A.toUpperCase() })).toBe(true);
+    expect(ok({ title: 'Gói', items: [line(B, 3)] })).toBe(true);
+    expect(ok({})).toBe(false);
+    expect(ok({ title: 'Gói' })).toBe(false);
+    expect(ok({ items: [line(B, 3)] })).toBe(false);
+    expect(ok({ branchId: null })).toBe(false);
+  });
+
+  it('keeps the line rules when a template id is given', () => {
+    expect(ok({ catalogPackageId: A, items: [] })).toBe(false);
+    expect(ok({ catalogPackageId: A, items: [line(B, 0)] })).toBe(false);
+    expect(ok({ catalogPackageId: A, items: [line(B, 101)] })).toBe(false);
+    expect(ok({ catalogPackageId: A, items: [line(B, 1), line(B, 2)] })).toBe(false);
+    expect(ok({ catalogPackageId: 'nope' })).toBe(false);
+    expect(ok({ catalogPackageId: A, status: 'active' })).toBe(false);
+  });
+
+  it('the update body does not take a template id', () => {
+    expect(
+      updateCustomerPackageBodySchema.safeParse({ version: 1, catalogPackageId: A }).success,
+    ).toBe(false);
+    expect(
+      updateCustomerPackageBodySchema.safeParse({
+        version: 1,
+        title: 'New',
+        catalogPackageId: A,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('parses the template list', () => {
+    const template = {
+      id: A,
+      name: 'Gói 10 buổi',
+      referencePriceVnd: null,
+      items: [{ serviceId: B, serviceName: 'Massage', sessionsIncluded: 10 }],
+    };
+    expect(customerPackageTemplateListSchema.safeParse({ items: [template] }).success).toBe(true);
+    expect(customerPackageTemplateListSchema.safeParse({ items: [] }).success).toBe(true);
+    for (const bad of [
+      { ...template, items: [] },
+      { ...template, description: 'x' },
+      { ...template, referencePriceVnd: -1 },
+      { ...template, items: [{ ...template.items[0], sessionsIncluded: 101 }] },
+    ]) {
+      expect(customerPackageTemplateListSchema.safeParse({ items: [bad] }).success).toBe(false);
+    }
+    const many = Array.from({ length: 301 }, () => template);
+    expect(customerPackageTemplateListSchema.safeParse({ items: many }).success).toBe(false);
   });
 });
 

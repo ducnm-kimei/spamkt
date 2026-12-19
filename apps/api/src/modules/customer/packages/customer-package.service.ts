@@ -22,6 +22,7 @@ import {
   cancelPackage,
   insertPackage,
   listPackages,
+  listTemplates,
   listUsages,
   type ManualUsageResult,
   type PackageRefusal,
@@ -39,6 +40,7 @@ const withContext = (context?: AuditContext) => (context === undefined ? {} : { 
 function refusal(code: PackageRefusal): AppException {
   switch (code) {
     case 'EXPIRES_ON_PAST':
+    case 'INVALID_INPUT':
       return badRequest();
     case 'BRANCH_UNAVAILABLE':
       return new AppException(422, CODES.BRANCH_UNAVAILABLE);
@@ -116,7 +118,7 @@ export class CustomerPackageService {
     if (!parsed.success) throw badRequest();
     const result = await insertPackage(tx, access, customerId, parsed.data);
     if (!result.ok) throw refusal(result.code);
-    const { items, branchId } = parsed.data;
+    const { branchId } = parsed.data;
     await this.audit.record(tx, {
       action: 'customer.package_created',
       actor: { kind: 'user', id: actor.userId },
@@ -124,13 +126,22 @@ export class CustomerPackageService {
       after: {
         customerId: result.customerId,
         branchId: branchId ?? null,
-        itemCount: items.length,
-        totalSessions: items.reduce((sum, item) => sum + item.sessionsIncluded, 0),
+        itemCount: result.itemCount,
+        totalSessions: result.totalSessions,
+        ...(result.catalogPackageId !== null ? { catalogPackageId: result.catalogPackageId } : {}),
       },
       ...withContext(context),
     });
     await armPackageReconcile(tx);
     return this.answer(tx, access, result.customerId, result.packageId);
+  }
+
+  /** S25-07: the active catalogue templates for the picker (customer.package + plan). */
+  async listTemplates(actor: Actor): Promise<shared.CustomerPackageTemplateList> {
+    return withTenant(actor.tenantId, async (tx) => {
+      await this.writeAccess(tx, actor.userId);
+      return shared.customerPackageTemplateListSchema.parse({ items: await listTemplates(tx) });
+    });
   }
 
   async read(actor: Actor, customerId: string, packageId: string): Promise<shared.CustomerPackage> {

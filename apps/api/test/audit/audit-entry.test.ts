@@ -1599,6 +1599,19 @@ describe('customer package audit actions (S13-01a)', () => {
         after: { customerId, branchId: null, itemCount: 2, totalSessions: 10 },
       },
       {
+        // S25-07: created from a catalogue template; the id only.
+        action: 'customer.package_created' as const,
+        actor: user(),
+        other: system,
+        after: {
+          customerId,
+          branchId: null,
+          itemCount: 2,
+          totalSessions: 10,
+          catalogPackageId: uuidv7(),
+        },
+      },
+      {
         action: 'customer.package_updated' as const,
         actor: user(),
         other: system,
@@ -1630,6 +1643,18 @@ describe('customer package audit actions (S13-01a)', () => {
       rejection({ ...entry, after: { ...after, title: 'Goi 10 buoi' } });
       rejection({ ...entry, actor: other });
     }
+    rejection({
+      action: 'customer.package_created',
+      actor: user(),
+      objectId: uuidv7(),
+      after: {
+        customerId,
+        branchId: null,
+        itemCount: 1,
+        totalSessions: 1,
+        catalogPackageId: 'nope',
+      },
+    });
     for (const fields of [[], ['title', 'title'], ['cancel_reason']]) {
       rejection({
         action: 'customer.package_updated',
