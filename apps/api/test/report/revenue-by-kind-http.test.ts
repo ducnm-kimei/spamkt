@@ -92,12 +92,26 @@ async function fixture() {
   }): Promise<{ orderId: string; itemIds: string[] }> => {
     const orderId = uuidv7();
     const cancelled = input.status === 'cancelled';
-    await withTenant(tenantId, async (tx) => {
-      await tx.execute(sql`INSERT INTO customer_orders
-        (id, tenant_id, customer_id, branch_id, created_by, created_at, updated_at)
-        VALUES (${orderId}, ${tenantId}, ${customerId}, ${input.branchId}, ${owner!.userId},
-          ${input.createdAt ?? NOON}::timestamptz, ${input.createdAt ?? NOON}::timestamptz)`);
-    });
+    const stamp = input.createdAt ?? NOON;
+    await asOwnerTenant(tenantId, (client) =>
+      client.query(
+        `INSERT INTO customer_orders
+          (id, tenant_id, customer_id, branch_id, status, cancel_reason, version, created_by,
+           created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $9::timestamptz)`,
+        [
+          orderId,
+          tenantId,
+          customerId,
+          input.branchId,
+          cancelled ? 'cancelled' : 'active',
+          cancelled ? 'Cancel' : null,
+          cancelled ? 2 : 1,
+          owner!.userId,
+          stamp,
+        ],
+      ),
+    );
     const itemIds: string[] = [];
     for (const item of input.items) {
       const id = uuidv7();
@@ -122,12 +136,6 @@ async function fixture() {
               ${item.quantity ?? 1}, ${item.price}, ${item.cost ?? null})`);
         }
       });
-    }
-    if (cancelled) {
-      await withTenant(tenantId, (tx) =>
-        tx.execute(sql`UPDATE customer_orders SET status = 'cancelled', cancel_reason = 'Cancel',
-          version = 2 WHERE id = ${orderId}`),
-      );
     }
     return { orderId, itemIds };
   };

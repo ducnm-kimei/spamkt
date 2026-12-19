@@ -132,6 +132,13 @@ describe('revenue report contracts', () => {
       totalVnd: -1_000,
       byBranch: [{ branchId: branchA, branchName: 'Branch 1', netVnd: -1_000 }],
       byStaff: [{ userId: staffA, name: 'An', netVnd: -1_000 }],
+      byKind: [
+        { kind: 'service', netVnd: 0 },
+        { kind: 'package', netVnd: 0 },
+        { kind: 'product', netVnd: 0 },
+      ],
+      unallocatedVnd: 0,
+      bestSellers: [],
     };
     expect(revenueReportSchema.safeParse(report).success).toBe(true);
     expect(revenueReportSchema.safeParse({ ...report, extra: 1 }).success).toBe(false);
