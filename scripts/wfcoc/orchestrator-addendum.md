@@ -21,6 +21,10 @@ không đổi `models.json`.
      đọc toàn bộ `CLAUDE.md` (Claude Code tự nạp), `definition-of-done.md`, `agent-workflow.md`, `engineering-rules.md`,
      `ref/6.1-6.2-plan.md`. Yêu cầu chỉ xác minh fact chưa có `file:dòng` trong brainstorm bằng `grep -n`/`sed -n` đúng dòng
      (mục tiêu **≤ 30–40 lượt tool**), `plan.md` < 12 KB, mỗi `prompt-<phase>.md` ≤ 9 KB.
+   - **Chia phase tối thiểu + test đích danh (bài học S25, 19/12/2026):** yêu cầu planner gom số phase tối thiểu đủ đơn vị
+     commit/review (task lớn thường 3–5 phase; đừng chia 8–9 phase chỉ vì nhiều màn/chức năng — mỗi phase thêm một prompt dài
+     và một lượt đọc lại làm plan đội giá). Với phase chạm fixture/seed/route map/migration, prompt phase liệt kê test chạy
+     được trên host (`npx vitest run <file> ...`) để bắt đỏ sớm trước khi mở PR; cổng task nặng vẫn giữ nguyên.
 
 2. **Viết code — gọi `scripts/wfcoc/phase-wfcoc.sh` thay cho `phase.sh`.** Cùng tham số `<task> <code> <branch> [base]`.
    `[base]` mặc định là `origin/dev`; nếu phase stacked trên một PR thì truyền `origin/<nhánh PR>` (ví dụ
@@ -29,6 +33,9 @@ không đổi `models.json`.
    Nó chọn model theo độ phức tạp + vùng file + vòng sửa: giao diện/low/medium → DeepSeek Flash; high → Sonnet; **chỉ từ
    vòng sửa thứ 2 → Opus**, không hạ cấp (chủ dự án chốt 12/12/2026; R3 không tự nâng Opus). Nó tự chuyển provider khi
    hết hạn mức, giữ nguyên nhánh/verify/vòng tự sửa của `phase.sh`.
+   Trước khi mở dồn nhiều lane code nặng, kiểm provider rẻ có đang bị giữ quota không (`scripts/workflow-stable/opencode.sh --check`
+   hoặc file trong `~/.cache/workflow-stable/oc-hold/`); nếu `opencode-go` đang bị giữ, ghi sự kiện tiến độ để chủ dự án biết
+   sẽ có fallback Claude theo policy, không tự đổi model và không vượt quyền.
 
 3. **Review — chọn MỘT reviewer chính theo vùng, không chạy trùng.** Viết prompt review (brief từ
    `.claude/agents/code-reviewer.md`, số PR, SHA, diff) ra file và chạy:

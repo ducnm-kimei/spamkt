@@ -64,6 +64,8 @@ Router chọn **tất định** từ độ phức tạp, vùng file và vòng s�
 - **Lane kế thừa Jev của sprint:** lane của sprint chạy `make wfcoc-jev T=S25` tự nhận config Jev active của sprint ngay khi runner lane khởi động (trước prompt brainstorm/plan đầu tiên), nếu lane chưa có config riêng; nhờ vậy §J (một task một PR) và Jev model selection áp dụng từ đầu.
 - **Jev brief v2 & giảm chi phí Claude (19/12/2026):** `task-brief.json` schema v2 có `task_kind`, `work_nature`, `open_design_questions`, `settled_decisions`, `pattern_refs`, `verification`, `risk_controls`… (xem `orchestrator-addendum.md` mục 8). Brainstorm low mặc định **Haiku**; medium/high dùng **Sonnet**, Opus bị loại khỏi danh sách ứng viên brainstorm. Jev thấy `cost_tier` của profile; chỉ được chọn profile đắt hơn baseline khi confidence ≥ 0,65 và brief có `novel_design`/`safety_critical` hoặc còn câu hỏi thiết kế mở. Config Jev mới mặc định gồm `claude_haiku55` (`jev-cli.py configure`).
 
+**Chi phí (bài học S25, 19/12/2026):** prompt plan yêu cầu số phase tối thiểu đủ đơn vị commit/review (task lớn thường 3–5 phase), prompt phase liệt kê test chạy được trên host cho fixture/seed/route map để bắt đỏ sớm; trước khi mở dồn lane code nặng kiểm hold `opencode-go` (`scripts/workflow-stable/opencode.sh --check`) để tránh fallback Claude ngoài ý muốn — chi tiết trong `scripts/wfcoc/orchestrator-addendum.md`. Không đổi model, reviewer ghim hay cổng.
+
 ## Không đổi
 
 Leader/lane, `leader-tick.sh`, `cook2-lanes.sh`, cổng task/cổng sprint, `finish.sh`/`merge-pr.sh`, `COOK_RESULT`, handoff, ngân sách 100 lượt OpenCode: y như `workflow-stable`. Mọi merge vẫn qua cổng script; chỉ chủ dự án merge `dev` → `main`.
