@@ -73,6 +73,11 @@ describe('customer.export job (S7-15a)', () => {
     ['wrong purge kind', purgeJob({ kind: 'other', id: exportId })],
     ['a purge kind in the wrong case', purgeJob({ kind: 'Package_Import', id: exportId })],
     ['a purge with an extra key', purgeJob({ kind: 'package_import', id: exportId, key: 'k' })],
+    ['a product purge kind in the wrong case', purgeJob({ kind: 'Product_Import', id: exportId })],
+    [
+      'a product purge with an extra key',
+      purgeJob({ kind: 'product_import', id: exportId, key: 'k' }),
+    ],
   ])('rejects %s', (_name, request) => {
     expect(jobRequestSchema.safeParse(request).success).toBe(false);
   });
@@ -113,6 +118,15 @@ describe('customer.import job (S7-14b)', () => {
     expect(parsed.success).toBe(true);
     if (parsed.success)
       expect(parsed.data).toMatchObject({ data: { kind: 'import', id: exportId } });
+  });
+
+  it('S25-04b: accepts product import purge jobs', () => {
+    const parsed = jobRequestSchema.safeParse(
+      purgeJob({ kind: 'product_import', id: exportId.toUpperCase() }),
+    );
+    expect(parsed.success).toBe(true);
+    if (parsed.success)
+      expect(parsed.data).toMatchObject({ data: { kind: 'product_import', id: exportId } });
   });
 
   it('S13-08c: accepts service package import purge jobs', () => {

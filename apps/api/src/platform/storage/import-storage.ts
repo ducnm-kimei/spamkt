@@ -104,6 +104,10 @@ export class ImportStorage implements OnModuleDestroy {
     return `tenants/${id(tenantId)}/package-imports/${id(importId)}.xlsx`;
   }
 
+  productImportKey(tenantId: string, importId: string): string {
+    return `tenants/${id(tenantId)}/product-imports/${id(importId)}.xlsx`;
+  }
+
   assertImportKey(tenantId: string, key: string, folder = 'imports'): void {
     const pattern = `tenants/${id(tenantId)}/${folder}/${UUID}\\.xlsx`;
     if (key.includes('..') || new RegExp(`^${pattern}$`, 'u').exec(key)?.[0] !== key)
@@ -114,9 +118,14 @@ export class ImportStorage implements OnModuleDestroy {
     this.assertImportKey(tenantId, key, 'package-imports');
   }
 
-  /** A customer import key or a package import key, nothing else. */
+  assertProductImportKey(tenantId: string, key: string): void {
+    this.assertImportKey(tenantId, key, 'product-imports');
+  }
+
+  /** A customer import key, a package import key or a product import key, nothing else. */
   private assertAnyKey(tenantId: string, key: string): void {
-    if (key.includes('/package-imports/')) this.assertPackageImportKey(tenantId, key);
+    if (key.includes('/product-imports/')) this.assertProductImportKey(tenantId, key);
+    else if (key.includes('/package-imports/')) this.assertPackageImportKey(tenantId, key);
     else this.assertImportKey(tenantId, key);
   }
 

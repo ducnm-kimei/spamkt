@@ -8,6 +8,7 @@ import type { JobHandlers, JobRunner } from '../../platform/queue/index.js';
 import type { ImportStorage } from '../../platform/storage/import-storage.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import { purgePackageImport } from '../booking/service-packages/package-import.service.js';
+import { purgeProductImport } from '../inventory/import/product-import-purge.js';
 import { lockForPurge, markFileDeleted } from './import/import.repository.js';
 
 type RunnerJob = Parameters<JobRunner['run']>[1];
@@ -58,6 +59,7 @@ export function createFilePurgeHandlers(
       const id = String(data.id);
       if (data.kind === 'import') return purgeImport(id, job, storage);
       if (data.kind === 'package_import') return purgePackageImport(id, job, storage);
+      if (data.kind === 'product_import') return purgeProductImport(id, job, storage);
       if (data.kind === 'export' && exportPurge) return exportPurge.run(data, job);
       // Keep unknown or unavailable variants durable instead of completing them silently.
       await job.delay(30 * 60_000);
