@@ -100,3 +100,26 @@ Kiểm chứng riêng form bằng OpenCode đã cài: `python3 scripts/wfcoc/tes
 Lệnh dựng server và model giả cục bộ, dùng thư mục dữ liệu riêng, không gọi model trả phí và không
 đụng runner S11. Xem payload form để chẩn đoán bằng `jev-cli.py recommend-models --question`;
 in payload riêng không làm form xuất hiện.
+
+## §J. Một task = một PR, mỗi phase = một commit (chỉ target Jev `active`)
+
+Áp dụng **chỉ khi** `.cook2/<target>/jev/config.json` có `mode` = `active` (target chạy bằng `make wfcoc-jev`; chủ dự án chốt 17/12/2026).
+Mọi target khác giữ nguyên "mỗi phase một PR" của workflow-stable. Với target Jev, §J **thay** các điểm sau của luật chung:
+bỏ trần 8 file/400 dòng mỗi phase và 15 file/600 dòng mỗi PR; không tách PR nối tiếp (stacked); không mở PR cho từng phase.
+Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `finish.sh`, `merge-pr.sh`).
+
+1. **Một nhánh cho cả task:** `BR=$(scripts/wfcoc/jev/task-pr.sh branch <task>)` (= `cook2/<task>`). Mọi phase gọi
+   `scripts/wfcoc/phase-wfcoc.sh <task> <code> $BR origin/dev`; `phase.sh` tái dùng nhánh có sẵn và không reset.
+2. **Phase xanh thì commit, không PR:** khi `phase-wfcoc.sh` thoát 0 (verify nhẹ xanh), chạy
+   `scripts/wfcoc/jev/task-pr.sh commit <task> <code> "<tiêu đề tiếng Anh>"`. Script từ chối nếu đổi file quy trình/cổng/hook.
+   Vòng sửa của phase (verify đỏ) làm trước khi commit; không gọi Jev hay review giữa các phase.
+3. **Hết phase cuối thì mở một PR:** `scripts/wfcoc/jev/task-pr.sh open <task> "<tiêu đề PR>"` rồi `... size origin/dev`.
+4. **Review một lần cho cả task, theo mức:**
+   - Review chính: `dispatch.sh review` (Sonnet) trên diff gộp `origin/dev...HEAD` + `plan.md` + tiêu chí nghiệm thu. `size` báo `passes`
+     > 1 (ngưỡng mềm `WFC_JEV_REVIEW_CHUNK_LINES`, mặc định 1500 dòng) thì chạy nhiều lượt, mỗi lượt một nhóm commit phase; vẫn một PR.
+   - Reviewer ghim (tenant/zalo/security, Opus): chỉ đọc các file `task-pr.sh sensitive origin/dev` in ra (cộng file `plan.md` ghi thêm) trên
+     SHA cuối, kèm 5–10 dòng tóm tắt phần còn lại; không đọc cả task. Mức merge = mức cao nhất của các phase (R3 vẫn cần security-reviewer).
+5. **Cổng task đỏ hoặc review không đạt:** sửa bằng **commit mới trên cùng nhánh** (`phase-wfcoc.sh` với `COOK2_RESUME`, rồi
+   `task-pr.sh commit <task> <code>f<n> "fix: ..."`), review lại **chỉ** `task-pr.sh delta <reviewed_sha>`, chạy lại cổng trên SHA mới.
+   Không mở PR mới. Merge qua `finish.sh` như cũ với `COOK2_REVIEWED` = SHA đã review (squash: một commit trên `dev`).
+6. **Sau khi PR merge và cổng task xanh** mới mở task kế. Jev (nếu bật scope `phase`/`leader`) chọn hành động hợp lệ kế tiếp; không có thì làm theo luật.
