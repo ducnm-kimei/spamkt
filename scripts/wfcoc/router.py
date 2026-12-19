@@ -15,6 +15,8 @@ usage:
 roles: orchestrate | brainstorm | plan | code | review | review_pinned.
 - orchestrate                                DeepSeek Flash (OpenCode), Claude Sonnet fallback (Flash and GLM share one quota).
 - brainstorm/plan   need --complexity        Sonnet (Opus for a high brainstorm), SOL then GLM fallback.
+                    Plan at low/medium complexity uses effort=low when --risk is in plan_low_effort_max_risk
+                    (R0-R2 by default); R3 or a missing risk keeps the complexity effort (medium).
 - code              need --complexity, --area [--risk]; UI always DeepSeek Flash regardless of complexity; low/medium
                     logic DeepSeek Flash, high logic Sonnet; from WFC code_escalate_opus_from_fix_round (2) -> Opus,
                     no fallback (owner 12/12/2026: Opus only after 2 fix rounds; code_risk_opus_at is null = no R3 rule).
@@ -63,7 +65,7 @@ def parse(argv):
     return opts
 
 
-def budget_for(cfg, provider, complexity, fix_round):
+def budget_for(cfg, provider, complexity, fix_round, effort_cap=None):
     """effort, max_budget_usd, timeout_s for one run of a provider at a Claude complexity."""
     if provider != "claude":
         b = cfg["budgets"]["opencode"]
@@ -74,17 +76,19 @@ def budget_for(cfg, provider, complexity, fix_round):
         cap = cfg["budgets"]["fix_effort_cap"]
         if EFFORTS.index(b["effort"]) > EFFORTS.index(cap):
             b["effort"] = cap
+    if effort_cap is not None and effort_cap in EFFORTS and EFFORTS.index(b["effort"]) > EFFORTS.index(effort_cap):
+        b["effort"] = effort_cap
     return b["effort"], b["max_budget_usd"], int(b["timeout_s"])
 
 
-def descriptor(cfg, provider, model, complexity, fix_round):
+def descriptor(cfg, provider, model, complexity, fix_round, effort_cap=None):
     if provider not in cfg["providers"]:
         die("unknown provider %r (policy providers: %s)" % (provider, ", ".join(sorted(cfg["providers"]))))
     if not MODEL_RE.match(model or ""):
         die("bad model id %r" % model)
     if model == "fable":
         die("fable is never used")
-    effort, budget, timeout = budget_for(cfg, provider, complexity, fix_round)
+    effort, budget, timeout = budget_for(cfg, provider, complexity, fix_round, effort_cap)
     return {
         "provider": provider,
         "backend": cfg["providers"][provider],
@@ -140,6 +144,11 @@ def resolve(cfg, opts, jev_mode=None):
         key = area
 
     bc = budget_complexity(role, opts)
+    effort_cap = None
+    if role == "plan" and cx in ("low", "medium"):
+        low_risk = cfg.get("plan_low_effort_max_risk", ["R0", "R1", "R2"])
+        if risk in low_risk:
+            effort_cap = "low"
     default = entry["default"]
     fallbacks = list(entry.get("fallback") or [])
     never_downgrade = bool(entry.get("never_downgrade"))
@@ -159,15 +168,15 @@ def resolve(cfg, opts, jev_mode=None):
         escalated = True
         bc = "high"
 
-    primary = descriptor(cfg, default[0], default[1], bc, fix)
-    fallbacks = [descriptor(cfg, p, m, bc, fix) for p, m in fallbacks]
+    primary = descriptor(cfg, default[0], default[1], bc, fix, effort_cap)
+    fallbacks = [descriptor(cfg, p, m, bc, fix, effort_cap) for p, m in fallbacks]
 
     op = os.environ.get("WFC_PROVIDER")
     om = os.environ.get("WFC_MODEL")
     if op or om:
         provider = op or primary["provider"]
         model = om or primary["model"]
-        primary = descriptor(cfg, provider, model, bc, fix)
+        primary = descriptor(cfg, provider, model, bc, fix, effort_cap)
         fallbacks = []
 
     if os.environ.get("WFC_EFFORT"):
@@ -195,11 +204,11 @@ def resolve(cfg, opts, jev_mode=None):
         selection = selected(cfg, opts, out, jev_mode)
         if selection:
             profile_id, profile = selection
-            out.update(descriptor(cfg, profile["provider"], profile["model"], bc, fix))
+            out.update(descriptor(cfg, profile["provider"], profile["model"], bc, fix, effort_cap))
             for name, field in (("WFC_EFFORT", "effort"), ("WFC_BUDGET_USD", "max_budget_usd"), ("WFC_TIMEOUT", "timeout_s")):
                 if os.environ.get(name):
                     out[field] = primary[field]
-            out["fallback"] = [descriptor(cfg, p, m, bc, fix) for p, m in profile.get("fallback", [])]
+            out["fallback"] = [descriptor(cfg, p, m, bc, fix, effort_cap) for p, m in profile.get("fallback", [])]
             out["assessment_profile"] = profile_id
     except (OSError, ValueError, TypeError, KeyError) as exc:
         die("invalid Jev assessment: %s" % exc)

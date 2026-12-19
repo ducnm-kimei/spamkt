@@ -9,6 +9,7 @@
 #   task-pr.sh size   [base-ref]                  -> files/lines of the whole task diff and review chunks (soft threshold)
 #   task-pr.sh delta  <reviewed-sha>              -> diff of the fix commits made after a review (review only this)
 #   task-pr.sh sensitive [base-ref]               -> files of the diff in sensitive areas (pinned reviewers read only these)
+#   task-pr.sh sensitive-diff [base-ref]          -> diff of exactly those sensitive files (empty when none)
 # Soft threshold: WFC_JEV_REVIEW_CHUNK_LINES (default 1500) only splits the generic review into several passes over groups of
 # phase commits; it never rejects or splits the PR.
 set -uo pipefail
@@ -17,9 +18,21 @@ die() { echo "task-pr: $*" >&2; exit 2; }
 BASE_DEFAULT=origin/dev
 CHUNK=${WFC_JEV_REVIEW_CHUNK_LINES:-1500}
 # never committed by a phase: process files, gates, hooks, the brief, existing migrations (the guard hook also blocks these)
-PROTECTED='^(\.claude/|docs/brief/|docs/plan/workflow/|scripts/cook|scripts/merge-pr\.sh|scripts/workflow-stable/|scripts/wfcoc/|\.cook2/)'
-# areas where the pinned reviewers (tenant/zalo/security, Opus) must read the final diff regardless of the phase risk label
-SENSITIVE='^(apps/api/db/|apps/api/src/(modules/)?(auth|rbac|permissions|tenant|platform|channel|chat|campaign|consent|audit|portal)|apps/zalo-gateway/|packages/shared/.*(permission|role)|.*\.sql$)'
+PROTECTED='^(\.claude/|docs/brief/|docs/plan/workflow/|scripts/cook|scripts/merge-pr\.sh|scripts/workflow-stable/|scripts/wfcoc/|\.cook2/)|(^|/)\.gitattributes$'
+# areas where the pinned reviewers (tenant/zalo/security, Opus) must read the final diff regardless of the phase risk label:
+# all API/worker/Zalo/shared/packages code and tests, CLI/gate scripts, gate/config files, deploy/CI/env/compose/dependency
+# manifests, .gitattributes and SQL. The skip-pinned rule in orchestrator-addendum §4/§J is safe only because this list covers
+# every pinned-reviewer area; generated API schema artifacts are excluded because they carry no independent security decision.
+SENSITIVE='^(apps/(api|worker|zalo-gateway)/|packages/|deploy/|\.github/|\.claude/|\.agents/|scripts/|test/|eslint\.config\.|vitest\.config|\.dockerignore$|Makefile$|compose[^/]*\.ya?ml$|\.env[^/]*$|skills-lock\.json$|.*\.sql$)|(^|/)(package(-lock)?\.json|\.gitattributes|tsconfig[^/]*\.json)$'
+
+sensitive_entries() { # $1 base -> NUL-delimited changed paths matching SENSITIVE (raw names, no pathspec magic, renames split)
+  local f
+  while IFS= read -r -d '' f; do
+    case "$f" in apps/api/openapi.json) continue ;; esac
+    printf '%s\n' "$f" | grep -Eq "$SENSITIVE" || continue
+    printf '%s\0' "$f"
+  done < <(git -c core.quotePath=false diff --name-only --no-renames -z "$1...HEAD")
+}
 
 case "$CMD" in
   branch)
@@ -29,8 +42,17 @@ case "$CMD" in
     cur=$(git branch --show-current)
     [ "$cur" = "cook2/$t" ] || [[ "$cur" == cook2/$t-* ]] || die "on '$cur', not the task branch cook2/$t"
     [ -n "$(git status --porcelain)" ] || die "nothing to commit for $code"
-    # keep both sides of a rename ("old -> new") so moving a protected file out is refused too
-    bad=$(git status --porcelain --untracked-files=all | sed -E 's/^.{3}//' | grep -E "$PROTECTED" || true)
+    # NUL-delimited porcelain keeps raw paths (spaces/unicode are not quoted) and includes both sides of renames
+    bad=""
+    while IFS= read -r -d '' entry; do
+      xy=${entry:0:2}; path=${entry:3}
+      if printf '%s\n' "$path" | grep -Eq "$PROTECTED"; then bad="$bad$path"$'\n'; fi
+      case "$xy" in
+        *R*|*C*)
+          IFS= read -r -d '' old || old=""
+          if [ -n "$old" ] && printf '%s\n' "$old" | grep -Eq "$PROTECTED"; then bad="$bad$old"$'\n'; fi ;;
+      esac
+    done < <(git status --porcelain -z --untracked-files=all)
     [ -z "$bad" ] || die "protected paths changed, not committing: $(echo "$bad" | tr '\n' ' ')"
     git add -A || die "git add failed"
     git commit -q -m "feat($code): $subj" || die "git commit failed"
@@ -65,9 +87,15 @@ case "$CMD" in
   delta)
     sha=${1:?reviewed sha}
     git merge-base --is-ancestor "$sha" HEAD || die "$sha is not an ancestor of HEAD (history was rewritten?)"
-    git diff "$sha..HEAD" ;;
+    git diff --no-renames --text --no-ext-diff --no-textconv "$sha..HEAD" ;;
   sensitive)
     base=${1:-$BASE_DEFAULT}
-    git diff --name-only "$base...HEAD" | grep -E "$SENSITIVE" || true ;;
-  *) die "usage: task-pr.sh branch|commit|open|size|delta|sensitive ..." ;;
+    while IFS= read -r -d '' f; do printf '%s\n' "$f"; done < <(sensitive_entries "$base") ;;
+  sensitive-diff)
+    base=${1:-$BASE_DEFAULT}
+    files=()
+    while IFS= read -r -d '' f; do files+=("$f"); done < <(sensitive_entries "$base")
+    [ "${#files[@]}" -gt 0 ] || exit 0
+    git --literal-pathspecs -c core.quotePath=false diff --no-renames --text --no-ext-diff --no-textconv "$base...HEAD" -- "${files[@]}" ;;
+  *) die "usage: task-pr.sh branch|commit|open|size|delta|sensitive|sensitive-diff ..." ;;
 esac
