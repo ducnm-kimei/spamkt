@@ -29,6 +29,7 @@ import { sql } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import type { Tx } from '../../platform/db/index.js';
 import { createCampaignLink, newCampaignLinkToken } from '../booking/booking-link.repository.js';
+import { isBlockedConversation } from '../channel/blocked-contacts.js';
 import { queueCampaignMessage } from '../chat/send/outbound.repository.js';
 import { isCustomerOptedOut } from '../customer/opt-out.repository.js';
 import type { CampaignRow } from './campaign.repository.js';
@@ -331,6 +332,9 @@ export async function prepareCampaignSend(
   );
   if (account.rows[0]?.lifecycle === 'removed') return skip('channel_removed');
   if (r.conversation === null) return skip('no_thread');
+  // Platform block (a Zalo system account): never message it, whatever enrolled it. A retry of an
+  // already queued message is skipped too.
+  if (await isBlockedConversation(tx, r.conversation)) return skip('opted_out');
 
   const person = await tx.execute<{
     fullName: string | null;

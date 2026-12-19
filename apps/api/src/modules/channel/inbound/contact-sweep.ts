@@ -16,6 +16,7 @@ import { AuditWriter } from '../../audit/audit-writer.js';
 import { findOrCreateCustomer } from '../../chat/inbound/thread.repository.js';
 import { applyGlobalId } from '../../customer/customer-global-id.js';
 import { lockAccount } from './ingest.js';
+import { contactBlockedSql } from '../blocked-contacts.js';
 
 export const CONTACT_SWEEP_JOB = 'channel.contact_sweep';
 export const CONTACT_SWEEP_BATCH = 50;
@@ -41,7 +42,7 @@ type Candidate = { id: string; accountId: string; uid: string; name: string | nu
 // The predicates of a friend that may become a customer (re-checked under the row lock).
 const QUALIFIES = sql`c.kind = 'user' AND c.is_friend AND c.global_id IS NOT NULL
   AND c.customer_id IS NULL AND c.excluded_at IS NULL AND c.gone_at IS NULL
-  AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'`;
+  AND a.lifecycle = 'active' AND a.kind = 'zalo_personal' AND NOT ${contactBlockedSql('c')}`;
 
 export async function processContactCustomers(
   tenantId: string,

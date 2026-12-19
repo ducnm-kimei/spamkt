@@ -19,6 +19,7 @@ import { conversations } from '../../../db/schema/index.js';
 import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { enqueue, verifyAccount } from '../../../platform/queue/index.js';
+import { isBlockedConversation } from '../../channel/blocked-contacts.js';
 import { accountBelongsToTenant } from '../../channel/channel-account.repository.js';
 import { accountBranchIdsSql } from '../../channel/channel-health.repository.js';
 import type { AuditWriter } from '../../audit/audit-writer.js';
@@ -411,6 +412,9 @@ async function writeQueued(
     origin,
     userId,
   } = input;
+  // Platform block (Zalo system accounts): no origin may queue a message to such a contact. To staff
+  // the conversation does not exist (404), as when it is out of scope.
+  if (await isBlockedConversation(tx, conversationId)) throw scopedNotFound();
   const id = input.id ?? uuidv7();
   const sentAt = input.sentAt ?? new Date().toISOString();
   const contentKind = input.contentKind ?? 'text';
@@ -525,6 +529,8 @@ export async function queueSystemMessage(
   if (conversation.threadType !== 'user' || conversation.customerId === null)
     return { queued: false, reason: 'not_one_to_one' };
   if (conversation.lifecycle === 'removed') return { queued: false, reason: 'channel_removed' };
+  if (await isBlockedConversation(tx, conversationId))
+    return { queued: false, reason: 'not_found' };
   const { id, sentAt } = await writeQueued(tx, {
     ...input,
     conversationId,

@@ -25,6 +25,7 @@ import { clearPreviewIfLast } from './thread.repository.js';
 import { sql } from 'drizzle-orm';
 import { applyConversation, findOrCreateCustomer, lockConversation } from './thread.repository.js';
 import { applySlaMessage } from '../sla/sla.repository.js';
+import { isBlockedThread } from '../../channel/blocked-contacts.js';
 import { markProfileLookup } from '../../customer/zalo-profile-link.js';
 import { promoteZaloSyncSource } from '../../customer/customer-source.js';
 
@@ -100,6 +101,11 @@ export function createMessageHandler(
         WHERE channel_account_id = ${account.id} AND kind = 'group'
           AND external_id = ${event.threadId} AND excluded_at IS NOT NULL`);
       if (excluded.rows.length) return;
+    }
+    if (event.threadType === 'user' && (await isBlockedThread(tx, account.id, event.threadId))) {
+      // Platform block (a Zalo system account): no customer, conversation or message is created;
+      // the raw event stays in channel_events_raw (invariant 4) and own echoes above still match.
+      return;
     }
     const { sentAt, outOfWindow } = messageTime(event.ts, event.receivedAt);
     const id = uuidv7();
