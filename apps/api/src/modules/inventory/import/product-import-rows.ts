@@ -124,6 +124,20 @@ export function contentHashOf(rows: readonly XlsxRow[]): string {
 export const documentKeyOf = (contentSha256: string, warehouseId: string, chunk: number): string =>
   `pi-${sha256(`${contentSha256}|${warehouseId.toLowerCase()}|${chunk}`)}`;
 
+/** Scaled (3 decimals) integer of a quantity text that already matched QUANTITY. */
+function scaledQuantityOf(text: string): bigint {
+  const [whole = '0', fraction = ''] = text.split('.');
+  return BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, '0'));
+}
+/** Exact decimal text of a scaled quantity, without trailing zeros ('3.5', '3'). */
+function formatScaledQuantity(scaled: bigint): string {
+  const whole = scaled / 1000n;
+  const fraction = String(scaled % 1000n)
+    .padStart(3, '0')
+    .replace(/0+$/u, '');
+  return fraction === '' ? String(whole) : `${whole}.${fraction}`;
+}
+
 /** undefined: invalid; null: blank. */
 function moneyOf(text: string): number | null | undefined {
   if (text === '') return null;
@@ -360,9 +374,39 @@ export function planProductImport(
 
   const stockLines: PlannedStockLine[] = [];
   const byWarehouse = new Map<string, PlannedStockLine[]>();
+  // Rows of one explicit lot with the same product, warehouse, expiry and cost become ONE line
+  // (the ledger rejects two lines of one lot in a document); blank-lot rows each keep a line.
+  const merged = new Map<string, { planned: PlannedStockLine; scaled: bigint }>();
   for (const line of lines) {
     if (line.code !== undefined || line.stock === null) continue;
     const planned: PlannedStockLine = { row: line.row, key: line.key, ...line.stock };
+    if (planned.lotCode !== '') {
+      const mergeKey = JSON.stringify([
+        planned.key,
+        planned.warehouseId,
+        planned.lotCode,
+        planned.expiryDate,
+        planned.unitCostVnd,
+      ]);
+      const earlier = merged.get(mergeKey);
+      if (earlier !== undefined) {
+        const sum = earlier.scaled + scaledQuantityOf(planned.quantity);
+        const quantity = formatScaledQuantity(sum);
+        const fits = stockReceiptLineSchema.safeParse({
+          productId: SAMPLE_PRODUCT,
+          enteredUnit: 'x',
+          enteredQuantity: quantity,
+        }).success;
+        if (!fits) {
+          line.code = 'quantity_invalid';
+          continue;
+        }
+        earlier.scaled = sum;
+        earlier.planned.quantity = quantity;
+        continue;
+      }
+      merged.set(mergeKey, { planned, scaled: scaledQuantityOf(planned.quantity) });
+    }
     stockLines.push(planned);
     byWarehouse.set(planned.warehouseId, [
       ...(byWarehouse.get(planned.warehouseId) ?? []),

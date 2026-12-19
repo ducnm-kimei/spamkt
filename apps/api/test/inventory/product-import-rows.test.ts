@@ -305,6 +305,73 @@ describe('planProductImport: documents', () => {
     expect(plan.counts).toMatchObject({ stockLines: 201, documents: 2, valid: 201 });
   });
 
+  it('merges rows of the same explicit lot, cost and expiry into one line with the exact sum', () => {
+    const lot = { warehouse: 'Kho A', lot: 'L1', cost: '1000', expiry: '31/12/2028' };
+    const plan = planOf([
+      newRow({ ...lot, quantity: '1' }),
+      newRow({ ...lot, quantity: '2.5' }),
+      newRow({ ...lot, quantity: '0.125' }),
+    ]);
+    expect(plan.entries).toEqual([{ row: 2 }, { row: 3 }, { row: 4 }]);
+    expect(plan.lines).toHaveLength(1);
+    expect(plan.lines[0]).toMatchObject({
+      row: 2,
+      warehouseId: WH_A,
+      quantity: '3.625',
+      lotCode: 'L1',
+      expiryDate: '2028-12-31',
+      unitCostVnd: 1000,
+    });
+    expect(plan.documents.map((d) => d.lines.length)).toEqual([1]);
+    expect(plan.counts).toMatchObject({ valid: 3, invalid: 0, stockLines: 1, documents: 1 });
+  });
+
+  it('keeps lines apart that differ in cost, expiry, lot, warehouse or product', () => {
+    const lot = {
+      warehouse: 'Kho A',
+      lot: 'L1',
+      cost: '1000',
+      expiry: '31/12/2028',
+      quantity: '1',
+    };
+    const plan = planOf([
+      newRow(lot),
+      newRow({ ...lot, cost: '2000' }),
+      newRow({ ...lot, expiry: '01/01/2029' }),
+      newRow({ ...lot, lot: 'L2' }),
+      newRow({ ...lot, warehouse: 'Kho B' }),
+      newRow({ ...lot, code: 'SP-OTHER' }),
+    ]);
+    expect(plan.lines).toHaveLength(6);
+    expect(plan.counts).toMatchObject({ valid: 6, stockLines: 6 });
+  });
+
+  it('keeps blank-lot rows as separate lines and counts lines without cost after merging', () => {
+    const blank = planOf([
+      newRow({ warehouse: 'Kho A', quantity: '1' }),
+      newRow({ warehouse: 'Kho A', quantity: '2' }),
+    ]);
+    expect(blank.lines.map((l) => l.quantity)).toEqual(['1', '2']);
+    const same = { warehouse: 'Kho A', lot: 'L1' };
+    const plan = planOf([
+      newRow({ ...same, quantity: '1' }),
+      newRow({ ...same, quantity: '2' }),
+      newRow({ ...same, lot: 'L2', quantity: '1', cost: '500' }),
+    ]);
+    expect(plan.counts).toMatchObject({ stockLines: 2, linesWithoutCost: 1 });
+  });
+
+  it('rejects the later row whose merged sum exceeds the quantity bound', () => {
+    const lot = { warehouse: 'Kho A', lot: 'L1' };
+    const plan = planOf([
+      newRow({ ...lot, quantity: '99999999999.999' }),
+      newRow({ ...lot, quantity: '0.001' }),
+    ]);
+    expect(plan.entries.map((e) => e.code)).toEqual([undefined, 'quantity_invalid']);
+    expect(plan.lines.map((l) => l.quantity)).toEqual(['99999999999.999']);
+    expect(plan.counts).toMatchObject({ valid: 1, invalid: 1, stockLines: 1 });
+  });
+
   it('orders the documents of two warehouses by first appearance', () => {
     const plan = planOf([
       newRow({ code: 'P1', quantity: '1', warehouse: 'Kho B' }),
