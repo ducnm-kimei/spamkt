@@ -152,6 +152,7 @@ const detail = {
   name: 'Chị Thu Hà',
   status: 'open',
   awaitingReplySince: null,
+  avatarUrl: null,
   slaOverdue: false,
   lastMessageAt: at(41),
   lastMessagePreview: 'Chị ơi',

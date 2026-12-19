@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
+import { API_CONFIG, type ApiConfig } from '../../platform/config/config.module.js';
 import { CryptoModule } from '../../platform/crypto/crypto.module.js';
 import { ClinicalStorage } from '../../platform/storage/clinical-storage.js';
 import { ImportStorage } from '../../platform/storage/import-storage.js';
 import { ExportStorage } from '../../platform/storage/export-storage.js';
+import { MediaStorage } from '../../platform/storage/media-storage.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { ClinicalController } from './clinical/clinical.controller.js';
@@ -21,7 +23,7 @@ import {
 } from './packages/customer-package.controller.js';
 import { CustomerPackageService } from './packages/customer-package.service.js';
 import { CustomerController } from './customer.controller.js';
-import { CustomerService } from './customer.service.js';
+import { CUSTOMER_MEDIA_STORAGE, CustomerService } from './customer.service.js';
 import { CustomerIdentityService } from './customer-identity.service.js';
 import { CustomerMergeService } from './customer-merge.service.js';
 import { CustomerWriteService } from './customer-write.service.js';
@@ -51,6 +53,13 @@ import { CustomerTimelineService } from './timeline/timeline.service.js';
   // CustomerWriteService (S3-10d) injects AuditWriter and CryptoService.
   providers: [
     CustomerService,
+    {
+      // S26-02c: signs the cached avatar of GET list/detail; null without configured storage.
+      provide: CUSTOMER_MEDIA_STORAGE,
+      inject: [API_CONFIG],
+      useFactory: (config: ApiConfig) =>
+        config.storage === undefined ? null : new MediaStorage(config.storage, config.nodeEnv),
+    },
     CustomerWriteService,
     CustomerIdentityService,
     CustomerMergeService,

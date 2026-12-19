@@ -1,7 +1,7 @@
 // S3-10a: permissions and search index read in the same tenant transaction as the page.
 // S3-10b: the profile (phones always masked) and the audited full phone reveal; nothing logged.
 // S3-10d: detailIn/maskedDetail shared with the profile writes (customer-write.service.ts).
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import * as shared from '@spamkt/shared';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -12,8 +12,10 @@ import { type Tx, withTenant } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import { enqueue } from '../../platform/queue/index.js';
 import { ExportStorage } from '../../platform/storage/export-storage.js';
+import type { MediaStorage } from '../../platform/storage/media-storage.js';
 import type { AuditContext } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { signAvatars } from '../channel/avatar-view.js';
 import { nameOf } from '../chat/content-mask.js';
 import type { ConversationAccess } from '../chat/conversation-scope.js';
 import { decodeInboxCursor, encodeInboxCursor } from '../chat/inbox-cursor.js';
@@ -28,6 +30,7 @@ import {
 } from './customer-export.repository.js';
 import { customerAccessOf } from './customer-scope.js';
 import {
+  findCustomerAvatarKeys,
   findCustomerDetail,
   findPhonesForReveal,
   listCustomers,
@@ -36,6 +39,7 @@ import {
 } from './customer-read.repository.js';
 
 type Actor = { tenantId: string; userId: string };
+export const CUSTOMER_MEDIA_STORAGE = Symbol('CUSTOMER_MEDIA_STORAGE');
 const exportLimit = () => new AppException(409, shared.API_ERROR_CODES.EXPORT_LIMIT);
 const exportStatus = (row: CustomerExportRecord): shared.CustomerExportStatus =>
   shared.customerExportStatusSchema.parse({
@@ -81,9 +85,11 @@ export function detailIn(
 }
 
 /** The profile as answered: profile text is always masked, full numbers come only from the
- * audited reveal route. */
+ * audited reveal route. `avatarUrl` is signed by GET detail only; the write routes answer null
+ * by design (S26-02c). */
 export function maskedDetail(
   row: Awaited<ReturnType<typeof findCustomerDetail>>,
+  avatarUrl: string | null = null,
 ): shared.CustomerDetail {
   const { phoneFull, phone, mergedFromId, customFields, ...rest } = row;
   void phoneFull; // consumed only by the reveal route
@@ -95,6 +101,7 @@ export function maskedDetail(
     fullName: text(row.fullName),
     displayName: text(row.displayName),
     phone: phone === null ? null : shared.maskPhone(phone),
+    avatarUrl,
     address: text(row.address),
     createdAt: at(row.createdAt),
     updatedAt: at(row.updatedAt),
@@ -123,6 +130,9 @@ export class CustomerService {
     @Inject(CryptoService) private readonly crypto: CryptoService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(ExportStorage) private readonly exportStorage: ExportStorage,
+    @Optional()
+    @Inject(CUSTOMER_MEDIA_STORAGE)
+    private readonly media: Pick<MediaStorage, 'createReadUrl'> | null = null,
   ) {}
 
   async createExport(
@@ -285,13 +295,22 @@ export class CustomerService {
           search = { kind: 'phone', bidx: hex === null ? null : Buffer.from(hex, 'hex') };
         } else search = { kind: 'name', q };
       }
-      return listCustomers(tx, access, parsed.data, search, after, limit);
+      const listed = await listCustomers(tx, access, parsed.data, search, after, limit);
+      // One statement per page for every avatar key; signed after the transaction.
+      const ids = listed.rows.map((r) => r.id);
+      return { ...listed, avatarKeys: await findCustomerAvatarKeys(tx, ids) };
     });
+    const urls = await signAvatars(
+      this.media,
+      actor.tenantId,
+      page.rows.map((r) => page.avatarKeys.get(r.id) ?? null),
+    );
     return shared.customerListSchema.parse({
-      items: page.rows.map((r) => ({
+      items: page.rows.map((r, i) => ({
         id: r.id,
         name: nameOf(r.fullName ?? r.displayName, r.phoneFull),
         phone: r.phone === null ? null : shared.maskPhone(r.phone),
+        avatarUrl: urls[i] ?? null,
         tags: r.tags,
         source: r.source,
         tier: r.tier,
@@ -304,10 +323,14 @@ export class CustomerService {
   }
 
   async detail(actor: Actor, id: string): Promise<shared.CustomerDetail> {
-    const row = await withTenant(actor.tenantId, async (tx) =>
-      detailIn(tx, await permissionsOf(tx, actor.userId), actor.userId, id),
-    );
-    return maskedDetail(row);
+    const { row, key } = await withTenant(actor.tenantId, async (tx) => {
+      const found = await detailIn(tx, await permissionsOf(tx, actor.userId), actor.userId, id);
+      // found.id is the kept customer after a merge; scope and 404 were enforced by detailIn.
+      const avatarKey = (await findCustomerAvatarKeys(tx, [found.id])).get(found.id) ?? null;
+      return { row: found, key: avatarKey };
+    });
+    const [avatarUrl] = await signAvatars(this.media, actor.tenantId, [key]);
+    return maskedDetail(row, avatarUrl ?? null);
   }
 
   /** S18-07a: names and masked phones of up to 200 ids in customer.view, in request order. */

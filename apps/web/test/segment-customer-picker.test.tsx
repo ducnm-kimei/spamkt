@@ -24,6 +24,7 @@ const customer = (id: string, name: string | null, phone: string | null) => ({
   tier: 'new',
   stage: 'consulting',
   createdAt: '2026-11-20T03:00:00.000Z',
+  avatarUrl: null,
   saleAssignees: [],
 });
 const LAN = customer(uid(70), 'Lan', '09xx xxx 123');

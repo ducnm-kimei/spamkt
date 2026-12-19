@@ -34,3 +34,6 @@ export const zaloAvatarUrlField = z
   .unknown()
   .optional()
   .transform((v) => normalizeZaloAvatarUrl(v));
+
+/** S26-02c: the 5-minute signed read URL of a cached avatar, or null (never a Zalo CDN URL). */
+export const avatarViewUrlSchema = z.url({ protocol: /^https?$/ }).nullable();

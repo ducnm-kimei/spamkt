@@ -72,6 +72,14 @@ export class CustomerListItemDto implements shared.CustomerListItem {
     description: 'Always masked, including for customer.phone.full holders.',
   })
   phone!: string | null;
+  @ApiProperty({
+    type: String,
+    format: 'uri',
+    nullable: true,
+    description:
+      '5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.',
+  })
+  avatarUrl!: string | null;
   @ApiProperty({ type: [CustomerTagRefDto], maxItems: 100 }) tags!: shared.CustomerListItem['tags'];
   @ApiProperty({ enum: [...shared.CUSTOMER_SOURCES] }) source!: shared.CustomerListItem['source'];
   @ApiProperty({ enum: [...shared.CUSTOMER_TIERS] }) tier!: shared.CustomerListItem['tier'];
@@ -151,6 +159,14 @@ export class CustomerDetailDto implements Detail {
     description: 'Always masked.',
   })
   phone!: string | null;
+  @ApiProperty({
+    type: String,
+    format: 'uri',
+    nullable: true,
+    description:
+      '5-minute signed storage URL of the cached avatar; never the Zalo CDN URL. Customer GET detail and list only.',
+  })
+  avatarUrl!: string | null;
   @ApiProperty({ type: String, format: 'date', nullable: true }) birthDate!: string | null;
   @ApiProperty({ enum: [...shared.CUSTOMER_GENDERS] }) gender!: Detail['gender'];
   @ApiProperty(MASKED) address!: string | null;

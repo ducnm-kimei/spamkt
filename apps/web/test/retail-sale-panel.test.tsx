@@ -103,6 +103,7 @@ const customerItem = {
   tier: 'new',
   stage: 'consulting',
   createdAt: '2026-12-19T01:00:00.000Z',
+  avatarUrl: null,
   saleAssignees: [],
 };
 const order = (over: Record<string, unknown> = {}) => ({

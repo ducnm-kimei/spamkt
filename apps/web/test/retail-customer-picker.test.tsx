@@ -36,6 +36,7 @@ const item = (over: Record<string, unknown> = {}) => ({
   tier: 'new',
   stage: 'consulting',
   createdAt: '2026-12-19T01:00:00.000Z',
+  avatarUrl: null,
   saleAssignees: [],
   ...over,
 });

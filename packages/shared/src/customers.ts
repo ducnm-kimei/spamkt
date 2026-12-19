@@ -4,6 +4,7 @@ import { E164_PHONE_PATTERN, isWellFormedText } from './auth.ts';
 import type { ErrorCode } from './errors.ts';
 import { INBOX_CONVERSATION_STATUSES } from './inbox.ts';
 import { MASKED_PHONE } from './me.ts';
+import { avatarViewUrlSchema } from './zalo-avatar.ts';
 
 // S15-15e: zalo_sync = created from a Zalo friend list; never a new-customer campaign source.
 export const CUSTOMER_SOURCES = [
@@ -65,6 +66,7 @@ export const customerListItemSchema = z.strictObject({
     .string()
     .regex(/^(0[1-9]xx xxx [0-9]{3}|xxxx xxx (?:[0-9]{3}|xxx))$/)
     .nullable(),
+  avatarUrl: avatarViewUrlSchema,
   tags: z.array(customerTagRefSchema),
   source: z.enum(CUSTOMER_SOURCES),
   tier: z.enum(CUSTOMER_TIERS),
@@ -154,6 +156,7 @@ export const customerDetailSchema = z.strictObject({
   fullName: z.string().nullable(),
   displayName: z.string().nullable(),
   phone: maskedPhone.nullable(),
+  avatarUrl: avatarViewUrlSchema,
   birthDate: z.iso.date().nullable(),
   gender: z.enum(CUSTOMER_GENDERS),
   address: z.string().nullable(),

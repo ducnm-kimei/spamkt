@@ -101,6 +101,7 @@ describe('mergeConversationPages', () => {
       status: 'open',
       // S3-16d; US-INB-14/15; brainstorm §3.7; invariant 7: neutral SLA fixture.
       awaitingReplySince: null,
+      avatarUrl: null,
       slaOverdue: false,
       lastMessageAt: at,
       lastMessagePreview: null,

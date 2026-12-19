@@ -60,6 +60,7 @@ const profile = (over: Record<string, unknown> = {}) => ({
   identities: [],
   conversations: [],
   canEdit: true,
+  avatarUrl: null,
   canRevealPhone: false,
   optedOut: false,
   optedOutAt: null,
