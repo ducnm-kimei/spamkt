@@ -22,6 +22,7 @@ import {
   type BillingWorld,
   seedOrders,
   seedPayment,
+  seedProductOrder,
   seedReversal,
   setPlan,
   setPortalEnabled,
@@ -128,6 +129,35 @@ describe('GET /portal/me/orders', () => {
     const r = await get('b', '/portal/me/orders', carolToken);
     expect(r.status).toBe(200);
     expect(body(r)).toEqual({ items: [], nextCursor: null, totalSpentVnd: 0 });
+  });
+
+  it('totals a product line as price times quantity and names the line after the product', async () => {
+    const crypto = app.get(CryptoService, { strict: false });
+    const dave = await seedAccount(crypto, w.ta, { phone: '0901234509', password: PASSWORD });
+    const { token } = await seedSession(w.ta, dave.accountId);
+    const active = await seedProductOrder(w, dave.customerId, { price: 150_000, quantity: 3 });
+    const cancelled = await seedProductOrder(w, dave.customerId, {
+      price: 150_000,
+      quantity: 3,
+      cancelled: true,
+    });
+    const res = await get('a', '/portal/me/orders', token);
+    expect(res.status).toBe(200);
+    const list = portalOrderListSchema.parse(body(res));
+    const mine = list.items.find((o) => o.id === active.orderId)!;
+    expect(mine.totalVnd).toBe(450_000);
+    expect(mine.items).toEqual([
+      expect.objectContaining({
+        kind: 'product',
+        name: active.productName,
+        unitPriceVnd: 150_000,
+        quantity: 3,
+      }),
+    ]);
+    expect(list.items.find((o) => o.id === cancelled.orderId)?.status).toBe('cancelled');
+    expect(list.totalSpentVnd).toBe(450_000);
+    for (const secret of [active.productId, 'Secret cancel reason', w.userA, dave.customerId])
+      expect(res.text).not.toContain(secret);
   });
 
   it('shows orders recorded on a profile merged into the customer', async () => {

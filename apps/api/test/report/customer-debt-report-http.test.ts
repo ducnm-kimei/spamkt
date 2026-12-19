@@ -62,6 +62,8 @@ async function ownerOrder(
     price?: number;
     status?: 'active' | 'cancelled';
     cancelReason?: string;
+    /** Inserts a product line (kind 'product') instead of the service line. */
+    productLine?: { productId: string; quantity: number; price: number };
   },
 ): Promise<string> {
   const id = uuidv7();
@@ -86,6 +88,23 @@ async function ownerOrder(
         createdAt,
       ],
     );
+    if (input.productLine) {
+      await client.query(
+        `INSERT INTO customer_order_items
+          (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd, created_at)
+         VALUES ($1, $2, $3, 'product', $4, $5, $6, $7::timestamptz)`,
+        [
+          uuidv7(),
+          w.tenantId,
+          id,
+          input.productLine.productId,
+          input.productLine.quantity,
+          input.productLine.price,
+          createdAt,
+        ],
+      );
+      return;
+    }
     await client.query(
       `INSERT INTO customer_order_items
         (id, tenant_id, order_id, kind, service_id, unit_price_vnd, created_at)
@@ -221,6 +240,26 @@ async function fixture() {
       { tenantId, serviceId, ownerId: owner.userId },
       { customerId, branchId, price, status },
     );
+  /** A product line of `quantity` x `price`; the retail product is created first. */
+  const productOrder = async (
+    customerId: string,
+    branchId: string,
+    line: { price: number; quantity: number },
+    status: 'active' | 'cancelled' = 'active',
+  ) => {
+    const productId = uuidv7();
+    await asOwnerTenant(tenantId, (client) =>
+      client.query(
+        `INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+         VALUES ($1, $2, $3, 'Serum Vitamin C', 'retail', 'cai', $4)`,
+        [productId, tenantId, `R-${productId.slice(-12)}`, owner.userId],
+      ),
+    );
+    return ownerOrder(
+      { tenantId, serviceId, ownerId: owner.userId },
+      { customerId, branchId, status, productLine: { productId, ...line } },
+    );
+  };
   const payment = (customerId: string, branchId: string, amountVnd: number) =>
     ownerPayment(tenantId, { customerId, branchId, amountVnd, actorUserId: owner.userId });
   const get = (token = owner.token, query = '') =>
@@ -256,6 +295,7 @@ async function fixture() {
     get,
     parsed,
     order,
+    productOrder,
     payment,
   };
 }
@@ -391,6 +431,24 @@ describe('GET /reports/customer-debt', () => {
       nextCursor: null,
       count: 1,
       totalDebtVnd: 10_000,
+    });
+  });
+
+  it('counts a product line as price times quantity and omits a cancelled product order', async () => {
+    const f = await fixture();
+    await f.productOrder(f.cA, f.a, { price: 150_000, quantity: 3 });
+    await f.productOrder(f.cancelledOnly, f.a, { price: 150_000, quantity: 3 }, 'cancelled');
+    await f.order(f.cAB, f.a, 300_000);
+    await f.productOrder(f.cAB, f.a, { price: 150_000, quantity: 3 });
+    await f.payment(f.cAB, f.a, 200_000);
+    expect(await f.parsed(f.owner.token)).toEqual({
+      items: [
+        { customerId: f.cAB, name: 'Customer AB', debtVnd: 550_000 },
+        { customerId: f.cA, name: 'Customer A', debtVnd: 450_000 },
+      ],
+      nextCursor: null,
+      count: 2,
+      totalDebtVnd: 1_000_000,
     });
   });
 

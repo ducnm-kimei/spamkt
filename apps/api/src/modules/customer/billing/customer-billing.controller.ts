@@ -44,7 +44,11 @@ export class CustomerOrderItemDto implements shared.CustomerOrderItem {
   @ApiProperty({ type: String, nullable: true }) serviceName!: string | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) customerPackageId!: string | null;
   @ApiProperty({ type: String, nullable: true }) packageTitle!: string | null;
+  @ApiProperty({ ...UUID, type: String, nullable: true }) productId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) productName!: string | null;
   @ApiProperty({ type: 'integer', minimum: 0 }) unitPriceVnd!: number;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.ORDER_ITEM_QUANTITY_MAX })
+  quantity!: number;
 }
 
 export class CustomerOrderDto implements shared.CustomerOrder {

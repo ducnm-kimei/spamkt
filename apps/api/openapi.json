@@ -6091,6 +6091,20 @@
             "nullable": true,
             "type": "string"
           },
+          "productId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "productName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "quantity": {
+            "maximum": 999,
+            "minimum": 1,
+            "type": "integer"
+          },
           "serviceId": {
             "format": "uuid",
             "nullable": true,
@@ -6112,7 +6126,10 @@
           "serviceName",
           "customerPackageId",
           "packageTitle",
-          "unitPriceVnd"
+          "productId",
+          "productName",
+          "unitPriceVnd",
+          "quantity"
         ],
         "type": "object"
       },
@@ -52862,13 +52879,18 @@
                                   "nullable": true,
                                   "type": "string"
                                 },
+                                "quantity": {
+                                  "maximum": 999,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
                                 "unitPriceVnd": {
                                   "maximum": 9007199254740991,
                                   "minimum": 0,
                                   "type": "integer"
                                 }
                               },
-                              "required": ["id", "kind", "name", "unitPriceVnd"],
+                              "required": ["id", "kind", "name", "unitPriceVnd", "quantity"],
                               "type": "object"
                             },
                             "type": "array"

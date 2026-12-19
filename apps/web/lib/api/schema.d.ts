@@ -7165,6 +7165,10 @@ export interface components {
       kind: 'service' | 'package' | 'product';
       packageTitle: string | null;
       /** Format: uuid */
+      productId: string | null;
+      productName: string | null;
+      quantity: number;
+      /** Format: uuid */
       serviceId: string | null;
       serviceName: string | null;
       unitPriceVnd: number;
@@ -33746,6 +33750,7 @@ export interface operations {
                 /** @enum {string} */
                 kind: 'service' | 'package' | 'product';
                 name: string | null;
+                quantity: number;
                 unitPriceVnd: number;
               }[];
               /** @enum {string} */

@@ -95,6 +95,9 @@ export const customerOrderItemSchema = z.strictObject({
   customerPackageId: z.uuid().nullable(),
   packageTitle: z.string().nullable(),
   unitPriceVnd: z.int().min(0),
+  quantity: z.int().min(1).max(ORDER_ITEM_QUANTITY_MAX),
+  productId: z.uuid().nullable(),
+  productName: z.string().nullable(),
 });
 export const customerOrderSchema = z.strictObject({
   id: z.uuid(),
@@ -164,10 +167,21 @@ function addVnd(total: number, delta: number): number {
   return next;
 }
 
-/** Sum of the order lines' unit prices in VND. */
-export function orderTotalVnd(items: readonly { unitPriceVnd: number }[]): number {
+/** One line in VND: unit price times quantity (a missing quantity is 1). */
+export function lineTotalVnd(item: { unitPriceVnd: number; quantity?: number }): number {
+  const total = item.unitPriceVnd * (item.quantity ?? 1);
+  if (!Number.isSafeInteger(total)) {
+    throw new RangeError(`VND line total is not a safe integer: ${total}`);
+  }
+  return total;
+}
+
+/** Sum of the order lines' unit price times quantity in VND. */
+export function orderTotalVnd(
+  items: readonly { unitPriceVnd: number; quantity?: number }[],
+): number {
   let total = 0;
-  for (const item of items) total = addVnd(total, item.unitPriceVnd);
+  for (const item of items) total = addVnd(total, lineTotalVnd(item));
   return total;
 }
 
@@ -201,7 +215,10 @@ export function debtFromTotals(orderedVnd: number, collectedVnd: number): DebtSu
 
 /** Only active orders count; every ledger entry counts (general payments included). */
 export function customerDebt(
-  orders: readonly { status: CustomerOrderStatus; items: readonly { unitPriceVnd: number }[] }[],
+  orders: readonly {
+    status: CustomerOrderStatus;
+    items: readonly { unitPriceVnd: number; quantity?: number }[];
+  }[],
   entries: readonly LedgerEntry[],
 ): DebtSummary {
   let orderedVnd = 0;

@@ -58,7 +58,7 @@ export function decodeBillingCursor(cursor: string): BillingListCursor | undefin
 
 export interface OrderLineItem {
   readonly id: string;
-  readonly kind: 'service' | 'package';
+  readonly kind: 'service' | 'package' | 'product';
   readonly serviceId: string | null;
   readonly serviceName: string | null;
   readonly customerPackageId: string | null;
@@ -86,7 +86,7 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
            o.status AS "status", o.cancel_reason AS "cancelReason", o.version AS "version",
            o.created_by::text AS "createdBy", u.full_name AS "createdByName",
            to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
-           coalesce((SELECT sum(i.unit_price_vnd) FROM customer_order_items i
+           coalesce((SELECT sum(i.unit_price_vnd * i.quantity) FROM customer_order_items i
              WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id), 0)::text
              AS "totalVnd"
       FROM customer_orders o
@@ -104,22 +104,28 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
     const { rows: lines } = await tx.execute<{
       orderId: string;
       id: string;
-      kind: 'service' | 'package';
+      kind: 'service' | 'package' | 'product';
       serviceId: string | null;
       serviceName: string | null;
       customerPackageId: string | null;
       packageTitle: string | null;
+      productId: string | null;
+      productName: string | null;
       unitPriceVnd: string;
+      quantity: number;
     }>(sql`
       SELECT i.order_id::text AS "orderId", i.id::text AS "id", i.kind AS "kind",
              i.service_id::text AS "serviceId", s.name AS "serviceName",
              i.customer_package_id::text AS "customerPackageId", cp.title AS "packageTitle",
-             i.unit_price_vnd::text AS "unitPriceVnd"
+             i.product_id::text AS "productId", pr.name AS "productName",
+             i.unit_price_vnd::text AS "unitPriceVnd", i.quantity AS "quantity"
         FROM customer_order_items i
         LEFT JOIN services s
           ON s.tenant_id = current_setting('app.tenant_id')::uuid AND s.id = i.service_id
         LEFT JOIN customer_packages cp
           ON cp.tenant_id = current_setting('app.tenant_id')::uuid AND cp.id = i.customer_package_id
+        LEFT JOIN products pr
+          ON pr.tenant_id = current_setting('app.tenant_id')::uuid AND pr.id = i.product_id
        WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
          AND i.order_id = ANY (${sql.param(ids)}::uuid[])
        ORDER BY i.order_id, i.id`);
@@ -131,7 +137,10 @@ async function loadOrderPage(tx: Tx, filter: SQL, limit: number): Promise<Custom
         serviceName: line.serviceName,
         customerPackageId: line.customerPackageId,
         packageTitle: line.packageTitle,
+        productId: line.productId,
+        productName: line.productName,
         unitPriceVnd: vndFromText(line.unitPriceVnd),
+        quantity: line.quantity,
       });
     }
   }
@@ -279,7 +288,7 @@ export async function customerBalance(
   const kept = await resolveBillingCustomer(tx, access, customerId);
   const { rows } = await tx.execute<{ orderedVnd: string; collectedVnd: string }>(sql`
     SELECT
-      coalesce((SELECT sum(i.unit_price_vnd)
+      coalesce((SELECT sum(i.unit_price_vnd * i.quantity)
         FROM customer_order_items i
         JOIN customer_orders o
           ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id

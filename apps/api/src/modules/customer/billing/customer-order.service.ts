@@ -44,6 +44,7 @@ function present(order: shared.CustomerOrder): shared.CustomerOrder {
     items: order.items.map((item) => ({
       ...item,
       packageTitle: item.packageTitle === null ? null : shared.maskPhonesInText(item.packageTitle),
+      productName: item.productName === null ? null : shared.maskPhonesInText(item.productName),
     })),
   };
 }

@@ -18,6 +18,7 @@ import {
   debtSummarySchema,
   customerOrderListQuerySchema,
   debtFromTotals,
+  lineTotalVnd,
   netCollectedVnd,
   orderItemsSchema,
   orderTotalVnd,
@@ -353,6 +354,47 @@ describe('totals', () => {
       debtVnd: -200_000,
       creditVnd: 200_000,
     });
+  });
+});
+
+describe('price times quantity totals (S25-02b)', () => {
+  it.each([
+    { name: 'no lines', items: [], expected: 0 },
+    { name: 'quantity omitted counts as 1', items: [{ unitPriceVnd: 100_000 }], expected: 100_000 },
+    {
+      name: 'product line 3 x 150k',
+      items: [{ unitPriceVnd: 150_000, quantity: 3 }],
+      expected: 450_000,
+    },
+    {
+      name: 'service 300k + product 2 x 150k',
+      items: [{ unitPriceVnd: 300_000 }, { unitPriceVnd: 150_000, quantity: 2 }],
+      expected: 600_000,
+    },
+  ])('orderTotalVnd: $name', ({ items, expected }) => {
+    expect(orderTotalVnd(items)).toBe(expected);
+  });
+
+  it('lineTotalVnd throws RangeError when price times quantity is not a safe integer', () => {
+    expect(lineTotalVnd({ unitPriceVnd: 150_000, quantity: 3 })).toBe(450_000);
+    expect(() => lineTotalVnd({ unitPriceVnd: Number.MAX_SAFE_INTEGER, quantity: 2 })).toThrow(
+      RangeError,
+    );
+    expect(() => orderTotalVnd([{ unitPriceVnd: Number.MAX_SAFE_INTEGER, quantity: 2 }])).toThrow(
+      RangeError,
+    );
+  });
+
+  it('customerDebt uses price times quantity, ignores cancelled orders, follows reversals', () => {
+    const orders = [
+      {
+        status: 'active' as const,
+        items: [{ unitPriceVnd: 300_000 }, { unitPriceVnd: 150_000, quantity: 2 }],
+      },
+      { status: 'cancelled' as const, items: [{ unitPriceVnd: 150_000, quantity: 3 }] },
+    ];
+    expect(customerDebt(orders, [payment(200_000)]).debtVnd).toBe(400_000);
+    expect(customerDebt(orders, [payment(200_000), reversal(200_000)]).debtVnd).toBe(600_000);
   });
 });
 

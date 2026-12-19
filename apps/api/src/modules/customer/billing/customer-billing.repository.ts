@@ -217,7 +217,7 @@ export async function cancelOrder(
   const totals = foundInScope(
     await list<{ itemCount: number; total: string }>(
       tx,
-      sql`SELECT count(*)::int AS "itemCount", coalesce(sum(unit_price_vnd), 0)::text AS total
+      sql`SELECT count(*)::int AS "itemCount", coalesce(sum(unit_price_vnd * quantity), 0)::text AS total
         FROM customer_order_items WHERE order_id = ${input.orderId}`,
     ),
   );
