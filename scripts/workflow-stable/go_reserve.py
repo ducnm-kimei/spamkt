@@ -14,6 +14,19 @@ class Reserved(ValueError):
     pass
 
 
+def worker_cap():
+    """Percent of every Go meter (5-hour rolling, weekly) that workers may use; the rest is kept for the leader.
+    WFC_GO_RESERVE_PCT (default 10, owner 18/12/2026) is the share kept back, so workers stop at 100 - 10 = 90."""
+    raw = os.environ.get('WFC_GO_RESERVE_PCT', '10')
+    try:
+        keep = float(raw)
+    except ValueError:
+        keep = 10.0
+    if not math.isfinite(keep):
+        keep = 10.0
+    return 100 - min(max(keep, 10.0), 90.0)   # never below the owner's 10%: a larger share can be kept, not a smaller one
+
+
 def number(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise ValueError('invalid Go quota measurement')
@@ -73,7 +86,7 @@ class Budget:
         finally:
             os.close(lock)
 
-    def reserve(self, meter, bound):
+    def reserve(self, meter, bound, rolling=None):
         if not isinstance(meter, dict): raise ValueError('missing Go weekly quota')
         percent = number(meter['percent']) if 'percent' in meter else number(None)
         reset = meter.get('resetsAt')
@@ -85,6 +98,13 @@ class Budget:
         reset = reset_date.astimezone(timezone.utc).isoformat()
         bound = number(bound)
         if not bound: raise ValueError('missing request quota bound')
+        cap = worker_cap()
+        if rolling is not None:
+            # 5-hour window: the API reports whole percents, charge the same one-point margin. No local bound is added because the
+            # window's size in Go cost is not published; the meter itself is re-read before every worker request.
+            if not isinstance(rolling, dict) or 'percent' not in rolling: raise ValueError('missing Go 5-hour quota')
+            if rolling.get('status') != 'ok' or min(100, number(rolling['percent']) + 1) > cap:
+                raise Reserved('WFC_LEADER_RESERVE: Go 5-hour capacity is reserved for the leader')
         def apply(state):
             previous = datetime.fromisoformat(state['reset'].replace('Z', '+00:00')).timestamp() if state.get('reset') else None
             if previous != reset_at:
@@ -103,7 +123,7 @@ class Budget:
             state['meter_upper'] = max(min(100, percent + 1), state.get('meter_upper', state.get('upper', 0)))
             committed = state['meter_upper'] + state['spent']
             reserved = sum(state['pending'].values()) + sum(state.get('crossing', {}).values())
-            if meter.get('status') != 'ok' or committed + reserved + bound > 90:
+            if meter.get('status') != 'ok' or committed + reserved + bound > cap:
                 raise Reserved('WFC_LEADER_RESERVE: Go weekly capacity is reserved for the leader')
             key = uuid.uuid4().hex
             state['pending'][key] = bound
