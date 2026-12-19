@@ -88,6 +88,7 @@ export const INVENTORY_ERROR_CODES = {
   LOT_CODE_RESERVED: 'LOT_CODE_RESERVED',
   LOT_CODE_TOO_LONG: 'LOT_CODE_TOO_LONG',
   LOT_COST_MISMATCH: 'LOT_COST_MISMATCH',
+  SALE_PRICE_CONSUMABLE: 'SALE_PRICE_CONSUMABLE',
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
   TRANSFER_SAME_WAREHOUSE: 'TRANSFER_SAME_WAREHOUSE',
   WAREHOUSE_NOT_EMPTY: 'WAREHOUSE_NOT_EMPTY',
@@ -719,6 +720,7 @@ export const productSchema = z.object({
   category: text(1, 60).nullable(),
   kind: z.enum(PRODUCT_KIND_CODES),
   baseUnit: text(1, 20),
+  salePriceVnd: z.number().int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional(),
   units: z.array(z.object({ id: z.uuid(), name: text(1, 20), factor: factorString })),
   status: z.enum(['active', 'archived']),
   archivedAt: z.iso.datetime().nullable(),
@@ -739,6 +741,7 @@ export const productCreateSchema = z
     category: text(1, 60).optional(),
     kind: z.enum(PRODUCT_KIND_CODES),
     baseUnit: text(1, 20),
+    salePriceVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional(),
     units: unitsSchema.default([]),
   })
   .strict()
@@ -750,6 +753,7 @@ export const productUpdateSchema = z
     name: text(1, 200).optional(),
     category: text(1, 60).nullable().optional(),
     baseUnit: text(1, 20).optional(),
+    salePriceVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional(),
     units: unitsSchema.optional(),
   })
   .strict()

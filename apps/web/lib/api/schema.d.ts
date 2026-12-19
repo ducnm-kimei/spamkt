@@ -6716,6 +6716,7 @@ export interface components {
       /** @enum {string} */
       kind: 'retail' | 'consumable';
       name: string;
+      salePriceVnd?: number | null;
       units?: components['schemas']['ProductUnitBodyDto'][];
     };
     CreateQuickReplyBodyDto: {
@@ -8274,6 +8275,8 @@ export interface components {
       /** @enum {string} */
       kind: 'retail' | 'consumable';
       name: string;
+      /** @description Present only for inventory.manage holders */
+      salePriceVnd?: number | null;
       /** @enum {string} */
       status: 'active' | 'archived';
       units: components['schemas']['ProductUnitDto'][];
@@ -9474,6 +9477,7 @@ export interface components {
       category?: string | null;
       expectedVersion: number;
       name?: string;
+      salePriceVnd?: number | null;
       units?: components['schemas']['ProductUnitBodyDto'][];
     };
     UpdateQuickReplyBodyDto: {
@@ -26129,7 +26133,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description UNIT_NAME_DUPLICATE. */
+      /** @description UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -26291,7 +26295,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description UNIT_NAME_DUPLICATE. */
+      /** @description UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE. */
       422: {
         headers: {
           [name: string]: unknown;

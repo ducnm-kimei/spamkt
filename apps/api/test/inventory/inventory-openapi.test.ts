@@ -142,7 +142,7 @@ function assertRouteContract(route: { method: string; path: string }, op: Object
       const properties = object(node.properties);
       if (!properties) return;
       for (const name of Object.keys(properties)) {
-        if (name === 'unitCostVnd') continue; // S25-01b lot cost, exposed only with inventory.cost_view.
+        if (name === 'unitCostVnd' || name === 'salePriceVnd') continue; // S25-01b lot cost; S25-01c product sale price.
         expect(name, `${route.method} ${route.path} property ${name}`).not.toMatch(
           /price|cost|revenue|payment|currency/i,
         );

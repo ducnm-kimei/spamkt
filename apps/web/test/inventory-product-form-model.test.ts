@@ -15,6 +15,7 @@ const valid: ProductForm = {
   kind: 'consumable',
   baseUnit: 'ống',
   units: [{ name: 'hộp', factor: '10' }],
+  salePrice: '',
 };
 
 describe('product form model', () => {
@@ -94,7 +95,11 @@ describe('product form model', () => {
         units: [{ name: ' hộp ', factor: ' 10.000001 ' }],
       }),
     ).toEqual({
-      ...valid,
+      code: 'VT01',
+      name: 'Tinh chất',
+      category: 'Da',
+      kind: 'consumable',
+      baseUnit: 'ống',
       units: [{ name: 'hộp', factor: '10.000001' }],
     });
     expect(toCreateBody({ ...valid, category: '  ' })).not.toHaveProperty('category');
@@ -106,6 +111,7 @@ describe('product form model', () => {
       name: valid.name,
       category: 'Da',
       baseUnit: 'ống',
+      salePriceVnd: null,
       units: valid.units,
     });
     expect(toUpdateBody({ ...valid, category: '', units: [] }, 8)).toEqual({
@@ -113,10 +119,41 @@ describe('product form model', () => {
       name: valid.name,
       category: null,
       baseUnit: 'ống',
+      salePriceVnd: null,
       units: [],
     });
     expect(toUpdateBody(valid, 7)).not.toHaveProperty('code');
     expect(toUpdateBody(valid, 7)).not.toHaveProperty('kind');
+  });
+
+  it('maps a retail sale price into create and update bodies', () => {
+    const retail: ProductForm = { ...valid, kind: 'retail', salePrice: '150000' };
+    expect(toCreateBody(retail)).toMatchObject({ salePriceVnd: 150000 });
+    expect(toUpdateBody(retail, 7)).toMatchObject({ salePriceVnd: 150000 });
+  });
+
+  it('omits a blank create price and clears the price on update', () => {
+    const retail: ProductForm = { ...valid, kind: 'retail' };
+    expect(toCreateBody({ ...retail, salePrice: '  ' })).not.toHaveProperty('salePriceVnd');
+    expect(toUpdateBody({ ...retail, salePrice: '' }, 7)).toHaveProperty('salePriceVnd', null);
+    expect(toUpdateBody({ ...retail, salePrice: '   ' }, 7)).toHaveProperty('salePriceVnd', null);
+  });
+
+  it('ignores sale price text for consumables', () => {
+    const consumable: ProductForm = { ...valid, kind: 'consumable', salePrice: '150000' };
+    expect(toCreateBody(consumable)).not.toHaveProperty('salePriceVnd');
+    expect(toUpdateBody(consumable, 7)).toHaveProperty('salePriceVnd', null);
+  });
+
+  it.each(['-1', '1.5', 'abc', '2147483648'])('rejects retail sale price %s', (salePrice) => {
+    expect(validateProductForm({ ...valid, kind: 'retail', salePrice }).salePrice).toBe(
+      'salePrice',
+    );
+  });
+
+  it('accepts the maximum retail sale price and a blank price', () => {
+    expect(validateProductForm({ ...valid, kind: 'retail', salePrice: '2147483647' })).toEqual({});
+    expect(validateProductForm({ ...valid, kind: 'retail', salePrice: '' })).toEqual({});
   });
 
   it('builds a conversion hint without floating point arithmetic', () => {

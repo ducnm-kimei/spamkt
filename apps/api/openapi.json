@@ -4762,6 +4762,12 @@
             "minLength": 1,
             "type": "string"
           },
+          "salePriceVnd": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "units": {
             "items": {
               "$ref": "#/components/schemas/ProductUnitBodyDto"
@@ -9133,6 +9139,13 @@
             "minLength": 1,
             "type": "string"
           },
+          "salePriceVnd": {
+            "description": "Present only for inventory.manage holders",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "status": {
             "enum": ["active", "archived"],
             "type": "string"
@@ -12598,6 +12611,12 @@
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
+          },
+          "salePriceVnd": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
           },
           "units": {
             "items": {
@@ -38945,7 +38964,7 @@
                 }
               }
             },
-            "description": "UNIT_NAME_DUPLICATE."
+            "description": "UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE."
           },
           "503": {
             "content": {
@@ -39180,7 +39199,7 @@
                 }
               }
             },
-            "description": "UNIT_NAME_DUPLICATE."
+            "description": "UNIT_NAME_DUPLICATE or SALE_PRICE_CONSUMABLE."
           },
           "503": {
             "content": {

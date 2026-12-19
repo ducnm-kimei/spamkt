@@ -32,9 +32,18 @@ function initialForm(product: Product | null): ProductForm {
         category: product.category ?? '',
         kind: product.kind,
         baseUnit: product.baseUnit,
+        salePrice: product.salePriceVnd == null ? '' : String(product.salePriceVnd),
         units: product.units.map(({ name, factor }) => ({ name, factor })),
       }
-    : { code: '', name: '', category: '', kind: 'consumable', baseUnit: '', units: [] };
+    : {
+        code: '',
+        name: '',
+        category: '',
+        kind: 'consumable',
+        baseUnit: '',
+        salePrice: '',
+        units: [],
+      };
 }
 
 export function ProductFormDialog({
@@ -239,6 +248,32 @@ export function ProductFormDialog({
             {product ? <p className="text-xs text-ink-muted">{t('form.immutableHint')}</p> : null}
           </div>
           {textField('baseUnit', 20)}
+          {form.kind === 'retail' ? (
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label htmlFor={`${id}-salePrice`} className="text-sm font-medium">
+                {t('form.salePrice')}
+              </label>
+              <Input
+                id={`${id}-salePrice`}
+                name="salePrice"
+                inputMode="numeric"
+                maxLength={10}
+                value={form.salePrice}
+                disabled={pending}
+                aria-invalid={!!fieldError('salePrice')}
+                aria-describedby={
+                  fieldError('salePrice')
+                    ? `${id}-salePrice-error ${id}-salePrice-hint`
+                    : `${id}-salePrice-hint`
+                }
+                onChange={(event) => change('salePrice', event.target.value)}
+              />
+              {renderError('salePrice')}
+              <p id={`${id}-salePrice-hint`} className="text-xs text-ink-muted">
+                {t('form.salePriceHint')}
+              </p>
+            </div>
+          ) : null}
         </div>
         <datalist id={`${id}-categories`}>
           {categories.map((category) => (
