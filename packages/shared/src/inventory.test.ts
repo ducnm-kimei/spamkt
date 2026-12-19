@@ -48,6 +48,7 @@ import {
   purchaseOrderReceiptBodySchema,
   lotDatePart,
   resolveReceiptLot,
+  saleLineCostVnd,
   type LotCandidate,
 } from './inventory.ts';
 
@@ -1201,5 +1202,60 @@ describe('receipt lots and costs (S25-01b)', () => {
         lines: [{ ...line, unitCostVnd: 1000 }],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('saleLineCostVnd (S25-03b)', () => {
+  const costs = (entries: [string, string | null][]) => new Map(entries);
+  const one = (quantity: string, cost: string | null) =>
+    saleLineCostVnd([{ lotCode: 'L1', quantity }], costs([['L1', cost]]));
+
+  it('multiplies quantity by the lot unit cost', () => {
+    expect(one('2.000', '12000')).toBe(24000);
+    expect(
+      saleLineCostVnd(
+        [
+          { lotCode: 'L1', quantity: '1.000' },
+          { lotCode: 'L2', quantity: '2.000' },
+        ],
+        costs([
+          ['L1', '10000'],
+          ['L2', '12500'],
+        ]),
+      ),
+    ).toBe(35000);
+    expect(one('3.000', '0')).toBe(0);
+  });
+
+  it('rounds half-up to whole VND at 3 quantity decimals', () => {
+    expect(one('0.500', '1')).toBe(1);
+    expect(one('0.499', '1')).toBe(0);
+    expect(one('1.500', '3')).toBe(5);
+  });
+
+  it('is null when any lot has no known cost, or there are no lines', () => {
+    expect(one('1.000', null)).toBeNull();
+    expect(
+      saleLineCostVnd([{ lotCode: 'L9', quantity: '1.000' }], costs([['L1', '5']])),
+    ).toBeNull();
+    expect(saleLineCostVnd([{ lotCode: '', quantity: '1.000' }], costs([['L1', '5']]))).toBeNull();
+    expect(
+      saleLineCostVnd(
+        [
+          { lotCode: 'L1', quantity: '1.000' },
+          { lotCode: 'L2', quantity: '1.000' },
+        ],
+        costs([
+          ['L1', '5'],
+          ['L2', null],
+        ]),
+      ),
+    ).toBeNull();
+    expect(saleLineCostVnd([], costs([]))).toBeNull();
+  });
+
+  it('throws on a malformed quantity or unit cost', () => {
+    expect(() => one('abc', '5')).toThrow('invalid quantity');
+    expect(() => one('1.000', '-1')).toThrow('invalid unit cost');
   });
 });

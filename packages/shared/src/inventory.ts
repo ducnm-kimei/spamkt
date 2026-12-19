@@ -369,6 +369,27 @@ export function allocateFefo(
   return { lines, shortage: remaining === 0n ? null : format(remaining, QUANTITY_SCALE) };
 }
 
+/** Cost of a sale line in whole VND: sum of lot quantity x lot unit cost, rounded half-up once.
+ * `null` when there are no lines or any lot has no known cost (nothing is guessed). */
+export function saleLineCostVnd(
+  lines: readonly { lotCode: string; quantity: string }[],
+  unitCostByLot: ReadonlyMap<string, string | null>,
+): number | null {
+  if (lines.length === 0) return null;
+  const unit = 10n ** BigInt(QUANTITY_SCALE);
+  const half = unit / 2n;
+  let total = 0n;
+  for (const line of lines) {
+    const cost = unitCostByLot.get(line.lotCode);
+    if (cost === undefined || cost === null) return null;
+    if (!/^\d+$/.test(cost)) throw new Error('invalid unit cost');
+    const q = parseScaled(line.quantity, QUANTITY_SCALE, false);
+    if (!q.ok) throw new Error('invalid quantity');
+    total += q.scaled * BigInt(cost);
+  }
+  return Number((total + half) / unit);
+}
+
 /** Whether a signed quantity (decimal string) fits the sign CHECK of the movement kind. */
 export function isMovementSignValid(kind: StockMovementKind, quantity: string): boolean {
   const p = parseScaled(quantity, QUANTITY_SCALE, true);

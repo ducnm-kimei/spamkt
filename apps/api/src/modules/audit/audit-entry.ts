@@ -569,6 +569,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     lineCount: count,
     warehouseIds: z.array(uuid).min(1).max(2),
     appointmentId: uuid.optional(),
+    customerOrderId: uuid.optional(),
   }),
   'inventory.document_reversed': define('stock_document', BY_USER, REQUIRED, {
     documentId: uuid,
@@ -679,12 +680,15 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     itemCount: count,
     totalVnd: z.int().min(0),
+    stockDocumentId: uuid.optional(),
+    warehouseId: uuid.optional(),
   }),
   'customer.order_cancelled': define('customer_order', BY_USER, REQUIRED, {
     status: z.enum(CUSTOMER_ORDER_STATUSES),
     customerId: uuid,
     itemCount: count,
     totalVnd: z.int().min(0),
+    reversalDocumentId: uuid.optional(),
   }),
   // S19-04a: customer payments; ids, method and VND amount only, never a reason or phone.
   'customer.payment_recorded': define('customer_payment', BY_USER, REQUIRED, {

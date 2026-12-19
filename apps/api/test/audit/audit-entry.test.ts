@@ -1525,6 +1525,65 @@ describe('customer order audit actions (S19-03a)', () => {
   });
 });
 
+describe('sale ledger audit fields (S25-03b)', () => {
+  it('accepts the stock document and warehouse ids on an order, never cost or reason', () => {
+    const entry = {
+      action: 'customer.order_created' as const,
+      actor: user(),
+      objectId: uuidv7(),
+      after: {
+        customerId: uuidv7(),
+        branchId: uuidv7(),
+        itemCount: 2,
+        totalVnd: 100000,
+        stockDocumentId: uuidv7(),
+        warehouseId: uuidv7(),
+      },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ after: entry.after });
+    rejection({ ...entry, after: { ...entry.after, cost: 5000 } });
+    rejection({ ...entry, after: { ...entry.after, reason: 'x' } });
+    rejection({ ...entry, after: { ...entry.after, stockDocumentId: 'nope' } });
+  });
+
+  it('accepts the reversal document id on a cancelled order', () => {
+    const after = {
+      status: 'cancelled',
+      customerId: uuidv7(),
+      itemCount: 1,
+      totalVnd: 0,
+      reversalDocumentId: uuidv7(),
+    };
+    const entry = {
+      action: 'customer.order_cancelled' as const,
+      actor: user(),
+      objectId: uuidv7(),
+      after,
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ after });
+    rejection({ ...entry, after: { ...after, reversalDocumentId: 'nope' } });
+  });
+
+  it('accepts customerOrderId on a sale_issue document and rejects a non-uuid', () => {
+    const after = {
+      documentId: uuidv7(),
+      kind: 'sale_issue',
+      source: 'manual',
+      lineCount: 1,
+      warehouseIds: [uuidv7()],
+      customerOrderId: uuidv7(),
+    };
+    const entry = {
+      action: 'inventory.document_posted' as const,
+      actor: user(),
+      objectId: after.documentId,
+      after,
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ after });
+    rejection({ ...entry, after: { ...after, customerOrderId: 'nope' } });
+  });
+});
+
 describe('customer package audit actions (S13-01a)', () => {
   it('records ids, counts and codes only, rejecting reason, title and the wrong actor', () => {
     const customerId = uuidv7();
