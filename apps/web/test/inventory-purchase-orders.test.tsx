@@ -2116,15 +2116,53 @@ describe('purchase-order receiving', () => {
     } satisfies PurchaseOrderReceipt);
     cleanup();
 
-    setup({
+    const branchCostManager: Me = {
+      ...manager,
+      permissions: { ...manager.permissions, 'inventory.cost_view': BRANCH },
+    };
+    const branchCalls = setup({
+      me: branchCostManager,
+      order: () => json(order),
+    });
+    navigation.search = `id=${order.id}`;
+    renderScreen(<Page />);
+    const branchDialog = await openReceipt(user);
+    const branchFields = receiptFields(branchDialog);
+    await user.selectOptions(branchFields.unit, 'thùng');
+    fireEvent.change(branchFields.quantity, { target: { value: '0,100' } });
+    const branchCost = branchDialog.getAllByLabelText('Giá vốn')[0] as HTMLInputElement;
+    fireEvent.change(branchCost, { target: { value: '-1' } });
+    await user.click(submitReceipt(branchDialog));
+    expect(
+      await branchDialog.findByText('Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.'),
+    ).toBeTruthy();
+    expect(receiptCalls(branchCalls)).toHaveLength(0);
+    cleanup();
+
+    const deniedCalls = setup({
       me: manager,
       order: () => json(order),
       warehouses: () => json({ items: [warehouse], nextCursor: null }),
+      receipt: () => json(receiptResult(order), 201),
     });
     navigation.search = `id=${order.id}`;
     renderScreen(<Page />);
     const denied = await openReceipt(user);
     expect(denied.queryByLabelText('Giá vốn')).toBeNull();
+    const deniedFields = receiptFields(denied);
+    await user.selectOptions(deniedFields.unit, 'thùng');
+    fireEvent.change(deniedFields.quantity, { target: { value: '0,100' } });
+    await user.click(submitReceipt(denied));
+    await waitFor(() => expect(receiptCalls(deniedCalls)).toHaveLength(1));
+    expect(receiptCalls(deniedCalls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
   });
 
   it.each([

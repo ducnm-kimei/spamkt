@@ -466,6 +466,34 @@ describe('stock document form', () => {
     ).toMatchObject({ kind: 'receipt', lines: [{ productId: product.id, unitCostVnd: 12000 }] });
   });
 
+  it('marks only the cost field invalid and focuses it when the receipt cost is invalid', async () => {
+    const costOwner: Me = {
+      ...owner,
+      permissions: {
+        ...owner.permissions,
+        'inventory.view': allScope,
+        'inventory.manage': allScope,
+        'inventory.cost_view': allScope,
+      },
+    };
+    const calls = setupPage({ me: costOwner });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
+    fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+    fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '1' } });
+    const cost = dialog.getByLabelText('Giá vốn') as HTMLInputElement;
+    fireEvent.change(cost, { target: { value: '-1' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    await waitFor(() => expect(cost.getAttribute('aria-invalid')).toBe('true'));
+    expect(dialog.getByLabelText('Số lượng').getAttribute('aria-invalid')).toBe('false');
+    expect(document.activeElement).toBe(cost);
+    expect(
+      calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+    ).toHaveLength(0);
+  });
+
   it('hides receipt cost without inventory.cost_view, outside its branch scope, and for other kinds', async () => {
     setupPage({ me: owner });
     renderScreen(<Page />);

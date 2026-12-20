@@ -20,6 +20,7 @@ export function DocumentLineRow({
   costAllowed,
   line,
   error,
+  errorCode,
   onChange,
   onRemove,
   idPrefix,
@@ -30,6 +31,7 @@ export function DocumentLineRow({
   costAllowed: boolean;
   line: LineDraft;
   error?: string;
+  errorCode?: string;
   onChange: (line: LineDraft) => void;
   onRemove?: () => void;
   idPrefix: string;
@@ -49,6 +51,8 @@ export function DocumentLineRow({
   const book = balances.data?.pages.flatMap((page) => page.items)[0]?.quantity ?? '0.000';
   const quantityId = `${idPrefix}-q-${line.key}`;
   const errorId = `${localId}-error`;
+  const costError = errorCode === 'cost';
+  const quantityError = !!error && !costError;
   const set = (value: Partial<LineDraft>) => onChange({ ...line, ...value });
 
   return (
@@ -88,8 +92,8 @@ export function DocumentLineRow({
               id={quantityId}
               inputMode="decimal"
               value={line.quantity}
-              aria-invalid={!!error}
-              aria-describedby={error ? errorId : undefined}
+              aria-invalid={quantityError}
+              aria-describedby={quantityError ? errorId : undefined}
               onChange={(event) => set({ quantity: event.target.value })}
             />
           </div>
@@ -103,8 +107,8 @@ export function DocumentLineRow({
             id={quantityId}
             inputMode="decimal"
             value={line.quantity}
-            aria-invalid={!!error}
-            aria-describedby={error ? errorId : undefined}
+            aria-invalid={quantityError}
+            aria-describedby={quantityError ? errorId : undefined}
             onChange={(event) => set({ quantity: event.target.value })}
           />
           {line.product ? (
@@ -156,9 +160,9 @@ export function DocumentLineRow({
                 inputMode="numeric"
                 maxLength={10}
                 value={line.unitCost}
-                aria-invalid={!!error}
+                aria-invalid={costError}
                 aria-describedby={
-                  error ? `${localId}-error ${localId}-cost-hint` : `${localId}-cost-hint`
+                  costError ? `${localId}-error ${localId}-cost-hint` : `${localId}-cost-hint`
                 }
                 onChange={(event) => set({ unitCost: event.target.value })}
               />

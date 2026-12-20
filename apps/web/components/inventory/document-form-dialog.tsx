@@ -249,6 +249,7 @@ export function DocumentFormDialog({
               costAllowed={costAllowed}
               line={line}
               error={lineErrorText(lineErrors[line.key])}
+              errorCode={lineErrors[line.key]}
               onChange={updateLine}
               onRemove={
                 lines.length > 1

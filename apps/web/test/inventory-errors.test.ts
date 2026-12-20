@@ -30,6 +30,7 @@ describe('inventoryErrorKey', () => {
     [409, 'SECOND_APPROVER_REQUIRED', 'secondApproverRequired'],
     [409, 'SUPPLIER_ARCHIVED', 'supplierArchived'],
     [422, 'RECEIVE_EXCEEDS_ORDERED', 'receiveExceedsOrdered'],
+    [409, INVENTORY_ERROR_CODES.LOT_COST_MISMATCH, 'lotCostMismatch'],
   ])('maps %s %s to %s', (status, code, key) => {
     expect(inventoryErrorKey(apiError(status, code))).toBe(key);
   });
@@ -67,6 +68,9 @@ describe('inventoryErrorKey', () => {
     expect(messages.inventory.errors.warehouseNotEmpty).toBe('Kho còn hàng, chưa lưu trữ được.');
     expect(messages.inventory.errors.purchaseOrderOpen).toBe(
       'Còn đơn đặt hàng đang mở tham chiếu sản phẩm hoặc kho này.',
+    );
+    expect(messages.inventory.errors.lotCostMismatch).toBe(
+      'Giá vốn khác giá vốn đã ghi của lô này. Hãy nhập mã lô khác hoặc để trống để tách lô mới.',
     );
   });
 

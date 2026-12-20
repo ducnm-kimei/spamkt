@@ -328,6 +328,7 @@ function ReceiptEditor({
       coversWarehouse(latestMe, snapshot, latestWarehouse) &&
       receivingWarehouse !== undefined &&
       latestWarehouse?.branchId?.toLowerCase() === receivingWarehouse.branchId?.toLowerCase() &&
+      (!costAllowed || costViewCoversWarehouse(latestMe, receivingWarehouse)) &&
       products !== undefined &&
       snapshot.lines.every((line) =>
         products.some(
