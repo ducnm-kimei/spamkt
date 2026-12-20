@@ -1012,10 +1012,12 @@ describe('pagination schemas', () => {
         'TemplatePatchDto',
         'UpdateBookingResourceBodyDto',
         // S5-05a..c: shift templates, roster and coverage.
+        'BulkPutShiftsBodyDto',
         'CopyShiftWeekBodyDto',
         'CreateShiftTemplateBodyDto',
         'PutShiftDayBodyDto',
         'PutShiftTemplateBodyDto',
+        'ShiftBulkResultDto',
         'ShiftCopyResultDto',
         'ShiftCoverageDto',
         'ShiftDayResultDto',
