@@ -1082,6 +1082,12 @@ export interface components {
       /** @description E.164, null clears. */
       phone?: string | null;
     };
+    BulkPutShiftsBodyDto: {
+      dates: string[];
+      templateIds: string[];
+      /** @description Omit to apply to all eligible branch staff (at most 200). */
+      userIds?: string[];
+    };
     CampaignActionBodyDto: {
       version: number;
     };
@@ -4482,6 +4488,12 @@ export interface components {
         machine?: number;
         room?: number;
       };
+    };
+    ShiftBulkResultDto: {
+      affectedAppointmentIds: string[];
+      appliedCells: number;
+      created: number;
+      removed: number;
     };
     ShiftCopyResultDto: {
       affectedAppointmentIds: string[];

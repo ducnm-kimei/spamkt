@@ -1789,7 +1789,7 @@ describe('customer payment audit actions (S19-04a)', () => {
 });
 
 describe('shift roster audit action (S5-05b)', () => {
-  it.each(['set', 'clear', 'copy_week', 'repeat_weeks', 'swap'])(
+  it.each(['set', 'clear', 'copy_week', 'repeat_weeks', 'swap', 'bulk_set', 'bulk_clear'])(
     'accepts %s with ids, counts and dates only',
     (mode) => {
       const entry = {

@@ -192,7 +192,15 @@ export const BRANCH_BOOKING_SETTING_FIELDS = [
 export const STAFF_SKILL_CHANGED_FIELDS = ['is_doctor', 'status', 'services'] as const;
 export const SEGMENT_CHANGED_FIELDS = ['name', 'status', ...SEGMENT_FILTER_FIELDS] as const;
 export const SHIFT_TEMPLATE_CHANGED_FIELDS = ['name', 'status', 'segments'] as const;
-export const SHIFT_CHANGE_MODES = ['set', 'clear', 'copy_week', 'repeat_weeks', 'swap'] as const;
+export const SHIFT_CHANGE_MODES = [
+  'set',
+  'clear',
+  'copy_week',
+  'repeat_weeks',
+  'swap',
+  'bulk_set',
+  'bulk_clear',
+] as const;
 const campaignFields = {
   name: changed,
   template: changed, // message content: never stored
