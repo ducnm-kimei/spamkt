@@ -5045,9 +5045,15 @@
       "emptyTitle": "Chưa có đơn nào",
       "empty": "Đơn bán dịch vụ và gói liệu trình của khách sẽ hiện ở đây.",
       "debt": {
-        "current": "Công nợ hiện tại: {amount}",
         "credit": "Khách dư {amount}",
         "unpaid": "({count} đơn chưa thu hết)"
+      },
+      "summary": {
+        "label": "Tổng cộng của khách",
+        "ordered": "Tổng đơn hiệu lực",
+        "paid": "Đã thanh toán",
+        "remaining": "Còn nợ",
+        "hint": "Tổng đơn chỉ tính đơn đang hiệu lực; đã thanh toán và còn nợ tính trên toàn bộ khoản thu của khách."
       },
       "order": {
         "title": "Đơn {no} · {date} · {branch}",
@@ -5057,9 +5063,15 @@
         "total": "Tổng: {amount}",
         "cancelReason": "Lý do hủy: {reason}",
         "collected": "Đã thu {amount}",
+        "paidLabel": "Đã thanh toán {amount}",
         "remaining": "Còn nợ {amount}",
-        "paidInFull": "Đã thu đủ",
         "overpaid": "Thu thừa {amount}",
+        "paymentState": {
+          "unpaid": "Chưa thanh toán",
+          "partial": "Thanh toán một phần",
+          "paid": "Đã thanh toán đủ",
+          "overpaid": "Đã thanh toán đủ"
+        },
         "linkedHint": "Chỉ tính khoản thu gắn đơn này",
         "paymentsLoading": "Đang tải khoản thu",
         "pay": "Thu tiền",

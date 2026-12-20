@@ -34,6 +34,20 @@ export function orderMoney(order: CustomerOrder, linked: readonly CustomerPaymen
   return { collectedVnd, remainingVnd: order.totalVnd - collectedVnd };
 }
 
+export type OrderPaymentState = 'cancelled' | 'unpaid' | 'partial' | 'paid' | 'overpaid';
+
+/** Payment state of one order from its linked ledger entries; cancelled orders are never owed. */
+export function orderPaymentState(
+  order: CustomerOrder,
+  linked: readonly CustomerPayment[],
+): OrderPaymentState {
+  if (order.status !== 'active') return 'cancelled';
+  const { collectedVnd, remainingVnd } = orderMoney(order, linked);
+  if (remainingVnd < 0) return 'overpaid';
+  if (remainingVnd === 0) return 'paid';
+  return collectedVnd > 0 ? 'partial' : 'unpaid';
+}
+
 /** Active orders with money still due once every payment page is loaded. */
 export function payableOrders(
   orders: readonly CustomerOrder[],
