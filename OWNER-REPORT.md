@@ -322,3 +322,4 @@
   1. cho phép S26-06 đi như một PR quy trình **R3 một file** qua luồng workflow-stable thường (writer Claude do complexity `high`, review cao + `security-reviewer` Opus trên SHA cuối, `finish.sh --auto R3`, gắn `owner-spot-check`), hoặc
   2. chủ dự án tự áp bản vá từ prompt `S26-06a` (`spamkt-cook2-s26-06/.cook2/S26-06/prompt-S26-06a.md`).
 - **Sau khi chốt:** nếu cho phép, leader mở lại / giao lane S26-06 chạy phase `S26-06a` trên `cook2/S26-06` (base `origin/dev`) rồi merge; cổng task S26-06 xanh → runner tự mở lại cổng task S26-05 (đang `needs_fix`, chờ S26-06) → leader chạy lại cổng sprint S26. Các task S26-01…04 `done`; S26-05 code đã merge (#2543) chỉ còn chờ cổng task xanh.
+- **Chủ dự án chốt (20/12/2026):** đồng ý phương án 1 — cho phép S26-06 đi PR quy trình R3 một file (`owner-spot-check`); leader mở lại lane S26-06 chạy phase `S26-06a`, xong thì cổng task S26-06 xanh tự mở lại cổng task S26-05 rồi leader chạy lại cổng sprint S26.
