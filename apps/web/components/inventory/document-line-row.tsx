@@ -134,8 +134,14 @@ export function DocumentLineRow({
           id={`${localId}-lot`}
           maxLength={40}
           value={line.lotCode}
+          aria-describedby={kind === 'receipt' ? `${localId}-lotHint` : undefined}
           onChange={(event) => set({ lotCode: event.target.value })}
         />
+        {kind === 'receipt' ? (
+          <p id={`${localId}-lotHint`} className="text-sm text-ink-muted">
+            {t('lotHint')}
+          </p>
+        ) : null}
       </div>
       {kind === 'receipt' ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -129,6 +129,14 @@ function postKeys(): (string | null)[] {
     .map(({ headers }) => headers.get('Idempotency-Key'));
 }
 
+function describedText(el: HTMLElement): string {
+  return (el.getAttribute('aria-describedby') ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent ?? '')
+    .join(' ');
+}
+
 describe('inventory document form helpers', () => {
   it('normalizes decimal commas and lists base and converted units', () => {
     expect(normalizeQuantity(' 1,5 ')).toBe('1.5');
@@ -245,15 +253,39 @@ describe('inventory document form helpers', () => {
         ],
       },
     });
-    expect(
-      buildDocumentBody({
-        kind: 'receipt',
-        warehouseId: q1,
-        destWarehouseId: '',
-        note: '',
-        lines: [line('one', { expiryDate: '2027-01-01' })],
-      }),
-    ).toMatchObject({ ok: false, lineErrors: { one: 'expiryNeedsLot' } });
+    const blankLot = buildDocumentBody({
+      kind: 'receipt',
+      warehouseId: q1,
+      destWarehouseId: '',
+      note: '',
+      lines: [line('one', { expiryDate: '2027-01-01' })],
+    });
+    expect(blankLot).toMatchObject({
+      ok: true,
+      body: { lines: [{ expiryDate: '2027-01-01' }] },
+    });
+    if (!blankLot.ok) throw new Error('expected ok');
+    expect(blankLot.body.lines[0]).not.toHaveProperty('lotCode');
+    const twoBlank = buildDocumentBody({
+      kind: 'receipt',
+      warehouseId: q1,
+      destWarehouseId: '',
+      note: '',
+      lines: [line('a'), line('b')],
+    });
+    expect(twoBlank.ok).toBe(true);
+    const withCost = buildDocumentBody({
+      kind: 'receipt',
+      warehouseId: q1,
+      destWarehouseId: '',
+      note: '',
+      costAllowed: true,
+      lines: [line('a', { unitCost: '1500', expiryDate: '2027-01-01' })],
+    });
+    expect(withCost).toMatchObject({
+      ok: true,
+      body: { lines: [{ unitCostVnd: 1500, expiryDate: '2027-01-01' }] },
+    });
     const disposal = buildDocumentBody({
       kind: 'disposal',
       warehouseId: q1,
@@ -523,6 +555,16 @@ describe('stock document form', () => {
     expect(dialog.queryByLabelText('Giá vốn')).not.toBeNull();
     fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
     expect(dialog.queryByLabelText('Giá vốn')).toBeNull();
+  });
+
+  it('explains auto lot codes on receipts only', async () => {
+    setupPage();
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    await enterOneReceipt(dialog);
+    expect(describedText(dialog.getByLabelText('Số lô'))).toMatch(/tự cấp mã lô/);
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'disposal' } });
+    expect(describedText(dialog.getByLabelText('Số lô'))).not.toMatch(/tự cấp mã lô/);
   });
 
   it('offers only the four supported document kinds', async () => {

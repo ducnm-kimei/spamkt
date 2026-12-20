@@ -79,7 +79,6 @@ type Validation =
   | 'lot'
   | 'cost'
   | 'expiry'
-  | 'expiryNeedsLot'
   | 'lookup'
   | 'note'
   | 'lines';
@@ -544,8 +543,8 @@ function ReceiptEditor({
         totals.set(line.id, total);
         if (total > (remaining(line) ?? 0n)) nextErrors[`${row.key}.quantity`] = 'exceeds';
       }
-      if (line) {
-        const pair = `${line.productId.toLowerCase()}\u0000${lotCode ?? ''}`;
+      if (line && lotCode) {
+        const pair = `${line.productId.toLowerCase()}\u0000${lotCode}`;
         if (seen.has(pair)) nextErrors[`${row.key}.lotCode`] = 'duplicate';
         seen.add(pair);
       }
@@ -565,7 +564,7 @@ function ReceiptEditor({
         else if (row.lookup?.status !== 'ready' || row.lookup.code !== lotCode)
           nextErrors[`${row.key}.lotCode`] = 'lookup';
         else if (row.lookup.result.exists) expiryDate = row.lookup.result.expiryDate ?? undefined;
-      } else if (expiryDate) nextErrors[`${row.key}.expiryDate`] = 'expiryNeedsLot';
+      }
       return {
         lineId: row.lineId,
         enteredUnit: unit?.name ?? row.unit,
@@ -897,11 +896,14 @@ function ReceiptEditor({
                     aria-describedby={
                       errors[`${row.key}.lotCode`]
                         ? `${id}-${row.key}.lotCode-error`
-                        : `${id}-${row.key}-lookup`
+                        : `${id}-${row.key}-lotHint ${id}-${row.key}-lookup`
                     }
                     onChange={(event) => changeRow(row.key, { lotCode: event.target.value })}
                     onBlur={() => void lookupLot(row)}
                   />
+                  <p id={`${id}-${row.key}-lotHint`} className="text-sm text-ink-muted">
+                    {t('lotHint')}
+                  </p>
                   {message(`${row.key}.lotCode`)}
                   <div
                     id={`${id}-${row.key}-lookup`}
