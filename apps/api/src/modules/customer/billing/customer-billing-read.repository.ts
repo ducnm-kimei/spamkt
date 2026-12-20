@@ -3,6 +3,7 @@
 // or phone is selected: only branch, staff and service names. Lineage rows keep their original
 // customer_id and are read through customerLineage.
 import {
+  type BillingSummary,
   type BranchOrder,
   type BranchOrderList,
   type CustomerOrder,
@@ -11,8 +12,7 @@ import {
   type CustomerOrderStatus,
   type CustomerPayment,
   type CustomerPaymentKind,
-  type CustomerPaymentMethod,
-  type DebtSummary,
+  type CustomerPaymentRecordMethod,
   DISPLAY_TIME_ZONE,
   debtFromTotals,
   vndFromText,
@@ -23,7 +23,11 @@ import { nameOf } from '../../chat/content-mask.js';
 import { foundInScope, scopedNotFound } from '../../rbac/scope-sql.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { type CustomerAccess, customerScopeWhere, notMerged } from '../customer-scope.js';
-import { resolveBillingCustomer } from './customer-billing.repository.js';
+import {
+  billingCreditState,
+  creditAvailableFromState,
+  resolveBillingCustomer,
+} from './customer-billing.repository.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BILLING_CURSOR =
@@ -274,7 +278,7 @@ type PaymentRow = {
   branchId: string;
   branchName: string;
   amountVnd: string;
-  method: CustomerPaymentMethod;
+  method: CustomerPaymentRecordMethod;
   kind: CustomerPaymentKind;
   reversesPaymentId: string | null;
   reason: string | null;
@@ -361,7 +365,7 @@ export async function customerBalance(
   tx: Tx,
   access: CustomerAccess,
   customerId: string,
-): Promise<DebtSummary> {
+): Promise<BillingSummary> {
   const kept = await resolveBillingCustomer(tx, access, customerId);
   const { rows } = await tx.execute<{ orderedVnd: string; collectedVnd: string }>(sql`
     SELECT
@@ -382,5 +386,9 @@ export async function customerBalance(
           AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})
       ), 0)::text AS "collectedVnd"`);
   const row = rows[0]!;
-  return debtFromTotals(vndFromText(row.orderedVnd), vndFromText(row.collectedVnd));
+  const state = await billingCreditState(tx, kept);
+  return {
+    ...debtFromTotals(vndFromText(row.orderedVnd), vndFromText(row.collectedVnd)),
+    creditAvailableVnd: creditAvailableFromState(state),
+  };
 }

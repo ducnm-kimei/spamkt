@@ -14,6 +14,8 @@ import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
+  orderMoney,
+  payableOrders,
   refundableOrderVnd,
   splitPayments,
   unpaidOrderCount,
@@ -71,6 +73,13 @@ export function BillingTab({
   const list = orders.data.pages.flatMap((page) => page.items);
   const ledger = payments.data?.pages.flatMap((page) => page.items) ?? [];
   const { byOrder, general } = splitPayments(ledger);
+  const payable = payableOrders(list, ledger, payments.complete);
+  const remainingByOrder = new Map(
+    list.map((order) => [
+      order.id,
+      Math.max(0, orderMoney(order, byOrder.get(order.id) ?? []).remainingVnd),
+    ]),
+  );
   const unpaid = unpaidOrderCount(list, ledger, {
     orders: !orders.hasNextPage,
     payments: payments.complete,
@@ -102,7 +111,13 @@ export function BillingTab({
             <p className="text-sm text-ink-muted">{t('debt.unpaid', { count: unpaid })}</p>
           ) : null}
           {canPay ? (
-            <Button variant="outline" className="ml-auto" onClick={() => pay(null, debtVnd)}>
+            <Button
+              variant="outline"
+              className="ml-auto"
+              aria-busy={!payments.complete}
+              disabled={!payments.complete}
+              onClick={() => pay(null, debtVnd)}
+            >
               {t('order.pay')}
             </Button>
           ) : null}
@@ -165,9 +180,11 @@ export function BillingTab({
       {dialog?.kind === 'payment' ? (
         <PaymentDialog
           customerId={customerId}
-          orders={list}
+          orders={payable}
           orderId={dialog.orderId}
           suggestedVnd={dialog.suggestedVnd}
+          availableCreditVnd={summary.data.creditAvailableVnd ?? 0}
+          remainingByOrder={remainingByOrder}
           onClose={() => setDialog(null)}
         />
       ) : null}

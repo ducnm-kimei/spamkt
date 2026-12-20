@@ -59,6 +59,7 @@ function allocationCtes(
              CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END AS "amt"
         FROM customer_payments p
        WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+         AND p.kind IN ('payment', 'reversal')
          AND p.created_at >= to_timestamp((${startMs}::double precision) / 1000)
          AND p.created_at < to_timestamp((${endMs}::double precision) / 1000)
          AND ${scopePredicate({ branchId: sql`p.branch_id` }, access)}),
@@ -259,6 +260,7 @@ export async function revenueByBranchAndStaff(
         ON u.tenant_id = current_setting('app.tenant_id')::uuid
        AND u.id = coalesce(o.actor_user_id, p.actor_user_id)
      WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+       AND p.kind IN ('payment', 'reversal')
        AND p.created_at >= to_timestamp((${startMs}::double precision) / 1000)
        AND p.created_at < to_timestamp((${endMs}::double precision) / 1000)
        AND ${scopePredicate({ branchId: sql`p.branch_id` }, access)}
@@ -304,6 +306,7 @@ export function collectedRevenueSql(
                                       ELSE -p.amount_vnd END), 0)::float8
       FROM customer_payments p
      WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+       AND p.kind IN ('payment', 'reversal')
        AND p.created_at >= ${window.start}::timestamptz
        AND p.created_at < ${window.end}::timestamptz
        AND ${where}`;
@@ -345,6 +348,7 @@ function scopedDebtorsCte(access: CustomerAccess): SQL {
              CASE WHEN p.kind = 'payment' THEN -p.amount_vnd ELSE p.amount_vnd END AS vnd
         FROM customer_payments p
        WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+         AND p.kind IN ('payment', 'reversal')
     ),
     per_customer AS (
       SELECT coalesce(c.merged_into_id, c.id) AS customer_id, sum(e.vnd) AS debt

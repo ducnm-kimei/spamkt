@@ -170,6 +170,7 @@ BEGIN
 	EXECUTE format(prod_sql, 'product', NULL, NULL, prod, 1000, 3, 4500);
 	EXECUTE format(pay_sql, pay, cu, NULL, 1000, 'cash', 'payment', NULL, NULL);
 	EXECUTE format(pay_sql, other_pay, other, other_order, 1000, 'transfer', 'payment', NULL, NULL);
+	EXECUTE format(pay_sql, gen_random_uuid(), cu, ord, 1000, 'credit', 'credit', NULL, NULL);
 
 	order_sql := format('UPDATE customer_orders SET %%s WHERE id = %L', ord);
 	FOR r IN SELECT * FROM (VALUES
@@ -204,6 +205,11 @@ BEGIN
 		('reversal long reason', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 1000, 'cash', 'reversal', pay, repeat('x', 301))),
 		('reversal without original', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 1000, 'cash', 'reversal', NULL, 'why')),
 		('payment with reason', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 1, 'cash', 'payment', NULL, 'why')),
+		('credit with cash method', '23514', format(pay_sql, gen_random_uuid(), cu, ord, 1000, 'cash', 'credit', NULL, NULL)),
+		('credit without order', '23514', format(pay_sql, gen_random_uuid(), cu, NULL, 1000, 'credit', 'credit', NULL, NULL)),
+		('credit with reason', '23514', format(pay_sql, gen_random_uuid(), cu, ord, 1000, 'credit', 'credit', NULL, 'why')),
+		('credit with reversal link', '23514', format(pay_sql, gen_random_uuid(), cu, ord, 1000, 'credit', 'credit', pay, NULL)),
+		('payment with credit method', '23514', format(pay_sql, gen_random_uuid(), cu, ord, 1000, 'credit', 'payment', NULL, NULL)),
 		('cancelled without reason', '23514', format(order_sql, 'status = ''cancelled''')),
 		('active with reason', '23514', format(order_sql, 'cancel_reason = ''why''')),
 		('blank cancel reason', '23514', format(order_sql, 'status = ''cancelled'', cancel_reason = '' ''')),

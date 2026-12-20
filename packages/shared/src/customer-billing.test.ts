@@ -16,6 +16,8 @@ import {
   branchOrderSchema,
   cancelCustomerOrderBodySchema,
   createCustomerOrderBodySchema,
+  availableCreditVnd,
+  billingSummarySchema,
   customerDebt,
   customerPaymentListSchema,
   debtSummarySchema,
@@ -24,6 +26,7 @@ import {
   lineTotalVnd,
   netCollectedVnd,
   orderItemsSchema,
+  orderPaidVnd,
   orderShortageDetailsSchema,
   orderTotalVnd,
   paymentAmountSchema,
@@ -392,9 +395,15 @@ describe('paymentAmountSchema', () => {
 
 describe('CUSTOMER_PAYMENT_ERROR_CODES', () => {
   it('exposes exactly the two payment refusal codes', () => {
-    expect(CUSTOMER_PAYMENT_ERROR_CODES).toEqual({
-      PAYMENT_ALREADY_REVERSED: 'PAYMENT_ALREADY_REVERSED',
-      PAYMENT_NOT_REVERSIBLE: 'PAYMENT_NOT_REVERSIBLE',
+    expect(CUSTOMER_PAYMENT_ERROR_CODES.PAYMENT_ALREADY_REVERSED).toBe('PAYMENT_ALREADY_REVERSED');
+    expect(CUSTOMER_PAYMENT_ERROR_CODES.PAYMENT_NOT_REVERSIBLE).toBe('PAYMENT_NOT_REVERSIBLE');
+  });
+
+  it('exposes the credit application refusal codes', () => {
+    expect(CUSTOMER_PAYMENT_ERROR_CODES).toMatchObject({
+      PAYMENT_CREDIT_IN_USE: 'PAYMENT_CREDIT_IN_USE',
+      CREDIT_INSUFFICIENT: 'CREDIT_INSUFFICIENT',
+      CREDIT_EXCEEDS_REMAINING: 'CREDIT_EXCEEDS_REMAINING',
     });
   });
 });
@@ -444,6 +453,19 @@ describe('recordCustomerPaymentBodySchema', () => {
     });
     expect(parsed.branchId).toBe(BRANCH_ID);
     expect(parsed.orderId).toBe(SERVICE_ID);
+  });
+
+  it('accepts method credit only with an order', () => {
+    expect(recordCustomerPaymentBodySchema.safeParse(body({ method: 'credit' })).success).toBe(
+      false,
+    );
+    expect(
+      recordCustomerPaymentBodySchema.safeParse(body({ method: 'credit', orderId: null })).success,
+    ).toBe(false);
+    expect(
+      recordCustomerPaymentBodySchema.safeParse(body({ method: 'credit', orderId: SERVICE_ID }))
+        .success,
+    ).toBe(true);
   });
 });
 
@@ -497,6 +519,53 @@ describe('totals', () => {
     expect(netCollectedVnd([payment(100_000), reversal(100_000)])).toBe(0);
     expect(netCollectedVnd([payment(100_000), reversal(30_000)])).toBe(70_000);
     expect(netCollectedVnd([reversal(30_000)])).toBe(-30_000);
+  });
+
+  it('orderPaidVnd counts an applied credit and netCollectedVnd ignores it', () => {
+    const credit = { kind: 'credit' as const, amountVnd: 70_000 };
+    expect(orderPaidVnd([payment(100_000), credit])).toBe(170_000);
+    expect(orderPaidVnd([payment(100_000), credit, reversal(30_000)])).toBe(140_000);
+    expect(netCollectedVnd([payment(100_000), credit])).toBe(100_000);
+  });
+
+  it('availableCreditVnd is the unallocated cash pool over active orders', () => {
+    const active = (id: string, totalVnd: number) => ({
+      id,
+      status: 'active' as const,
+      totalVnd,
+    });
+    const entry = (
+      kind: 'payment' | 'reversal' | 'credit',
+      amountVnd: number,
+      orderId: string | null,
+    ) => ({
+      kind,
+      amountVnd,
+      orderId,
+    });
+    expect(availableCreditVnd([], [])).toBe(0);
+    expect(availableCreditVnd([], [entry('payment', 300_000, null)])).toBe(300_000);
+    expect(availableCreditVnd([active('a', 100_000)], [entry('payment', 250_000, 'a')])).toBe(
+      150_000,
+    );
+    expect(
+      availableCreditVnd(
+        [active('a', 100_000), active('b', 100_000)],
+        [entry('payment', 300_000, null)],
+      ),
+    ).toBe(300_000);
+    expect(
+      availableCreditVnd(
+        [active('a', 100_000)],
+        [entry('payment', 300_000, null), entry('credit', 100_000, 'a')],
+      ),
+    ).toBe(200_000);
+    expect(
+      availableCreditVnd(
+        [{ id: 'c', status: 'cancelled', totalVnd: 100_000 }],
+        [entry('payment', 100_000, 'c')],
+      ),
+    ).toBe(100_000);
   });
 
   it('throws RangeError when a sum exceeds safe integers', () => {
@@ -707,6 +776,15 @@ describe('read schemas (S20-01a)', () => {
     expect(debtSummarySchema.parse(summary)).toEqual(summary);
     expect(debtSummarySchema.safeParse({ ...summary, creditVnd: -1 }).success).toBe(false);
     expect(debtSummarySchema.safeParse({ ...summary, note: 'x' }).success).toBe(false);
+  });
+
+  it('billingSummarySchema adds the non-negative available credit pool', () => {
+    const billing = { ...summary, creditAvailableVnd: 50_000 };
+    expect(billingSummarySchema.parse(billing)).toEqual(billing);
+    expect(billingSummarySchema.safeParse({ ...billing, creditAvailableVnd: -1 }).success).toBe(
+      false,
+    );
+    expect(billingSummarySchema.safeParse(summary).success).toBe(false);
   });
 
   it('customerPaymentListSchema refuses 51 items', () => {

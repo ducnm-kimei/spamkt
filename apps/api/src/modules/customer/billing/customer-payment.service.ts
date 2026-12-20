@@ -13,6 +13,7 @@ import { permissionsOf } from '../customer.service.js';
 import {
   type BillingWriteAccess,
   billingWriteAccessOf,
+  applyCredit,
   recordPayment,
   reversePayment,
   type ReversePaymentResult,
@@ -103,14 +104,22 @@ export class CustomerPaymentService {
     if (!parsed.success) throw badRequest();
     const { branchId, amountVnd, method } = parsed.data;
     const orderId = parsed.data.orderId ?? null;
-    const result = await recordPayment(tx, access, {
-      customerId,
-      branchId,
-      amountVnd,
-      method,
-      orderId,
-    });
-    if (!result.ok) throw orderRefusal(result.code);
+    const result =
+      method === 'credit'
+        ? await applyCredit(tx, access, { customerId, branchId, amountVnd, orderId: orderId! })
+        : await recordPayment(tx, access, {
+            customerId,
+            branchId,
+            amountVnd,
+            method,
+            orderId,
+          });
+    if (!result.ok) {
+      if (result.code === 'CREDIT_INSUFFICIENT' || result.code === 'CREDIT_EXCEEDS_REMAINING') {
+        throw new AppException(422, PAYMENT_CODES[result.code]);
+      }
+      throw orderRefusal(result.code);
+    }
     await this.audit.record(tx, {
       action: 'customer.payment_recorded',
       actor: { kind: 'user', id: actor.userId },
@@ -173,11 +182,11 @@ export class CustomerPaymentService {
     });
   }
 
-  async balance(actor: Actor, customerId: string): Promise<shared.DebtSummary> {
+  async balance(actor: Actor, customerId: string): Promise<shared.BillingSummary> {
     return withTenant(actor.tenantId, async (tx) => {
       const effective = await permissionsOf(tx, actor.userId);
       const access = customerAccessOf(effective, actor.userId);
-      return shared.debtSummarySchema.parse(await customerBalance(tx, access, customerId));
+      return shared.billingSummarySchema.parse(await customerBalance(tx, access, customerId));
     });
   }
 }

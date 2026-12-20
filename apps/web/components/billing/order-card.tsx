@@ -93,6 +93,8 @@ export function OrderCard({
   const titleId = useId();
   const loadingId = useId();
   const active = order.status === 'active';
+  const remaining = complete ? orderMoney(order, linked).remainingVnd : null;
+  const payable = remaining === null || remaining > 0;
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
@@ -135,12 +137,15 @@ export function OrderCard({
             <Skeleton className="h-10" />
           </div>
         )}
-        {active && (onPay || onCancel) ? (
+        {active && ((onPay && payable) || onCancel) ? (
           <div className="flex flex-wrap gap-2">
-            {onPay ? (
+            {onPay && payable ? (
               <Button
                 variant="outline"
-                onClick={() => onPay(complete ? orderMoney(order, linked).remainingVnd : 0)}
+                aria-describedby={complete ? undefined : loadingId}
+                aria-busy={!complete}
+                disabled={!complete}
+                onClick={() => onPay(remaining ?? 0)}
               >
                 {t('pay')}
               </Button>

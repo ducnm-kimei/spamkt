@@ -442,7 +442,8 @@
     "method": {
       "cash": "Tiền mặt",
       "transfer": "Chuyển khoản",
-      "card": "Thẻ"
+      "card": "Thẻ",
+      "credit": "Trừ số dư"
     }
   },
   "homeMember": {

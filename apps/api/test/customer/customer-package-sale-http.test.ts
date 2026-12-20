@@ -3,8 +3,8 @@
 // (403) before body (400); scoped misses 404; any failure rolls the whole sale back. No external
 // service.
 import {
+  billingSummarySchema,
   customerPackageSaleSchema,
-  debtSummarySchema,
   PLAN_FEATURE_CUSTOMER_APP,
 } from '@spamkt/shared';
 import { sql, type SQL } from 'drizzle-orm';
@@ -45,7 +45,7 @@ const saleBody = (over: Record<string, unknown> = {}) => ({
 const sell = (key: Key, customerId: string, body: unknown = saleBody()) =>
   request(w, key, 'POST', `/customers/${customerId}/package-sales`, body);
 const debtOf = async (customerId: string) =>
-  debtSummarySchema.parse(
+  billingSummarySchema.parse(
     json((await request(w, 'owner', 'GET', `/customers/${customerId}/billing`)).text),
   );
 

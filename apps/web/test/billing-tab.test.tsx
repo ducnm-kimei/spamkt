@@ -102,6 +102,16 @@ describe('billing tab', () => {
     expect(screen.getByText('Công nợ hiện tại: 0đ')).toBeTruthy();
   });
 
+  it('shows an applied credit row and marks the order paid in full', async () => {
+    setup({
+      orders: () => page([order()]),
+      payments: () => page([payment(40, { kind: 'credit', method: 'credit', amountVnd: 500_000 })]),
+    });
+    expect(await screen.findByText('Đã thu đủ')).toBeTruthy();
+    expect(screen.getByText('Trừ số dư')).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: 'Thu tiền' })).toHaveLength(0);
+  });
+
   it('a cancelled order keeps its reason and history, without a remaining amount', async () => {
     setup({
       orders: () => page([order({ status: 'cancelled', cancelReason: 'Khách đổi ý' })]),

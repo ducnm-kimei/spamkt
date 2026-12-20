@@ -1,5 +1,5 @@
 // S20-01b: pure helpers of the "Đơn & thu" tab. Money sums come from `@spamkt/shared`.
-import { DISPLAY_TIME_ZONE, netCollectedVnd } from '@spamkt/shared';
+import { DISPLAY_TIME_ZONE, netCollectedVnd, orderPaidVnd } from '@spamkt/shared';
 import type { components } from '@/lib/api/schema';
 
 export type CustomerOrder = components['schemas']['CustomerOrderDto'];
@@ -29,8 +29,22 @@ export function splitPayments(payments: readonly CustomerPayment[]) {
 }
 
 export function orderMoney(order: CustomerOrder, linked: readonly CustomerPayment[]) {
-  const collectedVnd = netCollectedVnd(linked);
+  const collectedVnd = orderPaidVnd(linked);
   return { collectedVnd, remainingVnd: order.totalVnd - collectedVnd };
+}
+
+/** Active orders with money still due once every payment page is loaded. */
+export function payableOrders(
+  orders: readonly CustomerOrder[],
+  payments: readonly CustomerPayment[],
+  complete: boolean,
+): CustomerOrder[] {
+  if (!complete) return [];
+  const { byOrder } = splitPayments(payments);
+  return orders.filter(
+    (order) =>
+      order.status === 'active' && orderMoney(order, byOrder.get(order.id) ?? []).remainingVnd > 0,
+  );
 }
 
 /**

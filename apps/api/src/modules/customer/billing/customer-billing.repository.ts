@@ -30,6 +30,78 @@ import { planSale, postSale, type PlanSaleResult } from './sale-issue.repository
 const uuid = z.uuid();
 const paymentMethodSchema = z.enum(shared.CUSTOMER_PAYMENT_METHODS);
 
+/** Serializes credit applications and payment reversals for one kept customer in this transaction. */
+async function lockCustomerBilling(tx: Tx, kept: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(current_setting('app.tenant_id') || ':customer-billing:' || ${kept}::text, 0))`,
+  );
+}
+
+export interface CreditStateOrder {
+  readonly id: string;
+  readonly totalVnd: number;
+  readonly cashVnd: number;
+  readonly creditVnd: number;
+}
+
+export interface BillingCreditState {
+  readonly cashNetVnd: number;
+  readonly orders: readonly CreditStateOrder[];
+}
+
+/**
+ * Cash collected and per-active-order allocations for the kept customer (merged lineage included).
+ * Credit entries do not change cashNetVnd; they consume unallocated cash on their order.
+ */
+export async function billingCreditState(tx: Tx, kept: string): Promise<BillingCreditState> {
+  const lineage = customerLineage(sql`${kept}::uuid`);
+  const cashRows = await list<{ cashNet: string }>(
+    tx,
+    sql`SELECT coalesce(sum(CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END), 0)::text
+          AS "cashNet"
+        FROM customer_payments p
+        WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+          AND p.customer_id = ANY (${lineage})
+          AND p.kind IN ('payment', 'reversal')`,
+  );
+  const orderRows = await list<{ id: string; total: string; cash: string; credit: string }>(
+    tx,
+    sql`SELECT o.id::text AS "id",
+          coalesce((SELECT sum(i.unit_price_vnd * i.quantity) FROM customer_order_items i
+            WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id), 0)::text
+            AS "total",
+          coalesce((SELECT sum(CASE WHEN p.kind = 'payment' THEN p.amount_vnd ELSE -p.amount_vnd END)
+            FROM customer_payments p
+            WHERE p.tenant_id = current_setting('app.tenant_id')::uuid AND p.order_id = o.id
+              AND p.kind IN ('payment', 'reversal')), 0)::text AS "cash",
+          coalesce((SELECT sum(p.amount_vnd) FROM customer_payments p
+            WHERE p.tenant_id = current_setting('app.tenant_id')::uuid AND p.order_id = o.id
+              AND p.kind = 'credit'), 0)::text AS "credit"
+        FROM customer_orders o
+        WHERE o.tenant_id = current_setting('app.tenant_id')::uuid
+          AND o.customer_id = ANY (${lineage})
+          AND o.status = 'active'`,
+  );
+  return {
+    cashNetVnd: shared.vndFromText(cashRows[0]!.cashNet),
+    orders: orderRows.map((row) => ({
+      id: row.id,
+      totalVnd: shared.vndFromText(row.total),
+      cashVnd: shared.vndFromText(row.cash),
+      creditVnd: shared.vndFromText(row.credit),
+    })),
+  };
+}
+
+/** Cash collected but not yet allocated to active orders (general payments and overpayments). */
+export function creditAvailableFromState(state: BillingCreditState): number {
+  let allocated = 0;
+  for (const order of state.orders) {
+    allocated += Math.min(order.totalVnd, Math.max(0, order.cashVnd + order.creditVnd));
+  }
+  return Math.max(0, state.cashNetVnd - allocated);
+}
+
 export interface BillingWriteAccess {
   readonly customer: CustomerAccess;
   readonly write: shared.Scope;
@@ -300,6 +372,7 @@ export async function cancelOrder(
 ): Promise<CancelOrderResult> {
   const reason = shared.billingReasonSchema.parse(input.reason);
   const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
+  await lockCustomerBilling(tx, kept);
   if (!uuid.safeParse(input.orderId).success) throw scopedNotFound();
   const order = foundInScope(
     await list<{ branchId: string; status: string }>(
@@ -429,6 +502,60 @@ export async function unreversedOrderPaymentIds(tx: Tx, orderId: string): Promis
   return rows.map((row) => row.id);
 }
 
+export type ApplyCreditResult =
+  | { ok: true; paymentId: string; customerId: string }
+  | {
+      ok: false;
+      code:
+        | 'BRANCH_UNAVAILABLE'
+        | 'ORDER_CUSTOMER_MISMATCH'
+        | 'ORDER_NOT_EDITABLE'
+        | 'CREDIT_INSUFFICIENT'
+        | 'CREDIT_EXCEEDS_REMAINING';
+    };
+
+/** Applies existing unallocated credit to one active order (no cash collected, no revenue). */
+export async function applyCredit(
+  tx: Tx,
+  access: BillingWriteAccess,
+  input: {
+    customerId: string;
+    orderId: string;
+    branchId: string;
+    amountVnd: number;
+  },
+): Promise<ApplyCreditResult> {
+  const amountVnd = shared.paymentAmountSchema.parse(input.amountVnd);
+  const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
+  await requireWritable(tx, access, kept, input.branchId);
+  if (!(await branchAvailable(tx, input.branchId)))
+    return { ok: false, code: 'BRANCH_UNAVAILABLE' };
+  if (!uuid.safeParse(input.orderId).success) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+  const orderId = input.orderId.toLowerCase();
+  await lockCustomerBilling(tx, kept);
+  const order = await list<{ customerId: string; status: string }>(
+    tx,
+    sql`SELECT customer_id AS "customerId", status FROM customer_orders WHERE id = ${orderId}
+      AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) FOR SHARE`,
+  );
+  if (order.length === 0) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+  if (order[0]!.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  const state = await billingCreditState(tx, kept);
+  const target = state.orders.find((row) => row.id === orderId);
+  if (target === undefined) return { ok: false, code: 'ORDER_NOT_EDITABLE' };
+  const remainingVnd = target.totalVnd - target.cashVnd - target.creditVnd;
+  if (amountVnd > remainingVnd) return { ok: false, code: 'CREDIT_EXCEEDS_REMAINING' };
+  if (amountVnd > creditAvailableFromState(state))
+    return { ok: false, code: 'CREDIT_INSUFFICIENT' };
+  const paymentId = uuidv7();
+  await tx.execute(sql`INSERT INTO customer_payments
+    (id, tenant_id, customer_id, order_id, branch_id, amount_vnd, method, kind, actor_user_id)
+    VALUES (${paymentId}, current_setting('app.tenant_id')::uuid, ${order[0]!.customerId},
+      ${orderId}::uuid, ${input.branchId}, ${amountVnd}, 'credit', 'credit',
+      ${access.customer.userId})`);
+  return { ok: true, paymentId, customerId: order[0]!.customerId };
+}
+
 export type ReversePaymentResult =
   | {
       ok: true;
@@ -439,7 +566,10 @@ export type ReversePaymentResult =
       method: shared.CustomerPaymentMethod;
       orderId: string | null;
     }
-  | { ok: false; code: 'PAYMENT_ALREADY_REVERSED' | 'PAYMENT_NOT_REVERSIBLE' };
+  | {
+      ok: false;
+      code: 'PAYMENT_ALREADY_REVERSED' | 'PAYMENT_NOT_REVERSIBLE' | 'PAYMENT_CREDIT_IN_USE';
+    };
 
 export async function reversePayment(
   tx: Tx,
@@ -448,12 +578,21 @@ export async function reversePayment(
 ): Promise<ReversePaymentResult> {
   const reason = shared.billingReasonSchema.parse(input.reason);
   const kept = await resolveBillingCustomer(tx, access.customer, input.customerId);
+  await lockCustomerBilling(tx, kept);
   if (!uuid.safeParse(input.paymentId).success) throw scopedNotFound();
   const original = foundInScope(
-    await list<{ kind: shared.CustomerPaymentKind; branchId: string; reversed: boolean }>(
+    await list<{
+      kind: shared.CustomerPaymentKind;
+      branchId: string;
+      reversed: boolean;
+      amountVnd: string;
+      orderId: string | null;
+    }>(
       tx,
-      sql`SELECT p.kind, p.branch_id AS "branchId", EXISTS (SELECT 1 FROM customer_payments r
-          WHERE r.tenant_id = p.tenant_id AND r.reverses_payment_id = p.id) AS reversed
+      sql`SELECT p.kind, p.branch_id AS "branchId", p.amount_vnd::text AS "amountVnd",
+          p.order_id::text AS "orderId",
+          EXISTS (SELECT 1 FROM customer_payments r
+            WHERE r.tenant_id = p.tenant_id AND r.reverses_payment_id = p.id) AS reversed
         FROM customer_payments p WHERE p.id = ${input.paymentId}
           AND p.customer_id = ANY (${customerLineage(sql`${kept}::uuid`)})`,
     ),
@@ -461,6 +600,16 @@ export async function reversePayment(
   await requireWritable(tx, access, kept, original.branchId);
   const refusal = shared.reversalRefusal(original.kind, original.reversed);
   if (refusal !== null) return { ok: false, code: refusal };
+  const state = await billingCreditState(tx, kept);
+  const amountVnd = shared.vndFromText(original.amountVnd);
+  const orderId = original.orderId?.toLowerCase() ?? null;
+  const cashNetAfter = state.cashNetVnd - amountVnd;
+  let allocatedAfter = 0;
+  for (const order of state.orders) {
+    const cash = orderId === order.id ? order.cashVnd - amountVnd : order.cashVnd;
+    allocatedAfter += Math.min(order.totalVnd, Math.max(0, cash + order.creditVnd));
+  }
+  if (cashNetAfter < allocatedAfter) return { ok: false, code: 'PAYMENT_CREDIT_IN_USE' };
   const reversalId = uuidv7();
   const inserted = await list<{
     amount: string;

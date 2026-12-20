@@ -1888,7 +1888,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND; a merged id is followed one step. */
+    /** @description Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (unallocated cash over active orders); a merged id is followed one step. */
     get: operations['getCustomerBilling'];
     put?: never;
     post?: never;
@@ -2271,7 +2271,7 @@ export interface paths {
     /** @description Payments and reversals, newest first, at most 50 per page; a merged id is followed one step. Reasons keep phones masked in text. */
     get: operations['listCustomerPayments'];
     put?: never;
-    /** @description Records a payment for the customer (order-linked or general); not idempotent. */
+    /** @description Records a cash payment for the customer (order-linked or general), or with method credit applies existing unallocated credit to one active order without collecting cash or counting revenue; not idempotent. */
     post: operations['recordCustomerPayment'];
     delete?: never;
     options?: never;
@@ -2288,7 +2288,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED. */
+    /** @description Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED. Refused with 409 PAYMENT_CREDIT_IN_USE when another active order still uses credit from this payment. */
     post: operations['reverseCustomerPayment'];
     delete?: never;
     options?: never;
@@ -7031,6 +7031,8 @@ export interface components {
     };
     CustomerDebtSummaryDto: {
       collectedVnd: number;
+      /** @description Cash collected but not yet allocated to active orders (can be applied as credit). */
+      creditAvailableVnd: number;
       creditVnd: number;
       /** @description Ordered minus collected; negative: prepaid. */
       debtVnd: number;
@@ -7458,9 +7460,9 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'payment' | 'reversal';
+      kind: 'payment' | 'reversal' | 'credit';
       /** @enum {string} */
-      method: 'cash' | 'transfer' | 'card';
+      method: 'cash' | 'transfer' | 'card' | 'credit';
       /** Format: uuid */
       orderId: string | null;
       /** @description Raw reason stored; phones masked in the answer. */
@@ -8692,10 +8694,10 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       /** @enum {string} */
-      method: 'cash' | 'transfer' | 'card';
+      method: 'cash' | 'transfer' | 'card' | 'credit';
       /**
        * Format: uuid
-       * @description Absent or null: a general payment not linked to an order.
+       * @description Absent or null: a general payment not linked to an order. Required when method is credit.
        */
       orderId?: string | null;
     };
@@ -23115,7 +23117,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerPaymentDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also an amount outside 1..42949672940, an unknown method or an unknown field. */
+      /** @description Invalid body (BAD_REQUEST). Also an amount outside 1..42949672940, an unknown method, a credit without orderId or an unknown field. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -23171,7 +23173,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH */
+      /** @description BRANCH_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, CREDIT_INSUFFICIENT, CREDIT_EXCEEDS_REMAINING */
       422: {
         headers: {
           [name: string]: unknown;
@@ -23255,7 +23257,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE */
+      /** @description PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE */
       409: {
         headers: {
           [name: string]: unknown;
@@ -34994,9 +34996,9 @@ export interface operations {
               /** Format: uuid */
               id: string;
               /** @enum {string} */
-              kind: 'payment' | 'reversal';
+              kind: 'payment' | 'reversal' | 'credit';
               /** @enum {string} */
-              method: 'cash' | 'transfer' | 'card';
+              method: 'cash' | 'transfer' | 'card' | 'credit';
               /** Format: uuid */
               orderId: string | null;
               reversed: boolean;
