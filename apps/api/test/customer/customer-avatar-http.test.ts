@@ -176,7 +176,7 @@ describe('avatarUrl on GET /customers/:id (S26-02c)', () => {
     expect(addKept.status, addKept.text).toBe(201);
     const addMerged = await request(w, 'owner', 'POST', `/customers/${merged}/phones`, { phone });
     expect(addMerged.status, addMerged.text).toBe(409);
-    expect(codeOf(addMerged)).toBe('PHONE_EXISTS');
+    expect(codeOf(addMerged)).toBe('409 PHONE_EXISTS');
     const reply = await request(w, 'owner', 'POST', `/customers/${kept}/merge`, {
       mergedCustomerId: merged,
       keptVersion: 1,
