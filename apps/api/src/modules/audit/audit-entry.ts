@@ -402,7 +402,9 @@ export const AUDIT_ACTIONS = Object.freeze({
   'branch.created': define('branch', BY_USER, REQUIRED),
   'branch.updated': define('branch', BY_USER, REQUIRED, { fields: z.array(code).max(MAX_LIST) }),
   'branch.archived': define('branch', BY_USER, REQUIRED),
-  // S16-11b: the default booking frame copied into a new branch (objectId: the branch); ids only.
+  // S16-11b: the whole default set copied into a new branch (objectId: the branch); ids only: booking frame,
+  // sample-service offer, shift templates, weekly schedules and the default warehouse `Kho chính` (S27-03).
+  // The warehouse has no separate action.
   'branch.booking_defaults_applied': define('branch', BY_USER, REQUIRED),
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),

@@ -218,7 +218,7 @@ Payload chỉ có `kind` + id; chế độ riêng tư của tenant bật → ch�
 | `appointment.overlap_override` | nhân viên đặt trùng lịch (mã lý do, id lịch bị chồng) |
 | `appointment.acknowledged` | người làm bấm "Đã nhận" lịch (chỉ id) |
 | `appointment.status_changed` | mọi chuyển trạng thái |
-| `branch.booking_defaults_applied` | tạo cơ sở mới chép khung đặt lịch mặc định (S16-11b; chỉ id cơ sở) |
+| `branch.booking_defaults_applied` | tạo cơ sở mới chép cả bộ mặc định (khung đặt lịch, dịch vụ mẫu, mẫu ca, lịch tuần, kho mặc định `Kho chính`; S16-11b, S27-03; chỉ id cơ sở) |
 
 **Outbox** (payload chỉ id): `appointment.pending`, `appointment.proposed`, `appointment.confirmed`, `appointment.rejected`, `appointment.checked_in`, `appointment.in_progress`, `appointment.completed` (thêm id khách, dịch vụ, cơ sở), `appointment.cancelled`, `appointment.no_show`, `appointment.updated` (phát khi sửa/dời/đổi người/phòng/ghi chú có trường đổi).
 
