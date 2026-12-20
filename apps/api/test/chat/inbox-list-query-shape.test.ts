@@ -37,6 +37,12 @@ describe('inbox list query shape', () => {
       expect(sql).toMatch(
         /\(SELECT b\.name FROM branches b\s+WHERE b\.tenant_id = "conversations"\."tenant_id" AND b\.id = "conversations"\."branch_id"\)/,
       );
+      // S27-01a: the group name is a sub-select on channel_contacts, never a join.
+      expect(sql).not.toMatch(/join\s+"channel_contacts"/i);
+      expect(sql).toMatch(
+        /FROM channel_contacts c WHERE c\.tenant_id = "conversations"\."tenant_id"/,
+      );
+      expect(sql).toMatch(/c\.kind = 'group'/);
       expect(sql).toMatch(/left join "customers"/i);
       expect(sql).toMatch(/left join "conversation_reads"/i);
     },

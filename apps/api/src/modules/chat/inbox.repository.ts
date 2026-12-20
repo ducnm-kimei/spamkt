@@ -122,12 +122,19 @@ const tagWhere = (tag: { id: string; customerScope: ScopeAccess }) =>
 // and its recent index. Tenant predicate repeated (RLS still applies underneath).
 const branchNameSql = sql<string>`(SELECT b.name FROM branches b
   WHERE b.tenant_id = ${conversations.tenantId} AND b.id = ${conversations.branchId})`;
+// S27-01a: a group's name is the synced channel contact's display name (kind 'group'), else the
+// stored title, else null. A sub-select, not a join: the list stays driven by conversations and
+// the UNIQUE channel_contacts_account_key gives at most one row. Tenant predicate repeated.
+export const groupNameSql = sql<string | null>`COALESCE(NULLIF(btrim((SELECT c.display_name
+  FROM channel_contacts c WHERE c.tenant_id = ${conversations.tenantId}
+    AND c.channel_account_id = ${conversations.channelAccountId} AND c.kind = 'group'
+    AND c.external_id = ${conversations.threadId})), ''), NULLIF(btrim(${conversations.title}), ''))`;
 // The name shown in the list (group title or customer display name) or the preview. Both are masked
 // for phones only when returned, so a query with a digit matches only rows whose phone the caller may
 // see in full (invariant 7): otherwise `0912`, `09123`, ... would reveal a masked number by guessing.
 const searchWhere = (q: string, access: ConversationAccess, phone: Scope | undefined) => {
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-  const text = sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${conversations.title}
+  const text = sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${groupNameSql}
     ELSE ${customers.displayName} END) ILIKE ${like}
     OR ${conversations.lastMessagePreview} ILIKE ${like})`;
   return /\d/.test(q) ? sql`(${phoneFullSql(access, phone)} AND ${text})` : text;
@@ -142,7 +149,7 @@ const rowFields = (
   channelAccountId: conversations.channelAccountId,
   threadType: conversations.threadType,
   customerId: conversations.customerId,
-  title: conversations.title,
+  groupName: groupNameSql,
   customerName: customers.displayName,
   // S26-02c: the stored copy's key only (a refreshing row keeps it); the service signs it. Never
   // source_url. A sub-select: the UNIQUE key gives at most one row, so the list gains no join.
@@ -183,7 +190,7 @@ const rowOf = (r: Selected) => ({
   channelAccountId: r.channelAccountId,
   threadType: r.threadType,
   customerId: r.customerId,
-  name: r.threadType === 'group' ? r.title : r.customerName,
+  name: r.threadType === 'group' ? r.groupName : r.customerName,
   avatarKey: r.avatarKey,
   status: r.status,
   awaitingReplySince: r.awaitingReplySince?.toISOString() ?? null,

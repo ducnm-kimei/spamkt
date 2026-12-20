@@ -465,6 +465,23 @@ describe('Conversation: every message kind and state', () => {
     expect(screen.queryByRole('button', { name: 'Thông tin khách hàng' })).toBeNull();
     expect(screen.queryByText('Tên Zalo')).toBeNull();
   });
+
+  it('names an unnamed group neutrally and keeps a named group and a nameless 1-1', async () => {
+    layout.viewport = 5000;
+    const open = async (over: Record<string, unknown>) => {
+      mockApi(routes({ detail: () => json(detailOf({ customer: null, ...over })) }));
+      return renderScreen(<ConversationView id={ID} />);
+    };
+    let view = await open({ threadType: 'group', name: null });
+    expect(await screen.findByRole('heading', { name: /Nhóm chat/ })).toBeTruthy();
+    view.unmount();
+    view = await open({ threadType: 'group', name: 'Nhóm Spa' });
+    expect(await screen.findByRole('heading', { name: /Nhóm Spa/ })).toBeTruthy();
+    expect(screen.queryByText('Nhóm chat')).toBeNull();
+    view.unmount();
+    await open({ name: null });
+    expect(await screen.findByRole('heading', { name: /Khách Zalo/ })).toBeTruthy();
+  });
 });
 
 describe('Conversation: header and customer panel', () => {
