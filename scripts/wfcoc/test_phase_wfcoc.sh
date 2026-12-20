@@ -15,10 +15,14 @@ printf '{"complexity": "medium"}\n' > .cook2/S9/state.json
 printf 'edit apps/web/src/chat/Messages.tsx\n' > .cook2/S9/S9-01/prompt-S9-01a.md
 printf 'edit apps/api/src/tenant/repository.ts\n' > .cook2/S9/S9-01/prompt-S9-01b.md
 plan() { COOK2_SPRINT=S9 bash "$WRAP" "$@" --plan 2>&1; }
+# has_line PATTERN TEXT: whole-line match on already-captured text. Never `cmd | grep -q` (grep -q closes the pipe at the
+# first match; bash printf writes one write(2) per line, so the writer gets SIGPIPE and pipefail makes rc 141, randomly).
+has_line() { grep -qx -- "$1" <<<"$2" || { printf '  want line: %s\n  got:\n%s\n' "$1" "$2" >&2; return 1; }; }
 
 t_ui_medium_deepseek() {
-  plan S9-01 S9-01a b | grep -qx 'opencode-go opencode deepseek-v4.1-flash' || return 1
-  plan S9-01 S9-01a b | grep -qx 'claude claude sonnet' || return 1
+  local o; o=$(plan S9-01 S9-01a b) || return 1
+  has_line 'opencode-go opencode deepseek-v4.1-flash' "$o" || return 1
+  has_line 'claude claude sonnet' "$o" || return 1
 }
 t_logic_high_sonnet() {
   printf '{"complexity": "high"}\n' > .cook2/S9/state.json
@@ -26,8 +30,8 @@ t_logic_high_sonnet() {
   a=$(plan S9-01 S9-01b b); local rc=$?
   printf '{"complexity": "medium"}\n' > .cook2/S9/state.json
   [ $rc -eq 0 ] || return 1
-  printf '%s\n' "$a" | grep -qx 'claude claude sonnet' || return 1
-  printf '%s\n' "$a" | grep -qx 'opencode-go opencode glm-5.3'
+  has_line 'claude claude sonnet' "$a" || return 1
+  has_line 'opencode-go opencode glm-5.3' "$a"
 }
 t_second_fix_round_opus() {
   echo 2 > .cook2/S9/S9-01/fix-rounds-S9-01a
@@ -36,10 +40,21 @@ t_second_fix_round_opus() {
   [ "$a" = "claude claude opus" ]
 }
 t_override_complexity() {
-  WFC_COMPLEXITY=high plan S9-01 S9-01a b | grep -qx 'claude claude sonnet'
+  local o; o=$(WFC_COMPLEXITY=high plan S9-01 S9-01a b) || return 1
+  has_line 'claude claude sonnet' "$o"
 }
 t_r3_alone_keeps_policy() {
-  WFC_RISK=R3 plan S9-01 S9-01a b | grep -qx 'opencode-go opencode deepseek-v4.1-flash'
+  local o; o=$(WFC_RISK=R3 plan S9-01 S9-01a b) || return 1
+  has_line 'opencode-go opencode deepseek-v4.1-flash' "$o"
+}
+t_plan_assertions_survive_long_plan_output() {
+  local rc=0
+  ( plan() { printf '%s\n' 'opencode-go opencode deepseek-v4.1-flash' 'claude claude sonnet' 'opencode-go opencode glm-5.3'; seq 1 30000; }
+    t_ui_medium_deepseek && t_logic_high_sonnet && t_override_complexity && t_r3_alone_keeps_policy ) || rc=1
+  # guard: long output without the deepseek line must still FAIL the policy assertions
+  ( plan() { printf '%s\n' 'claude claude sonnet'; seq 1 30000; }
+    ! t_r3_alone_keeps_policy 2>/dev/null && ! t_ui_medium_deepseek 2>/dev/null ) || rc=1
+  return $rc
 }
 base() { COOK2_SPRINT=S9 bash "$WRAP" "$@" --print-base 2>&1; }
 t_base_dev_normalized() { [ "$(base S9-01 S9-01a b dev)" = "origin/dev" ]; }
@@ -216,6 +231,7 @@ check t_logic_high_sonnet
 check t_second_fix_round_opus
 check t_override_complexity
 check t_r3_alone_keeps_policy
+check t_plan_assertions_survive_long_plan_output
 check t_base_dev_normalized
 check t_base_main_normalized
 check t_base_empty_is_origin_dev
