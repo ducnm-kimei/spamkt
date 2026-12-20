@@ -17,8 +17,10 @@ export function DocumentLineRow({
   index,
   kind,
   warehouseId,
+  costAllowed,
   line,
   error,
+  errorCode,
   onChange,
   onRemove,
   idPrefix,
@@ -26,8 +28,10 @@ export function DocumentLineRow({
   index: number;
   kind: DocumentFormKind;
   warehouseId: string;
+  costAllowed: boolean;
   line: LineDraft;
   error?: string;
+  errorCode?: string;
   onChange: (line: LineDraft) => void;
   onRemove?: () => void;
   idPrefix: string;
@@ -47,6 +51,8 @@ export function DocumentLineRow({
   const book = balances.data?.pages.flatMap((page) => page.items)[0]?.quantity ?? '0.000';
   const quantityId = `${idPrefix}-q-${line.key}`;
   const errorId = `${localId}-error`;
+  const costError = errorCode === 'cost';
+  const quantityError = !!error && !costError;
   const set = (value: Partial<LineDraft>) => onChange({ ...line, ...value });
 
   return (
@@ -86,8 +92,8 @@ export function DocumentLineRow({
               id={quantityId}
               inputMode="decimal"
               value={line.quantity}
-              aria-invalid={!!error}
-              aria-describedby={error ? errorId : undefined}
+              aria-invalid={quantityError}
+              aria-describedby={quantityError ? errorId : undefined}
               onChange={(event) => set({ quantity: event.target.value })}
             />
           </div>
@@ -101,8 +107,8 @@ export function DocumentLineRow({
             id={quantityId}
             inputMode="decimal"
             value={line.quantity}
-            aria-invalid={!!error}
-            aria-describedby={error ? errorId : undefined}
+            aria-invalid={quantityError}
+            aria-describedby={quantityError ? errorId : undefined}
             onChange={(event) => set({ quantity: event.target.value })}
           />
           {line.product ? (
@@ -132,16 +138,39 @@ export function DocumentLineRow({
         />
       </div>
       {kind === 'receipt' ? (
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor={`${localId}-expiry`} className="text-sm font-medium">
-            {t('expiryDate')}
-          </label>
-          <Input
-            id={`${localId}-expiry`}
-            type="date"
-            value={line.expiryDate}
-            onChange={(event) => set({ expiryDate: event.target.value })}
-          />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={`${localId}-expiry`} className="text-sm font-medium">
+              {t('expiryDate')}
+            </label>
+            <Input
+              id={`${localId}-expiry`}
+              type="date"
+              value={line.expiryDate}
+              onChange={(event) => set({ expiryDate: event.target.value })}
+            />
+          </div>
+          {costAllowed ? (
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={`${localId}-cost`} className="text-sm font-medium">
+                {t('unitCost')}
+              </label>
+              <Input
+                id={`${localId}-cost`}
+                inputMode="numeric"
+                maxLength={10}
+                value={line.unitCost}
+                aria-invalid={costError}
+                aria-describedby={
+                  costError ? `${localId}-error ${localId}-cost-hint` : `${localId}-cost-hint`
+                }
+                onChange={(event) => set({ unitCost: event.target.value })}
+              />
+              <p id={`${localId}-cost-hint`} className="text-xs text-ink-muted">
+                {t('unitCostHint', { unit: line.product?.baseUnit ?? '' })}
+              </p>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {error ? (

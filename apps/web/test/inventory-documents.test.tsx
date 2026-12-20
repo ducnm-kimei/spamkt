@@ -294,6 +294,24 @@ describe('stock document history', () => {
       1,
     );
   });
+  it('shows the recorded receipt unit cost column only when the API returns it', async () => {
+    const user = userEvent.setup();
+    const withCost = {
+      ...receipt,
+      lines: [{ ...receipt.lines[0]!, unitCostVnd: 12000 }],
+    };
+    setup({ docs: [withCost] });
+    renderScreen(<Page />);
+    let dialog = await openDetail(user, withCost);
+    expect(await dialog.findByRole('columnheader', { name: 'Giá vốn' })).toBeTruthy();
+    expect(dialog.getByText('12.000đ')).toBeTruthy();
+    cleanup();
+
+    setup({ docs: [receipt] });
+    renderScreen(<Page />);
+    dialog = await openDetail(user);
+    expect(dialog.queryByRole('columnheader', { name: 'Giá vốn' })).toBeNull();
+  });
   it('posts a reversal once on double click, shows its toast and opens its detail and original', async () => {
     const user = userEvent.setup();
     let release!: (response: Response) => void;

@@ -80,6 +80,10 @@ const manager: Me = {
   ],
   permissions: { 'inventory.view': BRANCH, 'inventory.manage': BRANCH },
 };
+const costOwner: Me = {
+  ...owner,
+  permissions: { ...owner.permissions, 'inventory.cost_view': ALL },
+};
 const creator: Me = {
   ...manager,
   user: { ...manager.user, id: uid(52), fullName: 'Người tạo' },
@@ -2080,6 +2084,86 @@ describe('purchase-order receiving', () => {
       expect(writeCalls(calls)).toHaveLength(0);
     },
   );
+
+  it('shows the cost field only with inventory.cost_view and sends the per-receipt unit cost', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: costOwner,
+      order: () => json(order),
+      receipt: () => json(receiptResult(order), 201),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    await user.selectOptions(fields.unit, 'thùng');
+    fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+    const cost = dialog.getAllByLabelText('Giá vốn')[0] as HTMLInputElement;
+    expect(cost.getAttribute('inputmode')).toBe('numeric');
+    fireEvent.change(cost, { target: { value: '15000' } });
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+          unitCostVnd: 15000,
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+    cleanup();
+
+    const branchCostManager: Me = {
+      ...manager,
+      permissions: { ...manager.permissions, 'inventory.cost_view': BRANCH },
+    };
+    const branchCalls = setup({
+      me: branchCostManager,
+      order: () => json(order),
+    });
+    navigation.search = `id=${order.id}`;
+    renderScreen(<Page />);
+    const branchDialog = await openReceipt(user);
+    const branchFields = receiptFields(branchDialog);
+    await user.selectOptions(branchFields.unit, 'thùng');
+    fireEvent.change(branchFields.quantity, { target: { value: '0,100' } });
+    const branchCost = branchDialog.getAllByLabelText('Giá vốn')[0] as HTMLInputElement;
+    fireEvent.change(branchCost, { target: { value: '-1' } });
+    await user.click(submitReceipt(branchDialog));
+    expect(
+      await branchDialog.findByText('Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.'),
+    ).toBeTruthy();
+    expect(receiptCalls(branchCalls)).toHaveLength(0);
+    cleanup();
+
+    const deniedCalls = setup({
+      me: manager,
+      order: () => json(order),
+      warehouses: () => json({ items: [warehouse], nextCursor: null }),
+      receipt: () => json(receiptResult(order), 201),
+    });
+    navigation.search = `id=${order.id}`;
+    renderScreen(<Page />);
+    const denied = await openReceipt(user);
+    expect(denied.queryByLabelText('Giá vốn')).toBeNull();
+    const deniedFields = receiptFields(denied);
+    await user.selectOptions(deniedFields.unit, 'thùng');
+    fireEvent.change(deniedFields.quantity, { target: { value: '0,100' } });
+    await user.click(submitReceipt(denied));
+    await waitFor(() => expect(receiptCalls(deniedCalls)).toHaveLength(1));
+    expect(receiptCalls(deniedCalls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+  });
 
   it.each([
     {

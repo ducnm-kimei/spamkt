@@ -232,6 +232,31 @@ describe('configured stock expiry on the real page', () => {
     },
   );
 
+  it('shows the cost column only with inventory.cost_view and renders recorded costs', async () => {
+    const costOwner: Me = {
+      ...owner,
+      permissions: { ...owner.permissions, 'inventory.cost_view': ALL },
+    };
+    setup({
+      me: costOwner,
+      list: () =>
+        page([
+          { ...balance, unitCostVnd: 12000 },
+          { ...balance, lotCode: 'NO-COST', expiryDate: null, unitCostVnd: null },
+        ]),
+    });
+    renderScreen(<Page />);
+    await loaded();
+    expect(await table().findByRole('columnheader', { name: 'Giá vốn' })).toBeTruthy();
+    expect(table().getByText('12.000đ')).toBeTruthy();
+    cleanup();
+
+    setup({ me: owner, list: () => page([{ ...balance, unitCostVnd: 12000 }]) });
+    renderScreen(<Page />);
+    await loaded();
+    expect(table().queryByRole('columnheader', { name: 'Giá vốn' })).toBeNull();
+  });
+
   it('retains the document-creation action and opens its real dialog', async () => {
     polyfillDialog();
     const calls = setup();

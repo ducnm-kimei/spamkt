@@ -193,6 +193,33 @@ describe('inventory document form helpers', () => {
     expect(receipt('1,000')).toMatchObject({ ok: true });
   });
 
+  it('stores receipt unit cost only when the caller can enter it and validates the bound', () => {
+    const receipt = (unitCost: string, costAllowed = true) =>
+      buildDocumentBody({
+        kind: 'receipt',
+        warehouseId: q1,
+        destWarehouseId: '',
+        note: '',
+        costAllowed,
+        lines: [line('one', { unitCost })],
+      });
+    const priced = receipt('12000');
+    expect(priced).toMatchObject({ ok: true, body: { lines: [{ unitCostVnd: 12000 }] } });
+    const blank = receipt('');
+    expect(blank).toMatchObject({ ok: true });
+    if (blank.ok) expect(blank.body.lines[0]).not.toHaveProperty('unitCostVnd');
+    const forbidden = receipt('12000', false);
+    expect(forbidden).toMatchObject({ ok: true });
+    if (forbidden.ok) expect(forbidden.body.lines[0]).not.toHaveProperty('unitCostVnd');
+    expect(receipt('0')).toMatchObject({ ok: true, body: { lines: [{ unitCostVnd: 0 }] } });
+    expect(receipt('2147483647')).toMatchObject({
+      ok: true,
+      body: { lines: [{ unitCostVnd: 2147483647 }] },
+    });
+    for (const invalid of ['-1', '1.5', '1,000', 'abc', '2147483648'])
+      expect(receipt(invalid)).toMatchObject({ ok: false, lineErrors: { one: 'cost' } });
+  });
+
   it('builds a receipt body using entered units and limits expiry to receipt lots', () => {
     const result = buildDocumentBody({
       kind: 'receipt',
@@ -406,6 +433,96 @@ describe('stock document form', () => {
     renderScreen(<Page />);
     await screen.findByRole('heading', { name: 'Sản phẩm & kho' });
     expect(screen.queryByRole('button', { name: 'Lập phiếu' })).toBeNull();
+  });
+
+  it('shows the cost field only for receipts covered by inventory.cost_view and posts it', async () => {
+    const costOwner: Me = {
+      ...owner,
+      permissions: {
+        ...owner.permissions,
+        'inventory.view': allScope,
+        'inventory.manage': allScope,
+        'inventory.cost_view': allScope,
+      },
+    };
+    const calls = setupPage({ me: costOwner });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
+    fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+    fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '1' } });
+    const cost = dialog.getByLabelText('Giá vốn') as HTMLInputElement;
+    expect(cost.getAttribute('inputmode')).toBe('numeric');
+    fireEvent.change(cost, { target: { value: '12000' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    await waitFor(() =>
+      expect(
+        calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+      ).toHaveLength(1),
+    );
+    expect(
+      calls.find(({ path, method }) => path === '/inventory/documents' && method === 'POST')!.body,
+    ).toMatchObject({ kind: 'receipt', lines: [{ productId: product.id, unitCostVnd: 12000 }] });
+  });
+
+  it('marks only the cost field invalid and focuses it when the receipt cost is invalid', async () => {
+    const costOwner: Me = {
+      ...owner,
+      permissions: {
+        ...owner.permissions,
+        'inventory.view': allScope,
+        'inventory.manage': allScope,
+        'inventory.cost_view': allScope,
+      },
+    };
+    const calls = setupPage({ me: costOwner });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
+    fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+    fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '1' } });
+    const cost = dialog.getByLabelText('Giá vốn') as HTMLInputElement;
+    fireEvent.change(cost, { target: { value: '-1' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    await waitFor(() => expect(cost.getAttribute('aria-invalid')).toBe('true'));
+    expect(dialog.getByLabelText('Số lượng').getAttribute('aria-invalid')).toBe('false');
+    expect(document.activeElement).toBe(cost);
+    expect(
+      calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+    ).toHaveLength(0);
+  });
+
+  it('hides receipt cost without inventory.cost_view, outside its branch scope, and for other kinds', async () => {
+    setupPage({ me: owner });
+    renderScreen(<Page />);
+    let dialog = await openDocumentDialog();
+    await enterOneReceipt(dialog);
+    expect(dialog.queryByLabelText('Giá vốn')).toBeNull();
+    cleanup();
+
+    const branchCost: Me = {
+      ...owner,
+      permissions: {
+        ...owner.permissions,
+        'inventory.view': allScope,
+        'inventory.manage': allScope,
+        'inventory.cost_view': { ...allScope, all: false, branchIds: [uid(2)] },
+      },
+    };
+    setupPage({ me: branchCost, warehouses: uiWarehouses });
+    renderScreen(<Page />);
+    dialog = await openDocumentDialog();
+    await enterOneReceipt(dialog);
+    expect(dialog.queryByLabelText('Giá vốn')).not.toBeNull();
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(4) } });
+    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
+    expect(dialog.queryByLabelText('Giá vốn')).toBeNull();
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    expect(dialog.queryByLabelText('Giá vốn')).not.toBeNull();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    expect(dialog.queryByLabelText('Giá vốn')).toBeNull();
   });
 
   it('offers only the four supported document kinds', async () => {
