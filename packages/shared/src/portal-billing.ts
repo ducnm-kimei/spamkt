@@ -5,7 +5,7 @@ import {
   CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_PAYMENT_KINDS,
-  CUSTOMER_PAYMENT_METHODS,
+  CUSTOMER_PAYMENT_RECORD_METHODS,
   ORDER_ITEM_QUANTITY_MAX,
   ORDER_PAGE_MAX,
 } from './customer-billing.ts';
@@ -43,7 +43,7 @@ export const portalPaymentSchema = z.strictObject({
   orderId: z.uuid().nullable(),
   branchName: z.string(),
   amountVnd: z.int().min(1),
-  method: z.enum(CUSTOMER_PAYMENT_METHODS),
+  method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
   kind: z.enum(CUSTOMER_PAYMENT_KINDS),
   createdAt: z.iso.datetime(),
   reversed: z.boolean(),

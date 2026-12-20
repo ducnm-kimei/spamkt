@@ -5,9 +5,9 @@ import {
   customerOrderListSchema,
   customerPackageListSchema,
   customerPackageUsageListSchema,
+  billingSummarySchema,
   customerPaymentListSchema,
   portalStaffCodeRevealSchema,
-  debtSummarySchema,
   summarizeCustomerPackage,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
@@ -108,7 +108,7 @@ describe('ui-shots customers fixture', () => {
     customerDebtReportSchema.parse(get('/api/reports/customer-debt?limit=30'));
     customerOrderListSchema.parse(get(`${base}/orders?limit=30`));
     customerPaymentListSchema.parse(get(`${base}/payments?limit=50`));
-    debtSummarySchema.parse(get(`${base}/billing`));
+    billingSummarySchema.parse(get(`${base}/billing`));
   });
 
   it('serves fake packages that match the shared schemas and summary', () => {

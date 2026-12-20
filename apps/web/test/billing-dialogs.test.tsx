@@ -47,6 +47,7 @@ interface Options {
   permissions?: string[];
   orders?: unknown[];
   payments?: unknown[];
+  creditAvailableVnd?: number;
   paymentsReply?: (c: Call) => Response | Promise<Response>;
   post?: () => Response | Promise<Response>;
   catalog?: () => Response;
@@ -58,7 +59,13 @@ function setup(options: Options = {}) {
     if (c.path === '/me') return json({ ...ownerMe, permissions });
     if (c.path === '/services') return options.catalog?.() ?? json({ items: services });
     if (c.path === `/customers/${ID}/billing`)
-      return json({ orderedVnd: 0, collectedVnd: 0, debtVnd: 700_000, creditVnd: 0 });
+      return json({
+        orderedVnd: 0,
+        collectedVnd: 0,
+        debtVnd: 700_000,
+        creditVnd: 0,
+        creditAvailableVnd: options.creditAvailableVnd ?? 0,
+      });
     if (c.path === `/customers/${ID}/orders`)
       return json({ items: options.orders ?? [order()], nextCursor: null });
     if (c.path === `/customers/${ID}/payments`)
@@ -172,6 +179,107 @@ describe('payment dialog', () => {
     });
   });
 
+  it('lists only active orders that still have a balance in the order selector', async () => {
+    const OTHER = uid(21);
+    setup({
+      orders: [order(), order({ id: OTHER })],
+      payments: [
+        payment({ orderId: ORDER, amountVnd: 500_000 }),
+        payment({ id: uid(42), orderId: OTHER, amountVnd: 200_000 }),
+      ],
+    });
+    await screen.findByText('Đã thu đủ');
+    await waitFor(() => expect(buttons('Thu tiền')).toHaveLength(2));
+    await userEvent.click(buttons('Thu tiền')[0]!);
+    const select = dialog().getByLabelText('Gắn đơn') as HTMLSelectElement;
+    expect(Array.from(select.options, (option) => option.value)).toEqual(['', OTHER]);
+  });
+
+  it('waits for every payment page before enabling payment', async () => {
+    let release: (response: Response) => void = () => {};
+    const second = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const calls = setup({
+      paymentsReply: (c) =>
+        c.search.includes('cursor=p2')
+          ? second
+          : json({ items: [payment({ amountVnd: 500_000 })], nextCursor: 'p2' }),
+    });
+    const initial = await screen.findAllByRole('button', { name: 'Thu tiền' });
+    await waitFor(() => expect(calls.some((c) => c.search.includes('cursor=p2'))).toBe(true));
+    expect(initial).toHaveLength(2);
+    expect(initial.every((button) => button.hasAttribute('disabled'))).toBe(true);
+    release(json({ items: [], nextCursor: null }));
+    expect(await screen.findByText('Đã thu đủ')).toBeTruthy();
+    await waitFor(() => expect(buttons('Thu tiền')).toHaveLength(1));
+    expect(buttons('Thu tiền')[0]).toHaveProperty('disabled', false);
+  });
+
+  it('applies available credit to the selected order without collecting cash', async () => {
+    const calls = setup({ creditAvailableVnd: 3_000_000 });
+    await openPayment(1);
+    const checkbox = dialog().getByRole('checkbox', { name: /Dùng số dư khách/ });
+    expect(checkbox).toHaveProperty('disabled', false);
+    await userEvent.click(checkbox);
+    expect((dialog().getByLabelText('Số tiền (đ)') as HTMLInputElement).value).toBe('500000');
+    expect(dialog().queryByLabelText('Phương thức')).toBeNull();
+    await submit('Ghi thu');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)).toHaveLength(1);
+    expect(posts(calls)[0]!.body).toEqual({
+      branchId: BRANCH,
+      amountVnd: 500_000,
+      method: 'credit',
+      orderId: ORDER,
+    });
+  });
+
+  it('requires an order before using credit and caps the amount by the order balance', async () => {
+    const calls = setup({
+      orders: [order()],
+      creditAvailableVnd: 200_000,
+    });
+    await openPayment(0);
+    const checkbox = dialog().getByRole('checkbox', { name: /Dùng số dư khách/ });
+    expect(checkbox).toHaveProperty('disabled', true);
+    fill('Gắn đơn', ORDER);
+    expect(checkbox).toHaveProperty('disabled', false);
+    await userEvent.click(checkbox);
+    expect((dialog().getByLabelText('Số tiền (đ)') as HTMLInputElement).value).toBe('200000');
+    await submit('Ghi thu');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)[0]!.body).toMatchObject({
+      amountVnd: 200_000,
+      method: 'credit',
+      orderId: ORDER,
+    });
+  });
+
+  it('unchecks credit when switching the order back to a general payment', async () => {
+    const calls = setup({ creditAvailableVnd: 3_000_000 });
+    await openPayment(1);
+    const checkbox = dialog().getByRole('checkbox', { name: /Dùng số dư khách/ });
+    await userEvent.click(checkbox);
+    expect(checkbox).toHaveProperty('checked', true);
+    fill('Gắn đơn', '');
+    expect(checkbox).toHaveProperty('checked', false);
+    expect(dialog().getByLabelText('Phương thức')).toBeTruthy();
+    await submit('Ghi thu');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)[0]!.body).toMatchObject({
+      amountVnd: 500_000,
+      method: 'cash',
+      orderId: null,
+    });
+  });
+
+  it('hides the credit option when no credit is available', async () => {
+    setup();
+    await openPayment(1);
+    expect(dialog().queryByRole('checkbox', { name: /Dùng số dư khách/ })).toBeNull();
+  });
+
   it('amount 0 sends nothing', async () => {
     const calls = setup();
     await openPayment(0);
@@ -195,6 +303,9 @@ describe('payment dialog', () => {
     [404, 'NOT_FOUND', /Không tìm thấy dữ liệu/],
     [409, 'PAYMENT_ALREADY_REVERSED', /đã được đảo/],
     [422, 'BRANCH_UNAVAILABLE', /Cơ sở này không dùng được/],
+    [422, 'CREDIT_INSUFFICIENT', /Số dư khách không đủ/],
+    [422, 'CREDIT_EXCEEDS_REMAINING', /vượt quá phần còn nợ/],
+    [409, 'PAYMENT_CREDIT_IN_USE', /đã được dùng cho đơn khác/],
     [500, 'INTERNAL', /Chưa rõ đã lưu hay chưa/],
   ])('%i %s: message, dialog stays, billing refetched', async (status, code, message) => {
     const calls = setup({ post: () => problem(status, code) });

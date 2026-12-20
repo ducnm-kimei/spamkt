@@ -2423,6 +2423,8 @@ export interface components {
     };
     CustomerDebtSummaryDto: {
       collectedVnd: number;
+      /** @description Cash collected but not yet allocated to active orders (can be applied as credit). */
+      creditAvailableVnd: number;
       creditVnd: number;
       /** @description Ordered minus collected; negative: prepaid. */
       debtVnd: number;
@@ -2850,9 +2852,9 @@ export interface components {
       /** Format: uuid */
       id: string;
       /** @enum {string} */
-      kind: 'payment' | 'reversal';
+      kind: 'payment' | 'reversal' | 'credit';
       /** @enum {string} */
-      method: 'cash' | 'transfer' | 'card';
+      method: 'cash' | 'transfer' | 'card' | 'credit';
       /** Format: uuid */
       orderId: string | null;
       /** @description Raw reason stored; phones masked in the answer. */
@@ -4084,10 +4086,10 @@ export interface components {
       /** Format: uuid */
       branchId: string;
       /** @enum {string} */
-      method: 'cash' | 'transfer' | 'card';
+      method: 'cash' | 'transfer' | 'card' | 'credit';
       /**
        * Format: uuid
-       * @description Absent or null: a general payment not linked to an order.
+       * @description Absent or null: a general payment not linked to an order. Required when method is credit.
        */
       orderId?: string | null;
     };
@@ -6946,9 +6948,9 @@ export interface operations {
               /** Format: uuid */
               id: string;
               /** @enum {string} */
-              kind: 'payment' | 'reversal';
+              kind: 'payment' | 'reversal' | 'credit';
               /** @enum {string} */
-              method: 'cash' | 'transfer' | 'card';
+              method: 'cash' | 'transfer' | 'card' | 'credit';
               /** Format: uuid */
               orderId: string | null;
               reversed: boolean;

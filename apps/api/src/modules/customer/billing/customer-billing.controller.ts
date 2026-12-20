@@ -149,7 +149,7 @@ export class CustomerPaymentDto implements shared.CustomerPayment {
   @ApiProperty(UUID) branchId!: string;
   @ApiProperty() branchName!: string;
   @ApiProperty({ type: 'integer', minimum: 1 }) amountVnd!: number;
-  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_METHODS] })
+  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_RECORD_METHODS] })
   method!: shared.CustomerPayment['method'];
   @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_KINDS] })
   kind!: shared.CustomerPayment['kind'];
@@ -173,26 +173,34 @@ export class CustomerPaymentListDto implements shared.CustomerPaymentList {
   nextCursor!: string | null;
 }
 
-export class CustomerDebtSummaryDto implements shared.DebtSummary {
+export class CustomerDebtSummaryDto implements shared.BillingSummary {
   @ApiProperty({ type: 'integer', minimum: 0 }) orderedVnd!: number;
   @ApiProperty({ type: 'integer' }) collectedVnd!: number;
   @ApiProperty({ type: 'integer', description: 'Ordered minus collected; negative: prepaid.' })
   debtVnd!: number;
   @ApiProperty({ type: 'integer', minimum: 0 }) creditVnd!: number;
+  @ApiProperty({
+    type: 'integer',
+    minimum: 0,
+    description:
+      'Cash collected but not yet allocated to active orders (can be applied as credit).',
+  })
+  creditAvailableVnd!: number;
 }
 
 export class RecordCustomerPaymentBodyDto {
   @ApiProperty(UUID) branchId!: string;
   @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.MAX_PAYMENT_VND })
   amountVnd!: number;
-  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_METHODS] })
+  @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_RECORD_METHODS] })
   method!: shared.CustomerPayment['method'];
   @ApiProperty({
     ...UUID,
     type: String,
     required: false,
     nullable: true,
-    description: 'Absent or null: a general payment not linked to an order.',
+    description:
+      'Absent or null: a general payment not linked to an order. Required when method is credit.',
   })
   orderId?: string | null;
 }
@@ -209,7 +217,7 @@ export class ReverseCustomerPaymentBodyDto {
 export class CustomerPackageSalePaymentDto {
   @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.MAX_PAYMENT_VND }) amountVnd!: number;
   @ApiProperty({ enum: [...shared.CUSTOMER_PAYMENT_METHODS] })
-  method!: shared.CustomerPayment['method'];
+  method!: shared.CustomerPaymentMethod;
 }
 
 export class CustomerPackageSaleLineDto {
@@ -467,14 +475,14 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'getCustomerBilling',
     description:
-      'Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND; a merged id is followed one step.',
+      'Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (unallocated cash over active orders); a merged id is followed one step.',
   })
   @ApiParam(ID_PARAM)
   @ApiOkResponse({ type: CustomerDebtSummaryDto })
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'Missing customer.view (PERMISSION_DENIED).')
   @ApiProblemResponse(404, NOT_FOUND)
-  async billing(@Req() req: Request, @Param('id') id: string): Promise<shared.DebtSummary> {
+  async billing(@Req() req: Request, @Param('id') id: string): Promise<shared.BillingSummary> {
     scopeAccessOf(req, 'customer.view');
     return guarded(this.payments.balance(actorOf(req), id));
   }
@@ -485,20 +493,24 @@ export class CustomerBillingController {
   @RequirePermission('customer.payment')
   @ApiOperation({
     operationId: 'recordCustomerPayment',
-    description: 'Records a payment for the customer (order-linked or general); not idempotent.',
+    description:
+      'Records a cash payment for the customer (order-linked or general), or with method credit applies existing unallocated credit to one active order without collecting cash or counting revenue; not idempotent.',
   })
   @ApiParam(ID_PARAM)
   @ApiBody({ type: RecordCustomerPaymentBodyDto })
   @ApiCreatedResponse({ type: CustomerPaymentDto })
   @ApiProblemResponse(
     400,
-    `${BAD} Also an amount outside 1..${shared.MAX_PAYMENT_VND}, an unknown method or an unknown field.`,
+    `${BAD} Also an amount outside 1..${shared.MAX_PAYMENT_VND}, an unknown method, a credit without orderId or an unknown field.`,
   )
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'Missing customer.payment or customer.view (PERMISSION_DENIED).')
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(409, `${C.ORDER_NOT_EDITABLE}: the linked order is already cancelled.`)
-  @ApiProblemResponse(422, `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}`)
+  @ApiProblemResponse(
+    422,
+    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${P.CREDIT_INSUFFICIENT}, ${P.CREDIT_EXCEEDS_REMAINING}`,
+  )
   async record(@Req() req: Request, @Param('id') id: string): Promise<shared.CustomerPayment> {
     scopeAccessOf(req, 'customer.payment');
     return guarded(
@@ -513,7 +525,7 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'reverseCustomerPayment',
     description:
-      'Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED.',
+      'Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED. Refused with 409 PAYMENT_CREDIT_IN_USE when another active order still uses credit from this payment.',
   })
   @ApiParam(ID_PARAM)
   @ApiParam(PID_PARAM)
@@ -523,7 +535,10 @@ export class CustomerBillingController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(403, 'Missing customer.payment or customer.view (PERMISSION_DENIED).')
   @ApiProblemResponse(404, NOT_FOUND)
-  @ApiProblemResponse(409, `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}`)
+  @ApiProblemResponse(
+    409,
+    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}, ${P.PAYMENT_CREDIT_IN_USE}`,
+  )
   async reverse(
     @Req() req: Request,
     @Param('id') id: string,

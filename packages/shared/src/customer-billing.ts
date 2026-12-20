@@ -6,12 +6,16 @@ import { localDayUtcRange } from './booking-time.ts';
 
 export const CUSTOMER_ORDER_STATUSES = ['active', 'cancelled'] as const;
 export const CUSTOMER_ORDER_ITEM_KINDS = ['service', 'package', 'product'] as const;
-export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal'] as const;
+export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal', 'credit'] as const;
+/** Cash methods: money really collected at the counter. */
 export const CUSTOMER_PAYMENT_METHODS = ['cash', 'transfer', 'card'] as const;
+/** Ledger methods: cash methods plus `credit`, which applies the customer's existing credit to one order. */
+export const CUSTOMER_PAYMENT_RECORD_METHODS = [...CUSTOMER_PAYMENT_METHODS, 'credit'] as const;
 
 export type CustomerOrderStatus = (typeof CUSTOMER_ORDER_STATUSES)[number];
 export type CustomerPaymentKind = (typeof CUSTOMER_PAYMENT_KINDS)[number];
 export type CustomerPaymentMethod = (typeof CUSTOMER_PAYMENT_METHODS)[number];
+export type CustomerPaymentRecordMethod = (typeof CUSTOMER_PAYMENT_RECORD_METHODS)[number];
 
 export const ORDER_ITEMS_MIN = 1;
 export const ORDER_ITEMS_MAX = 20;
@@ -43,6 +47,9 @@ export const ORDER_IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,100}$/;
 export const CUSTOMER_PAYMENT_ERROR_CODES = {
   PAYMENT_ALREADY_REVERSED: 'PAYMENT_ALREADY_REVERSED',
   PAYMENT_NOT_REVERSIBLE: 'PAYMENT_NOT_REVERSIBLE',
+  PAYMENT_CREDIT_IN_USE: 'PAYMENT_CREDIT_IN_USE',
+  CREDIT_INSUFFICIENT: 'CREDIT_INSUFFICIENT',
+  CREDIT_EXCEEDS_REMAINING: 'CREDIT_EXCEEDS_REMAINING',
 } as const;
 
 const uuid = z.uuid().transform((id) => id.toLowerCase());
@@ -142,12 +149,17 @@ export const cancelCustomerOrderBodySchema = z.strictObject({
   reason: billingReasonSchema,
   reversePayments: z.boolean().optional(),
 });
-export const recordCustomerPaymentBodySchema = z.strictObject({
-  branchId: uuid,
-  amountVnd: paymentAmountSchema,
-  method: z.enum(CUSTOMER_PAYMENT_METHODS),
-  orderId: uuid.nullable().optional(),
-});
+export const recordCustomerPaymentBodySchema = z
+  .strictObject({
+    branchId: uuid,
+    amountVnd: paymentAmountSchema,
+    method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
+    orderId: uuid.nullable().optional(),
+  })
+  .refine(
+    (body) => body.method !== 'credit' || (body.orderId !== null && body.orderId !== undefined),
+    'credit requires an order',
+  );
 export const reverseCustomerPaymentBodySchema = z.strictObject({
   reason: billingReasonSchema,
 });
@@ -226,7 +238,7 @@ export const customerPaymentSchema = z.strictObject({
   branchId: z.uuid(),
   branchName: z.string(),
   amountVnd: z.int().min(1),
-  method: z.enum(CUSTOMER_PAYMENT_METHODS),
+  method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
   kind: z.enum(CUSTOMER_PAYMENT_KINDS),
   reversesPaymentId: z.uuid().nullable(),
   reason: z.string().nullable(),
@@ -245,6 +257,10 @@ export const debtSummarySchema = z.strictObject({
   debtVnd: z.int(),
   creditVnd: z.int().min(0),
 });
+/** Billing summary adds the cash pool not yet allocated to active orders (credit can be applied). */
+export const billingSummarySchema = debtSummarySchema.extend({
+  creditAvailableVnd: z.int().min(0),
+});
 export type CustomerOrderItem = z.infer<typeof customerOrderItemSchema>;
 export type CustomerOrder = z.infer<typeof customerOrderSchema>;
 export type CustomerOrderList = z.infer<typeof customerOrderListSchema>;
@@ -258,6 +274,11 @@ export interface DebtSummary {
   collectedVnd: number;
   debtVnd: number;
   creditVnd: number;
+}
+
+export interface BillingSummary extends DebtSummary {
+  /** Cash collected but not yet allocated to an active order (general payments, overpayments). */
+  creditAvailableVnd: number;
 }
 
 export interface LedgerEntry {
@@ -291,15 +312,60 @@ export function orderTotalVnd(
   return total;
 }
 
-/** Payments minus reversals; reversals are stored positive with kind 'reversal'. */
+/** Cash payments minus reversals; a credit application does not collect cash, so it counts 0. */
 export function netCollectedVnd(entries: readonly LedgerEntry[]): number {
   let total = 0;
   for (const entry of entries) {
     if (entry.kind === 'payment') total = addVnd(total, entry.amountVnd);
     else if (entry.kind === 'reversal') total = addVnd(total, -entry.amountVnd);
+    else if (entry.kind === 'credit') continue;
     else throw new RangeError(`unknown payment kind: ${String(entry.kind)}`);
   }
   return total;
+}
+
+/** Amount settled on one order: cash net of reversals plus credits applied to it. */
+export function orderPaidVnd(entries: readonly LedgerEntry[]): number {
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.kind === 'payment' || entry.kind === 'credit') {
+      total = addVnd(total, entry.amountVnd);
+    } else if (entry.kind === 'reversal') total = addVnd(total, -entry.amountVnd);
+    else throw new RangeError(`unknown payment kind: ${String(entry.kind)}`);
+  }
+  return total;
+}
+
+/** Cash collected and not yet allocated to active orders: general payments plus overpayments. */
+export function availableCreditVnd(
+  orders: readonly { id: string; status: CustomerOrderStatus; totalVnd: number }[],
+  entries: readonly (LedgerEntry & { orderId: string | null })[],
+): number {
+  let cashNet = 0;
+  const cashByOrder = new Map<string, number>();
+  const creditByOrder = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.kind === 'payment' || entry.kind === 'reversal') {
+      const delta = entry.kind === 'payment' ? entry.amountVnd : -entry.amountVnd;
+      cashNet = addVnd(cashNet, delta);
+      if (entry.orderId !== null) {
+        cashByOrder.set(entry.orderId, addVnd(cashByOrder.get(entry.orderId) ?? 0, delta));
+      }
+    } else if (entry.kind === 'credit') {
+      if (entry.orderId === null) throw new RangeError('credit entry without an order');
+      creditByOrder.set(
+        entry.orderId,
+        addVnd(creditByOrder.get(entry.orderId) ?? 0, entry.amountVnd),
+      );
+    } else throw new RangeError(`unknown payment kind: ${String(entry.kind)}`);
+  }
+  let allocated = 0;
+  for (const order of orders) {
+    if (order.status !== 'active') continue;
+    const used = Math.max(0, (cashByOrder.get(order.id) ?? 0) + (creditByOrder.get(order.id) ?? 0));
+    allocated = addVnd(allocated, Math.min(order.totalVnd, used));
+  }
+  return Math.max(0, addVnd(cashNet, -allocated));
 }
 
 /** Signed debt = ordered - collected; creditVnd is what the customer prepaid ("khách dư"). */

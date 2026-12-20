@@ -3,10 +3,10 @@
 // customer.view in scope 200, missing permission 403, out of scope 404, another tenant 404 with
 // the same body. The kC sequence runs before any other write to kC. No external service.
 import {
+  billingSummarySchema,
   customerOrderSchema,
   customerPaymentListSchema,
   customerPaymentSchema,
-  debtSummarySchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -40,7 +40,7 @@ const billing = async (key: Key, customerId: string) => {
   const reply = await get(key, customerId, 'billing');
   expect(reply.status, reply.text).toBe(200);
   expect(reply.headers['cache-control']).toBe('no-store');
-  return debtSummarySchema.parse(json(reply.text));
+  return billingSummarySchema.parse(json(reply.text));
 };
 const record = async (customerId: string, amountVnd = 100_000) => {
   const reply = await request(w, 'owner', 'POST', `/customers/${customerId}/payments`, {
@@ -57,11 +57,12 @@ const reverse = async (customerId: string, paymentId: string, reason = 'Khach do
   expect(reply.status, reply.text).toBe(201);
   return customerPaymentSchema.parse(json(reply.text));
 };
-const totals = (orderedVnd: number, collectedVnd: number) => ({
+const totals = (orderedVnd: number, collectedVnd: number, creditAvailableVnd = 0) => ({
   orderedVnd,
   collectedVnd,
   debtVnd: orderedVnd - collectedVnd,
   creditVnd: Math.max(0, collectedVnd - orderedVnd),
+  creditAvailableVnd,
 });
 
 beforeAll(async () => {
@@ -112,13 +113,13 @@ describe('customer billing read routes', () => {
     expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 0));
 
     await record(w.k.kC, 100_000);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000, 100_000));
 
     const extra = await record(w.k.kC, 50_000);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 150_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 150_000, 150_000));
 
     await reverse(w.k.kC, extra.id);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(100_000, 100_000, 100_000));
     const listed = (await payments('owner', w.k.kC)).items;
     expect(listed.find((item) => item.id === extra.id)?.reversed).toBe(true);
     expect(listed.filter((item) => item.reversesPaymentId === extra.id)).toHaveLength(1);
@@ -131,7 +132,7 @@ describe('customer billing read routes', () => {
       { reason: 'Khach doi lich' },
     );
     expect(cancelled.status, cancelled.text).toBe(200);
-    expect(await billing('owner', w.k.kC)).toEqual(totals(0, 100_000));
+    expect(await billing('owner', w.k.kC)).toEqual(totals(0, 100_000, 100_000));
   });
 
   it.each([
@@ -204,12 +205,16 @@ describe('customer billing read routes', () => {
     expect(created.status, created.text).toBe(201);
     const order = customerOrderSchema.parse(json(created.text));
     expect(order.totalVnd).toBe(600_000);
-    const shifted = (ordered: number, collected: number) =>
-      totals(base.orderedVnd + ordered, base.collectedVnd + collected);
+    const shifted = (ordered: number, collected: number, available = 0) =>
+      totals(
+        base.orderedVnd + ordered,
+        base.collectedVnd + collected,
+        base.creditAvailableVnd + available,
+      );
     expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 0));
 
     const paid = await record(w.k.kB, 200_000);
-    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 200_000));
+    expect(await billing('owner', w.k.kB)).toEqual(shifted(600_000, 200_000, 200_000));
     expect((await billing('owner', w.k.kB)).debtVnd - base.debtVnd).toBe(400_000);
 
     await reverse(w.k.kB, paid.id);

@@ -362,6 +362,7 @@ export function customersFixture(path, method) {
         collectedVnd: billed ? 15_850_000 : 0,
         debtVnd: billed ? 4_500_000 : 0,
         creditVnd: 0,
+        creditAvailableVnd: 0,
       },
     };
   }

@@ -678,6 +678,7 @@ describe('billing read lists and balance', () => {
       collectedVnd: 30_000,
       debtVnd: 70_000,
       creditVnd: 0,
+      creditAvailableVnd: 30_000,
     });
   });
 
@@ -703,7 +704,7 @@ describe('billing read lists and balance', () => {
     );
     expect(expected.debtVnd).toBe(70_000);
     const balance = await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB));
-    expect(balance).toEqual(expected);
+    expect(balance).toEqual({ ...expected, creditAvailableVnd: 30_000 });
   });
 
   it('totals product lines as price times quantity and exposes product fields (S25-02b)', async () => {
@@ -743,6 +744,7 @@ describe('billing read lists and balance', () => {
       collectedVnd: 100_000,
       debtVnd: 350_000,
       creditVnd: 0,
+      creditAvailableVnd: 100_000,
     });
   });
 
@@ -781,6 +783,7 @@ describe('billing read lists and balance', () => {
       collectedVnd: 200_000,
       debtVnd: 550_000,
       creditVnd: 0,
+      creditAvailableVnd: 200_000,
     });
   });
 
@@ -796,7 +799,7 @@ describe('billing read lists and balance', () => {
     expect(expected.debtVnd).toBe(-150_000);
     expect(expected.creditVnd).toBe(150_000);
     const balance = await withTenant(w.tenantId, (tx) => customerBalance(tx, access, w.kB));
-    expect(balance).toEqual(expected);
+    expect(balance).toEqual({ ...expected, creditAvailableVnd: 150_000 });
   });
 
   it('lists and sums a merged profile under both ids and shows only the kept id in debtors', async () => {
@@ -838,6 +841,7 @@ describe('billing read lists and balance', () => {
         collectedVnd: 80_000,
         debtVnd: 170_000,
         creditVnd: 0,
+        creditAvailableVnd: 30_000,
       });
     }
     const debtors = await withTenant(w.tenantId, (tx) => debtorsPage(tx, access, { limit: 10 }));

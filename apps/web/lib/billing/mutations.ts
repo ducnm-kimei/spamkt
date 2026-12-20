@@ -29,6 +29,9 @@ const CODES = [
   'ORDER_NOT_EDITABLE',
   'PAYMENT_ALREADY_REVERSED',
   'PAYMENT_NOT_REVERSIBLE',
+  'PAYMENT_CREDIT_IN_USE',
+  'CREDIT_INSUFFICIENT',
+  'CREDIT_EXCEEDS_REMAINING',
 ] as const;
 type BillingErrorKey =
   (typeof CODES)[number] | 'forbidden' | 'notFound' | 'invalid' | 'unknown' | 'generic';

@@ -22,6 +22,7 @@ import {
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_PAYMENT_METHODS,
+  CUSTOMER_PAYMENT_RECORD_METHODS,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   INVENTORY_SETTINGS_FIELDS,
@@ -705,7 +706,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     orderId: uuid.nullable(),
     amountVnd: z.int().min(1),
-    method: z.enum(CUSTOMER_PAYMENT_METHODS),
+    method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
   }),
   'customer.payment_reversed': define('customer_payment', BY_USER, REQUIRED, {
     customerId: uuid,

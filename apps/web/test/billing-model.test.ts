@@ -5,6 +5,7 @@ import {
   canReverse,
   orderMoney,
   orderNo,
+  payableOrders,
   refundableOrderVnd,
   splitPayments,
   unpaidOrderCount,
@@ -76,6 +77,59 @@ describe('billing model', () => {
     const { byOrder, general } = splitPayments([payment({}), payment({ id: 'g', orderId: null })]);
     expect(byOrder.get('o1')?.map((p) => p.id)).toEqual(['p1']);
     expect(general.map((p) => p.id)).toEqual(['g']);
+  });
+
+  it('counts an applied credit as paid on the order and hides it from payable orders', () => {
+    const credit = payment({ id: 'c1', kind: 'credit', method: 'credit', amountVnd: 300_000 });
+    expect(orderMoney(order, [credit])).toEqual({ collectedVnd: 300_000, remainingVnd: 0 });
+    expect(payableOrders([order], [credit], true)).toEqual([]);
+    expect(orderMoney(order, [credit, payment({ id: 'p2', amountVnd: 100_000 })])).toEqual({
+      collectedVnd: 400_000,
+      remainingVnd: -100_000,
+    });
+  });
+
+  it('releases applied credit when an order is cancelled', () => {
+    const cancelled: CustomerOrder = { ...order, id: 'cancelled', status: 'cancelled' };
+    const active: CustomerOrder = { ...order, id: 'active' };
+    const credit = payment({
+      id: 'c1',
+      orderId: 'cancelled',
+      kind: 'credit',
+      method: 'credit',
+      amountVnd: 300_000,
+    });
+    expect(orderMoney(cancelled, [credit])).toEqual({
+      collectedVnd: 0,
+      remainingVnd: 300_000,
+    });
+    expect(unpaidOrderCount([cancelled, active], [credit], loaded)).toBe(1);
+  });
+
+  it('lists payable orders only once the whole ledger is loaded', () => {
+    const paid: CustomerOrder = { ...order, id: 'paid', totalVnd: 300_000 };
+    const partial: CustomerOrder = { ...order, id: 'partial', totalVnd: 300_000 };
+    const over: CustomerOrder = { ...order, id: 'over', totalVnd: 300_000 };
+    const free: CustomerOrder = { ...order, id: 'free', totalVnd: 0 };
+    const cancelled: CustomerOrder = { ...order, id: 'cancelled', status: 'cancelled' };
+    const generalCredit: CustomerOrder = { ...order, id: 'general', totalVnd: 300_000 };
+    const ledger = [
+      payment({ id: 'p1', orderId: 'paid', amountVnd: 300_000 }),
+      payment({ id: 'p2', orderId: 'partial', amountVnd: 100_000 }),
+      payment({ id: 'p3', orderId: 'over', amountVnd: 400_000 }),
+      payment({ id: 'p4', orderId: null, amountVnd: 500_000 }),
+    ];
+    const orders = [paid, partial, over, free, cancelled, generalCredit];
+    expect(payableOrders(orders, ledger, true).map((o) => o.id)).toEqual(['partial', 'general']);
+    expect(payableOrders(orders, ledger, false)).toEqual([]);
+  });
+
+  it('offers an order again when its payment is reversed', () => {
+    const reversed = [
+      payment({ reversed: true }),
+      payment({ id: 'p2', kind: 'reversal', reversesPaymentId: 'p1' }),
+    ];
+    expect(payableOrders([order], reversed, true)).toEqual([order]);
   });
 
   it('counts unpaid orders only when it can be told', () => {

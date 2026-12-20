@@ -5332,6 +5332,11 @@
           "collectedVnd": {
             "type": "integer"
           },
+          "creditAvailableVnd": {
+            "description": "Cash collected but not yet allocated to active orders (can be applied as credit).",
+            "minimum": 0,
+            "type": "integer"
+          },
           "creditVnd": {
             "minimum": 0,
             "type": "integer"
@@ -5345,7 +5350,7 @@
             "type": "integer"
           }
         },
-        "required": ["orderedVnd", "collectedVnd", "debtVnd", "creditVnd"],
+        "required": ["orderedVnd", "collectedVnd", "debtVnd", "creditVnd", "creditAvailableVnd"],
         "type": "object"
       },
       "CustomerDetailDto": {
@@ -6654,11 +6659,11 @@
             "type": "string"
           },
           "kind": {
-            "enum": ["payment", "reversal"],
+            "enum": ["payment", "reversal", "credit"],
             "type": "string"
           },
           "method": {
-            "enum": ["cash", "transfer", "card"],
+            "enum": ["cash", "transfer", "card", "credit"],
             "type": "string"
           },
           "orderId": {
@@ -10025,11 +10030,11 @@
             "type": "string"
           },
           "method": {
-            "enum": ["cash", "transfer", "card"],
+            "enum": ["cash", "transfer", "card", "credit"],
             "type": "string"
           },
           "orderId": {
-            "description": "Absent or null: a general payment not linked to an order.",
+            "description": "Absent or null: a general payment not linked to an order. Required when method is credit.",
             "format": "uuid",
             "nullable": true,
             "type": "string"
@@ -29483,7 +29488,7 @@
     },
     "/customers/{id}/billing": {
       "get": {
-        "description": "Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND; a merged id is followed one step.",
+        "description": "Debt totals from the ledger: ordered (active orders), collected, debt and credit in VND, plus creditAvailableVnd (unallocated cash over active orders); a merged id is followed one step.",
         "operationId": "getCustomerBilling",
         "parameters": [
           {
@@ -33287,7 +33292,7 @@
         "x-route-access": "permission"
       },
       "post": {
-        "description": "Records a payment for the customer (order-linked or general); not idempotent.",
+        "description": "Records a cash payment for the customer (order-linked or general), or with method credit applies existing unallocated credit to one active order without collecting cash or counting revenue; not idempotent.",
         "operationId": "recordCustomerPayment",
         "parameters": [
           {
@@ -33329,7 +33334,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST). Also an amount outside 1..42949672940, an unknown method or an unknown field."
+            "description": "Invalid body (BAD_REQUEST). Also an amount outside 1..42949672940, an unknown method, a credit without orderId or an unknown field."
           },
           "401": {
             "content": {
@@ -33397,7 +33402,7 @@
                 }
               }
             },
-            "description": "BRANCH_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH"
+            "description": "BRANCH_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, CREDIT_INSUFFICIENT, CREDIT_EXCEEDS_REMAINING"
           },
           "503": {
             "content": {
@@ -33432,7 +33437,7 @@
     },
     "/customers/{id}/payments/{pid}/reverse": {
       "post": {
-        "description": "Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED.",
+        "description": "Reverses a payment once with a reason (stored raw, returned with phones masked); a second reverse answers 409 PAYMENT_ALREADY_REVERSED. Refused with 409 PAYMENT_CREDIT_IN_USE when another active order still uses credit from this payment.",
         "operationId": "reverseCustomerPayment",
         "parameters": [
           {
@@ -33531,7 +33536,7 @@
                 }
               }
             },
-            "description": "PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE"
+            "description": "PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE"
           },
           "415": {
             "content": {
@@ -55308,11 +55313,11 @@
                             "type": "string"
                           },
                           "kind": {
-                            "enum": ["payment", "reversal"],
+                            "enum": ["payment", "reversal", "credit"],
                             "type": "string"
                           },
                           "method": {
-                            "enum": ["cash", "transfer", "card"],
+                            "enum": ["cash", "transfer", "card", "credit"],
                             "type": "string"
                           },
                           "orderId": {

@@ -5071,7 +5071,12 @@
         "reversed": "Đã đảo",
         "reverse": "Đảo",
         "reason": "Lý do: {reason}",
-        "method": { "cash": "Tiền mặt", "transfer": "Chuyển khoản", "card": "Thẻ" }
+        "method": {
+          "cash": "Tiền mặt",
+          "transfer": "Chuyển khoản",
+          "card": "Thẻ",
+          "credit": "Trừ số dư"
+        }
       },
       "form": {
         "branch": "Cơ sở",
@@ -5104,9 +5109,12 @@
           "order": "Gắn đơn",
           "general": "Trả chung",
           "orderOption": "Đơn {no} · {total}",
+          "useCredit": "Dùng số dư khách (còn {amount})",
+          "creditHint": "Trừ tối đa {amount} vào đơn này, không thu thêm tiền mặt.",
+          "creditPickOrder": "Chọn một đơn để trừ số dư.",
           "submit": "Ghi thu",
           "saved": "Đã ghi thu",
-          "invalid": "Nhập số tiền là số nguyên lớn hơn 0."
+          "invalid": "Nhập số tiền là số nguyên lớn hơn 0, không vượt quá số dư và số còn nợ của đơn."
         }
       },
       "reason": {
@@ -5136,6 +5144,9 @@
         "ORDER_NOT_EDITABLE": "Đơn này không còn sửa được.",
         "PAYMENT_ALREADY_REVERSED": "Khoản thu này đã được đảo.",
         "PAYMENT_NOT_REVERSIBLE": "Khoản thu này không đảo được.",
+        "PAYMENT_CREDIT_IN_USE": "Không đảo được vì số dư từ khoản thu này đã được dùng cho đơn khác.",
+        "CREDIT_INSUFFICIENT": "Số dư khách không đủ để trừ.",
+        "CREDIT_EXCEEDS_REMAINING": "Số tiền vượt quá phần còn nợ của đơn.",
         "unknown": "Chưa rõ đã lưu hay chưa. Kiểm tra danh sách trước khi gửi lại.",
         "generic": "Không lưu được. Thử lại."
       }

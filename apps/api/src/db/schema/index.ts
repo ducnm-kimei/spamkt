@@ -28,7 +28,7 @@ import {
   CUSTOMER_ORDER_STATUSES,
   CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_PAYMENT_KINDS,
-  CUSTOMER_PAYMENT_METHODS,
+  CUSTOMER_PAYMENT_RECORD_METHODS,
 } from '@spamkt/shared';
 import {
   bigint,
@@ -6951,7 +6951,7 @@ export const customerPayments = pgTable(
     orderId: uuid('order_id'),
     branchId: uuid('branch_id').notNull(),
     amountVnd: bigint('amount_vnd', { mode: 'number' }).notNull(),
-    method: text('method', { enum: CUSTOMER_PAYMENT_METHODS }).notNull(),
+    method: text('method', { enum: CUSTOMER_PAYMENT_RECORD_METHODS }).notNull(),
     kind: text('kind', { enum: CUSTOMER_PAYMENT_KINDS }).notNull(),
     reversesPaymentId: uuid('reverses_payment_id'),
     reason: text('reason'),
@@ -6989,15 +6989,22 @@ export const customerPayments = pgTable(
       foreignColumns: [users.tenantId, users.id],
     }).onDelete('restrict'),
     check('customer_payments_amount_positive', sql`${t.amountVnd} > 0`),
-    check('customer_payments_method', sql`${t.method} IN (${inList(CUSTOMER_PAYMENT_METHODS)})`),
+    check(
+      'customer_payments_method',
+      sql`${t.method} IN (${inList(CUSTOMER_PAYMENT_RECORD_METHODS)})`,
+    ),
     check('customer_payments_kind', sql`${t.kind} IN (${inList(CUSTOMER_PAYMENT_KINDS)})`),
     check(
       'customer_payments_payment_shape',
-      sql`(${t.kind} = 'payment') = (${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL)`,
+      sql`(${t.kind} = 'payment') = (${t.method} <> 'credit' AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL)`,
     ),
     check(
       'customer_payments_reversal_shape',
-      sql`(${t.kind} = 'reversal') = (${t.reversesPaymentId} IS NOT NULL AND ${t.reason} IS NOT NULL)`,
+      sql`(${t.kind} = 'reversal') = (${t.method} <> 'credit' AND ${t.reversesPaymentId} IS NOT NULL AND ${t.reason} IS NOT NULL)`,
+    ),
+    check(
+      'customer_payments_credit_shape',
+      sql`(${t.kind} = 'credit') = (${t.method} = 'credit' AND ${t.orderId} IS NOT NULL AND ${t.reversesPaymentId} IS NULL AND ${t.reason} IS NULL)`,
     ),
     check(
       'customer_payments_reason_text',
