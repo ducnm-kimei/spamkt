@@ -288,6 +288,15 @@ const CASES: Record<string, Case> = {
       };
     },
   },
+  [`PUT ${B}/shifts/bulk`]: {
+    forbidden: manageOnly,
+    out: ['mgrQ3'],
+    ok: { actor: 'mgrQ1', status: 200 },
+    target: async () => ({
+      url: `/branches/${q1}/shifts/bulk`,
+      body: { userIds: [who.techA.userId], dates: [nextDay()], templateIds: [templates.q1] },
+    }),
+  },
   ...requestCases(
     'time-off',
     (k) => newTimeOff(k),

@@ -1665,6 +1665,12 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  'PUT /branches/:branchId/shifts/bulk': {
+    kind: 'none',
+    body: () => ({ dates: ['2026-11-23'], templateIds: [] }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'GET /permissions': { kind: 'none' },
   'GET /roles': { kind: 'none' },
   'POST /roles': {
