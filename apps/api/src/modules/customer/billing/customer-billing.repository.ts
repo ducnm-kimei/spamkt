@@ -533,12 +533,14 @@ export async function applyCredit(
   if (!uuid.safeParse(input.orderId).success) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
   const orderId = input.orderId.toLowerCase();
   await lockCustomerBilling(tx, kept);
-  const order = await list<{ customerId: string; status: string }>(
+  const order = await list<{ customerId: string; branchId: string; status: string }>(
     tx,
-    sql`SELECT customer_id AS "customerId", status FROM customer_orders WHERE id = ${orderId}
-      AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) FOR SHARE`,
+    sql`SELECT customer_id AS "customerId", branch_id AS "branchId", status
+      FROM customer_orders WHERE id = ${orderId}
+        AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) FOR SHARE`,
   );
   if (order.length === 0) return { ok: false, code: 'ORDER_CUSTOMER_MISMATCH' };
+  await requireWritable(tx, access, kept, order[0]!.branchId);
   if (order[0]!.status !== 'active') return { ok: false, code: 'ORDER_NOT_EDITABLE' };
   const state = await billingCreditState(tx, kept);
   const target = state.orders.find((row) => row.id === orderId);

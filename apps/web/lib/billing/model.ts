@@ -29,7 +29,8 @@ export function splitPayments(payments: readonly CustomerPayment[]) {
 }
 
 export function orderMoney(order: CustomerOrder, linked: readonly CustomerPayment[]) {
-  const collectedVnd = orderPaidVnd(linked);
+  // Cancelling an order releases the credit applied to it, so only cash stays counted there.
+  const collectedVnd = order.status === 'active' ? orderPaidVnd(linked) : netCollectedVnd(linked);
   return { collectedVnd, remainingVnd: order.totalVnd - collectedVnd };
 }
 

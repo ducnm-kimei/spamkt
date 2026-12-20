@@ -21,6 +21,7 @@ import {
   CONSENT_TEXT_VERSION_PATTERN,
   CUSTOMER_FIELD_TYPES,
   CUSTOMER_ORDER_STATUSES,
+  CUSTOMER_PAYMENT_METHODS,
   CUSTOMER_PAYMENT_RECORD_METHODS,
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
@@ -712,7 +713,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     branchId: uuid,
     orderId: uuid.nullable(),
     amountVnd: z.int().min(1),
-    method: z.enum(CUSTOMER_PAYMENT_RECORD_METHODS),
+    method: z.enum(CUSTOMER_PAYMENT_METHODS),
     reversesPaymentId: uuid,
   }),
   // S13-01a: customer packages; ids, counts and codes only, never a title, note or reason.

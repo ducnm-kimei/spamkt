@@ -256,6 +256,24 @@ describe('payment dialog', () => {
     });
   });
 
+  it('unchecks credit when switching the order back to a general payment', async () => {
+    const calls = setup({ creditAvailableVnd: 3_000_000 });
+    await openPayment(1);
+    const checkbox = dialog().getByRole('checkbox', { name: /Dùng số dư khách/ });
+    await userEvent.click(checkbox);
+    expect(checkbox).toHaveProperty('checked', true);
+    fill('Gắn đơn', '');
+    expect(checkbox).toHaveProperty('checked', false);
+    expect(dialog().getByLabelText('Phương thức')).toBeTruthy();
+    await submit('Ghi thu');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)[0]!.body).toMatchObject({
+      amountVnd: 500_000,
+      method: 'cash',
+      orderId: null,
+    });
+  });
+
   it('hides the credit option when no credit is available', async () => {
     setup();
     await openPayment(1);

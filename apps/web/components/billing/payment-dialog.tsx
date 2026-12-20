@@ -48,16 +48,20 @@ export function PaymentDialog({
 
   const pickOrder = (nextOrderId: string) => {
     setOrderId(nextOrderId);
+    if (nextOrderId === '') {
+      setUseCredit(false);
+      return;
+    }
     if (useCredit) {
-      const max = nextOrderId
-        ? Math.min(availableCreditVnd, remainingByOrder.get(nextOrderId) ?? 0)
-        : 0;
+      const max = Math.min(availableCreditVnd, remainingByOrder.get(nextOrderId) ?? 0);
       if (max > 0) setAmount(String(max));
+      else setUseCredit(false);
     }
   };
   const toggleCredit = (checked: boolean) => {
     setUseCredit(checked);
     if (checked && creditMax > 0) setAmount(String(creditMax));
+    else if (!checked && selectedRemaining > 0) setAmount(String(selectedRemaining));
   };
 
   return (
@@ -119,7 +123,7 @@ export function PaymentDialog({
           </option>
         ))}
       </SelectField>
-      {availableCreditVnd > 0 ? (
+      {availableCreditVnd > 0 && orders.length > 0 ? (
         <label className="flex min-h-11 items-start gap-3 rounded-control border border-line bg-surface-raised p-3 text-sm">
           <input
             type="checkbox"

@@ -89,6 +89,23 @@ describe('billing model', () => {
     });
   });
 
+  it('releases applied credit when an order is cancelled', () => {
+    const cancelled: CustomerOrder = { ...order, id: 'cancelled', status: 'cancelled' };
+    const active: CustomerOrder = { ...order, id: 'active' };
+    const credit = payment({
+      id: 'c1',
+      orderId: 'cancelled',
+      kind: 'credit',
+      method: 'credit',
+      amountVnd: 300_000,
+    });
+    expect(orderMoney(cancelled, [credit])).toEqual({
+      collectedVnd: 0,
+      remainingVnd: 300_000,
+    });
+    expect(unpaidOrderCount([cancelled, active], [credit], loaded)).toBe(1);
+  });
+
   it('lists payable orders only once the whole ledger is loaded', () => {
     const paid: CustomerOrder = { ...order, id: 'paid', totalVnd: 300_000 };
     const partial: CustomerOrder = { ...order, id: 'partial', totalVnd: 300_000 };

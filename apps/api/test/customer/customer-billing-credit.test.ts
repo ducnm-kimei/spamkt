@@ -153,6 +153,14 @@ describe('applying customer credit to an order', () => {
         ).rows,
     );
     expect(audit).toEqual([{ method: 'credit' }]);
+    const reverseCredit = await request(
+      w,
+      'owner',
+      'POST',
+      `/customers/${customerId}/payments/${credit.id}/reverse`,
+      { reason: 'Nhap nham' },
+    );
+    expect(codeOf(reverseCredit)).toBe('409 PAYMENT_NOT_REVERSIBLE');
   });
 
   it('rejects insufficient credit, more than the order remaining and missing order', async () => {
@@ -173,6 +181,11 @@ describe('applying customer credit to an order', () => {
       method: 'credit',
     });
     expect(codeOf(noOrder)).toBe('400 BAD_REQUEST');
+
+    const foreignOrder = await createOrder(w.k.kC, 50_000);
+    expect(codeOf(await applyCredit('owner', customerId, foreignOrder.id, 50_000))).toBe(
+      '422 ORDER_CUSTOMER_MISMATCH',
+    );
 
     const cancelled = await createOrder(customerId, 50_000);
     const cancelReply = await request(

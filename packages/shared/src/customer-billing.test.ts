@@ -394,13 +394,10 @@ describe('paymentAmountSchema', () => {
 });
 
 describe('CUSTOMER_PAYMENT_ERROR_CODES', () => {
-  it('exposes exactly the two payment refusal codes', () => {
-    expect(CUSTOMER_PAYMENT_ERROR_CODES.PAYMENT_ALREADY_REVERSED).toBe('PAYMENT_ALREADY_REVERSED');
-    expect(CUSTOMER_PAYMENT_ERROR_CODES.PAYMENT_NOT_REVERSIBLE).toBe('PAYMENT_NOT_REVERSIBLE');
-  });
-
-  it('exposes the credit application refusal codes', () => {
-    expect(CUSTOMER_PAYMENT_ERROR_CODES).toMatchObject({
+  it('exposes the payment refusal codes', () => {
+    expect(CUSTOMER_PAYMENT_ERROR_CODES).toEqual({
+      PAYMENT_ALREADY_REVERSED: 'PAYMENT_ALREADY_REVERSED',
+      PAYMENT_NOT_REVERSIBLE: 'PAYMENT_NOT_REVERSIBLE',
       PAYMENT_CREDIT_IN_USE: 'PAYMENT_CREDIT_IN_USE',
       CREDIT_INSUFFICIENT: 'CREDIT_INSUFFICIENT',
       CREDIT_EXCEEDS_REMAINING: 'CREDIT_EXCEEDS_REMAINING',

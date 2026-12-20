@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import * as schema from '../../src/db/schema/index.js';
 import {
   type BillingWriteAccess,
+  applyCredit,
   billingWriteAccessOf,
   cancelOrder,
   insertOrder,
@@ -234,6 +235,26 @@ describe('billingWriteAccessOf', () => {
 });
 
 describe('customer billing writes', () => {
+  it('refuses applying credit when the target order branch is outside the write scope', async () => {
+    const w = await world();
+    const orderC = await seedOrder(w, w.kB, w.C, 100_000);
+    await seedPayment(w, w.kB, w.B, 100_000);
+    const branchB = accessOf(w, scope({ branchIds: [w.B] }), scope({ branchIds: [w.B] }));
+    await expectFailure(
+      () =>
+        withTenant(w.tenantId, (tx) =>
+          applyCredit(tx, branchB, {
+            customerId: w.kB,
+            orderId: orderC,
+            branchId: w.B,
+            amountVnd: 50_000,
+          }),
+        ),
+      404,
+      'NOT_FOUND',
+    );
+  });
+
   it('creates an order with a free line, records payments, reverses one and cancels', async () => {
     const w = await world();
     const access = fullAccess(w);
