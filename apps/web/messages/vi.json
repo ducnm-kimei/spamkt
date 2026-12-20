@@ -5486,6 +5486,36 @@
       "affected": "{count} lịch hẹn có thể bị ảnh hưởng, xem ở Cần xử lý",
       "saved": "Đã lưu ca."
     },
+    "bulk": {
+      "title": "Xếp ca hàng loạt",
+      "staffLegend": "Nhân viên",
+      "staffAll": "Tất cả nhân viên ({count})",
+      "staffSome": "Chọn nhân viên",
+      "selectAll": "Chọn tất cả",
+      "clearAll": "Bỏ chọn tất cả",
+      "selectedCount": "Đã chọn {count} nhân viên",
+      "daysLegend": "Ngày",
+      "wholeWeek": "Cả tuần",
+      "viewedDay": "Ngày đang xem",
+      "templatesLegend": "Ca",
+      "replaceNote": "Ca hiện có của các nhân viên và ngày đã chọn sẽ được thay thế.",
+      "summary": "{staff} nhân viên × {days} ngày",
+      "save": "Lưu ca",
+      "cancel": "Hủy",
+      "created": "Đã tạo {count} ca.",
+      "removed": "Đã xóa {count} ca.",
+      "noChange": "Không có ca nào thay đổi.",
+      "weekday": {
+        "d0": "T2",
+        "d1": "T3",
+        "d2": "T4",
+        "d3": "T5",
+        "d4": "T6",
+        "d5": "T7",
+        "d6": "CN"
+      },
+      "dayLabel": "{weekday} {date}"
+    },
     "weekActions": {
       "label": "Thao tác xếp ca theo tuần",
       "copyPrevious": "Sao chép tuần trước",
