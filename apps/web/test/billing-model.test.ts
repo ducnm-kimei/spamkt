@@ -5,6 +5,7 @@ import {
   canReverse,
   orderMoney,
   orderNo,
+  orderPaymentState,
   payableOrders,
   refundableOrderVnd,
   splitPayments,
@@ -87,6 +88,23 @@ describe('billing model', () => {
       collectedVnd: 400_000,
       remainingVnd: -100_000,
     });
+  });
+
+  it('names the payment state of each order from its linked ledger', () => {
+    expect(orderPaymentState(order, [])).toBe('unpaid');
+    expect(orderPaymentState(order, [payment({ amountVnd: 100_000 })])).toBe('partial');
+    expect(orderPaymentState(order, [payment({ amountVnd: 300_000 })])).toBe('paid');
+    expect(orderPaymentState(order, [payment({ amountVnd: 400_000 })])).toBe('overpaid');
+    const credit = payment({ id: 'c1', kind: 'credit', method: 'credit', amountVnd: 300_000 });
+    expect(orderPaymentState(order, [credit])).toBe('paid');
+    expect(orderPaymentState({ ...order, status: 'cancelled' }, [])).toBe('cancelled');
+    expect(orderPaymentState({ ...order, totalVnd: 0 }, [])).toBe('paid');
+    expect(
+      orderPaymentState(order, [
+        payment({ reversed: true }),
+        payment({ id: 'p2', kind: 'reversal', reversesPaymentId: 'p1' }),
+      ]),
+    ).toBe('unpaid');
   });
 
   it('releases applied credit when an order is cancelled', () => {

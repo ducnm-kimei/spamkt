@@ -13,6 +13,7 @@ import {
   canReverse,
   orderMoney,
   orderNo,
+  orderPaymentState,
   type CustomerOrder,
   type CustomerPayment,
 } from '@/lib/billing/model';
@@ -96,7 +97,7 @@ export function OrderCard({
   const remaining = complete ? orderMoney(order, linked).remainingVnd : null;
   const payable = remaining === null || remaining > 0;
   return (
-    <Card>
+    <Card role="group" aria-labelledby={titleId}>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle id={titleId} className="text-base break-words">
           {t('title', {
@@ -179,18 +180,29 @@ function OrderMoney({
 }>) {
   const t = useTranslations('customers.billing.order');
   const { collectedVnd, remainingVnd } = orderMoney(order, linked);
+  const state = orderPaymentState(order, linked);
+  const active = state !== 'cancelled';
   return (
     <div className="flex flex-col gap-2 border-t border-line pt-3">
       {linked.length > 0 ? <PaymentList payments={linked} onReverse={onReverse} /> : null}
+      {state !== 'cancelled' ? (
+        <div>
+          <Badge tone={state === 'paid' || state === 'overpaid' ? 'success' : 'warning'}>
+            {t(`paymentState.${state}`)}
+          </Badge>
+        </div>
+      ) : null}
       <p className="flex flex-wrap justify-between gap-2 font-semibold">
-        <span>{t('collected', { amount: formatVnd(collectedVnd) })}</span>
-        {order.status === 'active' ? (
+        <span>
+          {active
+            ? t('paidLabel', { amount: formatVnd(collectedVnd) })
+            : t('collected', { amount: formatVnd(collectedVnd) })}
+        </span>
+        {active ? (
           <span>
-            {remainingVnd > 0
-              ? t('remaining', { amount: formatVnd(remainingVnd) })
-              : remainingVnd === 0
-                ? t('paidInFull')
-                : t('overpaid', { amount: formatVnd(-remainingVnd) })}
+            {remainingVnd < 0
+              ? t('overpaid', { amount: formatVnd(-remainingVnd) })
+              : t('remaining', { amount: formatVnd(remainingVnd) })}
           </span>
         ) : null}
       </p>

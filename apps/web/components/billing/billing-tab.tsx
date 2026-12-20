@@ -84,7 +84,7 @@ export function BillingTab({
     orders: !orders.hasNextPage,
     payments: payments.complete,
   });
-  const { debtVnd, creditVnd } = summary.data;
+  const { orderedVnd, collectedVnd, debtVnd, creditVnd } = summary.data;
   // Display only: the API checks each write again.
   const canPay = me.data !== undefined && can(me.data, 'customer.payment');
   const pay = (orderId: string | null, suggestedVnd: number) =>
@@ -101,26 +101,44 @@ export function BillingTab({
   return (
     <div className="flex flex-col gap-4">
       <Card>
-        <CardContent className="flex flex-wrap items-baseline gap-2">
-          <p className="text-lg font-semibold">
-            {creditVnd > 0
-              ? t('debt.credit', { amount: formatVnd(creditVnd) })
-              : t('debt.current', { amount: formatVnd(debtVnd) })}
-          </p>
-          {creditVnd <= 0 && unpaid !== null && unpaid > 0 ? (
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <dl
+              aria-label={t('summary.label')}
+              className="grid flex-1 grid-cols-2 gap-3 sm:grid-cols-3"
+            >
+              <div>
+                <dt className="text-xs text-ink-muted">{t('summary.ordered')}</dt>
+                <dd className="text-lg font-semibold">{formatVnd(orderedVnd)}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-ink-muted">{t('summary.paid')}</dt>
+                <dd className="text-lg font-semibold">{formatVnd(collectedVnd)}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-ink-muted">{t('summary.remaining')}</dt>
+                <dd className="text-lg font-semibold">{formatVnd(Math.max(0, debtVnd))}</dd>
+              </div>
+            </dl>
+            {canPay ? (
+              <Button
+                variant="outline"
+                aria-busy={!payments.complete}
+                disabled={!payments.complete}
+                onClick={() => pay(null, debtVnd)}
+              >
+                {t('order.pay')}
+              </Button>
+            ) : null}
+          </div>
+          {creditVnd > 0 ? (
+            <p className="text-sm font-semibold">
+              {t('debt.credit', { amount: formatVnd(creditVnd) })}
+            </p>
+          ) : unpaid !== null && unpaid > 0 ? (
             <p className="text-sm text-ink-muted">{t('debt.unpaid', { count: unpaid })}</p>
           ) : null}
-          {canPay ? (
-            <Button
-              variant="outline"
-              className="ml-auto"
-              aria-busy={!payments.complete}
-              disabled={!payments.complete}
-              onClick={() => pay(null, debtVnd)}
-            >
-              {t('order.pay')}
-            </Button>
-          ) : null}
+          <p className="text-xs text-ink-muted">{t('summary.hint')}</p>
         </CardContent>
       </Card>
       {!empty && createButton ? <div className="flex justify-end">{createButton}</div> : null}

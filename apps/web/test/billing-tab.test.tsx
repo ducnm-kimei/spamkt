@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // S20-01b; invariants 2, 7: the read-only "Đơn & thu" tab against a scripted API.
-import { cleanup, screen, waitFor } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BillingTab } from '../components/billing/billing-tab';
@@ -66,8 +66,15 @@ const payment = (n: number, over: Record<string, unknown> = {}) => ({
 });
 const page = (items: unknown[], nextCursor: string | null = null) => json({ items, nextCursor });
 
+interface BillingFixture {
+  orderedVnd?: number;
+  collectedVnd?: number;
+  debtVnd?: number;
+  creditVnd?: number;
+  creditAvailableVnd?: number;
+}
 interface Options {
-  debt?: { debtVnd: number; creditVnd: number };
+  billing?: BillingFixture;
   summary?: () => Response;
   orders?: (c: Call) => Response;
   payments?: (c: Call) => Response | Promise<Response>;
@@ -78,7 +85,14 @@ function setup(options: Options = {}) {
     if (c.path === `/customers/${ID}/billing`)
       return (
         options.summary?.() ??
-        json({ orderedVnd: 0, collectedVnd: 0, ...(options.debt ?? { debtVnd: 0, creditVnd: 0 }) })
+        json({
+          orderedVnd: 0,
+          collectedVnd: 0,
+          debtVnd: 0,
+          creditVnd: 0,
+          creditAvailableVnd: 0,
+          ...options.billing,
+        })
       );
     if (c.path === `/customers/${ID}/orders`) return options.orders?.(c) ?? page([]);
     if (c.path === `/customers/${ID}/payments`) return options.payments?.(c) ?? page([]);
@@ -88,18 +102,70 @@ function setup(options: Options = {}) {
   return calls;
 }
 const text = () => document.body.textContent ?? '';
+const orderCards = () => screen.findAllByRole('group', { name: /^Đơn #/ });
 
 describe('billing tab', () => {
   it('shows customer credit, never a negative debt', async () => {
-    setup({ debt: { debtVnd: -50_000, creditVnd: 50_000 } });
+    setup({ billing: { debtVnd: -50_000, creditVnd: 50_000 } });
     expect(await screen.findByText('Khách dư 50.000đ')).toBeTruthy();
+    expect(within(screen.getByLabelText('Tổng cộng của khách')).getByText('Còn nợ')).toBeTruthy();
     expect(text()).not.toContain('-50.000');
   });
 
   it('no orders, no payments: empty state and a zero debt', async () => {
     setup();
     expect(await screen.findByText('Chưa có đơn nào')).toBeTruthy();
-    expect(screen.getByText('Công nợ hiện tại: 0đ')).toBeTruthy();
+    const totals = within(screen.getByLabelText('Tổng cộng của khách'));
+    expect(totals.getByText('Tổng đơn hiệu lực')).toBeTruthy();
+    expect(totals.getByText('Đã thanh toán')).toBeTruthy();
+    expect(totals.getByText('Còn nợ')).toBeTruthy();
+    expect(totals.getAllByText('0đ')).toHaveLength(3);
+  });
+
+  it('shows customer totals across all orders and the state and amounts of each order', async () => {
+    const OTHER = uid(21);
+    setup({
+      billing: { orderedVnd: 1_000_000, collectedVnd: 200_000, debtVnd: 800_000, creditVnd: 0 },
+      orders: () => page([order(), order({ id: OTHER })]),
+      payments: () =>
+        page([
+          payment(40, { amountVnd: 100_000 }),
+          payment(41, { id: uid(41), orderId: OTHER, amountVnd: 100_000 }),
+        ]),
+    });
+    const totals = within(await screen.findByLabelText('Tổng cộng của khách'));
+    expect(totals.getByText('Tổng đơn hiệu lực')).toBeTruthy();
+    expect(totals.getByText('1.000.000đ')).toBeTruthy();
+    expect(totals.getByText('Đã thanh toán')).toBeTruthy();
+    expect(totals.getByText('200.000đ')).toBeTruthy();
+    expect(totals.getByText('Còn nợ')).toBeTruthy();
+    expect(totals.getByText('800.000đ')).toBeTruthy();
+    const cards = await orderCards();
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(within(card).getByText('Thanh toán một phần')).toBeTruthy();
+      expect(within(card).getByText('Đã thanh toán 100.000đ')).toBeTruthy();
+      expect(within(card).getByText('Còn nợ 400.000đ')).toBeTruthy();
+    }
+  });
+
+  it('shows an unpaid order as not paid with the full amount remaining', async () => {
+    setup({ orders: () => page([order()]) });
+    const [card] = await orderCards();
+    expect(within(card!).getByText('Chưa thanh toán')).toBeTruthy();
+    expect(within(card!).getByText('Đã thanh toán 0đ')).toBeTruthy();
+    expect(within(card!).getByText('Còn nợ 500.000đ')).toBeTruthy();
+  });
+
+  it('shows an overpaid order as paid with the excess amount', async () => {
+    setup({
+      orders: () => page([order()]),
+      payments: () => page([payment(40, { amountVnd: 600_000 })]),
+    });
+    const [card] = await orderCards();
+    expect(within(card!).getByText('Đã thanh toán đủ')).toBeTruthy();
+    expect(within(card!).getByText('Đã thanh toán 600.000đ')).toBeTruthy();
+    expect(within(card!).getByText('Thu thừa 100.000đ')).toBeTruthy();
   });
 
   it('shows an applied credit row and marks the order paid in full', async () => {
@@ -107,7 +173,10 @@ describe('billing tab', () => {
       orders: () => page([order()]),
       payments: () => page([payment(40, { kind: 'credit', method: 'credit', amountVnd: 500_000 })]),
     });
-    expect(await screen.findByText('Đã thu đủ')).toBeTruthy();
+    const [card] = await orderCards();
+    expect(within(card!).getByText('Đã thanh toán đủ')).toBeTruthy();
+    expect(within(card!).getByText('Đã thanh toán 500.000đ')).toBeTruthy();
+    expect(within(card!).getByText('Còn nợ 0đ')).toBeTruthy();
     expect(screen.getByText('Trừ số dư')).toBeTruthy();
     expect(screen.queryAllByRole('button', { name: 'Thu tiền' })).toHaveLength(0);
   });
@@ -117,11 +186,12 @@ describe('billing tab', () => {
       orders: () => page([order({ status: 'cancelled', cancelReason: 'Khách đổi ý' })]),
       payments: () => page([payment(40)]),
     });
-    expect(await screen.findByText('Đã thu 100.000đ')).toBeTruthy();
-    expect(screen.getByText('Đã hủy')).toBeTruthy();
-    expect(screen.getByText('Lý do hủy: Khách đổi ý')).toBeTruthy();
-    expect(screen.getByText('Tiền mặt')).toBeTruthy();
-    expect(text()).not.toContain('Còn nợ');
+    const [card] = await orderCards();
+    expect(within(card!).getByText('Đã thu 100.000đ')).toBeTruthy();
+    expect(within(card!).getByText('Đã hủy')).toBeTruthy();
+    expect(within(card!).getByText('Lý do hủy: Khách đổi ý')).toBeTruthy();
+    expect(within(card!).getByText('Tiền mặt')).toBeTruthy();
+    expect(within(card!).queryByText(/Còn nợ/)).toBeNull();
   });
 
   it('a payment and its reversal net to zero and are both labelled', async () => {
@@ -133,11 +203,13 @@ describe('billing tab', () => {
           payment(40, { reversed: true }),
         ]),
     });
-    expect(await screen.findByText('Đã thu 0đ')).toBeTruthy();
+    const [card] = await orderCards();
+    expect(within(card!).getByText('Chưa thanh toán')).toBeTruthy();
+    expect(within(card!).getByText('Đã thanh toán 0đ')).toBeTruthy();
+    expect(within(card!).getByText('Còn nợ 500.000đ')).toBeTruthy();
     expect(screen.getByText('Đã đảo')).toBeTruthy();
     expect(screen.getByText('Đảo thu')).toBeTruthy();
     expect(screen.getByText('Lý do: Ghi nhầm')).toBeTruthy();
-    expect(screen.getByText('Còn nợ 500.000đ')).toBeTruthy();
   });
 
   it('reads every payment page before showing any per-order sum', async () => {
@@ -150,10 +222,10 @@ describe('billing tab', () => {
       payments: (c) => (c.search.includes('cursor=p2') ? second : page([payment(40)], 'p2')),
     });
     await waitFor(() => expect(calls.some((c) => c.search.includes('cursor=p2'))).toBe(true));
-    await screen.findByText('Công nợ hiện tại: 0đ');
-    expect(text()).not.toContain('Đã thu');
+    await screen.findByLabelText('Tổng cộng của khách');
+    expect(text()).not.toContain('Đã thanh toán 100.000đ');
     release(page([payment(41)]));
-    expect(await screen.findByText('Đã thu 200.000đ')).toBeTruthy();
+    expect(await screen.findByText('Đã thanh toán 200.000đ')).toBeTruthy();
     expect(screen.getByText('(1 đơn chưa thu hết)')).toBeTruthy();
   });
 

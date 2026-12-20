@@ -90,7 +90,7 @@ async function openOrder() {
 }
 /** The first "Thu tiền" is the debt card's, the second the order's. */
 async function openPayment(index: 0 | 1) {
-  await screen.findByText('Đã thu 0đ');
+  await screen.findByText('Đã thanh toán 0đ');
   const buttons = await screen.findAllByRole('button', { name: 'Thu tiền' });
   await userEvent.click(buttons[index]!);
 }
@@ -188,7 +188,7 @@ describe('payment dialog', () => {
         payment({ id: uid(42), orderId: OTHER, amountVnd: 200_000 }),
       ],
     });
-    await screen.findByText('Đã thu đủ');
+    await screen.findByText('Đã thanh toán đủ');
     await waitFor(() => expect(buttons('Thu tiền')).toHaveLength(2));
     await userEvent.click(buttons('Thu tiền')[0]!);
     const select = dialog().getByLabelText('Gắn đơn') as HTMLSelectElement;
@@ -211,7 +211,7 @@ describe('payment dialog', () => {
     expect(initial).toHaveLength(2);
     expect(initial.every((button) => button.hasAttribute('disabled'))).toBe(true);
     release(json({ items: [], nextCursor: null }));
-    expect(await screen.findByText('Đã thu đủ')).toBeTruthy();
+    expect(await screen.findByText('Đã thanh toán đủ')).toBeTruthy();
     await waitFor(() => expect(buttons('Thu tiền')).toHaveLength(1));
     expect(buttons('Thu tiền')[0]).toHaveProperty('disabled', false);
   });
@@ -347,7 +347,7 @@ describe('permissions', () => {
     [['customer.order'], 0, 1],
   ])('%j: %i pay, %i create buttons', async (extra, pay, create) => {
     setup({ permissions: ['customer.view', ...extra] });
-    await screen.findByText('Đã thu 0đ');
+    await screen.findByText('Đã thanh toán 0đ');
     await waitFor(() => {
       expect(screen.queryAllByRole('button', { name: 'Thu tiền' })).toHaveLength(pay);
       expect(screen.queryAllByRole('button', { name: 'Tạo đơn' })).toHaveLength(create);
@@ -384,7 +384,7 @@ const buttons = (name: string) => screen.queryAllByRole('button', { name });
 
 /** `index` picks among same-named buttons; the order's "Đảo" comes before the general one. */
 async function openReason(name: 'Hủy đơn' | 'Đảo', index = 0) {
-  await screen.findByText('Đã thu 200.000đ');
+  await screen.findByText('Đã thanh toán 200.000đ');
   await waitFor(() => expect(buttons(name).length).toBeGreaterThan(index));
   await userEvent.click(buttons(name)[index]!);
 }
@@ -510,7 +510,7 @@ describe('cancel order and reverse payment', () => {
         nextCursor: null,
       }),
     );
-    expect(await screen.findByText('Đã thu 200.000đ')).toBeTruthy();
+    expect(await screen.findByText('Đã thanh toán 200.000đ')).toBeTruthy();
     expect(cancel).toHaveProperty('disabled', false);
     await userEvent.click(cancel);
     expect(dialog().getByRole('checkbox', { name: /Hoàn lại 200\.000đ/ })).toHaveProperty(
@@ -581,7 +581,7 @@ describe('cancel order and reverse payment', () => {
     [['customer.order'], { 'Tạo đơn': 1, 'Thu tiền': 0, 'Hủy đơn': 1, Đảo: 0 }],
   ])('view plus %j shows %j', async (extra, expected) => {
     setup({ permissions: ['customer.view', ...extra], payments: both });
-    await screen.findByText('Đã thu 200.000đ');
+    await screen.findByText('Đã thanh toán 200.000đ');
     await waitFor(() => {
       for (const [name, count] of Object.entries(expected))
         expect(buttons(name)).toHaveLength(count);
