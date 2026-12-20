@@ -17,6 +17,7 @@ export function DocumentLineRow({
   index,
   kind,
   warehouseId,
+  costAllowed,
   line,
   error,
   onChange,
@@ -26,6 +27,7 @@ export function DocumentLineRow({
   index: number;
   kind: DocumentFormKind;
   warehouseId: string;
+  costAllowed: boolean;
   line: LineDraft;
   error?: string;
   onChange: (line: LineDraft) => void;
@@ -132,16 +134,39 @@ export function DocumentLineRow({
         />
       </div>
       {kind === 'receipt' ? (
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor={`${localId}-expiry`} className="text-sm font-medium">
-            {t('expiryDate')}
-          </label>
-          <Input
-            id={`${localId}-expiry`}
-            type="date"
-            value={line.expiryDate}
-            onChange={(event) => set({ expiryDate: event.target.value })}
-          />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={`${localId}-expiry`} className="text-sm font-medium">
+              {t('expiryDate')}
+            </label>
+            <Input
+              id={`${localId}-expiry`}
+              type="date"
+              value={line.expiryDate}
+              onChange={(event) => set({ expiryDate: event.target.value })}
+            />
+          </div>
+          {costAllowed ? (
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={`${localId}-cost`} className="text-sm font-medium">
+                {t('unitCost')}
+              </label>
+              <Input
+                id={`${localId}-cost`}
+                inputMode="numeric"
+                maxLength={10}
+                value={line.unitCost}
+                aria-invalid={!!error}
+                aria-describedby={
+                  error ? `${localId}-error ${localId}-cost-hint` : `${localId}-cost-hint`
+                }
+                onChange={(event) => set({ unitCost: event.target.value })}
+              />
+              <p id={`${localId}-cost-hint`} className="text-xs text-ink-muted">
+                {t('unitCostHint', { unit: line.product?.baseUnit ?? '' })}
+              </p>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {error ? (

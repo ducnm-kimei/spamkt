@@ -20,7 +20,9 @@ import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { localDate } from '@/lib/appointments/model';
 import { can, useMe, type Me } from '@/lib/auth/use-me';
+import { formatVnd } from '@/lib/booking/services';
 import { DocumentFormDialog } from '@/components/inventory/document-form-dialog';
+import { canViewCost } from '@/lib/inventory/access';
 import { useInventoryErrorText } from '@/lib/inventory/errors';
 import { writableWarehouses } from '@/lib/inventory/document-form';
 import { useLowStockAlerts, useMinimumProducts, useMinLevels } from '@/lib/inventory/min-levels';
@@ -109,11 +111,13 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
     ) : undefined;
   const today = localDate(new Date().toISOString());
   const warnDays = settings.data?.expiryAlertDays;
+  const showCost = canViewCost(me);
   const columns = [
     'warehouse',
     'product',
     'lot',
     'expiry',
+    ...(showCost ? (['cost'] as const) : []),
     'quantity',
     'minimum',
     'status',
@@ -159,6 +163,7 @@ function StockTab({ me }: Readonly<{ me: Me }>) {
               dateStyle: 'short',
             })
           : t('none'),
+        ...(showCost ? [row.unitCostVnd == null ? t('none') : formatVnd(row.unitCostVnd)] : []),
         `${displayQuantity(row.quantity)} ${row.baseUnit}`,
         <div key="minimum" className="flex flex-wrap items-center gap-1">
           <span>

@@ -10,6 +10,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
 import type { Me } from '@/lib/auth/use-me';
+import { costViewCoversWarehouse } from '@/lib/inventory/access';
 import { errorLineNo, useInventoryErrorText } from '@/lib/inventory/errors';
 import {
   buildDocumentBody,
@@ -61,6 +62,13 @@ export function DocumentFormDialog({
   const destinations = warehouses.filter(
     ({ id: warehouse }) => warehouse.toLowerCase() !== warehouseId.toLowerCase(),
   );
+  const selectedWarehouse = warehouses.find(
+    (warehouse) => warehouse.id.toLowerCase() === warehouseId.toLowerCase(),
+  );
+  const costAllowed =
+    kind === 'receipt' &&
+    selectedWarehouse !== undefined &&
+    costViewCoversWarehouse(me, selectedWarehouse);
 
   useEffect(() => {
     if (serverError) alertRef.current?.focus();
@@ -95,7 +103,7 @@ export function DocumentFormDialog({
   const addLine = () => setLines((current) => [...current, newLine(crypto.randomUUID())]);
   const formMessage = formError ? t(`form.validation.${formError}`, { max }) : null;
   const lineErrorText = (error: LineError | string | undefined) =>
-    error && ['product', 'quantity', 'expiryNeedsLot', 'duplicateLot'].includes(error)
+    error && ['product', 'quantity', 'cost', 'expiryNeedsLot', 'duplicateLot'].includes(error)
       ? t(`form.validation.${error as LineError}`)
       : error;
 
@@ -126,7 +134,14 @@ export function DocumentFormDialog({
         onSubmit={async (event) => {
           event.preventDefault();
           if (sending.current) return;
-          const result = buildDocumentBody({ kind, warehouseId, destWarehouseId, note, lines });
+          const result = buildDocumentBody({
+            kind,
+            warehouseId,
+            destWarehouseId,
+            note,
+            lines,
+            costAllowed,
+          });
           clearErrors();
           if (!result.ok) {
             setFormError(result.formError ?? null);
@@ -231,6 +246,7 @@ export function DocumentFormDialog({
               index={index}
               kind={kind}
               warehouseId={warehouseId}
+              costAllowed={costAllowed}
               line={line}
               error={lineErrorText(lineErrors[line.key])}
               onChange={updateLine}

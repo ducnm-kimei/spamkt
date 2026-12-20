@@ -80,6 +80,10 @@ const manager: Me = {
   ],
   permissions: { 'inventory.view': BRANCH, 'inventory.manage': BRANCH },
 };
+const costOwner: Me = {
+  ...owner,
+  permissions: { ...owner.permissions, 'inventory.cost_view': ALL },
+};
 const creator: Me = {
   ...manager,
   user: { ...manager.user, id: uid(52), fullName: 'Người tạo' },
@@ -2080,6 +2084,48 @@ describe('purchase-order receiving', () => {
       expect(writeCalls(calls)).toHaveLength(0);
     },
   );
+
+  it('shows the cost field only with inventory.cost_view and sends the per-receipt unit cost', async () => {
+    const order = approvedDetail;
+    navigation.search = `id=${order.id}`;
+    const calls = setup({
+      me: costOwner,
+      order: () => json(order),
+      receipt: () => json(receiptResult(order), 201),
+    });
+    const user = userEvent.setup();
+    renderScreen(<Page />);
+    const dialog = await openReceipt(user);
+    const fields = receiptFields(dialog);
+    await user.selectOptions(fields.unit, 'thùng');
+    fireEvent.change(fields.quantity, { target: { value: '0,100' } });
+    const cost = dialog.getAllByLabelText('Giá vốn')[0] as HTMLInputElement;
+    expect(cost.getAttribute('inputmode')).toBe('numeric');
+    fireEvent.change(cost, { target: { value: '15000' } });
+    await user.click(submitReceipt(dialog));
+    await waitFor(() => expect(receiptCalls(calls)).toHaveLength(1));
+    expect(receiptCalls(calls)[0]!.body).toEqual({
+      lines: [
+        {
+          lineId: order.lines[0]!.id,
+          enteredUnit: 'thùng',
+          enteredQuantity: '0.100',
+          unitCostVnd: 15000,
+        },
+      ],
+    } satisfies PurchaseOrderReceipt);
+    cleanup();
+
+    setup({
+      me: manager,
+      order: () => json(order),
+      warehouses: () => json({ items: [warehouse], nextCursor: null }),
+    });
+    navigation.search = `id=${order.id}`;
+    renderScreen(<Page />);
+    const denied = await openReceipt(user);
+    expect(denied.queryByLabelText('Giá vốn')).toBeNull();
+  });
 
   it.each([
     {

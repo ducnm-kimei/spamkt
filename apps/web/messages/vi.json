@@ -3630,6 +3630,7 @@
       "warehouseNotEmpty": "Kho còn hàng, chưa lưu trữ được.",
       "insufficientStock": "Không đủ tồn kho.",
       "lotExpiryMismatch": "Hạn dùng khác hạn đã ghi của lô này.",
+      "lotCostMismatch": "Giá vốn khác giá vốn đã ghi của lô này. Hãy nhập mã lô khác hoặc để trống để tách lô mới.",
       "idempotencyKeyReused": "Phiếu có thể đã được ghi với nội dung trước. Kiểm tra lịch sử phiếu trước khi lập lại.",
       "transferSameWarehouse": "Kho nhận phải khác kho xuất.",
       "warehouseArchived": "Kho đã lưu trữ.",
@@ -3778,6 +3779,8 @@
         "preview": "= {quantity} {unit}",
         "lotCode": "Số lô",
         "expiryDate": "Hạn dùng",
+        "unitCost": "Giá vốn",
+        "unitCostHint": "VNĐ trên đơn vị gốc ({unit}). Để trống nếu chưa biết.",
         "note": "Ghi chú nhận hàng",
         "noteHelp": "Tối đa 500 ký tự. Mã lô được giữ nguyên chữ hoa, chữ thường và khoảng trắng.",
         "addRow": "Thêm lô",
@@ -3804,6 +3807,7 @@
           "exceeds": "Tổng số lượng các lô vượt số lượng còn được nhận của dòng này.",
           "duplicate": "Mỗi sản phẩm và mã lô chính xác chỉ được có một dòng nhận.",
           "lot": "Số lô tối đa 40 ký tự và không chứa ký tự không hợp lệ.",
+          "cost": "Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.",
           "expiry": "Nhập hạn dùng là ngày hợp lệ.",
           "expiryNeedsLot": "Cần nhập số lô trước khi nhập hạn dùng.",
           "lookup": "Chờ hoặc kiểm tra lại đúng mã lô trước khi xác nhận nhận hàng.",
@@ -4120,6 +4124,7 @@
         "product": "Sản phẩm",
         "lot": "Lô",
         "expiry": "Hạn dùng",
+        "cost": "Giá vốn",
         "quantity": "Tồn",
         "minimum": "Mức tối thiểu",
         "status": "Trạng thái"
@@ -4197,7 +4202,8 @@
           "entered": "Đã nhập",
           "quantity": "Lượng gốc",
           "lot": "Lô",
-          "expiry": "Hạn"
+          "expiry": "Hạn",
+          "cost": "Giá vốn"
         }
       },
       "reversal": {
@@ -4232,6 +4238,8 @@
         "countedQuantity": "Số đếm ({unit})",
         "lotCode": "Số lô",
         "expiryDate": "Hạn dùng",
+        "unitCost": "Giá vốn",
+        "unitCostHint": "VNĐ trên đơn vị gốc ({unit}). Để trống nếu chưa biết.",
         "line": "Dòng {number}",
         "addLine": "+ Thêm dòng",
         "removeLine": "Xóa dòng {number}",
@@ -4249,6 +4257,7 @@
           "tooManyLines": "Tối đa {max} dòng.",
           "product": "Chọn sản phẩm.",
           "quantity": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
+          "cost": "Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.",
           "expiryNeedsLot": "Nhập số lô trước khi nhập hạn dùng.",
           "duplicateLot": "Sản phẩm và lô này đã có ở dòng khác."
         }

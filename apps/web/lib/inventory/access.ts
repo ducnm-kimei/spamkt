@@ -21,3 +21,22 @@ export function manageCoversBranch(me: InventoryMe, branchId: string): boolean {
 export function manageCoversCentral(me: InventoryMe): boolean {
   return canManageAll(me);
 }
+
+export function canViewCost(me: InventoryMe): boolean {
+  const cost = me.permissions['inventory.cost_view'];
+  return cost !== undefined && (cost.all || cost.branchIds.length > 0);
+}
+
+/** Mirrors the API cost scope: a central warehouse (no branch) needs `all`; branch scopes only cover their own branch. */
+export function costViewCoversWarehouse(
+  me: InventoryMe,
+  warehouse: { branchId: string | null },
+): boolean {
+  const cost = me.permissions['inventory.cost_view'];
+  if (cost === undefined) return false;
+  if (cost.all) return true;
+  return (
+    warehouse.branchId !== null &&
+    cost.branchIds.some((id) => id.toLowerCase() === warehouse.branchId!.toLowerCase())
+  );
+}

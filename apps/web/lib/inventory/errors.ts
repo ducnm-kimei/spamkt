@@ -16,6 +16,7 @@ export type InventoryErrorKey =
   | 'warehouseNotEmpty'
   | 'insufficientStock'
   | 'lotExpiryMismatch'
+  | 'lotCostMismatch'
   | 'idempotencyKeyReused'
   | 'transferSameWarehouse'
   | 'warehouseArchived'
@@ -51,6 +52,7 @@ const BY_CODE: Readonly<Record<string, InventoryErrorKey>> = {
   [INVENTORY_ERROR_CODES.WAREHOUSE_NAME_TAKEN]: 'warehouseNameTaken',
   [INVENTORY_ERROR_CODES.INSUFFICIENT_STOCK]: 'insufficientStock',
   [INVENTORY_ERROR_CODES.LOT_EXPIRY_MISMATCH]: 'lotExpiryMismatch',
+  [INVENTORY_ERROR_CODES.LOT_COST_MISMATCH]: 'lotCostMismatch',
   [INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED]: 'idempotencyKeyReused',
   [INVENTORY_ERROR_CODES.TRANSFER_SAME_WAREHOUSE]: 'transferSameWarehouse',
   [INVENTORY_ERROR_CODES.WAREHOUSE_ARCHIVED]: 'warehouseArchived',
