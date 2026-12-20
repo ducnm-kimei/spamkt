@@ -433,3 +433,50 @@ describe('without shift.manage', () => {
     expect(writes(calls)).toHaveLength(0);
   });
 });
+
+describe('bulk dialog entry point', () => {
+  const bulk = () => screen.findByRole('dialog', { name: 'Xếp ca hàng loạt' });
+  const dayChips = (dialog: HTMLElement) =>
+    within(dialog)
+      .getAllByRole('button')
+      .filter((b) => b.hasAttribute('aria-pressed'));
+
+  it('tab Tuần: the button opens the bulk dialog with 7 days and all staff', async () => {
+    setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Xếp ca' }));
+    const dialog = await bulk();
+    const chips = dayChips(dialog);
+    expect(chips).toHaveLength(7);
+    expect(chips.every((b) => b.getAttribute('aria-pressed') === 'true')).toBe(true);
+    expect(within(dialog).getByLabelText(/Tất cả nhân viên \(1\)/)).toHaveProperty('checked', true);
+    expect(screen.queryByRole('dialog', { name: /Xếp ca cho/ })).toBeNull();
+  });
+
+  it('tab Ngày: the button is visible, only the viewed date is selected, no copy controls', async () => {
+    mocks.search = 'tab=ngay&date=2026-11-25';
+    try {
+      setup();
+      fireEvent.click(await screen.findByRole('button', { name: 'Xếp ca' }));
+      const dialog = await bulk();
+      const on = dayChips(dialog).filter((b) => b.getAttribute('aria-pressed') === 'true');
+      expect(on).toHaveLength(1);
+      expect(on[0]?.textContent).toContain('25/11');
+      expect(screen.queryByRole('button', { name: 'Sao chép tuần trước' })).toBeNull();
+    } finally {
+      mocks.search = 'tab=tuan&date=2026-11-25';
+    }
+  });
+
+  it('tab Theo người: 7 days and only the selected person', async () => {
+    mocks.search = 'tab=nguoi&date=2026-11-25';
+    try {
+      setup();
+      fireEvent.click(await screen.findByRole('button', { name: 'Xếp ca' }));
+      const dialog = await bulk();
+      expect(dayChips(dialog)).toHaveLength(7);
+      expect(within(dialog).getByLabelText(/Chọn nhân viên/)).toHaveProperty('checked', true);
+    } finally {
+      mocks.search = 'tab=tuan&date=2026-11-25';
+    }
+  });
+});

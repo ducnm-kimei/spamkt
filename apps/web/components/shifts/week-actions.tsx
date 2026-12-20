@@ -20,6 +20,7 @@ export function WeekActions({
   branchId,
   monday,
   userId,
+  allowCopy = true,
   onAssign,
   onForbidden,
 }: Readonly<{
@@ -27,6 +28,8 @@ export function WeekActions({
   monday: string;
   /** Person selected in the tab Theo người, else null (all people). */
   userId: string | null;
+  /** Copy-week and repeat controls; hidden on the day tab. */
+  allowCopy?: boolean;
   onAssign: () => void;
   onForbidden: () => void;
 }>) {
@@ -59,30 +62,34 @@ export function WeekActions({
     <div role="group" aria-label={t('weekActions.label')} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <Button onClick={onAssign}>{t('assign.open')}</Button>
-        <Button variant="outline" disabled={!canRun} onClick={() => run('previous')}>
-          {t('weekActions.copyPrevious')}
-        </Button>
-        <label className="flex items-center gap-2 text-sm font-medium">
-          <span>{t('weekActions.repeatCount')}</span>
-          <select
-            className="h-11 rounded-control border border-line bg-surface-raised px-2 text-sm text-ink"
-            value={weeks}
-            onChange={(event) => setWeeks(Number(event.target.value))}
-          >
-            {WEEK_OPTIONS.map((n) => (
-              <option key={n} value={n}>
-                {n}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button
-          variant="outline"
-          disabled={!canRun || !validRepeatWeeks(weeks)}
-          onClick={() => run('repeat')}
-        >
-          {t('weekActions.repeat', { count: weeks })}
-        </Button>
+        {allowCopy ? (
+          <>
+            <Button variant="outline" disabled={!canRun} onClick={() => run('previous')}>
+              {t('weekActions.copyPrevious')}
+            </Button>
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <span>{t('weekActions.repeatCount')}</span>
+              <select
+                className="h-11 rounded-control border border-line bg-surface-raised px-2 text-sm text-ink"
+                value={weeks}
+                onChange={(event) => setWeeks(Number(event.target.value))}
+              >
+                {WEEK_OPTIONS.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button
+              variant="outline"
+              disabled={!canRun || !validRepeatWeeks(weeks)}
+              onClick={() => run('repeat')}
+            >
+              {t('weekActions.repeat', { count: weeks })}
+            </Button>
+          </>
+        ) : null}
       </div>
       {errorKey ? <ShiftWriteNotice errorKey={errorKey} error={copy.error} /> : null}
       {result ? (
