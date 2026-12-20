@@ -139,6 +139,8 @@ BEGIN
 	DELETE FROM staff_weekly_schedules;
 	DELETE FROM shift_template_segments;
 	DELETE FROM shift_templates;
+	-- S27-03: provisioned branches own a default warehouse (warehouses_branch_fk RESTRICT).
+	DELETE FROM warehouses;
 	DELETE FROM branches;
 	INSERT INTO branches (id, tenant_id, name) VALUES (gen_random_uuid(), demo, 'D1'), (gen_random_uuid(), demo, 'D2');
 	INSERT INTO branches (id, tenant_id, name, status, archived_at) VALUES (gen_random_uuid(), demo, 'D3', 'archived', now());
