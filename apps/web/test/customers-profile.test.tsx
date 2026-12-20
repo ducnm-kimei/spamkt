@@ -3,7 +3,7 @@
 // the audited phone reveal and the read-only overview. The API is a scripted fetch; no skin/health
 // route is ever called from here and the full phone lives in component state only.
 import { QueryClient } from '@tanstack/react-query';
-import { act, cleanup, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -190,6 +190,30 @@ describe('customer profile shell', () => {
       else expect(packageReads()).toHaveLength(0);
     },
   );
+});
+
+describe('profile header avatar', () => {
+  const url = 'https://files.example/p1.jpg?sig=1';
+
+  it('shows the signed image in the header', async () => {
+    setup({ summary: () => json(profile({ avatarUrl: url })) });
+    render();
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    expect(document.querySelector('img')?.getAttribute('src')).toBe(url);
+  });
+
+  it('shows no image when null, and falls back when the image fails', async () => {
+    setup();
+    render();
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    expect(document.querySelector('img')).toBeNull();
+    cleanup();
+    setup({ summary: () => json(profile({ avatarUrl: url })) });
+    render();
+    await screen.findByRole('heading', { name: 'Nguyễn Thu Hà' });
+    fireEvent.error(document.querySelector('img') as HTMLImageElement);
+    await waitFor(() => expect(document.querySelector('img')).toBeNull());
+  });
 });
 
 describe('phone reveal', () => {

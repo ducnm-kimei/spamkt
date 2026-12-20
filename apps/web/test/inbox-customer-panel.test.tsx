@@ -311,3 +311,38 @@ describe('CustomerPanel without a primary branch', () => {
     expect(screen.queryByText('Cơ sở Q1')).toBeNull();
   });
 });
+
+describe('CustomerPanel avatar image', () => {
+  const CONV_URL = 'https://files.example/conv.jpg?sig=1';
+  const SUM_URL = 'https://files.example/cust.jpg?sig=2';
+  const withConv = (url: string | null) => ({ ...(detail as object), avatarUrl: url }) as never;
+  const renderWith = (conversation: never) =>
+    renderScreen(<CustomerPanel conversation={conversation} conversationId={ID} />);
+
+  it('uses the conversation avatarUrl', async () => {
+    api();
+    renderWith(withConv(CONV_URL));
+    await screen.findByText(NOTE.body);
+    expect(document.querySelector('img')?.getAttribute('src')).toBe(CONV_URL);
+  });
+
+  it('falls back to the customer summary avatarUrl', async () => {
+    api({ summary: () => json({ ...summaryOf(false), avatarUrl: SUM_URL }) });
+    renderWith(withConv(null));
+    await waitFor(() => expect(document.querySelector('img')?.getAttribute('src')).toBe(SUM_URL));
+  });
+
+  it('shows no image when both are null', async () => {
+    api();
+    renderWith(withConv(null));
+    await screen.findByText(NOTE.body);
+    expect(document.querySelector('img')).toBeNull();
+  });
+
+  it('still shows the conversation image without customer.view', async () => {
+    api({ me: WITHOUT_VIEW });
+    renderWith(withConv(CONV_URL));
+    await screen.findByText('09xx xxx 123');
+    expect(document.querySelector('img')?.getAttribute('src')).toBe(CONV_URL);
+  });
+});

@@ -242,6 +242,7 @@ export function ConversationView({ id }: Readonly<{ id: string }>) {
           </Link>
           <Avatar
             decorative
+            src={conversation.avatarUrl}
             name={avatar.kind === 'initials' ? avatar.name : ''}
             icon={
               avatar.kind === 'group'

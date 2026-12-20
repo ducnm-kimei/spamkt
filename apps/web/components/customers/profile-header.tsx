@@ -51,6 +51,7 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
       <Avatar
         decorative
         size="lg"
+        src={profile.avatarUrl}
         name={name}
         icon={avatar.kind === 'initials' ? undefined : UserRound}
       />

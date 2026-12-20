@@ -488,6 +488,21 @@ describe('Conversation: header and customer panel', () => {
     expect(within(dialog).getByText('09xx xxx 123')).toBeTruthy();
   });
 
+  it('shows the signed avatar image in the header, and no image when it is null', async () => {
+    const url = 'https://files.example/u1.jpg?sig=1';
+    mockApi(routes({ detail: () => json(detailOf({ avatarUrl: url })) }));
+    renderScreen(<ConversationView id={ID} />);
+    await screen.findByRole('heading', { name: 'Chị Thu Hà' });
+    const imgs = Array.from(document.querySelectorAll('img'));
+    expect(imgs.length).toBeGreaterThanOrEqual(1);
+    expect(imgs.every((i) => i.getAttribute('src') === url)).toBe(true);
+    cleanup();
+    mockApi(routes({}));
+    renderScreen(<ConversationView id={ID} />);
+    await screen.findByRole('heading', { name: 'Chị Thu Hà' });
+    expect(document.querySelector('img')).toBeNull();
+  });
+
   it('shows the assignees under the name in the header (S3-17h)', async () => {
     mockApi(routes({}));
     renderScreen(<ConversationView id={ID} />);
