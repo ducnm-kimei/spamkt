@@ -1,12 +1,14 @@
-import { SHIFT_ERROR_CODES } from '@spamkt/shared';
+import { SHIFT_ERROR_CODES, type ShiftBulkPut } from '@spamkt/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiError, unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
-import { SHIFTS_KEY } from './queries';
+import { APPOINTMENTS_KEY } from '@/lib/appointments/queries';
+import { SHIFTS_KEY, TIME_OFF_KEY } from './queries';
 
 export type ShiftDayResult = components['schemas']['ShiftDayResultDto'];
 export type ShiftCopyResult = components['schemas']['ShiftCopyResultDto'];
+export type ShiftBulkResult = components['schemas']['ShiftBulkResultDto'];
 export type CopyWeekBody = components['schemas']['CopyShiftWeekBodyDto'];
 export type SetShiftDayVars = {
   userId: string;
@@ -74,6 +76,30 @@ export function useCopyShiftWeek(branchId: string) {
         }),
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: SHIFTS_KEY }),
+    onError: (error) => {
+      if (shiftWriteErrorKey(error) === 'conflict')
+        void client.invalidateQueries({ queryKey: SHIFTS_KEY });
+    },
+  });
+}
+
+export function useBulkPutShifts(branchId: string) {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ShiftBulkPut): Promise<ShiftBulkResult> =>
+      unwrap(
+        session.api().PUT('/branches/{branchId}/shifts/bulk', {
+          params: { path: { branchId } },
+          body,
+        }),
+      ),
+    onSuccess: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: SHIFTS_KEY }),
+        client.invalidateQueries({ queryKey: TIME_OFF_KEY }),
+        client.invalidateQueries({ queryKey: APPOINTMENTS_KEY }),
+      ]),
     onError: (error) => {
       if (shiftWriteErrorKey(error) === 'conflict')
         void client.invalidateQueries({ queryKey: SHIFTS_KEY });

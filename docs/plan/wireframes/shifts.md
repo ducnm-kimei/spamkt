@@ -78,10 +78,19 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│ [11] Xếp ca · Nguyễn Lan · 15/11                    │
+│ [11] Xếp ca · Nguyễn Lan · 15/11   (bấm ô lưới)      │
 │ Mẫu ca       [Sáng ▾]                                │
 │ Đoạn giờ     08:00–12:00  + 13:00–17:00              │
 │ [ ] Lặp lại   [Sao chép tuần trước]                  │
+│                         [Hủy] [Lưu ca]               │
+└──────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│ [11b] Xếp ca hàng loạt   (nút [Xếp ca], mọi tab)     │
+│ Nhân viên  (•) Tất cả nhân viên (6)  ( ) Chọn nhân viên│
+│ Ngày  [T2 10][T3 11][T4 12]…[CN 16]  [Cả tuần][Ngày đang xem]│
+│ Ca    [x] Sáng  [ ] Chiều  [ ] Nghỉ cả ngày          │
+│ Ca hiện có của người và ngày đã chọn sẽ được thay thế.│
+│ 6 nhân viên × 7 ngày                                 │
 │                         [Hủy] [Lưu ca]               │
 └──────────────────────────────────────────────────────┘
 ┌──────────────────────────────────────────────────────┐
@@ -99,7 +108,7 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 └──────────────────────────────────────────────────────┘
 ```
 
-11. Tạo/sửa ca cần `shift.manage`; người được xếp phải đang hoạt động tại cơ sở. Ca trùng giờ → 409 `SHIFT_OVERLAP`. Lưu thay đổi có thể trả danh sách id lịch bị ảnh hưởng; chỉ cảnh báo, không cập nhật lịch.
+11. Nút “Xếp ca” hiện ở cả ba tab (Ngày, Tuần, Theo người) cho người có `shift.manage` và mở hộp thoại Xếp ca hàng loạt: radio nhân viên, chip ngày (mặc định tab Ngày = ngày đang xem; Tuần = cả tuần; Theo người = cả tuần và người đang chọn), checkbox mẫu ca, ghi chú thay thế, dòng tóm tắt, chân Hủy/Lưu ca; điện thoại hiện bottom sheet, vùng chạm ≥ 44 px. Bấm ô lưới vẫn mở hộp thoại một người. Sao chép tuần/lặp lại chỉ ở tab Tuần và Theo người. Tạo/sửa ca cần `shift.manage`; người được xếp phải đang hoạt động tại cơ sở. Ca trùng giờ → 409 `SHIFT_OVERLAP`. Lưu thay đổi có thể trả danh sách id lịch bị ảnh hưởng; chỉ cảnh báo, không cập nhật lịch.
 12. Mẫu gồm một hay nhiều đoạn trong một ngày, bước 5 phút, không chồng nhau. Tạo/sửa mẫu cần `shift.manage` phủ cơ sở; mẫu có ca sử dụng chỉ được lưu trữ.
 13. Nhân viên gửi yêu cầu nghỉ bằng `shift.register` `own`, chỉ cho mình; chọn người khác → 404. Quản lý có `shift.manage` phủ cơ sở được tạo nghỉ cho người khác ở trạng thái `approved`, ghi audit `time_off.created_by_manager`. Lý do không vào audit, outbox hoặc push.
 
@@ -141,7 +150,7 @@ Brief: §8, §9 · Story: US-SHF-01…12; US-BKG-19, US-BKG-21 · Vai trò: Ch�
 │ Ngày · Tuần · Người                  │
 │ [<] [T2 10] [T3 11] … [CN 16] [>]    │
 │ Số lịch: 3 2 0 4 1 2 0               │
-│ Thứ Ba, 11/11            [Xếp ca]    │
+│ Thứ Ba, 11/11            [Xếp ca]    │ (mở Xếp ca hàng loạt, bottom sheet)
 │ Nguyễn Lan · Sáng 08–12              │
 │  09:00 Peel · [Đã xác nhận]          │
 │ Trần Hà · Ngoài ca                   │
