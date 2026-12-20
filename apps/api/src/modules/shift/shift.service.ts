@@ -255,14 +255,23 @@ export class ShiftService {
       if (created === 0 && removed === 0)
         return { appliedCells, created: 0, removed: 0, affectedAppointmentIds: [] };
       const changed = new Set([...inserted, ...removedRows].map((r) => r.userId));
-      const [from] = shared.localDayUtcRange(dates[0]!);
-      const [, to] = shared.localDayUtcRange(dates.at(-1)!);
+      // Runs of consecutive days: gaps between selected dates are never inspected.
+      const runs: [string, string][] = [];
+      for (const date of dates) {
+        const last = runs.at(-1);
+        if (last !== undefined && addDays(last[1], 1) === date) last[1] = date;
+        else runs.push([date, date]);
+      }
       const affectedIds = new Set<string>();
       for (const userId of [...changed].sort())
-        for (const a of shared.findAffectedAppointments(
-          await repo.loadAffectedInputs(tx, branchId, userId, from, to),
-        ))
-          affectedIds.add(a.appointmentId);
+        for (const [runStart, runEnd] of runs) {
+          const [from] = shared.localDayUtcRange(runStart);
+          const [, to] = shared.localDayUtcRange(runEnd);
+          for (const a of shared.findAffectedAppointments(
+            await repo.loadAffectedInputs(tx, branchId, userId, from, to),
+          ))
+            affectedIds.add(a.appointmentId);
+        }
       await this.record(
         tx,
         actor,

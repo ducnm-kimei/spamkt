@@ -358,6 +358,48 @@ describe('bulk shift write HTTP', () => {
     expect((await rows(date, date)).filter((x) => x.userId === user)).toHaveLength(1);
   });
 
+  it('does not fail or over-report for far-apart and non-contiguous dates', async () => {
+    const [appointment, service, customer] = [uuid(), uuid(), uuid()];
+    const user = actors.owner.userId;
+    await withTenant(tenant, async (tx) => {
+      await tx.execute(sql`INSERT INTO branch_booking_settings (tenant_id, branch_id, use_shifts)
+        VALUES (${tenant}::uuid, ${A}::uuid, true) ON CONFLICT (tenant_id, branch_id) DO UPDATE SET use_shifts = true`);
+      await tx.execute(
+        sql`INSERT INTO services (id, tenant_id, name, duration_minutes) VALUES (${service}::uuid, ${tenant}::uuid, 'Gap', 30)`,
+      );
+      await tx.execute(
+        sql`INSERT INTO branch_services (tenant_id, branch_id, service_id) VALUES (${tenant}::uuid, ${A}::uuid, ${service}::uuid)`,
+      );
+      await tx.execute(
+        sql`INSERT INTO customers (id, tenant_id, source) VALUES (${customer}::uuid, ${tenant}::uuid, 'manual')`,
+      );
+      await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
+        starts_at, ends_at, blocked_until, status, source, created_by) VALUES (${appointment}::uuid, ${tenant}::uuid,
+        ${customer}::uuid, ${A}::uuid, ${service}::uuid, ${user}::uuid,
+        '2027-05-07T01:00:00Z', '2027-05-07T01:30:00Z', '2027-05-07T01:35:00Z', 'confirmed', 'staff', ${user}::uuid)`);
+    });
+    const far = await bulk({
+      userIds: [user],
+      dates: ['2027-01-04', '2028-06-01'],
+      templateIds: [morning],
+    });
+    expect(far.status, far.text).toBe(200);
+    expect(json(far.text).affectedAppointmentIds).toEqual([]);
+    // Appointment on 2027-05-07 sits in the gap between the two selected outer dates.
+    const outer = await bulk({
+      userIds: [user],
+      dates: ['2027-05-03', '2027-05-10'],
+      templateIds: [morning],
+    });
+    expect(outer.status, outer.text).toBe(200);
+    expect(json(outer.text).affectedAppointmentIds).toEqual([]);
+    const own = await bulk({ userIds: [user], dates: ['2027-05-07'], templateIds: [morning] });
+    expect(own.status, own.text).toBe(200);
+    const ownClear = await bulk({ userIds: [user], dates: ['2027-05-07'], templateIds: [] });
+    expect(ownClear.status, ownClear.text).toBe(200);
+    expect(json(ownClear.text).affectedAppointmentIds).toEqual([appointment]);
+  });
+
   it('serializes parallel bulk calls on the same staff without deadlock', async () => {
     const dates = ['2027-04-05', '2027-04-06'];
     const results = await Promise.all([
@@ -365,7 +407,6 @@ describe('bulk shift write HTTP', () => {
       bulk({ dates, templateIds: [afternoon] }),
       bulk({ userIds: [actors.owner.userId, actors.manager.userId], dates, templateIds: [] }),
     ]);
-    for (const r of results) expect([200, 409]).toContain(r.status);
-    expect(results.some((r) => r.status === 200)).toBe(true);
+    for (const r of results) expect(r.status, r.text).toBe(200);
   });
 });
