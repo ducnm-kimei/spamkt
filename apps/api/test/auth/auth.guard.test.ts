@@ -754,6 +754,7 @@ describe('route access metadata', () => {
           'PUT /branches/:branchId/booking-settings': 'permission:booking.settings',
           'PUT /branches/:branchId/services/:serviceId': 'permission:booking.settings',
           'PUT /branches/:branchId/shift-templates/:id': 'permission:shift.manage',
+          'PUT /branches/:branchId/shifts/bulk': 'permission:shift.manage',
           'PUT /branches/:branchId/shifts/:userId/:workDate': 'permission:shift.manage',
           'PUT /branches/:branchId/staff-skills/:userId': 'permission:booking.settings',
           'GET /branches/:id': 'authenticated',
