@@ -119,11 +119,14 @@ const booking = (tid: string, branchId: string) =>
       enabled: await q(
         `SELECT s.sample_key, b.enabled FROM branch_services b JOIN services s ON s.id = b.service_id WHERE b.branch_id = '${branchId}' ORDER BY s.sample_key`,
       ),
+      warehouses: await q(
+        `SELECT name, is_default, status, version FROM warehouses WHERE branch_id = '${branchId}'`,
+      ),
       services: Number((await q(`SELECT count(*)::int AS n FROM services`))[0]!.n),
     };
   });
-const EMPTY_FRAME = { settings: [], hours: [], beds: [], enabled: [], services: 0 };
-/** Row counts of the five booking tables across the whole tenant (RLS). */
+const EMPTY_FRAME = { settings: [], hours: [], beds: [], enabled: [], warehouses: [], services: 0 };
+/** Row counts of the five booking tables and the warehouses across the whole tenant (RLS). */
 const bookingTotals = (tid: string) =>
   withTenant(tid, async (tx) => {
     const r = await tx.execute<Record<string, number>>(
@@ -131,11 +134,19 @@ const bookingTotals = (tid: string) =>
                  (SELECT count(*)::int FROM branch_opening_hours) AS hours,
                  (SELECT count(*)::int FROM resources) AS resources,
                  (SELECT count(*)::int FROM branch_services) AS branch_services,
-                 (SELECT count(*)::int FROM services) AS services`,
+                 (SELECT count(*)::int FROM services) AS services,
+                 (SELECT count(*)::int FROM warehouses) AS warehouses`,
     );
     return r.rows[0]!;
   });
-const NO_BOOKING = { settings: 0, hours: 0, resources: 0, branch_services: 0, services: 0 };
+const NO_BOOKING = {
+  settings: 0,
+  hours: 0,
+  resources: 0,
+  branch_services: 0,
+  services: 0,
+  warehouses: 0,
+};
 const shiftTotals = (tid: string) =>
   withTenant(tid, async (tx) => {
     const r = await tx.execute<Record<string, number>>(
@@ -466,6 +477,8 @@ describe('booking defaults (S16-02)', () => {
         status: 'active',
       })),
       enabled: [],
+      // S27-03: the default warehouse of the new branch only (never spa-wide, never a backfill).
+      warehouses: [{ name: 'Kho chính', is_default: true, status: 'active', version: 1 }],
       services: 0,
     });
     expect(await booking(fx.tid, fx.ids[0]!)).toEqual(EMPTY_FRAME); // no backfill of old branches
@@ -568,6 +581,9 @@ describe('booking defaults (S16-02)', () => {
       expect(frame.settings).toHaveLength(1);
       expect(frame.hours).toHaveLength(7);
       expect(frame.beds).toHaveLength(2);
+      expect(frame.warehouses).toEqual([
+        { name: 'Kho chính', is_default: true, status: 'active', version: 1 },
+      ]);
     }
     expect(await bookingTotals(fx.tid)).toEqual({
       settings: 2,
@@ -575,6 +591,7 @@ describe('booking defaults (S16-02)', () => {
       resources: 4,
       branch_services: 0,
       services: 0,
+      warehouses: 2,
     });
   });
 });

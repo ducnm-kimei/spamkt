@@ -5,7 +5,8 @@
 // revision lock (when the name may change, migration 0022) and must never read subscriptions.
 // create() also copies the default booking frame into the new branch in the same transaction
 // (S16-02; lock order: subscription -> RBAC revision -> branch -> booking tables), audited as
-// branch.booking_defaults_applied (S16-11b).
+// branch.booking_defaults_applied (S16-11b); the same action stands for the whole default set (booking
+// frame, sample-service offer, shift templates, weekly schedules, default warehouse `Kho chính`, S27-03).
 import { Inject, Injectable } from '@nestjs/common';
 import { v7 as uuidv7 } from 'uuid';
 import {
@@ -64,7 +65,8 @@ export class BranchService {
    * is then synced to the live count. The result is read back by id in the same transaction.
    * The new branch gets the default booking frame (B2) and the active sample services (B3) right
    * after its insert, in the same transaction, so a refused create leaves no booking rows; the copy
-   * is audited as branch.booking_defaults_applied in that transaction (S16-11b).
+   * is audited as branch.booking_defaults_applied in that transaction (S16-11b). That one action covers
+   * the whole default set copied into the branch, including the default warehouse `Kho chính` (S27-03).
    */
   async create(
     actor: { tenantId: string; userId: string },

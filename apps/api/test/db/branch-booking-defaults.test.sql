@@ -1,14 +1,15 @@
--- S16-02a / S16-04a, migrations 0088 / 0089: services.sample_key and branch_booking_defaults_apply,
--- the provision_tenant call site, and the frame the function writes (B2-B4 with C1/C2) under
--- the caller's RLS; always rolled back.
+-- S16-02a / S16-04a / S27-03, migrations 0088 / 0089 / 0120: services.sample_key and branch_booking_defaults_apply,
+-- the provision_tenant call site, and the frame the function writes (B2-B4 with C1/C2, plus the
+-- default warehouse `Kho chính` of S27-03) under the caller's RLS; always rolled back.
 \set ON_ERROR_STOP 1
 BEGIN;
 DO $suite$
 DECLARE
  a uuid := gen_random_uuid(); b uuid := gen_random_uuid();
  a1 uuid := gen_random_uuid(); a2 uuid := gen_random_uuid(); a3 uuid := gen_random_uuid();
- a4 uuid := gen_random_uuid();
- r record; got text; n int; fp text; fp2 text; src text; cname text;
+ a4 uuid := gen_random_uuid(); a5 uuid := gen_random_uuid(); a6 uuid := gen_random_uuid();
+ r record; w0 record; w1 record; got text; n int; fp text; fp2 text; src text; fsrc text; wins text; cname text;
+ w5 uuid := gen_random_uuid(); w6 uuid := gen_random_uuid();
  fn constant regprocedure := 'public.branch_booking_defaults_apply(uuid, boolean)'::regprocedure;
  snap constant text := $q$SELECT md5(concat_ws('|',
   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.branch_id) FROM branch_booking_settings x),
@@ -18,7 +19,8 @@ DECLARE
    (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.branch_id, x.service_id) FROM branch_services x),
    (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM shift_templates x),
    (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM shift_template_segments x),
-   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM staff_weekly_schedules x)))$q$;
+   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM staff_weekly_schedules x),
+   (SELECT string_agg(row_to_json(x)::text, ',' ORDER BY x.id) FROM warehouses x)))$q$;
 BEGIN
  IF current_user <> 'spa_migrator' THEN RAISE EXCEPTION 'suite must run as spa_migrator'; END IF;
 
@@ -38,6 +40,17 @@ BEGIN
  FOR r IN SELECT unnest(ARRAY['spa_platform', 'spa_relay', 'spa_gateway']) AS role LOOP
   IF has_function_privilege(r.role, fn, 'EXECUTE') THEN RAISE EXCEPTION '% has EXECUTE', r.role; END IF;
  END LOOP;
+
+ -- ===== S27-03 (0120): the last step of the body inserts one default warehouse, nothing else on warehouses.
+ SELECT prosrc INTO fsrc FROM pg_proc WHERE oid = fn;
+ IF fsrc ~* 'update\s+(public\.)?warehouses' OR fsrc ~* 'delete\s+from\s+(public\.)?warehouses'
+  OR fsrc ~* 'on\s+conflict' THEN
+  RAISE EXCEPTION 'the function must only insert into warehouses (no update, delete or conflict clause)';
+ END IF;
+ wins := substring(fsrc from 'INSERT INTO public\.warehouses[^;]*');
+ IF wins IS NULL OR wins NOT LIKE '%''Kho chính''%' OR wins NOT LIKE '%true, ''active''%' OR wins ~* 'null' THEN
+  RAISE EXCEPTION 'default warehouse insert differs: %', wins;
+ END IF;
 
  -- ===== Catalog: services.sample_key.
  SELECT format_type(atttypid, atttypmod) || ':' || attnotnull::text INTO got FROM pg_attribute
@@ -105,10 +118,29 @@ BEGIN
  END IF;
  SELECT count(*) INTO n FROM portal_services;
  IF n <> 0 THEN RAISE EXCEPTION '% portal_services rows', n; END IF;
+ -- S27-03: exactly one default warehouse for A1, UUID v7, active, version 1, never spa-wide.
+ SELECT count(*) INTO n FROM warehouses;
+ IF n <> 1 THEN RAISE EXCEPTION '% warehouses after A1', n; END IF;
+ SELECT count(*) INTO n FROM warehouses WHERE branch_id = a1 AND tenant_id = a AND name = 'Kho chính'
+  AND is_default AND status = 'active' AND version = 1 AND archived_at IS NULL AND substring(id::text, 15, 1) = '7';
+ IF n <> 1 THEN RAISE EXCEPTION 'A1 default warehouse differs'; END IF;
 
  -- An archived sample is not offered by a later branch; no service is created for it (false).
  UPDATE services SET status = 'archived', archived_at = now() WHERE sample_key = 'head_spa';
+ SELECT id, version, updated_at INTO w0 FROM warehouses WHERE branch_id = a1;
  PERFORM public.branch_booking_defaults_apply(a2, false);
+ -- S27-03: A2 gets its own default warehouse; A1's row is untouched.
+ SELECT id, version, updated_at INTO w1 FROM warehouses WHERE branch_id = a1;
+ IF w0 IS DISTINCT FROM w1 THEN RAISE EXCEPTION 'A1 warehouse changed by the call for A2'; END IF;
+ SELECT count(*) INTO n FROM warehouses WHERE branch_id = a2 AND tenant_id = a AND name = 'Kho chính'
+  AND is_default AND status = 'active' AND version = 1 AND archived_at IS NULL AND substring(id::text, 15, 1) = '7';
+ IF n <> 1 THEN RAISE EXCEPTION 'A2 default warehouse differs'; END IF;
+ SELECT count(*) INTO n FROM warehouses;
+ IF n <> 2 THEN RAISE EXCEPTION '% warehouses after A2', n; END IF;
+ SELECT count(*) INTO n FROM warehouses WHERE branch_id IS NULL;
+ IF n <> 0 THEN RAISE EXCEPTION '% spa-wide warehouses after A2', n; END IF;
+ SELECT count(DISTINCT branch_id) INTO n FROM warehouses;
+ IF n <> 2 THEN RAISE EXCEPTION '% distinct warehouse branches after A2', n; END IF;
  SELECT string_agg(s.sample_key, ',' ORDER BY s.sample_key) INTO got
   FROM branch_services bs JOIN services s ON s.id = bs.service_id WHERE bs.branch_id = a2;
  IF got IS DISTINCT FROM 'facial_basic' THEN RAISE EXCEPTION 'A2 branch services are %', got; END IF;
@@ -153,7 +185,7 @@ BEGIN
   END IF;
  END;
   FOR r IN SELECT unnest(ARRAY['branch_booking_settings', 'branch_opening_hours', 'resources', 'branch_services',
-    'shift_templates', 'shift_template_segments', 'staff_weekly_schedules']) AS t LOOP
+    'shift_templates', 'shift_template_segments', 'staff_weekly_schedules', 'warehouses']) AS t LOOP
   EXECUTE format('SELECT count(*) FROM %I WHERE branch_id = $1', r.t) INTO n USING a3;
   IF n <> 0 THEN RAISE EXCEPTION 'A3: % rows in %', n, r.t; END IF;
  END LOOP;
@@ -193,13 +225,33 @@ BEGIN
   END IF;
  END;
  FOR r IN SELECT unnest(ARRAY['branch_booking_settings', 'branch_opening_hours', 'resources', 'services',
-    'branch_services', 'shift_templates', 'shift_template_segments', 'staff_weekly_schedules']) AS t LOOP
+    'branch_services', 'shift_templates', 'shift_template_segments', 'staff_weekly_schedules', 'warehouses']) AS t LOOP
   EXECUTE format('SELECT count(*) FROM %I', r.t) INTO n;
   IF n <> 0 THEN RAISE EXCEPTION 'tenant B: % rows in %', n, r.t; END IF;
  END LOOP;
  PERFORM set_config('app.tenant_id', a::text, true);
  EXECUTE snap INTO fp2;
  IF fp IS DISTINCT FROM fp2 THEN RAISE EXCEPTION 'tenant A changed by the call under B'; END IF;
+
+ -- S27-03: a branch that already has any warehouse keeps exactly that row; a spa-wide (null-branch)
+ -- warehouse of the same name does not stop the branch from getting its own default.
+ INSERT INTO branches (id,tenant_id,name) VALUES (a5,a,'Branch 5'), (a6,a,'Branch 6');
+ INSERT INTO warehouses (id,tenant_id,branch_id,name,is_default,status) VALUES
+  (w5, a, a5, 'Kho phụ', false, 'active'), (w6, a, NULL, 'Kho chính', false, 'active');
+ PERFORM public.branch_booking_defaults_apply(a5, false);
+ SELECT count(*) INTO n FROM warehouses WHERE branch_id = a5;
+ IF n <> 1 THEN RAISE EXCEPTION '% warehouses in A5', n; END IF;
+ SELECT count(*) INTO n FROM warehouses WHERE id = w5 AND branch_id = a5 AND name = 'Kho phụ' AND NOT is_default AND version = 1;
+ IF n <> 1 THEN RAISE EXCEPTION 'A5 pre-existing warehouse changed or replaced'; END IF;
+ PERFORM public.branch_booking_defaults_apply(a6, false);
+ SELECT count(*) INTO n FROM warehouses WHERE branch_id = a6 AND name = 'Kho chính' AND is_default AND status = 'active'
+  AND version = 1 AND substring(id::text, 15, 1) = '7';
+ IF n <> 1 THEN RAISE EXCEPTION 'A6 does not get its own default warehouse'; END IF;
+ SELECT count(*) INTO n FROM warehouses WHERE id = w6 AND branch_id IS NULL AND name = 'Kho chính' AND NOT is_default
+  AND status = 'active' AND version = 1;
+ IF n <> 1 THEN RAISE EXCEPTION 'the spa-wide warehouse changed'; END IF;
+ SELECT count(*) INTO n FROM warehouses;
+ IF n <> 5 THEN RAISE EXCEPTION '% warehouses at the end', n; END IF;
 
  -- sample_key: unique per tenant, archived samples included; format CHECK.
  FOR r IN SELECT * FROM (VALUES

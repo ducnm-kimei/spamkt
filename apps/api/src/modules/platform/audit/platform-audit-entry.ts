@@ -52,6 +52,8 @@ export const PLATFORM_TENANT_AUDIT_ACTIONS = Object.freeze([
   'platform.tenant.domain_removed',
   'platform.tenant.subscription_changed',
   'platform.tenant.owner_link_issued',
+  // Stands for the whole default set copied into the first branch (booking frame, sample-service offer,
+  // shift templates, weekly schedules, default warehouse `Kho chính`, S27-03); ids only, no separate action.
   'platform.tenant.booking_defaults_applied',
 ] as const);
 
