@@ -41,7 +41,7 @@ export function CustomerPanel({
     profile?.displayName ??
     customer.displayName ??
     conversation.name ??
-    t('unknownName');
+    t(conversation.threadType === 'group' ? 'unnamedGroup' : 'unknownName');
   const avatar = conversationAvatarOf({ ...conversation, name });
   const fields: [string, string | null][] = [
     [t('customer.account'), conversation.channelAccount.displayName],

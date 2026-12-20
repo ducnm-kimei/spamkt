@@ -345,4 +345,20 @@ describe('CustomerPanel avatar image', () => {
     await screen.findByText('09xx xxx 123');
     expect(document.querySelector('img')?.getAttribute('src')).toBe(CONV_URL);
   });
+
+  it('falls back to a neutral group label, or "Khách Zalo" for 1-1, when no name is known', async () => {
+    api({ summary: () => problem(404, 'NOT_FOUND') });
+    const base = detail as unknown as { customer: object };
+    const nameless = { ...base, name: null, customer: { ...base.customer, displayName: null } };
+    const view = renderScreen(
+      <CustomerPanel
+        conversation={{ ...nameless, threadType: 'group' } as never}
+        conversationId={ID}
+      />,
+    );
+    expect(await screen.findByText('Nhóm chat')).toBeTruthy();
+    view.unmount();
+    renderScreen(<CustomerPanel conversation={nameless as never} conversationId={ID} />);
+    expect(await screen.findByText('Khách Zalo')).toBeTruthy();
+  });
 });

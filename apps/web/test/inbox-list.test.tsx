@@ -267,6 +267,23 @@ describe('Hộp chat list', () => {
     expect(links[0]?.getAttribute('href')).toBe(`/hop-chat/${uid(60)}?tab=all`);
   });
 
+  it('labels unnamed groups neutrally and keeps named groups and 1-1 fallbacks', async () => {
+    mockApi(
+      routes(owner, {
+        items: [
+          conv(uid(61), null, { threadType: 'group' }),
+          conv(uid(62), 'Nhóm Spa', { threadType: 'group' }),
+          conv(uid(63), null),
+        ],
+      }),
+    );
+    renderScreen(<InboxLayout>{page}</InboxLayout>);
+    const list = within(await conversationList());
+    expect(list.getByText('Nhóm chat')).toBeTruthy();
+    expect(list.getByText('Nhóm Spa')).toBeTruthy();
+    expect(list.getAllByText('Khách Zalo')).toHaveLength(1);
+  });
+
   it('marks the open conversation as current', async () => {
     nav.params = { id: uid(61) };
     mockApi(routes(owner, { items: [conv(uid(60), 'A'), conv(uid(61), 'B')] }));
