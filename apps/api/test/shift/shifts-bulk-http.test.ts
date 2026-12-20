@@ -127,7 +127,7 @@ beforeAll(async () => {
         .insert(userBranchRoles)
         .values({ tenantId: tenant, userId: actors[key].userId, roleId, branchId });
     await tx.execute(
-      sql`UPDATE users SET status = 'disabled' WHERE id = ${actors.inactive.userId}::uuid`,
+      sql`UPDATE users SET status = 'disabled', disabled_at = now() WHERE id = ${actors.inactive.userId}::uuid`,
     );
   });
   await withTenant(foreignTenant, async (tx) => {
@@ -340,6 +340,9 @@ describe('bulk shift write HTTP', () => {
       await tx.execute(
         sql`INSERT INTO customers (id, tenant_id, source) VALUES (${customer}::uuid, ${tenant}::uuid, 'manual')`,
       );
+      await tx.execute(
+        sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id) VALUES (${tenant}::uuid, ${A}::uuid, ${user}::uuid) ON CONFLICT DO NOTHING`,
+      );
       await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
         starts_at, ends_at, blocked_until, status, source, created_by) VALUES (${appointment}::uuid, ${tenant}::uuid,
         ${customer}::uuid, ${A}::uuid, ${service}::uuid, ${user}::uuid,
@@ -372,6 +375,9 @@ describe('bulk shift write HTTP', () => {
       );
       await tx.execute(
         sql`INSERT INTO customers (id, tenant_id, source) VALUES (${customer}::uuid, ${tenant}::uuid, 'manual')`,
+      );
+      await tx.execute(
+        sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id) VALUES (${tenant}::uuid, ${A}::uuid, ${user}::uuid) ON CONFLICT DO NOTHING`,
       );
       await tx.execute(sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id,
         starts_at, ends_at, blocked_until, status, source, created_by) VALUES (${appointment}::uuid, ${tenant}::uuid,
