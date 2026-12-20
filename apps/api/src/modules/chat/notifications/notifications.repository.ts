@@ -10,7 +10,7 @@ import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import { type ConversationAccess, conversationScopeWhere } from '../conversation-scope.js';
 import { encodeInboxCursor, type InboxCursor } from '../inbox-cursor.js';
-import { phoneFullSql } from '../inbox.repository.js';
+import { groupNameSql, phoneFullSql } from '../inbox.repository.js';
 
 export type NotificationRow = {
   readonly id: string;
@@ -47,7 +47,7 @@ export async function listNotifications(
   const { rows } = await tx.execute<NotificationRow & { cursorAt: string }>(sql`SELECT
       n.id::text AS "id", n.kind AS "kind", ${ms('n.created_at')} AS "createdAt",
       ${ms('n.read_at')} AS "readAt", conversations.id::text AS "conversationId",
-      CASE WHEN conversations.thread_type = 'group' THEN conversations.title
+      CASE WHEN conversations.thread_type = 'group' THEN ${groupNameSql}
         ELSE customers.display_name END AS "name",
       CASE WHEN n.kind = 'mention' AND conversations.id IS NOT NULL THEN n.ref_id::text
         END AS "noteId",
