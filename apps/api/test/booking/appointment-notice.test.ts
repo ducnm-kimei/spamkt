@@ -18,6 +18,7 @@ import { fixture, json, withTenant, sql, uuid } from './appointments-write.fixtu
 let f: Awaited<ReturnType<typeof fixture>>;
 let port: number;
 let conversation: string;
+let channelAccount: string;
 let assigneesBefore: number;
 let day = 0;
 const customerName = 'Lan 0987654321';
@@ -98,6 +99,7 @@ beforeAll(async () => {
   conversation = uuid();
   await withTenant(f.tenant, async (tx) => {
     const account = uuid();
+    channelAccount = account;
     await tx.execute(sql`UPDATE tenants SET settings=jsonb_set(settings,'{booking}',
       ${JSON.stringify({ publicEnabled: true, consentTextVersion: 'v1', messageTemplates: { confirmed: custom } })}::jsonb)`);
     await tx.execute(sql`UPDATE customers SET full_name=${customerName} WHERE id=${f.customer}`);
@@ -370,15 +372,12 @@ it('names the customer by the surviving profile first, Zalo name included (ten_k
   const kept = uuid();
   const merged = uuid();
   await withTenant(f.tenant, async (tx) => {
-    const [account] = (
-      await tx.execute<{ id: string }>(sql`SELECT id::text FROM channel_accounts LIMIT 1`)
-    ).rows;
     await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,display_name)
       VALUES (${kept},${f.tenant},'zalo','Survivor Zalo')`);
     await tx.execute(sql`INSERT INTO customers(id,tenant_id,source,full_name)
       VALUES (${merged},${f.tenant},'manual','Old Full Name')`);
     await tx.execute(
-      sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at) VALUES (${uuid()},${f.tenant},${account!.id},${f.branch},'user',${kept},${kept},'new',now(),now())`,
+      sql`INSERT INTO conversations(id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,status,status_at,last_message_at) VALUES (${uuid()},${f.tenant},${channelAccount},${f.branch},'user',${kept},${kept},'new',now(),now())`,
     );
   });
   const { id } = await create('pending', merged);
