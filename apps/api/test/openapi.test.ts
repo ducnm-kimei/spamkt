@@ -277,6 +277,7 @@ describe('OpenAPI generation', () => {
       '/branches/{branchId}/shift-templates/suggested',
       '/branches/{branchId}/shift-templates/{id}',
       '/branches/{branchId}/shifts', // S5-05b
+      '/branches/{branchId}/shifts/bulk',
       '/branches/{branchId}/shifts/copy-week',
       '/branches/{branchId}/shifts/{userId}/{workDate}',
       '/branches/{branchId}/staff-skills', // S4-05e
@@ -1011,10 +1012,12 @@ describe('pagination schemas', () => {
         'TemplatePatchDto',
         'UpdateBookingResourceBodyDto',
         // S5-05a..c: shift templates, roster and coverage.
+        'BulkPutShiftsBodyDto',
         'CopyShiftWeekBodyDto',
         'CreateShiftTemplateBodyDto',
         'PutShiftDayBodyDto',
         'PutShiftTemplateBodyDto',
+        'ShiftBulkResultDto',
         'ShiftCopyResultDto',
         'ShiftCoverageDto',
         'ShiftDayResultDto',
