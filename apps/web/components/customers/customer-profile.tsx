@@ -106,14 +106,12 @@ export function CustomerProfile({ id, initialTab }: Readonly<{ id: string; initi
       {back}
       <ProfileHeader profile={profile} />
       <PortalCard customerId={profile.id} />
-      <div className="overflow-x-auto">
-        <Tabs
-          label={t('profile.tabs')}
-          items={items}
-          value={tab}
-          onChange={(v) => setTab(v as TabKey)}
-        />
-      </div>
+      <Tabs
+        label={t('profile.tabs')}
+        items={items}
+        value={tab}
+        onChange={(v) => setTab(v as TabKey)}
+      />
       <div role="tabpanel" id={`${panelId}-${tab}`} aria-label={t(`tabs.${tab}`)} tabIndex={0}>
         {tab === 'overview' ? (
           <OverviewTab profile={profile} />

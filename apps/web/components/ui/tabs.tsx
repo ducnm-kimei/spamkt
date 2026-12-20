@@ -5,7 +5,7 @@ import { useEffect, useId, useRef } from 'react';
 import { cn } from '@/lib/utils';
 
 const tabClasses =
-  'inline-flex h-11 min-w-11 items-center justify-center border-b-2 px-4 text-sm focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand';
+  'inline-flex h-11 min-w-11 shrink-0 items-center justify-center border-b-2 px-4 text-sm whitespace-nowrap focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand';
 const selectedClasses = (selected: boolean) =>
   selected
     ? 'border-brand font-semibold text-brand'
@@ -29,7 +29,11 @@ export function Tabs({
   const id = useId();
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   return (
-    <div role="tablist" aria-label={label} className="flex gap-1 border-b border-line">
+    <div
+      role="tablist"
+      aria-label={label}
+      className="flex gap-1 overflow-x-auto border-b border-line"
+    >
       {items.map((item, index) => (
         <button
           key={item.value}

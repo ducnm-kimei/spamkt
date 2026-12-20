@@ -4385,7 +4385,7 @@
       "loadError": "Không tải được dữ liệu.",
       "central": "Kho tổng",
       "unknownBranch": "Cơ sở",
-      "defaultBadge": "Mặc định",
+      "defaultBadge": "Mặc định của cơ sở",
       "warehouseCount": "{count, plural, =1 {# kho} other {# kho}}",
       "columns": {
         "name": "Tên kho",
@@ -4447,7 +4447,7 @@
         "updated": "Đã lưu tên kho.",
         "archived": "Đã lưu trữ kho.",
         "restored": "Đã mở lại kho.",
-        "defaultSet": "Đã đặt {name} làm kho mặc định."
+        "defaultSet": "Đã đặt {name} làm kho mặc định của cơ sở."
       },
       "settingsTitle": "Kho của các cơ sở",
       "settingsDescription": "Mỗi cơ sở có một kho mặc định dùng để tự động trừ vật tư."

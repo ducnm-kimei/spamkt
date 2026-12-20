@@ -65,6 +65,17 @@ it('moves selection and focus with arrows, Home and End, with one tab stop', asy
   selected(1);
 });
 
+it('keeps tabs on one line and scrolls horizontally instead of squeezing them', () => {
+  render(<StatefulTabs />);
+  const list = screen.getByRole('tablist', { name: 'Nhóm hội thoại' });
+  expect(list.className.split(' ')).toContain('overflow-x-auto');
+  for (const tab of screen.getAllByRole('tab')) {
+    const classes = tab.className.split(' ');
+    expect(classes).toContain('shrink-0');
+    expect(classes).toContain('whitespace-nowrap');
+  }
+});
+
 it('uses navigation links and aria-current for route tabs', () => {
   render(
     <TabLinks

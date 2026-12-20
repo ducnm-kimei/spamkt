@@ -208,15 +208,17 @@ describe('warehouse default configuration', () => {
       search: '',
       body: { expectedVersion: 7 },
     });
-    expect(warehouseItem(q1.name).getByText('Mặc định')).toBeTruthy();
-    expect(warehouseItem(secondary.name).queryByText('Mặc định')).toBeNull();
+    expect(warehouseItem(q1.name).getByText('Mặc định của cơ sở')).toBeTruthy();
+    expect(warehouseItem(secondary.name).queryByText('Mặc định của cơ sở')).toBeNull();
     expect(
       (action as HTMLButtonElement).disabled || action.getAttribute('aria-disabled') === 'true',
     ).toBe(true);
     await act(async () => release());
-    await waitFor(() => expect(warehouseItem(secondary.name).getByText('Mặc định')).toBeTruthy());
-    expect(warehouseItem(q1.name).queryByText('Mặc định')).toBeNull();
-    expect(screen.getAllByText('Mặc định')).toHaveLength(1);
+    await waitFor(() =>
+      expect(warehouseItem(secondary.name).getByText('Mặc định của cơ sở')).toBeTruthy(),
+    );
+    expect(warehouseItem(q1.name).queryByText('Mặc định của cơ sở')).toBeNull();
+    expect(screen.getAllByText('Mặc định của cơ sở')).toHaveLength(1);
     expect(
       lists(calls).filter(
         (call) => new URLSearchParams(call.search).get('cursor') === 'warehouse-2',
@@ -250,8 +252,8 @@ describe('warehouse default configuration', () => {
       await act(async () => {
         await client.invalidateQueries({ queryKey: ['inventory'] });
       });
-      expect(warehouseItem(q1.name).getByText('Mặc định')).toBeTruthy();
-      expect(warehouseItem(secondary.name).queryByText('Mặc định')).toBeNull();
+      expect(warehouseItem(q1.name).getByText('Mặc định của cơ sở')).toBeTruthy();
+      expect(warehouseItem(secondary.name).queryByText('Mặc định của cơ sở')).toBeNull();
       expect(writes(calls)).toHaveLength(1);
     },
   );
@@ -302,7 +304,7 @@ describe('warehouse default configuration', () => {
         );
         await waitFor(() => expect(availability()).toBeGreaterThan(beforeGate));
       }
-      expect(warehouseItem(q1.name).getByText('Mặc định')).toBeTruthy();
+      expect(warehouseItem(q1.name).getByText('Mặc định của cơ sở')).toBeTruthy();
       expect(writes(calls)).toHaveLength(1);
     },
   );
@@ -345,8 +347,8 @@ describe('warehouse default configuration', () => {
       await screen.findByRole('button', { name: `Đặt mặc định ${secondary.name}` });
       const beforeMe = calls.filter((call) => call.path === '/me').length;
       await act(async () => release());
-      expect(warehouseItem(q1.name).getByText('Mặc định')).toBeTruthy();
-      expect(warehouseItem(secondary.name).queryByText('Mặc định')).toBeNull();
+      expect(warehouseItem(q1.name).getByText('Mặc định của cơ sở')).toBeTruthy();
+      expect(warehouseItem(secondary.name).queryByText('Mặc định của cơ sở')).toBeNull();
       expect(screen.queryByRole('alert')).toBeNull();
       expect(screen.queryByText(/Đã.*mặc định/i)).toBeNull();
       expect(calls.filter((call) => call.path === '/me')).toHaveLength(beforeMe);
@@ -366,7 +368,7 @@ describe('inventory warehouses', () => {
     expect(group('Cơ sở Q1').getByText('Kho Q1')).toBeTruthy();
     expect(group('Cơ sở Q3').getByText('Kho Q3')).toBeTruthy();
     expect(group('Kho tổng').getByRole('heading', { level: 3, name: 'Kho tổng' })).toBeTruthy();
-    expect(screen.getByText('Mặc định')).toBeTruthy();
+    expect(screen.getByText('Mặc định của cơ sở')).toBeTruthy();
     expect(screen.getAllByText('Đã lưu trữ').length).toBeGreaterThan(1);
     expect(screen.queryByRole('button', { name: 'Đặt mặc định' })).toBeNull();
   });
@@ -405,7 +407,7 @@ describe('inventory warehouses', () => {
     ).toEqual(['Chọn cơ sở', 'Cơ sở Q1', 'Cơ sở Q3', 'Kho tổng']);
   });
 
-  it('filters by status and branch, and retains filters when loading another page', async () => {
+  it('applies branch and status filters immediately, and retains filters when loading another page', async () => {
     const user = userEvent.setup();
     const calls = setup({
       list: (call) =>
@@ -413,13 +415,25 @@ describe('inventory warehouses', () => {
     });
     renderScreen(<WarehousesPanel me={owner} />);
     await loaded();
+    const initial = lists(calls).length;
     await user.selectOptions(screen.getByRole('combobox', { name: 'Cơ sở' }), uid(2));
+    await waitFor(() => expect(lists(calls)).toHaveLength(initial + 1));
+    expect(Object.fromEntries(new URLSearchParams(lists(calls).at(-1)!.search))).toEqual({
+      limit: '50',
+      status: 'active',
+      branchId: uid(2),
+    });
     await user.selectOptions(screen.getByRole('combobox', { name: 'Trạng thái' }), 'all');
-    await user.click(screen.getByRole('button', { name: 'Áp dụng' }));
-    await waitFor(() => expect(lists(calls)).toHaveLength(2));
+    await waitFor(() => expect(lists(calls)).toHaveLength(initial + 2));
+    expect(Object.fromEntries(new URLSearchParams(lists(calls).at(-1)!.search))).toEqual({
+      limit: '50',
+      status: 'all',
+      branchId: uid(2),
+    });
+    expect(screen.queryByRole('button', { name: 'Áp dụng' })).toBeNull();
     await user.click(await screen.findByRole('button', { name: 'Xem thêm' }));
-    await waitFor(() => expect(lists(calls)).toHaveLength(3));
-    expect(Object.fromEntries(new URLSearchParams(lists(calls)[2]!.search))).toEqual({
+    await waitFor(() => expect(lists(calls)).toHaveLength(initial + 3));
+    expect(Object.fromEntries(new URLSearchParams(lists(calls).at(-1)!.search))).toEqual({
       limit: '50',
       status: 'all',
       branchId: uid(2),

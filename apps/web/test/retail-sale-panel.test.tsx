@@ -508,6 +508,20 @@ describe('SalePanel accessibility and privacy', () => {
     ).toBe(true);
   });
 
+  it('keeps the mobile cart bar and sheet above the bottom navigation', async () => {
+    setup(meWith(FULL));
+    await pickCustomer();
+    await addProduct();
+    const toggle = screen.getByRole('button', { name: 'Xem giỏ' });
+    const bar = toggle.parentElement!;
+    expect(bar.className.split(' ')).toContain('bottom-[var(--app-bottom-offset)]');
+    expect(bar.className.split(' ')).not.toContain('bottom-0');
+    fireEvent.click(toggle);
+    const sheet = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    expect(sheet.className.split(' ')).toContain('bottom-[var(--app-bottom-offset)]');
+    expect(sheet.className.split(' ')).not.toContain('bottom-0');
+  });
+
   it('never puts digits of a phone number in the page', async () => {
     setup(meWith(FULL));
     await pickCustomer();

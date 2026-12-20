@@ -258,7 +258,7 @@ function SaleBody({
   ];
 
   return (
-    <div className="flex flex-col gap-4 pb-20 lg:pb-0">
+    <div className="flex flex-col gap-4 pb-[calc(5rem_+_var(--app-bottom-offset))] lg:pb-0">
       {live}
       {state.phase === 'orderFailed' ? (
         <Notice tone="danger" live>
@@ -351,7 +351,7 @@ function SaleBody({
           className={cn(
             'flex-col gap-4 lg:sticky lg:top-4 lg:flex lg:self-start',
             sheetOpen
-              ? 'fixed inset-x-0 bottom-0 z-40 flex max-h-[85dvh] overflow-y-auto border-t border-line pb-20 bg-surface px-4 pt-4 shadow-lg lg:static lg:max-h-none lg:border-0 lg:p-0 lg:shadow-none'
+              ? 'fixed inset-x-0 bottom-[var(--app-bottom-offset)] z-40 flex max-h-[calc(85dvh_-_var(--app-bottom-offset))] overflow-y-auto border-t border-line pb-20 bg-surface px-4 pt-4 shadow-lg lg:static lg:max-h-none lg:border-0 lg:p-0 lg:shadow-none'
               : 'hidden',
           )}
         >
@@ -376,7 +376,7 @@ function SaleBody({
           />
         </aside>
       </div>
-      <div className="fixed inset-x-0 bottom-0 z-50 flex items-center justify-between gap-3 border-t border-line bg-surface px-4 py-2 lg:hidden">
+      <div className="fixed inset-x-0 bottom-[var(--app-bottom-offset)] z-50 flex items-center justify-between gap-3 border-t border-line bg-surface px-4 py-2 lg:hidden">
         <span className="flex flex-col text-sm">
           <span className="text-ink-muted">{t('cart.count', { count: cart.length })}</span>
           <span className="font-semibold text-ink">{total === null ? '—' : formatVnd(total)}</span>

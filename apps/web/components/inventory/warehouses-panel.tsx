@@ -47,7 +47,6 @@ export function WarehousesPanel({
   const errorText = useInventoryErrorText();
   const { toast } = useToast();
   const [filters, setFilters] = useState<Filters>({ status: 'active' });
-  const [draft, setDraft] = useState<Filters>({ status: 'active' });
   const list = useWarehouses(filters);
   const archive = useArchiveWarehouse();
   const restore = useRestoreWarehouse();
@@ -143,23 +142,17 @@ export function WarehousesPanel({
 
   const body: ReactNode = (
     <>
-      <form
-        className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-surface-raised p-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setFilters(draft);
-        }}
-      >
+      <div className="flex flex-wrap items-end gap-3 rounded-card border border-line bg-surface-raised p-4">
         <div className="flex min-w-44 flex-1 flex-col gap-1.5">
           <label htmlFor="warehouse-branch-filter" className="text-sm font-medium">
             {t('form.branch')}
           </label>
           <select
             id="warehouse-branch-filter"
-            value={draft.branchId ?? ''}
+            value={filters.branchId ?? ''}
             className="h-11 rounded-control border border-line bg-surface-raised px-3 text-base focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand pointer-fine:text-sm"
             onChange={(event) =>
-              setDraft((current) => ({ ...current, branchId: event.target.value || undefined }))
+              setFilters((current) => ({ ...current, branchId: event.target.value || undefined }))
             }
           >
             <option value="">{t('filters.allBranches')}</option>
@@ -176,12 +169,12 @@ export function WarehousesPanel({
           </label>
           <select
             id="warehouse-status-filter"
-            value={draft.status ?? 'active'}
+            value={filters.status ?? 'active'}
             className="h-11 rounded-control border border-line bg-surface-raised px-3 text-base focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand pointer-fine:text-sm"
             onChange={(event) => {
               const value = event.target.value;
               if (value === 'active' || value === 'archived' || value === 'all')
-                setDraft((current) => ({ ...current, status: value }));
+                setFilters((current) => ({ ...current, status: value }));
             }}
           >
             <option value="active">{t('status.active')}</option>
@@ -189,19 +182,10 @@ export function WarehousesPanel({
             <option value="all">{t('filters.allStatuses')}</option>
           </select>
         </div>
-        <Button type="submit" variant="outline">
-          {t('filters.apply')}
-        </Button>
-        <Button
-          variant="ghost"
-          onClick={() => {
-            setDraft({ status: 'active' });
-            setFilters({ status: 'active' });
-          }}
-        >
+        <Button variant="ghost" onClick={() => setFilters({ status: 'active' })}>
           {t('filters.clear')}
         </Button>
-      </form>
+      </div>
       {actionError && !archiveOpen ? (
         <p
           role="alert"
@@ -326,13 +310,7 @@ export function WarehousesPanel({
               description={t(filtered ? 'empty.filteredBody' : 'empty.body')}
               actions={
                 filtered ? (
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setDraft({ status: 'active' });
-                      setFilters({ status: 'active' });
-                    }}
-                  >
+                  <Button variant="outline" onClick={() => setFilters({ status: 'active' })}>
                     {t('filters.clear')}
                   </Button>
                 ) : canCreate ? (
