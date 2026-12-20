@@ -26,7 +26,7 @@ import { formatVnd } from '@/lib/booking/services';
 type OpenDialog =
   | { kind: 'order' }
   | { kind: 'payment'; orderId: string | null; suggestedVnd: number }
-  | { kind: 'cancel'; order: CustomerOrder }
+  | { kind: 'cancel'; order: CustomerOrder; refundableVnd: number }
   | { kind: 'reverse'; payment: CustomerPayment };
 
 export function BillingTab({
@@ -116,7 +116,18 @@ export function BillingTab({
           linked={byOrder.get(order.id) ?? []}
           complete={payments.complete}
           onPay={canPay ? (suggestedVnd) => pay(order.id, suggestedVnd) : undefined}
-          onCancel={canOrder ? () => setDialog({ kind: 'cancel', order }) : undefined}
+          onCancel={
+            canOrder
+              ? () =>
+                  setDialog({
+                    kind: 'cancel',
+                    order,
+                    refundableVnd: payments.complete
+                      ? refundableOrderVnd(byOrder.get(order.id) ?? [])
+                      : 0,
+                  })
+              : undefined
+          }
           onReverse={reverse}
         />
       ))}
@@ -166,7 +177,9 @@ export function BillingTab({
           orderId={dialog.order.id}
           hasPackageLine={dialog.order.items.some((i) => i.kind === 'package')}
           refundableVnd={
-            payments.complete ? refundableOrderVnd(byOrder.get(dialog.order.id) ?? []) : 0
+            payments.complete
+              ? refundableOrderVnd(byOrder.get(dialog.order.id) ?? [])
+              : dialog.refundableVnd
           }
           canRefund={canPay}
           onClose={() => setDialog(null)}

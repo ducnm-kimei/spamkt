@@ -88,7 +88,8 @@ export function CancelOrderDialog({
   const t = useTranslations('customers.billing.reason');
   const refundId = useId();
   const canChooseRefund = refundableVnd > 0 && canRefund;
-  const [refund, setRefund] = useState(canChooseRefund);
+  // Callers pass the full linked total once the ledger is loaded; when shown it defaults to checked.
+  const [refund, setRefund] = useState(true);
   const refundChoice = canChooseRefund ? (
     <label
       htmlFor={refundId}
