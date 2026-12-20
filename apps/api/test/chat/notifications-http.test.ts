@@ -17,6 +17,7 @@ import { branches, rolePermissions, roles, userBranchRoles } from '../../src/db/
 import { createChannelAccount } from '../../src/modules/channel/channel-account.repository.js';
 import { seedSystemRoles } from '../../src/modules/rbac/seed-system-roles.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { onGatewayConnection } from '../support/db.js';
 import { send } from '../support/http.js';
 import {
   bindHost,
@@ -302,13 +303,25 @@ describe('GET /notifications and POST /notifications/read', () => {
             last_message_at)
           VALUES (${id}, ${ta}, ${B}, ${accountId}, NULL, 'group', ${threadId}, ${title}, 'new',
             now(), now() - interval '1 hour')`);
-        if (contactName !== undefined) {
-          await tx.execute(sql`INSERT INTO channel_contacts (tenant_id, id, channel_account_id,
-              kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
-            VALUES (${ta}, ${uuidv7()}, ${accountId}, 'group', ${threadId}, ${contactName},
-              NULL, false, NULL, now())`);
-        }
       });
+      if (contactName !== undefined) {
+        await onGatewayConnection(async (query) => {
+          await query('BEGIN');
+          try {
+            await query("SELECT set_config('app.tenant_id', $1, true)", [ta]);
+            await query(
+              `INSERT INTO channel_contacts (tenant_id, id, channel_account_id,
+                 kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
+               VALUES ($1, $2, $3, 'group', $4, $5, NULL, false, NULL, now())`,
+              [ta, uuidv7(), accountId, threadId, contactName],
+            );
+            await query('COMMIT');
+          } catch (error) {
+            await query('ROLLBACK');
+            throw error;
+          }
+        });
+      }
       return id;
     };
     const synced = await group('Tieu de cu', 'Nhom Spa Hoa');

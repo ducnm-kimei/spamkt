@@ -1,7 +1,6 @@
 // S27-01a: a group conversation's name comes from channel_contacts.display_name (kind 'group',
 // same tenant + channel account + thread id), else conversations.title, else null.
 import { type Scope } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { branches, conversations, users } from '../../src/db/schema/index.js';
@@ -13,6 +12,7 @@ import {
 } from '../../src/modules/chat/inbox.repository.js';
 import { verifiedScope } from '../../src/modules/rbac/scope-sql.js';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
+import { onGatewayConnection } from '../support/db.js';
 import { createTestTenant } from '../support/tenant-fixture.js';
 
 afterAll(closeDatabase);
@@ -83,12 +83,28 @@ async function setContact(
   externalId: string,
   displayName: string | null,
 ) {
-  await withTenant(w.tenantId, (tx) =>
-    tx.execute(sql`INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind,
-        external_id, display_name, global_id, is_friend, member_count, last_synced_at)
-      VALUES (${w.tenantId}, ${uuidv7()}, ${accountId}, ${kind}, ${externalId}, ${displayName},
-        NULL, false, NULL, now())`),
+  await asGateway(
+    w.tenantId,
+    `INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind,
+       external_id, display_name, global_id, is_friend, member_count, last_synced_at)
+     VALUES ($1, $2, $3, $4, $5, $6, NULL, false, NULL, now())`,
+    [w.tenantId, uuidv7(), accountId, kind, externalId, displayName],
   );
+}
+
+/** As spa_gateway: the only role that writes channel_contacts (migration 0099). */
+async function asGateway(tenantId: string, text: string, params: unknown[]) {
+  await onGatewayConnection(async (query) => {
+    await query('BEGIN');
+    try {
+      await query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+      await query(text, params);
+      await query('COMMIT');
+    } catch (error) {
+      await query('ROLLBACK');
+      throw error;
+    }
+  });
 }
 
 async function nameOf(w: World, id: string, q?: string) {
@@ -118,9 +134,11 @@ describe('group conversation name from channel contacts', () => {
     await setContact(A, A.ca1, 'group', thread, 'Nhóm A');
     expect(await nameOf(A, id)).toEqual({ list: 'Nhóm A', detail: 'Nhóm A' });
     expect((await nameOf(A, id, 'nhóm a')).list).toBe('Nhóm A');
-    await withTenant(A.tenantId, (tx) =>
-      tx.execute(sql`UPDATE channel_contacts SET display_name = 'Nhóm B'
-        WHERE tenant_id = ${A.tenantId} AND external_id = ${thread}`),
+    await asGateway(
+      A.tenantId,
+      `UPDATE channel_contacts SET display_name = 'Nhóm B'
+       WHERE tenant_id = $1 AND external_id = $2`,
+      [A.tenantId, thread],
     );
     expect(await nameOf(A, id)).toEqual({ list: 'Nhóm B', detail: 'Nhóm B' });
     expect((await nameOf(A, id, 'nhóm a')).list).toBe('ABSENT');
