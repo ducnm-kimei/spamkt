@@ -1,4 +1,7 @@
+'use client';
+
 import type { LucideIcon } from 'lucide-react';
+import { useState } from 'react';
 import { cn } from '@/lib/utils';
 
 export function avatarInitials(name: string): string {
@@ -28,19 +31,24 @@ export function Avatar({
   size = 'md',
   decorative = false,
   icon: Icon,
+  src,
 }: {
   name: string;
   size?: 'sm' | 'md' | 'lg';
   decorative?: boolean;
   icon?: LucideIcon;
+  src?: string | null;
 }) {
+  const url = src?.trim() || null;
+  const [failed, setFailed] = useState<string | null>(null);
+  const showImage = url !== null && failed !== url;
   return (
     <span
       role={decorative ? undefined : 'img'}
       aria-label={decorative ? undefined : name}
       aria-hidden={decorative || undefined}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-full border-2 border-surface-raised font-semibold text-brand-deep',
+        'inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-surface-raised font-semibold text-brand-deep',
         size === 'lg'
           ? 'size-[58px] text-base'
           : size === 'sm'
@@ -49,7 +57,23 @@ export function Avatar({
         backgrounds[avatarTone(name)],
       )}
     >
-      {Icon ? <Icon aria-hidden="true" className="size-[18px]" /> : avatarInitials(name)}
+      {showImage ? (
+        // Signed API URL, not optimizable by next/image.
+        <img
+          src={url}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onError={() => setFailed(url)}
+          className="size-full object-cover"
+        />
+      ) : Icon ? (
+        <Icon aria-hidden="true" className="size-[18px]" />
+      ) : (
+        avatarInitials(name)
+      )}
     </span>
   );
 }

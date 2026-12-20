@@ -52,6 +52,7 @@ export function ConversationRow({
     >
       <Avatar
         decorative
+        src={row.avatarUrl}
         name={avatar.kind === 'initials' ? avatar.name : ''}
         icon={
           avatar.kind === 'group' ? UsersRound : avatar.kind === 'person' ? UserRound : undefined

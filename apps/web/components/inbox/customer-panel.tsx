@@ -52,6 +52,7 @@ export function CustomerPanel({
         <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[55px] bg-brand-soft" />
         <div className="relative">
           <Avatar
+            src={conversation.avatarUrl ?? profile?.avatarUrl ?? null}
             name={avatar.kind === 'initials' ? avatar.name : ''}
             icon={avatar.kind === 'initials' ? undefined : UserRound}
             size="lg"
