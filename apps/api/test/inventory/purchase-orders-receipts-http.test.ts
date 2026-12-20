@@ -548,8 +548,8 @@ describe('purchase order receipt HTTP', () => {
         async (tx) =>
           (
             await tx.execute(
-              sql`SELECT lot_code, supplier_lot_code, expiry_date::text AS expiry_date, unit_cost_vnd
-                  FROM stock_lots WHERE lot_code = ${line.lotCode}`,
+              sql`SELECT lot_code, supplier_lot_code, expiry_date::text AS expiry_date, unit_cost_vnd::int AS unit_cost_vnd
+                  FROM stock_lots WHERE lot_code = ${line.lotCode} AND product_id = ${product}::uuid`,
             )
           ).rows,
       );
@@ -565,7 +565,7 @@ describe('purchase order receipt HTTP', () => {
       async (tx) =>
         (
           await tx.execute(
-            sql`SELECT quantity::text AS quantity FROM stock_balances WHERE lot_code = ${line.lotCode}`,
+            sql`SELECT quantity::text AS quantity FROM stock_balances WHERE lot_code = ${line.lotCode} AND product_id = ${product}::uuid`,
           )
         ).rows,
     );
