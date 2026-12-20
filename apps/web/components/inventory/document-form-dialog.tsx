@@ -103,7 +103,7 @@ export function DocumentFormDialog({
   const addLine = () => setLines((current) => [...current, newLine(crypto.randomUUID())]);
   const formMessage = formError ? t(`form.validation.${formError}`, { max }) : null;
   const lineErrorText = (error: LineError | string | undefined) =>
-    error && ['product', 'quantity', 'cost', 'expiryNeedsLot', 'duplicateLot'].includes(error)
+    error && ['product', 'quantity', 'cost', 'duplicateLot'].includes(error)
       ? t(`form.validation.${error as LineError}`)
       : error;
 

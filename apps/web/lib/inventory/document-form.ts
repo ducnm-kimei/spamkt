@@ -21,7 +21,7 @@ export type LineDraft = {
   expiryDate: string;
   unitCost: string;
 };
-export type LineError = 'product' | 'quantity' | 'cost' | 'expiryNeedsLot' | 'duplicateLot';
+export type LineError = 'product' | 'quantity' | 'cost' | 'duplicateLot';
 export type FormError = 'warehouse' | 'destination' | 'sameWarehouse' | 'noLines' | 'tooManyLines';
 export type DocumentFormResult =
   | { ok: true; body: components['schemas']['StockDocumentBodyDto'] }
@@ -128,8 +128,6 @@ export function buildDocumentBody(input: {
     if (!linePreview(line)?.ok) lineErrors[line.key] = 'quantity';
     else if (input.kind === 'receipt' && input.costAllowed && !validUnitCost(line.unitCost))
       lineErrors[line.key] = 'cost';
-    else if (input.kind === 'receipt' && line.expiryDate && !lotCode)
-      lineErrors[line.key] = 'expiryNeedsLot';
   });
 
   if (formError || Object.keys(lineErrors).length)
@@ -148,9 +146,7 @@ export function buildDocumentBody(input: {
           ...common,
           enteredUnit: line.unit.trim(),
           enteredQuantity: normalizeQuantity(line.quantity),
-          ...(input.kind === 'receipt' && lotCode && line.expiryDate
-            ? { expiryDate: line.expiryDate }
-            : {}),
+          ...(input.kind === 'receipt' && line.expiryDate ? { expiryDate: line.expiryDate } : {}),
           ...(input.kind === 'receipt' && input.costAllowed && line.unitCost.trim()
             ? { unitCostVnd: Number(line.unitCost.trim()) }
             : {}),

@@ -3778,6 +3778,7 @@
         "chooseUnit": "Chọn đơn vị",
         "preview": "= {quantity} {unit}",
         "lotCode": "Số lô",
+        "lotHint": "Để trống để hệ thống tự cấp mã lô dạng NB-ngày-số thứ tự. Vẫn nhập được mã lô của nhà sản xuất.",
         "expiryDate": "Hạn dùng",
         "unitCost": "Giá vốn",
         "unitCostHint": "VNĐ trên đơn vị gốc ({unit}). Để trống nếu chưa biết.",
@@ -3809,7 +3810,6 @@
           "lot": "Số lô tối đa 40 ký tự và không chứa ký tự không hợp lệ.",
           "cost": "Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.",
           "expiry": "Nhập hạn dùng là ngày hợp lệ.",
-          "expiryNeedsLot": "Cần nhập số lô trước khi nhập hạn dùng.",
           "lookup": "Chờ hoặc kiểm tra lại đúng mã lô trước khi xác nhận nhận hàng.",
           "note": "Ghi chú tối đa 500 ký tự và không chứa ký tự không hợp lệ.",
           "lines": "Phiếu nhận cần từ 1 đến 200 dòng hợp lệ."
@@ -4237,6 +4237,7 @@
         "quantity": "Số lượng",
         "countedQuantity": "Số đếm ({unit})",
         "lotCode": "Số lô",
+        "lotHint": "Để trống để hệ thống tự cấp mã lô dạng NB-ngày-số thứ tự. Vẫn nhập được mã lô của nhà sản xuất.",
         "expiryDate": "Hạn dùng",
         "unitCost": "Giá vốn",
         "unitCostHint": "VNĐ trên đơn vị gốc ({unit}). Để trống nếu chưa biết.",
@@ -4258,7 +4259,6 @@
           "product": "Chọn sản phẩm.",
           "quantity": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
           "cost": "Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.",
-          "expiryNeedsLot": "Nhập số lô trước khi nhập hạn dùng.",
           "duplicateLot": "Sản phẩm và lô này đã có ở dòng khác."
         }
       }
