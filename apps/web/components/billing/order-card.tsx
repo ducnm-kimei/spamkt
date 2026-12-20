@@ -91,6 +91,7 @@ export function OrderCard({
 }>) {
   const t = useTranslations('customers.billing.order');
   const titleId = useId();
+  const loadingId = useId();
   const active = order.status === 'active';
   return (
     <Card>
@@ -129,7 +130,7 @@ export function OrderCard({
         {complete ? (
           <OrderMoney order={order} linked={linked} onReverse={onReverse} />
         ) : (
-          <div role="status">
+          <div role="status" id={loadingId}>
             <span className="sr-only">{t('paymentsLoading')}</span>
             <Skeleton className="h-10" />
           </div>
@@ -147,7 +148,8 @@ export function OrderCard({
             {onCancel ? (
               <Button
                 variant="outline"
-                aria-describedby={titleId}
+                aria-describedby={complete ? titleId : `${titleId} ${loadingId}`}
+                aria-busy={!complete}
                 disabled={!complete}
                 onClick={onCancel}
               >
