@@ -42,7 +42,7 @@ async function seed(name: string): Promise<World> {
       const made = await createChannelAccount(
         tx,
         { id, tenantId, branchId: w.branchId, kind: 'zalo_personal', createdBy: w.userId },
-        1,
+        10,
       );
       expect(made).toEqual({ ok: true, id });
     }
@@ -87,8 +87,16 @@ async function setContact(
     w.tenantId,
     `INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind,
        external_id, display_name, global_id, is_friend, member_count, last_synced_at)
-     VALUES ($1, $2, $3, $4, $5, $6, NULL, false, NULL, now())`,
-    [w.tenantId, uuidv7(), accountId, kind, externalId, displayName],
+     VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, NULL, now())`,
+    [
+      w.tenantId,
+      uuidv7(),
+      accountId,
+      kind,
+      externalId,
+      displayName,
+      kind === 'group' ? null : false,
+    ],
   );
 }
 
