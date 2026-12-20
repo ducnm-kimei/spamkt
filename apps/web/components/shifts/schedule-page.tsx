@@ -429,7 +429,7 @@ export function SchedulePage({ me }: Readonly<{ me: Me }>) {
             >
               {body()}
             </ScheduleMoveProvider>
-            {canManage ? (
+            {canManage && bulkOpen ? (
               <BulkAssignShiftDialog
                 open={bulkOpen}
                 onClose={() => setBulkOpen(false)}

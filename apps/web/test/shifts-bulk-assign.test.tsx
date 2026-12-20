@@ -183,7 +183,7 @@ describe('bulk assign shift dialog', () => {
   });
 
   it('shows a notice and refetches templates on archived template (422)', async () => {
-    const calls = await setup({}, () => problemBody(422, 'SHIFT_TEMPLATE_ARCHIVED'));
+    const calls = await setup({}, () => problemBody(422, 'TEMPLATE_ARCHIVED'));
     fireEvent.click(screen.getByRole('checkbox', { name: /Ca sáng/ }));
     fireEvent.click(saveButton());
     expect(await screen.findByText(/đã được lưu trữ/)).toBeTruthy();
