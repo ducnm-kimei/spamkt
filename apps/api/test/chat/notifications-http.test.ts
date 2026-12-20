@@ -312,7 +312,7 @@ describe('GET /notifications and POST /notifications/read', () => {
             await query(
               `INSERT INTO channel_contacts (tenant_id, id, channel_account_id,
                  kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
-               VALUES ($1, $2, $3, 'group', $4, $5, NULL, false, NULL, now())`,
+               VALUES ($1, $2, $3, 'group', $4, $5, NULL, NULL, NULL, now())`,
               [ta, uuidv7(), accountId, threadId, contactName],
             );
             await query('COMMIT');
