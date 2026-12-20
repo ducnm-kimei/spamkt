@@ -88,7 +88,8 @@ export function CancelOrderDialog({
   const t = useTranslations('customers.billing.reason');
   const refundId = useId();
   const canChooseRefund = refundableVnd > 0 && canRefund;
-  const [refund, setRefund] = useState(canChooseRefund);
+  // The checkbox is only shown once the ledger is complete; when shown it defaults to checked.
+  const [refund, setRefund] = useState(true);
   const refundChoice = canChooseRefund ? (
     <label
       htmlFor={refundId}

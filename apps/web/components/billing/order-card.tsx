@@ -145,7 +145,12 @@ export function OrderCard({
               </Button>
             ) : null}
             {onCancel ? (
-              <Button variant="outline" aria-describedby={titleId} onClick={onCancel}>
+              <Button
+                variant="outline"
+                aria-describedby={titleId}
+                disabled={!complete}
+                onClick={onCancel}
+              >
                 {t('cancel')}
               </Button>
             ) : null}

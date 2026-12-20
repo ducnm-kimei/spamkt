@@ -46,6 +46,7 @@ interface Options {
   permissions?: string[];
   orders?: unknown[];
   payments?: unknown[];
+  paymentsReply?: () => Response | Promise<Response>;
   post?: () => Response | Promise<Response>;
   catalog?: () => Response;
 }
@@ -60,7 +61,7 @@ function setup(options: Options = {}) {
     if (c.path === `/customers/${ID}/orders`)
       return json({ items: options.orders ?? [order()], nextCursor: null });
     if (c.path === `/customers/${ID}/payments`)
-      return json({ items: options.payments ?? [], nextCursor: null });
+      return options.paymentsReply?.() ?? json({ items: options.payments ?? [], nextCursor: null });
     return undefined;
   });
   renderScreen(<BillingTab customerId={ID} customerName="Chị Hà" />);
@@ -273,6 +274,11 @@ async function openReason(name: 'Hủy đơn' | 'Đảo', index = 0) {
   await waitFor(() => expect(buttons(name).length).toBeGreaterThan(index));
   await userEvent.click(buttons(name)[index]!);
 }
+async function openCancel() {
+  const button = await screen.findByRole('button', { name: 'Hủy đơn' });
+  await waitFor(() => expect(button).toHaveProperty('disabled', false));
+  await userEvent.click(button);
+}
 
 const REASON_CASES = [
   [
@@ -356,7 +362,7 @@ describe('cancel order and reverse payment', () => {
     setup({
       payments: [payment({ id: GENERAL, orderId: null, amountVnd: 100_000 })],
     });
-    await userEvent.click(await screen.findByRole('button', { name: 'Hủy đơn' }));
+    await openCancel();
     expect(dialog().queryByRole('checkbox')).toBeNull();
     expect(dialog().queryByText(/Hoàn lại/)).toBeNull();
   });
@@ -368,8 +374,26 @@ describe('cancel order and reverse payment', () => {
         payment({ id: uid(42), kind: 'reversal', reversesPaymentId: LINKED, reason: 'Nhầm' }),
       ],
     });
-    await userEvent.click(await screen.findByRole('button', { name: 'Hủy đơn' }));
+    await openCancel();
     expect(dialog().queryByRole('checkbox')).toBeNull();
+  });
+
+  it('keeps cancel disabled until every payment page is loaded, then checks the refund by default', async () => {
+    let release: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    setup({ paymentsReply: () => pending });
+    const cancel = await screen.findByRole('button', { name: 'Hủy đơn' });
+    expect(cancel).toHaveProperty('disabled', true);
+    release(json({ items: both, nextCursor: null }));
+    expect(await screen.findByText('Đã thu 200.000đ')).toBeTruthy();
+    expect(cancel).toHaveProperty('disabled', false);
+    await userEvent.click(cancel);
+    expect(dialog().getByRole('checkbox', { name: /Hoàn lại 200\.000đ/ })).toHaveProperty(
+      'checked',
+      true,
+    );
   });
 
   it('without customer.payment: no refund checkbox and a warning that the order will not auto-refund', async () => {
