@@ -339,9 +339,13 @@ describe('orderShortageDetailsSchema', () => {
 describe('cancelCustomerOrderBodySchema', () => {
   it.each([
     { name: '300 characters', body: { reason: 'a'.repeat(BILLING_REASON_MAX) }, ok: true },
+    { name: 'reversePayments true', body: { reason: 'ok', reversePayments: true }, ok: true },
+    { name: 'reversePayments false', body: { reason: 'ok', reversePayments: false }, ok: true },
     { name: 'blank reason', body: { reason: '   ' }, ok: false },
     { name: '301 characters', body: { reason: 'a'.repeat(BILLING_REASON_MAX + 1) }, ok: false },
     { name: 'NUL in reason', body: { reason: 'a\u0000b' }, ok: false },
+    { name: 'reversePayments string', body: { reason: 'ok', reversePayments: 'true' }, ok: false },
+    { name: 'reversePayments null', body: { reason: 'ok', reversePayments: null }, ok: false },
     { name: 'extra key', body: { reason: 'ok', extra: true }, ok: false },
     { name: 'missing reason', body: {}, ok: false },
   ])('$name -> $ok', ({ body, ok }) => {

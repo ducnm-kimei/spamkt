@@ -58,3 +58,11 @@ export function unpaidOrderCount(
 
 export const canReverse = (payment: CustomerPayment) =>
   payment.kind === 'payment' && !payment.reversed;
+
+/** Net amount a cancel refund reverses: each linked unreversed payment in full, once. */
+export function refundableOrderVnd(payments: readonly CustomerPayment[]): number {
+  return payments.reduce(
+    (total, payment) => (canReverse(payment) ? total + payment.amountVnd : total),
+    0,
+  );
+}

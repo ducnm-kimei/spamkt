@@ -243,7 +243,7 @@ Tới S15-06 quy tắc 'cơ sở chính' còn hiệu lực; sau S15 khách thu�
 **Là** Sale/Quản lý có quyền, **tôi muốn** tạo đơn cho khách (dịch vụ lẻ hoặc gói liệu trình) và ghi thu tiền tại quầy, **để** có doanh thu thật và khớp sổ công nợ (T1–T5).
 
 **Tiêu chí nghiệm thu**
-- [ ] Tạo đơn: chọn khách, cơ sở, 1–20 dòng "dịch vụ (giá đề xuất từ danh mục, chỉnh được)" hoặc "gói của khách (giá chép từ gói)"; đơn **bất biến sau khi tạo**; hủy đơn có lý do (giữ lịch sử dòng). Cần `customer.order` phủ khách.
+- [ ] Tạo đơn: chọn khách, cơ sở, 1–20 dòng "dịch vụ (giá đề xuất từ danh mục, chỉnh được)" hoặc "gói của khách (giá chép từ gói)"; đơn **bất biến sau khi tạo**; hủy đơn có lý do (giữ lịch sử dòng). Cần `customer.order` phủ khách. Khi hủy đơn có khoản thu gắn đơn chưa đảo, người có `customer.payment` chọn được hoàn tiền (mặc định bật) để tạo đảo thu trong cùng transaction; khoản thu trả chung không tự hoàn.
 - [ ] Thu tiền: số tiền > 0, phương thức tiền mặt/chuyển khoản/thẻ, **gắn đơn hoặc trả chung trừ nợ**; đảo thu đúng một phiếu có lý do. Cần `customer.payment` phủ khách.
 - [ ] Công nợ hiển thị trên hồ sơ = tổng đơn `active` − net thu (kể cả trả chung), không cột tay; thu thừa hiện "khách dư".
 - [ ] Đơn/thu ngoài phạm vi → 404; thiếu quyền → 403; tenant khác → 404. Audit `customer.order_created|cancelled|payment_recorded|payment_reversed`.

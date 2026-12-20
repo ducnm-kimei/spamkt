@@ -81,13 +81,15 @@ export function useRecordPayment(id: string) {
 
 export function useCancelOrder(id: string) {
   const session = useAuthSession();
-  return useBillingMutation(id, ({ orderId, reason }: CancelBody & { orderId: string }) =>
-    unwrap(
-      session.api().POST('/customers/{id}/orders/{oid}/cancel', {
-        params: { path: { id, oid: orderId } },
-        body: { reason },
-      }),
-    ),
+  return useBillingMutation(
+    id,
+    ({ orderId, reason, reversePayments }: CancelBody & { orderId: string }) =>
+      unwrap(
+        session.api().POST('/customers/{id}/orders/{oid}/cancel', {
+          params: { path: { id, oid: orderId } },
+          body: reversePayments ? { reason, reversePayments: true } : { reason },
+        }),
+      ),
   );
 }
 

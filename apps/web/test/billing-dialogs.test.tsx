@@ -275,9 +275,30 @@ async function openReason(name: 'Hủy đơn' | 'Đảo', index = 0) {
 }
 
 const REASON_CASES = [
-  ['Hủy đơn', 0, `/customers/${ID}/orders/${ORDER}/cancel`, 'Xác nhận hủy', 'Đã hủy đơn'],
-  ['Đảo', 0, `/customers/${ID}/payments/${LINKED}/reverse`, 'Xác nhận đảo', 'Đã đảo khoản thu'],
-  ['Đảo', 1, `/customers/${ID}/payments/${GENERAL}/reverse`, 'Xác nhận đảo', 'Đã đảo khoản thu'],
+  [
+    'Hủy đơn',
+    0,
+    `/customers/${ID}/orders/${ORDER}/cancel`,
+    'Xác nhận hủy',
+    'Đã hủy đơn và hoàn khoản đã thu',
+    { reason: 'Nhập nhầm', reversePayments: true },
+  ],
+  [
+    'Đảo',
+    0,
+    `/customers/${ID}/payments/${LINKED}/reverse`,
+    'Xác nhận đảo',
+    'Đã đảo khoản thu',
+    { reason: 'Nhập nhầm' },
+  ],
+  [
+    'Đảo',
+    1,
+    `/customers/${ID}/payments/${GENERAL}/reverse`,
+    'Xác nhận đảo',
+    'Đã đảo khoản thu',
+    { reason: 'Nhập nhầm' },
+  ],
 ] as const;
 
 describe('cancel order and reverse payment', () => {
@@ -292,7 +313,7 @@ describe('cancel order and reverse payment', () => {
 
   it.each(REASON_CASES)(
     '%s #%i: one POST with the trimmed reason, then a toast',
-    async (name, index, path, confirm, saved) => {
+    async (name, index, path, confirm, saved, expectedBody) => {
       const calls = setup({ payments: both });
       await openReason(name, index);
       fill('Lý do', '  Nhập nhầm  ');
@@ -302,10 +323,61 @@ describe('cancel order and reverse payment', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(posts(calls)).toHaveLength(1);
       expect(posts(calls)[0]!.path).toBe(path);
-      expect(posts(calls)[0]!.body).toEqual({ reason: 'Nhập nhầm' });
+      expect(posts(calls)[0]!.body).toEqual(expectedBody);
       expect(await screen.findByText(saved)).toBeTruthy();
     },
   );
+
+  it('shows the linked unreversed total checked by default and sends reversePayments true', async () => {
+    const calls = setup({ payments: both });
+    await openReason('Hủy đơn');
+    const checkbox = dialog().getByRole('checkbox', { name: /Hoàn lại 200\.000đ/ });
+    expect(checkbox).toHaveProperty('checked', true);
+    expect(dialog().queryByText(/trả chung/)).toBeTruthy();
+    fill('Lý do', 'Khách đổi ý');
+    await submit('Xác nhận hủy');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)[0]!.body).toEqual({ reason: 'Khách đổi ý', reversePayments: true });
+    expect(await screen.findByText('Đã hủy đơn và hoàn khoản đã thu')).toBeTruthy();
+  });
+
+  it('unchecking the refund sends only the reason and keeps the plain saved toast', async () => {
+    const calls = setup({ payments: both });
+    await openReason('Hủy đơn');
+    await userEvent.click(dialog().getByRole('checkbox', { name: /Hoàn lại 200\.000đ/ }));
+    fill('Lý do', 'Khách đổi ý');
+    await submit('Xác nhận hủy');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(posts(calls)[0]!.body).toEqual({ reason: 'Khách đổi ý' });
+    expect(await screen.findByText('Đã hủy đơn')).toBeTruthy();
+  });
+
+  it('offers no refund checkbox without unreversed linked payments (general only or already reversed)', async () => {
+    setup({
+      payments: [payment({ id: GENERAL, orderId: null, amountVnd: 100_000 })],
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Hủy đơn' }));
+    expect(dialog().queryByRole('checkbox')).toBeNull();
+    expect(dialog().queryByText(/Hoàn lại/)).toBeNull();
+  });
+
+  it('offers no refund checkbox on already reversed linked payments', async () => {
+    setup({
+      payments: [
+        payment({ reversed: true }),
+        payment({ id: uid(42), kind: 'reversal', reversesPaymentId: LINKED, reason: 'Nhầm' }),
+      ],
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Hủy đơn' }));
+    expect(dialog().queryByRole('checkbox')).toBeNull();
+  });
+
+  it('without customer.payment: no refund checkbox and a warning that the order will not auto-refund', async () => {
+    setup({ permissions: ['customer.view', 'customer.order'], payments: both });
+    await openReason('Hủy đơn');
+    expect(dialog().queryByRole('checkbox')).toBeNull();
+    expect(dialog().getByText(/không có quyền đảo khoản thu/)).toBeTruthy();
+  });
 
   it.each([
     ['Hủy đơn', 'Xác nhận hủy', 409, 'ORDER_NOT_EDITABLE', /không còn sửa được/],

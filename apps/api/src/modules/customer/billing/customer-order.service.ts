@@ -27,7 +27,9 @@ import {
   insertOrder,
   requireWritable,
   resolveBillingCustomer,
+  unreversedOrderPaymentIds,
 } from './customer-billing.repository.js';
+import { reversePaymentWithAudit } from './customer-payment.service.js';
 import { decodeBillingCursor, listOrders, readOrder } from './customer-billing-read.repository.js';
 import { orderRequestHash } from './order-request-hash.js';
 
@@ -235,6 +237,15 @@ export class CustomerOrderService {
     return withTenant(actor.tenantId, async (tx) => {
       const effective = await permissionsOf(tx, actor.userId);
       const access = billingWriteAccessOf(effective, actor.userId, 'customer.order');
+      // Permissions win over body validation: reversePayments true checks customer.payment before
+      // the rest of the body is parsed.
+      const wantsReverse =
+        typeof rawBody === 'object' &&
+        rawBody !== null &&
+        (rawBody as { reversePayments?: unknown }).reversePayments === true;
+      const paymentAccess = wantsReverse
+        ? billingWriteAccessOf(effective, actor.userId, 'customer.payment')
+        : null;
       const parsed = shared.cancelCustomerOrderBodySchema.safeParse(rawBody ?? {});
       if (!parsed.success) throw badRequest();
       // No requireInventoryEnabled: a cancel must stay possible if the plan lapses.
@@ -290,6 +301,23 @@ export class CustomerOrderService {
           after: { documentId: result.saleDocumentId, reversalId: result.reversalDocumentId },
           ...withContext(context),
         });
+      }
+      if (paymentAccess !== null) {
+        const paymentIds = await unreversedOrderPaymentIds(tx, id);
+        for (const paymentId of paymentIds) {
+          const reversed = await reversePaymentWithAudit(
+            tx,
+            this.audit,
+            actor,
+            paymentAccess,
+            { customerId: result.customerId, paymentId, reason: parsed.data.reason },
+            context,
+          );
+          // A concurrent manual reversal of the same payment is already the wanted end state.
+          if (!reversed.ok && reversed.code !== 'PAYMENT_ALREADY_REVERSED') {
+            throw new AppException(409, shared.CUSTOMER_PAYMENT_ERROR_CODES[reversed.code]);
+          }
+        }
       }
       return shared.customerOrderSchema.parse(present(await readOrder(tx, id)));
     });

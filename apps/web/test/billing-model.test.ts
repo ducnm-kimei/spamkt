@@ -5,6 +5,7 @@ import {
   canReverse,
   orderMoney,
   orderNo,
+  refundableOrderVnd,
   splitPayments,
   unpaidOrderCount,
   type CustomerOrder,
@@ -59,6 +60,16 @@ describe('billing model', () => {
     expect(orderMoney(order, pair)).toEqual({ collectedVnd: 0, remainingVnd: 300_000 });
     expect(pair.map(canReverse)).toEqual([false, false]);
     expect(canReverse(payment({}))).toBe(true);
+  });
+
+  it('sums only unreversed payments linked to an order for a cancel refund', () => {
+    const linked = [
+      payment({ amountVnd: 120_000 }),
+      payment({ id: 'p2', amountVnd: 30_000, reversed: true }),
+      payment({ id: 'p3', kind: 'reversal', reversesPaymentId: 'p1', amountVnd: 120_000 }),
+    ];
+    expect(refundableOrderVnd(linked)).toBe(120_000);
+    expect(refundableOrderVnd([])).toBe(0);
   });
 
   it('splits order payments from general ones', () => {

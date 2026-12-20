@@ -131,9 +131,16 @@ export class CancelCustomerOrderBodyDto {
   @ApiProperty({
     minLength: 1,
     maxLength: shared.BILLING_REASON_MAX,
-    description: 'Trimmed; 1-300 characters.',
+    description:
+      'Trimmed; 1-300 characters. Also used as the reversal reason when reversePayments is true.',
   })
   reason!: string;
+  @ApiPropertyOptional({
+    type: Boolean,
+    description:
+      'Also reverses every unreversed payment linked to this order in the same transaction; needs customer.payment. General payments are not reversed. A reversal copies the original branch, method and amount.',
+  })
+  reversePayments?: boolean;
 }
 
 export class CustomerPaymentDto implements shared.CustomerPayment {
@@ -391,7 +398,7 @@ export class CustomerBillingController {
   @ApiOperation({
     operationId: 'cancelCustomerOrder',
     description:
-      'Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction.',
+      'Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction. With reversePayments true, also reverses every unreversed payment linked to the order in the same transaction, using the cancel reason; general payments are not reversed. Needs customer.payment.',
   })
   @ApiParam(ID_PARAM)
   @ApiParam(OID_PARAM)
@@ -401,11 +408,11 @@ export class CustomerBillingController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(
     403,
-    'Missing customer.order or customer.view (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED).',
+    'Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED).',
   )
   @ApiProblemResponse(
     404,
-    `${NOT_FOUND} Also an order whose branch is outside the caller's inventory coverage.`,
+    `${NOT_FOUND} Also an order whose branch is outside the caller's inventory coverage, or a linked payment branch outside the caller's payment write scope.`,
   )
   @ApiProblemResponse(409, `${C.ORDER_NOT_EDITABLE}: the order is already cancelled.`)
   @ApiProblemResponse(

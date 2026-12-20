@@ -14,6 +14,7 @@ import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
+  refundableOrderVnd,
   splitPayments,
   unpaidOrderCount,
   type CustomerOrder,
@@ -164,6 +165,10 @@ export function BillingTab({
           customerId={customerId}
           orderId={dialog.order.id}
           hasPackageLine={dialog.order.items.some((i) => i.kind === 'package')}
+          refundableVnd={
+            payments.complete ? refundableOrderVnd(byOrder.get(dialog.order.id) ?? []) : 0
+          }
+          canRefund={canPay}
           onClose={() => setDialog(null)}
         />
       ) : null}

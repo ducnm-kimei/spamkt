@@ -414,6 +414,21 @@ export async function recordPayment(
   return { ok: true, paymentId, customerId: storedCustomerId };
 }
 
+/** Unreversed payment ids linked to one order, oldest first (a cancel refund reverses each once). */
+export async function unreversedOrderPaymentIds(tx: Tx, orderId: string): Promise<string[]> {
+  const rows = await list<{ id: string }>(
+    tx,
+    sql`SELECT p.id::text AS id
+      FROM customer_payments p
+      WHERE p.order_id = ${orderId.toLowerCase()}::uuid
+        AND p.kind = 'payment'
+        AND NOT EXISTS (SELECT 1 FROM customer_payments r
+          WHERE r.tenant_id = p.tenant_id AND r.reverses_payment_id = p.id)
+      ORDER BY p.created_at, p.id`,
+  );
+  return rows.map((row) => row.id);
+}
+
 export type ReversePaymentResult =
   | {
       ok: true;

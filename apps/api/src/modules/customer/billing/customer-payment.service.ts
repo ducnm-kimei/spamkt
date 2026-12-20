@@ -11,9 +11,11 @@ import { AuditWriter } from '../../audit/audit-writer.js';
 import { customerAccessOf } from '../customer-scope.js';
 import { permissionsOf } from '../customer.service.js';
 import {
+  type BillingWriteAccess,
   billingWriteAccessOf,
   recordPayment,
   reversePayment,
+  type ReversePaymentResult,
 } from './customer-billing.repository.js';
 import {
   customerBalance,
@@ -42,6 +44,34 @@ function present(payment: shared.CustomerPayment): shared.CustomerPayment {
     ...payment,
     reason: payment.reason === null ? null : shared.maskPhonesInText(payment.reason),
   };
+}
+
+/** Reverses one payment and writes its audit row in the caller's transaction. */
+export async function reversePaymentWithAudit(
+  tx: Tx,
+  audit: AuditWriter,
+  actor: Actor,
+  access: BillingWriteAccess,
+  input: { customerId: string; paymentId: string; reason: string },
+  context?: AuditContext,
+): Promise<ReversePaymentResult> {
+  const result = await reversePayment(tx, access, input);
+  if (!result.ok) return result;
+  await audit.record(tx, {
+    action: 'customer.payment_reversed',
+    actor: { kind: 'user', id: actor.userId },
+    objectId: result.reversalId,
+    after: {
+      customerId: result.customerId,
+      branchId: result.branchId,
+      orderId: result.orderId,
+      amountVnd: result.amountVnd,
+      method: result.method,
+      reversesPaymentId: input.paymentId.toLowerCase(),
+    },
+    ...withContext(context),
+  });
+  return result;
 }
 
 @Injectable()
@@ -109,26 +139,15 @@ export class CustomerPaymentService {
       const access = billingWriteAccessOf(effective, actor.userId, 'customer.payment');
       const parsed = shared.reverseCustomerPaymentBodySchema.safeParse(rawBody ?? {});
       if (!parsed.success) throw badRequest();
-      const result = await reversePayment(tx, access, {
-        customerId,
-        paymentId,
-        reason: parsed.data.reason,
-      });
+      const result = await reversePaymentWithAudit(
+        tx,
+        this.audit,
+        actor,
+        access,
+        { customerId, paymentId, reason: parsed.data.reason },
+        context,
+      );
       if (!result.ok) throw new AppException(409, PAYMENT_CODES[result.code]);
-      await this.audit.record(tx, {
-        action: 'customer.payment_reversed',
-        actor: { kind: 'user', id: actor.userId },
-        objectId: result.reversalId,
-        after: {
-          customerId: result.customerId,
-          branchId: result.branchId,
-          orderId: result.orderId,
-          amountVnd: result.amountVnd,
-          method: result.method,
-          reversesPaymentId: paymentId.toLowerCase(),
-        },
-        ...withContext(context),
-      });
       return shared.customerPaymentSchema.parse(present(await readPayment(tx, result.reversalId)));
     });
   }

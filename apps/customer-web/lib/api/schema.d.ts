@@ -1446,8 +1446,10 @@ export interface components {
       version: number;
     };
     CancelCustomerOrderBodyDto: {
-      /** @description Trimmed; 1-300 characters. */
+      /** @description Trimmed; 1-300 characters. Also used as the reversal reason when reversePayments is true. */
       reason: string;
+      /** @description Also reverses every unreversed payment linked to this order in the same transaction; needs customer.payment. General payments are not reversed. A reversal copies the original branch, method and amount. */
+      reversePayments?: boolean;
     };
     CancelCustomerPackageBodyDto: {
       /** @description Trimmed; 1-300 characters. */

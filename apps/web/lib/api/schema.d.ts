@@ -2148,7 +2148,7 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction. */
+    /** @description Cancels an active order with a reason (stored raw, returned with phones masked); a second cancel answers 409 ORDER_NOT_EDITABLE. A product order also posts a reversal of its sale document in the same transaction. With reversePayments true, also reverses every unreversed payment linked to the order in the same transaction, using the cancel reason; general payments are not reversed. Needs customer.payment. */
     post: operations['cancelCustomerOrder'];
     delete?: never;
     options?: never;
@@ -6054,8 +6054,10 @@ export interface components {
       version: number;
     };
     CancelCustomerOrderBodyDto: {
-      /** @description Trimmed; 1-300 characters. */
+      /** @description Trimmed; 1-300 characters. Also used as the reversal reason when reversePayments is true. */
       reason: string;
+      /** @description Also reverses every unreversed payment linked to this order in the same transaction; needs customer.payment. General payments are not reversed. A reversal copies the original branch, method and amount. */
+      reversePayments?: boolean;
     };
     CancelCustomerPackageBodyDto: {
       /** @description Trimmed; 1-300 characters. */
@@ -22175,7 +22177,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
+      /** @description Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead. */
       403: {
         headers: {
           [name: string]: unknown;
@@ -22184,7 +22186,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also an order whose branch is outside the caller's inventory coverage. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      /** @description Unknown, another customer, out of scope, another tenant's or malformed (NOT_FOUND, same body). Also an order whose branch is outside the caller's inventory coverage, or a linked payment branch outside the caller's payment write scope. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
       404: {
         headers: {
           [name: string]: unknown;

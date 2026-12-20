@@ -138,7 +138,10 @@ export const orderShortageDetailsSchema = z.strictObject({
     .max(ORDER_ITEMS_MAX),
 });
 export type OrderShortageDetails = z.infer<typeof orderShortageDetailsSchema>;
-export const cancelCustomerOrderBodySchema = z.strictObject({ reason: billingReasonSchema });
+export const cancelCustomerOrderBodySchema = z.strictObject({
+  reason: billingReasonSchema,
+  reversePayments: z.boolean().optional(),
+});
 export const recordCustomerPaymentBodySchema = z.strictObject({
   branchId: uuid,
   amountVnd: paymentAmountSchema,
