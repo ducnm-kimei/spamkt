@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   billingDate,
+  billingTotals,
   canReverse,
   orderMoney,
   orderNo,
@@ -88,6 +89,52 @@ describe('billing model', () => {
       collectedVnd: 400_000,
       remainingVnd: -100_000,
     });
+  });
+
+  it('separates per-order paid and remaining totals from unallocated credit', () => {
+    expect(
+      billingTotals({
+        orderedVnd: 12_950_000,
+        collectedVnd: 13_500_000,
+        debtVnd: -550_000,
+        creditVnd: 550_000,
+        creditAvailableVnd: 5_550_000,
+      }),
+    ).toEqual({
+      orderedVnd: 12_950_000,
+      paidVnd: 7_950_000,
+      remainingVnd: 5_000_000,
+      availableCreditVnd: 5_550_000,
+      netDebtVnd: 0,
+      netCreditVnd: 550_000,
+    });
+  });
+
+  it('nets unallocated credit against unpaid orders without a negative balance', () => {
+    expect(
+      billingTotals({
+        orderedVnd: 500_000,
+        collectedVnd: 300_000,
+        debtVnd: 200_000,
+        creditVnd: 0,
+        creditAvailableVnd: 100_000,
+      }),
+    ).toEqual({
+      orderedVnd: 500_000,
+      paidVnd: 200_000,
+      remainingVnd: 300_000,
+      availableCreditVnd: 100_000,
+      netDebtVnd: 200_000,
+      netCreditVnd: 0,
+    });
+    expect(
+      billingTotals({
+        orderedVnd: 0,
+        collectedVnd: 0,
+        debtVnd: 0,
+        creditVnd: 0,
+      }),
+    ).toMatchObject({ paidVnd: 0, remainingVnd: 0, availableCreditVnd: 0 });
   });
 
   it('names the payment state of each order from its linked ledger', () => {

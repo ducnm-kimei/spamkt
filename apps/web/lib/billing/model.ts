@@ -34,6 +34,48 @@ export function orderMoney(order: CustomerOrder, linked: readonly CustomerPaymen
   return { collectedVnd, remainingVnd: order.totalVnd - collectedVnd };
 }
 
+export interface BillingSummaryInput {
+  readonly orderedVnd: number;
+  readonly collectedVnd: number;
+  readonly debtVnd: number;
+  readonly creditVnd: number;
+  readonly creditAvailableVnd?: number;
+}
+
+export interface BillingTotals {
+  /** Sum of active order totals. */
+  readonly orderedVnd: number;
+  /** Cash and credit already allocated to active orders (ordered - remaining). */
+  readonly paidVnd: number;
+  /** Sum of active order balances still owed. */
+  readonly remainingVnd: number;
+  /** Cash collected but not yet allocated to an active order. */
+  readonly availableCreditVnd: number;
+  /** Net payable after using available credit. */
+  readonly netDebtVnd: number;
+  /** Net overpayment after offsetting every active order balance. */
+  readonly netCreditVnd: number;
+}
+
+/**
+ * Operational totals from the billing summary: `collectedVnd - creditAvailableVnd` is the amount
+ * allocated to active orders (cash linked plus credit applied), so the remainder is the unpaid
+ * order balance. Net debt/credit are the server's totals after offsetting available credit.
+ */
+export function billingTotals(summary: BillingSummaryInput): BillingTotals {
+  const orderedVnd = Math.max(0, summary.orderedVnd);
+  const availableCreditVnd = Math.max(0, summary.creditAvailableVnd ?? 0);
+  const paidVnd = Math.max(0, Math.min(orderedVnd, summary.collectedVnd - availableCreditVnd));
+  return {
+    orderedVnd,
+    paidVnd,
+    remainingVnd: orderedVnd - paidVnd,
+    availableCreditVnd,
+    netDebtVnd: Math.max(0, summary.debtVnd),
+    netCreditVnd: Math.max(0, summary.creditVnd),
+  };
+}
+
 export type OrderPaymentState = 'cancelled' | 'unpaid' | 'partial' | 'paid' | 'overpaid';
 
 /** Payment state of one order from its linked ledger entries; cancelled orders are never owed. */
