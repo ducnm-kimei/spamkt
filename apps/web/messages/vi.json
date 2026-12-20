@@ -5045,7 +5045,9 @@
       "emptyTitle": "Chưa có đơn nào",
       "empty": "Đơn bán dịch vụ và gói liệu trình của khách sẽ hiện ở đây.",
       "debt": {
-        "credit": "Khách dư {amount}",
+        "availableCredit": "Số dư khách có thể dùng: {amount}",
+        "creditAfterDebt": "Khách dư sau khi trừ hết công nợ: {amount}",
+        "netDebt": "Sau khi dùng hết số dư, còn phải thu: {amount}",
         "unpaid": "({count} đơn chưa thu hết)"
       },
       "summary": {
@@ -5053,7 +5055,7 @@
         "ordered": "Tổng đơn hiệu lực",
         "paid": "Đã thanh toán",
         "remaining": "Còn nợ",
-        "hint": "Tổng đơn chỉ tính đơn đang hiệu lực; đã thanh toán và còn nợ tính trên toàn bộ khoản thu của khách."
+        "hint": "Tổng đơn, đã thanh toán và còn nợ tính theo từng đơn hiệu lực; số dư khách có thể dùng là tiền đã thu chưa gắn đơn."
       },
       "order": {
         "title": "Đơn {no} · {date} · {branch}",
@@ -5120,8 +5122,8 @@
           "method": "Phương thức",
           "order": "Gắn đơn",
           "general": "Trả chung",
-          "orderOption": "Đơn {no} · {total}",
-          "useCredit": "Dùng số dư khách (còn {amount})",
+          "orderOption": "Đơn {no} · còn nợ {remaining}",
+          "useCredit": "Dùng số dư khách (có thể dùng {amount})",
           "creditHint": "Trừ tối đa {amount} vào đơn này, không thu thêm tiền mặt.",
           "creditPickOrder": "Chọn một đơn để trừ số dư.",
           "submit": "Ghi thu",

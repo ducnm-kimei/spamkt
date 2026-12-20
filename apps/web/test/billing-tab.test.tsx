@@ -106,8 +106,15 @@ const orderCards = () => screen.findAllByRole('group', { name: /^Đơn #/ });
 
 describe('billing tab', () => {
   it('shows customer credit, never a negative debt', async () => {
-    setup({ billing: { debtVnd: -50_000, creditVnd: 50_000 } });
-    expect(await screen.findByText('Khách dư 50.000đ')).toBeTruthy();
+    setup({
+      billing: {
+        collectedVnd: 50_000,
+        debtVnd: -50_000,
+        creditVnd: 50_000,
+        creditAvailableVnd: 50_000,
+      },
+    });
+    expect(await screen.findByText('Số dư khách có thể dùng: 50.000đ')).toBeTruthy();
     expect(within(screen.getByLabelText('Tổng cộng của khách')).getByText('Còn nợ')).toBeTruthy();
     expect(text()).not.toContain('-50.000');
   });
@@ -155,6 +162,46 @@ describe('billing tab', () => {
     expect(within(card!).getByText('Chưa thanh toán')).toBeTruthy();
     expect(within(card!).getByText('Đã thanh toán 0đ')).toBeTruthy();
     expect(within(card!).getByText('Còn nợ 500.000đ')).toBeTruthy();
+  });
+
+  it('keeps order balances and available credit apart from the net overpayment', async () => {
+    setup({
+      billing: {
+        orderedVnd: 12_950_000,
+        collectedVnd: 13_500_000,
+        debtVnd: -550_000,
+        creditVnd: 550_000,
+        creditAvailableVnd: 5_550_000,
+      },
+      orders: () => page([order({ totalVnd: 9_000_000 })]),
+      payments: () => page([payment(40, { amountVnd: 4_000_000 })]),
+    });
+    const totals = within(await screen.findByLabelText('Tổng cộng của khách'));
+    expect(totals.getByText('12.950.000đ')).toBeTruthy();
+    expect(totals.getByText('7.950.000đ')).toBeTruthy();
+    expect(totals.getByText('5.000.000đ')).toBeTruthy();
+    expect(screen.getByText('Số dư khách có thể dùng: 5.550.000đ')).toBeTruthy();
+    expect(screen.getByText('Khách dư sau khi trừ hết công nợ: 550.000đ')).toBeTruthy();
+    const [card] = await orderCards();
+    expect(within(card!).getByText('Đã thanh toán 4.000.000đ')).toBeTruthy();
+    expect(within(card!).getByText('Còn nợ 5.000.000đ')).toBeTruthy();
+  });
+
+  it('shows net debt after using available credit', async () => {
+    setup({
+      billing: {
+        orderedVnd: 500_000,
+        collectedVnd: 300_000,
+        debtVnd: 200_000,
+        creditVnd: 0,
+        creditAvailableVnd: 100_000,
+      },
+    });
+    const totals = within(await screen.findByLabelText('Tổng cộng của khách'));
+    expect(totals.getByText('200.000đ')).toBeTruthy();
+    expect(totals.getByText('300.000đ')).toBeTruthy();
+    expect(screen.getByText('Số dư khách có thể dùng: 100.000đ')).toBeTruthy();
+    expect(screen.getByText('Sau khi dùng hết số dư, còn phải thu: 200.000đ')).toBeTruthy();
   });
 
   it('shows an overpaid order as paid with the excess amount', async () => {

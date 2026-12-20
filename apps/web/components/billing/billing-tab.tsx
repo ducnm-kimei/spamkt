@@ -14,6 +14,7 @@ import { Notice } from '@/components/ui/notice';
 import { Skeleton } from '@/components/ui/skeleton';
 import { can, useMe } from '@/lib/auth/use-me';
 import {
+  billingTotals,
   orderMoney,
   payableOrders,
   refundableOrderVnd,
@@ -84,7 +85,7 @@ export function BillingTab({
     orders: !orders.hasNextPage,
     payments: payments.complete,
   });
-  const { orderedVnd, collectedVnd, debtVnd, creditVnd } = summary.data;
+  const totals = billingTotals(summary.data);
   // Display only: the API checks each write again.
   const canPay = me.data !== undefined && can(me.data, 'customer.payment');
   const pay = (orderId: string | null, suggestedVnd: number) =>
@@ -109,15 +110,15 @@ export function BillingTab({
             >
               <div>
                 <dt className="text-xs text-ink-muted">{t('summary.ordered')}</dt>
-                <dd className="text-lg font-semibold">{formatVnd(orderedVnd)}</dd>
+                <dd className="text-lg font-semibold">{formatVnd(totals.orderedVnd)}</dd>
               </div>
               <div>
                 <dt className="text-xs text-ink-muted">{t('summary.paid')}</dt>
-                <dd className="text-lg font-semibold">{formatVnd(collectedVnd)}</dd>
+                <dd className="text-lg font-semibold">{formatVnd(totals.paidVnd)}</dd>
               </div>
               <div>
                 <dt className="text-xs text-ink-muted">{t('summary.remaining')}</dt>
-                <dd className="text-lg font-semibold">{formatVnd(Math.max(0, debtVnd))}</dd>
+                <dd className="text-lg font-semibold">{formatVnd(totals.remainingVnd)}</dd>
               </div>
             </dl>
             {canPay ? (
@@ -125,17 +126,28 @@ export function BillingTab({
                 variant="outline"
                 aria-busy={!payments.complete}
                 disabled={!payments.complete}
-                onClick={() => pay(null, debtVnd)}
+                onClick={() => pay(null, summary.data.debtVnd)}
               >
                 {t('order.pay')}
               </Button>
             ) : null}
           </div>
-          {creditVnd > 0 ? (
+          {totals.availableCreditVnd > 0 ? (
             <p className="text-sm font-semibold">
-              {t('debt.credit', { amount: formatVnd(creditVnd) })}
+              {t('debt.availableCredit', { amount: formatVnd(totals.availableCreditVnd) })}
             </p>
-          ) : unpaid !== null && unpaid > 0 ? (
+          ) : null}
+          {totals.remainingVnd > 0 && totals.availableCreditVnd > 0 && totals.netCreditVnd > 0 ? (
+            <p className="text-sm text-ink-muted">
+              {t('debt.creditAfterDebt', { amount: formatVnd(totals.netCreditVnd) })}
+            </p>
+          ) : null}
+          {totals.remainingVnd > 0 && totals.availableCreditVnd > 0 && totals.netDebtVnd > 0 ? (
+            <p className="text-sm text-ink-muted">
+              {t('debt.netDebt', { amount: formatVnd(totals.netDebtVnd) })}
+            </p>
+          ) : null}
+          {unpaid !== null && unpaid > 0 ? (
             <p className="text-sm text-ink-muted">{t('debt.unpaid', { count: unpaid })}</p>
           ) : null}
           <p className="text-xs text-ink-muted">{t('summary.hint')}</p>

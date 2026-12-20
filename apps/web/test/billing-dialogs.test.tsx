@@ -193,6 +193,27 @@ describe('payment dialog', () => {
     await userEvent.click(buttons('Thu tiền')[0]!);
     const select = dialog().getByLabelText('Gắn đơn') as HTMLSelectElement;
     expect(Array.from(select.options, (option) => option.value)).toEqual(['', OTHER]);
+    expect(select.options[1]?.textContent).toContain('còn nợ 300.000đ');
+  });
+
+  it('shows an order balance in the option and caps credit by it', async () => {
+    setup({
+      orders: [order({ totalVnd: 9_000_000 })],
+      payments: [payment({ amountVnd: 4_000_000 })],
+      creditAvailableVnd: 5_550_000,
+    });
+    await screen.findByText('Thanh toán một phần');
+    await userEvent.click(buttons('Thu tiền')[1]!);
+    const select = dialog().getByLabelText('Gắn đơn') as HTMLSelectElement;
+    expect(select.options[1]?.textContent).toContain('còn nợ 5.000.000đ');
+    const checkbox = dialog().getByRole('checkbox', {
+      name: /Dùng số dư khách \(có thể dùng 5\.550\.000đ\)/,
+    });
+    await userEvent.click(checkbox);
+    expect((dialog().getByLabelText('Số tiền (đ)') as HTMLInputElement).value).toBe('5000000');
+    expect(
+      dialog().getByText('Trừ tối đa 5.000.000đ vào đơn này, không thu thêm tiền mặt.'),
+    ).toBeTruthy();
   });
 
   it('waits for every payment page before enabling payment', async () => {

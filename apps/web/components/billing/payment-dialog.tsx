@@ -118,7 +118,7 @@ export function PaymentDialog({
           <option key={order.id} value={order.id}>
             {t('form.payment.orderOption', {
               no: orderNo(order.id),
-              total: formatVnd(order.totalVnd),
+              remaining: formatVnd(remainingByOrder.get(order.id) ?? 0),
             })}
           </option>
         ))}
