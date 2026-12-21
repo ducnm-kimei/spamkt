@@ -34,14 +34,16 @@ export function useMyTreatmentHistory(enabled = true) {
   });
 }
 
-export function useMyOrders(tab: OrderTab, enabled = true) {
+export function useMyOrders(tab: OrderTab | undefined, enabled = true) {
   return useInfiniteQuery({
-    queryKey: [...ORDERS_KEY, tab],
+    queryKey: [...ORDERS_KEY, tab ?? 'all'],
     enabled,
     queryFn: ({ pageParam }) =>
       call(() =>
         portalClient().GET('/portal/me/orders', {
-          params: { query: { limit: 20, cursor: pageParam, tab } },
+          params: {
+            query: { limit: 20, cursor: pageParam, ...(tab === undefined ? {} : { tab }) },
+          },
         }),
       ),
     initialPageParam: undefined as string | undefined,

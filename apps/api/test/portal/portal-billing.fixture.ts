@@ -258,12 +258,14 @@ export async function seedAutoUsage(
   packageId: string,
   packageItemId: string,
   appointmentId: string,
-): Promise<void> {
+): Promise<string> {
+  const id = uuid();
   await withTenant(w.ta, async (tx) => {
     await tx.execute(sql`INSERT INTO customer_package_usages
         (id, tenant_id, package_id, package_item_id, kind, appointment_id)
-      VALUES (${uuid()}, ${w.ta}, ${packageId}, ${packageItemId}, 'auto', ${appointmentId})`);
+      VALUES (${id}, ${w.ta}, ${packageId}, ${packageItemId}, 'auto', ${appointmentId})`);
   });
+  return id;
 }
 
 /** One payment of tenant A in its own transaction (so created_at differs). Returns the payment id. */

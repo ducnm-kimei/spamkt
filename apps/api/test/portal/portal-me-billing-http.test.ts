@@ -536,6 +536,50 @@ describe('GET /portal/me/treatment-history', () => {
       expect(JSON.stringify(list)).not.toContain(secret);
   });
 
+  it('shows the package status, not the order status', async () => {
+    const p = await account('0901234525');
+    const cancelledPackage = await seedPackageOrder(w, p.customerId, 'Gói bị hủy', 1_000_000);
+    const cancelledOrder = await seedPackageOrder(w, p.customerId, 'Gói đơn hủy', 2_000_000);
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(sql`UPDATE customer_packages
+        SET status = 'cancelled', cancel_reason = 'Secret package reason',
+          version = version + 1, updated_at = now()
+        WHERE id = ${cancelledPackage.packageId}`);
+      await tx.execute(sql`UPDATE customer_orders
+        SET status = 'cancelled', cancel_reason = 'Secret cancel reason',
+          version = version + 1, updated_at = now()
+        WHERE id = ${cancelledOrder.orderId}`);
+    });
+    const list = await history(p.token);
+    expect(list.items.find((i) => i.id === cancelledPackage.orderItemId)?.status).toBe('cancelled');
+    expect(list.items.find((i) => i.id === cancelledOrder.orderItemId)?.status).toBe('active');
+  });
+
+  it('shows a completed appointment again when its automatic package usage is reversed', async () => {
+    const p = await account('0901234526');
+    const pkg = await seedPackageOrder(w, p.customerId, 'Gói đã hoàn tác buổi', 1_200_000);
+    const appointmentId = await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-18T03:00:00Z',
+      status: 'completed',
+    });
+    const usageId = await seedAutoUsage(w, pkg.packageId, pkg.itemId, appointmentId);
+    expect((await history(p.token)).items.some((i) => i.id === appointmentId)).toBe(false);
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customer_package_usages
+          (id, tenant_id, package_id, package_item_id, kind, reverses_usage_id, reason,
+           actor_user_id)
+        SELECT ${uuid()}, ${w.ta}, package_id, package_item_id, 'manual_reversal', id,
+          'Ghi nhầm', ${w.userA}
+        FROM customer_package_usages WHERE id = ${usageId}`);
+    });
+    const list = await history(p.token);
+    expect(list.items.find((i) => i.id === appointmentId)).toMatchObject({
+      kind: 'appointment',
+      name: 'Facial',
+      status: 'completed',
+    });
+  });
+
   it('pages the mixed history with a stable cursor and no duplicates', async () => {
     const p = await account('0901234522');
     await seedPackageOrder(w, p.customerId, 'Gói 5 buổi', 1_500_000);

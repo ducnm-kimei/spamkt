@@ -305,7 +305,7 @@ function OrdersLedger() {
   const treatment = useMyTreatmentHistory();
   const [tab, setTab] = useState<OrdersPane>('treatment');
   const productOrders = useMyOrders('product', tab === 'product');
-  const paymentOrders = useMyOrders('treatment', tab === 'payment');
+  const paymentOrders = useMyOrders(undefined, tab === 'payment');
   const payments = useMyPayments(tab === 'paymentHistory');
   const activeQuery =
     tab === 'treatment'

@@ -84,7 +84,7 @@ function paymentOf(row: PaymentRow, items: PortalOrder['items']): PortalPayment 
   return {
     id: row.id,
     orderId: row.orderId,
-    branchName: row.branchName,
+    branchName: maskPhonesInText(row.branchName),
     amountVnd: vndFromText(row.amountVnd),
     method: row.method,
     kind: row.kind,
@@ -165,7 +165,7 @@ export async function listOwnOrders(
     const collectedVnd = row.status === 'active' ? orderPaidVnd(linked) : netCollectedVnd(linked);
     return {
       id: row.id,
-      branchName: row.branchName,
+      branchName: maskPhonesInText(row.branchName),
       status: row.status,
       createdAt: row.createdAt,
       totalVnd,
@@ -249,7 +249,8 @@ export async function listOwnTreatmentHistory(
   }>(sql`
     WITH history AS (
       SELECT i.id AS id, 'package'::text AS kind, cp.title AS name, b.name AS branch_name,
-             o.created_at AS at, i.unit_price_vnd AS price_vnd, o.status AS status
+             o.created_at AS at, i.unit_price_vnd AS price_vnd,
+             coalesce(cp.status, o.status) AS status
         FROM customer_order_items i
         JOIN customer_orders o ON o.tenant_id = ${tenant} AND o.id = i.order_id
         JOIN branches b ON b.tenant_id = ${tenant} AND b.id = o.branch_id

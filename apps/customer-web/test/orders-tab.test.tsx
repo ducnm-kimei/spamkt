@@ -189,6 +189,7 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
             remainingVnd: 400000,
             payments: [pay],
           }),
+          productOrder(),
         ],
         nextCursor: null,
         totalSpentVnd: 9000000,
@@ -238,7 +239,8 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
   expect(screen.getByText('Còn nợ 400.000 ₫')).toBeTruthy();
   expect(screen.getByText('Chuyển khoản')).toBeTruthy();
   expect(screen.getByText('Gội đầu 200.000 ₫')).toBeTruthy();
-  expect(queries.some((q) => q.get('tab') === 'treatment')).toBe(true);
+  expect(screen.getByText('Serum 150.000 ₫ × 3')).toBeTruthy();
+  expect(queries.some((q) => q.get('tab') === null)).toBe(true);
   expect(hit(urls, '/portal/me/payments')).toBe(false);
 
   await userEvent.click(historyTab);
