@@ -49,8 +49,10 @@ interface Routes {
   home?: () => Response | Promise<Response>;
   me?: () => Response;
 }
-const emptyTreatment = () => json({ items: [], nextCursor: null, totalSpentVnd: 0 });
-const emptyOrders = () => json({ items: [], nextCursor: null, totalSpentVnd: 0 });
+const emptyTreatment = () =>
+  json({ items: [], nextCursor: null, totalSpentVnd: 0, creditAvailableVnd: 0 });
+const emptyOrders = () =>
+  json({ items: [], nextCursor: null, totalSpentVnd: 0, creditAvailableVnd: 0 });
 const emptyPayments = () => json({ items: [], nextCursor: null });
 
 function stub(routes: Routes = {}) {
@@ -175,10 +177,16 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
         items: [packageEntry(), appointmentEntry()],
         nextCursor: null,
         totalSpentVnd: 9000000,
+        creditAvailableVnd: 5000000,
       }),
     orders: (url) => {
       if (url.searchParams.get('tab') === 'product') {
-        return json({ items: [productOrder()], nextCursor: null, totalSpentVnd: 9000000 });
+        return json({
+          items: [productOrder()],
+          nextCursor: null,
+          totalSpentVnd: 9000000,
+          creditAvailableVnd: 5000000,
+        });
       }
       const pay = payment({ method: 'transfer', amountVnd: 500000, orderItems: [] });
       return json({
@@ -193,6 +201,7 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
         ],
         nextCursor: null,
         totalSpentVnd: 9000000,
+        creditAvailableVnd: 5000000,
       });
     },
     payments: () =>
@@ -220,7 +229,10 @@ it('shows four tabs and loads treatment history, products, payment tree and paym
   expect(await screen.findByText(/Trị mụn 10 buổi 9\.000\.000 ₫/)).toBeTruthy();
   expect(await screen.findByText(/Facial/)).toBeTruthy();
   expect(screen.getByText('Đã làm')).toBeTruthy();
+  expect(screen.getByText('Tổng chi tiêu')).toBeTruthy();
+  expect(screen.getByText('Số dư')).toBeTruthy();
   expect(screen.getByText('9.000.000 ₫', { selector: 'dd' })).toBeTruthy();
+  expect(screen.getByText('5.000.000 ₫', { selector: 'dd' })).toBeTruthy();
   expect(historyQueries[0]?.has('cursor')).toBe(false);
   expect(hit(urls, '/portal/me/orders')).toBe(false);
   expect(hit(urls, '/portal/me/payments')).toBe(false);
@@ -254,6 +266,8 @@ it('shows the empty message for each tab when the customer has nothing', async (
   stub();
   view();
   expect(await screen.findByText('Tổng chi tiêu')).toBeTruthy();
+  expect(screen.getByText('Số dư')).toBeTruthy();
+  expect(screen.getAllByText('—', { selector: 'dd' })).toHaveLength(2);
   expect(await screen.findByText('Chưa có lịch sử liệu trình.')).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Sản phẩm' }));
   expect(await screen.findByText('Chưa có đơn sản phẩm.')).toBeTruthy();
@@ -269,16 +283,27 @@ it('keeps the total shown while the product tab loads and the tab changes', asyn
     resolveProduct = resolve;
   });
   stub({
-    treatment: () => json({ items: [packageEntry()], nextCursor: null, totalSpentVnd: 1000000 }),
+    treatment: () =>
+      json({
+        items: [packageEntry()],
+        nextCursor: null,
+        totalSpentVnd: 1000000,
+        creditAvailableVnd: 250000,
+      }),
     orders: () => productPromise,
   });
   view();
   expect(await screen.findByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
+  expect(screen.getByText('250.000 ₫', { selector: 'dd' })).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Sản phẩm' }));
   expect(screen.getByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
-  resolveProduct(json({ items: [], nextCursor: null, totalSpentVnd: 1000000 }));
+  expect(screen.getByText('250.000 ₫', { selector: 'dd' })).toBeTruthy();
+  resolveProduct(
+    json({ items: [], nextCursor: null, totalSpentVnd: 1000000, creditAvailableVnd: 250000 }),
+  );
   expect(await screen.findByText('Chưa có đơn sản phẩm.')).toBeTruthy();
   expect(screen.getByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
+  expect(screen.getByText('250.000 ₫', { selector: 'dd' })).toBeTruthy();
 });
 
 it('filters product lines of a mixed order and keeps cancelled orders and Vietnam dates', async () => {
@@ -314,6 +339,7 @@ it('filters product lines of a mixed order and keeps cancelled orders and Vietna
         ],
         nextCursor: null,
         totalSpentVnd: 650000,
+        creditAvailableVnd: 0,
       }),
   });
   view();
@@ -354,6 +380,7 @@ it('renders the payment tree states, linked payments and reversal marks', async 
         ],
         nextCursor: null,
         totalSpentVnd: 200000,
+        creditAvailableVnd: 0,
       }),
   });
   view();
@@ -396,6 +423,12 @@ it('labels payment history methods, order items, general payments and reversals'
               { kind: 'product', name: 'Serum', quantity: 2 },
             ],
           }),
+          payment({
+            id: '0199f000-0000-7000-8000-000000000c06',
+            method: 'credit',
+            kind: 'credit',
+            amountVnd: 400000,
+          }),
         ],
         nextCursor: null,
       }),
@@ -411,6 +444,8 @@ it('labels payment history methods, order items, general payments and reversals'
   expect(screen.getByText('Chuyển khoản')).toBeTruthy();
   expect(screen.getByText('Cho: Chăm sóc da, Serum × 2')).toBeTruthy();
   expect(screen.getByText('Đã hoàn tác')).toBeTruthy();
+  expect(screen.queryByText('Trừ số dư')).toBeNull();
+  expect(screen.queryByText(formatVnd(400000))).toBeNull();
 });
 
 it('labels a nameless package entry with its fallback and shows cancelled packages', async () => {
@@ -427,6 +462,7 @@ it('labels a nameless package entry with its fallback and shows cancelled packag
         ],
         nextCursor: null,
         totalSpentVnd: 9000000,
+        creditAvailableVnd: 0,
       }),
   });
   view();
@@ -462,7 +498,13 @@ it('loads the next treatment history page with the cursor and hides the button a
 it('shows an alert with retry when treatment history fails while other tabs still render', async () => {
   stub({
     treatment: () => problem(500, 'INTERNAL'),
-    orders: () => json({ items: [productOrder()], nextCursor: null, totalSpentVnd: 450000 }),
+    orders: () =>
+      json({
+        items: [productOrder()],
+        nextCursor: null,
+        totalSpentVnd: 450000,
+        creditAvailableVnd: 0,
+      }),
   });
   view(testClient());
   expect(await screen.findByRole('alert')).toBeTruthy();
@@ -521,8 +563,15 @@ it('shows the unavailable notice when treatment history answers PORTAL_UNAVAILAB
 
 it('drops treatment history, orders and payments data when the me cache is removed', async () => {
   stub({
-    treatment: () => json({ items: [packageEntry()], nextCursor: null, totalSpentVnd: 9000000 }),
-    orders: () => json({ items: [order()], nextCursor: null, totalSpentVnd: 9000000 }),
+    treatment: () =>
+      json({
+        items: [packageEntry()],
+        nextCursor: null,
+        totalSpentVnd: 9000000,
+        creditAvailableVnd: 0,
+      }),
+    orders: () =>
+      json({ items: [order()], nextCursor: null, totalSpentVnd: 9000000, creditAvailableVnd: 0 }),
     payments: () =>
       json({
         items: [payment({ orderItems: [{ kind: 'service', name: 'Facial', quantity: 1 }] })],

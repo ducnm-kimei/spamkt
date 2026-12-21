@@ -30,7 +30,7 @@ const order = {
   payments: [{ ...payment, orderId: id }],
   items: [{ id, kind: 'service', name: 'Massage', unitPriceVnd: 150000, quantity: 1 }],
 };
-const list = { items: [order], nextCursor: null, totalSpentVnd: 150000 };
+const list = { items: [order], nextCursor: null, totalSpentVnd: 150000, creditAvailableVnd: 0 };
 
 describe('portalOrderListQuerySchema', () => {
   it('defaults the page size and accepts an optional order tab', () => {
@@ -62,7 +62,12 @@ describe('portalOrderListSchema', () => {
     };
     expect(portalOrderListSchema.safeParse({ ...list, items: [pkg] }).success).toBe(true);
     expect(
-      portalOrderListSchema.safeParse({ items: [], nextCursor: null, totalSpentVnd: 0 }).success,
+      portalOrderListSchema.safeParse({
+        items: [],
+        nextCursor: null,
+        totalSpentVnd: 0,
+        creditAvailableVnd: 0,
+      }).success,
     ).toBe(true);
   });
 
@@ -121,6 +126,15 @@ describe('portalOrderListSchema', () => {
   it('rejects a negative totalSpentVnd', () => {
     expect(portalOrderListSchema.safeParse({ ...list, totalSpentVnd: -1 }).success).toBe(false);
   });
+
+  it('accepts a positive available credit and rejects a negative one', () => {
+    expect(portalOrderListSchema.safeParse({ ...list, creditAvailableVnd: 50000 }).success).toBe(
+      true,
+    );
+    expect(portalOrderListSchema.safeParse({ ...list, creditAvailableVnd: -1 }).success).toBe(
+      false,
+    );
+  });
 });
 
 describe('portalTreatmentHistoryQuerySchema', () => {
@@ -150,7 +164,7 @@ describe('portalTreatmentHistorySchema', () => {
     priceVnd: 9000000,
     status: 'active',
   };
-  const page = { items: [entry], nextCursor: null, totalSpentVnd: 9000000 };
+  const page = { items: [entry], nextCursor: null, totalSpentVnd: 9000000, creditAvailableVnd: 0 };
 
   it('accepts package and appointment entries and an empty page', () => {
     expect(portalTreatmentHistorySchema.safeParse(page).success).toBe(true);
@@ -169,8 +183,12 @@ describe('portalTreatmentHistorySchema', () => {
       }).success,
     ).toBe(true);
     expect(
-      portalTreatmentHistorySchema.safeParse({ items: [], nextCursor: null, totalSpentVnd: 0 })
-        .success,
+      portalTreatmentHistorySchema.safeParse({
+        items: [],
+        nextCursor: null,
+        totalSpentVnd: 0,
+        creditAvailableVnd: 0,
+      }).success,
     ).toBe(true);
   });
 
@@ -193,6 +211,15 @@ describe('portalTreatmentHistorySchema', () => {
     expect(portalTreatmentHistorySchema.safeParse({ ...page, totalSpentVnd: -1 }).success).toBe(
       false,
     );
+  });
+
+  it('accepts a positive available credit and rejects a negative one', () => {
+    expect(
+      portalTreatmentHistorySchema.safeParse({ ...page, creditAvailableVnd: 50000 }).success,
+    ).toBe(true);
+    expect(
+      portalTreatmentHistorySchema.safeParse({ ...page, creditAvailableVnd: -1 }).success,
+    ).toBe(false);
   });
 });
 

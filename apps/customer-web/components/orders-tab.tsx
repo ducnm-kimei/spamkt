@@ -262,7 +262,11 @@ function PaymentTree({ query }: Readonly<{ query: ReturnType<typeof useMyOrders>
 }
 
 function PaymentRows({ query }: Readonly<{ query: ReturnType<typeof useMyPayments> }>) {
-  const items = (query.data?.pages ?? []).flatMap((page) => page.items);
+  // Payment history only lists money collected or returned (cash, transfer, card). Credit applied
+  // from the customer's balance is shown in the order tree of the Thanh toán tab.
+  const items = (query.data?.pages ?? [])
+    .flatMap((page) => page.items)
+    .filter((pay) => pay.kind !== 'credit');
   return (
     <ListState count={items.length} empty={t('orders.paymentHistoryEmpty')} query={query}>
       <ul className="khach-list">
@@ -334,16 +338,24 @@ function OrdersLedger() {
     treatment.data?.pages[0]?.totalSpentVnd ??
     productOrders.data?.pages[0]?.totalSpentVnd ??
     paymentOrders.data?.pages[0]?.totalSpentVnd;
+  const balance =
+    treatment.data?.pages[0]?.creditAvailableVnd ??
+    productOrders.data?.pages[0]?.creditAvailableVnd ??
+    paymentOrders.data?.pages[0]?.creditAvailableVnd;
   return (
     <>
       <section
-        aria-label={t('phase2.ordersTotal')}
-        className="khach-card khach-summary khach-summary-single"
+        aria-label={t('phase2.ordersSummary')}
+        className="khach-card khach-summary khach-summary-pair"
       >
         <dl>
           <div>
             <dt>{t('phase2.ordersTotal')}</dt>
             <dd>{total === undefined ? t('phase2.none') : formatVnd(total)}</dd>
+          </div>
+          <div>
+            <dt>{t('phase2.ordersBalance')}</dt>
+            <dd>{balance === undefined ? t('phase2.none') : formatVnd(balance)}</dd>
           </div>
         </dl>
       </section>

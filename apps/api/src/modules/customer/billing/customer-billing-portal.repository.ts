@@ -15,6 +15,7 @@ import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { type BillingListQuery, encodeBillingCursor } from './customer-billing-read.repository.js';
+import { billingCreditState, creditAvailableFromState } from './customer-billing.repository.js';
 
 const tenant = sql`current_setting('app.tenant_id')::uuid`;
 const isoMicros = (column: SQL) =>
@@ -196,7 +197,16 @@ export async function ownTotalSpentVnd(tx: Tx, customerId: string): Promise<numb
   return vndFromText(rows[0]!.total);
 }
 
-/** Payments and reversals of the customer (merged profiles included); no staff, reason or link. */
+/** Cash collected but not yet allocated to active orders (the customer's usable balance). */
+export async function ownCreditAvailableVnd(tx: Tx, customerId: string): Promise<number> {
+  return creditAvailableFromState(await billingCreditState(tx, customerId));
+}
+
+/**
+ * Cash collected and returned by the customer (merged profiles included): payment and reversal
+ * rows only. Applied credit (`kind = 'credit'`) moved no money into the spa and belongs to the
+ * order tree in the Thanh toán tab, not to the payment history.
+ */
 export async function listOwnPayments(
   tx: Tx,
   customerId: string,
@@ -211,6 +221,7 @@ export async function listOwnPayments(
       JOIN branches b ON b.tenant_id = ${tenant} AND b.id = p.branch_id
      WHERE p.tenant_id = ${tenant}
        AND p.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})
+       AND p.kind <> 'credit'
        ${after}
      ORDER BY p.created_at DESC, p.id DESC
      LIMIT ${query.limit + 1}`);

@@ -76,6 +76,7 @@ export const portalOrderListSchema = z.strictObject({
   items: z.array(portalOrderSchema).max(ORDER_PAGE_MAX),
   nextCursor: z.string().nullable(),
   totalSpentVnd: z.int().min(0),
+  creditAvailableVnd: z.int().min(0),
 });
 
 export type PortalOrder = z.infer<typeof portalOrderSchema>;
@@ -106,6 +107,7 @@ export const portalTreatmentHistorySchema = z.strictObject({
   items: z.array(portalTreatmentHistoryEntrySchema).max(ORDER_PAGE_MAX),
   nextCursor: z.string().nullable(),
   totalSpentVnd: z.int().min(0),
+  creditAvailableVnd: z.int().min(0),
 });
 
 export type PortalTreatmentHistoryEntry = z.infer<typeof portalTreatmentHistoryEntrySchema>;

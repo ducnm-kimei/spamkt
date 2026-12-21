@@ -23,6 +23,7 @@ import {
   type BillingWorld,
   seedAppointment,
   seedAutoUsage,
+  seedCreditPayment,
   seedMixedOrder,
   seedOrders,
   seedPackageOrder,
@@ -133,7 +134,12 @@ describe('GET /portal/me/orders', () => {
     expect((await get('b', '/portal/me/orders', aliceToken)).status).toBe(401);
     const r = await get('b', '/portal/me/orders', carolToken);
     expect(r.status).toBe(200);
-    expect(body(r)).toEqual({ items: [], nextCursor: null, totalSpentVnd: 0 });
+    expect(body(r)).toEqual({
+      items: [],
+      nextCursor: null,
+      totalSpentVnd: 0,
+      creditAvailableVnd: 0,
+    });
   });
 
   it('totals a product line as price times quantity and names the line after the product', async () => {
@@ -322,6 +328,27 @@ describe('GET /portal/me/orders', () => {
     expect([...seen].sort()).toEqual([...ids].sort());
   });
 
+  it('carries the available credit balance with the total spent on orders and treatment history', async () => {
+    const p = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234527',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, p.accountId);
+    const [orderId] = await seedOrders(w, p.customerId, [[300_000]]);
+    await seedPayment(w, p.customerId, 500_000);
+    const credit = await seedCreditPayment(w, p.customerId, 300_000, orderId!);
+    const list = await orders(token);
+    expect(list.totalSpentVnd).toBe(300_000);
+    expect(list.creditAvailableVnd).toBe(200_000);
+    expect(list.items[0]!.paidVnd).toBe(300_000);
+    expect(list.items[0]!.payments.map((x) => [x.id, x.kind])).toEqual([[credit, 'credit']]);
+    const history = portalTreatmentHistorySchema.parse(
+      body(await get('a', '/portal/me/treatment-history', token)),
+    );
+    expect(history.totalSpentVnd).toBe(300_000);
+    expect(history.creditAvailableVnd).toBe(200_000);
+  });
+
   it.each(['?cursor=abc', '?limit=0', '?limit=51', '?tab=payments', `?customerId=${uuid()}`])(
     'rejects the query %s with 400',
     async (query) => {
@@ -419,6 +446,22 @@ describe('GET /portal/me/payments', () => {
     expect(bobPage.nextCursor).not.toBeNull();
     const viaOther = await payments(p.token, `?cursor=${bobPage.nextCursor}`);
     for (const i of viaOther.items) expect([reversal, second, first]).toContain(i.id);
+  });
+
+  it('lists only cash collected and reversals, not credit applied to an order', async () => {
+    const p = await account('0901234528');
+    const [orderId] = await seedOrders(w, p.customerId, [[300_000]]);
+    const cash = await seedPayment(w, p.customerId, 500_000);
+    const credit = await seedCreditPayment(w, p.customerId, 300_000, orderId!);
+    const list = await payments(p.token);
+    expect(list.items.map((i) => i.id)).toEqual([cash]);
+    expect(list.items.some((i) => i.kind === 'credit' || i.method === 'credit')).toBe(false);
+    const tree = await orders(p.token);
+    const row = tree.items.find((o) => o.id === orderId)!;
+    expect(row.payments.map((x) => [x.id, x.kind, x.method])).toEqual([
+      [credit, 'credit', 'credit'],
+    ]);
+    expect([row.paidVnd, row.remainingVnd]).toEqual([300_000, 0]);
   });
 
   it('keeps tenants apart and answers an empty list', async () => {
