@@ -136,8 +136,10 @@ export async function processAvatarBackfill(
             });
             if (reply.avatarUrl)
               await saveAvatar(tx, { accountId, uid, avatarUrl: reply.avatarUrl });
-            else await touchMarker(tx, { accountId, uid });
-          } else await touchMarker(tx, { accountId, uid });
+          }
+          // Also throttle a missing-name uid whose name the provider did not return (and record
+          // a found reply without an avatar); a fresh stored avatar stays untouched.
+          await touchMarker(tx, { accountId, uid });
         });
       } catch {
         failed();

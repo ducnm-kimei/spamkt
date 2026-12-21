@@ -403,7 +403,10 @@ describe('processAvatarBackfill (S26-02d)', () => {
     const a = await account();
     const [uid] = await addUids(a, 1, [null]);
     await seedAvatar(a, uid!, { status: 'stored', fetchedDays: 5, updatedDays: 8 });
-    const result = await run(a.tenantId, [a], () => foundReply({ displayName: 'Chị Hoa' }));
+    const jobsBefore = (await avatarJobs(a.tenantId)).length;
+    const result = await run(a.tenantId, [a], () =>
+      foundReply({ avatarUrl: OLD, displayName: 'Chị Hoa' }),
+    );
     expect(result.requests.map((r) => r.uid)).toEqual([uid]);
     expect(await zaloNames(a, uid!)).toEqual({
       customer_name: 'Chị Hoa',
@@ -414,6 +417,45 @@ describe('processAvatarBackfill (S26-02d)', () => {
       status: 'stored',
       has_key: true,
     });
+    expect((await avatarJobs(a.tenantId)).length - jobsBefore).toBe(0);
+    const second = await run(a.tenantId, [a], () =>
+      foundReply({ avatarUrl: OLD, displayName: 'Chị Hoa' }),
+    );
+    expect(second.requests).toEqual([]);
+  });
+
+  it('throttles a missing-name retry when Zalo returns no displayName and keeps a fresh stored avatar', async () => {
+    const a = await account();
+    const [uid] = await addUids(a, 1, [null]);
+    await seedAvatar(a, uid!, { status: 'stored', fetchedDays: 5, updatedDays: 8 });
+    const result = await run(a.tenantId, [a], () =>
+      foundReply({ avatarUrl: OLD, displayName: null }),
+    );
+    expect(result.requests.map((r) => r.uid)).toEqual([uid]);
+    expect(await avatarOf(a, uid!)).toMatchObject({
+      source_url: OLD,
+      status: 'stored',
+      has_key: true,
+    });
+    const second = await run(a.tenantId, [a], () =>
+      foundReply({ avatarUrl: OLD, displayName: null }),
+    );
+    expect(second.requests).toEqual([]);
+  });
+
+  it('throttles missing-name retries for a pending avatar with the same URL', async () => {
+    const a = await account();
+    const [uid] = await addUids(a, 1, [null]);
+    await seedAvatar(a, uid!, { updatedDays: 8 });
+    const result = await run(a.tenantId, [a], () =>
+      foundReply({ avatarUrl: OLD, displayName: null }),
+    );
+    expect(result.requests.map((r) => r.uid)).toEqual([uid]);
+    expect(await avatarOf(a, uid!)).toMatchObject({ source_url: OLD, status: 'pending' });
+    const second = await run(a.tenantId, [a], () =>
+      foundReply({ avatarUrl: OLD, displayName: null }),
+    );
+    expect(second.requests).toEqual([]);
   });
 
   it('does not overwrite an existing Zalo name during the avatar backfill', async () => {

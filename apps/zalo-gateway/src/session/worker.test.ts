@@ -663,7 +663,7 @@ describe('session worker profiles', () => {
     expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
     expect(s.api.sendMessage).not.toHaveBeenCalled();
     expect(s.store.input()).toEqual([]); // profiles are never persisted in event streams
-    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL'])
+    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL', 'Chị Hoa'])
       expect(s.codes.join('')).not.toContain(secret);
   });
 

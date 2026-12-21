@@ -69,12 +69,15 @@ export async function saveBackfillAvatar(
       RETURNING tenant_id`);
     tenantId = written.rows[0]?.tenant_id;
     if (!tenantId) {
-      // Same URL: requeue a stale stored/failed copy so the refresh downloads it again.
+      // Same URL: requeue only a stale stored copy (> 30 days) or a failed one; a fresh stored
+      // copy can be due solely to a missing Zalo name and must stay stored.
       const requeued = await tx.execute<{ tenant_id: string }>(sql`UPDATE channel_avatars
         SET status = 'pending', attempts = 0, last_error = NULL, next_attempt_at = NULL,
           updated_at = now()
         WHERE channel_account_id = ${input.accountId} AND kind = 'user'
           AND external_id = ${input.uid} AND source_url = ${url} AND status <> 'pending'
+          AND (status = 'failed'
+            OR (status = 'stored' AND (fetched_at IS NULL OR fetched_at < now() - interval '30 days')))
         RETURNING tenant_id`);
       tenantId = requeued.rows[0]?.tenant_id;
     }
