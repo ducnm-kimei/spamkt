@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import { normalizeZaloDisplayName } from '@spamkt/shared';
 import { sqlStateOf, type Tx } from '../../platform/db/index.js';
 import { enqueue } from '../../platform/queue/index.js';
 
@@ -107,6 +108,38 @@ export async function recordIdentityConflict(
     VALUES (${uuidv7()}, ${tenant}, ${input.kind}, ${input.customerId}, ${input.otherCustomerId}, ${input.channelAccountId}::uuid)
     ON CONFLICT (tenant_id, kind, customer_id, other_customer_id) WHERE status = 'open' DO NOTHING`);
 }
+/** Fills an empty Zalo display name from a profile lookup without overwriting an existing one.
+ * Locks the effective customer row in the same order as message ingest (customer before
+ * conversation) and fills both the UID identity and the customer when each is still blank. */
+export async function applyZaloDisplayName(
+  tx: Tx,
+  input: { accountId: string; uid: string; displayName: string | null },
+): Promise<void> {
+  const displayName = normalizeZaloDisplayName(input.displayName);
+  if (displayName === null) return;
+  const found = await tx.execute<{ customerId: string; identityId: string }>(sql`
+    SELECT i.id AS "identityId", COALESCE(c.merged_into_id, c.id) AS "customerId"
+    FROM customer_identities i
+    JOIN customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id
+    WHERE i.kind = 'zalo_uid' AND i.channel_account_id = ${input.accountId}
+      AND i.value = ${input.uid}`);
+  const row = found.rows[0];
+  if (!row) return;
+  let id = row.customerId;
+  for (;;) {
+    const locked = await tx.execute<{ merged: string | null }>(sql`
+      SELECT merged_into_id AS merged FROM customers WHERE id = ${id} FOR NO KEY UPDATE`);
+    const target = locked.rows[0];
+    if (!target) return;
+    if (target.merged === null) break;
+    id = target.merged;
+  }
+  await tx.execute(sql`UPDATE customer_identities SET display_name = ${displayName}, updated_at = now()
+    WHERE id = ${row.identityId} AND display_name IS NULL`);
+  await tx.execute(sql`UPDATE customers SET display_name = ${displayName}, updated_at = now()
+    WHERE id = ${id} AND display_name IS NULL`);
+}
+
 export async function markProfileLookup(
   tx: Tx,
   input: {

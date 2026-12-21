@@ -87,7 +87,7 @@ const phone = () => {
   return p;
 };
 const found = (globalId: string | null, p: string | null = null): ProfileHint => ({
-  reply: { status: 'found', phone: p, globalId, avatarUrl: null },
+  reply: { status: 'found', phone: p, globalId, avatarUrl: null, displayName: null },
 });
 
 /** One tenant, branches Q.1 and Q.3, one owner, account A on Q.1 and account B on Q.3. */
@@ -364,7 +364,13 @@ describe('one customer with two UIDs on two branch accounts (S15-12c)', () => {
       tx.execute(sql`UPDATE zalo_profile_lookups SET status = 'pending', attempts = 0,
         next_attempt_at = now() WHERE channel_account_id = ${w.b.channelAccountId} AND uid = ${uC}`),
     );
-    await sweep(w.b, { status: 'found', phone: p, globalId: g, avatarUrl: null });
+    await sweep(w.b, {
+      status: 'found',
+      phone: p,
+      globalId: g,
+      avatarUrl: null,
+      displayName: null,
+    });
     const after = await snapshot(w.tenantId);
     expect(after.messages).toEqual(s.messages);
     expect(after.identities).toEqual(s.identities);

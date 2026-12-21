@@ -26,6 +26,7 @@ const FOUND = {
   phone: '+84912345678',
   globalId: 'PRIVATE-GLOBAL',
   avatarUrl: 'https://s120-ava-talk.zadn.vn/private-avatar.jpg',
+  displayName: 'Chị Hoa',
 } as const;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));

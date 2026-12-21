@@ -53,7 +53,7 @@ const AVATAR = 'https://s120-ava-talk.zadn.vn/a/first.jpg';
 const OTHER = 'https://s120-ava-talk.zadn.vn/b/second.jpg';
 
 // A tenant with one active Zalo account and one customer (uid) whose profile lookup is due.
-async function fixture() {
+async function fixture(name: string | null = `seed-${uuidv7()}`) {
   const tenantId = await createTestTenant(`Avatar sweep ${uuidv7()}`);
   const branchId = uuidv7();
   const createdBy = uuidv7();
@@ -74,7 +74,7 @@ async function fixture() {
   const uid = `uid-${uuidv7()}`;
   await withTenant(tenantId, async (tx) => {
     const locked = await lockAccount(tx, result.id, 'event');
-    await findOrCreateCustomer(tx, locked, uid, `seed-${uuidv7()}`);
+    await findOrCreateCustomer(tx, locked, uid, name);
     await markProfileLookup(tx, { accountId: result.id, uid, status: 'pending' });
   });
   return { tenantId, channelAccountId: result.id, uid };
@@ -121,12 +121,22 @@ const avatars = (tenantId: string) =>
     );
     return r.rows;
   });
-const found = (avatarUrl: string | null): ZaloProfileReply => ({
+const found = (avatarUrl: string | null, displayName: string | null = null): ZaloProfileReply => ({
   status: 'found',
   phone: null,
   globalId: `g-${uuidv7()}`,
   avatarUrl,
+  displayName,
 });
+const names = (f: Fixture) =>
+  withTenant(f.tenantId, async (tx) => {
+    const r = await tx.execute<{ customer_name: string | null; identity_name: string | null }>(
+      sql`SELECT c.display_name AS customer_name, i.display_name AS identity_name
+        FROM customers c JOIN customer_identities i ON i.tenant_id = c.tenant_id AND i.customer_id = c.id
+        WHERE i.kind = 'zalo_uid' AND i.channel_account_id = ${f.channelAccountId} AND i.value = ${f.uid}`,
+    );
+    return r.rows[0];
+  });
 
 describe('profile sweep avatar source (S26-01c)', () => {
   it('saves the avatar source and still marks the lookup done', async () => {
@@ -187,5 +197,29 @@ describe('profile sweep avatar source (S26-01c)', () => {
     const f = await fixture();
     await answered(f, reply);
     expect(await avatars(f.tenantId)).toEqual([]);
+  });
+});
+
+describe('profile sweep Zalo display name', () => {
+  it('fills both names when the customer and identity have no Zalo name', async () => {
+    const f = await fixture(null);
+    await answered(f, found(null, '  Chị Hoa  '));
+    expect(await names(f)).toEqual({ customer_name: 'Chị Hoa', identity_name: 'Chị Hoa' });
+    expect(await lookup(f)).toMatchObject({ status: 'done', attempts: 0 });
+  });
+
+  it('keeps an existing Zalo name instead of overwriting it with the lookup answer', async () => {
+    const f = await fixture('Tên hiện tại');
+    await answered(f, found(null, 'Tên khác'));
+    expect(await names(f)).toEqual({
+      customer_name: 'Tên hiện tại',
+      identity_name: 'Tên hiện tại',
+    });
+  });
+
+  it('leaves names untouched when the found reply has no displayName', async () => {
+    const f = await fixture(null);
+    await answered(f, found(null, null));
+    expect(await names(f)).toEqual({ customer_name: null, identity_name: null });
   });
 });

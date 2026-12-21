@@ -69,12 +69,18 @@ async function account(tenantId = '') {
 type Account = Awaited<ReturnType<typeof account>>;
 
 /** `count` synthetic uids that sort in creation order, each a non-friend zalo_uid identity. */
-async function addUids(a: Account, count: number) {
+async function addUids(a: Account, count: number, names?: readonly (string | null)[]) {
   const base = `z${uuidv7().replaceAll('-', '').slice(-12)}`;
   const uids = Array.from({ length: count }, (_, i) => `${base}${i}`);
   await withTenant(a.tenantId, async (tx) => {
     const locked = await lockAccount(tx, a.accountId, 'event');
-    for (const uid of uids) await findOrCreateCustomer(tx, locked, uid, `seed-${uuidv7()}`);
+    for (const [i, uid] of uids.entries())
+      await findOrCreateCustomer(
+        tx,
+        locked,
+        uid,
+        names?.[i] === undefined ? `seed-${uuidv7()}` : names[i]!,
+      );
   });
   return uids;
 }
@@ -211,7 +217,27 @@ const found = (n: string): ZaloProfileReply => ({
   phone: null,
   globalId: null,
   avatarUrl: AVATAR(n),
+  displayName: null,
 });
+const foundReply = (
+  overrides: Partial<Extract<ZaloProfileReply, { status: 'found' }>> = {},
+): ZaloProfileReply => ({
+  status: 'found',
+  phone: null,
+  globalId: null,
+  avatarUrl: null,
+  displayName: null,
+  ...overrides,
+});
+const zaloNames = (a: Account, uid: string) =>
+  withTenant(a.tenantId, async (tx) => {
+    const r = await tx.execute<{ customer_name: string | null; identity_name: string | null }>(
+      sql`SELECT c.display_name AS customer_name, i.display_name AS identity_name
+        FROM customers c JOIN customer_identities i ON i.tenant_id = c.tenant_id AND i.customer_id = c.id
+        WHERE i.kind = 'zalo_uid' AND i.channel_account_id = ${a.accountId} AND i.value = ${uid}`,
+    );
+    return r.rows[0];
+  });
 
 async function run(
   tenantId: string,
@@ -234,15 +260,9 @@ async function run(
 
 const MARKER_CASES: [string, () => ZaloProfileReply | null][] = [
   ['no reply (timeout)', () => null],
-  [
-    'found without avatar',
-    () => ({ status: 'found', phone: null, globalId: null, avatarUrl: null }),
-  ],
+  ['found without avatar', () => foundReply()],
   ['missing', () => ({ status: 'missing' })],
-  [
-    'a non-CDN avatar',
-    () => ({ status: 'found', phone: null, globalId: null, avatarUrl: 'http://x' }),
-  ],
+  ['a non-CDN avatar', () => foundReply({ avatarUrl: 'http://x' })],
 ];
 
 describe('processAvatarBackfill (S26-02d)', () => {
@@ -371,16 +391,41 @@ describe('processAvatarBackfill (S26-02d)', () => {
     const a = await account();
     const [uid] = await addUids(a, 1);
     await seedAvatar(a, uid!, { status: 'stored', fetchedDays: 31, updatedDays: 8 });
-    await run(a.tenantId, [a], () => ({
-      status: 'found',
-      phone: null,
-      globalId: null,
-      avatarUrl: OLD,
-    }));
+    await run(a.tenantId, [a], () => foundReply({ avatarUrl: OLD }));
     expect(await avatarOf(a, uid!)).toMatchObject({
       source_url: OLD,
       status: 'pending',
       has_key: true,
+    });
+  });
+
+  it('asks for a non-friend whose Zalo name is missing even with a fresh stored avatar and fills both names', async () => {
+    const a = await account();
+    const [uid] = await addUids(a, 1, [null]);
+    await seedAvatar(a, uid!, { status: 'stored', fetchedDays: 5, updatedDays: 8 });
+    const result = await run(a.tenantId, [a], () => foundReply({ displayName: 'Chị Hoa' }));
+    expect(result.requests.map((r) => r.uid)).toEqual([uid]);
+    expect(await zaloNames(a, uid!)).toEqual({
+      customer_name: 'Chị Hoa',
+      identity_name: 'Chị Hoa',
+    });
+    expect(await avatarOf(a, uid!)).toMatchObject({
+      source_url: OLD,
+      status: 'stored',
+      has_key: true,
+    });
+  });
+
+  it('does not overwrite an existing Zalo name during the avatar backfill', async () => {
+    const a = await account();
+    const [uid] = await addUids(a, 1, ['Tên hiện tại']);
+    const result = await run(a.tenantId, [a], () =>
+      foundReply({ avatarUrl: AVATAR('new'), displayName: 'Tên khác' }),
+    );
+    expect(result.requests.map((r) => r.uid)).toEqual([uid]);
+    expect(await zaloNames(a, uid!)).toEqual({
+      customer_name: 'Tên hiện tại',
+      identity_name: 'Tên hiện tại',
     });
   });
 

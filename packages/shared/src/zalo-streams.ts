@@ -13,6 +13,7 @@ import {
   utcTimestampSchema,
 } from './messaging.ts';
 import { zaloAvatarUrlField } from './zalo-avatar.ts';
+import { zaloDisplayNameField } from './zalo-display-name.ts';
 /** S0 dev/test data: inspected for a startup warning only, never consumed or modified. */
 export const ZALO_LEGACY_STREAM = 'zalo:events';
 export const ZALO_EVENTS_STREAM_PREFIX = 'zalo:events:';
@@ -195,6 +196,8 @@ export const zaloProfileReplySchema = z.discriminatedUnion('status', [
       .nullable(),
     // S26-01: a missing key or an unusable URL parses to null (the avatar is optional, best effort).
     avatarUrl: zaloAvatarUrlField,
+    // Zalo's display name: a missing key or an unusable value parses to null.
+    displayName: zaloDisplayNameField,
   }),
   // The provider answered but parseZaloProfile found no profile for this uid.
   z.strictObject({ status: z.literal('missing') }),
