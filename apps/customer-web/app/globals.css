@@ -804,8 +804,8 @@ textarea.khach-field {
   font-size: 0.8125rem;
 }
 
-.khach-summary-single dl {
-  grid-template-columns: 1fr;
+.khach-summary-pair dl {
+  grid-template-columns: repeat(2, 1fr);
 }
 
 .khach-money {

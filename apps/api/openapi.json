@@ -54555,6 +54555,11 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "creditAvailableVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "items": {
                       "items": {
                         "additionalProperties": false,
@@ -54730,7 +54735,7 @@
                       "type": "integer"
                     }
                   },
-                  "required": ["items", "nextCursor", "totalSpentVnd"],
+                  "required": ["items", "nextCursor", "totalSpentVnd", "creditAvailableVnd"],
                   "type": "object"
                 }
               }
@@ -56051,6 +56056,11 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "creditAvailableVnd": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "items": {
                       "items": {
                         "additionalProperties": false,
@@ -56111,7 +56121,7 @@
                       "type": "integer"
                     }
                   },
-                  "required": ["items", "nextCursor", "totalSpentVnd"],
+                  "required": ["items", "nextCursor", "totalSpentVnd", "creditAvailableVnd"],
                   "type": "object"
                 }
               }

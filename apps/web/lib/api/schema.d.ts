@@ -34707,6 +34707,7 @@ export interface operations {
         };
         content: {
           'application/json': {
+            creditAvailableVnd: number;
             items: {
               branchName: string;
               /** Format: date-time */
@@ -35454,6 +35455,7 @@ export interface operations {
         };
         content: {
           'application/json': {
+            creditAvailableVnd: number;
             items: {
               /** Format: date-time */
               at: string;

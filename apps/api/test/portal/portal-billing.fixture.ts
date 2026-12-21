@@ -1,6 +1,7 @@
 // S20-04a: two tenants, a phase 2 plan, portal settings and order seeding for GET /portal/me/orders.
 // Synthetic data only; orders are written through the real billing repository.
 import {
+  applyCredit,
   billingWriteAccessOf,
   cancelOrder,
   insertOrder,
@@ -284,6 +285,25 @@ export async function seedPayment(
       method: 'cash',
     });
     if (!r.ok) throw new Error(`seed payment failed: ${r.code}`);
+    return r.paymentId;
+  });
+}
+
+/** Applies existing customer credit to an order of tenant A. Returns the credit ledger id. */
+export async function seedCreditPayment(
+  w: BillingWorld,
+  customerId: string,
+  amountVnd: number,
+  orderId: string,
+): Promise<string> {
+  return withTenant(w.ta, async (tx) => {
+    const r = await applyCredit(tx, access(w, 'customer.payment'), {
+      customerId,
+      orderId,
+      branchId: w.branchA,
+      amountVnd,
+    });
+    if (!r.ok) throw new Error(`seed credit failed: ${r.code}`);
     return r.paymentId;
   });
 }
