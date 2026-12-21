@@ -53,6 +53,8 @@ describe('bookingErrorKey', () => {
     ['FUTURE_LIMIT_REACHED', 'limit'],
     ['RESOURCE_IN_USE', 'inUse'],
     ['SERVICE_ARCHIVED', 'serviceArchived'],
+    ['SERVICE_IMAGE_INVALID', 'imageInvalid'],
+    ['SERVICE_IMAGE_NOT_UPLOADED', 'imageNotUploaded'],
     ['OPENING_HOURS_OVERLAP', 'hoursOverlap'],
     ['PERFORMER_NOT_QUALIFIED', 'notQualified'],
     ['PERFORMER_NOT_ELIGIBLE', 'notEligible'],

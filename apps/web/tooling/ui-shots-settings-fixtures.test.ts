@@ -1002,6 +1002,8 @@ describe('ui-shots settings fixture', () => {
       code: 'VT-001',
       name: 'Serum phục hồi',
       kind: 'consumable',
+      imageUrl: null,
+      hasImage: false,
       status: 'active',
       baseUnit: 'ml',
       category: 'Chăm sóc da',

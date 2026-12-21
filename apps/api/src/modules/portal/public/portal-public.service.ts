@@ -45,16 +45,6 @@ const branchDto = (b: Awaited<ReturnType<typeof repo.publishedBranches>>[number]
   publicPhoneE164: b.public_phone_e164,
   zaloUrl: b.zalo_url,
 });
-const serviceDto = (
-  s: Awaited<ReturnType<typeof repo.branchServices>>[number],
-  showPrices: boolean,
-) => ({
-  id: s.id,
-  name: maskPhonesInText(s.name),
-  category: text(s.category),
-  durationMinutes: s.duration_minutes,
-  ...(showPrices && s.price_vnd !== null ? { referencePriceVnd: s.price_vnd } : {}),
-});
 type PackageRow = Awaited<ReturnType<typeof repo.publishedPackages>>[number];
 @Injectable()
 export class PortalPublicService {
@@ -66,6 +56,20 @@ export class PortalPublicService {
     } catch {
       return null;
     }
+  }
+  private async serviceDto(
+    tenantId: string,
+    s: Awaited<ReturnType<typeof repo.branchServices>>[number],
+    showPrices: boolean,
+  ) {
+    return {
+      id: s.id,
+      name: maskPhonesInText(s.name),
+      category: text(s.category),
+      durationMinutes: s.duration_minutes,
+      imageUrl: await this.readUrl(tenantId, s.image_key),
+      ...(showPrices && s.price_vnd !== null ? { referencePriceVnd: s.price_vnd } : {}),
+    };
   }
   home(tenantId: string) {
     return withTenant(tenantId, async (tx) => {
@@ -89,6 +93,7 @@ export class PortalPublicService {
           id: service.id,
           name: maskPhonesInText(service.name),
           durationMinutes: service.duration_minutes,
+          imageUrl: await this.readUrl(tenantId, service.image_key),
           ...(settings.show_prices && service.price_vnd !== null
             ? { referencePriceVnd: service.price_vnd }
             : {}),
@@ -179,8 +184,10 @@ export class PortalPublicService {
         ...branchDto(branch),
         openingHours: await listHours(tx, branch.id),
         closures: await repo.upcomingClosures(tx, branch.id),
-        services: (await repo.branchServices(tx, branch.id)).map((s) =>
-          serviceDto(s, settings!.show_prices),
+        services: await Promise.all(
+          (await repo.branchServices(tx, branch.id)).map((s) =>
+            this.serviceDto(tenantId, s, settings!.show_prices),
+          ),
         ),
       });
     });
@@ -190,8 +197,10 @@ export class PortalPublicService {
       await requirePortalAvailable(tx);
       const settings = await repo.publicSettings(tx);
       return portalPublicServiceListSchema.parse({
-        services: (await repo.publishedServices(tx)).map((s) =>
-          serviceDto(s, settings!.show_prices),
+        services: await Promise.all(
+          (await repo.publishedServices(tx)).map((s) =>
+            this.serviceDto(tenantId, s, settings!.show_prices),
+          ),
         ),
       });
     });
@@ -203,7 +212,7 @@ export class PortalPublicService {
       if (!service) throw notFound();
       const settings = await repo.publicSettings(tx);
       return portalPublicServiceDetailSchema.parse({
-        ...serviceDto(service, settings!.show_prices),
+        ...(await this.serviceDto(tenantId, service, settings!.show_prices)),
         publicDescription: text(service.public_description),
         branches: (await repo.serviceBranches(tx, service.id)).map((b) => ({
           id: b.id,
@@ -262,16 +271,19 @@ export class PortalPublicService {
       await requirePortalAvailable(tx);
       const settings = await repo.publicSettings(tx);
       return portalPublicProductListSchema.parse({
-        products: (await repo.publishedProducts(tx)).map((p) => ({
-          id: p.id,
-          name: maskPhonesInText(p.name),
-          category: text(p.category),
-          unit: maskPhonesInText(p.unit),
-          description: text(nonBlank(p.public_description)),
-          ...(settings!.show_prices && p.price_vnd !== null
-            ? { referencePriceVnd: p.price_vnd }
-            : {}),
-        })),
+        products: await Promise.all(
+          (await repo.publishedProducts(tx)).map(async (p) => ({
+            id: p.id,
+            name: maskPhonesInText(p.name),
+            category: text(p.category),
+            unit: maskPhonesInText(p.unit),
+            description: text(nonBlank(p.public_description)),
+            imageUrl: await this.readUrl(tenantId, p.image_key),
+            ...(settings!.show_prices && p.price_vnd !== null
+              ? { referencePriceVnd: p.price_vnd }
+              : {}),
+          })),
+        ),
       });
     });
   }

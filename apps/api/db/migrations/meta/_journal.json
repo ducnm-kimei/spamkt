@@ -855,6 +855,13 @@
       "when": 1794240000042,
       "tag": "0121_portal_products",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1794240000043,
+      "tag": "0122_s28_catalog_images",
+      "breakpoints": true
     }
   ]
 }

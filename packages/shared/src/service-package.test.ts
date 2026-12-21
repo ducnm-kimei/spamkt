@@ -1,6 +1,11 @@
 // S13-08a: service package catalogue contracts (migration 0111, erd.md §18).
 import { describe, expect, it } from 'vitest';
 import {
+  CATALOG_IMAGE_MAX_BYTES,
+  CATALOG_IMAGE_MIN_HEIGHT,
+  CATALOG_IMAGE_MIN_WIDTH,
+  PORTAL_IMAGE_MAX_BYTES,
+  catalogImageUploadRequestSchema,
   SERVICE_PACKAGE_ERROR_CODES,
   SERVICE_PACKAGE_IMAGE_MAX_BYTES,
   SERVICE_PACKAGE_IMAGE_MIN_HEIGHT,
@@ -253,5 +258,26 @@ describe('service package image contracts (S13-08b)', () => {
     expect(servicePackageImageRemoveSchema.safeParse({ version: 2 }).success).toBe(true);
     for (const body of [{}, { version: 0 }, { version: 1, uploadKey: 'x' }])
       expect(servicePackageImageRemoveSchema.safeParse(body).success).toBe(false);
+  });
+});
+
+describe('catalog image contracts (S28-02a)', () => {
+  it('gives product and service images the package limits', () => {
+    expect(PORTAL_IMAGE_MAX_BYTES.product).toBe(3 * 1024 * 1024);
+    expect(PORTAL_IMAGE_MAX_BYTES.service).toBe(3 * 1024 * 1024);
+    expect(PORTAL_IMAGE_MAX_BYTES.package).toBe(3 * 1024 * 1024);
+    expect(CATALOG_IMAGE_MAX_BYTES).toBe(SERVICE_PACKAGE_IMAGE_MAX_BYTES);
+    expect([CATALOG_IMAGE_MIN_WIDTH, CATALOG_IMAGE_MIN_HEIGHT]).toEqual([600, 400]);
+  });
+
+  it('accepts only the three image types, and no extra key', () => {
+    for (const contentType of ['image/png', 'image/jpeg', 'image/webp'])
+      expect(catalogImageUploadRequestSchema.safeParse({ contentType }).success).toBe(true);
+    for (const body of [
+      { contentType: 'image/gif' },
+      { contentType: 'image/png', kind: 'product' },
+      {},
+    ])
+      expect(catalogImageUploadRequestSchema.safeParse(body).success).toBe(false);
   });
 });

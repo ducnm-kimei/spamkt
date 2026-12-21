@@ -25,6 +25,8 @@ const product = (productId: string): Input['products'][number] => ({
   id: productId,
   code: 'P',
   name: 'Milk',
+  imageUrl: null,
+  hasImage: false,
   kind: 'consumable',
   baseUnit: 'ml',
   status: 'active',

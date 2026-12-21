@@ -28,6 +28,7 @@ function service(n: number, name: string, durationMinutes: number, referencePric
   return {
     id: uid(n),
     name,
+    imageUrl: null,
     durationMinutes,
     ...(referencePriceVnd === undefined ? {} : { referencePriceVnd }),
   };

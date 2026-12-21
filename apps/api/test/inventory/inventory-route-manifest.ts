@@ -116,3 +116,12 @@ export const documentBody = (
       ? [{ productId, countedQuantity: '3' }]
       : [{ ...materialLine(productId), lotCode: 'MATRIX' }],
 });
+
+// S28-02b: the product image routes. Kept out of `inventoryRoutes`: the five-role matrix needs an
+// owner success per route, and these need object storage; their gates are covered by
+// permission-specs.ts (four cases each) and test/inventory/product-image-http.test.ts.
+export const inventoryImageRoutes = [
+  { method: 'POST', path: '/inventory/products/image-uploads', policy: 'globalWrite' },
+  { method: 'POST', path: '/inventory/products/{id}/image', policy: 'globalWrite' },
+  { method: 'POST', path: '/inventory/products/{id}/image/remove', policy: 'globalWrite' },
+] as const satisfies readonly { method: string; path: string; policy: InventoryPolicy }[];

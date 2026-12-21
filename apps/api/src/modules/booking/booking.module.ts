@@ -7,6 +7,7 @@ import { BookingLinkController } from './booking-link.controller.js';
 import { PublicBookingController } from './public/public-booking.controller.js';
 import { PublicBookingService } from './public/public-booking.service.js';
 import { BrandingStorage } from '../../platform/storage/branding-storage.js';
+import { PortalImageFlow } from '../portal/portal-image-flow.js';
 import { BookingLinkService } from './booking-link.service.js';
 import { CustomerModule } from '../customer/customer.module.js';
 import { AppointmentSpaTransitionService } from './appointment-spa-transition.service.js';
@@ -87,6 +88,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     PublicBookingWriteService,
     PublicBookingService,
     BrandingStorage,
+    PortalImageFlow,
     BookingLinkService,
     AvailabilityService,
     TenantBookingService,

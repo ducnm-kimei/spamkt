@@ -229,6 +229,8 @@ const receiptProduct: ProductPage['items'][number] = {
   id: approvedDetail.lines[0]!.productId,
   code: 'VT-NHAN-01',
   name: 'Dung dịch nhận hàng',
+  imageUrl: null,
+  hasImage: false,
   kind: 'consumable',
   category: null,
   baseUnit: 'chai',

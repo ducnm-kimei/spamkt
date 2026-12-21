@@ -27,6 +27,8 @@ const product: components['schemas']['ProductDto'] = {
   id: uid(10),
   code: 'TC-01',
   name: 'Tinh chất',
+  imageUrl: null,
+  hasImage: false,
   category: null,
   kind: 'retail',
   baseUnit: 'ml',

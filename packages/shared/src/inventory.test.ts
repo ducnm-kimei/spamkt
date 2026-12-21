@@ -543,6 +543,8 @@ describe('product responses', () => {
     kind: 'consumable',
     baseUnit: 'ml',
     units: [{ id: P2, name: 'ống', factor: '5.000000' }],
+    imageUrl: null,
+    hasImage: false,
     status: 'active',
     archivedAt: null,
     version: 1,
@@ -572,8 +574,18 @@ describe('product responses', () => {
     { units: [{ id: P2, name: 'ống', factor: 5 }] },
     { units: [{ id: 'bad', name: 'ống', factor: '5.000000' }] },
     { units: [{ id: P2, name: 'ống', factor: '0' }] },
+    { imageUrl: 'not a url' },
+    { imageUrl: undefined },
+    { hasImage: undefined },
+    { hasImage: 'yes' },
   ])('rejects an invalid response %j', (patch) => {
     expect(productSchema.safeParse({ ...product, ...patch }).success).toBe(false);
+  });
+  it('accepts an image URL and never passes an image key through', () => {
+    const withImage = { ...product, imageUrl: 'https://s3.test/a.png?sig=1', hasImage: true };
+    expect(productSchema.parse(withImage)).toEqual(withImage);
+    const parsed = productSchema.parse({ ...withImage, imageKey: 'tenants/x/portal/a.png' });
+    expect(parsed).not.toHaveProperty('imageKey');
   });
   it('requires a nullable next cursor', () => {
     expect(productPageSchema.safeParse({ items: [] }).success).toBe(false);
@@ -1257,5 +1269,34 @@ describe('saleLineCostVnd (S25-03b)', () => {
   it('throws on a malformed quantity or unit cost', () => {
     expect(() => one('abc', '5')).toThrow('invalid quantity');
     expect(() => one('1.000', '-1')).toThrow('invalid unit cost');
+  });
+});
+
+describe('product image contracts (S28-02a)', () => {
+  const ok = { uploadKey: 'tenants/x/portal/uploads/y', expectedVersion: 1 };
+
+  it('checks the associate body', () => {
+    expect(inventory.productImageAssociateSchema.safeParse(ok).success).toBe(true);
+    for (const body of [
+      { ...ok, expectedVersion: 0 },
+      { ...ok, expectedVersion: 1.5 },
+      { ...ok, uploadKey: 'k'.repeat(201) },
+      { ...ok, extra: 1 },
+      { expectedVersion: 1 },
+    ])
+      expect(inventory.productImageAssociateSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('checks the remove body', () => {
+    expect(inventory.productImageRemoveSchema.safeParse({ expectedVersion: 2 }).success).toBe(true);
+    for (const body of [{}, { expectedVersion: 0 }, { expectedVersion: 1, uploadKey: 'x' }])
+      expect(inventory.productImageRemoveSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('adds two distinct error codes', () => {
+    expect(INVENTORY_ERROR_CODES.PRODUCT_IMAGE_INVALID).toBe('PRODUCT_IMAGE_INVALID');
+    expect(INVENTORY_ERROR_CODES.PRODUCT_IMAGE_NOT_UPLOADED).toBe('PRODUCT_IMAGE_NOT_UPLOADED');
+    const values = Object.values(INVENTORY_ERROR_CODES);
+    expect(new Set(values).size).toBe(values.length);
   });
 });

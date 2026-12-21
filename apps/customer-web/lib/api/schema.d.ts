@@ -953,8 +953,14 @@ export interface components {
       description: string | null;
       /** @description Minutes, a multiple of 5. */
       durationMinutes: number;
+      hasImage: boolean;
       /** Format: uuid */
       id: string;
+      /**
+       * Format: uri
+       * @description Short-lived signed read URL of the image; null without an image.
+       */
+      imageUrl: string | null;
       name: string;
       priceVnd: number | null;
       requiresDoctor: boolean;
@@ -3880,8 +3886,14 @@ export interface components {
       code: string;
       /** Format: date-time */
       createdAt: string;
+      hasImage: boolean;
       /** Format: uuid */
       id: string;
+      /**
+       * Format: uri
+       * @description Short-lived signed read URL of the image; null without an image.
+       */
+      imageUrl: string | null;
       /** @enum {string} */
       kind: 'retail' | 'consumable';
       name: string;
@@ -7463,6 +7475,8 @@ export interface operations {
               durationMinutes: number;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
             }[];
@@ -7534,6 +7548,8 @@ export interface operations {
                 durationMinutes: number;
                 /** Format: uuid */
                 id: string;
+                /** Format: uri */
+                imageUrl: string | null;
                 name: string;
                 referencePriceVnd?: number;
               }[];
@@ -7805,6 +7821,8 @@ export interface operations {
               description: string | null;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
               unit: string;
@@ -7865,6 +7883,8 @@ export interface operations {
               durationMinutes: number;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
             }[];
@@ -7930,6 +7950,8 @@ export interface operations {
             durationMinutes: number;
             /** Format: uuid */
             id: string;
+            /** Format: uri */
+            imageUrl: string | null;
             name: string;
             publicDescription: string | null;
             referencePriceVnd?: number;

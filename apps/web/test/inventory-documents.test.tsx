@@ -110,6 +110,8 @@ const reversal: StockDocument = {
 const product: Product = {
   id: uid(60),
   name: 'Bông y tế',
+  imageUrl: null,
+  hasImage: false,
   code: 'BONG',
   baseUnit: 'miếng',
   kind: 'consumable',

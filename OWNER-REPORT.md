@@ -354,3 +354,11 @@
 
 ## US-KH-22 (PR #2582)
 - Danh sách sản phẩm trong Cài đặt › App khách hàng: người có `portal.settings` không ở phạm vi toàn spa có nên thấy mọi sản phẩm bán lẻ không. → đã chọn phương án an toàn hơn: chỉ thấy sản phẩm đã công bố.
+
+## S28-02 (22/12/2026): ảnh sản phẩm và dịch vụ
+
+- **Lưu ảnh:** thêm cột `image_key` cho `services` và `products` (migration 0122; `service_packages` đã có từ S13) cùng 6 endpoint ảnh (tải lên, gắn, gỡ cho từng loại): sản phẩm cần `inventory.manage` phạm vi `all`, dịch vụ và gói dịch vụ cần `booking.settings` phạm vi `all`.
+- **URL và kích thước:** URL ảnh có chữ ký sống 1 giờ; app khách tải ảnh gốc đã lưu (≤ 3 MB, chưa có pipeline resize), nên thumbnail dùng khung cố định và `loading="lazy"`.
+- **Dọn ảnh:** chỉ còn object mồ côi khi tiến trình chết giữa lúc commit và xóa object; chưa thêm sweeper.
+- **Công khai:** `imageUrl` chỉ trả cho dịch vụ/sản phẩm/gói đã công bố.
+- **Ảnh chụp ui-shots:** không có route mới nên bộ ui-shots không có ca riêng cho ảnh sản phẩm/dịch vụ; fixture hiện để `imageUrl: null` nên ảnh chưa xuất hiện trong ảnh chụp tự động. Hiển thị ảnh (khung cố định 3:2 và 16:9, fallback khi null/lỗi, `alt`, `loading="lazy"`) được kiểm bằng test component `apps/web/test/entity-image-field.test.tsx`, `apps/web/test/inventory-products.test.tsx`, `apps/web/test/settings-booking-services.test.tsx`, `apps/customer-web/test/showcase.test.tsx`, `apps/customer-web/test/service-detail.test.tsx`; CSS chỉ dùng token sáng/tối ở 390 và 1280 px.

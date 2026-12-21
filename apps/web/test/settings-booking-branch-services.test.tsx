@@ -50,6 +50,8 @@ function item(id: number, name: string, durationMinutes: number | null = null): 
     service: {
       id: uid(id),
       name,
+      imageUrl: null,
+      hasImage: false,
       durationMinutes: 60,
       cleanupMinutes: 5,
       category: null,

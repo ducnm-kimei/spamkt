@@ -44,6 +44,10 @@ export const BOOKING_CONFIG_ERROR_CODES = {
   PERFORMER_NOT_ELIGIBLE: 'PERFORMER_NOT_ELIGIBLE',
   /** 422 skills: a doctor-only service for a performer who is not a doctor. */
   PERFORMER_NOT_QUALIFIED: 'PERFORMER_NOT_QUALIFIED',
+  /** 422 image: the uploaded bytes are not an accepted image (type, size, 600 x 400 minimum). */
+  SERVICE_IMAGE_INVALID: 'SERVICE_IMAGE_INVALID',
+  /** 409 image: nothing was uploaded under the given upload key. */
+  SERVICE_IMAGE_NOT_UPLOADED: 'SERVICE_IMAGE_NOT_UPLOADED',
   /** 409 edit: the row changed since the caller read it. */
   VERSION_CONFLICT: 'VERSION_CONFLICT',
 } as const satisfies Record<string, ErrorCode>;
@@ -113,6 +117,13 @@ export const serviceUpdateSchema = z
   .refine(nonEmptyPatch, 'one field required');
 export type ServiceUpdateBody = z.input<typeof serviceUpdateSchema>;
 
+/** Service image (S28-02): attach an uploaded key, or remove the image; both lock on `version`. */
+export const serviceImageAssociateSchema = z.strictObject({
+  uploadKey: z.string().max(200),
+  version,
+});
+export const serviceImageRemoveSchema = z.strictObject({ version });
+
 export const serviceSchema = z.strictObject({
   id: z.uuid(),
   name: outText(1, 120),
@@ -124,6 +135,9 @@ export const serviceSchema = z.strictObject({
   requiresDoctor: z.boolean(),
   resourceKind: resourceKind.nullable(),
   sortOrder,
+  /** Signed read URL of the image (S28-02); null without an image or without storage. Never the key. */
+  imageUrl: z.url().nullable(),
+  hasImage: z.boolean(),
   status: configStatus,
   version,
   updatedAt: z.iso.datetime(),

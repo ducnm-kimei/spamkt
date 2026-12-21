@@ -35,6 +35,7 @@ function serviceFixture(overrides: Partial<PublicService> = {}): PublicService {
     name: 'Trị nám Melasma',
     category: 'Điều trị sắc tố',
     durationMinutes: 60,
+    imageUrl: null,
     referencePriceVnd: 1850000,
     publicDescription: 'Liệu trình laser.\nPhù hợp da nám.',
     branches: [
@@ -186,3 +187,69 @@ it.each([
   },
   15000,
 );
+
+it('shows a cover image before the info card when the service has an image', async () => {
+  const imageUrl = 'https://files.example.test/service.jpg';
+  clearDraft();
+  stubFetch((url) =>
+    url.endsWith('/api/portal/public/home')
+      ? jsonResponse({})
+      : jsonResponse(serviceFixture({ imageUrl })),
+  );
+  const { container } = renderDetail();
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Trị nám Melasma' })).toBeTruthy();
+  const img = screen.getByRole('img', { name: 'Trị nám Melasma' });
+  expect(img.tagName).toBe('IMG');
+  expect(img.getAttribute('src')).toBe(imageUrl);
+  expect(img.className).toBe('khach-service-cover');
+  expect(img.getAttribute('loading')).toBeNull();
+  expect(container.querySelectorAll('img')).toHaveLength(1);
+
+  const price = screen.getByText('Giá tham khảo từ 1.850.000 ₫');
+  const card = price.closest('section.khach-card')!;
+  expect(img.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText(/Liệu trình laser\./)).toBeTruthy();
+  const branches = screen.getByRole('list', { name: 'Có tại' });
+  expect(within(branches).getAllByRole('link')).toHaveLength(2);
+
+  const cta = screen.getByRole('link', { name: 'Đặt lịch' });
+  expect(cta.getAttribute('href')).toBe('/dat-lich');
+  fireEvent.click(cta);
+  expect(loadDraft()).toMatchObject({ serviceId: uid(5), branchId: undefined });
+  clearDraft();
+});
+
+it('renders no cover image when the service has no image URL', async () => {
+  stubFetch((url) =>
+    url.endsWith('/api/portal/public/home')
+      ? jsonResponse({})
+      : jsonResponse(serviceFixture({ imageUrl: null })),
+  );
+  const { container } = renderDetail();
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Trị nám Melasma' })).toBeTruthy();
+  expect(screen.queryByRole('img')).toBeNull();
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('.khach-service-cover')).toBeNull();
+});
+
+it('replaces a broken cover image with an aria-hidden fallback', async () => {
+  const imageUrl = 'https://files.example.test/broken.jpg';
+  stubFetch((url) =>
+    url.endsWith('/api/portal/public/home')
+      ? jsonResponse({})
+      : jsonResponse(serviceFixture({ imageUrl })),
+  );
+  const { container } = renderDetail();
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Trị nám Melasma' })).toBeTruthy();
+  fireEvent.error(screen.getByRole('img', { name: 'Trị nám Melasma' }));
+  expect(screen.queryByRole('img')).toBeNull();
+  const fallback = container.querySelector('.khach-service-cover.khach-package-fallback');
+  expect(fallback).toBeTruthy();
+  expect(fallback?.getAttribute('aria-hidden')).toBe('true');
+  expect(screen.getByText('Giá tham khảo từ 1.850.000 ₫')).toBeTruthy();
+  const cta = screen.getByRole('link', { name: 'Đặt lịch' });
+  expect(cta.getAttribute('href')).toBe('/dat-lich');
+});

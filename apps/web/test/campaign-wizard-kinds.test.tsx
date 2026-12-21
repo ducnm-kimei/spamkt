@@ -94,6 +94,8 @@ function service(n: number, name: string): components['schemas']['BranchServiceI
     service: {
       id: uid(n),
       name,
+      imageUrl: null,
+      hasImage: false,
       status: 'active',
       category: null,
       description: null,

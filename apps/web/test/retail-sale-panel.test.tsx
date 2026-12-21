@@ -72,6 +72,8 @@ const product: Product = {
   id: P1,
   code: 'SP01',
   name: 'Kem dưỡng',
+  imageUrl: null,
+  hasImage: false,
   baseUnit: 'Chai',
   kind: 'retail',
   status: 'active',

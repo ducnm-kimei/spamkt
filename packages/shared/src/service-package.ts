@@ -15,10 +15,16 @@ export type ServicePackageStatus = (typeof SERVICE_PACKAGE_STATUSES)[number];
 export const SERVICE_PACKAGE_IMAGE_MAX_BYTES = 3 * 1024 * 1024;
 export const SERVICE_PACKAGE_IMAGE_MIN_WIDTH = 600;
 export const SERVICE_PACKAGE_IMAGE_MIN_HEIGHT = 400;
-/** Byte cap of every portal image kind: logo, cover and package image. */
+/** The same limits for the images of services and products (S28-02). */
+export const CATALOG_IMAGE_MAX_BYTES = SERVICE_PACKAGE_IMAGE_MAX_BYTES;
+export const CATALOG_IMAGE_MIN_WIDTH = SERVICE_PACKAGE_IMAGE_MIN_WIDTH;
+export const CATALOG_IMAGE_MIN_HEIGHT = SERVICE_PACKAGE_IMAGE_MIN_HEIGHT;
+/** Byte cap of every portal image kind: logo, cover, package, product and service image. */
 export const PORTAL_IMAGE_MAX_BYTES = {
   ...PORTAL_ASSET_MAX_BYTES,
   package: SERVICE_PACKAGE_IMAGE_MAX_BYTES,
+  product: CATALOG_IMAGE_MAX_BYTES,
+  service: CATALOG_IMAGE_MAX_BYTES,
 } as const;
 export type PortalImageKind = keyof typeof PORTAL_IMAGE_MAX_BYTES;
 
@@ -140,6 +146,10 @@ export const servicePackageUpdateSchema = z
 export type ServicePackageUpdate = z.infer<typeof servicePackageUpdateSchema>;
 
 export const servicePackageImageUploadRequestSchema = z.strictObject({
+  contentType: z.enum(LOGO_CONTENT_TYPES),
+});
+/** Upload request of a service or product image (S28-02). */
+export const catalogImageUploadRequestSchema = z.strictObject({
   contentType: z.enum(LOGO_CONTENT_TYPES),
 });
 export const servicePackageImageAssociateSchema = z.strictObject({

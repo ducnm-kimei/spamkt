@@ -272,6 +272,33 @@ body {
   font-weight: 600;
 }
 
+.khach-row-media {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: start;
+}
+
+.khach-row-body {
+  min-width: 0;
+}
+
+.khach-row-thumb {
+  display: block;
+  width: 88px;
+  aspect-ratio: 3 / 2;
+  height: auto;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  background: var(--color-line);
+  object-fit: cover;
+}
+
+.khach-row-thumb-fallback {
+  background: linear-gradient(135deg, var(--color-brand), var(--color-brand-deep));
+  opacity: 0.35;
+}
+
 .khach-skeleton {
   display: grid;
   gap: 12px;
@@ -1013,6 +1040,16 @@ textarea.khach-field {
 
 .khach-package-fallback {
   background: linear-gradient(135deg, var(--color-brand), var(--color-brand-deep));
+}
+
+.khach-service-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  height: auto;
+  margin-bottom: 12px;
+  border-radius: var(--radius-hero);
+  object-fit: cover;
 }
 
 .khach-package > * + * {

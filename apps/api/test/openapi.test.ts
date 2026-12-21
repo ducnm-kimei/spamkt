@@ -407,7 +407,10 @@ describe('OpenAPI generation', () => {
       '/inventory/product-imports/{id}/confirm',
       '/inventory/products',
       '/inventory/products/{id}',
+      '/inventory/products/image-uploads', // S28-02b
       '/inventory/products/{id}/archive',
+      '/inventory/products/{id}/image',
+      '/inventory/products/{id}/image/remove',
       '/inventory/products/{id}/restore',
       '/inventory/purchase-orders',
       '/inventory/purchase-orders/{id}',
@@ -525,7 +528,10 @@ describe('OpenAPI generation', () => {
       '/service-packages/{id}/image',
       '/service-packages/{id}/image/remove',
       '/services', // S4-05c
+      '/services/image-uploads', // S28-02b
       '/services/{id}',
+      '/services/{id}/image',
+      '/services/{id}/image/remove',
       '/tenant', // S1-12a
       '/tenant/booking', // S4-05f
       '/tenant/campaign', // S6

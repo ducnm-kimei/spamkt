@@ -185,8 +185,13 @@ describe('inventory products', () => {
       archivedAt: null,
       version: 1,
       units: [{ name: 'tube', factor: '5.000000' }],
+      imageUrl: null,
+      hasImage: false,
     });
     for (const key of ['owner', 'mgrA', 'doctor'] as const) {
+      // S28-02b: every reader gets the two image fields and never the object key.
+      const raw = (await call(key, 'GET', ROOT)).text;
+      expect(raw).not.toContain('imageKey');
       expect((await page('', key)).items.map((i) => i.id)).toContain(p.id);
       const reply = await call(key, 'GET', `${ROOT}/${p.id}`);
       expect(reply.status, reply.text).toBe(200);

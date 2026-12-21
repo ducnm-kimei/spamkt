@@ -6,6 +6,7 @@ import { FormError } from '@/components/auth/auth-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { CatalogThumb } from '@/components/ui/catalog-thumb';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
@@ -149,17 +150,20 @@ function ServiceItem({
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-2">
-          <h4 className="font-medium break-words">{item.name}</h4>
-          <p className="text-sm text-ink-muted">
-            {t('minutes', { duration: item.durationMinutes, cleanup: item.cleanupMinutes })}
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {item.requiresDoctor ? <Badge>{t('doctor')}</Badge> : null}
-            <span className="text-sm text-ink-muted">
-              {t(`kind.${item.resourceKind ?? 'none'}`)}
-            </span>
-            <span className="text-sm">{formatVnd(item.priceVnd) || t('noPrice')}</span>
+        <div className="flex min-w-0 flex-1 basis-48 items-start gap-3">
+          <CatalogThumb imageUrl={item.imageUrl} />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <h4 className="font-medium break-words">{item.name}</h4>
+            <p className="text-sm text-ink-muted">
+              {t('minutes', { duration: item.durationMinutes, cleanup: item.cleanupMinutes })}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {item.requiresDoctor ? <Badge>{t('doctor')}</Badge> : null}
+              <span className="text-sm text-ink-muted">
+                {t(`kind.${item.resourceKind ?? 'none'}`)}
+              </span>
+              <span className="text-sm">{formatVnd(item.priceVnd) || t('noPrice')}</span>
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">

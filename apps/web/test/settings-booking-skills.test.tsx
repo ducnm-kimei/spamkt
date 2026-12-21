@@ -65,6 +65,8 @@ const services: Service[] = [false, true].map((requiresDoctor, i) => ({
   service: {
     id: uid(40 + i),
     name: `Dịch vụ ${i + 1}`,
+    imageUrl: null,
+    hasImage: false,
     requiresDoctor,
     status: 'active',
     durationMinutes: 60,

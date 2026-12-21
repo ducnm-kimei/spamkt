@@ -16,6 +16,8 @@ import {
   resourceSchema,
   resourceUpdateSchema,
   serviceCreateSchema,
+  serviceImageAssociateSchema,
+  serviceImageRemoveSchema,
   serviceSchema,
   serviceUpdateSchema,
   staffSkillsEntrySchema,
@@ -405,6 +407,8 @@ describe('response schemas', () => {
       requiresDoctor: false,
       resourceKind: 'room',
       sortOrder: 0,
+      imageUrl: null,
+      hasImage: false,
       status: 'active',
       version: 1,
       updatedAt: '2026-11-15T03:00:00.000Z',
@@ -451,5 +455,82 @@ describe('response schemas', () => {
         serviceIds: [U2],
       }),
     ).toBe(true);
+  });
+});
+
+describe('service image contracts (S28-02a)', () => {
+  const body = { uploadKey: 'tenants/x/portal/uploads/y', version: 1 };
+
+  it('checks the associate body', () => {
+    expect(ok(serviceImageAssociateSchema, body)).toBe(true);
+    for (const bad of [
+      { ...body, version: 0 },
+      { ...body, version: 1.5 },
+      { ...body, uploadKey: 'k'.repeat(201) },
+      { ...body, extra: 1 },
+      { version: 1 },
+    ])
+      expect(ok(serviceImageAssociateSchema, bad)).toBe(false);
+  });
+
+  it('checks the remove body', () => {
+    expect(ok(serviceImageRemoveSchema, { version: 2 })).toBe(true);
+    for (const bad of [{}, { version: 0 }, { version: 1, uploadKey: 'x' }])
+      expect(ok(serviceImageRemoveSchema, bad)).toBe(false);
+  });
+
+  it('adds two distinct error codes and leaves the service response unchanged', () => {
+    expect(BOOKING_CONFIG_ERROR_CODES.SERVICE_IMAGE_INVALID).toBe('SERVICE_IMAGE_INVALID');
+    expect(BOOKING_CONFIG_ERROR_CODES.SERVICE_IMAGE_NOT_UPLOADED).toBe(
+      'SERVICE_IMAGE_NOT_UPLOADED',
+    );
+    const values = Object.values(BOOKING_CONFIG_ERROR_CODES);
+    expect(new Set(values).size).toBe(values.length);
+    const service = {
+      id: U1,
+      name: 'Massage',
+      category: null,
+      description: null,
+      durationMinutes: 60,
+      cleanupMinutes: 0,
+      priceVnd: null,
+      requiresDoctor: false,
+      resourceKind: 'room',
+      sortOrder: 0,
+      imageUrl: null,
+      hasImage: false,
+      status: 'active',
+      version: 1,
+      updatedAt: '2026-11-15T03:00:00.000Z',
+    };
+    expect(ok(serviceSchema, service)).toBe(true);
+    expect(ok(serviceSchema, { ...service, imageKey: null })).toBe(false);
+  });
+
+  it('carries imageUrl (null or a URL) and a required hasImage, never the key', () => {
+    const service = {
+      id: U1,
+      name: 'Massage',
+      category: null,
+      description: null,
+      durationMinutes: 60,
+      cleanupMinutes: 0,
+      priceVnd: null,
+      requiresDoctor: false,
+      resourceKind: 'room',
+      sortOrder: 0,
+      imageUrl: null,
+      hasImage: false,
+      status: 'active',
+      version: 1,
+      updatedAt: '2026-11-15T03:00:00.000Z',
+    };
+    expect(
+      ok(serviceSchema, { ...service, imageUrl: 'https://s3.test/a.png?sig=1', hasImage: true }),
+    ).toBe(true);
+    expect(ok(serviceSchema, { ...service, imageUrl: 'not a url' })).toBe(false);
+    expect(ok(serviceSchema, { ...service, imageUrl: undefined })).toBe(false);
+    expect(ok(serviceSchema, { ...service, hasImage: undefined })).toBe(false);
+    expect(ok(serviceSchema, { ...service, imageKey: 'tenants/x/portal/a.png' })).toBe(false);
   });
 });

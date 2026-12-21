@@ -754,6 +754,9 @@ describe('route access metadata', () => {
           'POST /service-packages/:id/image/remove': 'permission:booking.settings',
           'POST /service-packages/image-uploads': 'permission:booking.settings',
           'POST /services': 'permission:booking.settings',
+          'POST /services/image-uploads': 'permission:booking.settings', // S28-02b
+          'POST /services/:id/image': 'permission:booking.settings',
+          'POST /services/:id/image/remove': 'permission:booking.settings',
           'PUT /branches/:branchId/booking-settings': 'permission:booking.settings',
           'PUT /branches/:branchId/services/:serviceId': 'permission:booking.settings',
           'PUT /branches/:branchId/shift-templates/:id': 'permission:shift.manage',
@@ -916,6 +919,10 @@ describe('route access metadata', () => {
           'PATCH /inventory/products/:id': 'permission:inventory.manage',
           'POST /inventory/products/:id/archive': 'permission:inventory.manage',
           'POST /inventory/products/:id/restore': 'permission:inventory.manage',
+          // S28-02b
+          'POST /inventory/products/image-uploads': 'permission:inventory.manage',
+          'POST /inventory/products/:id/image': 'permission:inventory.manage',
+          'POST /inventory/products/:id/image/remove': 'permission:inventory.manage',
           // S25-04
           'GET /inventory/product-imports/template': 'permission:inventory.manage',
           'GET /inventory/product-imports/:id': 'permission:inventory.manage',

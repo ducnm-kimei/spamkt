@@ -6,6 +6,7 @@ import type { Tx } from '../../platform/db/index.js';
 import { AppException } from '../../platform/errors/problem.filter.js';
 import type { AuditContext, PRODUCT_CHANGED_FIELDS } from '../audit/audit-entry.js';
 import { AuditWriter } from '../audit/audit-writer.js';
+import { PortalImageFlow } from '../portal/portal-image-flow.js';
 import { scopedNotFound } from '../rbac/scope-sql.js';
 import * as access from './inventory-access.js';
 import { requireInventoryEnabled } from './inventory-scope.js';
@@ -24,14 +25,6 @@ const COLUMN = {
   salePriceVnd: 'sale_price_vnd',
   units: 'units',
 } as const;
-function view(row: shared.Product, p: shared.EffectivePermissions): shared.Product {
-  if (shared.scopeOf(p, 'inventory.manage') === undefined) {
-    const copy = { ...row };
-    delete copy.salePriceVnd;
-    return shared.productSchema.parse(copy);
-  }
-  return shared.productSchema.parse(row);
-}
 const listSchema = z.object({
   status: z.enum(['active', 'archived', 'all']).default('active'),
   kind: z.enum(shared.PRODUCT_KIND_CODES).optional(),
@@ -64,7 +57,21 @@ const unitSet = (units: { name: string; factor: string }[]) =>
 
 @Injectable()
 export class ProductsService {
-  constructor(@Inject(AuditWriter) private readonly audit: AuditWriter) {}
+  constructor(
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(PortalImageFlow) private readonly flow: PortalImageFlow,
+  ) {}
+  /** Response DTO: a signed image URL instead of the key; the sale price only for managers. */
+  private async toDto(actor: Actor, row: repo.ProductRow, p: shared.EffectivePermissions) {
+    const { imageKey, ...rest } = row;
+    const dto: shared.Product = {
+      ...rest,
+      hasImage: imageKey !== null,
+      imageUrl: await this.flow.readUrl(actor.tenantId, imageKey),
+    };
+    if (shared.scopeOf(p, 'inventory.manage') === undefined) delete dto.salePriceVnd;
+    return shared.productSchema.parse(dto);
+  }
   private run<T>(
     actor: Actor,
     write: boolean,
@@ -87,7 +94,7 @@ export class ProductsService {
       );
       return shared.productPageSchema.parse({
         ...page,
-        items: page.items.map((row) => view(row, p)),
+        items: await Promise.all(page.items.map((row) => this.toDto(actor, row, p))),
       });
     });
   }
@@ -95,7 +102,7 @@ export class ProductsService {
     return this.run(actor, false, async (tx, p) => {
       const row = await repo.findProduct(tx, id);
       if (!row) throw scopedNotFound();
-      return view(row, p);
+      return this.toDto(actor, row, p);
     });
   }
   create(actor: Actor, raw: unknown, context?: AuditContext) {
@@ -117,7 +124,7 @@ export class ProductsService {
       await this.record(tx, actor, row.id, 'create', fields, context);
       if (row.salePriceVnd != null)
         await this.recordPrice(tx, actor, row.id, null, row.salePriceVnd, context);
-      return view(row, p);
+      return this.toDto(actor, row, p);
     }).catch(mapped);
   }
   update(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
@@ -144,7 +151,7 @@ export class ProductsService {
       if (unitsChanged) fields.push('units');
       const priceChanged = next.salePriceVnd !== (cur.salePriceVnd ?? null);
       if (priceChanged) fields.push('sale_price_vnd');
-      if (!fields.length) return view(cur, p);
+      if (!fields.length) return this.toDto(actor, cur, p);
       if (!(await repo.updateProduct(tx, cur.id, expectedVersion, next))) throw conflict();
       if (unitsChanged) await repo.replaceUnits(tx, cur.id, units);
       await this.record(tx, actor, cur.id, 'update', fields, context);
@@ -157,7 +164,7 @@ export class ProductsService {
           next.salePriceVnd,
           context,
         );
-      return view((await repo.findProduct(tx, cur.id))!, p);
+      return this.toDto(actor, (await repo.findProduct(tx, cur.id))!, p);
     }).catch(mapped);
   }
   setArchived(actor: Actor, id: string, archived: boolean, context?: AuditContext) {
@@ -165,10 +172,78 @@ export class ProductsService {
       const cur = await repo.findProduct(tx, id, true);
       if (!cur) throw scopedNotFound();
       const status = archived ? 'archived' : 'active';
-      if (cur.status === status) return view(cur, p);
+      if (cur.status === status) return this.toDto(actor, cur, p);
       if (!(await repo.updateProduct(tx, cur.id, cur.version, { status }))) throw conflict();
       await this.record(tx, actor, cur.id, archived ? 'archive' : 'restore', ['status'], context);
-      return view((await repo.findProduct(tx, cur.id))!, p);
+      return this.toDto(actor, (await repo.findProduct(tx, cur.id))!, p);
+    }).catch(mapped);
+  }
+  async createImageUpload(actor: Actor, raw: unknown) {
+    const body = await this.run(actor, true, async () =>
+      parsed(shared.catalogImageUploadRequestSchema, raw),
+    );
+    return this.flow.createUpload(actor.tenantId, 'product', body.contentType);
+  }
+  async associateImage(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
+    const body = await this.run(actor, true, async (tx) => {
+      const b = parsed(shared.productImageAssociateSchema, raw);
+      // Early 404 / 409 before the storage work; repeated under the row lock in setImage().
+      const cur = await repo.findProduct(tx, id);
+      if (!cur) throw scopedNotFound();
+      this.requireEditable(cur, b.expectedVersion);
+      return b;
+    });
+    const checked = await this.flow.readChecked(actor.tenantId, 'product', body.uploadKey, {
+      invalid: C.PRODUCT_IMAGE_INVALID,
+      notUploaded: C.PRODUCT_IMAGE_NOT_UPLOADED,
+    });
+    const key = await this.flow.put(actor.tenantId, checked);
+    const done = await this.setImage(actor, id, key, body.expectedVersion, context).catch(
+      async (e: unknown) => {
+        await this.flow.discard(actor.tenantId, key);
+        throw e;
+      },
+    );
+    await this.flow.discard(actor.tenantId, body.uploadKey);
+    return this.finishImage(actor, done);
+  }
+  async removeImage(actor: Actor, id: string, raw: unknown, context?: AuditContext) {
+    const body = await this.run(actor, true, async () =>
+      parsed(shared.productImageRemoveSchema, raw),
+    );
+    return this.finishImage(
+      actor,
+      await this.setImage(actor, id, null, body.expectedVersion, context),
+    );
+  }
+  private async finishImage(
+    actor: Actor,
+    done: { previous: string | null; row: repo.ProductRow; p: shared.EffectivePermissions },
+  ) {
+    if (done.previous) await this.flow.discard(actor.tenantId, done.previous);
+    return this.toDto(actor, done.row, done.p);
+  }
+  /** Version (409) first, then archived (409). */
+  private requireEditable(cur: repo.ProductRow, expectedVersion: number) {
+    if (cur.version !== expectedVersion) throw conflict();
+    if (cur.status !== 'active') throw new AppException(409, C.PRODUCT_ARCHIVED);
+  }
+  /** Row lock, 404, 409s, key swap and one audit row; returns the key to delete afterwards. */
+  private setImage(
+    actor: Actor,
+    id: string,
+    key: string | null,
+    expectedVersion: number,
+    context?: AuditContext,
+  ) {
+    return this.run(actor, true, async (tx, p) => {
+      const cur = await repo.findProduct(tx, id, true);
+      if (!cur) throw scopedNotFound();
+      this.requireEditable(cur, expectedVersion);
+      if (cur.imageKey === key) return { previous: null, row: cur, p };
+      if (!(await repo.setImageKey(tx, cur.id, expectedVersion, key))) throw conflict();
+      await this.record(tx, actor, cur.id, 'update', ['image_key'], context);
+      return { previous: cur.imageKey, row: (await repo.findProduct(tx, cur.id))!, p };
     }).catch(mapped);
   }
   private record(

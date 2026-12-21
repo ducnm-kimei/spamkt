@@ -1236,6 +1236,26 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
+  // S28-02b: product images (inventory.manage `all`); success paths: test/inventory/product-image-http.test.ts
+  'POST /inventory/products/image-uploads': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ contentType: 'image/png' }),
+  },
+  'POST /inventory/products/:id/image': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ uploadKey: 'x', expectedVersion: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /inventory/products/:id/image/remove': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ expectedVersion: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
   'GET /inventory/suppliers': { kind: 'none', anyOf: ['inventory.view', 'inventory.manage'] },
   'GET /inventory/suppliers/:id': {
     kind: 'none',
@@ -1479,6 +1499,26 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
     note: 'literal :id is no service (404 after the permission and `all` gates); success: test/booking/services-http.test.ts',
+  },
+  // S28-02b: service images (booking.settings `all`); success paths: test/booking/service-image-http.test.ts
+  'POST /services/image-uploads': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ contentType: 'image/png' }),
+  },
+  'POST /services/:id/image': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ uploadKey: 'x', version: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
+  },
+  'POST /services/:id/image/remove': {
+    kind: 'none',
+    scopeAll: true,
+    body: () => ({ version: 1 }),
+    ok: 404,
+    okCode: 'NOT_FOUND',
   },
   'GET /branches/:branchId/services': {
     kind: 'none',

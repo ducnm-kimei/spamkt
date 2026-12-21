@@ -960,6 +960,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'services.cleanup_minutes',
           'services.description',
           'services.duration_minutes',
+          // S28-02a, migration 0122: catalogue image key.
+          'services.image_key',
           'services.name',
           'services.price_vnd',
           'services.requires_doctor',
@@ -1130,6 +1132,8 @@ describe('migrations 0000-0003: tenant tables', () => {
           'products.base_unit',
           'products.category',
           'products.code',
+          // S28-02a, migration 0122: catalogue image key.
+          'products.image_key',
           'products.name',
           // S25-01, migration 0114: sale_price_vnd column grant.
           'products.sale_price_vnd',

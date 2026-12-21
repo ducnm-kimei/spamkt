@@ -19,11 +19,16 @@ export type ServiceRow = {
   requiresDoctor: boolean;
   resourceKind: 'room' | 'bed' | 'machine' | null;
   sortOrder: number;
+  /** Object key of the image (S28-02); stays in the API, DTOs carry a signed URL instead. */
+  imageKey: string | null;
   status: 'active' | 'archived';
   version: number;
   updatedAt: string;
 };
-export type ServiceFields = Omit<ServiceRow, 'id' | 'status' | 'version' | 'updatedAt'>;
+export type ServiceFields = Omit<
+  ServiceRow,
+  'id' | 'status' | 'version' | 'updatedAt' | 'imageKey'
+>;
 export type BranchServiceRow = {
   serviceId: string;
   enabled: boolean;
@@ -35,7 +40,8 @@ export const SERVICE_NAME_KEY = 'services_name_key';
 const COLUMNS = sql`s.id::text AS "id", s.name, s.category, s.description,
   s.duration_minutes AS "durationMinutes", s.cleanup_minutes AS "cleanupMinutes",
   s.price_vnd AS "priceVnd", s.requires_doctor AS "requiresDoctor",
-  s.resource_kind AS "resourceKind", s.sort_order AS "sortOrder", s.status, s.version,
+  s.resource_kind AS "resourceKind", s.sort_order AS "sortOrder", s.image_key AS "imageKey",
+  s.status, s.version,
   to_char(s.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"`;
 const BRANCH_COLUMNS = sql`service_id::text AS "serviceId", enabled,
   duration_minutes AS "durationMinutes", cleanup_minutes AS "cleanupMinutes"`;
@@ -202,4 +208,22 @@ export async function upsertBranchService(
       RETURNING ${BRANCH_COLUMNS}`,
     )
   )[0]!;
+}
+
+/** Sets or clears the image key under the caller's row lock; false when the version moved. */
+export async function setImageKey(
+  tx: Tx,
+  id: string,
+  version: number,
+  key: string | null,
+): Promise<boolean> {
+  return (
+    (
+      await rowsOf<{ id: string }>(
+        tx,
+        sql`UPDATE services SET image_key = ${key}, version = version + 1, updated_at = now()
+      WHERE id = ${id}::uuid AND version = ${version} RETURNING id`,
+      )
+    ).length > 0
+  );
 }

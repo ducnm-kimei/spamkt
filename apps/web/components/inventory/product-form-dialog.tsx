@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
+import { EntityImageField, imageLabels } from '@/components/ui/entity-image-field';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
 import { inventoryErrorKey, useInventoryErrorText } from '@/lib/inventory/errors';
@@ -20,7 +21,9 @@ import {
 import {
   useCreateProduct,
   useProductReload,
+  useRemoveProductImage,
   useUpdateProduct,
+  useUploadProductImage,
   type Product,
 } from '@/lib/inventory/products';
 
@@ -58,6 +61,7 @@ export function ProductFormDialog({
   onOpenChange: (open: boolean) => void;
 }>) {
   const t = useTranslations('inventory.products');
+  const imageT = useTranslations('inventory.products.image');
   const errorText = useInventoryErrorText();
   const { toast } = useToast();
   const id = useId();
@@ -70,8 +74,15 @@ export function ProductFormDialog({
   const [baseUnitLocked, setBaseUnitLocked] = useState(false);
   const create = useCreateProduct();
   const update = useUpdateProduct();
+  const uploadImage = useUploadProductImage();
+  const removeImage = useRemoveProductImage();
   const reload = useProductReload(product?.id ?? '');
-  const pending = create.isPending || update.isPending || reload.isFetching;
+  const pending =
+    create.isPending ||
+    update.isPending ||
+    uploadImage.isPending ||
+    removeImage.isPending ||
+    reload.isFetching;
   const errorKey = serverError ? inventoryErrorKey(serverError) : null;
 
   useEffect(() => {
@@ -382,6 +393,33 @@ export function ProductFormDialog({
             {t('form.unitsHint', { max: PRODUCT_UNITS_MAX })}
           </p>
         </fieldset>
+        {snapshot ? (
+          <EntityImageField
+            name={snapshot.name}
+            imageUrl={snapshot.imageUrl}
+            hasImage={snapshot.hasImage}
+            disabled={pending}
+            labels={imageLabels(imageT)}
+            upload={(file) =>
+              uploadImage.mutateAsync({
+                id: snapshot.id,
+                file,
+                expectedVersion: snapshot.version,
+              })
+            }
+            remove={() =>
+              removeImage.mutateAsync({ id: snapshot.id, expectedVersion: snapshot.version })
+            }
+            describeError={(error) => ({
+              message: errorText(error),
+              conflict: inventoryErrorKey(error) === 'versionConflict',
+            })}
+            onChanged={setSnapshot}
+            onError={setServerError}
+          />
+        ) : (
+          <p className="text-sm text-ink-muted">{imageT('saveFirst')}</p>
+        )}
       </form>
     </Dialog>
   );

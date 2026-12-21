@@ -27,9 +27,9 @@ export async function checkPortalImage(
     const tooSmall =
       kind === 'logo'
         ? w !== h || w < 512
-        : kind === 'package'
-          ? w < SERVICE_PACKAGE_IMAGE_MIN_WIDTH || h < SERVICE_PACKAGE_IMAGE_MIN_HEIGHT
-          : w < 1024 || h < 256;
+        : kind === 'cover'
+          ? w < 1024 || h < 256
+          : w < SERVICE_PACKAGE_IMAGE_MIN_WIDTH || h < SERVICE_PACKAGE_IMAGE_MIN_HEIGHT;
     if (tooSmall) return null;
     image.rotate();
     if (kind === 'logo') image.resize(512, 512);
