@@ -24,6 +24,8 @@ const productA: Product = {
   units: [],
   status: 'active',
   version: 1,
+  imageUrl: null,
+  hasImage: false,
   archivedAt: null,
   createdAt: '2026-12-01T00:00:00Z',
   updatedAt: '2026-12-01T00:00:00Z',
