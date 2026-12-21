@@ -11,6 +11,7 @@ import { useTranslations } from 'use-intl';
 import { FormError } from '@/components/auth/auth-card';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
+import { EntityImageField, imageLabels } from '@/components/ui/entity-image-field';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
 import type { components } from '@/lib/api/schema';
@@ -21,7 +22,9 @@ import {
   SERVICES_KEY,
   updateBody,
   useCreateService,
+  useRemoveServiceImage,
   useUpdateService,
+  useUploadServiceImage,
 } from '@/lib/booking/services';
 
 type Service = components['schemas']['BookingServiceDto'];
@@ -47,19 +50,27 @@ export function ServiceForm({
 }>) {
   const t = useTranslations('settings.booking.services.form');
   const services = useTranslations('settings.booking.services');
+  const imageT = useTranslations('settings.booking.services.image');
   const booking = useTranslations('settings.booking');
   const common = useTranslations('common');
   const { toast } = useToast();
   const client = useQueryClient();
   const create = useCreateService();
   const update = useUpdateService();
+  const uploadImage = useUploadServiceImage();
+  const removeImage = useRemoveServiceImage();
   const [original, setOriginal] = useState(service);
   const [draft, setDraft] = useState(() => serviceDraft(service));
   const [invalid, setInvalid] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<unknown>(null);
   const [reloading, setReloading] = useState(false);
   const id = useId();
-  const pending = create.isPending || update.isPending || reloading;
+  const pending =
+    create.isPending ||
+    update.isPending ||
+    uploadImage.isPending ||
+    removeImage.isPending ||
+    reloading;
   const errorKey = error ? bookingErrorKey(error) : null;
   const close = () => {
     if (!pending) onClose();
@@ -226,6 +237,27 @@ export function ServiceForm({
             </select>,
           )}
         </fieldset>
+        {original ? (
+          <EntityImageField
+            name={original.name}
+            imageUrl={original.imageUrl}
+            hasImage={original.hasImage}
+            disabled={pending}
+            labels={imageLabels(imageT)}
+            upload={(file) =>
+              uploadImage.mutateAsync({ id: original.id, file, version: original.version })
+            }
+            remove={() => removeImage.mutateAsync({ id: original.id, version: original.version })}
+            describeError={(cause) => ({
+              message: booking(`errors.${bookingErrorKey(cause)}`),
+              conflict: bookingErrorKey(cause) === 'conflict',
+            })}
+            onChanged={setOriginal}
+            onError={setError}
+          />
+        ) : (
+          <p className="text-sm text-ink-muted">{imageT('saveFirst')}</p>
+        )}
         {errorKey ? (
           <FormError id={`${id}-server-error`}>{booking(`errors.${errorKey}`)}</FormError>
         ) : null}
