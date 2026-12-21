@@ -13,6 +13,7 @@ import {
   portalPackageListSchema,
   portalPaymentListSchema,
   portalPackageSessionListSchema,
+  portalTreatmentHistorySchema,
 } from '@spamkt/shared';
 import { describe, expect, it } from 'vitest';
 import { portalPublicFixture } from './ui-shots-portal-public-fixtures.mjs';
@@ -188,10 +189,17 @@ describe('ui-shots portal me fixture', () => {
         call('homePhase2', `${me}/payments?limit=20`).body,
       );
       expect(payments.items.map((p) => p.kind)).toEqual(['reversal', 'payment', 'payment']);
+      const history = portalTreatmentHistorySchema.parse(
+        call('homePhase2', `${me}/treatment-history?limit=20`).body,
+      );
+      expect(history.items.map((item) => item.kind)).toEqual(['package', 'appointment']);
+      expect(history.totalSpentVnd).toBe(350000);
       expect(call('homePhase2', `${me}/orders`).status).toBe(200);
       expect(call('homePhase2', `${me}/payments`).status).toBe(200);
+      expect(call('homePhase2', `${me}/treatment-history`).status).toBe(200);
       expect(call('home', `${me}/orders`).status).toBe(404);
       expect(call('home', `${me}/payments`).status).toBe(404);
+      expect(call('home', `${me}/treatment-history`).status).toBe(404);
     });
 
     it('flags phase2 off for home and on for homePhase2 and accountPhase2', () => {

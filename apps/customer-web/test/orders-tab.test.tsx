@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { OffersEmpty, OrdersTab, Phase2HomeRows } from '../components/orders-tab';
 import { t } from '../lib/i18n';
-import { ORDERS_KEY, PAYMENTS_KEY } from '../lib/portal/billing';
+import { ORDERS_KEY, PAYMENTS_KEY, TREATMENT_HISTORY_KEY } from '../lib/portal/billing';
 import { ME_KEY } from '../lib/portal/booking';
 import { PortalQueryProvider, formatVnd } from '../lib/portal/public';
 
@@ -43,28 +43,38 @@ const problem = (status: number, code: string) =>
 interface Routes {
   phase2?: boolean;
   signedIn?: boolean;
+  treatment?: (url: URL) => Response | Promise<Response>;
   orders?: (url: URL) => Response | Promise<Response>;
   payments?: (url: URL) => Response | Promise<Response>;
   home?: () => Response | Promise<Response>;
   me?: () => Response;
 }
+const emptyTreatment = () => json({ items: [], nextCursor: null, totalSpentVnd: 0 });
 const emptyOrders = () => json({ items: [], nextCursor: null, totalSpentVnd: 0 });
 const emptyPayments = () => json({ items: [], nextCursor: null });
 
 function stub(routes: Routes = {}) {
   const urls: string[] = [];
+  const historyQueries: URLSearchParams[] = [];
   const queries: URLSearchParams[] = [];
+  const paymentQueries: URLSearchParams[] = [];
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL((input as Request).url);
       urls.push(url.pathname);
+      if (url.pathname.endsWith('/portal/me/treatment-history')) {
+        historyQueries.push(url.searchParams);
+        return (routes.treatment ?? emptyTreatment)(url);
+      }
       if (url.pathname.endsWith('/portal/me/orders')) {
         queries.push(url.searchParams);
         return (routes.orders ?? emptyOrders)(url);
       }
-      if (url.pathname.endsWith('/portal/me/payments'))
+      if (url.pathname.endsWith('/portal/me/payments')) {
+        paymentQueries.push(url.searchParams);
         return (routes.payments ?? emptyPayments)(url);
+      }
       if (url.pathname.endsWith('/portal/me')) {
         if (routes.me) return routes.me();
         return routes.signedIn === false ? problem(401, 'PORTAL_SESSION_INVALID') : json(meOk);
@@ -72,15 +82,38 @@ function stub(routes: Routes = {}) {
       return routes.home?.() ?? json(homeBody(routes.phase2 ?? true));
     }),
   );
-  return { urls, queries };
+  return { urls, historyQueries, queries, paymentQueries };
 }
 
+const packageEntry = (over: Record<string, unknown> = {}) => ({
+  id: '0199f000-0000-7000-8000-000000000e01',
+  kind: 'package',
+  name: 'Trị mụn 10 buổi',
+  branchName: 'Cơ sở 1',
+  at: '2026-12-16T18:00:00.000000Z',
+  priceVnd: 9000000,
+  status: 'active',
+  ...over,
+});
+const appointmentEntry = (over: Record<string, unknown> = {}) => ({
+  id: '0199f000-0000-7000-8000-000000000e02',
+  kind: 'appointment',
+  name: 'Facial',
+  branchName: 'Cơ sở 1',
+  at: '2026-12-18T03:00:00.000000Z',
+  priceVnd: null,
+  status: 'completed',
+  ...over,
+});
 const order = (over: Record<string, unknown> = {}) => ({
   id: '0199f000-0000-7000-8000-000000000a01',
   branchName: 'Cơ sở 1',
   status: 'active',
   createdAt: '2026-12-16T18:00:00.000000Z',
   totalVnd: 200000,
+  paidVnd: 0,
+  remainingVnd: 200000,
+  payments: [],
   items: [
     {
       id: '0199f000-0000-7000-8000-000000000b01',
@@ -96,6 +129,8 @@ const productOrder = (over: Record<string, unknown> = {}) =>
   order({
     id: '0199f000-0000-7000-8000-000000000a03',
     totalVnd: 450000,
+    paidVnd: 0,
+    remainingVnd: 450000,
     items: [
       {
         id: '0199f000-0000-7000-8000-000000000b03',
@@ -116,6 +151,7 @@ const payment = (over: Record<string, unknown> = {}) => ({
   kind: 'payment',
   createdAt: '2026-12-16T18:00:00.000000Z',
   reversed: false,
+  orderItems: [],
   ...over,
 });
 
@@ -132,178 +168,305 @@ function view(client?: QueryClient) {
 const testClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const hit = (urls: string[], suffix: string) => urls.some((u) => u.endsWith(suffix));
 
-it('shows three tabs, filters order lines by tab and loads payments on demand', async () => {
-  const { urls, queries } = stub({
+it('shows four tabs and loads treatment history, products, payment tree and payment history on demand', async () => {
+  const { urls, historyQueries, queries, paymentQueries } = stub({
+    treatment: () =>
+      json({
+        items: [packageEntry(), appointmentEntry()],
+        nextCursor: null,
+        totalSpentVnd: 9000000,
+      }),
     orders: (url) => {
       if (url.searchParams.get('tab') === 'product') {
-        return json({ items: [productOrder()], nextCursor: null, totalSpentVnd: 450000 });
+        return json({ items: [productOrder()], nextCursor: null, totalSpentVnd: 9000000 });
       }
+      const pay = payment({ method: 'transfer', amountVnd: 500000, orderItems: [] });
       return json({
         items: [
           order({
-            totalVnd: 350000,
-            items: [
-              {
-                id: '0199f000-0000-7000-8000-000000000b01',
-                kind: 'service',
-                name: 'Gội đầu',
-                unitPriceVnd: 200000,
-                quantity: 1,
-              },
-              {
-                id: '0199f000-0000-7000-8000-000000000b02',
-                kind: 'product',
-                name: 'Tẩy da chết',
-                unitPriceVnd: 150000,
-                quantity: 1,
-              },
-            ],
+            totalVnd: 900000,
+            paidVnd: 500000,
+            remainingVnd: 400000,
+            payments: [pay],
           }),
         ],
         nextCursor: null,
-        totalSpentVnd: 350000,
+        totalSpentVnd: 9000000,
       });
     },
-    payments: () => json({ items: [payment()], nextCursor: null }),
+    payments: () =>
+      json({
+        items: [
+          payment({
+            method: 'cash',
+            amountVnd: 100000,
+            orderItems: [{ kind: 'package', name: 'Trị mụn 10 buổi', quantity: 1 }],
+          }),
+        ],
+        nextCursor: null,
+      }),
   });
   view();
   const treatment = await screen.findByRole('button', { name: 'Liệu trình' });
   const products = screen.getByRole('button', { name: 'Sản phẩm' });
-  const payments = screen.getByRole('button', { name: 'Thanh toán' });
+  const paymentTab = screen.getByRole('button', { name: 'Thanh toán' });
+  const historyTab = screen.getByRole('button', { name: 'Lịch sử thu tiền' });
   expect(treatment.getAttribute('aria-pressed')).toBe('true');
   expect(products.getAttribute('aria-pressed')).toBe('false');
-  expect(payments.getAttribute('aria-pressed')).toBe('false');
-  expect(await screen.findByText(/Gội đầu 200.000 ₫/)).toBeTruthy();
-  expect(screen.queryByText(/Tẩy da chết/)).toBeNull();
-  expect(queries[0]?.get('tab')).toBe('treatment');
+  expect(paymentTab.getAttribute('aria-pressed')).toBe('false');
+  expect(historyTab.getAttribute('aria-pressed')).toBe('false');
+
+  expect(await screen.findByText(/Trị mụn 10 buổi 9\.000\.000 ₫/)).toBeTruthy();
+  expect(await screen.findByText(/Facial/)).toBeTruthy();
+  expect(screen.getByText('Đã làm')).toBeTruthy();
+  expect(screen.getByText('9.000.000 ₫', { selector: 'dd' })).toBeTruthy();
+  expect(historyQueries[0]?.has('cursor')).toBe(false);
+  expect(hit(urls, '/portal/me/orders')).toBe(false);
   expect(hit(urls, '/portal/me/payments')).toBe(false);
 
   await userEvent.click(products);
   expect(products.getAttribute('aria-pressed')).toBe('true');
-  expect(await screen.findByText(/Serum 150.000 ₫ × 3/)).toBeTruthy();
+  expect(await screen.findByText(/Serum 150\.000 ₫ × 3/)).toBeTruthy();
   expect(screen.queryByText(/Gội đầu/)).toBeNull();
   expect(queries.some((q) => q.get('tab') === 'product')).toBe(true);
+  expect(screen.getByText('9.000.000 ₫', { selector: 'dd' })).toBeTruthy();
 
-  await userEvent.click(payments);
+  await userEvent.click(paymentTab);
+  expect(paymentTab.getAttribute('aria-pressed')).toBe('true');
+  expect(await screen.findByText('Thanh toán một phần')).toBeTruthy();
+  expect(screen.getByText('Đã thanh toán 500.000 ₫')).toBeTruthy();
+  expect(screen.getByText('Còn nợ 400.000 ₫')).toBeTruthy();
+  expect(screen.getByText('Chuyển khoản')).toBeTruthy();
+  expect(screen.getByText('Gội đầu 200.000 ₫')).toBeTruthy();
+  expect(queries.some((q) => q.get('tab') === 'treatment')).toBe(true);
+  expect(hit(urls, '/portal/me/payments')).toBe(false);
+
+  await userEvent.click(historyTab);
+  expect(historyTab.getAttribute('aria-pressed')).toBe('true');
   expect(await screen.findByText('Tiền mặt')).toBeTruthy();
-  expect(hit(urls, '/portal/me/payments')).toBe(true);
+  expect(screen.getByText('Cho: Trị mụn 10 buổi')).toBeTruthy();
+  expect(paymentQueries.length).toBeGreaterThan(0);
 });
 
 it('shows the empty message for each tab when the customer has nothing', async () => {
   stub();
   view();
   expect(await screen.findByText('Tổng chi tiêu')).toBeTruthy();
-  expect(await screen.findByText('Chưa có đơn liệu trình.')).toBeTruthy();
+  expect(await screen.findByText('Chưa có lịch sử liệu trình.')).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Sản phẩm' }));
   expect(await screen.findByText('Chưa có đơn sản phẩm.')).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Thanh toán' }));
   expect(await screen.findByText('Chưa có thanh toán.')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Lịch sử thu tiền' }));
+  expect(await screen.findByText('Chưa có lịch sử thu tiền.')).toBeTruthy();
 });
 
-it('shows the server total, a cancelled order and the Vietnam date', async () => {
+it('keeps the total shown while the product tab loads and the tab changes', async () => {
+  let resolveProduct!: (response: Response) => void;
+  const productPromise = new Promise<Response>((resolve) => {
+    resolveProduct = resolve;
+  });
   stub({
-    orders: () =>
-      json({
-        items: [
-          order(),
-          order({ id: '0199f000-0000-7000-8000-000000000a02', status: 'cancelled' }),
-        ],
-        nextCursor: null,
-        totalSpentVnd: 350000,
-      }),
+    treatment: () => json({ items: [packageEntry()], nextCursor: null, totalSpentVnd: 1000000 }),
+    orders: () => productPromise,
   });
   view();
-  expect(await screen.findByText('350.000 ₫', { selector: 'dd' })).toBeTruthy();
-  expect(await screen.findAllByText(/17\/12\/2026 · Cơ sở 1/)).not.toHaveLength(0);
-  expect(screen.getByText('Đã hủy')).toBeTruthy();
-  expect(screen.getAllByText('Gội đầu 200.000 ₫')).not.toHaveLength(0);
+  expect(await screen.findByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Sản phẩm' }));
+  expect(screen.getByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
+  resolveProduct(json({ items: [], nextCursor: null, totalSpentVnd: 1000000 }));
+  expect(await screen.findByText('Chưa có đơn sản phẩm.')).toBeTruthy();
+  expect(screen.getByText('1.000.000 ₫', { selector: 'dd' })).toBeTruthy();
 });
 
-it('marks a reversed payment and shows the reversal as negative money', async () => {
-  stub({
-    payments: () =>
-      json({
-        items: [
-          payment({ id: '0199f000-0000-7000-8000-000000000c02', kind: 'reversal' }),
-          payment({ reversed: true }),
-        ],
-        nextCursor: null,
-      }),
-  });
-  view();
-  await userEvent.click(await screen.findByRole('button', { name: 'Thanh toán' }));
-  expect(await screen.findByText('Hoàn tác thu')).toBeTruthy();
-  expect(screen.getByText('Đã hoàn tác')).toBeTruthy();
-  const negative = screen.getByText(formatVnd(-100000));
-  expect(negative.className).toContain('khach-money-neg');
-});
-
-it('labels cash, transfer and card payments and a nameless package line', async () => {
+it('filters product lines of a mixed order and keeps cancelled orders and Vietnam dates', async () => {
   stub({
     orders: () =>
       json({
         items: [
           order({
+            id: '0199f000-0000-7000-8000-000000000a05',
+            totalVnd: 650000,
             items: [
               {
-                id: '0199f000-0000-7000-8000-000000000b02',
-                kind: 'package',
-                name: null,
-                unitPriceVnd: 1000,
+                id: '0199f000-0000-7000-8000-000000000b05',
+                kind: 'service',
+                name: 'Gội đầu',
+                unitPriceVnd: 200000,
                 quantity: 1,
               },
+              {
+                id: '0199f000-0000-7000-8000-000000000b06',
+                kind: 'product',
+                name: 'Serum',
+                unitPriceVnd: 150000,
+                quantity: 3,
+              },
+            ],
+          }),
+          productOrder({
+            id: '0199f000-0000-7000-8000-000000000a06',
+            status: 'cancelled',
+            branchName: 'Cơ sở 2',
+          }),
+        ],
+        nextCursor: null,
+        totalSpentVnd: 650000,
+      }),
+  });
+  view();
+  await userEvent.click(await screen.findByRole('button', { name: 'Sản phẩm' }));
+  expect(await screen.findAllByText(/17\/12\/2026 · Cơ sở 1/)).not.toHaveLength(0);
+  expect(screen.getAllByText('450.000 ₫')).toHaveLength(2);
+  expect(screen.queryByText(/Gội đầu/)).toBeNull();
+  expect(screen.getByText('Đã hủy')).toBeTruthy();
+});
+
+it('renders the payment tree states, linked payments and reversal marks', async () => {
+  const paidPayment = payment({ id: '0199f000-0000-7000-8000-000000000c02', amountVnd: 100000 });
+  stub({
+    orders: () =>
+      json({
+        items: [
+          order({
+            id: '0199f000-0000-7000-8000-000000000a07',
+            totalVnd: 100000,
+            paidVnd: 100000,
+            remainingVnd: 0,
+            payments: [{ ...paidPayment, reversed: true }],
+          }),
+          order({
+            id: '0199f000-0000-7000-8000-000000000a08',
+            totalVnd: 100000,
+            paidVnd: 105000,
+            remainingVnd: -5000,
+          }),
+          order({
+            id: '0199f000-0000-7000-8000-000000000a09',
+            status: 'cancelled',
+            totalVnd: 100000,
+            paidVnd: 50000,
+            remainingVnd: 0,
+            payments: [payment({ amountVnd: 50000, method: 'credit', kind: 'credit' })],
+          }),
+        ],
+        nextCursor: null,
+        totalSpentVnd: 200000,
+      }),
+  });
+  view();
+  await userEvent.click(await screen.findByRole('button', { name: 'Thanh toán' }));
+  expect(await screen.findByText('Đã thanh toán đủ')).toBeTruthy();
+  expect(screen.getByText('Thu thừa')).toBeTruthy();
+  expect(screen.getByText('Thu thừa 5.000 ₫')).toBeTruthy();
+  expect(screen.getByText('Đã hoàn tác')).toBeTruthy();
+  expect(screen.getByText('Trừ số dư')).toBeTruthy();
+  expect(screen.getAllByText('Đã hủy').length).toBeGreaterThan(0);
+  expect(screen.getByText('Đã thanh toán 50.000 ₫')).toBeTruthy();
+});
+
+it('labels payment history methods, order items, general payments and reversals', async () => {
+  stub({
+    payments: () =>
+      json({
+        items: [
+          payment({
+            id: '0199f000-0000-7000-8000-000000000c03',
+            kind: 'reversal',
+            method: 'transfer',
+            amountVnd: 100000,
+            orderItems: [{ kind: 'service', name: 'Facial', quantity: 1 }],
+          }),
+          payment({
+            id: '0199f000-0000-7000-8000-000000000c04',
+            orderId: null,
+            method: 'transfer',
+            amountVnd: 50000,
+            orderItems: [],
+          }),
+          payment({
+            id: '0199f000-0000-7000-8000-000000000c05',
+            method: 'card',
+            amountVnd: 150000,
+            reversed: true,
+            orderItems: [
+              { kind: 'package', name: 'Chăm sóc da', quantity: 1 },
+              { kind: 'product', name: 'Serum', quantity: 2 },
             ],
           }),
         ],
         nextCursor: null,
-        totalSpentVnd: 1000,
-      }),
-    payments: () =>
-      json({
-        items: ['cash', 'transfer', 'card'].map((method, i) =>
-          payment({ id: `0199f000-0000-7000-8000-00000000d0${i}`, method }),
-        ),
-        nextCursor: null,
       }),
   });
   view();
-  expect(await screen.findByText(/Gói liệu trình/)).toBeTruthy();
-  await userEvent.click(screen.getByRole('button', { name: 'Thanh toán' }));
-  expect(await screen.findByText('Tiền mặt')).toBeTruthy();
-  expect(screen.getByText('Chuyển khoản')).toBeTruthy();
+  await userEvent.click(await screen.findByRole('button', { name: 'Lịch sử thu tiền' }));
+  expect(await screen.findByText('Hoàn tác thu')).toBeTruthy();
+  expect(screen.getByText('Cho: Facial')).toBeTruthy();
+  expect(screen.getByText(formatVnd(-100000))).toBeTruthy();
+  expect(screen.getByText(formatVnd(-100000)).className).toContain('khach-money-neg');
+  expect(screen.getByText('Trả chung')).toBeTruthy();
   expect(screen.getByText('Thẻ')).toBeTruthy();
+  expect(screen.getByText('Chuyển khoản')).toBeTruthy();
+  expect(screen.getByText('Cho: Chăm sóc da, Serum × 2')).toBeTruthy();
+  expect(screen.getByText('Đã hoàn tác')).toBeTruthy();
 });
 
-it('loads the next page with the cursor and hides the button at the end', async () => {
-  const { queries } = stub({
-    orders: (url) =>
+it('labels a nameless package entry with its fallback and shows cancelled packages', async () => {
+  stub({
+    treatment: () =>
+      json({
+        items: [
+          packageEntry({ id: '0199f000-0000-7000-8000-000000000e03', name: null }),
+          packageEntry({
+            id: '0199f000-0000-7000-8000-000000000e04',
+            name: 'Gói 5 buổi',
+            status: 'cancelled',
+          }),
+        ],
+        nextCursor: null,
+        totalSpentVnd: 9000000,
+      }),
+  });
+  view();
+  expect(await screen.findByText(/Gói liệu trình 9\.000\.000 ₫/)).toBeTruthy();
+  expect(screen.getByText('Gói 5 buổi 9.000.000 ₫')).toBeTruthy();
+  expect(screen.getByText('Đã hủy')).toBeTruthy();
+});
+
+it('loads the next treatment history page with the cursor and hides the button at the end', async () => {
+  const { historyQueries } = stub({
+    treatment: (url) =>
       url.searchParams.get('cursor') === 'c1'
         ? json({
-            items: [order({ id: '0199f000-0000-7000-8000-000000000a09', branchName: 'Cơ sở 2' })],
+            items: [appointmentEntry({ name: 'Massage' })],
             nextCursor: null,
-            totalSpentVnd: 350000,
+            totalSpentVnd: 9000000,
           })
-        : json({ items: [order()], nextCursor: 'c1', totalSpentVnd: 350000 }),
+        : json({
+            items: [packageEntry()],
+            nextCursor: 'c1',
+            totalSpentVnd: 9000000,
+          }),
   });
   view();
   const more = await screen.findByRole('button', { name: 'Tải thêm' });
   await userEvent.click(more);
-  expect(await screen.findByText(/Cơ sở 2/)).toBeTruthy();
-  expect(screen.getByText(/Cơ sở 1/)).toBeTruthy();
-  expect(queries.some((q) => q.get('cursor') === 'c1')).toBe(true);
+  expect(await screen.findByText(/Massage/)).toBeTruthy();
+  expect(screen.getByText(/Trị mụn 10 buổi/)).toBeTruthy();
+  expect(historyQueries.some((q) => q.get('cursor') === 'c1')).toBe(true);
   expect(screen.queryByRole('button', { name: 'Tải thêm' })).toBeNull();
 });
 
-it('shows an alert with retry when orders fail while payments still render', async () => {
+it('shows an alert with retry when treatment history fails while other tabs still render', async () => {
   stub({
-    orders: () => problem(500, 'INTERNAL'),
-    payments: () => json({ items: [payment()], nextCursor: null }),
+    treatment: () => problem(500, 'INTERNAL'),
+    orders: () => json({ items: [productOrder()], nextCursor: null, totalSpentVnd: 450000 }),
   });
   view(testClient());
   expect(await screen.findByRole('alert')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Thử lại' })).toBeTruthy();
-  await userEvent.click(screen.getByRole('button', { name: 'Thanh toán' }));
-  expect(await screen.findByText('Tiền mặt')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Sản phẩm' }));
+  expect(await screen.findByText(/Serum 150\.000 ₫ × 3/)).toBeTruthy();
 });
 
 it('shows the network message when fetch throws', async () => {
@@ -311,8 +474,7 @@ it('shows the network message when fetch throws', async () => {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL((input as Request).url);
-      if (url.pathname.endsWith('/portal/me/orders')) throw new TypeError('offline');
-      if (url.pathname.endsWith('/portal/me/payments')) return emptyPayments();
+      if (url.pathname.endsWith('/portal/me/treatment-history')) throw new TypeError('offline');
       if (url.pathname.endsWith('/portal/me')) return json(meOk);
       return json(homeBody(true));
     }),
@@ -321,10 +483,10 @@ it('shows the network message when fetch throws', async () => {
   expect(await screen.findByText(t('errors.network'))).toBeTruthy();
 });
 
-it('goes back to sign-in when orders answer 401', async () => {
+it('goes back to sign-in when treatment history answers 401', async () => {
   let meCalls = 0;
   stub({
-    orders: () => problem(401, 'PORTAL_SESSION_INVALID'),
+    treatment: () => problem(401, 'PORTAL_SESSION_INVALID'),
     me: () => {
       meCalls += 1;
       return meCalls === 1 ? json(meOk) : problem(401, 'PORTAL_SESSION_INVALID');
@@ -335,10 +497,10 @@ it('goes back to sign-in when orders answer 401', async () => {
   expect(meCalls).toBeGreaterThan(1);
 });
 
-it('refreshes the flag when orders answer 404 and shows not found once it is off', async () => {
+it('refreshes the flag when treatment history answers 404 and shows not found once it is off', async () => {
   let homeCalls = 0;
   stub({
-    orders: () => problem(404, 'NOT_FOUND'),
+    treatment: () => problem(404, 'NOT_FOUND'),
     home: () => {
       homeCalls += 1;
       return json(homeBody(homeCalls === 1));
@@ -349,54 +511,63 @@ it('refreshes the flag when orders answer 404 and shows not found once it is off
   expect(homeCalls).toBeGreaterThan(1);
 });
 
-it('shows the unavailable notice when orders answer PORTAL_UNAVAILABLE', async () => {
-  stub({ orders: () => problem(404, 'PORTAL_UNAVAILABLE') });
+it('shows the unavailable notice when treatment history answers PORTAL_UNAVAILABLE', async () => {
+  stub({ treatment: () => problem(404, 'PORTAL_UNAVAILABLE') });
   view(testClient());
   expect(await screen.findByText(t('unavailable.title'))).toBeTruthy();
 });
 
-it('drops orders and payments data when the me cache is removed', async () => {
+it('drops treatment history, orders and payments data when the me cache is removed', async () => {
   stub({
-    orders: () => json({ items: [order()], nextCursor: null, totalSpentVnd: 350000 }),
-    payments: () => json({ items: [payment()], nextCursor: null }),
+    treatment: () => json({ items: [packageEntry()], nextCursor: null, totalSpentVnd: 9000000 }),
+    orders: () => json({ items: [order()], nextCursor: null, totalSpentVnd: 9000000 }),
+    payments: () =>
+      json({
+        items: [payment({ orderItems: [{ kind: 'service', name: 'Facial', quantity: 1 }] })],
+        nextCursor: null,
+      }),
   });
   const client = testClient();
   view(client);
-  await screen.findByText('350.000 ₫', { selector: 'dd' });
-  await userEvent.click(screen.getByRole('button', { name: 'Thanh toán' }));
+  await screen.findByText('9.000.000 ₫', { selector: 'dd' });
+  await userEvent.click(screen.getByRole('button', { name: 'Lịch sử thu tiền' }));
   await screen.findByText('Tiền mặt');
-  expect(client.getQueryData([...ORDERS_KEY, 'treatment'])).toBeDefined();
+  expect(client.getQueryData(TREATMENT_HISTORY_KEY)).toBeDefined();
   expect(client.getQueryData(PAYMENTS_KEY)).toBeDefined();
   cleanup();
   client.removeQueries({ queryKey: ME_KEY });
+  expect(client.getQueryData(TREATMENT_HISTORY_KEY)).toBeUndefined();
   expect(client.getQueryData([...ORDERS_KEY, 'treatment'])).toBeUndefined();
   expect(client.getQueryData(PAYMENTS_KEY)).toBeUndefined();
 });
 
-it('shows not found and never fetches me, orders or payments when the flag is off', async () => {
+it('shows not found and never fetches me, history, orders or payments when the flag is off', async () => {
   const { urls } = stub({ phase2: false });
   view();
   expect(await screen.findByText('Không tìm thấy trang')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Về Trang chủ' }).getAttribute('href')).toBe('/');
   expect(hit(urls, '/portal/me')).toBe(false);
+  expect(hit(urls, '/portal/me/treatment-history')).toBe(false);
   expect(hit(urls, '/portal/me/orders')).toBe(false);
   expect(hit(urls, '/portal/me/payments')).toBe(false);
 });
 
-it('shows no total and calls no orders while the flag is loading', () => {
+it('shows no total and calls no endpoint while the flag is loading', () => {
   const { urls } = stub({ home: () => new Promise<Response>(() => {}) });
   view();
   expect(screen.queryByText('Tổng chi tiêu')).toBeNull();
+  expect(hit(urls, '/portal/me/treatment-history')).toBe(false);
   expect(hit(urls, '/portal/me/orders')).toBe(false);
 });
 
-it('asks a guest to sign in and never fetches orders', async () => {
+it('asks a guest to sign in and never fetches history, orders or payments', async () => {
   const { urls } = stub({ signedIn: false });
   view();
   expect(await screen.findByText('Đơn hàng của tôi')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Đăng nhập' }).getAttribute('href')).toBe(
     '/dang-nhap?tiep-tuc=/don-hang',
   );
+  expect(hit(urls, '/portal/me/treatment-history')).toBe(false);
   expect(hit(urls, '/portal/me/orders')).toBe(false);
   expect(hit(urls, '/portal/me/payments')).toBe(false);
 });

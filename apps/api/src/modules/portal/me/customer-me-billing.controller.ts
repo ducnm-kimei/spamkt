@@ -1,7 +1,12 @@
 // S20-04a: GET /portal/me/orders. Customer from the session cookie only; phase 2 plan feature.
 import { Controller, Get, Header, Inject, Req } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiQuery, ApiTags, type SchemaObject } from '@nestjs/swagger';
-import { PORTAL_ORDER_TABS, portalOrderListSchema, portalPaymentListSchema } from '@spamkt/shared';
+import {
+  PORTAL_ORDER_TABS,
+  portalOrderListSchema,
+  portalPaymentListSchema,
+  portalTreatmentHistorySchema,
+} from '@spamkt/shared';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { guarded } from '../../../platform/http/request.js';
@@ -42,6 +47,30 @@ export class CustomerMeBillingController {
   @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off')
   async orders(@Req() req: Request) {
     return guarded(this.service.orders(customerPrincipalOf(req)!, req.query));
+  }
+
+  @Get('me/treatment-history')
+  @Public()
+  @CustomerSession()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalMeTreatmentHistory',
+    summary:
+      'Treatment history (purchased packages and completed single-service appointments) of the signed-in customer (phase 2 plan only).',
+  })
+  @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', maxLength: 200 } })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 50, default: 30 },
+  })
+  @ApiOkResponse({ schema: schema(portalTreatmentHistorySchema) })
+  @ApiProblemResponse(400, 'BAD_REQUEST')
+  @ApiProblemResponse(401, 'PORTAL_SESSION_INVALID')
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off')
+  async treatmentHistory(@Req() req: Request) {
+    return guarded(this.service.treatmentHistory(customerPrincipalOf(req)!, req.query));
   }
 
   @Get('me/payments')

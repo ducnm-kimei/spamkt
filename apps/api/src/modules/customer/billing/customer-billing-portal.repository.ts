@@ -2,15 +2,119 @@
 // authenticated portal session, never one taken from the client. Runs in the caller's withTenant;
 // every table is tenant-pinned. Selects no staff id or name and no cancel reason.
 import {
+  maskPhonesInText,
+  netCollectedVnd,
+  orderPaidVnd,
   type PortalOrder,
   type PortalOrderTab,
   type PortalPayment,
+  type PortalTreatmentHistoryEntry,
   vndFromText,
 } from '@spamkt/shared';
-import { sql } from 'drizzle-orm';
+import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
 import { type BillingListQuery, encodeBillingCursor } from './customer-billing-read.repository.js';
+
+const tenant = sql`current_setting('app.tenant_id')::uuid`;
+const isoMicros = (column: SQL) =>
+  sql`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+type OrderLineRow = {
+  orderId: string;
+  id: string;
+  kind: 'service' | 'package' | 'product';
+  name: string | null;
+  unitPriceVnd: string;
+  quantity: number;
+};
+
+async function orderLinesByOrder(
+  tx: Tx,
+  orderIds: readonly string[],
+): Promise<Map<string, PortalOrder['items']>> {
+  const linesByOrder = new Map<string, PortalOrder['items']>();
+  for (const id of orderIds) linesByOrder.set(id, []);
+  if (orderIds.length === 0) return linesByOrder;
+  const { rows } = await tx.execute<OrderLineRow>(sql`
+    SELECT i.order_id::text AS "orderId", i.id::text AS "id", i.kind AS "kind",
+           coalesce(s.name, pr.name, cp.title) AS "name",
+           i.unit_price_vnd::text AS "unitPriceVnd", i.quantity AS "quantity"
+      FROM customer_order_items i
+      LEFT JOIN services s
+        ON s.tenant_id = ${tenant} AND s.id = i.service_id
+      LEFT JOIN products pr
+        ON pr.tenant_id = ${tenant} AND pr.id = i.product_id
+      LEFT JOIN customer_packages cp
+        ON cp.tenant_id = ${tenant} AND cp.id = i.customer_package_id
+     WHERE i.tenant_id = ${tenant}
+       AND i.order_id = ANY (${sql.param(orderIds)}::uuid[])
+     ORDER BY i.order_id, i.id`);
+  for (const line of rows) {
+    linesByOrder.get(line.orderId)?.push({
+      id: line.id,
+      kind: line.kind,
+      name: line.name === null ? null : maskPhonesInText(line.name),
+      unitPriceVnd: vndFromText(line.unitPriceVnd),
+      quantity: line.quantity,
+    });
+  }
+  return linesByOrder;
+}
+
+type PaymentRow = {
+  id: string;
+  orderId: string | null;
+  branchName: string;
+  amountVnd: string;
+  method: PortalPayment['method'];
+  kind: PortalPayment['kind'];
+  createdAt: string;
+  reversed: boolean;
+};
+
+const paymentColumns = sql`
+  p.id::text AS "id", p.order_id::text AS "orderId", b.name AS "branchName",
+  p.amount_vnd::text AS "amountVnd", p.method AS "method", p.kind AS "kind",
+  ${isoMicros(sql`p.created_at`)} AS "createdAt",
+  EXISTS (SELECT 1 FROM customer_payments r
+    WHERE r.tenant_id = ${tenant} AND r.reverses_payment_id = p.id) AS "reversed"`;
+
+function paymentOf(row: PaymentRow, items: PortalOrder['items']): PortalPayment {
+  return {
+    id: row.id,
+    orderId: row.orderId,
+    branchName: row.branchName,
+    amountVnd: vndFromText(row.amountVnd),
+    method: row.method,
+    kind: row.kind,
+    createdAt: row.createdAt,
+    reversed: row.reversed,
+    orderItems: items.map(({ kind, name, quantity }) => ({ kind, name, quantity })),
+  };
+}
+
+async function paymentsByOrder(
+  tx: Tx,
+  orderIds: readonly string[],
+  linesByOrder: Map<string, PortalOrder['items']>,
+): Promise<Map<string, PortalPayment[]>> {
+  const byOrder = new Map<string, PortalPayment[]>();
+  for (const id of orderIds) byOrder.set(id, []);
+  if (orderIds.length === 0) return byOrder;
+  const { rows } = await tx.execute<PaymentRow>(sql`
+    SELECT ${paymentColumns}
+      FROM customer_payments p
+      JOIN branches b ON b.tenant_id = ${tenant} AND b.id = p.branch_id
+     WHERE p.tenant_id = ${tenant}
+       AND p.order_id = ANY (${sql.param(orderIds)}::uuid[])
+     ORDER BY p.order_id, p.created_at DESC, p.id DESC`);
+  for (const row of rows) {
+    if (row.orderId === null) continue;
+    byOrder.get(row.orderId)?.push(paymentOf(row, linesByOrder.get(row.orderId) ?? []));
+  }
+  return byOrder;
+}
 
 export async function listOwnOrders(
   tx: Tx,
@@ -23,11 +127,12 @@ export async function listOwnOrders(
   const tab =
     query.tab === 'product'
       ? sql`AND EXISTS (SELECT 1 FROM customer_order_items i
-          WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id
-            AND i.kind = 'product')`
+          JOIN products pr
+            ON pr.tenant_id = ${tenant} AND pr.id = i.product_id AND pr.kind = 'retail'
+          WHERE i.tenant_id = ${tenant} AND i.order_id = o.id AND i.kind = 'product')`
       : query.tab === 'treatment'
         ? sql`AND EXISTS (SELECT 1 FROM customer_order_items i
-            WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id
+            WHERE i.tenant_id = ${tenant} AND i.order_id = o.id
               AND i.kind IN ('service', 'package'))`
         : sql``;
   const { rows } = await tx.execute<{
@@ -38,60 +143,38 @@ export async function listOwnOrders(
     totalVnd: string;
   }>(sql`
     SELECT o.id::text AS "id", b.name AS "branchName", o.status AS "status",
-           to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+           ${isoMicros(sql`o.created_at`)} AS "createdAt",
            coalesce((SELECT sum(i.unit_price_vnd * i.quantity) FROM customer_order_items i
-             WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id), 0)::text
+             WHERE i.tenant_id = ${tenant} AND i.order_id = o.id), 0)::text
              AS "totalVnd"
       FROM customer_orders o
-      JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = o.branch_id
-     WHERE o.tenant_id = current_setting('app.tenant_id')::uuid
+      JOIN branches b ON b.tenant_id = ${tenant} AND b.id = o.branch_id
+     WHERE o.tenant_id = ${tenant}
        AND o.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})
        ${tab}
        ${after}
      ORDER BY o.created_at DESC, o.id DESC
      LIMIT ${query.limit + 1}`);
   const page = rows.slice(0, query.limit);
-  const linesByOrder = new Map<string, PortalOrder['items']>();
-  for (const row of page) linesByOrder.set(row.id, []);
   const ids = page.map((row) => row.id);
-  if (ids.length > 0) {
-    const { rows: lines } = await tx.execute<{
-      orderId: string;
-      id: string;
-      kind: 'service' | 'package' | 'product';
-      name: string | null;
-      unitPriceVnd: string;
-      quantity: number;
-    }>(sql`
-      SELECT i.order_id::text AS "orderId", i.id::text AS "id", i.kind AS "kind",
-             coalesce(s.name, pr.name) AS "name", i.unit_price_vnd::text AS "unitPriceVnd",
-             i.quantity AS "quantity"
-        FROM customer_order_items i
-        LEFT JOIN services s
-          ON s.tenant_id = current_setting('app.tenant_id')::uuid AND s.id = i.service_id
-        LEFT JOIN products pr
-          ON pr.tenant_id = current_setting('app.tenant_id')::uuid AND pr.id = i.product_id
-       WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
-         AND i.order_id = ANY (${sql.param(ids)}::uuid[])
-       ORDER BY i.order_id, i.id`);
-    for (const line of lines) {
-      linesByOrder.get(line.orderId)?.push({
-        id: line.id,
-        kind: line.kind,
-        name: line.kind === 'package' ? null : line.name,
-        unitPriceVnd: vndFromText(line.unitPriceVnd),
-        quantity: line.quantity,
-      });
-    }
-  }
-  const items: PortalOrder[] = page.map((row) => ({
-    id: row.id,
-    branchName: row.branchName,
-    status: row.status,
-    createdAt: row.createdAt,
-    totalVnd: vndFromText(row.totalVnd),
-    items: linesByOrder.get(row.id)!,
-  }));
+  const linesByOrder = await orderLinesByOrder(tx, ids);
+  const payments = await paymentsByOrder(tx, ids, linesByOrder);
+  const items: PortalOrder[] = page.map((row) => {
+    const totalVnd = vndFromText(row.totalVnd);
+    const linked = payments.get(row.id) ?? [];
+    const collectedVnd = row.status === 'active' ? orderPaidVnd(linked) : netCollectedVnd(linked);
+    return {
+      id: row.id,
+      branchName: row.branchName,
+      status: row.status,
+      createdAt: row.createdAt,
+      totalVnd,
+      paidVnd: Math.max(0, collectedVnd),
+      remainingVnd: row.status === 'active' ? totalVnd - collectedVnd : 0,
+      payments: linked,
+      items: linesByOrder.get(row.id)!,
+    };
+  });
   const last = items[items.length - 1];
   return {
     items,
@@ -106,8 +189,8 @@ export async function ownTotalSpentVnd(tx: Tx, customerId: string): Promise<numb
     SELECT coalesce(sum(i.unit_price_vnd * i.quantity), 0)::text AS "total"
       FROM customer_order_items i
       JOIN customer_orders o
-        ON o.tenant_id = current_setting('app.tenant_id')::uuid AND o.id = i.order_id
-     WHERE i.tenant_id = current_setting('app.tenant_id')::uuid
+        ON o.tenant_id = ${tenant} AND o.id = i.order_id
+     WHERE i.tenant_id = ${tenant}
        AND o.status = 'active'
        AND o.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})`);
   return vndFromText(rows[0]!.total);
@@ -122,37 +205,92 @@ export async function listOwnPayments(
   const after = query.after
     ? sql`AND (p.created_at, p.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
     : sql``;
-  const { rows } = await tx.execute<{
-    id: string;
-    orderId: string | null;
-    branchName: string;
-    amountVnd: string;
-    method: PortalPayment['method'];
-    kind: PortalPayment['kind'];
-    createdAt: string;
-    reversed: boolean;
-  }>(sql`
-    SELECT p.id::text AS "id", p.order_id::text AS "orderId", b.name AS "branchName",
-           p.amount_vnd::text AS "amountVnd", p.method AS "method", p.kind AS "kind",
-           to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
-           EXISTS (SELECT 1 FROM customer_payments r
-             WHERE r.tenant_id = current_setting('app.tenant_id')::uuid
-               AND r.reverses_payment_id = p.id) AS "reversed"
+  const { rows } = await tx.execute<PaymentRow>(sql`
+    SELECT ${paymentColumns}
       FROM customer_payments p
-      JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = p.branch_id
-     WHERE p.tenant_id = current_setting('app.tenant_id')::uuid
+      JOIN branches b ON b.tenant_id = ${tenant} AND b.id = p.branch_id
+     WHERE p.tenant_id = ${tenant}
        AND p.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})
        ${after}
      ORDER BY p.created_at DESC, p.id DESC
      LIMIT ${query.limit + 1}`);
-  const items: PortalPayment[] = rows.slice(0, query.limit).map((row) => ({
-    ...row,
-    amountVnd: vndFromText(row.amountVnd),
-  }));
+  const page = rows.slice(0, query.limit);
+  const orderIds = [...new Set(page.flatMap((row) => (row.orderId === null ? [] : [row.orderId])))];
+  const linesByOrder = await orderLinesByOrder(tx, orderIds);
+  const items: PortalPayment[] = page.map((row) =>
+    paymentOf(row, row.orderId === null ? [] : (linesByOrder.get(row.orderId) ?? [])),
+  );
   const last = items[items.length - 1];
   return {
     items,
     nextCursor:
       rows.length > query.limit && last ? encodeBillingCursor(last.createdAt, last.id) : null,
+  };
+}
+
+/** Purchased packages plus completed single-service appointments not covered by a package. */
+export async function listOwnTreatmentHistory(
+  tx: Tx,
+  customerId: string,
+  query: BillingListQuery,
+): Promise<{ items: PortalTreatmentHistoryEntry[]; nextCursor: string | null }> {
+  const lineage = customerLineage(sql`${customerId}::uuid`);
+  const after = query.after
+    ? sql`AND (h.at, h.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
+    : sql``;
+  const { rows } = await tx.execute<{
+    id: string;
+    kind: PortalTreatmentHistoryEntry['kind'];
+    name: string | null;
+    branchName: string;
+    at: string;
+    priceVnd: string | null;
+    status: PortalTreatmentHistoryEntry['status'];
+  }>(sql`
+    WITH history AS (
+      SELECT i.id AS id, 'package'::text AS kind, cp.title AS name, b.name AS branch_name,
+             o.created_at AS at, i.unit_price_vnd AS price_vnd, o.status AS status
+        FROM customer_order_items i
+        JOIN customer_orders o ON o.tenant_id = ${tenant} AND o.id = i.order_id
+        JOIN branches b ON b.tenant_id = ${tenant} AND b.id = o.branch_id
+        LEFT JOIN customer_packages cp
+          ON cp.tenant_id = ${tenant} AND cp.id = i.customer_package_id
+       WHERE i.tenant_id = ${tenant} AND i.kind = 'package'
+         AND o.customer_id = ANY (${lineage})
+      UNION ALL
+      SELECT a.id AS id, 'appointment'::text AS kind, s.name AS name, b.name AS branch_name,
+             a.starts_at AS at, NULL::bigint AS price_vnd, 'completed'::text AS status
+        FROM appointments a
+        JOIN services s ON s.tenant_id = ${tenant} AND s.id = a.service_id
+        JOIN branches b ON b.tenant_id = ${tenant} AND b.id = a.branch_id
+       WHERE a.tenant_id = ${tenant} AND a.status = 'completed'
+         AND a.customer_id = ANY (${lineage})
+         AND NOT EXISTS (
+           SELECT 1 FROM customer_package_usages u
+            WHERE u.tenant_id = ${tenant} AND u.appointment_id = a.id AND u.kind = 'auto'
+              AND NOT EXISTS (SELECT 1 FROM customer_package_usages r
+                WHERE r.tenant_id = u.tenant_id AND r.reverses_usage_id = u.id))
+    )
+    SELECT h.id::text AS "id", h.kind AS "kind", h.name AS "name",
+           h.branch_name AS "branchName", ${isoMicros(sql`h.at`)} AS "at",
+           h.price_vnd::text AS "priceVnd", h.status AS "status"
+      FROM history h
+     WHERE true ${after}
+     ORDER BY h.at DESC, h.id DESC
+     LIMIT ${query.limit + 1}`);
+  const page = rows.slice(0, query.limit);
+  const items: PortalTreatmentHistoryEntry[] = page.map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    name: row.name === null ? null : maskPhonesInText(row.name),
+    branchName: maskPhonesInText(row.branchName),
+    at: row.at,
+    priceVnd: row.priceVnd === null ? null : vndFromText(row.priceVnd),
+    status: row.status,
+  }));
+  const last = items[items.length - 1];
+  return {
+    items,
+    nextCursor: rows.length > query.limit && last ? encodeBillingCursor(last.at, last.id) : null,
   };
 }

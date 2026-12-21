@@ -8,6 +8,8 @@ import {
   portalOrderListQuerySchema,
   portalOrderListSchema,
   portalPaymentListSchema,
+  portalTreatmentHistoryQuerySchema,
+  portalTreatmentHistorySchema,
 } from '@spamkt/shared';
 import { withTenant } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
@@ -15,6 +17,7 @@ import { decodeBillingCursor } from '../../customer/billing/customer-billing-rea
 import {
   listOwnOrders,
   listOwnPayments,
+  listOwnTreatmentHistory,
   ownTotalSpentVnd,
 } from '../../customer/billing/customer-billing-portal.repository.js';
 import { resolveSessionById } from '../auth/customer-session.repository.js';
@@ -40,6 +43,26 @@ export class CustomerMeBillingService {
       const page = await listOwnOrders(tx, principal.customerId, query);
       const totalSpentVnd = await ownTotalSpentVnd(tx, principal.customerId);
       return portalOrderListSchema.parse({ ...page, totalSpentVnd });
+    });
+  }
+
+  async treatmentHistory(principal: CustomerPrincipal, rawQuery: unknown) {
+    return withTenant(principal.tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      await requirePortalPhase2(tx);
+      const session = await resolveSessionById(tx, principal.sessionId);
+      if (!session || session.customerId !== principal.customerId)
+        throw new AppException(401, PORTAL_AUTH_ERROR_CODES.PORTAL_SESSION_INVALID);
+      const parsed = portalTreatmentHistoryQuerySchema.safeParse(rawQuery ?? {});
+      if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      const after =
+        parsed.data.cursor === undefined ? undefined : decodeBillingCursor(parsed.data.cursor);
+      if (parsed.data.cursor !== undefined && after === undefined)
+        throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
+      const query = { after, limit: parsed.data.limit };
+      const page = await listOwnTreatmentHistory(tx, principal.customerId, query);
+      const totalSpentVnd = await ownTotalSpentVnd(tx, principal.customerId);
+      return portalTreatmentHistorySchema.parse({ ...page, totalSpentVnd });
     });
   }
 

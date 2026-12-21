@@ -344,6 +344,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/portal/me/treatment-history': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Treatment history (purchased packages and completed single-service appointments) of the signed-in customer (phase 2 plan only). */
+    get: operations['portalMeTreatmentHistory'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/portal/public/branches': {
     parameters: {
       query?: never;
@@ -6539,6 +6556,29 @@ export interface operations {
                 quantity: number;
                 unitPriceVnd: number;
               }[];
+              paidVnd: number;
+              payments: {
+                amountVnd: number;
+                branchName: string;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                kind: 'payment' | 'reversal' | 'credit';
+                /** @enum {string} */
+                method: 'cash' | 'transfer' | 'card' | 'credit';
+                /** Format: uuid */
+                orderId: string | null;
+                orderItems: {
+                  /** @enum {string} */
+                  kind: 'service' | 'package' | 'product';
+                  name: string | null;
+                  quantity: number;
+                }[];
+                reversed: boolean;
+              }[];
+              remainingVnd: number;
               /** @enum {string} */
               status: 'active' | 'cancelled';
               totalVnd: number;
@@ -6966,6 +7006,12 @@ export interface operations {
               method: 'cash' | 'transfer' | 'card' | 'credit';
               /** Format: uuid */
               orderId: string | null;
+              orderItems: {
+                /** @enum {string} */
+                kind: 'service' | 'package' | 'product';
+                name: string | null;
+                quantity: number;
+              }[];
               reversed: boolean;
             }[];
             nextCursor: string | null;
@@ -7204,6 +7250,82 @@ export interface operations {
       };
       /** @description Body not application/json (UNSUPPORTED_MEDIA_TYPE). */
       415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After. */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying tenant resolution. */
+          'Retry-After'?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+    };
+  };
+  portalMeTreatmentHistory: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            items: {
+              /** Format: date-time */
+              at: string;
+              branchName: string;
+              /** Format: uuid */
+              id: string;
+              /** @enum {string} */
+              kind: 'package' | 'appointment';
+              name: string | null;
+              priceVnd: number | null;
+              /** @enum {string} */
+              status: 'active' | 'cancelled' | 'completed';
+            }[];
+            nextCursor: string | null;
+            totalSpentVnd: number;
+          };
+        };
+      };
+      /** @description BAD_REQUEST */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_SESSION_INVALID */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/problem+json': components['schemas']['ProblemDto'];
+        };
+      };
+      /** @description PORTAL_UNAVAILABLE, or NOT_FOUND when phase 2 is off Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND). */
+      404: {
         headers: {
           [name: string]: unknown;
         };

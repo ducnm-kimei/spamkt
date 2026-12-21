@@ -1,12 +1,20 @@
 'use client';
-// The "Đơn hàng" tab of Phase 2: the customer's own treatment orders, product orders and payments
-// with the server's total spend, split into three sub-tabs. With the flag off or loading no orders
-// or payments endpoint is called. Points, tier and saved stay empty ("—") until those exist.
+// The "Đơn hàng" tab of Phase 2: the customer's own treatment history (purchased packages and done
+// single services), retail product orders, payment tree per order and payment history. With the
+// flag off or loading no orders, history or payments endpoint is called. Points, tier and saved
+// stay empty ("—") until those exist.
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { t } from '../lib/i18n';
-import { orderDate, useMyOrders, useMyPayments, type OrderTab } from '../lib/portal/billing';
+import {
+  orderDate,
+  useMyOrders,
+  useMyPayments,
+  useMyTreatmentHistory,
+  type MyOrder,
+  type OrderTab,
+} from '../lib/portal/billing';
 import { ME_KEY, isUnauthenticated, useMe } from '../lib/portal/booking';
 import { useFeatures } from '../lib/portal/features';
 import { PUBLIC_KEYS, formatVnd, publicErrorKind } from '../lib/portal/public';
@@ -80,53 +88,171 @@ function ListState({
   );
 }
 
-function OrderRows({
-  tab,
-  query,
-}: Readonly<{ tab: OrderTab; query: ReturnType<typeof useMyOrders> }>) {
+function lineFallback(kind: 'service' | 'package' | 'product') {
+  return kind === 'package'
+    ? 'orders.packageLine'
+    : kind === 'product'
+      ? 'orders.productLine'
+      : 'orders.serviceLine';
+}
+
+function lineText(
+  line: { name: string | null; kind: 'service' | 'package' | 'product'; quantity: number },
+  unitPriceVnd?: number,
+) {
+  const name = line.name ?? t(lineFallback(line.kind));
+  const price = unitPriceVnd === undefined ? '' : ` ${formatVnd(unitPriceVnd)}`;
+  return `${name}${price}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`;
+}
+
+function TreatmentRows({ query }: Readonly<{ query: ReturnType<typeof useMyTreatmentHistory> }>) {
   const items = (query.data?.pages ?? []).flatMap((page) => page.items);
   return (
-    <ListState
-      count={items.length}
-      empty={t(tab === 'product' ? 'phase2.productsEmpty' : 'phase2.packagesEmpty')}
-      query={query}
-    >
+    <ListState count={items.length} empty={t('orders.treatmentEmpty')} query={query}>
       <ul className="khach-list">
-        {items.map((order) => {
-          const lines = order.items.filter((line) =>
-            tab === 'product' ? line.kind === 'product' : line.kind !== 'product',
-          );
-          const total =
-            lines.length > 0
-              ? lines.reduce((sum, line) => sum + line.unitPriceVnd * line.quantity, 0)
-              : order.totalVnd;
-          return (
-            <li className="khach-row" key={order.id}>
+        {items.map((entry) => (
+          <li className="khach-row" key={entry.id}>
+            <div className="khach-row-head">
               <div>
                 <p>
-                  {orderDate(order.createdAt)} · {order.branchName}
+                  {entry.name ??
+                    t(entry.kind === 'package' ? 'orders.packageLine' : 'orders.serviceLine')}
+                  {entry.priceVnd === null ? '' : ` ${formatVnd(entry.priceVnd)}`}
                 </p>
-                <ul>
-                  {lines.map((line) => {
-                    const fallback =
-                      line.kind === 'package'
-                        ? 'orders.packageLine'
-                        : line.kind === 'product'
-                          ? 'orders.productLine'
-                          : 'orders.serviceLine';
-                    return (
-                      <li key={line.id}>
-                        {line.name ?? t(fallback)} {formatVnd(line.unitPriceVnd)}
-                        {line.quantity > 1 ? ` × ${line.quantity}` : ''}
-                      </li>
-                    );
-                  })}
-                </ul>
-                {order.status === 'cancelled' ? (
-                  <span className="khach-badge khach-tone-warn">{t('orders.cancelled')}</span>
-                ) : null}
+                <p>
+                  {orderDate(entry.at)} · {entry.branchName}
+                </p>
               </div>
-              <p className="khach-row-price">{formatVnd(total)}</p>
+            </div>
+            <div className="khach-badges">
+              {entry.kind === 'appointment' ? (
+                <span className="khach-badge khach-tone-done">{t('orders.appointmentDone')}</span>
+              ) : null}
+              {entry.status === 'cancelled' ? (
+                <span className="khach-badge khach-tone-warn">{t('orders.cancelled')}</span>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </ListState>
+  );
+}
+
+function ProductRows({ query }: Readonly<{ query: ReturnType<typeof useMyOrders> }>) {
+  const items = (query.data?.pages ?? []).flatMap((page) => page.items);
+  return (
+    <ListState count={items.length} empty={t('phase2.productsEmpty')} query={query}>
+      <ul className="khach-list">
+        {items.map((order) => {
+          const lines = order.items.filter((line) => line.kind === 'product');
+          const total = lines.reduce((sum, line) => sum + line.unitPriceVnd * line.quantity, 0);
+          return (
+            <li className="khach-row" key={order.id}>
+              <div className="khach-row-head">
+                <div>
+                  <p>
+                    {orderDate(order.createdAt)} · {order.branchName}
+                  </p>
+                  <ul className="khach-order-lines">
+                    {lines.map((line) => (
+                      <li key={line.id}>{lineText(line, line.unitPriceVnd)}</li>
+                    ))}
+                  </ul>
+                </div>
+                <p className="khach-row-price">{formatVnd(total)}</p>
+              </div>
+              {order.status === 'cancelled' ? (
+                <span className="khach-badge khach-tone-warn">{t('orders.cancelled')}</span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </ListState>
+  );
+}
+
+function PaymentLine({ pay }: Readonly<{ pay: MyOrder['payments'][number] }>) {
+  const reversal = pay.kind === 'reversal';
+  return (
+    <li className="khach-tree-row">
+      <div>
+        <p>{reversal ? t('orders.reversal') : t(`orders.method.${pay.method}`)}</p>
+        <p>
+          {orderDate(pay.createdAt)} · {pay.branchName}
+        </p>
+        {pay.reversed ? (
+          <span className="khach-badge khach-tone-done">{t('orders.reversed')}</span>
+        ) : null}
+      </div>
+      <p className={reversal ? 'khach-money khach-money-neg' : 'khach-money'}>
+        {formatVnd(reversal ? -pay.amountVnd : pay.amountVnd)}
+      </p>
+    </li>
+  );
+}
+
+function paymentState(order: MyOrder): 'unpaid' | 'partial' | 'paid' | 'overpaid' {
+  if (order.remainingVnd < 0) return 'overpaid';
+  if (order.remainingVnd === 0) return 'paid';
+  return order.paidVnd > 0 ? 'partial' : 'unpaid';
+}
+
+function PaymentTree({ query }: Readonly<{ query: ReturnType<typeof useMyOrders> }>) {
+  const items = (query.data?.pages ?? []).flatMap((page) => page.items);
+  return (
+    <ListState count={items.length} empty={t('orders.paymentsEmpty')} query={query}>
+      <ul className="khach-list">
+        {items.map((order) => {
+          const state = paymentState(order);
+          const active = order.status === 'active';
+          return (
+            <li className="khach-row" key={order.id}>
+              <div className="khach-row-head">
+                <div>
+                  <p>
+                    {orderDate(order.createdAt)} · {order.branchName}
+                  </p>
+                  <ul className="khach-order-lines">
+                    {order.items.map((line) => (
+                      <li key={line.id}>{lineText(line, line.unitPriceVnd)}</li>
+                    ))}
+                  </ul>
+                </div>
+                <p className="khach-row-price">{formatVnd(order.totalVnd)}</p>
+              </div>
+              <div className="khach-badges">
+                {active ? (
+                  <span
+                    className={`khach-badge khach-tone-${
+                      state === 'paid' ? 'ok' : state === 'partial' ? 'soon' : 'warn'
+                    }`}
+                  >
+                    {t(`orders.paymentState.${state}`)}
+                  </span>
+                ) : (
+                  <span className="khach-badge khach-tone-warn">{t('orders.cancelled')}</span>
+                )}
+              </div>
+              <p>{t('orders.paymentPaid', { amount: formatVnd(order.paidVnd) })}</p>
+              {active && order.remainingVnd > 0 ? (
+                <p className="khach-row-price">
+                  {t('orders.paymentRemaining', { amount: formatVnd(order.remainingVnd) })}
+                </p>
+              ) : null}
+              {active && order.remainingVnd < 0 ? (
+                <p className="khach-row-price">
+                  {t('orders.paymentOverpaid', { amount: formatVnd(-order.remainingVnd) })}
+                </p>
+              ) : null}
+              {order.payments.length > 0 ? (
+                <ul className="khach-tree">
+                  {order.payments.map((pay) => (
+                    <PaymentLine key={pay.id} pay={pay} />
+                  ))}
+                </ul>
+              ) : null}
             </li>
           );
         })}
@@ -138,24 +264,32 @@ function OrderRows({
 function PaymentRows({ query }: Readonly<{ query: ReturnType<typeof useMyPayments> }>) {
   const items = (query.data?.pages ?? []).flatMap((page) => page.items);
   return (
-    <ListState count={items.length} empty={t('orders.paymentsEmpty')} query={query}>
+    <ListState count={items.length} empty={t('orders.paymentHistoryEmpty')} query={query}>
       <ul className="khach-list">
         {items.map((pay) => {
           const reversal = pay.kind === 'reversal';
+          const lines = pay.orderItems.map((line) => lineText(line)).join(', ');
           return (
             <li className="khach-row" key={pay.id}>
-              <div>
-                <p>{reversal ? t('orders.reversal') : t(`orders.method.${pay.method}`)}</p>
-                <p>
-                  {orderDate(pay.createdAt)} · {pay.branchName}
+              <div className="khach-row-head">
+                <div>
+                  <p>{reversal ? t('orders.reversal') : t(`orders.method.${pay.method}`)}</p>
+                  <p>
+                    {orderDate(pay.createdAt)} · {pay.branchName}
+                  </p>
+                  {lines.length > 0 ? (
+                    <p>{t('orders.forItems', { items: lines })}</p>
+                  ) : pay.orderId === null ? (
+                    <p>{t('orders.generalPayment')}</p>
+                  ) : null}
+                </div>
+                <p className={reversal ? 'khach-money khach-money-neg' : 'khach-money'}>
+                  {formatVnd(reversal ? -pay.amountVnd : pay.amountVnd)}
                 </p>
-                {pay.reversed ? (
-                  <span className="khach-badge khach-tone-done">{t('orders.reversed')}</span>
-                ) : null}
               </div>
-              <p className={reversal ? 'khach-money khach-money-neg' : 'khach-money'}>
-                {formatVnd(reversal ? -pay.amountVnd : pay.amountVnd)}
-              </p>
+              {pay.reversed ? (
+                <span className="khach-badge khach-tone-done">{t('orders.reversed')}</span>
+              ) : null}
             </li>
           );
         })}
@@ -164,15 +298,24 @@ function PaymentRows({ query }: Readonly<{ query: ReturnType<typeof useMyPayment
   );
 }
 
-type OrdersPane = OrderTab | 'payment';
+type OrdersPane = OrderTab | 'payment' | 'paymentHistory';
 
 function OrdersLedger() {
   const queryClient = useQueryClient();
+  const treatment = useMyTreatmentHistory();
   const [tab, setTab] = useState<OrdersPane>('treatment');
-  const orderTab: OrderTab = tab === 'product' ? 'product' : 'treatment';
-  const orders = useMyOrders(orderTab);
-  const payments = useMyPayments(tab === 'payment');
-  const failure = orders.error ?? (tab === 'payment' ? payments.error : undefined);
+  const productOrders = useMyOrders('product', tab === 'product');
+  const paymentOrders = useMyOrders('treatment', tab === 'payment');
+  const payments = useMyPayments(tab === 'paymentHistory');
+  const activeQuery =
+    tab === 'treatment'
+      ? treatment
+      : tab === 'product'
+        ? productOrders
+        : tab === 'payment'
+          ? paymentOrders
+          : payments;
+  const failure = activeQuery.error;
   const unauthenticated = isUnauthenticated(failure);
   const errorKind = failure ? publicErrorKind(failure) : null;
 
@@ -187,7 +330,10 @@ function OrdersLedger() {
 
   if (errorKind === 'unavailable') return <UnavailableNotice />;
 
-  const total = orders.data?.pages[0]?.totalSpentVnd;
+  const total =
+    treatment.data?.pages[0]?.totalSpentVnd ??
+    productOrders.data?.pages[0]?.totalSpentVnd ??
+    paymentOrders.data?.pages[0]?.totalSpentVnd;
   return (
     <>
       <section
@@ -207,6 +353,7 @@ function OrdersLedger() {
             ['treatment', 'phase2.ordersPackages'],
             ['product', 'phase2.ordersProducts'],
             ['payment', 'phase2.ordersPayments'],
+            ['paymentHistory', 'phase2.ordersPaymentHistory'],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -220,10 +367,14 @@ function OrdersLedger() {
           </button>
         ))}
       </div>
-      {tab === 'payment' ? (
-        <PaymentRows query={payments} />
+      {tab === 'treatment' ? (
+        <TreatmentRows query={treatment} />
+      ) : tab === 'product' ? (
+        <ProductRows query={productOrders} />
+      ) : tab === 'payment' ? (
+        <PaymentTree query={paymentOrders} />
       ) : (
-        <OrderRows query={orders} tab={tab} />
+        <PaymentRows query={payments} />
       )}
     </>
   );
