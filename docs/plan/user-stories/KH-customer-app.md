@@ -305,7 +305,7 @@ Quy ước chung:
 
 **Là** khách (đã hoặc chưa đăng nhập), **tôi muốn** xem một trang những gì spa đang cung cấp, **để** chọn trước khi đặt lịch.
 
-- [ ] `/khach/gioi-thieu` không cần đăng nhập, có link từ trang chủ khách vãng lai và trang chủ khách đã đăng nhập; gồm gói dịch vụ, dịch vụ, sản phẩm đã công bố, lọc theo loại; không có mua/thanh toán.
+- [ ] `/khach/gioi-thieu` không cần đăng nhập, có link từ trang chủ khách vãng lai và trang chủ khách đã đăng nhập; gồm gói dịch vụ, dịch vụ, sản phẩm đã công bố, lọc theo loại; bộ lọc luôn có đủ **Tất cả / Gói dịch vụ / Dịch vụ / Sản phẩm** (tab rỗng hiện trạng thái trống trong mục, không ẩn tab); nút liên kết từ trang chủ thẳng hàng/rộng bằng cột nội dung; không có mua/thanh toán.
 - [ ] Sản phẩm mặc định ẩn. Công bố trong Cài đặt › App khách hàng, cần `portal.settings` `all`, đúng khuôn gói (`portal_products`: công bố, mô tả công khai, thứ tự). Chỉ sản phẩm bán lẻ còn `active`; loại khác, đã lưu trữ, tenant khác → 404.
 - [ ] Giá theo cờ hiện giá của spa; không trả tồn kho, giá vốn, mã sản phẩm.
 - [ ] Bước nhập số điện thoại của đăng ký và quên mật khẩu hiện lưu ý: cần đã kết bạn với Zalo nhắn tin của spa, hoặc Zalo không chặn tin nhắn từ người lạ.
