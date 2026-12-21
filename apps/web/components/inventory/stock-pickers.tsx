@@ -2,8 +2,10 @@
 
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { ProductCombobox } from '@/components/inventory/product-combobox';
+import { ProductCombobox, type ComboboxOption } from '@/components/inventory/product-combobox';
 import { useProducts, type Product } from '@/lib/inventory/products';
+import { displayQuantity } from '@/lib/inventory/stock';
+import { useStockedProducts, type StockedProduct } from '@/lib/inventory/stocked-products';
 import type { Warehouse } from '@/lib/inventory/warehouses';
 import { useDebounced } from '@/lib/retail/use-debounced';
 
@@ -69,6 +71,80 @@ type ProductSelectProps = {
   invalid?: boolean;
   describedBy?: string;
 };
+
+type StockedProductSelectProps = {
+  id: string;
+  label: string;
+  warehouseId: string;
+  value: Product | null;
+  onPick: (option: StockedProduct | null) => void;
+};
+
+export function StockedProductSelect({
+  id,
+  label,
+  warehouseId,
+  value,
+  onPick,
+}: Readonly<StockedProductSelectProps>) {
+  const t = useTranslations('inventory.documents.form');
+  const tStock = useTranslations('inventory.stock');
+  const [q, setQ] = useState('');
+  const debounced = useDebounced(q, 250);
+  const stocked = useStockedProducts({ warehouseId, q: debounced, enabled: !!warehouseId });
+  const loading = !!warehouseId && (stocked.isPending || q !== debounced);
+  const options: ComboboxOption[] = [
+    ...(value !== null && !stocked.options.some((option) => option.productId === value.id)
+      ? [{ id: value.id, label: `${value.code} · ${value.name}` }]
+      : []),
+    ...stocked.options.map((option) => ({
+      id: option.productId,
+      label: `${option.code} · ${option.name}`,
+      meta:
+        t('inStockQuantity', {
+          quantity: displayQuantity(option.quantity),
+          unit: option.baseUnit,
+        }) + (option.lotCount > 1 ? ` · ${t('lotCount', { count: option.lotCount })}` : ''),
+    })),
+  ];
+  return (
+    <ProductCombobox
+      key={warehouseId}
+      id={id}
+      label={label}
+      selected={value ? { id: value.id, label: `${value.code} · ${value.name}` } : null}
+      onSelect={(productId) => {
+        if (productId === null) {
+          onPick(null);
+          return;
+        }
+        const option = stocked.options.find((item) => item.productId === productId);
+        if (option) onPick(option);
+        else if (value && productId === value.id)
+          onPick({
+            productId: value.id,
+            code: value.code,
+            name: value.name,
+            baseUnit: value.baseUnit,
+            quantity: '0',
+            lotCount: 0,
+          });
+        else onPick(null);
+      }}
+      options={options}
+      query={q}
+      onQueryChange={setQ}
+      isLoading={loading}
+      isError={stocked.isError}
+      onRetry={() => void stocked.refetch()}
+      emptyText={q ? tStock('combobox.empty') : t('warehouseEmpty')}
+      placeholder={tStock('combobox.placeholder')}
+      disabled={!warehouseId}
+      disabledHint={t('chooseSourceFirst')}
+      busy={loading}
+    />
+  );
+}
 
 export function ProductSelect({
   id,

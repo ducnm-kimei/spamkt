@@ -41,6 +41,36 @@ const product: Product = {
   createdAt: '2026-12-01T00:00:00Z',
   updatedAt: '2026-12-01T00:00:00Z',
 };
+const product2: Product = {
+  ...product,
+  id: uid(42),
+  code: 'VT02',
+  name: 'Mặt nạ',
+  baseUnit: 'cái',
+  units: [],
+};
+const product3: Product = {
+  ...product,
+  id: uid(43),
+  code: 'VT03',
+  name: 'Hết tồn',
+};
+const balanceRow = (
+  item: Product,
+  warehouseId: string,
+  lotCode: string | null,
+  quantity: string,
+) => ({
+  warehouseId,
+  productId: item.id,
+  productCode: item.code,
+  productName: item.name,
+  baseUnit: item.baseUnit,
+  lotCode,
+  expiryDate: null,
+  quantity,
+  updatedAt: '2026-12-01T00:00:00Z',
+});
 const line = (key: string, values: Partial<LineDraft> = {}): LineDraft => ({
   ...newLine(key),
   product,
@@ -94,14 +124,25 @@ function setupPage(
     me?: Me;
     warehouses?: Warehouse[];
     write?: (call: Call) => Response | Promise<Response>;
+    products?: Product[];
+    balances?: (query: Record<string, string>, call: Call) => Response | undefined;
   } = {},
 ) {
+  const products = options.products ?? [product];
   return mockApi((call) => {
     if (call.path === '/me') return json(options.me ?? owner);
     if (call.path === '/inventory/warehouses')
       return json({ items: options.warehouses ?? uiWarehouses, nextCursor: null });
-    if (call.path === '/inventory/products') return json({ items: [product], nextCursor: null });
-    if (call.path === '/inventory/balances') return json({ items: [], nextCursor: null });
+    if (call.path === '/inventory/products') return json({ items: products, nextCursor: null });
+    if (call.path.startsWith('/inventory/products/')) {
+      const id = call.path.slice('/inventory/products/'.length);
+      const found = products.find((item) => item.id === id);
+      return found ? json(found) : problem(404, 'NOT_FOUND');
+    }
+    if (call.path === '/inventory/balances') {
+      const query = Object.fromEntries(new URLSearchParams(call.search));
+      return options.balances?.(query, call) ?? json({ items: [], nextCursor: null });
+    }
     if (call.path === '/inventory/documents' && call.method === 'POST')
       return options.write?.(call) ?? documentResult();
     return undefined;
@@ -118,6 +159,16 @@ async function pickProduct(dialog: ReturnType<typeof within>, index = 0) {
   const combos = dialog.getAllByRole('combobox', { name: 'Sản phẩm' });
   fireEvent.click(combos[index]!);
   fireEvent.click(await dialog.findByRole('option', { name: 'VT01 · Tinh chất' }));
+}
+
+async function pickStockedProduct(
+  dialog: ReturnType<typeof within>,
+  optionText: string,
+  index = 0,
+) {
+  const combos = dialog.getAllByRole('combobox', { name: 'Sản phẩm' });
+  fireEvent.click(combos[index]!);
+  fireEvent.click(await dialog.findByRole('option', { name: new RegExp(optionText) }));
 }
 
 async function enterOneReceipt(dialog: ReturnType<typeof within>) {
@@ -694,5 +745,371 @@ describe('stock document form', () => {
     ).toBeTruthy();
     expect((dialog.getByLabelText('Số lượng') as HTMLInputElement).value).toBe('1');
     expect(screen.getByRole('dialog', { name: 'Lập phiếu kho' })).toBeTruthy();
+  });
+
+  it('disables the product picker until a source warehouse is chosen', async () => {
+    setupPage();
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    const combo = dialog.getByRole('combobox', { name: 'Sản phẩm' });
+    expect((combo as HTMLInputElement).disabled).toBe(true);
+    expect(describedText(combo)).toContain('Chọn kho nguồn trước');
+  });
+
+  it('lists only in-stock products of the chosen source warehouse with quantity and lot count', async () => {
+    setupPage({
+      products: [product, product3],
+      balances: (query) => {
+        if (query.warehouseId === uid(2))
+          return json({
+            items: [
+              balanceRow(product, uid(2), 'L1', '10.000'),
+              balanceRow(product, uid(2), 'L2', '2.000'),
+              balanceRow(product3, uid(2), 'L3', '0.000'),
+            ],
+            nextCursor: null,
+          });
+        if (query.warehouseId === uid(3))
+          return json({
+            items: [balanceRow(product2, uid(3), null, '5.000')],
+            nextCursor: null,
+          });
+        return json({ items: [], nextCursor: null });
+      },
+    });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    const combo = dialog.getByRole('combobox', { name: 'Sản phẩm' });
+    expect((combo as HTMLInputElement).disabled).toBe(false);
+    fireEvent.click(combo);
+    const option = await dialog.findByRole('option', { name: /VT01 · Tinh chất/ });
+    expect(option.textContent).toContain('Còn 12 ống');
+    expect(option.textContent).toContain('2 lô');
+    expect(dialog.queryByRole('option', { name: /VT03/ })).toBeNull();
+    expect(dialog.queryByRole('option', { name: /VT02/ })).toBeNull();
+  });
+
+  it('explains when the chosen source warehouse has no stock', async () => {
+    setupPage({ balances: () => json({ items: [], nextCursor: null }) });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.click(dialog.getByRole('combobox', { name: 'Sản phẩm' }));
+    expect(await dialog.findByText('Kho này chưa có sản phẩm còn tồn')).toBeTruthy();
+  });
+
+  it('debounces the stock search query by 250 ms', async () => {
+    const calls = setupPage({
+      balances: (query) =>
+        json({
+          items: query.q === 'vt' ? [balanceRow(product, uid(2), null, '12.000')] : [],
+          nextCursor: null,
+        }),
+    });
+    const stockQueries = () =>
+      calls
+        .filter((call) => call.path === '/inventory/balances')
+        .map((call) => Object.fromEntries(new URLSearchParams(call.search)));
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    const combo = dialog.getByRole('combobox', { name: 'Sản phẩm' });
+    fireEvent.click(combo);
+    await dialog.findByText('Kho này chưa có sản phẩm còn tồn');
+    fireEvent.change(combo, { target: { value: 'vt' } });
+    expect(stockQueries().some((query) => query.q === 'vt')).toBe(false);
+    await waitFor(() => expect(stockQueries().some((query) => query.q === 'vt')).toBe(true), {
+      timeout: 1500,
+    });
+    expect(stockQueries().find((query) => query.q === 'vt')).toMatchObject({
+      warehouseId: uid(2),
+      limit: '50',
+      q: 'vt',
+    });
+  });
+
+  it('loads product detail when an in-stock option is picked and resets the unit to base', async () => {
+    const calls = setupPage({
+      balances: () =>
+        json({ items: [balanceRow(product, uid(2), null, '12.000')], nextCursor: null }),
+    });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.change(dialog.getByLabelText('Kho nhận'), { target: { value: uid(3) } });
+    await pickStockedProduct(dialog, 'VT01 · Tinh chất');
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('ống'),
+    );
+    fireEvent.change(dialog.getByLabelText('Đơn vị'), { target: { value: 'hộp' } });
+    expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('hộp');
+    await pickStockedProduct(dialog, 'VT01 · Tinh chất');
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('ống'),
+    );
+    fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '2' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    await waitFor(() =>
+      expect(
+        calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+      ).toHaveLength(1),
+    );
+    expect(calls.some((call) => call.path === `/inventory/products/${product.id}`)).toBe(true);
+    expect(
+      calls.find(({ path, method }) => path === '/inventory/documents' && method === 'POST')!.body,
+    ).toMatchObject({
+      kind: 'transfer',
+      warehouseId: uid(2),
+      destWarehouseId: uid(3),
+      lines: [{ productId: product.id, enteredUnit: 'ống', enteredQuantity: '2' }],
+    });
+  });
+
+  it('flags lines without stock after changing source warehouse, blocks submit, and posts once fixed', async () => {
+    const calls = setupPage({
+      products: [product, product2],
+      balances: (query) => {
+        const rowsFor = (productId: string) => {
+          if (query.warehouseId === uid(2) && productId === product.id)
+            return [balanceRow(product, uid(2), 'L1', '12.000')];
+          if (query.warehouseId === uid(3) && productId === product2.id)
+            return [balanceRow(product2, uid(3), null, '5.000')];
+          return [];
+        };
+        if (query.productId) return json({ items: rowsFor(query.productId), nextCursor: null });
+        return json({
+          items: [...rowsFor(product.id), ...rowsFor(product2.id)],
+          nextCursor: null,
+        });
+      },
+    });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.change(dialog.getByLabelText('Kho nhận'), { target: { value: uid(3) } });
+    await pickStockedProduct(dialog, 'VT01 · Tinh chất');
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('ống'),
+    );
+    fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '1' } });
+
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(3) } });
+    const notInStock = 'Sản phẩm không còn tồn ở kho nguồn. Chọn sản phẩm khác hoặc xóa dòng.';
+    expect(await dialog.findByText(notInStock)).toBeTruthy();
+    expect((dialog.getByRole('combobox', { name: 'Sản phẩm' }) as HTMLInputElement).value).toBe(
+      'VT01 · Tinh chất',
+    );
+    fireEvent.change(dialog.getByLabelText('Kho nhận'), { target: { value: uid(2) } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    expect(await dialog.findByRole('alert')).toHaveProperty('textContent', notInStock);
+    expect(
+      calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+    ).toHaveLength(0);
+
+    await pickStockedProduct(dialog, 'VT02 · Mặt nạ');
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('cái'),
+    );
+    expect(dialog.queryByRole('alert')).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    await waitFor(() =>
+      expect(
+        calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+      ).toHaveLength(1),
+    );
+    expect(
+      calls.find(({ path, method }) => path === '/inventory/documents' && method === 'POST')!.body,
+    ).toMatchObject({
+      kind: 'transfer',
+      lines: [{ productId: product2.id, enteredUnit: 'cái', enteredQuantity: '1' }],
+    });
+  });
+
+  it('shows a soft over-stock warning above on-hand while still allowing submit', async () => {
+    const calls = setupPage({
+      balances: () =>
+        json({ items: [balanceRow(product, uid(2), null, '12.000')], nextCursor: null }),
+    });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.change(dialog.getByLabelText('Kho nhận'), { target: { value: uid(3) } });
+    await pickStockedProduct(dialog, 'VT01 · Tinh chất');
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('ống'),
+    );
+    expect(await dialog.findByText('Tồn hiện có: 12 ống')).toBeTruthy();
+    fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '13' } });
+    expect(await dialog.findByText('Số lượng vượt tồn hiện có. Kho có thể từ chối.')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    await waitFor(() =>
+      expect(
+        calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+      ).toHaveLength(1),
+    );
+  });
+
+  it('shows the stock load error and retries on demand', async () => {
+    let fail = true;
+    const calls = setupPage({
+      balances: (query) => {
+        if (query.productId) return json({ items: [], nextCursor: null });
+        return fail
+          ? problem(500, 'INTERNAL_ERROR')
+          : json({ items: [balanceRow(product, uid(2), null, '12.000')], nextCursor: null });
+      },
+    });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.click(dialog.getByRole('combobox', { name: 'Sản phẩm' }));
+    expect(await dialog.findByText('Không tải được danh sách sản phẩm.')).toBeTruthy();
+    expect(dialog.getByRole('alert')).toBeTruthy();
+    fail = false;
+    fireEvent.click(dialog.getByRole('button', { name: 'Thử lại' }));
+    expect(await dialog.findByRole('option', { name: /VT01 · Tinh chất/ })).toBeTruthy();
+    expect(
+      calls.filter((call) => call.path === '/inventory/balances').length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps the full catalog for receipts without stock option queries', async () => {
+    const calls = setupPage({ products: [product, product3] });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.click(dialog.getByRole('combobox', { name: 'Sản phẩm' }));
+    expect(await dialog.findByRole('option', { name: /VT01 · Tinh chất/ })).toBeTruthy();
+    expect(dialog.getByRole('option', { name: /VT03 · Hết tồn/ })).toBeTruthy();
+    // The stock page behind the dialog makes its own unfiltered list request; option rows the
+    // dialog would fetch carry the chosen warehouse, a product id or a search query.
+    expect(
+      calls.filter((call) => {
+        if (call.path !== '/inventory/balances') return false;
+        const query = Object.fromEntries(new URLSearchParams(call.search));
+        return query.warehouseId === uid(2) || !!query.productId || !!query.q;
+      }),
+    ).toHaveLength(0);
+  });
+
+  it('keeps the full catalog for stocktakes without stock option queries', async () => {
+    const calls = setupPage({ products: [product, product3] });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'stocktake' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.click(dialog.getByRole('combobox', { name: 'Sản phẩm' }));
+    expect(await dialog.findByRole('option', { name: /VT01 · Tinh chất/ })).toBeTruthy();
+    expect(dialog.getByRole('option', { name: /VT03 · Hết tồn/ })).toBeTruthy();
+    expect(
+      calls.filter((call) => {
+        if (call.path !== '/inventory/balances') return false;
+        const query = Object.fromEntries(new URLSearchParams(call.search));
+        return query.warehouseId === uid(2) || !!query.productId || !!query.q;
+      }),
+    ).toHaveLength(0);
+  });
+
+  it('uses in-stock choices for disposal documents', async () => {
+    const calls = setupPage({
+      balances: (query) =>
+        json({
+          items: query.warehouseId === uid(2) ? [balanceRow(product, uid(2), 'L1', '8.000')] : [],
+          nextCursor: null,
+        }),
+    });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'disposal' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    fireEvent.click(dialog.getByRole('combobox', { name: 'Sản phẩm' }));
+    const option = await dialog.findByRole('option', { name: /VT01 · Tinh chất/ });
+    expect(option.textContent).toContain('Còn 8 ống');
+    fireEvent.click(option);
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('ống'),
+    );
+    fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '2' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
+    await waitFor(() =>
+      expect(
+        calls.filter(({ path, method }) => path === '/inventory/documents' && method === 'POST'),
+      ).toHaveLength(1),
+    );
+    expect(
+      calls.find(({ path, method }) => path === '/inventory/documents' && method === 'POST')!.body,
+    ).toMatchObject({
+      kind: 'disposal',
+      lines: [{ productId: product.id, enteredUnit: 'ống', enteredQuantity: '2' }],
+    });
+  });
+
+  it('lays out product, unit and quantity in one grid row and stocktake beside its count', async () => {
+    setupPage();
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    const productCombo = dialog.getByRole('combobox', { name: 'Sản phẩm' });
+    const unit = dialog.getByLabelText('Đơn vị');
+    const quantity = dialog.getByLabelText('Số lượng');
+    const grid = productCombo.closest('div.grid');
+    expect(grid).not.toBeNull();
+    expect(grid!.className).toContain('sm:grid-cols-[minmax(0,1fr)_9rem_8rem]');
+    expect(grid!.contains(unit)).toBe(true);
+    expect(grid!.contains(quantity)).toBe(true);
+    cleanup();
+
+    setupPage();
+    renderScreen(<Page />);
+    const stocktakeDialog = await openDocumentDialog();
+    fireEvent.change(stocktakeDialog.getByLabelText('Loại phiếu'), {
+      target: { value: 'stocktake' },
+    });
+    fireEvent.change(stocktakeDialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    const stockCombo = stocktakeDialog.getByRole('combobox', { name: 'Sản phẩm' });
+    const counted = stocktakeDialog.getByLabelText(/Số đếm/);
+    const stockGrid = stockCombo.closest('div.grid');
+    expect(stockGrid).not.toBeNull();
+    expect(stockGrid!.className).toContain('sm:grid-cols-[minmax(0,1fr)_10rem]');
+    expect(stockGrid!.contains(counted)).toBe(true);
+    expect(stocktakeDialog.queryByLabelText('Đơn vị')).toBeNull();
+  });
+
+  it('fetches stock once for two lines with the same product', async () => {
+    const calls = setupPage({
+      balances: (query) =>
+        json({
+          items: query.warehouseId === uid(2) ? [balanceRow(product, uid(2), null, '12.000')] : [],
+          nextCursor: null,
+        }),
+    });
+    renderScreen(<Page />);
+    const dialog = await openDocumentDialog();
+    fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'transfer' } });
+    fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
+    await pickStockedProduct(dialog, 'VT01 · Tinh chất');
+    await waitFor(() =>
+      expect((dialog.getByLabelText('Đơn vị') as HTMLSelectElement).value).toBe('ống'),
+    );
+    fireEvent.click(dialog.getByRole('button', { name: '+ Thêm dòng' }));
+    await pickStockedProduct(dialog, 'VT01 · Tinh chất', 1);
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => {
+          if (call.path !== '/inventory/balances') return false;
+          const query = Object.fromEntries(new URLSearchParams(call.search));
+          return query.warehouseId === uid(2) && query.productId === product.id;
+        }),
+      ).toHaveLength(1),
+    );
   });
 });

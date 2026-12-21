@@ -12,7 +12,12 @@ export const STOCK_KEY = [...INVENTORY_QUERY_KEY, 'stock'] as const;
 // Q-76 (2a): fallback for callers without settings; the stock page passes the configured
 // expiryAlertDays and never falls back to this value silently.
 export const EXPIRY_WARNING_DAYS = 30;
-export type StockFilters = { warehouseId?: string; productId?: string; lotCode?: string };
+export type StockFilters = {
+  warehouseId?: string;
+  productId?: string;
+  lotCode?: string;
+  q?: string;
+};
 type StockPage = { items: StockBalance[]; nextCursor: string | null };
 
 export function useStockBalances(filters: StockFilters, options?: { enabled?: boolean }) {

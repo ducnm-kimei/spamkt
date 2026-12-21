@@ -22,6 +22,7 @@ import {
   type LineError,
 } from '@/lib/inventory/document-form';
 import { usePostStockDocument } from '@/lib/inventory/documents';
+import { compareQuantities, useSourceStock } from '@/lib/inventory/stocked-products';
 import type { Warehouse } from '@/lib/inventory/warehouses';
 
 export function DocumentFormDialog({
@@ -69,6 +70,18 @@ export function DocumentFormDialog({
     kind === 'receipt' &&
     selectedWarehouse !== undefined &&
     costViewCoversWarehouse(me, selectedWarehouse);
+  const sourceBased = kind === 'transfer' || kind === 'disposal';
+  const productIds = [...new Set(lines.flatMap((line) => (line.product ? [line.product.id] : [])))];
+  const stock = useSourceStock(warehouseId, productIds, sourceBased && !!warehouseId);
+  const outOfStock = (line: LineDraft) => {
+    if (!sourceBased || !line.product) return false;
+    const entry = stock.get(line.product.id);
+    return entry?.status === 'ready' && compareQuantities(entry.quantity, '0') <= 0;
+  };
+  const outOfStockProductIds = new Set<string>();
+  for (const line of lines) {
+    if (line.product && outOfStock(line)) outOfStockProductIds.add(line.product.id);
+  }
 
   useEffect(() => {
     if (serverError) alertRef.current?.focus();
@@ -103,7 +116,7 @@ export function DocumentFormDialog({
   const addLine = () => setLines((current) => [...current, newLine(crypto.randomUUID())]);
   const formMessage = formError ? t(`form.validation.${formError}`, { max }) : null;
   const lineErrorText = (error: LineError | string | undefined) =>
-    error && ['product', 'quantity', 'cost', 'duplicateLot'].includes(error)
+    error && ['product', 'quantity', 'cost', 'duplicateLot', 'notInStock'].includes(error)
       ? t(`form.validation.${error as LineError}`)
       : error;
 
@@ -141,6 +154,7 @@ export function DocumentFormDialog({
             note,
             lines,
             costAllowed,
+            outOfStockProductIds,
           });
           clearErrors();
           if (!result.ok) {
@@ -240,28 +254,41 @@ export function DocumentFormDialog({
           </div>
         ) : null}
         <div className="flex flex-col gap-3">
-          {lines.map((line, index) => (
-            <DocumentLineRow
-              key={line.key}
-              index={index}
-              kind={kind}
-              warehouseId={warehouseId}
-              costAllowed={costAllowed}
-              line={line}
-              error={lineErrorText(lineErrors[line.key])}
-              errorCode={lineErrors[line.key]}
-              onChange={updateLine}
-              onRemove={
-                lines.length > 1
-                  ? () => {
-                      setLines((current) => current.filter(({ key }) => key !== line.key));
-                      clearErrors();
-                    }
-                  : undefined
-              }
-              idPrefix={id}
-            />
-          ))}
+          {lines.map((line, index) => {
+            const out = outOfStock(line);
+            const rawError = lineErrors[line.key];
+            return (
+              <DocumentLineRow
+                key={line.key}
+                index={index}
+                kind={kind}
+                warehouseId={warehouseId}
+                costAllowed={costAllowed}
+                sourceBased={sourceBased}
+                onHand={sourceBased && line.product ? stock.get(line.product.id) : undefined}
+                outOfStock={out}
+                line={line}
+                error={
+                  rawError
+                    ? lineErrorText(rawError)
+                    : out
+                      ? t('form.validation.notInStock')
+                      : undefined
+                }
+                errorCode={rawError ?? (out ? 'notInStock' : undefined)}
+                onChange={updateLine}
+                onRemove={
+                  lines.length > 1
+                    ? () => {
+                        setLines((current) => current.filter(({ key }) => key !== line.key));
+                        clearErrors();
+                      }
+                    : undefined
+                }
+                idPrefix={id}
+              />
+            );
+          })}
           <Button
             variant="outline"
             className="self-start"

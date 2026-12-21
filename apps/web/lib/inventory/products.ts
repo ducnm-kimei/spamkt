@@ -1,6 +1,7 @@
 'use client';
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
 import { unwrap } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { useAuthSession } from '@/lib/auth/auth-provider';
@@ -50,6 +51,23 @@ export function useProductReload(id: string) {
     queryFn: ({ signal }) =>
       unwrap(session.api().GET('/inventory/products/{id}', { params: { path: { id } }, signal })),
   });
+}
+
+export function useProductFetcher(): (id: string) => Promise<Product> {
+  const session = useAuthSession();
+  const client = useQueryClient();
+  return useCallback(
+    (id: string) =>
+      client.fetchQuery({
+        queryKey: [...PRODUCTS_KEY, 'detail', id],
+        retry: false,
+        queryFn: ({ signal }) =>
+          unwrap(
+            session.api().GET('/inventory/products/{id}', { params: { path: { id } }, signal }),
+          ),
+      }),
+    [client, session],
+  );
 }
 
 export function useCreateProduct() {
