@@ -95,6 +95,7 @@ const packageEntry = (over: Record<string, unknown> = {}) => ({
   at: '2026-12-16T18:00:00.000000Z',
   priceVnd: 9000000,
   status: 'active',
+  packageId: '0199f000-0000-7000-8000-000000000c01',
   ...over,
 });
 const appointmentEntry = (over: Record<string, unknown> = {}) => ({
@@ -105,6 +106,7 @@ const appointmentEntry = (over: Record<string, unknown> = {}) => ({
   at: '2026-12-18T03:00:00.000000Z',
   priceVnd: null,
   status: 'completed',
+  packageId: null,
   ...over,
 });
 const order = (over: Record<string, unknown> = {}) => ({
@@ -469,6 +471,21 @@ it('labels a nameless package entry with its fallback and shows cancelled packag
   expect(await screen.findByText(/Gói liệu trình 9\.000\.000 ₫/)).toBeTruthy();
   expect(screen.getByText('Gói 5 buổi 9.000.000 ₫')).toBeTruthy();
   expect(screen.getByText('Đã hủy')).toBeTruthy();
+});
+
+it('opens the usage history of a package, not of a single visit', async () => {
+  stub({
+    treatment: () =>
+      json({
+        items: [packageEntry(), appointmentEntry()],
+        nextCursor: null,
+        totalSpentVnd: 0,
+      }),
+  });
+  view();
+  const link = await screen.findByRole('link', { name: /Trị mụn 10 buổi/ });
+  expect(link.getAttribute('href')).toBe('/lieu-trinh/0199f000-0000-7000-8000-000000000c01');
+  expect(screen.queryByRole('link', { name: /Facial/ })).toBeNull();
 });
 
 it('loads the next treatment history page with the cursor and hides the button at the end', async () => {

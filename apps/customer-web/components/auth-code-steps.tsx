@@ -65,6 +65,7 @@ export function PhoneStep({ state, now, dispatch }: StepProps) {
       <h2 className="khach-section-title" tabIndex={-1}>
         {t('auth.login.phone')}
       </h2>
+      <p className="khach-note">{t('auth.phone.requirement')}</p>
       <div className="khach-field">
         <label htmlFor={phoneId}>{t('auth.login.phone')}</label>
         <input

@@ -13,6 +13,7 @@ import {
   portalPublicPackageSchema,
   portalPublicSlotsQuerySchema,
   portalPublicSlotsSchema,
+  portalPublicProductListSchema,
   computeAvailableSlots,
   utcMsToLocal,
   planHasCustomerAppPhase2,
@@ -254,6 +255,24 @@ export class PortalPublicService {
       const row = await repo.publishedPackage(tx, id);
       if (!row) throw notFound();
       return portalPublicPackageSchema.parse((await this.packageDtos(tx, tenantId, [row]))[0]);
+    });
+  }
+  products(tenantId: string) {
+    return withTenant(tenantId, async (tx) => {
+      await requirePortalAvailable(tx);
+      const settings = await repo.publicSettings(tx);
+      return portalPublicProductListSchema.parse({
+        products: (await repo.publishedProducts(tx)).map((p) => ({
+          id: p.id,
+          name: maskPhonesInText(p.name),
+          category: text(p.category),
+          unit: maskPhonesInText(p.unit),
+          description: text(nonBlank(p.public_description)),
+          ...(settings!.show_prices && p.price_vnd !== null
+            ? { referencePriceVnd: p.price_vnd }
+            : {}),
+        })),
+      });
     });
   }
   slots(tenantId: string, query: unknown) {

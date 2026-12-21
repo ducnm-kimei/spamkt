@@ -113,6 +113,7 @@ export const PUBLIC_SPECS: Record<string, PublicSpec> = {
   'GET /portal/public/services/:id': { status: 404 },
   'GET /portal/public/packages': { status: 404 },
   'GET /portal/public/packages/:id': { status: 404 },
+  'GET /portal/public/products': { status: 404 },
   'GET /portal/public/slots': { status: 404 },
   'POST /portal/auth/change-password': { status: 401 },
   'POST /portal/auth/login': { status: 400, body: {} },
@@ -220,6 +221,14 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     okCode: 'NOT_FOUND',
     body: () => ({ version: 0, published: false, sortOrder: 0 }),
     note: 'literal id malformed; cases: test/portal/portal-package-publication-http.test.ts',
+  },
+  'PUT /portal-settings/products/:productId': {
+    kind: 'none',
+    scopeAll: true,
+    ok: 404,
+    okCode: 'NOT_FOUND',
+    body: () => ({ version: 0, published: false, sortOrder: 0 }),
+    note: 'literal id malformed; cases: test/portal/portal-product-publication-http.test.ts',
   },
   'GET /me/today': { kind: 'none', allOf: ['appointment.view', 'shift.view'] },
   'GET /me/schedule': {

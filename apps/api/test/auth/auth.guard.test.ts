@@ -594,6 +594,7 @@ describe('route access metadata', () => {
           'PUT /portal-settings/branches/:branchId': 'permission:portal.settings',
           'PUT /portal-settings/services/:serviceId': 'permission:portal.settings',
           'PUT /portal-settings/packages/:packageId': 'permission:portal.settings',
+          'PUT /portal-settings/products/:productId': 'permission:portal.settings',
           'GET /healthz': 'public',
           'GET /readyz': 'public',
           'GET /permissions': 'permission:role.manage', // S1-14b
@@ -680,6 +681,7 @@ describe('route access metadata', () => {
           'GET /portal/public/services/:id': 'public',
           'GET /portal/public/packages': 'public',
           'GET /portal/public/packages/:id': 'public',
+          'GET /portal/public/products': 'public',
           'GET /portal/public/slots': 'public',
           'POST /portal/auth/change-password': 'public',
           'POST /portal/auth/login': 'public',

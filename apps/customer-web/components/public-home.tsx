@@ -162,6 +162,9 @@ export function PublicHome() {
           />
         </>
       )}
+      <Link className="khach-action" href="/gioi-thieu">
+        {t('showcase.link')}
+      </Link>
       {branches.length > 0 && (
         <section aria-labelledby="khach-co-so">
           <div className="khach-section-head">

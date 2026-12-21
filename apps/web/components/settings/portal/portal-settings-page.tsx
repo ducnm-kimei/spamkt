@@ -21,6 +21,7 @@ import {
 import { BrandForm } from './brand-form';
 import { BranchesPanel } from './branches-panel';
 import { PackagesPanel } from './packages-panel';
+import { ProductsPanel } from './products-panel';
 import { ServicesPanel } from './services-panel';
 import { TermsPanel } from './terms-panel';
 
@@ -149,6 +150,7 @@ function PortalSettings({ me }: Readonly<{ me: Me }>) {
           <BranchesPanel rows={view.branches} />
           <ServicesPanel rows={view.services} editable={isAll} />
           <PackagesPanel rows={view.packages} editable={isAll} />
+          <ProductsPanel rows={view.products} editable={isAll} />
           <ConfirmDialog
             open={confirmEnable}
             title={t('publication.emptyTitle')}

@@ -36,7 +36,7 @@ const settings: PortalSettings = {
   logoUrl: 'https://example.test/logo',
   coverUrl: null,
 };
-const view = { settings, branches: [], services: [], packages: [], warnings: [] };
+const view = { settings, branches: [], services: [], packages: [], products: [], warnings: [] };
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

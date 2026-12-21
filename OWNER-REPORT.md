@@ -351,3 +351,6 @@
 - **Còn lại:** không có follow-up chặn; S27 đã đóng, chưa có bảng S28/không có PREP khi đóng; worktree lane S27 đã dọn (`sprint-clean.sh`, 0 project); không có PR ngoài sprint trong lúc cổng.
 
 - 2026-12-21 S27-04 PR #2560: Cần chủ dự án quyết — thiết kế bulk không mang `version` trong body (thay thế theo phạm vi chọn, khóa nhân viên tuần tự hóa) — phương án khác: thêm version vào body (khác đặc tả S27-04) → đã chọn: giữ thiết kế không version theo đặc tả S27-04; merge `--auto R3` (tenant-reviewer sạch, security-reviewer sạch đúng SHA b1143b8d), gắn `owner-spot-check`.
+
+## US-KH-22 (PR #2582)
+- Danh sách sản phẩm trong Cài đặt › App khách hàng: người có `portal.settings` không ở phạm vi toàn spa có nên thấy mọi sản phẩm bán lẻ không. → đã chọn phương án an toàn hơn: chỉ thấy sản phẩm đã công bố.

@@ -301,6 +301,17 @@ Quy ước chung:
 
 **Ưu tiên:** Must · **Ước lượng:** L
 
+## US-KH-22: Trang giới thiệu gói, dịch vụ, sản phẩm và lưu ý số điện thoại (22/12/2026)
+
+**Là** khách (đã hoặc chưa đăng nhập), **tôi muốn** xem một trang những gì spa đang cung cấp, **để** chọn trước khi đặt lịch.
+
+- [ ] `/khach/gioi-thieu` không cần đăng nhập, có link từ trang chủ khách vãng lai và trang chủ khách đã đăng nhập; gồm gói dịch vụ, dịch vụ, sản phẩm đã công bố, lọc theo loại; không có mua/thanh toán.
+- [ ] Sản phẩm mặc định ẩn. Công bố trong Cài đặt › App khách hàng, cần `portal.settings` `all`, đúng khuôn gói (`portal_products`: công bố, mô tả công khai, thứ tự). Chỉ sản phẩm bán lẻ còn `active`; loại khác, đã lưu trữ, tenant khác → 404.
+- [ ] Giá theo cờ hiện giá của spa; không trả tồn kho, giá vốn, mã sản phẩm.
+- [ ] Bước nhập số điện thoại của đăng ký và quên mật khẩu hiện lưu ý: cần đã kết bạn với Zalo nhắn tin của spa, hoặc Zalo không chặn tin nhắn từ người lạ.
+- [ ] Trang chủ khách đã đăng nhập không hiện lịch hẹn đã qua giờ kết thúc, dù trạng thái còn mở (tab Lịch hẹn không đổi).
+- [ ] Đơn hàng › Liệu trình: bấm gói (chưa hủy) mở chi tiết, có "Lịch sử sử dụng dịch vụ" theo ngày và tên dịch vụ.
+
 ## Ngoài phạm vi S10–S14
 
 Thanh toán, công nợ, bán sản phẩm, tích điểm thật (Phase 2); OTP SMS; AI; app native; chat app; realtime Socket.IO cho khách; khách sửa hồ sơ; nhân viên gỡ liên kết V1; kế hoạch từng buổi của gói; gói dùng chung không cố định tỉ lệ (pool, G1); hơn 5 dịch vụ trong một gói (G5); một buổi làm nhiều dịch vụ (G4); link đặt lịch chung không xác minh (Q-38).

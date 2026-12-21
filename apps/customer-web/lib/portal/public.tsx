@@ -126,6 +126,7 @@ export const PUBLIC_KEYS = {
   branch: (id: string) => ['portal', 'public', 'branch', id] as const,
   packages: ['portal', 'public', 'packages'] as const,
   package: (id: string) => ['portal', 'public', 'package', id] as const,
+  products: ['portal', 'public', 'products'] as const,
 };
 
 export function usePublicHome() {
@@ -161,6 +162,14 @@ export function usePublicPackage(id: string) {
     queryKey: PUBLIC_KEYS.package(id),
     queryFn: () =>
       call(() => portalClient().GET('/portal/public/packages/{id}', { params: { path: { id } } })),
+  });
+}
+
+/** The retail products the spa chose to show. */
+export function usePublicProducts() {
+  return useQuery({
+    queryKey: PUBLIC_KEYS.products,
+    queryFn: () => call(() => portalClient().GET('/portal/public/products')),
   });
 }
 

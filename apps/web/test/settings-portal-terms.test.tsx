@@ -41,7 +41,7 @@ const settings = {
   logoUrl: null,
   coverUrl: null,
 };
-const view = { settings, branches: [], services: [], packages: [], warnings: [] };
+const view = { settings, branches: [], services: [], packages: [], products: [], warnings: [] };
 
 afterEach(() => {
   cleanup();

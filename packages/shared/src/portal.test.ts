@@ -128,6 +128,7 @@ describe('portal contracts', () => {
       branches: [],
       services: [],
       packages: [],
+      products: [],
       warnings: ['PRIMARY_COLOR_DARKENED'],
     };
     expect(portalSettingsViewSchema.safeParse(view).success).toBe(true);
@@ -146,7 +147,7 @@ const publicPackage = {
   items: [{ serviceName: 'Facial', sessionsIncluded: 3 }],
 };
 describe('package publication schemas', () => {
-  it('requires packages in the settings view', () => {
+  it('requires packages and products in the settings view', () => {
     const view = {
       settings: { ...body, logoUrl: null, coverUrl: null },
       branches: [],
@@ -154,7 +155,9 @@ describe('package publication schemas', () => {
       warnings: [],
     };
     expect(portalSettingsViewSchema.safeParse(view).success).toBe(false);
-    expect(portalSettingsViewSchema.safeParse({ ...view, packages: [] }).success).toBe(true);
+    expect(
+      portalSettingsViewSchema.safeParse({ ...view, packages: [], products: [] }).success,
+    ).toBe(true);
   });
   it('rejects extra keys on a publication row', () => {
     const row = {

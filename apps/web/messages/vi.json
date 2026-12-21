@@ -162,21 +162,51 @@
     "allDone": "Bạn đã hoàn thành các việc hôm nay.",
     "overdue": "{count} quá hạn",
     "cards": {
-      "unansweredChats": { "label": "Tin cần trả lời", "action": "Mở hộp chat" },
-      "appointmentsToday": { "label": "Lịch hôm nay", "action": "Xem lịch hôm nay" },
-      "appointmentsPending": { "label": "Chờ duyệt", "action": "Xem lịch chờ duyệt" },
-      "affectedAppointments": { "label": "Cần xử lý", "action": "Xem lịch bị ảnh hưởng" },
-      "unacknowledged": { "label": "Lịch chưa nhận trước 2 giờ", "action": "Xem lịch chưa nhận" },
-      "timeOffPending": { "label": "Nghỉ chờ duyệt", "action": "Xem đơn nghỉ" },
-      "newCustomers7d": { "label": "Khách mới 7 ngày", "action": "Mở danh sách khách" },
-      "zaloAlerts": { "label": "Zalo cần xem", "action": "Mở kênh Zalo" },
-      "autoPausedCampaigns": { "label": "Chiến dịch tự tạm dừng", "action": "Xem chiến dịch" },
+      "unansweredChats": {
+        "label": "Tin cần trả lời",
+        "action": "Mở hộp chat"
+      },
+      "appointmentsToday": {
+        "label": "Lịch hôm nay",
+        "action": "Xem lịch hôm nay"
+      },
+      "appointmentsPending": {
+        "label": "Chờ duyệt",
+        "action": "Xem lịch chờ duyệt"
+      },
+      "affectedAppointments": {
+        "label": "Cần xử lý",
+        "action": "Xem lịch bị ảnh hưởng"
+      },
+      "unacknowledged": {
+        "label": "Lịch chưa nhận trước 2 giờ",
+        "action": "Xem lịch chưa nhận"
+      },
+      "timeOffPending": {
+        "label": "Nghỉ chờ duyệt",
+        "action": "Xem đơn nghỉ"
+      },
+      "newCustomers7d": {
+        "label": "Khách mới 7 ngày",
+        "action": "Mở danh sách khách"
+      },
+      "zaloAlerts": {
+        "label": "Zalo cần xem",
+        "action": "Mở kênh Zalo"
+      },
+      "autoPausedCampaigns": {
+        "label": "Chiến dịch tự tạm dừng",
+        "action": "Xem chiến dịch"
+      },
       "campaignBookings": {
         "label": "Lịch từ campaign",
         "action": "Xem campaign",
         "completed": "{count} đã hoàn thành"
       },
-      "revenueToday": { "label": "Doanh thu thu hôm nay", "action": "Mở báo cáo doanh thu" }
+      "revenueToday": {
+        "label": "Doanh thu thu hôm nay",
+        "action": "Mở báo cáo doanh thu"
+      }
     },
     "priority": {
       "title": "Ưu tiên xử lý",
@@ -552,7 +582,11 @@
     }
   },
   "campaign": {
-    "tabs": { "label": "Chi tiết campaign", "overview": "Tổng quan", "recipients": "Người nhận" },
+    "tabs": {
+      "label": "Chi tiết campaign",
+      "overview": "Tổng quan",
+      "recipients": "Người nhận"
+    },
     "recipients": {
       "table": "Người nhận campaign",
       "customer": "Khách",
@@ -649,7 +683,10 @@
       "reactivation": "Tái kích hoạt",
       "soon": "Sắp có"
     },
-    "statusFilter": { "label": "Trạng thái", "all": "Tất cả" },
+    "statusFilter": {
+      "label": "Trạng thái",
+      "all": "Tất cả"
+    },
     "status": {
       "draft": "Nháp",
       "pending_approval": "Chờ duyệt",
@@ -722,9 +759,16 @@
     "loadError": "Không tải được danh sách campaign.",
     "retry": "Thử lại",
     "loadMore": "Tải thêm",
-    "empty": { "title": "Chưa có campaign", "body": "Campaign bạn có quyền xem sẽ hiện ở đây." },
+    "empty": {
+      "title": "Chưa có campaign",
+      "body": "Campaign bạn có quyền xem sẽ hiện ở đây."
+    },
     "disabled": "Gói hiện tại chưa có tính năng Campaign. Liên hệ để nâng gói.",
-    "actions": { "pause": "Tạm dừng", "resume": "Tiếp tục", "cancel": "Hủy" },
+    "actions": {
+      "pause": "Tạm dừng",
+      "resume": "Tiếp tục",
+      "cancel": "Hủy"
+    },
     "cancelDialog": {
       "title": "Hủy campaign?",
       "body": "Campaign sẽ dừng hẳn, tin chưa gửi sẽ không được gửi. Không thể hoàn tác.",
@@ -781,7 +825,11 @@
         "endDate": "Tự kết thúc vào ngày kết thúc; gia hạn cần duyệt lại"
       }
     },
-    "actor": { "system": "Hệ thống", "self": "Bạn", "staff": "Nhân viên" },
+    "actor": {
+      "system": "Hệ thống",
+      "self": "Bạn",
+      "staff": "Nhân viên"
+    },
     "historyReason": {
       "manual": "tạm dừng tay",
       "error_rate": "tỉ lệ lỗi vượt ngưỡng",
@@ -799,7 +847,11 @@
     "segment": {
       "link": "Segment",
       "title": "Segment",
-      "tabs": { "label": "Trạng thái segment", "active": "Đang dùng", "archived": "Lưu trữ" },
+      "tabs": {
+        "label": "Trạng thái segment",
+        "active": "Đang dùng",
+        "archived": "Lưu trữ"
+      },
       "tenantWide": "Toàn spa",
       "unknownBranch": "Cơ sở khác",
       "updated": "Cập nhật {time}",
@@ -811,7 +863,10 @@
         "confirm": "Lưu trữ",
         "keep": "Giữ lại"
       },
-      "empty": { "title": "Chưa có segment", "body": "Segment bạn tạo sẽ hiện ở đây." },
+      "empty": {
+        "title": "Chưa có segment",
+        "body": "Segment bạn tạo sẽ hiện ở đây."
+      },
       "emptyArchived": {
         "title": "Chưa có segment lưu trữ",
         "body": "Segment đã lưu trữ sẽ hiện ở đây."
@@ -1574,7 +1629,10 @@
     "portal": {
       "title": "App khách hàng",
       "description": "Bật app và thiết lập thương hiệu dành cho khách của spa.",
-      "toggle": { "on": "Đang bật", "off": "Đang tắt" },
+      "toggle": {
+        "on": "Đang bật",
+        "off": "Đang tắt"
+      },
       "publication": {
         "branches": {
           "title": "Cơ sở công khai",
@@ -1633,6 +1691,19 @@
         "errors": {
           "phone": "SĐT công khai không hợp lệ.",
           "order": "Nhập số nguyên từ 0 đến 9999."
+        },
+        "products": {
+          "title": "Sản phẩm công khai",
+          "empty": "Chưa có sản phẩm bán lẻ để công khai.",
+          "published": "Công khai",
+          "hidden": "Ẩn",
+          "description": "Mô tả công khai",
+          "edit": "Sửa",
+          "order": "Thứ tự",
+          "save": "Lưu",
+          "saved": "Đã lưu sản phẩm",
+          "gone": "Sản phẩm không còn",
+          "readOnly": "Bạn chỉ có quyền xem sản phẩm. Cần quyền toàn spa để thay đổi."
         }
       },
       "link": "Link cho khách",
@@ -1810,8 +1881,14 @@
         "start": "Từ",
         "end": "Đến"
       },
-      "maxPerCustomer": { "label": "Tối đa mỗi khách", "unit": "tin / 7 ngày" },
-      "autoPause": { "label": "Tự tạm dừng khi lỗi vượt", "unit": "%" },
+      "maxPerCustomer": {
+        "label": "Tối đa mỗi khách",
+        "unit": "tin / 7 ngày"
+      },
+      "autoPause": {
+        "label": "Tự tạm dừng khi lỗi vượt",
+        "unit": "%"
+      },
       "approval": {
         "label": "Campaign cần Chủ sở hữu duyệt",
         "on": "Bật",
@@ -1935,7 +2012,10 @@
         },
         "advanced": "Nâng cao: tin nhắn tự động"
       },
-      "stepStatus": { "missing": "Còn thiếu", "done": "Đã xong" },
+      "stepStatus": {
+        "missing": "Còn thiếu",
+        "done": "Đã xong"
+      },
       "checklist": {
         "title": "Còn thiếu để nhận lịch",
         "description": "Hoàn tất các mục sau để cơ sở có giờ trống.",
@@ -1947,7 +2027,11 @@
           "no_performer": "Chưa có người đủ kỹ năng.",
           "no_shift": "Chưa xếp ca cho người làm được dịch vụ trong thời gian khách được đặt."
         },
-        "kind": { "room": "phòng", "bed": "giường", "machine": "máy" },
+        "kind": {
+          "room": "phòng",
+          "bed": "giường",
+          "machine": "máy"
+        },
         "link": {
           "no_opening_hours": "Đặt giờ mở cửa",
           "no_service": "Bật dịch vụ",
@@ -3899,8 +3983,14 @@
         "status": "Trạng thái",
         "actions": "Thao tác"
       },
-      "kind": { "retail": "Bán lẻ", "consumable": "Tiêu hao" },
-      "status": { "active": "Đang dùng", "archived": "Đã lưu trữ" },
+      "kind": {
+        "retail": "Bán lẻ",
+        "consumable": "Tiêu hao"
+      },
+      "status": {
+        "active": "Đang dùng",
+        "archived": "Đã lưu trữ"
+      },
       "filters": {
         "search": "Tên hoặc mã",
         "allKinds": "Tất cả loại",
@@ -4119,7 +4209,10 @@
       "productSearch": "Tìm sản phẩm",
       "allProducts": "Tất cả sản phẩm",
       "allWarehouses": "Tất cả kho trong phạm vi",
-      "filters": { "warehouse": "Kho", "product": "Sản phẩm" },
+      "filters": {
+        "warehouse": "Kho",
+        "product": "Sản phẩm"
+      },
       "columns": {
         "warehouse": "Kho",
         "product": "Sản phẩm",
@@ -4130,7 +4223,11 @@
         "minimum": "Mức tối thiểu",
         "status": "Trạng thái"
       },
-      "status": { "ok": "Đủ hàng", "expiring": "Sắp hết hạn", "expired": "Hết hạn" },
+      "status": {
+        "ok": "Đủ hàng",
+        "expiring": "Sắp hết hạn",
+        "expired": "Hết hạn"
+      },
       "actions": {
         "apply": "Áp dụng",
         "clear": "Xóa bộ lọc",
@@ -4161,8 +4258,15 @@
         "auto_retry": "Trừ lại",
         "purchase_receipt": "Nhận hàng"
       },
-      "movementKinds": { "transfer_out": "Xuất chuyển", "transfer_in": "Nhận chuyển" },
-      "creator": { "system": "Hệ thống", "me": "Bạn", "other": "Nhân viên khác" },
+      "movementKinds": {
+        "transfer_out": "Xuất chuyển",
+        "transfer_in": "Nhận chuyển"
+      },
+      "creator": {
+        "system": "Hệ thống",
+        "me": "Bạn",
+        "other": "Nhân viên khác"
+      },
       "list": {
         "caption": "Lịch sử phiếu kho",
         "warehouse": "Kho",
@@ -4601,7 +4705,11 @@
       "valid": "Hợp lệ",
       "duplicate": "Trùng",
       "invalid": "Lỗi",
-      "columns": { "row": "Dòng", "error": "Lỗi", "phone": "SĐT" },
+      "columns": {
+        "row": "Dòng",
+        "error": "Lỗi",
+        "phone": "SĐT"
+      },
       "more": "Chỉ hiển thị 500 dòng đầu.",
       "confirm": "Nhập {count} khách",
       "back": "Chọn file khác",
@@ -4706,7 +4814,10 @@
       "item": {
         "campaign": "Campaign · {name} · {status}",
         "campaignAnon": "Campaign · {status}",
-        "campaignStatus": { "sent": "Đã gửi", "failed": "Gửi lỗi" },
+        "campaignStatus": {
+          "sent": "Đã gửi",
+          "failed": "Gửi lỗi"
+        },
         "appointment": "Lịch hẹn · {service}",
         "appointmentWithStatus": "Lịch hẹn · {service} · {status}",
         "conversation": "Hội thoại Zalo {branch} · {count} tin · \"{preview}\"",
@@ -4926,7 +5037,12 @@
       "emptyTitle": "Chưa có gói liệu trình",
       "empty": "Gói liệu trình của khách sẽ hiện ở đây.",
       "emptyFilter": "Không có gói nào trong mục này.",
-      "filter": { "label": "Lọc gói", "active": "Đang dùng", "done": "Đã xong", "all": "Tất cả" },
+      "filter": {
+        "label": "Lọc gói",
+        "active": "Đang dùng",
+        "done": "Đã xong",
+        "all": "Tất cả"
+      },
       "status": {
         "active": "Đang dùng",
         "near_empty": "Đang dùng",
@@ -4940,7 +5056,9 @@
       "progress": "Đã dùng {used}/{total} buổi",
       "expires": "Hạn {date}",
       "noExpiry": "Không hạn",
-      "branch": { "all": "Mọi cơ sở" },
+      "branch": {
+        "all": "Mọi cơ sở"
+      },
       "price": "Giá tham khảo {amount}",
       "createdBy": "Tạo bởi {name}, {date}",
       "createdOn": "Tạo ngày {date}",
@@ -4954,9 +5072,17 @@
         "more": "Xem thêm lượt",
         "reversed": "Đã hoàn",
         "reason": "Lý do: {reason}",
-        "kind": { "auto": "Tự động", "manual_use": "Trừ tay", "manual_reversal": "Hoàn" }
+        "kind": {
+          "auto": "Tự động",
+          "manual_use": "Trừ tay",
+          "manual_reversal": "Hoàn"
+        }
       },
-      "actions": { "use": "Trừ 1 buổi", "reverse": "Hoàn 1 buổi", "cancel": "Hủy gói" },
+      "actions": {
+        "use": "Trừ 1 buổi",
+        "reverse": "Hoàn 1 buổi",
+        "cancel": "Hủy gói"
+      },
       "reason": {
         "label": "Lý do",
         "invalid": "Chọn đủ thông tin và nhập lý do."
@@ -5059,7 +5185,10 @@
       },
       "order": {
         "title": "Đơn {no} · {date} · {branch}",
-        "status": { "active": "Hiệu lực", "cancelled": "Đã hủy" },
+        "status": {
+          "active": "Hiệu lực",
+          "cancelled": "Đã hủy"
+        },
         "service": "Dịch vụ",
         "package": "Gói liệu trình",
         "cancelReason": "Lý do hủy: {reason}",
@@ -5333,7 +5462,11 @@
       "generic": "Chưa gửi được. Hãy thử lại.",
       "swapOverlap": "Ca mới chồng với ca đang có; yêu cầu vẫn chờ duyệt."
     },
-    "tabs": { "label": "Danh sách yêu cầu", "mine": "Của tôi", "pending": "Chờ duyệt" },
+    "tabs": {
+      "label": "Danh sách yêu cầu",
+      "mine": "Của tôi",
+      "pending": "Chờ duyệt"
+    },
     "pending": {
       "empty": "Không có yêu cầu chờ duyệt.",
       "emptyHint": "Yêu cầu nghỉ và đổi ca của nhân viên trong 2 tháng tới sẽ hiện ở đây.",

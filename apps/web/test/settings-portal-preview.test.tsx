@@ -85,6 +85,7 @@ describe('portal preview', () => {
           branches: [],
           services: [],
           packages: [],
+          products: [],
           warnings: [],
         });
       return undefined;

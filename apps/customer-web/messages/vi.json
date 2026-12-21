@@ -143,7 +143,8 @@
     },
     "phone": {
       "submit": "Nhận mã Zalo",
-      "back": "Quay lại"
+      "back": "Quay lại",
+      "requirement": "Lưu ý: để nhận được mã, số điện thoại cần đáp ứng một trong hai điều kiện: đã kết bạn với Zalo nhắn tin của spa, hoặc Zalo không chặn tin nhắn từ người lạ."
     },
     "code": {
       "label": "Mã 6 số",
@@ -338,9 +339,9 @@
     "loadingDetail": "Đang tải chi tiết liệu trình",
     "notFound": "Không tìm thấy liệu trình này",
     "notFoundBack": "Về danh sách liệu trình",
-    "timeline": "Dòng thời gian",
+    "timeline": "Lịch sử sử dụng dịch vụ",
     "timelineEmpty": "Chưa có buổi nào được ghi nhận.",
-    "timelineError": "Không tải được dòng thời gian.",
+    "timelineError": "Không tải được lịch sử sử dụng.",
     "sourceAuto": "tự động",
     "sourceManual": "trừ tay",
     "moreSessions": "Xem thêm buổi đã làm",
@@ -463,7 +464,8 @@
       "transfer": "Chuyển khoản",
       "card": "Thẻ",
       "credit": "Trừ số dư"
-    }
+    },
+    "viewUsage": "Xem lịch sử sử dụng ›"
   },
   "homeMember": {
     "greeting": "Xin chào, {name}",
@@ -491,5 +493,18 @@
     "logout": "Đăng xuất",
     "loggingOut": "Đang đăng xuất…",
     "logoutFailed": "Chưa đăng xuất được. Hãy thử lại."
+  },
+  "showcase": {
+    "title": "Dịch vụ & sản phẩm",
+    "link": "Xem dịch vụ, gói và sản phẩm của spa",
+    "filter": "Chọn loại",
+    "all": "Tất cả",
+    "packages": "Gói dịch vụ",
+    "services": "Dịch vụ",
+    "products": "Sản phẩm",
+    "loading": "Đang tải dịch vụ và sản phẩm",
+    "empty": "Spa chưa công bố dịch vụ hay sản phẩm nào.",
+    "unit": "Đơn vị: {unit}",
+    "price": "Giá tham khảo {price}"
   }
 }

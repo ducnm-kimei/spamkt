@@ -105,6 +105,29 @@ function lineText(
   return `${name}${price}${line.quantity > 1 ? ` × ${line.quantity}` : ''}`;
 }
 
+function EntryTitle({
+  entry,
+}: Readonly<{
+  entry: NonNullable<
+    ReturnType<typeof useMyTreatmentHistory>['data']
+  >['pages'][number]['items'][number];
+}>) {
+  const name =
+    entry.name ?? t(entry.kind === 'package' ? 'orders.packageLine' : 'orders.serviceLine');
+  const price = entry.priceVnd === null ? '' : ` ${formatVnd(entry.priceVnd)}`;
+  return entry.packageId === null ? (
+    <>
+      {name}
+      {price}
+    </>
+  ) : (
+    <Link className="khach-row-link" href={`/lieu-trinh/${entry.packageId}`}>
+      {name}
+      {price}
+    </Link>
+  );
+}
+
 function TreatmentRows({ query }: Readonly<{ query: ReturnType<typeof useMyTreatmentHistory> }>) {
   const items = (query.data?.pages ?? []).flatMap((page) => page.items);
   return (
@@ -115,13 +138,12 @@ function TreatmentRows({ query }: Readonly<{ query: ReturnType<typeof useMyTreat
             <div className="khach-row-head">
               <div>
                 <p>
-                  {entry.name ??
-                    t(entry.kind === 'package' ? 'orders.packageLine' : 'orders.serviceLine')}
-                  {entry.priceVnd === null ? '' : ` ${formatVnd(entry.priceVnd)}`}
+                  <EntryTitle entry={entry} />
                 </p>
                 <p>
                   {orderDate(entry.at)} · {entry.branchName}
                 </p>
+                {entry.packageId !== null && <p>{t('orders.viewUsage')}</p>}
               </div>
             </div>
             <div className="khach-badges">
