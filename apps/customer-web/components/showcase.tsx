@@ -94,7 +94,7 @@ export function Showcase() {
             ))}
           </div>
           {selected !== null && counts[selected] === 0 && !sectionQuery[selected].isError && (
-            <section className="khach-card">
+            <section className="khach-card" role="status">
               <p>{t(sectionEmpty[selected])}</p>
             </section>
           )}

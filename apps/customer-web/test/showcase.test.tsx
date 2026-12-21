@@ -109,6 +109,20 @@ it('says so when the selected packages tab is empty', async () => {
   expect(screen.getByText('Spa chưa công bố gói dịch vụ nào.')).toBeTruthy();
 });
 
+it('says so, announced as a status, when the selected services tab is empty', async () => {
+  stub(
+    () => json({ products: [product] }),
+    () => json({ packages: [pkg] }),
+    emptyHome,
+  );
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Dịch vụ' }));
+  expect(screen.getByText('Spa chưa công bố dịch vụ nào.')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toContain('Spa chưa công bố dịch vụ nào.');
+  expect(screen.queryByRole('heading', { name: 'Gói dịch vụ' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Sản phẩm' })).toBeNull();
+});
+
 it('on "Tất cả" keeps only sections with data, without empty text', async () => {
   stub(noProducts);
   show();
