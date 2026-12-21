@@ -102,6 +102,34 @@ it('shows a product to guests only after publishing, masked and without price by
   expect(other.text).not.toContain(retail);
 });
 
+it('shows a branch-scoped manager only the published products and audits the save', async () => {
+  const hidden = uuid();
+  await seed(f.ta, f.actors.owner.userId, hidden, 'Not published yet', 'retail');
+  expect(view(await f.call('mgrA', 'GET')).products.map((p) => p.productId)).toEqual([retail]);
+  expect(view(await f.call('owner', 'GET')).products).toHaveLength(2);
+  const { rows } = await withTenant(f.ta, (tx) =>
+    tx.execute(
+      sql`SELECT after FROM audit_logs WHERE action = 'portal.settings_changed' AND after->>'target' = 'product'`,
+    ),
+  );
+  expect(rows).toContainEqual({
+    after: { target: 'product', targetId: retail, fields: ['public_description', 'published'] },
+  });
+});
+
+it('refuses delete, re-pointing and cross-tenant rows at the database', async () => {
+  const owner = f.actors.owner.userId;
+  for (const statement of [
+    sql`DELETE FROM portal_products`,
+    sql`UPDATE portal_products SET product_id = ${consumable}::uuid`,
+    sql`INSERT INTO portal_products (tenant_id, product_id, updated_by)
+      VALUES (${f.tb}::uuid, ${foreign}::uuid, ${f.actors.ownerB.userId}::uuid)`,
+    sql`INSERT INTO portal_products (tenant_id, product_id, updated_by)
+      VALUES (${f.ta}::uuid, ${foreign}::uuid, ${owner}::uuid)`,
+  ])
+    await expect(withTenant(f.ta, (tx) => tx.execute(statement))).rejects.toThrow();
+});
+
 it('rejects a stale version and hides the product again after unpublishing', async () => {
   problem(await f.call('owner', 'PUT', path(retail), publishBody), 409, 'VERSION_CONFLICT');
   view(

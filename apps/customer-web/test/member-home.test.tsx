@@ -226,6 +226,21 @@ it('skips a visit whose time has passed, even while its status is still open', a
   expect(screen.queryByText('Dịch vụ 1')).toBeNull();
 });
 
+it('keeps a proposal whose proposed time is still ahead', async () => {
+  const past = { startsAt: '2020-01-01T01:00:00Z', endsAt: '2020-01-01T02:00:00Z' };
+  const proposal = {
+    startsAt: '2099-01-01T01:00:00Z',
+    endsAt: '2099-01-01T02:00:00Z',
+    expiresAt: '2099-01-01T00:00:00Z',
+  };
+  stub({
+    upcoming: () =>
+      json({ items: [{ ...appt(1, 'proposed'), ...past, proposal }], nextCursor: null }),
+  });
+  renderGate();
+  expect(await screen.findByText('Dịch vụ 1')).toBeTruthy();
+});
+
 it('lists the first two active or near-empty packages with links', async () => {
   stub({
     packages: () =>

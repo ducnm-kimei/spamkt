@@ -84,7 +84,9 @@ function UpcomingSection() {
     .flatMap((page) => page.items)
     .find(
       (appointment) =>
-        UPCOMING_STATUSES.includes(appointment.status) && Date.parse(appointment.endsAt) > now,
+        UPCOMING_STATUSES.includes(appointment.status) &&
+        // A proposal waits for an answer at its own time, not at the time first asked for.
+        Date.parse(appointment.proposal?.endsAt ?? appointment.endsAt) > now,
     );
   // Ascending order: a first page full of ended visits can hide the next one.
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;

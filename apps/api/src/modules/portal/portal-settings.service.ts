@@ -92,9 +92,11 @@ export class PortalSettingsService {
     const packages = (await repo.listPackages(tx)).map((row) =>
       shared.portalPackagePublicationSchema.parse(row),
     );
-    const products = (await repo.listProducts(tx)).map((row) =>
-      shared.portalProductPublicationSchema.parse(row),
-    );
+    // Without the all scope (read-only panel) only what the public already sees: the rest of the
+    // product list belongs to the inventory permissions.
+    const products = (await repo.listProducts(tx))
+      .filter((row) => access.scope?.all === true || row.published)
+      .map((row) => shared.portalProductPublicationSchema.parse(row));
     return shared.portalSettingsViewSchema.parse({
       settings,
       branches: await repo.listBranches(tx, access),
