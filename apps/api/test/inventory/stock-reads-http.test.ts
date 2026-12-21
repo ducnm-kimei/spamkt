@@ -492,6 +492,162 @@ describe('scoped stock reads', () => {
     ).toBe(true);
   });
 
+  it('filters balances by q on code or name case-insensitively and treats wildcards literally', async () => {
+    const balancePage = async (key: Key, query = '') =>
+      stockBalancePageSchema.parse(await page('balances', key, query));
+    const seeded = await balancePage('owner', '?q=read');
+    expect(seeded.items.length).toBeGreaterThan(0);
+    expect(seeded.items.every((row) => /read/i.test(`${row.productCode} ${row.productName}`))).toBe(
+      true,
+    );
+    const warehouseId = (await create('warehouses', { name: 'Q filter', branchId: branchA })).id;
+    const viet = await create('products', {
+      code: 'QVIET-01',
+      name: 'Kem dưỡng ẩm ban đêm',
+      kind: 'consumable',
+      baseUnit: 'ea',
+    });
+    const other = await create('products', {
+      code: 'QOTHER-02',
+      name: 'Serum vitamin',
+      kind: 'consumable',
+      baseUnit: 'ea',
+    });
+    await create('documents', {
+      kind: 'receipt',
+      warehouseId,
+      lines: [
+        { productId: viet.id, enteredUnit: 'ea', enteredQuantity: '5', lotCode: 'QV' },
+        { productId: other.id, enteredUnit: 'ea', enteredQuantity: '4', lotCode: 'QO' },
+      ],
+    });
+    const codeHit = await balancePage('owner', `?warehouseId=${warehouseId}&q=qother-0`);
+    expect(codeHit.items.map((row) => row.productId)).toEqual([other.id]);
+    for (const row of codeHit.items) expect(row.productCode.toLowerCase()).toContain('qother-0');
+    const nameHit = await balancePage(
+      'owner',
+      `?warehouseId=${warehouseId}&q=${encodeURIComponent('dưỡng ẩm')}`,
+    );
+    expect(nameHit.items.map((row) => row.productId)).toEqual([viet.id]);
+    const upperNameHit = await balancePage(
+      'owner',
+      `?warehouseId=${warehouseId}&q=${encodeURIComponent('KEM DƯỠNG')}`,
+    );
+    expect(upperNameHit.items.map((row) => row.productId)).toEqual([viet.id]);
+    const none = await balancePage('owner', `?warehouseId=${warehouseId}&q=zzzz-no-match`);
+    expect(none.items).toEqual([]);
+    expect(none.nextCursor).toBeNull();
+    for (const literal of ['%', '_', 'a\\']) {
+      const reply = await call(
+        'owner',
+        `balances?warehouseId=${warehouseId}&q=${encodeURIComponent(literal)}`,
+      );
+      expect(reply.status, `${literal}: ${reply.text}`).toBe(200);
+      const result = stockBalancePageSchema.parse(json(reply.text));
+      expect(result.items, literal).toEqual([]);
+      expect(result.nextCursor, literal).toBeNull();
+    }
+    const unfiltered = await balancePage('owner');
+    expect((await balancePage('owner', '?q=')).items).toEqual(unfiltered.items);
+    expect((await balancePage('owner', '?q=%20%20')).items).toEqual(unfiltered.items);
+    expect(codeOf(await call('owner', `balances?q=${'a'.repeat(81)}`))).toBe('400 BAD_REQUEST');
+    expect((await balancePage('owner', `?q=${'a'.repeat(80)}`)).items).toEqual([]);
+  });
+
+  it('filters q with scope and positive quantity, and paginates filtered balances by cursor', async () => {
+    const balancePage = async (key: Key, query = '') =>
+      stockBalancePageSchema.parse(await page('balances', key, query));
+    const qpage = await create('products', {
+      code: 'QPAGE-55',
+      name: 'Paginated search product',
+      kind: 'consumable',
+      baseUnit: 'ea',
+    });
+    for (const [warehouseId, lots] of [
+      [wa, ['PG-0', 'PG-1', 'PG-2']],
+      [wb, ['PG-3', 'PG-4']],
+      [central, ['PG-5']],
+    ] as const) {
+      await create('documents', {
+        kind: 'receipt',
+        warehouseId,
+        lines: lots.map((lotCode) => ({
+          productId: qpage.id,
+          enteredUnit: 'ea',
+          enteredQuantity: '1',
+          lotCode,
+        })),
+      });
+    }
+    const baseline = await balancePage('owner', `?productId=${qpage.id}&limit=50`);
+    expect(baseline.items).toHaveLength(6);
+    const keysOf = (rows: { warehouseId: string; productId: string; lotCode: string | null }[]) =>
+      rows.map((row) => `${row.warehouseId}/${row.productId}/${row.lotCode ?? ''}`);
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let firstCursor: string | null = null;
+    for (let i = 0; i < 6; i++) {
+      const query = new URLSearchParams({ q: 'qpage-55', limit: '1' });
+      if (cursor) query.set('cursor', cursor);
+      const result = await balancePage('owner', `?${query}`);
+      expect(result.items).toHaveLength(1);
+      if (firstCursor === null) {
+        firstCursor = result.nextCursor;
+        expect(firstCursor).toBeTypeOf('string');
+        const decoded: unknown = JSON.parse(
+          Buffer.from(firstCursor!, 'base64url').toString('utf8'),
+        );
+        if (!Array.isArray(decoded)) throw new Error('balance cursor must be an array');
+        expect(decoded).toHaveLength(3);
+        const [warehouseId, productId, lotCode] = decoded as [string, string, string];
+        const first = result.items[0]!;
+        expect([first.warehouseId, first.productId, first.lotCode ?? '']).toEqual([
+          warehouseId,
+          productId,
+          lotCode,
+        ]);
+      }
+      seen.push(...keysOf(result.items));
+      cursor = result.nextCursor;
+      if (i < 5) expect(cursor).toBeTypeOf('string');
+    }
+    expect(cursor).toBeNull();
+    expect(seen).toEqual(keysOf(baseline.items));
+    expect(new Set(seen).size).toBe(6);
+
+    const scoped = await create('products', {
+      code: 'QSCOPE-44',
+      name: 'Uncovered scope product',
+      kind: 'consumable',
+      baseUnit: 'ea',
+    });
+    await create('documents', {
+      kind: 'receipt',
+      warehouseId: wb,
+      lines: [{ productId: scoped.id, enteredUnit: 'ea', enteredQuantity: '3', lotCode: 'QS' }],
+    });
+    expect((await balancePage('owner', '?q=qscope-44')).items).toHaveLength(1);
+    expect((await balancePage('mgrA', '?q=qscope-44')).items).toEqual([]);
+    for (const id of [wb, central, foreignWarehouse, uuidv7()])
+      expect(codeOf(await call('mgrA', `balances?warehouseId=${id}&q=x`))).toBe('404 NOT_FOUND');
+
+    const zero = await create('products', {
+      code: 'QZERO-33',
+      name: 'Zero quantity product',
+      kind: 'consumable',
+      baseUnit: 'ea',
+    });
+    await receipt(wa, zero.id, { lotCode: 'QZ' });
+    await create('documents', {
+      kind: 'disposal',
+      warehouseId: wa,
+      lines: [{ productId: zero.id, enteredUnit: 'ea', enteredQuantity: '100', lotCode: 'QZ' }],
+    });
+    const zeroResult = await balancePage('owner', '?q=qzero-33');
+    expect(zeroResult.items).toEqual([]);
+    expect(zeroResult.nextCursor).toBeNull();
+  });
+
   it('re-reads revoked permissions for the same authenticated session', async () => {
     await withTenant(ta, (tx) =>
       tx.execute(sql`DELETE FROM user_branch_roles WHERE user_id = ${actors.mgrA.userId}::uuid`),

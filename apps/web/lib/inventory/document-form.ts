@@ -21,7 +21,7 @@ export type LineDraft = {
   expiryDate: string;
   unitCost: string;
 };
-export type LineError = 'product' | 'quantity' | 'cost' | 'duplicateLot';
+export type LineError = 'product' | 'quantity' | 'cost' | 'duplicateLot' | 'notInStock';
 export type FormError = 'warehouse' | 'destination' | 'sameWarehouse' | 'noLines' | 'tooManyLines';
 export type DocumentFormResult =
   | { ok: true; body: components['schemas']['StockDocumentBodyDto'] }
@@ -94,6 +94,7 @@ export function buildDocumentBody(input: {
   note: string;
   lines: LineDraft[];
   costAllowed?: boolean;
+  outOfStockProductIds?: ReadonlySet<string>;
 }): DocumentFormResult {
   let formError: FormError | undefined;
   if (!input.warehouseId.trim()) formError = 'warehouse';
@@ -128,6 +129,12 @@ export function buildDocumentBody(input: {
     if (!linePreview(line)?.ok) lineErrors[line.key] = 'quantity';
     else if (input.kind === 'receipt' && input.costAllowed && !validUnitCost(line.unitCost))
       lineErrors[line.key] = 'cost';
+    if (
+      (input.kind === 'transfer' || input.kind === 'disposal') &&
+      !lineErrors[line.key] &&
+      input.outOfStockProductIds?.has(line.product.id)
+    )
+      lineErrors[line.key] = 'notInStock';
   });
 
   if (formError || Object.keys(lineErrors).length)

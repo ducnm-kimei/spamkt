@@ -42,6 +42,7 @@ export async function listBalances(
   cov: Coverage,
   q: Filters & {
     lotCode?: string | undefined;
+    q?: string | undefined;
     limit: number;
     after?: [string, string, string];
     costCov: Coverage | null;
@@ -58,6 +59,8 @@ export async function listBalances(
     ).length
   )
     throw badRequest();
+  const term = q.q?.trim();
+  const like = term ? '%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%' : null;
   const rows = await rowsOf<StockBalance>(
     tx,
     sql`SELECT b.warehouse_id::text AS "warehouseId",
@@ -73,6 +76,7 @@ export async function listBalances(
       ${q.warehouseId ? sql`AND b.warehouse_id = ${q.warehouseId}::uuid` : sql``}
       ${q.productId ? sql`AND b.product_id = ${q.productId}::uuid` : sql``}
       ${q.lotCode !== undefined ? sql`AND b.lot_code = ${q.lotCode}` : sql``}
+      ${like ? sql`AND (p.code ILIKE ${like} OR p.name ILIKE ${like})` : sql``}
       ${q.after ? sql`AND (b.warehouse_id, b.product_id, b.lot_code) > ${balanceKey(q.after)}` : sql``}
     ORDER BY b.warehouse_id, b.product_id, b.lot_code LIMIT ${q.limit + 1}`,
   );

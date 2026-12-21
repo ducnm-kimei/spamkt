@@ -616,7 +616,7 @@ describe('guarded recipe page editing', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Sửa định mức dịch vụ' });
     expect(
-      within(dialog).getByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' }),
+      within(dialog).getByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' }),
     ).toBeTruthy();
     expect(
       (within(dialog).getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement)
@@ -950,7 +950,7 @@ describe('guarded recipe page editing', () => {
         .value,
     ).toBe('3,75');
     expect(
-      within(dialog).getByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' }),
+      within(dialog).getByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' }),
     ).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu định mức' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -1477,21 +1477,22 @@ describe('standalone inventory norm editor', () => {
     renderEditor(<DialogHarness initialNorms={oneLineNormSet()} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Thêm vật tư' }));
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm vật tư' }), {
-      target: { value: 'mặt nạ' },
-    });
+    const row2 = screen.getByRole('combobox', { name: 'Chọn vật tư cho dòng 2' });
+    fireEvent.focus(row2);
+    fireEvent.change(row2, { target: { value: 'mặt nạ' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Xem thêm vật tư' }));
     fireEvent.click(await screen.findByRole('option', { name: /Mặt nạ dưỡng ẩm/ }));
 
-    expect(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' }));
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm vật tư' }), {
-      target: { value: 'không có kết quả' },
+    expect(screen.getByRole('combobox', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    const selectedRow2 = screen.getByRole('combobox', {
+      name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm',
     });
-    expect(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' }));
+    fireEvent.click(selectedRow2);
+    fireEvent.change(selectedRow2, { target: { value: 'không có kết quả' } });
+    expect(screen.getByRole('combobox', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Vật tư dòng 2: Mặt nạ dưỡng ẩm' }));
     fireEvent.click(screen.getByRole('button', { name: 'Xóa dòng vật tư 1' }));
-    expect(screen.getByRole('button', { name: 'Vật tư dòng 1: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Vật tư dòng 1: Mặt nạ dưỡng ẩm' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Xóa dòng vật tư 2' })).toBeNull();
     expect(calls.some((call) => new URLSearchParams(call.search).get('cursor') === cursor)).toBe(
       true,
@@ -1512,14 +1513,36 @@ describe('standalone inventory norm editor', () => {
     expect(
       await screen.findByText('Vật tư đã lưu trữ; hãy thay thế hoặc xóa dòng này.'),
     ).toBeTruthy();
-    expect(
-      screen
-        .getByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' })
-        .textContent?.includes('Serum phục hồi · ml'),
-    ).toBe(true);
+    const combo = screen.getByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' });
+    expect((combo as HTMLInputElement).value).toBe('Serum phục hồi · ml');
+    fireEvent.focus(combo);
+    expect(await screen.findByRole('listbox')).toBeTruthy();
+    fireEvent.change(combo, { target: { value: 'khác' } });
+    fireEvent.keyDown(combo, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByText('Vật tư đã lưu trữ; hãy thay thế hoặc xóa dòng này.')).toBeTruthy();
+    expect((combo as HTMLInputElement).value).toBe('Serum phục hồi · ml');
     fireEvent.click(screen.getByRole('button', { name: 'Xóa dòng vật tư 1' }));
-    expect(screen.queryByRole('button', { name: 'Vật tư dòng 1: Serum phục hồi' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' })).toBeNull();
     expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+  });
+
+  it('closes the row combobox with Escape while keeping the selected product', async () => {
+    api((call) => {
+      if (call.path === '/inventory/products')
+        return json({ items: [serum, mask], nextCursor: null });
+      if (call.path === normPath(a.id)) return json(oneLineNormSet());
+      return undefined;
+    });
+    renderEditor(<DialogHarness initialNorms={oneLineNormSet()} />);
+    const combo = await screen.findByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' });
+    fireEvent.focus(combo);
+    expect(await screen.findByRole('listbox', { name: 'Sản phẩm tiêu hao' })).toBeTruthy();
+    expect(await screen.findByRole('option', { name: /Mặt nạ dưỡng ẩm/ })).toBeTruthy();
+    fireEvent.keyDown(combo, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect((combo as HTMLInputElement).value).toBe('Serum phục hồi · ml');
+    expect(screen.getByRole('combobox', { name: 'Vật tư dòng 1: Serum phục hồi' })).toBeTruthy();
   });
 
   it('requires an explicit confirmation before saving an empty whole-set clear', async () => {
@@ -1743,7 +1766,7 @@ describe('standalone inventory norm editor', () => {
     expect(
       (screen.getByRole('textbox', { name: 'Số lượng vật tư 1' }) as HTMLInputElement).value,
     ).toBe('9,000');
-    expect(screen.getByRole('button', { name: 'Vật tư dòng 1: Mặt nạ dưỡng ẩm' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Vật tư dòng 1: Mặt nạ dưỡng ẩm' })).toBeTruthy();
     expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
   });
 

@@ -25242,6 +25242,8 @@ export interface operations {
   listStockBalances: {
     parameters: {
       query?: {
+        /** @description Case-insensitive substring of product code or name. */
+        q?: string;
         /** @description Empty string selects balances without a lot. */
         lotCode?: string;
         productId?: string;

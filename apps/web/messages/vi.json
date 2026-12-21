@@ -4209,7 +4209,17 @@
       "productSearch": "Tìm sản phẩm",
       "allProducts": "Tất cả sản phẩm",
       "allWarehouses": "Tất cả kho trong phạm vi",
+      "combobox": {
+        "placeholder": "Tìm theo mã hoặc tên",
+        "loading": "Đang tải sản phẩm…",
+        "error": "Không tải được danh sách sản phẩm.",
+        "retry": "Thử lại",
+        "empty": "Không tìm thấy sản phẩm phù hợp.",
+        "resultCount": "{count} kết quả",
+        "clear": "Bỏ chọn sản phẩm"
+      },
       "filters": {
+        "label": "Bộ lọc tồn kho",
         "warehouse": "Kho",
         "product": "Sản phẩm"
       },
@@ -4355,6 +4365,13 @@
         "submit": "Ghi phiếu",
         "submitting": "Đang ghi…",
         "success": "Đã ghi phiếu {code}",
+        "chooseSourceFirst": "Chọn kho nguồn trước",
+        "warehouseEmpty": "Kho này chưa có sản phẩm còn tồn",
+        "inStockQuantity": "Còn {quantity} {unit}",
+        "lotCount": "{count} lô",
+        "onHand": "Tồn hiện có: {quantity} {unit}",
+        "overStock": "Số lượng vượt tồn hiện có. Kho có thể từ chối.",
+        "productLoadError": "Không tải được thông tin sản phẩm. Hãy chọn lại.",
         "validation": {
           "warehouse": "Chọn kho.",
           "destination": "Chọn kho nhận.",
@@ -4364,6 +4381,7 @@
           "product": "Chọn sản phẩm.",
           "quantity": "Số lượng không hợp lệ. Dùng dấu phẩy cho phần thập phân, không dùng dấu chấm ngăn cách hàng nghìn.",
           "cost": "Giá vốn phải là số nguyên từ 0 đến 2.147.483.647.",
+          "notInStock": "Sản phẩm không còn tồn ở kho nguồn. Chọn sản phẩm khác hoặc xóa dòng.",
           "duplicateLot": "Sản phẩm và lô này đã có ở dòng khác."
         }
       }

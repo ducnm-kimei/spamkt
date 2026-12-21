@@ -36916,6 +36916,16 @@
         "operationId": "listStockBalances",
         "parameters": [
           {
+            "description": "Case-insensitive substring of product code or name.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 80,
+              "type": "string"
+            }
+          },
+          {
             "description": "Empty string selects balances without a lot.",
             "in": "query",
             "name": "lotCode",

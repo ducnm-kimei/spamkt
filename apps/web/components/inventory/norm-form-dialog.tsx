@@ -11,6 +11,7 @@ import {
   type Ref,
 } from 'react';
 import { useTranslations } from 'use-intl';
+import { ProductCombobox } from '@/components/inventory/product-combobox';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
@@ -532,8 +533,6 @@ export function NormFormDialog({
               const rowError = lineErrors[row.key];
               const selectorId = `${id}-${row.key}-product`;
               const quantityId = `${id}-${row.key}-quantity`;
-              const searchId = `${id}-${row.key}-search`;
-              const choicesId = `${id}-${row.key}-choices`;
               return (
                 <fieldset
                   key={row.key}
@@ -543,15 +542,11 @@ export function NormFormDialog({
                     {t('rowTitle', { number: index + 1 })}
                   </legend>
                   <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto]">
-                    <div className="relative flex min-w-0 flex-col gap-1.5">
-                      <label htmlFor={selectorId} className="text-sm font-medium">
-                        {t('product')}
-                      </label>
-                      <Button
+                    <div className="flex min-w-0 flex-col gap-1.5">
+                      <ProductCombobox
                         id={selectorId}
-                        variant="outline"
-                        className="w-full justify-between text-left whitespace-normal"
-                        aria-label={
+                        label={t('product')}
+                        inputLabel={
                           row.product
                             ? t('selectedProduct', {
                                 number: index + 1,
@@ -559,130 +554,50 @@ export function NormFormDialog({
                               })
                             : t('selectProductForRow', { number: index + 1 })
                         }
-                        aria-haspopup="listbox"
-                        aria-expanded={activeRowKey === row.key}
-                        aria-controls={choicesId}
-                        aria-invalid={rowError === 'product' || rowError === 'productArchived'}
-                        aria-describedby={rowError ? `${id}-${row.key}-error` : undefined}
+                        selected={
+                          row.product
+                            ? {
+                                id: row.product.id,
+                                label: `${row.product.name} · ${row.product.baseUnit}`,
+                              }
+                            : null
+                        }
+                        options={products.map((product) => ({
+                          id: product.id,
+                          label: product.name,
+                          meta: `${product.code} · ${product.baseUnit}`,
+                        }))}
+                        query={search}
+                        onQueryChange={setSearch}
+                        isLoading={productsQuery.isPending}
+                        isError={productsQuery.isError}
+                        onRetry={() => void retryProducts()}
+                        emptyText={t('noProducts')}
                         disabled={pending}
-                        onClick={() => {
-                          setActiveRowKey(activeRowKey === row.key ? null : row.key);
-                          setSearch('');
-                        }}
-                      >
-                        <span className="min-w-0 truncate">
-                          {row.product
-                            ? `${row.product.name} · ${row.product.baseUnit}`
-                            : t('chooseProduct')}
-                        </span>
-                        <span aria-hidden="true">⌄</span>
-                      </Button>
-                      {row.product?.status === 'archived' ? (
-                        <p className="text-sm text-warning">{t('archivedWarning')}</p>
-                      ) : null}
-                      {activeRowKey === row.key ? (
-                        <div className="z-10 flex min-w-0 flex-col gap-2 rounded-control border border-line bg-surface-raised p-3 shadow-dialog sm:absolute sm:top-full sm:right-0 sm:left-0">
-                          <label htmlFor={searchId} className="text-sm font-medium">
-                            {t('productSearch')}
-                          </label>
-                          <Input
-                            id={searchId}
-                            type="search"
-                            role="searchbox"
-                            aria-controls={choicesId}
-                            aria-expanded={activeRowKey === row.key}
-                            value={search}
-                            disabled={pending}
-                            onChange={(event) => setSearch(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'ArrowDown') {
-                                event.preventDefault();
-                                document
-                                  .getElementById(choicesId)
-                                  ?.querySelector<HTMLElement>('[role="option"]')
-                                  ?.focus();
-                              }
-                              if (event.key === 'Escape') {
-                                event.preventDefault();
-                                setActiveRowKey(null);
-                                document.getElementById(selectorId)?.focus();
-                              }
-                            }}
-                          />
-                          {productsQuery.isPending ? (
-                            <p role="status" className="text-sm text-ink-muted">
-                              {t('loadingProducts')}
-                            </p>
-                          ) : null}
-                          {productsQuery.isError ? (
-                            <div role="alert" className="flex flex-col items-start gap-2 text-sm">
-                              <p>{t('productsError')}</p>
-                              <Button variant="outline" onClick={() => void retryProducts()}>
-                                {t('retry')}
-                              </Button>
-                            </div>
-                          ) : null}
-                          {productsQuery.isSuccess && products.length === 0 ? (
-                            <p className="text-sm text-ink-muted">{t('noProducts')}</p>
-                          ) : null}
-                          {products.length ? (
-                            <ul
-                              id={choicesId}
-                              role="listbox"
-                              aria-label={t('productChoices')}
-                              className="flex max-h-52 flex-col gap-1 overflow-y-auto"
-                            >
-                              {products.map((product) => (
-                                <li key={product.id}>
-                                  <Button
-                                    role="option"
-                                    aria-selected={row.product?.id === product.id}
-                                    variant="ghost"
-                                    className="h-auto min-h-11 w-full justify-start whitespace-normal px-2 py-2 text-left"
-                                    disabled={pending}
-                                    onClick={() => selectProduct(row.key, product)}
-                                    onKeyDown={(event) => {
-                                      const current = event.currentTarget.closest('li');
-                                      if (event.key === 'ArrowDown') {
-                                        event.preventDefault();
-                                        current?.nextElementSibling
-                                          ?.querySelector<HTMLElement>('button')
-                                          ?.focus();
-                                      }
-                                      if (event.key === 'ArrowUp') {
-                                        event.preventDefault();
-                                        current?.previousElementSibling
-                                          ?.querySelector<HTMLElement>('button')
-                                          ?.focus();
-                                      }
-                                      if (event.key === 'Escape') {
-                                        event.preventDefault();
-                                        setActiveRowKey(null);
-                                        document.getElementById(selectorId)?.focus();
-                                      }
-                                    }}
-                                  >
-                                    <span className="min-w-0">
-                                      <span className="block truncate">{product.name}</span>
-                                      <span className="block text-xs text-ink-muted">
-                                        {product.code} · {product.baseUnit}
-                                      </span>
-                                    </span>
-                                  </Button>
-                                </li>
-                              ))}
-                            </ul>
-                          ) : null}
-                          {productsQuery.hasNextPage ? (
+                        clearable={false}
+                        invalid={rowError === 'product' || rowError === 'productArchived'}
+                        describedBy={rowError ? `${id}-${row.key}-error` : undefined}
+                        onFocus={() => setActiveRowKey(row.key)}
+                        footer={
+                          productsQuery.hasNextPage ? (
                             <Button
+                              type="button"
                               variant="outline"
                               disabled={productsQuery.isFetchingNextPage || pending}
                               onClick={() => void loadMoreProducts()}
                             >
                               {productsQuery.isFetchingNextPage ? t('loadingMore') : t('loadMore')}
                             </Button>
-                          ) : null}
-                        </div>
+                          ) : undefined
+                        }
+                        onSelect={(productId) => {
+                          if (!productId) return;
+                          const product = products.find((item) => item.id === productId);
+                          if (product) selectProduct(row.key, product);
+                        }}
+                      />
+                      {row.product?.status === 'archived' ? (
+                        <p className="text-sm text-warning">{t('archivedWarning')}</p>
                       ) : null}
                       {renderLineError(row, rowError)}
                     </div>
