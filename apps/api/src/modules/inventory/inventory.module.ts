@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
+import { BrandingStorage } from '../../platform/storage/branding-storage.js';
 import { ImportStorage } from '../../platform/storage/import-storage.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { BookingModule } from '../booking/booking.module.js';
+import { PortalImageFlow } from '../portal/portal-image-flow.js';
 import { RbacModule } from '../rbac/rbac.module.js';
 import { ConsumptionController } from './consumption.controller.js';
 import { ConsumptionService } from './consumption.service.js';
@@ -47,6 +49,8 @@ import { WarehousesService } from './warehouses.service.js';
   ],
   providers: [
     ImportStorage,
+    BrandingStorage,
+    PortalImageFlow,
     ProductImportService,
     ProductsService,
     SuppliersService,

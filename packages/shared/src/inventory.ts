@@ -745,6 +745,9 @@ export const productSchema = z.object({
   baseUnit: text(1, 20),
   salePriceVnd: z.number().int().min(0).max(MAX_UNIT_PRICE_VND).nullable().optional(),
   units: z.array(z.object({ id: z.uuid(), name: text(1, 20), factor: factorString })),
+  /** Signed read URL of the image (S28-02); null without an image or without storage. Never the key. */
+  imageUrl: z.url().nullable(),
+  hasImage: z.boolean(),
   status: z.enum(['active', 'archived']),
   archivedAt: z.iso.datetime().nullable(),
   version: z.number().int().min(1),

@@ -407,6 +407,8 @@ describe('response schemas', () => {
       requiresDoctor: false,
       resourceKind: 'room',
       sortOrder: 0,
+      imageUrl: null,
+      hasImage: false,
       status: 'active',
       version: 1,
       updatedAt: '2026-11-15T03:00:00.000Z',
@@ -495,11 +497,40 @@ describe('service image contracts (S28-02a)', () => {
       requiresDoctor: false,
       resourceKind: 'room',
       sortOrder: 0,
+      imageUrl: null,
+      hasImage: false,
       status: 'active',
       version: 1,
       updatedAt: '2026-11-15T03:00:00.000Z',
     };
     expect(ok(serviceSchema, service)).toBe(true);
     expect(ok(serviceSchema, { ...service, imageKey: null })).toBe(false);
+  });
+
+  it('carries imageUrl (null or a URL) and a required hasImage, never the key', () => {
+    const service = {
+      id: U1,
+      name: 'Massage',
+      category: null,
+      description: null,
+      durationMinutes: 60,
+      cleanupMinutes: 0,
+      priceVnd: null,
+      requiresDoctor: false,
+      resourceKind: 'room',
+      sortOrder: 0,
+      imageUrl: null,
+      hasImage: false,
+      status: 'active',
+      version: 1,
+      updatedAt: '2026-11-15T03:00:00.000Z',
+    };
+    expect(
+      ok(serviceSchema, { ...service, imageUrl: 'https://s3.test/a.png?sig=1', hasImage: true }),
+    ).toBe(true);
+    expect(ok(serviceSchema, { ...service, imageUrl: 'not a url' })).toBe(false);
+    expect(ok(serviceSchema, { ...service, imageUrl: undefined })).toBe(false);
+    expect(ok(serviceSchema, { ...service, hasImage: undefined })).toBe(false);
+    expect(ok(serviceSchema, { ...service, imageKey: 'tenants/x/portal/a.png' })).toBe(false);
   });
 });

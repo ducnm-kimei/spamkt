@@ -24,9 +24,11 @@ import {
   ApiProperty,
   ApiQuery,
   ApiTags,
+  type SchemaObject,
 } from '@nestjs/swagger';
 import * as shared from '@spamkt/shared';
 import type { Request } from 'express';
+import { z } from 'zod';
 import { guarded } from '../../platform/http/request.js';
 import { ApiProblemResponse } from '../../platform/openapi/dto.js';
 import { Authenticated, RequirePermission } from '../../platform/security/route-access.js';
@@ -34,6 +36,8 @@ import { actorOf, auditContextOf } from '../auth/me-sessions.controller.js';
 import { scopeAccessOf } from '../rbac/permission.guard.js';
 import { type BranchServiceItem, ServicesService } from './services.service.js';
 
+const schema = (value: z.ZodType) =>
+  z.toJSONSchema(value, { target: 'openapi-3.0', io: 'input' }) as unknown as SchemaObject;
 const KIND = { enum: [...shared.BOOKING_RESOURCE_KIND_CODES], nullable: true };
 const DURATION = {
   type: 'integer',
@@ -56,6 +60,14 @@ export class BookingServiceDto implements Svc {
   @ApiProperty() requiresDoctor!: boolean;
   @ApiProperty(KIND) resourceKind!: Svc['resourceKind'];
   @ApiProperty(INT) sortOrder!: number;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    format: 'uri',
+    description: 'Short-lived signed read URL of the image; null without an image.',
+  })
+  imageUrl!: string | null;
+  @ApiProperty() hasImage!: boolean;
   @ApiProperty({ enum: [...shared.BOOKING_CONFIG_STATUS_CODES] }) status!: Svc['status'];
   @ApiProperty({ ...INT, minimum: 1 }) version!: number;
   @ApiProperty({ format: 'date-time' }) updatedAt!: string;
@@ -183,6 +195,72 @@ export class ServicesController {
   async create(@Req() req: Request): Promise<Svc> {
     scopeAccessOf(req, 'booking.settings');
     return guarded(this.svc.create(actorOf(req), req.body as unknown, auditContextOf(req)));
+  }
+
+  // Before `services/:id/...`, so `image-uploads` is never read as an id.
+  @Post('services/image-uploads')
+  @HttpCode(200)
+  @RequirePermission('booking.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'createServiceImageUpload' })
+  @ApiBody({ schema: schema(shared.catalogImageUploadRequestSchema) })
+  @ApiOkResponse({ schema: schema(shared.portalAssetUploadSchema) })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_ALL)
+  async createImageUpload(@Req() req: Request) {
+    scopeAccessOf(req, 'booking.settings');
+    return guarded(this.svc.createImageUpload(actorOf(req), req.body as unknown));
+  }
+
+  @Post('services/:id/image')
+  @HttpCode(200)
+  @RequirePermission('booking.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'associateServiceImage' })
+  @ApiParam(uuidParam('id'))
+  @ApiBody({ schema: schema(shared.serviceImageAssociateSchema) })
+  @ApiOkResponse({ type: BookingServiceDto })
+  @ApiProblemResponse(
+    400,
+    `${BAD} Or an upload key that is not this tenant's (${C.SERVICE_IMAGE_INVALID}).`,
+  )
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_ALL)
+  @ApiProblemResponse(404, MISSING)
+  @ApiProblemResponse(
+    409,
+    `Stale version (${C.VERSION_CONFLICT}), archived (${C.SERVICE_ARCHIVED}), or nothing was uploaded (${C.SERVICE_IMAGE_NOT_UPLOADED}).`,
+  )
+  @ApiProblemResponse(422, `Not a usable image (${C.SERVICE_IMAGE_INVALID}).`)
+  async associateImage(@Req() req: Request, @Param('id') id: string): Promise<Svc> {
+    scopeAccessOf(req, 'booking.settings');
+    return guarded(
+      this.svc.associateImage(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
+  }
+
+  @Post('services/:id/image/remove')
+  @HttpCode(200)
+  @RequirePermission('booking.settings')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ operationId: 'removeServiceImage' })
+  @ApiParam(uuidParam('id'))
+  @ApiBody({ schema: schema(shared.serviceImageRemoveSchema) })
+  @ApiOkResponse({ type: BookingServiceDto })
+  @ApiProblemResponse(400, BAD)
+  @ApiProblemResponse(401, 'Unauthenticated.')
+  @ApiProblemResponse(403, NO_ALL)
+  @ApiProblemResponse(404, MISSING)
+  @ApiProblemResponse(
+    409,
+    `Stale version (${C.VERSION_CONFLICT}) or archived (${C.SERVICE_ARCHIVED}).`,
+  )
+  async removeImage(@Req() req: Request, @Param('id') id: string): Promise<Svc> {
+    scopeAccessOf(req, 'booking.settings');
+    return guarded(
+      this.svc.removeImage(actorOf(req), id, req.body as unknown, auditContextOf(req)),
+    );
   }
 
   @Patch('services/:id')

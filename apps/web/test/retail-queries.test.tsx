@@ -37,6 +37,8 @@ const product = (over: Partial<Product> = {}): Product => ({
   id: P1,
   code: 'SP01',
   name: 'Serum',
+  imageUrl: null,
+  hasImage: false,
   baseUnit: 'Chai',
   kind: 'retail',
   status: 'active',

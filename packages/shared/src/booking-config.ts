@@ -135,6 +135,9 @@ export const serviceSchema = z.strictObject({
   requiresDoctor: z.boolean(),
   resourceKind: resourceKind.nullable(),
   sortOrder,
+  /** Signed read URL of the image (S28-02); null without an image or without storage. Never the key. */
+  imageUrl: z.url().nullable(),
+  hasImage: z.boolean(),
   status: configStatus,
   version,
   updatedAt: z.iso.datetime(),

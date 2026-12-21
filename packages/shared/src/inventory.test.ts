@@ -543,6 +543,8 @@ describe('product responses', () => {
     kind: 'consumable',
     baseUnit: 'ml',
     units: [{ id: P2, name: 'ống', factor: '5.000000' }],
+    imageUrl: null,
+    hasImage: false,
     status: 'active',
     archivedAt: null,
     version: 1,
@@ -572,8 +574,18 @@ describe('product responses', () => {
     { units: [{ id: P2, name: 'ống', factor: 5 }] },
     { units: [{ id: 'bad', name: 'ống', factor: '5.000000' }] },
     { units: [{ id: P2, name: 'ống', factor: '0' }] },
+    { imageUrl: 'not a url' },
+    { imageUrl: undefined },
+    { hasImage: undefined },
+    { hasImage: 'yes' },
   ])('rejects an invalid response %j', (patch) => {
     expect(productSchema.safeParse({ ...product, ...patch }).success).toBe(false);
+  });
+  it('accepts an image URL and never passes an image key through', () => {
+    const withImage = { ...product, imageUrl: 'https://s3.test/a.png?sig=1', hasImage: true };
+    expect(productSchema.parse(withImage)).toEqual(withImage);
+    const parsed = productSchema.parse({ ...withImage, imageKey: 'tenants/x/portal/a.png' });
+    expect(parsed).not.toHaveProperty('imageKey');
   });
   it('requires a nullable next cursor', () => {
     expect(productPageSchema.safeParse({ items: [] }).success).toBe(false);

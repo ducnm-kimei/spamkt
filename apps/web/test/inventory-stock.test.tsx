@@ -79,6 +79,8 @@ const product: Product = {
   id: uid(60),
   code: 'SP-01',
   name: 'Tinh chất A',
+  imageUrl: null,
+  hasImage: false,
   kind: 'consumable',
   baseUnit: 'ml',
   category: null,

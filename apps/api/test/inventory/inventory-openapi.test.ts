@@ -1,7 +1,9 @@
 // Read the committed artifact; never regenerate it to make this contract test pass.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { inventoryRoutes } from './inventory-route-manifest.js';
+import { inventoryImageRoutes, inventoryRoutes } from './inventory-route-manifest.js';
+
+const routesUnderTest = [...inventoryRoutes, ...inventoryImageRoutes];
 
 type ObjectNode = Record<string, unknown>;
 const object = (value: unknown): ObjectNode | undefined =>
@@ -15,7 +17,7 @@ const paths = object(document.paths)!;
 const methods = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace']);
 const normalize = (path: string) => path.replace(/^\/api(?=\/)/, '').replace(/\{[^}]+\}/g, '{id}');
 const operations = Object.entries(paths).flatMap(([path, value]) => {
-  // S25-04 import routes are specified and tested in product-import-http.test.ts; this oracle stays at 48 operations
+  // S25-04 import routes are specified and tested in product-import-http.test.ts; this oracle stays at 51 operations
   const p = normalize(path);
   if (!p.startsWith('/inventory/') || p.startsWith('/inventory/product-imports')) return [];
   return Object.entries(object(value) ?? {})
@@ -63,6 +65,9 @@ const contracts: Record<string, readonly [number, boolean]> = {
   'PATCH /inventory/products/{id}': [200, true],
   'POST /inventory/products/{id}/archive': [200, false],
   'POST /inventory/products/{id}/restore': [200, false],
+  'POST /inventory/products/image-uploads': [200, true], // S28-02b
+  'POST /inventory/products/{id}/image': [200, true],
+  'POST /inventory/products/{id}/image/remove': [200, true],
   'GET /inventory/suppliers': [200, false],
   'GET /inventory/suppliers/{id}': [200, false],
   'POST /inventory/suppliers': [201, true],
@@ -153,11 +158,11 @@ function assertRouteContract(route: { method: string; path: string }, op: Object
 }
 
 describe('committed inventory OpenAPI acceptance contracts', () => {
-  it('has exactly the independently specified 48 method/path operations', () => {
-    const expected = inventoryRoutes.map((r) => `${r.method} ${normalize(r.path)}`).sort();
+  it('has exactly the independently specified 51 method/path operations', () => {
+    const expected = routesUnderTest.map((r) => `${r.method} ${normalize(r.path)}`).sort();
     const actual = operations.map((r) => `${r.method} ${normalize(r.path)}`).sort();
-    expect(expected).toHaveLength(48);
-    expect(new Set(expected).size).toBe(48);
+    expect(expected).toHaveLength(51);
+    expect(new Set(expected).size).toBe(51);
     expect(actual).toEqual(expected);
     expect(Object.keys(contracts).sort()).toEqual(expected);
   });
@@ -171,7 +176,7 @@ describe('committed inventory OpenAPI acceptance contracts', () => {
     }
   });
 
-  it.each(inventoryRoutes)(
+  it.each(routesUnderTest)(
     '$method $path has reachable request and response schemas without forbidden price or cost fields',
     (route) => {
       const entry = operations.find(

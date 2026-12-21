@@ -30,6 +30,8 @@ const product: Product = {
   id: uid(40),
   code: 'VT01',
   name: 'Tinh chất',
+  imageUrl: null,
+  hasImage: false,
   category: 'Da',
   kind: 'consumable',
   baseUnit: 'ống',

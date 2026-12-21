@@ -43,6 +43,8 @@ const manager = {
 const a: Service = {
   id: uid(40),
   name: 'Peel da A',
+  imageUrl: null,
+  hasImage: false,
   category: null,
   description: null,
   durationMinutes: 45,
