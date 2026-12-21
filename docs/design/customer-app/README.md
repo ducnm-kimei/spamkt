@@ -84,8 +84,9 @@ Cột **Ánh xạ**: **P1** = làm thật ở Phase 1 (S10); **P2-cờ** = dựn
 | --- | --- | --- |
 | Toàn tab (cờ tắt) | Thay | thành tab **Lịch hẹn**: Sắp tới + Lịch sử, hủy theo quy tắc spa (D11). S10-09 |
 | Thẻ "Tổng chi tiêu tại spa" | P2-cờ | ẩn tới khi Phase 2 có bán hàng. S10-12 |
-| Tab con "Gói dịch vụ (n)" | P2-cờ | dữ liệu thật từ gói liệu trình (giá tham khảo chỉ hiển thị, D7), mã/ ngày tạo, trạng thái. S10-12 |
-| Tab con "Sản phẩm (n)" | P2-cờ | trạng thái trống "Chưa có đơn sản phẩm" tới khi Phase 2 có bán hàng; không dữ liệu giả ở production. S10-12 |
+| Tab con "Liệu trình" | P2-cờ | đơn dịch vụ/gói của khách từ `GET me/orders?tab=treatment`; ngày tạo, cơ sở, dòng dịch vụ/gói, trạng thái. S20-04 |
+| Tab con "Sản phẩm" | P2-cờ | đơn dòng sản phẩm của khách từ `GET me/orders?tab=product`; tên, đơn giá, số lượng, trạng thái. S20-04 |
+| Tab con "Thanh toán" | P2-cờ | lịch sử thu/đảo của khách từ `GET me/payments`. S20-04 |
 
 ### Tin nhắn (`viewChat`)
 

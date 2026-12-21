@@ -424,9 +424,10 @@
     "offersEmpty": "Chưa có ưu đãi.",
     "ordersTotal": "Tổng chi tiêu",
     "ordersFilter": "Lọc đơn hàng",
-    "ordersPackages": "Gói dịch vụ",
+    "ordersPackages": "Liệu trình",
     "ordersProducts": "Sản phẩm",
-    "packagesEmpty": "Chưa có đơn gói dịch vụ.",
+    "ordersPayments": "Thanh toán",
+    "packagesEmpty": "Chưa có đơn liệu trình.",
     "productsEmpty": "Chưa có đơn sản phẩm.",
     "loading": "Đang tải đơn hàng"
   },
@@ -439,6 +440,7 @@
     "reversed": "Đã hoàn tác",
     "packageLine": "Gói liệu trình",
     "serviceLine": "Dịch vụ",
+    "productLine": "Sản phẩm",
     "method": {
       "cash": "Tiền mặt",
       "transfer": "Chuyển khoản",

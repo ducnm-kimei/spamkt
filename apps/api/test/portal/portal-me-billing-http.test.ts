@@ -160,6 +160,22 @@ describe('GET /portal/me/orders', () => {
       expect(res.text).not.toContain(secret);
   });
 
+  it('filters orders by tab so treatments and products stay apart', async () => {
+    const frank = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234510',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, frank.accountId);
+    const serviceIds = await seedOrders(w, frank.customerId, [[120000]]);
+    const product = await seedProductOrder(w, frank.customerId, { price: 100_000, quantity: 2 });
+    const treatment = await orders(token, '?tab=treatment');
+    expect(treatment.items.map((o) => o.id)).toEqual(serviceIds);
+    expect(treatment.totalSpentVnd).toBe(320000);
+    const products = await orders(token, '?tab=product');
+    expect(products.items.map((o) => o.id)).toEqual([product.orderId]);
+    expect(products.totalSpentVnd).toBe(320000);
+  });
+
   it('shows orders recorded on a profile merged into the customer', async () => {
     const x = await newCustomer(w.ta);
     const dave = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
@@ -198,7 +214,7 @@ describe('GET /portal/me/orders', () => {
     expect([...seen].sort()).toEqual([...ids].sort());
   });
 
-  it.each(['?cursor=abc', '?limit=0', '?limit=51', `?customerId=${uuid()}`])(
+  it.each(['?cursor=abc', '?limit=0', '?limit=51', '?tab=payments', `?customerId=${uuid()}`])(
     'rejects the query %s with 400',
     async (query) => {
       expect((await get('a', `/portal/me/orders${query}`, aliceToken)).status).toBe(400);

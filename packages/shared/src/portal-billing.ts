@@ -7,6 +7,7 @@ import {
   CUSTOMER_PAYMENT_KINDS,
   CUSTOMER_PAYMENT_RECORD_METHODS,
   ORDER_ITEM_QUANTITY_MAX,
+  ORDER_PAGE_DEFAULT,
   ORDER_PAGE_MAX,
 } from './customer-billing.ts';
 
@@ -26,6 +27,16 @@ export const portalOrderSchema = z.strictObject({
   totalVnd: z.int().min(0),
   items: z.array(portalOrderItemSchema),
 });
+
+export const PORTAL_ORDER_TABS = ['treatment', 'product'] as const;
+export type PortalOrderTab = (typeof PORTAL_ORDER_TABS)[number];
+
+export const portalOrderListQuerySchema = z.strictObject({
+  tab: z.enum(PORTAL_ORDER_TABS).optional(),
+  cursor: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(ORDER_PAGE_MAX).default(ORDER_PAGE_DEFAULT),
+});
+export type PortalOrderListQuery = z.infer<typeof portalOrderListQuerySchema>;
 
 export const portalOrderListSchema = z.strictObject({
   items: z.array(portalOrderSchema).max(ORDER_PAGE_MAX),

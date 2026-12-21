@@ -1,12 +1,12 @@
 'use client';
-// The "Đơn hàng" tab of Phase 2: the customer's own orders and payments with the server's total
-// spend. With the flag off or loading no orders or payments endpoint is called. Points, tier, saved
-// and products stay empty ("—") until those features exist.
+// The "Đơn hàng" tab of Phase 2: the customer's own treatment orders, product orders and payments
+// with the server's total spend, split into three sub-tabs. With the flag off or loading no orders
+// or payments endpoint is called. Points, tier and saved stay empty ("—") until those exist.
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { t } from '../lib/i18n';
-import { orderDate, useMyOrders, useMyPayments } from '../lib/portal/billing';
+import { orderDate, useMyOrders, useMyPayments, type OrderTab } from '../lib/portal/billing';
 import { ME_KEY, isUnauthenticated, useMe } from '../lib/portal/booking';
 import { useFeatures } from '../lib/portal/features';
 import { PUBLIC_KEYS, formatVnd, publicErrorKind } from '../lib/portal/public';
@@ -80,44 +80,65 @@ function ListState({
   );
 }
 
-function OrderRows() {
-  const orders = useMyOrders();
-  const items = (orders.data?.pages ?? []).flatMap((page) => page.items);
+function OrderRows({
+  tab,
+  query,
+}: Readonly<{ tab: OrderTab; query: ReturnType<typeof useMyOrders> }>) {
+  const items = (query.data?.pages ?? []).flatMap((page) => page.items);
   return (
-    <ListState count={items.length} empty={t('phase2.packagesEmpty')} query={orders}>
+    <ListState
+      count={items.length}
+      empty={t(tab === 'product' ? 'phase2.productsEmpty' : 'phase2.packagesEmpty')}
+      query={query}
+    >
       <ul className="khach-list">
-        {items.map((order) => (
-          <li className="khach-row" key={order.id}>
-            <div>
-              <p>
-                {orderDate(order.createdAt)} · {order.branchName}
-              </p>
-              <ul>
-                {order.items.map((line) => (
-                  <li key={line.id}>
-                    {line.name ??
-                      t(line.kind === 'package' ? 'orders.packageLine' : 'orders.serviceLine')}{' '}
-                    {formatVnd(line.unitPriceVnd)}
-                  </li>
-                ))}
-              </ul>
-              {order.status === 'cancelled' ? (
-                <span className="khach-badge khach-tone-warn">{t('orders.cancelled')}</span>
-              ) : null}
-            </div>
-            <p className="khach-row-price">{formatVnd(order.totalVnd)}</p>
-          </li>
-        ))}
+        {items.map((order) => {
+          const lines = order.items.filter((line) =>
+            tab === 'product' ? line.kind === 'product' : line.kind !== 'product',
+          );
+          const total =
+            lines.length > 0
+              ? lines.reduce((sum, line) => sum + line.unitPriceVnd * line.quantity, 0)
+              : order.totalVnd;
+          return (
+            <li className="khach-row" key={order.id}>
+              <div>
+                <p>
+                  {orderDate(order.createdAt)} · {order.branchName}
+                </p>
+                <ul>
+                  {lines.map((line) => {
+                    const fallback =
+                      line.kind === 'package'
+                        ? 'orders.packageLine'
+                        : line.kind === 'product'
+                          ? 'orders.productLine'
+                          : 'orders.serviceLine';
+                    return (
+                      <li key={line.id}>
+                        {line.name ?? t(fallback)} {formatVnd(line.unitPriceVnd)}
+                        {line.quantity > 1 ? ` × ${line.quantity}` : ''}
+                      </li>
+                    );
+                  })}
+                </ul>
+                {order.status === 'cancelled' ? (
+                  <span className="khach-badge khach-tone-warn">{t('orders.cancelled')}</span>
+                ) : null}
+              </div>
+              <p className="khach-row-price">{formatVnd(total)}</p>
+            </li>
+          );
+        })}
       </ul>
     </ListState>
   );
 }
 
-function PaymentRows() {
-  const payments = useMyPayments();
-  const items = (payments.data?.pages ?? []).flatMap((page) => page.items);
+function PaymentRows({ query }: Readonly<{ query: ReturnType<typeof useMyPayments> }>) {
+  const items = (query.data?.pages ?? []).flatMap((page) => page.items);
   return (
-    <ListState count={items.length} empty={t('orders.paymentsEmpty')} query={payments}>
+    <ListState count={items.length} empty={t('orders.paymentsEmpty')} query={query}>
       <ul className="khach-list">
         {items.map((pay) => {
           const reversal = pay.kind === 'reversal';
@@ -143,24 +164,15 @@ function PaymentRows() {
   );
 }
 
-function Titled({ title, children }: Readonly<{ title: string; children: ReactNode }>) {
-  const id = useId();
-  return (
-    <section aria-labelledby={id}>
-      <h2 className="khach-section-title" id={id}>
-        {title}
-      </h2>
-      {children}
-    </section>
-  );
-}
+type OrdersPane = OrderTab | 'payment';
 
 function OrdersLedger() {
   const queryClient = useQueryClient();
-  const [kind, setKind] = useState<'packages' | 'products'>('packages');
-  const orders = useMyOrders();
-  const payments = useMyPayments();
-  const failure = orders.error ?? payments.error;
+  const [tab, setTab] = useState<OrdersPane>('treatment');
+  const orderTab: OrderTab = tab === 'product' ? 'product' : 'treatment';
+  const orders = useMyOrders(orderTab);
+  const payments = useMyPayments(tab === 'payment');
+  const failure = orders.error ?? (tab === 'payment' ? payments.error : undefined);
   const unauthenticated = isUnauthenticated(failure);
   const errorKind = failure ? publicErrorKind(failure) : null;
 
@@ -190,36 +202,28 @@ function OrdersLedger() {
         </dl>
       </section>
       <div aria-label={t('phase2.ordersFilter')} className="khach-chips" role="group">
-        <button
-          aria-pressed={kind === 'packages'}
-          className="khach-chip"
-          onClick={() => setKind('packages')}
-          type="button"
-        >
-          {t('phase2.ordersPackages')}
-        </button>
-        <button
-          aria-pressed={kind === 'products'}
-          className="khach-chip"
-          onClick={() => setKind('products')}
-          type="button"
-        >
-          {t('phase2.ordersProducts')}
-        </button>
+        {(
+          [
+            ['treatment', 'phase2.ordersPackages'],
+            ['product', 'phase2.ordersProducts'],
+            ['payment', 'phase2.ordersPayments'],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            aria-pressed={tab === value}
+            className="khach-chip"
+            key={value}
+            onClick={() => setTab(value)}
+            type="button"
+          >
+            {t(label)}
+          </button>
+        ))}
       </div>
-      {kind === 'packages' ? (
-        <>
-          <Titled title={t('orders.listTitle')}>
-            <OrderRows />
-          </Titled>
-          <Titled title={t('orders.paymentsTitle')}>
-            <PaymentRows />
-          </Titled>
-        </>
+      {tab === 'payment' ? (
+        <PaymentRows query={payments} />
       ) : (
-        <section className="khach-card">
-          <p>{t('phase2.productsEmpty')}</p>
-        </section>
+        <OrderRows query={orders} tab={tab} />
       )}
     </>
   );

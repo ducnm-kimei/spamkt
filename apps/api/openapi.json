@@ -54537,6 +54537,15 @@
               "maxLength": 200,
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "tab",
+            "required": false,
+            "schema": {
+              "enum": ["treatment", "product"],
+              "type": "string"
+            }
           }
         ],
         "responses": {

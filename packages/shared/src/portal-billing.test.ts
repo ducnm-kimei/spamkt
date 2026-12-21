@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { portalOrderListSchema, portalPaymentListSchema } from './portal-billing.ts';
+import {
+  portalOrderListQuerySchema,
+  portalOrderListSchema,
+  portalPaymentListSchema,
+} from './portal-billing.ts';
 
 const id = '0192f3a0-0000-7000-8000-000000000001';
 const order = {
@@ -11,6 +15,27 @@ const order = {
   items: [{ id, kind: 'service', name: 'Massage', unitPriceVnd: 150000, quantity: 1 }],
 };
 const list = { items: [order], nextCursor: null, totalSpentVnd: 150000 };
+
+describe('portalOrderListQuerySchema', () => {
+  it('defaults the page size and accepts an optional order tab', () => {
+    expect(portalOrderListQuerySchema.parse({})).toEqual({ limit: 30 });
+    expect(portalOrderListQuerySchema.parse({ tab: 'treatment', limit: '20' })).toEqual({
+      tab: 'treatment',
+      limit: 20,
+    });
+    expect(portalOrderListQuerySchema.parse({ tab: 'product' })).toEqual({
+      tab: 'product',
+      limit: 30,
+    });
+  });
+
+  it.each([{ tab: 'payments' }, { tab: 'package' }, { tab: 'product', extra: true }, { limit: 0 }])(
+    'rejects the invalid query %j',
+    (query) => {
+      expect(portalOrderListQuerySchema.safeParse(query).success).toBe(false);
+    },
+  );
+});
 
 describe('portalOrderListSchema', () => {
   it('accepts a valid list, a package line without a name and an empty list', () => {
