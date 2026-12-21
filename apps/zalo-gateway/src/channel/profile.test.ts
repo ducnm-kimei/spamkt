@@ -21,18 +21,29 @@ describe('parseZaloProfile', () => {
     changed_profiles: { [key]: entry },
   });
 
-  it('reads the phone and globalId of the uid asked for', () => {
-    const raw = answer({ userId: UID, phoneNumber: '84912345678', globalId: 'G7AB-c_9' });
+  it('reads the phone, globalId and displayName of the uid asked for', () => {
+    const raw = answer({
+      userId: UID,
+      phoneNumber: '84912345678',
+      globalId: 'G7AB-c_9',
+      displayName: '  Nguyễn Thu Hà  ',
+    });
     expect(parseZaloProfile(raw, UID)).toEqual({
       phone: '+84912345678',
       globalId: 'G7AB-c_9',
       avatarUrl: null,
+      displayName: 'Nguyễn Thu Hà',
     });
   });
 
   it('finds the entry by userId, not by key', () => {
     const raw = answer({ userId: UID, globalId: 'G1' }, `${UID}_0`);
-    expect(parseZaloProfile(raw, UID)).toEqual({ phone: null, globalId: 'G1', avatarUrl: null });
+    expect(parseZaloProfile(raw, UID)).toEqual({
+      phone: null,
+      globalId: 'G1',
+      avatarUrl: null,
+      displayName: null,
+    });
   });
 
   it('gives a stranger (no phoneNumber) a null phone and keeps the globalId', () => {
@@ -40,6 +51,32 @@ describe('parseZaloProfile', () => {
       phone: null,
       globalId: 'G1',
       avatarUrl: null,
+      displayName: null,
+    });
+  });
+
+  it('falls back from displayName to zaloName and drops unusable names', () => {
+    const name = (entry: Record<string, unknown>) =>
+      parseZaloProfile(answer({ userId: UID, ...entry }), UID)?.displayName;
+    expect(name({ zaloName: 'Tên Zalo' })).toBe('Tên Zalo');
+    expect(name({ displayName: '  ', zaloName: 'Dự phòng' })).toBe('Dự phòng');
+    expect(name({ displayName: '😀'.repeat(200) })).toBe('😀'.repeat(200));
+    for (const value of ['', '   ', 'a\u0000b', 'x'.repeat(201), 12, {}, ['a']])
+      expect(name({ displayName: value, zaloName: null })).toBeNull();
+    const hostile = {
+      userId: UID,
+      phoneNumber: '84912345678',
+      globalId: 'G1',
+      get displayName(): unknown {
+        throw new Error('secret name');
+      },
+      zaloName: null,
+    };
+    expect(parseZaloProfile(answer(hostile), UID)).toEqual({
+      phone: '+84912345678',
+      globalId: 'G1',
+      avatarUrl: null,
+      displayName: null,
     });
   });
 
@@ -68,6 +105,7 @@ describe('parseZaloProfile', () => {
       phone: '+84912345678',
       globalId: null,
       avatarUrl: null,
+      displayName: null,
     });
   });
 
@@ -85,7 +123,6 @@ describe('parseZaloProfile', () => {
       expect(read(bad)).toBeNull();
     expect(parseZaloProfile(answer({ userId: UID, globalId: 'G1' }), UID)?.avatarUrl).toBeNull();
   });
-
   it('keeps phone and globalId when only the avatar getter throws', () => {
     const entry = {
       userId: UID,
@@ -99,6 +136,7 @@ describe('parseZaloProfile', () => {
       phone: '+84912345678',
       globalId: 'G1',
       avatarUrl: null,
+      displayName: null,
     });
   });
 

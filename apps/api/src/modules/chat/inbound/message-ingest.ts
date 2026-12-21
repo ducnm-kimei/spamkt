@@ -1,6 +1,6 @@
 import { v7 as uuidv7 } from 'uuid';
 import { createLogger, type DestinationStream, type LogLevel } from '@spamkt/logger';
-import { E164_PHONE_PATTERN } from '@spamkt/shared';
+import { E164_PHONE_PATTERN, normalizeZaloDisplayName } from '@spamkt/shared';
 import type { Tx } from '../../../platform/db/index.js';
 import { enqueue } from '../../../platform/queue/index.js';
 import type { IngestHandlers } from '../../channel/inbound/ingest.js';
@@ -132,7 +132,11 @@ export function createMessageHandler(
       reply?.status === 'found' && reply.phone !== null && !E164_PHONE_PATTERN.test(reply.phone);
     let customerId: string | null = null;
     if (event.threadType === 'user') {
-      const name = event.origin === 'customer' ? event.senderName : null;
+      const profileName =
+        !hintFailed && reply?.status === 'found'
+          ? normalizeZaloDisplayName(reply.displayName)
+          : null;
+      const name = event.origin === 'customer' ? (event.senderName ?? profileName) : null;
       const found = reply?.status === 'found' ? reply : null;
       const phone = found?.phone && deps.phoneIndex ? found.phone : null;
       const globalId = found?.globalId ?? null;

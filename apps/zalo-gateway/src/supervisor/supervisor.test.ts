@@ -359,6 +359,7 @@ describe('Supervisor profile()', () => {
       phone: '+84912345678',
       globalId: 'PRIVATE-GLOBAL',
       avatarUrl: null,
+      displayName: null,
     };
     a.emit('message', { type: 'profile_result', ...A, requestId: request!.requestId, reply });
     await expect(pending).resolves.toEqual(reply);

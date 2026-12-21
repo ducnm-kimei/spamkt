@@ -17,6 +17,7 @@ import type { JobHandlers } from '../../../platform/queue/index.js';
 import { AVATAR_BACKFILL_JOB } from '../avatar-arm.js';
 import { saveBackfillAvatar, touchAvatarMarker } from '../channel-avatar.js';
 import { requestZaloProfile } from './profile-client.js';
+import { applyZaloDisplayName } from '../../customer/zalo-profile-link.js';
 
 export const AVATAR_BACKFILL_PER_HOUR = 5;
 export const AVATAR_BACKFILL_PER_ACCOUNT_RUN = 3;
@@ -50,17 +51,20 @@ export async function takeAvatarBackfillSlot(
 const STOP_CODES = new Set(['rate_limited', 'not_connected', 'unavailable']);
 
 // Non-friend uids of one account whose avatar is missing, was last checked > 7 days ago with no
-// avatar, failed > 7 days ago, or whose stored copy is > 30 days old. Never-checked uids first,
-// then the longest-waiting ones. A uid with a pending identity lookup is left to that lookup.
+// avatar, failed > 7 days ago, or whose stored copy is > 30 days old, or whose customer and UID
+// identity still have no Zalo name (checked at most every 7 days through the avatar marker's
+// updated_at). Never-checked uids first, then the longest-waiting ones. A uid with a pending
+// identity lookup is left to that lookup.
 const candidatesQuery = (accountId: string) => sql`SELECT i.value AS uid
   FROM customer_identities i
+  JOIN customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id
   LEFT JOIN channel_avatars av ON av.tenant_id = i.tenant_id
     AND av.channel_account_id = i.channel_account_id AND av.kind = 'user' AND av.external_id = i.value
   WHERE i.channel_account_id = ${accountId} AND i.kind = 'zalo_uid'
     AND i.value ~ '^[0-9A-Za-z_-]{1,64}$'
-    AND NOT EXISTS (SELECT 1 FROM channel_contacts c
-      WHERE c.tenant_id = i.tenant_id AND c.channel_account_id = i.channel_account_id
-        AND c.kind = 'user' AND c.external_id = i.value AND c.is_friend AND c.gone_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM channel_contacts cc
+      WHERE cc.tenant_id = i.tenant_id AND cc.channel_account_id = i.channel_account_id
+        AND cc.kind = 'user' AND cc.external_id = i.value AND cc.is_friend AND cc.gone_at IS NULL)
     AND NOT EXISTS (SELECT 1 FROM zalo_profile_lookups l
       WHERE l.tenant_id = i.tenant_id AND l.channel_account_id = i.channel_account_id
         AND l.uid = i.value AND l.status = 'pending')
@@ -68,7 +72,9 @@ const candidatesQuery = (accountId: string) => sql`SELECT i.value AS uid
       OR (av.source_url IS NULL AND av.updated_at < now() - interval '7 days')
       OR (av.status = 'stored' AND av.fetched_at < now() - interval '30 days'
         AND av.updated_at < now() - interval '7 days')
-      OR (av.status = 'failed' AND av.updated_at < now() - interval '7 days'))
+      OR (av.status = 'failed' AND av.updated_at < now() - interval '7 days')
+      OR (i.display_name IS NULL AND c.display_name IS NULL
+        AND av.updated_at < now() - interval '7 days'))
   ORDER BY (av.id IS NOT NULL), COALESCE(av.updated_at, 'epoch'::timestamptz), i.value
   LIMIT ${AVATAR_BACKFILL_PER_ACCOUNT_RUN}`;
 
@@ -122,9 +128,18 @@ export async function processAvatarBackfill(
       if (reply?.status === 'error' && STOP_CODES.has(reply.code)) break;
       try {
         await withTenant(tenantId, async (tx) => {
-          if (reply?.status === 'found' && reply.avatarUrl)
-            await saveAvatar(tx, { accountId, uid, avatarUrl: reply.avatarUrl });
-          else await touchMarker(tx, { accountId, uid });
+          if (reply?.status === 'found') {
+            await applyZaloDisplayName(tx, {
+              accountId,
+              uid,
+              displayName: reply.displayName,
+            });
+            if (reply.avatarUrl)
+              await saveAvatar(tx, { accountId, uid, avatarUrl: reply.avatarUrl });
+          }
+          // Also throttle a missing-name uid whose name the provider did not return (and record
+          // a found reply without an avatar); a fresh stored avatar stays untouched.
+          await touchMarker(tx, { accountId, uid });
         });
       } catch {
         failed();

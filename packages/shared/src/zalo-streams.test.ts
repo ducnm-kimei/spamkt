@@ -110,13 +110,20 @@ describe('profile request/reply contract', () => {
   });
   it('accepts only strict found, missing and known error replies', () => {
     for (const value of [
-      { status: 'found', phone: '+84912345678', globalId: 'G_1-x', avatarUrl: null },
-      { status: 'found', phone: null, globalId: null, avatarUrl: null },
+      {
+        status: 'found',
+        phone: '+84912345678',
+        globalId: 'G_1-x',
+        avatarUrl: null,
+        displayName: 'Chị Hoa',
+      },
+      { status: 'found', phone: null, globalId: null, avatarUrl: null, displayName: null },
       {
         status: 'found',
         phone: null,
         globalId: null,
         avatarUrl: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1',
+        displayName: null,
       },
       { status: 'missing' },
       ...['rate_limited', 'not_connected', 'timeout', 'failed', 'unavailable'].map((code) => ({
@@ -140,7 +147,26 @@ describe('profile request/reply contract', () => {
   it('parses a found reply without avatarUrl to null (S26-01)', () => {
     expect(
       zaloProfileReplySchema.parse({ status: 'found', phone: '+84912345678', globalId: 'G1' }),
-    ).toEqual({ status: 'found', phone: '+84912345678', globalId: 'G1', avatarUrl: null });
+    ).toEqual({
+      status: 'found',
+      phone: '+84912345678',
+      globalId: 'G1',
+      avatarUrl: null,
+      displayName: null,
+    });
+  });
+  it('parses the Zalo displayName and nulls an unusable one', () => {
+    const base = { status: 'found', phone: '+84912345678', globalId: 'G1' };
+    expect(
+      zaloProfileReplySchema.parse({ ...base, displayName: '  Nguyễn Thu Hà  ' }),
+    ).toMatchObject({ displayName: 'Nguyễn Thu Hà' });
+    expect(zaloProfileReplySchema.parse({ ...base, displayName: '😀'.repeat(200) })).toMatchObject({
+      displayName: '😀'.repeat(200),
+    });
+    for (const displayName of ['', '   ', 'có\u0000tên', 'x'.repeat(201), 42, {}, ['a']])
+      expect(zaloProfileReplySchema.parse({ ...base, displayName })).toMatchObject({
+        displayName: null,
+      });
   });
   it('keeps a clean Zalo CDN avatar URL (fragment dropped) and nulls any other value', () => {
     const base = { status: 'found', phone: '+84912345678', globalId: 'G1' };
@@ -149,7 +175,11 @@ describe('profile request/reply contract', () => {
         ...base,
         avatarUrl: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1#frag',
       }),
-    ).toEqual({ ...base, avatarUrl: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1' });
+    ).toEqual({
+      ...base,
+      avatarUrl: 'https://s120-ava-talk.zadn.vn/a/b.jpg?x=1',
+      displayName: null,
+    });
     for (const avatarUrl of [
       'http://s120-ava-talk.zadn.vn/a.jpg',
       'https://evilzdn.vn/a.jpg',
@@ -160,6 +190,7 @@ describe('profile request/reply contract', () => {
       expect(zaloProfileReplySchema.parse({ ...base, avatarUrl })).toEqual({
         ...base,
         avatarUrl: null,
+        displayName: null,
       });
   });
 });

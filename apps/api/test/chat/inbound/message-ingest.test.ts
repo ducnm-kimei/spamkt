@@ -880,7 +880,7 @@ const profiledMessage = createMessageHandler(logger, {
   profileLogger,
 });
 const phoneHint = (phone = '+84912345678'): ProfileHint => ({
-  reply: { status: 'found', phone, globalId: null, avatarUrl: null },
+  reply: { status: 'found', phone, globalId: null, avatarUrl: null, displayName: null },
 });
 async function messageRecord(f: Fixture, m = event(f)): Promise<StreamRecord> {
   secrets.push(m.threadId);
@@ -1089,9 +1089,30 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     },
   );
   it.each([
-    [{ status: 'found', phone: null, globalId: 'private-global', avatarUrl: null }, 'done'],
-    [{ status: 'found', phone: null, globalId: null, avatarUrl: null }, 'missing'],
-    [{ status: 'found', phone: '+84912345678', globalId: null, avatarUrl: null }, 'missing'],
+    [
+      {
+        status: 'found',
+        phone: null,
+        globalId: 'private-global',
+        avatarUrl: null,
+        displayName: null,
+      },
+      'done',
+    ],
+    [
+      { status: 'found', phone: null, globalId: null, avatarUrl: null, displayName: null },
+      'missing',
+    ],
+    [
+      {
+        status: 'found',
+        phone: '+84912345678',
+        globalId: null,
+        avatarUrl: null,
+        displayName: null,
+      },
+      'missing',
+    ],
     [{ status: 'missing' }, 'missing'],
     [{ status: 'error', code: 'unavailable' }, 'pending'],
   ] as const)('marks a new uid from reply %j as %s', async (reply, status) => {
@@ -1221,6 +1242,7 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       phone: null,
       globalId: 'synthetic-gid-sweep',
       avatarUrl: null,
+      displayName: null,
     });
     const state = await profileState(a);
     expect(state.customers).toEqual(
@@ -1250,7 +1272,13 @@ describe('Zalo profile phone linking (S15-09d)', () => {
   it('sweep found without globalId marks missing', async () => {
     const f = await fixture();
     await ingestProfile(f, null);
-    await sweep(f, { status: 'found', phone: null, globalId: null, avatarUrl: null });
+    await sweep(f, {
+      status: 'found',
+      phone: null,
+      globalId: null,
+      avatarUrl: null,
+      displayName: null,
+    });
     const state = await profileState(f);
     expect(state.lookups).toMatchObject([{ status: 'missing', attempts: 0 }]);
     expect(state.identities.map((i) => i.kind)).toEqual(['zalo_uid']);
@@ -1629,7 +1657,7 @@ describe('zalo_sync promotion (S15-22b)', () => {
 const AVATAR_A = 'https://s120-ava-talk.zadn.vn/a/first.jpg';
 const AVATAR_B = 'https://s120-ava-talk.zadn.vn/b/second.jpg';
 const avatarHint = (avatarUrl: string | null): ProfileHint => ({
-  reply: { status: 'found', phone: null, globalId: null, avatarUrl },
+  reply: { status: 'found', phone: null, globalId: null, avatarUrl, displayName: null },
 });
 const avatarRows = (f: Fixture) =>
   withTenant(
@@ -1648,6 +1676,34 @@ const avatarRows = (f: Fixture) =>
   );
 const avatarHandler = (saveAvatar: typeof saveProfileAvatarSource) =>
   createMessageHandler(logger, { profileLogger, saveAvatar });
+
+describe('profile hint Zalo display name', () => {
+  it('uses the inline profile displayName when the message carries no sender name', async () => {
+    const f = await fixture();
+    const m = event(f, { senderName: null });
+    await ingestProfile(
+      f,
+      {
+        reply: {
+          status: 'found',
+          phone: null,
+          globalId: null,
+          avatarUrl: null,
+          displayName: '  Chị Hoa  ',
+        },
+      },
+      m,
+    );
+    expect((await snapshot(f)).customers[0]?.display_name).toBe('Chị Hoa');
+    const identity = await withTenant(f.tenantId, async (tx) => {
+      const r = await tx.execute<{ display_name: string | null }>(sql`
+        SELECT display_name FROM customer_identities
+        WHERE kind = 'zalo_uid' AND channel_account_id = ${f.channelAccountId} AND value = ${m.threadId}`);
+      return r.rows[0]?.display_name;
+    });
+    expect(identity).toBe('Chị Hoa');
+  });
+});
 
 describe('profile hint avatar source (S26-01c)', () => {
   it('stores one pending user row for a customer text with an avatar hint', async () => {

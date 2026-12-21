@@ -7,6 +7,7 @@ import { AuditWriter } from '../../audit/audit-writer.js';
 import { applyGlobalId, lockGlobalId } from '../../customer/customer-global-id.js';
 import { phoneBlindIndex } from '../../customer/customer-write.service.js';
 import {
+  applyZaloDisplayName,
   linkZaloPhone,
   lockProfilePhone,
   markProfileLookup,
@@ -142,6 +143,14 @@ export async function processDueProfileLookups(
             }
           }
         }
+        // The Zalo display name is stored independently of phone/globalId usability; a name that
+        // is already set on the customer is kept by the helper.
+        if (reply.status === 'found')
+          await applyZaloDisplayName(tx, {
+            accountId: row.accountId,
+            uid: row.uid,
+            displayName: reply.displayName,
+          });
         // S26-01c: best-effort avatar source; never changes `usable`, quota, backoff or lastError.
         if (reply.status === 'found' && reply.avatarUrl) {
           try {

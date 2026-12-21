@@ -132,6 +132,9 @@ describe('saveBackfillAvatar (S26-02d)', () => {
     ]);
     expect(texts()[2]).toContain("SET status = 'pending', attempts = 0, last_error = NULL");
     expect(texts()[2]).toContain("status <> 'pending'");
+    expect(texts()[2]).toContain('fetched_at');
+    expect(texts()[2]).toContain("interval '30 days'");
+    expect(texts()[2]).toContain("status = 'failed'");
     expect(texts()[2]).toContain('source_url = ');
     expect(queries[2]!.params).toEqual(expect.arrayContaining(['uid-1', GOOD, 'acc-1']));
     expect(texts()[4]).toBe('SAVEPOINT avatar_arm');

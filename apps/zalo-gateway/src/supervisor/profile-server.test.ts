@@ -26,6 +26,7 @@ const FOUND = {
   phone: '+84912345678',
   globalId: 'PRIVATE-GLOBAL',
   avatarUrl: 'https://s120-ava-talk.zadn.vn/private-avatar.jpg',
+  displayName: 'Chị Hoa',
 } as const;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -93,7 +94,14 @@ async function setup(accountCount = 1) {
   cleanups.push(async () => {
     await server.close();
     const text = lines.join('');
-    for (const secret of [UID, '+84', FOUND.globalId, FOUND.avatarUrl, 'private-avatar'])
+    for (const secret of [
+      UID,
+      '+84',
+      FOUND.globalId,
+      FOUND.avatarUrl,
+      'private-avatar',
+      FOUND.displayName,
+    ])
       expect(text).not.toContain(secret);
     for (const line of lines) {
       const { code, channelAccountId: account, ...base } = JSON.parse(line);

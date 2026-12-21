@@ -630,10 +630,21 @@ describe('session worker profiles', () => {
       'found',
       {
         changed_profiles: {
-          x: { userId: CUSTOMER, phoneNumber: '84912345678', globalId: 'PRIVATE-GLOBAL' },
+          x: {
+            userId: CUSTOMER,
+            phoneNumber: '84912345678',
+            globalId: 'PRIVATE-GLOBAL',
+            displayName: 'Chị Hoa',
+          },
         },
       },
-      { status: 'found', phone: '+84912345678', globalId: 'PRIVATE-GLOBAL', avatarUrl: null },
+      {
+        status: 'found',
+        phone: '+84912345678',
+        globalId: 'PRIVATE-GLOBAL',
+        avatarUrl: null,
+        displayName: 'Chị Hoa',
+      },
     ],
     ['missing', { changed_profiles: {} }, { status: 'missing' }],
   ])('answers %s through the profile quota lane', async (_kind, response, reply) => {
@@ -652,7 +663,7 @@ describe('session worker profiles', () => {
     expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
     expect(s.api.sendMessage).not.toHaveBeenCalled();
     expect(s.store.input()).toEqual([]); // profiles are never persisted in event streams
-    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL'])
+    for (const secret of [CUSTOMER, '+84', 'PRIVATE-GLOBAL', 'Chị Hoa'])
       expect(s.codes.join('')).not.toContain(secret);
   });
 
@@ -746,6 +757,7 @@ describe('session worker profiles', () => {
         phone: null,
         globalId: 'G1',
         avatarUrl: null,
+        displayName: null,
       });
       expect(s.api.getUserInfo).toHaveBeenCalledExactlyOnceWith(CUSTOMER);
       expect(reserve.mock.calls.filter(([, kind]) => kind === 'profile')).toHaveLength(1);
