@@ -314,6 +314,7 @@ export function portalMeFixture(variant, path, method, body) {
               at: '2026-12-12T03:00:00.000000Z',
               priceVnd: 9000000,
               status: 'active',
+              packageId: PORTAL_ME_PACKAGE_ID,
             },
             {
               id: id('d442'),
@@ -323,6 +324,7 @@ export function portalMeFixture(variant, path, method, body) {
               at: '2026-11-20T04:00:00.000000Z',
               priceVnd: null,
               status: 'completed',
+              packageId: null,
             },
           ],
           nextCursor: null,

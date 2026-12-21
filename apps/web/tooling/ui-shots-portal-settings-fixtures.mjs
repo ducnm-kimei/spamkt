@@ -64,6 +64,7 @@ const views = {
       service(2, 'Massage thư giãn', 'Body', false),
     ],
     packages: [],
+    products: [],
     warnings: [],
   },
   brandB: {
@@ -79,6 +80,7 @@ const views = {
       service(2, 'Tắm trắng', 'Body', true),
     ],
     packages: [],
+    products: [],
     warnings: ['PRIMARY_COLOR_DARKENED'],
   },
   empty: {
@@ -96,6 +98,7 @@ const views = {
     branches: [branch(1, 'Cơ sở Quận 1', false)],
     services: [],
     packages: [],
+    products: [],
     warnings: [],
   },
 };
