@@ -55,23 +55,23 @@ const setStartMode = (tenant: string, mode: 'step' | 'exact') =>
 const endpoint = 'https://storage.example.test';
 const imageKey = (tenant: string) => `tenants/${tenant}/portal/${uuid()}.png`;
 type World = Awaited<ReturnType<typeof portalWorld>>;
-// A second app of the same database with object storage configured, so signed read URLs exist.
-const withStorageApp = async <T>(
+const storageConfig = {
+  endpoint,
+  publicEndpoint: endpoint,
+  region: 'vn-test',
+  bucket: 'portal-test',
+  accessKeyId: 'fake-access',
+  secretAccessKey: () => 'fake-secret',
+};
+// A second app of the same database with explicit object storage (or none), so the signed read
+// URLs do not depend on the STORAGE_* environment of the machine running the tests.
+const withPortalApp = async <T>(
   tenant: string,
+  storage: typeof storageConfig | null,
   run: (get: (route: string) => Promise<Reply>) => Promise<T>,
 ) => {
   const app = await createApp(
-    {
-      ...config,
-      storage: {
-        endpoint,
-        publicEndpoint: endpoint,
-        region: 'vn-test',
-        bucket: 'portal-test',
-        accessKeyId: 'fake-access',
-        secretAccessKey: () => 'fake-secret',
-      },
-    },
+    { ...config, storage: storage ?? undefined },
     createLogger('silent'),
     [],
     { tenantResolver: { resolve: async () => tenant } },
@@ -303,7 +303,7 @@ it('signs imageUrl only for published, active services and retail products of th
     expect(url!.startsWith(`${endpoint}/`)).toBe(true);
   };
   const forbidden = ['imageKey', 'image_key', 'stock', 'cost', 'tenants/', w.ta, w.tb];
-  await withStorageApp(w.ta, async (get) => {
+  await withPortalApp(w.ta, storageConfig, async (get) => {
     const home = portalPublicHomeSchema.parse(body(await get('home')));
     const homeServices = home.serviceGroups.flatMap((g) => g.services);
     expect(homeServices.map((s) => s.id).sort()).toEqual([noPrice, plain, w.svc].sort());
@@ -356,17 +356,19 @@ it('signs imageUrl only for published, active services and retail products of th
         expect(raw, route).not.toContain(hiddenKey.split('/').pop()!);
     }
   });
-  // The shared test app has no object storage: every imageUrl is null and the reads stay 200.
-  expect(
-    portalPublicServiceDetailSchema.parse(body(await read(`services/${w.svc}`))).imageUrl,
-  ).toBeNull();
-  expect(portalPublicServiceListSchema.parse(body(await read('services'))).services).toSatisfy(
-    (rows: { imageUrl: string | null }[]) => rows.every((r) => r.imageUrl === null),
-  );
-  const noStorage = portalPublicProductListSchema.parse(body(await read('products'))).products;
-  expect(noStorage.map((p) => p.imageUrl)).toEqual([null]);
+  // Without object storage configured, every imageUrl is null and the reads stay 200.
+  await withPortalApp(w.ta, null, async (get) => {
+    expect(
+      portalPublicServiceDetailSchema.parse(body(await get(`services/${w.svc}`))).imageUrl,
+    ).toBeNull();
+    expect(portalPublicServiceListSchema.parse(body(await get('services'))).services).toSatisfy(
+      (rows: { imageUrl: string | null }[]) => rows.every((r) => r.imageUrl === null),
+    );
+    const noStorage = portalPublicProductListSchema.parse(body(await get('products'))).products;
+    expect(noStorage.map((p) => p.imageUrl)).toEqual([null]);
+  });
   // Tenant B's host never shows tenant A's image.
-  await withStorageApp(w.tb, async (get) => {
+  await withPortalApp(w.tb, storageConfig, async (get) => {
     const reply = await get('services');
     expect(reply.text).not.toContain(key.split('/').pop()!);
     expect(reply.text).not.toContain(w.ta);
