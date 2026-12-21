@@ -198,6 +198,14 @@ body {
   cursor: pointer;
 }
 
+/* A standalone CTA fills its column; the other .khach-action buttons stay inline. */
+.khach-action-block {
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 16px 0;
+}
+
 .khach-section-title {
   margin: 24px 0 12px;
   font-size: 15px;
