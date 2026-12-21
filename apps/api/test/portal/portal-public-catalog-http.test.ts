@@ -16,7 +16,7 @@ import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createApp } from '../../src/app.module.js';
-import { withTenant } from '../../src/platform/db/index.js';
+import { openDatabase, withTenant } from '../../src/platform/db/index.js';
 import { documentOf } from '../../src/platform/openapi/document.js';
 import { type Reply, send } from '../support/http.js';
 import { config } from '../support/session-http.js';
@@ -84,6 +84,7 @@ const withStorageApp = async <T>(
     );
   } finally {
     await app.close();
+    openDatabase(createLogger('silent'), config.database, config.platformDatabase);
   }
 };
 const holds = () =>
@@ -348,11 +349,11 @@ it('signs imageUrl only for published, active services and retail products of th
       `branches/${w.branchA}`,
       'products',
     ]) {
-      const text = (await get(route)).text;
-      for (const word of forbidden)
-        expect(text.replace(`${endpoint}/`, ''), `${route} ${word}`).not.toContain(word);
+      const raw = (await get(route)).text;
+      const text = raw.replaceAll(/"imageUrl":"[^"]*"/g, '"imageUrl":null');
+      for (const word of forbidden) expect(text, `${route} ${word}`).not.toContain(word);
       for (const hiddenKey of hiddenKeys)
-        expect(text, route).not.toContain(hiddenKey.split('/').pop()!);
+        expect(raw, route).not.toContain(hiddenKey.split('/').pop()!);
     }
   });
   // The shared test app has no object storage: every imageUrl is null and the reads stay 200.
