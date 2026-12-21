@@ -34676,6 +34676,7 @@ export interface operations {
       query?: {
         limit?: number;
         cursor?: string;
+        tab?: 'treatment' | 'product';
       };
       header?: never;
       path?: never;

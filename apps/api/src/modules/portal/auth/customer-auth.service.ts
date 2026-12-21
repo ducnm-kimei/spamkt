@@ -10,6 +10,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   maskPhone,
+  maskPhonesInText,
   normalizePhone,
   PORTAL_AUTH_ERROR_CODES,
   type PortalAuthChangePasswordRequest,
@@ -545,7 +546,7 @@ export class CustomerAuthService {
         terms_version: string;
         full_name: string | null;
       }>(sql`
-        SELECT a.phone_enc, a.terms_version, cu.full_name
+        SELECT a.phone_enc, a.terms_version, coalesce(cu.full_name, cu.display_name) AS full_name
           FROM customer_accounts AS a
           JOIN customers AS cu ON (cu.tenant_id, cu.id) = (a.tenant_id, a.customer_id)
          WHERE a.tenant_id = current_setting('app.tenant_id')::uuid
@@ -564,7 +565,9 @@ export class CustomerAuthService {
       bytes.fill(0);
       return {
         account: { phoneMasked: maskPhone(phone), termsVersion: row.terms_version },
-        customer: { displayName: row.full_name },
+        customer: {
+          displayName: row.full_name === null ? null : maskPhonesInText(row.full_name),
+        },
       };
     });
   }

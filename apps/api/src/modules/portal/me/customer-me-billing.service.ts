@@ -5,6 +5,7 @@ import {
   API_ERROR_CODES,
   customerOrderListQuerySchema,
   PORTAL_AUTH_ERROR_CODES,
+  portalOrderListQuerySchema,
   portalOrderListSchema,
   portalPaymentListSchema,
 } from '@spamkt/shared';
@@ -29,13 +30,13 @@ export class CustomerMeBillingService {
       const session = await resolveSessionById(tx, principal.sessionId);
       if (!session || session.customerId !== principal.customerId)
         throw new AppException(401, PORTAL_AUTH_ERROR_CODES.PORTAL_SESSION_INVALID);
-      const parsed = customerOrderListQuerySchema.safeParse(rawQuery ?? {});
+      const parsed = portalOrderListQuerySchema.safeParse(rawQuery ?? {});
       if (!parsed.success) throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
       const after =
         parsed.data.cursor === undefined ? undefined : decodeBillingCursor(parsed.data.cursor);
       if (parsed.data.cursor !== undefined && after === undefined)
         throw new AppException(400, API_ERROR_CODES.BAD_REQUEST);
-      const query = { after, limit: parsed.data.limit };
+      const query = { after, limit: parsed.data.limit, tab: parsed.data.tab };
       const page = await listOwnOrders(tx, principal.customerId, query);
       const totalSpentVnd = await ownTotalSpentVnd(tx, principal.customerId);
       return portalOrderListSchema.parse({ ...page, totalSpentVnd });

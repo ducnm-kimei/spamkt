@@ -1,7 +1,7 @@
 // S20-04a: GET /portal/me/orders. Customer from the session cookie only; phase 2 plan feature.
 import { Controller, Get, Header, Inject, Req } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiQuery, ApiTags, type SchemaObject } from '@nestjs/swagger';
-import { portalOrderListSchema, portalPaymentListSchema } from '@spamkt/shared';
+import { PORTAL_ORDER_TABS, portalOrderListSchema, portalPaymentListSchema } from '@spamkt/shared';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { guarded } from '../../../platform/http/request.js';
@@ -29,6 +29,7 @@ export class CustomerMeBillingController {
     operationId: 'portalMeOrders',
     summary: 'Order history and total spent of the signed-in customer (phase 2 plan only).',
   })
+  @ApiQuery({ name: 'tab', required: false, enum: [...PORTAL_ORDER_TABS] })
   @ApiQuery({ name: 'cursor', required: false, schema: { type: 'string', maxLength: 200 } })
   @ApiQuery({
     name: 'limit',

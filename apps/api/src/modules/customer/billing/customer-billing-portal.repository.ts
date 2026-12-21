@@ -1,7 +1,12 @@
 // S20-04a: order history of the signed-in portal customer. Call only with the customerId of an
 // authenticated portal session, never one taken from the client. Runs in the caller's withTenant;
 // every table is tenant-pinned. Selects no staff id or name and no cancel reason.
-import { type PortalOrder, type PortalPayment, vndFromText } from '@spamkt/shared';
+import {
+  type PortalOrder,
+  type PortalOrderTab,
+  type PortalPayment,
+  vndFromText,
+} from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { customerLineage } from '../customer-merge.repository.js';
@@ -10,11 +15,21 @@ import { type BillingListQuery, encodeBillingCursor } from './customer-billing-r
 export async function listOwnOrders(
   tx: Tx,
   customerId: string,
-  query: BillingListQuery,
+  query: BillingListQuery & { readonly tab?: PortalOrderTab | undefined },
 ): Promise<{ items: PortalOrder[]; nextCursor: string | null }> {
   const after = query.after
     ? sql`AND (o.created_at, o.id) < (${query.after.at}::timestamptz, ${query.after.id}::uuid)`
     : sql``;
+  const tab =
+    query.tab === 'product'
+      ? sql`AND EXISTS (SELECT 1 FROM customer_order_items i
+          WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id
+            AND i.kind = 'product')`
+      : query.tab === 'treatment'
+        ? sql`AND EXISTS (SELECT 1 FROM customer_order_items i
+            WHERE i.tenant_id = current_setting('app.tenant_id')::uuid AND i.order_id = o.id
+              AND i.kind IN ('service', 'package'))`
+        : sql``;
   const { rows } = await tx.execute<{
     id: string;
     branchName: string;
@@ -31,6 +46,7 @@ export async function listOwnOrders(
       JOIN branches b ON b.tenant_id = current_setting('app.tenant_id')::uuid AND b.id = o.branch_id
      WHERE o.tenant_id = current_setting('app.tenant_id')::uuid
        AND o.customer_id = ANY (${customerLineage(sql`${customerId}::uuid`)})
+       ${tab}
        ${after}
      ORDER BY o.created_at DESC, o.id DESC
      LIMIT ${query.limit + 1}`);
