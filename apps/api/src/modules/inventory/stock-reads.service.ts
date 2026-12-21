@@ -14,9 +14,13 @@ const warehouse = z.object({ warehouseId: z.uuid().optional() });
 const lotCode = z
   .string()
   .refine((s) => shared.isWellFormedText(s) && !s.includes('\u0000') && [...s].length <= 40);
+const searchText = z
+  .string()
+  .refine((s) => shared.isWellFormedText(s) && !s.includes('\u0000') && [...s].length <= 80);
 const balancesQuery = warehouse.extend({
   productId: z.uuid().optional(),
   lotCode: lotCode.optional(),
+  q: searchText.optional(),
 });
 const dated = {
   from: z.iso.datetime({ offset: true }).optional(),

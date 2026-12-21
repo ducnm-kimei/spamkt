@@ -337,6 +337,35 @@ describe('receipt lot costs over HTTP', () => {
     });
   });
 
+  it('applies q on balances without changing cost visibility', async () => {
+    const productId = await addProduct();
+    docFrom(
+      await postReceipt(
+        'owner',
+        receiptBody(productId, '2', { lotCode: 'QFILTER', unitCostVnd: 1250 }),
+      ),
+    );
+    for (const [key, canSeeCost] of [
+      ['noCost', false],
+      ['viewOnly', true],
+    ] as const) {
+      const reply = await api(
+        key,
+        'GET',
+        `/inventory/balances?warehouseId=${warehouseA}&q=${encodeURIComponent('lot cost product')}`,
+      );
+      expect(reply.status, reply.text).toBe(200);
+      if (!canSeeCost) expectNoCost(reply.text);
+      const balances = stockBalancePageSchema.parse(json(reply.text));
+      const row = balances.items.find(
+        (item) => item.productId === productId && item.lotCode === 'QFILTER',
+      );
+      expect(row, key).toBeDefined();
+      if (canSeeCost) expect(row).toMatchObject({ unitCostVnd: 1250 });
+      else expect(Object.hasOwn(row!, 'unitCostVnd')).toBe(false);
+    }
+  });
+
   it('merges a repeated receipt of the same lot, expiry and cost into one lot row', async () => {
     const productId = await addProduct();
     docFrom(
