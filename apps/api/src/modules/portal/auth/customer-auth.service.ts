@@ -545,7 +545,7 @@ export class CustomerAuthService {
         terms_version: string;
         full_name: string | null;
       }>(sql`
-        SELECT a.phone_enc, a.terms_version, cu.full_name
+        SELECT a.phone_enc, a.terms_version, coalesce(cu.full_name, cu.display_name) AS full_name
           FROM customer_accounts AS a
           JOIN customers AS cu ON (cu.tenant_id, cu.id) = (a.tenant_id, a.customer_id)
          WHERE a.tenant_id = current_setting('app.tenant_id')::uuid

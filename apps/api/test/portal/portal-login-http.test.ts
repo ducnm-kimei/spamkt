@@ -413,6 +413,25 @@ describe('me, logout and the session guard', () => {
     expect(reply.headers['cache-control']).toBe('no-store');
   });
 
+  it('falls back to the Zalo display name when the customer has no full name', async () => {
+    const crypto = f.app.get(CryptoService, { strict: false });
+    const lan = await seedAccount(crypto, f.ta, {
+      phone: '0901234199',
+      password: PASSWORD,
+      fullName: 'Tạm',
+    });
+    await withTenant(f.ta, (tx) =>
+      tx.execute(sql`UPDATE customers SET full_name = NULL, display_name = 'Lan Zalo'
+        WHERE id = ${lan.customerId}::uuid`),
+    );
+    const s = await seedSession(f.ta, lan.accountId);
+    const reply = await me(s.token);
+    expect(reply.status, reply.text).toBe(200);
+    expect(portalMeResponseSchema.parse(JSON.parse(reply.text)).customer).toEqual({
+      displayName: 'Lan Zalo',
+    });
+  });
+
   it('refuses a staff Bearer token, no cookie, and a portal cookie on a staff route', async () => {
     const staff = await me(undefined, 'a', { authorization: `Bearer ${f.actors.owner.token}` });
     expect(staff.status).toBe(401);
