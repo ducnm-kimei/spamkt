@@ -114,10 +114,15 @@ async function openDocumentDialog() {
   return within(await screen.findByRole('dialog', { name: 'Lập phiếu kho' }));
 }
 
+async function pickProduct(dialog: ReturnType<typeof within>, index = 0) {
+  const combos = dialog.getAllByRole('combobox', { name: 'Sản phẩm' });
+  fireEvent.click(combos[index]!);
+  fireEvent.click(await dialog.findByRole('option', { name: 'VT01 · Tinh chất' }));
+}
+
 async function enterOneReceipt(dialog: ReturnType<typeof within>) {
   fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
-  await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
-  fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+  await pickProduct(dialog);
   fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '1' } });
 }
 
@@ -426,8 +431,7 @@ describe('stock document form', () => {
     const dialog = await openDocumentDialog();
     fireEvent.change(dialog.getByLabelText('Loại phiếu'), { target: { value: 'stocktake' } });
     fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: q1 } });
-    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
-    fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+    await pickProduct(dialog);
     fireEvent.change(dialog.getByLabelText('Số đếm (ống)'), { target: { value: '1.000' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
     expect(
@@ -481,8 +485,7 @@ describe('stock document form', () => {
     renderScreen(<Page />);
     const dialog = await openDocumentDialog();
     fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
-    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
-    fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+    await pickProduct(dialog);
     fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '1' } });
     const cost = dialog.getByLabelText('Giá vốn') as HTMLInputElement;
     expect(cost.getAttribute('inputmode')).toBe('numeric');
@@ -512,8 +515,7 @@ describe('stock document form', () => {
     renderScreen(<Page />);
     const dialog = await openDocumentDialog();
     fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
-    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
-    fireEvent.change(dialog.getByLabelText('Sản phẩm'), { target: { value: product.id } });
+    await pickProduct(dialog);
     fireEvent.change(dialog.getByLabelText('Số lượng'), { target: { value: '1' } });
     const cost = dialog.getByLabelText('Giá vốn') as HTMLInputElement;
     fireEvent.change(cost, { target: { value: '-1' } });
@@ -549,7 +551,6 @@ describe('stock document form', () => {
     await enterOneReceipt(dialog);
     expect(dialog.queryByLabelText('Giá vốn')).not.toBeNull();
     fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(4) } });
-    await dialog.findByRole('option', { name: 'VT01 · Tinh chất' });
     expect(dialog.queryByLabelText('Giá vốn')).toBeNull();
     fireEvent.change(dialog.getByLabelText('Kho'), { target: { value: uid(2) } });
     expect(dialog.queryByLabelText('Giá vốn')).not.toBeNull();
@@ -655,7 +656,7 @@ describe('stock document form', () => {
     await enterOneReceipt(dialog);
     fireEvent.click(dialog.getByRole('button', { name: '+ Thêm dòng' }));
     const quantities = dialog.getAllByLabelText('Số lượng');
-    fireEvent.change(dialog.getAllByLabelText('Sản phẩm')[1]!, { target: { value: product.id } });
+    await pickProduct(dialog, 1);
     fireEvent.change(quantities[1]!, { target: { value: '2' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Ghi phiếu' }));
     await screen.findByText('Không đủ tồn kho.');

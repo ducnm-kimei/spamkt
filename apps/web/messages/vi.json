@@ -4209,7 +4209,17 @@
       "productSearch": "Tìm sản phẩm",
       "allProducts": "Tất cả sản phẩm",
       "allWarehouses": "Tất cả kho trong phạm vi",
+      "combobox": {
+        "placeholder": "Tìm theo mã hoặc tên",
+        "loading": "Đang tải sản phẩm…",
+        "error": "Không tải được danh sách sản phẩm.",
+        "retry": "Thử lại",
+        "empty": "Không tìm thấy sản phẩm phù hợp.",
+        "resultCount": "{count} kết quả",
+        "clear": "Bỏ chọn sản phẩm"
+      },
       "filters": {
+        "label": "Bộ lọc tồn kho",
         "warehouse": "Kho",
         "product": "Sản phẩm"
       },

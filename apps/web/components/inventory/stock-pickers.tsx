@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { Input } from '@/components/ui/input';
+import { ProductCombobox } from '@/components/inventory/product-combobox';
 import { useProducts, type Product } from '@/lib/inventory/products';
 import type { Warehouse } from '@/lib/inventory/warehouses';
+import { useDebounced } from '@/lib/retail/use-debounced';
 
 const selectClass =
   'h-11 w-full rounded-control border border-line bg-surface-raised px-3 text-base text-ink focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-brand pointer-fine:text-sm';
@@ -19,6 +20,7 @@ type WarehouseSelectProps = SelectProps<string> & {
   warehouses: Warehouse[];
   branches: { id: string; name: string }[];
   allLabel?: string;
+  className?: string;
 };
 
 export function WarehouseSelect(props: Readonly<WarehouseSelectProps>) {
@@ -29,7 +31,7 @@ export function WarehouseSelect(props: Readonly<WarehouseSelectProps>) {
       ? t('central')
       : (props.branches.find((branch) => branch.id === branchId)?.name ?? t('unknownBranch'));
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+    <div className={props.className ?? 'flex min-w-0 flex-1 flex-col gap-1.5'}>
       <label htmlFor={props.id} className="text-sm font-medium">
         {props.label}
       </label>
@@ -57,7 +59,16 @@ export function WarehouseSelect(props: Readonly<WarehouseSelectProps>) {
   );
 }
 
-type ProductSelectProps = SelectProps<Product | null> & { status: 'active' | 'all' };
+type ProductSelectProps = {
+  id: string;
+  label: string;
+  value: Product | null;
+  onChange: (value: Product | null) => void;
+  status: 'active' | 'all';
+  allowAll?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
+};
 
 export function ProductSelect({
   id,
@@ -65,42 +76,42 @@ export function ProductSelect({
   value,
   onChange,
   status,
+  allowAll,
+  invalid,
+  describedBy,
 }: Readonly<ProductSelectProps>) {
   const t = useTranslations('inventory.stock');
   const [q, setQ] = useState('');
-  const list = useProducts({ q, status });
+  const debounced = useDebounced(q, 250);
+  const list = useProducts({ q: debounced, status });
   const products = list.data?.pages[0]?.items ?? [];
   const options =
     value && !products.some((product) => product.id === value.id) ? [value, ...products] : products;
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-      <label htmlFor={`${id}-search`} className="text-sm font-medium">
-        {t('productSearch')}
-      </label>
-      <Input
-        id={`${id}-search`}
-        type="search"
-        value={q}
-        onChange={(event) => setQ(event.target.value)}
-      />
-      <label htmlFor={id} className="text-sm font-medium">
-        {label}
-      </label>
-      <select
-        id={id}
-        className={selectClass}
-        value={value?.id ?? ''}
-        onChange={(event) =>
-          onChange(options.find((product) => product.id === event.target.value) ?? null)
+    <ProductCombobox
+      id={id}
+      label={label}
+      selected={value ? { id: value.id, label: `${value.code} · ${value.name}` } : null}
+      onSelect={(productId) => {
+        if (productId === null) {
+          onChange(null);
+          return;
         }
-      >
-        <option value="">{t('allProducts')}</option>
-        {options.map((product) => (
-          <option key={product.id} value={product.id}>
-            {product.code} · {product.name}
-          </option>
-        ))}
-      </select>
-    </div>
+        onChange(options.find((product) => product.id === productId) ?? null);
+      }}
+      options={options.map((product) => ({
+        id: product.id,
+        label: `${product.code} · ${product.name}`,
+      }))}
+      query={q}
+      onQueryChange={setQ}
+      isLoading={list.isPending || q !== debounced}
+      isError={list.isError}
+      onRetry={() => void list.refetch()}
+      emptyText={t('combobox.empty')}
+      placeholder={allowAll ? t('allProducts') : t('combobox.placeholder')}
+      invalid={invalid}
+      describedBy={describedBy}
+    />
   );
 }
