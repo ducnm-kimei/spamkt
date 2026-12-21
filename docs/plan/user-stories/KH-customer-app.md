@@ -307,6 +307,7 @@ Quy ước chung:
 
 - [ ] `/khach/gioi-thieu` không cần đăng nhập, có link từ trang chủ khách vãng lai và trang chủ khách đã đăng nhập; gồm gói dịch vụ, dịch vụ, sản phẩm đã công bố, lọc theo loại; bộ lọc luôn có đủ **Tất cả / Gói dịch vụ / Dịch vụ / Sản phẩm** (tab rỗng hiện trạng thái trống trong mục, không ẩn tab); nút liên kết từ trang chủ thẳng hàng/rộng bằng cột nội dung; không có mua/thanh toán.
 - [ ] Sản phẩm mặc định ẩn. Công bố trong Cài đặt › App khách hàng, cần `portal.settings` `all`, đúng khuôn gói (`portal_products`: công bố, mô tả công khai, thứ tự). Chỉ sản phẩm bán lẻ còn `active`; loại khác, đã lưu trữ, tenant khác → 404.
+- [ ] Ảnh sản phẩm/dịch vụ (22/12/2026): spa upload ảnh PNG/JPEG/WebP ≤ 3 MB, tối thiểu 600×400 cho từng sản phẩm (quản lý kho) và từng dịch vụ (Cài đặt › Đặt lịch › Dịch vụ), xem trước/thay/xoá được; ảnh lưu private, trả signed URL ngắn hạn; thumbnail hiển thị trong danh sách quản lý kho/dịch vụ và trên app khách (`/khach/gioi-thieu` tab Sản phẩm/Dịch vụ, `/khach/dich-vu/[id]`); sản phẩm/dịch vụ chưa công bố hoặc tenant khác không lộ ảnh qua API công khai, không trả khoá lưu trữ.
 - [ ] Giá theo cờ hiện giá của spa; không trả tồn kho, giá vốn, mã sản phẩm.
 - [ ] Bước nhập số điện thoại của đăng ký và quên mật khẩu hiện lưu ý: cần đã kết bạn với Zalo nhắn tin của spa, hoặc Zalo không chặn tin nhắn từ người lạ.
 - [ ] Trang chủ khách đã đăng nhập không hiện lịch hẹn đã qua giờ kết thúc, dù trạng thái còn mở (tab Lịch hẹn không đổi).
