@@ -504,6 +504,9 @@
     "products": "Sản phẩm",
     "loading": "Đang tải dịch vụ và sản phẩm",
     "empty": "Spa chưa công bố dịch vụ hay sản phẩm nào.",
+    "emptyPackages": "Spa chưa công bố gói dịch vụ nào.",
+    "emptyServices": "Spa chưa công bố dịch vụ nào.",
+    "emptyProducts": "Spa chưa công bố sản phẩm nào.",
     "unit": "Đơn vị: {unit}",
     "price": "Giá tham khảo {price}"
   }
