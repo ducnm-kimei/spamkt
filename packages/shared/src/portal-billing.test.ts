@@ -3,15 +3,31 @@ import {
   portalOrderListQuerySchema,
   portalOrderListSchema,
   portalPaymentListSchema,
+  portalTreatmentHistoryQuerySchema,
+  portalTreatmentHistorySchema,
 } from './portal-billing.ts';
 
 const id = '0192f3a0-0000-7000-8000-000000000001';
+const payment = {
+  id,
+  orderId: null,
+  branchName: 'Cơ sở 1',
+  amountVnd: 100000,
+  method: 'cash',
+  kind: 'payment',
+  createdAt: '2026-12-01T03:00:00.123Z',
+  reversed: false,
+  orderItems: [],
+};
 const order = {
   id,
   branchName: 'Cơ sở 1',
   status: 'active',
   createdAt: '2026-12-01T03:00:00.123Z',
   totalVnd: 150000,
+  paidVnd: 50000,
+  remainingVnd: 100000,
+  payments: [{ ...payment, orderId: id }],
   items: [{ id, kind: 'service', name: 'Massage', unitPriceVnd: 150000, quantity: 1 }],
 };
 const list = { items: [order], nextCursor: null, totalSpentVnd: 150000 };
@@ -107,25 +123,102 @@ describe('portalOrderListSchema', () => {
   });
 });
 
-const payment = {
-  id,
-  orderId: null,
-  branchName: 'Cơ sở 1',
-  amountVnd: 100000,
-  method: 'cash',
-  kind: 'payment',
-  createdAt: '2026-12-01T03:00:00.123Z',
-  reversed: false,
-};
+describe('portalTreatmentHistoryQuerySchema', () => {
+  it('defaults the page size and accepts a cursor', () => {
+    expect(portalTreatmentHistoryQuerySchema.parse({})).toEqual({ limit: 30 });
+    expect(portalTreatmentHistoryQuerySchema.parse({ limit: '20', cursor: 'c1' })).toEqual({
+      limit: 20,
+      cursor: 'c1',
+    });
+  });
+
+  it.each([{ limit: 0 }, { limit: 51 }, { tab: 'treatment' }, { customerId: id }])(
+    'rejects the invalid query %j',
+    (query) => {
+      expect(portalTreatmentHistoryQuerySchema.safeParse(query).success).toBe(false);
+    },
+  );
+});
+
+describe('portalTreatmentHistorySchema', () => {
+  const entry = {
+    id,
+    kind: 'package',
+    name: 'Trị mụn 10 buổi',
+    branchName: 'Cơ sở 1',
+    at: '2026-12-01T03:00:00.123Z',
+    priceVnd: 9000000,
+    status: 'active',
+  };
+  const page = { items: [entry], nextCursor: null, totalSpentVnd: 9000000 };
+
+  it('accepts package and appointment entries and an empty page', () => {
+    expect(portalTreatmentHistorySchema.safeParse(page).success).toBe(true);
+    expect(
+      portalTreatmentHistorySchema.safeParse({
+        ...page,
+        items: [
+          {
+            ...entry,
+            kind: 'appointment',
+            name: 'Massage',
+            priceVnd: null,
+            status: 'completed',
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      portalTreatmentHistorySchema.safeParse({ items: [], nextCursor: null, totalSpentVnd: 0 })
+        .success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ['unknown kind', { kind: 'service' }],
+    ['unknown status', { status: 'pending' }],
+    ['negative price', { priceVnd: -1 }],
+    ['missing price', { priceVnd: undefined }],
+    ['leaked order id', { orderId: id }],
+    ['leaked staff id', { createdBy: id }],
+    ['leaked cancel reason', { cancelReason: 'x' }],
+    ['leaked service id', { serviceId: id }],
+  ])('rejects %s', (_name, change) => {
+    expect(
+      portalTreatmentHistorySchema.safeParse({ ...page, items: [{ ...entry, ...change }] }).success,
+    ).toBe(false);
+  });
+
+  it('rejects a negative totalSpentVnd', () => {
+    expect(portalTreatmentHistorySchema.safeParse({ ...page, totalSpentVnd: -1 }).success).toBe(
+      false,
+    );
+  });
+});
 
 describe('portalPaymentListSchema', () => {
   const wrap = (item: unknown) => ({ items: [item], nextCursor: null });
 
-  it('accepts a payment and a reversal', () => {
+  it('accepts a payment and a reversal, with the lines of its order', () => {
     expect(portalPaymentListSchema.safeParse(wrap(payment)).success).toBe(true);
-    expect(portalPaymentListSchema.safeParse(wrap({ ...payment, kind: 'reversal' })).success).toBe(
-      true,
-    );
+    expect(
+      portalPaymentListSchema.safeParse(
+        wrap({
+          ...payment,
+          kind: 'reversal',
+          orderId: id,
+          orderItems: [
+            { kind: 'package', name: 'Trị mụn', quantity: 1 },
+            { kind: 'product', name: 'Serum', quantity: 2 },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+    expect(
+      portalPaymentListSchema.safeParse(
+        wrap({ ...payment, method: 'credit', kind: 'credit', orderId: id }),
+      ).success,
+    ).toBe(true);
   });
 
   it.each(['reason', 'actorUserId', 'actorName', 'reversesPaymentId', 'branchId'])(
@@ -136,6 +229,17 @@ describe('portalPaymentListSchema', () => {
       );
     },
   );
+
+  it('rejects a missing orderItems or an unknown line kind', () => {
+    const missing: Record<string, unknown> = { ...payment };
+    delete missing.orderItems;
+    expect(portalPaymentListSchema.safeParse(wrap(missing)).success).toBe(false);
+    expect(
+      portalPaymentListSchema.safeParse(
+        wrap({ ...payment, orderItems: [{ kind: 'other', name: 'x', quantity: 1 }] }),
+      ).success,
+    ).toBe(false);
+  });
 
   it('rejects a zero amount', () => {
     expect(portalPaymentListSchema.safeParse(wrap({ ...payment, amountVnd: 0 })).success).toBe(

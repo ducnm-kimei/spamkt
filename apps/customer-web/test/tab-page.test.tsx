@@ -150,7 +150,9 @@ const stubPhase2 = (phase2: boolean) =>
       const path = new URL((input as Request).url).pathname;
       let body: unknown = homeWith(phase2);
       if (path.endsWith('/portal/me')) body = meOk;
-      else if (path.endsWith('/portal/me/orders')) {
+      else if (path.endsWith('/portal/me/treatment-history')) {
+        body = { items: [], nextCursor: null, totalSpentVnd: 0 };
+      } else if (path.endsWith('/portal/me/orders')) {
         body = { items: [], nextCursor: null, totalSpentVnd: 0 };
       } else if (path.endsWith('/portal/me/payments')) body = { items: [], nextCursor: null };
       return new Response(JSON.stringify(body), {

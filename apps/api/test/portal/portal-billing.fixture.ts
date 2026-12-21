@@ -48,6 +48,8 @@ export async function billingWorld(): Promise<BillingWorld> {
         VALUES (${userId}, ${tenantId}, ${`Secret Staff ${userId}`}, ${`${userId}@spa.vn`}, 'active')`);
       await tx.execute(sql`INSERT INTO branches (id, tenant_id, name)
         VALUES (${branchId}, ${tenantId}, 'Branch One')`);
+      await tx.execute(sql`INSERT INTO branch_performers (tenant_id, branch_id, user_id)
+        VALUES (${tenantId}, ${branchId}, ${userId})`);
     });
     await asOwnerTenant(tenantId, (c) =>
       c.query(
@@ -149,15 +151,15 @@ export async function seedOrders(
 export async function seedProductOrder(
   w: BillingWorld,
   customerId: string,
-  line: { price: number; quantity: number; cancelled?: boolean },
+  line: { price: number; quantity: number; cancelled?: boolean; kind?: 'retail' | 'consumable' },
 ): Promise<{ orderId: string; productId: string; productName: string }> {
   const orderId = uuid();
   const productId = uuid();
   const productName = `Serum ${productId.slice(-8)}`;
   await withTenant(w.ta, async (tx) => {
     await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
-      VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, ${productName}, 'retail', 'cai',
-        ${w.userA})`);
+      VALUES (${productId}, ${w.ta}, ${`R-${productId.slice(-12)}`}, ${productName},
+        ${line.kind ?? 'retail'}, 'cai', ${w.userA})`);
     // spa_app may INSERT only these five columns of customer_orders (migration 0106 column grants);
     // status and version take their defaults, a cancelled order is then moved by UPDATE (granted).
     await tx.execute(sql`INSERT INTO customer_orders
@@ -175,6 +177,95 @@ export async function seedProductOrder(
         ${line.price})`);
   });
   return { orderId, productId, productName };
+}
+
+/** One order of tenant A with a package line for a newly inserted customer package. */
+export async function seedPackageOrder(
+  w: BillingWorld,
+  customerId: string,
+  title: string,
+  price: number,
+): Promise<{ orderId: string; packageId: string; itemId: string; orderItemId: string }> {
+  const orderId = uuid();
+  const packageId = uuid();
+  const packageItemId = uuid();
+  const orderItemId = uuid();
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO customer_packages
+        (id, tenant_id, customer_id, title, created_by, reference_price_vnd)
+      VALUES (${packageId}, ${w.ta}, ${customerId}, ${title}, ${w.userA}, ${price})`);
+    await tx.execute(sql`INSERT INTO customer_package_items
+        (id, tenant_id, package_id, service_id, sessions_included)
+      VALUES (${packageItemId}, ${w.ta}, ${packageId}, ${w.serviceA}, 5)`);
+    await tx.execute(sql`INSERT INTO customer_orders
+        (id, tenant_id, customer_id, branch_id, created_by)
+      VALUES (${orderId}, ${w.ta}, ${customerId}, ${w.branchA}, ${w.userA})`);
+    await tx.execute(sql`INSERT INTO customer_order_items
+        (id, tenant_id, order_id, kind, customer_package_id, unit_price_vnd)
+      VALUES (${orderItemId}, ${w.ta}, ${orderId}, 'package', ${packageId}, ${price})`);
+  });
+  return { orderId, packageId, itemId: packageItemId, orderItemId };
+}
+
+/** One order of tenant A with a service line and a retail product line (raw INSERT, as spa_app). */
+export async function seedMixedOrder(
+  w: BillingWorld,
+  customerId: string,
+  line: { servicePrice: number; productPrice: number; productQuantity: number },
+): Promise<{ orderId: string; productName: string }> {
+  const orderId = uuid();
+  const productId = uuid();
+  const productName = `Mixed serum ${productId.slice(-8)}`;
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO products (id, tenant_id, code, name, kind, base_unit, created_by)
+      VALUES (${productId}, ${w.ta}, ${`M-${productId.slice(-12)}`}, ${productName}, 'retail', 'cai',
+        ${w.userA})`);
+    await tx.execute(sql`INSERT INTO customer_orders
+        (id, tenant_id, customer_id, branch_id, created_by)
+      VALUES (${orderId}, ${w.ta}, ${customerId}, ${w.branchA}, ${w.userA})`);
+    await tx.execute(sql`INSERT INTO customer_order_items
+        (id, tenant_id, order_id, kind, service_id, unit_price_vnd)
+      VALUES (${uuid()}, ${w.ta}, ${orderId}, 'service', ${w.serviceA}, ${line.servicePrice})`);
+    await tx.execute(sql`INSERT INTO customer_order_items
+        (id, tenant_id, order_id, kind, product_id, quantity, unit_price_vnd)
+      VALUES (${uuid()}, ${w.ta}, ${orderId}, 'product', ${productId}, ${line.productQuantity},
+        ${line.productPrice})`);
+  });
+  return { orderId, productName };
+}
+
+/** One appointment of tenant A at `startsAt`, optionally completing as `status`. */
+export async function seedAppointment(
+  w: BillingWorld,
+  customerId: string,
+  o: { startsAt: string; status: 'completed' | 'cancelled' | 'confirmed' },
+): Promise<string> {
+  const id = uuid();
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO appointments
+        (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at,
+         blocked_until, status, source, created_by)
+      VALUES (${id}, ${w.ta}, ${customerId}, ${w.branchA}, ${w.serviceA}, ${w.userA},
+        ${o.startsAt}::timestamptz, ${o.startsAt}::timestamptz + interval '30 minutes',
+        ${o.startsAt}::timestamptz + interval '30 minutes', ${o.status}, 'staff', ${w.userA})`);
+  });
+  return id;
+}
+
+/** Records an automatic session use of an appointment on a package item (no double count as single). */
+export async function seedAutoUsage(
+  w: BillingWorld,
+  packageId: string,
+  packageItemId: string,
+  appointmentId: string,
+): Promise<string> {
+  const id = uuid();
+  await withTenant(w.ta, async (tx) => {
+    await tx.execute(sql`INSERT INTO customer_package_usages
+        (id, tenant_id, package_id, package_item_id, kind, appointment_id)
+      VALUES (${id}, ${w.ta}, ${packageId}, ${packageItemId}, 'auto', ${appointmentId})`);
+  });
+  return id;
 }
 
 /** One payment of tenant A in its own transaction (so created_at differs). Returns the payment id. */

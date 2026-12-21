@@ -698,6 +698,7 @@ describe('route access metadata', () => {
           'POST /portal/me/holds': 'public',
           'GET /portal/me/orders': 'public', // S20-04a
           'GET /portal/me/payments': 'public', // S20-04b
+          'GET /portal/me/treatment-history': 'public', // S20-04 treatment history
           'GET /portal/me/packages/:id/clinical': 'public',
           'GET /portal/me/packages': 'public',
           'GET /portal/me/packages/:id': 'public',

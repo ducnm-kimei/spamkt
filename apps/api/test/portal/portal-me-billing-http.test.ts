@@ -6,6 +6,7 @@ import {
   PORTAL_SESSION_COOKIE,
   portalOrderListSchema,
   portalPaymentListSchema,
+  portalTreatmentHistorySchema,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
@@ -20,7 +21,11 @@ import { seedAccount, seedSession, type SeededAccount } from './portal-account.f
 import {
   billingWorld,
   type BillingWorld,
+  seedAppointment,
+  seedAutoUsage,
+  seedMixedOrder,
   seedOrders,
+  seedPackageOrder,
   seedPayment,
   seedProductOrder,
   seedReversal,
@@ -176,6 +181,109 @@ describe('GET /portal/me/orders', () => {
     expect(products.totalSpentVnd).toBe(320000);
   });
 
+  it('lists only retail products in the product tab', async () => {
+    const retailProbe = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234518',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, retailProbe.accountId);
+    const retail = await seedProductOrder(w, retailProbe.customerId, {
+      price: 120_000,
+      quantity: 1,
+    });
+    const consumable = await seedProductOrder(w, retailProbe.customerId, {
+      price: 80_000,
+      quantity: 1,
+      kind: 'consumable',
+    });
+    const products = await orders(token, '?tab=product');
+    expect(products.items.map((o) => o.id)).toEqual([retail.orderId]);
+    expect(products.items.map((o) => o.id)).not.toContain(consumable.orderId);
+  });
+
+  it('carries each order paid, remaining and linked payments so the payment tree matches the ledger', async () => {
+    const tree = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234519',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, tree.accountId);
+    const [orderId] = await seedOrders(w, tree.customerId, [[200_000]]);
+    const first = await seedPayment(w, tree.customerId, 80_000, orderId!);
+    const general = await seedPayment(w, tree.customerId, 25_000);
+    const partial = await orders(token, '?tab=treatment');
+    const row = partial.items.find((o) => o.id === orderId)!;
+    expect([row.totalVnd, row.paidVnd, row.remainingVnd]).toEqual([200_000, 80_000, 120_000]);
+    expect(row.payments.map((p) => p.id)).toEqual([first]);
+    expect(row.payments[0]!.orderItems).toEqual([{ kind: 'service', name: 'Facial', quantity: 1 }]);
+    expect(JSON.stringify(row)).not.toContain(general);
+    await seedReversal(w, tree.customerId, first);
+    const reversed = await orders(token, '?tab=treatment');
+    const after = reversed.items.find((o) => o.id === orderId)!;
+    expect([after.paidVnd, after.remainingVnd]).toEqual([0, 200_000]);
+    expect(after.payments).toHaveLength(2);
+    expect(after.payments.find((p) => p.id === first)?.reversed).toBe(true);
+  });
+
+  it('names a package line after the package and a product line after the retail product', async () => {
+    const gina = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234515',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, gina.accountId);
+    const pkg = await seedPackageOrder(w, gina.customerId, 'Trị mụn 10 buổi', 9_000_000);
+    const product = await seedProductOrder(w, gina.customerId, { price: 500_000, quantity: 2 });
+    const mixed = await seedMixedOrder(w, gina.customerId, {
+      servicePrice: 300_000,
+      productPrice: 200_000,
+      productQuantity: 3,
+    });
+    const treatment = await orders(token, '?tab=treatment');
+    const packageOrder = treatment.items.find((o) => o.id === pkg.orderId)!;
+    expect(packageOrder.items).toEqual([
+      expect.objectContaining({
+        kind: 'package',
+        name: 'Trị mụn 10 buổi',
+        unitPriceVnd: 9_000_000,
+      }),
+    ]);
+    const mixedTreatment = treatment.items.find((o) => o.id === mixed.orderId)!;
+    expect(mixedTreatment.items.map((i) => [i.kind, i.name])).toEqual([
+      ['service', 'Facial'],
+      ['product', mixed.productName],
+    ]);
+    const products = await orders(token, '?tab=product');
+    expect(products.items.map((o) => o.id).sort()).toEqual([product.orderId, mixed.orderId].sort());
+    const mixedProduct = products.items.find((o) => o.id === mixed.orderId)!;
+    expect(mixedProduct.items.find((i) => i.kind === 'product')).toEqual(
+      expect.objectContaining({ name: mixed.productName, quantity: 3, unitPriceVnd: 200_000 }),
+    );
+  });
+
+  it('keeps tab cursor pagination apart and never exposes a line twice', async () => {
+    const helen = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234516',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, helen.accountId);
+    const p1 = await seedProductOrder(w, helen.customerId, { price: 100_000, quantity: 1 });
+    const p2 = await seedProductOrder(w, helen.customerId, { price: 200_000, quantity: 1 });
+    const [serviceId] = await seedOrders(w, helen.customerId, [[300_000]]);
+    const first = await orders(token, '?tab=product&limit=1');
+    expect(first.items).toHaveLength(1);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await orders(token, `?tab=product&limit=1&cursor=${first.nextCursor}`);
+    expect(second.items).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+    expect(new Set([...first.items, ...second.items].map((o) => o.id))).toEqual(
+      new Set([p1.orderId, p2.orderId]),
+    );
+    for (const item of [...first.items, ...second.items]) {
+      expect(item.items.every((line) => line.kind === 'product')).toBe(true);
+    }
+    const treatment = await orders(token, '?tab=treatment');
+    expect(treatment.items.map((o) => o.id)).toEqual([serviceId]);
+  });
+
   it('shows orders recorded on a profile merged into the customer', async () => {
     const x = await newCustomer(w.ta);
     const dave = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
@@ -288,7 +396,9 @@ describe('GET /portal/me/payments', () => {
       ['payment', 100000, true],
     ]);
     expect(list.items[2]!.orderId).toBe(orderId);
+    expect(list.items[2]!.orderItems).toEqual([{ kind: 'service', name: 'Facial', quantity: 1 }]);
     expect(list.items[1]!.orderId).toBeNull();
+    expect(list.items[1]!.orderItems).toEqual([]);
     for (const secret of ['Secret reversal reason', 'Secret Staff', w.userA, p.customerId])
       expect(res.text).not.toContain(secret);
     // Pages split between reversal and original keep `reversed` on the original.
@@ -348,5 +458,182 @@ describe('GET /portal/me/payments', () => {
     expect([r.status, body(r).code]).toEqual([404, 'PORTAL_UNAVAILABLE']);
     await setPortalEnabled(w.ta, true);
     expect((await get('a', '/portal/me/payments')).status).toBe(401);
+  });
+
+  it('carries the order lines so a payment shows what it was for', async () => {
+    const t = await account('0901234517');
+    const pkg = await seedPackageOrder(w, t.customerId, 'Chăm sóc da 5 buổi', 2_500_000);
+    const product = await seedProductOrder(w, t.customerId, { price: 150_000, quantity: 2 });
+    const packagePayment = await seedPayment(w, t.customerId, 1_000_000, pkg.orderId);
+    const productPayment = await seedPayment(w, t.customerId, 300_000, product.orderId);
+    const general = await seedPayment(w, t.customerId, 50_000);
+    const list = await payments(t.token);
+    expect(list.items.find((p) => p.id === packagePayment)?.orderItems).toEqual([
+      { kind: 'package', name: 'Chăm sóc da 5 buổi', quantity: 1 },
+    ]);
+    expect(list.items.find((p) => p.id === productPayment)?.orderItems).toEqual([
+      { kind: 'product', name: product.productName, quantity: 2 },
+    ]);
+    expect(list.items.find((p) => p.id === general)?.orderItems).toEqual([]);
+  });
+});
+
+describe('GET /portal/me/treatment-history', () => {
+  const crypto = () => app.get(CryptoService, { strict: false });
+  const account = async (phone: string) => {
+    const acc = await seedAccount(crypto(), w.ta, { phone, password: PASSWORD });
+    const { token } = await seedSession(w.ta, acc.accountId);
+    return { ...acc, token };
+  };
+  const history = async (cookie: string, query = '') => {
+    const r = await get('a', `/portal/me/treatment-history${query}`, cookie);
+    expect(r.status).toBe(200);
+    return portalTreatmentHistorySchema.parse(body(r));
+  };
+
+  it('lists purchased packages and completed single-service appointments newest first', async () => {
+    const p = await account('0901234521');
+    const pkg = await seedPackageOrder(w, p.customerId, 'Trị nám 10 buổi', 9_000_000);
+    const [serviceOrder] = await seedOrders(w, p.customerId, [[450_000]]);
+    await seedProductOrder(w, p.customerId, { price: 500_000, quantity: 2 });
+    const doneSingle = await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-18T03:00:00Z',
+      status: 'completed',
+    });
+    const donePackage = await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-17T03:00:00Z',
+      status: 'completed',
+    });
+    await seedAutoUsage(w, pkg.packageId, pkg.itemId, donePackage);
+    await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-16T03:00:00Z',
+      status: 'cancelled',
+    });
+    await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-22T03:00:00Z',
+      status: 'confirmed',
+    });
+    const list = await history(p.token);
+    expect(list.totalSpentVnd).toBe(10_450_000);
+    expect(list.items).toHaveLength(2);
+    expect(list.items.map((i) => [i.kind, i.status, i.name, i.priceVnd])).toEqual(
+      expect.arrayContaining([
+        ['package', 'active', 'Trị nám 10 buổi', 9_000_000],
+        ['appointment', 'completed', 'Facial', null],
+      ]),
+    );
+    const packageEntry = list.items.find((i) => i.kind === 'package')!;
+    expect(packageEntry.id).toBe(pkg.orderItemId);
+    expect(packageEntry.branchName).toBe('Branch One');
+    expect(packageEntry.at).toBeTruthy();
+    expect(list.items.some((i) => i.id === donePackage)).toBe(false);
+    expect(list.items.some((i) => i.id === doneSingle)).toBe(true);
+    expect(list.items.map((i) => i.id)).not.toContain(serviceOrder);
+    // Newest first across both sources.
+    const times = list.items.map((i) => Date.parse(i.at));
+    expect(times).toEqual([...times].sort((a, b) => b - a));
+    for (const secret of ['Secret Staff', 'Secret cancel reason', p.customerId])
+      expect(JSON.stringify(list)).not.toContain(secret);
+  });
+
+  it('shows the package status, not the order status', async () => {
+    const p = await account('0901234525');
+    const cancelledPackage = await seedPackageOrder(w, p.customerId, 'Gói bị hủy', 1_000_000);
+    const cancelledOrder = await seedPackageOrder(w, p.customerId, 'Gói đơn hủy', 2_000_000);
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(sql`UPDATE customer_packages
+        SET status = 'cancelled', cancel_reason = 'Secret package reason',
+          version = version + 1, updated_at = now()
+        WHERE id = ${cancelledPackage.packageId}`);
+      await tx.execute(sql`UPDATE customer_orders
+        SET status = 'cancelled', cancel_reason = 'Secret cancel reason',
+          version = version + 1, updated_at = now()
+        WHERE id = ${cancelledOrder.orderId}`);
+    });
+    const list = await history(p.token);
+    expect(list.items.find((i) => i.id === cancelledPackage.orderItemId)?.status).toBe('cancelled');
+    expect(list.items.find((i) => i.id === cancelledOrder.orderItemId)?.status).toBe('active');
+  });
+
+  it('shows a completed appointment again when its automatic package usage is reversed', async () => {
+    const p = await account('0901234526');
+    const pkg = await seedPackageOrder(w, p.customerId, 'Gói đã hoàn tác buổi', 1_200_000);
+    const appointmentId = await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-18T03:00:00Z',
+      status: 'completed',
+    });
+    const usageId = await seedAutoUsage(w, pkg.packageId, pkg.itemId, appointmentId);
+    expect((await history(p.token)).items.some((i) => i.id === appointmentId)).toBe(false);
+    await withTenant(w.ta, async (tx) => {
+      await tx.execute(sql`INSERT INTO customer_package_usages
+          (id, tenant_id, package_id, package_item_id, kind, reverses_usage_id, reason,
+           actor_user_id)
+        SELECT ${uuid()}, ${w.ta}, package_id, package_item_id, 'manual_reversal', id,
+          'Ghi nhầm', ${w.userA}
+        FROM customer_package_usages WHERE id = ${usageId}`);
+    });
+    const list = await history(p.token);
+    expect(list.items.find((i) => i.id === appointmentId)).toMatchObject({
+      kind: 'appointment',
+      name: 'Facial',
+      status: 'completed',
+    });
+  });
+
+  it('pages the mixed history with a stable cursor and no duplicates', async () => {
+    const p = await account('0901234522');
+    await seedPackageOrder(w, p.customerId, 'Gói 5 buổi', 1_500_000);
+    await seedOrders(w, p.customerId, [[200_000], [300_000]]);
+    await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-18T03:00:00Z',
+      status: 'completed',
+    });
+    await seedAppointment(w, p.customerId, {
+      startsAt: '2026-12-19T03:00:00Z',
+      status: 'completed',
+    });
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page++) {
+      const list = await history(p.token, `?limit=1${cursor ? `&cursor=${cursor}` : ''}`);
+      expect(list.totalSpentVnd).toBe(2_000_000);
+      seen.push(...list.items.map((i) => `${i.kind}:${i.id}`));
+      cursor = list.nextCursor;
+      if (cursor === null) break;
+    }
+    expect(cursor).toBeNull();
+    expect(seen).toHaveLength(3);
+    expect(new Set(seen).size).toBe(3);
+  });
+
+  it('includes a profile merged into the customer and rejects a bad cursor', async () => {
+    const p = await account('0901234523');
+    const x = await newCustomer(w.ta);
+    const appointmentId = await seedAppointment(w, x, {
+      startsAt: '2026-12-18T03:00:00Z',
+      status: 'completed',
+    });
+    await withTenant(w.ta, (tx) =>
+      tx.execute(sql`UPDATE customers SET merged_into_id = ${p.customerId}::uuid,
+        merged_at = now(), version = version + 1 WHERE id = ${x}::uuid`),
+    );
+    const list = await history(p.token);
+    expect(list.items.map((i) => i.id)).toEqual([appointmentId]);
+    expect((await get('a', '/portal/me/treatment-history?cursor=abc', p.token)).status).toBe(400);
+    expect((await get('a', '/portal/me/treatment-history')).status).toBe(401);
+  });
+
+  it('keeps tenants apart and is 404 without phase 2, PORTAL_UNAVAILABLE when the portal is off', async () => {
+    const t = await account('0901234524');
+    expect((await get('b', '/portal/me/treatment-history', t.token)).status).toBe(401);
+    await setPlan(w.ta, w.plans.appOnly);
+    let r = await get('a', '/portal/me/treatment-history', t.token);
+    expect([r.status, body(r).code]).toEqual([404, 'NOT_FOUND']);
+    await setPlan(w.ta, w.plans.both);
+    await setPortalEnabled(w.ta, false);
+    r = await get('a', '/portal/me/treatment-history', t.token);
+    expect([r.status, body(r).code]).toEqual([404, 'PORTAL_UNAVAILABLE']);
+    await setPortalEnabled(w.ta, true);
+    expect((await get('a', '/portal/me/treatment-history')).status).toBe(401);
   });
 });

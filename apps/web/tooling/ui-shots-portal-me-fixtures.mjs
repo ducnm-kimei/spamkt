@@ -301,7 +301,75 @@ export function portalMeFixture(variant, path, method, body) {
     };
   }
   if (variant === 'homePhase2' && method === 'GET') {
+    if (pathname === '/api/portal/me/treatment-history') {
+      return {
+        status: 200,
+        body: {
+          items: [
+            {
+              id: id('d441'),
+              kind: 'package',
+              name: 'Trị nám Melasma 10 buổi',
+              branchName: 'Cơ sở Quận 1',
+              at: '2026-12-12T03:00:00.000000Z',
+              priceVnd: 9000000,
+              status: 'active',
+            },
+            {
+              id: id('d442'),
+              kind: 'appointment',
+              name: 'Chăm sóc da cơ bản',
+              branchName: 'Cơ sở Quận 1',
+              at: '2026-11-20T04:00:00.000000Z',
+              priceVnd: null,
+              status: 'completed',
+            },
+          ],
+          nextCursor: null,
+          totalSpentVnd: 350000,
+        },
+      };
+    }
     if (pathname === '/api/portal/me/orders') {
+      const orderItems = [
+        { kind: 'service', name: 'Chăm sóc da cơ bản', quantity: 1 },
+        { kind: 'package', name: 'Gói 5 buổi gội đầu', quantity: 1 },
+      ];
+      const linkedPayments = [
+        {
+          id: id('d431'),
+          orderId: id('d401'),
+          branchName: 'Cơ sở Quận 1',
+          method: 'cash',
+          amountVnd: 100000,
+          kind: 'reversal',
+          createdAt: '2026-12-17T04:00:00.000000Z',
+          reversed: false,
+          orderItems,
+        },
+        {
+          id: id('d432'),
+          orderId: id('d401'),
+          branchName: 'Cơ sở Quận 1',
+          method: 'cash',
+          amountVnd: 100000,
+          kind: 'payment',
+          createdAt: '2026-12-16T18:30:00.000000Z',
+          reversed: true,
+          orderItems,
+        },
+        {
+          id: id('d433'),
+          orderId: id('d401'),
+          branchName: 'Cơ sở Quận 1',
+          method: 'card',
+          amountVnd: 250000,
+          kind: 'payment',
+          createdAt: '2026-12-16T18:00:00.000000Z',
+          reversed: false,
+          orderItems,
+        },
+      ];
       return {
         status: 200,
         body: {
@@ -312,6 +380,9 @@ export function portalMeFixture(variant, path, method, body) {
               status: 'active',
               createdAt: '2026-12-16T18:00:00.000000Z',
               totalVnd: 350000,
+              paidVnd: 250000,
+              remainingVnd: 100000,
+              payments: linkedPayments,
               items: [
                 {
                   id: id('d411'),
@@ -335,6 +406,9 @@ export function portalMeFixture(variant, path, method, body) {
               status: 'cancelled',
               createdAt: '2026-12-10T03:00:00.000000Z',
               totalVnd: 90000,
+              paidVnd: 0,
+              remainingVnd: 0,
+              payments: [],
               items: [
                 {
                   id: id('d421'),
@@ -352,7 +426,16 @@ export function portalMeFixture(variant, path, method, body) {
       };
     }
     if (pathname === '/api/portal/me/payments') {
-      const base = { orderId: id('d401'), branchName: 'Cơ sở Quận 1', method: 'cash' };
+      const orderItems = [
+        { kind: 'service', name: 'Chăm sóc da cơ bản', quantity: 1 },
+        { kind: 'package', name: 'Gói 5 buổi gội đầu', quantity: 1 },
+      ];
+      const base = {
+        orderId: id('d401'),
+        branchName: 'Cơ sở Quận 1',
+        method: 'cash',
+        orderItems,
+      };
       return {
         status: 200,
         body: {
