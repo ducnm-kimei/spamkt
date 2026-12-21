@@ -336,3 +336,16 @@
 - **Chủ dự án can thiệp 2 lần:** (1) cấp key Jev lúc 08:03 để S26-02 chạy tiếp sau khi runner từ chối vì thiếu key; (2) chốt phương án 1 cho S26-06 (PR quy trình R3 một file trong vùng bảo vệ `scripts/wfcoc/`).
 - **So sánh baseline:** không có số đo `/cook` cũ cho cùng cỡ task (n/a).
 - **Còn lại:** không có follow-up chặn; S26 đã đóng, chưa có bảng S27/không có PREP khi đóng; worktree lane S26 đã dọn (`sprint-clean.sh`, 0 project); ghi chú PR ngoài sprint #2547 (`fix(web): wait for payment ledger before cancel refund choice`) merge vào `dev` sau head cổng `e2a92302`, không thuộc S26.
+
+## S27 (đóng sprint, 21/12/2026) — báo cáo cuối
+
+- **Kết quả:** 6/6 task `done` (4 task chính S27-01…S27-04 + 2 task sửa cổng sprint S27-05, S27-06); mọi PR đã merge vào `dev` qua cổng PR, cổng task nhẹ xanh (`mark-done.sh` ghi bảng).
+- **Cổng sprint:** 3 lần chạy. Đỏ 2 lần rồi **xanh** ở lần 3 trên `dev` `9b1a3475` (21/12/2026 08:13 +07): `gen-check`, `lint`, `migrate`, `make test` (Vitest shard 1–3: 1.169 file — 1.168 passed/1 skipped; 28.549 ca passed/3 skipped; `test-sql`; `test-migrate-gate`), `web-check`, `build-images`, `smoke-zalo`, `e2e-zalo` (12/12), `e2e-khach`; tự dọn stack lane S27. Log `.cook/local-ci/9b1a3475cf7b191643a35f86bdb31015c42938d9-S27.log`; `.cook2/S27/sprint-gate.json` `ok:true`, `carried:{}`.
+- **Sửa cổng đỏ:** lần 1 ở shard-1 (`apps/api/test/auth/auth.guard.test.ts` thiếu route `PUT /branches/:branchId/shifts/bulk`) → S27-05 (#2570); lần 2 ở shard-2 (`test/rbac/permission-matrix.test.ts`, `test/rbac/shift-permission-matrix.test.ts` thiếu route bulk) → S27-06 (#2573).
+- **PR chính:** S27-01 #2558 (+ #2564 sửa fixture test); S27-02 #2557; S27-03 #2561 (R3, migration 0120); S27-04 #2560 (+ #2565 sửa test bulk); S27-05 #2570; S27-06 #2573; kèm PR docs #2556 (kế hoạch), #2566, #2563, #2567, #2568, #2569, #2571, #2572, #2575.
+- **Thời gian:** từ 21/12 01:51 +07 (kế hoạch #2556) / 01:54 (lượt code đầu) đến 08:13 +07 (cổng xanh), ≈6 giờ 20 phút, gồm 2 lần cổng sprint đỏ.
+- **Viết code (wfcoc + Jev):** config Jev S27 bật `model`/`code_model` (không commission); brainstorm/plan qua `dispatch.sh`, code qua `phase-wfcoc.sh`; review theo vùng.
+- **Review/fix:** 0 phát hiện nghiêm trọng còn lại; vòng sửa chủ yếu fixture/test trong phase và 2 task sửa cổng S27-05/06.
+- **Chủ dự án can thiệp:** duyệt Q-96 (bộ cấu hình mặc định cơ sở mới, kho "Kho chính" theo từng cơ sở) và chỉ đạo deploy thử `dev 9b1a347` lên stack tunnel `spa-co.shop` trong lúc chờ cổng (migration 0120 + backup image/DB).
+- **So sánh baseline:** không có số đo `/cook` cũ cho cùng cỡ task (n/a).
+- **Còn lại:** không có follow-up chặn; S27 đã đóng, chưa có bảng S28/không có PREP khi đóng; worktree lane S27 đã dọn (`sprint-clean.sh`, 0 project); không có PR ngoài sprint trong lúc cổng.
