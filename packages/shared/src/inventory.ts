@@ -77,6 +77,8 @@ export const INVENTORY_ERROR_CODES = {
   UNIT_NAME_DUPLICATE: 'UNIT_NAME_DUPLICATE',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   PRODUCT_ARCHIVED: 'PRODUCT_ARCHIVED',
+  PRODUCT_IMAGE_INVALID: 'PRODUCT_IMAGE_INVALID',
+  PRODUCT_IMAGE_NOT_UPLOADED: 'PRODUCT_IMAGE_NOT_UPLOADED',
   BASE_UNIT_LOCKED: 'BASE_UNIT_LOCKED',
   BRANCH_ARCHIVED: 'BRANCH_ARCHIVED',
   WAREHOUSE_NAME_TAKEN: 'WAREHOUSE_NAME_TAKEN',
@@ -787,6 +789,15 @@ export const productUpdateSchema = z
       path: ['units'],
     },
   );
+
+/** Product image (S28-02): attach an uploaded key, or remove the image; both lock on the version. */
+export const productImageAssociateSchema = z.strictObject({
+  uploadKey: z.string().max(200),
+  expectedVersion: z.number().int().min(1),
+});
+export const productImageRemoveSchema = z.strictObject({
+  expectedVersion: z.number().int().min(1),
+});
 
 const supplierFields = {
   name: text(1, 200),

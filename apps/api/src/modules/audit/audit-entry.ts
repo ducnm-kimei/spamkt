@@ -147,6 +147,7 @@ export const SERVICE_CHANGED_FIELDS = [
   'branch_enabled',
   'branch_duration_minutes',
   'branch_cleanup_minutes',
+  'image_key',
 ] as const;
 const serviceColumn = z.enum(SERVICE_CHANGED_FIELDS);
 // S13-08a: service package catalogue columns (booking.package_catalog_changed); names only.
@@ -168,6 +169,7 @@ export const PRODUCT_CHANGED_FIELDS = [
   'units',
   'status',
   'sale_price_vnd',
+  'image_key',
 ] as const;
 export const SUPPLIER_CHANGED_FIELDS = [
   'name',
@@ -553,7 +555,11 @@ export const AUDIT_ACTIONS = Object.freeze({
   }),
   'inventory.product_changed': define('product', BY_USER, REQUIRED, {
     action: z.enum(['create', 'update', 'archive', 'restore']),
-    fields: z.array(z.enum(PRODUCT_CHANGED_FIELDS)).min(1).max(8).refine(distinct),
+    fields: z
+      .array(z.enum(PRODUCT_CHANGED_FIELDS))
+      .min(1)
+      .max(PRODUCT_CHANGED_FIELDS.length)
+      .refine(distinct),
   }),
   'inventory.product_price_changed': define('product', BY_USER, REQUIRED, {
     fromVnd: count.nullable(),

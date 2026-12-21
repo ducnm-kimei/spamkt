@@ -1259,3 +1259,32 @@ describe('saleLineCostVnd (S25-03b)', () => {
     expect(() => one('1.000', '-1')).toThrow('invalid unit cost');
   });
 });
+
+describe('product image contracts (S28-02a)', () => {
+  const ok = { uploadKey: 'tenants/x/portal/uploads/y', expectedVersion: 1 };
+
+  it('checks the associate body', () => {
+    expect(inventory.productImageAssociateSchema.safeParse(ok).success).toBe(true);
+    for (const body of [
+      { ...ok, expectedVersion: 0 },
+      { ...ok, expectedVersion: 1.5 },
+      { ...ok, uploadKey: 'k'.repeat(201) },
+      { ...ok, extra: 1 },
+      { expectedVersion: 1 },
+    ])
+      expect(inventory.productImageAssociateSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('checks the remove body', () => {
+    expect(inventory.productImageRemoveSchema.safeParse({ expectedVersion: 2 }).success).toBe(true);
+    for (const body of [{}, { expectedVersion: 0 }, { expectedVersion: 1, uploadKey: 'x' }])
+      expect(inventory.productImageRemoveSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('adds two distinct error codes', () => {
+    expect(INVENTORY_ERROR_CODES.PRODUCT_IMAGE_INVALID).toBe('PRODUCT_IMAGE_INVALID');
+    expect(INVENTORY_ERROR_CODES.PRODUCT_IMAGE_NOT_UPLOADED).toBe('PRODUCT_IMAGE_NOT_UPLOADED');
+    const values = Object.values(INVENTORY_ERROR_CODES);
+    expect(new Set(values).size).toBe(values.length);
+  });
+});

@@ -16,13 +16,13 @@ BEGIN
  -- ===== Catalog, per table: table ACL, columns, column ACL, triggers, constraint names, index count.
  FOR r IN SELECT * FROM (VALUES
   ('public.services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
-   'id,tenant_id,name,category,description,duration_minutes,cleanup_minutes,price_vnd,requires_doctor,resource_kind,sort_order,status,archived_at,created_at,updated_at,version,sample_key',
-   'archived_at:spa_app:UPDATE,category:spa_app:UPDATE,cleanup_minutes:spa_app:UPDATE,description:spa_app:UPDATE,duration_minutes:spa_app:UPDATE,name:spa_app:UPDATE,price_vnd:spa_app:UPDATE,requires_doctor:spa_app:UPDATE,resource_kind:spa_app:UPDATE,sort_order:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
+   'id,tenant_id,name,category,description,duration_minutes,cleanup_minutes,price_vnd,requires_doctor,resource_kind,sort_order,status,archived_at,created_at,updated_at,version,sample_key,image_key',
+   'archived_at:spa_app:UPDATE,category:spa_app:UPDATE,cleanup_minutes:spa_app:UPDATE,description:spa_app:UPDATE,duration_minutes:spa_app:UPDATE,image_key:spa_app:UPDATE,name:spa_app:UPDATE,price_vnd:spa_app:UPDATE,requires_doctor:spa_app:UPDATE,resource_kind:spa_app:UPDATE,sort_order:spa_app:UPDATE,status:spa_app:UPDATE,updated_at:spa_app:UPDATE,version:spa_app:UPDATE',
    -- version: S4-05b, migration 0059 (asserted in booking-config-version.test.sql).
    -- sample_key: S16-02a, migration 0088 (asserted in branch-booking-defaults.test.sql).
    -- doctor_flag: S4-02b, migration 0054 (asserted in booking-skills.test.sql).
    'doctor_flag:services_doctor_flag(),no_truncate:refuse_truncate()',
-   'services_archived_at_matches_status,services_category_length,services_cleanup_minutes_range,services_description_length,services_duration_minutes_range,services_name_length,services_pkey,services_price_vnd_nonnegative,services_resource_kind,services_sample_key_format,services_status,services_tenant_id_id_key,services_version_positive',
+   'services_archived_at_matches_status,services_category_length,services_cleanup_minutes_range,services_description_length,services_duration_minutes_range,services_image_key_format,services_name_length,services_pkey,services_price_vnd_nonnegative,services_resource_kind,services_sample_key_format,services_status,services_tenant_id_id_key,services_version_positive',
    4),
   ('public.branch_services'::regclass, 'spa_app:INSERT,spa_app:SELECT',
    'tenant_id,branch_id,service_id,enabled,duration_minutes,cleanup_minutes,created_at,updated_at',

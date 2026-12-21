@@ -2677,3 +2677,51 @@ describe('portal consent audit actions (S13-04a)', () => {
     },
   );
 });
+
+describe('catalog image audit fields (S28-02a)', () => {
+  const key = `tenants/${uuidv7()}/portal/${uuidv7()}.png`;
+  const PRODUCT_FIELDS = [
+    'code',
+    'name',
+    'category',
+    'kind',
+    'base_unit',
+    'units',
+    'status',
+    'sale_price_vnd',
+    'image_key',
+  ];
+
+  it('records an image change of a service as the column code only', () => {
+    const entry = {
+      action: 'service.changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { action: 'updated', fieldCodes: ['image_key'], branchId: uuidv7() },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'service', after: entry.after });
+    rejection({ ...entry, after: { ...entry.after, fieldCodes: ['image_key', 'image_key'] } });
+    for (const extra of [{ imageKey: key }, { imageUrl: key }, { key }])
+      rejection({ ...entry, after: { ...entry.after, ...extra } });
+  });
+
+  it('records an image change of a product, and all nine columns together', () => {
+    const entry = {
+      action: 'inventory.product_changed',
+      actor: user(),
+      objectId: uuidv7(),
+      after: { action: 'update', fields: ['image_key'] },
+    };
+    expect(sanitizeAuditEntry(entry)).toMatchObject({ objectType: 'product', after: entry.after });
+    const all = { ...entry, after: { action: 'create', fields: PRODUCT_FIELDS } };
+    expect(PRODUCT_FIELDS).toHaveLength(9);
+    expect(sanitizeAuditEntry(all)).toMatchObject({ after: all.after });
+    // The old eight-field case still passes.
+    const old = { ...entry, after: { action: 'create', fields: PRODUCT_FIELDS.slice(0, 8) } };
+    expect(sanitizeAuditEntry(old)).toMatchObject({ after: old.after });
+    rejection({ ...entry, after: { action: 'update', fields: [...PRODUCT_FIELDS, 'code'] } });
+    rejection({ ...entry, after: { action: 'update', fields: ['image_key', 'image_key'] } });
+    for (const extra of [{ imageKey: key }, { imageUrl: key }, { key }])
+      rejection({ ...entry, after: { ...entry.after, ...extra } });
+  });
+});
