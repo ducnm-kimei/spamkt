@@ -35,6 +35,7 @@ function serviceFixture(overrides: Partial<PublicService> = {}): PublicService {
     name: 'Trị nám Melasma',
     category: 'Điều trị sắc tố',
     durationMinutes: 60,
+    imageUrl: null,
     referencePriceVnd: 1850000,
     publicDescription: 'Liệu trình laser.\nPhù hợp da nám.',
     branches: [

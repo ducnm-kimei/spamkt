@@ -39,6 +39,7 @@ const brandA = {
       name: 'Dịch vụ mẫu A',
       category: 'Chăm sóc da',
       durationMinutes: 60,
+      imageUrl: null,
       referencePriceVnd: 500000,
     },
     {
@@ -46,6 +47,7 @@ const brandA = {
       name: 'Dịch vụ mẫu B',
       category: 'Chăm sóc da',
       durationMinutes: 45,
+      imageUrl: null,
       referencePriceVnd: 350000,
     },
     {
@@ -53,6 +55,7 @@ const brandA = {
       name: 'Dịch vụ mẫu C',
       category: 'Thư giãn',
       durationMinutes: 90,
+      imageUrl: null,
       referencePriceVnd: 700000,
     },
   ],
@@ -103,8 +106,9 @@ const brandB = {
       name: 'Dịch vụ mẫu A',
       category: 'Chăm sóc da',
       durationMinutes: 60,
+      imageUrl: null,
     },
-    { id: id('c102'), name: 'Dịch vụ mẫu B', category: null, durationMinutes: 45 },
+    { id: id('c102'), name: 'Dịch vụ mẫu B', category: null, durationMinutes: 45, imageUrl: null },
   ],
   packages: [
     {
@@ -124,7 +128,7 @@ const empty = {
 };
 
 /**
- * @typedef {{ id: string; name: string; category: string | null; durationMinutes: number; referencePriceVnd?: number }} FixtureService
+ * @typedef {{ id: string; name: string; category: string | null; durationMinutes: number; imageUrl: string | null; referencePriceVnd?: number }} FixtureService
  * @typedef {{ id: string; name: string; description: string | null; imageUrl: string | null; referencePriceVnd?: number; items: { serviceName: string; sessionsIncluded: number }[] }} FixturePackage
  * @typedef {{ spa: Omit<typeof brandA.spa, 'coverUrl' | 'termsVersion'> & { coverUrl: string | null; termsVersion: string | null }; branches: typeof brandA.branches; services: FixtureService[]; packages: FixturePackage[] }} FixtureBrand
  */

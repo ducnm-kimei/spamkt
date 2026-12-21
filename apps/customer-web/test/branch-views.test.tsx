@@ -38,7 +38,15 @@ function detailFixture(overrides: Partial<PublicBranchDetail> = {}): PublicBranc
       { weekday: 7, opensAt: '09:00', closesAt: '18:00' },
     ],
     closures: [{ date: '2027-01-01' }],
-    services: [{ id: uid(5), name: 'Trị nám Melasma', category: 'Điều trị', durationMinutes: 60 }],
+    services: [
+      {
+        id: uid(5),
+        name: 'Trị nám Melasma',
+        category: 'Điều trị',
+        imageUrl: null,
+        durationMinutes: 60,
+      },
+    ],
     ...overrides,
   };
 }

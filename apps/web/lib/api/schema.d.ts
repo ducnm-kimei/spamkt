@@ -36273,6 +36273,8 @@ export interface operations {
               durationMinutes: number;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
             }[];
@@ -36344,6 +36346,8 @@ export interface operations {
                 durationMinutes: number;
                 /** Format: uuid */
                 id: string;
+                /** Format: uri */
+                imageUrl: string | null;
                 name: string;
                 referencePriceVnd?: number;
               }[];
@@ -36615,6 +36619,8 @@ export interface operations {
               description: string | null;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
               unit: string;
@@ -36675,6 +36681,8 @@ export interface operations {
               durationMinutes: number;
               /** Format: uuid */
               id: string;
+              /** Format: uri */
+              imageUrl: string | null;
               name: string;
               referencePriceVnd?: number;
             }[];
@@ -36740,6 +36748,8 @@ export interface operations {
             durationMinutes: number;
             /** Format: uuid */
             id: string;
+            /** Format: uri */
+            imageUrl: string | null;
             name: string;
             publicDescription: string | null;
             referencePriceVnd?: number;

@@ -24,6 +24,7 @@ export const portalPublicHomeSchema = z.strictObject({
           id: z.uuid(),
           name: z.string(),
           durationMinutes: z.int().positive(),
+          imageUrl: z.url().nullable(),
           referencePriceVnd: z.int().nonnegative().optional(),
         }),
       ),
@@ -75,6 +76,7 @@ export const portalPublicServiceSummarySchema = z.strictObject({
   name: z.string(),
   category: z.string().nullable(),
   durationMinutes: z.int().positive(),
+  imageUrl: z.url().nullable(),
   referencePriceVnd: z.int().nonnegative().optional(),
 });
 export const portalPublicBranchDetailSchema = portalPublicBranchSchema.extend({
@@ -121,6 +123,7 @@ export const portalPublicProductSchema = z.strictObject({
   category: z.string().nullable(),
   unit: z.string(),
   description: z.string().nullable(),
+  imageUrl: z.url().nullable(),
   referencePriceVnd: z.int().nonnegative().optional(),
 });
 export const portalPublicProductListSchema = z.strictObject({

@@ -86,7 +86,11 @@ it('serves an anonymous strict allowlist, masks text and ignores tenant hints', 
   expect(value.spa.intro).not.toContain('+84901234567');
   expect(value.branches.map((b) => b.id)).toEqual([f.branchA]);
   expect(value.serviceGroups.map((g) => g.category)).toEqual(['Care', null]);
-  expect(value.serviceGroups[0]!.services[0]).toMatchObject({ id: f.svc, name: 'Portal service' });
+  expect(value.serviceGroups[0]!.services[0]).toMatchObject({
+    id: f.svc,
+    name: 'Portal service',
+    imageUrl: null,
+  });
   for (const group of value.serviceGroups)
     for (const service of group.services) expect(service).not.toHaveProperty('referencePriceVnd');
   const hinted = home(

@@ -41,7 +41,8 @@ export async function publishedServices(tx: Tx, id?: string) {
     duration_minutes: number;
     price_vnd: number | null;
     public_description: string | null;
-  }>(sql`SELECT s.id, s.name, s.category, s.duration_minutes, s.price_vnd, ps.public_description FROM portal_services ps
+    image_key: string | null;
+  }>(sql`SELECT s.id, s.name, s.category, s.duration_minutes, s.price_vnd, ps.public_description, s.image_key FROM portal_services ps
     JOIN services s ON s.tenant_id = ps.tenant_id AND s.id = ps.service_id
     WHERE ps.published AND s.status = 'active' AND EXISTS (
       SELECT 1 FROM branch_services bs
@@ -103,8 +104,9 @@ export async function publishedProducts(tx: Tx) {
     unit: string;
     public_description: string | null;
     price_vnd: number | null;
+    image_key: string | null;
   }>(sql`SELECT p.id, p.name, p.category, p.base_unit AS unit, pp.public_description,
-    p.sale_price_vnd::float8 AS price_vnd
+    p.sale_price_vnd::float8 AS price_vnd, p.image_key
     FROM portal_products pp
     JOIN products p ON p.tenant_id = pp.tenant_id AND p.id = pp.product_id
     WHERE pp.published AND p.status = 'active' AND p.kind = 'retail'
@@ -128,8 +130,9 @@ export async function branchServices(tx: Tx, branchId: string) {
     category: string | null;
     duration_minutes: number;
     price_vnd: number | null;
+    image_key: string | null;
   }>(sql`SELECT s.id, s.name, s.category,
-    coalesce(bs.duration_minutes, s.duration_minutes) AS duration_minutes, s.price_vnd
+    coalesce(bs.duration_minutes, s.duration_minutes) AS duration_minutes, s.price_vnd, s.image_key
     FROM branch_services bs
     JOIN services s ON s.tenant_id = bs.tenant_id AND s.id = bs.service_id
     JOIN portal_services ps ON ps.tenant_id = s.tenant_id AND ps.service_id = s.id
