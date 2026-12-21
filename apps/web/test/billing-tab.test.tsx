@@ -123,13 +123,13 @@ describe('billing tab', () => {
     setup();
     expect(await screen.findByText('Chưa có đơn nào')).toBeTruthy();
     const totals = within(screen.getByLabelText('Tổng cộng của khách'));
-    expect(totals.getByText('Tổng đơn hiệu lực')).toBeTruthy();
+    expect(totals.queryByText('Tổng đơn hiệu lực')).toBeNull();
     expect(totals.getByText('Đã thanh toán')).toBeTruthy();
     expect(totals.getByText('Còn nợ')).toBeTruthy();
-    expect(totals.getAllByText('0đ')).toHaveLength(3);
+    expect(totals.getAllByText('0đ')).toHaveLength(2);
   });
 
-  it('shows customer totals across all orders and the state and amounts of each order', async () => {
+  it('shows paid and remaining customer totals and the state and amounts of each order', async () => {
     const OTHER = uid(21);
     setup({
       billing: { orderedVnd: 1_000_000, collectedVnd: 200_000, debtVnd: 800_000, creditVnd: 0 },
@@ -141,8 +141,8 @@ describe('billing tab', () => {
         ]),
     });
     const totals = within(await screen.findByLabelText('Tổng cộng của khách'));
-    expect(totals.getByText('Tổng đơn hiệu lực')).toBeTruthy();
-    expect(totals.getByText('1.000.000đ')).toBeTruthy();
+    expect(totals.queryByText('Tổng đơn hiệu lực')).toBeNull();
+    expect(totals.queryByText('1.000.000đ')).toBeNull();
     expect(totals.getByText('Đã thanh toán')).toBeTruthy();
     expect(totals.getByText('200.000đ')).toBeTruthy();
     expect(totals.getByText('Còn nợ')).toBeTruthy();
@@ -153,6 +153,7 @@ describe('billing tab', () => {
       expect(within(card).getByText('Thanh toán một phần')).toBeTruthy();
       expect(within(card).getByText('Đã thanh toán 100.000đ')).toBeTruthy();
       expect(within(card).getByText('Còn nợ 400.000đ')).toBeTruthy();
+      expect(within(card).queryByText(/^Tổng:/)).toBeNull();
     }
   });
 
@@ -177,7 +178,8 @@ describe('billing tab', () => {
       payments: () => page([payment(40, { amountVnd: 4_000_000 })]),
     });
     const totals = within(await screen.findByLabelText('Tổng cộng của khách'));
-    expect(totals.getByText('12.950.000đ')).toBeTruthy();
+    expect(totals.queryByText('Tổng đơn hiệu lực')).toBeNull();
+    expect(totals.queryByText('12.950.000đ')).toBeNull();
     expect(totals.getByText('7.950.000đ')).toBeTruthy();
     expect(totals.getByText('5.000.000đ')).toBeTruthy();
     expect(screen.getByText('Số dư khách có thể dùng: 5.550.000đ')).toBeTruthy();
