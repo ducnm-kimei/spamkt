@@ -202,12 +202,23 @@ export const portalPackagePublicationSchema = z.strictObject({
   publicDescription: z.string().max(1000).nullable(),
   sortOrder,
 });
+export const portalProductBodySchema = portalServiceBodySchema;
+export const portalProductPublicationSchema = z.strictObject({
+  productId: uuid,
+  name: z.string(),
+  category: z.string().nullable(),
+  version,
+  published: z.boolean(),
+  publicDescription: z.string().max(1000).nullable(),
+  sortOrder,
+});
 export const PORTAL_SETTINGS_WARNINGS = ['PRIMARY_COLOR_DARKENED'] as const;
 export const portalSettingsViewSchema = z.strictObject({
   settings: portalSettingsSchema,
   branches: z.array(portalBranchPublicationSchema),
   services: z.array(portalServicePublicationSchema),
   packages: z.array(portalPackagePublicationSchema),
+  products: z.array(portalProductPublicationSchema),
   warnings: z.array(z.enum(PORTAL_SETTINGS_WARNINGS)),
 });
 export type PortalSettingsBody = z.infer<typeof portalSettingsBodySchema>;
@@ -218,4 +229,6 @@ export type PortalServiceBody = z.infer<typeof portalServiceBodySchema>;
 export type PortalServicePublication = z.infer<typeof portalServicePublicationSchema>;
 export type PortalPackageBody = z.infer<typeof portalPackageBodySchema>;
 export type PortalPackagePublication = z.infer<typeof portalPackagePublicationSchema>;
+export type PortalProductBody = z.infer<typeof portalProductBodySchema>;
+export type PortalProductPublication = z.infer<typeof portalProductPublicationSchema>;
 export type PortalSettingsView = z.infer<typeof portalSettingsViewSchema>;

@@ -222,7 +222,7 @@ const campaignFields = {
 export const AUDIT_ACTIONS = Object.freeze({
   // objectId is the tenant id; targetId identifies the changed tenant, branch or service.
   'portal.settings_changed': define('portal_settings', BY_USER, REQUIRED, {
-    target: z.enum(['tenant', 'branch', 'service', 'package']),
+    target: z.enum(['tenant', 'branch', 'service', 'package', 'product']),
     targetId: uuid,
     fields: z.array(code).min(1).max(20).refine(distinct),
   }),

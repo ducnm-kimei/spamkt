@@ -78,11 +78,22 @@ function SectionHead({ id, title, href }: Readonly<{ id: string; title: string; 
 function UpcomingSection() {
   const query = useAppointments('upcoming');
   useSignedOutReset(query.error);
+  // The server list is by status; a visit left unclosed by the spa stays in it after its time.
+  const [now] = useState(() => Date.now());
   const item = query.data?.pages
     .flatMap((page) => page.items)
-    .find((appointment) => UPCOMING_STATUSES.includes(appointment.status));
+    .find(
+      (appointment) =>
+        UPCOMING_STATUSES.includes(appointment.status) && Date.parse(appointment.endsAt) > now,
+    );
+  // Ascending order: a first page full of ended visits can hide the next one.
+  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = query;
+  const searching = item === undefined && hasNextPage && !isError;
+  useEffect(() => {
+    if (searching && !isFetchingNextPage) void fetchNextPage();
+  }, [searching, isFetchingNextPage, fetchNextPage]);
   let body: ReactNode;
-  if (query.isPending || isUnauthenticated(query.error)) {
+  if (query.isPending || searching || isUnauthenticated(query.error)) {
     body = <Skeleton label={t('appointments.loading')} />;
   } else if (query.isError) {
     body = <SectionError onRetry={() => void query.refetch()} />;
@@ -233,6 +244,9 @@ function MemberHome({ name }: Readonly<{ name: string | null }>) {
       {contactable && (
         <ContactSheet branches={branches} onClose={() => setSheetOpen(false)} open={sheetOpen} />
       )}
+      <Link className="khach-action" href="/gioi-thieu">
+        {t('showcase.link')}
+      </Link>
       <UpcomingSection />
       <PackagesSection />
       {features.phase2 && <OffersEmpty />}

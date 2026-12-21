@@ -567,6 +567,8 @@ describe('GET /portal/me/treatment-history', () => {
     );
     const packageEntry = list.items.find((i) => i.kind === 'package')!;
     expect(packageEntry.id).toBe(pkg.orderItemId);
+    expect(packageEntry.packageId).toBe(pkg.packageId);
+    expect(list.items.find((i) => i.kind === 'appointment')!.packageId).toBeNull();
     expect(packageEntry.branchName).toBe('Branch One');
     expect(packageEntry.at).toBeTruthy();
     expect(list.items.some((i) => i.id === donePackage)).toBe(false);
@@ -594,7 +596,10 @@ describe('GET /portal/me/treatment-history', () => {
         WHERE id = ${cancelledOrder.orderId}`);
     });
     const list = await history(p.token);
-    expect(list.items.find((i) => i.id === cancelledPackage.orderItemId)?.status).toBe('cancelled');
+    expect(list.items.find((i) => i.id === cancelledPackage.orderItemId)).toMatchObject({
+      status: 'cancelled',
+      packageId: null,
+    });
     expect(list.items.find((i) => i.id === cancelledOrder.orderItemId)?.status).toBe('active');
   });
 

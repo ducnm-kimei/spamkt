@@ -32,8 +32,8 @@ const appt = (n: number, status: string) => ({
   status,
   serviceName: `Dịch vụ ${n}`,
   branchName: 'Cơ sở Quận 1',
-  startsAt: '2026-12-20T07:30:00Z',
-  endsAt: '2026-12-20T08:30:00Z',
+  startsAt: '2099-12-20T07:30:00Z',
+  endsAt: '2099-12-20T08:30:00Z',
   proposal: null,
   version: 1,
 });
@@ -213,6 +213,17 @@ it('history-only or empty upcoming shows the empty card with a booking link', as
   renderGate();
   expect(await screen.findByText('Bạn chưa có lịch sắp tới.')).toBeTruthy();
   expect(hrefs().filter((h) => h === '/dat-lich').length).toBeGreaterThanOrEqual(2);
+});
+
+it('skips a visit whose time has passed, even while its status is still open', async () => {
+  const past = { startsAt: '2020-01-01T01:00:00Z', endsAt: '2020-01-01T02:00:00Z' };
+  stub({
+    upcoming: () =>
+      json({ items: [{ ...appt(1, 'confirmed'), ...past }, appt(2, 'pending')], nextCursor: null }),
+  });
+  renderGate();
+  expect(await screen.findByText('Dịch vụ 2')).toBeTruthy();
+  expect(screen.queryByText('Dịch vụ 1')).toBeNull();
 });
 
 it('lists the first two active or near-empty packages with links', async () => {

@@ -958,6 +958,19 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
         ],
       },
     },
+    'public.portal_products': {
+      table: ['SELECT', 'INSERT'],
+      columns: {
+        UPDATE: [
+          'published',
+          'public_description',
+          'sort_order',
+          'version',
+          'updated_by',
+          'updated_at',
+        ],
+      },
+    },
     'public.service_package_imports': {
       table: ['SELECT'],
       columns: {

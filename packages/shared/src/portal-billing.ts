@@ -95,6 +95,8 @@ export const portalTreatmentHistoryEntrySchema = z.strictObject({
   at: z.iso.datetime(),
   priceVnd: z.int().min(0).nullable(),
   status: z.enum(PORTAL_TREATMENT_HISTORY_STATUSES),
+  /** The customer package to open; null for a single visit or a cancelled package. */
+  packageId: z.uuid().nullable(),
 });
 
 export const portalTreatmentHistoryQuerySchema = z.strictObject({

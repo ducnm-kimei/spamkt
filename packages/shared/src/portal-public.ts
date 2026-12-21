@@ -114,6 +114,18 @@ export const portalPublicPackageSchema = z.strictObject({
 export const portalPublicPackageListSchema = z.strictObject({
   packages: z.array(portalPublicPackageSchema),
 });
+// Retail products the spa chose to show; no stock, cost, code or buy action.
+export const portalPublicProductSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  category: z.string().nullable(),
+  unit: z.string(),
+  description: z.string().nullable(),
+  referencePriceVnd: z.int().nonnegative().optional(),
+});
+export const portalPublicProductListSchema = z.strictObject({
+  products: z.array(portalPublicProductSchema),
+});
 // Tenant and performer hints are ignored. IDs are resolved as concealed 404s after the gate.
 export const portalPublicSlotsQuerySchema = z.object({
   branch: z.string(),

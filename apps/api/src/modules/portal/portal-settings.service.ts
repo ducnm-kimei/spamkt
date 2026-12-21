@@ -92,11 +92,15 @@ export class PortalSettingsService {
     const packages = (await repo.listPackages(tx)).map((row) =>
       shared.portalPackagePublicationSchema.parse(row),
     );
+    const products = (await repo.listProducts(tx)).map((row) =>
+      shared.portalProductPublicationSchema.parse(row),
+    );
     return shared.portalSettingsViewSchema.parse({
       settings,
       branches: await repo.listBranches(tx, access),
       services,
       packages,
+      products,
       warnings,
     });
   }
@@ -104,7 +108,7 @@ export class PortalSettingsService {
   private record(
     tx: Tx,
     actor: Actor,
-    target: 'tenant' | 'branch' | 'service' | 'package',
+    target: 'tenant' | 'branch' | 'service' | 'package' | 'product',
     targetId: string,
     fields: readonly string[],
     context?: AuditContext,
@@ -280,6 +284,35 @@ export class PortalSettingsService {
       )
         throw conflict();
       await this.record(tx, actor, 'package', packageId, fields, context);
+      return this.view(tx, access);
+    });
+  }
+
+  putProduct(actor: Actor, productId: string, raw: unknown, context?: AuditContext) {
+    return withTenant(actor.tenantId, async (tx) => {
+      const p = await effectiveOf(tx, actor.userId);
+      requireAllScope(p, 'portal.settings');
+      await requirePortalPlan(tx);
+      const current = await repo.findProduct(tx, productId);
+      if (current === undefined) throw missing();
+      const body = parse(shared.portalProductBodySchema, raw);
+      if (body.version !== current.version) throw conflict();
+      const values = {
+        published: body.published,
+        sortOrder: body.sortOrder,
+        publicDescription:
+          body.publicDescription === undefined ? current.publicDescription : body.publicDescription,
+      };
+      const fields = (['published', 'publicDescription', 'sortOrder'] as const).filter(
+        (key) => current[key] !== values[key],
+      );
+      const access = accessOf(actor, p);
+      if (fields.length === 0) return this.view(tx, access);
+      if (
+        (await repo.upsertProduct(tx, productId, values, body.version, actor.userId)) === undefined
+      )
+        throw conflict();
+      await this.record(tx, actor, 'product', productId, fields, context);
       return this.view(tx, access);
     });
   }

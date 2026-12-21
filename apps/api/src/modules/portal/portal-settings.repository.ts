@@ -2,6 +2,7 @@
 import type {
   PortalBranchPublication,
   PortalPackagePublication,
+  PortalProductPublication,
   PortalServicePublication,
   PortalSettingsBody,
   PortalAssetKind,
@@ -31,6 +32,11 @@ type PackageValues = Pick<
   'published' | 'publicDescription' | 'sortOrder'
 >;
 type PackageRow = PortalPackagePublication;
+type ProductValues = Pick<
+  PortalProductPublication,
+  'published' | 'publicDescription' | 'sortOrder'
+>;
+type ProductRow = PortalProductPublication;
 type ServiceRow = PortalServicePublication & { description: string | null };
 type Sender = Pick<typeof channelAccounts.$inferSelect, 'kind' | 'lifecycle' | 'sessionState'>;
 const rowsOf = async <T extends Record<string, unknown>>(tx: Tx, query: SQL) =>
@@ -253,6 +259,50 @@ export async function upsertPackage(
         : sql`UPDATE portal_packages SET published = ${v.published}, public_description = ${v.publicDescription},
       sort_order = ${v.sortOrder}, version = version + 1, updated_by = ${userId}::uuid, updated_at = now()
       WHERE package_id = ${packageId}::uuid AND version = ${expectedVersion} RETURNING ${PACKAGE_SAVED}`,
+    )
+  )[0];
+}
+const PRODUCT = sql`p.id AS "productId", p.name, p.category,
+  coalesce(pp.version, 0) AS version, coalesce(pp.published, false) AS published,
+  pp.public_description AS "publicDescription", coalesce(pp.sort_order, 0) AS "sortOrder"`;
+const PRODUCT_FROM = sql`FROM products p LEFT JOIN portal_products pp
+  ON pp.tenant_id = p.tenant_id AND pp.product_id = p.id`;
+const SELLABLE = sql`p.status = 'active' AND p.kind = 'retail'`;
+export function listProducts(tx: Tx) {
+  return rowsOf<ProductRow>(
+    tx,
+    sql`SELECT ${PRODUCT} ${PRODUCT_FROM} WHERE ${SELLABLE}
+    ORDER BY coalesce(pp.sort_order, 0), lower(p.name), p.id`,
+  );
+}
+export async function findProduct(tx: Tx, productId: string) {
+  if (!isUuid(productId)) return undefined;
+  return (
+    await rowsOf<ProductRow>(
+      tx,
+      sql`SELECT ${PRODUCT} ${PRODUCT_FROM} WHERE ${SELLABLE} AND p.id = ${productId}::uuid`,
+    )
+  )[0];
+}
+const PRODUCT_SAVED = sql`product_id AS "productId", version, published,
+  public_description AS "publicDescription", sort_order AS "sortOrder"`;
+export async function upsertProduct(
+  tx: Tx,
+  productId: string,
+  v: ProductValues,
+  expectedVersion: number,
+  userId: string,
+) {
+  return (
+    await rowsOf<ProductValues & { productId: string; version: number }>(
+      tx,
+      expectedVersion === 0
+        ? sql`INSERT INTO portal_products (tenant_id, product_id, published, public_description, sort_order, updated_by)
+      VALUES (current_setting('app.tenant_id')::uuid, ${productId}::uuid, ${v.published}, ${v.publicDescription}, ${v.sortOrder}, ${userId}::uuid)
+      ON CONFLICT (tenant_id, product_id) DO NOTHING RETURNING ${PRODUCT_SAVED}`
+        : sql`UPDATE portal_products SET published = ${v.published}, public_description = ${v.publicDescription},
+      sort_order = ${v.sortOrder}, version = version + 1, updated_by = ${userId}::uuid, updated_at = now()
+      WHERE product_id = ${productId}::uuid AND version = ${expectedVersion} RETURNING ${PRODUCT_SAVED}`,
     )
   )[0];
 }

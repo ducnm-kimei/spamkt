@@ -2303,6 +2303,7 @@ erDiagram
   services ||--o{ service_package_items : "dịch vụ"
   service_packages |o--o{ customer_packages : "chọn từ catalog (snapshot)"
   service_packages ||--o| portal_packages : "công bố"
+  products ||--o| portal_products : "công bố"
   customer_packages ||--o{ customer_package_items : "dòng dịch vụ (snapshot)"
   services ||--o{ customer_package_items : "dịch vụ"
   customer_package_items ||--o{ customer_package_usages : "lượt (append-only)"
@@ -2326,6 +2327,7 @@ erDiagram
 | `service_packages` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `name`, `description`, `reference_price_vnd`, `sort_order`, `created_by`, `updated_by` (ảnh, trạng thái, phiên bản đặt sau khi tạo); UPDATE chỉ `name`, `description`, `image_key`, `reference_price_vnd`, `status`, `archived_at`, `sort_order`, `version`, `updated_by`, `updated_at`; không DELETE (lưu trữ = `archived`); trigger `archived_guard` | S13-08a (0111), G3 |
 | `service_package_items` | tenant | SELECT, DELETE; INSERT chỉ `id`, `tenant_id`, `package_id`, `service_id`, `sessions_included`; UPDATE chỉ `sessions_included`, `updated_at`; trigger `items_guard` khóa dòng gói `FOR UPDATE` rồi kiểm (gói `archived` không đổi dòng, dịch vụ phải `active`, tối đa 5 dòng) | S13-08a (0111) |
 | `portal_packages` | tenant | SELECT, INSERT; UPDATE chỉ `published`, `public_description`, `sort_order`, `version`, `updated_by`, `updated_at`; không DELETE (gỡ công bố = `published = false`) | S13-08a (0111) |
+| `portal_products` | tenant | SELECT, INSERT; UPDATE chỉ `published`, `public_description`, `sort_order`, `version`, `updated_by`, `updated_at`; không DELETE (gỡ công bố = `published = false`) | US-KH-22 (0121) |
 | `service_package_imports` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `created_by`, `file_key`, `file_bytes`, `row_count`, `preview_valid`, `preview_duplicate`, `preview_invalid`, `errors`, `file_expires_at`; UPDATE chỉ `confirmed_by`, `confirmed_at`, `status`, `processed_rows`, `created_count`, `updated_count`, `invalid_count`, `errors`, `failure_code`, `file_deleted_at`, `completed_at`, `version`, `updated_at`; không DELETE (như `customer_imports`) | S13-08a (0111) |
 | `product_imports` | tenant | SELECT; INSERT chỉ `id`, `tenant_id`, `created_by`, `file_key`, `file_bytes`, `content_sha256`, `row_count`, `preview`, `errors`, `file_expires_at`; UPDATE chỉ `confirmed_by`, `confirmed_at`, `status`, `processed_rows`, `created_count`, `updated_count`, `document_count`, `stock_line_count`, `invalid_count`, `errors`, `file_deleted_at`, `completed_at`, `version`, `updated_at`; không DELETE (như `service_package_imports`) | S25-04b (0117) |
 | `customer_packages` | tenant | SELECT, INSERT; UPDATE chỉ `title`, `branch_id`, `expires_on`, `reference_price_vnd`, `internal_note`, `status`, `cancel_reason`, `version`, `updated_at`; không DELETE | S13-01 |
@@ -2495,6 +2497,10 @@ Index `(tenant_id, status, sort_order)`. Một gói 1–5 dòng `service_package
 ### `portal_packages` (S13-08, công bố)
 
 Như `portal_services` (khuôn quyết định 70): PK `(tenant_id, package_id)`; FK `(tenant_id, package_id)` → `service_packages` và `(tenant_id, updated_by)` → `users`, `ON DELETE RESTRICT`; cột `published bool not null default false`, `public_description text null` (≤ 1.000), `sort_order int not null default 0`, `version int not null default 1`, `updated_by uuid not null`, `created_at`/`updated_at`. Public chỉ hiện gói `published`, `status = 'active'`, **mọi** dòng dịch vụ còn `active` (dịch vụ lưu trữ ẩn cả gói); giá theo `show_prices`; ảnh trả URL ký 1 giờ.
+
+### `portal_products` (US-KH-22, công bố sản phẩm)
+
+Migration 0121. PK `(tenant_id, product_id)`, FK `(tenant_id, product_id)` → `products`, FORCE RLS + `tenant_isolation`, `no_truncate`; cột như `portal_packages`. App khách chỉ thấy sản phẩm `published`, `kind = 'retail'`, `status = 'active'`; giá `sale_price_vnd` theo `show_prices`.
 
 ### `service_package_imports` (S13-08, khuôn `customer_imports`)
 

@@ -56,6 +56,7 @@ const view: PortalView = {
   branches: [],
   services: [service],
   packages: [pkg],
+  products: [],
   warnings: [],
 } as PortalView;
 afterEach(() => {

@@ -196,6 +196,21 @@ afterEach(() => {
 });
 
 describe('auth code steps', () => {
+  it.each(['Đăng ký', 'Quên mật khẩu'])(
+    'warns about the Zalo condition on the phone step of %s',
+    async (entry) => {
+      stubPortal();
+      const user = userEvent.setup();
+      render(
+        <PortalQueryProvider>
+          <AuthFlow />
+        </PortalQueryProvider>,
+      );
+      await user.click(await screen.findByRole('button', { name: entry }));
+      expect(await screen.findByText(viMessages.auth.phone.requirement)).toBeTruthy();
+    },
+  );
+
   it('shows the neutral copy after start 202 and never says the code was sent', async () => {
     stubPortal();
     const user = userEvent.setup();

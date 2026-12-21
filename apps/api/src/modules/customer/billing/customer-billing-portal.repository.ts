@@ -257,11 +257,13 @@ export async function listOwnTreatmentHistory(
     at: string;
     priceVnd: string | null;
     status: PortalTreatmentHistoryEntry['status'];
+    packageId: string | null;
   }>(sql`
     WITH history AS (
       SELECT i.id AS id, 'package'::text AS kind, cp.title AS name, b.name AS branch_name,
              o.created_at AS at, i.unit_price_vnd AS price_vnd,
-             coalesce(cp.status, o.status) AS status
+             coalesce(cp.status, o.status) AS status,
+             CASE WHEN cp.status <> 'cancelled' THEN cp.id END AS package_id
         FROM customer_order_items i
         JOIN customer_orders o ON o.tenant_id = ${tenant} AND o.id = i.order_id
         JOIN branches b ON b.tenant_id = ${tenant} AND b.id = o.branch_id
@@ -271,7 +273,8 @@ export async function listOwnTreatmentHistory(
          AND o.customer_id = ANY (${lineage})
       UNION ALL
       SELECT a.id AS id, 'appointment'::text AS kind, s.name AS name, b.name AS branch_name,
-             a.starts_at AS at, NULL::bigint AS price_vnd, 'completed'::text AS status
+             a.starts_at AS at, NULL::bigint AS price_vnd, 'completed'::text AS status,
+             NULL::uuid AS package_id
         FROM appointments a
         JOIN services s ON s.tenant_id = ${tenant} AND s.id = a.service_id
         JOIN branches b ON b.tenant_id = ${tenant} AND b.id = a.branch_id
@@ -285,7 +288,8 @@ export async function listOwnTreatmentHistory(
     )
     SELECT h.id::text AS "id", h.kind AS "kind", h.name AS "name",
            h.branch_name AS "branchName", ${isoMicros(sql`h.at`)} AS "at",
-           h.price_vnd::text AS "priceVnd", h.status AS "status"
+           h.price_vnd::text AS "priceVnd", h.status AS "status",
+           h.package_id::text AS "packageId"
       FROM history h
      WHERE true ${after}
      ORDER BY h.at DESC, h.id DESC
@@ -299,6 +303,7 @@ export async function listOwnTreatmentHistory(
     at: row.at,
     priceVnd: row.priceVnd === null ? null : vndFromText(row.priceVnd),
     status: row.status,
+    packageId: row.packageId,
   }));
   const last = items[items.length - 1];
   return {

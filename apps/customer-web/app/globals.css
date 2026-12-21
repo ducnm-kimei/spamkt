@@ -1086,3 +1086,12 @@ textarea.khach-field {
   color: var(--color-ink-muted);
   font-size: 0.875rem;
 }
+
+.khach-main .khach-note {
+  margin: 0 0 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--color-warning-soft);
+  color: var(--color-ink);
+  font-size: 14px;
+}

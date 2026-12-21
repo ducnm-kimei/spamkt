@@ -163,6 +163,7 @@ describe('portalTreatmentHistorySchema', () => {
     at: '2026-12-01T03:00:00.123Z',
     priceVnd: 9000000,
     status: 'active',
+    packageId: id,
   };
   const page = { items: [entry], nextCursor: null, totalSpentVnd: 9000000, creditAvailableVnd: 0 };
 
@@ -178,6 +179,7 @@ describe('portalTreatmentHistorySchema', () => {
             name: 'Massage',
             priceVnd: null,
             status: 'completed',
+            packageId: null,
           },
         ],
       }).success,

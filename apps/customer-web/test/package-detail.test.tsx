@@ -167,7 +167,7 @@ it('shows a timeline alert when only the sessions request fails, keeping the res
   world.sessions = () => problem('INTERNAL', 500);
   mount();
   expect(
-    await screen.findByText('Không tải được dòng thời gian.', {}, { timeout: 8000 }),
+    await screen.findByText('Không tải được lịch sử sử dụng.', {}, { timeout: 8000 }),
   ).toBeTruthy();
   expect(screen.getByText('Chăm sóc da 4/6')).toBeTruthy();
 }, 15000);
@@ -180,7 +180,7 @@ it('trang 2 lỗi vẫn giữ trang 1', async () => {
   const view = mount();
   await userEvent.click(await screen.findByRole('button', { name: 'Xem thêm buổi đã làm' }));
   expect(
-    await screen.findByText('Không tải được dòng thời gian.', {}, { timeout: 8000 }),
+    await screen.findByText('Không tải được lịch sử sử dụng.', {}, { timeout: 8000 }),
   ).toBeTruthy();
   expect(view.container.querySelectorAll('ol.khach-timeline li')).toHaveLength(1);
   expect(screen.getByText(/16\/12 Chăm sóc da/)).toBeTruthy();
@@ -237,7 +237,7 @@ it('groups the remaining sessions per item', async () => {
 it.each(['completed', 'expired'])('hides upcoming and remaining when %s', async (status) => {
   world.detail = () => json(detail({ displayStatus: status }));
   mount();
-  await screen.findByText('Dòng thời gian');
+  await screen.findByText('Lịch sử sử dụng dịch vụ');
   expect(screen.queryByText('Buổi sắp tới')).toBeNull();
   expect(screen.queryByText('Chưa làm')).toBeNull();
 });

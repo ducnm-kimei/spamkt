@@ -1357,6 +1357,15 @@ describe('migrations 0000-0003: tenant tables', () => {
           'updated_by',
           'updated_at',
         ].map((c) => ({ col: `portal_packages.${c}`, privileges: 'UPDATE' })),
+        // Migration 0121: publication of retail products, same shape as portal_packages.
+        ...[
+          'published',
+          'public_description',
+          'sort_order',
+          'version',
+          'updated_by',
+          'updated_at',
+        ].map((c) => ({ col: `portal_products.${c}`, privileges: 'UPDATE' })),
         ...insert('service_package_imports', [
           'id',
           'tenant_id',

@@ -10,6 +10,7 @@ import {
   portalPublicPackageListSchema,
   portalPublicPackageSchema,
   portalPublicSlotsSchema,
+  portalPublicProductListSchema,
   PROBLEM_CONTENT_TYPE,
 } from '@spamkt/shared';
 import type { Request, Response } from 'express';
@@ -159,6 +160,23 @@ export class PortalPublicController {
     @Res({ passthrough: true }) res: Response,
   ) {
     return this.respond(req, res, (tenantId) => this.service.packageDetail(tenantId, id));
+  }
+  @Get('products')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({
+    operationId: 'portalPublicProducts',
+    summary: 'List published retail products.',
+  })
+  @ApiOkResponse({ schema: schema(portalPublicProductListSchema) })
+  @ApiProblemResponse(404, 'PORTAL_UNAVAILABLE')
+  @ApiProblemResponse(429, 'RATE_LIMITED', {
+    headers: RETRY_AFTER_HEADER('Seconds until admission.'),
+  })
+  @ApiProblemResponse(503, 'RATE_LIMIT_UNAVAILABLE')
+  products(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    return this.respond(req, res, (tenantId) => this.service.products(tenantId));
   }
   @Get('slots')
   @Public()

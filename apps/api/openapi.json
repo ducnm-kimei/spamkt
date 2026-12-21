@@ -49681,6 +49681,54 @@
                       },
                       "type": "array"
                     },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "services": {
                       "items": {
                         "additionalProperties": false,
@@ -49823,7 +49871,14 @@
                       "type": "array"
                     }
                   },
-                  "required": ["settings", "branches", "services", "packages", "warnings"],
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
                   "type": "object"
                 }
               }
@@ -50090,6 +50145,54 @@
                       },
                       "type": "array"
                     },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "services": {
                       "items": {
                         "additionalProperties": false,
@@ -50232,7 +50335,14 @@
                       "type": "array"
                     }
                   },
-                  "required": ["settings", "branches", "services", "packages", "warnings"],
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
                   "type": "object"
                 }
               }
@@ -50626,6 +50736,54 @@
                       },
                       "type": "array"
                     },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "services": {
                       "items": {
                         "additionalProperties": false,
@@ -50768,7 +50926,14 @@
                       "type": "array"
                     }
                   },
-                  "required": ["settings", "branches", "services", "packages", "warnings"],
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
                   "type": "object"
                 }
               }
@@ -50991,6 +51156,54 @@
                       },
                       "type": "array"
                     },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "services": {
                       "items": {
                         "additionalProperties": false,
@@ -51133,7 +51346,14 @@
                       "type": "array"
                     }
                   },
-                  "required": ["settings", "branches", "services", "packages", "warnings"],
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
                   "type": "object"
                 }
               }
@@ -51381,6 +51601,54 @@
                       },
                       "type": "array"
                     },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "services": {
                       "items": {
                         "additionalProperties": false,
@@ -51523,7 +51791,14 @@
                       "type": "array"
                     }
                   },
-                  "required": ["settings", "branches", "services", "packages", "warnings"],
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
                   "type": "object"
                 }
               }
@@ -51795,6 +52070,54 @@
                       },
                       "type": "array"
                     },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "services": {
                       "items": {
                         "additionalProperties": false,
@@ -51937,7 +52260,14 @@
                       "type": "array"
                     }
                   },
-                  "required": ["settings", "branches", "services", "packages", "warnings"],
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
                   "type": "object"
                 }
               }
@@ -51991,6 +52321,465 @@
               }
             },
             "description": "NOT_FOUND: missing or archived package in this tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "VERSION_CONFLICT."
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Body not application/json (UNSUPPORTED_MEDIA_TYPE)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "",
+        "tags": ["portal-settings"],
+        "x-permission": "portal.settings",
+        "x-route-access": "permission"
+      }
+    },
+    "/portal-settings/products/{productId}": {
+      "put": {
+        "operationId": "putPortalProduct",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "productId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "publicDescription": {
+                    "maxLength": 1000,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "published": {
+                    "type": "boolean"
+                  },
+                  "sortOrder": {
+                    "maximum": 9999,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": ["version", "published", "sortOrder"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "branches": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "branchId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "publicPhoneE164": {
+                            "nullable": true,
+                            "pattern": "^\\+[1-9][0-9]{6,14}$",
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "zaloUrl": {
+                            "maxLength": 200,
+                            "nullable": true,
+                            "pattern": "^https:\\/\\/zalo\\.me\\/\\S+$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "branchId",
+                          "name",
+                          "version",
+                          "published",
+                          "publicPhoneE164",
+                          "zaloUrl",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "packages": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "blockedByArchivedService": {
+                            "type": "boolean"
+                          },
+                          "itemCount": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "packageId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "packageId",
+                          "name",
+                          "itemCount",
+                          "blockedByArchivedService",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "services": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "serviceId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "serviceId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "settings": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "clinicalDefaultNotesVisible": {
+                          "type": "boolean"
+                        },
+                        "clinicalDefaultPhotosVisible": {
+                          "type": "boolean"
+                        },
+                        "consentTextVersion": {
+                          "maxLength": 50,
+                          "minLength": 1,
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "coverUrl": {
+                          "format": "uri",
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "displayName": {
+                          "maxLength": 80,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "intro": {
+                          "maxLength": 1000,
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "logoUrl": {
+                          "format": "uri",
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "primaryColor": {
+                          "pattern": "^#[0-9a-fA-F]{6}$",
+                          "type": "string"
+                        },
+                        "senderChannelAccountId": {
+                          "format": "uuid",
+                          "nullable": true,
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                          "type": "string"
+                        },
+                        "showPrices": {
+                          "type": "boolean"
+                        },
+                        "termsVersion": {
+                          "maxLength": 50,
+                          "minLength": 1,
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "version": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "visitReminderText": {
+                          "maxLength": 300,
+                          "nullable": true,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "enabled",
+                        "displayName",
+                        "intro",
+                        "primaryColor",
+                        "showPrices",
+                        "senderChannelAccountId",
+                        "visitReminderText",
+                        "consentTextVersion",
+                        "termsVersion",
+                        "clinicalDefaultPhotosVisible",
+                        "clinicalDefaultNotesVisible",
+                        "logoUrl",
+                        "coverUrl"
+                      ],
+                      "type": "object"
+                    },
+                    "warnings": {
+                      "items": {
+                        "enum": ["PRIMARY_COLOR_DARKENED"],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "BAD_REQUEST."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Unauthenticated. Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PERMISSION_DENIED or PORTAL_DISABLED; all scope required. Not a same-origin request (FORBIDDEN). The user lacks the functional permission portal.settings at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "NOT_FOUND: missing or archived retail product in this tenant. Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
           },
           "409": {
             "content": {
@@ -52199,6 +52988,54 @@
                       },
                       "type": "array"
                     },
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "productId": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "publicDescription": {
+                            "maxLength": 1000,
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "published": {
+                            "type": "boolean"
+                          },
+                          "sortOrder": {
+                            "maximum": 9999,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "version": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "productId",
+                          "name",
+                          "category",
+                          "version",
+                          "published",
+                          "publicDescription",
+                          "sortOrder"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "services": {
                       "items": {
                         "additionalProperties": false,
@@ -52341,7 +53178,14 @@
                       "type": "array"
                     }
                   },
-                  "required": ["settings", "branches", "services", "packages", "warnings"],
+                  "required": [
+                    "settings",
+                    "branches",
+                    "services",
+                    "packages",
+                    "products",
+                    "warnings"
+                  ],
                   "type": "object"
                 }
               }
@@ -56086,6 +56930,12 @@
                             "nullable": true,
                             "type": "string"
                           },
+                          "packageId": {
+                            "format": "uuid",
+                            "nullable": true,
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
                           "priceVnd": {
                             "maximum": 9007199254740991,
                             "minimum": 0,
@@ -56104,7 +56954,8 @@
                           "branchName",
                           "at",
                           "priceVnd",
-                          "status"
+                          "status",
+                          "packageId"
                         ],
                         "type": "object"
                       },
@@ -57047,6 +57898,113 @@
           }
         },
         "summary": "View a published service package.",
+        "tags": ["portal-public"],
+        "x-route-access": "public"
+      }
+    },
+    "/portal/public/products": {
+      "get": {
+        "operationId": "portalPublicProducts",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "products": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "category": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "description": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "referencePriceVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "unit": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["id", "name", "category", "unit", "description"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["products"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "PORTAL_UNAVAILABLE Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "RATE_LIMITED",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until admission.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "RATE_LIMIT_UNAVAILABLE Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying tenant resolution.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "List published retail products.",
         "tags": ["portal-public"],
         "x-route-access": "public"
       }

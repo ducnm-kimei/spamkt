@@ -95,6 +95,23 @@ export async function packageItems(tx: Tx, ids: string[]) {
   return rows;
 }
 
+export async function publishedProducts(tx: Tx) {
+  const { rows } = await tx.execute<{
+    id: string;
+    name: string;
+    category: string | null;
+    unit: string;
+    public_description: string | null;
+    price_vnd: number | null;
+  }>(sql`SELECT p.id, p.name, p.category, p.base_unit AS unit, pp.public_description,
+    p.sale_price_vnd::float8 AS price_vnd
+    FROM portal_products pp
+    JOIN products p ON p.tenant_id = pp.tenant_id AND p.id = pp.product_id
+    WHERE pp.published AND p.status = 'active' AND p.kind = 'retail'
+    ORDER BY pp.sort_order, lower(p.name), p.id`);
+  return rows;
+}
+
 export async function publishedBranch(tx: Tx, id: string) {
   if (!isUuid(id)) return undefined;
   return (await publishedBranches(tx, id.toLowerCase()))[0];
