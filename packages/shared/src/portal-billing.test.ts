@@ -123,11 +123,14 @@ describe('portalOrderListSchema', () => {
     );
   });
 
+  it('rejects a negative totalSpentVnd', () => {
+    expect(portalOrderListSchema.safeParse({ ...list, totalSpentVnd: -1 }).success).toBe(false);
+  });
+
   it('accepts a positive available credit and rejects a negative one', () => {
     expect(portalOrderListSchema.safeParse({ ...list, creditAvailableVnd: 50000 }).success).toBe(
       true,
     );
-    expect(portalOrderListSchema.safeParse({ ...list, totalSpentVnd: -1 }).success).toBe(false);
     expect(portalOrderListSchema.safeParse({ ...list, creditAvailableVnd: -1 }).success).toBe(
       false,
     );
@@ -204,13 +207,16 @@ describe('portalTreatmentHistorySchema', () => {
     ).toBe(false);
   });
 
-  it('accepts a positive available credit and rejects negative money fields', () => {
-    expect(
-      portalTreatmentHistorySchema.safeParse({ ...page, creditAvailableVnd: 50000 }).success,
-    ).toBe(true);
+  it('rejects a negative totalSpentVnd', () => {
     expect(portalTreatmentHistorySchema.safeParse({ ...page, totalSpentVnd: -1 }).success).toBe(
       false,
     );
+  });
+
+  it('accepts a positive available credit and rejects a negative one', () => {
+    expect(
+      portalTreatmentHistorySchema.safeParse({ ...page, creditAvailableVnd: 50000 }).success,
+    ).toBe(true);
     expect(
       portalTreatmentHistorySchema.safeParse({ ...page, creditAvailableVnd: -1 }).success,
     ).toBe(false);
