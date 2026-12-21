@@ -198,6 +198,16 @@ body {
   cursor: pointer;
 }
 
+/* A standalone CTA fills its column; the other .khach-action buttons stay inline. The doubled
+   selector (0,2,0) out-ranks .khach-main a (0,1,1) so the on-brand text color survives. */
+.khach-action.khach-action-block {
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 16px 0;
+  color: var(--color-on-brand);
+}
+
 .khach-section-title {
   margin: 24px 0 12px;
   font-size: 15px;

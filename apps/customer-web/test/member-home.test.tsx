@@ -164,6 +164,24 @@ it('flag off: treatments, appointments and booking shortcuts, no phase 2 rows', 
   expect(screen.queryByText('Ưu đãi dành riêng cho bạn')).toBeNull();
 });
 
+it('links the showcase CTA as a full-width block on the member home', async () => {
+  stub();
+  renderGate();
+  await screen.findByText('Xin chào, Nguyễn Thị Lan');
+  const cta = screen.getByRole('link', { name: 'Xem dịch vụ, gói và sản phẩm của spa' });
+  expect(cta.getAttribute('href')).toBe('/gioi-thieu');
+  expect(cta.className).toContain('khach-action');
+  expect(cta.className).toContain('khach-action-block');
+});
+
+it('keeps the shortcuts unchanged around the showcase CTA', async () => {
+  stub();
+  renderGate();
+  await screen.findByText('Xin chào, Nguyễn Thị Lan');
+  expect(hrefs()).toEqual(expect.arrayContaining(['/lieu-trinh', '/lich-hen', '/dat-lich']));
+  expect(screen.getByRole('navigation', { name: 'Lối tắt' })).toBeTruthy();
+});
+
 it('flag on: orders shortcut replaces appointments, member rows and offers show', async () => {
   stub({ phase2: true, upcoming: () => json({ items: [appt(1, 'confirmed')], nextCursor: null }) });
   renderGate();
@@ -176,6 +194,17 @@ it('flag on: orders shortcut replaces appointments, member rows and offers show'
   expect(navHrefs).toContain('/don-hang');
   expect(navHrefs).not.toContain('/lich-hen');
   await waitFor(() => expect(hrefs().filter((h) => h === '/lich-hen').length).toBeGreaterThan(0));
+});
+
+it('flag on: keeps the orders shortcut and a single showcase CTA', async () => {
+  stub({ phase2: true });
+  renderGate();
+  await screen.findByText('Xin chào, Nguyễn Thị Lan');
+  const nav = screen.getByRole('navigation', { name: 'Lối tắt' });
+  const navHrefs = Array.from(nav.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+  expect(navHrefs).toContain('/don-hang');
+  const ctas = screen.getAllByRole('link', { name: 'Xem dịch vụ, gói và sản phẩm của spa' });
+  expect(ctas).toHaveLength(1);
 });
 
 it('groups the hero, phase rows and shortcuts in one spaced home section', async () => {

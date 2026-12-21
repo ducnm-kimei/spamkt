@@ -162,7 +162,7 @@ export function PublicHome() {
           />
         </>
       )}
-      <Link className="khach-action" href="/gioi-thieu">
+      <Link className="khach-action khach-action-block" href="/gioi-thieu">
         {t('showcase.link')}
       </Link>
       {branches.length > 0 && (

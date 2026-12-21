@@ -1,7 +1,8 @@
 'use client';
 // Everything the spa publishes on one page: packages, services and retail products. Public, so the
-// same for guests and signed-in customers. No buy or payment action, only "Đặt lịch". A section
-// with nothing published is left out; a failed section offers its own retry.
+// same for guests and signed-in customers. No buy or payment action, only "Đặt lịch". All four
+// filter chips always show once loaded; "Tất cả" keeps only sections with data, an empty tab says
+// so, and a failed section offers its own retry.
 import Link from 'next/link';
 import { useState } from 'react';
 import { t } from '../lib/i18n';
@@ -17,6 +18,13 @@ import { CustomerShell, UnavailableNotice } from './customer-shell';
 
 const SECTIONS = ['packages', 'services', 'products'] as const;
 type Section = (typeof SECTIONS)[number];
+
+/** The message of an empty tab; a failed section shows the retry card instead, never this. */
+const sectionEmpty = {
+  packages: 'showcase.emptyPackages',
+  services: 'showcase.emptyServices',
+  products: 'showcase.emptyProducts',
+} as const;
 
 export function Showcase() {
   const home = usePublicHome();
@@ -40,6 +48,7 @@ export function Showcase() {
   const available = SECTIONS.filter((section) => counts[section] > 0);
   const shows = (section: Section) =>
     counts[section] > 0 && (selected === null || selected === section);
+  const sectionQuery = { packages: packages, services: home, products: products };
 
   return (
     <CustomerShell logoUrl={home.data?.spa.logoUrl} title={t('showcase.title')}>
@@ -71,20 +80,23 @@ export function Showcase() {
               <p>{t('showcase.empty')}</p>
             </section>
           )}
-          {available.length > 1 && (
-            <div aria-label={t('showcase.filter')} className="khach-chips" role="group">
-              {[null, ...available].map((section) => (
-                <button
-                  aria-pressed={selected === section}
-                  className="khach-chip"
-                  key={section ?? 'all'}
-                  onClick={() => setSelected(section)}
-                  type="button"
-                >
-                  {t(section === null ? 'showcase.all' : `showcase.${section}`)}
-                </button>
-              ))}
-            </div>
+          <div aria-label={t('showcase.filter')} className="khach-chips" role="group">
+            {[null, ...SECTIONS].map((section) => (
+              <button
+                aria-pressed={selected === section}
+                className="khach-chip"
+                key={section ?? 'all'}
+                onClick={() => setSelected(section)}
+                type="button"
+              >
+                {t(section === null ? 'showcase.all' : `showcase.${section}`)}
+              </button>
+            ))}
+          </div>
+          {selected !== null && counts[selected] === 0 && !sectionQuery[selected].isError && (
+            <section className="khach-card" role="status">
+              <p>{t(sectionEmpty[selected])}</p>
+            </section>
           )}
           {shows('packages') && (
             <section aria-labelledby="khach-gt-goi">

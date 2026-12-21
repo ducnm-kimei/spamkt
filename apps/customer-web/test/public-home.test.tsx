@@ -146,6 +146,32 @@ it('links the single branch call and Zalo directly', async () => {
   expect(zaloLink.getAttribute('rel')).toBe('noopener noreferrer');
 });
 
+it('links the showcase CTA as a full-width block', async () => {
+  stubPortal(homeFixture());
+  renderHome();
+  await screen.findByRole('heading', { name: 'Lavender Spa' });
+  const cta = screen.getByRole('link', { name: 'Xem dịch vụ, gói và sản phẩm của spa' });
+  expect(cta.getAttribute('href')).toBe('/gioi-thieu');
+  expect(cta.className).toContain('khach-action');
+  expect(cta.className).toContain('khach-action-block');
+});
+
+it('keeps the call and Zalo buttons inline without the block modifier', async () => {
+  const branch = { id: uid(1), name: 'Cơ sở Quận 1', address: '123 Nguyễn Huệ' };
+  stubPortal(homeFixture({ branches: [branch] }), {
+    branches: [
+      { ...branch, publicPhoneE164: '+842812345678', zaloUrl: 'https://zalo.me/842812345678' },
+    ],
+  });
+  renderHome();
+  const callLink = await screen.findByRole('link', { name: 'Gọi spa' });
+  expect(callLink.className).toContain('khach-action');
+  expect(callLink.className).not.toContain('khach-action-block');
+  const zaloLink = screen.getByRole('link', { name: 'Zalo spa (mở tab mới)' });
+  expect(zaloLink.className).toContain('khach-action');
+  expect(zaloLink.className).not.toContain('khach-action-block');
+});
+
 it('caps branch cards at three, links "Xem" to /co-so and opens the contact sheet', async () => {
   const user = userEvent.setup();
   const branches = [1, 2, 3, 4].map((n) => ({ id: uid(n), name: `Cơ sở ${n}`, address: null }));
