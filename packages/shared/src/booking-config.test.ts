@@ -46,6 +46,8 @@ describe('booking config constants', () => {
         'RESOURCE_LIMIT_REACHED',
         'RESOURCE_NAME_TAKEN',
         'SERVICE_ARCHIVED',
+        'SERVICE_IMAGE_INVALID',
+        'SERVICE_IMAGE_NOT_UPLOADED',
         'SERVICE_LIMIT_REACHED',
         'SERVICE_NAME_TAKEN',
         'SERVICE_NOT_FOUND',

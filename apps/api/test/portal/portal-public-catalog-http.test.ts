@@ -305,12 +305,12 @@ it('signs imageUrl only for published, active services and retail products of th
   await withStorageApp(w.ta, async (get) => {
     const home = portalPublicHomeSchema.parse(body(await get('home')));
     const homeServices = home.serviceGroups.flatMap((g) => g.services);
-    expect(homeServices.map((s) => s.id).sort()).toEqual([plain, w.svc].sort());
+    expect(homeServices.map((s) => s.id).sort()).toEqual([noPrice, plain, w.svc].sort());
     signed(homeServices.find((s) => s.id === w.svc)!.imageUrl);
     expect(homeServices.find((s) => s.id === plain)!.imageUrl).toBeNull();
 
     const list = portalPublicServiceListSchema.parse(body(await get('services')));
-    expect(list.services.map((s) => s.id).sort()).toEqual([plain, w.svc].sort());
+    expect(list.services.map((s) => s.id).sort()).toEqual([noPrice, plain, w.svc].sort());
     signed(list.services.find((s) => s.id === w.svc)!.imageUrl);
     expect(list.services.find((s) => s.id === plain)!.imageUrl).toBeNull();
 
@@ -321,7 +321,7 @@ it('signs imageUrl only for published, active services and retail products of th
     ).toBeNull();
 
     const branch = portalPublicBranchDetailSchema.parse(body(await get(`branches/${w.branchA}`)));
-    expect(branch.services.map((s) => s.id).sort()).toEqual([plain, w.svc].sort());
+    expect(branch.services.map((s) => s.id).sort()).toEqual([noPrice, plain, w.svc].sort());
     signed(branch.services.find((s) => s.id === w.svc)!.imageUrl);
     expect(branch.services.find((s) => s.id === plain)!.imageUrl).toBeNull();
 

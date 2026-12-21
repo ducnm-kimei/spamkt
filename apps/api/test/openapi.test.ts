@@ -406,8 +406,8 @@ describe('OpenAPI generation', () => {
       '/inventory/product-imports/{id}',
       '/inventory/product-imports/{id}/confirm',
       '/inventory/products',
-      '/inventory/products/{id}',
       '/inventory/products/image-uploads', // S28-02b
+      '/inventory/products/{id}',
       '/inventory/products/{id}/archive',
       '/inventory/products/{id}/image',
       '/inventory/products/{id}/image/remove',
