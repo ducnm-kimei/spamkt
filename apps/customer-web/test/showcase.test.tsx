@@ -14,7 +14,10 @@ const home = {
   spa: { displayName: 'Spa An', logoUrl: null },
   branches: [],
   serviceGroups: [
-    { category: 'Da', services: [{ id: uid(1), name: 'Facial', durationMinutes: 60 }] },
+    {
+      category: 'Da',
+      services: [{ id: uid(1), name: 'Facial', durationMinutes: 60, imageUrl: null }],
+    },
   ],
 };
 const product = {
@@ -23,8 +26,23 @@ const product = {
   category: null,
   unit: 'chai',
   description: null,
+  imageUrl: null,
   referencePriceVnd: 250000,
 };
+const imageUrl = 'https://files.example.test/image.jpg';
+const serviceWith = (url: string | null) => ({
+  id: uid(1),
+  name: 'Facial',
+  durationMinutes: 60,
+  imageUrl: url,
+});
+const homeWith = (service: ReturnType<typeof serviceWith>) => () =>
+  json({
+    spa: home.spa,
+    branches: [],
+    serviceGroups: [{ category: 'Da', services: [service] }],
+  });
+const productWith = (url: string | null) => ({ ...product, imageUrl: url });
 const pkg = {
   id: uid(3),
   name: 'Gói Da',
@@ -177,4 +195,114 @@ it('offers "Đặt lịch" when any section has data', async () => {
   show();
   const cta = await screen.findByRole('link', { name: 'Đặt lịch' });
   expect(cta.getAttribute('href')).toBe('/dat-lich');
+});
+
+it('shows a lazy thumbnail for a service with an image, keeping the link and minutes', async () => {
+  stub(noProducts, () => json({ packages: [] }), homeWith(serviceWith(imageUrl)));
+  const { container } = show();
+  const link = await screen.findByRole('link', { name: 'Facial' });
+  const row = link.closest('li')!;
+  expect(row.className).toContain('khach-row-media');
+  const img = screen.getByRole('img', { name: 'Facial' });
+  expect(img.getAttribute('src')).toBe(imageUrl);
+  expect(img.getAttribute('loading')).toBe('lazy');
+  expect(img.className).toBe('khach-row-thumb');
+  expect(row.contains(img)).toBe(true);
+  expect(link.getAttribute('href')).toBe(`/dich-vu/${uid(1)}`);
+  expect(screen.getByText('Da · 60 phút')).toBeTruthy();
+  expect(container.querySelectorAll('img')).toHaveLength(1);
+});
+
+it('keeps the text-only service row when the service has no image', async () => {
+  stub(noProducts);
+  const { container } = show();
+  const link = await screen.findByRole('link', { name: 'Facial' });
+  const row = link.closest('li')!;
+  expect(row.className).toBe('khach-row');
+  expect(row.querySelector('img')).toBeNull();
+  expect(row.className).not.toContain('khach-row-media');
+  expect(container.querySelectorAll('img')).toHaveLength(0);
+});
+
+it('shows a lazy thumbnail for a product with an image', async () => {
+  stub(
+    () => json({ products: [productWith(imageUrl)] }),
+    () => json({ packages: [] }),
+    emptyHome,
+  );
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Sản phẩm' }));
+  const name = await screen.findByText('Serum');
+  const row = name.closest('li')!;
+  expect(row.className).toContain('khach-row-media');
+  const img = screen.getByRole('img', { name: 'Serum' });
+  expect(img.getAttribute('src')).toBe(imageUrl);
+  expect(img.getAttribute('loading')).toBe('lazy');
+  expect(img.className).toBe('khach-row-thumb');
+  expect(row.contains(img)).toBe(true);
+  expect(screen.getByText('Đơn vị: chai')).toBeTruthy();
+  expect(screen.getByText('Giá tham khảo 250.000 ₫')).toBeTruthy();
+});
+
+it('keeps the text-only product row when the product has no image', async () => {
+  stub(
+    () => json({ products: [productWith(null)] }),
+    () => json({ packages: [] }),
+    emptyHome,
+  );
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Sản phẩm' }));
+  const name = await screen.findByText('Serum');
+  const row = name.closest('li')!;
+  expect(row.className).toBe('khach-row');
+  expect(row.querySelector('img')).toBeNull();
+});
+
+it('replaces a broken thumbnail with an aria-hidden fallback and keeps the name', async () => {
+  stub(noProducts, () => json({ packages: [] }), homeWith(serviceWith(imageUrl)));
+  show();
+  const link = await screen.findByRole('link', { name: 'Facial' });
+  const row = link.closest('li')!;
+  fireEvent.error(screen.getByRole('img', { name: 'Facial' }));
+  expect(screen.queryByRole('img', { name: 'Facial' })).toBeNull();
+  const fallback = row.querySelector('.khach-row-thumb-fallback');
+  expect(fallback).toBeTruthy();
+  expect(fallback?.className).toContain('khach-row-thumb');
+  expect(fallback?.getAttribute('aria-hidden')).toBe('true');
+  expect(screen.getByRole('link', { name: 'Facial' })).toBeTruthy();
+});
+
+it('keeps thumbnails on each tab and shows the empty notice on a tab without items', async () => {
+  stub(
+    () => json({ products: [productWith(imageUrl)] }),
+    () => json({ packages: [] }),
+    homeWith(serviceWith(imageUrl)),
+  );
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Sản phẩm' }));
+  expect(screen.getByRole('img', { name: 'Serum' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'Facial' })).toBeNull();
+  expect(screen.queryByRole('img', { name: 'Facial' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Dịch vụ' }));
+  expect(screen.getByRole('img', { name: 'Facial' })).toBeTruthy();
+  expect(screen.queryByText('Serum')).toBeNull();
+  expect(screen.queryByRole('img', { name: 'Serum' })).toBeNull();
+
+  cleanup();
+  stub(noProducts, () => json({ packages: [] }), homeWith(serviceWith(imageUrl)));
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Sản phẩm' }));
+  expect(screen.getByText('Spa chưa công bố sản phẩm nào.')).toBeTruthy();
+  expect(screen.queryByRole('img')).toBeNull();
+});
+
+it('has no buy or payment action on rows with images', async () => {
+  stub(
+    () => json({ products: [productWith(imageUrl)] }),
+    () => json({ packages: [] }),
+    homeWith(serviceWith(imageUrl)),
+  );
+  const { container } = show();
+  await screen.findByRole('link', { name: 'Facial' });
+  expect(container.textContent).not.toMatch(/mua|thanh toán|giỏ hàng/i);
 });

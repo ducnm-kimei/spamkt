@@ -15,6 +15,7 @@ import {
 } from '../lib/portal/public';
 import { CatalogPackageCard } from './catalog-packages';
 import { CustomerShell, UnavailableNotice } from './customer-shell';
+import { RowThumb } from './row-thumb';
 
 const SECTIONS = ['packages', 'services', 'products'] as const;
 type Section = (typeof SECTIONS)[number];
@@ -120,22 +121,28 @@ export function Showcase() {
               <ul className="khach-list">
                 {groups.map((group) =>
                   group.services.map((service) => (
-                    <li className="khach-row" key={service.id}>
-                      <p>
-                        <Link className="khach-row-link" href={`/dich-vu/${service.id}`}>
-                          {service.name}
-                        </Link>
-                      </p>
-                      <p>
-                        {group.category !== null
-                          ? `${group.category} · ${t('home.minutes', { n: service.durationMinutes })}`
-                          : t('home.minutes', { n: service.durationMinutes })}
-                      </p>
-                      {service.referencePriceVnd != null && (
-                        <p className="khach-row-price">
-                          {t('home.priceFrom', { price: formatVnd(service.referencePriceVnd) })}
+                    <li
+                      className={service.imageUrl ? 'khach-row khach-row-media' : 'khach-row'}
+                      key={service.id}
+                    >
+                      {service.imageUrl && <RowThumb url={service.imageUrl} name={service.name} />}
+                      <div className="khach-row-body">
+                        <p>
+                          <Link className="khach-row-link" href={`/dich-vu/${service.id}`}>
+                            {service.name}
+                          </Link>
                         </p>
-                      )}
+                        <p>
+                          {group.category !== null
+                            ? `${group.category} · ${t('home.minutes', { n: service.durationMinutes })}`
+                            : t('home.minutes', { n: service.durationMinutes })}
+                        </p>
+                        {service.referencePriceVnd != null && (
+                          <p className="khach-row-price">
+                            {t('home.priceFrom', { price: formatVnd(service.referencePriceVnd) })}
+                          </p>
+                        )}
+                      </div>
                     </li>
                   )),
                 )}
@@ -149,20 +156,26 @@ export function Showcase() {
               </h2>
               <ul className="khach-list">
                 {productList.map((product) => (
-                  <li className="khach-row" key={product.id}>
-                    <p>
-                      <strong>{product.name}</strong>
-                    </p>
-                    <p>
-                      {product.category !== null && `${product.category} · `}
-                      {t('showcase.unit', { unit: product.unit })}
-                    </p>
-                    {product.description !== null && <p>{product.description}</p>}
-                    {product.referencePriceVnd != null && (
-                      <p className="khach-row-price">
-                        {t('showcase.price', { price: formatVnd(product.referencePriceVnd) })}
+                  <li
+                    className={product.imageUrl ? 'khach-row khach-row-media' : 'khach-row'}
+                    key={product.id}
+                  >
+                    {product.imageUrl && <RowThumb url={product.imageUrl} name={product.name} />}
+                    <div className="khach-row-body">
+                      <p>
+                        <strong>{product.name}</strong>
                       </p>
-                    )}
+                      <p>
+                        {product.category !== null && `${product.category} · `}
+                        {t('showcase.unit', { unit: product.unit })}
+                      </p>
+                      {product.description !== null && <p>{product.description}</p>}
+                      {product.referencePriceVnd != null && (
+                        <p className="khach-row-price">
+                          {t('showcase.price', { price: formatVnd(product.referencePriceVnd) })}
+                        </p>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
