@@ -86,8 +86,15 @@ describe.each(TABLES)('S28-02a %s.image_key', (table) => {
       }
     });
     expect(await sqlState(gateway)).toBe('42501');
-    expect(await sqlState(onRelayConnection((query) => query(text, [key, w.ids[table]])))).toBe(
-      '42501',
-    );
+    const relay = onRelayConnection(async (query) => {
+      await query('BEGIN');
+      try {
+        await query("SELECT set_config('app.tenant_id', $1, true)", [w.tenantId]);
+        return await query(text, [key, w.ids[table]]);
+      } finally {
+        await query('ROLLBACK');
+      }
+    });
+    expect(await sqlState(relay)).toBe('42501');
   });
 });

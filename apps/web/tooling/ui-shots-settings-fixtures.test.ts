@@ -1161,6 +1161,8 @@ describe('ui-shots settings fixture', () => {
       baseUnit: expect.any(String),
       category: expect.any(String),
       units: expect.any(Array),
+      imageUrl: null,
+      hasImage: false,
       archivedAt: status === 'archived' ? '2026-11-02T00:00:00.000Z' : null,
       createdAt: '2026-11-01T00:00:00.000Z',
       updatedAt: expect.any(String),

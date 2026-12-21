@@ -216,7 +216,9 @@ it('shows a cover image before the info card when the service has an image', asy
   const cta = screen.getByRole('link', { name: 'Đặt lịch' });
   expect(cta.getAttribute('href')).toBe('/dat-lich');
   fireEvent.click(cta);
-  expect(loadDraft()).toMatchObject({ serviceId: uid(5), branchId: undefined });
+  const draft = loadDraft();
+  expect(draft?.serviceId).toBe(uid(5));
+  expect(draft?.branchId).toBeUndefined();
   clearDraft();
 });
 
