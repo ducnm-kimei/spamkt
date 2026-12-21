@@ -349,3 +349,5 @@
 - **Chủ dự án can thiệp:** duyệt Q-96 (bộ cấu hình mặc định cơ sở mới, kho "Kho chính" theo từng cơ sở) và chỉ đạo deploy thử `dev 9b1a347` lên stack tunnel `spa-co.shop` trong lúc chờ cổng (migration 0120 + backup image/DB).
 - **So sánh baseline:** không có số đo `/cook` cũ cho cùng cỡ task (n/a).
 - **Còn lại:** không có follow-up chặn; S27 đã đóng, chưa có bảng S28/không có PREP khi đóng; worktree lane S27 đã dọn (`sprint-clean.sh`, 0 project); không có PR ngoài sprint trong lúc cổng.
+
+- 2026-12-21 S27-04 PR #2560: Cần chủ dự án quyết — thiết kế bulk không mang `version` trong body (thay thế theo phạm vi chọn, khóa nhân viên tuần tự hóa) — phương án khác: thêm version vào body (khác đặc tả S27-04) → đã chọn: giữ thiết kế không version theo đặc tả S27-04; merge `--auto R3` (tenant-reviewer sạch, security-reviewer sạch đúng SHA b1143b8d), gắn `owner-spot-check`.

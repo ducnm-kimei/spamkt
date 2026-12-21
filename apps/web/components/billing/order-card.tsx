@@ -122,9 +122,6 @@ export function OrderCard({
             </li>
           ))}
         </ul>
-        <p className="text-right font-semibold">
-          {t('total', { amount: formatVnd(order.totalVnd) })}
-        </p>
         {!active && order.cancelReason ? (
           <p className="text-sm break-words text-ink-muted">
             {t('cancelReason', { reason: order.cancelReason })}

@@ -5053,17 +5053,15 @@
       },
       "summary": {
         "label": "Tổng cộng của khách",
-        "ordered": "Tổng đơn hiệu lực",
         "paid": "Đã thanh toán",
         "remaining": "Còn nợ",
-        "hint": "Tổng đơn, đã thanh toán và còn nợ tính theo từng đơn hiệu lực; số dư khách có thể dùng là tiền đã thu chưa gắn đơn."
+        "hint": "Đã thanh toán và còn nợ tính theo từng đơn hiệu lực; số dư khách có thể dùng là tiền đã thu chưa gắn đơn."
       },
       "order": {
         "title": "Đơn {no} · {date} · {branch}",
         "status": { "active": "Hiệu lực", "cancelled": "Đã hủy" },
         "service": "Dịch vụ",
         "package": "Gói liệu trình",
-        "total": "Tổng: {amount}",
         "cancelReason": "Lý do hủy: {reason}",
         "collected": "Đã thu {amount}",
         "paidLabel": "Đã thanh toán {amount}",

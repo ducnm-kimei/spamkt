@@ -104,14 +104,7 @@ export function BillingTab({
       <Card>
         <CardContent className="flex flex-col gap-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <dl
-              aria-label={t('summary.label')}
-              className="grid flex-1 grid-cols-2 gap-3 sm:grid-cols-3"
-            >
-              <div>
-                <dt className="text-xs text-ink-muted">{t('summary.ordered')}</dt>
-                <dd className="text-lg font-semibold">{formatVnd(totals.orderedVnd)}</dd>
-              </div>
+            <dl aria-label={t('summary.label')} className="grid flex-1 grid-cols-2 gap-3">
               <div>
                 <dt className="text-xs text-ink-muted">{t('summary.paid')}</dt>
                 <dd className="text-lg font-semibold">{formatVnd(totals.paidVnd)}</dd>
