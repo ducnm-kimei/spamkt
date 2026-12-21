@@ -18,6 +18,8 @@ const vt1: Product = {
   status: 'active',
   archivedAt: null,
   version: 1,
+  imageUrl: null,
+  hasImage: false,
   units: [],
   createdAt: '2026-12-01T00:00:00Z',
   updatedAt: '2026-12-01T00:00:00Z',
