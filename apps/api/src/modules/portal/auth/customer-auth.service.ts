@@ -10,6 +10,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   API_ERROR_CODES,
   maskPhone,
+  maskPhonesInText,
   normalizePhone,
   PORTAL_AUTH_ERROR_CODES,
   type PortalAuthChangePasswordRequest,
@@ -564,7 +565,9 @@ export class CustomerAuthService {
       bytes.fill(0);
       return {
         account: { phoneMasked: maskPhone(phone), termsVersion: row.terms_version },
-        customer: { displayName: row.full_name },
+        customer: {
+          displayName: row.full_name === null ? null : maskPhonesInText(row.full_name),
+        },
       };
     });
   }

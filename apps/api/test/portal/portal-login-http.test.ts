@@ -432,6 +432,23 @@ describe('me, logout and the session guard', () => {
     });
   });
 
+  it('masks a phone number used as the Zalo display name', async () => {
+    const crypto = f.app.get(CryptoService, { strict: false });
+    const phone = '0901234188';
+    const minh = await seedAccount(crypto, f.ta, { phone, password: PASSWORD, fullName: 'Tạm' });
+    await withTenant(f.ta, (tx) =>
+      tx.execute(sql`UPDATE customers SET full_name = NULL, display_name = ${phone}
+        WHERE id = ${minh.customerId}::uuid`),
+    );
+    const s = await seedSession(f.ta, minh.accountId);
+    const reply = await me(s.token);
+    expect(reply.status, reply.text).toBe(200);
+    expect(portalMeResponseSchema.parse(JSON.parse(reply.text)).customer).toEqual({
+      displayName: '09xx xxx 188',
+    });
+    expect(reply.text).not.toContain(phone);
+  });
+
   it('refuses a staff Bearer token, no cookie, and a portal cookie on a staff route', async () => {
     const staff = await me(undefined, 'a', { authorization: `Bearer ${f.actors.owner.token}` });
     expect(staff.status).toBe(401);
