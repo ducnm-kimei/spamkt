@@ -49,6 +49,7 @@ function item(itemId, status, serviceName, startsAt, prop) {
     endsAt: end,
     proposal: prop,
     version: 1,
+    closedReason: null,
   };
 }
 
