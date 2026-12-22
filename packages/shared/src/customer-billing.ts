@@ -11,6 +11,17 @@ export const CUSTOMER_PAYMENT_KINDS = ['payment', 'reversal', 'credit'] as const
 export const CUSTOMER_PAYMENT_METHODS = ['cash', 'transfer', 'card'] as const;
 /** Ledger methods: cash methods plus `credit`, which applies the customer's existing credit to one order. */
 export const CUSTOMER_PAYMENT_RECORD_METHODS = [...CUSTOMER_PAYMENT_METHODS, 'credit'] as const;
+/** Every row the ledger may hold: `grant` adds balance (not money collected), `grant_close` ends a grant. */
+export const CUSTOMER_LEDGER_KINDS = [...CUSTOMER_PAYMENT_KINDS, 'grant', 'grant_close'] as const;
+export const CUSTOMER_LEDGER_METHODS = [...CUSTOMER_PAYMENT_RECORD_METHODS, 'grant'] as const;
+export const CUSTOMER_GRANT_SOURCES = [
+  'voucher',
+  'session_conversion',
+  'service_return',
+  'product_return',
+  'adjustment',
+] as const;
+export const CUSTOMER_GRANT_CLOSE_REASONS = ['expired', 'voided'] as const;
 
 export type CustomerOrderStatus = (typeof CUSTOMER_ORDER_STATUSES)[number];
 export type CustomerPaymentKind = (typeof CUSTOMER_PAYMENT_KINDS)[number];

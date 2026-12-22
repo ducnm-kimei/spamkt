@@ -1309,6 +1309,11 @@ describe('migrations 0000-0003: tenant tables', () => {
           'reverses_payment_id',
           'reason',
           'actor_user_id',
+          'grant_source',
+          'expires_on',
+          'grant_id',
+          'order_item_id',
+          'close_reason',
         ]),
         ...['status', 'cancel_reason', 'version', 'updated_at'].map((c) => ({
           col: `customer_orders.${c}`,
@@ -3719,6 +3724,12 @@ const ALTER_FK_TO_FORCE_RLS_ALLOWED: Readonly<Record<string, string[]>> = {
   // S13-01a: the 0106 debt, FK of customer_order_items.customer_package_id (NULL on every row the API
   // wrote) to the new customer_packages; SELECT revoked/restored around validation, as in 0056.
   '0108_s13_customer_packages.sql': ['customer_order_items_package_fk'],
+  // S32-01: FKs of the new nullable customer_payments.grant_id and order_item_id (NULL on every row)
+  // to customer_payments and customer_order_items; SELECT revoked/restored around validation.
+  '0130_s32_customer_ledger_grants.sql': [
+    'customer_payments_grant_fk',
+    'customer_payments_order_item_fk',
+  ],
   // S25-02a: FK of the new nullable customer_order_items.product_id (NULL on every row) to products;
   // SELECT revoked/restored around validation, as in 0108.
   '0115_s25_order_item_product.sql': ['customer_order_items_product_fk'],

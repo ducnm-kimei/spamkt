@@ -4,6 +4,12 @@ import {
   CUSTOMER_ORDER_ERROR_CODES,
   CUSTOMER_ORDER_ITEM_KINDS,
   CUSTOMER_PAYMENT_ERROR_CODES,
+  CUSTOMER_GRANT_CLOSE_REASONS,
+  CUSTOMER_GRANT_SOURCES,
+  CUSTOMER_LEDGER_KINDS,
+  CUSTOMER_LEDGER_METHODS,
+  CUSTOMER_PAYMENT_KINDS,
+  CUSTOMER_PAYMENT_RECORD_METHODS,
   MAX_PAYMENT_VND,
   MAX_UNIT_PRICE_VND,
   ORDER_ITEMS_MAX,
@@ -863,5 +869,31 @@ describe('branch order list schemas (S25-05a)', () => {
   it('branchOrderSchema accepts a null customer name and refuses a phone key', () => {
     expect(branchOrderSchema.safeParse(order).success).toBe(true);
     expect(branchOrderSchema.safeParse({ ...order, phone: '0900000000' }).success).toBe(false);
+  });
+});
+
+describe('S32-01 grant ledger constants', () => {
+  it.each<[string, readonly string[], string[]]>([
+    [
+      'ledger kinds',
+      CUSTOMER_LEDGER_KINDS,
+      ['payment', 'reversal', 'credit', 'grant', 'grant_close'],
+    ],
+    ['ledger methods', CUSTOMER_LEDGER_METHODS, ['cash', 'transfer', 'card', 'credit', 'grant']],
+    [
+      'grant sources',
+      CUSTOMER_GRANT_SOURCES,
+      ['voucher', 'session_conversion', 'service_return', 'product_return', 'adjustment'],
+    ],
+    ['grant close reasons', CUSTOMER_GRANT_CLOSE_REASONS, ['expired', 'voided']],
+    // The grant kinds never reach the counter's record/reverse contract.
+    ['payment kinds (unchanged)', CUSTOMER_PAYMENT_KINDS, ['payment', 'reversal', 'credit']],
+    [
+      'record methods (unchanged)',
+      CUSTOMER_PAYMENT_RECORD_METHODS,
+      ['cash', 'transfer', 'card', 'credit'],
+    ],
+  ])('%s', (_name, actual, expected) => {
+    expect(actual).toEqual(expected);
   });
 });
