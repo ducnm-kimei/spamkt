@@ -219,6 +219,19 @@ const rowOf = (r: Selected) => ({
 });
 export type ConversationRow = ReturnType<typeof rowOf>;
 
+// One index probe per row: with no statistics the planner expects one conversation and otherwise
+// joins against every customer of the tenant for each row (quadratic). OFFSET 0 keeps it lateral.
+const customerOfRow = sql`LATERAL (SELECT * FROM ${customers}
+  WHERE ${customers.tenantId} = ${conversations.tenantId}
+    AND ${customers.id} = ${conversations.customerId} OFFSET 0) AS "customers"`;
+
+// The inner OFFSET 0 keeps user_id out of the index choice: the lookup goes by conversation (a few
+// readers), never through every marker of the caller.
+const readOfRow = (userId: string) => sql`LATERAL (SELECT * FROM (SELECT * FROM ${conversationReads}
+    WHERE ${conversationReads.tenantId} = ${conversations.tenantId}
+      AND ${conversationReads.conversationId} = ${conversations.id} OFFSET 0) AS "conversation_reads"
+  WHERE ${conversationReads.userId} = ${userId}) AS "conversation_reads"`;
+
 /** The list query, not awaited (the perf test EXPLAINs exactly this). */
 export function buildConversationListQuery(
   tx: Tx,
@@ -239,8 +252,8 @@ export function buildConversationListQuery(
         'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
     })
     .from(conversations)
-    .leftJoin(customers, sameTenant(customers, conversations.customerId))
-    .leftJoin(conversationReads, readJoin(access.userId))
+    .leftJoin(customerOfRow, sql`true`)
+    .leftJoin(readOfRow(access.userId), sql`true`)
     .where(
       and(
         inboxScopeWhere(access, queue),
