@@ -46,6 +46,7 @@ const item = (n: number, over: Partial<Item> = {}): Item => ({
   startsAt: '2026-12-10T07:30:00Z',
   endsAt: '2026-12-10T08:30:00Z',
   proposal: null,
+  closedReason: null,
   version: 3,
   ...over,
 });
@@ -159,6 +160,35 @@ it('shows the proposed time and switches to history with its own query', async (
   await user.click(screen.getByRole('button', { name: 'Lịch sử' }));
   expect(await screen.findByText('Hoàn thành')).toBeTruthy();
   expect(lists().length).toBeGreaterThanOrEqual(2);
+});
+
+it('says the system closed a past-due appointment, on the card and in the sheet', async () => {
+  const user = userEvent.setup();
+  world.list = (tab) =>
+    tab === 'history'
+      ? json({
+          items: [item(7, { status: 'no_show', closedReason: 'past_due' })],
+          nextCursor: null,
+        })
+      : json({ items: [], nextCursor: null });
+  mount();
+  await user.click(await screen.findByRole('button', { name: 'Lịch sử' }));
+  expect(await screen.findByText('Hệ thống tự đóng: quá ngày hẹn')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Xem: Dịch vụ 7' }));
+  const dialog = document.querySelector('dialog[open]') as HTMLElement;
+  expect(within(dialog).getByText('Hệ thống tự đóng: quá ngày hẹn')).toBeTruthy();
+});
+
+it('shows no system-closed line for an appointment without that reason', async () => {
+  const user = userEvent.setup();
+  world.list = (tab) =>
+    tab === 'history'
+      ? json({ items: [item(7, { status: 'cancelled', closedReason: null })], nextCursor: null })
+      : json({ items: [], nextCursor: null });
+  mount();
+  await user.click(await screen.findByRole('button', { name: 'Lịch sử' }));
+  await user.click(await screen.findByRole('button', { name: 'Xem: Dịch vụ 7' }));
+  expect(screen.queryByText('Hệ thống tự đóng: quá ngày hẹn')).toBeNull();
 });
 
 it('loads the next page by cursor', async () => {

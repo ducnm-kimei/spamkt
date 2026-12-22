@@ -81,6 +81,8 @@ API kiểm quyền → ghi `messages` trạng thái `queued` → job vào hàng 
 
 Nhân viên tạo `booking_links` (token ngẫu nhiên, gắn khách + cơ sở, hết hạn 7 ngày) → khách mở trang SSR, chọn khung giờ (tính từ ca làm − lịch đã nhận − nghỉ − dọn phòng) → giữ chỗ 15 phút → `appointments` trạng thái `pending` → push cho quản lý → duyệt/đề xuất giờ/từ chối → tin Zalo kết quả qua hàng đợi gửi → nhắc lịch bằng job hẹn giờ (24h, 2h).
 
+Tự đóng lịch quá ngày (S28-06, Q-97): tiến trình `api` có bộ lập lịch, mỗi 60 giây đưa job `booking.appointment_past_due` của từng tenant vào hàng đợi `maintenance` (mã job theo tenant + khung 15 phút nên không trùng; `spa_platform` chỉ đọc id tenant). Worker đóng theo lô các lịch đã qua ngày hẹn (giờ Việt Nam) với actor `system`, không gửi tin cho khách.
+
 ## 3. Cấu trúc thư mục
 
 ```

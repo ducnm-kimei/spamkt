@@ -161,7 +161,8 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
     expect(reply.status, reply.text).toBe(200);
     return dashboardResponseSchema.parse(JSON.parse(reply.text));
   };
-  const addAppointment = (branch: string, who: string, interval: string) =>
+  /** `at` is an interval from now, or an exact start. */
+  const addAppointment = (branch: string, who: string, at: string | SQL, status = 'confirmed') =>
     withTenant(tenantId, async (tx) => {
       const [customer] = (
         await tx.execute<{ id: string }>(
@@ -170,10 +171,10 @@ async function fixture({ branches: branchCount = 2, rows = 1 }: Options = {}) {
             WHERE branch_id = ${branch} AND customer_id IS NOT NULL LIMIT 1`,
         )
       ).rows;
-      const start = sql`now() + ${interval}::interval`;
+      const start = typeof at === 'string' ? sql`now() + ${at}::interval` : at;
       await tx.execute(sql`INSERT INTO appointments(id,tenant_id,customer_id,branch_id,service_id,
         performer_user_id,status,source,created_by,starts_at,ends_at,blocked_until)
-        SELECT ${uuidv7()},${tenantId},${customer!.id},${branch},${service},${who},'confirmed','staff',
+        SELECT ${uuidv7()},${tenantId},${customer!.id},${branch},${service},${who},${status},'staff',
         ${owner!.userId},${start},${start} + interval '30 minutes',${start} + interval '30 minutes'`);
     });
   return {
@@ -411,6 +412,15 @@ describe('dashboard HTTP', () => {
     const blindCards = (await f.parsed(blind.token)).cards;
     expect(blindCards).not.toHaveProperty('appointmentsPending');
     expect(blindCards).not.toHaveProperty('affectedAppointments');
+  });
+
+  it('appointmentsPending: a request from before today is not counted', async () => {
+    const f = await fixture(); // one future pending per branch
+    await f.addAppointment(f.branchA, f.tech.userId, vn('-1 minute'), 'pending');
+    expect((await f.parsed()).cards.appointmentsPending).toBe(2);
+    expect((await f.parsed(f.manager.token)).cards.appointmentsPending).toBe(1);
+    await f.addAppointment(f.branchA, f.tech.userId, vn('1 minute'), 'pending'); // today counts
+    expect((await f.parsed(f.manager.token)).cards.appointmentsPending).toBe(2);
   });
 
   it('autoPausedCampaigns: counts auto_paused campaigns in the view scope; absent without campaign permission', async () => {

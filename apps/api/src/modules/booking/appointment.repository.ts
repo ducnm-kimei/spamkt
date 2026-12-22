@@ -134,9 +134,11 @@ export const listHistory = (tx: Tx, appointmentId: string) =>
     .from(appointmentStatusHistory)
     .where(eq(appointmentStatusHistory.appointmentId, appointmentId))
     .orderBy(asc(appointmentStatusHistory.createdAt), asc(appointmentStatusHistory.id));
-export async function countPending(tx: Tx, scopeWhere: SQL) {
+/** Pending requests starting at or after `cutoff` (S28-06: older ones are past due). */
+export async function countPending(tx: Tx, scopeWhere: SQL, cutoff: Date) {
   const { rows } = await tx.execute<{ count: number }>(
-    sql`SELECT count(*)::int AS count FROM appointments a WHERE ${scopeWhere} AND a.status='pending'`,
+    sql`SELECT count(*)::int AS count FROM appointments a WHERE ${scopeWhere} AND a.status='pending'
+      AND a.starts_at >= ${cutoff.toISOString()}::timestamptz`,
   );
   return rows[0]?.count ?? 0;
 }

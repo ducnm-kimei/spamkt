@@ -4,6 +4,7 @@
 // customer-facing: no performer, resource, notes, contact fields, source or customer id.
 import {
   maskPhonesInText,
+  pastDueCutoffMs,
   PORTAL_APPOINTMENT_TAB_STATUSES,
   type PortalAppointment,
   type PortalAppointmentList,
@@ -12,6 +13,7 @@ import {
 import { type SQL, sql } from 'drizzle-orm';
 import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
+import { pastDueWhere } from '../../booking/appointment-past-due.js';
 import { isUuid } from '../../booking/booking-access.js';
 import { customerLineage } from '../../customer/customer-merge.repository.js';
 import { branchServices, publishedBranch } from '../public/portal-public.repository.js';
@@ -32,6 +34,7 @@ type Row = {
   proposedStartsAt: string | Date | null;
   proposedEndsAt: string | Date | null;
   proposedExpiresAt: string | Date | null;
+  closedReason: 'past_due' | null;
   cursorAt: string;
 };
 
@@ -42,6 +45,11 @@ const select = async (tx: Tx, where: SQL, tail: SQL = sql``) =>
         s.name AS "serviceName", b.name AS "branchName",
         a.proposed_starts_at AS "proposedStartsAt", a.proposed_ends_at AS "proposedEndsAt",
         a.proposed_expires_at AS "proposedExpiresAt",
+        CASE WHEN EXISTS (SELECT 1 FROM appointment_status_history h
+          WHERE h.tenant_id = a.tenant_id AND h.appointment_id = a.id AND h.to_status = a.status
+            AND h.actor_kind = 'system'
+            AND h.reason_code IN ('appointment_expired','appointment_auto_no_show'))
+          THEN 'past_due' END AS "closedReason",
         to_char(a.starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
       FROM appointments a
       JOIN services s ON (s.tenant_id, s.id) = (a.tenant_id, a.service_id)
@@ -67,6 +75,7 @@ function toDto(row: Row): PortalAppointment {
     branchName: maskPhonesInText(row.branchName),
     version: row.version,
     proposal,
+    closedReason: row.closedReason,
   };
 }
 
@@ -81,7 +90,8 @@ export async function getAppointment(
 }
 
 /** One page of the customer's appointments: upcoming ascending, history descending, by
- * (starts_at, id); the cursor is base64url `<starts_at>|<id>` (a bad one is a 422). */
+ * (starts_at, id); the cursor is base64url `<starts_at>|<id>` (a bad one is a 422). A past-due
+ * open row counts as history even before the job closes it (S28-06). */
 export async function listAppointments(
   tx: Tx,
   customerId: string,
@@ -101,9 +111,11 @@ export async function listAppointments(
     after = sql`AND (a.starts_at, a.id) ${upcoming ? sql`>` : sql`<`} (${parts[0]!}::timestamptz, ${parts[1]!.toLowerCase()}::uuid)`;
   }
   const statuses = PORTAL_APPOINTMENT_TAB_STATUSES[query.tab].map((status) => sql`${status}`);
+  const inTab = sql`a.status IN (${sql.join(statuses, sql`, `)})`;
+  const due = pastDueWhere(new Date(pastDueCutoffMs(Date.now())));
   const rows = await select(
     tx,
-    sql`${own(customerId)} AND a.status IN (${sql.join(statuses, sql`, `)}) ${after}`,
+    sql`${own(customerId)} AND ${upcoming ? sql`${inTab} AND NOT ${due}` : sql`(${inTab} OR ${due})`} ${after}`,
     upcoming
       ? sql`ORDER BY a.starts_at ASC, a.id ASC LIMIT ${query.limit + 1}`
       : sql`ORDER BY a.starts_at DESC, a.id DESC LIMIT ${query.limit + 1}`,

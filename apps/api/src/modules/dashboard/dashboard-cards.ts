@@ -86,10 +86,14 @@ export const DASHBOARD_CARD_SQL: Record<Exclude<DashboardCardKey, 'affectedAppoi
     (w) => sql`a.starts_at >= ${ts(w.dayStart)} AND a.starts_at < ${ts(w.dayEnd)}
       AND a.status IN ('confirmed', 'checked_in', 'in_progress', 'completed', 'no_show')`,
   ),
-  appointmentsPending: (effective, userId) => {
+  appointmentsPending: (effective, userId, w) => {
     const where = approvalScopeWhere(effective, userId);
     if (!where) return undefined;
-    return count(sql`appointments a`, sql`a.status = 'pending' AND ${where}`);
+    // S28-06: a request from before today is past due, as on the pending tab.
+    return count(
+      sql`appointments a`,
+      sql`a.status = 'pending' AND a.starts_at >= ${ts(w.dayStart)} AND ${where}`,
+    );
   },
   timeOffPending: (effective, userId) => {
     const scope = scopeOf(effective, 'shift.manage');

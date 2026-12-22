@@ -61,11 +61,30 @@ describe('portal booking contract', () => {
       branchName: 'Q1',
       version: 1,
       proposal: null,
+      closedReason: null,
     };
     expect(portalAppointmentSchema.safeParse(ok).success).toBe(true);
     for (const extra of ['performerUserId', 'internalNote', 'contactName']) {
       expect(portalAppointmentSchema.safeParse({ ...ok, [extra]: 'x' }).success).toBe(false);
     }
+  });
+
+  it('closedReason is past_due or null, and always present', () => {
+    const base = {
+      id: uuid,
+      status: 'cancelled',
+      startsAt: iso,
+      endsAt: iso,
+      serviceName: 'Facial',
+      branchName: 'Q1',
+      version: 2,
+      proposal: null,
+    };
+    const ok = (value: object) => portalAppointmentSchema.safeParse(value).success;
+    expect(ok({ ...base, closedReason: 'past_due' })).toBe(true);
+    expect(ok({ ...base, closedReason: null })).toBe(true);
+    expect(ok({ ...base, closedReason: 'other' })).toBe(false);
+    expect(ok(base)).toBe(false);
   });
 
   it('accept proposal needs version >= 1', () => {

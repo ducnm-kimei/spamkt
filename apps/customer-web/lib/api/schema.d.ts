@@ -5875,6 +5875,8 @@ export interface operations {
           'application/json': {
             items: {
               branchName: string;
+              /** @enum {string|null} */
+              closedReason: 'past_due' | null;
               /** Format: date-time */
               endsAt: string;
               /** Format: uuid */
@@ -5975,6 +5977,8 @@ export interface operations {
         content: {
           'application/json': {
             branchName: string;
+            /** @enum {string|null} */
+            closedReason: 'past_due' | null;
             /** Format: date-time */
             endsAt: string;
             /** Format: uuid */
@@ -6099,6 +6103,8 @@ export interface operations {
         content: {
           'application/json': {
             branchName: string;
+            /** @enum {string|null} */
+            closedReason: 'past_due' | null;
             /** Format: date-time */
             endsAt: string;
             /** Format: uuid */

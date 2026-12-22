@@ -212,6 +212,7 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
         expect(dataSchema.safeParse({}).success).toBe(
           type === 'auth.token_cleanup' ||
             type === 'booking.hold_cleanup' ||
+            type === 'booking.appointment_past_due' ||
             type === 'channel.profile_sweep' ||
             type === 'channel.contact_sweep' ||
             type === 'channel.avatar_fetch' ||
@@ -235,6 +236,7 @@ describe('job catalogue and schemas (@spamkt/shared)', () => {
     expect(queueOfJob({ type: 'channel.profile_sweep' })).toBe('maintenance');
     expect(queueOfJob({ type: 'channel.contact_sweep' })).toBe('maintenance');
     expect(queueOfJob({ type: 'channel.avatar_backfill' })).toBe('maintenance');
+    expect(queueOfJob({ type: 'booking.appointment_past_due' })).toBe('maintenance');
     expect(queueOfJob({ type: 'push.deliver' })).toBe('push');
     expect(queueOfJob({ type: 'sla.check' })).toBe('reminder'); // S3-16b: worker in S3-16c
     expect(queueOfJob({ type: 'message.send', channelAccountId: account })).toBe(`send-${account}`);

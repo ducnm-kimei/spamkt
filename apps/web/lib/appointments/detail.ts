@@ -56,6 +56,9 @@ export function appointmentReasonKey(code: string) {
     case 'unavailable':
     case 'proposal_expired':
       return code;
+    case 'appointment_expired':
+    case 'appointment_auto_no_show':
+      return 'past_due';
     default:
       return 'other';
   }

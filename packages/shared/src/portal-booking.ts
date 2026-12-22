@@ -63,6 +63,8 @@ export const portalAppointmentSchema = z.strictObject({
       expiresAt: z.iso.datetime(),
     })
     .nullable(),
+  /** S28-06: the system closed it because its day passed. */
+  closedReason: z.enum(['past_due']).nullable(),
 });
 export type PortalAppointment = z.infer<typeof portalAppointmentSchema>;
 

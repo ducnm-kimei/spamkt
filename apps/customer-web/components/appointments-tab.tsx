@@ -212,6 +212,7 @@ function AppointmentDialog({
           <p>
             <StatusBadge status={item.status} />
           </p>
+          {item.closedReason === 'past_due' && <p>{t('appointments.closedPastDue')}</p>}
           {item.status === 'proposed' && item.proposal !== null && (
             <section>
               <p>
@@ -321,6 +322,7 @@ function AppointmentList() {
               </p>
               <p>{whenText(item.startsAt)}</p>
               <p>{item.branchName}</p>
+              {item.closedReason === 'past_due' && <p>{t('appointments.closedPastDue')}</p>}
               {item.status === 'proposed' && item.proposal !== null && (
                 <p>{t('appointments.proposal', { when: whenText(item.proposal.startsAt) })}</p>
               )}

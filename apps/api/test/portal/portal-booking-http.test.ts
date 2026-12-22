@@ -8,14 +8,20 @@ import {
   portalAppointmentListSchema,
   portalAppointmentSchema,
   portalHoldResponseSchema,
+  pastDueCutoffMs,
 } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuditWriter } from '../../src/modules/audit/audit-writer.js';
+import {
+  APPOINTMENT_PAST_DUE_HANDLERS,
+  APPOINTMENT_PAST_DUE_JOB,
+} from '../../src/modules/booking/appointment-past-due.job.js';
 import { revokeSession } from '../../src/modules/portal/auth/customer-session.repository.js';
 import { PortalBookingService } from '../../src/modules/portal/booking/portal-booking.service.js';
 import { withTenant } from '../../src/platform/db/index.js';
+import type { JobHandler } from '../../src/platform/queue/index.js';
 import { asOwnerTenant } from '../support/bare-tenant-fixture.js';
 import type { Reply } from '../support/http.js';
 import { seedExpiredSession } from './portal-account.fixture.js';
@@ -83,6 +89,24 @@ const openRow = async (customerId: string, startsAt: string, status = 'pending')
       ${startsAt}::timestamptz+interval '30 minutes',${status},'customer_app',${keyOf()})`),
   );
   return id;
+};
+/** Ids of every page of `tab`, following the cursor. */
+const walk = async (u: PortalUser, tab: string, limit: number) => {
+  const ids: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 6; page++) {
+    const reply = await w.list(
+      u,
+      `?tab=${tab}&limit=${limit}${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`,
+    );
+    expect(reply.status, reply.text).toBe(200);
+    const body = portalAppointmentListSchema.parse(json(reply));
+    expect(body.items.length).toBeLessThanOrEqual(limit);
+    ids.push(...body.items.map((item) => item.id));
+    cursor = body.nextCursor;
+    if (cursor === null) break;
+  }
+  return ids;
 };
 const expireHold = (holdId: string) =>
   asOwnerTenant(w.f.ta, (c) =>
@@ -259,6 +283,7 @@ describe('requests', () => {
       branchName: 'Branch A',
       version: 1,
       proposal: null,
+      closedReason: null,
     });
     expect(await w.appointment(created.id)).toMatchObject({
       status: 'pending',
@@ -419,27 +444,10 @@ describe('list and detail', () => {
       const at = new Date(Date.now() - days * 86400000).toISOString();
       history.push(await w.staffAppointment(u.customerId, at, 'completed'));
     }
-    const walk = async (tab: string, limit: number) => {
-      const ids: string[] = [];
-      let cursor: string | null = null;
-      for (let page = 0; page < 6; page++) {
-        const reply = await w.list(
-          u,
-          `?tab=${tab}&limit=${limit}${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`,
-        );
-        expect(reply.status, reply.text).toBe(200);
-        const body = portalAppointmentListSchema.parse(json(reply));
-        expect(body.items.length).toBeLessThanOrEqual(limit);
-        ids.push(...body.items.map((item) => item.id));
-        cursor = body.nextCursor;
-        if (cursor === null) break;
-      }
-      return ids;
-    };
-    expect(await walk('upcoming', 1)).toEqual([early.id, middle.id, late.id]);
-    expect(await walk('upcoming', 2)).toEqual([early.id, middle.id, late.id]);
-    expect(await walk('history', 1)).toEqual(history);
-    expect(await walk('history', 50)).toEqual(history);
+    expect(await walk(u, 'upcoming', 1)).toEqual([early.id, middle.id, late.id]);
+    expect(await walk(u, 'upcoming', 2)).toEqual([early.id, middle.id, late.id]);
+    expect(await walk(u, 'history', 1)).toEqual(history);
+    expect(await walk(u, 'history', 50)).toEqual(history);
     const dflt = portalAppointmentListSchema.parse(json(await w.list(u)));
     expect(dflt.items.map((item) => item.id)).toEqual([early.id, middle.id, late.id]);
     expect(dflt.nextCursor).toBeNull();
@@ -505,6 +513,114 @@ describe('list and detail', () => {
     expect((await w.detail(kept, theirs.id)).status).toBe(200);
     const refused = await w.list(merged);
     expect([refused.status, code(refused)]).toEqual([401, 'PORTAL_SESSION_INVALID']);
+  });
+});
+
+// S28-06: a past-due row leaves "upcoming" before the job runs; the job's closures carry a reason.
+describe('past-due appointments', () => {
+  const HOUR = 3600_000;
+  const DAY = 24 * HOUR;
+  const at = (ms: number) => new Date(ms).toISOString();
+  const cutoff = () => pastDueCutoffMs(Date.now());
+  const proposedRow = async (customerId: string, startsAt: string, proposedStartsAt: string) => {
+    const id = uuid();
+    await withTenant(w.f.ta, (tx) =>
+      tx.execute(sql`INSERT INTO appointments (id,tenant_id,customer_id,branch_id,service_id,
+        performer_user_id,starts_at,ends_at,blocked_until,status,source,created_by,
+        proposed_starts_at,proposed_ends_at,proposed_expires_at)
+        VALUES (${id},${w.f.ta},${customerId},${w.f.branchA},${w.f.svc},${w.f.actors.tech.userId},
+        ${startsAt}::timestamptz,${startsAt}::timestamptz+interval '30 minutes',
+        ${startsAt}::timestamptz+interval '30 minutes','proposed','staff',${w.f.actors.owner.userId},
+        ${proposedStartsAt}::timestamptz,${proposedStartsAt}::timestamptz+interval '30 minutes',
+        now()+interval '24 hours')`),
+    );
+    return id;
+  };
+  const items = async (u: PortalUser, tab: 'upcoming' | 'history') =>
+    portalAppointmentListSchema.parse(json(await w.list(u, `?tab=${tab}&limit=50`))).items;
+  const idsOf = async (u: PortalUser, tab: 'upcoming' | 'history') =>
+    (await items(u, tab)).map((item) => item.id);
+  const reasons = async (u: PortalUser, tab: 'upcoming' | 'history') =>
+    Object.fromEntries(
+      (await items(u, tab)).map((item) => [item.id, [item.status, item.closedReason]]),
+    );
+  /** One open row per status that the job closes, all starting just before today. */
+  const pastOpen = async (customerId: string) => {
+    const past = at(cutoff() - 60_000);
+    return {
+      pending: await openRow(customerId, past),
+      proposed: await proposedRow(customerId, past, past),
+      confirmed: await w.staffAppointment(customerId, past),
+    };
+  };
+
+  it('moves past pending, proposed and confirmed rows from upcoming to history', async () => {
+    const u = await w.newUser();
+    const rows = await pastOpen(u.customerId);
+    expect(await idsOf(u, 'upcoming')).toEqual([]);
+    expect(await reasons(u, 'history')).toEqual({
+      [rows.pending]: ['pending', null],
+      [rows.proposed]: ['proposed', null],
+      [rows.confirmed]: ['confirmed', null],
+    });
+  });
+
+  it('keeps today, checked-in and future-proposal rows in upcoming only', async () => {
+    const u = await w.newUser();
+    const past = at(cutoff() - 60_000);
+    const kept = [
+      await w.staffAppointment(u.customerId, at(cutoff() + 60_000)),
+      await w.staffAppointment(u.customerId, past, 'checked_in'),
+      await proposedRow(u.customerId, past, w.slot()),
+    ];
+    expect((await idsOf(u, 'upcoming')).sort()).toEqual(kept.sort());
+    expect(await idsOf(u, 'history')).toEqual([]);
+  });
+
+  it('pages history mixing past-due and completed rows without a duplicate or a miss', async () => {
+    const u = await w.newUser();
+    const expected: string[] = [];
+    for (const [days, status] of [
+      [0, 'confirmed'],
+      [1, 'completed'],
+      [2, 'confirmed'],
+      [3, 'completed'],
+    ] as const)
+      expected.push(
+        await w.staffAppointment(u.customerId, at(cutoff() - 60_000 - days * DAY), status),
+      );
+    expect(await walk(u, 'history', 1)).toEqual(expected);
+  });
+
+  it('says past_due on the rows the job closed, except an expired proposal', async () => {
+    const u = await w.newUser();
+    const rows = await pastOpen(u.customerId);
+    const handler = APPOINTMENT_PAST_DUE_HANDLERS[APPOINTMENT_PAST_DUE_JOB]![1] as JobHandler;
+    await withTenant(w.f.ta, (tx) => handler.handle(tx, {}, { tenantId: w.f.ta, jobId: uuid() }));
+    expect(await reasons(u, 'history')).toEqual({
+      [rows.pending]: ['cancelled', 'past_due'],
+      [rows.proposed]: ['cancelled', null],
+      [rows.confirmed]: ['no_show', 'past_due'],
+    });
+    expect(await idsOf(u, 'upcoming')).toEqual([]);
+    for (const [id, closedReason] of [
+      [rows.pending, 'past_due'],
+      [rows.proposed, null],
+      [rows.confirmed, 'past_due'],
+    ] as const)
+      expect(portalAppointmentSchema.parse(json(await w.detail(u, id))).closedReason).toBe(
+        closedReason,
+      );
+  });
+
+  it("never shows another customer's past-due row", async () => {
+    const owner = await w.newUser();
+    const other = await w.newUser();
+    const id = await w.staffAppointment(owner.customerId, at(cutoff() - HOUR));
+    expect(await idsOf(other, 'upcoming')).toEqual([]);
+    expect(await idsOf(other, 'history')).toEqual([]);
+    const reply = await w.detail(other, id);
+    expect([reply.status, code(reply)]).toEqual([404, 'NOT_FOUND']);
   });
 });
 
