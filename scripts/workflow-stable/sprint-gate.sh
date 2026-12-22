@@ -61,15 +61,28 @@ if [ ! -f "$red" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$s
   fi
 fi
 # Shared ground: a fix touching it can break a step that was green, so a carried step is not trusted across it.
-GLOBAL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|packages/shared/|vitest\.config\.ts|tsconfig[^/]*\.json|scripts/cook-local-ci\.sh|apps/api/test/(support|setup)/)'
-units="$main/.cook/sprint-gate-units-$T"; units_out="$W/sprint-gate-units.out"; units_carry="$W/sprint-gate-units.carry"
+GLOBAL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|packages/shared/|([^/]+/[^/]+/)?vitest\.config\.(ts|mts|mjs)|apps/web/test/setup\.ts|([^/]+/[^/]+/)?tsconfig[^/]*\.json|scripts/cook-local-ci\.sh|apps/api/test/(support|setup)/)'
+units="$main/.cook/sprint-gate-units-$T"; units_out="$PWD/$W/sprint-gate-units.out"; units_carry="$PWD/$W/sprint-gate-units.carry"
+# A gate killed mid-run (cook2-stop, a timeout) never copied its greens to the ledger: take them over first.
+[ ! -s "$units_out" ] || { mkdir -p "$main/.cook"; cp "$units_out" "$units"; }
 : > "$units_carry"; rm -f "$units_out"
+# A fresh run judges every step again: an older ledger must not outlive a red step of this run.
+[ -z "${COOK2_GATE_FRESH:-}" ] || rm -f "$units"
 if [ -s "$units" ] && [ -z "${COOK2_GATE_FRESH:-}" ]; then
   while read -r u usha; do
     [ -n "$u" ] || continue
     git merge-base --is-ancestor "$usha" "$sha" 2>/dev/null || { echo "sprint gate $T: $u (green on ${usha:0:7}) is not on this head: runs again"; continue; }
-    if git diff --name-only "$usha" "$sha" | grep -qE "$GLOBAL_PATHS"; then
+    # Here-strings, not pipes: under pipefail grep -q closing early SIGPIPEs git and would turn a match into "no match".
+    changed=$(git diff --name-only "$usha" "$sha") && moved=$(git diff --no-renames --diff-filter=AD --name-only "$usha" "$sha") \
+      || { echo "sprint gate $T: $u (green on ${usha:0:7}): cannot diff, runs again"; continue; }
+    if grep -qE "$GLOBAL_PATHS" <<< "$changed"; then
       echo "sprint gate $T: $u (green on ${usha:0:7}): shared files changed since, runs again"; continue
+    fi
+    # Vitest cuts the sorted file list into equal shards: an added, removed or renamed test file moves the boundaries, and
+    # a carried shard would leave some files never run.
+    if { [[ "$u" == test-shard-* ]] && grep -qE '\.(test|spec)\.[cm]?[jt]sx?$' <<< "$moved"; } \
+       || { [ "$u" = test-tail ] && grep -qE '\.test\.sql$' <<< "$moved"; }; then
+      echo "sprint gate $T: $u (green on ${usha:0:7}): test files added or removed since, runs again"; continue
     fi
     echo "$u $usha" >> "$units_carry"
   done < "$units"
@@ -78,7 +91,7 @@ fi
 echo "sprint gate $T: heavy CI (make test, build-images, E2E smoke, browser E2E) on $COOK2_BASE ${sha:0:7}…"
 COOK_CI_UNITS_FILE="$units_carry" COOK_CI_UNITS_OUT="$units_out" COOK_HEAVY_LABEL="$T" COOK_CI_LOGTAG="$T" COOK_CI_FORCE=1 COOK_CI_TIER=sprint bash "$GATES/cook-local-ci.sh" "$sha" > "$W/sprint-gate.log" 2>&1; rc=$?
 # Keep what is green so far (also after an infra failure): the next run resumes there. Green overall: the ledger is removed below.
-if [ $rc -ne 0 ] && [ -s "$units_out" ]; then mkdir -p "$main/.cook"; cp "$units_out" "$units"; fi
+if [ $rc -ne 0 ] && [ -s "$units_out" ]; then mkdir -p "$main/.cook"; cp "$units_out" "$units" && rm -f "$units_out"; fi
 # 1 = a step failed; 2 = fetch/clone/lock; anything else (130, 143: stopped by cook2-stop, a timeout) never ran
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
@@ -95,6 +108,7 @@ if [ $rc -eq 0 ]; then
   echo "$sha" > "$main/.cook/sprint-gate-green"
   carried=$(awk -v s="$sha" '$2 != s {printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, substr($2,1,12)}' "$units_out" 2>/dev/null)
   printf '{"task":"%s","sha":"%s","ok":true,"carried":{%s},"at":"%s"}\n' "$T" "$sha" "$carried" "$(date -u +%FT%TZ)" > "$W/sprint-gate.json"
+  rm -f "$units_out"
   echo "OK sprint gate $T ${sha:0:7}"; exit 0
 fi
 # Red make test whose Vitest never reached its summary line: the suite did not run to the end (Docker, memory,
