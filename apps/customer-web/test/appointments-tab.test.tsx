@@ -46,6 +46,7 @@ const item = (n: number, over: Partial<Item> = {}): Item => ({
   startsAt: '2026-12-10T07:30:00Z',
   endsAt: '2026-12-10T08:30:00Z',
   proposal: null,
+  closedReason: null,
   version: 3,
   ...over,
 });

@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { createLogger } from '@spamkt/logger';
-import { type Permission, maskPhone } from '@spamkt/shared';
+import { type Permission, maskPhone, pastDueCutoffMs } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -595,6 +595,46 @@ describe('appointments HTTP', () => {
     } finally {
       await withTenant(ta, (tx) =>
         tx.execute(sql`UPDATE appointments SET status='cancelled' WHERE id=${id}`),
+      );
+    }
+  });
+  it('leaves a past-due pending request out of the pending tab and badge, not out of the calendar', async () => {
+    const cutoff = pastDueCutoffMs(Date.now());
+    const past = uuid();
+    const today = uuid();
+    await withTenant(ta, async (tx) => {
+      for (const [id, startMs] of [
+        [past, cutoff - 60_000],
+        [today, cutoff + 60_000],
+      ] as const) {
+        const start = new Date(startMs).toISOString();
+        await tx.execute(
+          sql`INSERT INTO appointments (id, tenant_id, customer_id, branch_id, service_id, performer_user_id, starts_at, ends_at, blocked_until, status, source, created_by) SELECT ${id}, tenant_id, customer_id, branch_id, service_id, performer_user_id, ${start}::timestamptz, ${start}::timestamptz+interval '30 minutes', ${start}::timestamptz+interval '30 minutes', 'pending', 'staff', created_by FROM appointments WHERE id=${appointmentA}`,
+        );
+      }
+    });
+    const ids = async (key: Key, query: string) => {
+      const reply = await call(key, `/appointments${query}`);
+      expect(reply.status, reply.text).toBe(200);
+      return (json(reply.text).items as { id: string }[]).map((item) => item.id);
+    };
+    const count = async (key: Key) =>
+      json((await call(key, '/appointments/pending-count')).text).count;
+    const iso = (ms: number) => encodeURIComponent(new Date(ms).toISOString());
+    try {
+      const yesterday = iso(cutoff - 86400_000);
+      for (const query of ['?tab=pending', `?tab=pending&from=${yesterday}`])
+        expect((await ids('manager', query)).sort(), query).toEqual([appointmentA, today].sort());
+      expect(await count('manager')).toBe(2);
+      expect(await count('owner')).toBe(3);
+      expect(await count('tenantB')).toBe(1);
+      expect(await ids('tenantB', '?tab=pending')).toEqual([appointmentTenantB]);
+      expect(await ids('manager', `?from=${yesterday}&to=${iso(cutoff + 86400_000)}`)).toContain(
+        past,
+      );
+    } finally {
+      await withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE appointments SET status='cancelled' WHERE id IN (${past}, ${today})`),
       );
     }
   });
