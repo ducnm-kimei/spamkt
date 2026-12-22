@@ -289,11 +289,18 @@ export class CustomerService {
       if (q !== undefined) {
         if (/\p{Nd}/u.test(q)) {
           const e164 = shared.normalizePhone(q);
-          const hex =
-            e164 === undefined
-              ? null
-              : await this.crypto.blindIndex(tx, actor.tenantId, new Sensitive(e164), 'phone');
-          search = { kind: 'phone', bidx: hex === null ? null : Buffer.from(hex, 'hex') };
+          if (e164 === undefined)
+            // Not a full phone (a code such as KH3682): only the alias, which holds no phone.
+            search = { kind: 'alias', q };
+          else {
+            const hex = await this.crypto.blindIndex(
+              tx,
+              actor.tenantId,
+              new Sensitive(e164),
+              'phone',
+            );
+            search = { kind: 'phone', bidx: hex === null ? null : Buffer.from(hex, 'hex') };
+          }
         } else search = { kind: 'name', q };
       }
       const listed = await listCustomers(tx, access, parsed.data, search, after, limit);

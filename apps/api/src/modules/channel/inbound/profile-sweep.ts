@@ -51,21 +51,31 @@ export async function processDueProfileLookups(
           uid: string;
           attempts: number;
           claimedUntil: string;
-        }>(sql`WITH due AS (
+          lastError: string | null;
+        }>(sql`WITH lead AS (
+      -- S29-01: one account per run, so its rows go out in one batch call. A row of a batch that
+      -- failed travels only with rows that failed as often, in a batch half as large each time: a uid
+      -- that breaks the call ends up alone and stops holding the others back.
+      SELECT f.channel_account_id, f.attempts, COALESCE(f.last_error LIKE 'failed%', false) AS suspect
+      FROM zalo_profile_lookups f
+      JOIN channel_accounts fa ON fa.tenant_id = f.tenant_id AND fa.id = f.channel_account_id
+      WHERE f.status = 'pending' AND f.next_attempt_at <= now() AND fa.lifecycle = 'active'
+      ORDER BY f.next_attempt_at, f.channel_account_id, f.uid LIMIT 1
+    ), due AS (
       SELECT l.tenant_id, l.channel_account_id, l.uid FROM zalo_profile_lookups l
       JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
+      JOIN lead ON lead.channel_account_id = l.channel_account_id
+        AND lead.suspect = COALESCE(l.last_error LIKE 'failed%', false)
+        AND (NOT lead.suspect OR lead.attempts = l.attempts)
       WHERE l.status = 'pending' AND l.next_attempt_at <= now() AND a.lifecycle = 'active'
-        -- S29-01: one account per run, so its rows go out in one batch call.
-        AND l.channel_account_id = (SELECT f.channel_account_id FROM zalo_profile_lookups f
-          JOIN channel_accounts fa ON fa.tenant_id = f.tenant_id AND fa.id = f.channel_account_id
-          WHERE f.status = 'pending' AND f.next_attempt_at <= now() AND fa.lifecycle = 'active'
-          ORDER BY f.next_attempt_at, f.channel_account_id, f.uid LIMIT 1)
-      ORDER BY l.next_attempt_at, l.channel_account_id, l.uid LIMIT ${limit}
+      ORDER BY l.next_attempt_at, l.channel_account_id, l.uid
+      LIMIT (SELECT least(${limit}::int, CASE WHEN suspect
+        THEN greatest(1, ${limit}::int >> least(attempts, 6)) ELSE ${limit}::int END) FROM lead)
       FOR UPDATE OF l SKIP LOCKED
     ) UPDATE zalo_profile_lookups l SET next_attempt_at = clock_timestamp() + make_interval(secs => ${leaseMs / 1000}),
         updated_at = now() FROM due
       WHERE l.tenant_id = due.tenant_id AND l.channel_account_id = due.channel_account_id AND l.uid = due.uid
-      RETURNING l.channel_account_id AS "accountId", l.uid, l.attempts, l.next_attempt_at::text AS "claimedUntil"`)
+      RETURNING l.channel_account_id AS "accountId", l.uid, l.attempts, l.next_attempt_at::text AS "claimedUntil", l.last_error AS "lastError"`)
       ).rows,
   );
   if (rows.length === 0) return;
@@ -195,7 +205,13 @@ export async function processDueProfileLookups(
           Date.parse(now) +
             (limited ? RATE_LIMITED_WAIT_MS : BACKOFF_MS[Math.min(attempts - 1, 4)]!),
         ),
-        lastError,
+        // Without an answer (our refusal, a timeout, a dead session) a suspect row stays suspect.
+        lastError:
+          row.lastError?.startsWith('failed') && (!reply || reply.status === 'error')
+            ? limited
+              ? 'failed_rate_limited'
+              : 'failed'
+            : lastError,
       });
     }).catch((error: unknown) => {
       failure ??= error;

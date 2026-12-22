@@ -344,13 +344,13 @@ afterEach(async () => {
 });
 
 describe('zca adapter contact deadline', () => {
-  const deadlineMs = 8 * 60_000;
+  const deadlineMs = 20 * 60_000;
   const friend = { userId: 'u1', isFr: 1 };
   const keepConnected = (s: ReturnType<typeof setup>) => {
     s.listener.requestOldMessages.mockImplementation(() => s.listener.emit('old_messages', [], 0));
   };
 
-  it('allows eight minutes of collection within the supervisor IPC wait', () => {
+  it('allows twenty minutes of collection within the supervisor IPC wait', () => {
     expect(CONTACT_COLLECT_TIMEOUT_MS).toBe(deadlineMs);
     expect(CONTACT_COLLECT_TIMEOUT_MS).toBeLessThan(CONTACTS_RESULT_MS);
   });

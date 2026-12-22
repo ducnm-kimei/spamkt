@@ -53,7 +53,7 @@ export const SEND_RESULT_MS = 120_000;
 // Keep its IPC request open for all three budgets plus delivery time, so a valid result is taken.
 export const PROFILE_RESULT_MS =
   DEFAULT_SEND_LIMITS.maxWaitMs + DEFAULT_SEND_LIMITS.sendTimeoutMs + ZALO_PROFILE_WAIT_MS + 5_000;
-export const CONTACTS_RESULT_MS = 10 * 60_000;
+export const CONTACTS_RESULT_MS = 22 * 60_000;
 /** Above the child's 60 s SDK deadline plus the durable ingress write of up to 200 messages. */
 export const GROUP_HISTORY_RESULT_MS = 3 * 60_000;
 /** Phone confirmation (up to 2 min) plus the transfer. */

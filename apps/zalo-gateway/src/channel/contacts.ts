@@ -8,8 +8,10 @@ export const FRIEND_MAX_PAGES = 1;
 /** An answer of exactly this many may be a provider cap, so it never proves the list is complete. */
 export const FRIEND_SUSPECT_COUNT = 400;
 export const ALIAS_PAGE_SIZE = 100;
-export const ALIAS_MAX_PAGES = 50;
-export const GROUP_MAX = 2000;
+// 20,000 aliases, as many as the friend list: a loop bound, not a business cap (50 pages cut a live
+// account off at 5,000).
+export const ALIAS_MAX_PAGES = 200;
+export const GROUP_MAX = 5000;
 export const GROUP_INFO_BATCH = 50;
 export const CONTACT_CALL_GAP_MS = 1000;
 /** Owner decision 10/12/2026: one group history pull (getCloudMessage pages up to 200) per group, once (S15-15d). */

@@ -1596,6 +1596,12 @@ export const customers = pgTable(
     nameFold: text('name_fold').generatedAlwaysAs(
       sql`public.customer_name_fold(COALESCE(full_name, display_name))`,
     ),
+    // S29-01, migration 0125: the alias without phone numbers, for search.
+    nicknameFold: text('nickname_fold').generatedAlwaysAs(
+      sql.raw(
+        String.raw`public.customer_name_fold(regexp_replace(regexp_replace(nickname, '[0-9]([^[:alnum:]]*[0-9]){6,}', ' ', 'g'), '\s+', ' ', 'g') || COALESCE(' ' || substring(nickname from '(?:^|[^[:alnum:]])([[:upper:]]{2,3}[0-9]{1,4})(?![0-9])'), ''))`,
+      ),
+    ),
   },
   (t) => [
     unique('customers_tenant_id_id_key').on(t.tenantId, t.id),
@@ -1629,6 +1635,9 @@ export const customers = pgTable(
       .where(sql`${t.mergedIntoId} IS NULL`),
     index('customers_name_idx')
       .on(t.tenantId, t.nameFold.op('text_pattern_ops'))
+      .where(sql`${t.mergedIntoId} IS NULL`),
+    index('customers_nickname_idx')
+      .on(t.tenantId, t.nicknameFold.op('text_pattern_ops'))
       .where(sql`${t.mergedIntoId} IS NULL`),
     index('customers_tier_idx')
       .on(t.tenantId, t.tier)

@@ -223,3 +223,49 @@ describe('profile sweep Zalo display name', () => {
     expect(await names(f)).toEqual({ customer_name: null, identity_name: null });
   });
 });
+
+describe('profile batch that fails (S29-01)', () => {
+  it('halves the batch each time, so a uid that breaks it stops holding the others back', async () => {
+    const f = await fixture();
+    await withTenant(f.tenantId, async (tx) => {
+      const locked = await lockAccount(tx, f.channelAccountId, 'event');
+      for (let i = 0; i < 7; i++) {
+        const uid = `uid-${uuidv7()}`;
+        await findOrCreateCustomer(tx, locked, uid, null);
+        await markProfileLookup(tx, { accountId: f.channelAccountId, uid, status: 'pending' });
+      }
+    });
+    const sizes: number[] = [];
+    for (let run = 0; run < 3; run++) {
+      const reader = redis.duplicate({ maxRetriesPerRequest: 1 });
+      reader.on('error', () => undefined);
+      try {
+        const answer = (async () => {
+          const item = await reader.brpop(zaloProfileCommandKey(f.channelAccountId), 3);
+          if (!item) throw new Error('PROFILE_COMMAND_NOT_RECEIVED');
+          const request = zaloProfileRequestSchema.parse(JSON.parse(item[1]));
+          sizes.push([request.uid].flat().length);
+          await redis.set(
+            zaloProfileReplyKey(f.channelAccountId, request.requestId),
+            JSON.stringify({ status: 'error', code: 'failed' }),
+            'EX',
+            120,
+          );
+        })();
+        await Promise.all([
+          processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 1000, limit: 8 }),
+          answer,
+        ]);
+      } finally {
+        reader.disconnect();
+      }
+      await withTenant(f.tenantId, (tx) =>
+        tx.execute(
+          sql`UPDATE zalo_profile_lookups SET next_attempt_at = now() - interval '1 minute' * (10 - attempts)`,
+        ),
+      );
+    }
+    // 8 fresh rows, then half of those that failed once, then the other half.
+    expect(sizes).toEqual([8, 4, 4]);
+  });
+});

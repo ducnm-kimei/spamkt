@@ -77,7 +77,8 @@ import {
 export const DEFAULT_SWEEP_EVERY_MS = 10_000;
 export const START_BUDGET = 1 / 3; // of sendTimeoutMs for `sendStarted`; the rest: the SDK call
 export const CATCH_UP_EVERY_MS = 5_000; // between `input_failed` catch-ups (then one follow-up)
-export const CONTACT_COLLECT_TIMEOUT_MS = 8 * 60_000; // below the supervisor's 10-minute IPC wait
+// 20,000 aliases and 5,000 groups are about 300 calls, 1 s apart.
+export const CONTACT_COLLECT_TIMEOUT_MS = 20 * 60_000; // below the supervisor's 22-minute IPC wait
 export const GROUP_HISTORY_TIMEOUT_MS = 60_000; // the SDK call only; the durable write is awaited
 
 export type ZcaIngress = ZcaInputs &

@@ -94,7 +94,7 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     users: { int: [0, 30_000] },
     aliases: { int: [0, 30_000] },
     aliasesIncomplete: { oneOf: [true, false] },
-    groups: { int: [0, 2_000] },
+    groups: { int: [0, 5_000] },
     dropped: 'count',
     gone: 'count',
     avatars: 'count',
