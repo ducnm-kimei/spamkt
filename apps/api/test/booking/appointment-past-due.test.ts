@@ -74,13 +74,16 @@ async function appointment(status: string, startsAt: number, proposedAt = starts
 async function foreignPending() {
   const id = uuid();
   const startsAt = past();
-  await withTenant(f.foreignTenant, (tx) =>
-    tx.execute(sql`INSERT INTO appointments
-      (id,tenant_id,customer_id,branch_id,service_id,starts_at,ends_at,blocked_until,status,source,created_by)
-      VALUES (${id},${f.foreignTenant},${f.foreignCustomer},${foreign.branch},${foreign.service},
+  await withTenant(f.foreignTenant, async (tx) => {
+    await tx.execute(sql`INSERT INTO branch_performers(tenant_id,branch_id,user_id)
+      VALUES (${f.foreignTenant},${foreign.branch},${f.actors.foreign.userId})
+      ON CONFLICT DO NOTHING`);
+    await tx.execute(sql`INSERT INTO appointments
+      (id,tenant_id,customer_id,branch_id,service_id,performer_user_id,starts_at,ends_at,blocked_until,status,source,created_by)
+      VALUES (${id},${f.foreignTenant},${f.foreignCustomer},${foreign.branch},${foreign.service},${f.actors.foreign.userId},
        ${new Date(startsAt)},${new Date(startsAt + 30 * MINUTE)},${new Date(startsAt + 30 * MINUTE)},
-       'pending','staff',${f.actors.foreign.userId})`),
-  );
+       'pending','staff',${f.actors.foreign.userId})`);
+  });
   return id;
 }
 
