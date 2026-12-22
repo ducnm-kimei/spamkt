@@ -255,7 +255,8 @@ describe('inbox list scope (4 cases)', () => {
     const w = await seedWorld('Inbox name priority');
     const made = await addConversations(w, [{ branch: 'q1', at: iso(1000), name: 'Tên Zalo' }]);
     const { id, customerId } = made[0]!;
-    const a = access(w.user.owner, scope({ all: true }), scope({ all: true }));
+    const noProfile = access(w.user.owner, scope({ all: true }), scope({ all: true }));
+    const a = { ...noProfile, customerView: scope({ all: true }) };
     const nameOf = async () => (await list(w, a)).rows.find((r) => r.id === id)!.name;
     const detailName = async () => {
       const found = await detailOrMiss(w.tenantId, a, id);
@@ -270,6 +271,10 @@ describe('inbox list scope (4 cases)', () => {
     );
     expect(await nameOf()).toBe('Tên spa đặt');
     expect(await detailName()).toBe('Tên spa đặt');
+    // Without customer.view the spa-entered name is neither shown nor searchable.
+    expect((await list(w, noProfile)).rows.find((r) => r.id === id)!.name).toBeNull();
+    expect(await idsOf(w, noProfile, { filters: { q: 'spa đặt' } })).toEqual([]);
+    expect(await idsOf(w, a, { filters: { q: 'spa đặt' } })).toEqual([id]);
     await withTenant(w.tenantId, (tx) =>
       tx.execute(
         sql`UPDATE customers SET nickname = 'Tên gợi nhớ', display_name = 'Tên Zalo' WHERE id = ${customerId}`,

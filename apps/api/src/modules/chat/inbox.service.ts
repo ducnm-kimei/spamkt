@@ -134,7 +134,15 @@ export class InboxService {
       const recalled = verified(scopeOf(loaded.effective, 'chat.recalled.view'));
       // S3-17a; brainstorm §3.1: the list's tagId filter only (customer.view scope).
       const customerView = verified(scopeOf(loaded.effective, 'customer.view'));
-      return fn(tx, access, phone, send, queueReachOf(loaded.effective), recalled, customerView);
+      return fn(
+        tx,
+        { ...access, customerView },
+        phone,
+        send,
+        queueReachOf(loaded.effective),
+        recalled,
+        customerView,
+      );
     });
   }
 

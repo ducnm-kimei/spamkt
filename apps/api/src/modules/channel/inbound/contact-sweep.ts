@@ -207,7 +207,7 @@ async function syncCustomerNickname(tx: Tx, customerId: string): Promise<void> {
           AND COALESCE(k.merged_into_id, k.id) = ${customerId}))
       AND c.kind = 'user'
       AND c.alias_name IS NOT NULL AND c.gone_at IS NULL AND c.excluded_at IS NULL
-    ORDER BY c.last_synced_at DESC, c.id DESC LIMIT 1`);
+    ORDER BY c.alias_changed_at DESC NULLS LAST, c.last_synced_at DESC, c.id DESC LIMIT 1`);
   const nickname = desired.rows[0]?.nickname ?? null;
   await tx.execute(sql`UPDATE customers SET nickname = ${nickname}, updated_at = now()
     WHERE id = ${customerId} AND nickname IS DISTINCT FROM ${nickname}`);
@@ -222,7 +222,39 @@ export async function recomputeNicknamesOfAccount(tx: Tx, accountId: string): Pr
       OR EXISTS (SELECT 1 FROM customer_identities i
         WHERE i.channel_account_id = ${accountId} AND i.customer_id = k.id AND i.kind = 'zalo_uid'))
     ORDER BY k.id FOR NO KEY UPDATE OF k`);
-  for (const { id } of affected.rows) await syncCustomerNickname(tx, id);
+  if (affected.rows.length === 0) return;
+  // One statement for all of them: an account may have named thousands of customers.
+  const ids = sql.join(
+    affected.rows.map((r) => sql`${r.id}::uuid`),
+    sql`, `,
+  );
+  await tx.execute(sql`WITH named AS (
+      SELECT c.customer_id AS id, c.alias_name, c.alias_changed_at, c.last_synced_at,
+        c.id AS contact_id, c.channel_account_id
+      FROM channel_contacts c
+      WHERE c.kind = 'user' AND c.alias_name IS NOT NULL AND c.gone_at IS NULL
+        AND c.excluded_at IS NULL AND c.customer_id IS NOT NULL
+      UNION ALL
+      SELECT COALESCE(k.merged_into_id, k.id), c.alias_name, c.alias_changed_at,
+        c.last_synced_at, c.id, c.channel_account_id
+      FROM channel_contacts c
+      JOIN customer_identities i ON i.tenant_id = c.tenant_id
+        AND i.channel_account_id = c.channel_account_id AND i.kind = 'zalo_uid'
+        AND i.value = c.external_id
+      JOIN customers k ON k.tenant_id = i.tenant_id AND k.id = i.customer_id
+      WHERE c.kind = 'user' AND c.alias_name IS NOT NULL AND c.gone_at IS NULL
+        AND c.excluded_at IS NULL
+    ), latest AS (
+      SELECT DISTINCT ON (n.id) n.id, NULLIF(btrim(n.alias_name), '') AS nickname
+      FROM named n
+      JOIN channel_accounts a ON a.id = n.channel_account_id AND a.lifecycle = 'active'
+      ORDER BY n.id, n.alias_changed_at DESC NULLS LAST, n.last_synced_at DESC, n.contact_id DESC
+    ), wanted AS (
+      SELECT k.id, l.nickname FROM customers k LEFT JOIN latest l ON l.id = k.id
+      WHERE k.id IN (${ids})
+    )
+    UPDATE customers k SET nickname = w.nickname, updated_at = now() FROM wanted w
+    WHERE k.id = w.id AND k.nickname IS DISTINCT FROM w.nickname`);
 }
 
 /** Apply one dirty contact's alias change. Lock order: account -> customer -> contact, customers

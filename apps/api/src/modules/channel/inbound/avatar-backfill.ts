@@ -110,7 +110,8 @@ export async function processAvatarBackfill(
     const uids = await withTenant(tenantId, async (tx) => {
       // Identity lookups come first: an account with one due is left alone for this run.
       const due = await tx.execute(sql`SELECT 1 FROM zalo_profile_lookups l
-        WHERE l.channel_account_id = ${accountId} AND l.status = 'pending' LIMIT 1`);
+        WHERE l.channel_account_id = ${accountId} AND l.status = 'pending'
+          AND (l.next_attempt_at <= now() OR l.last_error = 'rate_limited') LIMIT 1`);
       if (due.rows.length) return [];
       return (await tx.execute<{ uid: string }>(candidatesQuery(accountId))).rows.map((r) => r.uid);
     });

@@ -508,7 +508,13 @@ describe('migrations 0000-0003: tenant tables', () => {
                         privileges: 'INSERT,SELECT',
                       }),
                     ),
-                    ...['alias_name', 'global_id', 'is_friend', 'last_synced_at'].map((col) => ({
+                    ...[
+                      'alias_changed_at',
+                      'alias_name',
+                      'global_id',
+                      'is_friend',
+                      'last_synced_at',
+                    ].map((col) => ({
                       grantee: 'spa_gateway',
                       col,
                       privileges: 'INSERT,SELECT,UPDATE',

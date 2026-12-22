@@ -1802,6 +1802,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.channel_contacts': {
       columns: {
         SELECT: [
+          'alias_changed_at',
           'alias_name',
           'channel_account_id',
           'excluded_at',
@@ -1816,6 +1817,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'tenant_id',
         ],
         INSERT: [
+          'alias_changed_at',
           'alias_name',
           'channel_account_id',
           'display_name',
@@ -1829,6 +1831,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'tenant_id',
         ],
         UPDATE: [
+          'alias_changed_at',
           'alias_name',
           'display_name',
           'global_id',

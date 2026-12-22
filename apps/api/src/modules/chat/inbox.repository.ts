@@ -131,8 +131,18 @@ export const groupNameSql = sql<string | null>`COALESCE(NULLIF(btrim((SELECT c.d
     AND c.external_id = ${conversations.threadId})), ''), NULLIF(btrim(${conversations.title}), ''))`;
 // S29-01: the customer name shown in the chat list follows alias/nickname > Zalo display name >
 // spa-entered full name (all blank: null). Inbox lookup/masking shares this expression.
-export const customerNameSql = sql<string | null>`COALESCE(NULLIF(btrim(${customers.nickname}), ''),
-  NULLIF(btrim(${customers.displayName}), ''), NULLIF(btrim(${customers.fullName}), ''))`;
+// The spa-entered full name is profile data: shown and searched only for a customer inside the
+// caller's customer.view scope (no scope given: never).
+const fullNameSql = (access: ConversationAccess) =>
+  access.customerView === undefined
+    ? sql<string | null>`NULL::text`
+    : sql<string | null>`CASE WHEN ${scopePredicate(CUSTOMER_RESOURCE, {
+        userId: access.userId,
+        scope: access.customerView,
+      })} THEN ${customers.fullName} END`;
+export const customerNameSql = (access: ConversationAccess) =>
+  sql<string | null>`COALESCE(NULLIF(btrim(${customers.nickname}), ''),
+    NULLIF(btrim(${customers.displayName}), ''), NULLIF(btrim(${fullNameSql(access)}), ''))`;
 // The name shown in the list (group title or customer name) or the preview. Both are masked
 // for phones only when returned, so a query with a digit matches only rows whose phone the caller may
 // see in full (invariant 7): otherwise `0912`, `09123`, ... would reveal a masked number by guessing.
@@ -140,7 +150,7 @@ const searchWhere = (q: string, access: ConversationAccess, phone: Scope | undef
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   // Search every name of the customer, not only the shown one (the Zalo name stays searchable).
   const text = sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${groupNameSql}
-    ELSE concat_ws(E'\\n', ${customers.nickname}, ${customers.displayName}, ${customers.fullName})
+    ELSE concat_ws(E'\\n', ${customers.nickname}, ${customers.displayName}, ${fullNameSql(access)})
     END) ILIKE ${like}
     OR ${conversations.lastMessagePreview} ILIKE ${like})`;
   return /\d/.test(q) ? sql`(${phoneFullSql(access, phone)} AND ${text})` : text;
@@ -156,7 +166,7 @@ const rowFields = (
   threadType: conversations.threadType,
   customerId: conversations.customerId,
   groupName: groupNameSql,
-  customerName: customerNameSql,
+  customerName: customerNameSql(access),
   // S26-02c: the stored copy's key only (a refreshing row keeps it); the service signs it. Never
   // source_url. A sub-select: the UNIQUE key gives at most one row, so the list gains no join.
   avatarKey: sql<string | null>`(SELECT a.storage_key FROM channel_avatars a

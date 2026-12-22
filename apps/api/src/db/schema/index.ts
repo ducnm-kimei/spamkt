@@ -1951,6 +1951,8 @@ export const channelContacts = pgTable(
     aliasName: text('alias_name'),
     // API applies alias_name to customers.nickname and stamps this equal to updated_at.
     aliasSyncedAt: timestamp('alias_synced_at', { withTimezone: true }),
+    // When the gateway last saw the alias change: the most recent one names the customer.
+    aliasChangedAt: timestamp('alias_changed_at', { withTimezone: true }),
     globalId: text('global_id'),
     isFriend: boolean('is_friend'),
     memberCount: integer('member_count'),

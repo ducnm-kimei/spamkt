@@ -26,6 +26,8 @@ export interface ConversationAccess {
   readonly view: Scope | undefined;
   readonly queue: Scope | undefined;
   readonly branchFilter?: readonly string[] | undefined;
+  /** The caller's verified customer.view: which spa-entered names the list may show and search. */
+  readonly customerView?: Scope | undefined;
 }
 
 export function conversationAccessOf(

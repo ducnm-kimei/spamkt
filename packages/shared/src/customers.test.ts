@@ -517,6 +517,8 @@ describe('customer code (S29-01)', () => {
   it('accepts dated codes and refuses a code holding a phone', () => {
     expect(parse('KH-2026-000123')).toBe(true);
     expect(parse('202612220001')).toBe(true);
+    expect(parse('KH-0000012345')).toBe(true);
+    expect(parse('0912/345/678')).toBe(false);
     expect(parse('KH-0912345678')).toBe(false);
     expect(parse('+84 912 345 678')).toBe(false);
   });

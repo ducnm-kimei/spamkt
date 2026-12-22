@@ -2682,6 +2682,7 @@ RLS ENABLE + FORCE + `tenant_isolation`; GRANT `spa_app` SELECT, INSERT, UPDATE 
 | `display_name` | text null | CHECK `char_length(display_name) <= 2000` (như `customers.display_name`; tên Zalo có thể rỗng hoặc dài) |
 | `alias_name` | text null | S29-01, migration 0123. Alias/tên gợi nhớ do tài khoản Zalo của spa đặt cho bạn (từ `getAliasList`), gateway ghi; CHECK 1–200 ký tự khi khác null, không rỗng sau trim |
 | `alias_synced_at` | timestamptz null | S29-01, migration 0123. API đánh dấu bằng `updated_at` sau khi áp alias vào `customers.nickname`; khác `updated_at` nghĩa là có alias chờ đồng bộ |
+| `alias_changed_at` | timestamptz null | S29-01, migration 0124. Gateway ghi lúc thấy tên gợi nhớ đổi. Nhiều tài khoản đặt tên cho cùng một khách thì tên đổi gần nhất được dùng (chủ dự án chốt 22/12/2026) |
 | `global_id` | text null | CHECK `~ '^[A-Za-z0-9_-]{1,128}$'`; không log |
 | `is_friend`, `member_count` | boolean null, integer null | số thành viên CHECK `>= 0`; hình dạng theo `kind` ở dưới |
 | `last_synced_at` | timestamptz not null | bên đồng bộ cấp, không default |

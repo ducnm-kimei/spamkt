@@ -314,7 +314,7 @@ describe('processAvatarBackfill (S26-02d)', () => {
     expect(result.requests).toHaveLength(6);
   });
 
-  it('yields to a pending identity lookup of that account only, due or not', async () => {
+  it('yields to a due identity lookup of that account only, and skips a uid with a pending one', async () => {
     const a = await account();
     const b = await account(a.tenantId);
     const [aUid] = await addUids(a, 2);
@@ -325,9 +325,9 @@ describe('processAvatarBackfill (S26-02d)', () => {
     const paused = await run(a.tenantId, [a, b], (uid) => found(uid));
     expect(paused.requests.map((r) => r.accountId)).toEqual([b.accountId, b.accountId]);
 
-    // A lookup waiting for a later retry pauses the account too: names go before avatars.
+    // A later retry of one uid does not pause the account; it only excludes that uid.
     const c = await account();
-    const [first] = await addUids(c, 2);
+    const [first, second] = await addUids(c, 2);
     await withTenant(c.tenantId, (tx) =>
       markProfileLookup(tx, {
         accountId: c.accountId,
@@ -337,7 +337,7 @@ describe('processAvatarBackfill (S26-02d)', () => {
       }),
     );
     const excluded = await run(c.tenantId, [c], (uid) => found(uid));
-    expect(excluded.requests).toEqual([]);
+    expect(excluded.requests.map((r) => r.uid)).toEqual([second]);
     expect(await avatarOf(c, first!)).toBeUndefined();
     expect(bUids).toHaveLength(2);
     await redis.del(...[a, b, c].map((x) => hourKey(x.accountId)));

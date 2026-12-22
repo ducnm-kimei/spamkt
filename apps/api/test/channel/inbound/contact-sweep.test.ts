@@ -13,6 +13,7 @@ import {
   CONTACT_SWEEP_BATCH,
   createContactSweepLogger,
   processContactCustomers,
+  recomputeNicknamesOfAccount,
 } from '../../../src/modules/channel/inbound/contact-sweep.js';
 import { lockAccount } from '../../../src/modules/channel/inbound/ingest.js';
 import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
@@ -518,7 +519,8 @@ describe('contact alias sync (S29-01)', () => {
   const setAlias = (a: Account, id: string, alias: string | null) =>
     asGateway(
       a.tenantId,
-      `UPDATE channel_contacts SET alias_name = $2, updated_at = now() WHERE id = $1`,
+      `UPDATE channel_contacts SET alias_name = $2, alias_changed_at = clock_timestamp(),
+        updated_at = now() WHERE id = $1`,
       [id, alias],
     );
 
@@ -586,11 +588,32 @@ describe('contact alias sync (S29-01)', () => {
     const id = (await state(a.tenantId)).customers[0]!.id;
     expect(await contactOf(a.tenantId, ca.id)).toBe(id);
     expect(await contactOf(a.tenantId, cb.id)).toBe(id);
-    // B's sync is newer in the fixture: its alias wins. Removing B's alias falls back to A's.
+    // B's alias changed last: it wins. Removing it falls back to A's.
     expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias B');
     await setAlias(b, cb.id, null);
     await sweep(a.tenantId);
     expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias A');
+  });
+
+  it('keeps the most recently changed alias, and drops those of a removed account', async () => {
+    const a = await account();
+    const b = await account(a.tenantId);
+    const g = gid();
+    const ca = await friend(a, { g });
+    const cb = await friend(b, { g });
+    await setAlias(b, cb.id, 'Alias B');
+    await setAlias(a, ca.id, 'Alias A');
+    await sweep(a.tenantId);
+    const id = (await state(a.tenantId)).customers[0]!.id;
+    expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias A');
+    await withTenant(a.tenantId, async (tx) => {
+      await tx.execute(
+        sql`UPDATE channel_accounts SET lifecycle = 'removed', desired_state = 'stopped', removed_at = now()
+          WHERE id = ${a.accountId}`,
+      );
+      await recomputeNicknamesOfAccount(tx, a.accountId);
+    });
+    expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias B');
   });
 
   it('does not overwrite a manual full name', async () => {

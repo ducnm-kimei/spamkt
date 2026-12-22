@@ -253,7 +253,7 @@ const fullName = wellFormedText.refine((s) => codePoints(s) >= 1 && codePoints(s
 export const CUSTOMER_CODE_MAX = 50;
 // The code is shown unmasked, so it must not be a way to store a phone (invariant 7). Only a whole
 // Vietnamese number counts: a dated code such as KH-2026-000123 stays valid.
-const PHONE_IN_CODE = /(?<!\d)(?:\+?84|0)(?:[ .-]?\d){9}(?!\d)/u;
+const PHONE_IN_CODE = /(?<!\d)(?:\+?84|0)[ ./-]?[235789](?:[ ./-]?\d){8}(?!\d)/u;
 export const customerCodeHasPhone = (code: string) => PHONE_IN_CODE.test(code);
 const customerCode = z
   .union([
