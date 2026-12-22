@@ -282,10 +282,21 @@ describe('GET /customers', () => {
         'Linh 912 345 078 0987 654 321',
         'Linh 912 345 078 - 12/05/1990',
         'Linh +84 912 045 678 0987 654 321',
+      ]) {
+        await set(name);
+        for (const q of ['linh 9', 'linh 912', '912', '345'])
+          expect(await ids('owner', search(q))).toEqual([]);
+      }
+      // Capitals glued to the first digits look like a code: at most those 4 digits are searchable.
+      for (const name of [
+        'LAN0912 345678',
+        'HÀ0912 345678',
+        'LAN0912 34 56 78',
+        'KH0912.345678',
         'KH0912 345 678',
       ]) {
         await set(name);
-        for (const q of ['linh 9', 'linh 912', 'kh0', '912', '345'])
+        for (const q of ['lan0912 3', 'ha0912 3', 'kh0912 3', 'kh0912.3', '345', '912 3'])
           expect(await ids('owner', search(q))).toEqual([]);
       }
     } finally {

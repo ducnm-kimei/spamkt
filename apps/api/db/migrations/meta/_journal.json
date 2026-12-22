@@ -904,6 +904,13 @@
       "when": 1797922700000,
       "tag": "0128_s29_nickname_fold_code_marker",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797922800000,
+      "tag": "0129_s29_nickname_fold_code_appended",
+      "breakpoints": true
     }
   ]
 }
