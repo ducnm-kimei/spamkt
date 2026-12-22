@@ -87,6 +87,11 @@ BEGIN
 			WHERE p.oid = to_regprocedure('public.customer_payment_ledger_guard()') AND x.grantee = 0) THEN
 		RAISE EXCEPTION 'function customer_payment_ledger_guard differs';
 	END IF;
+	-- AFTER ROW INSERT (ROW 1 | INSERT 4): every row of the statement exists when the guard reads.
+	IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = 'public.customer_payments'::regclass
+		AND tgname = 'ledger_guard' AND tgtype = 5) THEN
+		RAISE EXCEPTION 'ledger_guard is not an AFTER ROW INSERT trigger';
+	END IF;
 	-- Migration 0108 (S13-01a) added the FK once customer_packages existed.
 	IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.customer_order_items'::regclass
 		AND conname = 'customer_order_items_package_fk' AND contype = 'f'
@@ -161,6 +166,11 @@ DECLARE
 	grant_exp uuid := gen_random_uuid();
 	grant_other uuid := gen_random_uuid();
 	led_sql text;
+	many_sql text;
+	self_close uuid := gen_random_uuid();
+	self_rev uuid := gen_random_uuid();
+	later uuid := gen_random_uuid();
+	later_itm uuid := gen_random_uuid();
 	pay_row jsonb;
 	rev_row jsonb;
 	credit_row jsonb;
@@ -363,6 +373,10 @@ BEGIN
 			rev_row || jsonb_build_object('reverses_payment_id', grant_adj)),
 		('reversal of a reversal', '23514', 'customer_payments_reversal_target',
 			rev_row || jsonb_build_object('reverses_payment_id', rev2)),
+		('close of itself', '23514', 'customer_payments_grant_target',
+			close_row || jsonb_build_object('id', self_close, 'grant_id', self_close)),
+		('reversal of itself', '23514', 'customer_payments_reversal_target',
+			rev_row || jsonb_build_object('id', self_rev, 'reverses_payment_id', self_rev)),
 		('unknown grant_id', '23503', NULL, credit_row || jsonb_build_object('grant_id', gen_random_uuid())),
 		('unknown order_item_id', '23503', NULL,
 			grant_row || jsonb_build_object('grant_source', 'voucher', 'order_item_id', gen_random_uuid()))
@@ -377,6 +391,52 @@ BEGIN
 		IF got <> r.state THEN RAISE EXCEPTION '%: expected %, got %', r.name, r.state, got; END IF;
 		IF r.constraint_name IS NOT NULL AND con IS DISTINCT FROM r.constraint_name THEN
 			RAISE EXCEPTION '%: expected constraint %, got %', r.name, r.constraint_name, con;
+		END IF;
+	END LOOP;
+
+	-- The guard also holds when the target is written later in the same statement. many_sql takes a
+	-- jsonb array of rows, inserted in array order.
+	many_sql := replace(led_sql, 'jsonb_populate_record(', 'jsonb_populate_recordset(');
+	EXECUTE format(many_sql, jsonb_build_array(
+		credit_row || jsonb_build_object('grant_id', later),
+		grant_row || jsonb_build_object('id', later)));
+	-- The accepted pair stays; the refused cases below need an id that is still free.
+	later := gen_random_uuid();
+	FOR r IN SELECT * FROM (VALUES
+		('credit spending a later payment', 'customer_payments_grant_target',
+			format(many_sql, jsonb_build_array(
+				credit_row || jsonb_build_object('grant_id', later),
+				pay_row || jsonb_build_object('id', later)))),
+		('credit spending a later grant of another customer', 'customer_payments_grant_lineage',
+			format(many_sql, jsonb_build_array(
+				credit_row || jsonb_build_object('grant_id', later),
+				grant_row || jsonb_build_object('id', later, 'customer_id', other)))),
+		('reversal of a later grant', 'customer_payments_reversal_target',
+			format(many_sql, jsonb_build_array(
+				rev_row || jsonb_build_object('reverses_payment_id', later),
+				grant_row || jsonb_build_object('id', later)))),
+		('grant for a later order item of another customer', 'customer_payments_order_item_lineage',
+			format('WITH p AS (%s RETURNING order_item_id)
+				INSERT INTO customer_order_items (id, tenant_id, order_id, kind, service_id, unit_price_vnd)
+				SELECT p.order_item_id, %L, %L, ''service'', %L, 1000 FROM p',
+				format(led_sql, grant_row || jsonb_build_object('grant_source', 'voucher',
+					'order_item_id', later_itm)), a, other_order, svc)),
+		-- A target the guard can no longer read (tenant context switched mid-statement) is refused.
+		('target hidden before the guard runs', 'customer_payments_grant_target',
+			format('WITH p AS (%s RETURNING id) SELECT set_config(''app.tenant_id'', %L, true) FROM p',
+				format(led_sql, credit_row || jsonb_build_object('grant_id', grant_other)),
+				current_setting('test.b')))
+	) AS v(name, constraint_name, stmt) LOOP
+		got := 'accepted';
+		con := NULL;
+		BEGIN
+			EXECUTE r.stmt;
+		EXCEPTION WHEN OTHERS THEN
+			got := SQLSTATE;
+			GET STACKED DIAGNOSTICS con = CONSTRAINT_NAME;
+		END;
+		IF got <> '23514' OR con IS DISTINCT FROM r.constraint_name THEN
+			RAISE EXCEPTION '%: expected 23514 %, got % %', r.name, r.constraint_name, got, con;
 		END IF;
 	END LOOP;
 

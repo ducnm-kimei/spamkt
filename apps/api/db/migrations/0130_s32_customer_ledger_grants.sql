@@ -71,8 +71,10 @@ CREATE INDEX "customer_payments_grant_idx" ON "customer_payments" USING btree ("
 GRANT INSERT ("grant_source", "expires_on", "grant_id", "order_item_id", "close_reason") ON TABLE "customer_payments" TO spa_app;
 --> statement-breakpoint
 -- Cross-row rules a CHECK cannot express. "Same customer" means the same merge lineage (merged
--- customers are flattened onto the survivor, 0044). A missing customer, target or item (also one
--- hidden by RLS) is left to the foreign keys and the RLS WITH CHECK.
+-- customers are flattened onto the survivor, 0044). The trigger is AFTER INSERT so every row of the
+-- statement exists when it reads: a BEFORE trigger cannot see the row itself or a later one. The FK
+-- triggers ("RI_...") sort before "ledger_guard", so a missing target still fails as 23503; anything
+-- the guard cannot read after that (hidden by RLS) is refused.
 CREATE FUNCTION public.customer_payment_ledger_guard() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public AS $$
 DECLARE
 	owner_id uuid;
@@ -81,19 +83,16 @@ DECLARE
 BEGIN
 	SELECT coalesce(c.merged_into_id, c.id) INTO owner_id FROM public.customers AS c
 		WHERE c.tenant_id = NEW.tenant_id AND c.id = NEW.customer_id;
-	IF NOT FOUND THEN RETURN NEW; END IF;
 	IF NEW.grant_id IS NOT NULL THEN
 		SELECT p.kind, coalesce(c.merged_into_id, c.id) INTO target_kind, target_owner
 			FROM public.customer_payments AS p
 			JOIN public.customers AS c ON c.tenant_id = p.tenant_id AND c.id = p.customer_id
 			WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.grant_id;
-		IF FOUND THEN
-			IF target_kind <> 'grant' THEN
-				RAISE EXCEPTION 'customer_payments_grant_target' USING ERRCODE = '23514', CONSTRAINT = 'customer_payments_grant_target';
-			END IF;
-			IF target_owner <> owner_id THEN
-				RAISE EXCEPTION 'customer_payments_grant_lineage' USING ERRCODE = '23514', CONSTRAINT = 'customer_payments_grant_lineage';
-			END IF;
+		IF target_kind IS DISTINCT FROM 'grant' THEN
+			RAISE EXCEPTION 'customer_payments_grant_target' USING ERRCODE = '23514', CONSTRAINT = 'customer_payments_grant_target';
+		END IF;
+		IF owner_id IS NULL OR target_owner IS DISTINCT FROM owner_id THEN
+			RAISE EXCEPTION 'customer_payments_grant_lineage' USING ERRCODE = '23514', CONSTRAINT = 'customer_payments_grant_lineage';
 		END IF;
 	END IF;
 	IF NEW.order_item_id IS NOT NULL THEN
@@ -102,18 +101,18 @@ BEGIN
 			JOIN public.customer_orders AS o ON o.tenant_id = i.tenant_id AND o.id = i.order_id
 			JOIN public.customers AS c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
 			WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.order_item_id;
-		IF FOUND AND target_owner <> owner_id THEN
+		IF owner_id IS NULL OR target_owner IS DISTINCT FROM owner_id THEN
 			RAISE EXCEPTION 'customer_payments_order_item_lineage' USING ERRCODE = '23514', CONSTRAINT = 'customer_payments_order_item_lineage';
 		END IF;
 	END IF;
 	-- Only a collected payment can be reversed; a grant ends through grant_close.
-	IF NEW.kind = 'reversal' AND EXISTS (SELECT FROM public.customer_payments AS p
-		WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.reverses_payment_id AND p.kind <> 'payment') THEN
+	IF NEW.kind = 'reversal' AND NOT EXISTS (SELECT FROM public.customer_payments AS p
+		WHERE p.tenant_id = NEW.tenant_id AND p.id = NEW.reverses_payment_id AND p.kind = 'payment') THEN
 		RAISE EXCEPTION 'customer_payments_reversal_target' USING ERRCODE = '23514', CONSTRAINT = 'customer_payments_reversal_target';
 	END IF;
-	RETURN NEW;
+	RETURN NULL;
 END $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION public.customer_payment_ledger_guard() FROM PUBLIC;
 --> statement-breakpoint
-CREATE TRIGGER "ledger_guard" BEFORE INSERT ON "public"."customer_payments" FOR EACH ROW EXECUTE FUNCTION public.customer_payment_ledger_guard();
+CREATE TRIGGER "ledger_guard" AFTER INSERT ON "public"."customer_payments" FOR EACH ROW EXECUTE FUNCTION public.customer_payment_ledger_guard();
