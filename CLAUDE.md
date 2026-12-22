@@ -51,6 +51,7 @@ Mọi lệnh chạy trong Docker (macOS dùng OrbStack). Máy host chỉ cần D
 8. **Audit log append-only, cùng transaction** (§5, §13). Ghi qua outbox trong cùng transaction với thao tác gốc; `REVOKE UPDATE, DELETE` khỏi `spa_app` + trigger chặn sửa; phân vùng theo tháng. Bắt buộc log: đổi quyền/role, kết nối/gỡ Zalo, xem dữ liệu da/sức khỏe, xuất danh sách khách, xóa hội thoại, đăng nhập, đổi cấu hình campaign.
 9. **Tồn kho = tổng phiếu nhập/xuất** (§11). `stock_movement` là sổ cái append-only; `stock_balance` chỉ được cập nhật từ movement, không có API sửa tay số tồn. Kho đầy đủ trừ bán hàng làm ở S8 (chủ dự án chốt 01/12/2026, `open-questions.md` Q-74).
 10. **Dữ liệu ở Việt Nam, test không gọi dịch vụ thật** (§13). Server, DB, object storage đặt tại Việt Nam. Test và agent không gọi Zalo thật (dùng `FakeChannel`); spike Zalo chỉ dùng tài khoản thử nghiệm. Lưu UTC, hiển thị `Asia/Ho_Chi_Minh`.
+11. **Số dư khách tính từ sổ** (V1). Số dư của khách = tổng sổ (tiền trả dư + khoản cấp còn hạn − đã tiêu), khoản cấp không phải tiền thu, không vào doanh thu, không hoàn tiền mặt, không cột số dư ghi tay. Quyết định: `docs/plan/decisions/2026-12-23-balance-voucher-walkin.md`.
 
 ## Nguyên tắc thiết kế
 
