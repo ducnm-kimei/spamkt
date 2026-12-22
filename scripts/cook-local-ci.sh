@@ -71,6 +71,8 @@ if [ -n "${COOK_CI_BASE_BRANCH:-}" ]; then
 fi
 ROOT=$(git rev-parse --show-toplevel) || exit 2
 ROOT=$(git -C "$ROOT" worktree list --porcelain | awk 'NR==1{sub(/^worktree /,"");print}') # main checkout
+# The resume ledger paths are the caller's: make them absolute before leaving its directory.
+for v in COOK_CI_UNITS_FILE COOK_CI_UNITS_OUT; do [ -z "${!v:-}" ] || [[ ${!v} = /* ]] || export "$v=$PWD/${!v}"; done
 cd "$ROOT" || exit 2
 git fetch -q origin || { echo "FAIL: git fetch"; exit 2; }
 if [[ "$REF" =~ ^[0-9]+$ ]]; then
