@@ -6,8 +6,8 @@
 // wasm-bindgen one: build `new Error(message)` from a string in wasm memory.
 //
 // Only the missing function is added and the two allocator calls are made number-independent; nothing else of zca-js changes. Remove this file, its
-// Dockerfile steps and its test once zca-js ships the import (the script then reports "already
-// supported" and changes nothing). Pin and upgrade rules: ADR 0001.
+// Dockerfile steps and its test once zca-js ships the fix: a newer glue may then report "already
+// supported" or fail the build on a missing anchor. Pin and upgrade rules: ADR 0001.
 //
 // Usage: node patches/zca-zproto.mjs <node_modules directory>   (run after every `npm ci`)
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';

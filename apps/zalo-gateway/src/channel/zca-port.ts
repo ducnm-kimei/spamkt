@@ -186,7 +186,10 @@ export class ZcaPortError extends Error {
 /** The SDK's numeric error code, if any; its message is never read for output. */
 const sdkNumericCode = (err: unknown): number | undefined => {
   const code = (err as { code?: unknown } | null)?.code;
-  return typeof code === 'number' && Number.isSafeInteger(code) ? code : undefined;
+  // Same bound as the IPC schema: a larger code would get the whole result refused.
+  return typeof code === 'number' && Number.isSafeInteger(code) && Math.abs(code) <= 1_000_000
+    ? code
+    : undefined;
 };
 // zca-js 2.4.0 syncMessages throws this text when Zalo answers the request with an error ack.
 // Matched only to choose a stable constant; the text itself is never kept or logged.

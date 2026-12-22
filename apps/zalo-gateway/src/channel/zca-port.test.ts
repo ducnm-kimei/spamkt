@@ -991,6 +991,17 @@ describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never S
     expect(err?.sdkCode).toBeUndefined();
   });
 
+  it('drops an SDK code outside the range the IPC accepts, so the failure is still reported', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError('The phone did not send the keys', 1_000_001);
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_sdk_failed' });
+    expect(err?.sdkCode).toBeUndefined();
+  });
+
   it('reports sync_unsupported when the SDK has no syncMessages', async () => {
     const { port, listener, api } = await started();
     listener.emit('connected');
