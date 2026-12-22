@@ -27,5 +27,11 @@ t_gate_ledger_paths_absolute() (
   eval "$(grep '^units=' "$SRC/scripts/workflow-stable/sprint-gate.sh")"
   [[ "$units_out" = /* && "$units_carry" = /* ]]
 )
-for f in t_default_three_shards t_shards_four t_shards_off t_two_lane_keeps_test t_carried_sha t_units_record t_gate_ledger_paths_absolute; do check $f; done
+# An older sprint-gate.sh (a leader worktree behind dev) still passes relative paths to the CI script from origin/dev.
+t_ci_absolutizes_ledger_paths() (
+  cd "$T" && export COOK_CI_UNITS_FILE=a/in COOK_CI_UNITS_OUT=a/out
+  eval "$(grep '^for v in COOK_CI_UNITS' "$CI")"
+  [[ "$COOK_CI_UNITS_FILE" = "$T/a/in" && "$COOK_CI_UNITS_OUT" = "$T/a/out" ]]
+)
+for f in t_default_three_shards t_shards_four t_shards_off t_two_lane_keeps_test t_carried_sha t_units_record t_gate_ledger_paths_absolute t_ci_absolutizes_ledger_paths; do check $f; done
 exit $fail

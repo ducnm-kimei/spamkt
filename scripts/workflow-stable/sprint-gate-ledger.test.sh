@@ -18,6 +18,8 @@ cat > scripts/cook-local-ci.sh <<'F'
 #!/usr/bin/env bash
 SHA=$1; echo "ran-on $SHA" >> "$FAKE_LOG"; mkdir -p .cook/local-ci; exec > >(tee ".cook/local-ci/$SHA${COOK_CI_LOGTAG:+-$COOK_CI_LOGTAG}.log")
 carry=" "; [ -r "${COOK_CI_UNITS_FILE:-}" ] && carry=" $(awk '{print $1}' "$COOK_CI_UNITS_FILE" | tr '\n' ' ') "
+cd "$FAKE_LOG.d" || exit 2   # like the real one: it leaves the caller's directory before touching the ledger
+for v in COOK_CI_UNITS_FILE COOK_CI_UNITS_OUT; do [[ ${!v} = /* ]] || { echo "relative $v"; exit 1; }; done
 : > "$COOK_CI_UNITS_OUT"
 for s in test-shard-1 test-shard-2 test-shard-3 test-tail build-images; do
   if [[ "$carry" == *" $s "* ]]; then grep "^$s " "$COOK_CI_UNITS_FILE" >> "$COOK_CI_UNITS_OUT"; echo "make $s: 0"; continue; fi
@@ -29,7 +31,7 @@ exit 0
 F
 publish() { git -C "$R/origin.git" fetch -q "$R/w" "+HEAD:refs/heads/dev"; }
 echo base > f; git add -A; git commit -qm base; publish
-export FAKE_LOG="$R/fake.log" COOK2_BASE=dev COOK2_SPRINT=S9
+mkdir -p "$R/fake.log.d"; export FAKE_LOG="$R/fake.log" COOK2_BASE=dev COOK2_SPRINT=S9
 gate() { : > "$FAKE_LOG"; bash scripts/workflow-stable/sprint-gate.sh S9 > "$R/out.txt" 2>&1; echo $?; }
 ran() { grep '^RAN' "$FAKE_LOG" | awk '{print $2}' | tr '\n' ' '; }
 commit() { echo "$1" > "${2:-f}"; git add -A; git commit -qm "$1"; publish; }
@@ -44,6 +46,12 @@ t_shared_change_reruns_all() { commit f3; export FAKE_RED="test-tail"; gate >/de
   [ "$(gate)" = 0 ] && [ "$(ran)" = "$ALL" ]; }
 t_fresh_flag() { commit f4; export FAKE_RED="build-images"; gate >/dev/null; commit fix4; export FAKE_RED=""
   [ "$(COOK2_GATE_FRESH=1 gate)" = 0 ] && [ "$(ran)" = "$ALL" ]; }
-for f in t_red_at_shard2 t_resume_from_shard2 t_red_then_other_red t_shared_change_reruns_all t_fresh_flag; do check $f; done
+t_new_test_file_reruns_shards() { commit f5; export FAKE_RED="test-shard-3"; gate >/dev/null; commit added new.test.ts; export FAKE_RED=""
+  [ "$(gate)" = 0 ] && [ "$(ran)" = "$ALL" ]; }
+t_nested_vitest_config_is_shared() { commit f6; export FAKE_RED="test-tail"; gate >/dev/null; mkdir -p apps/web; commit cfg apps/web/vitest.config.ts; export FAKE_RED=""
+  [ "$(gate)" = 0 ] && [ "$(ran)" = "$ALL" ]; }
+t_killed_gate_keeps_greens() { commit f7; echo "test-shard-1 $(git rev-parse HEAD)" > .cook2/S9/sprint-gate-units.out; rm -f .cook/sprint-gate-units-S9
+  commit fix7; export FAKE_RED=""; [ "$(gate)" = 0 ] && [ "$(ran)" = "test-shard-2 test-shard-3 test-tail build-images " ] && [ ! -e .cook2/S9/sprint-gate-units.out ]; }
+for f in t_new_test_file_reruns_shards t_nested_vitest_config_is_shared t_killed_gate_keeps_greens t_red_at_shard2 t_resume_from_shard2 t_red_then_other_red t_shared_change_reruns_all t_fresh_flag; do check $f; done
 [ $fail = 0 ] || { echo "--- last gate output"; tail -15 "$R/out.txt"; }
 exit $fail

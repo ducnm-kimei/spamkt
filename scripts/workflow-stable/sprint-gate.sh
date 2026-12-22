@@ -61,8 +61,10 @@ if [ ! -f "$red" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$s
   fi
 fi
 # Shared ground: a fix touching it can break a step that was green, so a carried step is not trusted across it.
-GLOBAL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|packages/shared/|vitest\.config\.ts|tsconfig[^/]*\.json|scripts/cook-local-ci\.sh|apps/api/test/(support|setup)/)'
+GLOBAL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|packages/shared/|([^/]+/[^/]+/)?vitest\.config\.ts|([^/]+/[^/]+/)?tsconfig[^/]*\.json|scripts/cook-local-ci\.sh|apps/api/test/(support|setup)/)'
 units="$main/.cook/sprint-gate-units-$T"; units_out="$PWD/$W/sprint-gate-units.out"; units_carry="$PWD/$W/sprint-gate-units.carry"
+# A gate killed mid-run (cook2-stop, a timeout) never copied its greens to the ledger: take them over first.
+[ ! -s "$units_out" ] || { mkdir -p "$main/.cook"; cp "$units_out" "$units"; }
 : > "$units_carry"; rm -f "$units_out"
 if [ -s "$units" ] && [ -z "${COOK2_GATE_FRESH:-}" ]; then
   while read -r u usha; do
@@ -70,6 +72,11 @@ if [ -s "$units" ] && [ -z "${COOK2_GATE_FRESH:-}" ]; then
     git merge-base --is-ancestor "$usha" "$sha" 2>/dev/null || { echo "sprint gate $T: $u (green on ${usha:0:7}) is not on this head: runs again"; continue; }
     if git diff --name-only "$usha" "$sha" | grep -qE "$GLOBAL_PATHS"; then
       echo "sprint gate $T: $u (green on ${usha:0:7}): shared files changed since, runs again"; continue
+    fi
+    # Vitest cuts the sorted file list into equal shards: an added, removed or renamed test file moves the boundaries, and
+    # a carried shard would leave some files never run.
+    if [[ "$u" == test-shard-* ]] && git diff --no-renames --diff-filter=AD --name-only "$usha" "$sha" | grep -qE '\.(test|spec)\.[cm]?[jt]sx?$'; then
+      echo "sprint gate $T: $u (green on ${usha:0:7}): test files added or removed since, runs again"; continue
     fi
     echo "$u $usha" >> "$units_carry"
   done < "$units"
@@ -95,6 +102,7 @@ if [ $rc -eq 0 ]; then
   echo "$sha" > "$main/.cook/sprint-gate-green"
   carried=$(awk -v s="$sha" '$2 != s {printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, substr($2,1,12)}' "$units_out" 2>/dev/null)
   printf '{"task":"%s","sha":"%s","ok":true,"carried":{%s},"at":"%s"}\n' "$T" "$sha" "$carried" "$(date -u +%FT%TZ)" > "$W/sprint-gate.json"
+  rm -f "$units_out"
   echo "OK sprint gate $T ${sha:0:7}"; exit 0
 fi
 # Red make test whose Vitest never reached its summary line: the suite did not run to the end (Docker, memory,
