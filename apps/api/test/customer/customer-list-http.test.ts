@@ -269,6 +269,14 @@ describe('GET /customers', () => {
       await set('KH3682 0354 599 495 Linh0912 345 678');
       expect(await ids('owner', search('KH3682'))).toEqual([kDisplay]);
       for (const q of ['0354', '345', '678']) expect(await ids('owner', search(q))).toEqual([]);
+      // Glued to a word and not starting with 0 (the alias is shown masked).
+      for (const name of ['Linh84912 345 678', 'Linh84912.345.678', 'Linh912 345 678']) {
+        await set(name);
+        for (const q of ['linh8', 'linh9', 'linh84912 3', '345', '678'])
+          expect(await ids('owner', search(q))).toEqual([]);
+      }
+      await set('KH10912 345 678');
+      for (const q of ['kh1', 'KH10912', '345']) expect(await ids('owner', search(q))).toEqual([]);
     } finally {
       await set(null);
     }
