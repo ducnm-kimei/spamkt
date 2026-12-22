@@ -353,7 +353,7 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
         if (conv.user.length) await this.#o.ingress.history(conv.user, THREAD.user);
         if (conv.group.length) await this.#o.ingress.history(conv.group, THREAD.group);
       } catch {
-        throw new ZcaPortError('sync_messages_failed');
+        throw new ZcaPortError('sync_ingest_failed');
       }
       ingested = conv.user.length + conv.group.length;
     }

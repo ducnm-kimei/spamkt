@@ -35,6 +35,19 @@ import { scopeId } from '../config.js';
 import { credentialsSchema } from './credentials-schema.js';
 
 const scope = { tenantId: scopeId, channelAccountId: scopeId };
+
+/** Stable reasons a phone sync fails (constants only; the SDK's text never crosses the IPC). */
+export const SYNC_FAILURE_CODES = [
+  'not_connected',
+  'busy',
+  'sync_messages_failed',
+  'sync_unsupported',
+  'sync_incompatible',
+  'sync_refused',
+  'sync_sdk_failed',
+  'sync_ingest_failed',
+] as const;
+export type SyncFailureCode = (typeof SYNC_FAILURE_CODES)[number];
 export type IpcScope = { readonly tenantId: string; readonly channelAccountId: string };
 /** A request's correlation id: a UUID, lowercased like a scope. */
 const requestId = scopeId;
@@ -112,7 +125,8 @@ export const syncMessagesResultSchema = z.discriminatedUnion('ok', [
   }),
   z.strictObject({
     ok: z.literal(false),
-    code: z.enum(['not_connected', 'busy', 'sync_messages_failed']),
+    code: z.enum(SYNC_FAILURE_CODES),
+    sdkCode: z.int().min(-1_000_000).max(1_000_000).optional(),
   }),
 ]);
 export type SyncMessagesResult = z.infer<typeof syncMessagesResultSchema>;

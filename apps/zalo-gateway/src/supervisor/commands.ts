@@ -97,7 +97,11 @@ export class CommandSubscriber {
     try {
       const result = await this.supervisor.syncMessages(scope, SYNC_DAYS, true);
       if (!result.ok)
-        return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, { ...scope, code: result.code });
+        return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, {
+          ...scope,
+          code: result.code,
+          ...(result.sdkCode === undefined ? {} : { sdkCode: result.sdkCode }),
+        });
       this.log.info(GATEWAY_LOG.messagesSynced, {
         ...scope,
         conversations: result.conversations,

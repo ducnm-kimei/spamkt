@@ -415,10 +415,14 @@ export class SessionWorker {
       if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
       result = { ok: true, ...(await this.#channel.syncMessages(days, ingest)) };
     } catch (err) {
-      const code = err instanceof ZcaPortError ? err.code : null;
+      const known = err instanceof ZcaPortError ? err : null;
+      const code = known?.code;
       result = {
         ok: false,
-        code: code === 'not_connected' || code === 'busy' ? code : 'sync_messages_failed',
+        code: (ipc.SYNC_FAILURE_CODES as readonly string[]).includes(code ?? '')
+          ? (code as ipc.SyncFailureCode)
+          : 'sync_messages_failed',
+        ...(known?.sdkCode === undefined ? {} : { sdkCode: known.sdkCode }),
       };
     }
     await this.#post({ type: 'sync_messages_result', ...this.#d.scope, requestId, result }).catch(

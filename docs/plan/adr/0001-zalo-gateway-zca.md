@@ -40,6 +40,7 @@ Chọn **3**.
 - **`findUser`** chỉ gọi từng khách (nhân viên bấm, hoặc campaign tới khách chưa kết bạn trong hạn mức); không bao giờ quét hàng loạt khi import.
 - **Phiên** (cookie + imei + user agent) lưu `channel_accounts.session_enc` qua `platform/crypto`; không ghi log, không ghi file trên server.
 - **Ghim** `zca-js` chính xác; nâng cấp phải chạy lại danh sách kiểm chứng trong `docs/research/zca-spike/REPORT.md`.
+  - Cập nhật 22/12/2026: `zca-js` đang ghim `2.4.0`. Module mã hóa mới của Zalo làm `syncMessages` của bản này lỗi, nên image gateway vá `zca-js` lúc build (`apps/zalo-gateway/patches/zca-zproto.mjs`, có test). Script báo lỗi build khi mã glue đổi; gỡ bản vá khi `zca-js` phát hành phần sửa.
 
 **Trạng thái phiên** báo về lõi: `qr_required`, `connecting`, `connected`, `disconnected`, `taken_over`, `blocked`.
 

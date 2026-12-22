@@ -765,7 +765,7 @@ describe.each([
     const { port, listener, api } = await started();
     listener.emit('connected');
     const raw = { groupMsgs: [] }; // also a valid (empty) group history page
-    vi.mocked(api[sdkMethod]).mockResolvedValueOnce(raw);
+    vi.mocked(api[sdkMethod]!).mockResolvedValueOnce(raw);
     expect(await run(port)).toEqual(raw);
     expect(api[sdkMethod]).toHaveBeenCalledWith(...args);
   });
@@ -773,7 +773,7 @@ describe.each([
   it.each(['throw', 'reject'] as const)('discards SDK phone text on %s', async (mode) => {
     const { port, listener, api } = await started();
     listener.emit('connected');
-    vi.mocked(api[sdkMethod]).mockImplementationOnce(() => {
+    vi.mocked(api[sdkMethod]!).mockImplementationOnce(() => {
       const error = new Error('fake SDK failure for 84912345678');
       if (mode === 'throw') throw error;
       return Promise.reject(error);
@@ -946,5 +946,66 @@ describe('ZcaPort groupHistory paging (zca-js 2.4.0 getCloudMessage)', () => {
     vi.mocked(api.getCloudMessage).mockClear();
     await port.groupHistory('g1', 2);
     expect(api.getCloudMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never SDK text)', () => {
+  const sdkError = (message: string, code?: number) =>
+    Object.assign(new Error(message), { name: 'ZcaApiError', code: code ?? null });
+  const failure = async (port: ZcaPort) =>
+    port.syncMessages(0).then(
+      () => null,
+      (err: unknown) => err as ZcaPortError,
+    );
+
+  it('maps a refused request to sync_refused with the ack code', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError('Zalo refused the sync request: secret detail', 114);
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_refused', sdkCode: 114, message: 'sync_refused' });
+  });
+
+  it('maps a libzproto/glue mismatch to sync_incompatible', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError(
+        "Zalo's sync crypto module (libzproto) is not compatible with this version of zca-js: unknown import wbg.x",
+      );
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_incompatible', message: 'sync_incompatible' });
+  });
+
+  it('maps any other SDK failure to sync_sdk_failed, with no code when the SDK gave none', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError('The phone did not send the keys');
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_sdk_failed', message: 'sync_sdk_failed' });
+    expect(err?.sdkCode).toBeUndefined();
+  });
+
+  it('drops an SDK code outside the range the IPC accepts, so the failure is still reported', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      throw sdkError('The phone did not send the keys', 1_000_001);
+    });
+    const err = await failure(port);
+    expect(err).toMatchObject({ code: 'sync_sdk_failed' });
+    expect(err?.sdkCode).toBeUndefined();
+  });
+
+  it('reports sync_unsupported when the SDK has no syncMessages', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = undefined as never;
+    expect(await failure(port)).toMatchObject({ code: 'sync_unsupported' });
   });
 });
