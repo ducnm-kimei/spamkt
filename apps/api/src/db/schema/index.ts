@@ -1599,7 +1599,7 @@ export const customers = pgTable(
     // S29-01, migration 0125: the alias without phone numbers, for search.
     nicknameFold: text('nickname_fold').generatedAlwaysAs(
       sql.raw(
-        String.raw`public.customer_name_fold(regexp_replace(regexp_replace(nickname, '[0-9]([^[:alnum:]]*[0-9]){6,}', ' ', 'g'), '\s+', ' ', 'g'))`,
+        String.raw`public.customer_name_fold(regexp_replace(regexp_replace(regexp_replace(regexp_replace(nickname, '[0-9]{7,}', ' ', 'g'), '(^|[^[:alnum:]])[0-9]([^[:alnum:]]*[0-9]){6,}', '\1 ', 'g'), '(^|[^0-9])0[0-9]([^[:alnum:]]*[0-9]){7,}', '\1 ', 'g'), '\s+', ' ', 'g'))`,
       ),
     ),
   },

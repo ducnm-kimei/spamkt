@@ -265,6 +265,10 @@ describe('GET /customers', () => {
       for (const q of ['KH3682', 'vu khanh', 'khánh', 'buoi', 'anh'])
         expect(await ids('owner', search(q))).toEqual([kDisplay]);
       for (const q of ['0354', '599', '495']) expect(await ids('owner', search(q))).toEqual([]);
+      // A code right before a phone, and a phone glued to a word.
+      await set('KH3682 0354 599 495 Linh0912 345 678');
+      expect(await ids('owner', search('KH3682'))).toEqual([kDisplay]);
+      for (const q of ['0354', '345', '678']) expect(await ids('owner', search(q))).toEqual([]);
     } finally {
       await set(null);
     }

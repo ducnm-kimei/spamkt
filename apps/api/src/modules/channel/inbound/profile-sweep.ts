@@ -56,7 +56,7 @@ export async function processDueProfileLookups(
       -- S29-01: one account per run, so its rows go out in one batch call. A row of a batch that
       -- failed travels only with rows that failed as often, in a batch half as large each time: a uid
       -- that breaks the call ends up alone and stops holding the others back.
-      SELECT f.channel_account_id, f.attempts, f.last_error IS NOT DISTINCT FROM 'failed' AS suspect
+      SELECT f.channel_account_id, f.attempts, COALESCE(f.last_error LIKE 'failed%', false) AS suspect
       FROM zalo_profile_lookups f
       JOIN channel_accounts fa ON fa.tenant_id = f.tenant_id AND fa.id = f.channel_account_id
       WHERE f.status = 'pending' AND f.next_attempt_at <= now() AND fa.lifecycle = 'active'
@@ -65,7 +65,7 @@ export async function processDueProfileLookups(
       SELECT l.tenant_id, l.channel_account_id, l.uid FROM zalo_profile_lookups l
       JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
       JOIN lead ON lead.channel_account_id = l.channel_account_id
-        AND lead.suspect = (l.last_error IS NOT DISTINCT FROM 'failed')
+        AND lead.suspect = COALESCE(l.last_error LIKE 'failed%', false)
         AND (NOT lead.suspect OR lead.attempts = l.attempts)
       WHERE l.status = 'pending' AND l.next_attempt_at <= now() AND a.lifecycle = 'active'
       ORDER BY l.next_attempt_at, l.channel_account_id, l.uid
@@ -205,8 +205,13 @@ export async function processDueProfileLookups(
           Date.parse(now) +
             (limited ? RATE_LIMITED_WAIT_MS : BACKOFF_MS[Math.min(attempts - 1, 4)]!),
         ),
-        // A refusal of ours must not make a suspect row look fresh again.
-        lastError: limited && row.lastError === 'failed' ? 'failed' : lastError,
+        // Without an answer (our refusal, a timeout, a dead session) a suspect row stays suspect.
+        lastError:
+          row.lastError?.startsWith('failed') && (!reply || reply.status === 'error')
+            ? limited
+              ? 'failed_rate_limited'
+              : 'failed'
+            : lastError,
       });
     }).catch((error: unknown) => {
       failure ??= error;
