@@ -39,6 +39,9 @@ describe('ui-shots retail fixture', () => {
     );
     expect(products.items).toHaveLength(4);
     expect(products.items.some((one) => one.salePriceVnd == null)).toBe(true);
+    expect(products.items.every((one) => one.imageUrl === null && one.hasImage === false)).toBe(
+      true,
+    );
     const balances = stockBalancePageSchema.parse(
       retailFixture('/api/inventory/balances?warehouseId=x', 'GET').body,
     );

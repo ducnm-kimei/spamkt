@@ -53,6 +53,8 @@ const product = (suffix, code, name, price) => ({
   baseUnit: 'chai',
   salePriceVnd: price,
   units: [],
+  imageUrl: null,
+  hasImage: false,
   status: 'active',
   archivedAt: null,
   version: 1,
