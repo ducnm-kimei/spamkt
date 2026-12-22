@@ -14,6 +14,7 @@ export const SYNC_CAUSES = [
   'no_keys',
   'refused',
   'incompatible',
+  'network',
   'other',
 ] as const;
 export type SyncCause = (typeof SYNC_CAUSES)[number];
@@ -48,6 +49,8 @@ export type SyncDiag = z.infer<typeof syncDiagSchema>;
 // Matched only to choose a constant; the text is never kept.
 const CAUSE_TEXT: readonly (readonly [string, SyncCause])[] = [
   ['Connection closed before', 'connection_closed'],
+  ['fetch failed', 'network'], // the batch download or the id lookup over HTTP
+  ['Failed to download sync data', 'network'],
   ['Request timed out', 'request_timeout'],
   ['Listener is not connected', 'not_listening'],
   ['not confirmed on the phone', 'not_confirmed'],

@@ -112,6 +112,22 @@ describe('CommandSubscriber', () => {
     await eventually(() => expect(s.lines.join('')).toContain('messages.synced'));
   });
 
+  it('stops resuming before the restart budget is at risk, and refuses a new sync', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockImplementation(async (...args: unknown[]) => {
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      const partitions = [randomUUID()]; // every attempt stores something: never "stalled"
+      onProgress({ partitions, done: 1, total: 99, messages: 1 });
+      return { ok: false, code: 'sync_messages_failed' } as never;
+    });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('DROP_BUDGET'));
+    expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(4);
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('').match(/DROP_BUDGET/g)).toHaveLength(2));
+    expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(4);
+  });
+
   it('rescans once despite duplicate delivery; start and stop reconcile immediately', async () => {
     const s = await setup(),
       event = s.event();

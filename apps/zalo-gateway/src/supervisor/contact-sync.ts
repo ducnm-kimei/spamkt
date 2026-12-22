@@ -9,6 +9,7 @@ export const CONTACT_SYNC_PERIOD_MS = 86_400_000; // 24 h
 export const GROUP_HISTORY_PER_RUN = 10; // S15-15d: groups whose history one successful sync pulls
 export const GROUP_HISTORY_GAP_MS = 2_000;
 const MAX_RETRY_BYPASSES = 3;
+export const CONTACT_BUSY_RETRY_MS = 10 * 60_000; // a phone sync holds the account's one job slot
 
 export type ContactQueries = Pick<
   TenantQueries,
@@ -41,6 +42,7 @@ export class ContactSync {
   readonly #periodic = new Map<string, unknown>(); // by account id: the 24 h timer
   readonly #lastRun = new Map<string, number>(); // by account id: syncAt of the last full write
   readonly #retry = new Map<string, { bypasses: number; lastAttemptAt: number }>();
+  readonly #busy = new Map<string, unknown>(); // by account id: the retry after `busy`
   #closed = false;
 
   constructor(deps: ContactSyncDeps) {
@@ -68,6 +70,8 @@ export class ContactSync {
     const key = scope.channelAccountId.toLowerCase();
     this.#timers.clearTimeout(this.#periodic.get(key));
     this.#periodic.delete(key);
+    this.#timers.clearTimeout(this.#busy.get(key));
+    this.#busy.delete(key);
     this.#retry.delete(key);
     this.#lastRun.delete(key);
   }
@@ -76,6 +80,8 @@ export class ContactSync {
     this.#closed = true;
     for (const timer of this.#periodic.values()) this.#timers.clearTimeout(timer);
     this.#periodic.clear();
+    for (const timer of this.#busy.values()) this.#timers.clearTimeout(timer);
+    this.#busy.clear();
     await Promise.allSettled([...this.#inflight.values()]);
   }
 
@@ -102,6 +108,17 @@ export class ContactSync {
     return run;
   }
 
+  #retryBusy(scope: IpcScope, key: string): void {
+    if (this.#closed || this.#busy.has(key) || !this.#periodic.has(key)) return;
+    this.#busy.set(
+      key,
+      this.#timers.setTimeout(() => {
+        this.#busy.delete(key);
+        if (!this.#closed && this.#periodic.has(key)) void this.#trigger(scope, key);
+      }, CONTACT_BUSY_RETRY_MS),
+    );
+  }
+
   async #run(scope: IpcScope, key: string): Promise<void> {
     let code = 'READ_FAILED';
     try {
@@ -124,7 +141,10 @@ export class ContactSync {
       const id = scope.channelAccountId;
       code = 'REQUEST_FAILED';
       const result = await this.#d.request(scope);
-      if (!result.ok) return this.#failed(scope, result.code);
+      if (!result.ok) {
+        if (result.code === 'busy') this.#retryBusy({ ...scope }, key);
+        return this.#failed(scope, result.code);
+      }
       const { users, groups, usersComplete, groupsComplete, dropped } = result.snapshot;
       const rows = [...users, ...groups];
       let gone = 0;

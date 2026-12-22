@@ -51,8 +51,8 @@ async function patched() {
   return mod.syncMessagesFactory;
 }
 
-/** 65 conversations, one message each; the request number `failAt` throws. */
-function fake(failAt = 0) {
+/** 65 conversations, one message each; request `failAt` throws; the phone fails `unsent`. */
+function fake(failAt = 0, unsent: string[] = []) {
   const asked: string[][] = [];
   const ctx = {
     run: async (s: { type: string; queries: { partition: string }[] }) => {
@@ -70,7 +70,10 @@ function fake(failAt = 0) {
         id: q.partition,
         messages: [{ globalId: q.partition, clientId: '1', timestamp: 1, senderId: 'u' }],
       }));
-      return { chunks: [{ partitions }], errors: [] };
+      const errors = s.queries
+        .filter((q) => unsent.includes(q.partition))
+        .map((q) => ({ partition: q.partition, code: 1 }));
+      return { chunks: [{ partitions }], errors };
     },
   };
   const api = {
@@ -102,6 +105,27 @@ describe('zca-js syncMessages batch patch', () => {
     expect(second.asked.map((a) => a.length)).toEqual([30, 5]);
     expect(new Set(got).size).toBe(65);
     expect(result.conversations).toEqual([]);
+  });
+
+  it('does not report a conversation the phone failed to send as delivered', async () => {
+    const factory = await patched();
+    const s = fake(0, ['oneone/1']);
+    const partitions: string[] = [];
+    let errors = 0;
+    const result = await factory(
+      s.ctx,
+      s.api,
+    )({
+      from: 0,
+      onBatch: async (b: Batch & { partitions: string[]; errors: unknown[] }) => {
+        partitions.push(...b.partitions);
+        errors += b.errors.length;
+      },
+    });
+    expect(partitions).toHaveLength(64);
+    expect(partitions).not.toContain('oneone/1');
+    expect(errors).toBe(1);
+    expect(result).toMatchObject({ errors: [] }); // counted once, with its batch
   });
 
   it('returns everything at the end, as before, when no option is given', async () => {

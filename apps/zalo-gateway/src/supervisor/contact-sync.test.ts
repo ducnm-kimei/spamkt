@@ -302,6 +302,18 @@ describe('ContactSync', () => {
     });
   });
 
+  it('retries 10 min after busy (a phone sync holds the slot), not after a stop', async () => {
+    const s = setup({ result: { ok: false, code: 'busy' } });
+    void s.sync.onConnected(SCOPE);
+    await s.advance(0);
+    expect(s.requests).toHaveLength(1);
+    await s.advance(10 * MIN);
+    expect(s.requests).toHaveLength(2);
+    s.sync.onStopped(SCOPE);
+    await s.advance(HOUR);
+    expect(s.requests).toHaveLength(2);
+  });
+
   it('skips a connected 30 min after a sync, runs one 61 min after', async () => {
     const s = setup();
     await s.sync.onConnected(SCOPE);

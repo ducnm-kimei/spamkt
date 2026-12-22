@@ -37,6 +37,7 @@ const loop = ({
         for (let i = 0; i < entries.length; i += MAX_QUERIES_PER_REQUEST) {
             const slice = entries.slice(i, i + MAX_QUERIES_PER_REQUEST);
             const protoMessages = new Map();
+            let batchErrors = [];
             if (options.messages !== false) {
                 if (options.pauseMs > 0)
                     await new Promise((resolve) => setTimeout(resolve, options.pauseMs));
@@ -50,7 +51,9 @@ const loop = ({
                         limit: UNLIMITED,
                     })),
                 });
-                errors.push(...messageResult.errors);
+                batchErrors = messageResult.errors;
+                if (!options.onBatch)
+                    errors.push(...batchErrors);
                 for (const chunk of messageResult.chunks) {
                     for (const partition of ${decode}(chunk).partitions) {
                         let messages = protoMessages.get(partition.id);
@@ -69,7 +72,11 @@ const loop = ({
             if (options.onBatch) {
                 await options.onBatch({
                     conversations: batch,
-                    partitions: slice.map(([partition]) => partition),
+                    errors: batchErrors,
+                    // Not the ones the phone failed to send: a resumed sync asks for those again.
+                    partitions: slice
+                        .map(([partition]) => partition)
+                        .filter((partition) => !batchErrors.some((e) => e.partition === partition)),
                     done: total - entries.length + i + slice.length,
                     total,
                 });

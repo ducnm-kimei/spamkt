@@ -17,15 +17,30 @@ const SYNC_DAYS = 14;
 const MAX_ATTEMPTS = 30;
 const MAX_STALLED = 3;
 /** Times `resumeDelayMs` to wait for the restarted session before an attempt counts. */
-const MAX_RESUME_WAITS = 60;
+const MAX_RESUME_WAITS = 180; // 15 min: past the longest restart backoff and a contact collection
+/**
+ * Sync attempts per account and rolling hour that may end in a restarted session. The supervisor
+ * blocks an account after MAX_RESTARTS_PER_HOUR (10): the rest stays for ordinary failures.
+ */
+export const MAX_DROPS_PER_HOUR = 4;
+const HOUR_MS = 3_600_000;
+
+/** The session restarts after it: counts against the supervisor's restart budget. */
+const dropped = (result: Extract<SyncMessagesResult, { ok: false }>): boolean =>
+  result.code === 'sync_messages_failed' ||
+  result.code === 'sync_ingest_failed' ||
+  result.diag?.cause === 'connection_closed' ||
+  result.diag?.cause === 'not_listening';
 
 /** Worth another attempt: the link or the session dropped. Not a refusal by Zalo or the owner. */
 const resumable = (result: Extract<SyncMessagesResult, { ok: false }>): boolean => {
-  if (result.code === 'sync_messages_failed') return true; // the child exited mid-sync
+  // The child exited mid-sync; or a batch was not stored (what is stored is skipped next time).
+  if (result.code === 'sync_messages_failed' || result.code === 'sync_ingest_failed') return true;
   if (result.code !== 'sync_sdk_failed') return false;
   const cause = result.diag?.cause;
   return (
     cause === 'connection_closed' ||
+    cause === 'network' ||
     cause === 'not_listening' ||
     cause === 'request_timeout' ||
     cause === 'phone_stalled'
@@ -45,6 +60,7 @@ export class CommandSubscriber {
   #closed = false;
   #interrupted = false;
   readonly #syncing = new Set<string>();
+  readonly #drops = new Map<string, number[]>(); // by account: monotonic times within the hour
   constructor(
     redis: Redis,
     private readonly supervisor: Pick<Supervisor, 'listed' | 'rescan' | 'syncMessages'>,
@@ -123,6 +139,9 @@ export class CommandSubscriber {
     if (this.#syncing.has(scope.channelAccountId)) {
       return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, { ...scope, code: 'busy' });
     }
+    if (this.#recentDrops(scope.channelAccountId).length >= MAX_DROPS_PER_HOUR) {
+      return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, { ...scope, code: 'DROP_BUDGET' });
+    }
     this.#syncing.add(scope.channelAccountId);
     const done = new Set<string>();
     let stalled = 0;
@@ -157,6 +176,15 @@ export class CommandSubscriber {
             ...(result.sdkCode === undefined ? {} : { sdkCode: result.sdkCode }),
           });
           stalled = done.size > before ? 0 : stalled + 1;
+          const drops = this.#recentDrops(scope.channelAccountId);
+          if (dropped(result)) drops.push(performance.now());
+          if (drops.length >= MAX_DROPS_PER_HOUR) {
+            return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, {
+              ...scope,
+              code: 'DROP_BUDGET',
+              count: done.size,
+            });
+          }
           if (!resumable(result) || stalled >= MAX_STALLED || attempt >= MAX_ATTEMPTS) return;
           waits = 0;
           this.log.info(GATEWAY_LOG.messagesSyncResumed, {
@@ -186,6 +214,12 @@ export class CommandSubscriber {
     } finally {
       this.#syncing.delete(scope.channelAccountId);
     }
+  }
+  #recentDrops(account: string): number[] {
+    const since = performance.now() - HOUR_MS;
+    const drops = (this.#drops.get(account) ?? []).filter((t) => t > since);
+    this.#drops.set(account, drops);
+    return drops;
   }
   #pause(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
