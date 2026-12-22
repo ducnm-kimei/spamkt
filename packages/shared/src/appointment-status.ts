@@ -1,6 +1,7 @@
 // S4-04a; brief §8; US-BKG-04/14: appointment status table as data. Pure: no roles, no
 // permissions (those live in the API). Q-37 (a): the edges are exactly brief §8, none of the
 // demo's extra edges. Q-43: the system edge proposed -> cancelled, reason `proposal_expired`.
+// S28-06: SYSTEM_PAST_DUE_TRANSITIONS is a separate, system-only table for past-due appointments.
 
 /** The nine status codes; same strings and order as the API schema (apps/api db/schema). */
 export const APPOINTMENT_STATUSES = [
@@ -19,6 +20,28 @@ export type AppointmentStatus = (typeof APPOINTMENT_STATUSES)[number];
 
 /** Reason code written with the system transition proposed -> cancelled when a proposal lapses. */
 export const PROPOSAL_EXPIRED_REASON_CODE = 'proposal_expired';
+export const APPOINTMENT_EXPIRED_REASON_CODE = 'appointment_expired';
+export const APPOINTMENT_AUTO_NO_SHOW_REASON_CODE = 'appointment_auto_no_show';
+
+/** Owner decision 22/12/2026: edges only the system may take for past-due appointments. */
+export const SYSTEM_PAST_DUE_TRANSITIONS = {
+  pending: { to: 'cancelled', reasonCode: APPOINTMENT_EXPIRED_REASON_CODE },
+  proposed: { to: 'cancelled', reasonCode: PROPOSAL_EXPIRED_REASON_CODE },
+  confirmed: { to: 'no_show', reasonCode: APPOINTMENT_AUTO_NO_SHOW_REASON_CODE },
+} as const;
+
+export type PastDueStatus = keyof typeof SYSTEM_PAST_DUE_TRANSITIONS;
+
+/** True only for an exact (from, to, reason code) row of the system past-due table. */
+export function isSystemPastDueTransition(
+  from: string,
+  to: string,
+  reasonCode: string | undefined,
+): boolean {
+  if (!Object.hasOwn(SYSTEM_PAST_DUE_TRANSITIONS, from)) return false;
+  const row = SYSTEM_PAST_DUE_TRANSITIONS[from as PastDueStatus];
+  return row.to === to && row.reasonCode === reasonCode;
+}
 
 /** Allowed next statuses; a missing key is a compile error. Terminal statuses have no edge. */
 export const APPOINTMENT_TRANSITIONS: Readonly<

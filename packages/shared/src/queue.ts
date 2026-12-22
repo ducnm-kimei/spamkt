@@ -174,6 +174,8 @@ export const JOB_CATALOGUE = {
   'channel.avatar_backfill': { queue: 'maintenance', data: { 1: jobData({}) } },
   // Expired booking holds are cleaned per tenant in bounded batches (S4-06b).
   'booking.hold_cleanup': { queue: 'maintenance', data: { 1: jobData({}) } },
+  // S28-06: per-tenant sweep that closes past-due appointments.
+  'booking.appointment_past_due': { queue: 'maintenance', data: { 1: jobData({}) } },
   // S7-15a: customer export jobs contain only the export row id; filters and files stay private.
   'customer.export': {
     queue: 'maintenance',

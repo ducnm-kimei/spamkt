@@ -68,6 +68,7 @@ export * from './customer-clinical.ts';
 export * from './appointment-status.ts';
 export * from './appointment-affected.ts';
 export * from './booking-time.ts';
+export * from './appointment-past-due.ts';
 export * from './booking-auto-approve.ts';
 export * from './booking-availability.ts';
 export * from './shift-availability.ts';
