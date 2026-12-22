@@ -104,6 +104,19 @@ describe('CommandSubscriber', () => {
     release();
     expect(s.supervisor.rescan).not.toHaveBeenCalled();
   });
+  it('logs the stable failure code and numeric SDK code of a failed phone sync, nothing else', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockResolvedValueOnce({
+      ok: false,
+      code: 'sync_refused',
+      sdkCode: 114,
+    } as never);
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('"msg":"messages.sync_failed"'));
+    const line = JSON.parse(s.lines.find((l) => l.includes('messages.sync_failed')) ?? '{}');
+    expect(line).toMatchObject({ code: 'sync_refused', sdkCode: 114 });
+  });
+
   it('drops malformed and foreign envelopes and accounts; a later valid command still acts', async () => {
     const s = await setup();
     await redis.publish(channelAccountCommandChannel(s.tenantId), '{secret malformed');

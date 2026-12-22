@@ -44,6 +44,7 @@ export type GatewayLogFields = Pick<
   channelAccountId?: string;
   state?: SessionState;
   closeCode?: number;
+  sdkCode?: number; // the SDK's numeric error code, never its text
   attempt?: number;
   users?: number;
   groups?: number;
@@ -72,10 +73,21 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     channelAccountId: 'uuid',
     state: { oneOf: SESSION_STATES },
     code: {
-      oneOf: ['not_connected', 'busy', 'contacts_failed', 'sync_messages_failed'],
+      oneOf: [
+        'not_connected',
+        'busy',
+        'contacts_failed',
+        'sync_messages_failed',
+        'sync_unsupported',
+        'sync_incompatible',
+        'sync_refused',
+        'sync_sdk_failed',
+        'sync_ingest_failed',
+      ],
       fallback: 'code',
     },
     closeCode: { int: [1000, 4999] },
+    sdkCode: { int: [-1_000_000, 1_000_000] },
     attempt: { int: [0, 10_000] },
     users: { int: [0, 10_000] },
     groups: { int: [0, 2_000] },

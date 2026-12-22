@@ -165,14 +165,36 @@ export type ZcaPortErrorCode =
   | 'busy' // a contact collection already runs for this account (S15-15c)
   | 'group_history_failed'
   | 'sync_messages_failed'
+  | 'sync_unsupported' // the SDK has no syncMessages
+  | 'sync_incompatible' // Zalo's libzproto build no longer matches this zca-js (needs a glue update)
+  | 'sync_refused' // Zalo refused the sync request (ack code in sdkCode)
+  | 'sync_sdk_failed' // any other SDK failure of the sync (phone offline/rejected, keys, timeout)
+  | 'sync_ingest_failed' // converted messages could not be written to the durable ingress
   | 'sticker_failed';
 
 export class ZcaPortError extends Error {
   override readonly name = 'ZcaPortError';
-  constructor(readonly code: ZcaPortErrorCode) {
+  /** `sdkCode`: the SDK's numeric error code (a number, never its text), when it gave one. */
+  constructor(
+    readonly code: ZcaPortErrorCode,
+    readonly sdkCode?: number,
+  ) {
     super(code); // a stable code, never SDK text
   }
 }
+
+/** The SDK's numeric error code, if any; its message is never read for output. */
+const sdkNumericCode = (err: unknown): number | undefined => {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'number' && Number.isSafeInteger(code) ? code : undefined;
+};
+// zca-js 2.4.0 syncMessages throws this text when Zalo answers the request with an error ack.
+// Matched only to choose a stable constant; the text itself is never kept or logged.
+// zca-js throws this text when Zalo's wasm module no longer matches its glue (a new web build).
+const syncIncompatible = (err: unknown) =>
+  err instanceof Error && err.message.includes('libzproto) is not compatible');
+const syncRefused = (err: unknown) =>
+  err instanceof Error && err.message.startsWith('Zalo refused the sync request');
 
 export interface ZcaPortOptions {
   inputs: ZcaInputs;
@@ -421,12 +443,19 @@ export class ZcaPort {
   async syncMessages(from: number): Promise<{ raw: unknown; selfUid: string }> {
     const api = this.#ready();
     if (!this.#open) throw new ZcaPortError('not_connected');
-    if (typeof api.syncMessages !== 'function') throw new ZcaPortError('sync_messages_failed');
+    if (typeof api.syncMessages !== 'function') throw new ZcaPortError('sync_unsupported');
     try {
       const raw = await api.syncMessages({ from, deviceName: 'Spa Marketing' });
       return { raw, selfUid: String(api.getOwnId()) };
-    } catch {
-      throw new ZcaPortError('sync_messages_failed');
+    } catch (err) {
+      throw new ZcaPortError(
+        syncIncompatible(err)
+          ? 'sync_incompatible'
+          : syncRefused(err)
+            ? 'sync_refused'
+            : 'sync_sdk_failed',
+        sdkNumericCode(err),
+      );
     }
   }
 
