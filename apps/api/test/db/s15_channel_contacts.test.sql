@@ -27,7 +27,7 @@ BEGIN
  IF got IS DISTINCT FROM expected_policy THEN RAISE EXCEPTION '%: policies are %', tbl, got; END IF;
  SELECT string_agg(attname, ',' ORDER BY attnum) INTO got
   FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
- IF got IS DISTINCT FROM 'id,tenant_id,channel_account_id,kind,external_id,display_name,global_id,is_friend,member_count,last_synced_at,gone_at,history_pulled_at,excluded_at,excluded_by_user_id,customer_id,created_at,updated_at,alias_name,alias_synced_at' THEN
+ IF got IS DISTINCT FROM 'id,tenant_id,channel_account_id,kind,external_id,display_name,global_id,is_friend,member_count,last_synced_at,gone_at,history_pulled_at,excluded_at,excluded_by_user_id,customer_id,created_at,updated_at,alias_name,alias_synced_at,alias_changed_at' THEN
   RAISE EXCEPTION '%: columns are %', tbl, got;
  END IF;
  IF EXISTS (SELECT 1 FROM pg_attribute c JOIN pg_attrdef d ON d.adrelid = c.attrelid AND d.adnum = c.attnum
@@ -46,9 +46,9 @@ BEGIN
     allowed := CASE WHEN actor = 'spa_app' THEN priv = 'SELECT' OR
       (priv = 'UPDATE' AND col = ANY (ARRAY['alias_synced_at','customer_id','excluded_at','excluded_by_user_id','updated_at']))
      WHEN actor = 'spa_gateway' THEN CASE priv
-      WHEN 'SELECT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','alias_name','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at'])
-      WHEN 'INSERT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','alias_name','global_id','is_friend','member_count','last_synced_at'])
-      WHEN 'UPDATE' THEN col = ANY (ARRAY['display_name','alias_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at'])
+      WHEN 'SELECT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','alias_name','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at','alias_changed_at'])
+      WHEN 'INSERT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','alias_name','global_id','is_friend','member_count','last_synced_at','alias_changed_at'])
+      WHEN 'UPDATE' THEN col = ANY (ARRAY['display_name','alias_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at','alias_changed_at'])
       ELSE false END
      ELSE false END;
     IF has_column_privilege(actor, tbl, col, priv) IS DISTINCT FROM allowed THEN
