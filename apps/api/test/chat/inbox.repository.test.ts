@@ -278,6 +278,7 @@ describe('inbox list scope (4 cases)', () => {
     expect(await nameOf()).toBe('Tên gợi nhớ');
     expect(await detailName()).toBe('Tên gợi nhớ');
     expect(await idsOf(w, a, { filters: { q: 'Tên gợi nhớ' } })).toEqual([id]);
+    expect(await idsOf(w, a, { filters: { q: 'Tên Zalo' } })).toEqual([id]);
     await withTenant(w.tenantId, (tx) =>
       tx.execute(sql`UPDATE customers SET nickname = NULL WHERE id = ${customerId}`),
     );

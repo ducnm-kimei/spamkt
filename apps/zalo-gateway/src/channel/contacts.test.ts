@@ -850,7 +850,7 @@ describe('collectContacts aliases (S29-01)', () => {
     const result = await s.collect();
     expect(result.users.find((u) => u.externalId === 'u-1')?.aliasName).toBe('Một phần');
     expect(result.users.find((u) => u.externalId === 'u-0')).not.toHaveProperty('aliasName');
-    expect(result.usersComplete).toBe(false);
+    expect(result).toMatchObject({ usersComplete: true, aliasesIncomplete: true });
   });
 
   it('never clears aliases when the alias answer is malformed or invalid', async () => {
@@ -861,6 +861,6 @@ describe('collectContacts aliases (S29-01)', () => {
     s2.source.aliasesPage = vi.fn().mockResolvedValueOnce({ items: 'bad' });
     const second = await s2.collect();
     expect(second.users[0]).not.toHaveProperty('aliasName');
-    expect(second.usersComplete).toBe(false);
+    expect(second).toMatchObject({ usersComplete: true, aliasesIncomplete: true });
   });
 });

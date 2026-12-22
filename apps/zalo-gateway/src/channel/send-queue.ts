@@ -20,7 +20,7 @@ import {
   renderPortalCodeMessage,
 } from '@spamkt/shared';
 import { z } from 'zod';
-import type { ZaloProfile } from './profile.js';
+import type { UidProfile, ZaloProfile } from './profile.js';
 import {
   createSendWindows,
   QuotaRefusedError,
@@ -59,6 +59,8 @@ export interface SendQueueDeps extends SendClock {
  */
 export interface ProfileSource {
   getProfile(uid: string): Promise<ZaloProfile | null>;
+  /** S29-01: one provider call for several uids; only the uids Zalo showed are returned. */
+  getProfiles(uids: string[]): Promise<UidProfile[]>;
 }
 
 /** Nothing reached Zalo, except `timeout` (the call may have). */
@@ -126,6 +128,8 @@ export interface QueuedChannel extends MessagingChannel {
    * lane, after lookups and before reminders; waits while a staff send is queued.
    */
   profile(uid: string): Promise<ZaloProfile | null>;
+  /** S29-01: a batch `getProfile`; the whole batch takes one slot of the `profiles` window. */
+  profiles(uids: string[]): Promise<UidProfile[]>;
   /** Provider sticker image lookup for inbound enrichment; channels without stickers omit it. */
   resolveStickerImage?(stickerId: number): Promise<string | null>;
   quota(): QuotaSnapshot;
@@ -532,20 +536,24 @@ export function createQueuedChannel(
     });
   };
 
-  const profile = (uid: string): Promise<ZaloProfile | null> =>
-    new Promise<ZaloProfile | null>((resolve, reject) => {
+  const profileCall = <T>(call: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
       enqueue('profile', {
-        call: () => inner.getProfile(uid),
+        call,
         // The SDK's error never leaves (it may quote the phone): a code only.
         finish: (o) =>
           o === 'timeout'
             ? reject(new LookupRejectedError('timeout'))
             : 'ok' in o
-              ? resolve(o.ok as ZaloProfile | null)
+              ? resolve(o.ok as T)
               : reject(new LookupRejectedError('failed')),
         refuse: (e) => reject(new LookupRejectedError(e)),
       });
     });
+  const profile = (uid: string): Promise<ZaloProfile | null> =>
+    profileCall(() => inner.getProfile(uid));
+  const profiles = (uids: string[]): Promise<UidProfile[]> =>
+    profileCall(() => inner.getProfiles(uids));
 
   return {
     kind: inner.kind,
@@ -588,6 +596,7 @@ export function createQueuedChannel(
     sendVerification,
     lookup,
     profile,
+    profiles,
     ...(inner.resolveStickerImage
       ? { resolveStickerImage: (id: number) => inner.resolveStickerImage!(id) }
       : {}),

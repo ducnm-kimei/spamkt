@@ -17,7 +17,8 @@ import {
   sendResultSchema,
   sessionStatusSchema,
   utcTimestampSchema,
-  zaloProfileReplySchema,
+  zaloProfileAnswerSchema,
+  zaloProfileRequestSchema,
 } from '@spamkt/shared';
 import { z } from 'zod';
 import {
@@ -25,6 +26,8 @@ import {
   CONTACT_ID,
   CONTACT_MEMBER_COUNT_MAX,
   CONTACT_NAME_MAX,
+  ALIAS_MAX_PAGES,
+  ALIAS_PAGE_SIZE,
   FRIEND_MAX_PAGES,
   FRIEND_PAGE_SIZE,
   GROUP_MAX,
@@ -90,9 +93,12 @@ const contactGroup = z.strictObject({
   avatarUrl: z.string().max(2000).nullable(),
 });
 export const contactSnapshotSchema = z.strictObject({
-  users: z.array(contactUser).max(FRIEND_MAX_PAGES * FRIEND_PAGE_SIZE),
+  users: z
+    .array(contactUser)
+    .max(FRIEND_MAX_PAGES * FRIEND_PAGE_SIZE + ALIAS_MAX_PAGES * ALIAS_PAGE_SIZE),
   groups: z.array(contactGroup).max(GROUP_MAX),
   usersComplete: z.boolean(),
+  aliasesIncomplete: z.literal(true).optional(),
   groupsComplete: z.boolean(),
   dropped: z.int().nonnegative(),
 }) satisfies z.ZodType<ContactSnapshot>;
@@ -160,7 +166,7 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('profile_request'),
     ...scope,
     requestId,
-    uid: externalIdSchema,
+    uid: zaloProfileRequestSchema.shape.uid,
   }),
   z.strictObject({
     type: z.literal('lookup_request'),
@@ -245,7 +251,7 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('profile_result'),
     ...scope,
     requestId,
-    reply: zaloProfileReplySchema,
+    reply: zaloProfileAnswerSchema,
   }),
   z.strictObject({
     type: z.literal('lookup_result'),

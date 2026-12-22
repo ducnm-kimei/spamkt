@@ -36,7 +36,12 @@ export interface TenantQueries {
   dekVersion(version: number): Promise<StoredDek | null>;
   lastContactSync(accountId: string): Promise<Date | null>;
   upsertContacts(accountId: string, syncAt: Date, rows: readonly ContactRow[]): Promise<number>;
-  markContactsGone(accountId: string, kind: 'user' | 'group', syncAt: Date): Promise<number>;
+  markContactsGone(
+    accountId: string,
+    kind: 'user' | 'group',
+    syncAt: Date,
+    friendsOnly?: boolean,
+  ): Promise<number>;
   /**
    * S26-01: best-effort avatar source URLs, inside a savepoint. Returns the rows written, or null
    * when the avatar statements failed (the savepoint is rolled back and the outer transaction,
@@ -87,7 +92,7 @@ SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[],
 SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.alias_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz
 FROM contacts r WHERE true
 ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), alias_name = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) THEN EXCLUDED.alias_name ELSE channel_contacts.alias_name END, global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL, updated_at = now()`;
-const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND ${tenantFilter}`;
+const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND (NOT $4::boolean OR is_friend) AND ${tenantFilter}`;
 // S15-15d: once per group; excluded, gone and already pulled groups are never pulled. A random pick
 // per run: every resync rewrites updated_at/last_synced_at of all groups (no stored order can
 // remember a failed pull, and in-memory state dies with each restart), so random() gives every
@@ -214,8 +219,8 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
             ];
             return (await query(upsertContactsSql, params)).rowCount ?? 0;
           },
-          markContactsGone: async (id, kind, syncAt) =>
-            (await query(markContactsGoneSql, [id, kind, syncAt])).rowCount ?? 0,
+          markContactsGone: async (id, kind, syncAt, friendsOnly = false) =>
+            (await query(markContactsGoneSql, [id, kind, syncAt, friendsOnly])).rowCount ?? 0,
           syncAvatars: async (id, rows) => {
             if (rows.length > MAX_CONTACT_UPSERT) throw new RangeError('too many avatars');
             if (rows.length === 0) return 0;

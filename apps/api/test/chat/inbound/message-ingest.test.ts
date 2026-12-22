@@ -1287,6 +1287,37 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         .rows,
     ).toEqual([]);
   });
+  it('asks several waiting uids of one account in a single batch call', async () => {
+    const f = await fixture();
+    const first = event(f);
+    const second = event(f);
+    await ingestProfile(f, null, first);
+    await ingestProfile(f, null, second);
+    await due(f);
+    const reply = {
+      status: 'batch',
+      profiles: [
+        {
+          uid: first.threadId,
+          reply: {
+            status: 'found',
+            phone: null,
+            globalId: `g-${uuidv7()}`,
+            avatarUrl: null,
+            displayName: 'Tên Zalo',
+          },
+        },
+      ],
+    };
+    const { request } = await answering(f, reply, () =>
+      processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 1000 }),
+    );
+    expect([...(request.uid as string[])].sort()).toEqual([first.threadId, second.threadId].sort());
+    const lookups = (await profileState(f)).lookups;
+    expect(lookups.find((l) => l.uid === first.threadId)).toMatchObject({ status: 'done' });
+    // Asked and not shown: missing, like a single lookup that found nobody.
+    expect(lookups.find((l) => l.uid === second.threadId)).toMatchObject({ status: 'missing' });
+  });
   it('a lookup refused by our own hourly window never uses up the tries', async () => {
     const f = await fixture();
     await ingestProfile(f, null);
@@ -1465,12 +1496,12 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       'pending',
     ]);
   });
-  it.each([undefined, 20])(
-    'processes at most five rows with limit %s and leaves due work for the next pass',
+  it.each([5])(
+    'processes at most %s rows when limited and leaves due work for the next pass',
     async (limit) => {
       const f = await fixture();
       for (let i = 0; i < 6; i++) await ingestProfile(f, null);
-      const deps = { redis, crypto, waitMs: 0, ...(limit === undefined ? {} : { limit }) };
+      const deps = { redis, crypto, waitMs: 0, limit };
       await processDueProfileLookups(f.tenantId, deps);
       let state = await profileState(f);
       expect(state.lookups.filter((l) => l.attempts === 1)).toHaveLength(5);
@@ -1480,6 +1511,12 @@ describe('Zalo profile phone linking (S15-09d)', () => {
       expect(state.lookups.every((l) => l.attempts === 1)).toBe(true);
     },
   );
+  it('takes every due row of one account in one pass by default', async () => {
+    const f = await fixture();
+    for (let i = 0; i < 6; i++) await ingestProfile(f, null);
+    await processDueProfileLookups(f.tenantId, { redis, crypto, waitMs: 0 });
+    expect((await profileState(f)).lookups.map((l) => l.attempts)).toEqual([1, 1, 1, 1, 1, 1]);
+  });
   it('uses the Redis profile protocol before ingest and avoids looking up a known uid again', async () => {
     const f = await fixture();
     const m = event(f);

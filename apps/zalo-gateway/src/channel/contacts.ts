@@ -35,6 +35,9 @@ export type ContactSnapshot = {
   users: ContactUser[];
   groups: ContactGroup[];
   usersComplete: boolean;
+  /** S29-01: the alias list was asked for but not read in full, so rows of people who are not
+   * friends must not be marked gone (friends still are). */
+  aliasesIncomplete?: true;
   groupsComplete: boolean;
   dropped: number;
 };
@@ -321,8 +324,6 @@ export async function collectContacts(
       });
     }
   }
-  // An unread alias list must not mark the alias-only rows of an earlier sync as gone.
-  if (aliasesAsked && !aliasesComplete) usersComplete = false;
   try {
     const list = groupIdList(await call(() => source.groupIds()));
     if (list) {
@@ -351,6 +352,7 @@ export async function collectContacts(
     users: [...users.values()],
     groups: [...groups.values()],
     usersComplete,
+    ...(aliasesAsked && !aliasesComplete ? { aliasesIncomplete: true as const } : {}),
     groupsComplete: groupsComplete && groups.size > 0,
     dropped,
   };

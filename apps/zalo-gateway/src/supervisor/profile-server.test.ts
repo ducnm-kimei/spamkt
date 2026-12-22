@@ -83,7 +83,9 @@ async function setup(accountCount = 1) {
   );
   const supervisor = {
     listed: (id: string) => listing.get(id),
-    profile: vi.fn<(id: string, uid: string) => Promise<ZaloProfileReply>>(async () => FOUND),
+    profile: vi.fn<(id: string, uid: string | string[]) => Promise<ZaloProfileReply>>(
+      async () => FOUND,
+    ),
   };
   const server = new ProfileServer(
     redis as unknown as Redis,
@@ -285,7 +287,9 @@ describe('ProfileServer', () => {
     // Leave exactly the bounded profile allowance and one send slot free.
     const sends = MAX_PENDING_REQUESTS - PROFILE_MAX_INFLIGHT_PER_ACCOUNT - 1;
     for (let i = 0; i < sends; i++) void supervisor.send(command());
-    s.supervisor.profile.mockImplementation(supervisor.profile.bind(supervisor));
+    s.supervisor.profile.mockImplementation(
+      (id, uid) => supervisor.profile(id, uid) as Promise<ZaloProfileReply>,
+    );
     await Promise.all(
       Array.from({ length: 50 }, (_, i) => s.push(s.request({ uid: `${UID}-${i}` }))),
     );

@@ -509,3 +509,15 @@ describe('customer avatarUrl (S26-02c)', () => {
     expect(customerLookupItemSchema.safeParse({ ...lookup, avatarUrl: null }).success).toBe(false);
   });
 });
+
+describe('customer code (S29-01)', () => {
+  const parse = (customerCode: string) =>
+    createCustomerBodySchema.safeParse({ fullName: 'A', customerCode }).success;
+
+  it('accepts dated codes and refuses a code holding a phone', () => {
+    expect(parse('KH-2026-000123')).toBe(true);
+    expect(parse('202612220001')).toBe(true);
+    expect(parse('KH-0912345678')).toBe(false);
+    expect(parse('+84 912 345 678')).toBe(false);
+  });
+});

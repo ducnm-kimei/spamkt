@@ -138,8 +138,10 @@ export const customerNameSql = sql<string | null>`COALESCE(NULLIF(btrim(${custom
 // see in full (invariant 7): otherwise `0912`, `09123`, ... would reveal a masked number by guessing.
 const searchWhere = (q: string, access: ConversationAccess, phone: Scope | undefined) => {
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  // Search every name of the customer, not only the shown one (the Zalo name stays searchable).
   const text = sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${groupNameSql}
-    ELSE ${customerNameSql} END) ILIKE ${like}
+    ELSE concat_ws(E'\\n', ${customers.nickname}, ${customers.displayName}, ${customers.fullName})
+    END) ILIKE ${like}
     OR ${conversations.lastMessagePreview} ILIKE ${like})`;
   return /\d/.test(q) ? sql`(${phoneFullSql(access, phone)} AND ${text})` : text;
 };

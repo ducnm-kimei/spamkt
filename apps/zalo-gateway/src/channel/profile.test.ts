@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseZaloProfile, zaloPhoneToE164 } from './profile.js';
+import { parseZaloProfile, zaloPhoneToE164, parseZaloProfiles } from './profile.js';
 
 const UID = '7100000000000000042';
 
@@ -151,5 +151,25 @@ describe('parseZaloProfile', () => {
       },
     };
     expect(parseZaloProfile(hostile, UID)).toBeNull();
+  });
+});
+
+describe('parseZaloProfiles (S29-01)', () => {
+  it('reads both maps, keyed by uid or uid_0, and leaves out who Zalo did not show', () => {
+    const found = parseZaloProfiles(
+      {
+        changed_profiles: { a: { userId: 'a', displayName: 'An' } },
+        unchanged_profiles: { b_0: { displayName: 'Bình' } },
+      },
+      ['a', 'b', 'c'],
+    );
+    expect(found?.map((f) => [f.uid, f.profile.displayName])).toEqual([
+      ['a', 'An'],
+      ['b', 'Bình'],
+    ]);
+  });
+  it('is null for an answer that says nothing, so no uid is taken as missing', () => {
+    expect(parseZaloProfiles({}, ['a'])).toBeNull();
+    expect(parseZaloProfiles('x', ['a'])).toBeNull();
   });
 });

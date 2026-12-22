@@ -68,7 +68,7 @@ export interface ZcaApi {
     attachment?: readonly { msgId?: number | string }[] | null;
   }>;
   /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
-  getUserInfo(userId: string): Promise<unknown>;
+  getUserInfo(userId: string | string[]): Promise<unknown>;
   /** Pinned 2.2.0: Promise<UserBasic>, runtime checked here before projecting uid/globalId. */
   findUser(phoneNumber: string): Promise<unknown>;
   getAllFriends(count?: number, page?: number): Promise<unknown>;
@@ -391,7 +391,7 @@ export class ZcaPort {
    * answer carries the full phone: returned to the caller only. A throw is `profile_failed` (the
    * SDK's text, which may quote the phone, never leaves).
    */
-  async getUserInfo(uid: string): Promise<unknown> {
+  async getUserInfo(uid: string | string[]): Promise<unknown> {
     const api = this.#ready();
     try {
       return await api.getUserInfo(uid);

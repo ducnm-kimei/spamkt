@@ -4765,7 +4765,8 @@
         "phoneInvalid": "Số điện thoại không hợp lệ.",
         "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
         "forbidden": "Bạn không có quyền thêm khách ở cơ sở này.",
-        "generic": "Chưa lưu được. Hãy thử lại."
+        "generic": "Chưa lưu được. Hãy thử lại.",
+        "code": "Mã khách hàng không được chứa số điện thoại."
       },
       "customerCode": "Mã khách hàng (không bắt buộc)"
     },
@@ -5456,7 +5457,8 @@
         "fieldInvalid": "Giá trị trường tuỳ biến không hợp lệ.",
         "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
         "forbidden": "Bạn không có quyền sửa hồ sơ này.",
-        "generic": "Chưa lưu được. Hãy thử lại."
+        "generic": "Chưa lưu được. Hãy thử lại.",
+        "code": "Mã khách hàng không được chứa số điện thoại."
       }
     }
   },

@@ -48,7 +48,12 @@ import { collectContacts, GROUP_HISTORY_COUNT, type ContactSnapshot } from './co
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
 import { DEFAULT_HOLD_MS, identity, type PendingSend, type SentIds } from './origin.js';
-import { parseZaloProfile, type ZaloProfile } from './profile.js';
+import {
+  parseZaloProfile,
+  parseZaloProfiles,
+  type UidProfile,
+  type ZaloProfile,
+} from './profile.js';
 import { MAX_TIMER_MS, resolveSendLimits } from './send-limits.js';
 import {
   createQueuedChannel,
@@ -268,6 +273,13 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
   async getProfile(uid: string): Promise<ZaloProfile | null> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
     return parseZaloProfile(await this.#port.getUserInfo(uid), uid);
+  }
+  /** S29-01: the batch form of `getProfile`; an unreadable answer is an error, never "nobody". */
+  async getProfiles(uids: string[]): Promise<UidProfile[]> {
+    if (!this.#live()) throw new ZcaPortError('not_connected');
+    const found = parseZaloProfiles(await this.#port.getUserInfo(uids), uids);
+    if (found === null) throw new ZcaPortError('profile_failed');
+    return found;
   }
   async contacts(): Promise<ContactSnapshot> {
     if (!this.#live()) throw new ZcaPortError('not_connected');

@@ -196,6 +196,8 @@ async function syncCustomerNickname(tx: Tx, customerId: string): Promise<void> {
     nickname: string | null;
   }>(sql`SELECT NULLIF(btrim(c.alias_name), '') AS nickname
     FROM channel_contacts c
+    JOIN channel_accounts a ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
+      AND a.lifecycle = 'active'
     WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
       AND (c.customer_id = ${customerId} OR EXISTS (
         SELECT 1 FROM customer_identities i
@@ -211,7 +213,20 @@ async function syncCustomerNickname(tx: Tx, customerId: string): Promise<void> {
     WHERE id = ${customerId} AND nickname IS DISTINCT FROM ${nickname}`);
 }
 
-/** Apply one dirty contact's alias change (lock order: account -> contact -> customer). */
+/** A removed account's aliases no longer name anyone: recompute the customers it named. Runs in
+ * the removing transaction, after the account is marked removed. */
+export async function recomputeNicknamesOfAccount(tx: Tx, accountId: string): Promise<void> {
+  const affected = await tx.execute<{ id: string }>(sql`SELECT k.id FROM customers k
+    WHERE k.nickname IS NOT NULL AND (EXISTS (SELECT 1 FROM channel_contacts c
+        WHERE c.channel_account_id = ${accountId} AND c.customer_id = k.id)
+      OR EXISTS (SELECT 1 FROM customer_identities i
+        WHERE i.channel_account_id = ${accountId} AND i.customer_id = k.id AND i.kind = 'zalo_uid'))
+    ORDER BY k.id FOR NO KEY UPDATE OF k`);
+  for (const { id } of affected.rows) await syncCustomerNickname(tx, id);
+}
+
+/** Apply one dirty contact's alias change. Lock order: account -> customer -> contact, customers
+ * before contacts as the manual merge does. */
 async function syncContactAlias(tx: Tx, row: AliasCandidate): Promise<boolean> {
   const account = await lockAccount(tx, row.accountId, 'event');
   if (account.lifecycle !== 'active' || account.kind !== 'zalo_personal') return false;
@@ -225,9 +240,16 @@ async function syncContactAlias(tx: Tx, row: AliasCandidate): Promise<boolean> {
     FROM channel_contacts c JOIN channel_accounts a
       ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
     WHERE c.id = ${row.id} AND ${ALIAS_DIRTY}
-      AND a.lifecycle = 'active' AND a.kind = 'zalo_personal' FOR UPDATE OF c`);
+      AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'`);
   const contact = current.rows[0];
   if (!contact?.customerId) return false;
+  await tx.execute(sql`SELECT 1 FROM customers WHERE id = ${contact.customerId} FOR NO KEY UPDATE`);
+  // Re-read under the contact lock: a merge that won the race moved the contact, so leave the row
+  // dirty for the next sweep.
+  const locked = await tx.execute<{ customerId: string | null }>(sql`SELECT customer_id
+    AS "customerId" FROM channel_contacts WHERE id = ${row.id} FOR UPDATE`);
+  const linkedTo = locked.rows[0]?.customerId ?? null;
+  if (linkedTo !== null && linkedTo !== contact.customerId) return false;
   await syncCustomerNickname(tx, contact.customerId);
   await tx.execute(
     sql`UPDATE channel_contacts SET alias_synced_at = updated_at WHERE id = ${row.id}`,

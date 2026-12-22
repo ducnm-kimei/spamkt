@@ -251,8 +251,15 @@ const wellFormedText = z
 const fullName = wellFormedText.refine((s) => codePoints(s) >= 1 && codePoints(s) <= 200);
 /** Trimmed, at most 50 code points; blank or null is null. */
 export const CUSTOMER_CODE_MAX = 50;
+// The code is shown unmasked, so it must not be a way to store a phone (invariant 7). Only a whole
+// Vietnamese number counts: a dated code such as KH-2026-000123 stays valid.
+const PHONE_IN_CODE = /(?<!\d)(?:\+?84|0)(?:[ .-]?\d){9}(?!\d)/u;
+export const customerCodeHasPhone = (code: string) => PHONE_IN_CODE.test(code);
 const customerCode = z
-  .union([wellFormedText.refine((s) => codePoints(s) <= CUSTOMER_CODE_MAX), z.null()])
+  .union([
+    wellFormedText.refine((s) => codePoints(s) <= CUSTOMER_CODE_MAX && !customerCodeHasPhone(s)),
+    z.null(),
+  ])
   .transform((s) => (s === null || s === '' ? null : s));
 /** Display priority for a customer name: Zalo alias > Zalo display name > spa-entered full name. */
 export function customerDisplayName(customer: {

@@ -202,6 +202,12 @@ class FakeChannel implements MessagingChannel {
     const uid = await this.findUser(request.phone);
     return { ...request, status: 'found', uid, globalId: null };
   }
+  async getProfiles(uids: string[]) {
+    const found = await Promise.all(uids.map(async (uid) => [uid, await this.getProfile(uid)]));
+    return found.flatMap(([uid, profile]) =>
+      profile ? [{ uid: uid as string, profile: profile as ZaloProfile }] : [],
+    );
+  }
   getProfile(uid: string): Promise<ZaloProfile | null> {
     this.profileArgs.push(uid);
     this.trace.push('profile');
@@ -1502,6 +1508,7 @@ describe('with the shared FakeChannel (@spamkt/shared/testing)', () => {
     const time = fakeTime();
     class LookupFake extends SharedFakeChannel {
       getProfile = () => Promise.resolve(null);
+      getProfiles = () => Promise.resolve([]);
       sendVerification = (v: VerificationText): Promise<SendResult> =>
         Promise.resolve({
           status: 'sent',

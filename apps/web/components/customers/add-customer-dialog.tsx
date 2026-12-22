@@ -3,7 +3,7 @@
 // list only hides what the user cannot pick; the server checks customer.edit on that branch again.
 // The error sentences never name another customer (a 409 carries no profile) and nothing typed goes
 // to a log, a toast or the URL.
-import { CUSTOMER_ERROR_CODES } from '@spamkt/shared';
+import { CUSTOMER_ERROR_CODES, customerCodeHasPhone } from '@spamkt/shared';
 import { useRouter } from 'next/navigation';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -46,7 +46,7 @@ function AddCustomerForm({ onCancel }: Readonly<{ onCancel: () => void }>) {
   const [fullName, setFullName] = useState('');
   const [customerCode, setCustomerCode] = useState('');
   const [phone, setPhone] = useState('');
-  const [problem, setProblem] = useState<'name' | ErrorKey | null>(null);
+  const [problem, setProblem] = useState<'name' | 'code' | ErrorKey | null>(null);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -55,6 +55,7 @@ function AddCustomerForm({ onCancel }: Readonly<{ onCancel: () => void }>) {
     const typedPhone = phone.trim();
     const typedCode = customerCode.trim();
     if (name === '') return setProblem('name');
+    if (customerCodeHasPhone(typedCode)) return setProblem('code');
     setProblem(null);
     create.mutate(
       {

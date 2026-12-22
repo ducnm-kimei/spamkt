@@ -176,12 +176,19 @@ export const zaloProfileReplyKey = (channelAccountId: string, requestId: string)
 export const ZALO_PROFILE_COMMAND_TTL_S = 60;
 export const ZALO_PROFILE_REPLY_TTL_S = 120;
 export const ZALO_PROFILE_WAIT_MS = 10_000;
+/** S29-01: how many uids one batch lookup may ask (one provider call, one quota slot). */
+export const ZALO_PROFILE_BATCH_MAX = 50;
+const zaloProfileUidSchema = z.union([
+  externalIdSchema,
+  z.array(externalIdSchema).min(2).max(ZALO_PROFILE_BATCH_MAX),
+]);
 export const zaloProfileRequestSchema = z.strictObject({
   version: z.literal(1),
   requestId: z.uuid(),
   tenantId: z.uuid(),
   channelAccountId: z.uuid(),
-  uid: externalIdSchema,
+  // A list is a batch lookup, answered with `zaloProfileBatchReplySchema` or an error.
+  uid: zaloProfileUidSchema,
   notAfter: z.int().positive(),
 });
 export const zaloProfileReplySchema = z.discriminatedUnion('status', [
@@ -207,6 +214,19 @@ export const zaloProfileReplySchema = z.discriminatedUnion('status', [
     code: z.enum(['rate_limited', 'not_connected', 'timeout', 'failed', 'unavailable']),
   }),
 ]);
+/** A batch answer: the uids Zalo showed; one that was asked and is absent here has no profile. */
+export const zaloProfileBatchReplySchema = z.strictObject({
+  status: z.literal('batch'),
+  profiles: z
+    .array(z.strictObject({ uid: externalIdSchema, reply: zaloProfileReplySchema.options[0] }))
+    .max(ZALO_PROFILE_BATCH_MAX),
+});
+export const zaloProfileAnswerSchema = z.union([
+  zaloProfileReplySchema,
+  zaloProfileBatchReplySchema,
+]);
+export type ZaloProfileBatchReply = z.infer<typeof zaloProfileBatchReplySchema>;
+export type ZaloProfileAnswer = z.infer<typeof zaloProfileAnswerSchema>;
 export type ZaloProfileRequest = z.infer<typeof zaloProfileRequestSchema>;
 export type ZaloProfileReply = z.infer<typeof zaloProfileReplySchema>;
 

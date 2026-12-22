@@ -190,8 +190,9 @@ function gateway(
       }
       if (!item) continue;
       const request = zaloProfileRequestSchema.parse(JSON.parse(item[1]));
-      requests.push({ accountId, uid: request.uid });
-      const reply = answer(request.uid, accountId);
+      const uid = String(request.uid); // the backfill asks one uid at a time
+      requests.push({ accountId, uid });
+      const reply = answer(uid, accountId);
       if (reply)
         await redis.set(
           zaloProfileReplyKey(accountId, request.requestId),
@@ -313,7 +314,7 @@ describe('processAvatarBackfill (S26-02d)', () => {
     expect(result.requests).toHaveLength(6);
   });
 
-  it('yields to a due identity lookup of that account only, and skips a uid with a pending one', async () => {
+  it('yields to a pending identity lookup of that account only, due or not', async () => {
     const a = await account();
     const b = await account(a.tenantId);
     const [aUid] = await addUids(a, 2);
@@ -324,9 +325,9 @@ describe('processAvatarBackfill (S26-02d)', () => {
     const paused = await run(a.tenantId, [a, b], (uid) => found(uid));
     expect(paused.requests.map((r) => r.accountId)).toEqual([b.accountId, b.accountId]);
 
-    // A pending lookup that is not due yet does not pause the account; it only excludes its uid.
+    // A lookup waiting for a later retry pauses the account too: names go before avatars.
     const c = await account();
-    const [first, second] = await addUids(c, 2);
+    const [first] = await addUids(c, 2);
     await withTenant(c.tenantId, (tx) =>
       markProfileLookup(tx, {
         accountId: c.accountId,
@@ -336,7 +337,7 @@ describe('processAvatarBackfill (S26-02d)', () => {
       }),
     );
     const excluded = await run(c.tenantId, [c], (uid) => found(uid));
-    expect(excluded.requests.map((r) => r.uid)).toEqual([second]);
+    expect(excluded.requests).toEqual([]);
     expect(await avatarOf(c, first!)).toBeUndefined();
     expect(bUids).toHaveLength(2);
     await redis.del(...[a, b, c].map((x) => hourKey(x.accountId)));

@@ -289,7 +289,15 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
         } else setTimeout(() => listener.echo(msgId, echo, String(threadId)), 0);
         return image ? { message: { msgId }, attachment: [{ msgId }] } : { message: { msgId } };
       },
-      getUserInfo: async (uid) => smokeUserInfo(dir, uid),
+      getUserInfo: async (uid) => {
+        if (!Array.isArray(uid)) return smokeUserInfo(dir, uid);
+        const merged = {};
+        for (const id of uid) {
+          const one = smokeUserInfo(dir, id) as { changed_profiles: object };
+          Object.assign(merged, one.changed_profiles);
+        }
+        return { changed_profiles: merged };
+      },
       findUser: async (digits) => smokeFindUser(dir, digits),
       getAllFriends: async (count = 200, page = 1) =>
         SMOKE_FRIENDS.slice((page - 1) * count, page * count),

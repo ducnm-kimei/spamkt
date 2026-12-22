@@ -7255,7 +7255,6 @@ export interface components {
       customFields: {
         [key: string]: string | number | boolean;
       };
-      /** @description Phones in the text masked without customer.phone.full. */
       customerCode: string | null;
       /** @description Phones in the text masked without customer.phone.full. */
       displayName: string | null;

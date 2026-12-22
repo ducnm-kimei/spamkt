@@ -153,7 +153,7 @@ export class CustomerDetailDto implements Detail {
   @ApiProperty(MASKED) fullName!: string | null;
   @ApiProperty(MASKED) displayName!: string | null;
   @ApiProperty(MASKED) nickname!: string | null;
-  @ApiProperty(MASKED) customerCode!: string | null;
+  @ApiProperty({ type: String, nullable: true }) customerCode!: string | null;
   @ApiProperty({
     type: String,
     nullable: true,

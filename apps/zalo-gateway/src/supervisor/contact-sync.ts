@@ -151,7 +151,10 @@ export class ContactSync {
       if (usersComplete || groupsComplete) {
         gone = await this.#d.db.withTenant(scope.tenantId, async (q) => {
           let marked = 0;
-          if (usersComplete) marked += await q.markContactsGone(id, 'user', syncAt);
+          if (usersComplete) {
+            const friendsOnly = result.snapshot.aliasesIncomplete === true;
+            marked += await q.markContactsGone(id, 'user', syncAt, friendsOnly);
+          }
           if (groupsComplete) marked += await q.markContactsGone(id, 'group', syncAt);
           return marked;
         });

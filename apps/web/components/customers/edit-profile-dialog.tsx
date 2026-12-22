@@ -8,6 +8,7 @@ import {
   CUSTOMER_STAGES,
   CUSTOMER_TIERS,
   type CustomerFieldDef,
+  customerCodeHasPhone,
 } from '@spamkt/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
@@ -25,7 +26,7 @@ import { CUSTOMER_KEYS } from '@/lib/inbox/customer';
 
 type Profile = components['schemas']['CustomerDetailDto'];
 type Problem =
-  'name' | 'fieldInvalid' | 'conflict' | 'merged' | 'invalid' | 'forbidden' | 'generic';
+  'name' | 'code' | 'fieldInvalid' | 'conflict' | 'merged' | 'invalid' | 'forbidden' | 'generic';
 const NAME_MAX = 200;
 const ADDRESS_MAX = 500;
 
@@ -113,6 +114,7 @@ function EditForm({
     if (update.isPending) return;
     // Only erasing an existing name is refused; a customer without one may stay unnamed.
     if (fullName.trim() === '' && profile.fullName !== null) return setProblem('name');
+    if (customerCodeHasPhone(customerCode)) return setProblem('code');
     const customFields: ProfileDraft['customFields'] = {};
     for (const def of fields) {
       const typed = customFieldValue(def, raw[def.key] ?? '');

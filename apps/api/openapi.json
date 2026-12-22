@@ -5467,7 +5467,6 @@
             "type": "object"
           },
           "customerCode": {
-            "description": "Phones in the text masked without customer.phone.full.",
             "nullable": true,
             "type": "string"
           },
