@@ -131,7 +131,8 @@ export class SessionWorker {
     else if (m.type === 'lookup_request') void this.#lookup(m);
     else if (m.type === 'contacts_sync') void this.#contacts(m.requestId);
     else if (m.type === 'group_history') void this.#groupHistory(m.requestId, m.groupId);
-    else if (m.type === 'sync_messages') void this.#syncMessages(m.requestId, m.days, m.ingest);
+    else if (m.type === 'sync_messages')
+      void this.#syncMessages(m.requestId, m.days, m.ingest, m.skip);
     else if (m.type === 'quota_ack') {
       void Promise.try(() => this.#quota.settle(m)).catch(() => this.#report('quota_uncorrelated'));
     } else if (m.type === 'credentials_saved') {
@@ -420,11 +421,28 @@ export class SessionWorker {
     );
   }
 
-  async #syncMessages(requestId: string, days: number, ingest: boolean): Promise<void> {
+  async #syncMessages(
+    requestId: string,
+    days: number,
+    ingest: boolean,
+    skip: readonly string[] = [],
+  ): Promise<void> {
     let result: ipc.SyncMessagesResult;
     try {
       if (this.#phase !== 'running' || !this.#channel) throw new ZcaPortError('not_connected');
-      result = { ok: true, ...(await this.#channel.syncMessages(days, ingest)) };
+      result = {
+        ok: true,
+        ...(await this.#channel.syncMessages(days, ingest, {
+          skip,
+          onProgress: (progress) =>
+            void this.#post({
+              type: 'sync_progress',
+              ...this.#d.scope,
+              requestId,
+              ...progress,
+            }).catch(() => undefined),
+        })),
+      };
     } catch (err) {
       const known = err instanceof ZcaPortError ? err : null;
       const code = known?.code;
@@ -434,6 +452,7 @@ export class SessionWorker {
           ? (code as ipc.SyncFailureCode)
           : 'sync_messages_failed',
         ...(known?.sdkCode === undefined ? {} : { sdkCode: known.sdkCode }),
+        ...(known?.diag ? { diag: known.diag } : {}),
       };
     }
     await this.#post({ type: 'sync_messages_result', ...this.#d.scope, requestId, result }).catch(

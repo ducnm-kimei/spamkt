@@ -41,6 +41,7 @@ Chọn **3**.
 - **Phiên** (cookie + imei + user agent) lưu `channel_accounts.session_enc` qua `platform/crypto`; không ghi log, không ghi file trên server.
 - **Ghim** `zca-js` chính xác; nâng cấp phải chạy lại danh sách kiểm chứng trong `docs/research/zca-spike/REPORT.md`.
   - Cập nhật 22/12/2026: `zca-js` đang ghim `2.4.0`. Module mã hóa mới của Zalo làm `syncMessages` của bản này lỗi, nên image gateway vá `zca-js` lúc build (`apps/zalo-gateway/patches/zca-zproto.mjs`, có test). Script báo lỗi build khi mã glue đổi; gỡ bản vá khi `zca-js` phát hành phần sửa.
+  - Cập nhật 23/12/2026: xin các đợt tin liền nhau khi đồng bộ từ điện thoại làm Zalo đóng socket (`1006`) và `syncMessages` chỉ trả kết quả khi xong hết. Bản vá `patches/zca-sync-batches.mjs` thêm `pauseMs` (gateway nghỉ 5 giây giữa các đợt), `onBatch` (ghi hàng đợi từng đợt) và `skipPartitions` (chạy tiếp sau khi kết nối lại). Spike 112 hội thoại: không nghỉ thì đứt ở yêu cầu lấy tin thứ tư, nghỉ 5 giây thì đủ 15.204 tin. Chưa kiểm chứng với tài khoản hàng nghìn hội thoại, cũng chưa kiểm việc chạy tiếp trên tài khoản thật.
 
 **Trạng thái phiên** báo về lõi: `qr_required`, `connecting`, `connected`, `disconnected`, `taken_over`, `blocked`.
 
