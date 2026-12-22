@@ -277,6 +277,17 @@ describe('GET /customers', () => {
       }
       await set('KH10912 345 678');
       for (const q of ['kh1', 'KH10912', '345']) expect(await ids('owner', search(q))).toEqual([]);
+      // A cut must never start in the middle of a phone and keep its first digits.
+      for (const name of [
+        'Linh 912 345 078 0987 654 321',
+        'Linh 912 345 078 - 12/05/1990',
+        'Linh +84 912 045 678 0987 654 321',
+        'KH0912 345 678',
+      ]) {
+        await set(name);
+        for (const q of ['linh 9', 'linh 912', 'kh0', '912', '345'])
+          expect(await ids('owner', search(q))).toEqual([]);
+      }
     } finally {
       await set(null);
     }

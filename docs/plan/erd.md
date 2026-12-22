@@ -764,7 +764,7 @@ Brief §7; Q-07; `permissions.md` §7.1. Khách thuộc tenant; S2 tạo một k
 | `merged_at` | timestamptz | S3-03. CHECK `(merged_into_id IS NULL) = (merged_at IS NULL)` |
 | `version` | integer not null default 1 | S3-03. Khóa lạc quan (CHECK `>= 1`); mọi sửa hồ sơ `WHERE version = :v`, 0 dòng → 409 |
 | `name_fold` | text GENERATED ALWAYS STORED | Migration 0044. `customer_name_fold(coalesce(full_name, display_name))`; không cấp UPDATE, tính lại khi tên đổi |
-| `nickname_fold` | text GENERATED ALWAYS STORED | Migration 0125–0127. `customer_name_fold` của `nickname` sau khi cắt SĐT: dãy dạng 0 + 8 chữ số trở lên (giữ mã đứng trước, kiểu KH3682), rồi mọi dãy từ 7 chữ số kể cả ngắt quãng (không tìm ra SĐT bị che qua tên gợi nhớ), gộp khoảng trắng; index `customers_nickname_idx (tenant_id, nickname_fold text_pattern_ops) WHERE merged_into_id IS NULL` |
+| `nickname_fold` | text GENERATED ALWAYS STORED | Migration 0125–0128. `customer_name_fold` của `nickname` sau khi cắt mọi dãy từ 7 chữ số kể cả ngắt quãng; mã khách (2–3 chữ hoa + tối đa 4 chữ số, kiểu KH3682) được giữ (không tìm ra SĐT bị che qua tên gợi nhớ), gộp khoảng trắng; index `customers_nickname_idx (tenant_id, nickname_fold text_pattern_ops) WHERE merged_into_id IS NULL` |
 | `provisional` | boolean not null default false | S15-14a, migration 0098; quyết định 87 (M15): hồ sơ ingest tạo khi chưa có `globalId`; `spa_app` INSERT (mức bảng) và UPDATE cột |
 | `created_at`, `updated_at` | timestamptz | |
 
