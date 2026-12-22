@@ -128,7 +128,7 @@ describe('syncAvatars (mocked client)', () => {
     );
     return { db, query, sqls, release };
   }
-  const [, , , upsertSql, clearSql] = CONTACT_SQL;
+  const [, , , , upsertSql, clearSql] = CONTACT_SQL;
 
   it('issues SAVEPOINT, the upsert for rows with a URL, the clear for rows without, then RELEASE', async () => {
     const { db, query, sqls } = open();
@@ -385,7 +385,7 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     await owner.end();
   });
 
-  it('upserts idempotently: stable ids, updated_at moves only on a change, a null globalId keeps the stored one', async () => {
+  it('upserts idempotently: stable ids, updated_at stays when nothing the sweep reads changed, a null globalId keeps the stored one', async () => {
     const { tenantId, account } = await fixture();
     const t1 = new Date('2026-12-12T01:00:00Z');
     const t2 = new Date('2026-12-12T02:00:00Z');
@@ -403,9 +403,8 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     expect(second).toHaveLength(3);
     expect(second.map((r) => r.id)).toEqual(first.map((r) => r.id));
     for (const [i, row] of second.entries()) {
-      // 1002 is unchanged: it must not look dirty to the alias sweep.
-      if (row.external_id === '1002') expect(row.updated_at).toEqual(first[i]!.updated_at);
-      else expect(row.updated_at.getTime()).toBeGreaterThan(first[i]!.updated_at.getTime());
+      // Nothing the alias sweep reads changed (a name alone is not one): nothing looks dirty.
+      expect(row.updated_at).toEqual(first[i]!.updated_at);
       expect(row.last_synced_at.toISOString()).toBe(t2.toISOString());
     }
     expect(second.find((r) => r.external_id === '1001')?.global_id).toBe('G1001');

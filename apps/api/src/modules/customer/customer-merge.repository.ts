@@ -1,7 +1,7 @@
 // S3-11d; US-CUS-06; erd.md decisions 29, 32 and merge section;
 // brainstorm §4.8-4.10; CLAUDE.md invariants 1, 4, 5, 8.
 // Runs inside the caller's withTenant; caller loads permissions and holds both customer locks.
-import { syncCustomerNickname } from '../channel/inbound/contact-sweep.js';
+import { syncCustomerNickname } from './customer-nickname.js';
 import type { Scope } from '@spamkt/shared';
 import { and, inArray, sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';

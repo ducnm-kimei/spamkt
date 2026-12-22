@@ -1830,6 +1830,18 @@ describe('profile lookups (S15-09): getUserInfo on its own lane and window', () 
     expect(order).toEqual(['send:manual', 'lookup:+84912345678', 'profile:u1', 'send:reminder']);
   });
 
+  it('refuses a profile that could only run after the core stopped waiting', async () => {
+    const { channel, fake, advance } = await setup();
+    const first = channel.profile('u0');
+    await advance(GAP);
+    await first;
+    await advance(600_000 - 30_000); // 30 s before the next slot: under maxWaitMs, over the wait
+    const refused = rejection(channel.profile('u1'));
+    await advance(30_000);
+    expect((await refused).code).toBe('rate_limited');
+    expect(fake.profileArgs).toEqual(['u0']);
+  });
+
   it('allows one call per 10 minutes and refuses one in between without calling the SDK', async () => {
     const { channel, fake, advance } = await setup();
     const first = channel.profile('u0');

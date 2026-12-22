@@ -362,7 +362,13 @@ export function createQueuedChannel(
       // queueing behind each other. Other lanes: maxWaitMs bounds the whole stay in the queue.
       while (items.length > 0) {
         const waited = lane === 'manual' ? 0 : at - items[0]!.enqueuedAt;
-        if (waited + wait[LANE_KIND[lane]] <= limits.maxWaitMs) break;
+        // The core stops waiting for a profile after ZALO_PROFILE_WAIT_MS: a later call would reach
+        // Zalo and be thrown away.
+        const maxWait =
+          LANE_KIND[lane] === 'profile'
+            ? Math.min(limits.maxWaitMs, ZALO_PROFILE_WAIT_MS)
+            : limits.maxWaitMs;
+        if (waited + wait[LANE_KIND[lane]] <= maxWait) break;
         items.shift()!.refuse('rate_limited');
       }
     }
