@@ -157,7 +157,10 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
           </CardContent>
         </Card>
         <CreateAppointmentButton
-          customer={{ id: profile.id, name: profile.nickname ?? profile.fullName ?? profile.displayName }}
+          customer={{
+            id: profile.id,
+            name: profile.nickname ?? profile.fullName ?? profile.displayName,
+          }}
         />
         <CustomerAppointmentsCard customerId={profile.id} />
         <DuplicatesCard profileId={profile.id} canEdit={profile.canEdit} />
