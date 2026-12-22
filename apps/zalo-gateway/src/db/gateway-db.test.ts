@@ -344,6 +344,7 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     external_id: string;
     global_id: string | null;
     display_name: string | null;
+    alias_name: string | null;
     member_count: number | null;
     is_friend: boolean | null;
     gone_at: Date | null;
@@ -353,7 +354,7 @@ describe('channel_contacts as spa_gateway (DB)', () => {
   const rows = (tenantId: string) =>
     asOwner(tenantId, async (c) => {
       const r = await c.query<Row>(
-        'SELECT id, kind, external_id, display_name, global_id, is_friend, member_count, gone_at, last_synced_at, updated_at FROM channel_contacts WHERE tenant_id = $1 ORDER BY kind, external_id',
+        'SELECT id, kind, external_id, display_name, alias_name, global_id, is_friend, member_count, gone_at, last_synced_at, updated_at FROM channel_contacts WHERE tenant_id = $1 ORDER BY kind, external_id',
         [tenantId],
       );
       return r.rows;
@@ -413,6 +414,21 @@ describe('channel_contacts as spa_gateway (DB)', () => {
       member_count: 8,
     });
     expect(await db.withTenant(tenantId, (q) => q.lastContactSync(account))).toEqual(t2);
+  });
+
+  it('writes aliases only when the alias list answered; an unknown alias keeps the stored one', async () => {
+    const { tenantId, account } = await fixture();
+    const t1 = new Date('2026-12-12T01:00:00Z');
+    const t2 = new Date('2026-12-12T02:00:00Z');
+    const t3 = new Date('2026-12-12T03:00:00Z');
+    const withAlias = (aliasName?: string | null) =>
+      aliasName === undefined ? user('1001', 'G1001') : { ...user('1001', 'G1001'), aliasName };
+    await db.withTenant(tenantId, (q) => q.upsertContacts(account, t1, [withAlias('Chị Hà')]));
+    expect((await rows(tenantId))[0]?.alias_name).toBe('Chị Hà');
+    await db.withTenant(tenantId, (q) => q.upsertContacts(account, t2, [withAlias()]));
+    expect((await rows(tenantId))[0]?.alias_name).toBe('Chị Hà');
+    await db.withTenant(tenantId, (q) => q.upsertContacts(account, t3, [withAlias(null)]));
+    expect((await rows(tenantId))[0]?.alias_name).toBeNull();
   });
 
   it('marks gone only the older rows of that kind, and clears gone when seen again', async () => {

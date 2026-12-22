@@ -4713,6 +4713,12 @@
             "nullable": true,
             "type": "string"
           },
+          "customerCode": {
+            "description": "Optional customer code; blank or null is stored as null.",
+            "maxLength": 50,
+            "nullable": true,
+            "type": "string"
+          },
           "fullName": {
             "description": "Trimmed; 1-200 characters.",
             "maxLength": 200,
@@ -5460,6 +5466,11 @@
             "nullable": false,
             "type": "object"
           },
+          "customerCode": {
+            "description": "Phones in the text masked without customer.phone.full.",
+            "nullable": true,
+            "type": "string"
+          },
           "displayName": {
             "description": "Phones in the text masked without customer.phone.full.",
             "nullable": true,
@@ -5499,6 +5510,11 @@
           "mergedFromId": {
             "description": "Requested id, merged here.",
             "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "nickname": {
+            "description": "Phones in the text masked without customer.phone.full.",
             "nullable": true,
             "type": "string"
           },
@@ -5555,6 +5571,8 @@
           "version",
           "fullName",
           "displayName",
+          "nickname",
+          "customerCode",
           "phone",
           "avatarUrl",
           "birthDate",
@@ -12825,6 +12843,13 @@
             "description": "By field key (an active definition); null removes the key. Merged by key.",
             "maxProperties": 30,
             "type": "object"
+          },
+          "customerCode": {
+            "description": "Trimmed; blank or null clears it.",
+            "maxLength": 50,
+            "minLength": 0,
+            "nullable": true,
+            "type": "string"
           },
           "fullName": {
             "description": "Trimmed; 1-200 characters.",

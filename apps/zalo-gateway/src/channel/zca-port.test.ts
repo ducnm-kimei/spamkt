@@ -38,6 +38,10 @@ function setup(overrides: Partial<ZcaClient> = {}, options: Partial<ZcaPortOptio
     getUserInfo: vi.fn<ZcaApi['getUserInfo']>(async () => ({ changed_profiles: {} })),
     findUser: vi.fn<ZcaApi['findUser']>(async () => ({ uid: 'u1', globalId: 'g1' })),
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
+    getAliasList: vi.fn<NonNullable<ZcaApi['getAliasList']>>(async () => ({
+      items: [],
+      updateTime: '',
+    })),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
     getCloudMessage: vi.fn<ZcaApi['getCloudMessage']>(async () => ({
@@ -720,6 +724,13 @@ describe.each([
     args: [200, 1],
     code: 'contacts_failed',
     run: (port: ZcaPort) => port.friendsPage(1, 200),
+  },
+  {
+    method: 'aliasesPage',
+    sdkMethod: 'getAliasList',
+    args: [100, 1],
+    code: 'contacts_failed',
+    run: (port: ZcaPort) => port.aliasesPage(1, 100),
   },
   {
     method: 'groupIds',

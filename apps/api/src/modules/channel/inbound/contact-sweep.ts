@@ -38,10 +38,20 @@ export const createContactSweepLogger = (level: LogLevel, destination?: Destinat
 const defaultLogger = createContactSweepLogger('info');
 
 type Candidate = { id: string; accountId: string; uid: string; name: string | null; g: string };
+type AliasCandidate = { id: string; accountId: string };
 // The predicates of a friend that may become a customer (re-checked under the row lock).
 const QUALIFIES = sql`c.kind = 'user' AND c.is_friend AND c.global_id IS NOT NULL
   AND c.customer_id IS NULL AND c.excluded_at IS NULL AND c.gone_at IS NULL
   AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'`;
+// A contact of a known customer whose alias changed since the API last applied it to
+// customers.nickname: a linked friend, or anyone (friend or not) whose UID identifies a customer on
+// that account. A customer created after the sync is still unmarked, so it is picked up.
+// Gone/excluded rows stay eligible so removing a friend or excluding them recomputes the fallback.
+const ALIAS_DIRTY = sql`c.kind = 'user' AND c.alias_synced_at IS DISTINCT FROM c.updated_at
+  AND (c.customer_id IS NOT NULL OR ((c.alias_name IS NOT NULL OR c.alias_synced_at IS NOT NULL) AND EXISTS (
+    SELECT 1 FROM customer_identities i WHERE i.tenant_id = c.tenant_id
+      AND i.channel_account_id = c.channel_account_id AND i.kind = 'zalo_uid'
+      AND i.value = c.external_id)))`;
 
 export async function processContactCustomers(
   tenantId: string,
@@ -92,9 +102,47 @@ export async function processContactCustomers(
       }
     }
   }
+  // S29-01: apply each linked friend's Zalo alias (or fallback when it was removed) to the
+  // customer's nickname. A dirty marker is alias_synced_at differing from updated_at.
+  const aliasRows = await withTenant(
+    tenantId,
+    async (tx) =>
+      (
+        await tx.execute<AliasCandidate>(sql`SELECT c.id, c.channel_account_id AS "accountId"
+          FROM channel_contacts c JOIN channel_accounts a
+            ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
+          WHERE ${ALIAS_DIRTY} AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'
+          ORDER BY c.updated_at, c.channel_account_id, c.id LIMIT ${limit}`)
+      ).rows,
+  );
+  let aliasFailed = 0;
+  for (const row of aliasRows) {
+    try {
+      await withTenant(tenantId, (tx) => syncContactAlias(tx, row));
+    } catch (error) {
+      aliasFailed += 1;
+      failed += 1;
+      logger.warn('channel.contact_sweep', {
+        contactId: row.id,
+        code: sqlStateOf(error) ?? 'CONTACT_ALIAS_FAILED',
+      });
+      try {
+        await withTenant(tenantId, (tx) =>
+          tx.execute(sql`UPDATE channel_contacts SET updated_at = now() WHERE id = ${row.id}`),
+        );
+      } catch (bumpError) {
+        logger.warn('channel.contact_sweep', {
+          contactId: row.id,
+          code: sqlStateOf(bumpError) ?? 'CONTACT_ROTATE_FAILED',
+        });
+      }
+    }
+  }
   // A full batch that only failed does not spin every 5 s; the next bucket retries it.
-  const more = candidates.length === limit && failed < candidates.length;
-  return { processed: candidates.length, linked, failed, more };
+  const more =
+    (candidates.length === limit && failed - aliasFailed < candidates.length) ||
+    (aliasRows.length === limit && aliasFailed < aliasRows.length);
+  return { processed: candidates.length + aliasRows.length, linked, failed, more };
 }
 
 async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Promise<boolean> {
@@ -135,8 +183,55 @@ async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Pr
     'zalo_sync',
   );
   // Last write: a linked contact row makes the customer "not clean" and would block the merge.
-  await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${customerId}, updated_at = now()
-    WHERE id = ${contact.id}`);
+  await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${customerId},
+    alias_synced_at = now(), updated_at = now() WHERE id = ${contact.id}`);
+  await syncCustomerNickname(tx, customerId);
+  return true;
+}
+
+/** Recompute one customer's nickname from its active linked friend contacts: newest synced
+ * non-empty alias wins; none clears it. Never bumps version (background alias sync). */
+async function syncCustomerNickname(tx: Tx, customerId: string): Promise<void> {
+  const desired = await tx.execute<{
+    nickname: string | null;
+  }>(sql`SELECT NULLIF(btrim(c.alias_name), '') AS nickname
+    FROM channel_contacts c
+    WHERE c.tenant_id = current_setting('app.tenant_id')::uuid
+      AND (c.customer_id = ${customerId} OR EXISTS (
+        SELECT 1 FROM customer_identities i
+        JOIN customers k ON k.tenant_id = i.tenant_id AND k.id = i.customer_id
+        WHERE i.tenant_id = c.tenant_id AND i.channel_account_id = c.channel_account_id
+          AND i.kind = 'zalo_uid' AND i.value = c.external_id
+          AND COALESCE(k.merged_into_id, k.id) = ${customerId}))
+      AND c.kind = 'user'
+      AND c.alias_name IS NOT NULL AND c.gone_at IS NULL AND c.excluded_at IS NULL
+    ORDER BY c.last_synced_at DESC, c.id DESC LIMIT 1`);
+  const nickname = desired.rows[0]?.nickname ?? null;
+  await tx.execute(sql`UPDATE customers SET nickname = ${nickname}, updated_at = now()
+    WHERE id = ${customerId} AND nickname IS DISTINCT FROM ${nickname}`);
+}
+
+/** Apply one dirty contact's alias change (lock order: account -> contact -> customer). */
+async function syncContactAlias(tx: Tx, row: AliasCandidate): Promise<boolean> {
+  const account = await lockAccount(tx, row.accountId, 'event');
+  if (account.lifecycle !== 'active' || account.kind !== 'zalo_personal') return false;
+  const current = await tx.execute<{
+    customerId: string | null;
+  }>(sql`SELECT COALESCE(c.customer_id, (
+      SELECT COALESCE(k.merged_into_id, k.id) FROM customer_identities i
+      JOIN customers k ON k.tenant_id = i.tenant_id AND k.id = i.customer_id
+      WHERE i.tenant_id = c.tenant_id AND i.channel_account_id = c.channel_account_id
+        AND i.kind = 'zalo_uid' AND i.value = c.external_id)) AS "customerId"
+    FROM channel_contacts c JOIN channel_accounts a
+      ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
+    WHERE c.id = ${row.id} AND ${ALIAS_DIRTY}
+      AND a.lifecycle = 'active' AND a.kind = 'zalo_personal' FOR UPDATE OF c`);
+  const contact = current.rows[0];
+  if (!contact?.customerId) return false;
+  await syncCustomerNickname(tx, contact.customerId);
+  await tx.execute(
+    sql`UPDATE channel_contacts SET alias_synced_at = updated_at WHERE id = ${row.id}`,
+  );
   return true;
 }
 
@@ -145,7 +240,9 @@ async function linkContact(tx: Tx, candidate: Candidate, audit: AuditWriter): Pr
 export async function armContactSweep(tx: Tx, tenantId: string, accountId: string): Promise<void> {
   const waiting = await tx.execute(sql`SELECT 1 FROM channel_contacts c JOIN channel_accounts a
       ON a.tenant_id = c.tenant_id AND a.id = c.channel_account_id
-    WHERE c.channel_account_id = ${accountId} AND ${QUALIFIES} LIMIT 1`);
+    WHERE c.channel_account_id = ${accountId}
+      AND ((${QUALIFIES}) OR (${ALIAS_DIRTY} AND a.lifecycle = 'active' AND a.kind = 'zalo_personal'))
+    LIMIT 1`);
   if (!waiting.rows.length) return;
   const bucket = Math.floor(Date.now() / CONTACT_SWEEP_BUCKET_MS);
   await enqueue(tx, { tenantId, type: CONTACT_SWEEP_JOB, version: 1, data: {} }, undefined, {

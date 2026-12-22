@@ -1287,6 +1287,17 @@ describe('Zalo profile phone linking (S15-09d)', () => {
         .rows,
     ).toEqual([]);
   });
+  it('a lookup refused by our own hourly window never uses up the tries', async () => {
+    const f = await fixture();
+    await ingestProfile(f, null);
+    for (let i = 0; i < 12; i++) {
+      await due(f);
+      await sweep(f, { status: 'error', code: 'rate_limited' });
+    }
+    expect((await profileState(f)).lookups).toMatchObject([
+      { status: 'pending', attempts: 1, delay: 600, last_error: 'rate_limited' },
+    ]);
+  });
   it('uses the specified backoff and resets failed only when a new message arrives', async () => {
     const f = await fixture();
     const m = event(f);
@@ -1294,13 +1305,13 @@ describe('Zalo profile phone linking (S15-09d)', () => {
     const delays = [60, 300, 1800, 7200, 21600, 21600, 21600, 21600, 21600, 21600];
     for (let i = 0; i < delays.length; i++) {
       await due(f);
-      await sweep(f, { status: 'error', code: 'rate_limited' });
+      await sweep(f, { status: 'error', code: 'timeout' });
       expect((await profileState(f)).lookups).toMatchObject([
         {
           status: i === 9 ? 'failed' : 'pending',
           attempts: i + 1,
           delay: delays[i],
-          last_error: 'rate_limited',
+          last_error: 'timeout',
         },
       ]);
     }

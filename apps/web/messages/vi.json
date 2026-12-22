@@ -4766,7 +4766,8 @@
         "invalid": "Thông tin chưa hợp lệ. Hãy kiểm tra lại.",
         "forbidden": "Bạn không có quyền thêm khách ở cơ sở này.",
         "generic": "Chưa lưu được. Hãy thử lại."
-      }
+      },
+      "customerCode": "Mã khách hàng (không bắt buộc)"
     },
     "import": {
       "open": "Nhập",
@@ -5403,7 +5404,9 @@
       "assignees": "Người phụ trách",
       "noAssignee": "Chưa có",
       "edit": "Chỉnh sửa",
-      "changeAssignee": "Đổi trong hộp chat"
+      "changeAssignee": "Đổi trong hộp chat",
+      "nickname": "Tên gợi nhớ",
+      "customerCode": "Mã khách hàng"
     },
     "identities": {
       "addPhone": "Thêm SĐT",

@@ -129,13 +129,17 @@ export const groupNameSql = sql<string | null>`COALESCE(NULLIF(btrim((SELECT c.d
   FROM channel_contacts c WHERE c.tenant_id = ${conversations.tenantId}
     AND c.channel_account_id = ${conversations.channelAccountId} AND c.kind = 'group'
     AND c.external_id = ${conversations.threadId})), ''), NULLIF(btrim(${conversations.title}), ''))`;
-// The name shown in the list (group title or customer display name) or the preview. Both are masked
+// S29-01: the customer name shown in the chat list follows alias/nickname > Zalo display name >
+// spa-entered full name (all blank: null). Inbox lookup/masking shares this expression.
+export const customerNameSql = sql<string | null>`COALESCE(NULLIF(btrim(${customers.nickname}), ''),
+  NULLIF(btrim(${customers.displayName}), ''), NULLIF(btrim(${customers.fullName}), ''))`;
+// The name shown in the list (group title or customer name) or the preview. Both are masked
 // for phones only when returned, so a query with a digit matches only rows whose phone the caller may
 // see in full (invariant 7): otherwise `0912`, `09123`, ... would reveal a masked number by guessing.
 const searchWhere = (q: string, access: ConversationAccess, phone: Scope | undefined) => {
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const text = sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${groupNameSql}
-    ELSE ${customers.displayName} END) ILIKE ${like}
+    ELSE ${customerNameSql} END) ILIKE ${like}
     OR ${conversations.lastMessagePreview} ILIKE ${like})`;
   return /\d/.test(q) ? sql`(${phoneFullSql(access, phone)} AND ${text})` : text;
 };
@@ -150,7 +154,7 @@ const rowFields = (
   threadType: conversations.threadType,
   customerId: conversations.customerId,
   groupName: groupNameSql,
-  customerName: customers.displayName,
+  customerName: customerNameSql,
   // S26-02c: the stored copy's key only (a refreshing row keeps it); the service signs it. Never
   // source_url. A sub-select: the UNIQUE key gives at most one row, so the list gains no join.
   avatarKey: sql<string | null>`(SELECT a.storage_key FROM channel_avatars a

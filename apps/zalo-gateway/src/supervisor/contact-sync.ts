@@ -139,7 +139,10 @@ export class ContactSync {
           await q.upsertContacts(id, syncAt, chunk);
           return q.syncAvatars(
             id,
-            chunk.map((r) => ({ kind: r.kind, externalId: r.externalId, avatarUrl: r.avatarUrl })),
+            // An alias-only row carries no avatar; never clear one a profile lookup saved.
+            chunk
+              .filter((r) => !(r.kind === 'user' && !r.isFriend && r.avatarUrl === null))
+              .map((r) => ({ kind: r.kind, externalId: r.externalId, avatarUrl: r.avatarUrl })),
           );
         });
         avatars += written ?? 0;

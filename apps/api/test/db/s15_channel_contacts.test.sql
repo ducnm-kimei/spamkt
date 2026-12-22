@@ -27,7 +27,7 @@ BEGIN
  IF got IS DISTINCT FROM expected_policy THEN RAISE EXCEPTION '%: policies are %', tbl, got; END IF;
  SELECT string_agg(attname, ',' ORDER BY attnum) INTO got
   FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
- IF got IS DISTINCT FROM 'id,tenant_id,channel_account_id,kind,external_id,display_name,global_id,is_friend,member_count,last_synced_at,gone_at,history_pulled_at,excluded_at,excluded_by_user_id,customer_id,created_at,updated_at' THEN
+ IF got IS DISTINCT FROM 'id,tenant_id,channel_account_id,kind,external_id,display_name,global_id,is_friend,member_count,last_synced_at,gone_at,history_pulled_at,excluded_at,excluded_by_user_id,customer_id,created_at,updated_at,alias_name,alias_synced_at' THEN
   RAISE EXCEPTION '%: columns are %', tbl, got;
  END IF;
  IF EXISTS (SELECT 1 FROM pg_attribute c JOIN pg_attrdef d ON d.adrelid = c.attrelid AND d.adnum = c.attnum
@@ -44,11 +44,11 @@ BEGIN
   FOREACH priv IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES'] LOOP
    FOR col IN SELECT attname::text FROM pg_attribute WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped LOOP
     allowed := CASE WHEN actor = 'spa_app' THEN priv = 'SELECT' OR
-      (priv = 'UPDATE' AND col = ANY (ARRAY['customer_id','excluded_at','excluded_by_user_id','updated_at']))
+      (priv = 'UPDATE' AND col = ANY (ARRAY['alias_synced_at','customer_id','excluded_at','excluded_by_user_id','updated_at']))
      WHEN actor = 'spa_gateway' THEN CASE priv
-      WHEN 'SELECT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at'])
-      WHEN 'INSERT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','global_id','is_friend','member_count','last_synced_at'])
-      WHEN 'UPDATE' THEN col = ANY (ARRAY['display_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at'])
+      WHEN 'SELECT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','alias_name','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at'])
+      WHEN 'INSERT' THEN col = ANY (ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','alias_name','global_id','is_friend','member_count','last_synced_at'])
+      WHEN 'UPDATE' THEN col = ANY (ARRAY['display_name','alias_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at'])
       ELSE false END
      ELSE false END;
     IF has_column_privilege(actor, tbl, col, priv) IS DISTINCT FROM allowed THEN
@@ -66,7 +66,8 @@ BEGIN
   ('channel_contacts_tenant_id_id_key', true, '%USING btree (tenant_id, id)', NULL),
   ('channel_contacts_account_key', true, '%USING btree (tenant_id, channel_account_id, kind, external_id)', NULL),
   ('channel_contacts_customer_idx', false, '%USING btree (tenant_id, customer_id)%', '(customer_id IS NOT NULL)'),
-  ('channel_contacts_pending_idx', false, '%USING btree (tenant_id, channel_account_id, kind)%', '((customer_id IS NULL) AND (excluded_at IS NULL) AND (gone_at IS NULL))')
+  ('channel_contacts_pending_idx', false, '%USING btree (tenant_id, channel_account_id, kind)%', '((customer_id IS NULL) AND (excluded_at IS NULL) AND (gone_at IS NULL))'),
+  ('channel_contacts_alias_pending_idx', false, '%USING btree (tenant_id, channel_account_id, id)%', '(customer_id IS NOT NULL)')
  ) AS cases(name, is_unique, pattern, predicate) LOOP
   SELECT pg_get_indexdef(indexrelid) INTO got FROM pg_index
    WHERE indexrelid = format('public.%I', r.name)::regclass AND indisunique = r.is_unique
@@ -142,6 +143,8 @@ BEGIN
   (format('UPDATE channel_contacts SET external_id = ''has space'' WHERE id = %L', friend_id), '23514', 'channel_contacts_external_id'),
   (format('UPDATE channel_contacts SET external_id = repeat(''x'', 65) WHERE id = %L', friend_id), '23514', 'channel_contacts_external_id'),
   (format('UPDATE channel_contacts SET display_name = repeat(''x'', 2001) WHERE id = %L', friend_id), '23514', 'channel_contacts_display_name'),
+  (format('UPDATE channel_contacts SET alias_name = repeat(''x'', 201) WHERE id = %L', friend_id), '23514', 'channel_contacts_alias_name_length'),
+  (format('UPDATE channel_contacts SET alias_name = ''   '' WHERE id = %L', friend_id), '23514', 'channel_contacts_alias_name_length'),
   (format('UPDATE channel_contacts SET global_id = ''has space'' WHERE id = %L', friend_id), '23514', 'channel_contacts_global_id'),
   (format('UPDATE channel_contacts SET member_count = -1 WHERE id = %L', group_id), '23514', 'channel_contacts_member_count'),
   (format('UPDATE channel_contacts SET customer_id = %L WHERE id = %L', oa, link_id), '23514', ''),
@@ -163,6 +166,10 @@ BEGIN
  UPDATE channel_contacts SET display_name = repeat('x', 2000) WHERE id = friend_id;
  SELECT count(*) INTO n FROM channel_contacts WHERE id = friend_id AND char_length(display_name) = 2000;
  IF n <> 1 THEN RAISE EXCEPTION 'long Zalo display name was not accepted'; END IF;
+ UPDATE channel_contacts SET alias_name = repeat('x', 200) WHERE id = friend_id;
+ SELECT count(*) INTO n FROM channel_contacts WHERE id = friend_id AND char_length(alias_name) = 200;
+ IF n <> 1 THEN RAISE EXCEPTION 'long Zalo alias was not accepted'; END IF;
+ UPDATE channel_contacts SET alias_name = NULL WHERE id = friend_id;
  UPDATE channel_contacts SET excluded_at = now(), excluded_by_user_id = ua, updated_at = now() WHERE id = friend_id;
  SELECT count(*) INTO n FROM channel_contacts WHERE id = friend_id AND excluded_at IS NOT NULL AND excluded_by_user_id = ua;
  IF n <> 1 THEN RAISE EXCEPTION 'paired exclusion did not update'; END IF;

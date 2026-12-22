@@ -98,6 +98,8 @@ const detail = {
   version: 1,
   fullName: 'Lan',
   displayName: null,
+  nickname: null,
+  customerCode: null,
   phone: '09xx xxx 678',
   avatarUrl: null,
   birthDate: '1990-02-28',
@@ -186,6 +188,18 @@ describe('customer edit and create contracts (S3-10d)', () => {
       version: 1,
       fullName: 'Trần Văn Bình',
     });
+    expect(s.parse({ version: 1, customerCode: ' KH-001 ' })).toEqual({
+      version: 1,
+      customerCode: 'KH-001',
+    });
+    expect(s.parse({ version: 1, customerCode: '   ' })).toEqual({
+      version: 1,
+      customerCode: null,
+    });
+    expect(s.parse({ version: 1, customerCode: null })).toEqual({
+      version: 1,
+      customerCode: null,
+    });
     expect(s.parse({ version: 2, address: '   ' })).toEqual({ version: 2, address: null });
     expect(s.parse({ version: 2, address: null, birthDate: null })).toEqual({
       version: 2,
@@ -216,6 +230,8 @@ describe('customer edit and create contracts (S3-10d)', () => {
     ['mergedIntoId', { version: 1, mergedIntoId: id }],
     ['blank name', { version: 1, fullName: '   ' }],
     ['null name', { version: 1, fullName: null }],
+    ['51-char code', { version: 1, customerCode: 'a'.repeat(51) }],
+    ['NUL in code', { version: 1, customerCode: 'a\u0000b' }],
     ['201 code points', { version: 1, fullName: 'a'.repeat(201) }],
     ['NUL in name', { version: 1, fullName: 'a\u0000b' }],
     ['lone surrogate', { version: 1, fullName: 'a\ud800' }],
@@ -240,8 +256,9 @@ describe('customer edit and create contracts (S3-10d)', () => {
     expect(updateCustomerBodySchema.safeParse(body).success).toBe(false);
   });
   it('create: fullName required, phone 1-32 chars', () => {
-    expect(createCustomerBodySchema.parse({ fullName: ' Lan ' })).toEqual({
+    expect(createCustomerBodySchema.parse({ fullName: ' Lan ', customerCode: ' KH-1 ' })).toEqual({
       fullName: 'Lan',
+      customerCode: 'KH-1',
     });
     expect(
       createCustomerBodySchema.parse({
@@ -264,6 +281,7 @@ describe('customer edit and create contracts (S3-10d)', () => {
       { fullName: 'Lan', phone: '1'.repeat(33) },
       { fullName: 'Lan', source: 'manual' },
       { fullName: 'Lan', displayName: 'x' },
+      { fullName: 'Lan', customerCode: 'a'.repeat(51) },
       { fullName: 'Lan', tier: 'vip' },
       { fullName: 'Lan', stage: 'booked' },
       { fullName: 'Lan', customFields: {} },

@@ -204,11 +204,13 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'address',
           'birth_date',
           'custom_fields',
+          'customer_code',
           'display_name',
           'full_name',
           'gender',
           'merged_at',
           'merged_into_id',
+          'nickname', // S29-01, migration 0123: synced Zalo alias
           'provisional', // S15-14a, migration 0098 (ADR 0003 M15)
           'source', // S15-22b, migration 0101: zalo_sync -> zalo|booking only
           'stage',
@@ -452,7 +454,15 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     // S15-15a, migration 0099: API owns the customer link and owner's exclusion only.
     'public.channel_contacts': {
       table: ['SELECT'],
-      columns: { UPDATE: ['customer_id', 'excluded_at', 'excluded_by_user_id', 'updated_at'] },
+      columns: {
+        UPDATE: [
+          'alias_synced_at',
+          'customer_id',
+          'excluded_at',
+          'excluded_by_user_id',
+          'updated_at',
+        ],
+      },
     },
     // S26-01a, migration 0118: API (S26-02) owns the fetch state; no DELETE.
     'public.channel_avatars': {
@@ -1792,6 +1802,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.channel_contacts': {
       columns: {
         SELECT: [
+          'alias_name',
           'channel_account_id',
           'excluded_at',
           'external_id',
@@ -1805,6 +1816,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'tenant_id',
         ],
         INSERT: [
+          'alias_name',
           'channel_account_id',
           'display_name',
           'external_id',
@@ -1817,6 +1829,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'tenant_id',
         ],
         UPDATE: [
+          'alias_name',
           'display_name',
           'global_id',
           'gone_at',

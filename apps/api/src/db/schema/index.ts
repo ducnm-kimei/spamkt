@@ -1575,6 +1575,10 @@ export const customers = pgTable(
     id: id(),
     tenantId: uuid('tenant_id').notNull(),
     displayName: text('display_name'),
+    // Zalo friend alias (tên gợi nhớ) synced from the spa's Zalo account; never staff-edited.
+    nickname: text('nickname'),
+    // Staff-entered customer code; nullable and not derived from any Zalo identity.
+    customerCode: text('customer_code'),
     source: text('source', { enum: CUSTOMER_SOURCES }).notNull(),
     ...timestamps(),
     fullName: text('full_name'),
@@ -1598,6 +1602,14 @@ export const customers = pgTable(
     check('customers_source', sql`${t.source} IN (${inList(CUSTOMER_SOURCES)})`),
     check('customers_display_name_length', sql`char_length(${t.displayName}) BETWEEN 1 AND 2000`),
     check('customers_full_name_length', sql`char_length(${t.fullName}) BETWEEN 1 AND 200`),
+    check(
+      'customers_nickname_length',
+      sql`${t.nickname} IS NULL OR (char_length(${t.nickname}) BETWEEN 1 AND 200 AND btrim(${t.nickname}) <> '')`,
+    ),
+    check(
+      'customers_customer_code_length',
+      sql`${t.customerCode} IS NULL OR (char_length(${t.customerCode}) BETWEEN 1 AND 50 AND btrim(${t.customerCode}) <> '')`,
+    ),
     check('customers_address_length', sql`char_length(${t.address}) <= 500`),
     check('customers_gender', sql`${t.gender} IN (${inList(CUSTOMER_GENDERS)})`),
     check('customers_tier', sql`${t.tier} IN (${inList(CUSTOMER_TIERS)})`),
@@ -1935,6 +1947,10 @@ export const channelContacts = pgTable(
     kind: text('kind', { enum: ['user', 'group'] }).notNull(),
     externalId: text('external_id').notNull(),
     displayName: text('display_name'),
+    // S29-01: Zalo alias (tên gợi nhớ) for a friend, per channel account; synced by the gateway.
+    aliasName: text('alias_name'),
+    // API applies alias_name to customers.nickname and stamps this equal to updated_at.
+    aliasSyncedAt: timestamp('alias_synced_at', { withTimezone: true }),
     globalId: text('global_id'),
     isFriend: boolean('is_friend'),
     memberCount: integer('member_count'),
@@ -1967,6 +1983,10 @@ export const channelContacts = pgTable(
     check('channel_contacts_kind', sql`${t.kind} IN ('user', 'group')`),
     check('channel_contacts_external_id', sql`${t.externalId} ~ '^[0-9A-Za-z_-]{1,64}$'`),
     check('channel_contacts_display_name', sql`char_length(${t.displayName}) <= 2000`),
+    check(
+      'channel_contacts_alias_name_length',
+      sql`${t.aliasName} IS NULL OR (char_length(${t.aliasName}) BETWEEN 1 AND 200 AND btrim(${t.aliasName}) <> '')`,
+    ),
     check('channel_contacts_global_id', sql`${t.globalId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
     check('channel_contacts_member_count', sql`${t.memberCount} >= 0`),
     check(
@@ -1983,6 +2003,9 @@ export const channelContacts = pgTable(
     index('channel_contacts_pending_idx')
       .on(t.tenantId, t.channelAccountId, t.kind)
       .where(sql`${t.customerId} IS NULL AND ${t.excludedAt} IS NULL AND ${t.goneAt} IS NULL`),
+    index('channel_contacts_alias_pending_idx')
+      .on(t.tenantId, t.channelAccountId, t.id)
+      .where(sql`${t.customerId} IS NOT NULL`),
     tenantIsolation(),
   ],
 ).enableRLS();

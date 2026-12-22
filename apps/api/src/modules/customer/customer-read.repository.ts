@@ -200,7 +200,8 @@ export async function findCustomerDetail(
     await list<Main>(
       tx,
       sql`SELECT customers.id, customers.version, customers.full_name AS "fullName",
-      customers.display_name AS "displayName", (SELECT i.value FROM customer_identities i
+      customers.display_name AS "displayName", customers.nickname,
+      customers.customer_code AS "customerCode", (SELECT i.value FROM customer_identities i
         WHERE i.tenant_id = customers.tenant_id AND i.customer_id = customers.id AND i.kind = 'phone'
         ORDER BY i.created_at, i.id LIMIT 1) AS phone,
       to_char(customers.birth_date, 'YYYY-MM-DD') AS "birthDate", customers.gender,

@@ -101,6 +101,17 @@ describe('add customer dialog', () => {
     expect('phone' in (posts(calls)[0]?.body ?? {})).toBe(false);
   });
 
+  it('sends an optional customer code when entered', async () => {
+    const calls = setup(editor);
+    renderScreen(<Page />);
+    const dialog = await openDialog();
+    await userEvent.type(within(dialog).getByLabelText(/Họ tên/), 'Lan');
+    await userEvent.type(within(dialog).getByLabelText(/Mã khách hàng/), ' KH-07 ');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu khách hàng' }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]?.body).toEqual({ fullName: 'Lan', customerCode: 'KH-07' });
+  });
+
   it('sends the phone as typed when there is one', async () => {
     const calls = setup(editor);
     renderScreen(<Page />);

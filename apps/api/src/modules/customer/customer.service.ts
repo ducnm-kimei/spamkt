@@ -100,6 +100,8 @@ export function maskedDetail(
     mergedFromId,
     fullName: text(row.fullName),
     displayName: text(row.displayName),
+    nickname: text(row.nickname),
+    customerCode: text(row.customerCode),
     phone: phone === null ? null : shared.maskPhone(phone),
     avatarUrl,
     address: text(row.address),

@@ -77,6 +77,7 @@ const contactUser = z.strictObject({
   kind: z.literal('user'),
   externalId: contactId,
   displayName: contactName,
+  aliasName: contactName.optional(),
   globalId: z.string().regex(CONTACT_GLOBAL_ID).nullable(),
   isFriend: z.boolean(),
   avatarUrl: z.string().max(2000).nullable(),

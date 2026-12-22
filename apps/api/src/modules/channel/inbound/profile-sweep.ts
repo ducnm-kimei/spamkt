@@ -17,6 +17,7 @@ import { requestZaloProfile } from './profile-client.js';
 
 const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
 const PROFILE_SWEEP_BATCH = 5;
+const RATE_LIMITED_WAIT_MS = 600_000;
 export async function processDueProfileLookups(
   tenantId: string,
   deps: {
@@ -172,13 +173,18 @@ export async function processDueProfileLookups(
           return;
         }
       }
-      const attempts = row.attempts + 1;
+      // Our own hourly window refused the call: nothing reached Zalo, so it is not a failed try.
+      const limited = lastError === 'rate_limited';
+      const attempts = limited ? Math.max(1, row.attempts) : row.attempts + 1;
       const now = (await tx.execute<{ at: string }>(sql`SELECT now()::text AS at`)).rows[0]!.at;
       await markProfileLookup(tx, {
         ...row,
         attempts,
-        status: attempts >= 10 ? 'failed' : 'pending',
-        nextAttemptAt: new Date(Date.parse(now) + BACKOFF_MS[Math.min(attempts - 1, 4)]!),
+        status: !limited && attempts >= 10 ? 'failed' : 'pending',
+        nextAttemptAt: new Date(
+          Date.parse(now) +
+            (limited ? RATE_LIMITED_WAIT_MS : BACKOFF_MS[Math.min(attempts - 1, 4)]!),
+        ),
         lastError,
       });
     });

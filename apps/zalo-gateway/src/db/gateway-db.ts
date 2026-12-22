@@ -79,12 +79,14 @@ const dekSql = `SELECT ${dekColumns} FROM tenant_encryption_keys WHERE ${tenantF
 // Only the columns spa_gateway holds (migration 0099); no customer or exclusion writes.
 const lastContactSyncSql = `SELECT max(last_synced_at) AS "last" FROM channel_contacts WHERE channel_account_id = $1 AND ${tenantFilter}`;
 // EXCLUDED also needs SELECT privileges: write-only values come from the input, matched by its id.
+// S29-01: alias_known distinguishes an alias-list answer of none (clear the stored alias) from an
+// unavailable alias list (keep the stored alias).
 const upsertContactsSql = `WITH contacts AS (
-SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::integer[]) AS r(id, kind, external_id, display_name, global_id, is_friend, member_count)
-) INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
-SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz
+SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::integer[], $10::text[], $11::boolean[]) AS r(id, kind, external_id, display_name, global_id, is_friend, member_count, alias_name, alias_known)
+) INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, alias_name, global_id, is_friend, member_count, last_synced_at)
+SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.alias_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz
 FROM contacts r WHERE true
-ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL, updated_at = now()`;
+ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), alias_name = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) THEN EXCLUDED.alias_name ELSE channel_contacts.alias_name END, global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL, updated_at = now()`;
 const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND ${tenantFilter}`;
 // S15-15d: once per group; excluded, gone and already pulled groups are never pulled. A random pick
 // per run: every resync rewrites updated_at/last_synced_at of all groups (no stored order can
@@ -205,6 +207,10 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
               rows.map((r) => (r.kind === 'user' ? r.globalId : null)),
               rows.map((r) => (r.kind === 'user' ? r.isFriend : null)),
               rows.map((r) => (r.kind === 'group' ? r.memberCount : null)),
+              rows.map((r) =>
+                r.kind === 'user' && r.aliasName !== undefined ? r.aliasName : null,
+              ),
+              rows.map((r) => r.kind === 'user' && r.aliasName !== undefined),
             ];
             return (await query(upsertContactsSql, params)).rowCount ?? 0;
           },

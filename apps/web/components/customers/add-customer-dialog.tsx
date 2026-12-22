@@ -42,8 +42,9 @@ function AddCustomerForm({ onCancel }: Readonly<{ onCancel: () => void }>) {
   const t = useTranslations('customers.add');
   const router = useRouter();
   const create = useCreateCustomer();
-  const ids = { name: useId(), phone: useId(), nameError: useId() };
+  const ids = { name: useId(), phone: useId(), customerCode: useId(), nameError: useId() };
   const [fullName, setFullName] = useState('');
+  const [customerCode, setCustomerCode] = useState('');
   const [phone, setPhone] = useState('');
   const [problem, setProblem] = useState<'name' | ErrorKey | null>(null);
 
@@ -52,10 +53,15 @@ function AddCustomerForm({ onCancel }: Readonly<{ onCancel: () => void }>) {
     if (create.isPending) return;
     const name = fullName.trim();
     const typedPhone = phone.trim();
+    const typedCode = customerCode.trim();
     if (name === '') return setProblem('name');
     setProblem(null);
     create.mutate(
-      { fullName: name, ...(typedPhone ? { phone: typedPhone } : {}) },
+      {
+        fullName: name,
+        ...(typedCode ? { customerCode: typedCode } : {}),
+        ...(typedPhone ? { phone: typedPhone } : {}),
+      },
       {
         onSuccess: (customer) => {
           onCancel();
@@ -87,6 +93,18 @@ function AddCustomerForm({ onCancel }: Readonly<{ onCancel: () => void }>) {
             {t('nameRequired')}
           </p>
         ) : null}
+      </div>
+      <div className="flex flex-col gap-1">
+        <label htmlFor={ids.customerCode} className="text-sm font-medium">
+          {t('customerCode')}
+        </label>
+        <Input
+          id={ids.customerCode}
+          value={customerCode}
+          maxLength={50}
+          autoComplete="off"
+          onChange={(event) => setCustomerCode(event.target.value)}
+        />
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor={ids.phone} className="text-sm font-medium">

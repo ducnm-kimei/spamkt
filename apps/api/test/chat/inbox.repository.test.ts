@@ -251,6 +251,38 @@ describe('inbox list scope (4 cases)', () => {
     expect(rows.find((r) => r.id === c.c1.id)?.branchName).toBe(`Branch ${A.q1}`);
     expect(rows.find((r) => r.id === c.c5.id)?.branchName).toBe(`Branch ${A.q2}`);
   });
+  it('names a customer by nickname > Zalo display name > spa full name in list, detail and search', async () => {
+    const w = await seedWorld('Inbox name priority');
+    const made = await addConversations(w, [{ branch: 'q1', at: iso(1000), name: 'Tên Zalo' }]);
+    const { id, customerId } = made[0]!;
+    const a = access(w.user.owner, scope({ all: true }), scope({ all: true }));
+    const nameOf = async () => (await list(w, a)).rows.find((r) => r.id === id)!.name;
+    const detailName = async () => {
+      const found = await detailOrMiss(w.tenantId, a, id);
+      return typeof found === 'string' ? found : found.name;
+    };
+    await withTenant(w.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET full_name = 'Tên spa đặt' WHERE id = ${customerId}`),
+    );
+    expect(await nameOf()).toBe('Tên Zalo');
+    await withTenant(w.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET display_name = NULL WHERE id = ${customerId}`),
+    );
+    expect(await nameOf()).toBe('Tên spa đặt');
+    expect(await detailName()).toBe('Tên spa đặt');
+    await withTenant(w.tenantId, (tx) =>
+      tx.execute(
+        sql`UPDATE customers SET nickname = 'Tên gợi nhớ', display_name = 'Tên Zalo' WHERE id = ${customerId}`,
+      ),
+    );
+    expect(await nameOf()).toBe('Tên gợi nhớ');
+    expect(await detailName()).toBe('Tên gợi nhớ');
+    expect(await idsOf(w, a, { filters: { q: 'Tên gợi nhớ' } })).toEqual([id]);
+    await withTenant(w.tenantId, (tx) =>
+      tx.execute(sql`UPDATE customers SET nickname = NULL WHERE id = ${customerId}`),
+    );
+    expect(await nameOf()).toBe('Tên Zalo');
+  });
 
   it('manager with branch q1 sees only q1', async () => {
     const q1 = scope({ branches: [A.q1] });

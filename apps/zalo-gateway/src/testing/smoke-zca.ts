@@ -293,6 +293,7 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
       findUser: async (digits) => smokeFindUser(dir, digits),
       getAllFriends: async (count = 200, page = 1) =>
         SMOKE_FRIENDS.slice((page - 1) * count, page * count),
+      getAliasList: async () => ({ items: [], updateTime: '' }),
       getAllGroups: async () => ({ version: '1', gridVerMap: { [SMOKE_GROUP_ID]: '1' } }),
       getGroupInfo: async (ids) => ({
         gridInfoMap: (Array.isArray(ids) ? ids : [ids]).includes(SMOKE_GROUP_ID)

@@ -87,6 +87,7 @@ function EditForm({
   const update = useUpdateCustomer(profile.id, profile.id);
   const ids = {
     name: useId(),
+    customerCode: useId(),
     birth: useId(),
     gender: useId(),
     address: useId(),
@@ -95,6 +96,7 @@ function EditForm({
     nameError: useId(),
   };
   const [fullName, setFullName] = useState(profile.fullName ?? '');
+  const [customerCode, setCustomerCode] = useState(profile.customerCode ?? '');
   const [birthDate, setBirthDate] = useState(profile.birthDate?.slice(0, 10) ?? '');
   const [gender, setGender] = useState(profile.gender);
   const [address, setAddress] = useState(profile.address ?? '');
@@ -119,6 +121,7 @@ function EditForm({
     }
     const body = profilePatch(profile, {
       fullName,
+      customerCode,
       birthDate,
       gender,
       address,
@@ -194,6 +197,17 @@ function EditForm({
             </p>
           ) : null}
         </>,
+      )}
+      {field(
+        ids.customerCode,
+        t('overview.customerCode'),
+        <Input
+          id={ids.customerCode}
+          value={customerCode}
+          maxLength={50}
+          autoComplete="off"
+          onChange={(event) => setCustomerCode(event.target.value)}
+        />,
       )}
       {field(
         ids.birth,

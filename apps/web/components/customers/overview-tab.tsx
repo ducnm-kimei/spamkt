@@ -75,6 +75,8 @@ export function OverviewTab({ profile }: Readonly<{ profile: Profile }>) {
         <CardContent className="flex flex-col gap-4">
           <dl className="flex flex-col gap-3">
             <Row label={t('overview.fullName')}>{profile.fullName ?? dash}</Row>
+            <Row label={t('overview.nickname')}>{profile.nickname ?? dash}</Row>
+            <Row label={t('overview.customerCode')}>{profile.customerCode ?? dash}</Row>
             <Row label={t('overview.birthDate')}>
               {profile.birthDate ? formatDate(profile.birthDate) : dash}
             </Row>

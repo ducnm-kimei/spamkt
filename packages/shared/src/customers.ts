@@ -155,6 +155,10 @@ export const customerDetailSchema = z.strictObject({
   version: z.number().int().min(1),
   fullName: z.string().nullable(),
   displayName: z.string().nullable(),
+  /** Zalo friend alias (tên gợi nhớ), synced from the account's Zalo contact alias list. */
+  nickname: z.string().nullable(),
+  /** Nullable staff-entered customer code. */
+  customerCode: z.string().nullable(),
   phone: maskedPhone.nullable(),
   avatarUrl: avatarViewUrlSchema,
   birthDate: z.iso.date().nullable(),
@@ -245,6 +249,22 @@ const wellFormedText = z
   .refine((s) => isWellFormedText(s) && !s.includes('\u0000'), 'NUL or lone surrogate')
   .transform((s) => s.trim());
 const fullName = wellFormedText.refine((s) => codePoints(s) >= 1 && codePoints(s) <= 200);
+/** Trimmed, at most 50 code points; blank or null is null. */
+export const CUSTOMER_CODE_MAX = 50;
+const customerCode = z
+  .union([wellFormedText.refine((s) => codePoints(s) <= CUSTOMER_CODE_MAX), z.null()])
+  .transform((s) => (s === null || s === '' ? null : s));
+/** Display priority for a customer name: Zalo alias > Zalo display name > spa-entered full name. */
+export function customerDisplayName(customer: {
+  nickname?: string | null;
+  displayName?: string | null;
+  fullName?: string | null;
+}): string | null {
+  for (const value of [customer.nickname, customer.displayName, customer.fullName]) {
+    if (typeof value === 'string' && value.trim() !== '') return value;
+  }
+  return null;
+}
 /** Trimmed, at most 500 code points; blank is null. */
 const address = z
   .union([wellFormedText.refine((s) => codePoints(s) <= 500), z.null()])
@@ -274,6 +294,7 @@ export const updateCustomerBodySchema = z
   .strictObject({
     version: z.int().min(1),
     fullName: fullName.optional(),
+    customerCode: customerCode.optional(),
     birthDate: birthDate.optional(),
     gender: gender.optional(),
     address: address.optional(),
@@ -288,6 +309,8 @@ export const updateCustomerBodySchema = z
 export type UpdateCustomerBody = z.infer<typeof updateCustomerBodySchema>;
 export const createCustomerBodySchema = z.strictObject({
   fullName,
+  /** Optional customer code (trimmed; blank/null is stored as null). */
+  customerCode: customerCode.optional(),
   /** As typed; the API normalizes it to E.164 (an invalid number: 400). */
   phone: z.string().min(1).max(32).optional(),
   gender: gender.optional(),
