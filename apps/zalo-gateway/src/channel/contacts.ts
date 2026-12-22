@@ -2,8 +2,11 @@
 // logs or SDK runtime imports. All I/O, including the gap between calls, comes from the caller.
 import { normalizeZaloAvatarUrl } from '@spamkt/shared';
 
-export const FRIEND_PAGE_SIZE = 200;
-export const FRIEND_MAX_PAGES = 50;
+// One request with the SDK's own default size: paging by 200 stopped at 400 friends on live accounts.
+export const FRIEND_PAGE_SIZE = 20_000;
+export const FRIEND_MAX_PAGES = 1;
+/** An answer of exactly this many may be a provider cap, so it never proves the list is complete. */
+export const FRIEND_SUSPECT_COUNT = 400;
 export const ALIAS_PAGE_SIZE = 100;
 export const ALIAS_MAX_PAGES = 50;
 export const GROUP_MAX = 2000;
@@ -248,7 +251,11 @@ const rethrowPortError = (error: unknown): void => {
 
 export async function collectContacts(
   source: ContactSource,
-  { sleep }: { sleep: (ms: number) => Promise<void> },
+  {
+    sleep,
+    pageSize = FRIEND_PAGE_SIZE,
+    maxPages = FRIEND_MAX_PAGES,
+  }: { sleep: (ms: number) => Promise<void>; pageSize?: number; maxPages?: number },
 ): Promise<ContactSnapshot> {
   const users = new Map<string, ContactUser>();
   const groups = new Map<string, ContactGroup>();
@@ -263,8 +270,8 @@ export async function collectContacts(
     return run();
   };
   try {
-    for (let page = 1; page <= FRIEND_MAX_PAGES; page++) {
-      const raw = await call(() => source.friendsPage(page, FRIEND_PAGE_SIZE));
+    for (let page = 1; page <= maxPages; page++) {
+      const raw = await call(() => source.friendsPage(page, pageSize));
       if (!Array.isArray(raw)) break;
       const parsed = parseFriends(raw);
       dropped += parsed.dropped;
@@ -272,8 +279,12 @@ export async function collectContacts(
       for (const user of parsed.users) {
         if (!users.has(user.externalId)) users.set(user.externalId, user);
       }
-      if (parsed.count !== FRIEND_PAGE_SIZE) {
-        usersComplete = parsed.count < FRIEND_PAGE_SIZE && invalidUsers === 0 && users.size > 0;
+      if (parsed.count !== pageSize) {
+        usersComplete =
+          parsed.count < pageSize &&
+          parsed.count !== FRIEND_SUSPECT_COUNT &&
+          invalidUsers === 0 &&
+          users.size > 0;
         break;
       }
     }

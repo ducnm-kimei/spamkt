@@ -20,6 +20,7 @@ type Filters = Pick<CustomerListQuery, 'source' | 'tier' | 'stage' | 'tagId' | '
 type Row = Omit<CustomerListItem, 'name' | 'tags' | 'saleAssignees' | 'createdAt' | 'avatarUrl'> & {
   fullName: string | null;
   displayName: string | null;
+  nickname: string | null;
   phoneFull: boolean;
   createdAt: string;
   cursorAt: string;
@@ -75,7 +76,7 @@ export function buildCustomerListQuery(
   );
   // No branch column: a customer belongs to the tenant, not to a branch (S15-07, ADR 0003 M19).
   return sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
-      customers.source, customers.tier, customers.stage, customers.created_at AS "createdAt",
+      customers.nickname, customers.source, customers.tier, customers.stage, customers.created_at AS "createdAt",
       ${scope.phoneFullOf(access)} AS "phoneFull",
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone,
@@ -292,10 +293,12 @@ export async function lookupCustomers(
     id: string;
     fullName: string | null;
     displayName: string | null;
+    nickname: string | null;
     phone: string | null;
   }>(
     tx,
     sql`SELECT customers.id, customers.full_name AS "fullName", customers.display_name AS "displayName",
+      customers.nickname,
       (SELECT i.value FROM customer_identities i WHERE i.tenant_id = customers.tenant_id
         AND i.customer_id = customers.id AND i.kind = 'phone' ORDER BY i.created_at, i.id LIMIT 1) AS phone
     FROM customers

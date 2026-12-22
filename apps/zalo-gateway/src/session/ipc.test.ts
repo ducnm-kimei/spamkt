@@ -517,7 +517,7 @@ describe('contacts IPC (S15-15c)', () => {
         ...ok,
         result: {
           ok: true,
-          snapshot: { ...snapshot, users: Array(15_001).fill(snapshot.users[0]) },
+          snapshot: { ...snapshot, users: Array(25_001).fill(snapshot.users[0]) },
         },
       },
     ];

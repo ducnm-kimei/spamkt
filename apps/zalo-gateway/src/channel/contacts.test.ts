@@ -57,7 +57,7 @@ function setup(pages: unknown[] = [], aliasPages?: unknown[]) {
   const sleep = vi.fn(async (ms: number) => {
     calls.push(`sleep:${ms}`);
   });
-  return { source, sleep, calls, collect: () => collectContacts(source, { sleep }) };
+  return { source, sleep, calls, collect: () => collectContacts(source, { sleep, pageSize: 200, maxPages: 50 }) };
 }
 
 describe('parseFriends', () => {
@@ -404,7 +404,7 @@ describe('collectContacts', () => {
   it('asks for page 1 on the first call', async () => {
     const s = setup([friends(1)]);
     const result = await s.collect();
-    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, FRIEND_PAGE_SIZE);
+    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, 200);
     expect(result.users).toHaveLength(1);
     expect(result.usersComplete).toBe(true);
   });
@@ -427,6 +427,19 @@ describe('collectContacts', () => {
     ]);
   });
 
+  it('asks once with the SDK default size and never trusts an answer of exactly 400', async () => {
+    for (const [count, complete] of [
+      [1_200, true],
+      [400, false],
+    ] as const) {
+      const s = setup([friends(count)]);
+      const result = await collectContacts(s.source, { sleep: s.sleep });
+      expect(s.source.friendsPage.mock.calls).toEqual([[1, 20_000]]);
+      expect(result.users).toHaveLength(count);
+      expect(result.usersComplete).toBe(complete);
+    }
+  });
+
   it('requests an empty second page after exactly 200 friends', async () => {
     const s = setup([friends(200), []]);
     const result = await s.collect();
@@ -442,8 +455,8 @@ describe('collectContacts', () => {
     const s = setup();
     s.source.friendsPage.mockImplementation(async (page) => friends(200, (page - 1) * 200));
     const result = await s.collect();
-    expect(FRIEND_MAX_PAGES).toBe(50);
-    expect(FRIEND_PAGE_SIZE).toBe(200);
+    expect(FRIEND_MAX_PAGES).toBe(1);
+    expect(FRIEND_PAGE_SIZE).toBe(20_000);
     expect(s.source.friendsPage).toHaveBeenCalledTimes(50);
     expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, 200);
     expect(s.source.friendsPage).toHaveBeenLastCalledWith(50, 200);

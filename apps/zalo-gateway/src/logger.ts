@@ -47,6 +47,8 @@ export type GatewayLogFields = Pick<
   sdkCode?: number; // the SDK's numeric error code, never its text
   attempt?: number;
   users?: number;
+  aliases?: number;
+  aliasesIncomplete?: boolean;
   groups?: number;
   dropped?: number;
   gone?: number;
@@ -89,7 +91,9 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     closeCode: { int: [1000, 4999] },
     sdkCode: { int: [-1_000_000, 1_000_000] },
     attempt: { int: [0, 10_000] },
-    users: { int: [0, 10_000] },
+    users: { int: [0, 30_000] },
+    aliases: { int: [0, 30_000] },
+    aliasesIncomplete: { oneOf: [true, false] },
     groups: { int: [0, 2_000] },
     dropped: 'count',
     gone: 'count',
