@@ -259,6 +259,7 @@
     "notFound": "Không tìm thấy lịch này.",
     "acceptFailed": "Chưa gửi được. Hãy thử lại.",
     "hint": "Muốn đổi hoặc hủy? Hãy gọi hoặc mở Zalo của spa.",
+    "closedPastDue": "Hệ thống tự đóng: quá ngày hẹn",
     "status": {
       "pending": "Chờ duyệt",
       "proposed": "Đề xuất giờ khác",

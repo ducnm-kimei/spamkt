@@ -507,6 +507,7 @@
       "deleteAppointment": "Xóa lịch hẹn",
       "reasons": {
         "proposal_expired": "Đề xuất giờ đã hết hạn",
+        "past_due": "Hệ thống tự đóng: quá ngày hẹn",
         "customer_request": "Theo yêu cầu khách",
         "unavailable": "Dịch vụ tạm ngưng hoặc hết chỗ",
         "other": "Khác"

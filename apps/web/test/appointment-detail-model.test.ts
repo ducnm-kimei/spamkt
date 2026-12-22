@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../lib/api/client';
-import { appointmentActions, appointmentErrorKey } from '../lib/appointments/detail';
+import {
+  appointmentActions,
+  appointmentErrorKey,
+  appointmentReasonKey,
+} from '../lib/appointments/detail';
+import messages from '../messages/vi.json';
 
 describe('appointment detail model', () => {
   it('orders server actions and requires the edit callback', () => {
@@ -17,6 +22,19 @@ describe('appointment detail model', () => {
     ]);
     expect(appointmentActions(['start'])).toEqual(['start']);
     expect(appointmentActions([])).toEqual([]);
+  });
+  it.each([
+    ['appointment_expired', 'past_due'],
+    ['appointment_auto_no_show', 'past_due'],
+    ['proposal_expired', 'proposal_expired'],
+    ['customer_request', 'customer_request'],
+    ['unavailable', 'unavailable'],
+    ['x', 'other'],
+  ])('shows reason %s as %s', (code, key) => {
+    expect(appointmentReasonKey(code)).toBe(key);
+  });
+  it('has the Vietnamese label for a system-closed appointment', () => {
+    expect(messages.appointments.detail.reasons.past_due).toBe('Hệ thống tự đóng: quá ngày hẹn');
   });
   it.each([
     ['SLOT_TAKEN', 'slotTaken'],
