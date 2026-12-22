@@ -163,7 +163,13 @@ Helper duy nhất: `scripts/wfcoc/jev/task-pr.sh` (không sửa `phase.sh`, `fin
      `security-reviewer` của cổng R3 nhận **toàn bộ diff** bằng `git diff --text --no-ext-diff --no-textconv origin/dev...<SHA>`
      trên SHA cuối. `sensitive` rỗng và mức < R3 thì bỏ
      reviewer ghim vùng; R3 vẫn cần security-reviewer. Mức merge = mức cao nhất của các phase.
-5. **Cổng task đỏ hoặc review không đạt:** sửa bằng **commit mới trên cùng nhánh** (`phase-wfcoc.sh` với `COOK2_RESUME`, rồi
-   `task-pr.sh commit <task> <code>f<n> "fix: ..."`), review lại **chỉ** `task-pr.sh delta <reviewed_sha>`, chạy lại cổng trên SHA mới.
-   Không mở PR mới. Merge qua `finish.sh` như cũ với `COOK2_REVIEWED` = SHA đã review (squash: một commit trên `dev`).
-6. **Sau khi PR merge và cổng task xanh** mới mở task kế. Jev (nếu bật scope `phase`/`leader`) chọn hành động hợp lệ kế tiếp; không có thì làm theo luật.
+5. **Cổng task chạy TRƯỚC khi merge** (chủ dự án chốt 23/12/2026): sau khi review đạt và nhánh task đã push, chạy
+   `scripts/workflow-stable/task-gate.sh --pre-merge <task>` (cổng task nhẹ trên head của `cook2/<task>`; không đánh dấu done
+   hay đỏ). Chỉ merge khi nó thoát 0. Thoát 2 = chưa chạy được, chạy lại.
+6. **Cổng đỏ hoặc review không đạt:** sửa bằng **commit mới trên cùng nhánh** (`phase-wfcoc.sh` với `COOK2_RESUME`, rồi
+   `task-pr.sh commit <task> <code>f<n> "fix: ..."`), push bằng `task-pr.sh open` (dùng lại PR), review lại **chỉ**
+   `task-pr.sh delta <reviewed_sha>`, chạy lại cổng ở mục 5 trên SHA mới. Không mở PR mới. Merge qua `finish.sh` như cũ với
+   `COOK2_REVIEWED` = SHA đã review (squash: một commit trên `dev`).
+7. **Sau khi PR merge**, chạy `task-gate.sh <task>` như cũ để đánh dấu done; xanh mới mở task kế. Nó đỏ (tương tác với thay đổi
+   khác vừa vào `dev`) thì theo luật chung: PR sửa. Jev (nếu bật scope `phase`/`leader`) chọn hành động hợp lệ kế tiếp; không có thì làm theo luật.
+
