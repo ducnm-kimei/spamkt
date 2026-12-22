@@ -450,6 +450,7 @@ describe('ZcaPort listener', () => {
         'message',
         'undo',
         'old_messages',
+        'sync_event',
         ...AUXILIARY_EVENTS,
       ]),
     );
@@ -964,10 +965,12 @@ describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never S
   const sdkError = (message: string, code?: number) =>
     Object.assign(new Error(message), { name: 'ZcaApiError', code: code ?? null });
   const failure = async (port: ZcaPort) =>
-    port.syncMessages(0).then(
-      () => null,
-      (err: unknown) => err as ZcaPortError,
-    );
+    port
+      .syncMessages(0, async () => undefined)
+      .then(
+        () => null,
+        (err: unknown) => err as ZcaPortError,
+      );
 
   it('maps a refused request to sync_refused with the ack code', async () => {
     const { port, listener, api } = await started();
@@ -1011,6 +1014,54 @@ describe('ZcaPort syncMessages failures (stable code + numeric SDK code, never S
     const err = await failure(port);
     expect(err).toMatchObject({ code: 'sync_sdk_failed' });
     expect(err?.sdkCode).toBeUndefined();
+  });
+
+  it('keeps what the sync was doing when the socket dropped, never the SDK text', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async () => {
+      listener.emit('sync_event', { act: 'transfer_status', data: { status: 2 } });
+      listener.emit('sync_event', { act: 'upload_batch', data: { msgUrl: SECRET } });
+      listener.emit('closed', 1006, SECRET);
+      throw sdkError('Connection closed before the response arrived (cmd 590)');
+    });
+    const err = await failure(port);
+    expect(err?.diag).toMatchObject({
+      stage: 'conversations',
+      cause: 'connection_closed',
+      batches: 1,
+      deviceStatus: 2,
+      closeCode: 1006,
+    });
+    expect(JSON.stringify(err?.diag)).not.toContain('SECRET');
+  });
+
+  it('hands each batch over, rests between requests and skips what is stored', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async (options) => {
+      await options.onBatch?.({ partitions: ['oneone/1'] });
+      return { conversations: [] };
+    });
+    const got: unknown[] = [];
+    await port.syncMessages(0, async (batch) => void got.push(batch), ['oneone/0']);
+    expect(got).toEqual([{ partitions: ['oneone/1'] }, { conversations: [] }]);
+    expect(api.syncMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ pauseMs: 5_000, skipPartitions: ['oneone/0'] }),
+    );
+  });
+
+  it('maps a batch that cannot be stored to sync_ingest_failed', async () => {
+    const { port, listener, api } = await started();
+    listener.emit('connected');
+    api.syncMessages = vi.fn(async (options) => {
+      await options.onBatch?.({});
+      return {};
+    });
+    const stored = port.syncMessages(0, async () => {
+      throw new Error(SECRET);
+    });
+    await expect(stored).rejects.toMatchObject({ code: 'sync_ingest_failed' });
   });
 
   it('reports sync_unsupported when the SDK has no syncMessages', async () => {

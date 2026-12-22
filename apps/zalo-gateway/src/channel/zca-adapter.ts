@@ -43,7 +43,8 @@ import {
   type LifecycleOutcome,
   type Scheduler,
 } from '../session/lifecycle.js';
-import { convertSync } from './sync-convert.js';
+import { convertSync, syncBatchSchema } from './sync-convert.js';
+import type { SyncDiag } from './sync-diag.js';
 import { collectContacts, GROUP_HISTORY_COUNT, type ContactSnapshot } from './contacts.js';
 import { IngressError, type Ingress } from './ingest.js';
 import { downloadMedia, type MediaFetch } from './media.js';
@@ -112,7 +113,20 @@ export interface ZcaChannelOptions {
   deleteMedia?: (key: string) => Promise<void>;
 }
 
+/** One request's worth of a phone sync, already durable. */
+export interface SyncProgress {
+  partitions: string[];
+  done: number;
+  total: number;
+  messages: number;
+}
+export interface SyncResume {
+  /** Conversations an earlier attempt already stored. */
+  skip?: readonly string[];
+  onProgress?: (progress: SyncProgress) => void;
+}
 export interface SyncMessagesCounts {
+  diag?: SyncDiag;
   conversations: number;
   messages: number;
   ingested: number;
@@ -123,7 +137,7 @@ export interface SyncMessagesCounts {
 export type ZcaChannel = QueuedChannel & {
   contacts(): Promise<ContactSnapshot>;
   pullGroupHistory(groupId: string): Promise<number>;
-  syncMessages(days: number, ingest: boolean): Promise<SyncMessagesCounts>;
+  syncMessages(days: number, ingest: boolean, resume?: SyncResume): Promise<SyncMessagesCounts>;
 };
 /** The account's channel: the zca adapter inside its own per-account send queue. */
 export function createZcaChannel(
@@ -157,7 +171,7 @@ export function createZcaChannel(
     send,
     contacts: () => adapter.contacts(),
     pullGroupHistory: (groupId) => adapter.pullGroupHistory(groupId),
-    syncMessages: (days, ingest) => adapter.syncMessages(days, ingest),
+    syncMessages: (days, ingest, resume) => adapter.syncMessages(days, ingest, resume),
   };
 }
 
@@ -346,37 +360,51 @@ class ZcaAdapter implements MessagingChannel, ProfileSource, VerificationSink {
     return msgs.length;
   }
   /** One phone sync into the durable ingress (shares the contact job slot). Counts only. */
-  async syncMessages(days: number, ingest: boolean): Promise<SyncMessagesCounts> {
+  async syncMessages(
+    days: number,
+    ingest: boolean,
+    resume: SyncResume = {},
+  ): Promise<SyncMessagesCounts> {
     if (!this.#live()) throw new ZcaPortError('not_connected');
     if (this.#contactJob) throw new ZcaPortError('busy');
-    const run = this.#syncMessages(days, ingest).finally(() => {
+    const run = this.#syncMessages(days, ingest, resume).finally(() => {
       if (this.#contactJob === run) this.#contactJob = null;
     });
     this.#contactJob = run;
     return run;
   }
-  async #syncMessages(days: number, ingest: boolean): Promise<SyncMessagesCounts> {
+  async #syncMessages(
+    days: number,
+    ingest: boolean,
+    { skip, onProgress }: SyncResume,
+  ): Promise<SyncMessagesCounts> {
     const from = this.#deps.wall() - days * 86_400_000;
-    const { raw, selfUid } = await this.#port.syncMessages(from);
-    const conv = convertSync(raw, selfUid);
-    let ingested = 0;
-    if (ingest) {
-      try {
+    const sum: SyncMessagesCounts = {
+      conversations: 0,
+      messages: 0,
+      ingested: 0,
+      skipped: 0,
+      errors: 0,
+      types: {},
+    };
+    const store = async (raw: unknown, selfUid: string) => {
+      const conv = convertSync(raw, selfUid);
+      if (ingest) {
         if (conv.user.length) await this.#o.ingress.history(conv.user, THREAD.user);
         if (conv.group.length) await this.#o.ingress.history(conv.group, THREAD.group);
-      } catch {
-        throw new ZcaPortError('sync_ingest_failed');
+        sum.ingested += conv.user.length + conv.group.length;
       }
-      ingested = conv.user.length + conv.group.length;
-    }
-    return {
-      conversations: conv.conversations,
-      messages: conv.messages,
-      ingested,
-      skipped: conv.skipped,
-      errors: conv.errors,
-      types: conv.types,
+      sum.conversations += conv.conversations;
+      sum.messages += conv.messages;
+      sum.skipped += conv.skipped;
+      sum.errors += conv.errors;
+      for (const [type, n] of Object.entries(conv.types))
+        sum.types[type] = (sum.types[type] ?? 0) + n;
+      const batch = syncBatchSchema.safeParse(raw);
+      if (batch.success) onProgress?.({ ...batch.data, messages: conv.messages });
     };
+    const { diag } = await this.#port.syncMessages(from, store, skip);
+    return { ...sum, ...(diag ? { diag } : {}) };
   }
   resolveStickerImage(stickerId: number): Promise<string | null> {
     return this.#port.getStickerImageUrl(stickerId);

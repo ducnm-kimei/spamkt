@@ -47,6 +47,7 @@ async function setup() {
     supervisor,
     reconcile,
     createGatewayLogger('trace', { write: (line: string) => void lines.push(line) }),
+    10, // resume delay
   );
   subscribers.push(subscriber);
   await subscriber.start();
@@ -62,6 +63,55 @@ async function setup() {
   return { supervisor, reconcile, subscriber, event, publish, lines, tenantId, channelAccountId };
 }
 describe('CommandSubscriber', () => {
+  it('logs the sync diagnosis line', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockResolvedValueOnce({
+      ok: false,
+      code: 'sync_sdk_failed',
+      diag: {
+        stage: 'requesting',
+        cause: 'connection_closed',
+        durationMs: 5_000,
+        conversations: 0,
+        batches: 0,
+        cmd: 590,
+        outBytes: 420,
+        closeCode: 1006,
+        socketError: 'ECONNRESET',
+      },
+    } as never);
+    // The dropped attempt is resumed; the next one succeeds.
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('messages.sync_diag'));
+    const line = s.lines.find((l) => l.includes('messages.sync_diag'))!;
+    expect(JSON.parse(line)).toMatchObject({
+      stage: 'requesting',
+      cause: 'connection_closed',
+      cmd: 590,
+      outBytes: 420,
+      closeCode: 1006,
+      code: 'ECONNRESET',
+    });
+  });
+
+  it('resumes a dropped sync with the conversations already stored', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockImplementationOnce(async (...args: unknown[]) => {
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      onProgress({ partitions: ['oneone/1'], done: 1, total: 2, messages: 3 });
+      return { ok: false, code: 'sync_messages_failed' } as never;
+    });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(2));
+    expect(s.supervisor.syncMessages.mock.calls[1]).toMatchObject([
+      {},
+      14,
+      true,
+      { skip: ['oneone/1'] },
+    ]);
+    await eventually(() => expect(s.lines.join('')).toContain('messages.synced'));
+  });
+
   it('rescans once despite duplicate delivery; start and stop reconcile immediately', async () => {
     const s = await setup(),
       event = s.event();
@@ -97,6 +147,7 @@ describe('CommandSubscriber', () => {
       { tenantId: s.tenantId, channelAccountId: s.channelAccountId },
       14,
       true,
+      expect.objectContaining({ skip: [] }),
     );
     // A command arriving while the phone has not answered is still handled.
     await s.publish(s.event('stop'));

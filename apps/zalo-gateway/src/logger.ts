@@ -9,6 +9,7 @@ import {
   type ServiceLogger,
 } from '@spamkt/logger';
 import { SESSION_STATES, type SessionState } from '@spamkt/shared';
+import { SYNC_CAUSES, SYNC_STAGES } from './channel/sync-diag.js';
 
 export const GATEWAY_LOG = {
   configInvalid: 'gateway.config_invalid',
@@ -32,6 +33,9 @@ export const GATEWAY_LOG = {
   contactsSyncFailed: 'contacts.sync_failed', // S15-15c: its stable code only
   messagesSynced: 'messages.synced', // phone sync (syncMessages): counts only
   messagesSyncFailed: 'messages.sync_failed', // its stable code only
+  messagesSyncProgress: 'messages.sync_progress', // conversations done and stored counts
+  messagesSyncResumed: 'messages.sync_resumed', // a dropped sync going on: attempt and counts
+  messagesSyncDiag: 'messages.sync_diag', // stage, counters, sizes and fixed codes only
   contactsHistoryPulled: 'contacts.history_pulled', // S15-15d: group/message/failure counts only
 } as const;
 export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
@@ -62,6 +66,12 @@ export type GatewayLogFields = Pick<
   ingested?: number;
   skipped?: number;
   errors?: number;
+  stage?: string;
+  cause?: string;
+  deviceStatus?: number;
+  cmd?: number;
+  outBytes?: number;
+  inBytes?: number;
 };
 type ScopeFields = Pick<GatewayLogFields, 'tenantId' | 'channelAccountId'>;
 export type GatewayLogger = ServiceLogger<GatewayLogMessage, GatewayLogFields, ScopeFields>;
@@ -107,6 +117,12 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     ingested: 'count',
     skipped: 'count',
     errors: 'count',
+    stage: { oneOf: SYNC_STAGES },
+    cause: { oneOf: SYNC_CAUSES },
+    deviceStatus: { int: [0, 1_000] },
+    cmd: { int: [0, 65_535] },
+    outBytes: 'count',
+    inBytes: 'count',
     durationMs: 'durationMs',
     count: 'count',
     variables: 'variables',

@@ -57,7 +57,8 @@ export const CONTACTS_RESULT_MS = 10 * 60_000;
 /** Above the child's 60 s SDK deadline plus the durable ingress write of up to 200 messages. */
 export const GROUP_HISTORY_RESULT_MS = 3 * 60_000;
 /** Phone confirmation (up to 2 min) plus the transfer. */
-export const SYNC_MESSAGES_RESULT_MS = 10 * 60_000;
+export type SyncProgressMessage = Extract<ipc.ChildMessage, { type: 'sync_progress' }>;
+export const SYNC_MESSAGES_RESULT_MS = 2 * 60 * 60_000; // thousands of chats, one request at a time
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -168,6 +169,7 @@ export class Supervisor {
   #reconciling = Promise.resolve();
   #listed = new Map<string, ListedAccount>();
   #generation = 0;
+  readonly #syncProgress = new Map<string, (progress: SyncProgressMessage) => void>();
   readonly #rescans = new Map<string, Promise<void>>();
   #stopping: Promise<{ timedOut: boolean }> | null = null;
 
@@ -616,6 +618,10 @@ export class Supervisor {
     scope: ipc.IpcScope,
     days: number,
     ingest: boolean,
+    resume: {
+      skip?: readonly string[];
+      onProgress?: (progress: SyncProgressMessage) => void;
+    } = {},
   ): Promise<ipc.SyncMessagesResult> {
     const slot = this.#slots.get(scope.channelAccountId.toLowerCase());
     const run = slot?.run;
@@ -634,11 +640,19 @@ export class Supervisor {
     try {
       wait = slot.pending.wait({ type: 'sync_messages_result' }, SYNC_MESSAGES_RESULT_MS);
       const message = ipc.parseSupervisorMessage(
-        { type: 'sync_messages', ...slot.scope, requestId: wait.id, days, ingest },
+        {
+          type: 'sync_messages',
+          ...slot.scope,
+          requestId: wait.id,
+          days,
+          ingest,
+          ...(resume.skip?.length ? { skip: [...resume.skip] } : {}),
+        },
         slot.scope,
       );
       run.profiles.add(wait.id);
       const id = wait.id;
+      if (resume.onProgress) this.#syncProgress.set(id, resume.onProgress);
       try {
         run.child.send(message, (error) => void (error && slot.pending.drop(id)));
       } catch {
@@ -654,6 +668,7 @@ export class Supervisor {
       if (wait) {
         slot.pending.forget(wait.id);
         run.profiles.delete(wait.id);
+        this.#syncProgress.delete(wait.id);
       }
     }
   }
@@ -816,6 +831,7 @@ export class Supervisor {
     }
     if (m.type === 'qr') return;
     if (m.type === 'qr_cleared') return this.#clearQr(slot);
+    if (m.type === 'sync_progress') return this.#syncProgress.get(m.requestId)?.(m);
     if (
       m.type === 'send_result' ||
       m.type === 'profile_result' ||

@@ -33,6 +33,8 @@ import {
   GROUP_MAX,
   type ContactSnapshot,
 } from '../channel/contacts.js';
+import { syncPartitionSchema } from '../channel/sync-convert.js';
+import { syncDiagSchema } from '../channel/sync-diag.js';
 import { type QuotaKind, quotaKindSchema, quotaSnapshotSchema } from '../channel/send-limits.js';
 import { scopeId } from '../config.js';
 import { credentialsSchema } from './credentials-schema.js';
@@ -129,11 +131,13 @@ export const syncMessagesResultSchema = z.discriminatedUnion('ok', [
     skipped: z.int().nonnegative(),
     errors: z.int().nonnegative(),
     types: z.record(z.string().max(32), z.int().nonnegative()),
+    diag: syncDiagSchema.optional(),
   }),
   z.strictObject({
     ok: z.literal(false),
     code: z.enum(SYNC_FAILURE_CODES),
     sdkCode: z.int().min(-1_000_000).max(1_000_000).optional(),
+    diag: syncDiagSchema.optional(),
   }),
 ]);
 export type SyncMessagesResult = z.infer<typeof syncMessagesResultSchema>;
@@ -186,6 +190,8 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
     days: z.int().min(1).max(30),
     /** false: count and classify only, store nothing. */
     ingest: z.boolean(),
+    /** Conversations an earlier attempt already stored. */
+    skip: z.array(syncPartitionSchema).max(50_000).optional(),
   }),
   // `recorded`: stored durably, the call may start; `unavailable`: not stored, it must not start.
   z.strictObject({
@@ -271,6 +277,16 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     requestId,
     result: groupHistoryResultSchema,
+  }),
+  // One stored request of a running sync (same requestId as the command).
+  z.strictObject({
+    type: z.literal('sync_progress'),
+    ...scope,
+    requestId,
+    partitions: z.array(syncPartitionSchema).max(100),
+    done: z.int().nonnegative(),
+    total: z.int().nonnegative(),
+    messages: z.int().nonnegative(),
   }),
   z.strictObject({
     type: z.literal('sync_messages_result'),

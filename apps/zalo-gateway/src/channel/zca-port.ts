@@ -25,6 +25,7 @@ import { LoginQRCallbackEventType, ThreadType, Zalo, type Credentials } from 'zc
 import { z } from 'zod';
 import { externalIdSchema, type SendCommand, type SendImageMimeType } from '@spamkt/shared';
 import { AUXILIARY_EVENTS, type AuxiliaryEvent } from './ingest-types.js';
+import { SyncRecorder, syncCause, tapSocket, type SyncDiag } from './sync-diag.js';
 import type { SentIds } from './origin.js';
 import { credentialsSchema, type ZaloCredentials } from '../session/credentials-schema.js';
 import { toCloseCode } from '../session/lifecycle.js';
@@ -76,7 +77,15 @@ export interface ZcaApi {
   getAliasList?(count?: number, page?: number): Promise<unknown>;
   getAllGroups(): Promise<unknown>;
   /** zca-js 2.4.0: needs the started listener; the phone may ask the user to confirm. */
-  syncMessages?(options: { from: number; deviceName?: string }): Promise<unknown>;
+  syncMessages?(options: {
+    from: number;
+    deviceName?: string;
+    onProgress?: (event: unknown) => void;
+    // Added by patches/zca-sync-batches.mjs.
+    pauseMs?: number;
+    skipPartitions?: readonly string[];
+    onBatch?: (batch: unknown) => Promise<void>;
+  }): Promise<unknown>;
   getGroupInfo(groupId: string | string[]): Promise<unknown>;
   /** zca-js 2.4.0 (Zalo removed /api/group/history): one page of up to 50, `hasMore`/`lastMsgId`/`isOld` to continue. */
   getCloudMessage(
@@ -112,6 +121,9 @@ type PortLookupResult =
   | ({ status: 'found' } & z.infer<typeof lookupIdentitySchema>)
   | { status: 'not_connected' }
   | { status: 'failed'; reason: 'provider_error' | 'malformed_result' };
+
+/** Rest before each message request of a phone sync: back-to-back requests got 1006. */
+export const SYNC_PAUSE_MS = 5_000;
 
 /** The real SDK. zca-js's typed EventEmitter is narrower than ZcaListener's string events. */
 export const zcaSdk: ZcaSdkFactory = (options) => new Zalo(options) as unknown as ZcaClient;
@@ -180,6 +192,7 @@ export class ZcaPortError extends Error {
   constructor(
     readonly code: ZcaPortErrorCode,
     readonly sdkCode?: number,
+    readonly diag?: SyncDiag,
   ) {
     super(code); // a stable code, never SDK text
   }
@@ -238,6 +251,7 @@ export class ZcaPort {
   #open = false; // the socket answered `connected` and has not closed since
   #fatal = false;
   #errors: number[] = []; // listener error times in the window
+  readonly #sync = new SyncRecorder();
   #abortQr: (() => unknown) | null = null;
   #cancelLogin: ((code: ZcaPortErrorCode) => void) | null = null;
   #qrRenewals = 0;
@@ -279,16 +293,18 @@ export class ZcaPort {
       l.on(event, (...args: unknown[]) => {
         if (!this.#stopped) handler(...args);
       });
-    const closed = (type: 'disconnected' | 'closed', code: unknown) => {
+    const closed = (type: 'disconnected' | 'closed', code: unknown, reason: unknown) => {
       this.#open = false;
+      this.#sync.closed(toCloseCode(code), reason);
       this.#emit({ type, closeCode: toCloseCode(code) });
     };
     on('connected', () => {
       this.#open = true;
       this.#emit({ type: 'connected' });
     });
-    on('disconnected', (code) => closed('disconnected', code));
-    on('closed', (code) => closed('closed', code));
+    on('disconnected', (code, reason) => closed('disconnected', code, reason));
+    on('closed', (code, reason) => closed('closed', code, reason));
+    on('sync_event', (event) => this.#sync.syncEvent(event));
     on('error', () => this.#listenerError()); // SDK text dropped
     on('message', (m) => this.#input(() => this.#o.inputs.message(m)));
     on('undo', (u) => this.#input(() => this.#o.inputs.undo(u)));
@@ -310,6 +326,7 @@ export class ZcaPort {
       this.#detach(l);
       throw new ZcaPortError('start_failed');
     }
+    tapSocket(l, this.#sync); // the socket exists only once started
     this.#started = true;
   }
 
@@ -461,22 +478,52 @@ export class ZcaPort {
     }
   }
 
-  /** The phone's conversations and messages since `from` (epoch ms), raw, plus our own uid. */
-  async syncMessages(from: number): Promise<{ raw: unknown; selfUid: string }> {
+  /**
+   * The phone's conversations and messages since `from` (epoch ms), raw, handed to `onBatch` one
+   * request at a time (patched SDK), so what arrived survives a dropped socket. `skip`: partitions
+   * a previous call already delivered.
+   */
+  async syncMessages(
+    from: number,
+    onBatch: (batch: unknown, selfUid: string) => Promise<void>,
+    skip: readonly string[] = [],
+  ): Promise<{ diag: SyncDiag | undefined }> {
     const api = this.#ready();
     if (!this.#open) throw new ZcaPortError('not_connected');
     if (typeof api.syncMessages !== 'function') throw new ZcaPortError('sync_unsupported');
+    this.#sync.begin(this.#o.clock());
+    let ingestFailed = false;
+    const deliver = async (batch: unknown) => {
+      try {
+        await onBatch(batch, String(api.getOwnId()));
+      } catch (err) {
+        ingestFailed = true;
+        throw err;
+      }
+    };
     try {
-      const raw = await api.syncMessages({ from, deviceName: 'Spa Marketing' });
-      return { raw, selfUid: String(api.getOwnId()) };
+      const rest = await api.syncMessages({
+        from,
+        deviceName: 'Spa Marketing',
+        pauseMs: SYNC_PAUSE_MS,
+        skipPartitions: skip,
+        onBatch: deliver,
+        onProgress: (event) => this.#sync.progress(event),
+      });
+      // What the SDK still returns at the end: the error list (and, unpatched, everything).
+      await deliver(rest);
+      return { diag: this.#sync.end(this.#o.clock(), 'none') };
     } catch (err) {
       throw new ZcaPortError(
-        syncIncompatible(err)
-          ? 'sync_incompatible'
-          : syncRefused(err)
-            ? 'sync_refused'
-            : 'sync_sdk_failed',
+        ingestFailed
+          ? 'sync_ingest_failed'
+          : syncIncompatible(err)
+            ? 'sync_incompatible'
+            : syncRefused(err)
+              ? 'sync_refused'
+              : 'sync_sdk_failed',
         sdkNumericCode(err),
+        this.#sync.end(this.#o.clock(), syncCause(err)),
       );
     }
   }

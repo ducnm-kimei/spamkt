@@ -2,6 +2,16 @@
 // normalizer take it. Pure and bounded; no logging, no content ever leaves. A message whose content
 // is not plain text (stickers, photos, files carry a JSON string) is counted and skipped for now.
 
+import { z } from 'zod';
+
+/** Which conversations one request covered; partition ids are Zalo's noised ids, never logged. */
+export const syncPartitionSchema = z.string().min(1).max(128);
+export const syncBatchSchema = z.object({
+  partitions: z.array(syncPartitionSchema).max(100),
+  done: z.int().nonnegative(),
+  total: z.int().nonnegative(),
+});
+
 const MAX_CONVERSATIONS = 5_000;
 const MAX_MESSAGES = 200_000;
 const ID = /^[0-9A-Za-z_-]{1,64}$/;

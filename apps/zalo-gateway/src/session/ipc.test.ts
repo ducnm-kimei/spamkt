@@ -837,6 +837,8 @@ describe('IPC module graph', () => {
     expect([...seen].map((f) => f.slice(src.length + 1)).sort()).toEqual([
       'channel/contacts.ts',
       'channel/send-limits.ts',
+      'channel/sync-convert.ts',
+      'channel/sync-diag.ts',
       'config.ts',
       'session/credentials-schema.ts',
       'session/ipc.ts',
