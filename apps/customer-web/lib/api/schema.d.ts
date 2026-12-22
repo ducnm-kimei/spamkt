@@ -2219,6 +2219,8 @@ export interface components {
        * @description From 1900-01-01 to today (Asia/Ho_Chi_Minh).
        */
       birthDate?: string | null;
+      /** @description Optional customer code; blank or null is stored as null. */
+      customerCode?: string | null;
       /** @description Trimmed; 1-200 characters. */
       fullName: string;
       /** @enum {string} */
@@ -2499,6 +2501,7 @@ export interface components {
       customFields: {
         [key: string]: string | number | boolean;
       };
+      customerCode: string | null;
       /** @description Phones in the text masked without customer.phone.full. */
       displayName: string | null;
       /** @description Phones in the text masked without customer.phone.full. */
@@ -2517,6 +2520,8 @@ export interface components {
        * @description Requested id, merged here.
        */
       mergedFromId: string | null;
+      /** @description Phones in the text masked without customer.phone.full. */
+      nickname: string | null;
       /** @enum {string|null} */
       optOutSource: 'customer_keyword' | 'staff' | null;
       optedOut: boolean;
@@ -5091,6 +5096,8 @@ export interface components {
       customFields?: {
         [key: string]: (string | number | boolean) | null;
       };
+      /** @description Trimmed; blank or null clears it. */
+      customerCode?: string | null;
       /** @description Trimmed; 1-200 characters. */
       fullName?: string;
       /** @enum {string} */

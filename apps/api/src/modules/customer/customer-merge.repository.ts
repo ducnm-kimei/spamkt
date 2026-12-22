@@ -1,6 +1,7 @@
 // S3-11d; US-CUS-06; erd.md decisions 29, 32 and merge section;
 // brainstorm §4.8-4.10; CLAUDE.md invariants 1, 4, 5, 8.
 // Runs inside the caller's withTenant; caller loads permissions and holds both customer locks.
+import { syncCustomerNickname } from './customer-nickname.js';
 import type { Scope } from '@spamkt/shared';
 import { and, inArray, sql, type SQL } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
@@ -169,6 +170,8 @@ export async function applyMerge(
   // channel_contacts (move): preserve the account-scoped friend row and exclusion choice.
   await tx.execute(sql`UPDATE channel_contacts SET customer_id = ${keptId},
     updated_at = now() WHERE customer_id = ${mergedId}`);
+  // A non-friend's alias reaches a customer only through the UID just moved.
+  await syncCustomerNickname(tx, keptId);
   // The merged profile's app sessions end here: a session must not outlive its profile (the guard
   // also refuses it through merged_into_id). Not part of `moved`: its shape is fixed.
   const revokedSessions = await revokeSessions(tx, {

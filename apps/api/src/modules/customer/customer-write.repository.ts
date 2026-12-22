@@ -16,6 +16,7 @@ type Gender = 'male' | 'female' | 'other' | 'unknown';
 export interface EditableRow {
   version: number;
   full_name: string | null;
+  customer_code: string | null;
   birth_date: string | null;
   gender: Gender;
   address: string | null;
@@ -48,7 +49,7 @@ export const isCustomFieldsTooLarge = (error: unknown) =>
 /** The editable values of `id`; the caller has locked the row (findEditableCustomer). */
 export async function findEditableRow(tx: Tx, id: string): Promise<EditableRow | undefined> {
   const { rows } = await tx.execute<EditableRow & Record<string, unknown>>(sql`SELECT version,
-      full_name, to_char(birth_date, 'YYYY-MM-DD') AS birth_date, gender, address, tier, stage,
+      full_name, customer_code, to_char(birth_date, 'YYYY-MM-DD') AS birth_date, gender, address, tier, stage,
       custom_fields
     FROM customers WHERE id = ${id}::uuid`);
   return rows[0];
@@ -64,6 +65,7 @@ export async function updateCustomer(
   const sets: SQL[] = [];
   const plain: Exclude<Column, 'custom_fields' | 'birth_date'>[] = [
     'full_name',
+    'customer_code',
     'gender',
     'address',
     'tier',
@@ -108,6 +110,7 @@ export async function insertManualCustomer(
   tx: Tx,
   row: {
     fullName: string;
+    customerCode?: string | null;
     gender: Gender | undefined;
     birthDate: string | null | undefined;
     address: string | null | undefined;
@@ -115,9 +118,9 @@ export async function insertManualCustomer(
 ): Promise<string> {
   const id = uuidv7();
   // S15-06 (ADR 0003 M19): customers have no branch; the column was dropped in S15-07f.
-  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, gender, birth_date,
+  await tx.execute(sql`INSERT INTO customers (id, tenant_id, source, full_name, customer_code, gender, birth_date,
       address)
-    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, 'manual', ${row.fullName}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,
+    VALUES (${id}::uuid, current_setting('app.tenant_id')::uuid, 'manual', ${row.fullName}, ${row.customerCode ?? null}, ${row.gender ?? 'unknown'}, ${row.birthDate ?? null}::date,
       ${row.address ?? null})`);
   await writeCustomerCreatedEvent(tx, { customerId: id, source: 'manual' });
   return id;

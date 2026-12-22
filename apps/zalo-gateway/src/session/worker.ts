@@ -17,7 +17,7 @@ import {
   type SendCommand,
   type SendResult,
   type SessionStatus,
-  type ZaloProfileReply,
+  type ZaloProfileAnswer,
 } from '@spamkt/shared';
 import { type EntryContext, Ingress } from '../channel/ingest.js';
 import { EchoCorrelator } from '../channel/origin.js';
@@ -323,13 +323,24 @@ export class SessionWorker {
     void this.#post({ type: 'send_result', ...this.#d.scope, requestId, result });
   }
 
-  async #profile(requestId: string, uid: string): Promise<void> {
-    let reply: ZaloProfileReply;
+  async #profile(requestId: string, uid: string | string[]): Promise<void> {
+    let reply: ZaloProfileAnswer;
     try {
       if (this.#phase !== 'running' || !this.#channel)
         throw new LookupRejectedError('not_connected');
-      const profile = await this.#channel.profile(uid);
-      reply = profile ? { status: 'found', ...profile } : { status: 'missing' };
+      if (Array.isArray(uid)) {
+        const found = await this.#channel.profiles(uid);
+        reply = {
+          status: 'batch',
+          profiles: found.map(({ uid: id, profile }) => ({
+            uid: id,
+            reply: { status: 'found', ...profile },
+          })),
+        };
+      } else {
+        const profile = await this.#channel.profile(uid);
+        reply = profile ? { status: 'found', ...profile } : { status: 'missing' };
+      }
     } catch (err) {
       const code = err instanceof LookupRejectedError ? err.code : 'unavailable';
       reply = {

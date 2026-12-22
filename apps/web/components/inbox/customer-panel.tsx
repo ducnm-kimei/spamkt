@@ -1,4 +1,5 @@
 'use client';
+import { customerDisplayName } from '@spamkt/shared';
 import { UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { useTranslations } from 'use-intl';
@@ -37,8 +38,7 @@ export function CustomerPanel({
   if (!customer) return null;
   const profile = summary.data;
   const name =
-    profile?.fullName ??
-    profile?.displayName ??
+    (profile ? customerDisplayName(profile) : null) ??
     customer.displayName ??
     conversation.name ??
     t(conversation.threadType === 'group' ? 'unnamedGroup' : 'unknownName');

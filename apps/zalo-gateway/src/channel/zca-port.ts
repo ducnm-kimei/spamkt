@@ -68,10 +68,12 @@ export interface ZcaApi {
     attachment?: readonly { msgId?: number | string }[] | null;
   }>;
   /** zca-js 2.2.0: `{ changed_profiles: { [key]: { userId, phoneNumber?, globalId?, … } } }`. */
-  getUserInfo(userId: string): Promise<unknown>;
+  getUserInfo(userId: string | string[]): Promise<unknown>;
   /** Pinned 2.2.0: Promise<UserBasic>, runtime checked here before projecting uid/globalId. */
   findUser(phoneNumber: string): Promise<unknown>;
   getAllFriends(count?: number, page?: number): Promise<unknown>;
+  /** zca-js 2.4.0 alias list: `{ items: [{ userId, alias }], updateTime }`, newer pages unknown. */
+  getAliasList?(count?: number, page?: number): Promise<unknown>;
   getAllGroups(): Promise<unknown>;
   /** zca-js 2.4.0: needs the started listener; the phone may ask the user to confirm. */
   syncMessages?(options: { from: number; deviceName?: string }): Promise<unknown>;
@@ -389,7 +391,7 @@ export class ZcaPort {
    * answer carries the full phone: returned to the caller only. A throw is `profile_failed` (the
    * SDK's text, which may quote the phone, never leaves).
    */
-  async getUserInfo(uid: string): Promise<unknown> {
+  async getUserInfo(uid: string | string[]): Promise<unknown> {
     const api = this.#ready();
     try {
       return await api.getUserInfo(uid);
@@ -417,6 +419,23 @@ export class ZcaPort {
     if (!this.#open) throw new ZcaPortError('not_connected');
     try {
       return await api.getAllFriends(count, page);
+    } catch {
+      throw new ZcaPortError('contacts_failed');
+    }
+  }
+
+  /** Whether the logged-in SDK exposes getAliasList (contacts discovery skips it otherwise). */
+  aliasesAvailable(): boolean {
+    return typeof this.#api?.getAliasList === 'function';
+  }
+
+  /** Friend aliases (tên gợi nhớ) for this account; raw, parsed by contacts.ts. */
+  async aliasesPage(page: number, count: number): Promise<unknown> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    if (typeof api.getAliasList !== 'function') throw new ZcaPortError('contacts_failed');
+    try {
+      return await api.getAliasList(count, page);
     } catch {
       throw new ZcaPortError('contacts_failed');
     }

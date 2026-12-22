@@ -508,7 +508,13 @@ describe('migrations 0000-0003: tenant tables', () => {
                         privileges: 'INSERT,SELECT',
                       }),
                     ),
-                    ...['global_id', 'is_friend', 'last_synced_at'].map((col) => ({
+                    ...[
+                      'alias_changed_at',
+                      'alias_name',
+                      'global_id',
+                      'is_friend',
+                      'last_synced_at',
+                    ].map((col) => ({
                       grantee: 'spa_gateway',
                       col,
                       privileges: 'INSERT,SELECT,UPDATE',
@@ -753,6 +759,7 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'customer_merges.actor_kind', privileges: 'INSERT' },
         // S15-15a, migration 0099: only the API owns the customer link and exclusion pair.
         ...[
+          'channel_contacts.alias_synced_at',
           'channel_contacts.customer_id',
           'channel_contacts.excluded_at',
           'channel_contacts.excluded_by_user_id',
@@ -1534,10 +1541,12 @@ describe('migrations 0000-0003: tenant tables', () => {
         { col: 'customers.address', privileges: 'UPDATE' },
         { col: 'customers.birth_date', privileges: 'UPDATE' },
         { col: 'customers.custom_fields', privileges: 'UPDATE' },
+        { col: 'customers.customer_code', privileges: 'UPDATE' },
         { col: 'customers.full_name', privileges: 'UPDATE' },
         { col: 'customers.gender', privileges: 'UPDATE' },
         { col: 'customers.merged_at', privileges: 'UPDATE' },
         { col: 'customers.merged_into_id', privileges: 'UPDATE' },
+        { col: 'customers.nickname', privileges: 'UPDATE' },
         { col: 'customers.stage', privileges: 'UPDATE' },
         { col: 'customers.tier', privileges: 'UPDATE' },
         { col: 'customers.version', privileges: 'UPDATE' },

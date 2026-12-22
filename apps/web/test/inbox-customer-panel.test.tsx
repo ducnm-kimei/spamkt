@@ -69,6 +69,8 @@ const summaryOf = (canEdit: boolean, tags: unknown[] = [VIP]) => ({
   id: CUSTOMER_ID,
   fullName: 'Nguyễn Thu Hà',
   displayName: 'Thu Hà',
+  nickname: null as string | null,
+  customerCode: null as string | null,
   phone: '09xx xxx 123',
   tier: 'loyal',
   stage: 'consulting',
@@ -166,7 +168,7 @@ describe('CustomerPanel with customer.view', () => {
   it('canEdit false: tags, tier, stage and customer notes, no "Đổi nhãn"', async () => {
     api();
     render();
-    expect(await screen.findByText('Nguyễn Thu Hà')).toBeTruthy();
+    expect(await screen.findByText('Thu Hà')).toBeTruthy();
     expect(await screen.findByText('VIP')).toBeTruthy();
     expect(screen.getByText('Nhãn khách hàng')).toBeTruthy();
     expect(screen.getByText('Hạng')).toBeTruthy();
@@ -176,6 +178,14 @@ describe('CustomerPanel with customer.view', () => {
     expect(await screen.findByText('Ghi chú khách hàng')).toBeTruthy();
     expect(await screen.findByText(NOTE.body)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Đổi nhãn' })).toBeNull();
+  });
+
+  it('shows the Zalo nickname before the display and full names', async () => {
+    api({ summary: () => json({ ...summaryOf(true), nickname: 'Chị Út' }) });
+    render();
+    expect(await screen.findByText('Chị Út')).toBeTruthy();
+    expect(screen.queryByText('Thu Hà')).toBeNull();
+    expect(screen.queryByText('Nguyễn Thu Hà')).toBeNull();
   });
 
   it('reads the timeline with kinds=customer_note and limit=3 only', async () => {

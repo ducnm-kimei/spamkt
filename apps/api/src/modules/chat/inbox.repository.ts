@@ -129,13 +129,29 @@ export const groupNameSql = sql<string | null>`COALESCE(NULLIF(btrim((SELECT c.d
   FROM channel_contacts c WHERE c.tenant_id = ${conversations.tenantId}
     AND c.channel_account_id = ${conversations.channelAccountId} AND c.kind = 'group'
     AND c.external_id = ${conversations.threadId})), ''), NULLIF(btrim(${conversations.title}), ''))`;
-// The name shown in the list (group title or customer display name) or the preview. Both are masked
+// S29-01: the customer name shown in the chat list follows alias/nickname > Zalo display name >
+// spa-entered full name (all blank: null). Inbox lookup/masking shares this expression.
+// The spa-entered full name is profile data: shown and searched only for a customer inside the
+// caller's customer.view scope (no scope given: never).
+const fullNameSql = (access: ConversationAccess) =>
+  access.customerView === undefined
+    ? sql<string | null>`NULL::text`
+    : sql<string | null>`CASE WHEN ${scopePredicate(CUSTOMER_RESOURCE, {
+        userId: access.userId,
+        scope: access.customerView,
+      })} THEN ${customers.fullName} END`;
+export const customerNameSql = (access: ConversationAccess) =>
+  sql<string | null>`COALESCE(NULLIF(btrim(${customers.nickname}), ''),
+    NULLIF(btrim(${customers.displayName}), ''), NULLIF(btrim(${fullNameSql(access)}), ''))`;
+// The name shown in the list (group title or customer name) or the preview. Both are masked
 // for phones only when returned, so a query with a digit matches only rows whose phone the caller may
 // see in full (invariant 7): otherwise `0912`, `09123`, ... would reveal a masked number by guessing.
 const searchWhere = (q: string, access: ConversationAccess, phone: Scope | undefined) => {
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  // Search every name of the customer, not only the shown one (the Zalo name stays searchable).
   const text = sql`((CASE WHEN ${conversations.threadType} = 'group' THEN ${groupNameSql}
-    ELSE ${customers.displayName} END) ILIKE ${like}
+    ELSE concat_ws(E'\\n', ${customers.nickname}, ${customers.displayName}, ${fullNameSql(access)})
+    END) ILIKE ${like}
     OR ${conversations.lastMessagePreview} ILIKE ${like})`;
   return /\d/.test(q) ? sql`(${phoneFullSql(access, phone)} AND ${text})` : text;
 };
@@ -150,7 +166,7 @@ const rowFields = (
   threadType: conversations.threadType,
   customerId: conversations.customerId,
   groupName: groupNameSql,
-  customerName: customers.displayName,
+  customerName: customerNameSql(access),
   // S26-02c: the stored copy's key only (a refreshing row keeps it); the service signs it. Never
   // source_url. A sub-select: the UNIQUE key gives at most one row, so the list gains no join.
   avatarKey: sql<string | null>`(SELECT a.storage_key FROM channel_avatars a
@@ -203,6 +219,19 @@ const rowOf = (r: Selected) => ({
 });
 export type ConversationRow = ReturnType<typeof rowOf>;
 
+// One index probe per row: with no statistics the planner expects one conversation and otherwise
+// joins against every customer of the tenant for each row (quadratic). OFFSET 0 keeps it lateral.
+const customerOfRow = sql`LATERAL (SELECT * FROM ${customers}
+  WHERE ${customers.tenantId} = ${conversations.tenantId}
+    AND ${customers.id} = ${conversations.customerId} OFFSET 0) AS "customers"`;
+
+// The inner OFFSET 0 keeps user_id out of the index choice: the lookup goes by conversation (a few
+// readers), never through every marker of the caller.
+const readOfRow = (userId: string) => sql`LATERAL (SELECT * FROM (SELECT * FROM ${conversationReads}
+    WHERE ${conversationReads.tenantId} = ${conversations.tenantId}
+      AND ${conversationReads.conversationId} = ${conversations.id} OFFSET 0) AS "conversation_reads"
+  WHERE ${conversationReads.userId} = ${userId}) AS "conversation_reads"`;
+
 /** The list query, not awaited (the perf test EXPLAINs exactly this). */
 export function buildConversationListQuery(
   tx: Tx,
@@ -223,8 +252,8 @@ export function buildConversationListQuery(
         'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
     })
     .from(conversations)
-    .leftJoin(customers, sameTenant(customers, conversations.customerId))
-    .leftJoin(conversationReads, readJoin(access.userId))
+    .leftJoin(customerOfRow, sql`true`)
+    .leftJoin(readOfRow(access.userId), sql`true`)
     .where(
       and(
         inboxScopeWhere(access, queue),

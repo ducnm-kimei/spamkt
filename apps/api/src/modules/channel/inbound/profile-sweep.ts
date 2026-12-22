@@ -1,6 +1,11 @@
 import { sql } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
-import { E164_PHONE_PATTERN, ZALO_PROFILE_WAIT_MS } from '@spamkt/shared';
+import {
+  E164_PHONE_PATTERN,
+  ZALO_PROFILE_BATCH_MAX,
+  ZALO_PROFILE_WAIT_MS,
+  type ZaloProfileReply,
+} from '@spamkt/shared';
 import type { CryptoService } from '../../../platform/crypto/crypto.service.js';
 import { withTenant } from '../../../platform/db/index.js';
 import { AuditWriter } from '../../audit/audit-writer.js';
@@ -13,10 +18,11 @@ import {
   markProfileLookup,
 } from '../../customer/zalo-profile-link.js';
 import { saveProfileAvatarSource } from '../channel-avatar.js';
-import { requestZaloProfile } from './profile-client.js';
+import { requestZaloProfile, requestZaloProfiles } from './profile-client.js';
 
 const BACKOFF_MS = [60_000, 300_000, 1_800_000, 7_200_000, 21_600_000];
-const PROFILE_SWEEP_BATCH = 5;
+const PROFILE_SWEEP_BATCH = ZALO_PROFILE_BATCH_MAX;
+const RATE_LIMITED_WAIT_MS = 600_000;
 export async function processDueProfileLookups(
   tenantId: string,
   deps: {
@@ -35,7 +41,7 @@ export async function processDueProfileLookups(
     Math.max(0, Math.floor(deps.limit ?? PROFILE_SWEEP_BATCH)),
   );
   // A short committed claim precedes I/O; a crashed worker leaves work retryable after this lease.
-  const leaseMs = (Math.max(0, deps.waitMs ?? ZALO_PROFILE_WAIT_MS) + 30_000) * PROFILE_SWEEP_BATCH;
+  const leaseMs = (Math.max(0, deps.waitMs ?? ZALO_PROFILE_WAIT_MS) + 30_000) * 5;
   const rows = await withTenant(
     tenantId,
     async (tx) =>
@@ -49,6 +55,11 @@ export async function processDueProfileLookups(
       SELECT l.tenant_id, l.channel_account_id, l.uid FROM zalo_profile_lookups l
       JOIN channel_accounts a ON a.tenant_id = l.tenant_id AND a.id = l.channel_account_id
       WHERE l.status = 'pending' AND l.next_attempt_at <= now() AND a.lifecycle = 'active'
+        -- S29-01: one account per run, so its rows go out in one batch call.
+        AND l.channel_account_id = (SELECT f.channel_account_id FROM zalo_profile_lookups f
+          JOIN channel_accounts fa ON fa.tenant_id = f.tenant_id AND fa.id = f.channel_account_id
+          WHERE f.status = 'pending' AND f.next_attempt_at <= now() AND fa.lifecycle = 'active'
+          ORDER BY f.next_attempt_at, f.channel_account_id, f.uid LIMIT 1)
       ORDER BY l.next_attempt_at, l.channel_account_id, l.uid LIMIT ${limit}
       FOR UPDATE OF l SKIP LOCKED
     ) UPDATE zalo_profile_lookups l SET next_attempt_at = clock_timestamp() + make_interval(secs => ${leaseMs / 1000}),
@@ -57,12 +68,12 @@ export async function processDueProfileLookups(
       RETURNING l.channel_account_id AS "accountId", l.uid, l.attempts, l.next_attempt_at::text AS "claimedUntil"`)
       ).rows,
   );
+  if (rows.length === 0) return;
+  const replyFor = await askProfiles(deps, tenantId, rows);
+  let failure: unknown;
   for (const row of rows) {
-    const reply = await requestZaloProfile(
-      deps.redis,
-      { tenantId, channelAccountId: row.accountId, uid: row.uid },
-      deps.waitMs ?? ZALO_PROFILE_WAIT_MS,
-    );
+    const reply = replyFor(row.uid);
+    // One row per transaction: a row that fails keeps its claim and must not hold back the rest.
     await withTenant(tenantId, async (tx) => {
       // A replaced claim cannot apply a stale reply or spend another attempt.
       const current = await tx.execute(sql`SELECT 1 FROM zalo_profile_lookups l
@@ -172,15 +183,51 @@ export async function processDueProfileLookups(
           return;
         }
       }
-      const attempts = row.attempts + 1;
+      // Our own hourly window refused the call: nothing reached Zalo, so it is not a failed try.
+      const limited = lastError === 'rate_limited';
+      const attempts = limited ? Math.max(1, row.attempts) : row.attempts + 1;
       const now = (await tx.execute<{ at: string }>(sql`SELECT now()::text AS at`)).rows[0]!.at;
       await markProfileLookup(tx, {
         ...row,
         attempts,
-        status: attempts >= 10 ? 'failed' : 'pending',
-        nextAttemptAt: new Date(Date.parse(now) + BACKOFF_MS[Math.min(attempts - 1, 4)]!),
+        status: !limited && attempts >= 10 ? 'failed' : 'pending',
+        nextAttemptAt: new Date(
+          Date.parse(now) +
+            (limited ? RATE_LIMITED_WAIT_MS : BACKOFF_MS[Math.min(attempts - 1, 4)]!),
+        ),
         lastError,
       });
+    }).catch((error: unknown) => {
+      failure ??= error;
     });
   }
+  if (failure !== undefined) throw failure;
+}
+
+/** One gateway call for the claimed rows (one account): the answer of each uid. */
+async function askProfiles(
+  deps: { redis: Redis; waitMs?: number },
+  tenantId: string,
+  rows: { accountId: string; uid: string }[],
+): Promise<(uid: string) => ZaloProfileReply | null> {
+  const waitMs = deps.waitMs ?? ZALO_PROFILE_WAIT_MS;
+  const channelAccountId = rows[0]!.accountId;
+  if (rows.length === 1) {
+    const uid = rows[0]!.uid;
+    const reply = await requestZaloProfile(deps.redis, { tenantId, channelAccountId, uid }, waitMs);
+    return () => reply;
+  }
+  const uids = rows.map((row) => row.uid);
+  const answer = await requestZaloProfiles(
+    deps.redis,
+    { tenantId, channelAccountId, uids },
+    waitMs,
+  );
+  if (answer?.status !== 'batch') {
+    // An error (or silence) is every row's answer.
+    const error = answer?.status === 'error' ? answer : null;
+    return () => error;
+  }
+  const byUid = new Map(answer.profiles.map((p) => [p.uid, p.reply]));
+  return (uid) => byUid.get(uid) ?? { status: 'missing' };
 }

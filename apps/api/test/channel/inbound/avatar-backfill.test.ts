@@ -190,8 +190,9 @@ function gateway(
       }
       if (!item) continue;
       const request = zaloProfileRequestSchema.parse(JSON.parse(item[1]));
-      requests.push({ accountId, uid: request.uid });
-      const reply = answer(request.uid, accountId);
+      const uid = String(request.uid); // the backfill asks one uid at a time
+      requests.push({ accountId, uid });
+      const reply = answer(uid, accountId);
       if (reply)
         await redis.set(
           zaloProfileReplyKey(accountId, request.requestId),
@@ -324,7 +325,7 @@ describe('processAvatarBackfill (S26-02d)', () => {
     const paused = await run(a.tenantId, [a, b], (uid) => found(uid));
     expect(paused.requests.map((r) => r.accountId)).toEqual([b.accountId, b.accountId]);
 
-    // A pending lookup that is not due yet does not pause the account; it only excludes its uid.
+    // A later retry of one uid does not pause the account; it only excludes that uid.
     const c = await account();
     const [first, second] = await addUids(c, 2);
     await withTenant(c.tenantId, (tx) =>

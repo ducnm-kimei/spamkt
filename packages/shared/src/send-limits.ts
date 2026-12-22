@@ -9,5 +9,7 @@ export const ZALO_SEND_LIMITS = Object.freeze({
   lookupsPerHour: 30,
   // getUserInfo (S15-09, ADR 0003 M14): profile lookups by Zalo uid, their own hourly window.
   profilesPerHour: 20,
+  // Owner 22/12/2026: at most one profile call (up to 50 uids) every 10 minutes per account.
+  profileGapMs: 600_000,
   maxCeiling: 1_000,
 } as const);

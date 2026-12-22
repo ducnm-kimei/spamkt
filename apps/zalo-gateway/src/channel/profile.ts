@@ -70,3 +70,37 @@ export function parseZaloProfile(raw: unknown, uid: string): ZaloProfile | null 
     return null;
   }
 }
+
+export interface UidProfile {
+  uid: string;
+  profile: ZaloProfile;
+}
+
+/**
+ * The profiles of `uids` in one `getUserInfo` answer (S29-01). Zalo splits them between
+ * `changed_profiles` and `unchanged_profiles`, keyed `uid` or `uid_0`. Null: the answer has neither
+ * map, so nothing can be said about any uid.
+ */
+export function parseZaloProfiles(raw: unknown, uids: readonly string[]): UidProfile[] | null {
+  try {
+    if (!isObject(raw)) return null;
+    const maps = [raw['unchanged_profiles'], raw['changed_profiles']].filter(isObject);
+    if (maps.length === 0) return null;
+    const entries = new Map<string, unknown>();
+    for (const map of maps) {
+      for (const [key, entry] of Object.entries(map)) {
+        if (!isObject(entry)) continue;
+        const userId = typeof entry['userId'] === 'string' ? entry['userId'] : key.split('_')[0]!;
+        entries.set(userId, entry);
+      }
+    }
+    return uids.flatMap((uid) => {
+      const entry = entries.get(uid);
+      if (!isObject(entry)) return [];
+      const profile = parseZaloProfile({ changed_profiles: { e: { ...entry, userId: uid } } }, uid);
+      return profile ? [{ uid, profile }] : [];
+    });
+  } catch {
+    return null; // a hostile answer: no error text survives (it may carry a phone)
+  }
+}

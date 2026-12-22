@@ -43,8 +43,14 @@ describe('inbox list query shape', () => {
         /FROM channel_contacts c WHERE c\.tenant_id = "conversations"\."tenant_id"/,
       );
       expect(sql).toMatch(/c\.kind = 'group'/);
-      expect(sql).toMatch(/left join "customers"/i);
-      expect(sql).toMatch(/left join "conversation_reads"/i);
+      // Customer and read marker: one lateral probe per row (a plain join is quadratic with no
+      // statistics).
+      expect(sql).toMatch(
+        /left join LATERAL \(SELECT \* FROM "customers"[^]*OFFSET 0\) AS "customers"/,
+      );
+      expect(sql).toMatch(
+        /left join LATERAL[^]*FROM "conversation_reads"[^]*OFFSET 0\) AS "conversation_reads"/,
+      );
     },
   );
 

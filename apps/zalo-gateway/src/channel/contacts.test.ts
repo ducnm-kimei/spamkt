@@ -1,11 +1,13 @@
 // Contact discovery uses synthetic SDK answers only; no network or real Zalo.
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ALIAS_PAGE_SIZE,
   CONTACT_CALL_GAP_MS,
   FRIEND_MAX_PAGES,
   FRIEND_PAGE_SIZE,
   GROUP_MAX,
   collectContacts,
+  parseAliases,
   parseFriends,
   parseGroupIds,
   parseGroupInfo,
@@ -29,13 +31,14 @@ const groupInfo = (ids: string[]) => ({
   ),
 });
 
-function setup(pages: unknown[] = []) {
+function setup(pages: unknown[] = [], aliasPages?: unknown[]) {
   const calls: string[] = [];
   const source = {
     friendsPage: vi.fn<Source['friendsPage']>(async (page, count) => {
       calls.push(`friends:${page}:${count}`);
       return pages[page - 1] ?? [];
     }),
+    aliasesPage: undefined as ((page: number, count: number) => Promise<unknown>) | undefined,
     groupIds: vi.fn<Source['groupIds']>(async () => {
       calls.push('groups');
       return groupList([]);
@@ -45,10 +48,21 @@ function setup(pages: unknown[] = []) {
       return groupInfo(ids);
     }),
   };
+  if (aliasPages !== undefined) {
+    source.aliasesPage = vi.fn(async (page: number, count: number) => {
+      calls.push(`aliases:${page}:${count}`);
+      return aliasPages[page - 1] ?? { items: [] };
+    });
+  }
   const sleep = vi.fn(async (ms: number) => {
     calls.push(`sleep:${ms}`);
   });
-  return { source, sleep, calls, collect: () => collectContacts(source, { sleep }) };
+  return {
+    source,
+    sleep,
+    calls,
+    collect: () => collectContacts(source, { sleep, pageSize: 200, maxPages: 50 }),
+  };
 }
 
 describe('parseFriends', () => {
@@ -395,7 +409,7 @@ describe('collectContacts', () => {
   it('asks for page 1 on the first call', async () => {
     const s = setup([friends(1)]);
     const result = await s.collect();
-    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, FRIEND_PAGE_SIZE);
+    expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, 200);
     expect(result.users).toHaveLength(1);
     expect(result.usersComplete).toBe(true);
   });
@@ -418,6 +432,19 @@ describe('collectContacts', () => {
     ]);
   });
 
+  it('asks once with the SDK default size and never trusts an answer of exactly 400', async () => {
+    for (const [count, complete] of [
+      [1_200, true],
+      [400, false],
+    ] as const) {
+      const s = setup([friends(count)]);
+      const result = await collectContacts(s.source, { sleep: s.sleep });
+      expect(s.source.friendsPage.mock.calls).toEqual([[1, 20_000]]);
+      expect(result.users).toHaveLength(count);
+      expect(result.usersComplete).toBe(complete);
+    }
+  });
+
   it('requests an empty second page after exactly 200 friends', async () => {
     const s = setup([friends(200), []]);
     const result = await s.collect();
@@ -433,8 +460,8 @@ describe('collectContacts', () => {
     const s = setup();
     s.source.friendsPage.mockImplementation(async (page) => friends(200, (page - 1) * 200));
     const result = await s.collect();
-    expect(FRIEND_MAX_PAGES).toBe(50);
-    expect(FRIEND_PAGE_SIZE).toBe(200);
+    expect(FRIEND_MAX_PAGES).toBe(1);
+    expect(FRIEND_PAGE_SIZE).toBe(20_000);
     expect(s.source.friendsPage).toHaveBeenCalledTimes(50);
     expect(s.source.friendsPage).toHaveBeenNthCalledWith(1, 1, 200);
     expect(s.source.friendsPage).toHaveBeenLastCalledWith(50, 200);
@@ -740,5 +767,125 @@ describe('collectContacts', () => {
       dropped: 0,
     });
     expect(s.sleep).toHaveBeenCalledExactlyOnceWith(1000);
+  });
+});
+
+describe('parseAliases (S29-01)', () => {
+  it('keeps only a bounded userId and trimmed alias, dropping unusable entries', () => {
+    const parsed = parseAliases({
+      items: [
+        { userId: 'u-1', alias: '  Chị Hà  ', phoneNumber: '84912345678' },
+        { userId: 'u-2', alias: '   ' },
+        { userId: 'bad/id', alias: 'X' },
+        { userId: 'u-3', alias: null },
+        { userId: 'u-4', alias: '😀'.repeat(200) },
+        { userId: 'u-5', alias: '😀'.repeat(201) },
+        { userId: 'u-1', alias: 'Duplicate' },
+        null,
+      ],
+    });
+    expect(parsed?.aliases).toEqual(
+      new Map([
+        ['u-1', 'Chị Hà'],
+        ['u-4', '😀'.repeat(200)],
+      ]),
+    );
+    expect(parsed?.count).toBe(8);
+    expect(parsed?.invalid).toBe(3);
+    expect(JSON.stringify([...(parsed?.aliases ?? [])])).not.toContain('84912345678');
+  });
+
+  it('abandons the page when the answer shape is not an items array', () => {
+    for (const raw of [null, {}, { items: null }, { items: 'x' }, []])
+      expect(parseAliases(raw)).toBeNull();
+  });
+
+  it('drops a hostile getter without exposing its text', () => {
+    const parsed = parseAliases({
+      items: [
+        {
+          userId: 'u-1',
+          get alias(): string {
+            throw new Error('84912345678');
+          },
+        },
+        { userId: 'u-2', alias: 'OK' },
+      ],
+    });
+    expect(parsed?.aliases).toEqual(new Map([['u-2', 'OK']]));
+    expect(parsed?.invalid).toBe(1);
+    expect(JSON.stringify([...(parsed?.aliases ?? [])])).not.toContain('84912345678');
+  });
+});
+
+describe('collectContacts aliases (S29-01)', () => {
+  it('attaches an alias for every friend when the alias list completes, null when absent', async () => {
+    const s = setup(
+      [friends(2)],
+      [{ items: [{ userId: 'u-0', alias: 'Tên gợi nhớ' }], updateTime: '' }],
+    );
+    const result = await s.collect();
+    expect(ALIAS_PAGE_SIZE).toBe(100);
+    expect(s.source.aliasesPage).toHaveBeenCalledWith(1, ALIAS_PAGE_SIZE);
+    expect(result.users.map((u) => [u.externalId, u.aliasName])).toEqual([
+      ['u-0', 'Tên gợi nhớ'],
+      ['u-1', null],
+    ]);
+    expect(result.usersComplete).toBe(true);
+    expect(s.calls).toEqual([
+      'friends:1:200',
+      `sleep:${CONTACT_CALL_GAP_MS}`,
+      'aliases:1:100',
+      `sleep:${CONTACT_CALL_GAP_MS}`,
+      'groups',
+    ]);
+  });
+
+  it('keeps the alias of someone who is not a friend as a non-friend contact', async () => {
+    const s = setup([friends(1)], [{ items: [{ userId: 'stranger', alias: 'Dino' }] }]);
+    const result = await s.collect();
+    expect(result.users.find((u) => u.externalId === 'stranger')).toEqual({
+      kind: 'user',
+      externalId: 'stranger',
+      displayName: null,
+      aliasName: 'Dino',
+      globalId: null,
+      isFriend: false,
+      avatarUrl: null,
+    });
+    expect(result.usersComplete).toBe(true);
+  });
+
+  it('keeps a non-friend alias when the friend list is empty, without marking anyone gone', async () => {
+    const s = setup([[]], [{ items: [{ userId: 'stranger', alias: 'Dino' }] }]);
+    const result = await s.collect();
+    expect(result.users).toMatchObject([{ externalId: 'stranger', aliasName: 'Dino' }]);
+    expect(result.usersComplete).toBe(false);
+  });
+
+  it('keeps a partial alias page without clearing absent aliases when the list fails', async () => {
+    const s = setup([friends(2)]);
+    const fullPage = Array.from({ length: 100 }, (_, i) =>
+      i === 0 ? { userId: 'u-1', alias: 'Một phần' } : { userId: `other-${i}`, alias: `A${i}` },
+    );
+    s.source.aliasesPage = vi
+      .fn()
+      .mockResolvedValueOnce({ items: fullPage })
+      .mockRejectedValueOnce(new ZcaPortError('contacts_failed'));
+    const result = await s.collect();
+    expect(result.users.find((u) => u.externalId === 'u-1')?.aliasName).toBe('Một phần');
+    expect(result.users.find((u) => u.externalId === 'u-0')).not.toHaveProperty('aliasName');
+    expect(result).toMatchObject({ usersComplete: true, aliasesIncomplete: true });
+  });
+
+  it('never clears aliases when the alias answer is malformed or invalid', async () => {
+    const s = setup([friends(1)], [{ items: [{ userId: 'bad/id', alias: 'X' }] }]);
+    const result = await s.collect();
+    expect(result.users[0]).not.toHaveProperty('aliasName');
+    const s2 = setup([friends(1)]);
+    s2.source.aliasesPage = vi.fn().mockResolvedValueOnce({ items: 'bad' });
+    const second = await s2.collect();
+    expect(second.users[0]).not.toHaveProperty('aliasName');
+    expect(second).toMatchObject({ usersComplete: true, aliasesIncomplete: true });
   });
 });

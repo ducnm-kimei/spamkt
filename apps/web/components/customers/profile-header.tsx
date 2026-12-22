@@ -28,7 +28,7 @@ export function ProfileHeader({ profile }: Readonly<{ profile: Profile }>) {
   // A reload that withdraws the right (or the phone) hides a number already shown.
   const phones = showButton ? revealed : null;
   const [busy, setBusy] = useState(false);
-  const name = profile.fullName ?? profile.displayName ?? t('unnamed');
+  const name = profile.nickname ?? profile.fullName ?? profile.displayName ?? t('unnamed');
   const avatar = conversationAvatarOf({ name, threadType: 'user' });
   const reveal = async () => {
     setBusy(true);

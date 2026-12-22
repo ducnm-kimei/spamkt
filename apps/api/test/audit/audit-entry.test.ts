@@ -2312,7 +2312,16 @@ describe('customer tag and field definition audit actions (S3-10c)', () => {
 
 // S3-10d: profile edit and manual creation store field names and fixed codes only.
 describe('customer created and updated audit actions (S3-10d)', () => {
-  const fields = ['full_name', 'birth_date', 'gender', 'address', 'tier', 'stage', 'custom_fields'];
+  const fields = [
+    'full_name',
+    'customer_code',
+    'birth_date',
+    'gender',
+    'address',
+    'tier',
+    'stage',
+    'custom_fields',
+  ];
   it('customer.created keeps source and withPhone on the customer (S15-06: no branch)', () => {
     const customerId = uuidv7();
     const after = { source: 'manual' as const, withPhone: true };

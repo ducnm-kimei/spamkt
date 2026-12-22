@@ -70,6 +70,7 @@ describe('resolveSendLimits: limits can only be valid, never off', () => {
     expect(DEFAULT_SEND_LIMITS).toEqual({
       lookupsPerHour: 30,
       profilesPerHour: 20,
+      profileGapMs: 600_000,
       minGapMs: 2_000,
       jitterMs: 1_000,
       maxWaitMs: 60_000,
@@ -746,6 +747,7 @@ describe('A16 limits', () => {
     expect(limits).toEqual({
       lookupsPerHour: 30,
       profilesPerHour: 20,
+      profileGapMs: 600_000,
       minGapMs: 2_000,
       jitterMs: 1_000,
       maxWaitMs: 60_000,
@@ -840,24 +842,28 @@ describe('A16 limits', () => {
     expect(() => restarted.w.start('lookup')).toThrow(QuotaRefusedError);
   });
 
-  it('refuses the 21st profile lookup of the hour (S15-09), apart from lookups', () => {
+  it('spaces profile lookups 10 minutes apart, also across a restart, apart from lookups', () => {
     const ctx = windows();
-    calls(ctx, 'profile', 20, GAP);
+    ctx.w.start('profile');
+    ctx.w.ended(0);
     ctx.c.tick(GAP);
     expect(() => ctx.w.start('profile')).toThrow(QuotaRefusedError);
+    expect(ctx.w.wait('profile')).toBe(600_000 - GAP);
     expect(ctx.w.wait('lookup')).toBe(0);
     const saved = JSON.parse(JSON.stringify(ctx.w.snapshot())) as QuotaSnapshot;
-    expect(saved.profiles).toHaveLength(20);
-    expect(saved.lookups).toEqual([]);
+    expect(saved.profiles).toHaveLength(1);
     const restarted = windows({}, saved, fakeClock(0, ctx.c.wall));
-    expect(restarted.w.wait('profile')).toBe(HOUR - 20 * GAP);
+    expect(restarted.w.wait('profile')).toBe(600_000 - GAP);
+    ctx.c.tick(600_000 - GAP);
+    expect(ctx.w.wait('profile')).toBe(0);
+    expect(() => resolveSendLimits({ profileGapMs: 599_999 })).toThrow(RangeError);
   });
 
   it('only tightens profilesPerHour: 5 refuses the 6th', () => {
     expect(resolveSendLimits({ profilesPerHour: 5 }).profilesPerHour).toBe(5);
     const ctx = windows({ profilesPerHour: 5 });
-    calls(ctx, 'profile', 5, GAP);
-    ctx.c.tick(GAP);
+    calls(ctx, 'profile', 5, 600_000);
+    ctx.c.tick(600_000);
     expect(() => ctx.w.start('profile')).toThrow(QuotaRefusedError);
   });
 

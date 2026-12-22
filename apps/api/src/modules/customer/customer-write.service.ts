@@ -98,6 +98,7 @@ export class CustomerWriteService {
     const patch: repo.CustomerPatch = {};
     const asked: Partial<Record<Column, unknown>> = {
       full_name: body.fullName,
+      customer_code: body.customerCode,
       birth_date: body.birthDate,
       gender: body.gender,
       address: body.address,
@@ -143,6 +144,7 @@ export class CustomerWriteService {
         throw new AppException(403, PERMISSION_DENIED);
       const customerId = await repo.insertManualCustomer(tx, {
         fullName: body.fullName,
+        customerCode: body.customerCode,
         gender: body.gender,
         birthDate: body.birthDate,
         address: body.address,

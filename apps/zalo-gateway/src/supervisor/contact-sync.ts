@@ -139,7 +139,10 @@ export class ContactSync {
           await q.upsertContacts(id, syncAt, chunk);
           return q.syncAvatars(
             id,
-            chunk.map((r) => ({ kind: r.kind, externalId: r.externalId, avatarUrl: r.avatarUrl })),
+            // An alias-only row carries no avatar; never clear one a profile lookup saved.
+            chunk
+              .filter((r) => !(r.kind === 'user' && !r.isFriend && r.avatarUrl === null))
+              .map((r) => ({ kind: r.kind, externalId: r.externalId, avatarUrl: r.avatarUrl })),
           );
         });
         avatars += written ?? 0;
@@ -148,7 +151,10 @@ export class ContactSync {
       if (usersComplete || groupsComplete) {
         gone = await this.#d.db.withTenant(scope.tenantId, async (q) => {
           let marked = 0;
-          if (usersComplete) marked += await q.markContactsGone(id, 'user', syncAt);
+          if (usersComplete) {
+            const friendsOnly = result.snapshot.aliasesIncomplete === true;
+            marked += await q.markContactsGone(id, 'user', syncAt, friendsOnly);
+          }
           if (groupsComplete) marked += await q.markContactsGone(id, 'group', syncAt);
           return marked;
         });
@@ -161,6 +167,8 @@ export class ContactSync {
         users: users.length,
         groups: groups.length,
         dropped,
+        aliases: users.filter((u) => u.aliasName != null).length,
+        aliasesIncomplete: result.snapshot.aliasesIncomplete === true,
         usersComplete,
         groupsComplete,
         gone,

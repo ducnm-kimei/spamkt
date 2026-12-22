@@ -20,7 +20,7 @@ import {
   type SendResult,
   type SessionState,
   type SessionStatus,
-  type ZaloProfileReply,
+  type ZaloProfileAnswer,
   ZALO_LOOKUP_WAIT_MS,
   ZALO_PROFILE_WAIT_MS,
 } from '@spamkt/shared';
@@ -405,7 +405,7 @@ export class Supervisor {
     return result;
   }
 
-  async profile(accountId: string, uid: string): Promise<ZaloProfileReply> {
+  async profile(accountId: string, uid: string | string[]): Promise<ZaloProfileAnswer> {
     const slot = this.#slots.get(accountId.toLowerCase());
     const run = slot?.run;
     if (

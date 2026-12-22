@@ -152,6 +152,8 @@ export class CustomerDetailDto implements Detail {
   @ApiProperty({ type: 'integer', minimum: 1 }) version!: number;
   @ApiProperty(MASKED) fullName!: string | null;
   @ApiProperty(MASKED) displayName!: string | null;
+  @ApiProperty(MASKED) nickname!: string | null;
+  @ApiProperty({ type: String, nullable: true }) customerCode!: string | null;
   @ApiProperty({
     type: String,
     nullable: true,
@@ -223,6 +225,15 @@ const BIRTH = { format: 'date', description: 'From 1900-01-01 to today (Asia/Ho_
 export class UpdateCustomerBodyDto implements shared.UpdateCustomerBody {
   @ApiProperty({ type: 'integer', minimum: 1, description: 'Version last read.' }) version!: number;
   @ApiProperty({ ...NAME, required: false }) fullName?: string;
+  @ApiProperty({
+    minLength: 0,
+    maxLength: 50,
+    type: String,
+    nullable: true,
+    required: false,
+    description: 'Trimmed; blank or null clears it.',
+  })
+  customerCode?: string | null;
   @ApiProperty({ ...BIRTH, type: String, nullable: true, required: false })
   birthDate?: string | null;
   @ApiProperty({ enum: [...shared.CUSTOMER_GENDERS], required: false }) gender?: Detail['gender'];
@@ -243,6 +254,14 @@ export class UpdateCustomerBodyDto implements shared.UpdateCustomerBody {
 }
 export class CreateCustomerBodyDto implements shared.CreateCustomerBody {
   @ApiProperty(NAME) fullName!: string;
+  @ApiProperty({
+    maxLength: 50,
+    type: String,
+    nullable: true,
+    required: false,
+    description: 'Optional customer code; blank or null is stored as null.',
+  })
+  customerCode?: string | null;
   @ApiProperty({
     required: false,
     minLength: 1,

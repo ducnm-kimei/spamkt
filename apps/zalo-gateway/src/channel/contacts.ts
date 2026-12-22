@@ -2,8 +2,13 @@
 // logs or SDK runtime imports. All I/O, including the gap between calls, comes from the caller.
 import { normalizeZaloAvatarUrl } from '@spamkt/shared';
 
-export const FRIEND_PAGE_SIZE = 200;
-export const FRIEND_MAX_PAGES = 50;
+// One request with the SDK's own default size: paging by 200 stopped at 400 friends on live accounts.
+export const FRIEND_PAGE_SIZE = 20_000;
+export const FRIEND_MAX_PAGES = 1;
+/** An answer of exactly this many may be a provider cap, so it never proves the list is complete. */
+export const FRIEND_SUSPECT_COUNT = 400;
+export const ALIAS_PAGE_SIZE = 100;
+export const ALIAS_MAX_PAGES = 50;
 export const GROUP_MAX = 2000;
 export const GROUP_INFO_BATCH = 50;
 export const CONTACT_CALL_GAP_MS = 1000;
@@ -14,6 +19,9 @@ export type ContactUser = {
   kind: 'user';
   externalId: string;
   displayName: string | null;
+  /** S29-01: Zalo alias (tên gợi nhớ) for this account, or null when the alias list says none.
+   * Absent means the alias list was unavailable (keep any stored alias). */
+  aliasName?: string | null;
   globalId: string | null;
   isFriend: boolean;
   /** S26-01: a clean Zalo CDN https URL (normalizeZaloAvatarUrl) or null; never logged. */
@@ -30,6 +38,9 @@ export type ContactSnapshot = {
   users: ContactUser[];
   groups: ContactGroup[];
   usersComplete: boolean;
+  /** S29-01: the alias list was asked for but not read in full, so rows of people who are not
+   * friends must not be marked gone (friends still are). */
+  aliasesIncomplete?: true;
   groupsComplete: boolean;
   dropped: number;
 };
@@ -111,6 +122,52 @@ export function parseFriends(raw: unknown): {
   return { users: [...users.values()], dropped, invalidEntries, count: raw.length };
 }
 
+/** Parse one getAliasList page: only allowlisted userId/alias fields survive. */
+export function parseAliases(raw: unknown): {
+  aliases: Map<string, string>;
+  count: number;
+  invalid: number;
+} | null {
+  try {
+    if (!isObject(raw)) return null;
+    const items = raw['items'];
+    if (!Array.isArray(items)) return null;
+    const aliases = new Map<string, string>();
+    let invalid = 0;
+    for (const item of items) {
+      try {
+        if (!isObject(item)) {
+          invalid++;
+          continue;
+        }
+        const id = item['userId'];
+        if (typeof id !== 'string' || !ID.test(id)) {
+          invalid++;
+          continue;
+        }
+        const rawAlias = item['alias'];
+        if (
+          rawAlias === undefined ||
+          rawAlias === null ||
+          (typeof rawAlias === 'string' && rawAlias.trim() === '')
+        )
+          continue;
+        const alias = name(rawAlias);
+        if (alias === null) {
+          invalid++;
+          continue;
+        }
+        if (!aliases.has(id)) aliases.set(id, alias);
+      } catch {
+        invalid++; // hostile getter: drop this row without exposing its text
+      }
+    }
+    return { aliases, count: items.length, invalid };
+  } catch {
+    return null;
+  }
+}
+
 function groupIdList(raw: unknown): { ids: string[]; complete: boolean } | null {
   try {
     if (!isObject(raw)) return null;
@@ -172,6 +229,9 @@ export function parseGroupInfo(raw: unknown): ContactGroup[] | null {
  */
 export interface ContactSource {
   friendsPage(page: number, count: number): Promise<unknown>;
+  aliasesPage?(page: number, count: number): Promise<unknown>;
+  /** False when the SDK in use has no getAliasList: skip aliases without a wasted call gap. */
+  aliasesAvailable?(): boolean;
   groupIds(): Promise<unknown>;
   groupInfo(ids: string[]): Promise<unknown>;
 }
@@ -191,11 +251,17 @@ const rethrowPortError = (error: unknown): void => {
 
 export async function collectContacts(
   source: ContactSource,
-  { sleep }: { sleep: (ms: number) => Promise<void> },
+  {
+    sleep,
+    pageSize = FRIEND_PAGE_SIZE,
+    maxPages = FRIEND_MAX_PAGES,
+  }: { sleep: (ms: number) => Promise<void>; pageSize?: number; maxPages?: number },
 ): Promise<ContactSnapshot> {
   const users = new Map<string, ContactUser>();
   const groups = new Map<string, ContactGroup>();
   let usersComplete = false;
+  // The whole list was read, even when it is empty (which never marks anyone gone).
+  let friendsReadToEnd = false;
   let groupsComplete = false;
   let dropped = 0;
   let invalidUsers = 0;
@@ -206,8 +272,8 @@ export async function collectContacts(
     return run();
   };
   try {
-    for (let page = 1; page <= FRIEND_MAX_PAGES; page++) {
-      const raw = await call(() => source.friendsPage(page, FRIEND_PAGE_SIZE));
+    for (let page = 1; page <= maxPages; page++) {
+      const raw = await call(() => source.friendsPage(page, pageSize));
       if (!Array.isArray(raw)) break;
       const parsed = parseFriends(raw);
       dropped += parsed.dropped;
@@ -215,13 +281,59 @@ export async function collectContacts(
       for (const user of parsed.users) {
         if (!users.has(user.externalId)) users.set(user.externalId, user);
       }
-      if (parsed.count !== FRIEND_PAGE_SIZE) {
-        usersComplete = parsed.count < FRIEND_PAGE_SIZE && invalidUsers === 0 && users.size > 0;
+      if (parsed.count !== pageSize) {
+        friendsReadToEnd =
+          parsed.count < pageSize && parsed.count !== FRIEND_SUSPECT_COUNT && invalidUsers === 0;
+        usersComplete = friendsReadToEnd && users.size > 0;
         break;
       }
     }
   } catch (error) {
     rethrowPortError(error);
+  }
+  // S29-01: Zalo friend aliases (best effort; a failure keeps stored aliases, never users).
+  const aliases = new Map<string, string>();
+  let aliasesComplete = false;
+  const aliasesAsked = source.aliasesPage !== undefined && (source.aliasesAvailable?.() ?? true);
+  if (aliasesAsked && source.aliasesPage) {
+    try {
+      let invalidAliases = 0;
+      for (let page = 1; page <= ALIAS_MAX_PAGES; page++) {
+        const parsed = parseAliases(await call(() => source.aliasesPage!(page, ALIAS_PAGE_SIZE)));
+        if (!parsed) break;
+        invalidAliases += parsed.invalid;
+        for (const [id, alias] of parsed.aliases) if (!aliases.has(id)) aliases.set(id, alias);
+        if (parsed.count < ALIAS_PAGE_SIZE) {
+          aliasesComplete = parsed.count < ALIAS_PAGE_SIZE && invalidAliases === 0;
+          break;
+        }
+      }
+    } catch {
+      // Alias is enrichment only: keep the friend snapshot and any partial aliases.
+    }
+  }
+  for (const user of users.values()) {
+    if (aliasesComplete) user.aliasName = aliases.get(user.externalId) ?? null;
+    else {
+      const alias = aliases.get(user.externalId);
+      if (alias !== undefined) user.aliasName = alias;
+    }
+  }
+  // S29-01: a spa can name someone who is not a friend. Only with a complete friend list, so a
+  // missed friend is never written back as a non-friend.
+  if (friendsReadToEnd) {
+    for (const [externalId, aliasName] of aliases) {
+      if (users.has(externalId)) continue;
+      users.set(externalId, {
+        kind: 'user',
+        externalId,
+        displayName: null,
+        aliasName,
+        globalId: null,
+        isFriend: false,
+        avatarUrl: null,
+      });
+    }
   }
   try {
     const list = groupIdList(await call(() => source.groupIds()));
@@ -251,6 +363,7 @@ export async function collectContacts(
     users: [...users.values()],
     groups: [...groups.values()],
     usersComplete,
+    ...(aliasesAsked && !aliasesComplete ? { aliasesIncomplete: true as const } : {}),
     groupsComplete: groupsComplete && groups.size > 0,
     dropped,
   };

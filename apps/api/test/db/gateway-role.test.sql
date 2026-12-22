@@ -36,9 +36,9 @@ BEGIN
       (tbl.relname='tenant_index_keys' AND p='SELECT' AND col.attname='tenant_id') OR
       -- S15-15a, migration 0099: sync columns only; never customer_id or excluded_by_user_id.
       (tbl.relname='channel_contacts' AND (
-      (p='SELECT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at'])) OR
-      (p='INSERT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','global_id','is_friend','member_count','last_synced_at'])) OR
-      (p='UPDATE' AND col.attname=ANY(ARRAY['display_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at'])))) OR
+      (p='SELECT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','alias_name','global_id','is_friend','last_synced_at','gone_at','history_pulled_at','excluded_at','alias_changed_at'])) OR
+      (p='INSERT' AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','display_name','alias_name','global_id','is_friend','member_count','last_synced_at','alias_changed_at'])) OR
+      (p='UPDATE' AND col.attname=ANY(ARRAY['display_name','alias_name','global_id','is_friend','member_count','last_synced_at','gone_at','history_pulled_at','updated_at','alias_changed_at'])))) OR
       -- S26-01a, migration 0118: source URL only; never storage_key or fetch state.
       (tbl.relname='channel_avatars' AND (
       (p IN ('SELECT','INSERT') AND col.attname=ANY(ARRAY['tenant_id','id','channel_account_id','kind','external_id','source_url'])) OR

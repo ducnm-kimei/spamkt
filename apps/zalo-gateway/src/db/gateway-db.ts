@@ -36,7 +36,12 @@ export interface TenantQueries {
   dekVersion(version: number): Promise<StoredDek | null>;
   lastContactSync(accountId: string): Promise<Date | null>;
   upsertContacts(accountId: string, syncAt: Date, rows: readonly ContactRow[]): Promise<number>;
-  markContactsGone(accountId: string, kind: 'user' | 'group', syncAt: Date): Promise<number>;
+  markContactsGone(
+    accountId: string,
+    kind: 'user' | 'group',
+    syncAt: Date,
+    friendsOnly?: boolean,
+  ): Promise<number>;
   /**
    * S26-01: best-effort avatar source URLs, inside a savepoint. Returns the rows written, or null
    * when the avatar statements failed (the savepoint is rolled back and the outer transaction,
@@ -79,13 +84,21 @@ const dekSql = `SELECT ${dekColumns} FROM tenant_encryption_keys WHERE ${tenantF
 // Only the columns spa_gateway holds (migration 0099); no customer or exclusion writes.
 const lastContactSyncSql = `SELECT max(last_synced_at) AS "last" FROM channel_contacts WHERE channel_account_id = $1 AND ${tenantFilter}`;
 // EXCLUDED also needs SELECT privileges: write-only values come from the input, matched by its id.
+// S29-01: alias_known distinguishes an alias-list answer of none (clear the stored alias) from an
+// unavailable alias list (keep the stored alias).
+// Before the upsert, while the old values are still there: updated_at moves only when something the
+// alias sweep reads changes. spa_gateway cannot SELECT updated_at, so the upsert cannot keep it itself.
+const touchContactsSql = `UPDATE channel_contacts c SET updated_at = now()
+FROM unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::text[], $7::boolean[]) AS r(kind, external_id, global_id, is_friend, alias_name, alias_known)
+WHERE c.channel_account_id = $1 AND c.kind = r.kind AND c.external_id = r.external_id AND c.tenant_id = current_setting('app.tenant_id')::uuid
+AND (c.gone_at IS NOT NULL OR (r.alias_known AND r.alias_name IS DISTINCT FROM c.alias_name) OR COALESCE(r.global_id, c.global_id) IS DISTINCT FROM c.global_id OR r.is_friend IS DISTINCT FROM c.is_friend)`;
 const upsertContactsSql = `WITH contacts AS (
-SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::integer[]) AS r(id, kind, external_id, display_name, global_id, is_friend, member_count)
-) INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, global_id, is_friend, member_count, last_synced_at)
-SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz
+SELECT * FROM unnest($3::uuid[], $4::text[], $5::text[], $6::text[], $7::text[], $8::boolean[], $9::integer[], $10::text[], $11::boolean[]) AS r(id, kind, external_id, display_name, global_id, is_friend, member_count, alias_name, alias_known)
+) INSERT INTO channel_contacts (tenant_id, id, channel_account_id, kind, external_id, display_name, alias_name, global_id, is_friend, member_count, last_synced_at, alias_changed_at)
+SELECT current_setting('app.tenant_id')::uuid, r.id, $1::uuid, r.kind, r.external_id, r.display_name, r.alias_name, r.global_id, r.is_friend, r.member_count, $2::timestamptz, CASE WHEN r.alias_name IS NOT NULL THEN $2::timestamptz END
 FROM contacts r WHERE true
-ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL, updated_at = now()`;
-const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND ${tenantFilter}`;
+ON CONFLICT (tenant_id, channel_account_id, kind, external_id) DO UPDATE SET display_name = (SELECT display_name FROM contacts WHERE id = EXCLUDED.id), alias_name = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) THEN EXCLUDED.alias_name ELSE channel_contacts.alias_name END, alias_changed_at = CASE WHEN (SELECT alias_known FROM contacts WHERE id = EXCLUDED.id) AND EXCLUDED.alias_name IS DISTINCT FROM channel_contacts.alias_name THEN EXCLUDED.last_synced_at ELSE channel_contacts.alias_changed_at END, global_id = COALESCE(EXCLUDED.global_id, channel_contacts.global_id), is_friend = EXCLUDED.is_friend, member_count = (SELECT member_count FROM contacts WHERE id = EXCLUDED.id), last_synced_at = EXCLUDED.last_synced_at, gone_at = NULL`;
+const markContactsGoneSql = `UPDATE channel_contacts SET gone_at = $3, is_friend = CASE WHEN kind = 'user' THEN false END, updated_at = now() WHERE channel_account_id = $1 AND kind = $2 AND last_synced_at < $3 AND gone_at IS NULL AND (NOT $4::boolean OR is_friend) AND ${tenantFilter}`;
 // S15-15d: once per group; excluded, gone and already pulled groups are never pulled. A random pick
 // per run: every resync rewrites updated_at/last_synced_at of all groups (no stored order can
 // remember a failed pull, and in-memory state dies with each restart), so random() gives every
@@ -104,6 +117,7 @@ FROM unnest($2::text[], $3::text[]) AS r(kind, external_id)
 WHERE a.channel_account_id = $1 AND a.kind = r.kind AND a.external_id = r.external_id AND a.source_url IS NOT NULL AND a.tenant_id = current_setting('app.tenant_id')::uuid`;
 export const CONTACT_SQL = [
   lastContactSyncSql,
+  touchContactsSql,
   upsertContactsSql,
   markContactsGoneSql,
   upsertAvatarsSql,
@@ -205,11 +219,26 @@ export function createGatewayDb(config: GatewayDbConfig, o: { application_name?:
               rows.map((r) => (r.kind === 'user' ? r.globalId : null)),
               rows.map((r) => (r.kind === 'user' ? r.isFriend : null)),
               rows.map((r) => (r.kind === 'group' ? r.memberCount : null)),
+              rows.map((r) =>
+                r.kind === 'user' && r.aliasName !== undefined ? r.aliasName : null,
+              ),
+              rows.map((r) => r.kind === 'user' && r.aliasName !== undefined),
             ];
+            const [account, , , kinds, externalIds, , globalIds, friends, , aliases, known] =
+              params;
+            await query(touchContactsSql, [
+              account,
+              kinds,
+              externalIds,
+              globalIds,
+              friends,
+              aliases,
+              known,
+            ]);
             return (await query(upsertContactsSql, params)).rowCount ?? 0;
           },
-          markContactsGone: async (id, kind, syncAt) =>
-            (await query(markContactsGoneSql, [id, kind, syncAt])).rowCount ?? 0,
+          markContactsGone: async (id, kind, syncAt, friendsOnly = false) =>
+            (await query(markContactsGoneSql, [id, kind, syncAt, friendsOnly])).rowCount ?? 0,
           syncAvatars: async (id, rows) => {
             if (rows.length > MAX_CONTACT_UPSERT) throw new RangeError('too many avatars');
             if (rows.length === 0) return 0;

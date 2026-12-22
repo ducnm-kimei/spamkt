@@ -115,6 +115,7 @@ const defChange = z.enum(['created', 'updated', 'archived', 'restored']);
 // S3-10d: the editable customer columns (PATCH /customers/:id), in their audit order.
 export const CUSTOMER_UPDATED_FIELDS = [
   'full_name',
+  'customer_code',
   'birth_date',
   'gender',
   'address',
@@ -771,7 +772,7 @@ export const AUDIT_ACTIONS = Object.freeze({
     withPhone: flag,
   }),
   'customer.updated': define('customer', BY_USER, REQUIRED, {
-    fields: z.array(customerColumn).min(1).max(7).refine(distinct),
+    fields: z.array(customerColumn).min(1).max(8).refine(distinct),
     customFieldKeys: z.array(code).max(30).refine(distinct),
     tier: z.enum(CUSTOMER_TIERS),
     stage: z.enum(CUSTOMER_STAGES),

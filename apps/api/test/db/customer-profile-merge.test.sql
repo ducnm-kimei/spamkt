@@ -91,10 +91,11 @@ BEGIN
  IF pg_get_indexdef('public.customer_identities_phone_key'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX customer_identities_phone_key ON public.customer_identities USING btree (tenant_id, value_bidx) WHERE (kind = ''phone''::text)' THEN RAISE EXCEPTION 'customer_identities_phone_key differs'; END IF;
  -- Exact names are also checked by the S2 catalog suite; verify validated kinds and FK keys here.
  SELECT count(*) INTO n FROM pg_constraint WHERE conrelid='customers'::regclass AND convalidated AND contype='c'
- AND conname IN ('customers_full_name_length','customers_address_length','customers_gender','customers_tier',
+ AND conname IN ('customers_full_name_length','customers_nickname_length','customers_customer_code_length',
+ 'customers_address_length','customers_gender','customers_tier',
  'customers_stage','customers_custom_fields_object','customers_custom_fields_size','customers_not_merged_into_self',
  'customers_merged_pair','customers_version_positive');
- IF n<>10 THEN RAISE EXCEPTION 'profile CHECK catalog differs'; END IF;
+ IF n<>12 THEN RAISE EXCEPTION 'profile CHECK catalog differs'; END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid='customers'::regclass
  AND c.conname='customers_merged_into_fk' AND c.contype='f' AND c.convalidated
  AND c.confrelid='customers'::regclass AND c.confupdtype='a' AND c.confdeltype='a'

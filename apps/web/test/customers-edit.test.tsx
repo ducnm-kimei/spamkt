@@ -141,6 +141,18 @@ describe('edit profile', () => {
     });
   });
 
+  it('sends the customer code when entered', async () => {
+    const calls = setup();
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByLabelText('Mã khách hàng'), 'KH-09');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Lưu' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'PATCH')).toBe(true));
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+      version: 3,
+      customerCode: 'KH-09',
+    });
+  });
+
   it('makes no call when nothing changed', async () => {
     const calls = setup();
     const dialog = await open();

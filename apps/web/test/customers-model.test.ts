@@ -172,6 +172,21 @@ describe('profilePatch', () => {
     });
   });
 
+  it('sends a new customer code and clears it with null', () => {
+    expect(
+      profilePatch({ ...base, customerCode: null } as typeof base, {
+        ...same,
+        customerCode: ' KH-09 ',
+      }),
+    ).toEqual({ version: 3, customerCode: 'KH-09' });
+    expect(
+      profilePatch({ ...base, customerCode: 'KH-09' } as typeof base, {
+        ...same,
+        customerCode: '  ',
+      }),
+    ).toEqual({ version: 3, customerCode: null });
+  });
+
   it('clears a birth date and an address with null', () => {
     expect(profilePatch(base, { ...same, birthDate: '', address: '  ' })).toEqual({
       version: 3,

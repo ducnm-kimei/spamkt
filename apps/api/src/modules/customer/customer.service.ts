@@ -100,6 +100,7 @@ export function maskedDetail(
     mergedFromId,
     fullName: text(row.fullName),
     displayName: text(row.displayName),
+    nickname: text(row.nickname),
     phone: phone === null ? null : shared.maskPhone(phone),
     avatarUrl,
     address: text(row.address),
@@ -308,7 +309,7 @@ export class CustomerService {
     return shared.customerListSchema.parse({
       items: page.rows.map((r, i) => ({
         id: r.id,
-        name: nameOf(r.fullName ?? r.displayName, r.phoneFull),
+        name: nameOf(r.nickname ?? r.fullName ?? r.displayName, r.phoneFull),
         phone: r.phone === null ? null : shared.maskPhone(r.phone),
         avatarUrl: urls[i] ?? null,
         tags: r.tags,
@@ -354,7 +355,7 @@ export class CustomerService {
           : [
               {
                 id,
-                name: nameOf(r.fullName ?? r.displayName, false),
+                name: nameOf(r.nickname ?? r.fullName ?? r.displayName, false),
                 phone: r.phone === null ? null : shared.maskPhone(r.phone),
               },
             ];
