@@ -62,7 +62,7 @@ if [ ! -f "$red" ] && [ -n "$last" ] && git merge-base --is-ancestor "$last" "$s
 fi
 # Shared ground: a fix touching it can break a step that was green, so a carried step is not trusted across it.
 GLOBAL_PATHS='^(Makefile|compose[^/]*\.ya?ml|\.env\.example|deploy/|package(-lock)?\.json|(apps|packages)/[^/]+/package\.json|apps/api/db/|packages/shared/|vitest\.config\.ts|tsconfig[^/]*\.json|scripts/cook-local-ci\.sh|apps/api/test/(support|setup)/)'
-units="$main/.cook/sprint-gate-units-$T"; units_out="$W/sprint-gate-units.out"; units_carry="$W/sprint-gate-units.carry"
+units="$main/.cook/sprint-gate-units-$T"; units_out="$PWD/$W/sprint-gate-units.out"; units_carry="$PWD/$W/sprint-gate-units.carry"
 : > "$units_carry"; rm -f "$units_out"
 if [ -s "$units" ] && [ -z "${COOK2_GATE_FRESH:-}" ]; then
   while read -r u usha; do
