@@ -57,7 +57,12 @@ function setup(pages: unknown[] = [], aliasPages?: unknown[]) {
   const sleep = vi.fn(async (ms: number) => {
     calls.push(`sleep:${ms}`);
   });
-  return { source, sleep, calls, collect: () => collectContacts(source, { sleep, pageSize: 200, maxPages: 50 }) };
+  return {
+    source,
+    sleep,
+    calls,
+    collect: () => collectContacts(source, { sleep, pageSize: 200, maxPages: 50 }),
+  };
 }
 
 describe('parseFriends', () => {
@@ -849,6 +854,13 @@ describe('collectContacts aliases (S29-01)', () => {
       avatarUrl: null,
     });
     expect(result.usersComplete).toBe(true);
+  });
+
+  it('keeps a non-friend alias when the friend list is empty, without marking anyone gone', async () => {
+    const s = setup([[]], [{ items: [{ userId: 'stranger', alias: 'Dino' }] }]);
+    const result = await s.collect();
+    expect(result.users).toMatchObject([{ externalId: 'stranger', aliasName: 'Dino' }]);
+    expect(result.usersComplete).toBe(false);
   });
 
   it('keeps a partial alias page without clearing absent aliases when the list fails', async () => {

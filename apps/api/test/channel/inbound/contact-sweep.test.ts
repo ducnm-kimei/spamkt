@@ -15,6 +15,7 @@ import {
   processContactCustomers,
   recomputeNicknamesOfAccount,
 } from '../../../src/modules/channel/inbound/contact-sweep.js';
+import { applyMerge } from '../../../src/modules/customer/customer-merge.repository.js';
 import { lockAccount } from '../../../src/modules/channel/inbound/ingest.js';
 import { findOrCreateCustomer } from '../../../src/modules/chat/inbound/thread.repository.js';
 import { onGatewayConnection } from '../../support/db.js';
@@ -614,6 +615,24 @@ describe('contact alias sync (S29-01)', () => {
       await recomputeNicknamesOfAccount(tx, a.accountId);
     });
     expect((await customerState(a.tenantId, id))[0]?.nickname).toBe('Alias B');
+  });
+
+  it('names the kept customer right away when a non-friend with an alias is merged into it', async () => {
+    const a = await account();
+    const stranger = await friend(a, { g: null, isFriend: false });
+    await setAlias(a, stranger.id, 'Dino');
+    const [from, to] = await withTenant(a.tenantId, async (tx) => {
+      const locked = await lockAccount(tx, a.accountId, 'event');
+      return [
+        (await findOrCreateCustomer(tx, locked, stranger.uid, null))!,
+        (await findOrCreateCustomer(tx, locked, uid(), null))!,
+      ];
+    });
+    await sweep(a.tenantId);
+    await withTenant(a.tenantId, (tx) =>
+      applyMerge(tx, { keptId: to, mergedId: from, actor: { kind: 'system' } }),
+    );
+    expect(await customerState(a.tenantId, to)).toMatchObject([{ nickname: 'Dino' }]);
   });
 
   it('does not overwrite a manual full name', async () => {

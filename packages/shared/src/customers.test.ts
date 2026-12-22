@@ -519,6 +519,19 @@ describe('customer code (S29-01)', () => {
     expect(parse('202612220001')).toBe(true);
     expect(parse('KH-0000012345')).toBe(true);
     expect(parse('0912/345/678')).toBe(false);
+    for (const code of [
+      '(0912) 345 678',
+      '0912 - 345 - 678',
+      '0912_345_678',
+      '0912  345 678',
+      '0084912345678',
+      '(+84) 912 345 678',
+      '02812345678',
+      'KH-02438251234',
+      '+84 28 1234 5678',
+    ]) {
+      expect(parse(code), code).toBe(false);
+    }
     expect(parse('KH-0912345678')).toBe(false);
     expect(parse('+84 912 345 678')).toBe(false);
   });

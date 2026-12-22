@@ -260,6 +260,8 @@ export async function collectContacts(
   const users = new Map<string, ContactUser>();
   const groups = new Map<string, ContactGroup>();
   let usersComplete = false;
+  // The whole list was read, even when it is empty (which never marks anyone gone).
+  let friendsReadToEnd = false;
   let groupsComplete = false;
   let dropped = 0;
   let invalidUsers = 0;
@@ -280,11 +282,9 @@ export async function collectContacts(
         if (!users.has(user.externalId)) users.set(user.externalId, user);
       }
       if (parsed.count !== pageSize) {
-        usersComplete =
-          parsed.count < pageSize &&
-          parsed.count !== FRIEND_SUSPECT_COUNT &&
-          invalidUsers === 0 &&
-          users.size > 0;
+        friendsReadToEnd =
+          parsed.count < pageSize && parsed.count !== FRIEND_SUSPECT_COUNT && invalidUsers === 0;
+        usersComplete = friendsReadToEnd && users.size > 0;
         break;
       }
     }
@@ -321,7 +321,7 @@ export async function collectContacts(
   }
   // S29-01: a spa can name someone who is not a friend. Only with a complete friend list, so a
   // missed friend is never written back as a non-friend.
-  if (usersComplete) {
+  if (friendsReadToEnd) {
     for (const [externalId, aliasName] of aliases) {
       if (users.has(externalId)) continue;
       users.set(externalId, {

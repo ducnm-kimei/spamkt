@@ -385,7 +385,7 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     await owner.end();
   });
 
-  it('upserts idempotently: same rows, stable ids, updated_at moves, a null globalId keeps the stored one', async () => {
+  it('upserts idempotently: stable ids, updated_at moves only on a change, a null globalId keeps the stored one', async () => {
     const { tenantId, account } = await fixture();
     const t1 = new Date('2026-12-12T01:00:00Z');
     const t2 = new Date('2026-12-12T02:00:00Z');
@@ -403,7 +403,9 @@ describe('channel_contacts as spa_gateway (DB)', () => {
     expect(second).toHaveLength(3);
     expect(second.map((r) => r.id)).toEqual(first.map((r) => r.id));
     for (const [i, row] of second.entries()) {
-      expect(row.updated_at.getTime()).toBeGreaterThan(first[i]!.updated_at.getTime());
+      // 1002 is unchanged: it must not look dirty to the alias sweep.
+      if (row.external_id === '1002') expect(row.updated_at).toEqual(first[i]!.updated_at);
+      else expect(row.updated_at.getTime()).toBeGreaterThan(first[i]!.updated_at.getTime());
       expect(row.last_synced_at.toISOString()).toBe(t2.toISOString());
     }
     expect(second.find((r) => r.external_id === '1001')?.global_id).toBe('G1001');
