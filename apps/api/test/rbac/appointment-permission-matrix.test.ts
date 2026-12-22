@@ -6,10 +6,12 @@ import { dirname } from 'node:path';
 import type { AppointmentStatus } from '@spamkt/shared';
 import { sql } from 'drizzle-orm';
 import { v7 as uuid } from 'uuid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeDatabase, withTenant } from '../../src/platform/db/index.js';
 import { PermissionCache } from '../../src/modules/rbac/permission-cache.js';
 import { lockRbacRevision } from '../../src/modules/rbac/revision-lock.js';
+import { BookingModule } from '../../src/modules/booking/booking.module.js';
+import { BrandingStorage } from '../../src/platform/storage/branding-storage.js';
 import {
   APPOINTMENT_ROLE_GRANTS,
   appointmentReach,
@@ -305,6 +307,17 @@ async function appointmentCell(
 }
 
 beforeAll(async () => {
+  // S28-05: STORAGE_* is unset on the test host, so an unmocked createPortalUpload would 503
+  // (STORAGE_UNAVAILABLE) on POST /services/image-uploads. With the spy the cell is a
+  // deterministic 200; only createPortalUpload is reached (`:id/image` fails the key check first).
+  const storage = server.app.select(BookingModule).get(BrandingStorage, { strict: true });
+  vi.spyOn(storage, 'available', 'get').mockReturnValue(true);
+  vi.spyOn(storage, 'createPortalUpload').mockImplementation(async (tenantId) => ({
+    url: 'https://upload.invalid/',
+    fields: {},
+    uploadKey: `tenants/${tenantId}/portal/uploads/${uuid()}`,
+    expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  }));
   world = await buildCustomerWorld(bindHost, parsePermissionsDoc());
   const previous = await withTenant(world.cw.a.tenantId, (tx) =>
     tx.execute<{ id: string }>(sql`SELECT id FROM users`),
@@ -765,8 +778,13 @@ function settingsExpected(route: string, actor: Actor, a: BuiltAppointment): Exp
   const allWrite =
     route === 'PATCH /tenant/booking' ||
     route === 'POST /services' ||
-    route === 'PATCH /services/:id';
+    route === 'PATCH /services/:id' ||
+    route === 'POST /services/image-uploads' ||
+    route === 'POST /services/:id/image' ||
+    route === 'POST /services/:id/image/remove';
   if (allWrite && grants(actor)['booking.settings'] !== 'all') return denied;
+  // S28-02b: a settings-wide write with no record; @HttpCode(200), not the 201 of POST /services.
+  if (route === 'POST /services/image-uploads') return ok(200);
   if (
     route.startsWith('GET /tenant/') ||
     route === 'PATCH /tenant/booking' ||
@@ -775,6 +793,10 @@ function settingsExpected(route: string, actor: Actor, a: BuiltAppointment): Exp
   )
     return ok(route.startsWith('POST ') ? 201 : 200);
   if (a.tenant !== 'main') return notFound;
+  // S28-02b: `uploadKey: 'x'` fails the key check (after scope, row and version gates) with 400;
+  // remove is a no-op 200 on an imageless row, no audit row.
+  if (route === 'POST /services/:id/image') return { status: 400, code: 'SERVICE_IMAGE_INVALID' };
+  if (route === 'POST /services/:id/image/remove') return ok();
   if (route === 'PATCH /services/:id') return ok();
   const covered =
     reachesBranch(actor, a, 'booking.settings') ||
@@ -796,6 +818,7 @@ describe('S4 settings: branch scope versus tenant-wide all scope', () => {
         'PATCH /tenant/booking',
         'GET /services',
         'POST /services',
+        'POST /services/image-uploads',
       ].includes(route);
       for (const actor of actors) {
         for (const a of global ? [places()[0]!] : places()) {
@@ -805,7 +828,11 @@ describe('S4 settings: branch scope versus tenant-wide all scope', () => {
           const resourceId = uuid();
           let userId = uuid();
           await withTenant(t.tenantId, async (tx) => {
-            if (route === 'PATCH /services/:id') {
+            if (
+              route === 'PATCH /services/:id' ||
+              route === 'POST /services/:id/image' ||
+              route === 'POST /services/:id/image/remove'
+            ) {
               await tx.execute(sql`INSERT INTO services(id,tenant_id,name,duration_minutes)
               VALUES (${id},${t.tenantId},${`Matrix ${id}`},30)`);
             }
