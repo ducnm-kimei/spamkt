@@ -5,11 +5,13 @@ import {
   createCustomerPackageBodySchema,
   customerPackageListQuerySchema,
   customerPackageTemplateListSchema,
+  priceCustomPackage,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
   type CustomerPackageDisplayStatus,
   type CustomerPackageStatus,
 } from './customer-package.ts';
+import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 
 const A = '01900000-0000-7000-8000-00000000000a';
 const B = '01900000-0000-7000-8000-00000000000b';
@@ -176,5 +178,28 @@ describe('customer package bodies', () => {
     expect(cancelCustomerPackageBodySchema.safeParse({ reason: 'x' }).success).toBe(false);
     expect(customerPackageListQuerySchema.parse({})).toEqual({ limit: 30 });
     expect(customerPackageListQuerySchema.safeParse({ limit: '51' }).success).toBe(false);
+  });
+});
+
+describe('priceCustomPackage', () => {
+  const max = MAX_UNIT_PRICE_VND;
+  const lines = (n: number) => Array.from({ length: n }, () => 1);
+  it.each<[string, number[], number, { subtotalVnd: number; totalVnd: number } | null]>([
+    ['sums the lines', [100, 200], 0, { subtotalVnd: 300, totalVnd: 300 }],
+    ['allows a full discount', [100, 200], 300, { subtotalVnd: 300, totalVnd: 0 }],
+    ['allows a free line', [0], 0, { subtotalVnd: 0, totalVnd: 0 }],
+    ['rejects a negative discount', [100, 200], -1, null],
+    ['rejects a discount above the subtotal', [100, 200], 301, null],
+    ['rejects a negative price', [-1], 0, null],
+    ['rejects a fractional price', [1.5], 0, null],
+    ['rejects a NaN price', [Number.NaN], 0, null],
+    ['rejects a fractional discount', [100], 1.5, null],
+    ['rejects no lines', [], 0, null],
+    ['allows 10 lines', lines(10), 0, { subtotalVnd: 10, totalVnd: 10 }],
+    ['rejects 11 lines', lines(11), 0, null],
+    ['allows the largest subtotal', [max - 1, 1], 0, { subtotalVnd: max, totalVnd: max }],
+    ['rejects a subtotal above the largest', [max, 1], 0, null],
+  ])('%s', (_name, prices, discount, expected) => {
+    expect(priceCustomPackage(prices, discount)).toEqual(expected);
   });
 });

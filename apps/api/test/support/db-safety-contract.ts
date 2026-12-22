@@ -901,7 +901,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
     'public.customer_package_items': {
       table: ['SELECT', 'DELETE'],
       columns: {
-        INSERT: ['id', 'tenant_id', 'package_id', 'service_id', 'sessions_included'],
+        INSERT: ['id', 'tenant_id', 'package_id', 'service_id', 'sessions_included', 'price_vnd'],
         UPDATE: ['sessions_included', 'updated_at'],
       },
     },

@@ -26,9 +26,9 @@ BEGIN
 			'title,branch_id,expires_on,reference_price_vnd,internal_note,status,cancel_reason,version,updated_at',
 			'no_truncate:refuse_truncate'),
 		('customer_package_items',
-			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now()',
+			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),price_vnd:bigint:f:',
 			'SELECT,DELETE',
-			'id,tenant_id,package_id,service_id,sessions_included',
+			'id,tenant_id,package_id,service_id,sessions_included,price_vnd',
 			'sessions_included,updated_at',
 			'items_guard:customer_package_items_guard,no_truncate:refuse_truncate'),
 		('customer_package_usages',
@@ -166,6 +166,7 @@ DECLARE
 	only_id uuid := gen_random_uuid();
 	pkg_sql text;
 	item_sql text;
+	price_sql text;
 	use_sql text;
 	order_sql text;
 	set_sql text;
@@ -180,6 +181,9 @@ BEGIN
 	-- package_id, service_id, sessions
 	item_sql := format('INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included)
 		VALUES (gen_random_uuid(), %L, %%L, %%L, %%s)', a);
+	-- package_id, service_id, line price
+	price_sql := format('INSERT INTO customer_package_items (id, tenant_id, package_id, service_id, sessions_included, price_vnd)
+		VALUES (gen_random_uuid(), %L, %%L, %%L, 1, %%s)', a);
 	-- id, package_id, item_id, kind, appointment_id, reverses_usage_id, reason, actor
 	use_sql := format('INSERT INTO customer_package_usages (tenant_id, id, package_id, package_item_id, kind, appointment_id, reverses_usage_id, reason, actor_user_id)
 		VALUES (%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L, %%L)', a);
@@ -218,6 +222,8 @@ BEGIN
 		('creator of another tenant', '23503', NULL, format(pkg_sql, cu, 't', NULL, NULL, NULL, current_setting('test.user_b'))),
 		('0 sessions', '23514', NULL, format(item_sql, unused, svc2, 0)),
 		('101 sessions', '23514', NULL, format(item_sql, unused, svc2, 101)),
+		('negative line price', '23514', 'customer_package_items_price_check', format(price_sql, unused, svc2, -1)),
+		('line price over the cap', '23514', 'customer_package_items_price_check', format(price_sql, unused, svc2, 2147483648)),
 		('duplicate service', '23505', NULL, format(item_sql, unused, svc, 1)),
 		('service of another tenant', '23503', NULL, format(item_sql, unused, current_setting('test.service_b'), 1)),
 		('package of another tenant', '23503', NULL, format(item_sql, current_setting('test.package_b'), svc2, 1)),
@@ -262,6 +268,8 @@ BEGIN
 		END IF;
 	END LOOP;
 
+	-- A free line is a valid price.
+	EXECUTE format(price_sql, unused, svc2, 0);
 	-- Unused lines stay editable; a completed or cancelled package takes no new use.
 	UPDATE customer_package_items SET sessions_included = 2, updated_at = now() WHERE package_id = unused;
 	DELETE FROM customer_package_items WHERE package_id = unused;

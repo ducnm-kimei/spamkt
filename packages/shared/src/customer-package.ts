@@ -2,7 +2,7 @@
 // Contract and derived totals only: no DB or API here.
 import { z } from 'zod';
 import { isWellFormedText } from './auth.ts';
-import { billingReasonSchema, MAX_PAYMENT_VND } from './customer-billing.ts';
+import { billingReasonSchema, MAX_PAYMENT_VND, MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 
 export const CUSTOMER_PACKAGE_STATUSES = ['active', 'completed', 'cancelled'] as const;
 export const CUSTOMER_PACKAGE_DISPLAY_STATUSES = [
@@ -21,6 +21,7 @@ export type CustomerPackageUsageKind = (typeof CUSTOMER_PACKAGE_USAGE_KINDS)[num
 export const CUSTOMER_PACKAGE_PAGE_DEFAULT = 30;
 export const CUSTOMER_PACKAGE_PAGE_MAX = 50;
 export const PACKAGE_ITEMS_MAX = 5;
+export const CUSTOM_PACKAGE_ITEMS_MAX = 10;
 export const PACKAGE_SESSIONS_MAX = 100;
 export const CUSTOMER_PACKAGE_TEMPLATE_LIST_MAX = 300;
 
@@ -229,4 +230,18 @@ export function summarizeCustomerPackage(input: {
           ? 'near_empty'
           : 'active';
   return { totalSessions, usedSessions, remainingSessions, nearEmpty, displayStatus };
+}
+
+// S31-01: a custom package (no catalogue package) is priced per line: sum of the lines minus the
+// discount. Null when the lines, the discount or the subtotal are out of range.
+export function priceCustomPackage(
+  prices: readonly number[],
+  discountVnd: number,
+): { subtotalVnd: number; totalVnd: number } | null {
+  const isAmount = (n: number) => Number.isInteger(n) && n >= 0;
+  if (prices.length < 1 || prices.length > CUSTOM_PACKAGE_ITEMS_MAX) return null;
+  if (!prices.every(isAmount) || !isAmount(discountVnd)) return null;
+  const subtotalVnd = prices.reduce((sum, price) => sum + price, 0);
+  if (subtotalVnd > MAX_UNIT_PRICE_VND || discountVnd > subtotalVnd) return null;
+  return { subtotalVnd, totalVnd: subtotalVnd - discountVnd };
 }
