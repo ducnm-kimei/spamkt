@@ -34,6 +34,7 @@
   "roles": {
     "orchestrate": {
       "default": ["opencode-go", "deepseek-v4.1-flash"],
+      "quota_alt": ["openai", "gpt-6-luna"],
       "fallback": [["claude", "sonnet"], ["openai", "gpt-6.1-sol"], ["xingchi", "gpt-6.1-sol"]]
     },
     "brainstorm": {
