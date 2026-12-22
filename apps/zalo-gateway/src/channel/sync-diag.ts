@@ -51,6 +51,9 @@ const CAUSE_TEXT: readonly (readonly [string, SyncCause])[] = [
   ['Connection closed before', 'connection_closed'],
   ['fetch failed', 'network'], // the batch download or the id lookup over HTTP
   ['Failed to download sync data', 'network'],
+  ['Request failed with status code', 'network'], // decryptGlobalID, once per request
+  ['Failed to parse response data', 'network'],
+  ['terminated', 'network'], // the download's connection dropped midway
   ['Request timed out', 'request_timeout'],
   ['Listener is not connected', 'not_listening'],
   ['not confirmed on the phone', 'not_confirmed'],

@@ -24,6 +24,11 @@ const MAX_RESUME_WAITS = 180; // 15 min: past the longest restart backoff and a 
  */
 export const MAX_DROPS_PER_HOUR = 4;
 const HOUR_MS = 3_600_000;
+/**
+ * How long a stopped sync remembers what it stored, so the next request goes on from there. Short:
+ * a remembered conversation is not asked again, and may have had messages since.
+ */
+const RESUME_MEMORY_MS = 2 * HOUR_MS;
 
 /** The session restarts after it: counts against the supervisor's restart budget. */
 const dropped = (result: Extract<SyncMessagesResult, { ok: false }>): boolean =>
@@ -61,6 +66,8 @@ export class CommandSubscriber {
   #interrupted = false;
   readonly #syncing = new Set<string>();
   readonly #drops = new Map<string, number[]>(); // by account: monotonic times within the hour
+  // By account: what an unfinished sync stored. Memory only: a gateway restart forgets it.
+  readonly #stored = new Map<string, { since: number; done: Set<string> }>();
   constructor(
     redis: Redis,
     private readonly supervisor: Pick<Supervisor, 'listed' | 'rescan' | 'syncMessages'>,
@@ -143,9 +150,16 @@ export class CommandSubscriber {
       return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, { ...scope, code: 'DROP_BUDGET' });
     }
     this.#syncing.add(scope.channelAccountId);
-    const done = new Set<string>();
+    const kept = this.#stored.get(scope.channelAccountId);
+    const memory =
+      kept && performance.now() - kept.since < RESUME_MEMORY_MS
+        ? kept
+        : { since: performance.now(), done: new Set<string>() };
+    this.#stored.set(scope.channelAccountId, memory);
+    const { done } = memory;
     let stalled = 0;
     let waits = 0;
+    let uncounted = false; // the last failure left the session up, as far as it showed
     try {
       for (let attempt = 1; !this.#closed; attempt++) {
         const before = done.size;
@@ -165,6 +179,11 @@ export class CommandSubscriber {
           // Still reconnecting (or the contact sync of the new session runs): wait, not an attempt.
           const waiting = result.code === 'not_connected' || result.code === 'busy';
           if (attempt > 1 && waiting && ++waits <= MAX_RESUME_WAITS) {
+            // A silently dead socket: the failure said a timeout, the probe then restarted it.
+            if (uncounted && result.code === 'not_connected') {
+              this.#recentDrops(scope.channelAccountId).push(performance.now());
+              uncounted = false;
+            }
             attempt--;
             await this.#pause(this.resumeDelayMs);
             continue;
@@ -178,6 +197,7 @@ export class CommandSubscriber {
           stalled = done.size > before ? 0 : stalled + 1;
           const drops = this.#recentDrops(scope.channelAccountId);
           if (dropped(result)) drops.push(performance.now());
+          uncounted = !dropped(result);
           if (drops.length >= MAX_DROPS_PER_HOUR) {
             return void this.log.warn(GATEWAY_LOG.messagesSyncFailed, {
               ...scope,
@@ -195,6 +215,7 @@ export class CommandSubscriber {
           await this.#pause(this.resumeDelayMs);
           continue;
         }
+        this.#stored.delete(scope.channelAccountId); // complete: the next request starts over
         this.#logDiag(scope, result.diag);
         this.log.info(GATEWAY_LOG.messagesSynced, {
           ...scope,

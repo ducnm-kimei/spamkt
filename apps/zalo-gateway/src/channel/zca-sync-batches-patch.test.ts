@@ -52,7 +52,7 @@ async function patched() {
 }
 
 /** 65 conversations, one message each; request `failAt` throws; the phone fails `unsent`. */
-function fake(failAt = 0, unsent: string[] = []) {
+function fake(failAt = 0, unsent: string[] = [], absent: string[] = []) {
   const asked: string[][] = [];
   const ctx = {
     run: async (s: { type: string; queries: { partition: string }[] }) => {
@@ -66,10 +66,12 @@ function fake(failAt = 0, unsent: string[] = []) {
       }
       asked.push(s.queries.map((q) => q.partition));
       if (asked.length === failAt) throw new Error('socket closed');
-      const partitions = s.queries.map((q) => ({
-        id: q.partition,
-        messages: [{ globalId: q.partition, clientId: '1', timestamp: 1, senderId: 'u' }],
-      }));
+      const partitions = s.queries
+        .filter((q) => !absent.includes(q.partition))
+        .map((q) => ({
+          id: q.partition,
+          messages: [{ globalId: q.partition, clientId: '1', timestamp: 1, senderId: 'u' }],
+        }));
       const errors = s.queries
         .filter((q) => unsent.includes(q.partition))
         .map((q) => ({ partition: q.partition, code: 1 }));
@@ -126,6 +128,21 @@ describe('zca-js syncMessages batch patch', () => {
     expect(partitions).not.toContain('oneone/1');
     expect(errors).toBe(1);
     expect(result).toMatchObject({ errors: [] }); // counted once, with its batch
+  });
+
+  it('does not report as delivered what never arrived, error or not', async () => {
+    const factory = await patched();
+    const s = fake(0, [], ['oneone/2']);
+    const partitions: string[] = [];
+    await factory(
+      s.ctx,
+      s.api,
+    )({
+      from: 0,
+      onBatch: async (b: Batch & { partitions: string[] }) => void partitions.push(...b.partitions),
+    });
+    expect(partitions).toHaveLength(64);
+    expect(partitions).not.toContain('oneone/2');
   });
 
   it('returns everything at the end, as before, when no option is given', async () => {

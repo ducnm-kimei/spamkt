@@ -128,6 +128,39 @@ describe('CommandSubscriber', () => {
     expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(4);
   });
 
+  it('remembers what a stopped sync stored, and forgets once a sync completes', async () => {
+    const s = await setup();
+    s.supervisor.syncMessages.mockImplementationOnce(async (...args: unknown[]) => {
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      onProgress({ partitions: ['oneone/1'], done: 1, total: 2, messages: 1 });
+      return { ok: false, code: 'sync_refused' } as never; // not resumed by itself
+    });
+    const skipped = (call: number) => (s.supervisor.syncMessages.mock.calls[call] as unknown[])[3];
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('sync_refused'));
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('messages.synced'));
+    expect(skipped(1)).toMatchObject({ skip: ['oneone/1'] });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(3));
+    expect(skipped(2)).toMatchObject({ skip: [] });
+  });
+
+  it('counts a session found down after a timeout against the hourly budget', async () => {
+    const s = await setup();
+    const stalled = { ok: false, code: 'sync_sdk_failed', diag: undefined };
+    // Each round: a timeout, then the restarted session is not up yet, then up again.
+    let call = 0;
+    s.supervisor.syncMessages.mockImplementation(async (...args: unknown[]) => {
+      if (call++ % 2 === 1) return { ok: false, code: 'not_connected' } as never;
+      const { onProgress } = args[3] as { onProgress: (p: object) => void };
+      onProgress({ partitions: [randomUUID()], done: 1, total: 99, messages: 1 });
+      return { ...stalled, diag: { cause: 'phone_stalled' } } as never;
+    });
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.lines.join('')).toContain('DROP_BUDGET'));
+  });
+
   it('rescans once despite duplicate delivery; start and stop reconcile immediately', async () => {
     const s = await setup(),
       event = s.event();

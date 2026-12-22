@@ -73,10 +73,11 @@ const loop = ({
                 await options.onBatch({
                     conversations: batch,
                     errors: batchErrors,
-                    // Not the ones the phone failed to send: a resumed sync asks for those again.
+                    // Only what really arrived: a resumed sync asks again for the rest (failed by the
+                    // phone, even without saying which).
                     partitions: slice
                         .map(([partition]) => partition)
-                        .filter((partition) => !batchErrors.some((e) => e.partition === partition)),
+                        .filter((partition) => protoMessages.has(partition) && !batchErrors.some((e) => e.partition === partition)),
                     done: total - entries.length + i + slice.length,
                     total,
                 });
