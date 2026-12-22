@@ -6,6 +6,10 @@
 # build-images and the E2E smoke run once per sprint (sprint-gate.sh). The PR gate runs no local CI and, since 10/12/2026, no Docker check at all: a phase is reviewed and merged (agent-workflow.md
 # "Lớp 3").
 #   scripts/workflow-stable/task-gate.sh <task>             # run the gate, e.g. S3-07
+#   scripts/workflow-stable/task-gate.sh --pre-merge <task> [branch]   # the same light CI on the task branch
+#     (default cook2/<task>, one PR per task) BEFORE its PR merges: red = one more commit on that branch, never a second PR.
+#     Files = the branch's diff against origin/$COOK2_BASE. Marks nothing (no red mark, no done): the gate after the merge
+#     still does that. Exit 0 green, 1 red, 2 did not run.
 #   scripts/workflow-stable/task-gate.sh --status [<task>…] # list red tasks (all, or only the given ones); exit 1 if any
 # Soft freeze: a red gate does NOT stop merges. It marks the task red (<main checkout>/.cook/ci-red/<task>, first line =
 # the failing sha), so the task cannot be marked done and no task depending on it may start. The agent opens a FIX PR
@@ -38,7 +42,9 @@ if [ "${1:-}" = "--status" ]; then
   [ $n -eq 0 ] && echo "no red task"
   [ $n -eq 0 ]; exit $?
 fi
-T=${1:?usage: task-gate.sh <task> | --status [<task>…]}
+PRE=0; if [ "${1:-}" = "--pre-merge" ]; then PRE=1; shift; fi
+T=${1:?usage: task-gate.sh [--pre-merge] <task> [branch] | --status [<task>…]}
+BRANCH=${2:-cook2/$T}
 [[ "$T" =~ ^S[0-9]+-[0-9A-Za-z]+$ ]] || { echo "task-gate: task must look like S3-07, got '$T'" >&2; exit 2; }
 cook2_trial_forbid "task-gate.sh (it marks the task done on dev; a trial uses trial-gate.sh)" "$T"
 if [ -n "$COOK2_SPRINT" ]; then W=$(cook2_dir "$T"); else W=.cook2/${T%%-*}/$T; fi
@@ -51,17 +57,28 @@ git fetch -q origin "$COOK2_BASE" || { echo "task-gate: git fetch failed"; exit 
 sha=$(git rev-parse "origin/$COOK2_BASE")
 GATES=$(mktemp -d); COOK2_EXIT_FILES+=("$GATES"); trap cook2_on_exit EXIT
 git show "origin/$COOK2_BASE:scripts/cook-local-ci.sh" > "$GATES/cook-local-ci.sh" || { echo "task-gate: cannot read cook-local-ci.sh"; exit 2; }
+if [ "$PRE" = 1 ]; then
+  git fetch -q origin "$BRANCH" || { echo "task-gate: cannot fetch $BRANCH (push it first)"; exit 2; }
+  sha=$(git rev-parse FETCH_HEAD)
+  git merge-base --is-ancestor "origin/$COOK2_BASE" "$sha" || echo "task-gate: note: $BRANCH is behind origin/$COOK2_BASE; the gate after the merge still covers the combination"
+fi
 record() { printf '{"task":"%s","sha":"%s","ok":%s,%s"at":"%s"}\n' "$1" "$sha" "$2" "${3:+\"skipped\":\"$3\",}" "$(date -u +%FT%TZ)" > "$4"; }
 
 # Files the task changed: its squash commits on the base branch carry the task id in the title, with or without a phase
 # letter ("feat(S6-03b): ...", "fix(api): ... (S5-16f)", "S6-03: ..."). S6-03 never matches S6-030 or S6-031.
 re="(^|[^0-9A-Za-z-])${T}[a-z]?([^0-9A-Za-z]|$)"
-FILES=$(for c in $(git log "origin/$COOK2_BASE" --format=%H -E --grep="$re" -n 200); do
-  git show --name-only --format= "$c"
-done | sort -u | sed '/^$/d')
+if [ "$PRE" = 1 ]; then
+  FILES=$(git diff --name-only --no-renames "origin/$COOK2_BASE...$sha" | sort -u)
+  [ -n "$FILES" ] || { echo "task-gate: $BRANCH has no change against origin/$COOK2_BASE"; exit 2; }
+else
+  FILES=$(for c in $(git log "origin/$COOK2_BASE" --format=%H -E --grep="$re" -n 200); do
+    git show --name-only --format= "$c"
+  done | sort -u | sed '/^$/d')
+fi
 # Docs and process only: nothing to test. A task with no commit found (yet) runs on the diff since the last green gate.
 PROCESS_ONLY='^(docs/|\.claude/|\.github/|scripts/(cook[^/]*|workflow-stable/.*|merge-pr\.sh|release-digest\.sh)$)|\.md$'
 if [ -n "$FILES" ] && ! grep -qvE "$PROCESS_ONLY" <<< "$FILES" && [ ! -f "$RED/$T" ]; then
+  [ "$PRE" = 0 ] || { echo "OK pre-merge task gate $T ${sha:0:7} (docs/process only: no CI)"; exit 0; }
   record "$T" true "docs/process only" "$W/task-gate.json"
   bash "$COOK2_HELPERS/mark-done.sh" "$T" "$sha" 2>&1 | tail -3 || echo "task-gate: mark-done failed (done mark kept); mark the row by hand"
   echo "OK task gate $T ${sha:0:7} (the task changed docs/process only: no CI)"; exit 0
@@ -74,6 +91,9 @@ COOK_HEAVY_LABEL="task-gate-$T" COOK_CI_LOGTAG="$T" COOK_CI_TIER=task COOK_CI_FI
 # to a verdict: treat as infrastructure.
 if [ $rc -ne 0 ] && [ $rc -ne 1 ]; then
   tail -15 "$W/task-gate.log"; echo "task gate $T did not run (infrastructure error, not marked): run it again"; exit 2
+fi
+if [ $rc -eq 0 ] && [ "$PRE" = 1 ]; then
+  echo "OK pre-merge task gate $T ${sha:0:7}"; exit 0
 fi
 if [ $rc -eq 0 ]; then
   # Only THIS task's red mark: the light gate tests only this task's files, so a green run says nothing about another task.
@@ -103,6 +123,10 @@ if [ -f "$ci_log" ] && grep -qE '^make test-task: [1-9][0-9]*$' "$W/task-gate.lo
   if [ "$nfail" -gt 0 ] && [ "$nfail" -eq "$ntime" ]; then
     tail -15 "$W/task-gate.log"; echo "task gate $T: $nfail failure(s), all timeouts (machine load): not marked, run it again"; exit 2
   fi
+fi
+if [ "$PRE" = 1 ]; then
+  tail -30 "$W/task-gate.log"
+  echo "FAIL pre-merge task gate $T ${sha:0:7}: fix with one more commit on $BRANCH, then run it again (no new PR, nothing marked; log: $ci_log)"; exit 1
 fi
 mkdir -p "$RED"
 printf '%s\ntask %s: CI cấp task (nhẹ) đỏ trên %s %s (log: %s)\n' "$sha" "$T" "$COOK2_BASE" "${sha:0:7}" "$ci_log" > "$RED/$T"
