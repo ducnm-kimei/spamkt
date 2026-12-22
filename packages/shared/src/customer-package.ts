@@ -27,6 +27,7 @@ export const CUSTOMER_PACKAGE_TEMPLATE_LIST_MAX = 300;
 
 export const CUSTOMER_PACKAGE_ERROR_CODES = {
   PACKAGE_IN_USE: 'PACKAGE_IN_USE',
+  PACKAGE_PRICED: 'PACKAGE_PRICED',
   PACKAGE_EXHAUSTED: 'PACKAGE_EXHAUSTED',
   PACKAGE_NOT_ACTIVE: 'PACKAGE_NOT_ACTIVE',
   PACKAGE_USAGE_ALREADY_REVERSED: 'PACKAGE_USAGE_ALREADY_REVERSED',
@@ -52,19 +53,24 @@ const title = lengthBetween(1, 120);
 const internalNote = lengthBetween(0, 500).transform((s) => (s === '' ? null : s));
 const referencePriceVnd = z.int().min(0).max(MAX_PAYMENT_VND);
 const version = z.int().min(1);
-const items = z
-  .array(
-    z.strictObject({
-      serviceId: uuid,
-      sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
-    }),
-  )
-  .min(1)
-  .max(PACKAGE_ITEMS_MAX)
-  .refine(
-    (list) => new Set(list.map((item) => item.serviceId)).size === list.length,
-    'duplicate service',
-  );
+const itemFields = {
+  serviceId: uuid,
+  sessionsIncluded: z.int().min(1).max(PACKAGE_SESSIONS_MAX),
+};
+const itemList = <T extends z.ZodType<{ serviceId: string }>>(item: T) =>
+  z
+    .array(item)
+    .min(1)
+    .max(CUSTOM_PACKAGE_ITEMS_MAX)
+    .refine(
+      (list) => new Set(list.map((line) => line.serviceId)).size === list.length,
+      'duplicate service',
+    );
+// S31-01: only a new custom package takes a line price (package-sales); an edit never does.
+const createItems = itemList(
+  z.strictObject({ ...itemFields, priceVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND).optional() }),
+);
+const updateItems = itemList(z.strictObject(itemFields));
 
 const fields = {
   title,
@@ -72,7 +78,7 @@ const fields = {
   expiresOn: z.iso.date().nullable().optional(),
   referencePriceVnd: referencePriceVnd.nullable().optional(),
   internalNote: internalNote.nullable().optional(),
-  items,
+  items: createItems,
 };
 
 // S25-07: `catalogPackageId` copies an active catalogue package as a snapshot; own title, items
@@ -81,19 +87,27 @@ export const createCustomerPackageBodySchema = z
   .strictObject({
     ...fields,
     title: title.optional(),
-    items: items.optional(),
+    items: createItems.optional(),
     catalogPackageId: uuid.optional(),
   })
   .refine(
     (body) =>
       body.catalogPackageId !== undefined || (body.title !== undefined && body.items !== undefined),
     'title and items are required without a template',
+  )
+  .refine(
+    (body) =>
+      body.catalogPackageId === undefined ||
+      body.items === undefined ||
+      (body.items.length <= PACKAGE_ITEMS_MAX &&
+        body.items.every((item) => item.priceVnd === undefined)),
+    'a template takes fewer lines and no line price',
   );
 export const updateCustomerPackageBodySchema = z
   .strictObject({
     ...fields,
     title: title.optional(),
-    items: items.optional(),
+    items: updateItems.optional(),
     version,
   })
   .refine(
@@ -128,6 +142,7 @@ export const customerPackageItemSchema = z.strictObject({
   sessionsIncluded: z.int().min(1),
   used: z.int().min(0),
   remaining: z.int().min(0),
+  priceVnd: z.int().min(0).nullable(),
 });
 export const customerPackageSchema = z.strictObject({
   id: z.uuid(),

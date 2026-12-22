@@ -11,6 +11,7 @@ import {
   type CustomerPackageDisplayStatus,
   type CustomerPackageStatus,
 } from './customer-package.ts';
+import { customerPackageSaleBodySchema } from './customer-package-sale.ts';
 import { MAX_UNIT_PRICE_VND } from './customer-billing.ts';
 
 const A = '01900000-0000-7000-8000-00000000000a';
@@ -138,11 +139,12 @@ describe('customer package bodies', () => {
     expect(createCustomerPackageBodySchema.safeParse({ ...create, ...nulls }).success).toBe(true);
   });
 
-  const six = Array.from({ length: 6 }, (_, i) =>
-    line(`01900000-0000-7000-8000-00000000000${i}`, 1),
-  );
+  const lines = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      line(`01900000-0000-7000-8000-${String(i).padStart(12, '0')}`, 1),
+    );
   it.each<[string, object]>([
-    ['six items', { items: six }],
+    ['eleven items', { items: lines(11) }],
     ['no item', { items: [] }],
     ['a duplicate service', { items: [line(A, 1), line(A.toUpperCase(), 2)] }],
     ['zero sessions', { items: [line(A, 0)] }],
@@ -156,6 +158,32 @@ describe('customer package bodies', () => {
     ['an unknown key', { status: 'active' }],
   ])('refuses %s', (_name, over) => {
     expect(createCustomerPackageBodySchema.safeParse({ ...create, ...over }).success).toBe(false);
+  });
+
+  it('takes ten custom lines; a catalogue package keeps five lines and no line price', () => {
+    const ok = (body: object) => createCustomerPackageBodySchema.safeParse(body).success;
+    const priced = [{ ...line(A, 1), priceVnd: 1 }];
+    expect(ok({ ...create, items: lines(10) })).toBe(true);
+    expect(ok({ ...create, items: priced })).toBe(true);
+    expect(ok({ catalogPackageId: B, items: lines(5) })).toBe(true);
+    expect(ok({ catalogPackageId: B, items: lines(6) })).toBe(false);
+    expect(ok({ catalogPackageId: B, items: priced })).toBe(false);
+  });
+
+  it('a patch never takes a line price', () => {
+    const body = { version: 1, items: [{ ...line(A, 1), priceVnd: 1 }] };
+    expect(updateCustomerPackageBodySchema.safeParse(body).success).toBe(false);
+  });
+
+  it('a sale needs exactly one of unit price and discount', () => {
+    const ok = (sale: object) =>
+      customerPackageSaleBodySchema.safeParse({ package: {}, sale: { branchId: B, ...sale } })
+        .success;
+    expect(ok({ unitPriceVnd: 1 })).toBe(true);
+    expect(ok({ discountVnd: 0 })).toBe(true);
+    expect(ok({})).toBe(false);
+    expect(ok({ unitPriceVnd: 1, discountVnd: 0 })).toBe(false);
+    expect(ok({ discountVnd: -1 })).toBe(false);
   });
 
   it('patches need a version and at least one field', () => {

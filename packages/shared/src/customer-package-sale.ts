@@ -13,10 +13,17 @@ import { customerPackageSchema } from './customer-package.ts';
 
 export const customerPackageSaleBodySchema = z.strictObject({
   package: z.record(z.string(), z.unknown()),
-  sale: z.strictObject({
-    branchId: z.uuid().transform((id) => id.toLowerCase()),
-    unitPriceVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND),
-  }),
+  // S31-01: unit price for a catalogue package, discount for a custom one.
+  sale: z
+    .strictObject({
+      branchId: z.uuid().transform((id) => id.toLowerCase()),
+      unitPriceVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND).optional(),
+      discountVnd: z.int().min(0).max(MAX_UNIT_PRICE_VND).optional(),
+    })
+    .refine(
+      (sale) => (sale.unitPriceVnd === undefined) !== (sale.discountVnd === undefined),
+      'exactly one of unitPriceVnd and discountVnd',
+    ),
   payment: z
     .strictObject({
       amountVnd: paymentAmountSchema,

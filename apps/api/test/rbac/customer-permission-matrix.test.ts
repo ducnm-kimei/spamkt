@@ -801,9 +801,9 @@ const CUSTOMER_WRITE_ROUTE_SPECS: Record<string, CustomerWriteSpec> = {
           package: {
             title: 'Ma tran',
             branchId,
-            items: [{ serviceId: await addService(w, c), sessionsIncluded: 3 }],
+            items: [{ serviceId: await addService(w, c), sessionsIncluded: 3, priceVnd: 1 }],
           },
-          sale: { branchId, unitPriceVnd: 1 },
+          sale: { branchId, discountVnd: 0 },
         },
       };
     },

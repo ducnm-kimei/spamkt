@@ -5227,6 +5227,7 @@
         "generic": "Không lưu được. Thử lại.",
         "invalid": "Dữ liệu chưa hợp lệ (hạn dùng không trước hôm nay).",
         "PACKAGE_IN_USE": "Gói đã có lượt dùng nên không đổi dịch vụ và số buổi.",
+        "PACKAGE_PRICED": "Gói đã bán theo giá từng dòng nên không đổi dịch vụ, số buổi và giá. Hủy gói rồi bán lại.",
         "PACKAGE_NOT_ACTIVE": "Gói này không còn hiệu lực.",
         "PACKAGE_SERVICE_UNAVAILABLE": "Có dịch vụ không còn dùng được.",
         "BRANCH_UNAVAILABLE": "Cơ sở này không dùng được.",

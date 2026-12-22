@@ -47,7 +47,8 @@ export type PackageRefusal =
   | 'PACKAGE_SERVICE_UNAVAILABLE'
   | 'PACKAGE_NOT_ACTIVE'
   | 'VERSION_CONFLICT'
-  | 'PACKAGE_IN_USE';
+  | 'PACKAGE_IN_USE'
+  | 'PACKAGE_PRICED';
 type Refused = { ok: false; code: PackageRefusal };
 const refuse = (code: PackageRefusal): Refused => ({ ok: false, code });
 
@@ -74,8 +75,9 @@ async function insertItems(tx: Tx, packageId: string, items: readonly ItemInput[
   // Ids are minted in request order: items are read back ordered by (created_at, id).
   for (const item of items) {
     await tx.execute(sql`INSERT INTO customer_package_items
-      (id, tenant_id, package_id, service_id, sessions_included)
-      VALUES (${uuidv7()}, ${tenant}, ${packageId}, ${item.serviceId}, ${item.sessionsIncluded})`);
+      (id, tenant_id, package_id, service_id, sessions_included, price_vnd)
+      VALUES (${uuidv7()}, ${tenant}, ${packageId}, ${item.serviceId}, ${item.sessionsIncluded},
+        ${item.priceVnd ?? null}::bigint)`);
   }
 }
 
@@ -205,6 +207,7 @@ type LockedRow = {
   internalNote: string | null;
   status: shared.CustomerPackageStatus;
   version: number;
+  catalogPackageId: string | null;
 };
 
 /** The package of this customer (or of a profile merged into it), locked; else the scoped 404. */
@@ -215,7 +218,7 @@ async function lockOwnPackage(tx: Tx, kept: string, packageId: string): Promise<
       tx,
       sql`SELECT id, title, branch_id AS "branchId", expires_on::text AS "expiresOn",
           reference_price_vnd::text AS "referencePriceVnd", internal_note AS "internalNote",
-          status, version
+          status, version, catalog_package_id AS "catalogPackageId"
         FROM customer_packages WHERE id = ${packageId}
           AND customer_id = ANY (${customerLineage(sql`${kept}::uuid`)}) FOR UPDATE`,
     ),
@@ -255,6 +258,8 @@ export async function updatePackage(
   if (newBranch) await requireWritable(tx, access, kept, next.branchId);
   if (current.status === 'cancelled') return refuse(CODES.PACKAGE_NOT_ACTIVE);
   if (current.version !== input.version) return refuse(CODES.VERSION_CONFLICT);
+  if (current.catalogPackageId !== null && (input.items?.length ?? 0) > shared.PACKAGE_ITEMS_MAX)
+    return refuse('INVALID_INPUT');
   if (newBranch && next.branchId !== null && !(await branchAvailable(tx, next.branchId)))
     return refuse(CODES.BRANCH_UNAVAILABLE);
   if (input.items !== undefined && !(await servicesAvailable(tx, input.items)))
@@ -277,6 +282,15 @@ export async function updatePackage(
   const fields = CUSTOMER_PACKAGE_UPDATED_FIELDS.filter((field) => changed[field]);
   const done = { ok: true as const, packageId: current.id, customerId: kept, fields };
   if (fields.length === 0) return done;
+  if (changed.items || changed.reference_price_vnd) {
+    // S31-01: a package sold by line prices keeps its lines and price.
+    const priced = await list(
+      tx,
+      sql`SELECT 1 AS one FROM customer_package_items
+        WHERE package_id = ${current.id} AND price_vnd IS NOT NULL LIMIT 1`,
+    );
+    if (priced.length > 0) return refuse(CODES.PACKAGE_PRICED);
+  }
   if (newItems) {
     // Any usage row, a reversed one included, freezes the lines (items_guard trigger).
     const used = await list(
@@ -315,7 +329,7 @@ export async function cancelPackage(
   return { ok: true, packageId: current.id, customerId: kept };
 }
 
-type ReadRow = Omit<LockedRow, 'referencePriceVnd'> & {
+type ReadRow = Omit<LockedRow, 'referencePriceVnd' | 'catalogPackageId'> & {
   referencePriceVnd: string | null;
   branchName: string | null;
   cancelReason: string | null;
@@ -350,7 +364,7 @@ async function selectPackages(
         (clock_timestamp() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS "vnToday",
         (SELECT coalesce(json_agg(json_build_object('id', i.id, 'serviceId', i.service_id,
             'serviceName', s.name, 'sessionsIncluded', i.sessions_included,
-            'used', ${usedSessionsSql(sql`i.id`)}) ORDER BY i.created_at, i.id), '[]'::json)
+            'used', ${usedSessionsSql(sql`i.id`)}, 'priceVnd', i.price_vnd) ORDER BY i.created_at, i.id), '[]'::json)
           FROM customer_package_items i
           JOIN services s ON s.tenant_id = i.tenant_id AND s.id = i.service_id
           WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id) AS items

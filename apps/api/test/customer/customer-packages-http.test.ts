@@ -302,7 +302,8 @@ describe('customer package routes', () => {
   });
 
   it.each<[string, () => Record<string, unknown>]>([
-    ['6 items', () => ({ items: Array.from({ length: 6 }, () => line(uuidv7())) })],
+    ['11 items', () => ({ items: Array.from({ length: 11 }, () => line(uuidv7())) })],
+    ['a line price', () => ({ items: [{ ...line(), priceVnd: 1 }] })],
     ['a duplicate service', () => ({ items: [line(), line()] })],
     ['0 sessions', () => ({ items: [line(services[0], 0)] })],
     ['101 sessions', () => ({ items: [line(services[0], 101)] })],
@@ -399,6 +400,51 @@ describe('customer package routes', () => {
     );
     expect(edited).toMatchObject({ title: 'Moi', usedSessions: 1, remainingSessions: 4 });
     expect(edited.items).toMatchObject([{ used: 1, remaining: 4 }]);
+  });
+
+  it('a priced package keeps its lines and price (409 PACKAGE_PRICED)', async () => {
+    const pkg = await made();
+    // spa_app may set price_vnd on INSERT only: seed it as the owner.
+    await asOwnerTenant(w.ta, (client) =>
+      client.query('UPDATE customer_package_items SET price_vnd = 1000 WHERE package_id = $1', [
+        pkg.id,
+      ]),
+    );
+    for (const changes of [{ items: [line(services[1])] }, { referencePriceVnd: 1 }])
+      expect(codeOf(await patch('owner', w.k.kB, pkg.id, { version: 1, ...changes }))).toBe(
+        '409 PACKAGE_PRICED',
+      );
+    const same = parsed(
+      await patch('owner', w.k.kB, pkg.id, {
+        version: 1,
+        items: [line()],
+        referencePriceVnd: null,
+      }),
+    );
+    expect(same.version).toBe(1);
+    expect(same.items[0]!.priceVnd).toBe(1000);
+    const renamed = parsed(await patch('owner', w.k.kB, pkg.id, { version: 1, title: 'Moi' }));
+    expect(renamed.items[0]!.priceVnd).toBe(1000);
+  });
+
+  it('a template package cannot be edited to six lines', async () => {
+    const pkg = await made();
+    const templateId = uuidv7();
+    await asOwnerTenant(w.ta, async (client) => {
+      await client.query(
+        `INSERT INTO service_packages (id, tenant_id, name, created_by, updated_by)
+         VALUES ($1, $2, 'Six lines', $3, $3)`,
+        [templateId, w.ta, w.actors.owner.userId],
+      );
+      await client.query('UPDATE customer_packages SET catalog_package_id = $2 WHERE id = $1', [
+        pkg.id,
+        templateId,
+      ]);
+    });
+    const items = Array.from({ length: 6 }, () => line(uuidv7()));
+    expect(codeOf(await patch('owner', w.k.kB, pkg.id, { version: 1, items }))).toBe(
+      '400 BAD_REQUEST',
+    );
   });
 
   it('cancel records the reason; a cancelled package refuses every write', async () => {

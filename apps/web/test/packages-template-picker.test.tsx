@@ -273,6 +273,7 @@ describe('edit and permissions', () => {
           sessionsIncluded: 10,
           used: 0,
           remaining: 10,
+          priceVnd: null,
         },
       ],
       totalSessions: 10,

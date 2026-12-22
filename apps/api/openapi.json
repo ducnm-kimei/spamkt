@@ -4857,11 +4857,11 @@
             "type": "string"
           },
           "items": {
-            "description": "One line per service; no duplicate service. Required without catalogPackageId; with it, the same services as the template (own sessions win).",
+            "description": "One line per service; no duplicate service. Required without catalogPackageId; with it, at most 5 lines of the same services as the template (own sessions win).",
             "items": {
               "$ref": "#/components/schemas/CustomerPackageItemInputDto"
             },
-            "maxItems": 5,
+            "maxItems": 10,
             "minItems": 1,
             "type": "array"
           },
@@ -6476,6 +6476,11 @@
             "format": "uuid",
             "type": "string"
           },
+          "priceVnd": {
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "remaining": {
             "minimum": 0,
             "type": "integer"
@@ -6496,11 +6501,25 @@
             "type": "integer"
           }
         },
-        "required": ["id", "serviceId", "serviceName", "sessionsIncluded", "used", "remaining"],
+        "required": [
+          "id",
+          "serviceId",
+          "serviceName",
+          "sessionsIncluded",
+          "used",
+          "remaining",
+          "priceVnd"
+        ],
         "type": "object"
       },
       "CustomerPackageItemInputDto": {
         "properties": {
+          "priceVnd": {
+            "description": "Only for package-sales of a custom package; refused elsewhere.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
           "serviceId": {
             "format": "uuid",
             "type": "string"
@@ -6582,13 +6601,20 @@
             "format": "uuid",
             "type": "string"
           },
+          "discountVnd": {
+            "description": "Required without catalogPackageId (every line then has priceVnd); refused with it.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
           "unitPriceVnd": {
+            "description": "Required with catalogPackageId; refused without.",
             "maximum": 2147483647,
             "minimum": 0,
             "type": "integer"
           }
         },
-        "required": ["branchId", "unitPriceVnd"],
+        "required": ["branchId"],
         "type": "object"
       },
       "CustomerPackageSalePaymentDto": {
@@ -12929,11 +12955,11 @@
             "type": "string"
           },
           "items": {
-            "description": "Replaces the lines; refused once any session was used or reversed.",
+            "description": "Replaces the lines (at most 5 for a template package); refused once any session was used or reversed, or when the lines are priced.",
             "items": {
               "$ref": "#/components/schemas/CustomerPackageItemInputDto"
             },
-            "maxItems": 5,
+            "maxItems": 10,
             "minItems": 1,
             "type": "array"
           },
@@ -32618,7 +32644,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST). Also 0 or 6 lines, a duplicate service, sessions outside 1..100, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's."
+            "description": "Invalid body (BAD_REQUEST). Also 0 or too many lines, a line price, a duplicate service, sessions outside 1..100, an expiry before today, neither a template nor title and items, or lines whose services differ from the template's."
           },
           "401": {
             "content": {
@@ -32912,7 +32938,7 @@
                 }
               }
             },
-            "description": "PACKAGE_NOT_ACTIVE, VERSION_CONFLICT, PACKAGE_IN_USE"
+            "description": "PACKAGE_NOT_ACTIVE, VERSION_CONFLICT, PACKAGE_IN_USE, PACKAGE_PRICED"
           },
           "415": {
             "content": {
@@ -56369,7 +56395,7 @@
                               ],
                               "type": "object"
                             },
-                            "maxItems": 5,
+                            "maxItems": 10,
                             "type": "array"
                           },
                           "nextSessionAt": {
@@ -56572,7 +56598,7 @@
                         "required": ["id", "serviceName", "sessionsIncluded", "used", "remaining"],
                         "type": "object"
                       },
-                      "maxItems": 5,
+                      "maxItems": 10,
                       "type": "array"
                     },
                     "nextSessionAt": {

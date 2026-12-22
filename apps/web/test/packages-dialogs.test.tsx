@@ -42,6 +42,7 @@ function pkg(over: { used?: number; status?: 'active' | 'cancelled' } = {}) {
       sessionsIncluded: 10,
       used,
       remaining: 10 - used,
+      priceVnd: null,
     },
   ];
   return {

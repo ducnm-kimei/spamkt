@@ -42,12 +42,18 @@ export class CustomerPackageSaleService {
       const parsed = shared.customerPackageSaleBodySchema.safeParse(rawBody ?? {});
       if (!parsed.success) throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
       const { sale, payment } = parsed.data;
+      // S31-01: a custom package takes a discount on its line prices, a template a unit price.
+      const custom = parsed.data.package['catalogPackageId'] === undefined;
+      const { discountVnd } = sale;
+      if (custom !== (discountVnd !== undefined))
+        throw new AppException(400, shared.API_ERROR_CODES.BAD_REQUEST);
       const pkg = await this.packages.createInTx(
         tx,
         actor,
         customerId,
         parsed.data.package,
         context,
+        discountVnd === undefined ? undefined : { discountVnd },
       );
       const order = await this.orders.createInTx(
         tx,
@@ -55,7 +61,13 @@ export class CustomerPackageSaleService {
         customerId,
         {
           branchId: sale.branchId,
-          items: [{ kind: 'package', customerPackageId: pkg.id, unitPriceVnd: sale.unitPriceVnd }],
+          items: [
+            {
+              kind: 'package',
+              customerPackageId: pkg.id,
+              unitPriceVnd: custom ? pkg.referencePriceVnd : sale.unitPriceVnd,
+            },
+          ],
         },
         context,
       );
