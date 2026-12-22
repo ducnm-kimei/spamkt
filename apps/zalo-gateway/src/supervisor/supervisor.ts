@@ -56,6 +56,8 @@ export const PROFILE_RESULT_MS =
 export const CONTACTS_RESULT_MS = 10 * 60_000;
 /** Above the child's 60 s SDK deadline plus the durable ingress write of up to 200 messages. */
 export const GROUP_HISTORY_RESULT_MS = 3 * 60_000;
+/** Phone confirmation (up to 2 min) plus the transfer. */
+export const SYNC_MESSAGES_RESULT_MS = 10 * 60_000;
 export const MAX_SEND_ATTEMPT = 10; // the highest `attempt` of send(); the dev server stays below
 
 /** What the supervisor needs of a forked child (node's ChildProcess fits). */
@@ -609,6 +611,53 @@ export class Supervisor {
     }
   }
 
+  /** One phone sync (zca `syncMessages`) in the child; counts only. */
+  async syncMessages(
+    scope: ipc.IpcScope,
+    days: number,
+    ingest: boolean,
+  ): Promise<ipc.SyncMessagesResult> {
+    const slot = this.#slots.get(scope.channelAccountId.toLowerCase());
+    const run = slot?.run;
+    if (
+      !slot ||
+      !run ||
+      slot.scope.tenantId.toLowerCase() !== scope.tenantId.toLowerCase() ||
+      run.code !== undefined ||
+      run.verdict ||
+      slot.draining ||
+      this.#stopping ||
+      !run.child.connected
+    )
+      return { ok: false, code: 'not_connected' };
+    let wait: ReturnType<ipc.PendingRequests['wait']> | undefined;
+    try {
+      wait = slot.pending.wait({ type: 'sync_messages_result' }, SYNC_MESSAGES_RESULT_MS);
+      const message = ipc.parseSupervisorMessage(
+        { type: 'sync_messages', ...slot.scope, requestId: wait.id, days, ingest },
+        slot.scope,
+      );
+      run.profiles.add(wait.id);
+      const id = wait.id;
+      try {
+        run.child.send(message, (error) => void (error && slot.pending.drop(id)));
+      } catch {
+        slot.pending.forget(id);
+      }
+      const result = await wait.reply;
+      return result.type === 'sync_messages_result'
+        ? result.result
+        : { ok: false, code: 'sync_messages_failed' };
+    } catch {
+      return { ok: false, code: 'sync_messages_failed' };
+    } finally {
+      if (wait) {
+        slot.pending.forget(wait.id);
+        run.profiles.delete(wait.id);
+      }
+    }
+  }
+
   /**
    * Stops every child and launch (bounded), then the queued writes (a retry: one last try).
    * `timedOut`: a child outlived its kill bound or the writes their flush bound (STOP_TIMEOUT).
@@ -772,7 +821,8 @@ export class Supervisor {
       m.type === 'profile_result' ||
       m.type === 'lookup_result' ||
       m.type === 'contacts_result' ||
-      m.type === 'group_history_result'
+      m.type === 'group_history_result' ||
+      m.type === 'sync_messages_result'
     ) {
       try {
         if (slot.pending.settle(m) === 'late' && m.type === 'send_result')

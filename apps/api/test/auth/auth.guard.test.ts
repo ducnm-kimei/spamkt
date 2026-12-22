@@ -847,6 +847,7 @@ describe('route access metadata', () => {
           'POST /channel-accounts': 'permission:channel.connect',
           'GET /channel-accounts/:id/qr': 'permission:channel.connect',
           'POST /channel-accounts/:id/rescan': 'permission:channel.connect',
+          'POST /channel-accounts/:id/sync-messages': 'permission:channel.connect',
           'DELETE /channel-accounts/:id': 'permission:channel.connect',
           'GET /channel-accounts/branch-links': 'permission:channel.connect', // S15-03b
           'PUT /channel-accounts/branch-links/:id': 'permission:channel.connect',

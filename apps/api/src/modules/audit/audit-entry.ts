@@ -418,6 +418,7 @@ export const AUDIT_ACTIONS = Object.freeze({
   'branch.booking_defaults_applied': define('branch', BY_USER, REQUIRED),
   'channel.connected': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.rescanned': define('channel_account', BY_USER, REQUIRED, channelFields),
+  'channel.sync_requested': define('channel_account', BY_USER, REQUIRED, channelFields),
   'channel.removed': define('channel_account', BY_USER, REQUIRED, channelFields),
   // S15-03b (ADR 0003 M9): an account's branch list or default changed (objectId: the account);
   // the sorted branch ids and the branches it is the default of, ids only.

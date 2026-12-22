@@ -529,7 +529,7 @@ describe('local Docker profile', () => {
 });
 
 // CLAUDE.md invariant 5 / ADR 0001: only this workspace may depend on zca-js, pinned to exactly
-// 2.2.0 (no range). S0-10 adds it; until then it is absent everywhere.
+// 2.4.0 (no range; 2.2.0 until Zalo removed group history, 15/12/2026). S0-10 added it.
 describe('zca-js dependency pin', () => {
   const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
   const manifests = [
@@ -545,7 +545,7 @@ describe('zca-js dependency pin', () => {
     >;
     const version = pkg[field]?.['zca-js'];
     if (manifest === 'apps/zalo-gateway/package.json') {
-      expect([undefined, '2.2.0']).toContain(version);
+      expect([undefined, '2.4.0']).toContain(version);
     } else {
       expect(version).toBeUndefined();
     }

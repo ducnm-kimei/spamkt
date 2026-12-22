@@ -37,6 +37,7 @@ export const LISTENER_ERROR_LIMIT = 3;
 export const LISTENER_ERROR_WINDOW_MS = 60_000;
 
 /** The SDK options this port always uses. */
+const MAX_HISTORY_PAGES = 6; // 50 per page: covers GROUP_HISTORY_COUNT with room for short pages
 export const SDK_OPTIONS = { selfListen: true, checkUpdate: false, logging: false } as const;
 
 /** The parts of zca-js this port uses, structurally, so tests inject a fake. */
@@ -72,8 +73,15 @@ export interface ZcaApi {
   findUser(phoneNumber: string): Promise<unknown>;
   getAllFriends(count?: number, page?: number): Promise<unknown>;
   getAllGroups(): Promise<unknown>;
+  /** zca-js 2.4.0: needs the started listener; the phone may ask the user to confirm. */
+  syncMessages?(options: { from: number; deviceName?: string }): Promise<unknown>;
   getGroupInfo(groupId: string | string[]): Promise<unknown>;
-  getGroupChatHistory(groupId: string, count?: number): Promise<unknown>;
+  /** zca-js 2.4.0 (Zalo removed /api/group/history): one page of up to 50, `hasMore`/`lastMsgId`/`isOld` to continue. */
+  getCloudMessage(
+    groupId: string,
+    lastMsgId?: string,
+    options?: { isOld?: boolean },
+  ): Promise<unknown>;
   /** zca-js 2.2.0 sticker catalogue lookup; optional in test fakes that never send stickers. */
   getStickersDetail?(
     stickerId: number,
@@ -156,6 +164,7 @@ export type ZcaPortErrorCode =
   | 'contacts_failed'
   | 'busy' // a contact collection already runs for this account (S15-15c)
   | 'group_history_failed'
+  | 'sync_messages_failed'
   | 'sticker_failed';
 
 export class ZcaPortError extends Error {
@@ -408,12 +417,45 @@ export class ZcaPort {
     }
   }
 
+  /** The phone's conversations and messages since `from` (epoch ms), raw, plus our own uid. */
+  async syncMessages(from: number): Promise<{ raw: unknown; selfUid: string }> {
+    const api = this.#ready();
+    if (!this.#open) throw new ZcaPortError('not_connected');
+    if (typeof api.syncMessages !== 'function') throw new ZcaPortError('sync_messages_failed');
+    try {
+      const raw = await api.syncMessages({ from, deviceName: 'Spa Marketing' });
+      return { raw, selfUid: String(api.getOwnId()) };
+    } catch {
+      throw new ZcaPortError('sync_messages_failed');
+    }
+  }
+
   async groupHistory(groupId: string, count: number): Promise<unknown> {
     const api = this.#ready();
     if (!this.#open) throw new ZcaPortError('not_connected');
     try {
-      return await api.getGroupChatHistory(groupId, count);
-    } catch {
+      // Pages of up to 50, newest first; stops at `count`, at the end, or when a page adds nothing.
+      const groupMsgs: unknown[] = [];
+      let cursor: string | undefined;
+      let isOld = false;
+      for (let page = 0; page < MAX_HISTORY_PAGES && groupMsgs.length < count; page++) {
+        const answer = (await api.getCloudMessage(groupId, cursor, { isOld })) as {
+          groupMsgs?: unknown;
+          hasMore?: unknown;
+          isOld?: unknown;
+          lastMsgId?: unknown;
+        } | null;
+        const msgs = answer?.groupMsgs;
+        if (!Array.isArray(msgs)) throw new ZcaPortError('group_history_failed');
+        groupMsgs.push(...msgs);
+        const next = typeof answer?.lastMsgId === 'string' ? answer.lastMsgId : undefined;
+        if (!answer?.hasMore || msgs.length === 0 || next === undefined || next === cursor) break;
+        cursor = next;
+        isOld = Boolean(answer.isOld);
+      }
+      return { groupMsgs };
+    } catch (err) {
+      if (err instanceof ZcaPortError) throw err;
       throw new ZcaPortError('group_history_failed');
     }
   }

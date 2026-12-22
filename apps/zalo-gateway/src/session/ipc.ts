@@ -99,6 +99,23 @@ export const groupHistoryResultSchema = z.discriminatedUnion('ok', [
   }),
 ]);
 export type GroupHistoryResult = z.infer<typeof groupHistoryResultSchema>;
+/** Phone sync of 1-1/group conversations (zca-js `syncMessages`): counts only, never content. */
+export const syncMessagesResultSchema = z.discriminatedUnion('ok', [
+  z.strictObject({
+    ok: z.literal(true),
+    conversations: z.int().nonnegative(),
+    messages: z.int().nonnegative(),
+    ingested: z.int().nonnegative(),
+    skipped: z.int().nonnegative(),
+    errors: z.int().nonnegative(),
+    types: z.record(z.string().max(32), z.int().nonnegative()),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.enum(['not_connected', 'busy', 'sync_messages_failed']),
+  }),
+]);
+export type SyncMessagesResult = z.infer<typeof syncMessagesResultSchema>;
 
 /** Supervisor → child. `start` comes first: saved credentials, or null to log in by QR. */
 export const supervisorMessageSchema = z.discriminatedUnion('type', [
@@ -141,6 +158,14 @@ export const supervisorMessageSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({ type: z.literal('contacts_sync'), ...scope, requestId }),
   z.strictObject({ type: z.literal('group_history'), ...scope, requestId, groupId: contactId }),
+  z.strictObject({
+    type: z.literal('sync_messages'),
+    ...scope,
+    requestId,
+    days: z.int().min(1).max(30),
+    /** false: count and classify only, store nothing. */
+    ingest: z.boolean(),
+  }),
   // `recorded`: stored durably, the call may start; `unavailable`: not stored, it must not start.
   z.strictObject({
     type: z.literal('quota_ack'),
@@ -225,6 +250,12 @@ export const childMessageSchema = z.discriminatedUnion('type', [
     ...scope,
     requestId,
     result: groupHistoryResultSchema,
+  }),
+  z.strictObject({
+    type: z.literal('sync_messages_result'),
+    ...scope,
+    requestId,
+    result: syncMessagesResultSchema,
   }),
 ]);
 export type ChildMessage = z.infer<typeof childMessageSchema>;
@@ -328,6 +359,7 @@ export type AwaitedReply =
   | { readonly type: 'lookup_result'; readonly generation: number; readonly phone: string }
   | { readonly type: 'contacts_result' }
   | { readonly type: 'group_history_result' }
+  | { readonly type: 'sync_messages_result' }
   | { readonly type: 'quota_ack'; readonly kind: QuotaKind };
 type Reply =
   | Extract<
@@ -338,7 +370,8 @@ type Reply =
           | 'profile_result'
           | 'lookup_result'
           | 'contacts_result'
-          | 'group_history_result';
+          | 'group_history_result'
+          | 'sync_messages_result';
       }
     >
   | Extract<SupervisorMessage, { type: 'quota_ack' }>;

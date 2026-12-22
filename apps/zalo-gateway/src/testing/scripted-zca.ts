@@ -143,7 +143,7 @@ class ScriptedListener extends EventEmitter implements ZcaListener {
   }
 }
 
-type ContactCall = 'getAllFriends' | 'getAllGroups' | 'getGroupInfo' | 'getGroupChatHistory';
+type ContactCall = 'getAllFriends' | 'getAllGroups' | 'getGroupInfo' | 'getCloudMessage';
 export interface ScriptedContacts {
   friends?: unknown[][];
   groups?: unknown;
@@ -176,10 +176,10 @@ export function scriptedSdk(stateFile: string, script: ScriptedContacts = {}): Z
             'getGroupInfo',
             script.groupInfo === undefined ? { gridInfoMap: {} } : script.groupInfo,
           ),
-        getGroupChatHistory: async () =>
+        getCloudMessage: async () =>
           answer(
-            'getGroupChatHistory',
-            script.groupHistory === undefined ? { groupMsgs: [], more: 0 } : script.groupHistory,
+            'getCloudMessage',
+            script.groupHistory === undefined ? { groupMsgs: [], hasMore: 0 } : script.groupHistory,
           ),
       };
       return api;

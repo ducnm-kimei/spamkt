@@ -260,6 +260,13 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     kind: 'channelAccount',
     body: () => ({ confirm: true }),
   },
+  // The fixture account has not connected: a permitted call passes the gate and answers 409.
+  'POST /channel-accounts/:id/sync-messages': {
+    kind: 'channelAccount',
+    ok: 409,
+    okCode: 'CHANNEL_SYNC_NOT_CONNECTED',
+    note: 'the fixture account is not connected; a permitted caller reaches the state check after the gate. 200 case: test/channel/channel-account.service.test.ts.',
+  },
   'DELETE /channel-accounts/:id': { kind: 'channelAccount' },
   // S15-03b (ADR 0003 M9): the list is scoped (none: an empty page); the edit needs `all`. The
   // permitted PUT re-sends the branch's current active accounts (a no-op, no account loses its

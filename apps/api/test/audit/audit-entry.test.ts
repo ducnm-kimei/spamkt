@@ -90,6 +90,7 @@ describe('audit action catalogue', () => {
       'channel.connected',
       'channel.removed',
       'channel.rescanned',
+      'channel.sync_requested',
       'channel_account.branches_changed', // S15-03b
       'conversation.deleted',
       'conversation.phone_viewed',
@@ -188,9 +189,14 @@ describe('audit action catalogue', () => {
     ]);
   });
 
-  it('keeps Zalo connect, QR rescan and removal as three distinct actions on one object type', () => {
+  it('keeps Zalo connect, QR rescan, phone sync and removal as distinct actions on one object type', () => {
     const channel = AUDIT_ACTION_NAMES.filter((name) => name.startsWith('channel.'));
-    expect(channel).toEqual(['channel.connected', 'channel.rescanned', 'channel.removed']);
+    expect(channel).toEqual([
+      'channel.connected',
+      'channel.rescanned',
+      'channel.sync_requested',
+      'channel.removed',
+    ]);
     expect(new Set(channel.map((name) => AUDIT_ACTIONS[name].objectType))).toEqual(
       new Set(['channel_account']),
     );
@@ -198,7 +204,7 @@ describe('audit action catalogue', () => {
     const stored = channel.map(
       (action) => sanitizeAuditEntry({ action, actor: user(), objectId: id }).action,
     );
-    expect(new Set(stored).size).toBe(3);
+    expect(new Set(stored).size).toBe(4);
   });
 
   it('is frozen', () => {

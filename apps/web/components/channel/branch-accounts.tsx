@@ -15,6 +15,7 @@ import { BranchZaloPicker } from './branch-zalo-picker';
 import { ConnectDialog } from './connect-dialog';
 import { RemoveDialog } from './remove-dialog';
 import { RescanDialog } from './rescan-dialog';
+import { SyncDialog } from './sync-dialog';
 
 export interface BranchRow {
   branch: { id: string; name: string };
@@ -62,6 +63,7 @@ type OwnerDialog =
   | { kind: 'connect'; branch: BranchRow['branch'] }
   | { kind: 'pick'; branch: BranchRow['branch'] }
   | { kind: 'rescan'; account: ChannelAccount; branchName: string }
+  | { kind: 'sync'; account: ChannelAccount; branchName: string }
   | { kind: 'remove'; accountId: string; branchName: string };
 
 /**
@@ -104,6 +106,16 @@ export function useOwnerActions(
               {t('rescan.button')}
             </Button>
           )}
+          {account.sessionState === 'connected' ? (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={t('sync.buttonLabel', { branch: branch.name })}
+              onClick={() => setOpen({ kind: 'sync', account, branchName: branch.name })}
+            >
+              {t('sync.button')}
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="sm"
@@ -151,6 +163,10 @@ export function useOwnerActions(
         onClose={close}
         onRemove={() => setOpen({ kind: 'remove', accountId: account.id, branchName })}
       />
+    );
+  } else if (open?.kind === 'sync') {
+    dialog = (
+      <SyncDialog account={open.account} branchName={open.branchName} open onClose={close} />
     );
   } else if (open?.kind === 'remove') {
     dialog = (

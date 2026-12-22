@@ -313,6 +313,7 @@ describe('OpenAPI generation', () => {
       '/channel-accounts/{id}',
       '/channel-accounts/{id}/qr',
       '/channel-accounts/{id}/rescan',
+      '/channel-accounts/{id}/sync-messages',
       '/conversations', // S2-13b
       '/conversations/counts',
       '/conversations/{id}',

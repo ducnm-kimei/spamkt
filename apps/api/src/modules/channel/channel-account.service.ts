@@ -173,6 +173,32 @@ export class ChannelAccountService {
     });
   }
 
+  /** "Đồng bộ tin nhắn": asks the gateway for one phone history sync; the phone owner confirms. */
+  async syncMessages(
+    actor: Actor,
+    access: ScopeAccess,
+    id: string,
+    context?: AuditContext,
+  ): Promise<ChannelAccount> {
+    return withTenant(actor.tenantId, async (tx) => {
+      const row = await findConnectableAccount(tx, access, id, 'no_key_update');
+      if (row === undefined) throw scopedNotFound();
+      if (row.sessionState !== 'connected')
+        throw new AppException(409, CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_SYNC_NOT_CONNECTED);
+      await writeChannelAccountCommand(tx, id, 'sync_messages');
+      await this.audit.record(tx, {
+        action: 'channel.sync_requested',
+        actor: { kind: 'user', id: actor.userId },
+        objectId: id,
+        after: { branchId: row.branchId, channelType: row.kind },
+        ...(context === undefined ? {} : { context }),
+      });
+      const next = await findActiveChannelAccount(tx, id);
+      if (next === undefined) throw scopedNotFound();
+      return channelAccountView(next);
+    });
+  }
+
   async remove(
     actor: Actor,
     access: ScopeAccess,

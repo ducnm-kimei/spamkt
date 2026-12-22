@@ -30,6 +30,8 @@ export const GATEWAY_LOG = {
   sendCommand: 'send.command', // a core send command: its stable code, account, attempt
   contactsSynced: 'contacts.synced', // S15-15c: counts and completeness only
   contactsSyncFailed: 'contacts.sync_failed', // S15-15c: its stable code only
+  messagesSynced: 'messages.synced', // phone sync (syncMessages): counts only
+  messagesSyncFailed: 'messages.sync_failed', // its stable code only
   contactsHistoryPulled: 'contacts.history_pulled', // S15-15d: group/message/failure counts only
 } as const;
 export type GatewayLogMessage = (typeof GATEWAY_LOG)[keyof typeof GATEWAY_LOG];
@@ -53,6 +55,10 @@ export type GatewayLogFields = Pick<
   groupsComplete?: boolean;
   messages?: number;
   failed?: number;
+  conversations?: number;
+  ingested?: number;
+  skipped?: number;
+  errors?: number;
 };
 type ScopeFields = Pick<GatewayLogFields, 'tenantId' | 'channelAccountId'>;
 export type GatewayLogger = ServiceLogger<GatewayLogMessage, GatewayLogFields, ScopeFields>;
@@ -65,7 +71,10 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     tenantId: 'uuid',
     channelAccountId: 'uuid',
     state: { oneOf: SESSION_STATES },
-    code: { oneOf: ['not_connected', 'busy', 'contacts_failed'], fallback: 'code' },
+    code: {
+      oneOf: ['not_connected', 'busy', 'contacts_failed', 'sync_messages_failed'],
+      fallback: 'code',
+    },
     closeCode: { int: [1000, 4999] },
     attempt: { int: [0, 10_000] },
     users: { int: [0, 10_000] },
@@ -78,6 +87,10 @@ const SPEC: LogSpec<GatewayLogMessage, GatewayLogFields, ScopeFields> = {
     groupsComplete: { oneOf: [true, false] },
     messages: 'count',
     failed: 'count',
+    conversations: 'count',
+    ingested: 'count',
+    skipped: 'count',
+    errors: 'count',
     durationMs: 'durationMs',
     count: 'count',
     variables: 'variables',

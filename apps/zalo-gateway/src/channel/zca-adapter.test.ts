@@ -182,9 +182,9 @@ function setup(
     getAllFriends: vi.fn<ZcaApi['getAllFriends']>(async () => []),
     getAllGroups: vi.fn<ZcaApi['getAllGroups']>(async () => ({ gridVerMap: {} })),
     getGroupInfo: vi.fn<ZcaApi['getGroupInfo']>(async () => ({ gridInfoMap: {} })),
-    getGroupChatHistory: vi.fn<ZcaApi['getGroupChatHistory']>(async () => ({
+    getCloudMessage: vi.fn<ZcaApi['getCloudMessage']>(async () => ({
       groupMsgs: [],
-      more: 0,
+      hasMore: 0,
     })),
   };
   let qr: ((e: QrEvent) => unknown) | undefined;

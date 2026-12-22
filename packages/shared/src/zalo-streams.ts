@@ -82,7 +82,8 @@ export const zaloQrValueSchema = z.strictObject({
   expiresAt: utcTimestampSchema,
 });
 export const CHANNEL_ACCOUNT_COMMAND_EVENT = 'channel_account.command';
-export const CHANNEL_ACCOUNT_COMMANDS = ['start', 'stop', 'rescan'] as const;
+// `sync_messages`: one phone history sync (zca `syncMessages`, last 14 days); the phone owner confirms.
+export const CHANNEL_ACCOUNT_COMMANDS = ['start', 'stop', 'rescan', 'sync_messages'] as const;
 export const channelAccountCommandSchema = z.strictObject({
   channelAccountId: z.uuid(),
   command: z.enum(CHANNEL_ACCOUNT_COMMANDS),

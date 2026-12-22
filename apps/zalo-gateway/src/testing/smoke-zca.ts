@@ -299,8 +299,8 @@ export function smokeSdk(dir: string, report: SmokeReport = () => undefined): Zc
           ? { [SMOKE_GROUP_ID]: { groupId: SMOKE_GROUP_ID, name: 'Smoke Group', totalMember: 3 } }
           : {},
       }),
-      getGroupChatHistory: async (id, count = 2) =>
-        id === SMOKE_GROUP_ID ? smokeGroupHistory(count) : { groupMsgs: [], more: 0 },
+      getCloudMessage: async (id) =>
+        id === SMOKE_GROUP_ID ? smokeGroupHistory(2) : { groupMsgs: [], hasMore: 0 },
     };
   };
   const client: ZcaClient = {

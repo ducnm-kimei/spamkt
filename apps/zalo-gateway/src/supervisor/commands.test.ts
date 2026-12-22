@@ -31,6 +31,15 @@ async function setup() {
   const supervisor = {
     listed: vi.fn(() => ({ tenantId, desiredState: 'running' as 'running' | 'stopped' })),
     rescan: vi.fn(async () => undefined),
+    syncMessages: vi.fn(async () => ({
+      ok: true as const,
+      conversations: 2,
+      messages: 5,
+      ingested: 4,
+      skipped: 1,
+      errors: 0,
+      types: { '0': 5 } as Record<string, number>,
+    })),
   };
   const reconcile = vi.fn(async () => undefined);
   const subscriber = new CommandSubscriber(
@@ -63,6 +72,37 @@ describe('CommandSubscriber', () => {
     await s.publish(s.event('start'));
     await s.publish(s.event('stop'));
     await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(3));
+  });
+  it('runs one 14-day phone sync per sync_messages command without blocking the queue', async () => {
+    const s = await setup();
+    let release: () => void = () => undefined;
+    s.supervisor.syncMessages.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              ok: true,
+              conversations: 0,
+              messages: 0,
+              ingested: 0,
+              skipped: 0,
+              errors: 0,
+              types: {},
+            });
+        }),
+    );
+    await s.publish(s.event('sync_messages'));
+    await eventually(() => expect(s.supervisor.syncMessages).toHaveBeenCalledTimes(1));
+    expect(s.supervisor.syncMessages).toHaveBeenCalledWith(
+      { tenantId: s.tenantId, channelAccountId: s.channelAccountId },
+      14,
+      true,
+    );
+    // A command arriving while the phone has not answered is still handled.
+    await s.publish(s.event('stop'));
+    await eventually(() => expect(s.reconcile).toHaveBeenCalledTimes(2));
+    release();
+    expect(s.supervisor.rescan).not.toHaveBeenCalled();
   });
   it('drops malformed and foreign envelopes and accounts; a later valid command still acts', async () => {
     const s = await setup();

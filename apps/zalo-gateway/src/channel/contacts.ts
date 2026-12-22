@@ -7,7 +7,7 @@ export const FRIEND_MAX_PAGES = 50;
 export const GROUP_MAX = 2000;
 export const GROUP_INFO_BATCH = 50;
 export const CONTACT_CALL_GAP_MS = 1000;
-/** Owner decision 10/12/2026: one getGroupChatHistory call per group, once (S15-15d). */
+/** Owner decision 10/12/2026: one group history pull (getCloudMessage pages up to 200) per group, once (S15-15d). */
 export const GROUP_HISTORY_COUNT = 200;
 
 export type ContactUser = {

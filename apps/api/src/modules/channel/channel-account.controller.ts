@@ -389,6 +389,36 @@ export class ChannelAccountController {
     );
   }
 
+  @Post(':id/sync-messages')
+  @HttpCode(200)
+  @RequirePermission('channel.connect')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'syncChannelAccountMessages',
+    summary:
+      "Ask the connected Zalo account's phone to sync its recent chats (the owner confirms on the phone).",
+  })
+  @ApiOkResponse({ type: ChannelAccountDto })
+  @ApiProblemResponse(400, `Invalid id (${API_ERROR_CODES.BAD_REQUEST}).`)
+  @ApiProblemResponse(403, 'Missing channel.connect (PERMISSION_DENIED).')
+  @ApiProblemResponse(404, `Account not visible (${API_ERROR_CODES.NOT_FOUND}).`)
+  @ApiProblemResponse(
+    409,
+    `The account is not connected (${CHANNEL_ACCOUNT_ERROR_CODES.CHANNEL_SYNC_NOT_CONNECTED}).`,
+  )
+  async syncMessages(@Req() req: Request, @Param('id') id: string): Promise<ChannelAccount> {
+    return channelAccountSchema.parse(
+      await guarded(
+        this.accounts.syncMessages(
+          actorOf(req),
+          scopeAccessOf(req, 'channel.connect'),
+          uuidParam(id),
+          auditContextOf(req),
+        ),
+      ),
+    );
+  }
+
   @Delete(':id')
   @HttpCode(204)
   @RequirePermission('channel.connect')
