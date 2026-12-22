@@ -1,6 +1,12 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { v5 as uuidv5, v7 as uuid } from 'uuid';
-import { canTransition, type AppointmentStatus } from '@spamkt/shared';
+import {
+  APPOINTMENT_AUTO_NO_SHOW_REASON_CODE,
+  APPOINTMENT_EXPIRED_REASON_CODE,
+  canTransition,
+  isSystemPastDueTransition,
+  type AppointmentStatus,
+} from '@spamkt/shared';
 import type { Tx } from '../../platform/db/index.js';
 import { AuditWriter } from '../audit/audit-writer.js';
 import type { AuditContext } from '../audit/audit-entry.js';
@@ -52,7 +58,14 @@ export async function applyTransition(tx: Tx, audit: AuditWriter, input: Input) 
     context,
   } = input;
   if (row.version !== version) throw fail(409, 'VERSION_CONFLICT');
-  if (!canTransition(row.status, to)) throw fail(409, 'INVALID_TRANSITION');
+  // S28-06: the past-due edges and their two reason codes belong to the system alone.
+  const systemPastDue =
+    actor.kind === 'system' && isSystemPastDueTransition(row.status, to, reasonCode);
+  const systemOnlyCode =
+    reasonCode === APPOINTMENT_EXPIRED_REASON_CODE ||
+    reasonCode === APPOINTMENT_AUTO_NO_SHOW_REASON_CODE;
+  if ((!canTransition(row.status, to) && !systemPastDue) || (systemOnlyCode && !systemPastDue))
+    throw fail(409, 'INVALID_TRANSITION');
   // Use row.endsAt, not row.blockedUntil: current configuration decides the cleanup time.
   const blockedUntil = new Date(
     Math.max(

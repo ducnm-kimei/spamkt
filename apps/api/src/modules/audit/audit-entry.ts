@@ -792,7 +792,14 @@ export const AUDIT_ACTIONS = Object.freeze({
       from: z.enum(APPOINTMENT_STATUSES),
       to: z.enum(APPOINTMENT_STATUSES),
       reasonCode: z
-        .enum(['customer_request', 'unavailable', 'other', 'proposal_expired'])
+        .enum([
+          'customer_request',
+          'unavailable',
+          'other',
+          'proposal_expired',
+          'appointment_expired',
+          'appointment_auto_no_show',
+        ])
         .optional(),
       fieldCodes: z
         .array(z.enum(['performer', 'resource']))

@@ -9,7 +9,12 @@ import { z } from 'zod';
 import { overlapOverrideFields, overridePaired } from './appointment-overlap.js';
 import { AppointmentWriteResultDto } from './appointment-write-dto.js';
 export const REJECT_REASON_CODES = ['customer_request', 'unavailable', 'other'] as const;
-export const TRANSITION_REASON_CODES = [...REJECT_REASON_CODES, 'proposal_expired'] as const;
+export const TRANSITION_REASON_CODES = [
+  ...REJECT_REASON_CODES,
+  'proposal_expired',
+  'appointment_expired',
+  'appointment_auto_no_show',
+] as const;
 const version = z.number().int().positive().max(2147483646);
 const id = z.uuid().transform((value) => value.toLowerCase());
 export const confirmTransitionSchema = z

@@ -106,6 +106,7 @@ import {
 } from '../../modules/customer/packages/customer-package-auto-use.js';
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
+import { APPOINTMENT_PAST_DUE_HANDLERS } from '../../modules/booking/appointment-past-due.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
 import { LOGGER, loggerModule, NestLogger } from '../logger/http-logging.js';
 import { type EventSubscription, EventSubscriber } from '../outbox/subscriber.js';
@@ -143,6 +144,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
     handlers: {
       ...TOKEN_CLEANUP_HANDLERS,
       ...HOLD_CLEANUP_HANDLERS,
+      ...APPOINTMENT_PAST_DUE_HANDLERS,
       ...INVENTORY_RECONCILE_HANDLERS,
       ...CUSTOMER_PACKAGE_RECONCILE_HANDLERS,
       ...INVENTORY_ALERT_HANDLERS,
