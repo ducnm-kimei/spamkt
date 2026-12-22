@@ -724,7 +724,7 @@ describe('collectContacts', () => {
     const result = await s.collect();
     expect(result.groups).toHaveLength(GROUP_MAX);
     expect(result.groupsComplete).toBe(false);
-    expect(s.source.groupInfo).toHaveBeenCalledTimes(40);
+    expect(s.source.groupInfo).toHaveBeenCalledTimes(GROUP_MAX / 50);
   });
 
   it('returns incomplete groups for malformed getAllGroups', async () => {

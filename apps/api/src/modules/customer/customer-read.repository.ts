@@ -13,6 +13,7 @@ import * as scope from './customer-scope.js';
 export type CustomerSearch =
   | { kind: 'none' }
   | { kind: 'name'; q: string }
+  | { kind: 'alias'; q: string }
   | { kind: 'phone'; bidx: Buffer | null }
   // A phone search after its one-row lookup (listCustomers): the planner sees a constant id.
   | { kind: 'id'; id: string };
@@ -38,8 +39,12 @@ function searchWhere(search: CustomerSearch) {
       AND i.customer_id = ${customers.id} AND i.kind = 'phone' AND i.value_bidx = ${search.bidx})`;
   const folded = sql`customer_name_fold(${search.q})`;
   const escaped = sql`replace(replace(replace(${folded}, chr(92), chr(92) || chr(92)), '%', chr(92) || '%'), '_', chr(92) || '_')`;
-  return sql`((${customers.nameFold} ~>=~ ${folded} AND ${customers.nameFold} ~<~ (${folded} || chr(1114111)))
-    OR ${customers.nameFold} LIKE ('% ' || ${escaped} || '%'))`;
+  // The start of any word of the name or of the alias.
+  const matches = (column: typeof customers.nameFold | typeof customers.nicknameFold) =>
+    sql`(${column} ~>=~ ${folded} AND ${column} ~<~ (${folded} || chr(1114111)))
+    OR ${column} LIKE ('% ' || ${escaped} || '%')`;
+  if (search.kind === 'alias') return sql`(${matches(customers.nicknameFold)})`;
+  return sql`(${matches(customers.nameFold)} OR ${matches(customers.nicknameFold)})`;
 }
 /** SQL, not executed: the serial benchmark EXPLAINs this exact production query. */
 export function buildCustomerListQuery(

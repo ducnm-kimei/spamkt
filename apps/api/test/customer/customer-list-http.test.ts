@@ -255,6 +255,20 @@ describe('GET /customers', () => {
   it.each(['hong', 'nguyen', 'HỒNG', 'Hồng'])('finds folded word starts: %s', async (q) => {
     expect(await ids('owner', search(q))).toEqual([kB]);
   });
+  it('finds the Zalo alias by any word, never by a phone number typed into it (S29-01)', async () => {
+    const set = (nickname: string | null) =>
+      withTenant(ta, (tx) =>
+        tx.execute(sql`UPDATE customers SET nickname = ${nickname} WHERE id = ${kDisplay}`),
+      );
+    await set('KH3682\tVũ Khánh 0354 599 495 Bưởi');
+    try {
+      for (const q of ['KH3682', 'vu khanh', 'khánh', 'buoi', 'anh'])
+        expect(await ids('owner', search(q))).toEqual([kDisplay]);
+      for (const q of ['0354', '599', '495']) expect(await ids('owner', search(q))).toEqual([]);
+    } finally {
+      await set(null);
+    }
+  });
   it('uses display name fallback and excludes non-word starts', async () => {
     expect(await ids('owner', search('anh'))).toEqual([kDisplay]);
     expect(await ids('owner', search('ong'))).toEqual([]);

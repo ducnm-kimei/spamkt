@@ -56,7 +56,7 @@ BEGIN
   SELECT string_agg(attname, ',' ORDER BY attnum) INTO got FROM pg_attribute
    WHERE attrelid = tbl AND attnum > 0 AND NOT attisdropped;
   expected := CASE tbl
-   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold,provisional,nickname,customer_code'
+   WHEN 'public.customers'::regclass THEN 'id,tenant_id,display_name,source,created_at,updated_at,full_name,birth_date,gender,address,tier,stage,custom_fields,merged_into_id,merged_at,version,name_fold,provisional,nickname,customer_code,nickname_fold'
    WHEN 'public.customer_identities'::regclass THEN 'id,tenant_id,customer_id,kind,channel_account_id,value,value_bidx,display_name,created_at,updated_at,phone_tail'
    WHEN 'public.customer_assignees'::regclass THEN 'tenant_id,customer_id,user_id,kind,assigned_by,created_at,updated_at'
    WHEN 'public.conversations'::regclass THEN 'id,tenant_id,channel_account_id,branch_id,thread_type,thread_id,customer_id,title,status,status_at,last_message_at,last_message_id,last_message_preview,last_message_direction,last_inbound_at,created_at,updated_at,awaiting_reply_since,sla_notified_since'

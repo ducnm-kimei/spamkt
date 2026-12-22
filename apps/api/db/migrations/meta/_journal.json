@@ -876,6 +876,13 @@
       "when": 1797922300000,
       "tag": "0124_s29_alias_changed_at",
       "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797922400000,
+      "tag": "0125_s29_customer_nickname_fold",
+      "breakpoints": true
     }
   ]
 }
