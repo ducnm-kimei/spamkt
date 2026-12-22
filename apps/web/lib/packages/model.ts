@@ -56,31 +56,47 @@ export interface PackageForm {
   expiresOn: string;
   price: string;
   note: string;
-  items: { serviceId: string; sessions: string }[];
+  /** `price`: the line amount of a custom package sold with an order. */
+  items: { serviceId: string; sessions: string; price?: string }[];
   /** Set when the package comes from a catalogue template (create only; the server copies it). */
   catalogPackageId?: string | null;
 }
 
-/** The create body, or null when the form is not valid (nothing is sent). */
-export function createBody(form: PackageForm): CreateCustomerPackageBodyDto | null {
-  const referencePriceVnd = form.price.trim() === '' ? null : parseVnd(form.price);
-  if (form.price.trim() !== '' && referencePriceVnd === null) return null;
-  const items: { serviceId: string; sessionsIncluded: number }[] = [];
+/**
+ * The create body, or null when the form is not valid (nothing is sent). `priced` (S31-01): every
+ * line carries its `priceVnd` and there is no reference price.
+ */
+export function createBody(form: PackageForm, priced = false): CreateCustomerPackageBodyDto | null {
+  const typed = priced ? '' : form.price.trim();
+  const referencePriceVnd = typed === '' ? null : parseVnd(typed);
+  if (typed !== '' && referencePriceVnd === null) return null;
+  const items: { serviceId: string; sessionsIncluded: number; priceVnd?: number }[] = [];
   for (const line of form.items) {
     if (!/^\d+$/.test(line.sessions.trim())) return null;
-    items.push({ serviceId: line.serviceId, sessionsIncluded: Number(line.sessions.trim()) });
+    const item = { serviceId: line.serviceId, sessionsIncluded: Number(line.sessions.trim()) };
+    if (!priced) {
+      items.push(item);
+      continue;
+    }
+    const priceVnd = parseVnd(line.price ?? '');
+    if (priceVnd === null) return null;
+    items.push({ ...item, priceVnd });
   }
   const parsed = createCustomerPackageBodySchema.safeParse({
     title: form.title,
     branchId: form.branchId || null,
     expiresOn: form.expiresOn || null,
-    referencePriceVnd,
+    ...(priced ? {} : { referencePriceVnd }),
     internalNote: form.note || null,
     items,
     ...(form.catalogPackageId ? { catalogPackageId: form.catalogPackageId } : {}),
   });
   return parsed.success ? parsed.data : null;
 }
+
+/** S31-01: sold per line, so lines and price never change. */
+export const isPricedPackage = (pkg: Pick<CustomerPackage, 'items'>) =>
+  pkg.items.some((item) => typeof item.priceVnd === 'number');
 
 /** Only the changed fields plus `version`; null when invalid or nothing changed. */
 export function updateBody(
@@ -90,11 +106,12 @@ export function updateBody(
 ): UpdateCustomerPackageBodyDto | null {
   const next = createBody(form);
   if (next === null) return null;
+  const priced = isPricedPackage(pkg);
   const changed: Record<string, unknown> = {};
   if (next.title !== pkg.title) changed.title = next.title;
   if ((next.branchId ?? null) !== pkg.branchId) changed.branchId = next.branchId ?? null;
   if ((next.expiresOn ?? null) !== pkg.expiresOn) changed.expiresOn = next.expiresOn ?? null;
-  if ((next.referencePriceVnd ?? null) !== pkg.referencePriceVnd) {
+  if (!priced && (next.referencePriceVnd ?? null) !== pkg.referencePriceVnd) {
     changed.referencePriceVnd = next.referencePriceVnd ?? null;
   }
   if ((next.internalNote ?? null) !== pkg.internalNote) {
@@ -104,7 +121,7 @@ export function updateBody(
     serviceId: i.serviceId,
     sessionsIncluded: i.sessionsIncluded,
   }));
-  if (!itemsLocked && JSON.stringify(next.items) !== JSON.stringify(before)) {
+  if (!priced && !itemsLocked && JSON.stringify(next.items) !== JSON.stringify(before)) {
     changed.items = next.items;
   }
   if (Object.keys(changed).length === 0) return null;

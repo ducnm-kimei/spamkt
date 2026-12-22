@@ -85,11 +85,22 @@ async function openCreate() {
   await userEvent.click((await screen.findAllByRole('button', { name: 'Tạo gói' }))[0]!);
   await dialog().findByRole('option', { name: 'Peel da' });
 }
-function fillValid(price = '18500000') {
+const LINE = 'Thành tiền dòng 1 (đ)';
+const DISCOUNT = 'Chiết khấu (đ)';
+function fillLine() {
   fill('Tiêu đề', 'Gói mới');
   fill('Dịch vụ dòng 1', S1);
   fill('Số buổi dòng 1', '4');
-  fill('Giá tham khảo (đ)', price);
+}
+/** A custom package sold with an order: priced per line. */
+function fillValid(price = '18500000') {
+  fillLine();
+  fill(LINE, price);
+}
+/** No order: the reference price only. */
+function fillUnsold() {
+  fillLine();
+  fill('Giá tham khảo (đ)', '18500000');
 }
 const PACKAGE_BODY = {
   title: 'Gói mới',
@@ -99,6 +110,14 @@ const PACKAGE_BODY = {
   internalNote: null,
   items: [{ serviceId: S1, sessionsIncluded: 4 }],
 };
+const PRICED_BODY = {
+  title: 'Gói mới',
+  branchId: null,
+  expiresOn: null,
+  internalNote: null,
+  items: [{ serviceId: S1, sessionsIncluded: 4, priceVnd: 18_500_000 }],
+};
+const SALE = { branchId: uid(2), discountVnd: 0 };
 
 describe('package dialog: order and payment blocks', () => {
   it('without customer.order there is no block and Save calls /packages', async () => {
@@ -106,7 +125,9 @@ describe('package dialog: order and payment blocks', () => {
     await openCreate();
     expect(dialog().queryByLabelText('Tạo đơn')).toBeNull();
     expect(dialog().queryByLabelText('Thu tiền ngay')).toBeNull();
-    fillValid();
+    expect(dialog().queryByLabelText(LINE)).toBeNull();
+    expect(dialog().queryByLabelText(DISCOUNT)).toBeNull();
+    fillUnsold();
     await submit();
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]!.path).toBe(`/customers/${ID}/packages`);
@@ -125,10 +146,7 @@ describe('package dialog: order and payment blocks', () => {
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     const [call] = posts(calls);
     expect(call!.path).toBe(`/customers/${ID}/package-sales`);
-    expect(call!.body).toEqual({
-      package: PACKAGE_BODY,
-      sale: { branchId: uid(2), unitPriceVnd: 18_500_000 },
-    });
+    expect(call!.body).toEqual({ package: PRICED_BODY, sale: SALE });
     expect('payment' in (call!.body as object)).toBe(false);
   });
 
@@ -139,34 +157,66 @@ describe('package dialog: order and payment blocks', () => {
     await submit();
     expect(await dialog().findByText('Bạn không có quyền làm việc này.')).toBeTruthy();
     expect(input('Tiêu đề').value).toBe('Gói mới');
-    expect(input('Giá bán (đ)').value).toBe('18500000');
+    expect(input(LINE).value).toBe('18500000');
   });
 
-  it('prefills the price from the reference price; a manual edit survives later changes', async () => {
+  it('hides the reference and sale price inputs when lines are priced', async () => {
     setup('packages');
     await openCreate();
-    fill('Giá tham khảo (đ)', '18500000');
-    expect(input('Giá bán (đ)').value).toBe('18500000');
-    fill('Giá bán (đ)', '17000000');
-    fill('Giá tham khảo (đ)', '20000000');
-    expect(input('Giá bán (đ)').value).toBe('17000000');
+    expect(dialog().getByLabelText(LINE)).toBeTruthy();
+    expect(dialog().getByLabelText(DISCOUNT)).toBeTruthy();
+    expect(dialog().queryByLabelText('Giá tham khảo (đ)')).toBeNull();
+    expect(dialog().queryByLabelText('Giá bán (đ)')).toBeNull();
   });
 
-  it('no reference price: Save is blocked until a price is typed; 0 is accepted', async () => {
+  it('a line without a price blocks Save; 0 is accepted', async () => {
     const calls = setup('packages');
     await openCreate();
-    fillValid('');
-    expect(input('Giá bán (đ)').value).toBe('');
+    fillLine();
     await submit();
-    expect(await dialog().findByRole('alert')).toBeTruthy();
+    expect(await dialog().findByText(/Kiểm tra tiêu đề/)).toBeTruthy();
     expect(posts(calls)).toHaveLength(0);
-    fill('Giá bán (đ)', '0');
+    fill(LINE, '0');
     await submit();
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
-    expect((posts(calls)[0]!.body as { sale: unknown }).sale).toEqual({
-      branchId: uid(2),
-      unitPriceVnd: 0,
+    expect((posts(calls)[0]!.body as { sale: unknown }).sale).toEqual(SALE);
+  });
+
+  it('subtracts the discount from the total and collects the total by default', async () => {
+    const calls = setup('packages');
+    await openCreate();
+    fillValid();
+    fill(DISCOUNT, '500000');
+    expect(dialog().getByText(/Tổng sau chiết khấu/).textContent).toContain('18.000.000đ');
+    await userEvent.click(dialog().getByLabelText('Thu tiền ngay'));
+    expect(input('Số tiền thu (đ)').value).toBe('18000000');
+    await submit();
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]!.body).toEqual({
+      package: PRICED_BODY,
+      sale: { branchId: uid(2), discountVnd: 500_000 },
+      payment: { amountVnd: 18_000_000, method: 'cash' },
     });
+  });
+
+  it.each(['18500001', '-1', 'abc'])('discount %s is not sent', async (discount) => {
+    const calls = setup('packages');
+    await openCreate();
+    fillValid();
+    fill(DISCOUNT, discount);
+    await submit();
+    expect(await dialog().findByText(/Kiểm tra tiêu đề/)).toBeTruthy();
+    expect(posts(calls)).toHaveLength(0);
+  });
+
+  it('a new custom package takes up to 10 lines', async () => {
+    setup('packages');
+    await openCreate();
+    for (let i = 0; i < 9; i += 1) {
+      await userEvent.click(dialog().getByRole('button', { name: 'Thêm dịch vụ' }));
+    }
+    expect(dialog().getByLabelText('Thành tiền dòng 10 (đ)')).toBeTruthy();
+    expect(dialog().queryByRole('button', { name: 'Thêm dịch vụ' })).toBeNull();
   });
 
   it('payment on: amount defaults to the price, the body carries payment, amount 0 is blocked', async () => {
@@ -184,8 +234,8 @@ describe('package dialog: order and payment blocks', () => {
     await submit();
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]!.body).toEqual({
-      package: PACKAGE_BODY,
-      sale: { branchId: uid(2), unitPriceVnd: 18_500_000 },
+      package: PRICED_BODY,
+      sale: SALE,
       payment: { amountVnd: 5_000_000, method: 'transfer' },
     });
   });
@@ -195,7 +245,10 @@ describe('package dialog: order and payment blocks', () => {
     await openCreate();
     fillValid();
     await userEvent.click(dialog().getByLabelText('Tạo đơn'));
+    expect(dialog().queryByLabelText(LINE)).toBeNull();
+    expect(dialog().queryByLabelText(DISCOUNT)).toBeNull();
     expect(dialog().queryByLabelText('Giá bán (đ)')).toBeNull();
+    fill('Giá tham khảo (đ)', '18500000');
     await submit();
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]!.path).toBe(`/customers/${ID}/packages`);
@@ -219,7 +272,7 @@ describe('package dialog: order and payment blocks', () => {
     fillValid();
     await userEvent.click(dialog().getByLabelText('Thu tiền ngay'));
     fill('Số tiền thu (đ)', '3000000');
-    fill('Giá bán (đ)', '15000000');
+    fill(LINE, '15000000');
     expect(input('Số tiền thu (đ)').value).toBe('3000000');
   });
 
@@ -370,5 +423,69 @@ describe('cancel warnings', () => {
     });
     await userEvent.click(await screen.findByRole('button', { name: 'Hủy gói' }));
     expect(dialog().getByText('Đơn và tiền đã thu không tự hoàn.')).toBeTruthy();
+  });
+});
+
+describe('editing a priced package', () => {
+  const items = [
+    {
+      id: uid(301),
+      serviceId: S1,
+      serviceName: 'Peel da',
+      sessionsIncluded: 4,
+      used: 0,
+      remaining: 4,
+      priceVnd: 500_000,
+    },
+  ];
+  const priced = {
+    ...pkgRow(),
+    branchId: null,
+    branchName: null,
+    expiresOn: null,
+    internalNote: null,
+    cancelReason: null,
+    createdBy: uid(1),
+    createdByName: 'Lan',
+    createdAt: '2026-12-01T03:00:00.000Z',
+    items,
+    ...summarizeCustomerPackage({
+      status: 'active',
+      expiresOn: null,
+      vnToday: '2026-12-17',
+      items,
+    }),
+  };
+
+  it('locks lines and price and sends no items', async () => {
+    const calls = mockApi((c) => {
+      if (c.method === 'PATCH') return json({});
+      if (c.path === '/me')
+        return json({
+          ...ownerMe,
+          permissions: Object.fromEntries(FULL.map((p) => [p, ALL])),
+        });
+      if (c.path === '/services') return json({ items: services });
+      if (c.path === `/customers/${ID}/packages`)
+        return json({ items: [priced], nextCursor: null });
+      return undefined;
+    });
+    renderScreen(<PackagesTab customerId={ID} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Sửa' }));
+    await dialog().findByRole('option', { name: 'Peel da' });
+    expect(input('Dịch vụ dòng 1').disabled).toBe(true);
+    expect(input('Số buổi dòng 1').disabled).toBe(true);
+    expect(input('Giá tham khảo (đ)').disabled).toBe(true);
+    expect(dialog().queryByRole('button', { name: 'Thêm dịch vụ' })).toBeNull();
+    expect(dialog().queryByRole('button', { name: /Xóa dòng/ })).toBeNull();
+    expect(dialog().queryByLabelText(LINE)).toBeNull();
+    expect(dialog().getByText(/Gói đã bán theo giá từng dòng/)).toBeTruthy();
+    fill('Ghi chú nội bộ', 'Ghi');
+    await userEvent.click(dialog().getByRole('button', { name: 'Lưu thay đổi' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1));
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({
+      version: 1,
+      internalNote: 'Ghi',
+    });
   });
 });

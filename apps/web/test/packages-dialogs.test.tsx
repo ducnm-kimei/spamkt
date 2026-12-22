@@ -128,10 +128,10 @@ describe('create', () => {
     expect(dialog().getByText(/Kiểm tra tiêu đề/)).toBeTruthy();
   });
 
-  it('hides "Thêm dịch vụ" at five lines and asks the catalog without includeArchived', async () => {
+  it('hides "Thêm dịch vụ" at ten lines and asks the catalog without includeArchived', async () => {
     const calls = setup();
     await openCreate();
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 9; i += 1) {
       await userEvent.click(dialog().getByRole('button', { name: 'Thêm dịch vụ' }));
     }
     expect(dialog().queryByRole('button', { name: 'Thêm dịch vụ' })).toBeNull();
