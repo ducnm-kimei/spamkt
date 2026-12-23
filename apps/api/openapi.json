@@ -4814,7 +4814,7 @@
             "type": "string"
           },
           "quantity": {
-            "description": "Required for a product line; not allowed on service/package lines.",
+            "description": "Required for a product line; not allowed on service/package/voucher lines.",
             "maximum": 999,
             "minimum": 1,
             "type": "integer"
@@ -4828,6 +4828,11 @@
             "maximum": 2147483647,
             "minimum": 0,
             "type": "integer"
+          },
+          "voucherId": {
+            "description": "Required for a voucher line; the server copies name, face value and validity from the catalogue.",
+            "format": "uuid",
+            "type": "string"
           }
         },
         "required": ["kind", "unitPriceVnd"],
@@ -6290,6 +6295,11 @@
             "nullable": true,
             "type": "string"
           },
+          "faceValueVnd": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -6328,6 +6338,21 @@
           "unitPriceVnd": {
             "minimum": 0,
             "type": "integer"
+          },
+          "validDays": {
+            "maximum": 3650,
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "voucherId": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "voucherName": {
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -6339,6 +6364,10 @@
           "packageTitle",
           "productId",
           "productName",
+          "voucherId",
+          "voucherName",
+          "faceValueVnd",
+          "validDays",
           "unitPriceVnd",
           "quantity"
         ],
@@ -32051,7 +32080,7 @@
                 }
               }
             },
-            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII."
+            "description": "Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647 (a voucher line: 1..2147483647), a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII."
           },
           "401": {
             "content": {
@@ -32099,7 +32128,7 @@
                 }
               }
             },
-            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body."
+            "description": "ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. ORDER_VOUCHER_PRICE_CHANGED: a voucher line's unitPriceVnd differs from the catalogue sale price (the server copies the name, face value and validity into the line). Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body."
           },
           "415": {
             "content": {
@@ -32119,7 +32148,7 @@
                 }
               }
             },
-            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS"
+            "description": "BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_VOUCHER_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS"
           },
           "503": {
             "content": {

@@ -7052,7 +7052,7 @@ export interface components {
        * @description Required for a product line.
        */
       productId?: string;
-      /** @description Required for a product line; not allowed on service/package lines. */
+      /** @description Required for a product line; not allowed on service/package/voucher lines. */
       quantity?: number;
       /**
        * Format: uuid
@@ -7060,6 +7060,11 @@ export interface components {
        */
       serviceId?: string;
       unitPriceVnd: number;
+      /**
+       * Format: uuid
+       * @description Required for a voucher line; the server copies name, face value and validity from the catalogue.
+       */
+      voucherId?: string;
     };
     CreateCustomerPackageBodyDto: {
       /** Format: uuid */
@@ -7561,6 +7566,7 @@ export interface components {
     CustomerOrderItemDto: {
       /** Format: uuid */
       customerPackageId: string | null;
+      faceValueVnd: number | null;
       /** Format: uuid */
       id: string;
       /** @enum {string} */
@@ -7574,6 +7580,10 @@ export interface components {
       serviceId: string | null;
       serviceName: string | null;
       unitPriceVnd: number;
+      validDays: number | null;
+      /** Format: uuid */
+      voucherId: string | null;
+      voucherName: string | null;
     };
     CustomerOrderListDto: {
       items: components['schemas']['CustomerOrderDto'][];
@@ -22491,7 +22501,7 @@ export interface operations {
           'application/json': components['schemas']['CustomerOrderDto'];
         };
       };
-      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647, a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII. */
+      /** @description Invalid body (BAD_REQUEST). Also 0 or 21 lines, a unit price outside 0..2147483647 (a voucher line: 1..2147483647), a repeated productId, a quantity outside 1..999, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -22529,7 +22539,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body. */
+      /** @description ORDER_PACKAGE_ALREADY_SOLD: a package is repeated in the body or already on an active order. ORDER_VOUCHER_PRICE_CHANGED: a voucher line's unitPriceVnd differs from the catalogue sale price (the server copies the name, face value and validity into the line). Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. IDEMPOTENCY_KEY_REUSED: the key was used with another body. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -22547,7 +22557,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDto'];
         };
       };
-      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS */
+      /** @description BRANCH_UNAVAILABLE, ORDER_SERVICE_UNAVAILABLE, ORDER_CUSTOMER_MISMATCH, ORDER_PACKAGE_UNAVAILABLE, ORDER_PRODUCT_UNAVAILABLE, ORDER_VOUCHER_UNAVAILABLE, ORDER_WAREHOUSE_REQUIRED, ORDER_WAREHOUSE_UNAVAILABLE, ORDER_INSUFFICIENT_STOCK (details.shortages lists other in-scope warehouses), ORDER_TOO_MANY_LOTS */
       422: {
         headers: {
           [name: string]: unknown;

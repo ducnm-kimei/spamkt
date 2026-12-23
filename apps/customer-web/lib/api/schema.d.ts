@@ -2264,7 +2264,7 @@ export interface components {
        * @description Required for a product line.
        */
       productId?: string;
-      /** @description Required for a product line; not allowed on service/package lines. */
+      /** @description Required for a product line; not allowed on service/package/voucher lines. */
       quantity?: number;
       /**
        * Format: uuid
@@ -2272,6 +2272,11 @@ export interface components {
        */
       serviceId?: string;
       unitPriceVnd: number;
+      /**
+       * Format: uuid
+       * @description Required for a voucher line; the server copies name, face value and validity from the catalogue.
+       */
+      voucherId?: string;
     };
     CreateCustomerPackageBodyDto: {
       /** Format: uuid */
@@ -2773,6 +2778,7 @@ export interface components {
     CustomerOrderItemDto: {
       /** Format: uuid */
       customerPackageId: string | null;
+      faceValueVnd: number | null;
       /** Format: uuid */
       id: string;
       /** @enum {string} */
@@ -2786,6 +2792,10 @@ export interface components {
       serviceId: string | null;
       serviceName: string | null;
       unitPriceVnd: number;
+      validDays: number | null;
+      /** Format: uuid */
+      voucherId: string | null;
+      voucherName: string | null;
     };
     CustomerOrderListDto: {
       items: components['schemas']['CustomerOrderDto'][];

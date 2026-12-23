@@ -59,6 +59,11 @@ export class CustomerOrderItemDto implements shared.CustomerOrderItem {
   @ApiProperty({ type: String, nullable: true }) packageTitle!: string | null;
   @ApiProperty({ ...UUID, type: String, nullable: true }) productId!: string | null;
   @ApiProperty({ type: String, nullable: true }) productName!: string | null;
+  @ApiProperty({ ...UUID, type: String, nullable: true }) voucherId!: string | null;
+  @ApiProperty({ type: String, nullable: true }) voucherName!: string | null;
+  @ApiProperty({ type: 'integer', minimum: 1, nullable: true }) faceValueVnd!: number | null;
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: 3650, nullable: true })
+  validDays!: number | null;
   @ApiProperty({ type: 'integer', minimum: 0 }) unitPriceVnd!: number;
   @ApiProperty({ type: 'integer', minimum: 1, maximum: shared.ORDER_ITEM_QUANTITY_MAX })
   quantity!: number;
@@ -101,11 +106,18 @@ export class CreateCustomerOrderItemDto {
   @ApiProperty({ ...UUID, required: false, description: 'Required for a product line.' })
   productId?: string;
   @ApiProperty({
+    ...UUID,
+    required: false,
+    description:
+      'Required for a voucher line; the server copies name, face value and validity from the catalogue.',
+  })
+  voucherId?: string;
+  @ApiProperty({
     type: 'integer',
     minimum: 1,
     maximum: shared.ORDER_ITEM_QUANTITY_MAX,
     required: false,
-    description: 'Required for a product line; not allowed on service/package lines.',
+    description: 'Required for a product line; not allowed on service/package/voucher lines.',
   })
   quantity?: number;
   @ApiProperty({ type: 'integer', minimum: 0, maximum: shared.MAX_UNIT_PRICE_VND })
@@ -323,7 +335,7 @@ export class CustomerBillingController {
   })
   @ApiProblemResponse(
     400,
-    `${BAD} Also 0 or 21 lines, a unit price outside 0..${shared.MAX_UNIT_PRICE_VND}, a repeated productId, a quantity outside 1..${shared.ORDER_ITEM_QUANTITY_MAX}, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII.`,
+    `${BAD} Also 0 or 21 lines, a unit price outside 0..${shared.MAX_UNIT_PRICE_VND} (a voucher line: 1..${shared.MAX_UNIT_PRICE_VND}), a repeated productId, a quantity outside 1..${shared.ORDER_ITEM_QUANTITY_MAX}, a line total above the maximum or an Idempotency-Key outside 1..100 printable ASCII.`,
   )
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(
@@ -336,11 +348,11 @@ export class CustomerBillingController {
   )
   @ApiProblemResponse(
     422,
-    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}, ${C.ORDER_PRODUCT_UNAVAILABLE}, ${C.ORDER_WAREHOUSE_REQUIRED}, ${C.ORDER_WAREHOUSE_UNAVAILABLE}, ${C.ORDER_INSUFFICIENT_STOCK} (details.shortages lists other in-scope warehouses), ${C.ORDER_TOO_MANY_LOTS}`,
+    `${C.BRANCH_UNAVAILABLE}, ${C.ORDER_SERVICE_UNAVAILABLE}, ${C.ORDER_CUSTOMER_MISMATCH}, ${C.ORDER_PACKAGE_UNAVAILABLE}, ${C.ORDER_PRODUCT_UNAVAILABLE}, ${C.ORDER_VOUCHER_UNAVAILABLE}, ${C.ORDER_WAREHOUSE_REQUIRED}, ${C.ORDER_WAREHOUSE_UNAVAILABLE}, ${C.ORDER_INSUFFICIENT_STOCK} (details.shortages lists other in-scope warehouses), ${C.ORDER_TOO_MANY_LOTS}`,
   )
   @ApiProblemResponse(
     409,
-    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order. Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. ${shared.INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED}: the key was used with another body.`,
+    `${C.ORDER_PACKAGE_ALREADY_SOLD}: a package is repeated in the body or already on an active order. ${C.ORDER_VOUCHER_PRICE_CHANGED}: a voucher line's unitPriceVnd differs from the catalogue sale price (the server copies the name, face value and validity into the line). Product lines: INSUFFICIENT_STOCK when a concurrent sale took the stock. ${shared.INVENTORY_ERROR_CODES.IDEMPOTENCY_KEY_REUSED}: the key was used with another body.`,
   )
   async create(
     @Req() req: Request,

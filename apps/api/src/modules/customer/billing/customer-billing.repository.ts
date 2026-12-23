@@ -213,6 +213,8 @@ export type InsertOrderResult =
         | 'PACKAGE_UNAVAILABLE'
         | 'PACKAGE_ALREADY_SOLD'
         | 'PRODUCT_UNAVAILABLE'
+        | 'VOUCHER_UNAVAILABLE'
+        | 'VOUCHER_PRICE_CHANGED'
         | 'ORDER_WAREHOUSE_REQUIRED'
         | 'ORDER_WAREHOUSE_UNAVAILABLE'
         | 'ORDER_TOO_MANY_LOTS';
@@ -282,6 +284,44 @@ export async function insertOrder(
     );
     if (active.length !== serviceIds.length) return { ok: false, code: 'SERVICE_UNAVAILABLE' };
   }
+  const voucherLines = items.filter(
+    (item): item is Extract<shared.OrderItemInput, { kind: 'voucher' }> => item.kind === 'voucher',
+  );
+  // S32-04: the locked catalogue row is the only source of the snapshot copied into the line.
+  const voucherRows = new Map<
+    string,
+    { name: string; faceValueVnd: number; salePriceVnd: number; validDays: number | null }
+  >();
+  const voucherIds = [...new Set(voucherLines.map((line) => line.voucherId))];
+  if (voucherIds.length > 0) {
+    const locked = await list<{
+      id: string;
+      name: string;
+      faceValueVnd: string;
+      salePriceVnd: string;
+      validDays: number | null;
+    }>(
+      tx,
+      sql`SELECT id::text AS id, name, face_value_vnd::text AS "faceValueVnd",
+        sale_price_vnd::text AS "salePriceVnd", valid_days AS "validDays"
+        FROM vouchers WHERE id = ANY (${sql.param(voucherIds)}::uuid[]) AND status = 'active'
+        ORDER BY id FOR SHARE`,
+    );
+    if (locked.length !== voucherIds.length) return { ok: false, code: 'VOUCHER_UNAVAILABLE' };
+    for (const row of locked)
+      voucherRows.set(row.id.toLowerCase(), {
+        name: row.name,
+        faceValueVnd: Number(row.faceValueVnd),
+        salePriceVnd: Number(row.salePriceVnd),
+        validDays: row.validDays,
+      });
+    if (
+      voucherLines.some(
+        (line) => voucherRows.get(line.voucherId.toLowerCase())!.salePriceVnd !== line.unitPriceVnd,
+      )
+    )
+      return { ok: false, code: 'VOUCHER_PRICE_CHANGED' };
+  }
   const productIds = productLines.map((line) => line.productId);
   let plan: Extract<PlanSaleResult, { ok: true }> | null = null;
   if (productIds.length > 0) {
@@ -324,6 +364,16 @@ export async function insertOrder(
       (id, tenant_id, order_id, kind, customer_package_id, unit_price_vnd)
       VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'package',
         ${line.customerPackageId}, ${line.unitPriceVnd})`);
+  }
+  for (const line of voucherLines) {
+    const itemId = uuidv7();
+    const snapshot = voucherRows.get(line.voucherId.toLowerCase())!;
+    await tx.execute(sql`INSERT INTO customer_order_items
+      (id, tenant_id, order_id, kind, voucher_id, voucher_name, face_value_vnd, valid_days,
+        unit_price_vnd)
+      VALUES (${itemId}, current_setting('app.tenant_id')::uuid, ${orderId}, 'voucher',
+        ${line.voucherId}, ${snapshot.name}, ${snapshot.faceValueVnd}, ${snapshot.validDays},
+        ${snapshot.salePriceVnd})`);
   }
   for (const line of productLines) {
     const itemId = uuidv7();

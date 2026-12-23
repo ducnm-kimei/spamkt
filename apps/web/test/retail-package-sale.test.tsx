@@ -82,6 +82,10 @@ const packageOrder = {
       serviceName: null,
       customerPackageId: uid(300),
       packageTitle: 'Gói peel da',
+      voucherId: null,
+      voucherName: null,
+      faceValueVnd: null,
+      validDays: null,
     },
   ],
 };

@@ -46,6 +46,8 @@ type RefusalCode =
   | 'PACKAGE_UNAVAILABLE'
   | 'PACKAGE_ALREADY_SOLD'
   | 'PRODUCT_UNAVAILABLE'
+  | 'VOUCHER_UNAVAILABLE'
+  | 'VOUCHER_PRICE_CHANGED'
   | 'ORDER_WAREHOUSE_REQUIRED'
   | 'ORDER_WAREHOUSE_UNAVAILABLE'
   | 'ORDER_TOO_MANY_LOTS';
@@ -65,6 +67,9 @@ function refusal(code: RefusalCode): AppException {
   if (code === 'PACKAGE_ALREADY_SOLD')
     return new AppException(409, CODES.ORDER_PACKAGE_ALREADY_SOLD);
   if (code === 'PRODUCT_UNAVAILABLE') return new AppException(422, CODES.ORDER_PRODUCT_UNAVAILABLE);
+  if (code === 'VOUCHER_UNAVAILABLE') return new AppException(422, CODES.ORDER_VOUCHER_UNAVAILABLE);
+  if (code === 'VOUCHER_PRICE_CHANGED')
+    return new AppException(409, CODES.ORDER_VOUCHER_PRICE_CHANGED);
   return new AppException(409, CODES.ORDER_NOT_EDITABLE);
 }
 
@@ -76,6 +81,7 @@ export function present(order: shared.CustomerOrder): shared.CustomerOrder {
       ...item,
       packageTitle: item.packageTitle === null ? null : shared.maskPhonesInText(item.packageTitle),
       productName: item.productName === null ? null : shared.maskPhonesInText(item.productName),
+      voucherName: item.voucherName === null ? null : shared.maskPhonesInText(item.voucherName),
     })),
   };
 }

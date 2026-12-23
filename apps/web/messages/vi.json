@@ -5265,6 +5265,7 @@
         },
         "service": "Dịch vụ",
         "package": "Gói liệu trình",
+        "voucher": "Voucher",
         "cancelReason": "Lý do hủy: {reason}",
         "collected": "Đã thu {amount}",
         "paidLabel": "Đã thanh toán {amount}",

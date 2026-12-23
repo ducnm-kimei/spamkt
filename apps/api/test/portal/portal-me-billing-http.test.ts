@@ -30,6 +30,7 @@ import {
   seedPayment,
   seedProductOrder,
   seedReversal,
+  seedVoucherOrder,
   setPlan,
   setPortalEnabled,
 } from './portal-billing.fixture.js';
@@ -168,6 +169,30 @@ describe('GET /portal/me/orders', () => {
     expect(list.items.find((o) => o.id === cancelled.orderId)?.status).toBe('cancelled');
     expect(list.totalSpentVnd).toBe(450_000);
     for (const secret of [active.productId, 'Secret cancel reason', w.userA, dave.customerId])
+      expect(res.text).not.toContain(secret);
+  });
+
+  it('names a voucher line after its snapshot, masks phones and leaks no face value or id', async () => {
+    const vera = await seedAccount(app.get(CryptoService, { strict: false }), w.ta, {
+      phone: '0901234531',
+      password: PASSWORD,
+    });
+    const { token } = await seedSession(w.ta, vera.accountId);
+    const sold = await seedVoucherOrder(w, vera.customerId, {
+      name: 'Voucher 0912345678',
+      faceValueVnd: 10_000_000,
+      salePriceVnd: 7_000_000,
+    });
+    const res = await get('a', '/portal/me/orders', token);
+    expect(res.status).toBe(200);
+    const list = portalOrderListSchema.parse(body(res));
+    const mine = list.items.find((o) => o.id === sold.orderId)!;
+    expect(mine.totalVnd).toBe(7_000_000);
+    expect(mine.items).toEqual([
+      expect.objectContaining({ kind: 'voucher', unitPriceVnd: 7_000_000, quantity: 1 }),
+    ]);
+    expect(mine.items[0]!.name).not.toContain('0912345678');
+    for (const secret of [sold.voucherId, '10000000', 'faceValueVnd', 'voucherName'])
       expect(res.text).not.toContain(secret);
   });
 
