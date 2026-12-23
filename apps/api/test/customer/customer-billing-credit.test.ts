@@ -342,7 +342,12 @@ describe('applying a grant-funded balance through the payment route (S32-02c)', 
     );
     const list = await payments(customerId);
     expect(list.filter((row) => row.kind === 'credit')).toHaveLength(2);
-    expect(await billing(customerId)).toMatchObject({ debtVnd: 0, creditAvailableVnd: 2_000_000 });
+    // V4: debt = ordered 10M - net cash 8M - grant spent 4M = -2M, the 2M of cash still unassigned
+    expect(await billing(customerId)).toMatchObject({
+      debtVnd: -2_000_000,
+      creditVnd: 2_000_000,
+      creditAvailableVnd: 2_000_000,
+    });
   });
 
   const funds: [string, (id: string) => Promise<unknown>][] = [

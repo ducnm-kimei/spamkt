@@ -97,9 +97,9 @@ describe('audit action catalogue', () => {
       'conversation.phone_viewed',
       'customer.assignee_added',
       'customer.assignee_removed',
-      'customer.clinical_changed',
       'customer.balance_grant_closed', // S32-02d
       'customer.balance_granted', // S32-02d
+      'customer.clinical_changed',
       'customer.clinical_metrics_saved', // S13-03a
       'customer.clinical_viewed',
       'customer.clinical_visibility_changed', // S13-03a
