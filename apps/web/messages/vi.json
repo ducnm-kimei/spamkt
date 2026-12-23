@@ -5135,6 +5135,11 @@
       "summaryUnlimited": "Đã dùng {used} buổi (không giới hạn)",
       "progress": "Đã dùng {used}/{total} buổi",
       "expires": "Hạn {date}",
+      "expiresIn": "Hạn {date} · còn {days} ngày",
+      "expiresToday": "Hạn {date} · hết hạn hôm nay",
+      "expiringSoon": "Sắp hết hạn",
+      "timeKind": "Gói theo thời gian",
+      "timeKindDays": "Gói theo thời gian · hiệu lực {days} ngày",
       "noExpiry": "Không hạn",
       "branch": {
         "all": "Mọi cơ sở"
@@ -5152,6 +5157,7 @@
         "more": "Xem thêm lượt",
         "reversed": "Đã hoàn",
         "reason": "Lý do: {reason}",
+        "forfeited": "Hủy {count} buổi",
         "kind": {
           "auto": "Tự động",
           "manual_use": "Trừ tay",

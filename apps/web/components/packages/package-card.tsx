@@ -2,10 +2,12 @@
 // S13-02a: one customer package, read only. Usage history loads when the accordion opens.
 import { useId, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
+import { daysUntilExpiry, isExpiringSoon } from '@spamkt/shared';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { todayInVietnam } from '@/lib/appointments/model';
 import { billingDate } from '@/lib/billing/model';
 import { formatVnd } from '@/lib/booking/services';
 import { packageDay, progressPercent, type CustomerPackage } from '@/lib/packages/model';
@@ -53,6 +55,9 @@ function UsageHistory({
               <span className="break-words">{row.serviceName}</span>
               {row.actorName ? <span className="text-ink-muted">{row.actorName}</span> : null}
               {row.reversed ? <Badge>{t('reversed')}</Badge> : null}
+              {row.kind === 'expiry' && row.sessions !== null && row.sessions > 0 ? (
+                <span>{t('forfeited', { count: row.sessions })}</span>
+              ) : null}
             </div>
             {row.reason ? (
               <p className="break-words text-ink-muted">{t('reason', { reason: row.reason })}</p>
@@ -95,6 +100,15 @@ export function PackageCard({
   const [open, setOpen] = useState(false);
   const live = pkg.displayStatus === 'active' || pkg.displayStatus === 'near_empty';
   const created = billingDate(pkg.createdAt);
+  const today = todayInVietnam();
+  const days = live && pkg.expiresOn ? daysUntilExpiry(pkg.expiresOn, today) : null;
+  let expiry = t('noExpiry');
+  if (pkg.expiresOn) {
+    const date = packageDay(pkg.expiresOn);
+    if (days !== null && days > 0) expiry = t('expiresIn', { date, days });
+    else if (days === 0) expiry = t('expiresToday', { date });
+    else expiry = t('expires', { date });
+  }
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
@@ -106,6 +120,7 @@ export function PackageCard({
           {pkg.displayStatus === 'near_empty' ? (
             <Badge tone="warning">{t('nearEmpty')}</Badge>
           ) : null}
+          {isExpiringSoon(pkg, today) ? <Badge tone="warning">{t('expiringSoon')}</Badge> : null}
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -145,7 +160,12 @@ export function PackageCard({
           </>
         )}
         <div className="flex flex-col gap-1 text-sm text-ink-muted">
-          <p>{pkg.expiresOn ? t('expires', { date: packageDay(pkg.expiresOn) }) : t('noExpiry')}</p>
+          <p>{expiry}</p>
+          {pkg.kind === 'time' ? (
+            <p>
+              {pkg.validDays === null ? t('timeKind') : t('timeKindDays', { days: pkg.validDays })}
+            </p>
+          ) : null}
           <p className="break-words">{pkg.branchName ?? t('branch.all')}</p>
           {pkg.referencePriceVnd !== null ? (
             <p>{t('price', { amount: formatVnd(pkg.referencePriceVnd) })}</p>
