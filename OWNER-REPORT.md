@@ -375,3 +375,10 @@ Các điểm dưới đây là **giả định, chưa được chủ dự án x�
 - "Đã tiêu" là số ròng: hủy đơn ghi giảm vào ngày hủy, có thể âm. Báo cáo có thêm dòng "Đã hủy" ngoài bốn số trong yêu cầu.
 - Hủy đơn sau khi voucher hết hạn: phần số dư mất tính vào "Hết hạn".
 - Công nợ cuối kỳ của một kỳ đã qua lọc cơ sở theo thành viên hiện tại của khách.
+
+## S31-10 (PR #2690, 24/12/2026) — cần chủ dự án quyết cách chạy pinned review
+
+- PR #2690 có code và targeted Docker test xanh, nhưng chưa qua review/cổng task.
+- `dispatch.sh review_pinned` thừa hưởng `WFC_MODEL=sonnet` và `WFC_PROVIDER=claude`, nên chạy `claude/sonnet` dù chính sách `zalo-reviewer` yêu cầu Opus và `never_downgrade=true`. Kết quả không được tính là pinned review hợp lệ.
+- Cần quyết: có bỏ hai override được kế thừa rồi chạy lại reviewer bằng route Opus theo policy không, hay giữ PR chờ nếu override là chủ ý. Khuyến nghị: dùng route Opus; nếu Opus không khả dụng thì giữ chờ, không hạ model.
+- Lane đã dừng ở `needs_owner`; chưa merge PR #2690, chưa chạy task gate. Báo cáo kỹ thuật: `.cook2/lanes/S31-10-state/OWNER-REPORT.md`.
