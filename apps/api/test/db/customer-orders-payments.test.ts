@@ -184,3 +184,134 @@ describe('S19-01a customer orders and payments', () => {
     );
   });
 });
+
+/** One ledger row of the world's customer; every override names a column of customer_payments. */
+function ledger(
+  w: World,
+  row: {
+    id?: string;
+    customerId?: string;
+    orderId?: string;
+    method: string;
+    kind: string;
+    reversesPaymentId?: string;
+    reason?: string;
+    grantSource?: string;
+    grantId?: string;
+    closeReason?: string;
+    actorUserId?: string | null;
+  },
+): SQL {
+  return sql`INSERT INTO customer_payments (id, tenant_id, customer_id, order_id, branch_id,
+      amount_vnd, method, kind, reverses_payment_id, reason, grant_source, grant_id, close_reason,
+      actor_user_id)
+    VALUES (${row.id ?? uuidv7()}, ${w.tenantId}, ${row.customerId ?? w.customerId},
+      ${row.orderId ?? null}, ${w.branchId}, 1000, ${row.method}, ${row.kind},
+      ${row.reversesPaymentId ?? null}, ${row.reason ?? null}, ${row.grantSource ?? null},
+      ${row.grantId ?? null}, ${row.closeReason ?? null},
+      ${row.actorUserId === undefined ? w.userId : row.actorUserId})
+    RETURNING kind`;
+}
+const grant = (w: World, id: string, customerId = w.customerId) =>
+  ledger(w, {
+    id,
+    customerId,
+    method: 'grant',
+    kind: 'grant',
+    reason: 'Synthetic grant',
+    grantSource: 'adjustment',
+  });
+const spend = (w: World, grantId: string, orderId = w.orderId, customerId = w.customerId) =>
+  ledger(w, { customerId, orderId, method: 'credit', kind: 'credit', grantId });
+const close = (w: World, grantId: string, customerId = w.customerId) =>
+  ledger(w, {
+    customerId,
+    method: 'grant',
+    kind: 'grant_close',
+    grantId,
+    closeReason: 'expired',
+    actorUserId: null,
+  });
+
+async function secondCustomer(w: World): Promise<string> {
+  const id = uuidv7();
+  await exec(
+    w,
+    sql`INSERT INTO customers (id, tenant_id, source) VALUES (${id}, ${w.tenantId}, 'manual')`,
+  );
+  return id;
+}
+const mergeIntoFirst = (w: World, customerId: string) =>
+  exec(
+    w,
+    sql`UPDATE customers SET merged_into_id = ${w.customerId}, merged_at = now()
+      WHERE id = ${customerId}`,
+  );
+
+describe('S32-01 grant ledger rows', () => {
+  it('lets spa_app grant balance, spend it and let the system expire it', async () => {
+    const w = await world();
+    const grantId = uuidv7();
+    expect(await exec(w, grant(w, grantId))).toEqual([{ kind: 'grant' }]);
+    expect(await exec(w, spend(w, grantId))).toEqual([{ kind: 'credit' }]);
+    expect(await exec(w, close(w, grantId))).toEqual([{ kind: 'grant_close' }]);
+  });
+
+  it("spends and closes a merged customer's grant for the surviving customer", async () => {
+    const w = await world();
+    const [merged, grantId] = [await secondCustomer(w), uuidv7()];
+    await exec(w, grant(w, grantId, merged));
+    await mergeIntoFirst(w, merged);
+    expect(await exec(w, spend(w, grantId))).toEqual([{ kind: 'credit' }]);
+    expect(await exec(w, close(w, grantId))).toEqual([{ kind: 'grant_close' }]);
+  });
+
+  it("spends the survivor's grant on an order made for the merged customer", async () => {
+    const w = await world();
+    const [merged, orderId, grantId] = [await secondCustomer(w), uuidv7(), uuidv7()];
+    await exec(w, grant(w, grantId));
+    await exec(
+      w,
+      sql`INSERT INTO customer_orders (id, tenant_id, customer_id, branch_id, created_by)
+        VALUES (${orderId}, ${w.tenantId}, ${merged}, ${w.branchId}, ${w.userId})`,
+    );
+    await mergeIntoFirst(w, merged);
+    expect(await exec(w, spend(w, grantId, orderId, merged))).toEqual([{ kind: 'credit' }]);
+  });
+
+  it("refuses to spend or close another customer's grant", async () => {
+    const w = await world();
+    const [other, grantId] = [await secondCustomer(w), uuidv7()];
+    await exec(w, grant(w, grantId, other));
+    expect(await sqlState(exec(w, spend(w, grantId)))).toBe('23514');
+    expect(await sqlState(exec(w, close(w, grantId)))).toBe('23514');
+  });
+
+  it("refuses another tenant's grant", async () => {
+    const [a, b] = [await world(), await world()];
+    const grantId = uuidv7();
+    await exec(b, grant(b, grantId));
+    expect(await sqlState(exec(a, spend(a, grantId)))).toBe('23503');
+  });
+
+  it('refuses to reverse a grant', async () => {
+    const w = await world();
+    const grantId = uuidv7();
+    await exec(w, grant(w, grantId));
+    const reversal = ledger(w, {
+      method: 'cash',
+      kind: 'reversal',
+      reversesPaymentId: grantId,
+      reason: 'Synthetic reversal',
+    });
+    expect(await sqlState(exec(w, reversal))).toBe('23514');
+  });
+
+  it('closes a grant only once', async () => {
+    const w = await world();
+    const grantId = uuidv7();
+    await exec(w, grant(w, grantId));
+    await exec(w, close(w, grantId));
+    expect(await sqlState(exec(w, close(w, grantId)))).toBe('23505');
+  });
+});

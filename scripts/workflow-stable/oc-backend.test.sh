@@ -4,8 +4,12 @@
 set -uo pipefail
 # a runner (full OpenCode) exports these to the task gate that runs this test: the fixtures must not inherit them
 unset COOK2_IMPLEMENTER COOK2_ORCH COOK2_OC_MODEL COOK2_FULL_OC COOK2_OC_REVIEW_MODEL COOK2_OC_PROVIDER COOK2_OC_ENV COOK2_OC_BIN
+# a coordinator pin (make wfcoc ORCH_MODEL=… ORCH_PROVIDER=…) is exported to the task gate too (S32-01 gate, 23/12/2026): not inherited
+unset COOK2_OC_ORCH_MODEL COOK2_OC_ORCH_PROVIDER
 HERE=$(cd "$(dirname "$0")" && pwd); SRC=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# the real provider holds (~/.cache/workflow-stable/oc-hold) must not steer the fixtures either
+mkdir -p "$T/hold0"; export COOK2_OC_HOLD_DIR="$T/hold0"
 fails=0; check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 cd "$T" || exit 1; mkdir -p .cook2/S9 runner
 cat > fake-opencode <<'F'
