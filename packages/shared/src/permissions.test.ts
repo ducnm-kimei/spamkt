@@ -41,6 +41,7 @@ const DOCUMENTED = [
   'customer.package',
   'customer.order',
   'customer.payment',
+  'customer.refund',
   'conversation.delete',
   'appointment.approve',
   'appointment.create',
@@ -95,6 +96,7 @@ const VALID_SCOPES: Record<string, string[]> = {
   'customer.package': ['assigned', 'branch', 'all'],
   'customer.order': ['assigned', 'branch', 'all'],
   'customer.payment': ['assigned', 'branch', 'all'],
+  'customer.refund': ['branch', 'all'],
   'customer.clinical.view': ['assigned', 'branch', 'all'],
   'customer.clinical.note': ['assigned', 'branch', 'all'],
   'customer.phone.full': ['assigned', 'branch', 'all'],
@@ -281,6 +283,7 @@ describe('permission catalogue', () => {
         'customer.import',
         'customer.phone.full',
         'customer.portal_code_view',
+        'customer.refund',
         'inventory.cost_view',
       ].sort(),
     );

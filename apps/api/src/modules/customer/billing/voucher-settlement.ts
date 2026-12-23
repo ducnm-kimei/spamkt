@@ -1,15 +1,17 @@
 // S32-05b: turns a voucher order's money into balance. Every payment, reversal and cancel calls it
 // inside its own transaction: a fully paid order gets one grant of the face value per voucher line,
 // a reversal or cancel that undoes the sale voids them. A refusal throws 409 so the whole caller
-// transaction (payment, order status, audit) rolls back: never catch it. The caller has checked
-// permission and scope; ledger rows go through the single writer repository (not the ledger service,
-// which would re-check the caller's scope and refuse an archived order branch). Lock order: the
-// customer billing lock before any order row lock. Audit has the ledger service's actions and fields.
+// transaction (payment, order status, audit) rolls back: never catch it. The caller has checked the
+// permission and scope of its own route; voiding a grant also needs customer.refund, checked here.
+// Ledger rows go through the single writer repository (not the ledger service, which would re-check
+// the caller's scope and refuse an archived order branch). Lock order: the customer billing lock
+// before any order row lock. Audit has the ledger service's actions and fields.
 import * as shared from '@spamkt/shared';
 import type { Tx } from '../../../platform/db/index.js';
 import { AppException } from '../../../platform/errors/problem.filter.js';
 import { type AuditContext } from '../../audit/audit-entry.js';
 import type { AuditWriter } from '../../audit/audit-writer.js';
+import { permissionsOf } from '../customer.service.js';
 import {
   closeGrant,
   lockCustomerBilling,
@@ -17,6 +19,7 @@ import {
   readBalanceState,
   readVoucherOrder,
 } from './customer-balance-ledger.repository.js';
+import { billingWriteAccessOf, requireWritable } from './customer-billing.repository.js';
 
 const CODES = shared.CUSTOMER_PAYMENT_ERROR_CODES;
 
@@ -78,6 +81,16 @@ export async function settleVoucherOrder(
     }
     return;
   }
+
+  // V12 (S32-07): voiding needs customer.refund over this customer at the order's branch, on top of
+  // the permission of the calling route. 403/404 rolls the whole caller transaction back.
+  const effective = await permissionsOf(tx, actorUserId);
+  await requireWritable(
+    tx,
+    billingWriteAccessOf(effective, actorUserId, 'customer.refund'),
+    kept,
+    order.branchId,
+  );
 
   for (const grantId of plan.grantIds) {
     const result = await closeGrant(tx, { grantId, reason: 'voided', kept, actorUserId });

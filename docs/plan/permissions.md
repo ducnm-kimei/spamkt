@@ -38,6 +38,7 @@ Mô hình RBAC có phạm vi: quyền = `hành động` trên `tài nguyên` tro
 | `customer.package` (gói liệu trình, A4) | all | all | — | assigned | — |
 | `customer.order` (tạo/hủy đơn dịch vụ, gói của khách; T5) | all | all | — | assigned | — |
 | `customer.payment` (ghi thu/đảo thu tại quầy; T5) | all | all | — | assigned | — |
+| `customer.refund` (hủy voucher / đóng số dư cấp; S32-07) | all | all | — | — | — |
 | `conversation.delete` | all | — | — | — | — |
 | `appointment.approve` | all | branch | — | — | — |
 | `appointment.create` | all | branch | — | assigned (nháp) | — |
@@ -71,7 +72,7 @@ Bảng này là nguồn của `SYSTEM_ROLE_TEMPLATES` (`packages/shared/src/syst
    | Phạm vi hợp lệ | Quyền |
    | --- | --- |
    | `all` | `tenant.settings`, `subscription.manage`, `customer.portal_code_view` |
-   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `inventory.cost_view`, `audit.view` |
+   | `branch`, `all` | `chat.assign`, `chat.queue`, `chat.recalled.view`, `channel.connect`, `channel.view`, `user.manage`, `role.manage`, `customer.import`, `customer.export`, `customer.refund`, `conversation.delete`, `appointment.approve`, `booking.settings`, `portal.settings`, `shift.manage`, `campaign.create`, `campaign.approve`, `inventory.view`, `inventory.manage`, `inventory.cost_view`, `audit.view` |
    | `assigned`, `branch`, `all` | `chat.view`, `chat.send`, `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package`, `customer.order`, `customer.payment`, `appointment.create`, `inventory.consume` |
    | `own`, `branch`, `all` | `shift.view`, `report.view` |
    | `own`, `assigned`, `branch`, `all` | `appointment.view` |
@@ -90,6 +91,8 @@ Ngày 07/12/2026 (S10-02a, A4): thêm `portal.settings` (Chủ sở hữu `all`,
 Ngày 11/12/2026 (S15-06a, ADR 0003 M6 / A12 / M19): Quản lý giữ 7 quyền `customer.view`, `customer.edit`, `customer.clinical.view`, `customer.clinical.note`, `customer.phone.full`, `customer.portal_invite`, `customer.package` ở `all` (xem và phục vụ mọi khách của tenant; dữ liệu da/sức khỏe vẫn cần đồng ý và audit mỗi lần xem; SĐT đầy đủ vẫn audit). `customer.import`, `customer.export` vẫn tắt; `portal.settings`, `channel.connect` giữ `branch`. Tenant đã có nhận qua migration 0095 (dòng `branch` nâng lên `all`, dòng thiếu được thêm); custom role, kể cả bản nhân bản Quản lý, không đổi.
 
 Ngày 16/12/2026 (S19-01, T5): thêm `customer.order` và `customer.payment` (Chủ sở hữu `all`, Quản lý `all`, Sale `assigned`, Bác sỹ/KTV tắt; phạm vi `assigned`/`branch`/`all`); tenant đã có nhận grant qua migration 0106; custom role, kể cả bản nhân bản, không đổi.
+
+Ngày 23/12/2026 (S32-07, V12): thêm `customer.refund` (hủy voucher / đóng số dư cấp; Chủ sở hữu `all`, Quản lý `all`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0135; custom role, kể cả bản nhân bản, không đổi. S33-01 dùng lại quyền này.
 
 Ngày 19/12/2026 (S25-01a, Q-89/Q-92): thêm `inventory.cost_view` (Chủ sở hữu `all`, Quản lý `branch`, role khác tắt; quyền nhạy cảm, không system-only; phạm vi `branch`/`all`); tenant đã có nhận grant qua migration 0114; custom role, kể cả bản nhân bản, không đổi.
 
@@ -645,7 +648,8 @@ Chỉ số buổi, đánh dấu "Chỉ nội bộ": `customer.clinical.note` (c�
 | `GET /api/customers/:id/packages` | `customer.view` | phủ khách |
 | `POST /api/customers/:id/packages` (body: `title`, `items` 1–10 × `{serviceId, sessionsIncluded}` nhập tay (V8, S31-01; không nhận `priceVnd`), hoặc `catalogPackageId` (S25-07; khi đó `items` tối đa 5 dòng): server chép gói catalog `active` làm snapshot trong cùng transaction, `title`/`referencePriceVnd`/số buổi gửi kèm thì thắng, bộ dịch vụ phải trùng gói mẫu (lệch → 400); gói mẫu lưu trữ/không có/khác tenant → 404 cùng body, có dịch vụ đã lưu trữ → 422 `PACKAGE_SERVICE_UNAVAILABLE`), `GET /api/customer-package-templates` (S25-07; `customer.package` + gói có app khách; gói catalog `active` có đủ dịch vụ `active`, tối đa 300, chỉ tên/giá tham khảo/dòng, `no-store`), `PATCH …/packages/:pid` (`items` 1–10 dòng, không nhận `priceVnd`; gói đã bán theo giá dòng thì đổi dòng hoặc `referencePriceVnd` → 409 `PACKAGE_PRICED`), `POST …/packages/:pid/cancel`, `POST …/packages/:pid/usages` (chọn dòng `itemId`), `POST …/packages/:pid/usages/:uid/reverse` | `customer.package` | phủ khách; gói gắn cơ sở cần phủ cơ sở đó; đã có lượt → mọi đổi dòng 409 `PACKAGE_IN_USE` |
 | `GET/POST /api/service-packages`, `PATCH …/service-packages/:id` (sửa định nghĩa, thay bộ dòng khi gói `active`), `GET …/service-packages/imports/template`, `POST …/service-packages/imports`, `GET …/service-packages/imports/:id`, `POST …/service-packages/imports/:id/confirm`, ảnh gói `POST …/service-packages/image-uploads`, `POST …/service-packages/:id/image`, `POST …/service-packages/:id/image/remove` (S13-08b) | `booking.settings` | `all` (danh mục toàn spa, Q-40 (1a)); không có route xóa gói, lưu trữ = `archived` |
-| `GET/POST /api/vouchers`, `PATCH …/vouchers/:id` (S32-04: danh mục voucher trả trước: tên, mệnh giá, giá bán, hạn dùng theo ngày tùy chọn; sửa, lưu trữ/khôi phục bằng `status`; tên duy nhất không phân biệt hoa thường giữa voucher `active`, tối đa 100 `active`, giá bán cao hơn mệnh giá chỉ kèm cảnh báo `SALE_PRICE_ABOVE_FACE_VALUE`; chưa có route đọc cho người bán, S32-06) | `booking.settings` | `all` (danh mục toàn spa); không có route xóa voucher, lưu trữ = `archived`; bản lưu trữ chỉ khôi phục được (409 `VOUCHER_ARCHIVED`) |
+| `GET/POST /api/vouchers`, `PATCH …/vouchers/:id` (S32-04: danh mục voucher trả trước: tên, mệnh giá, giá bán, hạn dùng theo ngày tùy chọn; sửa, lưu trữ/khôi phục bằng `status`; tên duy nhất không phân biệt hoa thường giữa voucher `active`, tối đa 100 `active`, giá bán cao hơn mệnh giá chỉ kèm cảnh báo `SALE_PRICE_ABOVE_FACE_VALUE`) | `booking.settings` | `all` (danh mục toàn spa); không có route xóa voucher, lưu trữ = `archived`; bản lưu trữ chỉ khôi phục được (409 `VOUCHER_ARCHIVED`) |
+| `GET /api/voucher-options` (S32-06: danh sách voucher để bán: `id`, tên (che SĐT), mệnh giá, giá bán, hạn dùng theo ngày; `no-store`) | `customer.order` | mọi phạm vi (danh mục toàn spa); chỉ voucher `active`, không trả `version`/trạng thái |
 | `PUT /api/portal-settings/packages/:id` (ảnh gói thuộc danh mục: dòng `booking.settings` ở trên, không qua `asset-uploads`) | `portal.settings` | `all`; công bố gói lên app khách, đúng khuôn công bố dịch vụ |
 | `PUT /api/customers/:id/clinical/sessions/:appointmentId/metrics`, `PUT /api/customers/:id/clinical/visibility` | `customer.clinical.note` | phủ khách; cần đồng ý `clinical_data` |
 
@@ -766,6 +770,7 @@ Nguồn: [T1–T5](decisions/2026-12-16-customer-orders-payments.md) (chủ dự
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `customer.order` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | tạo/hủy đơn dịch vụ/gói của khách |
 | `customer.payment` | `assigned`, `branch`, `all` | `all` | `all` | — | `assigned` | — | ghi thu/đảo thu tại quầy |
+| `customer.refund` | `branch`, `all` | `all` | `all` | — | — | — | hủy voucher / đóng số dư cấp (S32-07, quyền nhạy cảm) |
 
 Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/công nợ theo `report.view` phủ cơ sở. Đơn/thu không theo cờ portal (đường CRM thường, không cần gói có `customer_app`).
 
@@ -781,7 +786,7 @@ Xem đơn/thu/nợ trong hồ sơ theo `customer.view`; báo cáo doanh thu/côn
 
 **3. Audit.** Outbox cùng transaction, append-only: `customer.order_created|cancelled` (id, số dòng, tổng tính từ sổ), `customer.payment_recorded|payment_reversed` (id, `amountVnd`, `method`, `orderId` nullable; không SĐT/tên). Công nợ/doanh thu **không có cột ghi tay** (T3, T4): nợ = đơn `active` − net thu; doanh thu kỳ = thu − đảo.
 
-**4. Số dư cấp ([V1–V4, V12](decisions/2026-12-23-balance-voucher-walkin.md), S32-01).** Migration 0130 thêm hai kind `grant`, `grant_close` vào sổ thu; **chưa thêm quyền hay route**. Khoản cấp hết hạn do job đóng, audit actor `system` (writer ở S32-07). Quyền `customer.refund` thuộc V12, chưa có trong danh mục.
+**4. Số dư cấp ([V1–V4, V12](decisions/2026-12-23-balance-voucher-walkin.md), S32-01).** Migration 0130 thêm hai kind `grant`, `grant_close` vào sổ thu; **chưa thêm quyền hay route**. `GET …/billing` trả `voucherName` cho khoản cấp từ voucher (S32-06: tên chụp ở dòng đơn lúc bán, che SĐT; khoản cấp nguồn khác là `null`). Khoản cấp hết hạn do job đóng, audit actor `system` (writer ở S32-07). Quyền `customer.refund` thuộc V12, chưa có trong danh mục.
 
 ## 8. Bốn ca test bắt buộc
 

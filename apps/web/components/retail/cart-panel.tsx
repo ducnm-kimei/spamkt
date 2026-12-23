@@ -21,6 +21,7 @@ import {
 import { useOtherStock } from '@/lib/retail/queries';
 import { stockState, type ShortageHint } from '@/lib/retail/stock';
 import { cn } from '@/lib/utils';
+import { useVoucherTerms } from './voucher-list';
 
 const MIN_QTY = 1;
 const MAX_QTY = 999;
@@ -133,6 +134,7 @@ function CartRow({
 }>) {
   const t = useTranslations('retail.cart');
   const announce = useTranslations('retail.announce');
+  const voucherTerms = useVoucherTerms();
   const qtyId = useId();
   const priceId = useId();
   const priceErrorId = useId();
@@ -218,6 +220,11 @@ function CartRow({
           {line.kind === 'package' ? (
             <span className="text-sm text-ink-muted">{line.itemsSummary}</span>
           ) : null}
+          {line.kind === 'voucher' ? (
+            <span className="text-sm text-ink-muted">
+              {voucherTerms(line.faceValueVnd, line.validDays)}
+            </span>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           <span className="text-sm font-semibold text-ink">{formatVnd(lineTotal(line))}</span>
@@ -232,78 +239,80 @@ function CartRow({
           </Button>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {line.kind === 'product' ? (
-          <div className="flex items-center gap-1">
-            <Button
-              variant="outline"
-              size="icon"
-              className="min-h-11 min-w-11"
-              aria-label={t('qtyDec', { name })}
-              disabled={line.quantity <= MIN_QTY}
-              onClick={() => stepQuantity(-1)}
-            >
-              <span aria-hidden="true">-</span>
-            </Button>
-            <label htmlFor={qtyId} className="sr-only">
-              {t('qtyOf', { name })}
-            </label>
-            <Input
-              id={qtyId}
-              type="number"
-              inputMode="numeric"
-              min={MIN_QTY}
-              max={MAX_QTY}
-              className="min-h-11 min-w-11 w-16 text-center"
-              aria-invalid={locked ? true : undefined}
-              aria-describedby={locked ? lockId : undefined}
-              value={qtyText ?? String(line.quantity)}
-              onChange={(event) => changeQtyText(event.target.value)}
-              onBlur={() => setQtyText(null)}
-            />
-            <Button
-              variant="outline"
-              size="icon"
-              className="min-h-11 min-w-11"
-              aria-label={t('qtyInc', { name })}
-              disabled={line.quantity >= MAX_QTY}
-              onClick={() => stepQuantity(1)}
-            >
-              <span aria-hidden="true">+</span>
-            </Button>
-          </div>
-        ) : null}
-        {custom ? (
-          <div className="flex min-w-24 flex-1 flex-col gap-1 text-sm">
-            <span className="font-medium text-ink">{formatVnd(custom.totalVnd)}</span>
-            {custom.discountVnd > 0 ? (
-              <span className="text-ink-muted">
-                {t('discountOf', { amount: formatVnd(custom.discountVnd) })}
-              </span>
-            ) : null}
-          </div>
-        ) : (
-          <div className="flex min-w-24 flex-1 flex-col gap-1">
-            <label htmlFor={priceId} className="sr-only">
-              {t('priceOf', { name })}
-            </label>
-            <Input
-              id={priceId}
-              inputMode="numeric"
-              className="min-h-11 min-w-11"
-              aria-invalid={issue !== null}
-              aria-describedby={issue !== null ? priceErrorId : undefined}
-              value={line.priceText}
-              onChange={(event) => changePrice(event.target.value)}
-            />
-            {issue !== null ? (
-              <p id={priceErrorId} className="text-sm text-danger">
-                {issue === 'lineTotalTooHigh' ? t('lineTooHigh') : t('priceInvalid')}
-              </p>
-            ) : null}
-          </div>
-        )}
-      </div>
+      {line.kind !== 'voucher' ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {line.kind === 'product' ? (
+            <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="icon"
+                className="min-h-11 min-w-11"
+                aria-label={t('qtyDec', { name })}
+                disabled={line.quantity <= MIN_QTY}
+                onClick={() => stepQuantity(-1)}
+              >
+                <span aria-hidden="true">-</span>
+              </Button>
+              <label htmlFor={qtyId} className="sr-only">
+                {t('qtyOf', { name })}
+              </label>
+              <Input
+                id={qtyId}
+                type="number"
+                inputMode="numeric"
+                min={MIN_QTY}
+                max={MAX_QTY}
+                className="min-h-11 min-w-11 w-16 text-center"
+                aria-invalid={locked ? true : undefined}
+                aria-describedby={locked ? lockId : undefined}
+                value={qtyText ?? String(line.quantity)}
+                onChange={(event) => changeQtyText(event.target.value)}
+                onBlur={() => setQtyText(null)}
+              />
+              <Button
+                variant="outline"
+                size="icon"
+                className="min-h-11 min-w-11"
+                aria-label={t('qtyInc', { name })}
+                disabled={line.quantity >= MAX_QTY}
+                onClick={() => stepQuantity(1)}
+              >
+                <span aria-hidden="true">+</span>
+              </Button>
+            </div>
+          ) : null}
+          {custom ? (
+            <div className="flex min-w-24 flex-1 flex-col gap-1 text-sm">
+              <span className="font-medium text-ink">{formatVnd(custom.totalVnd)}</span>
+              {custom.discountVnd > 0 ? (
+                <span className="text-ink-muted">
+                  {t('discountOf', { amount: formatVnd(custom.discountVnd) })}
+                </span>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex min-w-24 flex-1 flex-col gap-1">
+              <label htmlFor={priceId} className="sr-only">
+                {t('priceOf', { name })}
+              </label>
+              <Input
+                id={priceId}
+                inputMode="numeric"
+                className="min-h-11 min-w-11"
+                aria-invalid={issue !== null}
+                aria-describedby={issue !== null ? priceErrorId : undefined}
+                value={line.priceText}
+                onChange={(event) => changePrice(event.target.value)}
+              />
+              {issue !== null ? (
+                <p id={priceErrorId} className="text-sm text-danger">
+                  {issue === 'lineTotalTooHigh' ? t('lineTooHigh') : t('priceInvalid')}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ) : null}
       {locked ? (
         <div className="flex flex-col gap-1 text-sm">
           <p id={lockId} className="flex items-center gap-2 font-medium text-warning">

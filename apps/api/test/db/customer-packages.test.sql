@@ -5,7 +5,7 @@
 -- validity days. spa_migrator cannot SET ROLE, so "spa_app never updates kind or a customer package's
 -- valid_days" is asserted by the column privileges below. S31-04 (migration 0134): expiry ledger rows
 -- with the forfeited sessions and the final 'expired' status; days are Asia/Ho_Chi_Minh. S31-06
--- (migration 0135): the two reminder markers, updatable and never inserted by spa_app.
+-- (migration 0136): the two reminder markers, updatable and never inserted by spa_app.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;

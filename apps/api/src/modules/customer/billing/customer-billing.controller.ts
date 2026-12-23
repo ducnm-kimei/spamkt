@@ -203,6 +203,13 @@ export class BillingGrantDto implements shared.BillingGrant {
   expiresOn!: string | null;
   @ApiProperty({ description: 'Server-computed: not closed and not past expiresOn.' })
   open!: boolean;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description:
+      'Name of the voucher as sold (phone numbers masked); null for a grant from another source.',
+  })
+  voucherName!: string | null;
 }
 
 export class CustomerDebtSummaryDto implements shared.BillingSummary {
@@ -516,7 +523,7 @@ export class CustomerBillingController {
   @ApiProblemResponse(401, 'Unauthenticated.')
   @ApiProblemResponse(
     403,
-    'Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED).',
+    'Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED).',
   )
   @ApiProblemResponse(
     404,
@@ -524,7 +531,7 @@ export class CustomerBillingController {
   )
   @ApiProblemResponse(
     409,
-    `${C.ORDER_NOT_EDITABLE}: the order is already cancelled. ${C.VOUCHER_IN_USE}: balance granted by this voucher order was already spent; nothing changes.`,
+    `${C.ORDER_NOT_EDITABLE}: the order is already cancelled. ${C.VOUCHER_IN_USE}: balance granted by this voucher order was already spent; nothing changes. ${C.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
   )
   @ApiProblemResponse(
     422,
@@ -642,11 +649,14 @@ export class CustomerBillingController {
   @ApiCreatedResponse({ type: CustomerPaymentDto })
   @ApiProblemResponse(400, BAD)
   @ApiProblemResponse(401, 'Unauthenticated.')
-  @ApiProblemResponse(403, 'Missing customer.payment or customer.view (PERMISSION_DENIED).')
+  @ApiProblemResponse(
+    403,
+    'Missing customer.payment or customer.view (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED).',
+  )
   @ApiProblemResponse(404, NOT_FOUND)
   @ApiProblemResponse(
     409,
-    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}, ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent)`,
+    `${P.PAYMENT_ALREADY_REVERSED}, ${P.PAYMENT_NOT_REVERSIBLE}, ${P.PAYMENT_CREDIT_IN_USE}, ${P.VOUCHER_IN_USE} (balance granted by the voucher order was already spent). ${P.VOUCHER_EXPIRED}: the voucher is past its last day, so the sale cannot be undone.`,
   )
   async reverse(
     @Req() req: Request,

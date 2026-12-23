@@ -1,4 +1,4 @@
--- S7-03a / S7-03b / S31-06, migrations 0075 / 0076 / 0136: enrollment catalog, source pairing and
+-- S7-03a / S7-03b / S31-06, migrations 0075 / 0076 / 0137: enrollment catalog, source pairing and
 -- isolation.
 -- Run as spa_migrator and always roll back. FORCE RLS applies to the owner; runtime-role
 -- access is checked through effective table/column privileges, without granting role membership.
@@ -214,7 +214,7 @@ BEGIN
   END;
  END LOOP;
 
- -- S31-06 / migration 0136: a package reminder row, one per package and mark, and its rejects.
+ -- S31-06 / migration 0137: a package reminder row, one per package and mark, and its rejects.
  FOR patch IN SELECT * FROM (VALUES
   (jsonb_build_object('source_key', package_key || ':7')),
   (jsonb_build_object('source_key', package_key || ':1', 'status', 'stopped', 'stop_reason', 'package_changed', 'ended_at', t0))

@@ -907,7 +907,7 @@ export const PRIVILEGE_CONTRACT: PrivilegeContract = {
           'cancel_reason',
           'version',
           'updated_at',
-          // S31-06, migration 0135: markers of the 7-day and 1-day expiry reminders.
+          // S31-06, migration 0136: markers of the 7-day and 1-day expiry reminders.
           'expiring_7_at',
           'expiring_1_at',
         ],

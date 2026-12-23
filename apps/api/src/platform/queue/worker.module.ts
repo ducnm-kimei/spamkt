@@ -109,6 +109,7 @@ import { CUSTOMER_PACKAGE_EXPIRY_HANDLERS } from '../../modules/customer/package
 import { TOKEN_CLEANUP_HANDLERS } from '../../modules/auth/token-cleanup.job.js';
 import { HOLD_CLEANUP_HANDLERS } from '../../modules/booking/hold-cleanup.job.js';
 import { APPOINTMENT_PAST_DUE_HANDLERS } from '../../modules/booking/appointment-past-due.job.js';
+import { CUSTOMER_BALANCE_EXPIRY_HANDLERS } from '../../modules/customer/billing/customer-balance-expiry.job.js';
 import { closeOutboxRelay, DatabaseLifecycle, openOutboxRelay } from '../db/index.js';
 import { LOGGER, loggerModule, NestLogger } from '../logger/http-logging.js';
 import { type EventSubscription, EventSubscriber } from '../outbox/subscriber.js';
@@ -152,6 +153,7 @@ export const WORKER_REGISTRATIONS: readonly WorkerRegistration[] = [
       ...CUSTOMER_PACKAGE_EXPIRY_HANDLERS,
       ...INVENTORY_ALERT_HANDLERS,
       ...CODE_SCRUB_HANDLERS,
+      ...CUSTOMER_BALANCE_EXPIRY_HANDLERS,
     },
     concurrency: 1,
   },

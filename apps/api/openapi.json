@@ -1083,9 +1083,14 @@
             "description": "Still spendable; 0 once the grant is closed or past its last day.",
             "minimum": 0,
             "type": "integer"
+          },
+          "voucherName": {
+            "description": "Name of the voucher as sold (phone numbers masked); null for a grant from another source.",
+            "nullable": true,
+            "type": "string"
           }
         },
-        "required": ["id", "amountVnd", "remainingVnd", "expiresOn", "open"],
+        "required": ["id", "amountVnd", "remainingVnd", "expiresOn", "open", "voucherName"],
         "type": "object"
       },
       "BookingLinkBranchDto": {
@@ -8678,7 +8683,7 @@
             "items": {
               "$ref": "#/components/schemas/PermissionCatalogueEntryDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           }
         },
@@ -8724,6 +8729,7 @@
               "customer.package",
               "customer.order",
               "customer.payment",
+              "customer.refund",
               "conversation.delete",
               "appointment.approve",
               "appointment.create",
@@ -10899,7 +10905,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           },
           "name": {
@@ -10927,7 +10933,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           },
           "id": {
@@ -10996,6 +11002,7 @@
               "customer.package",
               "customer.order",
               "customer.payment",
+              "customer.refund",
               "conversation.delete",
               "appointment.approve",
               "appointment.create",
@@ -11103,7 +11110,7 @@
             "items": {
               "$ref": "#/components/schemas/RoleGrantDto"
             },
-            "maxItems": 40,
+            "maxItems": 41,
             "type": "array"
           },
           "name": {
@@ -32512,7 +32519,7 @@
                 }
               }
             },
-            "description": "Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+            "description": "Missing customer.order or customer.view (PERMISSION_DENIED); reversePayments needs customer.payment (PERMISSION_DENIED); an order that sold products also needs inventory.view or inventory.manage (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
           },
           "404": {
             "content": {
@@ -32532,7 +32539,7 @@
                 }
               }
             },
-            "description": "ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes."
+            "description": "ORDER_NOT_EDITABLE: the order is already cancelled. VOUCHER_IN_USE: balance granted by this voucher order was already spent; nothing changes. VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone."
           },
           "415": {
             "content": {
@@ -34166,7 +34173,7 @@
                 }
               }
             },
-            "description": "Missing customer.payment or customer.view (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+            "description": "Missing customer.payment or customer.view (PERMISSION_DENIED); voiding a voucher grant also needs customer.refund (PERMISSION_DENIED). Not a same-origin request (FORBIDDEN). The user lacks the functional permission customer.payment at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
           },
           "404": {
             "content": {
@@ -34186,7 +34193,7 @@
                 }
               }
             },
-            "description": "PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent)"
+            "description": "PAYMENT_ALREADY_REVERSED, PAYMENT_NOT_REVERSIBLE, PAYMENT_CREDIT_IN_USE, VOUCHER_IN_USE (balance granted by the voucher order was already spent). VOUCHER_EXPIRED: the voucher is past its last day, so the sale cannot be undone."
           },
           "415": {
             "content": {
@@ -69358,6 +69365,129 @@
         "summary": "Clear the login lock and failed-attempt counters; status and sessions are untouched.",
         "tags": ["users"],
         "x-permission": "user.manage",
+        "x-route-access": "permission"
+      }
+    },
+    "/voucher-options": {
+      "get": {
+        "operationId": "listVoucherOptions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "faceValueVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "salePriceVnd": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "validDays": {
+                            "maximum": 9007199254740991,
+                            "minimum": 1,
+                            "nullable": true,
+                            "type": "integer"
+                          }
+                        },
+                        "required": ["id", "name", "faceValueVnd", "salePriceVnd", "validDays"],
+                        "type": "object"
+                      },
+                      "maxItems": 300,
+                      "type": "array"
+                    }
+                  },
+                  "required": ["items"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Not authenticated: no, invalid or revoked access token, or one of another tenant (AUTH_UNAUTHENTICATED); expired (AUTH_TOKEN_EXPIRED: refresh, then retry once).",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer challenge (RFC 6750).",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Missing customer.order (PERMISSION_DENIED). The user lacks the functional permission customer.order at every scope (PERMISSION_DENIED). A record outside their scope or tenant is NOT_FOUND instead."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Tenant resolution: the Host names no tenant (TENANT_NOT_FOUND)."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDto"
+                }
+              }
+            },
+            "description": "Permission check unavailable: SERVICE_UNAVAILABLE (the database could not be reached to load the permissions; never answered from a cache); retry after Retry-After. Tenant resolution unavailable: SERVICE_UNAVAILABLE (directory lookup failed or busy; internal causes HOST_LOOKUP_FAILED, HOST_LOOKUP_BUSY, never sent) or, in single_tenant, TENANT_UNAVAILABLE; retry after Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the permission check.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Active vouchers to sell, in catalogue order.",
+        "tags": ["vouchers"],
+        "x-permission": "customer.order",
         "x-route-access": "permission"
       }
     },

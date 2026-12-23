@@ -1,4 +1,5 @@
 // S32-04 P2; permissions.md §7.12. booking.settings (scope `all` re-read in the service).
+// S32-06: GET /voucher-options is the seller's read (customer.order, any scope).
 import {
   Controller,
   Get,
@@ -28,6 +29,7 @@ import { guarded } from '../../../platform/http/request.js';
 import { ApiProblemResponse } from '../../../platform/openapi/dto.js';
 import { RequirePermission } from '../../../platform/security/route-access.js';
 import { actorOf, auditContextOf } from '../../auth/me-sessions.controller.js';
+import { scopeAccessOf } from '../../rbac/permission.guard.js';
 import { VouchersService } from './vouchers.service.js';
 
 const schema = (value: z.ZodType) =>
@@ -87,5 +89,25 @@ export class VouchersController {
     return guarded(
       this.vouchers.update(actorOf(req), id, req.body as unknown, auditContextOf(req)),
     );
+  }
+}
+
+@ApiTags('vouchers')
+@Controller('voucher-options')
+export class VoucherOptionsController {
+  constructor(@Inject(VouchersService) private readonly vouchers: VouchersService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  @RequirePermission('customer.order')
+  @ApiOperation({
+    operationId: 'listVoucherOptions',
+    summary: 'Active vouchers to sell, in catalogue order.',
+  })
+  @ApiOkResponse({ schema: schema(shared.voucherOptionListSchema) })
+  @ApiProblemResponse(403, 'Missing customer.order (PERMISSION_DENIED).')
+  list(@Req() req: Request) {
+    scopeAccessOf(req, 'customer.order');
+    return guarded(this.vouchers.listOptions(actorOf(req)));
   }
 }

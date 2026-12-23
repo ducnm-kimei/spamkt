@@ -31,7 +31,7 @@ import { PackageImportService } from './service-packages/package-import.service.
 import { ImportStorage } from '../../platform/storage/import-storage.js';
 import { ServicePackagesController } from './service-packages/service-packages.controller.js';
 import { ServicePackagesService } from './service-packages/service-packages.service.js';
-import { VouchersController } from './vouchers/vouchers.controller.js';
+import { VoucherOptionsController, VouchersController } from './vouchers/vouchers.controller.js';
 import { VouchersService } from './vouchers/vouchers.service.js';
 import { ServicesController } from './services.controller.js';
 import { ServicesService } from './services.service.js';
@@ -59,6 +59,7 @@ const BOOKING_PUBLIC_REDIS = Symbol('BOOKING_PUBLIC_REDIS');
     PackageImportController,
     ServicePackagesController,
     VouchersController,
+    VoucherOptionsController,
     ResourcesController,
     BranchSettingsController,
     StaffSkillsController,

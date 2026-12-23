@@ -69,6 +69,10 @@ export function Receipt({
       <div className="flex items-center justify-between border-t border-line pt-3 text-base font-semibold text-ink">
         <span>{formatVnd(order.totalVnd)}</span>
       </div>
+      {order.items.some((item) => item.kind === 'voucher') &&
+      !(state.phase === 'done' && state.paid) ? (
+        <Notice tone="info">{t('voucherPending')}</Notice>
+      ) : null}
       {state.phase === 'done' && state.paid ? (
         <Notice tone="success">
           {t('paid', { amount: formatVnd(order.totalVnd), method: tCheckout(method) })}

@@ -908,6 +908,8 @@ export interface components {
       open: boolean;
       /** @description Still spendable; 0 once the grant is closed or past its last day. */
       remainingVnd: number;
+      /** @description Name of the voucher as sold (phone numbers masked); null for a grant from another source. */
+      voucherName: string | null;
     };
     BookingLinkBranchDto: {
       /** Format: uuid */
@@ -3682,6 +3684,7 @@ export interface components {
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'
@@ -4467,6 +4470,7 @@ export interface components {
         | 'customer.package'
         | 'customer.order'
         | 'customer.payment'
+        | 'customer.refund'
         | 'conversation.delete'
         | 'appointment.approve'
         | 'appointment.create'

@@ -1466,7 +1466,10 @@ export const ROUTE_SPECS: Record<string, RouteSpec> = {
     ok: 404,
     okCode: 'NOT_FOUND',
   },
-  // S32-04: the voucher catalogue (booking.settings `all`, no route for the seller yet: S32-06).
+  // S32-06: the seller's read of the active vouchers (customer.order, any scope; four cases in
+  // test/booking/vouchers-http.test.ts).
+  'GET /voucher-options': { kind: 'none' },
+  // S32-04: the voucher catalogue (booking.settings `all`).
   'GET /vouchers': { kind: 'none', scopeAll: true },
   'POST /vouchers': {
     kind: 'none',
