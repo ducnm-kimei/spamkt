@@ -41,5 +41,8 @@ expect "line that explains the rule is still rejected" "" '`COOK_RESULT: stopped
 expect "unclosed parenthesis rejected"      ""      'COOK_RESULT: done (hết task'
 expect "glued parenthesis rejected"         ""      'COOK_RESULT: done(x)'
 expect "list item with parentheses rejected" ""     '- COOK_RESULT: done (khi xong)'
+expect "stopped, backticked note after a dash (leader S32)" stopped 'COOK_RESULT: stopped — `S32-04` đang chờ cổng task; không có lane task đang chạy.'
+expect "stopped, backticked note after a dash, bold marker" stopped '**COOK_RESULT: stopped** - lane `S32-02` (blocked)'
+expect "done keeps rejecting a backticked note after a dash" "" 'COOK_RESULT: done — lane `S32-02`'
 expect "last marker wins"                 done    'COOK_RESULT: stopped\nmore\nCOOK_RESULT: done — xong'
 [ "$fails" -eq 0 ] && echo "cook2-result.test: all passed" || { echo "cook2-result.test: $fails failed"; exit 1; }

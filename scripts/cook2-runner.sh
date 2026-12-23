@@ -311,11 +311,14 @@ cook_result() { # $1 file with stripped output → prints done|stopped or nothin
   # ("COOK_RESULT: stopped (đang chạy: S21-01 — lane `cook2-S21-01`)", S21 17/12/2026: read as an abnormal end, the runner waited
   # 5 minutes and opened a fresh leader session that lost the whole sprint context): a wrongly taken `stopped` only parks the
   # leader, while `done` keeps rejecting backticks so a line that merely explains the rule cannot end a sprint.
+  # The same holds after a dash (S32, 23/12/2026: "COOK_RESULT: stopped — lane `S32-04` ..." counted as an abnormal end three times in a
+  # row, 4 leader sessions per wake-up, each re-reading the whole prompt).
   grep -v '^[[:space:]]*$' "$1" | tail -n 15 \
     | sed -nE -e 's/^[^[:alnum:]]*COOK_RESULT: (done|stopped)[`*_.[:space:]]*$/\1/p' \
         -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? (—|–|-) [^`]*$/\3/p' \
         -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: (done|stopped)(\*\*|__)? \([^`()]*\)[.[:space:]]*$/\3/p' \
-        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: stopped(\*\*|__)? \([^()]*\)[.[:space:]]*$/stopped/p' | tail -1
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: stopped(\*\*|__)? \([^()]*\)[.[:space:]]*$/stopped/p' \
+        -e 's/^[[:space:]]*(⏺[[:space:]]*)?(\*\*|__)?COOK_RESULT: stopped(\*\*|__)? (—|–|-) .*$/stopped/p' | tail -1
 }
 
 oc_budget_rotates() { # $1 cook_result, $2 state step, $3 claim status -> 0: a spent OpenCode session is rotated in place
