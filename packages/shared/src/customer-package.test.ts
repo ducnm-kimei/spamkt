@@ -8,7 +8,9 @@ import {
   customerPackageUsageSchema,
   daysUntilExpiry,
   isExpiringSoon,
+  PACKAGE_EXPIRING_MARKS,
   PACKAGE_EXPIRING_SOON_DAYS,
+  PACKAGE_EXPIRING_WINDOWS,
   priceCustomPackage,
   summarizeCustomerPackage,
   updateCustomerPackageBodySchema,
@@ -394,5 +396,17 @@ describe('isExpiringSoon (S31-05a)', () => {
     ['no expiry', null, 'active', false],
   ])('%s', (_name, expiresOn, displayStatus, soon) => {
     expect(isExpiringSoon({ expiresOn, displayStatus }, TODAY)).toBe(soon);
+  });
+});
+
+describe('package expiring reminder windows', () => {
+  it('are the two days around each mark', () => {
+    expect(PACKAGE_EXPIRING_MARKS).toEqual([7, 1]);
+    expect(PACKAGE_EXPIRING_WINDOWS).toEqual({ 7: { min: 6, max: 7 }, 1: { min: 0, max: 1 } });
+  });
+
+  it('do not overlap', () => {
+    const [seven, one] = PACKAGE_EXPIRING_MARKS.map((mark) => PACKAGE_EXPIRING_WINDOWS[mark]);
+    expect(one!.max).toBeLessThan(seven!.min);
   });
 });

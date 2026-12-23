@@ -4,7 +4,8 @@
 -- applies: app.tenant_id is set per tenant), always rolled back. S31-03 (migration 0133): package kind and
 -- validity days. spa_migrator cannot SET ROLE, so "spa_app never updates kind or a customer package's
 -- valid_days" is asserted by the column privileges below. S31-04 (migration 0134): expiry ledger rows
--- with the forfeited sessions and the final 'expired' status; days are Asia/Ho_Chi_Minh.
+-- with the forfeited sessions and the final 'expired' status; days are Asia/Ho_Chi_Minh. S31-06
+-- (migration 0135): the two reminder markers, updatable and never inserted by spa_app.
 \set ON_ERROR_STOP 1
 \set VERBOSITY terse
 BEGIN;
@@ -23,10 +24,10 @@ BEGIN
 	END IF;
 	FOR r IN SELECT * FROM (VALUES
 		('customer_packages',
-			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,title:text:t:,catalog_package_id:uuid:f:,branch_id:uuid:f:,expires_on:date:f:,reference_price_vnd:bigint:f:,internal_note:text:f:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),kind:text:t:''sessions''::text,valid_days:integer:f:',
+			'id:uuid:t:,tenant_id:uuid:t:,customer_id:uuid:t:,title:text:t:,catalog_package_id:uuid:f:,branch_id:uuid:f:,expires_on:date:f:,reference_price_vnd:bigint:f:,internal_note:text:f:,status:text:t:''active''::text,cancel_reason:text:f:,version:integer:t:1,created_by:uuid:t:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),kind:text:t:''sessions''::text,valid_days:integer:f:,expiring_7_at:timestamp with time zone:f:,expiring_1_at:timestamp with time zone:f:',
 			'SELECT',
 			'id,tenant_id,customer_id,title,catalog_package_id,branch_id,expires_on,reference_price_vnd,internal_note,created_by,kind,valid_days',
-			'title,branch_id,expires_on,reference_price_vnd,internal_note,status,cancel_reason,version,updated_at',
+			'title,branch_id,expires_on,reference_price_vnd,internal_note,status,cancel_reason,version,updated_at,expiring_7_at,expiring_1_at',
 			'expired_guard:customer_package_expired_guard,no_truncate:refuse_truncate'),
 		('customer_package_items',
 			'id:uuid:t:,tenant_id:uuid:t:,package_id:uuid:t:,service_id:uuid:t:,sessions_included:smallint:f:,created_at:timestamp with time zone:t:now(),updated_at:timestamp with time zone:t:now(),price_vnd:bigint:f:',
