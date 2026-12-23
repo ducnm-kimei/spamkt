@@ -140,7 +140,7 @@ class AvailabilityRoute(unittest.TestCase):
         route = self.resolve(bare)
         self.assertEqual((route["provider"], route["model"]), ("opencode-go", "deepseek-v4.1-flash"))
         self.assertEqual([(f["provider"], f["model"]) for f in route["fallback"]],
-                         [("claude", "sonnet"), ("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")])
+                         [("openai", "gpt-6-luna"), ("claude", "sonnet"), ("xingchi", "gpt-6.1-sol")])
 
     def test_same_route_skips_but_the_other_model_stays_eligible(self):
         self.report("claude", "sonnet")   # exhausted: sonnet. glm-5.3 and flash are different routes
@@ -148,7 +148,7 @@ class AvailabilityRoute(unittest.TestCase):
         route = self.resolve(bare)
         self.assertEqual((route["provider"], route["model"]), ("opencode-go", "deepseek-v4.1-flash"))
         self.assertEqual([(f["provider"], f["model"]) for f in route["fallback"]],
-                         [("openai", "gpt-6.1-sol"), ("xingchi", "gpt-6.1-sol")], "an exhausted fallback is dropped, never reordered ahead")
+                         [("openai", "gpt-6-luna"), ("xingchi", "gpt-6.1-sol")], "an exhausted fallback is dropped, never reordered ahead")
         self.assertEqual(self.resolve({**bare, "complexity": "high"})["provider"], "openai")   # SOL is next after Sonnet   # sonnet primary skipped, glm kept
 
     def test_explicit_expiry_extends_a_stated_window(self):
