@@ -31,5 +31,26 @@ t_green_tests_the_branch_head_and_marks_nothing() { [ "$(FAKE_RC=0 gate)" = 0 ] 
 t_red_exits_1_and_marks_nothing() { [ "$(FAKE_RC=1 gate)" = 1 ] && unmarked; }
 t_broken_ci_exits_2() { [ "$(FAKE_RC=2 gate)" = 2 ] && unmarked; }
 t_unpushed_branch_exits_2() { : > "$FAKE_LOG"; bash scripts/workflow-stable/task-gate.sh --pre-merge S9-02 > "$R/out.txt" 2>&1; [ $? = 2 ] && [ ! -s "$FAKE_LOG" ]; }
-for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2; do check "$t"; done
+# after the merge (owner decision 23/12/2026): the gate marks the task done WITHOUT re-running CI when origin/dev has exactly the tree
+# the pre-merge gate passed; any other tree runs the CI again. mark-done.sh is stubbed (the real one opens a docs PR).
+cat > scripts/workflow-stable/mark-done.sh <<'F'
+#!/usr/bin/env bash
+mkdir -p .cook2/done; echo "$2" > ".cook2/done/$1"; echo "marked $1" >> "$FAKE_LOG"
+F
+post() { : > "$FAKE_LOG"; bash scripts/workflow-stable/task-gate.sh S9-01 > "$R/out.txt" 2>&1; echo $?; }
+t_green_records_sha_and_tree() { FAKE_RC=0 gate >/dev/null; [ "$(cat .cook/premerge-green/S9-01)" = "$head $(git rev-parse "$head^{tree}")" ]; }
+t_red_or_infra_clears_the_record() { FAKE_RC=0 gate >/dev/null; FAKE_RC=1 gate >/dev/null; [ ! -e .cook/premerge-green/S9-01 ] \
+  && FAKE_RC=0 gate >/dev/null && FAKE_RC=2 gate >/dev/null; [ ! -e .cook/premerge-green/S9-01 ]; }
+t_post_merge_same_tree_skips_ci_and_marks_done() { rm -rf .cook2/done .cook/task-gate-green; FAKE_RC=0 gate >/dev/null
+  git -C "$R/origin.git" update-ref refs/heads/dev "$head"   # a squash merge of exactly the tested tree
+  [ "$(FAKE_RC=1 post)" = 0 ] && ! grep -q '^sha=' "$FAKE_LOG" && grep -q '^marked S9-01' "$FAKE_LOG" && [ -e .cook2/done/S9-01 ] \
+    && [ ! -e .cook/premerge-green/S9-01 ]; }
+t_post_merge_other_tree_runs_ci() { rm -rf .cook2/done .cook/task-gate-green; FAKE_RC=0 gate >/dev/null
+  git switch -q -c later cook2/S9-01; echo more > more.ts; git add more.ts; git commit -qm 'feat(other): later change'; later=$(git rev-parse HEAD); git switch -q work
+  git -C "$R/origin.git" fetch -q "$R/w" "+refs/heads/later:refs/heads/dev"
+  [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG" && grep -q '^marked S9-01' "$FAKE_LOG"; }
+t_post_merge_without_record_runs_ci() { rm -rf .cook2/done .cook/task-gate-green .cook/premerge-green; [ "$(FAKE_RC=0 post)" = 0 ] && grep -q '^sha=' "$FAKE_LOG"; }
+for t in t_green_tests_the_branch_head_and_marks_nothing t_red_exits_1_and_marks_nothing t_broken_ci_exits_2 t_unpushed_branch_exits_2 \
+  t_green_records_sha_and_tree t_red_or_infra_clears_the_record t_post_merge_same_tree_skips_ci_and_marks_done \
+  t_post_merge_other_tree_runs_ci t_post_merge_without_record_runs_ci; do check "$t"; done
 exit $fail
